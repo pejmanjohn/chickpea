@@ -74,10 +74,13 @@ import type {
 import type { MemoryRpcRequest, MemoryRpcResponse } from '../memory/types.ts';
 import type { RoutineRpcRequest, RoutineRpcResponse } from '../routines/types.ts';
 import type { RoutineDayPostRpcRequest, RoutineDayPostRpcResponse } from '../routines/day-post-types.ts';
+import type { RecipeRoutineRpcRequest, RecipeRoutineRpcResponse } from '../routines/recipe-types.ts';
+import type { ConfigRecipeRpcRequest, ConfigRecipeRpcResponse } from './agent-recipe-store.ts';
 import type { RoutineRecoveryRpcRequest, RoutineRecoveryRpcResponse } from '../routines/recovery-types.ts';
 import type { UsageRpcRequest, UsageRpcResponse } from '../usage/types.ts';
 import type { WorkRpcRequest, WorkRpcResponse } from '../work/types.ts';
 import type { BoardExecuteRequest, BoardExecuteResponse } from '../board/types.ts';
+import type { WebChatRequest, WebChatResponse } from '../web-chat/types.ts';
 import type { IdentityRpcRequest, IdentityRpcResponse } from '../identity/types.ts';
 import type { ManagementRpcRequest, ManagementRpcResponse } from '../management/types.ts';
 import type { UiSurfaceRpcRequest, UiSurfaceRpcResponse } from '../slack/ui/surface-store.ts';
@@ -763,6 +766,14 @@ export interface TagStateRpc {
   // -- routines + scheduled-work audit ------------------------------------
   routinesExecute(request: RoutineRpcRequest): Promise<StateRpcResult<RoutineRpcResponse>>;
   routinesDayPost(request: RoutineDayPostRpcRequest): Promise<StateRpcResult<RoutineDayPostRpcResponse>>;
+  /**
+   * Agent recipes: Create's replay record and the setup that waits on an
+   * Agent (configRecipe), and the fenced start of its schedules
+   * (routinesRecipe). Added after routinesDayPost, and called with no
+   * fallback: a store on older code rejects the call, and nothing runs.
+   */
+  configRecipe(request: ConfigRecipeRpcRequest): Promise<StateRpcResult<ConfigRecipeRpcResponse>>;
+  routinesRecipe(request: RecipeRoutineRpcRequest): Promise<StateRpcResult<RecipeRoutineRpcResponse>>;
   routinesRecovery(request: RoutineRecoveryRpcRequest): Promise<StateRpcResult<RoutineRecoveryRpcResponse>>;
   // -- usage observability ------------------------------------------------
   usageExecute(request: UsageRpcRequest): Promise<StateRpcResult<UsageRpcResponse>>;
@@ -770,6 +781,9 @@ export interface TagStateRpc {
   workExecute(request: WorkRpcRequest): Promise<StateRpcResult<WorkRpcResponse>>;
   // -- Work Board ---------------------------------------------------------
   boardExecute(request: BoardExecuteRequest): Promise<StateRpcResult<BoardExecuteResponse>>;
+
+  // -- Web conversations --------------------------------------------------
+  webChatExecute(request: WebChatRequest): Promise<StateRpcResult<WebChatResponse>>;
   runtimeDrainStatus(): Promise<StateRpcResult<RuntimeDrainStatus>>;
   maintainWork(at: number): Promise<StateRpcResult<null>>;
   // -- turn relay (Cloudflare turn-horizon fix) ----------------------------

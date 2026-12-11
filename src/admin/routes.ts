@@ -44,6 +44,8 @@ import { onboardingAssetBytes } from './onboarding-assets.ts';
 import { createPublicAssetRoutes } from '../assets/routes.ts';
 import { adminUiAssetVersion } from './ui-assets.ts';
 import { createRoutineAdminApi } from './routines-api.ts';
+import { createAgentPendingSetupAdminApi } from './agent-pending-setup-api.ts';
+import { scheduleChannelView } from '../slack/schedule-channel-view.ts';
 import {
   RoutineContentAccessResolver,
   routineContentReadable,
@@ -7050,6 +7052,38 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     work,
     contentAccess: routineContentAccess,
     ...(options.routineCapability ? { capability: options.routineCapability } : {}),
+  }));
+  // A recipe's setup that waits on an Agent: its creator reads it and starts its schedules.
+  app.route('/admin/api', createAgentPendingSetupAdminApi({
+    principal: (c) => principalByContext.get(c),
+    dependencies: (c) => ({
+      config: store(c),
+      routines: routines(c),
+      identity: identity(c),
+      // The check a schedule's own run makes, read from Slack for this request: a real Channel of this
+      // workspace that a bot of the Agent is in, and the person in it unless Admin's schedules policy
+      // exempts them. A conversation Slack cannot confirm is never posted to.
+      channelView: async ({ workspaceId, channelId, slackUserId, role, agent, starting }) => {
+        try {
+          return await scheduleChannelView({
+            workspaceId,
+            channelId,
+            slackUserId,
+            configuresWorkspace: permissionForRole(role).has('admin.configure'),
+            botMustBeIn: starting,
+            transport: await agentDmPlacementFacts(
+              c.env as PlatformEnv | undefined, agent, await agentSlackTransport(c, workspaceId),
+            ),
+          });
+        } catch {
+          return 'unavailable';
+        }
+      },
+      schedulingAvailable: () => (options.routineCapability?.(c) ?? resolveRoutineCapability({
+        cloudflare: isCloudflareTarget(),
+        nodeAvailable: nodeRoutineSchedulerAvailable(),
+      })).available,
+    }),
   }));
   const usageAgentNames = async (c: Context) => new Map([
     [CHICKPEA_AGENT_ID, 'Chickpea'],

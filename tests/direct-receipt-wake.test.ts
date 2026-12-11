@@ -32,6 +32,7 @@ import {
   resolveSlackInstallationExecutionContext,
   type SlackInstallationExecutionContext,
 } from '../src/slack/installation-execution.ts';
+import { withWebConversationBinding } from '../src/slack/web-conversation-binding.ts';
 import { localSlackPresentationStatePort } from '../src/slack/presentation-state-port.ts';
 import { receiptRunnerWake } from '../src/slack/receipt-runner-wake.ts';
 import { SlackRunPresentationStoreLogic } from '../src/slack/run-presentations.ts';
@@ -115,6 +116,7 @@ class ReceiptProbe { ${[
     resolveSlackInstallationExecutionContext,
     withAgentAppExecution,
     cacheSlackInstallationExecutionContexts,
+    withWebConversationBinding,
   },
 ) as new () => {
   noteSlackDelivery(note: SlackDeliveryNote): Promise<unknown>;

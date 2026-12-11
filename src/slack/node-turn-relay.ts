@@ -10,6 +10,7 @@ import {
   onNodeBoardWrite,
   getRoutineStore,
   getSettingsStore,
+  getWebChatStore,
   getWorkStore,
   isCloudflareTarget,
   type PlatformEnv,
@@ -63,8 +64,10 @@ import {
   verifySlackInstallationTurnAccess,
   type SlackInstallationAccessVerifier,
   type SlackInstallationExecutionContext,
+  type SlackInstallationContextResolver,
   type SlackInstallationExecutionResolver,
 } from './installation-execution.ts';
+import { withWebConversationBinding } from './web-conversation-binding.ts';
 import { withAgentAppExecution } from './agent-apps/index.ts';
 import { recordSlackInstallationUnavailable } from './installation-observability.ts';
 import {
@@ -412,7 +415,7 @@ interface NodeTurnRelayDrainOptions {
   work?: WorkStore;
   client?: WebClient;
   /** Focused seam for proving identity isolation and rotation. */
-  resolveInstallation?: SlackInstallationExecutionResolver;
+  resolveInstallation?: SlackInstallationContextResolver;
   verifyInstallationAccess?: SlackInstallationAccessVerifier;
   executeTurn?: LedgerSlackTurnExecutor;
   productTelemetry?: ProductTelemetryCapture;
@@ -440,7 +443,10 @@ function createNodeTurnRelayContext(options: NodeTurnRelayDrainOptions) {
   const resolveInstallation = options.resolveInstallation ??
     withAgentAppExecution((workspaceId: string) => resolveSlackInstallationExecutionContext(workspaceId, env), env);
   const verifyInstallationAccess = options.verifyInstallationAccess ?? verifySlackInstallationTurnAccess;
-  const installationFor = cacheSlackInstallationExecutionContexts(resolveInstallation);
+  const installationFor = withWebConversationBinding(
+    cacheSlackInstallationExecutionContexts(resolveInstallation),
+    () => getWebChatStore(env),
+  );
   return {
     env,
     state,
@@ -537,7 +543,9 @@ function createNodeThreadDrain(
       let installationContext: SlackInstallationExecutionContext | undefined;
       if (shouldResolveIdentity) {
         try {
-          installationContext = await installationFor(effectiveTurnSlackInstallationId(job.turn), ownBotRun(job));
+          installationContext = await installationFor(
+            effectiveTurnSlackInstallationId(job.turn), ownBotRun(job), job.turn.channelId,
+          );
           await verifyInstallationAccess(installationContext, job.turn);
         } catch (error) {
           const unavailable = normalizeSlackInstallationExecutionError(
@@ -912,8 +920,8 @@ async function drainNodeWakePassOnce(options: NodeTurnRelayDrainOptions): Promis
     options.webConversationLevel,
   );
   // A run stored with its Agent app's own bot is edited by that bot; every other run by the installation's.
-  const runClient = async (workspaceId: string, turnJobId: string) =>
-    (await installationFor(workspaceId, await state.ownBotRun?.(turnJobId))).client;
+  const runClient = async (workspaceId: string, turnJobId: string, channelId: string) =>
+    (await installationFor(workspaceId, await state.ownBotRun?.(turnJobId), channelId)).client;
   await drainPresentationRepairs(
     state,
     options.client,
@@ -996,7 +1004,7 @@ async function drainPresentationRepairs(
   state: SlackStateStore,
   client: WebClient | undefined,
   env: PlatformEnv | undefined,
-  runClient?: (workspaceId: string, turnJobId: string) => Promise<WebClient>,
+  runClient?: (workspaceId: string, turnJobId: string, channelId: string) => Promise<WebClient>,
   webConversationLevel?: number,
 ): Promise<void> {
   const presentationState = slackPresentationStatePort(state, env);
@@ -1007,9 +1015,9 @@ async function drainPresentationRepairs(
     presentations,
     state: presentationState,
     webConversationLevel,
-    resolveClient: async (workspaceId, turnJobId) => {
+    resolveClient: async (workspaceId, turnJobId, _owner, channelId) => {
       if (client) return client;
-      if (runClient) return runClient(workspaceId, turnJobId);
+      if (runClient) return runClient(workspaceId, turnJobId, channelId);
       return getClient(env);
     },
     onFailure: (_presentation, error) => {
@@ -1041,7 +1049,7 @@ async function drainSlackInteractionCleanups(
     try {
       const installationContext = client || !resolveInstallation
         ? undefined
-        : await resolveInstallation(effectiveTurnSlackInstallationId(job.turn), ownBotRun(job));
+        : await resolveInstallation(effectiveTurnSlackInstallationId(job.turn), ownBotRun(job), job.turn.channelId);
       if (installationContext) await verifyInstallationAccess(installationContext, job.turn);
       const slack = client ?? installationContext?.client ?? await getClient(env);
       await repairSlackInteractionProgress(

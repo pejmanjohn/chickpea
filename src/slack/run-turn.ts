@@ -692,6 +692,7 @@ async function runTurnAttempt(
       ? undefined
       : await resolveSlackInstallationExecutionContext(turnWorkspaceId, platformEnv, {
           ...(options.settingsStore ? { settings: options.settingsStore } : {}),
+          conversation: turn.channelId,
         })
   );
   if (installationContext && installationContext.workspaceId !== turnWorkspaceId) {

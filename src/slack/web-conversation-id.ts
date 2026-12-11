@@ -21,6 +21,17 @@ export function isWebConversationId(value: unknown): value is string {
   return typeof value === 'string' && value.length === 21 && WEB_CONVERSATION_ID.test(value);
 }
 
+/** A fresh id for one generation of a web conversation: 80 random bits. */
+export function mintWebConversationId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return `Dweb_${Array.from(bytes, (byte) => 'abcdefghijklmnopqrstuvwxyz234567'[byte & 31]).join('')}`;
+}
+
+/** The web conversation ids `value` holds, such as the one a web trigger or view id starts with. */
+export function webConversationIdsIn(value: string): string[] {
+  return value.match(new RegExp(WEB_CONVERSATION_ID, 'g')) ?? [];
+}
+
 /**
  * Reads every key and value as the gateway encodes them (own enumerable
  * properties) and as the SDK's `JSON.stringify` does (`toJSON` results, boxed

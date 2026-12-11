@@ -7,7 +7,7 @@ import {
   type EffectiveSlackConfig,
   withPlainHandleIdentity,
 } from '../config/effective-config.ts';
-import type { PlatformEnv } from '../config/state-backend.ts';
+import { getWebChatStore, type PlatformEnv } from '../config/state-backend.ts';
 import {
   isTransientSlackApiError,
   resolveSlackCredentials,
@@ -27,6 +27,7 @@ import {
   classifySlackUserForAdmission,
   slackWebClientUserFacts,
 } from '../slack/user-classification.ts';
+import { withWebConversationBinding } from '../slack/web-conversation-binding.ts';
 import { createSlackWebClient } from '../slack/web-client.ts';
 import { slackPendingExternalShare } from '../slack/transport/shared.ts';
 import { resolvePrivateAgentAccess } from '../slack/agent-access.ts';
@@ -184,10 +185,13 @@ export async function resolveRoutineRuntimeAccess(
   const useInstallationGate = Boolean(dependencies.installationExecution) ||
     (!dependencies.credentials && !dependencies.authTest);
   const resolveInstallation = dependencies.installationExecution ??
-    withAgentAppExecution((workspaceId) => resolveSlackInstallationExecutionContext(workspaceId, env), env);
+    withWebConversationBinding(
+      withAgentAppExecution((workspaceId) => resolveSlackInstallationExecutionContext(workspaceId, env), env),
+      () => getWebChatStore(env),
+    );
   if (useInstallationGate) {
     try {
-      const installation = await resolveInstallation(routine.workspaceId);
+      const installation = await resolveInstallation(routine.workspaceId, undefined, routine.channelId);
       if (installation.workspaceId !== routine.workspaceId) throw new Error('workspace mismatch');
       botToken = installation.botToken;
       botUserId = installation.botUserId;
@@ -224,7 +228,7 @@ export async function resolveRoutineRuntimeAccess(
   const ownBot = (agentId: string, appBotUserId: string) => resolveInstallation(routine.workspaceId, {
     agentId,
     speaker: { kind: 'own_bot', botUserId: appBotUserId },
-  });
+  }, routine.channelId);
   // A removed app's record still names its app, so its bot's earlier posts stay the Agent's own.
   const appLifecycle = appRecordOf(presence);
   const appRecord = appLifecycle && 'app' in appLifecycle ? appLifecycle.app : undefined;

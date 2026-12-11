@@ -5,8 +5,10 @@ import {
   getSettingsStore,
   getSlackCredentialResolutionDependencies,
   getSlackStateStore,
+  getWebChatStore,
   type PlatformEnv,
 } from '../../config/state-backend.ts';
+import { withWebConversationBinding } from '../web-conversation-binding.ts';
 import { storedRunSpeaker, withAgentAppExecution } from '../agent-apps/index.ts';
 import { resolveSlackInstallationExecutionContext } from '../installation-execution.ts';
 import { createSlackReadGate } from '../read-budget.ts';
@@ -36,10 +38,10 @@ export async function redrawCardSetAsAgent(
   });
   const speaker = await storedRunSpeaker(env, surface.turnJobId) ??
     (principal.runKey === surface.turnJobId ? undefined : await runSpeaker(env, principal));
-  const bot = await withAgentAppExecution(installation, env, { rejectRateLimitedCalls: true })(
-    surface.workspaceId,
-    { agentId: principal.agentId, ...(speaker ? { speaker } : {}) },
-  );
+  const bot = await withWebConversationBinding(
+    withAgentAppExecution(installation, env, { rejectRateLimitedCalls: true }),
+    () => getWebChatStore(env),
+  )(surface.workspaceId, { agentId: principal.agentId, ...(speaker ? { speaker } : {}) }, surface.channelId);
   const state = getSlackStateStore(env);
   return redrawCardSet({
     state,

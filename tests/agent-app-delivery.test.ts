@@ -66,6 +66,9 @@ import { invalidateStoredSlackPublicUrl } from '../src/slack/credentials.ts';
 import { canonicalSlackMarkdownText } from '../src/slack/message-format.ts';
 import { createSlackAttachmentAnalysis, formatSlackAttachmentSignal } from '../src/slack/attachment-context.ts';
 import { runAttachmentClient, runSlackClient } from '../src/slack/agent-apps/files.ts';
+import { admissionSpeaker, hostPostSpeaker } from '../src/slack/agent-apps/place.ts';
+import { AttachmentReadError } from '../src/slack/attachment-client.ts';
+import { mintWebConversationId } from '../src/slack/web-conversation-id.ts';
 import { createArtifactReceiptAccumulator, type SlackArtifactReceipts } from '../src/slack/artifact-receipts.ts';
 import { stageArtifactWithReceipt } from '../src/slack/artifact-staging.ts';
 import { createSlackFileTransport } from '../src/slack/file-transport.ts';
@@ -2698,6 +2701,37 @@ function dmQuestions(h: Harness, token: string, from = 0): string[] {
     .map((call) => `${call.method} ${call.body.get('channel') ?? call.body.get('users')}`);
 }
 
+// Mutation proof: asking the app whose DM a web conversation is opens the person's real Slack DM on the app's token.
+test("a turn Chickpea built in a web conversation asks no app whose DM it is; one in a Slack DM still does", async (t) => withHarness(t, async (h) => {
+  const env = withHostedSlackApp(h.base, MAIN_APP);
+  const presence = (await h.stores.config.getAgent('agent_support')).slackPresence;
+  const built = (channelId: string) => {
+    const turn: NormalizedSlackTurn = {
+      workspaceId: TEAM, channelId, channelType: 'im', eventId: `Ev${channelId}`, text: 'carry on', userId: 'U1',
+      messageTs: '1900004400.000100', threadTs: '1900004400.000100', source: 'dm_message', contextMode: 'thread',
+    };
+    return admissionSpeaker({ turn, agentId: 'agent_support', presence, hearing: { botUserId: 'UBOT', agentApp: false, byHost: true }, env })
+      .then((speaker) => ({ speaker, dmBotUserId: turn.dmBotUserId }));
+  };
+  const before = h.calls.length;
+  assert.deepEqual(await built(mintWebConversationId()), { speaker: { kind: 'chickpea_as_agent' }, dmBotUserId: undefined });
+  assert.deepEqual(h.calls.slice(before).map(({ method }) => method), [], 'nothing leaves for Slack');
+  assert.deepEqual(await built('D1'), { speaker: SUPPORT_BOT, dmBotUserId: AGENT_BOT_USER });
+  assert.deepEqual(dmQuestions(h, AGENT_BOT, before), ['conversations.open U1']);
+}));
+
+// Mutation proof: a host post into a web conversation asking the app whose DM it is, on the app's token.
+test("a host post into a web conversation asks no app whose DM it is; one into a Slack DM still does", async (t) => withHarness(t, async (h) => {
+  const env = withHostedSlackApp(h.base, MAIN_APP);
+  const presence = (await h.stores.config.getAgent('agent_support')).slackPresence;
+  const post = (channelId: string) => hostPostSpeaker({ env, agentId: 'agent_support', presence, channelId, userId: 'U1' });
+  const before = h.calls.length;
+  assert.deepEqual(await post(mintWebConversationId()), await post(mintWebConversationId()));
+  assert.deepEqual(h.calls.slice(before).map(({ method }) => method), [], 'nothing leaves for Slack');
+  await post('D1');
+  assert.deepEqual(dmQuestions(h, AGENT_BOT, before), ['conversations.open U1']);
+}));
+
 test("a setup's wake in the app Agent's own DM is that app's DM, and its reply posts as the app's bot", async (t) => withHarness(t, async (h) => {
   const env = withHostedSlackApp(h.base, MAIN_APP);
   assert.equal((await h.deliver('events', dmEvent())).status, 200);
@@ -4955,7 +4989,7 @@ async function filesGiven(h: Harness, job: PendingTurnJob): Promise<{ status: st
   const seen: string[] = [];
   const result = await createSlackAttachmentAnalysis({
     intake: { kind: 'ready', request: job.turn.text, count: fileIds.length, fileIds },
-    gateway: runAttachmentClient(env, { agentId: job.assignment.agentId, conversation: { workspaceId: TEAM } as RuntimePlanV2['conversation'] }, turnSpeakerSource(job.id)),
+    gateway: runAttachmentClient(env, { agentId: job.assignment.agentId, conversation: { workspaceId: TEAM, channelId: job.turn.channelId } as RuntimePlanV2['conversation'] }, turnSpeakerSource(job.id)),
     normalize: async (input) => {
       const normalized = await (await import('../src/slack/attachment-normalization.ts')).normalizeSlackAttachments(input);
       seen.push(...normalized.attachments.map((attachment) => JSON.stringify(attachment).includes('Boxes: 7') ? attachment.filename : 'unread'));
@@ -5095,9 +5129,32 @@ test("a chart an Agent makes in its own app's DM is its own bot's, is in the per
   assert.equal((await h.deliver('events', appDm(next, { text: 'make the bars blue' }), { settle: true })).status, 200);
   const [follow] = await turnsOn(h, next);
   assert.ok(follow);
-  const read = await runAttachmentClient(withHostedSlackApp(h.base, MAIN_APP), { agentId: 'agent_support', conversation: { workspaceId: TEAM } }, turnSpeakerSource(follow.id))
+  const read = await runAttachmentClient(withHostedSlackApp(h.base, MAIN_APP), { agentId: 'agent_support', conversation: { workspaceId: TEAM, channelId: 'D1' } }, turnSpeakerSource(follow.id))
     .readAttachment(fileId, 1_000_000);
   assert.equal(new TextDecoder().decode(read.bytes), CHART, 'the next run reads the chart back to change it');
+}));
+
+// Mutation proof: a web run that names a Slack file id reads it with the Agent app's token, or the installation's.
+test("a run in a web conversation reads no Slack file, as either bot; one in the app's DM still reads its own", async (t) => withHarness(t, async (h) => {
+  const ts = `${Math.floor(Date.now() / 1_000)}.000975`;
+  const file = boxesFile('F0WEBBOXES');
+  h.hold('D1', { user: 'U1', text: 'count these', ts, files: [file] });
+  assert.equal((await h.deliver('events', appDm(ts, { subtype: 'file_share', text: 'count these', files: [file] }), { settle: true, forged: true })).status, 200);
+  const [job] = await turnsOn(h, ts);
+  assert.ok(job);
+  assert.deepEqual(job.turn.speaker, SUPPORT_BOT);
+  const env = withHostedSlackApp(h.base, MAIN_APP);
+  const read = (channelId: string, run = true) => runAttachmentClient(
+    env, { agentId: 'agent_support', conversation: { workspaceId: TEAM, channelId } }, run ? turnSpeakerSource(job.id) : undefined,
+  ).readAttachment(file.id, 1_000_000);
+  const before = h.calls.length;
+  const refused = (error: unknown) => error instanceof AttachmentReadError && error.code === 'file_not_found';
+  await assert.rejects(read(mintWebConversationId()), refused);
+  await assert.rejects(read(mintWebConversationId(), false), refused);
+  assert.deepEqual(h.calls.slice(before).map(({ method }) => method), [], 'nothing leaves for Slack');
+  assert.equal(new TextDecoder().decode((await read('D1')).bytes), BOXES);
+  assert.deepEqual(h.calls.slice(before).filter(({ method }) => method.startsWith('files.')).map(({ method, token }) => [method, token]),
+    [['files.info', AGENT_BOT], ['files.download', AGENT_BOT]]);
 }));
 
 test("a chart an Agent makes where Chickpea's bot speaks for it is uploaded and shared by Chickpea's bot, as before", async (t) => withHarness(t, async (h) => {

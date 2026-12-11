@@ -55,6 +55,7 @@ import {
   verifySlackInstallationTurnAccess,
   type SlackInstallationExecutionResolver,
 } from './slack/installation-execution.ts';
+import { withWebConversationBinding } from './slack/web-conversation-binding.ts';
 import { SANDBOX_PACKAGE_REGISTRY_HOSTS } from './config/sandbox-settings.ts';
 import type {
   CredentialSettingsPatch,
@@ -309,6 +310,7 @@ import {
   localGatewayAppStores,
   localSettingsPort,
   localTurnEnqueue,
+  localWebChatStore,
   type TagStateStores,
 } from './state/tag-state-stores.ts';
 import type {
@@ -345,6 +347,8 @@ import {
   type RoutineRpcResponse,
 } from './routines/types.ts';
 import type { RoutineDayPostRpcRequest, RoutineDayPostRpcResponse } from './routines/day-post-types.ts';
+import type { RecipeRoutineRpcRequest, RecipeRoutineRpcResponse } from './routines/recipe-types.ts';
+import type { ConfigRecipeRpcRequest, ConfigRecipeRpcResponse } from './config/agent-recipe-store.ts';
 import type { RoutineRecoveryRpcRequest, RoutineRecoveryRpcResponse } from './routines/recovery-types.ts';
 import {
   createRoutineScheduledHandler,
@@ -443,6 +447,7 @@ import {
 import { resolveRunBodyRetentionDays } from './work/retention.ts';
 import { BoardError } from './board/errors.ts';
 import type { BoardExecuteRequest, BoardExecuteResponse } from './board/types.ts';
+import type { WebChatRequest, WebChatResponse } from './web-chat/types.ts';
 import { runRoutineHeartbeat as runSharedRoutineHeartbeat } from './routines/heartbeat.ts';
 
 // The generated default captures model and tool content. Register the native
@@ -2273,6 +2278,17 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return this.call((stores) => executeDayPostRequest(stores.routines, request));
   }
 
+  /** Agent recipes, loaded on first use as routinesDayPost is. */
+  async configRecipe(request: ConfigRecipeRpcRequest): Promise<StateRpcResult<ConfigRecipeRpcResponse>> {
+    const { executeConfigRecipeRequest } = await import('./config/agent-recipe-store.ts');
+    return this.call((stores) => executeConfigRecipeRequest(stores.config, request));
+  }
+
+  async routinesRecipe(request: RecipeRoutineRpcRequest): Promise<StateRpcResult<RecipeRoutineRpcResponse>> {
+    const { executeRecipeRoutineRequest } = await import('./routines/recipe-store.ts');
+    return this.call((stores) => executeRecipeRoutineRequest(stores.routines, request));
+  }
+
   /** Loaded on first use, as routinesDayPost is. */
   async routinesRecovery(
     request: RoutineRecoveryRpcRequest,
@@ -2309,6 +2325,13 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     // A write that armed a Slack post wakes the alarm that delivers it, wherever the write came from.
     if (result.ok && BOARD_OUTBOX_WRITERS.has(request.kind)) await this.armBoardDrain(board);
     return result;
+  }
+
+  async webChatExecute(request: WebChatRequest): Promise<StateRpcResult<WebChatResponse>> {
+    const loader = this.call((stores) => stores.webChat);
+    if (!loader.ok) return loader;
+    const webChat = await loader.value();
+    return this.call(() => webChat.execute(request));
   }
 
   async runtimeDrainStatus(): Promise<StateRpcResult<RuntimeDrainStatus>> {
@@ -2612,7 +2635,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     if (noted.value) {
       const woken = this.wakeRunnerAtReceipt({ kind: 'event.deliver', envelope: { workspaceId, eventId, eventTime, event } });
       if (woken) {
-        const verifying = noted.value(workspaceId).then(() => undefined, () => undefined);
+        const verifying = noted.value(workspaceId, undefined, null).then(() => undefined, () => undefined);
         // The runtime has waitUntil on DurableObjectState; the module declaration omits it.
         const state = this.ctx as DurableObjectState & { waitUntil?(promise: Promise<unknown>): void };
         if (typeof state.waitUntil === 'function') state.waitUntil(verifying);
@@ -2681,7 +2704,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     let result: StateRpcResult<SlackDirectDeliveryResult>;
     try {
       if (this.wakeRunnerAtReceipt({ kind: 'event.deliver', envelope: { workspaceId, eventId, eventTime, event } })) {
-        void resolveIdentity(workspaceId).catch(() => undefined);
+        void resolveIdentity(workspaceId, undefined, null).catch(() => undefined);
       }
       result = await calls.run(async () => {
         const local = localGatewayAppStores(stores);
@@ -2702,7 +2725,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
           throw error;
         }
         const botUserId = credentials.botUserId ?? installation.botUserId ??
-          (await resolveIdentity(workspaceId).catch(() => undefined))?.botUserId;
+          (await resolveIdentity(workspaceId, undefined, null).catch(() => undefined))?.botUserId;
         const admitted = new Set<string>();
         const slackState = this.admittingSlackState(local.slackState, (job) => {
           admitted.add(job.id);
@@ -3432,7 +3455,9 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
         presentation,
         agentId: job.assignment.agent.id,
         state: localSlackPresentationState(stores, this.env as PlatformEnv),
-        client: async () => (await resolveInstallation(effectiveTurnSlackInstallationId(job.turn), turnJobRunSpeaker(job))).client,
+        client: async () => (await resolveInstallation(
+          effectiveTurnSlackInstallationId(job.turn), turnJobRunSpeaker(job), job.turn.channelId,
+        )).client,
         commit: (shown) =>
           stores.presentations.get(shown.runId)?.projectionVersion === presentation.projectionVersion &&
           stores.presentations.putSnapshot(shown),
@@ -3575,7 +3600,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   }
 
   private createAlarmIdentityResolver(stores: TagStateStores): SlackInstallationExecutionResolver {
-    return withAgentAppExecution(cacheSlackInstallationExecutionContexts(
+    return withWebConversationBinding(withAgentAppExecution(cacheSlackInstallationExecutionContexts(
       (workspaceId) => resolveSlackInstallationExecutionContext(
           workspaceId,
           this.env as PlatformEnv,
@@ -3601,7 +3626,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
             },
           },
         ),
-    ), this.env as PlatformEnv);
+    ), this.env as PlatformEnv), () => localWebChatStore(stores));
   }
 
   /**
@@ -3888,7 +3913,9 @@ async function drainSlackInteractionCleanups(
     if (support === 'abandoned') stores.turnJobs.recordSlackInteractionProgress(job.id, closedInteractionCleanup(progress));
     if (support !== 'supported') continue;
     try {
-      const installationContext = await resolveInstallation(effectiveTurnSlackInstallationId(job.turn), turnJobRunSpeaker(job));
+      const installationContext = await resolveInstallation(
+        effectiveTurnSlackInstallationId(job.turn), turnJobRunSpeaker(job), job.turn.channelId,
+      );
       await verifySlackInstallationTurnAccess(installationContext, job.turn);
       await repairSlackInteractionProgress(
         job.turn,
@@ -3918,8 +3945,8 @@ async function drainTerminalPresentationRepairs(
   return drainSlackPresentationRepairs({
     presentations,
     state: localSlackPresentationState(stores, env),
-    resolveClient: async (workspaceId, turnJobId) =>
-      (await resolveInstallation(workspaceId, stores.turnJobs.ownBotRun(turnJobId))).client,
+    resolveClient: async (workspaceId, turnJobId, _owner, channelId) =>
+      (await resolveInstallation(workspaceId, stores.turnJobs.ownBotRun(turnJobId), channelId)).client,
     onFailure: (_presentation, error) => {
       console.warn('[chickpea] Slack presentation repair failed:', sanitizeError(error));
     },
@@ -3977,8 +4004,8 @@ async function drainCloudflareManagementReceipts(
       transitionRunPresentation: (input: SlackPresentationTransitionInput) =>
         (runnerCopy(input.runId) ?? local).transitionRunPresentation!(input),
     } satisfies SlackPresentationStatePort,
-    resolveClient: async (workspaceId: string, turnJobId: string) =>
-      (await resolveInstallation(workspaceId, stores.turnJobs.ownBotRun(turnJobId))).client,
+    resolveClient: async (workspaceId: string, turnJobId: string, channelId: string) =>
+      (await resolveInstallation(workspaceId, stores.turnJobs.ownBotRun(turnJobId), channelId)).client,
   };
   const work = stores.work as unknown as WorkStore;
   const appStores = localGatewayAppStores(stores);

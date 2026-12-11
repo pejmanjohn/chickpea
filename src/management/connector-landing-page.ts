@@ -1,6 +1,8 @@
 import { CONNECTOR_PAGE_FONTS, fontFaceCss } from '../assets/fonts.ts';
+import { safeSetupDestination } from '../auth/setup-handoff.ts';
 import { escapeHtml } from '../security/html-escape.ts';
 import { CHICKPEA_FAVICON_HTML, CHICKPEA_WORDMARK_CSS, CHICKPEA_WORDMARK_HTML } from '../brand/chickpea-mark.ts';
+import { AGENT_ID_PATTERN } from '../config/agent-id.ts';
 import { CONNECTOR_LOGOS } from '../config/connector-logos.ts';
 import { mcpPresetKeyOptional, resolveConnectorCatalogPreset } from '../config/presets.ts';
 import type { CustomAgentConfig } from '../config/types.ts';
@@ -397,6 +399,7 @@ export function renderManagedConnectionSuccessPage(input: ConnectorLandingPageIn
     : undefined;
   const ownerKind = receipt?.ownerKind ?? input.setup.target.ownerKind;
   const scope = ownerKind === 'team' ? 'team' : 'personal';
+  const back = adminAgentReturnPath(input.setup, input.agent);
   return pageShell({
     title: `${connector} connected`,
     surface: 'connector-success',
@@ -411,10 +414,28 @@ export function renderManagedConnectionSuccessPage(input: ConnectorLandingPageIn
             <p class="small-copy">${input.returnTo
               ? `You can close this tab and go back to ${escapeHtml(input.returnTo.app ?? 'your app')}.`
               : 'You can close this tab now.'}</p>
+            ${back ? `<p class="departure-action"><a class="primary-button" href="${escapeHtml(back)}">Back to ${escapeHtml(input.agent.name)}</a></p>` : ''}
           </div>
         </section>
       </main>`,
   });
+}
+
+/**
+ * The way back to the Agent's page from a setup that began in Admin. The
+ * address comes from the setup record's own Agent, never from the request.
+ * It must be a well-formed Agent ID, and the setup sanitizer must answer with
+ * exactly this path: it answers `/admin` for a path it rejects, so any other
+ * answer means no link.
+ */
+export function adminAgentReturnPath(
+  setup: Pick<ManagementSetupRecord, 'origin' | 'target'>,
+  agent: Pick<CustomAgentConfig, 'id'>,
+): string | undefined {
+  const agentId = setup.target.agentId;
+  if (setup.origin.kind !== 'admin' || !agentId || agentId !== agent.id || !AGENT_ID_PATTERN.test(agentId)) return undefined;
+  const path = `/admin/agents/${encodeURIComponent(agentId)}`;
+  return safeSetupDestination(path) === path ? path : undefined;
 }
 
 /** Where Cancel on an app's one-connection link ends: nothing was connected, and the person goes back to the app. */
@@ -1067,7 +1088,8 @@ textarea.text-input { max-width: none; resize: vertical; }
 .waiting-action { margin-top: 24px; }
 .waiting-action button { font: inherit; font-weight: 850; }
 .success-shell .lead,
-.success-shell .small-copy { margin-left: 68px; text-align: left; }
+.success-shell .small-copy,
+.success-shell .departure-action { margin-left: 68px; text-align: left; }
 .success-shell .success-summary { font-weight: 400; }
 .waiting-shell .flow-content > h1,
 .unavailable-shell .flow-content > h1 { font-size: clamp(2rem, 5vw, 3rem); margin-bottom: 0; }
@@ -1149,7 +1171,8 @@ textarea.text-input { max-width: none; resize: vertical; }
   .success-line h1 { font-size: 1.8rem; }
   .success-check { height: 40px; width: 40px; }
   .success-shell .lead,
-  .success-shell .small-copy { margin-left: 62px; text-align: left; }
+  .success-shell .small-copy,
+  .success-shell .departure-action { margin-left: 62px; text-align: left; }
 }
 @media (prefers-reduced-motion: reduce) {
   .setup-spinner { animation: none; }

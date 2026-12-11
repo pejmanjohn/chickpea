@@ -1,0 +1,1455 @@
+<!doctype html>
+<!-- Written by tests/web-chat-slack-render.test.ts with UPDATE_WEB_CHAT_GOLDEN=1. Open in a browser to review. -->
+<meta charset="utf-8">
+<title>Web chat renderer fixtures</title>
+<link rel="stylesheet" href="../../../assets/admin-ui/slack-render.css">
+<section data-fixture="person-message">
+<h2>person-message</h2>
+<div class="sk-msg sk-msg-person" data-sk-drawn="4n.1fp7bgg">
+<span class="sk-sr">Sam Rivera</span>
+<div class="sk-bubble">
+<div class="sk-text">Which deals over $50k haven&#39;t had a touch, &amp; <strong>why</strong>?</div>
+</div>
+</div>
+</section>
+<section data-fixture="streamed-reply">
+<h2>streamed-reply</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="1tx.1buhx5t">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<ul class="sk-tasks">
+<li class="sk-task sk-task-complete">
+<span class="sk-task-icon" aria-hidden="true">
+</span>
+<div class="sk-task-main">
+<span class="sk-task-title">Check HubSpot</span> <span class="sk-sr">Done</span>
+</div>
+</li>
+<li class="sk-task sk-task-complete">
+<span class="sk-task-icon" aria-hidden="true">
+</span>
+<div class="sk-task-main">
+<span class="sk-task-title">Write the summary</span> <span class="sk-sr">Done</span>
+</div>
+</li>
+</ul>
+<div class="sk-markdown">
+<p class="sk-p">Four open deals over $50k have had <strong>no touch</strong> in two weeks.</p>
+</div>
+<div class="sk-table-wrap">
+<table class="sk-table">
+<caption>Stale deals over $50k</caption>
+<thead>
+<tr>
+<th class="sk-al-left" scope="col">Deal</th>
+<th class="sk-al-right" scope="col">Amount</th>
+<th class="sk-al-left" scope="col">Owner</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th class="sk-al-left" scope="row">Copperleaf &lt;Energy&gt;</th>
+<td class="sk-al-right">120000</td>
+<td class="sk-al-left">Priya Shah</td>
+</tr>
+<tr>
+<th class="sk-al-left" scope="row">Northwind Logistics</th>
+<td class="sk-al-right">84000</td>
+<td class="sk-al-left">Dana Ruiz</td>
+</tr>
+<tr>
+<th class="sk-al-left" scope="row">Halcyon &amp; Health</th>
+<td class="sk-al-right">62500</td>
+<td class="sk-al-left">Marcus Lee</td>
+</tr>
+<tr>
+<th class="sk-al-left" scope="row">Brightline Foods</th>
+<td class="sk-al-right">55000</td>
+<td class="sk-al-left">Dana Ruiz</td>
+</tr>
+<tr>
+<th class="sk-al-left" scope="row">Kestrel Labs</th>
+<td class="sk-al-right">54000</td>
+<td class="sk-al-left">Priya Shah</td>
+</tr>
+<tr>
+<th class="sk-al-left" scope="row">Larkspur Freight</th>
+<td class="sk-al-right">52500</td>
+<td class="sk-al-left">Marcus Lee</td>
+</tr>
+<tr>
+<th class="sk-al-left" scope="row">Meridian Paper</th>
+<td class="sk-al-right">51000</td>
+<td class="sk-al-left">Dana Ruiz</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">Pipeline | gpt-5.5 | <a class="sk-link" href="https://chickpea.example/admin/agents/agent_pipeline" target="_blank" rel="noopener noreferrer">Configure</a>
+</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="streaming-partial">
+<h2>streaming-partial</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="to.1d5n7fp">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body sk-streaming">
+<ul class="sk-tasks">
+<li class="sk-task sk-task-complete">
+<span class="sk-task-icon" aria-hidden="true">
+</span>
+<div class="sk-task-main">
+<span class="sk-task-title">Check HubSpot</span> <span class="sk-sr">Done</span>
+<div class="sk-task-details">
+<p class="sk-p">Read 4 deals.</p>
+</div>
+</div>
+</li>
+<li class="sk-task sk-task-error">
+<span class="sk-task-icon" aria-hidden="true">
+</span>
+<div class="sk-task-main">
+<span class="sk-task-title">Write the summary</span> <span class="sk-sr">Failed</span>
+<div class="sk-task-details">
+<p class="sk-p">HubSpot timed out.</p>
+</div>
+</div>
+</li>
+</ul>
+<div class="sk-markdown">
+<p class="sk-p">Looking at <strong>four</strong> deals</p>
+<pre class="sk-pre">
+<code>select 1</code>
+</pre>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="markdown-reply">
+<h2>markdown-reply</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="1pc.1y4qqhx">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-markdown">
+<h3 class="sk-h">Stale deals</h3>
+<p class="sk-p">Four open deals <strong>over $50k</strong> have had <em>no touch</em> since Nov 26, <s>five</s> per <code class="sk-code">hubspot.deals</code>.</p>
+<p class="sk-p">Owner: <span class="sk-mention">@Dana Ruiz</span>, with <span class="sk-mention">@someone</span> in <span class="sk-mention">#deal-desk</span> and <span class="sk-mention">#private-channel</span>.<br>Ask @⁠here? No, ask <span class="sk-mention">@sprout</span>. See <a class="sk-link" href="https://example.com/report?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">the report</a> or <a class="sk-link" href="https://example.com/raw" target="_blank" rel="noopener noreferrer">https://example.com/raw</a>.</p>
+<ul class="sk-list">
+<li>Copperleaf Energy<ul class="sk-list">
+<li>$120,000</li>
+</ul>
+</li>
+<li class="sk-task-item">
+<input type="checkbox" class="sk-task-box" disabled checked> Northwind Logistics</li>
+</ul>
+<ol class="sk-list">
+<li>Nudge Dana</li>
+<li>Close the loop</li>
+</ol>
+<blockquote class="sk-quote">
+<p class="sk-p">Brightline has been quiet longest.</p>
+</blockquote>
+<div class="sk-table-wrap">
+<table class="sk-table">
+<thead>
+<tr>
+<th class="sk-al-left">Deal</th>
+<th class="sk-al-right">Amount</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="sk-al-left">Halcyon Health</td>
+<td class="sk-al-right">$62,500</td>
+</tr>
+</tbody>
+</table>
+</div>
+<pre class="sk-pre">
+<code>select * from deals where amount &gt; 50000 and note = &#39;&lt;b&gt;&amp;amp;&lt;/b&gt;&#39;;</code>
+</pre>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">Pipeline | gpt-5.5 | <a class="sk-link" href="https://chickpea.example/admin/agents/agent_pipeline" target="_blank" rel="noopener noreferrer">Configure</a> | Scheduled | Memory updated</span>
+</div>
+</div>
+<div class="sk-reactions">
+<span class="sk-reaction">👀</span>
+<span class="sk-reaction">:merged:</span>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="plain-text-reply">
+<h2>plain-text-reply</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="j2.1aicbsh">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">2 &lt; 3 &amp; *not bold* @Sam Rivera</div>
+</div>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">Pipeline | gpt-5.5 | <a class="sk-link" href="https://chickpea.example/admin/agents/agent_pipeline" target="_blank" rel="noopener noreferrer">Configure</a>
+</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="mrkdwn-text-only">
+<h2>mrkdwn-text-only</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="df.8ln0wm">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-text">Done, <span class="sk-mention">@Sam Rivera</span>. <strong>Posted</strong> to <span class="sk-mention">#deal-desk</span>.</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="file-reply">
+<h2>file-reply</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="19c.tkjrhz">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">Stale deals<br>Four open deals <strong>over $50k</strong> have had <em>no touch</em> since Nov 26, <s>five</s> per <code class="sk-code">hubspot.deals</code>.<br>
+<br>Owner: <span class="sk-mention">@someone</span>, with <span class="sk-mention">@someone</span> in <span class="sk-mention">#deal-desk</span> and <span class="sk-mention">#private-channel</span>.<br>Ask @⁠here? No, ask @⁠sprout. See <a class="sk-link" href="https://example.com/report?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">the report</a> or <a class="sk-link" href="https://example.com/raw" target="_blank" rel="noopener noreferrer">https://example.com/raw</a>.<br>- Copperleaf Energy<br>- $120,000<br>- [x] Northwind Logistics<br>
+<br>1. Nudge Dana<br>2. Close the loop<br>
+<br>Brightline has been quiet longest.<br>
+<br>Deal — Amount<br>Halcyon Health — $62,500<br>
+<pre class="sk-pre">
+<code>sql
+select * from deals where amount &gt; 50000 and note = &#39;&lt;b&gt;&amp;amp;&lt;/b&gt;&#39;;</code>
+</pre>
+</div>
+</div>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">Pipeline | gpt-5.5 | <a class="sk-link" href="https://chickpea.example/admin/agents/agent_pipeline" target="_blank" rel="noopener noreferrer">Configure</a>
+</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="static-table">
+<h2>static-table</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="1an.1wlwr9g">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-markdown">
+<p class="sk-p">Here they are.</p>
+</div>
+<div class="sk-table-wrap">
+<table class="sk-table">
+<thead>
+<tr>
+<th class="sk-al-left" scope="col">Deal</th>
+<th class="sk-al-right sk-nowrap" scope="col">Amount</th>
+<th class="sk-al-center sk-nowrap" scope="col">Last touch</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="sk-al-left">Copperleaf &lt;Energy&gt;</td>
+<td class="sk-al-right sk-nowrap">120000</td>
+<td class="sk-al-center sk-nowrap">Nov 24</td>
+</tr>
+<tr>
+<td class="sk-al-left">Northwind Logistics</td>
+<td class="sk-al-right sk-nowrap">84000</td>
+<td class="sk-al-center sk-nowrap">Nov 19</td>
+</tr>
+<tr>
+<td class="sk-al-left">Halcyon &amp; Health</td>
+<td class="sk-al-right sk-nowrap">62500</td>
+<td class="sk-al-center sk-nowrap">Nov 21</td>
+</tr>
+<tr>
+<td class="sk-al-left">Brightline Foods</td>
+<td class="sk-al-right sk-nowrap">55000</td>
+<td class="sk-al-center sk-nowrap">Nov 14</td>
+</tr>
+<tr>
+<td class="sk-al-left">Kestrel Labs</td>
+<td class="sk-al-right sk-nowrap">54000</td>
+<td class="sk-al-center sk-nowrap">Nov 12</td>
+</tr>
+<tr>
+<td class="sk-al-left">Larkspur Freight</td>
+<td class="sk-al-right sk-nowrap">52500</td>
+<td class="sk-al-center sk-nowrap">Nov 11</td>
+</tr>
+<tr>
+<td class="sk-al-left">Meridian Paper</td>
+<td class="sk-al-right sk-nowrap">51000</td>
+<td class="sk-al-center sk-nowrap">Nov 10</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="proposal">
+<h2>proposal</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="qe.3wlwfy">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-text">
+<strong>Proposed changes</strong>
+<br>
+<strong>New Agent</strong>
+<br>
+<strong>Name</strong>
+<blockquote class="sk-quote">Paid &lt;Marketing&gt;</blockquote>
+<br>
+<strong>Slack Handle</strong>
+<blockquote class="sk-quote">@paid-marketing</blockquote>
+<br>
+<strong>Description</strong>
+<blockquote class="sk-quote">Helps with Google Ads budgets &amp; copy.</blockquote>
+<br>
+<strong>Instructions</strong>
+<blockquote class="sk-quote">Review spend, flag budget risks, and improve ad copy.</blockquote>
+<br>Reply <code class="sk-code">approve</code> to apply these exact changes, or tell me what to adjust.</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="approval-open">
+<h2>approval-open</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="pb.1fka0gf">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>Apply these workspace changes?</strong>
+</div>
+</div>
+</div>
+<div class="sk-actions">
+<button type="button" class="sk-btn sk-btn-primary" data-sk-control="1.elements.0" data-sk-same="31.69ax52">Approve</button>
+<button type="button" class="sk-btn" data-sk-control="1.elements.1" data-sk-same="2i.4lxk5b">Cancel</button>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">Only <span class="sk-mention">@Sam Rivera</span> can approve · or reply <code class="sk-code">approve</code>
+</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="approval-approved">
+<h2>approval-approved</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="l8.30jrzp">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>Approve this step?</strong> click &quot;Confirm &lt;change&gt;&quot; on <code class="sk-code">app.example.com</code>
+</div>
+</div>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">✅ Approved by <span class="sk-mention">@Dana Ruiz</span> (typed reply) · <time class="sk-date" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="agent-choice">
+<h2>agent-choice</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="g8.1k735w0">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-actions">
+<button type="button" class="sk-btn" data-sk-control="0.elements.0" data-sk-same="2k.1hsqxft">Pipeline</button>
+<button type="button" class="sk-btn" data-sk-control="0.elements.1" data-sk-same="2i.28ir0p">Sprout</button>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="question-buttons">
+<h2>question-buttons</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="110.cqzrqf">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>Which deals should I include?</strong>
+</div>
+</div>
+</div>
+<div class="sk-actions">
+<button type="button" class="sk-btn sk-btn-primary" data-sk-control="1.elements.0" data-sk-same="32.o57voa">All four</button>
+<button type="button" class="sk-btn sk-btn-danger" data-sk-control="1.elements.1" data-sk-same="a8.1qx6x6v" data-sk-confirm-title="Are you sure?" data-sk-confirm-text="Delete them. This can&#39;t be undone." data-sk-confirm-ok="Yes, continue" data-sk-confirm-cancel="Go back" data-sk-confirm-style="danger">Delete them</button>
+<button type="button" class="sk-btn" data-sk-control="1.elements.2" data-sk-same="2g.1kmqvea">None</button>
+<button type="button" class="sk-btn" data-sk-control="1.elements.3" data-sk-same="2r.1lb17hi">Something else…</button>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">Only <span class="sk-mention">@Sam Rivera</span> can answer · or reply in this thread</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="question-option-rows">
+<h2>question-option-rows</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="122.1je1woo">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>Which deals should I include?</strong>
+</div>
+</div>
+</div>
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>1. Tier 1</strong>
+<br>Deals &amp; renewals over &lt;$50k&gt;</div>
+</div>
+<div class="sk-accessory">
+<button type="button" class="sk-btn" data-sk-control="1.accessory" data-sk-same="2h.kmkmt2">Choose</button>
+</div>
+</div>
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>2. Tier 2</strong>
+<br>Deals &amp; renewals over &lt;$50k&gt;</div>
+</div>
+<div class="sk-accessory">
+<button type="button" class="sk-btn" data-sk-control="2.accessory" data-sk-same="2h.4boxyj">Choose</button>
+</div>
+</div>
+<div class="sk-actions">
+<button type="button" class="sk-btn" data-sk-control="3.elements.0" data-sk-same="2r.9siojd">Something else…</button>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">Only <span class="sk-mention">@Sam Rivera</span> can answer · or reply in this thread</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="question-select">
+<h2>question-select</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="13a.qd4scf">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>Which deals should I include?</strong>
+</div>
+</div>
+<div class="sk-accessory">
+<select class="sk-select" data-sk-control="0.accessory" data-sk-same="45.pem93p" aria-label="Choose an option">
+<option value="" disabled hidden selected>Choose an option</option>
+<option value="0" data-sk-choice="1c.kzitpg">Tier 1</option>
+<option value="1" data-sk-choice="1c.tu5k3l">Tier 2</option>
+<option value="2" data-sk-choice="1c.18o3l9a">Tier 3</option>
+<option value="3" data-sk-choice="1c.1r9fd1v">Tier 4</option>
+<option value="4" data-sk-choice="1c.wf22gg">Tier 5</option>
+<option value="5" data-sk-choice="1c.ycfnf1">Tier 6</option>
+<option value="6" data-sk-choice="1c.1ce3w4q">Tier 7</option>
+</select>
+</div>
+</div>
+<div class="sk-actions">
+<button type="button" class="sk-btn" data-sk-control="1.elements.0" data-sk-same="2r.wnufxv">Something else…</button>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">Only <span class="sk-mention">@Sam Rivera</span> can answer · or reply in this thread</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="question-checkboxes">
+<h2>question-checkboxes</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="170.1jcnedl">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>Which deals should I include?</strong>
+</div>
+</div>
+</div>
+<div class="sk-actions">
+<fieldset class="sk-checks" data-sk-control="1.elements.0" data-sk-same="2d.10c4f6k">
+<label class="sk-check">
+<input type="checkbox" value="0" data-sk-choice="33.1z82rv">
+<span class="sk-check-text">Tier 1<span class="sk-check-desc">Includes renewals</span>
+</span>
+</label>
+<label class="sk-check">
+<input type="checkbox" value="1" data-sk-choice="33.9o7kck">
+<span class="sk-check-text">Tier 2<span class="sk-check-desc">Includes renewals</span>
+</span>
+</label>
+<label class="sk-check">
+<input type="checkbox" value="2" data-sk-choice="33.scldbl">
+<span class="sk-check-text">Tier 3<span class="sk-check-desc">Includes renewals</span>
+</span>
+</label>
+</fieldset>
+<button type="button" class="sk-btn sk-btn-primary" data-sk-control="1.elements.1" data-sk-same="30.113l1yk">Submit</button>
+<button type="button" class="sk-btn" data-sk-control="1.elements.2" data-sk-same="2r.14hiljd">Something else…</button>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">Only <span class="sk-mention">@Sam Rivera</span> can answer · or reply in this thread</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="question-multi-select">
+<h2>question-multi-select</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="1cq.91uynz">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>Which deals should I include?</strong>
+</div>
+</div>
+</div>
+<div class="sk-actions">
+<select class="sk-select" data-sk-control="1.elements.0" data-sk-same="4a.4bmwwk" aria-label="Choose options" multiple>
+<option value="0" data-sk-choice="1c.kzitpg">Tier 1</option>
+<option value="1" data-sk-choice="1c.tu5k3l">Tier 2</option>
+<option value="2" data-sk-choice="1c.18o3l9a">Tier 3</option>
+<option value="3" data-sk-choice="1c.1r9fd1v">Tier 4</option>
+<option value="4" data-sk-choice="1c.wf22gg">Tier 5</option>
+<option value="5" data-sk-choice="1c.ycfnf1">Tier 6</option>
+<option value="6" data-sk-choice="1c.1ce3w4q">Tier 7</option>
+<option value="7" data-sk-choice="1c.2z17fj">Tier 8</option>
+<option value="8" data-sk-choice="1c.101lxa4">Tier 9</option>
+<option value="9" data-sk-choice="1d.l412ye">Tier 10</option>
+<option value="10" data-sk-choice="1d.o4w9uh">Tier 11</option>
+<option value="11" data-sk-choice="1d.4cpgu4">Tier 12</option>
+</select>
+<button type="button" class="sk-btn sk-btn-primary" data-sk-control="1.elements.1" data-sk-same="30.113l1yk">Submit</button>
+<button type="button" class="sk-btn" data-sk-control="1.elements.2" data-sk-same="2r.14hiljd">Something else…</button>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">Only <span class="sk-mention">@Sam Rivera</span> can answer · or reply in this thread</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="question-person">
+<h2>question-person</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="qz.1i68v1v">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>Which deals should I include?</strong>
+</div>
+</div>
+<div class="sk-accessory">
+<select class="sk-select" data-sk-control="0.accessory" data-sk-same="43.p1d6r0" aria-label="Choose a person">
+<option value="" disabled hidden selected>Choose a person</option>
+<option value="0" data-sk-choice="1g.10gwggz">Sam Rivera</option>
+<option value="1" data-sk-choice="1f.1ivar2j">Dana Ruiz</option>
+</select>
+</div>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">Only <span class="sk-mention">@Sam Rivera</span> can answer · or reply in this thread</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="question-people">
+<h2>question-people</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="s0.16i759h">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>Which deals should I include?</strong>
+</div>
+</div>
+</div>
+<div class="sk-actions">
+<select class="sk-select" data-sk-control="1.elements.0" data-sk-same="48.2d74sl" aria-label="Choose people" multiple>
+<option value="0" data-sk-choice="1g.10gwggz">Sam Rivera</option>
+<option value="1" data-sk-choice="1f.1ivar2j">Dana Ruiz</option>
+</select>
+<button type="button" class="sk-btn sk-btn-primary" data-sk-control="1.elements.1" data-sk-same="30.113l1yk">Submit</button>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">Anyone in this thread can answer · or reply in this thread</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="question-channel">
+<h2>question-channel</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="qy.2ocep0">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>Which deals should I include?</strong>
+</div>
+</div>
+<div class="sk-accessory">
+<select class="sk-select" data-sk-control="0.accessory" data-sk-same="4c.1rnsvie" aria-label="Choose a channel">
+<option value="" disabled hidden selected>Choose a channel</option>
+<option value="0" data-sk-choice="1f.14xflvb">deal-desk</option>
+<option value="1" data-sk-choice="1d.ani7wr">revenue</option>
+</select>
+</div>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">Only <span class="sk-mention">@Sam Rivera</span> can answer · or reply in this thread</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="question-channels">
+<h2>question-channels</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="sq.19mni5y">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>Which deals should I include?</strong>
+</div>
+</div>
+</div>
+<div class="sk-actions">
+<select class="sk-select" data-sk-control="1.elements.0" data-sk-same="4i.1cbswbk" aria-label="Choose channels" multiple>
+<option value="0" data-sk-choice="1f.14xflvb">deal-desk</option>
+<option value="1" data-sk-choice="1d.ani7wr">revenue</option>
+</select>
+<button type="button" class="sk-btn sk-btn-primary" data-sk-control="1.elements.1" data-sk-same="30.113l1yk">Submit</button>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">Only <span class="sk-mention">@Sam Rivera</span> can answer · or reply in this thread</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="question-date">
+<h2>question-date</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="pr.8mdqs4">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>Which deals should I include?</strong>
+</div>
+</div>
+</div>
+<div class="sk-actions">
+<input type="date" class="sk-field" data-sk-control="1.elements.0" data-sk-same="30.1jpqzkc" aria-label="Choose a date" placeholder="Choose a date">
+<button type="button" class="sk-btn sk-btn-primary" data-sk-control="1.elements.1" data-sk-same="30.113l1yk">Submit</button>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">Only <span class="sk-mention">@Sam Rivera</span> can answer · or reply in this thread</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="question-answered-person">
+<h2>question-answered-person</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="l6.8l4p7s">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>Which deals should I include?</strong>
+</div>
+</div>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">✅ <span class="sk-mention">@someone</span>, answered by <span class="sk-mention">@Dana Ruiz</span> for <span class="sk-mention">@Sam Rivera</span> · <time class="sk-date" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="offer-actions">
+<h2>offer-actions</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="gy.x7aklz">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-actions">
+<a class="sk-btn sk-btn-primary" href="https://example.com/report" target="_blank" rel="noopener noreferrer">Open the report</a>
+<button type="button" class="sk-btn" data-sk-control="0.elements.1" data-sk-same="2r.m8rfdv">Draft the nudge</button>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="form-inline">
+<h2>form-inline</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="1c8.moispq">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>Schedule the digest</strong>
+<br>Posts to #deal-desk &amp; nowhere else.</div>
+</div>
+</div>
+<div class="sk-input">
+<div class="sk-label">Title</div>
+<input type="text" class="sk-field" data-sk-control="1.element" data-sk-same="4i.fwzpfi" aria-label="Title" placeholder="Monday digest" maxlength="3000" value="Stale &quot;deals&quot;">
+<div class="sk-hint">Shown in #private-channel</div>
+</div>
+<div class="sk-input">
+<div class="sk-label">Tier <span class="sk-optional">(optional)</span>
+</div>
+<select class="sk-select" data-sk-control="2.element" data-sk-same="2g.6g41kc" aria-label="Tier">
+<option value="" disabled hidden>
+</option>
+<option value="0" data-sk-choice="1a.wra96t">Gold</option>
+<option value="1" data-sk-choice="1c.pqz2ga" selected>Silver</option>
+</select>
+</div>
+<div class="sk-input">
+<div class="sk-label">First run <span class="sk-optional">(optional)</span>
+</div>
+<input type="date" class="sk-field" data-sk-control="3.element" data-sk-same="26.1sgrj4s" aria-label="First run" value="2026-12-14">
+</div>
+<div class="sk-actions">
+<button type="button" class="sk-btn sk-btn-primary" data-sk-control="4.elements.0" data-sk-same="30.10s1qd2">Submit</button>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">Only <span class="sk-mention">@Sam Rivera</span> can fill this in · or reply in this thread</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="form-inline-pickers">
+<h2>form-inline-pickers</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="1dj.10vhdz1">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>Schedule the digest</strong>
+<br>Posts to #deal-desk &amp; nowhere else.</div>
+</div>
+</div>
+<div class="sk-input">
+<div class="sk-label">At <span class="sk-optional">(optional)</span>
+</div>
+<input type="time" class="sk-field" data-sk-control="1.element" data-sk-same="1u.c8e1qo" aria-label="At" value="09:00">
+</div>
+<div class="sk-input">
+<div class="sk-label">Owners <span class="sk-optional">(optional)</span>
+</div>
+<select class="sk-select" data-sk-control="2.element" data-sk-same="2o.4rzkdb" aria-label="Owners" multiple>
+<option value="0" data-sk-choice="1g.10gwggz">Sam Rivera</option>
+<option value="1" data-sk-choice="1f.1ivar2j">Dana Ruiz</option>
+</select>
+</div>
+<div class="sk-input">
+<div class="sk-label">Channel <span class="sk-optional">(optional)</span>
+</div>
+<select class="sk-select" data-sk-control="3.element" data-sk-same="2r.g1x4yb" aria-label="Channel">
+<option value="" disabled hidden selected>
+</option>
+<option value="0" data-sk-choice="1f.14xflvb">deal-desk</option>
+<option value="1" data-sk-choice="1d.ani7wr">revenue</option>
+</select>
+</div>
+<div class="sk-actions">
+<button type="button" class="sk-btn sk-btn-primary" data-sk-control="4.elements.0" data-sk-same="30.10s1qd2">Submit</button>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">Only <span class="sk-mention">@Sam Rivera</span> can fill this in · or reply in this thread</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="form-inline-moments">
+<h2>form-inline-moments</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="1d8.ubjuc1">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>Schedule the digest</strong>
+<br>Posts to #deal-desk &amp; nowhere else.</div>
+</div>
+</div>
+<div class="sk-input">
+<div class="sk-label">When <span class="sk-optional">(optional)</span>
+</div>
+<input type="datetime-local" class="sk-field" data-sk-control="1.element" data-sk-same="1i.1kxftt8" aria-label="When">
+</div>
+<div class="sk-input">
+<div class="sk-label">Tiers <span class="sk-optional">(optional)</span>
+</div>
+<select class="sk-select" data-sk-control="2.element" data-sk-same="2o.1b799kt" aria-label="Tiers" multiple>
+<option value="0" data-sk-choice="1a.wra96t">Gold</option>
+<option value="1" data-sk-choice="1c.pqz2ga">Silver</option>
+</select>
+</div>
+<div class="sk-input">
+<div class="sk-label">Owner <span class="sk-optional">(optional)</span>
+</div>
+<select class="sk-select" data-sk-control="3.element" data-sk-same="2h.npsy7j" aria-label="Owner">
+<option value="" disabled hidden selected>
+</option>
+<option value="0" data-sk-choice="1g.10gwggz">Sam Rivera</option>
+<option value="1" data-sk-choice="1f.1ivar2j">Dana Ruiz</option>
+</select>
+</div>
+<div class="sk-actions">
+<button type="button" class="sk-btn sk-btn-primary" data-sk-control="4.elements.0" data-sk-same="30.10s1qd2">Submit</button>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">Only <span class="sk-mention">@Sam Rivera</span> can fill this in · or reply in this thread</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="form-fill-in">
+<h2>form-fill-in</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="mr.rtff2z">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>Schedule the digest</strong>
+<br>Posts to #deal-desk &amp; nowhere else.</div>
+</div>
+</div>
+<div class="sk-actions">
+<button type="button" class="sk-btn sk-btn-primary" data-sk-control="1.elements.0" data-sk-same="31.1gg92qf">Fill in</button>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">Only <span class="sk-mention">@Sam Rivera</span> can fill this in · or reply in this thread</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="form-modal-fields">
+<h2>form-modal-fields</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="11d.1svnhct">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-input">
+<div class="sk-label">Notes <span class="sk-optional">(optional)</span>
+</div>
+<textarea class="sk-field" data-sk-control="0.element" data-sk-same="48.4rewjd" aria-label="Notes" placeholder="Anything else?" maxlength="3000" rows="3">
+</textarea>
+</div>
+<div class="sk-input">
+<div class="sk-label">How many <span class="sk-optional">(optional)</span>
+</div>
+<input type="number" class="sk-field" data-sk-control="1.element" data-sk-same="2d.22t4fm" aria-label="How many" value="5" step="any">
+</div>
+<div class="sk-input">
+<div class="sk-label">Reply-to <span class="sk-optional">(optional)</span>
+</div>
+<input type="email" class="sk-field" data-sk-control="2.element" data-sk-same="2g.1cy6mwt" aria-label="Reply-to" value="sam@example.com">
+</div>
+<div class="sk-input">
+<div class="sk-label">Dashboard <span class="sk-optional">(optional)</span>
+</div>
+<input type="url" class="sk-field" data-sk-control="3.element" data-sk-same="2o.px1axg" aria-label="Dashboard" value="https://example.com/dash">
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="form-submitted">
+<h2>form-submitted</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="nr.1xcw01o">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>Schedule the digest</strong>
+<br>Posts to #deal-desk &amp; nowhere else.</div>
+</div>
+</div>
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>Title</strong>: &lt;i&gt;Monday&lt;/i&gt; digest</div>
+</div>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">✅ Submitted by <span class="sk-mention">@Sam Rivera</span> · <time class="sk-date" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="card-single">
+<h2>card-single</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="m1.1xs4xrn">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-card">
+<img class="sk-card-image" src="https://files.slack-edge.com/logo.png" alt="Copperleaf Energy">
+<div class="sk-card-title">Copperleaf Energy</div>
+<div class="sk-card-subtitle">$120,000 · Priya Shah</div>
+<div class="sk-card-body">No touch since Nov 24.</div>
+<div class="sk-card-subtext">HubSpot</div>
+<div class="sk-actions">
+<a class="sk-btn" href="https://example.com/deals/1" target="_blank" rel="noopener noreferrer">Open</a>
+</div>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="card-carousel-settled">
+<h2>card-carousel-settled</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="1c2.hkmwi3">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>Renewals this week</strong>
+</div>
+</div>
+</div>
+<div class="sk-carousel">
+<div class="sk-card">
+<img class="sk-card-image" src="https://files.slack-edge.com/logo.png" alt="Copperleaf Energy">
+<div class="sk-card-title">Copperleaf Energy</div>
+<div class="sk-card-subtitle">$120,000 · Priya Shah</div>
+<div class="sk-card-body">No touch since Nov 24.</div>
+<div class="sk-card-subtext">✅ Nudged Priya.</div>
+<div class="sk-actions">
+<a class="sk-btn" href="https://example.com/deals/1" target="_blank" rel="noopener noreferrer">Open</a>
+</div>
+</div>
+<div class="sk-card">
+<div class="sk-card-link">
+<a class="sk-link" href="https://images.example.net/northwind.png" target="_blank" rel="noopener noreferrer">Northwind Logistics</a>
+</div>
+<div class="sk-card-title">Northwind Logistics</div>
+<div class="sk-actions">
+<a class="sk-btn" href="https://example.com/deals/2" target="_blank" rel="noopener noreferrer">Open CRM</a>
+<button type="button" class="sk-btn" data-sk-control="1.elements.1.actions.1" data-sk-same="2s.10xijqb">Snooze</button>
+</div>
+</div>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">✅ <strong>Copperleaf Energy</strong>: Nudged Priya. (<strong>Nudge owner</strong> by <span class="sk-mention">@Sam Rivera</span>) · <time class="sk-date" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="chart-bar">
+<h2>chart-bar</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="sv.16dq3ov">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<figure class="sk-chart">
+<figcaption>Pipeline by stage</figcaption>
+<table class="sk-table">
+<thead>
+<tr>
+<th>Stage</th>
+<th colspan="2" class="sk-al-right">Q3</th>
+<th colspan="2" class="sk-al-right">Q4</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th scope="row">Qualified</th>
+<td class="sk-al-right">12</td>
+<td>
+<progress class="sk-bar" max="12" value="12">
+</progress>
+</td>
+<td class="sk-al-right">9</td>
+<td>
+<progress class="sk-bar" max="12" value="9">
+</progress>
+</td>
+</tr>
+<tr>
+<th scope="row">Proposal</th>
+<td class="sk-al-right">7</td>
+<td>
+<progress class="sk-bar" max="12" value="7">
+</progress>
+</td>
+<td class="sk-al-right">11</td>
+<td>
+<progress class="sk-bar" max="12" value="11">
+</progress>
+</td>
+</tr>
+</tbody>
+</table>
+</figure>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="chart-pie">
+<h2>chart-pie</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="lk.1y5hjqu">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<figure class="sk-chart">
+<figcaption>Owners</figcaption>
+<table class="sk-table">
+<thead>
+<tr>
+<th>
+</th>
+<th colspan="2" class="sk-al-right">
+</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th scope="row">Dana</th>
+<td class="sk-al-right">2</td>
+<td>
+<progress class="sk-bar" max="2" value="2">
+</progress>
+</td>
+</tr>
+<tr>
+<th scope="row">Priya</th>
+<td class="sk-al-right">1</td>
+<td>
+<progress class="sk-bar" max="2" value="1">
+</progress>
+</td>
+</tr>
+</tbody>
+</table>
+</figure>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="details">
+<h2>details</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="i2.1t5t0ic">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<details class="sk-container">
+<summary>How I counted</summary>
+<div class="sk-container-body">
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>Open</strong> deals only.<br>- amount &gt; $50k<br>- <code class="sk-code">last_touch</code> before Nov 26</div>
+</div>
+</div>
+</div>
+</details>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="key-card">
+<h2>key-card</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="kw.spogfm">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">🔑 <strong>Linear</strong> needs an API key</div>
+</div>
+</div>
+<div class="sk-actions">
+<button type="button" class="sk-btn sk-btn-primary" data-sk-control="1.elements.0" data-sk-same="31.118f9ub">Add key</button>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">Only <span class="sk-mention">@Sam Rivera</span> can add it.</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="key-card-rows">
+<h2>key-card-rows</h2>
+<div class="sk-msg sk-msg-agent" data-sk-drawn="vo.e7bzbk">
+<div class="sk-avatar">
+<img src="https://chickpea.example/chickpea-avatars/agent-defaults/teal.png" alt="">
+</div>
+<div class="sk-main">
+<div class="sk-head">
+<span class="sk-name">Pipeline</span>
+<span class="sk-app">APP</span>
+<time class="sk-time" datetime="2026-12-10T22:14:00.000Z">10:14 PM</time>
+</div>
+<div class="sk-body">
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">🔑 <strong>2 connections need a key</strong>
+</div>
+</div>
+</div>
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>Linear</strong>
+</div>
+</div>
+<div class="sk-accessory">
+<button type="button" class="sk-btn sk-btn-primary" data-sk-control="1.accessory" data-sk-same="30.impo54">Add key</button>
+</div>
+</div>
+<div class="sk-section">
+<div class="sk-section-body">
+<div class="sk-text">
+<strong>Notion</strong>
+</div>
+</div>
+<div class="sk-accessory">
+<button type="button" class="sk-btn sk-btn-primary" data-sk-control="2.accessory" data-sk-same="30.hb9mvd">Add key</button>
+</div>
+</div>
+<div class="sk-context">
+<span class="sk-context-item">Only <span class="sk-mention">@Sam Rivera</span> can add them.</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section data-fixture="status-line">
+<h2>status-line</h2>
+<div class="sk-status" role="status">
+<span class="sk-status-dots" aria-hidden="true">
+</span>Checking HubSpot…</div>
+</section>

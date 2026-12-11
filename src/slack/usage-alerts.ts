@@ -415,7 +415,7 @@ async function deliverToOwners(
         owners = owners.filter((owner) => !actor.has(owner));
       }
       if (owners.length === 0) continue;
-      const { client } = await resolveExecution(installation.workspaceId);
+      const { client } = await resolveExecution(installation.workspaceId, undefined, null);
       for (const owner of owners) {
         if (await sendOwnerDm(client, owner, message)) sent += 1;
       }

@@ -116,6 +116,7 @@ import { turnReads } from './turn-reads.ts';
 import { isSandboxDisconnect } from '../sandbox/reconnect.ts';
 import { type AgentAppBot, agentAppBots } from '../slack/agent-app-bots.ts';
 import { withStoreFallback } from './store-fallback.ts';
+import type { WebChatRequest, WebChatResponse, WebChatStore } from '../web-chat/types.ts';
 import { BoardError, BoardStoreUpdatingError, type BoardErrorCode } from '../board/errors.ts';
 import type {
   AnswerBoardTaskInput,
@@ -342,6 +343,25 @@ import type {
   RoutineReportDateDelivery,
 } from '../routines/day-post-types.ts';
 import type {
+  RecipeRoutineActivation,
+  RecipeRoutineRelease,
+  RecipeRoutineRpcRequest,
+  RecipeRoutineRpcResponse,
+  RecipeRoutineSave,
+  RecipeRoutineStep,
+  ReleaseRecipeRoutinesInput,
+  SaveRecipeRoutineInactiveInput,
+} from '../routines/recipe-types.ts';
+import type { AgentPendingSetupRead, AgentPendingSetupWrite, StoredAgentPendingSetup } from './agent-pending-setup.ts';
+import type {
+  AgentRecipeCreateKey,
+  AgentRecipeCreateRecord,
+  AgentRecipeCreateResult,
+  ConfigRecipeRpcRequest,
+  ConfigRecipeRpcResponse,
+  CreateAgentFromRecipeInput,
+} from './agent-recipe-store.ts';
+import type {
   RoutineRecoveryRpcRequest,
   RoutineRecoveryRpcResponse,
   RoutineRecoveryStore,
@@ -442,6 +462,7 @@ const REPLAY_SAFE_STATE_METHODS = new Set([
 /** Kinds sent through a store's `*Execute` RPC. */
 const EXECUTE_STATE_METHODS = new Set([
   'identityExecute', 'managementExecute', 'memoryExecute', 'routinesExecute', 'routinesDayPost', 'routinesRecovery', 'usageExecute',
+  'configRecipe', 'routinesRecipe',
   'workExecute', 'uiSurfaceExecute', 'boardExecute',
 ]);
 const READ_EXECUTE_KIND = /^(get|list|find|count|has|latest|next)_/;
@@ -1568,6 +1589,38 @@ export class CfConfigStore implements ConfigStore {
 
   async getAgentFirstAsk(agentId: string): Promise<string | null> {
     return rpcVia(this.stub, 'configGetAgentFirstAsk', (stub) => stub.configGetAgentFirstAsk(agentId));
+  }
+
+  // Agent recipes. No fallback: a store on older code rejects configRecipe, and nothing runs.
+  private async recipe<K extends ConfigRecipeRpcResponse['kind']>(
+    request: ConfigRecipeRpcRequest,
+    kind: K,
+  ): Promise<Extract<ConfigRecipeRpcResponse, { kind: K }>> {
+    const response = await rpcVia(this.stub, 'configRecipe', (stub) => stub.configRecipe(request), request.kind);
+    if (response?.kind !== kind) throw new Error('Unexpected config recipe RPC response');
+    return response as Extract<ConfigRecipeRpcResponse, { kind: K }>;
+  }
+
+  async getAgentPendingSetup(agentId: string): Promise<AgentPendingSetupRead> {
+    return (await this.recipe({ kind: 'get_pending_setup', agentId }, 'pending_setup')).read;
+  }
+
+  async updateAgentPendingSetup(
+    agentId: string,
+    pendingSetup: StoredAgentPendingSetup | null,
+    expectedRevision: number,
+  ): Promise<AgentPendingSetupWrite> {
+    return (await this.recipe(
+      { kind: 'update_pending_setup', agentId, pendingSetup, expectedRevision }, 'pending_setup_write',
+    )).write;
+  }
+
+  async getAgentRecipeCreate(key: AgentRecipeCreateKey): Promise<AgentRecipeCreateRecord | null> {
+    return (await this.recipe({ kind: 'get_create', key }, 'create')).record;
+  }
+
+  async createAgentFromRecipe(input: CreateAgentFromRecipeInput): Promise<AgentRecipeCreateResult> {
+    return (await this.recipe({ kind: 'create_agent', input }, 'created')).result;
   }
 
   async materializeChickpeaAgent(): Promise<CustomAgentConfig> {
@@ -3217,6 +3270,25 @@ export class CfRoutineStore implements RoutineStore {
   private async dayPost(request: RoutineDayPostRpcRequest): Promise<RoutineDayPostRpcResponse> {
     return rpcVia(this.stub, 'routinesDayPost', (stub) => stub.routinesDayPost(request), request.kind);
   }
+
+  // A recipe's start. No fallback: a store on older code rejects routinesRecipe, and no routine is saved active.
+  private async recipe<K extends RecipeRoutineRpcResponse['kind']>(
+    request: RecipeRoutineRpcRequest,
+    kind: K,
+  ): Promise<Extract<RecipeRoutineRpcResponse, { kind: K }>> {
+    const response = await rpcVia(this.stub, 'routinesRecipe', (stub) => stub.routinesRecipe(request), request.kind);
+    if (response?.kind !== kind) throw unexpectedRoutineResponse();
+    return response as Extract<RecipeRoutineRpcResponse, { kind: K }>;
+  }
+  async saveRecipeRoutineInactive(input: SaveRecipeRoutineInactiveInput): Promise<RecipeRoutineSave> {
+    return (await this.recipe({ kind: 'save_inactive', input }, 'saved')).result;
+  }
+  async activateRecipeRoutine(input: RecipeRoutineStep): Promise<RecipeRoutineActivation> {
+    return (await this.recipe({ kind: 'activate', input }, 'activated')).result;
+  }
+  async releaseRecipeRoutines(input: ReleaseRecipeRoutinesInput): Promise<RecipeRoutineRelease> {
+    return (await this.recipe({ kind: 'release', input }, 'released')).result;
+  }
   private requiredRoutine(response: RoutineRpcResponse): RoutineDefinition {
     if (response.kind !== 'routine' || !response.routine) throw unexpectedRoutineResponse();
     return withRoutineDestination(response.routine);
@@ -3824,6 +3896,30 @@ export class CfBoardStore implements BoardStore {
       if (error instanceof BoardError && error.code === 'board_unknown_operation') throw new BoardStoreUpdatingError();
       throw error;
     }
+  }
+}
+
+/**
+ * Web conversations over the state RPC. The web conversation client never
+ * falls back to Slack. A store that lacks the method refuses as a generation
+ * that is gone does. One that cannot be reached, or did not answer, says so
+ * with the code Slack gives for an outage, so the caller retries and a write
+ * whose reply was lost is not read as refused.
+ */
+export class CfWebChatStore implements WebChatStore {
+  constructor(private readonly stub: TagStateStubSource) {}
+
+  async execute(request: WebChatRequest): Promise<WebChatResponse> {
+    const unavailable: WebChatResponse = { ok: false, error: 'service_unavailable' };
+    const result = await rpcResultVia(this.stub, 'webChatExecute', (stub) => withStoreFallback(
+      'webChatExecute',
+      () => stub.webChatExecute(request),
+      async (reason) => ({
+        ok: true as const,
+        value: reason === 'method_missing' ? { ok: false as const, error: 'channel_not_found' } : unavailable,
+      }),
+    ), request.op).catch(() => undefined);
+    return result?.ok ? result.value : unavailable;
   }
 }
 

@@ -126,6 +126,13 @@ import {
   validConnectionCredentialRef,
 } from './connection-credential-binding.ts';
 import CONFIG_STORAGE_CONTRACT from './storage-contract.json' with { type: 'json' };
+import type { AgentPendingSetupRead, AgentPendingSetupWrite, StoredAgentPendingSetup } from './agent-pending-setup.ts';
+import type {
+  AgentRecipeCreateKey,
+  AgentRecipeCreateRecord,
+  AgentRecipeCreateResult,
+  CreateAgentFromRecipeInput,
+} from './agent-recipe-store.ts';
 
 export interface ConfigSeed {
   agents: readonly AgentCreateInput[];
@@ -467,6 +474,23 @@ export interface ConfigStore {
    * touches it. Null for an Agent created without one or before it was kept.
    */
   getAgentFirstAsk(agentId: string): Promise<string | null>;
+  /**
+   * A recipe's setup that waits on the Agent, kept apart from the Agent's
+   * config: no edit names it, and the archive clears it. None for an Agent
+   * created before it was kept, and for a record this build does not read.
+   * These four are new store methods with no fallback: a store on older code
+   * rejects the call, and nothing runs.
+   */
+  getAgentPendingSetup(agentId: string): Promise<AgentPendingSetupRead>;
+  /** Replaces the record while the Agent is at `expectedRevision` and no start is unresolved; a write only takes away. */
+  updateAgentPendingSetup(
+    agentId: string,
+    pendingSetup: StoredAgentPendingSetup | null,
+    expectedRevision: number,
+  ): Promise<AgentPendingSetupWrite>;
+  getAgentRecipeCreate(key: AgentRecipeCreateKey): Promise<AgentRecipeCreateRecord | null>;
+  /** One transaction: the Agent, its pending setup and the request's replay record, or the record a repeat finds. It writes nothing for a request past its expiry. */
+  createAgentFromRecipe(input: CreateAgentFromRecipeInput): Promise<AgentRecipeCreateResult>;
   materializeChickpeaAgent(): Promise<CustomAgentConfig>;
   createAgent(
     agent: AgentCreateInput,
@@ -670,6 +694,8 @@ export interface RefreshGatewayClaimSetupInput {
 /** Deletes an Agent's live routines inside the Agent delete's transaction. */
 export interface AgentRoutineDeletion {
   deleteAgentRoutines(agentId: string): void;
+  /** Removes the routines the Agent's unresolved recipe start staged and never activated; returns their IDs. */
+  deleteAgentWaitingRoutines(agentId: string): string[];
 }
 
 export class ConfigStoreLogic {
@@ -677,7 +703,8 @@ export class ConfigStoreLogic {
   private slackPublicContextPrunedAt = Number.NEGATIVE_INFINITY;
 
   constructor(
-    private readonly db: StateDb,
+    /** Read by the recipe side, which loads on first use (agent-recipe-store.ts). */
+    readonly db: StateDb,
     private readonly agentRoutines: (db: StateDb) => AgentRoutineDeletion,
     seed: ConfigSeed = DEFAULT_SEED,
   ) {
@@ -705,6 +732,9 @@ export class ConfigStoreLogic {
         // Additive and nullable: an Agent created before it reads null.
         addColumnIfMissing(this.db, 'config_agents', 'first_ask', 'TEXT');
         addColumnIfMissing(this.db, 'config_agents', 'unplaced_dm_access', 'TEXT');
+        // A recipe's setup that waits on the Agent (agent-pending-setup.ts). No
+        // Agent edit names it, so an edit from any build leaves it as stored.
+        addColumnIfMissing(this.db, 'config_agents', 'pending_setup_json', 'TEXT');
       }
     }
     // Column presence, read from the schema cache rather than by scanning
@@ -1452,6 +1482,10 @@ export class ConfigStoreLogic {
         );
       }
       const now = Date.now();
+      // An unresolved start of a recipe's schedules is cancelled, never
+      // finished: the routines it staged go before the snapshot is taken, so a
+      // restore brings back neither them nor the setup that waited.
+      this.cancelRecipeStart(agentId);
       const channelGrants = this.db.all(
         `SELECT * FROM config_agent_channel_grants
          WHERE agent_id = ?
@@ -1483,6 +1517,7 @@ export class ConfigStoreLogic {
       const updated = this.db.run(
         `UPDATE config_agents
          SET lifecycle = 'archived', enabled = 0, archived_at = ?,
+             pending_setup_json = NULL,
              configuration_generation = configuration_generation + 1,
              revision = revision + 1
          WHERE id = ? AND revision = ? AND credential_incarnation = ?`,
@@ -1547,9 +1582,13 @@ export class ConfigStoreLogic {
       }
       const channelGrants = parseArchiveChannelGrants(snapshot.channel_grants_json, agentId);
       const pausedScheduleIds = parseArchiveScheduleIds(snapshot.paused_schedule_ids_json, agentId);
+      // A store on code older than the pending setup archives without
+      // clearing it. A restore here clears it then, with what its start staged.
+      this.cancelRecipeStart(agentId);
       const updated = this.db.run(
         `UPDATE config_agents
          SET lifecycle = 'active', enabled = 1, archived_at = NULL,
+             pending_setup_json = NULL,
              configuration_generation = configuration_generation + 1,
              revision = revision + 1
          WHERE id = ? AND revision = ? AND credential_incarnation = ?`,
@@ -2582,6 +2621,40 @@ export class ConfigStoreLogic {
     return this.getAgent(agent.id);
   }
 
+  /** In the caller's transaction (agent-recipe-store.ts): a recipe's Agent and its pending setup, as one row. */
+  insertRecipeAgent(agent: AgentCreateInput, pendingSetup: string | null, creationFence?: AgentCreationFence): void {
+    validateUserAgent(agent);
+    if (creationFence && !validAgentCredentialIncarnation(creationFence.credentialIncarnation)) {
+      throw new Error('Agent creation credential incarnation is invalid');
+    }
+    const inserted = this.insertAgent(agent, {
+      ...(creationFence ? { credentialIncarnation: creationFence.credentialIncarnation } : {}),
+      pendingSetup,
+    });
+    if (inserted.changes !== 1) throw new Error(`Agent ${agent.id} was not created`);
+  }
+
+  // The recipe side loads on first use (agent-recipe-store.ts), as the routine store's day posts do.
+  async getAgentPendingSetup(agentId: string): Promise<AgentPendingSetupRead> {
+    return (await import('./agent-recipe-store.ts')).getAgentPendingSetup(this, agentId);
+  }
+
+  async updateAgentPendingSetup(
+    agentId: string,
+    pendingSetup: StoredAgentPendingSetup | null,
+    expectedRevision: number,
+  ): Promise<AgentPendingSetupWrite> {
+    return (await import('./agent-recipe-store.ts')).updateAgentPendingSetup(this, agentId, pendingSetup, expectedRevision);
+  }
+
+  async getAgentRecipeCreate(key: AgentRecipeCreateKey): Promise<AgentRecipeCreateRecord | null> {
+    return (await import('./agent-recipe-store.ts')).getAgentRecipeCreate(this, key);
+  }
+
+  async createAgentFromRecipe(input: CreateAgentFromRecipeInput): Promise<AgentRecipeCreateResult> {
+    return (await import('./agent-recipe-store.ts')).createAgentFromRecipe(this, input);
+  }
+
   updateAgent(agentId: string, patch: ConfigAgentPatch, expectedRevision?: number): CustomAgentConfig {
     const current = this.getAgent(agentId);
     this.requireMutableUserAgent(current);
@@ -3012,12 +3085,19 @@ export class ConfigStoreLogic {
     this.db.run('DELETE FROM config_agent_thread_routes WHERE agent_id = ?', agentId);
   }
 
+  /** In the caller's transaction: removes the routines the Agent's unresolved recipe start staged. The record is the caller's to clear. */
+  private cancelRecipeStart(agentId: string): void {
+    if (tableExists(this.db, 'routines')) this.agentRoutines(this.sharedTransactionDb()).deleteAgentWaitingRoutines(agentId);
+  }
+
   /**
    * A deleted Agent's live routines go with it, so no live routine is ever left
    * without a schedule reference. Their body-free revisions, runs and audit
    * stay, since Scheduled work and Usage still read them.
    */
   private deleteAgentSchedules(agentId: string): void {
+    // The routines an unresolved start of a recipe's schedules staged hold no reference, and go first.
+    this.cancelRecipeStart(agentId);
     if (tableExists(this.db, 'routines')) {
       this.agentRoutines(this.sharedTransactionDb()).deleteAgentRoutines(agentId);
       const live = this.db.get(
@@ -3406,7 +3486,7 @@ export class ConfigStoreLogic {
 
   private insertAgent(
     agent: AgentCreateInput,
-    options: { allowSystem?: boolean; credentialIncarnation?: string; firstAsk?: string } = {},
+    options: { allowSystem?: boolean; credentialIncarnation?: string; firstAsk?: string; pendingSetup?: string | null } = {},
   ): { changes: number } {
     const kind = agent.kind ?? 'user';
     if (kind === 'system' && !options.allowSystem) {
@@ -3433,8 +3513,8 @@ export class ConfigStoreLogic {
         creator_membership_id, edit_policy, unplaced_dm_access, configuration_generation,
         slack_presence_json, archived_at, model, model_effort,
         skills_json, mcp_servers_json, api_connections_json, repositories_json,
-        website_logins_json, first_ask
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        website_logins_json, first_ask, pending_setup_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       agent.id,
       kind,
       1,
@@ -3460,6 +3540,7 @@ export class ConfigStoreLogic {
       JSON.stringify(agent.repositories ?? []),
       JSON.stringify(agent.websiteLogins ?? []),
       options.firstAsk ?? null,
+      options.pendingSetup ?? null,
     );
   }
 
@@ -3689,6 +3770,24 @@ export class ConfigStoreLogic {
     );
     this.installChickpeaRoutingExtensions();
     this.installModelRoleExtensions();
+    // Create's replay record for a recipe (agent-recipe-store.ts). It names an
+    // Agent and no recipe, and outlives the Agent's deletion and archive.
+    this.db.exec(
+      `CREATE TABLE IF NOT EXISTS config_agent_recipe_creates (
+        workspace_id TEXT NOT NULL,
+        membership_id TEXT NOT NULL,
+        request_id TEXT NOT NULL,
+        payload_digest TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (workspace_id, membership_id, request_id)
+      )`,
+    );
+    this.db.exec(
+      `CREATE INDEX IF NOT EXISTS config_agent_recipe_creates_expiry_idx
+       ON config_agent_recipe_creates(expires_at)`,
+    );
     this.installConnectionCredentialBindingMigration();
     this.removeLegacyAgentSecrets();
     this.refillMissingConnectionCredentialRefs();

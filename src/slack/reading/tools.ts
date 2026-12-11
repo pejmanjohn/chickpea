@@ -10,8 +10,10 @@ import {
   getSettingsStore,
   getSlackCredentialResolutionDependencies,
   getSlackStateStore,
+  getWebChatStore,
   type PlatformEnv,
 } from '../../config/state-backend.ts';
+import { bindWebConversation } from '../web-conversation-binding.ts';
 import { type AgentAppBot, agentAppSiblings, listAgentAppBots } from '../agent-app-bots.ts';
 import { speakerOwnBot } from '../agent-apps/index.ts';
 import {
@@ -146,7 +148,7 @@ export async function slackReadingService(
   } catch {
     throw new SlackReadError('unavailable', SLACK_READ_MESSAGES.unavailable);
   }
-  const client = reader.client;
+  const { client } = await bindWebConversation(reader, principal.workspaceId, principal.channelId, () => getWebChatStore(env));
   const apps = agentAppSiblings(appBots);
   const siblingBotUserIds = [workspace.botUserId, ...apps.siblingBotUserIds]
     .filter((id): id is string => id !== undefined && id !== reader.botUserId);

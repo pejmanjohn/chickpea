@@ -12,7 +12,7 @@ import { type ResolvedSlackInstallationCredentials, resolveSlackInstallationCred
 import {
   SlackInstallationUnavailableError,
   type SlackInstallationExecutionContext,
-  type SlackInstallationExecutionResolver,
+  type SlackInstallationContextResolver,
 } from '../installation-execution.ts';
 import type { PrivateAgentPlacementFacts } from '../agent-access.ts';
 import { createDirectSlackTransport } from '../transport/direct.ts';
@@ -96,10 +96,10 @@ export async function agentAppBotCredentials(
  * `rejectRateLimitedCalls` so the app's client refuses them too.
  */
 export function withAgentAppExecution(
-  base: SlackInstallationExecutionResolver,
+  base: SlackInstallationContextResolver,
   env: PlatformEnv | undefined,
   options: { rejectRateLimitedCalls?: boolean } = {},
-): SlackInstallationExecutionResolver {
+): SlackInstallationContextResolver {
   const contexts = new Map<string, Promise<SlackInstallationExecutionContext>>();
   return (workspaceId, run) => {
     if (!run) return base(workspaceId);

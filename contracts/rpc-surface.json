@@ -2211,6 +2211,20 @@
             ]
           }
         },
+        "configRecipe": {
+          "params": [
+            {
+              "name": "request",
+              "type": "#ConfigRecipeRpcRequest"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "#ConfigRecipeRpcResponse"
+            ]
+          }
+        },
         "configRefreshChannelLabel": {
           "params": [
             {
@@ -2797,6 +2811,20 @@
             "ref": "#StateRpcResult",
             "args": [
               "#RoutineRpcResponse"
+            ]
+          }
+        },
+        "routinesRecipe": {
+          "params": [
+            {
+              "name": "request",
+              "type": "#RecipeRoutineRpcRequest"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "#RecipeRoutineRpcResponse"
             ]
           }
         },
@@ -4078,6 +4106,21 @@
             ]
           }
         },
+        "webChatExecute": {
+          "params": [
+            {
+              "name": "request",
+              "type": "#WebChatRequest"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "#WebChatResponse"
+            ]
+          },
+          "fallback": true
+        },
         "workExecute": {
           "params": [
             {
@@ -5160,6 +5203,84 @@
         "binding": "#AgentConnectionBindingInput"
       }
     },
+    "AgentPendingSetupActivation": {
+      "object": {
+        "actorMembershipId": "string",
+        "channelId": "string",
+        "id": "string",
+        "schedules": {
+          "array": {
+            "object": {
+              "key": "string",
+              "requiredConnectionAccountIds": {
+                "array": "string"
+              },
+              "scheduleId": "string"
+            }
+          }
+        }
+      }
+    },
+    "AgentPendingSetupRead": {
+      "object": {
+        "agentRevision": "number",
+        "pendingSetup": {
+          "union": [
+            "#StoredAgentPendingSetup",
+            "null"
+          ]
+        }
+      }
+    },
+    "AgentPendingSetupSchedule": {
+      "object": {
+        "cron": "string",
+        "key": "string",
+        "name": "string",
+        "post": {
+          "union": [
+            "\"always\"",
+            "\"when_changed\""
+          ]
+        },
+        "services": {
+          "array": "string"
+        },
+        "task": "string",
+        "timezone": "string"
+      }
+    },
+    "AgentPendingSetupWrite": {
+      "union": [
+        {
+          "object": {
+            "agentRevision": "number",
+            "outcome": "\"refused\"",
+            "reason": {
+              "union": [
+                "\"activation_unresolved\"",
+                "\"agent_unavailable\"",
+                "\"none\"",
+                "\"not_a_reduction\"",
+                "\"revision_conflict\""
+              ]
+            }
+          }
+        },
+        {
+          "object": {
+            "agentRevision": "number",
+            "outcome": "\"written\"",
+            "pendingSetup": {
+              "union": [
+                "#StoredAgentPendingSetup",
+                "null"
+              ]
+            }
+          }
+        }
+      ]
+    },
     "AgentPresenceDesiredState": {
       "union": [
         "\"active\"",
@@ -5173,6 +5294,45 @@
         "\"needs_attention\"",
         "\"pending\"",
         "\"unpublished\""
+      ]
+    },
+    "AgentRecipeCreateKey": {
+      "object": {
+        "membershipId": "string",
+        "requestId": "string",
+        "workspaceId": "string"
+      }
+    },
+    "AgentRecipeCreateRecord": {
+      "object": {
+        "agentId": "string",
+        "createdAt": "number",
+        "exists": "boolean",
+        "expiresAt": "number",
+        "membershipId": "string",
+        "payloadDigest": "string",
+        "requestId": "string",
+        "workspaceId": "string"
+      }
+    },
+    "AgentRecipeCreateResult": {
+      "union": [
+        {
+          "object": {
+            "outcome": "\"expired\""
+          }
+        },
+        {
+          "object": {
+            "outcome": {
+              "union": [
+                "\"created\"",
+                "\"replayed\""
+              ]
+            },
+            "record": "#AgentRecipeCreateRecord"
+          }
+        }
       ]
     },
     "AgentReferenceSummary": {
@@ -7317,6 +7477,74 @@
         }
       }
     },
+    "ConfigRecipeRpcRequest": {
+      "union": [
+        {
+          "object": {
+            "agentId": "string",
+            "expectedRevision": "number",
+            "kind": "\"update_pending_setup\"",
+            "pendingSetup": {
+              "union": [
+                "#StoredAgentPendingSetup",
+                "null"
+              ]
+            }
+          }
+        },
+        {
+          "object": {
+            "agentId": "string",
+            "kind": "\"get_pending_setup\""
+          }
+        },
+        {
+          "object": {
+            "input": "#CreateAgentFromRecipeInput",
+            "kind": "\"create_agent\""
+          }
+        },
+        {
+          "object": {
+            "key": "#AgentRecipeCreateKey",
+            "kind": "\"get_create\""
+          }
+        }
+      ]
+    },
+    "ConfigRecipeRpcResponse": {
+      "union": [
+        {
+          "object": {
+            "kind": "\"create\"",
+            "record": {
+              "union": [
+                "#AgentRecipeCreateRecord",
+                "null"
+              ]
+            }
+          }
+        },
+        {
+          "object": {
+            "kind": "\"created\"",
+            "result": "#AgentRecipeCreateResult"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"pending_setup\"",
+            "read": "#AgentPendingSetupRead"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"pending_setup_write\"",
+            "write": "#AgentPendingSetupWrite"
+          }
+        }
+      ]
+    },
     "ConfirmRoutineInput": {
       "object": {
         "actorId": "string",
@@ -7849,6 +8077,18 @@
         "idempotencyKey": "string",
         "reasonCode?": "string",
         "routineId": "string"
+      }
+    },
+    "CreateAgentFromRecipeInput": {
+      "object": {
+        "agent": "#AgentCreateInput",
+        "creationFence?": "#AgentCreationFence",
+        "expiresAt": "number",
+        "membershipId": "string",
+        "payloadDigest": "string",
+        "pendingSetup": "#StoredAgentPendingSetup",
+        "requestId": "string",
+        "workspaceId": "string"
       }
     },
     "CreateAuthOperationInput": {
@@ -15563,6 +15803,121 @@
         "workspaceId": "string"
       }
     },
+    "RecipeRoutineActivation": {
+      "union": [
+        {
+          "object": {
+            "outcome": "\"activated\"",
+            "routine": "#RoutineDefinition",
+            "setup": "#AgentPendingSetupRead"
+          }
+        },
+        {
+          "object": {
+            "outcome": "\"fenced\""
+          }
+        },
+        {
+          "object": {
+            "outcome": "\"refused\"",
+            "reason": "string"
+          }
+        }
+      ]
+    },
+    "RecipeRoutineRelease": {
+      "union": [
+        {
+          "object": {
+            "outcome": "\"fenced\""
+          }
+        },
+        {
+          "object": {
+            "outcome": "\"released\"",
+            "setup": "#AgentPendingSetupRead"
+          }
+        }
+      ]
+    },
+    "RecipeRoutineRpcRequest": {
+      "union": [
+        {
+          "object": {
+            "input": "#SaveRecipeRoutineInactiveInput",
+            "kind": "\"save_inactive\""
+          }
+        },
+        {
+          "object": {
+            "input": "#RecipeRoutineStep",
+            "kind": "\"activate\""
+          }
+        },
+        {
+          "object": {
+            "input": "#ReleaseRecipeRoutinesInput",
+            "kind": "\"release\""
+          }
+        }
+      ]
+    },
+    "RecipeRoutineRpcResponse": {
+      "union": [
+        {
+          "object": {
+            "kind": "\"activated\"",
+            "result": "#RecipeRoutineActivation"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"released\"",
+            "result": "#RecipeRoutineRelease"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"saved\"",
+            "result": "#RecipeRoutineSave"
+          }
+        }
+      ]
+    },
+    "RecipeRoutineSave": {
+      "union": [
+        {
+          "object": {
+            "outcome": "\"fenced\""
+          }
+        },
+        {
+          "object": {
+            "outcome": "\"refused\"",
+            "reason": "string"
+          }
+        },
+        {
+          "object": {
+            "outcome": {
+              "union": [
+                "\"present\"",
+                "\"saved\""
+              ]
+            },
+            "routine": "#RoutineDefinition"
+          }
+        }
+      ]
+    },
+    "RecipeRoutineStep": {
+      "object": {
+        "activationId": "string",
+        "agentId": "string",
+        "routineId": "string",
+        "scheduleKey": "string"
+      }
+    },
     "ReclaimManagementChangeSetProposalInput": {
       "object": {
         "actorMembershipId": "string",
@@ -16125,6 +16480,15 @@
         "now": "number",
         "setupId": "string",
         "setupRevision": "number"
+      }
+    },
+    "ReleaseRecipeRoutinesInput": {
+      "object": {
+        "activationId": "string",
+        "agentId": "string",
+        "scheduleKeys?": {
+          "array": "string"
+        }
       }
     },
     "ReleaseRoutineDeliveryInput": {
@@ -19731,6 +20095,16 @@
       "object": {
         "alarmCleared": "false",
         "containerStopped": "boolean"
+      }
+    },
+    "SaveRecipeRoutineInactiveInput": {
+      "object": {
+        "activationId": "string",
+        "actorUserId": "string",
+        "agentId": "string",
+        "routineId": "string",
+        "scheduleKey": "string",
+        "workspaceId": "string"
       }
     },
     "SaveRoutineInput": {
@@ -23541,6 +23915,24 @@
         "sessions": "number"
       }
     },
+    "StoredAgentPendingSetup": {
+      "object": {
+        "activation?": "#AgentPendingSetupActivation",
+        "channelId?": "string",
+        "schedules": {
+          "array": "#AgentPendingSetupSchedule"
+        },
+        "services": {
+          "array": {
+            "object": {
+              "required": "boolean",
+              "service": "string"
+            }
+          }
+        },
+        "version": "1"
+      }
+    },
     "StoredManagementOrigin": {
       "union": [
         {
@@ -26490,6 +26882,232 @@
         "requestedHandle": "string",
         "userGroupId?": "string"
       }
+    },
+    "WebChatConversation": {
+      "object": {
+        "agentId": "string",
+        "channelId": "string",
+        "createdAt": "number",
+        "generation": "number",
+        "id": "string",
+        "membershipId": "string",
+        "openModal?": "#WebChatModal",
+        "retiredAt?": "number",
+        "revision": "number",
+        "rootTs?": "string",
+        "slackUserId": "string",
+        "statusLine?": "unknown",
+        "updatedAt": "number",
+        "workspaceId": "string"
+      }
+    },
+    "WebChatMessage": {
+      "object": {
+        "author": "string",
+        "blocks?": {
+          "array": "unknown"
+        },
+        "clientMessageId?": "string",
+        "createdAt": "number",
+        "deletedAt?": "number",
+        "ephemeralRecipient?": "string",
+        "latestReply?": "string",
+        "mrkdwn?": "false",
+        "reactions": {
+          "array": "#WebChatReaction"
+        },
+        "replyCount?": "number",
+        "revision": "number",
+        "senderAvatar?": "string",
+        "senderName?": "string",
+        "stream?": {
+          "object": {
+            "chunks": {
+              "array": "unknown"
+            },
+            "state": {
+              "union": [
+                "\"stopped\"",
+                "\"streaming\""
+              ]
+            }
+          }
+        },
+        "text": "string",
+        "threadTs?": "string",
+        "ts": "string",
+        "updatedAt": "number"
+      }
+    },
+    "WebChatModal": {
+      "object": {
+        "hash": "string",
+        "id": "string",
+        "view": "unknown"
+      }
+    },
+    "WebChatReaction": {
+      "object": {
+        "name": "string",
+        "users": {
+          "array": "string"
+        }
+      }
+    },
+    "WebChatRequest": {
+      "union": [
+        {
+          "object": {
+            "blocks?": {
+              "array": "unknown"
+            },
+            "botUserId": "string",
+            "channelId": "string",
+            "clientMessageId?": "string",
+            "ephemeralRecipient?": "string",
+            "mrkdwn?": "false",
+            "op": "\"post\"",
+            "senderAvatar?": "string",
+            "senderName?": "string",
+            "stream?": {
+              "array": "unknown"
+            },
+            "text": "string",
+            "threadTs?": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "blocks?": {
+              "array": "unknown"
+            },
+            "botUserId": "string",
+            "channelId": "string",
+            "op": "\"update\"",
+            "text?": "string",
+            "ts": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "botUserId": "string",
+            "channelId": "string",
+            "chunks": {
+              "array": "unknown"
+            },
+            "op": "\"append_stream\"",
+            "stop?": {
+              "object": {
+                "blocks?": {
+                  "array": "unknown"
+                }
+              }
+            },
+            "text": "string",
+            "ts": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "botUserId": "string",
+            "channelId": "string",
+            "name": "string",
+            "op": "\"react\"",
+            "remove?": "boolean",
+            "ts": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "botUserId": "string",
+            "channelId": "string",
+            "op": "\"delete\"",
+            "ts": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "cursor?": "string",
+            "inclusive?": "boolean",
+            "latest?": "string",
+            "limit": "number",
+            "oldest?": "string",
+            "op": "\"messages\"",
+            "threadTs?": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "hash?": "string",
+            "op": "\"update_modal\"",
+            "view": "unknown",
+            "viewId": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "op": "\"describe\"",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "op": "\"message\"",
+            "ts": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "op": "\"open_modal\"",
+            "triggerId": "string",
+            "view": "unknown",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "op": "\"set_status\"",
+            "status": "unknown",
+            "workspaceId": "string"
+          }
+        }
+      ]
+    },
+    "WebChatResponse": {
+      "union": [
+        {
+          "object": {
+            "conversation": "#WebChatConversation",
+            "message?": "#WebChatMessage",
+            "messages?": {
+              "array": "#WebChatMessage"
+            },
+            "modal?": "#WebChatModal",
+            "nextCursor?": "string",
+            "ok": "true"
+          }
+        },
+        {
+          "object": {
+            "error": "string",
+            "ok": "false"
+          }
+        }
+      ]
     },
     "WebsiteLoginGrant": {
       "object": {

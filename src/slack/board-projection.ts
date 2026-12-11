@@ -255,20 +255,20 @@ async function postingBot(
   if (kept?.kind === 'agent_app') {
     const botUserId = await deps.agentAppBot(kept.agentId);
     if (!botUserId) throw new BoardDeliveryRefusal('agent_app_unavailable', false);
-    return { client: await client(deps, row.workspaceId, { agentId: kept.agentId, speaker: { kind: 'own_bot', botUserId } }), speaker: kept };
+    return { client: await client(deps, row, { agentId: kept.agentId, speaker: { kind: 'own_bot', botUserId } }), speaker: kept };
   }
-  if (kept?.kind === 'installation') return { client: await client(deps, row.workspaceId), speaker: kept };
+  if (kept?.kind === 'installation') return { client: await client(deps, row), speaker: kept };
   const agentId = row.threadTs ? await deps.threadAgent(row.workspaceId, row.channelId, row.threadTs) : undefined;
   const speaker = agentId ? await deps.postSpeaker(agentId, row.channelId) : undefined;
   if (agentId && speaker?.kind === 'own_bot') {
-    return { client: await client(deps, row.workspaceId, { agentId, speaker }), speaker: { kind: 'agent_app', agentId } };
+    return { client: await client(deps, row, { agentId, speaker }), speaker: { kind: 'agent_app', agentId } };
   }
-  return { client: await client(deps, row.workspaceId), speaker: { kind: 'installation' } };
+  return { client: await client(deps, row), speaker: { kind: 'installation' } };
 }
 
-async function client(deps: BoardProjectionDeps, workspaceId: string, run?: SlackRunSpeaker): Promise<WebClient> {
-  const execution = await deps.resolveInstallation(workspaceId, run);
-  if (execution.workspaceId !== workspaceId) throw new BoardDeliveryRefusal('workspace_mismatch', false);
+async function client(deps: BoardProjectionDeps, row: BoardOutboxRow, run?: SlackRunSpeaker): Promise<WebClient> {
+  const execution = await deps.resolveInstallation(row.workspaceId, run, row.channelId);
+  if (execution.workspaceId !== row.workspaceId) throw new BoardDeliveryRefusal('workspace_mismatch', false);
   return execution.client;
 }
 

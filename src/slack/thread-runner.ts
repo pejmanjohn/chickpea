@@ -11,6 +11,7 @@ import {
   getIdentityStore,
   getSettingsStore,
   getSlackStateStore,
+  getWebChatStore,
   type PlatformEnv,
 } from '../config/state-backend.ts';
 import type { SlackPublicContextEntryInput } from '../config/types.ts';
@@ -45,6 +46,7 @@ import {
   turnJobRunSpeaker,
   verifySlackInstallationTurnAccess,
 } from './installation-execution.ts';
+import { withWebConversationBinding } from './web-conversation-binding.ts';
 import { resolveSlackPublicUrl } from './credentials.ts';
 import { abortSlackThreadAgent } from './flue-dispatch.ts';
 import { parseMidRunReplyRequest, type MidRunReplyOutcome, type MidRunReplyRequest } from './midrun-reply.ts';
@@ -507,7 +509,7 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
     // is observed by the next alarm. A turn's own resolution reuses what its
     // `begin` round trip already read (the installation, gateway settings).
     const installations = new Map<string, RunnerTurnBegin>();
-    const resolveInstallation = withAgentAppExecution(cacheSlackInstallationExecutionContexts((workspaceId) => {
+    const resolveInstallation = withWebConversationBinding(withAgentAppExecution(cacheSlackInstallationExecutionContexts((workspaceId) => {
       const start = installations.get(workspaceId);
       const settings = getSettingsStore(env);
       return resolveSlackInstallationExecutionContext(workspaceId, env, {
@@ -525,7 +527,7 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
           env,
         },
       });
-    }), env);
+    }), env), () => getWebChatStore(env));
     const config = {
       // Thread context for a delivered message; the answer is already out,
       // so a store that cannot be reached only loses this context entry.
@@ -601,7 +603,9 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
       repairInteraction: async (job) => {
         const progress = job.progress.slackInteraction;
         if (!progress) return;
-        const installation = await resolveInstallation(effectiveTurnSlackInstallationId(job.turn), turnJobRunSpeaker(job));
+        const installation = await resolveInstallation(
+          effectiveTurnSlackInstallationId(job.turn), turnJobRunSpeaker(job), job.turn.channelId,
+        );
         await verifySlackInstallationTurnAccess(installation, job.turn);
         await repairSlackInteractionProgress(
           job.turn,
@@ -628,8 +632,9 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
         state: presentation.state,
         // A run its Agent app's own bot spoke is repaired by that bot; Chickpea's bot is not in that app's DM.
         // Only such a run's owner is an Agent app, so the state store is asked about no other.
-        resolveClient: async (workspaceId, turnJobId, owner) =>
-          (await resolveInstallation(workspaceId, owner.kind === 'agent_app' ? await rows.ownBotRun(turnJobId) : undefined)).client,
+        resolveClient: async (workspaceId, turnJobId, owner, channelId) => (await resolveInstallation(
+          workspaceId, owner.kind === 'agent_app' ? await rows.ownBotRun(turnJobId) : undefined, channelId,
+        )).client,
         onFailure: (_presentation, error) => {
           console.warn('[chickpea] Slack presentation repair failed:', sanitizeError(error));
         },
