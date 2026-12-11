@@ -39,6 +39,7 @@ import {
   type PutManagementSetupInput,
   type PutPrivateChannelSetupIntentInput,
   type PutManagementChangeSetProposalInput,
+  type ClaimWebManagementProposalInput,
   type ReclaimManagementChangeSetProposalInput,
   type RevokeManagementSetupInput,
   type ReserveManagementRequestInput,
@@ -240,6 +241,14 @@ export interface ManagementStore {
   reclaimChangeSetProposal(
     input: ReclaimManagementChangeSetProposalInput,
   ): Promise<ManagementChangeSetProposalRecord>;
+  /**
+   * The claim of a proposal made in a web conversation, which is refused as
+   * stale once the conversation's generation is retired. Absent from a store
+   * built before web conversations, which then applies none.
+   */
+  claimWebChangeSetProposal?(
+    input: ClaimWebManagementProposalInput,
+  ): Promise<ManagementChangeSetProposalRecord>;
   saveChangeSetProposalProgress(
     proposalId: string,
     result: ManagementApplyResult,
@@ -396,6 +405,11 @@ export class ManagementStoreLogic {
         return {
           kind: 'change_set_proposal',
           proposal: this.reclaimChangeSetProposal(request.input),
+        };
+      case 'claim_web_change_set_proposal':
+        return {
+          kind: 'change_set_proposal',
+          proposal: this.claimWebChangeSetProposal(request.input),
         };
       case 'save_change_set_proposal_progress':
         return {
@@ -909,6 +923,30 @@ export class ManagementStoreLogic {
       input.proposalId,
     );
     return this.requireChangeSetProposal(input.proposalId);
+  }
+
+  /**
+   * One transaction reads the generation and takes the claim, so an approval
+   * racing New chat applies before the retirement commits or not at all.
+   */
+  claimWebChangeSetProposal(input: ClaimWebManagementProposalInput): ManagementChangeSetProposalRecord {
+    return this.db.transaction(() => {
+      const { workspaceId, channelId } = input.conversation;
+      let live: unknown;
+      try {
+        live = this.db.get(
+          'SELECT 1 AS live FROM web_chat_conversations WHERE workspace_id = ? AND channel_id = ? AND retired_at IS NULL',
+          workspaceId,
+          channelId,
+        );
+      } catch {
+        // A database that never held a web conversation holds no live one.
+      }
+      if (!live) throw new ManagementError('proposal_stale', 'The confirmation is no longer available.');
+      return 'expectedUpdatedAt' in input.claim
+        ? this.reclaimChangeSetProposal(input.claim)
+        : this.claimChangeSetProposal(input.claim);
+    });
   }
 
   reclaimChangeSetProposal(

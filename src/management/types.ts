@@ -1992,6 +1992,16 @@ export interface FindConnectionApprovalInput {
   completedSince: number;
 }
 
+/**
+ * The claim, or the recovery claim, of a proposal made in a web conversation.
+ * The store checks in the claim's transaction that the conversation's
+ * generation is still live.
+ */
+export interface ClaimWebManagementProposalInput {
+  conversation: { workspaceId: string; channelId: string };
+  claim: ClaimManagementProposalInput | ReclaimManagementChangeSetProposalInput;
+}
+
 export interface ReclaimManagementChangeSetProposalInput extends ClaimManagementProposalInput {
   expectedUpdatedAt: number;
 }
@@ -2027,6 +2037,8 @@ export type ManagementRpcRequest =
   | { kind: 'find_connection_approval'; input: FindConnectionApprovalInput }
   | { kind: 'claim_change_set_proposal'; input: ClaimManagementProposalInput }
   | { kind: 'reclaim_change_set_proposal'; input: ReclaimManagementChangeSetProposalInput }
+  /** Only a web conversation's approval sends it: a store from before it knows no such request and claims nothing. */
+  | { kind: 'claim_web_change_set_proposal'; input: ClaimWebManagementProposalInput }
   | {
       kind: 'save_change_set_proposal_progress';
       proposalId: string;

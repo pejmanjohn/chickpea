@@ -1338,6 +1338,17 @@ export class CfManagementStore implements ManagementStore {
     return response.proposal;
   }
 
+  async claimWebChangeSetProposal(
+    input: Parameters<NonNullable<ManagementStore['claimWebChangeSetProposal']>>[0],
+  ) {
+    const response = await this.execute({ kind: 'claim_web_change_set_proposal', input });
+    // A store from before the request answers nothing for it: the proposal stays unclaimed.
+    if (response?.kind !== 'change_set_proposal' || !response.proposal) {
+      throw unexpectedManagementResponse();
+    }
+    return response.proposal;
+  }
+
   async reclaimChangeSetProposal(
     input: Parameters<ManagementStore['reclaimChangeSetProposal']>[0],
   ) {

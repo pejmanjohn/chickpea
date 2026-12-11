@@ -90,12 +90,28 @@ export function runnerBeginView(
   return turnJobs.runnerView(id);
 }
 
-/** Refuses a web conversation's proposal by its coordinates, never typed text. Not a ManagementError: nothing posts. */
-export function refuseWebProposal(origin: { kind: string; channelId?: string }, scopeKey: string | undefined): void {
-  if (BUILD_WEB_CONVERSATION_LEVEL >= WEB_TURN_NEEDS_LEVEL) return;
-  const scopeChannel = scopeKey?.startsWith('slack:') ? scopeKey.split(':')[2] : undefined;
-  if (!(origin.kind === 'slack' && isWebConversationId(origin.channelId)) && !isWebConversationId(scopeChannel)) return;
-  console.warn('[chickpea] A management approval from a web conversation was refused: this build applies none');
+/**
+ * The web conversation a proposal was made in, by its coordinates, never
+ * typed text: the approver's own conversation, or the one the proposal's
+ * approval scope names. Undefined for a proposal made anywhere else.
+ */
+export function webProposalConversation(
+  origin: { kind: string; workspaceId?: string; channelId?: string },
+  scopeKey: string | undefined,
+): { workspaceId: string; channelId: string } | undefined {
+  if (origin.kind === 'slack' && origin.workspaceId && isWebConversationId(origin.channelId)) {
+    return { workspaceId: origin.workspaceId, channelId: origin.channelId };
+  }
+  const [door, workspaceId, channelId] = scopeKey?.split(':') ?? [];
+  return door === 'slack' && workspaceId && isWebConversationId(channelId) ? { workspaceId, channelId } : undefined;
+}
+
+/**
+ * Refuses a web conversation's proposal on a build or a store that applies
+ * none. Not a ManagementError: nothing posts.
+ */
+export function refuseWebProposal(reason: string): never {
+  console.warn(`[chickpea] A management approval from a web conversation was refused: ${reason}`);
   throw new Error('This build cannot apply a change proposed in a web conversation.');
 }
 
