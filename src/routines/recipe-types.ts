@@ -6,19 +6,23 @@
 import type { AgentPendingSetupRead } from '../config/agent-pending-setup.ts';
 import type { RoutineDefinition } from './types.ts';
 
-/** One schedule of one start. A step writes only while the Agent's record still holds this start and lists this schedule with this routine. */
+/**
+ * One schedule of one start. A step writes only while the Agent's record still
+ * holds this start and lists this schedule, and only for the routine the store
+ * derives from the Agent, the start and the schedule (`recipeRoutineId`).
+ */
 export interface RecipeRoutineStep {
   agentId: string;
   /** The fence: the start's random ID, as the Agent's record holds it. */
   activationId: string;
   scheduleKey: string;
-  /** The routine this schedule becomes in this start, and in no other. */
+  /** The routine this schedule becomes in this start, and in no other. The store derives it and refuses a step that names any other. */
   routineId: string;
 }
 
 export interface SaveRecipeRoutineInactiveInput extends RecipeRoutineStep {
   workspaceId: string;
-  /** The Chickpea user of the start's frozen member, whom the routine's revision names. */
+  /** The Chickpea user of the start's frozen member, whom the routine and its first revision name. */
   actorUserId: string;
 }
 
@@ -50,11 +54,15 @@ export type RecipeRoutineRelease =
 
 /** The store's recipe methods, which load their side on first use (recipe-store.ts). New, with no fallback: a store on older code rejects the call and runs nothing. */
 export interface RoutineRecipeStore {
-  /** Step 2 of a start: the routine in `pending_authority` and its Agent reference with the frozen accounts, in one transaction. */
+  /**
+   * Step 2 of a start: the routine staged in `pending_authority`, in one
+   * transaction. It holds no name, task or schedule and no Agent reference,
+   * so `routine` here is body-free.
+   */
   saveRecipeRoutineInactive(input: SaveRecipeRoutineInactiveInput): Promise<RecipeRoutineSave>;
-  /** Step 3: the routine active and its waiting entry gone, in one transaction. */
+  /** Step 3: the routine's task, its first revision and its Agent reference with the frozen accounts written, the routine active and its waiting entry gone, in one transaction. */
   activateRecipeRoutine(input: RecipeRoutineStep): Promise<RecipeRoutineActivation>;
-  /** Deletes the start's inactive routines and takes them out of the start, in one transaction. */
+  /** Removes the routines the start staged and takes them out of the start, in one transaction. */
   releaseRecipeRoutines(input: ReleaseRecipeRoutinesInput): Promise<RecipeRoutineRelease>;
 }
 

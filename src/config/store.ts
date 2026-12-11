@@ -694,7 +694,7 @@ export interface RefreshGatewayClaimSetupInput {
 /** Deletes an Agent's live routines inside the Agent delete's transaction. */
 export interface AgentRoutineDeletion {
   deleteAgentRoutines(agentId: string): void;
-  /** Deletes the Agent's Channel routines that never became active (a recipe's unresolved start); returns their IDs. */
+  /** Removes the routines the Agent's unresolved recipe start staged and never activated; returns their IDs. */
   deleteAgentWaitingRoutines(agentId: string): string[];
 }
 
@@ -1483,17 +1483,9 @@ export class ConfigStoreLogic {
       }
       const now = Date.now();
       // An unresolved start of a recipe's schedules is cancelled, never
-      // finished: its inactive routines go before the snapshot is taken, so a
+      // finished: the routines it staged go before the snapshot is taken, so a
       // restore brings back neither them nor the setup that waited.
-      if (tableExists(this.db, 'routines')) {
-        for (const scheduleId of this.agentRoutines(this.sharedTransactionDb()).deleteAgentWaitingRoutines(agentId)) {
-          this.db.run(
-            'DELETE FROM config_agent_schedule_references WHERE schedule_id = ? AND agent_id = ?',
-            scheduleId,
-            agentId,
-          );
-        }
-      }
+      this.cancelRecipeStart(agentId);
       const channelGrants = this.db.all(
         `SELECT * FROM config_agent_channel_grants
          WHERE agent_id = ?
@@ -1590,9 +1582,13 @@ export class ConfigStoreLogic {
       }
       const channelGrants = parseArchiveChannelGrants(snapshot.channel_grants_json, agentId);
       const pausedScheduleIds = parseArchiveScheduleIds(snapshot.paused_schedule_ids_json, agentId);
+      // A store on code older than the pending setup archives without
+      // clearing it. A restore here clears it then, with what its start staged.
+      this.cancelRecipeStart(agentId);
       const updated = this.db.run(
         `UPDATE config_agents
          SET lifecycle = 'active', enabled = 1, archived_at = NULL,
+             pending_setup_json = NULL,
              configuration_generation = configuration_generation + 1,
              revision = revision + 1
          WHERE id = ? AND revision = ? AND credential_incarnation = ?`,
@@ -3089,12 +3085,19 @@ export class ConfigStoreLogic {
     this.db.run('DELETE FROM config_agent_thread_routes WHERE agent_id = ?', agentId);
   }
 
+  /** In the caller's transaction: removes the routines the Agent's unresolved recipe start staged. The record is the caller's to clear. */
+  private cancelRecipeStart(agentId: string): void {
+    if (tableExists(this.db, 'routines')) this.agentRoutines(this.sharedTransactionDb()).deleteAgentWaitingRoutines(agentId);
+  }
+
   /**
    * A deleted Agent's live routines go with it, so no live routine is ever left
    * without a schedule reference. Their body-free revisions, runs and audit
    * stay, since Scheduled work and Usage still read them.
    */
   private deleteAgentSchedules(agentId: string): void {
+    // The routines an unresolved start of a recipe's schedules staged hold no reference, and go first.
+    this.cancelRecipeStart(agentId);
     if (tableExists(this.db, 'routines')) {
       this.agentRoutines(this.sharedTransactionDb()).deleteAgentRoutines(agentId);
       const live = this.db.get(

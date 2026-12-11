@@ -6,6 +6,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { createAgentPendingSetupAdminApi } from '../src/admin/agent-pending-setup-api.ts';
+import { createAdminRoutes } from '../src/admin/routes.ts';
+import { startAgentPendingSetup } from '../src/management/agent-pending-setup.ts';
+import type { SlackChannel, SlackTransport } from '../src/slack/transport/types.ts';
+import { testAdminAuthority, testAdminHeaders } from './helpers/admin-auth.ts';
 import type { AuthPrincipal } from '../src/auth/types.ts';
 import {
   ADMIN, AGENT, BYSTANDER, CHANNEL, CREATOR, OTHER_CHANNEL, SERVICE, WORKSPACE, recipeKit, type RecipeKit,
@@ -45,7 +49,7 @@ async function api(signedIn: AuthPrincipal | 'signed_out' = principal(CREATOR)) 
   return { kit, app, post };
 }
 
-const liveRoutines = (kit: RecipeKit) => kit.routineLogic.listRoutines(WORKSPACE).filter(({ deletedAt }) => deletedAt === null);
+const liveRoutines = (kit: RecipeKit) => kit.allRoutines().filter(({ deletedAt }) => deletedAt === null);
 
 test('the creator reads the record with each item\'s state, and the response is never cached', async () => {
   const { app, kit } = await api();
@@ -167,4 +171,114 @@ test('an Agent that does not exist, or one no recipe made, answers without a rec
   const response = await app.request(`${ORIGIN}/agents/agent_plain/pending-setup`);
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { pendingSetup: null });
+});
+
+// The routes as Admin mounts them, with their own Channel check over Slack's answers.
+
+const TOKEN = 'recipe-admin-token';
+
+/** Admin's whole app over the kit's stores, signed in as one member, with Slack answering from `slack`. */
+function mounted(kit: RecipeKit, membershipId: string, slack: { channel: Partial<SlackChannel>; joined: readonly string[] }) {
+  const person = kit.people.get(membershipId)!;
+  const authority = testAdminAuthority(TOKEN, undefined, kit.dependencies.identity, {
+    userId: person.userId, membershipId, organizationId: 'org_recipe', role: person.role,
+    authenticatorKind: 'test_slack_session', credentialId: 'session_recipe', correlationId: 'request_recipe', machine: false,
+  });
+  // The kit's own workspace, which the test authority would replace with its default.
+  const identity = new Proxy(authority.identity, {
+    get(target, property, receiver) {
+      if (property === 'getOrganization') return async () => ({ ...await target.getOrganization(), slackTeamId: WORKSPACE });
+      if (property === 'recordAuthAudit') return async () => undefined;
+      return Reflect.get(target, property, receiver) as unknown;
+    },
+  });
+  const app = createAdminRoutes({
+    store: kit.config,
+    routines: kit.routines,
+    slackTransport: {
+      mode: 'direct',
+      lookupChannel: async (channelId: string) => ({ id: channelId, private: false, member: true, archived: false, ...slack.channel }),
+      listMemberChannels: async () => new Set(slack.joined),
+    } as unknown as SlackTransport,
+    routineCapability: () => ({ target: 'cloudflare', available: true, enabled: true, reason: 'enabled' }),
+    ...authority,
+    identity,
+  });
+  const path = `http://localhost/admin/api/agents/${AGENT}/pending-setup`;
+  return {
+    read: () => app.request(path, { headers: testAdminHeaders(TOKEN) }),
+    start: () => app.request(`${path}/start`, {
+      method: 'POST', headers: testAdminHeaders(TOKEN, { 'content-type': 'application/json' }), body: '{}',
+    }),
+    get: (route: string) => app.request(`http://localhost/admin/api${route}`, { headers: testAdminHeaders(TOKEN) }),
+  };
+}
+
+test('mounted in Admin, a start checks the conversation as a schedule\'s run would, and a member needs to be in the Channel', async () => {
+  for (const [why, slack] of [
+    ['the creator has not joined the public Channel', { channel: {}, joined: [] }],
+    ['the bot is not in the Channel', { channel: { member: false }, joined: [CHANNEL] }],
+    ['it is a group DM', { channel: { mpim: true as const, private: true }, joined: [CHANNEL] }],
+    ['it is frozen', { channel: { frozen: true as const }, joined: [CHANNEL] }],
+    ['it belongs to another workspace', { channel: { teamId: 'T0FOREIGN' }, joined: [CHANNEL] }],
+  ] as const) {
+    const kit = recipeKit();
+    await kit.create();
+    await kit.join();
+    const admin = mounted(kit, CREATOR, slack);
+    const refused = await admin.start();
+    assert.equal(refused.status, 409, why);
+    assert.deepEqual(await refused.json(), { error: 'channel_unavailable' }, why);
+    assert.deepEqual(kit.allRoutines(), [], why);
+    const read = await (await admin.read()).json() as { pendingSetup: { channel: { creatorMayPost: boolean } } };
+    assert.equal(read.pendingSetup.channel.creatorMayPost, why === 'the bot is not in the Channel', why);
+  }
+  const kit = recipeKit();
+  await kit.create();
+  await kit.join();
+  const started = await mounted(kit, CREATOR, { channel: {}, joined: [CHANNEL] }).start();
+  assert.equal(started.status, 200);
+  assert.deepEqual((await started.json() as { started: string[] }).started, ['changes']);
+});
+
+test('mounted in Admin, a creator who configures the workspace starts without joining, as Admin\'s schedules allow', async () => {
+  const kit = recipeKit();
+  kit.people.get(CREATOR)!.role = 'admin';
+  await kit.create();
+  await kit.join();
+  const started = await mounted(kit, CREATOR, { channel: {}, joined: [] }).start();
+  assert.equal(started.status, 200);
+  assert.deepEqual((await started.json() as { started: string[] }).started, ['changes']);
+});
+
+test('mounted in Admin, a staged routine is in no schedules list, for an Admin or a member of its Channel', async () => {
+  const kit = recipeKit();
+  await kit.create();
+  await kit.join();
+  await assert.rejects(() => startAgentPendingSetup({
+    ...kit.dependencies,
+    betweenSteps: (step) => { if (step === 'saved') throw new Error('worker stopped'); },
+  }, AGENT, { membershipId: CREATOR }), /worker stopped/);
+  assert.equal(kit.allRoutines().length, 1);
+  const answered: string[] = [];
+  for (const membershipId of [ADMIN, BYSTANDER]) {
+    const admin = mounted(kit, membershipId, { channel: {}, joined: [CHANNEL] });
+    for (const route of [
+      '/audit/scheduled_work/routines?state=all', `/audit/scheduled_work/routines?channelId=${CHANNEL}`, `/agents/${AGENT}/schedules`,
+    ]) {
+      const response = await admin.get(route);
+      const text = await response.text();
+      for (const secret of ['Post when the totals change.', 'Change watch', '30 14 * * *']) assert.ok(!text.includes(secret), route);
+      // A list this person may not open says nothing either.
+      if (response.status === 403) continue;
+      assert.equal(response.status, 200, `${route}: ${text}`);
+      const body = JSON.parse(text) as { routines?: unknown[]; schedules?: unknown[] };
+      assert.deepEqual(body.routines ?? body.schedules, [], route);
+      answered.push(`${membershipId}:${route}`);
+      for (const secret of ['Post when the totals change.', 'Change watch', '30 14 * * *']) assert.ok(!text.includes(secret), route);
+    }
+    // Nor is the waiting setup theirs to read.
+    assert.equal((await admin.read()).status, 403);
+  }
+  assert.equal(answered.length, 3, 'an Admin read each list');
 });

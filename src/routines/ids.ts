@@ -61,3 +61,17 @@ export function routineAuditId(idempotencyKey: string): string {
 export function isOpaqueRoutineId(value: unknown): value is string {
   return typeof value === 'string' && OPAQUE_ROUTINE_ID.test(value);
 }
+
+/** The routine one schedule of one start of a recipe's schedules becomes (recipe-store.ts). Stores derive it; no caller's ID is trusted. */
+export function recipeRoutineId(agentId: string, incarnation: string, activationId: string, scheduleKey: string): string {
+  return `routine_${hashRoutineValue(`agent-recipe-start:${agentId}:${incarnation}:${activationId}:${scheduleKey}`).slice(0, 32)}`;
+}
+
+/** What a staged routine's pending row binds: this routine, in this start, to this Channel. Never a DM digest. */
+export function recipeRoutineActivationDigest(
+  routineId: string, agentId: string, activationId: string, scheduleKey: string, workspaceId: string, channelId: string,
+): string {
+  return hashRoutineValue(
+    ['routine-recipe-activation-v1', routineId, agentId, activationId, scheduleKey, workspaceId, channelId].join('\0'),
+  );
+}
