@@ -390,6 +390,11 @@ const HOSTILE_MENTIONS = [
   `<sl<sl<sl<sl<sl<sl<slack://a>ack://a>ack://a>ack://a>ack://a>ack://a>ack://user?id=${SLACK_IDS.stranger}>`,
   `<@<@<@<@<@<@<slack://a>${SLACK_IDS.stranger}`,
   `\uE0000\uE001 <@${SLACK_IDS.stranger}\uE000`,
+  `<@${SLACK_IDS.stranger}|${SLACK_IDS.teammate}${' '.repeat(250)}>`,
+  `&lt;#${SLACK_IDS.privateChannel}|${SLACK_IDS.stranger}${'x'.repeat(250)}&gt;`,
+  `<@U0${SLACK_IDS.stranger}>`,
+  `<@<@${SLACK_IDS.teammate}>${SLACK_IDS.stranger}>`,
+  `<@U0<slack://x>${SLACK_IDS.stranger}>`,
 ];
 
 test('no Slack id survives in any text field, whatever shape the mention or link around it takes', () => {
@@ -405,6 +410,21 @@ test('no Slack id survives in any text field, whatever shape the mention or link
       assert.doesNotMatch(json, /[\uE000\uE001]/, `${what}: a placeholder`);
     }
   }
+  for (const text of HOSTILE_MENTIONS) {
+    for (let cut = 1; cut < text.length; cut += 1) {
+      const json = JSON.stringify(project({ chunks: [text.slice(0, cut), text.slice(cut)].flatMap((part) => [
+        { type: 'task_update', id: 't', details: part }, { type: 'markdown_text', text: part },
+      ]) }));
+      for (const id of ids) assert.ok(!json.includes(id), `${JSON.stringify(text)} cut at ${cut}: the display model contains ${id}`);
+    }
+  }
+  const someone = [{ kind: 'user', name: 'someone' }];
+  assert.deepEqual(project({ chunks: [{ type: 'task_update', id: 't', details: '<@U0' }, { type: 'task_update', id: 't', details: 'U0TESTID123>' }] }),
+    { from: 'agent', sender: { name: '' }, tasks: [{ title: '', status: 'pending', details: '<@0>' }], names: someone },
+    'a mention split between two updates of a task is one mention');
+  assert.deepEqual(project({ text: `<@U0OUTER123|U0TESTID123${' '.repeat(190)}>` }),
+    { from: 'agent', sender: { name: '' }, text: { type: 'mrkdwn', text: '<@0>' }, names: someone },
+    'a mention with a label too long to keep is still a mention');
   assert.deepEqual(project({ text: `before <@${SLACK_IDS.stranger} after` }).text, { type: 'mrkdwn', text: 'before  after' });
   assert.deepEqual(project({ text: `before ${'<sl'.repeat(6)}<slack://a>${'ack://a>'.repeat(6)} after` }).text, { type: 'mrkdwn', text: '' },
     'text nested to outlast the passes draws nothing');
@@ -425,13 +445,13 @@ test('projecting costs time in proportion to the text, and a message projects a 
   const size = 200_000;
   const shapes = ['&lt;@|', '<@|', '&lt;slack://', '<@U1|&lt;', '[&lt;@', '<!subteam^S1|@a ', '&lt;#C1|x&gt;'];
   const started = performance.now();
-  for (const shape of shapes) {
-    const text = shape.repeat(Math.ceil(size / shape.length));
+  const texts = [...shapes.map((shape) => shape.repeat(Math.ceil(size / shape.length))), `<@${' '.repeat(size)}x`, `<@U1|${'&lt;@U1|'.repeat(size / 8)}`];
+  for (const text of texts) {
     displayMessage(agent({ text }), DISPLAY_OPTIONS);
     displayMessage(agent({ text, mrkdwn: false }), DISPLAY_OPTIONS);
   }
   const elapsed = performance.now() - started;
-  assert.ok(elapsed < 3000, `fourteen ${size}-character projections took ${Math.round(elapsed)} ms: each takes a few when a pass is linear, and seconds when it is not`);
+  assert.ok(elapsed < 3000, `eighteen ${size}-character projections took ${Math.round(elapsed)} ms: each takes a few when a pass is linear, and seconds when it is not`);
 
   const long = 'word '.repeat(100_000);
   const display = displayMessage(agent({

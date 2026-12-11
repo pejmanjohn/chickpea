@@ -37,6 +37,15 @@
   var WORD = /[\p{L}\p{N}]/u;
   var MAX_DEPTH = 8;
 
+  function hash(text) {
+    var sum = 2166136261;
+    for (var i = 0; i < text.length; i++) sum = Math.imul(sum ^ text.charCodeAt(i), 16777619);
+    return sum >>> 0;
+  }
+
+  // Names a text, so a redraw can tell whether it changed.
+  function drawn(text) { return text.length.toString(36) + "." + hash(text).toString(36); }
+
   function esc(value) {
     return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) { return ESCAPES[ch]; });
   }
@@ -457,8 +466,22 @@
     return /^\d+(?:\.(?:[a-z_]+|\d+))*$/.test(value) ? value : "";
   }
 
+  // Names everything the display model says about a control, with its options in no order,
+  // so a redraw can tell the control it drew before from another at the same place.
+  function definition(element, label) {
+    if (!Array.isArray(element.options)) return drawn(JSON.stringify([element, label || ""]));
+    var initial = new Set(arr(element.initial));
+    var options = 0;
+    element.options.forEach(function (option, index) {
+      options = (options + hash((initial.has(index) ? "+" : "-") + JSON.stringify(option))) >>> 0;
+    });
+    return drawn(JSON.stringify([Object.assign({}, element, { options: options, initial: null }), label || ""]));
+  }
+
   function control(element, label) {
-    return attr("data-sk-control", token(element)) + attr("aria-label", label || attrText(element.placeholder));
+    var name = token(element);
+    return attr("data-sk-control", name) + attr("data-sk-same", name && definition(element, label)) +
+      attr("aria-label", label || attrText(element.placeholder));
   }
 
   function button(element, ctx, label) {
@@ -652,11 +675,12 @@
     return html ? '<ul class="sk-tasks">' + html + "</ul>" : "";
   }
 
-  // A reaction this has no glyph for draws nothing: its name is not text the sender wrote.
+  // A reaction with no glyph here is a workspace's own emoji, and draws as its `:name:`.
   function reactions(values) {
     var html = arr(values).map(function (name) {
       var base = str(name).split("::")[0];
-      return own(EMOJI, base) ? '<span class="sk-reaction">' + esc(EMOJI[base]) + "</span>" : "";
+      var text = own(EMOJI, base) ? EMOJI[base] : /^[a-z0-9_+-]{1,64}$/.test(base) ? ":" + base + ":" : "";
+      return text ? '<span class="sk-reaction">' + esc(text) + "</span>" : "";
     }).join("");
     return html ? '<div class="sk-reactions">' + html + "</div>" : "";
   }
@@ -691,13 +715,6 @@
 
   function className(message) { return "sk-msg " + (message.from === "person" ? "sk-msg-person" : "sk-msg-agent"); }
 
-  // Names the HTML a node holds, so a redraw can tell whether anything changed.
-  function drawn(html) {
-    var hash = 2166136261;
-    for (var i = 0; i < html.length; i++) hash = Math.imul(hash ^ html.charCodeAt(i), 16777619);
-    return html.length.toString(36) + "." + (hash >>> 0).toString(36);
-  }
-
   function message(value, opts) {
     var display = value && typeof value === "object" ? value : {};
     var html = inner(display, opts);
@@ -708,39 +725,49 @@
     for (var i = 0; i < items.length; i++) visit(items[i], i);
   }
 
+  function optionLabel(option) { return option.text; }
+  function checkLabel(box) { return box.parentNode.textContent; }
+
   function choices(control) {
-    return control.tagName === "SELECT" ? { items: control.options, on: "selected", initial: "defaultSelected" }
-      : control.tagName === "FIELDSET" ? { items: control.querySelectorAll("input"), on: "checked", initial: "defaultChecked" }
+    return control.tagName === "SELECT" ? { items: control.options, on: "selected", initial: "defaultSelected", label: optionLabel }
+      : control.tagName === "FIELDSET" ? { items: control.querySelectorAll("input"), on: "checked", initial: "defaultChecked", label: checkLabel }
       : null;
   }
 
   function typed(control) { return control.tagName === "INPUT" || control.tagName === "TEXTAREA"; }
 
-  // A control token is a position, and a new message can put another control there.
-  // What the viewer entered returns only to a control that reads as the same one.
-  function sameAs(control) {
-    var set = choices(control);
-    return [control.tagName, control.getAttribute("type"), control.getAttribute("aria-label"), control.getAttribute("placeholder"),
-      set ? set.items.length : ""].join("\n");
+  // A choice's place can change between two drawings, so each goes by what it
+  // reads as: its label, and which one it is among the choices with that label.
+  function eachChoice(set, visit) {
+    var seen = new Map();
+    each(set.items, function (item) {
+      var label = set.label(item);
+      var nth = seen.get(label) || 0;
+      seen.set(label, nth + 1);
+      visit(item, nth + "\n" + label);
+    });
   }
 
   // What the viewer changed in a control since it was drawn, or null.
   function edited(control) {
     var set = choices(control);
-    if (!set) return typed(control) && control.value !== control.defaultValue ? { same: sameAs(control), value: control.value } : null;
-    var picked = [];
+    var same = control.getAttribute("data-sk-same");
+    if (!set) return typed(control) && control.value !== control.defaultValue ? { same: same, value: control.value } : null;
+    var picked = new Set();
     var changed = false;
-    each(set.items, function (item) {
-      if (item[set.on]) picked.push(item.value);
+    eachChoice(set, function (item, key) {
+      if (item[set.on]) picked.add(key);
       if (item[set.on] !== item[set.initial]) changed = true;
     });
-    return changed ? { same: sameAs(control), picked: picked } : null;
+    return changed ? { same: same, picked: picked } : null;
   }
 
+  // A control token is a position, and a new message can put another control there.
+  // What the viewer entered returns only to a control the display model defines the same way.
   function restore(control, state) {
     var set = choices(control);
-    if (state.same !== sameAs(control)) return;
-    if (set) each(set.items, function (item) { item[set.on] = state.picked.indexOf(item.value) >= 0; });
+    if (state.same !== control.getAttribute("data-sk-same")) return;
+    if (set) eachChoice(set, function (item, key) { item[set.on] = state.picked.has(key); });
     else control.value = state.value;
   }
 

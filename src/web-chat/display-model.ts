@@ -258,19 +258,21 @@ export function adminAvatarUrl(value: unknown, selfOrigin?: string): string | un
   return served ? url.href : undefined;
 }
 
-// Each pattern bounds what one attempt reads, so a pass over the text is linear in its length.
 const OPEN = '(?:<|&lt;)';
 const CLOSE = '(?:>|&gt;)';
-const SIGIL = '(?:@|#|!subteam\\^)';
 const LABEL = `((?:(?!&gt;)[^<>\\n]){0,${MAX_LABEL}})`;
-// A mention as Slack sends it, and as text that escaped it: Slack would show the second form's id as written.
-const MENTION = new RegExp(`${OPEN}(${SIGIL})[ \\t]*([^<>|&\\s]{0,${MAX_ID}})[ \\t]*(?:\\|${LABEL})?${CLOSE}`, 'gi');
-// What may still carry an id once the mentions are out: a `slack://` link in either grammar or bare, and a
-// mention that never closed. A link leaves its label.
-const LEFTOVER = new RegExp([
+const MARK = '\uE000\\d+\uE001';
+const GAP = `((?:[ \\t]|${MARK})*)`;
+// How a mention opens, as Slack sends it and as text that escaped it: Slack would show the second form's id
+// as written. A name an earlier pass marked inside it is read past. Nothing follows the last repetition, so
+// the pattern never backtracks.
+const OPENING = new RegExp(`${OPEN}(@|#|!subteam\\^)${GAP}([^<>|&\\s\uE000\uE001]*)${GAP}`, 'gi');
+const LABEL_END = /[<>\n]|&gt;/g;
+// A `slack://` link in either grammar or bare, which leaves its label. Each alternative bounds what one
+// attempt reads.
+const SLACK_LINK = new RegExp([
   `${OPEN}slack://(?:(?!&gt;)[^<>|\\n]){0,2000}(?:\\|${LABEL})?${CLOSE}`,
   `\\[([^\\[\\]\\n]{0,${MAX_LABEL}})\\]\\(\\s*<?slack://[^\\s()<>]{0,2000}>?\\s*\\)`,
-  `${OPEN}${SIGIL}[ \\t]*[^\\s<>|&\uE000\uE001]+\\|?`,
   'slack://[^\\s<>|)\\]]*',
 ].join('|'), 'gi');
 const GROUP_LABEL = /^[\p{L}\p{N} ._-]{1,80}$/u;
@@ -291,29 +293,66 @@ function nameIndex(sigil: string, id: string, label: string | undefined, project
 }
 
 /**
- * Removing a link can join the text around it into a new one, so this repeats.
- * Text still not clean after a few passes was built to be so, and draws nothing.
+ * One pass over the text, reading each character a bounded number of times.
+ * A mention that closes becomes a mark for its name, whatever the length of
+ * its label, and one whose id is too long to be an id is removed. A mention
+ * that never closes loses its id. It keeps its opening only when a token
+ * follows the id, so that what a later pass leaves there is still read as
+ * part of the mention.
  */
-function withoutLeftovers(text: string): string {
-  let clean = text;
-  for (let pass = 0; pass < 4; pass += 1) {
-    const next = clean.replace(LEFTOVER, (_token, angled?: string, bracketed?: string) => angled ?? bracketed ?? '');
-    if (next === clean) return clean;
-    clean = next;
+function withMarks(text: string, projection: Projection): string {
+  let out = '';
+  let at = 0;
+  let unclosedUntil = 0;
+  OPENING.lastIndex = 0;
+  for (let match = OPENING.exec(text); match; match = OPENING.exec(text)) {
+    const [opening, sigil, before, id, after] = match as unknown as [string, string, string, string, string];
+    const end = match.index + opening.length;
+    const piped = text[end] === '|';
+    let stop = end;
+    if (piped) {
+      LABEL_END.lastIndex = end + 1;
+      stop = end + 1 < unclosedUntil ? unclosedUntil : LABEL_END.exec(text)?.index ?? text.length;
+    }
+    const close = text.startsWith('>', stop) ? 1 : text.startsWith('&gt;', stop) ? 4 : 0;
+    if (piped && !close) unclosedUntil = stop;
+    if (!close && !id) continue;
+    const marks = (part: string) => part.replace(/[ \t]/g, '');
+    out += text.slice(at, match.index);
+    if (close) {
+      const label = piped && stop - end - 1 <= MAX_LABEL ? text.slice(end + 1, stop) : undefined;
+      out += marks(before + after) + (id.length <= MAX_ID ? `\uE000${nameIndex(sigil, id, label, projection)}\uE001` : '');
+      at = stop + close;
+    } else if (piped) {
+      out += marks(before + after);
+      at = end + 1;
+    } else {
+      const tokenFollows = text.startsWith('<', end) || text.startsWith('&lt;', end);
+      out += tokenFollows ? opening.slice(0, opening.length - id.length - after.length) : marks(before);
+      at = end - after.length;
+    }
+    OPENING.lastIndex = at;
   }
-  return clean.search(LEFTOVER) < 0 ? clean : '';
+  return out + text.slice(at);
 }
 
 /**
  * Text with no Slack id left in it. Each mention is drawn by `draw` from its
- * index in the message's names; whatever else could carry an id is removed.
+ * index in the message's names, and a `slack://` link leaves its label.
+ * Taking a link or a name out can join the text around it into a new mention
+ * or link, so this repeats. Text still not clean after a few passes was built
+ * to be so, and draws nothing.
  */
 function named(text: string, projection: Projection, draw: (index: number) => string): string {
-  const kept = text.slice(0, projection.textLeft).replace(/[\uE000\uE001]/g, '');
-  projection.textLeft -= kept.length;
-  const marked = kept.replace(MENTION, (_token, sigil: string, id: string, label: string | undefined) =>
-    `\uE000${nameIndex(sigil, id, label, projection)}\uE001`);
-  return withoutLeftovers(marked).replace(/\uE000(\d+)\uE001/g, (_mark, index: string) => draw(Number(index)));
+  let clean = text.slice(0, projection.textLeft).replace(/[\uE000\uE001]/g, '');
+  projection.textLeft -= clean.length;
+  for (let pass = 0; pass < 5; pass += 1) {
+    const next = withMarks(clean, projection)
+      .replace(SLACK_LINK, (_token, angled?: string, bracketed?: string) => angled ?? bracketed ?? '');
+    if (next === clean) return clean.replace(/\uE000(\d+)\uE001/g, (_mark, index: string) => draw(Number(index)));
+    clean = next;
+  }
+  return '';
 }
 
 /** In mrkdwn and markdown, every user, Channel and user-group token becomes `<@N>`, where N indexes the message's names. */
@@ -581,21 +620,30 @@ function blocksAt(value: unknown, path: string, projection: Projection): Display
   }).filter(present);
 }
 
-/** A stream as Slack shows it: markdown text joined in order, and each task's latest state with its details appended. */
+/**
+ * A stream as Slack shows it: markdown text joined in order, and each task's
+ * latest state with its details appended. Text is joined before it is read,
+ * so a mention split between two chunks is still one mention.
+ */
 function stream(chunks: readonly unknown[], projection: Projection): Pick<DisplayMessage, 'markdown' | 'tasks'> {
   let markdown = '';
   const tasks = new Map<string, DisplayTask>();
+  const details = new Map<string, string>();
   for (const chunk of chunks) {
     if (!isObject(chunk)) continue;
     if (chunk.type === 'markdown_text' && markdown.length < MAX_TEXT) markdown += string(chunk.text) ?? '';
     if (chunk.type !== 'task_update' || typeof chunk.id !== 'string') continue;
     const before = tasks.get(chunk.id);
-    const details = `${before?.details ?? ''}${string(chunk.details) ?? ''}`;
+    const written = details.get(chunk.id) ?? '';
+    if (written.length < MAX_TEXT) details.set(chunk.id, written + (string(chunk.details) ?? ''));
     tasks.set(chunk.id, {
       title: label(chunk.title, projection) || before?.title || '',
       status: oneOf(chunk.status, ['pending', 'in_progress', 'complete', 'error']) ?? before?.status ?? 'pending',
-      ...(details ? { details: withNames(details, projection) } : {}),
     });
+  }
+  for (const [id, task] of tasks) {
+    const text = withNames(details.get(id) ?? '', projection);
+    if (text) task.details = text;
   }
   return {
     ...(tasks.size ? { tasks: [...tasks.values()] } : {}),

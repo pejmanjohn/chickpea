@@ -108,6 +108,14 @@ export class FakeElement {
     return found;
   }
 
+  get parentNode(): FakeElement | null {
+    return this.parent;
+  }
+
+  get textContent(): string {
+    return this.text + this.children.map((child) => child.textContent).join('');
+  }
+
   get options(): FakeElement[] {
     return this.querySelectorAll('option');
   }

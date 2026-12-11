@@ -21,12 +21,12 @@ const TAGS: Record<string, string[]> = {
   ul: [], ol: ['start'], li: [], table: [], thead: [], tbody: [], tr: [], caption: [], th: ['scope', 'colspan'], td: [],
   figure: [], figcaption: [], progress: ['max', 'value'], time: ['datetime'], details: ['open'], summary: [],
   a: ['href', 'target', 'rel'], img: ['src', 'alt'], label: [],
-  button: ['type', 'disabled', 'aria-label', 'data-sk-control', 'data-sk-confirm-title', 'data-sk-confirm-text',
+  button: ['type', 'disabled', 'aria-label', 'data-sk-control', 'data-sk-same', 'data-sk-confirm-title', 'data-sk-confirm-text',
     'data-sk-confirm-ok', 'data-sk-confirm-cancel', 'data-sk-confirm-style'],
-  select: ['multiple', 'aria-label', 'data-sk-control'], option: ['value', 'disabled', 'hidden', 'selected'],
-  fieldset: ['aria-label', 'data-sk-control'],
-  input: ['type', 'value', 'checked', 'disabled', 'placeholder', 'maxlength', 'step', 'aria-label', 'data-sk-control'],
-  textarea: ['rows', 'placeholder', 'maxlength', 'aria-label', 'data-sk-control'],
+  select: ['multiple', 'aria-label', 'data-sk-control', 'data-sk-same'], option: ['value', 'disabled', 'hidden', 'selected'],
+  fieldset: ['aria-label', 'data-sk-control', 'data-sk-same'],
+  input: ['type', 'value', 'checked', 'disabled', 'placeholder', 'maxlength', 'step', 'aria-label', 'data-sk-control', 'data-sk-same'],
+  textarea: ['rows', 'placeholder', 'maxlength', 'aria-label', 'data-sk-control', 'data-sk-same'],
 };
 const VALUES: Record<string, RegExp> = {
   class: /^sk-[a-z0-9_-]+( sk-[a-z0-9_-]+)*$/,
@@ -38,6 +38,7 @@ const VALUES: Record<string, RegExp> = {
   role: /^status$/,
   'data-sk-control': /^\d+(\.[a-z_]+|\.\d+)*$/,
   'data-sk-drawn': /^[a-z0-9]+\.[a-z0-9]+$/,
+  'data-sk-same': /^[a-z0-9]+\.[a-z0-9]+$/,
 };
 const TAG = /^<(\/?)([a-z0-9]+)((?: [a-z-]+(?:="[^"<>]*")?)*)>/;
 
@@ -285,11 +286,14 @@ test('a Slack date formats in the reader\'s zone, or keeps its fallback', () => 
   assert.equal(render.markdown(`<!date^${at}^{time}^https://example.com/cal?a=1&amp;b=2>`, [], RENDER_OPTIONS), `<p class="sk-p">${link}${time('10:14 PM')}</a></p>`);
 });
 
-test('a reaction draws as its emoji, with or without a skin tone, and an unknown name draws nothing', () => {
+test('a reaction draws as its emoji, with or without a skin tone, and a workspace\'s own emoji draws as its name', () => {
   const drawn = (reactions: unknown) => render.message({ from: 'agent', reactions, names: [] }, RENDER_OPTIONS).match(/<div class="sk-reactions">.*?<\/div>/)?.[0];
   const chip = (glyph: string) => `<span class="sk-reaction">${glyph}</span>`;
-  assert.equal(drawn(['eyes', 'constructor', '+1::skin-tone-3', 'partyparrot', 'toString', 7, null, 'wave']), `<div class="sk-reactions">${chip('👀')}${chip('👍')}${chip('👋')}</div>`);
-  assert.equal(drawn(['constructor', '__proto__', 'unknown_name']), undefined);
+  assert.equal(drawn(['eyes', 'merged', '+1::skin-tone-3', 'party-parrot::skin-tone-2', 7, null, 'wave']),
+    `<div class="sk-reactions">${chip('👀')}${chip(':merged:')}${chip('👍')}${chip(':party-parrot:')}${chip('👋')}</div>`);
+  assert.equal(drawn(['constructor', '__proto__', 'hasOwnProperty']), `<div class="sk-reactions">${chip(':constructor:')}${chip(':__proto__:')}</div>`,
+    'a name an object inherits is a name like any other, and one that is not a reaction name draws nothing');
+  assert.equal(drawn(['Not A Name', '<b>', 'toString', 'a'.repeat(65), '', ':eyes:']), undefined);
   assert.equal(render.plain(':+1::skin-tone-3: and :wave::skin-tone-6: and :unknown::skin-tone-2:'), '👍 and 👋 and :unknown::skin-tone-2:');
   assert.equal(render.mrkdwn('*:+1::skin-tone-2:*'), '<strong>👍</strong>');
 });
@@ -433,4 +437,65 @@ test('a repaint returns a value only to the control it was entered in', () => {
   assert.deepEqual(node.control('5.element').querySelectorAll('input').map((box) => box.checked), [false, false, false]);
   assert.equal(render.repaint(node, { from: 'agent', names: [], text: plainText('Saved.') }, RENDER_OPTIONS), true);
   assert.equal(document.activeElement, null);
+});
+
+const owners = (names: string[], type = 'multi_users_select') => ({
+  from: 'agent', sender: { name: 'Pipeline' }, names: [],
+  blocks: [
+    { type: 'input', label: plainText('Owner'), element: { type, token: '0.element', options: names.map((name) => ({ text: plainText(name) })) } },
+    { type: 'input', label: plainText('Tell'), element: { type: 'checkboxes', token: '1.element', options: names.map((name) => ({ text: plainText(name) })) } },
+  ],
+});
+
+test('a repaint keeps a choice by what it reads as, wherever the redraw puts it', () => {
+  const node = new FakeDocument().mount(render.message(owners(['Dana', 'Sam', 'Dana']), RENDER_OPTIONS));
+  const state = () => ({
+    owner: node.control('0.element').options.filter((option) => option.selected).map((option) => `${option.value} ${option.text}`),
+    tell: node.control('1.element').querySelectorAll('input').filter((box) => box.checked).map((box) => `${box.value} ${box.parentNode!.textContent}`),
+  });
+  node.control('0.element').options[0]!.selected = true;
+  node.control('1.element').querySelectorAll('input')[2]!.checked = true;
+  assert.deepEqual(state(), { owner: ['0 Dana'], tell: ['2 Dana'] });
+
+  assert.equal(render.repaint(node, owners(['Sam', 'Dana', 'Dana']), RENDER_OPTIONS), true);
+  assert.deepEqual(state(), { owner: ['1 Dana'], tell: ['2 Dana'] }, 'the first Dana and the second Dana are still the ones chosen');
+
+  const single = new FakeDocument().mount(render.message(owners(['Dana', 'Sam'], 'users_select'), RENDER_OPTIONS));
+  const [placeholder, dana] = single.control('0.element').options;
+  placeholder!.selected = false;
+  dana!.selected = true;
+  assert.equal(render.repaint(single, owners(['Sam', 'Dana'], 'users_select'), RENDER_OPTIONS), true);
+  assert.deepEqual(single.control('0.element').options.filter((option) => option.selected).map((option) => option.text), ['Dana']);
+  assert.equal(render.repaint(single, owners(['Sam', 'Dana', 'Priya'], 'users_select'), RENDER_OPTIONS), true);
+  assert.deepEqual(single.control('0.element').options.filter((option) => option.selected).map((option) => option.text), [''],
+    'a control with other options is another control');
+});
+
+test('a repaint returns a draft only to a control the display model defines the same way', () => {
+  const note = (element: object) => ({
+    from: 'agent', sender: { name: 'Pipeline' }, names: [],
+    blocks: [{ type: 'input', label: plainText('Note'), element: { type: 'plain_text_input', token: '0.element', ...element } }],
+  });
+  const drafted = (first: object, second: object) => {
+    const node = new FakeDocument().mount(render.message(note(first), RENDER_OPTIONS));
+    node.control('0.element').value = 'first draft';
+    assert.equal(render.repaint(node, { ...note(second), reactions: ['eyes'] }, RENDER_OPTIONS), true);
+    return node.control('0.element').value;
+  };
+  assert.equal(drafted({}, {}), 'first draft');
+  assert.equal(drafted({ initial: 'first default' }, { initial: 'second default' }), 'second default');
+  assert.equal(drafted({}, { initial: 'second default' }), 'second default');
+  assert.equal(drafted({ max_length: 80 }, { max_length: 20 }), '');
+  assert.equal(drafted({ placeholder: plainText('Why') }, { placeholder: plainText('Why') }), 'first draft');
+});
+
+test('a repaint restores a large selection in time proportional to its size', () => {
+  const names = Array.from({ length: 80_000 }, (_, index) => `User ${index}`);
+  const node = new FakeDocument().mount(render.message(owners(names), RENDER_OPTIONS));
+  for (const option of node.control('0.element').options) option.selected = true;
+  const started = performance.now();
+  assert.equal(render.repaint(node, { ...owners(names), reactions: ['eyes'] }, RENDER_OPTIONS), true);
+  const elapsed = performance.now() - started;
+  assert.equal(node.control('0.element').options.filter((option) => option.selected).length, names.length);
+  assert.ok(elapsed < 3000, `restoring ${names.length} choices took ${Math.round(elapsed)} ms: under a second when each is looked up once, and several when each scans the rest`);
 });
