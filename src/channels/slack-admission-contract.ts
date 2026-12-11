@@ -115,6 +115,12 @@ export interface SlackTurnAdmission {
   ui: SlackUiAdmission | undefined;
   /** The Agent the host addressed this turn to: a trusted target that replaces mention-based selection. */
   ask: SlackHostAddressedAdmission | undefined;
+  /**
+   * The Agent of the web conversation the turn's channel id names, read from
+   * the web conversation store: the one Agent routing may select there.
+   * Without it no turn in a web conversation is admitted.
+   */
+  webAgentId?: string;
   /** Admit the other Agents the message mentioned. The caller owns that fan-out. */
   admitCoAddressedTurns(queued?: (turnJobId: string) => Promise<boolean>): Promise<void>;
 }

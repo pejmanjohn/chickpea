@@ -6,6 +6,8 @@ import {
   type SlackUiViewSubmission,
 } from '../ui/interaction-payload.ts';
 import { SLACK_CANVAS_OPERATIONS } from '../canvases/types.ts';
+import { slackDeliveryNamesWebConversation } from '../conversation-kind.ts';
+import { isWebConversationId } from '../web-conversation-id.ts';
 import { SLACK_LIST_OPERATIONS } from '../lists/types.ts';
 
 export const CHICKPEA_GATEWAY_PROTOCOL_VERSION = 1 as const;
@@ -299,7 +301,7 @@ const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/;
 const KEY_PART_PATTERN = /^[A-Za-z0-9_-]{16,256}$/;
 const OPERATION_SET = new Set<string>(GATEWAY_SLACK_OPERATIONS);
 
-class GatewayProtocolError extends Error {
+export class GatewayProtocolError extends Error {
   constructor(readonly code: string) {
     super(`Chickpea gateway protocol error (${code})`);
     this.name = 'GatewayProtocolError';
@@ -351,7 +353,7 @@ function parseGatewayServerFrame(value: unknown): GatewayServerFrame {
         bindingId: requireId(record.bindingId),
         workspaceId: requireId(record.workspaceId),
         userId: requireId(record.userId),
-        channelId: requireId(record.channelId),
+        channelId: requireSlackConversationId(record.channelId),
         setupId: requireId(record.setupId, 128),
         agentId: record.agentId === null ? null : requireId(record.agentId, 128),
       };
@@ -417,7 +419,7 @@ function parseGatewayUiAction(record: Record<string, unknown>): GatewayUiActionD
     workspaceId: requireId(record.workspaceId),
     userId: requireId(record.userId),
     containerType: record.containerType,
-    channelId: nullableId(record.channelId),
+    channelId: record.channelId === null ? null : requireSlackConversationId(record.channelId),
     messageTs: nullableTs(record.messageTs),
     threadTs: nullableTs(record.threadTs),
     isEphemeral: record.isEphemeral,
@@ -573,6 +575,7 @@ function parseGatewayBinding(value: unknown): GatewayWorkspaceBinding {
 function parseSlackInboundEnvelope(value: unknown): SlackInboundEnvelope {
   const record = exactRecord(value, 'invalid_event');
   const event = exactRecord(record.event, 'invalid_event');
+  if (slackDeliveryNamesWebConversation({ event })) throw new GatewayProtocolError('web_conversation');
   return {
     workspaceId: requireId(record.workspaceId),
     eventId: requireId(record.eventId),
@@ -615,6 +618,13 @@ function requireId(value: unknown, maximum = 256): string {
     throw new GatewayProtocolError('invalid_id');
   }
   return value;
+}
+
+/** A conversation the gateway names is Slack's: only the web entry point admits a web conversation. */
+function requireSlackConversationId(value: unknown): string {
+  const id = requireId(value);
+  if (isWebConversationId(id)) throw new GatewayProtocolError('web_conversation');
+  return id;
 }
 
 function requireTimestamp(value: unknown): number {

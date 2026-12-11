@@ -4,6 +4,7 @@ import { resolveEffectiveSlackConfig } from '../config/effective-config.ts';
 import { resolveModelCredentialAttribution } from '../config/model-credential-refs.ts';
 import { liveChannelConfigurationEnabled } from '../config/live-channel-config.ts';
 import { getOrCreateSnapshot } from '../config/snapshot-store.ts';
+import { webConversationIsDmShaped } from '../slack/conversation-kind.ts';
 import { frontDeskTakeoverKey } from '../slack/front-desk.ts';
 import {
   classifySlackInteraction,
@@ -69,6 +70,10 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
     turn, installation, stores, credentials, platformEnv, execution, ui, ask, siblingBotUserIds, threadRoute,
   } = input;
   const resolvedBotUserId = input.botUserId;
+  if (!webConversationIsDmShaped(turn.channelId, slackConversationKind(turn))) {
+    console.warn('[chickpea] turn not admitted: a web conversation is a DM');
+    return NOT_ADMITTED;
+  }
   if (ui) {
     turn.uiResponse = {
       surfaceId: ui.surface.id,

@@ -311,6 +311,7 @@ export async function resolveAdmissionAssignment(input: {
         config: store,
         installation,
         transport: runtimeTransport,
+        ...(input.admission.webAgentId !== undefined ? { webAgentId: input.admission.webAgentId } : {}),
         ...(ask?.kind === 'takeover'
           ? { frontDeskAgentId: ask.targetAgentId }
           : ask

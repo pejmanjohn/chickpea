@@ -8,6 +8,7 @@ import type {
 } from '../config/types.ts';
 import type { RuntimePlanFrontDeskV1 } from '../agents/runtime-plan.ts';
 import type { SlackFrontDeskHandoffNote } from './claim-store.ts';
+import { conversationKind } from './conversation-kind.ts';
 import { slackAgentThreadKey, slackConversationKind } from './thread-key.ts';
 import { slackTimestampMs } from './timestamp.ts';
 import { SLACK_FILE_ONLY_TEXT } from './turn-normalization.ts';
@@ -146,13 +147,13 @@ export function frontDeskHandoffRunnerWake(
 }
 
 /**
- * Whether this conversation can have a front desk: a one-to-one DM, at the
- * root of its thread.
+ * Whether this conversation can have a front desk: a one-to-one Slack DM, at
+ * the root of its thread. A web conversation has one Agent and no front desk.
  */
 export function frontDeskConversation(
-  turn: Pick<NormalizedSlackTurn, 'source' | 'channelType' | 'threadTs' | 'messageTs'>,
+  turn: Pick<NormalizedSlackTurn, 'channelId' | 'source' | 'channelType' | 'threadTs' | 'messageTs'>,
 ): boolean {
-  return slackConversationKind(turn) === 'im' && turn.threadTs === turn.messageTs;
+  return conversationKind(turn.channelId, slackConversationKind(turn)) === 'im' && turn.threadTs === turn.messageTs;
 }
 
 /**

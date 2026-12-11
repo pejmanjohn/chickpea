@@ -10,6 +10,7 @@ import type { IdentityResolution } from '../src/identity/types.ts';
 import type { SetupWakeRequest } from '../src/management/receipts.ts';
 import { WorkspaceManagementService } from '../src/management/service.ts';
 import type { ManagementApplyResult } from '../src/management/types.ts';
+import { createSlackInteractionAck, withSlackInteractionAck } from '../src/slack/interaction-ack.ts';
 import { deliverHostKeyCard, keyFormReceiptNow, saveKeyFromForm, type KeyFormContext } from '../src/slack/key-form.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
 import { isKeyCard, KEY_FIELD_ACTION_ID, keyFieldBlockId, keyModalView, renderKeyCard } from '../src/slack/ui/key-card.ts';
@@ -277,6 +278,39 @@ test('the requester adds a key with the form, and Slack, the card, the wake, log
       assert.ok(!text.includes(KEY), `${where} never hold the key`);
     }
     assert.match(logs, /slack_key_form/);
+  });
+});
+
+// Defect caught: a key form submission finding its card in the store by id and saving the key for a card in a web conversation.
+test('a key form submission that names a card in a web conversation saves no key and says nothing in Slack', async (t) => {
+  t.mock.method(console, 'warn', () => undefined);
+  await withDirectSlackInstall({}, async (install) => {
+    const { stores } = install;
+    const fixture = await keyedAgent(stores, 'api.tasks.invalid');
+    const { setupOperationId } = await fixture.requestSetup('D1', 'im');
+    const card = await postCard(stores, fixture);
+    await install.deliver('interactions', click(card));
+    const view = JSON.parse(install.calls.find(({ method }) => method === 'views.open')!.body.get('view')!) as { private_metadata: string };
+    const { db } = stores.slackState as unknown as { db: { run(sql: string, ...values: string[]): unknown; get(sql: string, id: string): unknown } };
+    db.run('UPDATE ui_surfaces SET channel_id = ? WHERE id = ?', 'Dweb_abcdefghijklmnop', card.id);
+    const row = () => ({ ...db.get('SELECT * FROM ui_surfaces WHERE id = ?', card.id) as object });
+    const stored = row();
+    assert.equal(await surface(stores, card.id), undefined, 'a Slack read finds no card');
+    install.calls.length = 0;
+
+    const refused = await install.deliver('interactions', submission(card, view.private_metadata, KEY));
+    assert.equal(((await refused.json()) as { response_action?: string }).response_action, 'errors', 'the form is answered as for a card that is gone');
+    // A host that acknowledged first leaves only the processing to refuse it.
+    const held = createSlackInteractionAck(new Request('https://host.example'));
+    assert.equal(held.claim(), true);
+    assert.equal((await install.deliver('interactions', submission(card, view.private_metadata, KEY), withSlackInteractionAck({}, held))).status, 200);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    assert.deepEqual(install.calls.map(({ method }) => method), [], 'nothing is asked of Slack or of the service');
+    assert.equal((await stores.management.getSetup(setupOperationId!))?.status, 'pending');
+    const account = (await stores.config.listConnectionAccounts('T1')).find(({ label }) => label === 'Tasks')!;
+    assert.equal(await stores.settings.getSetting(connectionAccountSecretSettingKey(account.secretRefId)), undefined, 'no key is saved');
+    assert.deepEqual(row(), stored, 'the web card is untouched');
   });
 });
 
@@ -779,4 +813,9 @@ test('the gateway answers a click and a submission in the receipt from the state
   assert.deepEqual(tag.gatewayInbox.claimPending().map(({ id }) => id), [], 'a retry has no key to check again');
   assert.deepEqual(db.get("SELECT status, recovery_reason FROM gateway_inbox WHERE id = 'Dv2'"),
     { status: 'recovery_required', recovery_reason: 'missing_payload' });
+
+  // Defect caught: the receipt admitting a key for a card the store holds in a web conversation.
+  db.run('UPDATE ui_surfaces SET channel_id = ? WHERE id = ?', 'Dweb_abcdefghijklmnop', card.id);
+  assert.equal(keyFormReceiptNow(valid, tag)?.interaction.responseAction?.response_action, 'errors',
+    'a card in a web conversation is answered in the form, and its key goes no further');
 });

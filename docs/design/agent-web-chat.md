@@ -14,9 +14,13 @@ boundary, and a new way into the turn path. This note is the design review
 that T4 requires before code. An adversarial review by three model families
 (Claude Fable, GPT, Gemini), and then a delta review, changed the first
 draft's mechanism twice. The first draft routed Slack requests by their
-channel argument and listed exceptions. This revision makes four changes:
+channel argument and listed exceptions. The revision after it carried a
+copy of the web destination on every derived job. Reviews of that
+groundwork kept finding copies that could disagree, so the copies went.
+This revision makes four changes to the first draft:
 
-- It carries a typed web destination through every derived job.
+- Each generation of a web conversation has its own channel id, and that id
+  is the web destination. No record carries a copy.
 - The web client refuses everything outside an allowlist.
 - It checks authorization and support again where work is consumed.
 - It registers a purge for every conversation-keyed store.
@@ -67,37 +71,67 @@ channel argument and listed exceptions. This revision makes four changes:
 
 ## Conversation kind
 
-A turn carries a typed conversation kind: `im`, `mpim`, `channel`, or
-`web`. It comes from admission and is stored with the turn job, and the
-runtime plan carries it. Code that behaves differently for web chat
-switches on the kind exhaustively, so the compiler finds every place a new
-kind matters. Code never infers web chat from a channel id prefix.
+Each generation of a web conversation has its own channel id, which
+Chickpea mints. Every record a turn produces already carries its channel
+id: the turn job, the runtime plan, the dispatch signal, a surface, a
+delayed receipt and its wake, and a presentation. So the channel id is the
+web destination. No record carries a copy of the conversation or the
+generation, so no two records can disagree about where work belongs.
 
-A `web` kind always travels with its conversation's generation. Together
-they are the web destination. Every job derived from a web turn carries the
-destination it came from:
+A conversation's kind is `im`, `mpim`, `channel`, or `web`. It is `web`
+exactly when its channel id has the web id format below. The kind is
+parsed from that exact format, and code never infers web chat from a `D`
+prefix. One helper gives the kind from the channel id and the Slack kind,
+and code that behaves differently for web chat asks it.
 
-- UI answers and modal submits
-- setup wakes
-- delayed receipts in the outbox
-- presentation repair
-- follow-up turns
+The conversation, the person, the Agent, and whether the generation is
+live are read from the web conversation store by channel id. Nothing else
+names them.
 
-Today UI answer admission reduces every kind other than `im` to `channel`
-(`src/channels/slack.ts:3018`), so it is one of the derived paths to fix.
-The decoders change too. Today the runtime plan's conversation record is
-closed (`src/agents/runtime-plan.ts:1146`), and the job decoder accepts
-three kinds (`src/slack/turn-jobs.ts:3666`). Both accept `web` with a
-generation. A stored row without a kind decodes as it does today. A row
-whose kind and channel id disagree is refused, not repaired.
+These boundaries hold the rule:
+
+- **Slack ingress.** Slack never sends a web id. A Slack delivery that
+  names a web id in one of these positions reaches no handler: an event's
+  `channel` and `item.channel`, an interaction's `channel.id` and
+  `container.channel_id`, and a gateway frame's `channelId` and the same
+  event positions in its envelope. The check covers the installation's
+  app and every Agent app. On the gateway's HTTP path such a frame is
+  answered `400 delivery_invalid`, the answer an unparsable body gets, so
+  the status does not read as a temporary fault. Only the web entry point
+  admits a turn into a web conversation. Message text is not checked,
+  because a person may type an id. A view submission names no channel, and
+  `view.private_metadata` and a gateway frame's `privateMetadata` are not
+  read at ingress. A submission or a press finds its card through the
+  surface store, and every read of that store but one returns no card in a
+  web conversation. So a Slack press, submission, key form, or gateway
+  receipt that names a web card by id is answered as for a card that is
+  gone, and a turn in Slack cannot claim one. The one read that returns a
+  web card is `getWebSurface`, for the web press route.
+- **DM shape.** A web conversation has a DM's Slack shape, so its Slack
+  kind is `im`. Admission refuses a web id under any other Slack kind. So
+  do the turn job's reader and writer, and a delayed receipt's wake. A
+  plan in a web conversation must use the direct-message surface. A record
+  that breaks the rule is refused, not repaired.
+- **Routing.** A web conversation's turn goes to the conversation's Agent
+  and to no other. "Places that switch on the kind" has the detail.
+- **The outbox.** A delayed receipt this release cannot read is settled as
+  failed with code `unreadable_record`, so it does not hold the receipts
+  behind it. When its JSON still parses, the drain gives up on it as on
+  any receipt that failed for good: it logs the failure, counts it, and
+  settles what waited on it, such as an Agent welcome's Run. When its JSON
+  does not parse, the store logs and counts it, and nothing more can be
+  read from it.
+
+A stored row for a Slack conversation decodes as it does today, and no
+stored shape gains a field.
 
 A web conversation still has Slack-shaped coordinates, so the unchanged
 DM path can carry it:
 
-- **Channel id.** `Dweb_` plus 16 lowercase base32 characters, fresh for
-  every conversation. Slack ids are uppercase, so one can never collide
-  with a Slack id. The leading `D` keeps existing DM-by-prefix code on its
-  DM branch.
+- **Channel id.** `Dweb_` plus 16 lowercase base32 characters (`a-z` and
+  `2-7`), fresh for every generation. Slack ids are uppercase, so one can
+  never collide with a Slack id. The leading `D` keeps existing
+  DM-by-prefix code on its DM branch, which is the intended parity.
 - **One thread.** The first message is the thread root, and every later
   message replies in that thread. The Agent keeps one transcript for the
   whole conversation.
@@ -128,12 +162,13 @@ Cloudflare that context comes from code that owns the installation's
 environment and stores. These are `resolveSlackInstallationExecutionContext`
 (`src/slack/installation-execution.ts:133`), the turn executor's
 `resolveInstallation` port, and the admission and UI execution factories in
-`src/channels/slack.ts`. Each takes the conversation it serves.
+`src/channels/slack.ts`. Each takes the channel id it serves.
 
-For a `web` destination each returns a context whose `client` and
-transport are the web conversation client. That client is bound to one
-generation of one conversation and to one person, and it writes through
-the installation's own store.
+For a web id each reads the conversation from the web conversation store
+by that id, and returns a context whose `client` and transport are the web
+conversation client. That client is bound to one generation of one
+conversation and to one person, and it writes through the installation's
+own store.
 
 The binding happens last, after two other steps:
 
@@ -147,7 +182,7 @@ tools (`src/slack/agent-apps/files.ts:63`), is wrapped the same way and
 never replaces the binding.
 
 The Agent's own tools resolve their clients the same way
-(`src/slack/reading/tools.ts:136`), with the destination from their
+(`src/slack/reading/tools.ts:136`), with the channel id from their
 runtime plan. So the browser hand-off post, `update_card`'s redraw, and
 reads of the current conversation reach the web client.
 
@@ -227,12 +262,23 @@ match `^F[A-Z0-9_]+$` first.
 
 ### Places that switch on the kind
 
-- **Routing.** Admission passes the conversation's Agent as a trusted
-  target. For `web`, `resolveAgentRoute` returns that Agent alone, and
-  mention-based selection, co-addressing, and hand-off do not run
-  (`src/slack/agent-routing.ts:382-493`). Teammate asks are skipped
-  (`processSlackAgentAsks`, `src/channels/slack.ts:2070`). The DM access
-  evaluation still runs at admission.
+- **Routing.** Admission reads the conversation's Agent from the web
+  conversation store by channel id, and passes it to routing as a trusted
+  target. For `web`, `resolveAgentRoute` checks the kind before anything
+  else and returns that Agent alone. Mention-based selection, co-addressing,
+  hand-off of prior context, and the front desk do not run
+  (`src/slack/agent-routing.ts`). The Agent is told of no teammates, and
+  its replies ask none (`createAgentAskCollector`,
+  `src/slack/agent-asks.ts`). A setup wake and a card answer in a web
+  conversation use the same pin: one that names another Agent is not
+  admitted. An ask or a wake continues a thread the Agent already holds
+  and opens none, as in Slack. Without a trusted target, no turn in a web
+  conversation is admitted. A thread that another Agent holds is not taken
+  over, and a created Agent's welcome hands no web thread over
+  (`handoffCreatedAgentThread`). The DM access evaluation still runs at
+  admission. A turn that is not routed is ignored and never denied. A
+  denial is answered through the Slack client, and a web id is not a Slack
+  channel.
 - **Hydration and reads of the current conversation.** Turn context for
   `web` reads the conversation from the web store directly, and so does the
   read tool when it is asked for the current conversation. Both are routed
@@ -248,7 +294,7 @@ match `^F[A-Z0-9_]+$` first.
   (`current_dm_thread`) becomes a new thread in the person's real DM with
   the Agent (`initiator_dm`). The existing save and compensation path then
   opens the DM and starts the thread (`src/management/service.ts:7342`,
-  `:7463`). No web destination is ever stored, so routine runtime,
+  `:7463`). No schedule ever stores a web id, so routine runtime,
   recovery, and validation need no branch. A schedule that posts to a
   Channel is unchanged.
 - **Files.** For `web`, artifact staging uses a web file transport in place
@@ -262,7 +308,8 @@ match `^F[A-Z0-9_]+$` first.
   - The download route serves it with `Content-Disposition: attachment`,
     `X-Content-Type-Options: nosniff`, and `Content-Security-Policy:
     sandbox`.
-- **Links and run history.** Usage rows carry the kind. Run history and
+- **Links and run history.** Usage rows carry the channel id, which gives
+  the kind. Run history and
   usage show "Web chat" and link to the Agent's page with the chat open.
   They make no `chat.getPermalink` call and build no `slack.com/archives`
   link (`src/admin/usage-api.ts:223`,
@@ -274,10 +321,11 @@ match `^F[A-Z0-9_]+$` first.
 - **Receipts and Agent apps.** Receipts that a DM turn would post in its
   thread go into the web conversation. Receipts that a DM turn would send
   to the person's DM are unchanged.
-  - A delayed receipt in the outbox stores the web destination, not a bare
-    channel and thread. It resolves the web client from that destination
-    before any speaker is chosen (`src/management/receipts.ts:728`, `:758`,
-    `:866`).
+  - A delayed receipt in the outbox stores its channel id and thread, as
+    it does for Slack. Delivery resolves the web client from that channel
+    id before any speaker is chosen (`src/management/receipts.ts:728`,
+    `:758`, `:866`). A wake runs in its receipt's thread, so it has no
+    place of its own to disagree with.
   - An Agent app's place check skips `conversations.open` for `web`
     (`src/slack/agent-apps/place.ts:78`).
 - **Validators.** A narrow web-or-Slack channel pattern replaces the strict
@@ -326,7 +374,7 @@ conversation client serves it.
      5. admits the turn.
 
   If a revision changed, the send is refused and nothing is stored. The
-  event claim is `web:<generation>:<client message id>`, bound to a digest
+  event claim is `web:<channel id>:<client message id>`, bound to a digest
   of the message. A retry with the same id and text finds the earlier
   admission and returns it. A retry with the same id and different text is
   refused. A job committed before its hand-off failed is picked up by the
@@ -337,18 +385,21 @@ conversation client serves it.
 - **New chat.** In one transaction, the server:
   1. retires the generation;
   2. tombstones its channel id;
-  3. issues a new conversation with a fresh channel id.
+  3. starts the next generation with a fresh channel id.
 
   Every request names its generation, so a stale tab cannot stop or clear
-  the new conversation.
+  the new conversation. The browser names it with an opaque handle, and the
+  server maps that handle to the generation's channel id. The browser never
+  receives the channel id.
 
 ### Fencing a retired or unauthorized conversation
 
 Retiring a generation must stop work, not only late replies. Member
 removal and Agent deletion retire every generation they touch.
 
-- **At admission.** Every admission into a web conversation checks, in its
-  own transaction, that the generation is live:
+- **At admission.** Every admission into a web conversation reads its
+  channel id in the web conversation store and checks, in its own
+  transaction, that the generation is live:
   - a send
   - a press
   - a modal submit
@@ -356,7 +407,8 @@ removal and Agent deletion retire every generation they touch.
   - a follow-up turn
 - **Before dispatch.** For a `web` turn, the executor reruns a cheap
   authorization before it dispatches, repairs, or reattaches a turn. It
-  checks the live generation, the active membership, and the DM access
+  reads the turn's channel id in the web conversation store, and checks
+  the live generation, the active membership, and the DM access
   evaluation. Today the direct-turn preflight trusts admission
   (`src/slack/installation-execution.ts:217`). A `web` turn does not.
 - **On write.** Late writes from a stopping turn hit the tombstone and get
@@ -367,8 +419,8 @@ removal and Agent deletion retire every generation they touch.
 - **At apply.** An approval applies inside the turn, after dispatch
   (`src/slack/run-turn.ts:1989-2031`), when the proposal is claimed
   (`src/management/service.ts:4243`). For a proposal made in a web
-  conversation, the claim checks in the same transaction that the
-  generation is still live. The management store shares the state
+  conversation, the claim reads the proposal's channel id and checks in
+  the same transaction that the generation is still live. The management store shares the state
   database, so this is one transaction.
 
 An approval press that races New chat therefore either applies before the
@@ -411,7 +463,8 @@ SQLite store.
 - `web_chat_conversations`: id, generation, workspace, Agent, membership,
   Slack user, channel id, root `ts`, revision, open modal, status line,
   times, retired time. There is a unique live row per (workspace,
-  membership, Agent).
+  membership, Agent). The channel id is unique across generations, and it
+  is how every other record finds its conversation.
 - `web_chat_messages`: conversation, `ts`, revision, author, ephemeral
   recipient, sender name and avatar, `text`, `blocks`, stream chunks,
   reactions, file references, the client message id (unique per
@@ -554,9 +607,11 @@ change no behavior until the routes turn on.
 
 1. **This note (T0, privacy weight).**
 2. **Groundwork (T3).**
-   - The typed conversation kind and web destination, carried through
-     admission, turn jobs, the runtime plan, and every derived job, with
-     decoders that refuse a mismatch.
+   - The conversation kind, derived from the channel id, and the
+     boundaries that hold it: Slack ingress refuses a web id, admission
+     and the stored records require the DM shape, routing is pinned to
+     the conversation's Agent, and the outbox settles an unreadable row
+     as failed.
    - The wire guard and its inventory test.
    - Routine delivery's client moved onto the factory.
    - The admission core extracted from `processSlackEvent`, with no change

@@ -544,6 +544,35 @@ test('a delivery this release cannot read is parked with a body-free log and nev
   }
 });
 
+// Defect caught: a delivery naming a web conversation, stored before frames were checked, running a Slack handler after an update.
+test('a stored delivery whose channel is a web conversation is parked, never claimed, and holds up nothing', (t) => {
+  t.mock.method(console, 'error', () => undefined);
+  const web = 'Dweb_abcdefghijklmnop';
+  const db = openStateDb(':memory:');
+  try {
+    const inbox = new GatewayInboxStoreLogic(db, () => NOW);
+    const event = eventDelivery('delivery:Ev_WEB', 'web');
+    const reacted = eventDelivery('delivery:Ev_WEB_ITEM', 'reaction');
+    inbox.admit({ ...event, envelope: { ...event.envelope, event: { ...event.envelope.event, channel: web } } } as never);
+    inbox.admit({ ...reacted, envelope: { ...reacted.envelope, event: { type: 'reaction_added', item: { channel: web } } } } as never);
+    inbox.admit({ ...setupDelivery('delivery:setup_WEB'), channelId: web });
+    inbox.admit(eventDelivery('delivery:Ev_TYPED', `someone typed ${web}`));
+
+    assert.deepEqual(inbox.claimPending(4).map((item) => item.id), ['delivery:Ev_TYPED'], 'text is not a channel');
+    assert.deepEqual(
+      db.all("SELECT id, status, payload_json, recovery_reason FROM gateway_inbox WHERE id != 'delivery:Ev_TYPED' ORDER BY id")
+        .map((row) => ({ ...row })),
+      ['delivery:Ev_WEB', 'delivery:Ev_WEB_ITEM', 'delivery:setup_WEB'].map((id) => ({
+        id, status: 'recovery_required', payload_json: null, recovery_reason: 'delivery_unreadable',
+      })),
+    );
+    assert.equal(inbox.complete('delivery:Ev_TYPED'), true);
+    assert.equal(inbox.hasPending(), false, 'nothing is left to retry');
+  } finally {
+    db.close();
+  }
+});
+
 function eventDelivery(deliveryId: string, text: string): GatewayEventDelivery {
   return {
     protocolVersion: 1,

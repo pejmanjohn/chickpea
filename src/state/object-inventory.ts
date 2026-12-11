@@ -8,9 +8,7 @@ import {
   splitInstallationObjectName,
   type InstallationScope,
 } from '../config/installation-scope.ts';
-import type { ResolvedAssignment } from '../config/types.ts';
-import { runnerKeyOf } from '../slack/turn-jobs.ts';
-import type { NormalizedSlackTurn } from '../slack/types.ts';
+import { storedRunnerKey } from '../slack/turn-jobs.ts';
 import { schemaInstallRequired, type StateDb } from './state-db.ts';
 
 /**
@@ -357,18 +355,6 @@ function installInventoryTable(db: StateDb): void {
 
 function emptyCounts(): Record<InstallationObjectKind, number> {
   return Object.fromEntries(INSTALLATION_OBJECT_KINDS.map((kind) => [kind, 0])) as Record<InstallationObjectKind, number>;
-}
-
-/** The runner key a stored turn row runs on, or undefined for an unreadable row. */
-function storedRunnerKey(turnJson: unknown, assignmentJson: unknown): string | undefined {
-  try {
-    return runnerKeyOf({
-      turn: JSON.parse(String(turnJson)) as NormalizedSlackTurn,
-      assignment: JSON.parse(String(assignmentJson)) as ResolvedAssignment,
-    });
-  } catch {
-    return undefined;
-  }
 }
 
 /** The Work ledger's opaque reference to a Flue instance (`opaqueId('flueinstance', ...)`). */

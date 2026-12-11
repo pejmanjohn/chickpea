@@ -1,6 +1,8 @@
 import { addColumnIfMissing } from '../../state/schema-links.ts';
 import { schemaInstallRequired, type StateDb } from '../../state/state-db.ts';
 import type { GatewayInboundDelivery } from './protocol.ts';
+import { slackDeliveryNamesWebConversation } from '../conversation-kind.ts';
+import { isWebConversationId } from '../web-conversation-id.ts';
 import { KEY_FORM_CALLBACK_ID } from '../ui/surface.ts';
 import {
   isRetryableDependencyFailure,
@@ -567,7 +569,11 @@ function holdsKey(delivery: GatewayInboundDelivery): boolean {
   return delivery.kind === 'interaction.view_submission' && delivery.callbackId === KEY_FORM_CALLBACK_ID;
 }
 
-/** The stored delivery, or undefined when it is malformed or of a kind this release does not know. */
+/**
+ * The stored delivery, or undefined when it is malformed, of a kind this
+ * release does not know, or names a web conversation as its channel: a release
+ * before the frame check could store one, and no Slack handler may run it.
+ */
 function readStoredDelivery(payload: string): GatewayInboundDelivery | undefined {
   let value: GatewayInboundDelivery;
   try {
@@ -575,7 +581,11 @@ function readStoredDelivery(payload: string): GatewayInboundDelivery | undefined
   } catch {
     return undefined;
   }
-  return value && typeof value === 'object' && STORED_DELIVERY_KINDS.has(value.kind) ? value : undefined;
+  if (!value || typeof value !== 'object' || !STORED_DELIVERY_KINDS.has(value.kind)) return undefined;
+  const stored = value as { channelId?: unknown; envelope?: { event?: unknown } };
+  return isWebConversationId(stored.channelId) || slackDeliveryNamesWebConversation({ event: stored.envelope?.event })
+    ? undefined
+    : value;
 }
 
 function boundedReason(reason: string): string {

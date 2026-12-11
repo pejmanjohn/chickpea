@@ -47,6 +47,8 @@ import {
   type StoredManagementOrigin,
   isRoutineOperation,
 } from './types.ts';
+import { emitManagementMetric } from './telemetry.ts';
+import { webConversationIsDmShaped } from '../slack/conversation-kind.ts';
 
 function actingAgentIdFromOriginKey(originKey: string): string | undefined {
   const marker = ':agent:';
@@ -1336,6 +1338,7 @@ export class ManagementStoreLogic {
   }
 
   private insertOutboxIfAbsent(record: ManagementReceiptOutboxRecord): boolean {
+    outboxDestination(record.destination);
     return this.db.run(
       `INSERT OR IGNORE INTO management_receipt_outbox (
         outbox_id, operation_id, destination_json, receipt_json, status,
@@ -1657,6 +1660,30 @@ export class ManagementStoreLogic {
       ) as unknown as ManagementOutboxRow[];
       const claimed: ManagementReceiptOutboxRecord[] = [];
       for (const row of rows) {
+        try {
+          outboxFromRow(row);
+        } catch {
+          // A row this release cannot read can never deliver, and must not hold the batch behind it.
+          this.db.run(
+            `UPDATE management_receipt_outbox
+             SET status = 'failed', failure_code = ?, updated_at = ?
+             WHERE outbox_id = ? AND status IN ('pending', 'delivering')`,
+            UNREADABLE_OUTBOX_RECORD,
+            at,
+            row.outbox_id,
+          );
+          const failed = unreadableOutboxFromRow(row, at);
+          if (failed) {
+            claimed.push(failed);
+          } else {
+            console.warn('[chickpea:management] receipt unreadable', JSON.stringify({
+              outboxId: row.outbox_id,
+              failureCode: UNREADABLE_OUTBOX_RECORD,
+            }));
+            emitManagementMetric('receipt.delivery', { outcome: 'failed', operationCount: 1 });
+          }
+          continue;
+        }
         const updated = this.db.run(
           `UPDATE management_receipt_outbox
            SET status = 'delivering', attempts = attempts + 1,
@@ -2325,11 +2352,49 @@ function assertPrivateChannelSetupSettlement(
   }
 }
 
+/**
+ * A wake runs as a turn in its receipt's thread, and a web conversation is a
+ * DM: a wake there under any other Slack kind is refused, never repaired.
+ */
+function outboxDestination(
+  destination: ManagementReceiptOutboxRecord['destination'],
+): ManagementReceiptOutboxRecord['destination'] {
+  if (
+    destination.kind === 'thread' && destination.wake &&
+    !webConversationIsDmShaped(destination.channelId, destination.wake.conversationKind ?? 'channel')
+  ) throw new Error('A web conversation wake is not a DM.');
+  return destination;
+}
+
+const UNREADABLE_OUTBOX_RECORD = 'unreadable_record';
+
+/**
+ * A row `outboxFromRow` refused, settled as failed, when its JSON still
+ * parses: the drain gives up on it as on any receipt, which settles what
+ * waited on it. Undefined when the row cannot be handed back at all.
+ */
+function unreadableOutboxFromRow(row: ManagementOutboxRow, at: number): ManagementReceiptOutboxRecord | undefined {
+  try {
+    const record = outboxFromParsedRow(row, (destination) => destination);
+    if (![record.destination, record.receipt].every((value) => value && typeof value === 'object')) return undefined;
+    return { ...record, status: 'failed', failureCode: UNREADABLE_OUTBOX_RECORD, updatedAt: at };
+  } catch {
+    return undefined;
+  }
+}
+
 function outboxFromRow(row: ManagementOutboxRow): ManagementReceiptOutboxRecord {
+  return outboxFromParsedRow(row, outboxDestination);
+}
+
+function outboxFromParsedRow(
+  row: ManagementOutboxRow,
+  destination: typeof outboxDestination,
+): ManagementReceiptOutboxRecord {
   return {
     outboxId: row.outbox_id,
     operationId: row.operation_id,
-    destination: JSON.parse(row.destination_json) as ManagementReceiptOutboxRecord['destination'],
+    destination: destination(JSON.parse(row.destination_json) as ManagementReceiptOutboxRecord['destination']),
     receipt: JSON.parse(row.receipt_json) as ManagementReceiptOutboxRecord['receipt'],
     status: row.status,
     attempts: Number(row.attempts),

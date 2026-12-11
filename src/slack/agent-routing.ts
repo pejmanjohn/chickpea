@@ -10,6 +10,8 @@ import {
 import { agentAppIsLive, agentAppRouteSelection, agentsByAppBot } from './agent-apps/index.ts';
 import { agentMayAskTeammates, agentSlackHandle } from './agent-asks.ts';
 import type { NormalizedSlackTurn, SlackCoAddressed } from './types.ts';
+import { conversationKind } from './conversation-kind.ts';
+import { isWebConversationId } from './web-conversation-id.ts';
 import { slackConversationKind } from './thread-key.ts';
 import { CHICKPEA_AGENT_ID } from '../config/agent-id.ts';
 import { boundedSlackPublicHandoff } from './public-context.ts';
@@ -30,7 +32,8 @@ type AgentRouteSource =
   | 'app_home'
   | 'creation_handoff'
   | 'agent_ask'
-  | 'front_desk';
+  | 'front_desk'
+  | 'web_conversation';
 
 type AgentRoutingDenialReason =
   | 'not_available'
@@ -115,6 +118,12 @@ interface ResolveAgentRouteInput {
    * takes the thread over from Chickpea; never Slack message text.
    */
   frontDeskAgentId?: string;
+  /**
+   * The Agent of the web conversation the turn's channel id names, read from
+   * the web conversation store. In a web conversation it alone is routed,
+   * and without it nothing is; never Slack message text, a card, or a wake.
+   */
+  webAgentId?: string;
   /** Authenticated Slack directory seam used only when a mentioned immutable
    * group id is absent from the stored Agent map. */
   transport?: Pick<SlackTransport, 'lookupUserGroup'>;
@@ -191,6 +200,9 @@ export async function resolveAgentRoute(
   input: ResolveAgentRouteInput,
 ): Promise<AgentRoutingResult> {
   const { turn, config, surface, actor } = input;
+  if (conversationKind(turn.channelId, slackConversationKind(turn)) === 'web') {
+    return webConversationRoute(input);
+  }
   const installation = input.installation ?? await config.getWorkspaceInstallation(turn.workspaceId);
   if (!installation) {
     return denied('installation_unavailable', []);
@@ -496,6 +508,51 @@ export async function resolveAgentRoute(
     : routed;
 }
 
+/**
+ * A web conversation has one Agent. Message text selects nobody there, a
+ * card, an ask, or a wake that names another Agent is not admitted, the
+ * front desk hands nothing over, and the thread never changes hands. A turn
+ * that is not routed is ignored, never denied: a denial is answered through
+ * the Slack client, and a web id is no Slack channel.
+ */
+async function webConversationRoute(input: ResolveAgentRouteInput): Promise<AgentRoutingResult> {
+  const { turn, config, surface, actor, webAgentId } = input;
+  const ignored: AgentRoutingResult = { kind: 'ignore' };
+  const seeds = [input.askAgentId, input.appHomeAgentId, input.agentApp?.agentId];
+  if (
+    webAgentId === undefined || input.frontDeskAgentId !== undefined ||
+    seeds.some((agentId) => agentId !== undefined && agentId !== webAgentId)
+  ) return ignored;
+  const [installation, agents, currentRoute] = await Promise.all([
+    input.installation ?? config.getWorkspaceInstallation(turn.workspaceId),
+    config.listAgents(),
+    config.getAgentThreadRoute(turn.workspaceId, turn.channelId, turn.threadTs),
+  ]);
+  if (!installation) return ignored;
+  // An ask or a wake continues a thread, as in Slack: it never opens one.
+  if (currentRoute ? currentRoute.agentId !== webAgentId : input.askAgentId !== undefined) return ignored;
+  const selected = agents.find(({ id }) => id === webAgentId);
+  const access = await agentAccess({
+    agent: selected,
+    surface,
+    actor,
+    activeGrants: [],
+    workspaceManagementRoute: false,
+    ...(input.authorizeUserAgent ? { authorizeUserAgent: input.authorizeUserAgent } : {}),
+  });
+  if (!selected || access !== 'allowed') return ignored;
+  return commitSelectedAgentRoute({
+    turn,
+    surface,
+    config,
+    installation,
+    selected,
+    source: 'web_conversation',
+    activeGrants: [],
+    currentRoute,
+  });
+}
+
 /** Whether a group mention's own label, `<!subteam^ID|@handle>`, names one of this installation's Agents. */
 function mentionLabelNamesAgent(text: string, userGroupId: string, agents: readonly CustomAgentConfig[]): boolean {
   const label = [...text.matchAll(/<!subteam\^([A-Z0-9]+)\|@?([^>]+)>/g)]
@@ -601,6 +658,9 @@ export async function handoffCreatedAgentThread(input: {
   surface: AgentRouteSurface;
   config: CreatedAgentHandoffConfig;
 }): Promise<Extract<AgentRoutingResult, { kind: 'routed' }>> {
+  if (isWebConversationId(input.channelId)) {
+    throw new Error('A web conversation thread is not handed to a created Agent.');
+  }
   const [installation, selected, grants, currentRoute] = await Promise.all([
     input.config.getWorkspaceInstallation(input.workspaceId),
     input.config.getAgent(input.agentId),

@@ -62,6 +62,7 @@ import type { UsagePersistenceEvent } from '../usage/runtime-recorder.ts';
 import type { SlackInteractionIntent } from './interaction-intent.ts';
 import type { SlackRunSpeaker } from './installation-execution.ts';
 import type { SlackSpeaker } from './speaker.ts';
+import { webConversationIsDmShaped } from './conversation-kind.ts';
 import { conversationThreadTs, slackAgentThreadKey, slackConversationKind } from './thread-key.ts';
 import { runtimePlanGuestSandboxKey } from '../sandbox/thread-key.ts';
 import {
@@ -645,6 +646,7 @@ export class TurnJobStoreLogic {
   }
 
   private insert(job: TurnJob): boolean {
+    dmShapedWebTurn(job.turn);
     const enqueuedAt = this.now();
     const threadKey = stopThreadKeyOf(job.turn, job.assignment);
     const messageTs = validSlackTs(job.turn.messageTs) ? job.turn.messageTs : null;
@@ -1111,7 +1113,7 @@ export class TurnJobStoreLogic {
     let headTurn: NormalizedSlackTurn;
     let headAssignment: ResolvedAssignment;
     try {
-      headTurn = JSON.parse(String(head.turn_json)) as NormalizedSlackTurn;
+      headTurn = storedTurn(head.turn_json);
       headAssignment = JSON.parse(String(head.assignment_json)) as ResolvedAssignment;
     } catch {
       return none;
@@ -1228,7 +1230,7 @@ export class TurnJobStoreLogic {
       let turn: NormalizedSlackTurn;
       let assignment: ResolvedAssignment;
       try {
-        turn = JSON.parse(String(row.turn_json)) as NormalizedSlackTurn;
+        turn = storedTurn(row.turn_json);
         assignment = JSON.parse(String(row.assignment_json)) as ResolvedAssignment;
       } catch {
         break;
@@ -1306,7 +1308,7 @@ export class TurnJobStoreLogic {
     )) {
       let turn: NormalizedSlackTurn;
       try {
-        turn = JSON.parse(String(row.turn_json)) as NormalizedSlackTurn;
+        turn = storedTurn(row.turn_json);
       } catch {
         continue;
       }
@@ -1343,7 +1345,7 @@ export class TurnJobStoreLogic {
     if (typeof row?.thread_key !== 'string') return undefined;
     let turn: NormalizedSlackTurn;
     try {
-      turn = JSON.parse(String(row.turn_json)) as NormalizedSlackTurn;
+      turn = storedTurn(row.turn_json);
     } catch {
       return undefined;
     }
@@ -1373,7 +1375,7 @@ export class TurnJobStoreLogic {
       if (!record) return [];
       let turn: NormalizedSlackTurn;
       try {
-        turn = JSON.parse(String(row.turn_json)) as NormalizedSlackTurn;
+        turn = storedTurn(row.turn_json);
       } catch {
         // An unreadable member must not block its head's tombstone.
         return [];
@@ -1730,10 +1732,7 @@ export class TurnJobStoreLogic {
          AND ${PENDING_ROW} AND execution_authority = 'legacy'`,
       row.thread_key,
       id,
-    ).some((other) => runnerKeyOf({
-      turn: JSON.parse(String(other.turn_json)) as NormalizedSlackTurn,
-      assignment: JSON.parse(String(other.assignment_json)) as ResolvedAssignment,
-    }) === runner);
+    ).some((other) => storedRunnerKey(other.turn_json, other.assignment_json) === runner);
     return !held && this.assignRunner(id) ? job : undefined;
   }
 
@@ -1826,7 +1825,7 @@ export class TurnJobStoreLogic {
     );
     if (!row) return undefined;
     return threadKey(
-      JSON.parse(String(row.turn_json)) as NormalizedSlackTurn,
+      storedTurn(row.turn_json),
       JSON.parse(String(row.assignment_json)) as ResolvedAssignment,
     );
   }
@@ -1951,7 +1950,7 @@ export class TurnJobStoreLogic {
       try {
         return [{
           id: String(row.id),
-          turn: JSON.parse(String(row.turn_json)) as NormalizedSlackTurn,
+          turn: storedTurn(row.turn_json),
           assignment: JSON.parse(String(row.assignment_json)) as ResolvedAssignment,
           ...(typeof row.run_id === 'string' ? { runId: row.run_id } : {}),
           executionAuthority: row.execution_authority as RunExecutionAuthority,
@@ -2015,7 +2014,7 @@ export class TurnJobStoreLogic {
       input.workspaceId,
     );
     for (const row of rows) {
-      const turn = JSON.parse(String(row.turn_json)) as NormalizedSlackTurn;
+      const turn = storedTurn(row.turn_json);
       const text = personRequestText(turn);
       if (text === undefined || personRequestTextSource(turn) || turn.source === 'reaction_added') continue;
       return { userId: turn.userId, text };
@@ -2245,7 +2244,7 @@ export class TurnJobStoreLogic {
       const continuing = binding?.instanceId === decision.instanceId ? binding : undefined;
       const row = this.db.get('SELECT turn_json FROM turn_jobs WHERE id = ?', id);
       if (!row?.turn_json) throw new Error('TurnJob is unavailable for Flue dispatch.');
-      const turn = JSON.parse(String(row.turn_json)) as NormalizedSlackTurn;
+      const turn = storedTurn(row.turn_json);
       const signalThreadTs = decision.runtimePlan.conversation.threadTs;
       const signalThreadMatchesTurn = signalThreadTs === turn.threadTs ||
         signalThreadTs === turn.sessionThreadTs;
@@ -3101,7 +3100,7 @@ export class TurnJobStoreLogic {
    */
   private decodeWithoutRunRecords(row: TurnJobRow): PendingTurnJob {
     return this.decodeRow(row, {
-      turn: JSON.parse(row.turn_json) as NormalizedSlackTurn,
+      turn: storedTurn(row.turn_json),
       assignment: JSON.parse(row.assignment_json) as ResolvedAssignment,
     });
   }
@@ -3261,7 +3260,7 @@ function keyStopThreadRow(
   row: Record<string, unknown>,
 ): { threadKey: string; messageTs?: string } | undefined {
   try {
-    const turn = JSON.parse(String(row.turn_json)) as NormalizedSlackTurn;
+    const turn = storedTurn(row.turn_json);
     const assignment = JSON.parse(String(row.assignment_json)) as ResolvedAssignment;
     const threadKey = stopThreadKeyOf(turn, assignment);
     if (!threadKey) return undefined;
@@ -3285,6 +3284,18 @@ export function runnerKeyOf(job: Pick<PendingTurnJob, 'turn' | 'assignment'>): s
     return slackAgentThreadKey(job.turn, job.assignment);
   } catch {
     return turnStopThreadKey(job.turn, job.assignment);
+  }
+}
+
+/** The runner key a stored turn row runs on, or undefined for a row this release cannot read: it holds no runner. */
+export function storedRunnerKey(turnJson: unknown, assignmentJson: unknown): string | undefined {
+  try {
+    return runnerKeyOf({
+      turn: storedTurn(turnJson),
+      assignment: JSON.parse(String(assignmentJson)) as ResolvedAssignment,
+    });
+  } catch {
+    return undefined;
   }
 }
 
@@ -3331,6 +3342,18 @@ type TurnJobRecords = Pick<
   'turn' | 'assignment' | 'runtimePlan' | 'dispatchEnvelope' | 'dispatchReceipt' | 'flueSettlement'
 >;
 
+/** A web conversation is a DM: a turn that puts a web id under any other Slack kind is refused, never repaired. */
+function dmShapedWebTurn(turn: NormalizedSlackTurn): NormalizedSlackTurn {
+  if (!webConversationIsDmShaped(turn.channelId, slackConversationKind(turn))) {
+    throw new Error('A web conversation turn is not a DM.');
+  }
+  return turn;
+}
+
+function storedTurn(turnJson: unknown): NormalizedSlackTurn {
+  return dmShapedWebTurn(JSON.parse(String(turnJson)) as NormalizedSlackTurn);
+}
+
 /**
  * The row's records that this release reads strictly. Pure, so a throw means
  * only that this release cannot read the row: it is corrupt, or a newer
@@ -3338,7 +3361,7 @@ type TurnJobRecords = Pick<
  */
 function parseTurnJobRecords(row: TurnJobRow): TurnJobRecords {
   return {
-    turn: JSON.parse(row.turn_json) as NormalizedSlackTurn,
+    turn: storedTurn(row.turn_json),
     assignment: JSON.parse(row.assignment_json) as ResolvedAssignment,
     ...(row.runtime_plan_json
       ? { runtimePlan: parseRuntimePlanV2(JSON.parse(row.runtime_plan_json)) }
