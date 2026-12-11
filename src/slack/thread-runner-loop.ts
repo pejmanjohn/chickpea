@@ -37,6 +37,7 @@ import {
   type PendingTurnJob,
   type RunnerTurnJobView,
 } from './turn-jobs.ts';
+import { webTurnAwaitsSupport, WEB_CONVERSATION_SUPPORT_RETRY_MS } from './web-conversation-support.ts';
 
 /**
  * The turn execution loop of one SlackThreadRunner alarm, free of
@@ -452,6 +453,10 @@ async function runOne(
     deps.jobs.settle(local.id, 'admitted', now(), now() + TURN_STOP_HOLD_RETRY_MS);
     return false;
   }
+  if (webTurnAwaitsSupport(view.job.turn.channelId)) {
+    deps.jobs.settle(local.id, 'admitted', now(), now() + WEB_CONVERSATION_SUPPORT_RETRY_MS);
+    return false;
+  }
   if (supersededBy(deps, start.servingVersion, generation, now)) return false;
   deps.jobs.markRunning(local.id);
   let retryAfterMs: number | undefined;
@@ -613,6 +618,10 @@ async function followUps(deps: ThreadRunnerLoopDeps, now: () => number): Promise
     }
     if (!view.cleanupPending || !view.job || !deps.repairInteraction) {
       deps.jobs.scheduleCleanup(job.id, undefined, 0);
+      continue;
+    }
+    if (webTurnAwaitsSupport(view.job.turn.channelId)) {
+      deps.jobs.scheduleCleanup(job.id, now() + WEB_CONVERSATION_SUPPORT_RETRY_MS, job.cleanupAttempts);
       continue;
     }
     if (job.cleanupAttempts >= THREAD_RUNNER_CLEANUP_ATTEMPTS) {

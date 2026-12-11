@@ -27,8 +27,8 @@
       "reason": "allowDm only records where the Allow message was posted; no build, base or head, reads it. A press that sends the Owner's browser to Slack posts no message, so its record has none. Both builds read such a record the same way; safe from this release."
     },
     "type ThreadRunnerTurnOps": {
-      "to": "36670cb0b5a4",
-      "reason": "ThreadRunnerTurnOps is a type-level table of threadRunnerTurn's kinds; no object returns it. The wire change is the new kind, which Admin alone sends. A base store refuses it as an unknown operation (ok: false), which Admin reads as not knowing the Agent-apps setting, so it answers 503 updating and stores nothing. Safe from this release."
+      "to": "dff6a4882506",
+      "reason": "ThreadRunnerTurnOps is a type-level table of threadRunnerTurn's kinds; no object returns it. The wire change is the new kind supportsWebConversations, which nothing sends in this release. A base store refuses it as an unknown operation (ok: false), which installationSupportsWebConversations reads as not yet supporting web conversations. Safe from this release."
     },
     "type UserGroupPresence": {
       "to": "a53c088fb1d3",
@@ -23089,7 +23089,12 @@
         "memoryBlock?": "string",
         "observation?": "#FlueTurnObservationV1",
         "runtimePlan": "#AdmittedRuntimePlanData",
-        "schemaVersion": "1",
+        "schemaVersion": {
+          "union": [
+            "1",
+            "2"
+          ]
+        },
         "submissionId?": "string",
         "turnEnvelope?": "#TurnEnvelopeV1",
         "turnJobId": "string"
@@ -24135,6 +24140,7 @@
             "\"recordPullRequest\"",
             "\"recordUsagePersistence\"",
             "\"servingVersion\"",
+            "\"supportsWebConversations\"",
             "\"view\""
           ]
         },
@@ -24362,6 +24368,12 @@
                 "string"
               ]
             }
+          ]
+        },
+        "supportsWebConversations": {
+          "tuple": [
+            "object",
+            "boolean"
           ]
         },
         "view": {

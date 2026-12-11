@@ -36,6 +36,7 @@ import {
   StopAbortFence,
 } from '../src/slack/runner-stops.ts';
 import type { TurnSteeringRequest, TurnStopNotice } from '../src/slack/turn-job-types.ts';
+import { webTurnAwaitsSupport, WEB_CONVERSATION_SUPPORT_RETRY_MS } from '../src/slack/web-conversation-support.ts';
 import { slackAgentThreadKey } from '../src/slack/thread-key.ts';
 import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { reportInteractiveDelivery } from '../src/config/hosted-activity.ts';
@@ -48,7 +49,10 @@ import { admissionStatusPresentation, showAdmissionStatus } from '../src/slack/a
 import { givenUpRecoveryText } from '../src/usage/run-settlement.ts';
 
 // What the transplanted turn executor imports for stop records.
-const stopGlobals = { isTurnJobStopRefusal, TURN_STOP_HOLD_RETRY_MS, turnJobGate, removeEndedReceipts };
+const stopGlobals = {
+  isTurnJobStopRefusal, TURN_STOP_HOLD_RETRY_MS, turnJobGate, removeEndedReceipts,
+  webTurnAwaitsSupport, WEB_CONVERSATION_SUPPORT_RETRY_MS,
+};
 
 // Execute the production RPC methods and alarm helper, not a copy of their
 // scheduling logic. The complete Worker is also exercised by verify:cf-smoke;
@@ -1338,11 +1342,13 @@ test('the state store tells a runner its serving version without touching storag
   const method = stateClass.members.find((member) =>
     ts.isMethodDeclaration(member) && member.name.getText(source) === 'threadRunnerTurn');
   assert.ok(method);
+  const build = { webConversations: true };
   const Probe = vm.runInNewContext(ts.transpileModule(
     `class Probe { ${method.getText(source)} }\nProbe`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
   ).outputText, {
     cloudflareWorkerVersionId: (env: { version?: string }) => env.version,
+    buildSupportsWebConversations: () => build.webConversations,
     applyThreadRunnerTurnOp: (_stores: unknown, op: { kind: string }) =>
       op.kind === 'begin' ? { view: { status: 'missing' }, settings: {} } : null,
   }) as new () => {
@@ -1367,6 +1373,12 @@ test('the state store tells a runner its serving version without touching storag
   storeCalls = 0;
   const knows = await probe.threadRunnerTurn({ kind: 'knowsAgentAppsMode' });
   assert.deepEqual([knows.ok, knows.value], [true, true], 'Admin turns the Agent-apps setting on only when the store says it knows it');
+  assert.equal(storeCalls, 0, 'no storage read');
+  for (const webConversations of [true, false]) {
+    build.webConversations = webConversations;
+    const supports = await probe.threadRunnerTurn({ kind: 'supportsWebConversations' });
+    assert.deepEqual([supports.ok, supports.value], [true, webConversations], "the store answers for its own build's web conversation support");
+  }
   assert.equal(storeCalls, 0, 'no storage read');
 });
 

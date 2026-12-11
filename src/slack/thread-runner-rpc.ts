@@ -64,6 +64,12 @@ export interface ThreadRunnerTurnOps {
    * unknown, so Admin holds turning the mode on until the store restarts.
    */
   knowsAgentAppsMode: [object, true];
+  /**
+   * Whether this store's build runs turns in a web conversation (see
+   * web-conversation-report.ts). A store on code from before the question
+   * refuses the kind as unknown, which its asker reads as not yet.
+   */
+  supportsWebConversations: [object, boolean];
   recordAttempt: [{ id: string; attempts: number }, null];
   recordPullRequest: [{ id: string; pullRequest: TurnPullRequestProgress }, TurnProgress | null];
   freezeRuntimePlan: [{ id: string; candidate: RuntimePlanV2 }, FrozenRuntimePlanDecision];

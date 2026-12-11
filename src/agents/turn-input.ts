@@ -2,6 +2,8 @@ import { isCloudflareTarget } from '../config/runtime-target.ts';
 import { loadConnectorDetails, preloadManagedConnectionDetails } from '../connections/catalog/index.ts';
 import { sha256Hex } from '../security/digest.ts';
 import type { FlueObservationTarget, FlueTurnObservationV1 } from '../slack/turn-job-types.ts';
+import { isWebConversationId } from '../slack/web-conversation-id.ts';
+import { webTurnAwaitsSupport } from '../slack/web-conversation-support.ts';
 import { ResidencyHold, residencyHoldMs } from '../state/residency-hold.ts';
 import {
   FLUE_CLOUDFLARE_EXTENSION_BRAND,
@@ -37,6 +39,19 @@ import { parseTurnEnvelope, type TurnEnvelopeV1 } from './turn-envelope.ts';
  * host process; the host keeps the input in process and in its state DB.
  */
 export const SLACK_TURN_INPUT_SCHEMA_VERSION = 1 as const;
+/**
+ * A turn in a web conversation stages under its own version, so an Agent
+ * object from before web conversations refuses the input as unsupported and
+ * dispatches nothing, and this one refuses a web turn that a host from before
+ * them staged as a Slack turn's.
+ */
+export const WEB_TURN_INPUT_SCHEMA_VERSION = 2 as const;
+
+function turnInputSchemaVersion(plan: { conversation: { channelId: string } }): SlackTurnInputV1['schemaVersion'] {
+  return isWebConversationId(plan.conversation.channelId)
+    ? WEB_TURN_INPUT_SCHEMA_VERSION
+    : SLACK_TURN_INPUT_SCHEMA_VERSION;
+}
 
 /** Agent memory bodies are capped at 64 KiB; this leaves room for framing. */
 export const MAX_MEMORY_BLOCK_BYTES = 80 * 1024;
@@ -47,7 +62,7 @@ export const MAX_STAGED_TURN_INPUTS = 64;
 const MAX_TURN_JOB_ID_CHARS = 200;
 
 export interface SlackTurnInputV1 {
-  schemaVersion: typeof SLACK_TURN_INPUT_SCHEMA_VERSION;
+  schemaVersion: typeof SLACK_TURN_INPUT_SCHEMA_VERSION | typeof WEB_TURN_INPUT_SCHEMA_VERSION;
   turnJobId: string;
   instanceId: string;
   /** Kept as admitted; parsing re-validates it against its harness revision. */
@@ -79,7 +94,7 @@ export function createSlackTurnInput(input: {
   turnEnvelope?: TurnEnvelopeV1 | undefined;
 }): SlackTurnInputV1 {
   const record: SlackTurnInputV1 = {
-    schemaVersion: SLACK_TURN_INPUT_SCHEMA_VERSION,
+    schemaVersion: turnInputSchemaVersion(input.runtimePlan),
     turnJobId: input.turnJobId,
     instanceId: input.instanceId,
     runtimePlan: structuredClone(input.runtimePlan) as AdmittedRuntimePlanData,
@@ -124,7 +139,8 @@ export function parseSlackTurnInput(value: unknown): SlackTurnInput {
     'schemaVersion', 'turnJobId', 'instanceId', 'runtimePlan', 'memoryBlock',
     'submissionId', 'observation', 'turnEnvelope',
   ]);
-  if (record.schemaVersion !== SLACK_TURN_INPUT_SCHEMA_VERSION) {
+  if (record.schemaVersion !== SLACK_TURN_INPUT_SCHEMA_VERSION &&
+      record.schemaVersion !== WEB_TURN_INPUT_SCHEMA_VERSION) {
     throw new Error('Slack turn input schemaVersion is unsupported.');
   }
   const turnJobId = validTurnJobId(record.turnJobId);
@@ -133,6 +149,12 @@ export function parseSlackTurnInput(value: unknown): SlackTurnInput {
   }
   const runtimePlan = parseRuntimePlanV2(record.runtimePlan);
   if (runtimePlan.conversation.surface === 'test') throw new Error('A Slack turn cannot run a test run plan.');
+  if (record.schemaVersion !== turnInputSchemaVersion(runtimePlan)) {
+    throw new Error('Slack turn input schemaVersion does not match its conversation.');
+  }
+  if (webTurnAwaitsSupport(runtimePlan.conversation.channelId)) {
+    throw new Error('This build cannot run a turn in a web conversation.');
+  }
   if (!runtimePlanInstanceIdMatches(runtimePlan, record.instanceId)) {
     throw new Error('Slack turn input plan belongs to another instance.');
   }

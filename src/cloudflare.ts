@@ -295,6 +295,7 @@ import {
   oauthResumeTurnJobId,
   type PendingTurnJob,
 } from './slack/turn-jobs.ts';
+import { buildSupportsWebConversations } from './slack/web-conversation-support.ts';
 import type { TurnFoldRequest, TurnSteeringDecision } from './slack/turn-job-types.ts';
 import { DoSqlStateDb } from './state/do-state-db.ts';
 import {
@@ -2895,6 +2896,9 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       return { ok: true, value: (servingVersion ?? null) as ThreadRunnerTurnResult<K> };
     }
     if (op.kind === 'knowsAgentAppsMode') return { ok: true, value: true as ThreadRunnerTurnResult<K> };
+    if (op.kind === 'supportsWebConversations') {
+      return { ok: true, value: buildSupportsWebConversations() as ThreadRunnerTurnResult<K> };
+    }
     const result = this.call((stores) =>
       applyThreadRunnerTurnOp(stores, op as ThreadRunnerTurnOp, this.env as PlatformEnv) as ThreadRunnerTurnResult<K>);
     // A turn's end renews the hold from it, as the runner's and the Agent

@@ -27,6 +27,11 @@ import {
   MAX_TURN_ATTEMPTS,
   type PendingTurnJob,
 } from './turn-jobs.ts';
+import {
+  webTurnAwaitsSupport,
+  WEB_CONVERSATION_SUPPORT_RETRY_MS,
+  WEB_CONVERSATION_UNSUPPORTED_REASON,
+} from './web-conversation-support.ts';
 import type { NormalizedSlackTurn } from './types.ts';
 import type { ResolvedAssignment } from '../config/types.ts';
 import type {
@@ -170,6 +175,13 @@ export function createLedgerSlackRunHandler(
       await options.turns.markError(job.id);
       await clearActiveWork(options, job);
       return { kind: 'recovery_required', reasonCode: 'ledger_adapter_unsupported' };
+    }
+    if (webTurnAwaitsSupport(job.turn.channelId)) {
+      return {
+        kind: 'requeue',
+        reasonCode: WEB_CONVERSATION_UNSUPPORTED_REASON,
+        retryAfterMs: WEB_CONVERSATION_SUPPORT_RETRY_MS,
+      };
     }
     const attempt = job.attempts + 1;
     if (!job.turn.interactionIntent && job.progress.interactionIntent) {

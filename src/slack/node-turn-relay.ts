@@ -73,6 +73,7 @@ import {
   TURN_STOP_HOLD_RETRY_MS,
   turnJobGate,
 } from './turn-jobs.ts';
+import { webTurnAwaitsSupport, WEB_CONVERSATION_SUPPORT_RETRY_MS } from './web-conversation-support.ts';
 import { slackPresentationStatePort } from './presentation-state-port.ts';
 import { recordDeliveredSlackAgentMessage } from './public-context.ts';
 import { createAgentAskCollector, type SlackAgentAskRequest } from './agent-asks.ts';
@@ -509,6 +510,10 @@ function createNodeThreadDrain(
       const gate = turnJobGate(job);
       if (gate === 'hold') {
         if (!options.state) scheduleNodeTurnRelayRetry(env, TURN_STOP_HOLD_RETRY_MS);
+        return false;
+      }
+      if (webTurnAwaitsSupport(job.turn.channelId)) {
+        if (!options.state) scheduleNodeTurnRelayRetry(env, WEB_CONVERSATION_SUPPORT_RETRY_MS);
         return false;
       }
       const stoppedBeforeDispatch = gate === 'stopped_before_dispatch';

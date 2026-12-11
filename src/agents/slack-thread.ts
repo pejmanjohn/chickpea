@@ -239,6 +239,7 @@ import {
 import { useReadSlackFileTool } from '../slack/slack-file-tool.ts';
 import { useSlackAttachmentContext } from '../slack/attachment-context.ts';
 import { slackPresentationIntentCapability } from '../slack/presentation-intent.ts';
+import { webTurnAwaitsSupport } from '../slack/web-conversation-support.ts';
 import {
   SLACK_INTERACTIVE_QUESTION_DATA_NAME,
   SlackInteractiveQuestionSchema,
@@ -1682,6 +1683,9 @@ ChickpeaSlack.initialData = v.custom<RuntimePlanV2>((value) => {
 function parseSlackRuntimePlan(value: unknown): RuntimePlanV2 {
   const plan = parseRuntimePlanV2(value);
   if (plan.conversation.surface === 'test') throw new Error('A Slack turn cannot run a test run plan.');
+  if (webTurnAwaitsSupport(plan.conversation.channelId)) {
+    throw new Error('This build cannot run a turn in a web conversation.');
+  }
   return plan;
 }
 

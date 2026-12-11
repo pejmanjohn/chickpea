@@ -76,6 +76,7 @@ import {
   type PendingTurnJob,
   type TurnJobStoreLogic,
 } from './turn-jobs.ts';
+import { webTurnAwaitsSupport, WEB_CONVERSATION_SUPPORT_RETRY_MS } from './web-conversation-support.ts';
 import {
   removeSlackReceipt,
   STOP_ALREADY_FINISHED_TEXT,
@@ -250,6 +251,10 @@ export async function executeTurnJob(
   const gate = turnJobGate(job);
   if (gate === 'hold') {
     options.onRetry(TURN_STOP_HOLD_RETRY_MS);
+    return false;
+  }
+  if (webTurnAwaitsSupport(job.turn.channelId)) {
+    options.onRetry(WEB_CONVERSATION_SUPPORT_RETRY_MS);
     return false;
   }
   const stoppedBeforeDispatch = gate === 'stopped_before_dispatch';
