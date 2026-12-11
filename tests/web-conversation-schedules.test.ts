@@ -125,6 +125,21 @@ test('a web turn creates, lists, edits, pauses, resumes, runs and disables the p
       for (const table of ['routines', 'routine_revisions', 'routine_runs', 'config_agent_schedule_references']) {
         assert.doesNotMatch(JSON.stringify(db.all(`SELECT * FROM ${table}`)), /Dweb_/, table);
       }
+
+      db.run('UPDATE routines SET direct_owner_membership_id = ? WHERE id = ?', 'mem_someone_else', fromSlack.id);
+      const requests = () => db.all('SELECT * FROM management_requests').length;
+      const before = requests();
+      const theirs = await current(fromSlack.id);
+      for (const data of [
+        { action: 'pause' as const, routineId: theirs.id, expectedVersion: theirs.version },
+        { action: 'run' as const, routineId: theirs.id },
+        { action: 'edit' as const, routineId: theirs.id, expectedVersion: theirs.version, taskText: 'Send it to me instead.' },
+        { action: 'edit' as const, routineId: theirs.id, expectedVersion: theirs.version - 1, name: 'Mine now' },
+      ]) {
+        await assert.rejects(act(WEB, 'Change that schedule.', data), /The scheduled work was not found\./, data.action);
+      }
+      assert.equal(requests(), before, 'nothing of another person\'s schedule is recorded');
+      assert.deepEqual(await current(fromSlack.id), theirs);
     } finally {
       db.close();
     }

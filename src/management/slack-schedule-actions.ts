@@ -76,7 +76,7 @@ export async function invokeSlackScheduleAction(input: {
 }): Promise<SlackScheduleActionOutcome> {
   const now = input.dependencies.now ?? Date.now;
   const operation = validateStandaloneScheduleOperation(input.signal, input.operation);
-  const bound = await bindScheduleOperationToRequester(input.signal, operation, input.dependencies.routines);
+  const bound = await bindScheduleOperationToRequester(input.signal, input.context.membershipId, operation, input.dependencies.routines);
   const [validated] = validateManagementOperations([bound]) as [SlackScheduleManagementOperation];
   const digest = managementOperationDigest([validated]);
   const actionId = scheduleActionId(input.signal.turnJobId, digest);
@@ -176,6 +176,7 @@ async function proposeScheduleAction(
 /** Interpret language in the model; bind scope and defaults here before durable admission. */
 async function bindScheduleOperationToRequester(
   signal: SlackManagementSignal,
+  actorMembershipId: string,
   operation: SlackScheduleToolOperation,
   routines: Pick<RoutineStore, 'getRoutine' | 'listRevisions'>,
 ): Promise<SlackScheduleManagementOperation> {
@@ -188,9 +189,12 @@ async function bindScheduleOperationToRequester(
       throw new ManagementError('invalid_request', 'The scheduled work was not found.');
     }
     previous = await routines.getRoutine(operation.routineId);
-    // A web conversation holds no schedule: its turn reaches the person's DM schedules, and the service checks whose they are.
+    // A web conversation holds no schedule: its turn reaches only the person's own DM schedules.
+    const web = isWebConversationId(signal.channelId);
     if (!previous || previous.deletedAt !== null || previous.workspaceId !== signal.workspaceId ||
-        (previous.channelId !== signal.channelId && !isWebConversationId(signal.channelId)) ||
+        (web
+          ? previous.destination.kind !== 'direct_thread' || previous.destination.ownerMembershipId !== actorMembershipId
+          : previous.channelId !== signal.channelId) ||
         (signal.conversationKind === 'im') !== (previous.destination.kind === 'direct_thread')) {
       throw new ManagementError('invalid_request', 'The scheduled work was not found.');
     }
