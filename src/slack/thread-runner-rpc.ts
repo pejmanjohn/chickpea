@@ -51,7 +51,17 @@ export interface ThreadRunnerTurnOps {
    * URL, the thread's session generation), so a runner starts a turn with
    * one round trip.
    */
-  begin: [{ id: string }, RunnerTurnBegin];
+  begin: [{
+    id: string;
+    /**
+     * The runner's web conversation level (web-conversation-support.ts). A
+     * runner from before the field sends none, which the store reads as 0,
+     * and a store from before it ignores it. The store hands a web turn to no
+     * runner below the level it needs: the call fails while the turn waits,
+     * and answers with the ended row once the wait is over.
+     */
+    webConversationLevel?: number;
+  }, RunnerTurnBegin];
   /**
    * The Worker version the state store serves (null: unknown). Reads no
    * storage; a running turn's runner asks every few seconds to learn that a
@@ -65,11 +75,11 @@ export interface ThreadRunnerTurnOps {
    */
   knowsAgentAppsMode: [object, true];
   /**
-   * Whether this store's build runs turns in a web conversation (see
-   * web-conversation-report.ts). A store on code from before the question
-   * refuses the kind as unknown, which its asker reads as not yet.
+   * This store's web conversation level (see web-conversation-report.ts). A
+   * store on code from before the question refuses the kind as unknown,
+   * which its asker reads as 0.
    */
-  supportsWebConversations: [object, boolean];
+  webConversationLevel: [object, number];
   recordAttempt: [{ id: string; attempts: number }, null];
   recordPullRequest: [{ id: string; pullRequest: TurnPullRequestProgress }, TurnProgress | null];
   freezeRuntimePlan: [{ id: string; candidate: RuntimePlanV2 }, FrozenRuntimePlanDecision];

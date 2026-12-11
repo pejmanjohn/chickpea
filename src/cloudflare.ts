@@ -295,7 +295,12 @@ import {
   oauthResumeTurnJobId,
   type PendingTurnJob,
 } from './slack/turn-jobs.ts';
-import { buildSupportsWebConversations } from './slack/web-conversation-support.ts';
+import {
+  BUILD_WEB_CONVERSATION_LEVEL,
+  closedInteractionCleanup,
+  runnerBeginView,
+  webTurnSupport,
+} from './slack/web-conversation-support.ts';
 import type { TurnFoldRequest, TurnSteeringDecision } from './slack/turn-job-types.ts';
 import { DoSqlStateDb } from './state/do-state-db.ts';
 import {
@@ -2896,8 +2901,8 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       return { ok: true, value: (servingVersion ?? null) as ThreadRunnerTurnResult<K> };
     }
     if (op.kind === 'knowsAgentAppsMode') return { ok: true, value: true as ThreadRunnerTurnResult<K> };
-    if (op.kind === 'supportsWebConversations') {
-      return { ok: true, value: buildSupportsWebConversations() as ThreadRunnerTurnResult<K> };
+    if (op.kind === 'webConversationLevel') {
+      return { ok: true, value: BUILD_WEB_CONVERSATION_LEVEL as ThreadRunnerTurnResult<K> };
     }
     const result = this.call((stores) =>
       applyThreadRunnerTurnOp(stores, op as ThreadRunnerTurnOp, this.env as PlatformEnv) as ThreadRunnerTurnResult<K>);
@@ -3798,7 +3803,7 @@ function applyThreadRunnerTurnOp(
     case 'view':
       return turnJobs.runnerView(op.id);
     case 'begin': {
-      const view = turnJobs.runnerView(op.id);
+      const view = runnerBeginView(turnJobs, op.id, op.webConversationLevel, Date.now());
       const installation = view.job
         ? stores.config.getWorkspaceInstallation(view.job.turn.workspaceId)
         : undefined;
@@ -3871,6 +3876,9 @@ async function drainSlackInteractionCleanups(
     if (excludeTurnJobIds.has(job.id)) continue;
     const progress = job.progress.slackInteraction;
     if (!progress) continue;
+    const support = webTurnSupport(job, Date.now());
+    if (support === 'abandoned') stores.turnJobs.recordSlackInteractionProgress(job.id, closedInteractionCleanup(progress));
+    if (support !== 'supported') continue;
     try {
       const installationContext = await resolveInstallation(effectiveTurnSlackInstallationId(job.turn), turnJobRunSpeaker(job));
       await verifySlackInstallationTurnAccess(installationContext, job.turn);

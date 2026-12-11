@@ -28,7 +28,8 @@ import {
   type PendingTurnJob,
 } from './turn-jobs.ts';
 import {
-  webTurnAwaitsSupport,
+  logWebTurnNotRunnable,
+  webTurnSupport,
   WEB_CONVERSATION_SUPPORT_RETRY_MS,
   WEB_CONVERSATION_UNSUPPORTED_REASON,
 } from './web-conversation-support.ts';
@@ -144,6 +145,8 @@ interface LedgerSlackRunHandlerOptions {
   ) => MaybePromise<void>;
   now?: () => number;
   productTelemetry?: ProductTelemetryCapture;
+  /** The web conversation level to run at (web-conversation-support.ts); this build's unless a test names one. */
+  webConversationLevel?: number;
 }
 
 /** Slack adapter handler for a ledger-owned claim. It keeps adapter payloads in
@@ -176,12 +179,19 @@ export function createLedgerSlackRunHandler(
       await clearActiveWork(options, job);
       return { kind: 'recovery_required', reasonCode: 'ledger_adapter_unsupported' };
     }
-    if (webTurnAwaitsSupport(job.turn.channelId)) {
+    const webSupport = webTurnSupport(job, now(), options.webConversationLevel);
+    if (webSupport === 'awaited') {
       return {
         kind: 'requeue',
         reasonCode: WEB_CONVERSATION_UNSUPPORTED_REASON,
         retryAfterMs: WEB_CONVERSATION_SUPPORT_RETRY_MS,
+        heldForDrain: true,
       };
+    }
+    if (webSupport === 'abandoned') {
+      await options.turns.markError(job.id);
+      logWebTurnNotRunnable();
+      return { kind: 'settled', reasonCode: WEB_CONVERSATION_UNSUPPORTED_REASON, terminalDisposition: 'skipped' };
     }
     const attempt = job.attempts + 1;
     if (!job.turn.interactionIntent && job.progress.interactionIntent) {

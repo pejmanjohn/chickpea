@@ -76,7 +76,11 @@ import {
   type PendingTurnJob,
   type TurnJobStoreLogic,
 } from './turn-jobs.ts';
-import { webTurnAwaitsSupport, WEB_CONVERSATION_SUPPORT_RETRY_MS } from './web-conversation-support.ts';
+import {
+  logWebTurnNotRunnable,
+  webTurnSupport,
+  WEB_CONVERSATION_SUPPORT_RETRY_MS,
+} from './web-conversation-support.ts';
 import {
   removeSlackReceipt,
   STOP_ALREADY_FINISHED_TEXT,
@@ -230,6 +234,8 @@ export interface TurnExecutionOptions {
    * privately (R22). A stop on the row as read needs no check.
    */
   stopRecorded?: () => boolean | Promise<boolean>;
+  /** The web conversation level to run at (web-conversation-support.ts); this build's unless a test names one. */
+  webConversationLevel?: number;
 }
 
 /**
@@ -253,9 +259,15 @@ export async function executeTurnJob(
     options.onRetry(TURN_STOP_HOLD_RETRY_MS);
     return false;
   }
-  if (webTurnAwaitsSupport(job.turn.channelId)) {
+  const webSupport = webTurnSupport(job, Date.now(), options.webConversationLevel);
+  if (webSupport === 'awaited') {
     options.onRetry(WEB_CONVERSATION_SUPPORT_RETRY_MS);
     return false;
+  }
+  if (webSupport === 'abandoned') {
+    await ports.turnJobs.markError(job.id);
+    logWebTurnNotRunnable();
+    return true;
   }
   const stoppedBeforeDispatch = gate === 'stopped_before_dispatch';
   if (!job.turn.interactionIntent && job.progress.interactionIntent) {

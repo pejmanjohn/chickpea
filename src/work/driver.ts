@@ -19,13 +19,28 @@ interface RunDriverStore {
 
 export type RunDriverHandlerResult =
   | { kind: 'completed' }
-  | { kind: 'requeue'; reasonCode: string; retryAfterMs?: number }
+  | {
+      kind: 'requeue';
+      reasonCode: string;
+      retryAfterMs?: number;
+      /**
+       * The Run cannot be taken up by this build at all. Its lease is kept
+       * until the drain ends and released then, so the drain goes on to the
+       * Runs behind it instead of claiming this one again.
+       */
+      heldForDrain?: true;
+    }
   | { kind: 'recovery_required'; reasonCode: string }
   | {
       kind: 'settled';
       reasonCode: string;
       terminalDisposition: Extract<RunDisposition, 'skipped' | 'cancelled' | 'superseded'>;
     };
+
+interface HeldClaim {
+  claim: InteractiveRunClaim;
+  reasonCode: string;
+}
 
 interface DurableRunDriverOptions {
   ownerId: string;
@@ -90,6 +105,29 @@ export class DurableRunDriver {
   }
 
   async drain(): Promise<RunDriverDrainResult> {
+    const held: HeldClaim[] = [];
+    try {
+      return await this.drainClaims(held);
+    } finally {
+      for (const { claim, reasonCode } of held) {
+        // A lease that ran out during a long drain is requeued by its expiry.
+        await this.requeue(claim, reasonCode).catch(() => undefined);
+      }
+    }
+  }
+
+  private async requeue(claim: InteractiveRunClaim, reasonCode: string): Promise<void> {
+    await this.store.releaseRunLease({
+      runId: claim.run.id,
+      ownerId: claim.leaseOwner,
+      fencingToken: claim.fencingToken,
+      outcome: 'requeue',
+      reasonCode,
+      releasedAt: this.now(),
+    });
+  }
+
+  private async drainClaims(held: HeldClaim[]): Promise<RunDriverDrainResult> {
     const result: RunDriverDrainResult = {
       claimed: 0,
       completed: 0,
@@ -131,14 +169,6 @@ export class DurableRunDriver {
           return;
         }
         if (outcome.kind === 'requeue') {
-          await this.store.releaseRunLease({
-            runId: claim.run.id,
-            ownerId: claim.leaseOwner,
-            fencingToken: claim.fencingToken,
-            outcome: 'requeue',
-            reasonCode: outcome.reasonCode,
-            releasedAt: this.now(),
-          });
           result.requeued += 1;
           if (outcome.retryAfterMs !== undefined) {
             result.retryAfterMs = Math.max(
@@ -146,6 +176,11 @@ export class DurableRunDriver {
               outcome.retryAfterMs,
             );
           }
+          if (outcome.heldForDrain) {
+            held.push({ claim, reasonCode: outcome.reasonCode });
+            return;
+          }
+          await this.requeue(claim, outcome.reasonCode);
           stopAfterBatch = true;
           return;
         }

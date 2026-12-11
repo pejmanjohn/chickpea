@@ -36,7 +36,16 @@ import {
   StopAbortFence,
 } from '../src/slack/runner-stops.ts';
 import type { TurnSteeringRequest, TurnStopNotice } from '../src/slack/turn-job-types.ts';
-import { webTurnAwaitsSupport, WEB_CONVERSATION_SUPPORT_RETRY_MS } from '../src/slack/web-conversation-support.ts';
+import {
+  BUILD_WEB_CONVERSATION_LEVEL,
+  closedInteractionCleanup,
+  logWebTurnNotRunnable,
+  runnerBeginView,
+  webTurnSupport,
+  WEB_CONVERSATION_SUPPORT_RETRY_MS,
+  WEB_CONVERSATION_SUPPORT_WAIT_MS,
+  WEB_TURN_NEEDS_LEVEL,
+} from '../src/slack/web-conversation-support.ts';
 import { slackAgentThreadKey } from '../src/slack/thread-key.ts';
 import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { reportInteractiveDelivery } from '../src/config/hosted-activity.ts';
@@ -51,7 +60,7 @@ import { givenUpRecoveryText } from '../src/usage/run-settlement.ts';
 // What the transplanted turn executor imports for stop records.
 const stopGlobals = {
   isTurnJobStopRefusal, TURN_STOP_HOLD_RETRY_MS, turnJobGate, removeEndedReceipts,
-  webTurnAwaitsSupport, WEB_CONVERSATION_SUPPORT_RETRY_MS,
+  webTurnSupport, WEB_CONVERSATION_SUPPORT_RETRY_MS, logWebTurnNotRunnable,
 };
 
 // Execute the production RPC methods and alarm helper, not a copy of their
@@ -1342,13 +1351,12 @@ test('the state store tells a runner its serving version without touching storag
   const method = stateClass.members.find((member) =>
     ts.isMethodDeclaration(member) && member.name.getText(source) === 'threadRunnerTurn');
   assert.ok(method);
-  const build = { webConversations: true };
   const Probe = vm.runInNewContext(ts.transpileModule(
     `class Probe { ${method.getText(source)} }\nProbe`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
   ).outputText, {
     cloudflareWorkerVersionId: (env: { version?: string }) => env.version,
-    buildSupportsWebConversations: () => build.webConversations,
+    BUILD_WEB_CONVERSATION_LEVEL,
     applyThreadRunnerTurnOp: (_stores: unknown, op: { kind: string }) =>
       op.kind === 'begin' ? { view: { status: 'missing' }, settings: {} } : null,
   }) as new () => {
@@ -1374,12 +1382,107 @@ test('the state store tells a runner its serving version without touching storag
   const knows = await probe.threadRunnerTurn({ kind: 'knowsAgentAppsMode' });
   assert.deepEqual([knows.ok, knows.value], [true, true], 'Admin turns the Agent-apps setting on only when the store says it knows it');
   assert.equal(storeCalls, 0, 'no storage read');
-  for (const webConversations of [true, false]) {
-    build.webConversations = webConversations;
-    const supports = await probe.threadRunnerTurn({ kind: 'supportsWebConversations' });
-    assert.deepEqual([supports.ok, supports.value], [true, webConversations], "the store answers for its own build's web conversation support");
-  }
+  const level = await probe.threadRunnerTurn({ kind: 'webConversationLevel' });
+  assert.deepEqual([level.ok, level.value], [true, 0], 'this build runs nothing in a web conversation, and its store says so');
   assert.equal(storeCalls, 0, 'no storage read');
+});
+
+/** A production top-level function of cloudflare.ts, evaluated beside `globals`. */
+function storeFunction<T>(name: string, globals: Record<string, unknown>): T {
+  const declaration = source.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name);
+  assert.ok(declaration, `production function ${name} exists`);
+  return vm.runInNewContext(ts.transpileModule(
+    `${declaration.getText(source)}\n${name}`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  ).outputText, globals) as T;
+}
+
+const WEB_CHANNEL = 'Dweb_abcdefghijklmnop';
+
+function webJob(id: string): TurnJob {
+  const job = maintenanceTurnJob(id);
+  return {
+    ...job,
+    turn: { ...job.turn, channelId: WEB_CHANNEL, source: 'dm_message', channelType: 'im' },
+    assignment: { ...job.assignment, channelId: WEB_CHANNEL },
+  };
+}
+
+test("the state store's begin hands a web turn to no runner below the level it needs", () => {
+  const db = openStateDb(':memory:');
+  let clock = Date.now();
+  const turns = new TurnJobStoreLogic(db, () => clock);
+  turns.enqueue(webJob('turn_web'));
+  turns.enqueue(threadJob('turn_slack'));
+  const apply = storeFunction<(stores: object, op: object, env: object) => { view: { status: string; job?: { id: string } } }>(
+    'applyThreadRunnerTurnOp',
+    { runnerBeginView, Date: { now: () => clock }, runnerPrefetchedSettings: () => [], Object },
+  );
+  const stores = {
+    turnJobs: turns,
+    config: { getWorkspaceInstallation: () => undefined },
+    settings: { getSettings: () => [] },
+    presentations: { get: () => undefined },
+  };
+  const begin = (id: string, webConversationLevel?: number) =>
+    apply(stores, { kind: 'begin', id, ...(webConversationLevel === undefined ? {} : { webConversationLevel }) }, {});
+  try {
+    assert.throws(() => begin('turn_web'), /cannot run a turn in a web conversation/, 'a runner from before the level');
+    assert.throws(() => begin('turn_web', BUILD_WEB_CONVERSATION_LEVEL), /cannot run a turn in a web conversation/,
+      "this build's own runner");
+    assert.equal(begin('turn_web', WEB_TURN_NEEDS_LEVEL).view.job?.id, 'turn_web');
+    assert.equal(begin('turn_slack').view.job?.id, 'turn_slack', 'a Slack turn is handed to any runner');
+    clock += WEB_CONVERSATION_SUPPORT_WAIT_MS;
+    assert.deepEqual([begin('turn_web').view.status, begin('turn_web').view.job], ['error', undefined],
+      'once the wait is over the store ends the row, and the runner settles from it');
+  } finally {
+    db.close();
+  }
+});
+
+test("the state store's interaction cleanup drain leaves a settled web turn alone on this build, and closes it once the wait is over", async () => {
+  const db = openStateDb(':memory:');
+  let clock = Date.now();
+  const turns = new TurnJobStoreLogic(db, () => clock);
+  const resolved: string[] = [];
+  const drain = storeFunction<(stores: object, resolve: () => Promise<never>) => Promise<void>>(
+    'drainSlackInteractionCleanups',
+    {
+      webTurnSupport, closedInteractionCleanup, MAX_TURN_DRAIN_BATCH: 8, Set, Date: { now: () => clock },
+      effectiveTurnSlackInstallationId: (turn: { workspaceId: string }) => turn.workspaceId,
+      turnJobRunSpeaker: () => undefined,
+      sanitizeError: () => 'stopped',
+      console: { warn() {} },
+    },
+  );
+  const resolveInstallation = async (): Promise<never> => { resolved.push('resolved'); throw new Error('stop here'); };
+  const pendingCleanup = (job: TurnJob) => {
+    turns.enqueue(job);
+    turns.recordSlackInteractionProgress(job.id, {
+      acknowledgment: { channelId: job.turn.channelId, messageTs: job.turn.messageTs, name: 'eyes', created: true, cleanup: 'pending' },
+    });
+    turns.markDelivered(job.id);
+  };
+  try {
+    pendingCleanup(webJob('turn_web'));
+    await drain({ turnJobs: turns }, resolveInstallation);
+    assert.deepEqual(resolved, [], 'no installation is resolved for it, so no Slack call can follow');
+    assert.equal(turns.hasPendingSlackInteractionCleanup(), true, 'and it is still owed, for a build that can');
+
+    pendingCleanup(threadJob('turn_slack'));
+    await drain({ turnJobs: turns }, resolveInstallation);
+    assert.deepEqual(resolved, ['resolved'], 'a Slack turn is cleaned up as before');
+    turns.recordSlackInteractionProgress('turn_slack', {
+      acknowledgment: { channelId: 'C1', messageTs: '1', name: 'eyes', created: true, cleanup: 'done' },
+    });
+
+    clock += WEB_CONVERSATION_SUPPORT_WAIT_MS;
+    await drain({ turnJobs: turns }, resolveInstallation);
+    assert.deepEqual(resolved, ['resolved']);
+    assert.equal(turns.hasPendingSlackInteractionCleanup(), false, 'the alarm is no longer held armed for it');
+  } finally {
+    db.close();
+  }
 });
 
 test("the alarm executor starts no turn of a thread while a stop's abort for it is out, and other threads run meanwhile", async () => {

@@ -12,6 +12,7 @@ import {
   type SlackRunPresentationV3,
 } from './run-presentations.ts';
 import { slackClientMessageId } from './transport/message-id.ts';
+import { webTurnAwaitsSupport } from './web-conversation-support.ts';
 import { WebClientPresenter } from './web-client-presenter.ts';
 
 interface SlackPresentationRepairDrainOptions {
@@ -21,6 +22,8 @@ interface SlackPresentationRepairDrainOptions {
   resolveClient(workspaceId: string, turnJobId: string, owner: SlackPresentationOwner): Promise<WebClient>;
   now?: () => number;
   onFailure?(presentation: SlackRunPresentationV3, error: unknown): void;
+  /** The web conversation level to run at (web-conversation-support.ts); this build's unless a test names one. */
+  webConversationLevel?: number;
 }
 
 const SLACK_PRESENTATION_REPAIR_MIN_BACKOFF_MS = 30_000;
@@ -225,6 +228,8 @@ export async function drainSlackPresentationRepairs(
   let nextRetryAt: number | undefined;
   for (const presentation of options.presentations) {
     if (!hasRetryableTerminalRepair(presentation)) continue;
+    // Not counted as owed either: a build that can repair it lists it again.
+    if (webTurnAwaitsSupport(presentation.root.channelId, options.webConversationLevel)) continue;
     if (presentation.repair?.nextRetryAt !== undefined &&
         presentation.repair.nextRetryAt > now) {
       retryableRemaining += 1;

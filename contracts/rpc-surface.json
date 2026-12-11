@@ -27,8 +27,8 @@
       "reason": "allowDm only records where the Allow message was posted; no build, base or head, reads it. A press that sends the Owner's browser to Slack posts no message, so its record has none. Both builds read such a record the same way; safe from this release."
     },
     "type ThreadRunnerTurnOps": {
-      "to": "dff6a4882506",
-      "reason": "ThreadRunnerTurnOps is a type-level table of threadRunnerTurn's kinds; no object returns it. The wire change is the new kind supportsWebConversations, which nothing sends in this release. A base store refuses it as an unknown operation (ok: false), which installationSupportsWebConversations reads as not yet supporting web conversations. Safe from this release."
+      "to": "17a33c89bd21",
+      "reason": "ThreadRunnerTurnOps is a type-level table of threadRunnerTurn's kinds; no object returns it. Two wire changes. The new kind webConversationLevel, which nothing sends in this release: a base store refuses it as an unknown operation (ok: false), which installationWebConversationLevel reads as level 0. And begin's optional webConversationLevel, which this build's runner sends: a base store ignores it and hands the turn over as before, and this build's store reads a base runner's missing level as 0. Safe from this release."
     },
     "type UserGroupPresence": {
       "to": "a53c088fb1d3",
@@ -24140,8 +24140,8 @@
             "\"recordPullRequest\"",
             "\"recordUsagePersistence\"",
             "\"servingVersion\"",
-            "\"supportsWebConversations\"",
-            "\"view\""
+            "\"view\"",
+            "\"webConversationLevel\""
           ]
         },
         {
@@ -24173,7 +24173,8 @@
           "tuple": [
             {
               "object": {
-                "id": "string"
+                "id": "string",
+                "webConversationLevel?": "number"
               }
             },
             "#RunnerTurnBegin"
@@ -24370,12 +24371,6 @@
             }
           ]
         },
-        "supportsWebConversations": {
-          "tuple": [
-            "object",
-            "boolean"
-          ]
-        },
         "view": {
           "tuple": [
             {
@@ -24384,6 +24379,12 @@
               }
             },
             "#RunnerTurnJobView"
+          ]
+        },
+        "webConversationLevel": {
+          "tuple": [
+            "object",
+            "number"
           ]
         }
       }

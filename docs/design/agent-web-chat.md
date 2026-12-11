@@ -483,14 +483,23 @@ During a deploy, an older runner or Flue object can run a turn that a newer
 Worker admitted. An object built before the guard has no guard. A support
 report taken at admission can also go stale before dispatch or repair.
 
-So support is checked where work is consumed. A runner or Flue instance
-refuses to dispatch, repair, or reattach a `web` turn unless its own build
-supports the `web` kind. Its version is read at that moment, not from a
-cached report. A refused turn waits and retries like any turn whose object
-is unavailable.
+So support is checked where work is consumed. Each build declares a web
+conversation level, and `src/slack/web-conversation-support.ts` defines the
+levels. A runner or Flue instance refuses to dispatch, repair, or reattach
+a `web` turn unless its own build's level is at least the level a `web`
+turn needs. Its level is read at that moment, not from a cached report.
 
-The chat routes also stay off until the installation's objects report
-support. That keeps the panel from offering what cannot run yet.
+An object built before the guard cannot refuse, so the newer side refuses
+for it. A runner declares its level when it takes a turn up, and the state
+store hands a `web` turn to no runner below the needed level. A runner that
+declares none counts as level 0.
+
+A refused turn waits and retries like any turn whose object is unavailable,
+for 15 minutes from its admission. After that it ends as not runnable, with
+an operator log line and no Slack call.
+
+The chat routes also stay off until the installation's state store reports
+the needed level. That keeps the panel from offering what cannot run yet.
 
 ## The read route and the display model
 

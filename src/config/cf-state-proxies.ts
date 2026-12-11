@@ -55,6 +55,7 @@ import type {
   ThreadRunnerTurnResult,
 } from '../slack/thread-runner-rpc.ts';
 import type { TurnExecutionPorts } from '../slack/turn-executor.ts';
+import { BUILD_WEB_CONVERSATION_LEVEL } from '../slack/web-conversation-support.ts';
 import type { TurnFoldRequest } from '../slack/turn-job-types.ts';
 
 type RunnerTurnJobsPort = TurnExecutionPorts['turnJobs'];
@@ -2534,7 +2535,7 @@ export class CfTurnJobsForRunner implements RunnerTurnJobsPort {
 
   /** The row plus what the turn reads before its first Slack status, in one call. */
   begin(id: string) {
-    return this.op({ kind: 'begin', id });
+    return this.op({ kind: 'begin', id, webConversationLevel: BUILD_WEB_CONVERSATION_LEVEL });
   }
 
   /** The Worker version the state store serves; reads no storage. */

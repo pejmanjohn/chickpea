@@ -85,6 +85,8 @@ export interface SlackTurnInput {
 }
 
 export function createSlackTurnInput(input: {
+  /** This build's unless a test names one (web-conversation-support.ts). */
+  webConversationLevel?: number;
   turnJobId: string;
   instanceId: string;
   runtimePlan: RuntimePlanV2 | AdmittedRuntimePlanData;
@@ -103,7 +105,7 @@ export function createSlackTurnInput(input: {
     ...(input.observation ? { observation: structuredClone(input.observation) } : {}),
     ...(input.turnEnvelope ? { turnEnvelope: structuredClone(input.turnEnvelope) } : {}),
   };
-  parseSlackTurnInput(record);
+  parseSlackTurnInput(record, input.webConversationLevel);
   return record;
 }
 
@@ -130,7 +132,7 @@ export function serializeSlackTurnInput(input: SlackTurnInputV1): string {
 }
 
 /** Strict: an input this release cannot read fails the turn rather than guessing. */
-export function parseSlackTurnInput(value: unknown): SlackTurnInput {
+export function parseSlackTurnInput(value: unknown, webConversationLevel?: number): SlackTurnInput {
   const parsed = typeof value === 'string' ? JSON.parse(value) as unknown : value;
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('Slack turn input must be an object.');
@@ -152,7 +154,7 @@ export function parseSlackTurnInput(value: unknown): SlackTurnInput {
   if (record.schemaVersion !== turnInputSchemaVersion(runtimePlan)) {
     throw new Error('Slack turn input schemaVersion does not match its conversation.');
   }
-  if (webTurnAwaitsSupport(runtimePlan.conversation.channelId)) {
+  if (webTurnAwaitsSupport(runtimePlan.conversation.channelId, webConversationLevel)) {
     throw new Error('This build cannot run a turn in a web conversation.');
   }
   if (!runtimePlanInstanceIdMatches(runtimePlan, record.instanceId)) {
@@ -284,8 +286,13 @@ function ensureTurnInputTable(sql: TurnInputSql): void {
  * Agent-object side of staging. The first write for a TurnJob wins: its plan
  * is frozen, and a retry must see what the first attempt dispatched against.
  */
-export function writeStagedTurnInput(sql: TurnInputSql, json: string, now: number): SlackTurnInput {
-  const input = parseSlackTurnInput(json);
+export function writeStagedTurnInput(
+  sql: TurnInputSql,
+  json: string,
+  now: number,
+  webConversationLevel?: number,
+): SlackTurnInput {
+  const input = parseSlackTurnInput(json, webConversationLevel);
   ensureTurnInputTable(sql);
   sql.exec(
     `INSERT INTO ${TURN_INPUT_TABLE} (turn_job_id, input_json, staged_at) VALUES (?, ?, ?)
