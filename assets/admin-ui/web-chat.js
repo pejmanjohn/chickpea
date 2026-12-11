@@ -250,6 +250,8 @@
 
   // Moves to another generation of the conversation: New chat here or in another tab.
   function restart(conversation, revision) {
+    var at = doc.activeElement;
+    var refocus = !at || at === doc.body || view.root.contains(at);
     clearRows();
     chat.conversation = conversation;
     chat.revision = typeof revision === "number" ? revision : null;
@@ -261,6 +263,7 @@
     chat.modal = null;
     closeDialogs();
     paint();
+    if (refocus) view.input.focus();
     read();
   }
 
@@ -411,7 +414,12 @@
     notify(text, retry, kind);
   }
 
-  function read() {
+  function read() { look(false); }
+
+  // A read after an answer was lost, to learn what the server did. Its own failure keeps the notice already shown.
+  function recheck() { look(true); }
+
+  function look(quiet) {
     var mine = chat;
     if (!mine || !visible()) return;
     if (mine.reading) {
@@ -426,7 +434,7 @@
     get({ conversation: sent, since: mine.revision }).then(function (body) {
       if (current()) apply(body, first);
     }).catch(function (error) {
-      if (current()) failed(error, "Can’t reach Chickpea right now.", read, "read");
+      if (current() && !(quiet && mine.notice)) failed(error, "Can’t reach Chickpea right now.", read, "read");
     }).then(function () {
       if (mine !== chat) return;
       mine.reading = false;
@@ -512,6 +520,7 @@
       var retry = function () { resend(text, key); };
       failed(error, "Your message wasn’t sent.", retry);
       if (mine === chat) mine.unsent = { key: key, text: text, retry: retry };
+      if (lost(error)) recheck();
     });
   }
 
@@ -574,7 +583,7 @@
       busy(false);
       // The answer is for a conversation New chat has replaced since, here or in another tab.
       if (body.conversation !== mine.conversation) return;
-      if (how.failed) how.failed();
+      if (how.failed) how.failed(error);
       if (error && error.message === "stale_control") {
         notify("That changed. Here’s the latest.");
         return read();
@@ -774,9 +783,10 @@
     closeDialog("modal");
     act("press:" + modal.key, "/press", { conversation: chat.conversation, message: modal.key, messageRevision: modal.revision, dismiss: true }, read, {
       // The server still holds the modal open, so the viewer gets it back.
-      failed: function () {
+      failed: function (error) {
         chat.closed = null;
-        paintModal();
+        if (lost(error)) recheck();
+        else paintModal();
       }
     });
   }

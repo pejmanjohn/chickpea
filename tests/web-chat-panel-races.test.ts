@@ -246,17 +246,21 @@ test('a modal the renderer cannot draw stays shut and the read goes on', async (
   assert.ok(modalOf(chat), 'the next revision is drawn');
 });
 
+const reads = (url: string, method: string) => method === 'GET' && !url.endsWith('/availability');
+
 test('a message that shows up under its send’s key clears the notice that it wasn’t sent and the draft handed back', async () => {
   const chat = harness();
   await chat.open();
   chat.server.lose = BACKOFF_MS.length + 1;
   await chat.type('Post the list on Monday');
+  const release = chat.server.hold(reads);
   await chat.giveUp();
   assert.match(chat.part('notice').textContent, /Your message wasn’t sent\./);
   assert.equal(chat.part('input').value, 'Post the list on Monday');
 
-  await chat.poll();
-  assert.equal(chat.messages().length, 1, 'the server took it the first time');
+  release();
+  await settle();
+  assert.equal(chat.messages().length, 1, 'the server took it the first time, and giving up rereads at once');
   assert.equal(chat.part('notice').hidden, true);
   assert.equal(chat.part('input').value, '', 'nothing is left to send twice');
 
@@ -264,9 +268,11 @@ test('a message that shows up under its send’s key clears the notice that it w
   await edited.open();
   edited.server.lose = BACKOFF_MS.length + 1;
   await edited.type('Post the list on Monday');
+  const held = edited.server.hold(reads);
   await edited.giveUp();
   edited.part('input').value = 'Post the list on Monday, please';
-  await edited.poll();
+  held();
+  await settle();
   assert.equal(edited.part('notice').hidden, true);
   assert.equal(edited.part('input').value, 'Post the list on Monday, please', 'a draft the viewer changed is theirs');
 });
@@ -322,4 +328,25 @@ test('one older page is asked for at a time', async () => {
   await settle();
   assert.equal(chat.messages().length, 4);
   assert.deepEqual(chat.reads().filter((read) => read.query.before !== undefined).map((read) => read.query.before), ['3']);
+});
+
+test('a dismiss the server took is not undone when every answer to it is lost', async () => {
+  const chat = harness();
+  await chat.open();
+  chat.server.modal = { ...MODAL };
+  await chat.poll();
+  chat.server.lose = BACKOFF_MS.length + 1;
+  chat.find('[data-wc="dialog-cancel"]').dispatch('click');
+  await settle();
+  await chat.giveUp();
+  assert.equal(chat.server.modal, null);
+  assert.equal(modalOf(chat) === null, true, 'the read after the lost answers shows no modal');
+});
+
+test('New chat leaves the focus in the composer', async () => {
+  const chat = harness();
+  chat.server.say(agentMessage({ markdown: 'Done.' }));
+  await chat.open();
+  await startNewChat(chat);
+  assert.equal(chat.document.activeElement, chat.part('input'));
 });
