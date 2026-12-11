@@ -27137,9 +27137,11 @@
           "object": {
             "action": "#WebChatAction",
             "answer?": "string",
+            "fingerprint": "string",
             "key": "string",
             "op": "\"answer\"",
-            "person": "#WebChatPerson"
+            "person": "#WebChatPerson",
+            "release?": "true"
           }
         },
         {
@@ -27149,6 +27151,16 @@
             "limit": "number",
             "op": "\"read\"",
             "since?": "number",
+            "viewerSlackUserId": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "op": "\"message\"",
+            "touch?": "true",
+            "ts": "string",
             "viewerSlackUserId": "string",
             "workspaceId": "string"
           }
@@ -27172,14 +27184,31 @@
             },
             "ok": "true",
             "older?": "string",
-            "op": "\"read\""
+            "op": "\"read\"",
+            "resync?": "true"
           }
         },
         {
           "object": {
             "answer?": "string",
             "ok": "true",
-            "op": "\"answer\""
+            "op": "\"answer\"",
+            "state": {
+              "union": [
+                "\"answered\"",
+                "\"mismatch\"",
+                "\"pending\"",
+                "\"reserved\""
+              ]
+            }
+          }
+        },
+        {
+          "object": {
+            "conversation": "#WebChatConversation",
+            "message?": "#WebChatMessage",
+            "ok": "true",
+            "op": "\"message\""
           }
         },
         {
