@@ -398,6 +398,13 @@
       clearRows();
       chat.conversation = body.conversation;
     }
+    // Too much changed for one read: the server sends the latest page, and it replaces what is held.
+    if (body.resync === true && !first) {
+      chat.rows = [];
+      chat.waiting = {};
+      view.list.innerHTML = "";
+      first = true;
+    }
     chat.phase = "ready";
     chat.running = body.running === true;
     chat.status = typeof body.status === "string" ? body.status : "";
@@ -627,6 +634,8 @@
       busy(false);
       // The answer is for a conversation New chat has replaced since, here or in another tab.
       if (body.conversation !== mine.conversation) return;
+      // The same action is still being answered, from a retry or another tab.
+      if (error && error.message === "request_in_progress") return read();
       if (how.failed) how.failed(error);
       if (error && error.message === "stale_control") {
         notify("That changed. Here’s the latest.");

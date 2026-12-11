@@ -45,6 +45,10 @@ export class FakeChatApi {
   status: string | null = null;
   modal: Record<string, unknown> | null = null;
   pageSize = 50;
+  /** A read since a revision holds at most this many changes, then answers like a first read with `resync`. */
+  deltaLimit = Number.POSITIVE_INFINITY;
+  /** Answers the next POST with this instead of acting, as the routes do while the same key is still being answered. */
+  busyOnce: string | undefined;
   /** How many of the next mutations are taken with the answer lost on its way back. */
   lose = 0;
   /** What a press answers with instead of the default. */
@@ -141,6 +145,10 @@ export class FakeChatApi {
     if (this.refusal === 'network') return Promise.reject(new TypeError('Failed to fetch'));
     if (this.refusal) return Promise.resolve(json({ error: this.refusal.error }, this.refusal.status));
     if (request.method === 'GET') return Promise.resolve(this.current(request.query.conversation) ?? this.read(request.query));
+    if (this.busyOnce && request.route === this.busyOnce) {
+      this.busyOnce = undefined;
+      return Promise.resolve(json({ error: 'request_in_progress' }, 409));
+    }
     const answer = this.once(request);
     if (this.lose > 0) {
       this.lose -= 1;
@@ -182,6 +190,15 @@ export class FakeChatApi {
       return json({ ...state, messages: this.messages.slice(start).map((message) => this.shown(message)), olderCursor: start > 0 ? String(start) : null });
     }
     const since = Number(query.since);
+    const changed = this.messages.filter((message) => message.revision > since);
+    if (changed.length > this.deltaLimit) {
+      const start = Math.max(0, this.messages.length - this.pageSize);
+      return json({
+        ...state, resync: true, olderCursor: start > 0 ? String(start) : null,
+        messages: this.messages.slice(start).map((message) => this.shown(message)),
+        deleted: this.deleted.filter((entry) => entry.revision > since).map((entry) => entry.key),
+      });
+    }
     return json({
       ...state,
       messages: this.messages.filter((message) => message.revision > since).sort((a, b) => a.revision - b.revision).map((message) => this.shown(message)),

@@ -433,3 +433,37 @@ test('a redrawn message sharing its millisecond with the oldest loaded one waits
   await settle();
   assert.deepEqual(shown(), ['one', 'two, redrawn', 'three', 'four']);
 });
+
+test('a read that says too much changed replaces what the panel holds with the latest page', async () => {
+  const chat = harness();
+  chat.server.pageSize = 2;
+  chat.server.deltaLimit = 1;
+  const minute = (n: number) => Date.UTC(2026, 11, 10, 22, n);
+  const keys = ['one', 'two', 'three'].map((text, n) => chat.server.say(agentMessage({ markdown: text, at: minute(n) })));
+  await chat.openSized(600, 400);
+  const shown = () => chat.messages().map((message) => message.textContent.replace(/^.*? [AP]M/, '').trim());
+  assert.deepEqual(shown(), ['two', 'three']);
+
+  chat.server.edit(keys[0]!, agentMessage({ markdown: 'one, redrawn', at: minute(0) }));
+  chat.server.edit(keys[2]!, agentMessage({ markdown: 'three, redrawn', at: minute(2) }));
+  chat.server.say(agentMessage({ markdown: 'four', at: minute(3) }));
+  await chat.poll();
+  assert.deepEqual(shown(), ['three, redrawn', 'four']);
+
+  chat.part('body').scrollTop = 0;
+  chat.part('body').dispatch('scroll');
+  await settle();
+  assert.deepEqual(shown(), ['one, redrawn', 'two', 'three, redrawn', 'four']);
+});
+
+test('a press the routes are still answering for the same key rereads instead of failing', async () => {
+  const chat = harness();
+  chat.server.say(agentMessage({ blocks: CONTROLS }));
+  await chat.open();
+  chat.server.busyOnce = '/press';
+  const reads = chat.reads().length;
+  chat.messages()[0]!.control('0.elements.0').dispatch('click');
+  await settle();
+  assert.equal(chat.part('notice').hidden, true);
+  assert.ok(chat.reads().length > reads, 'it reads the latest');
+});
