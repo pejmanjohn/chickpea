@@ -1,0 +1,710 @@
+// The chat panel docked beside an Agent's page in Admin. Its nodes sit outside
+// #app, which Admin's render() replaces, so the draft, the focus and the
+// scroll position survive every Admin render. Messages are drawn by
+// slack-render.js. See docs/design/agent-web-chat.md, "Admin".
+(function (root) {
+  "use strict";
+
+  var doc = root.document;
+  var draw = root.ChickpeaSlackRender;
+  var POLL_RUNNING_MS = 1000;
+  var POLL_IDLE_MS = 15000;
+  var EDGE_PX = 48;
+  var COMPOSER_MAX_PX = 160;
+  var MESSAGE_MAX_CHARS = 40000;
+
+  var STARTERS = [
+    "What can you do, and what can’t you?",
+    "Summarize your instructions in a few bullets",
+    "Which connections can you use?"
+  ];
+
+  var ICONS = {
+    chat: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.6A8 8 0 1 1 21 12Z"></path>',
+    plus: '<path d="M12 5v14M5 12h14"></path>',
+    expand: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path>',
+    shrink: '<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"></path>',
+    close: '<path d="M6 6l12 12M18 6 6 18"></path>',
+    send: '<path d="M12 19V5M5 12l7-7 7 7"></path>',
+    stop: '<rect x="7" y="7" width="10" height="10" rx="2"></rect>',
+    lock: '<rect x="5" y="11" width="14" height="9" rx="2"></rect><path d="M8 11V8a4 4 0 0 1 8 0v3"></path>'
+  };
+
+  var host = null;
+  // Agent id to whether this viewer may chat with it, from the availability route.
+  var available = {};
+  // The Agent whose page Admin shows, or null on every other page.
+  var agent = null;
+  // The open chat. It stays while Admin shows another page and ends when Admin shows another Agent.
+  var chat = null;
+  var view = null;
+  var expanded = false;
+  var dialog = null;
+
+  function esc(value) {
+    return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch];
+    });
+  }
+
+  function icon(name) {
+    return '<svg class="wc-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICONS[name] + "</svg>";
+  }
+
+  function avatarHtml(target) {
+    return target.avatar
+      ? '<img class="wc-avatar" src="' + esc(target.avatar) + '" alt="">'
+      : '<span class="wc-avatar wc-avatar-blank" aria-hidden="true">' + esc(String(target.name || "").charAt(0)) + "</span>";
+  }
+
+  function newKey() {
+    if (root.crypto && typeof root.crypto.randomUUID === "function") return root.crypto.randomUUID();
+    return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+  }
+
+  function path(agentId, rest) {
+    return "/admin/api/agents/" + encodeURIComponent(agentId) + "/chat" + rest;
+  }
+
+  function get(params) {
+    var query = Object.keys(params).filter(function (name) { return params[name] != null; }).map(function (name) {
+      return name + "=" + encodeURIComponent(params[name]);
+    }).join("&");
+    return host.api(path(chat.agentId, query ? "?" + query : ""), { cache: "no-store" });
+  }
+
+  function post(rest, key, body) {
+    return host.api(path(chat.agentId, rest), {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": key },
+      body: JSON.stringify(body)
+    });
+  }
+
+  // ── the Chat button on the Agent page ────────────────────────────────────
+
+  function buttonHtml(agentId) {
+    if (available[agentId] !== true) return "";
+    var open = !!chat && chat.agentId === agentId;
+    return '<button type="button" class="btn btn-primary web-chat-toggle" data-web-chat-toggle aria-expanded="' + open + '">' + icon("chat") + "Chat</button>";
+  }
+
+  function settle(agentId, value) {
+    if (available[agentId] === value) return;
+    available[agentId] = value;
+    if (!value && chat && chat.agentId === agentId) close();
+    if (agent && agent.id === agentId) host.render();
+  }
+
+  function check(agentId) {
+    host.api(path(agentId, "/availability"), { cache: "no-store" }).then(function (body) {
+      settle(agentId, !!body && body.available === true);
+    }, function () { settle(agentId, false); });
+  }
+
+  // Admin calls this after each render with the Agent its page shows.
+  function show(next) {
+    var arrived = !!next && (!agent || agent.id !== next.id);
+    agent = next || null;
+    if (agent && chat && chat.agentId !== agent.id) close();
+    if (arrived) check(agent.id);
+    layout();
+  }
+
+  // ── the panel ────────────────────────────────────────────────────────────
+
+  function part(name) { return view.root.querySelector('[data-wc-part="' + name + '"]'); }
+
+  function build() {
+    var element = doc.createElement("div");
+    element.innerHTML =
+      '<aside class="wc-panel" data-wc-part="panel" hidden>' +
+        '<header class="wc-head"><span data-wc-part="avatar"></span>' +
+          '<div class="wc-heading"><div class="wc-title" data-wc-part="title"></div><div class="wc-sub">Private chat · separate from Slack</div></div>' +
+          '<div class="wc-tools">' +
+            '<button type="button" class="btn btn-soft btn-sm" data-wc="new" data-wc-part="new">' + icon("plus") + "New chat</button>" +
+            '<button type="button" class="btn btn-soft btn-sm wc-tool" data-wc="expand" data-wc-part="expand" aria-label="Expand chat" aria-pressed="false">' + icon("expand") + icon("shrink") + "</button>" +
+            '<button type="button" class="btn btn-soft btn-sm wc-tool" data-wc="close" aria-label="Close chat">' + icon("close") + "</button>" +
+          "</div></header>" +
+        '<div class="wc-body" data-wc-part="body">' +
+          '<div class="wc-slate" data-wc-part="slate"></div>' +
+          '<div class="wc-col">' +
+            '<div class="wc-list" data-wc-part="list" role="log"></div>' +
+            '<div data-wc-part="pending"></div>' +
+            '<div class="wc-status" data-wc-part="status"></div>' +
+          "</div></div>" +
+        '<div class="wc-notice" data-wc-part="notice" role="status" hidden><span data-wc-part="notice-text"></span>' +
+          '<button type="button" class="btn btn-soft btn-sm" data-wc="retry" data-wc-part="retry">Try again</button></div>' +
+        '<form class="wc-composer"><div class="wc-box">' +
+          '<textarea class="wc-input" data-wc-part="input" rows="1" maxlength="' + MESSAGE_MAX_CHARS + '"></textarea>' +
+          '<button type="button" class="btn btn-soft btn-sm" data-wc="stop" data-wc-part="stop" hidden>' + icon("stop") + "Stop</button>" +
+          '<button type="submit" class="wc-send" data-wc-part="send" aria-label="Send">' + icon("send") + "</button></div>" +
+          '<p class="wc-privacy">' + icon("lock") + "Only you can see this chat in Admin. It isn’t posted to Slack.</p></form>" +
+      "</aside>" +
+      '<div data-wc-part="dialog"></div>';
+    doc.body.appendChild(element);
+    view = { root: element };
+    ["panel", "avatar", "title", "new", "expand", "body", "slate", "list", "pending", "status", "notice", "notice-text", "retry", "input", "stop", "send", "dialog"]
+      .forEach(function (name) { view[name] = part(name); });
+    element.addEventListener("click", clicked);
+    element.addEventListener("change", changed);
+    element.addEventListener("submit", submitted);
+    element.addEventListener("keydown", keyed);
+    view.input.addEventListener("input", fitInput);
+    view.body.addEventListener("scroll", scrolled);
+  }
+
+  function visible() { return !!chat && !!agent; }
+
+  // Puts the panel, the page beside it and the Chat button in step with `chat` and `agent`.
+  function layout() {
+    var shown = visible();
+    var toggle = doc.querySelector("[data-web-chat-toggle]");
+    if (toggle) toggle.setAttribute("aria-expanded", String(shown));
+    if (shown) doc.documentElement.setAttribute("data-web-chat", expanded ? "expanded" : "docked");
+    else doc.documentElement.removeAttribute("data-web-chat");
+    if (!view) return;
+    var appeared = shown && view.panel.hidden;
+    view.panel.hidden = !shown;
+    if (!shown) {
+      if (chat) root.clearTimeout(chat.timer);
+      return;
+    }
+    view.panel.setAttribute("aria-label", "Chat with " + agent.name);
+    view.title.textContent = agent.name;
+    view.input.setAttribute("placeholder", "Message " + agent.name);
+    view.input.setAttribute("aria-label", "Message " + agent.name);
+    if (view.avatarFor !== agent.avatar + " " + agent.name) {
+      view.avatarFor = agent.avatar + " " + agent.name;
+      view.avatar.innerHTML = avatarHtml(agent);
+      view.slateFor = null;
+    }
+    view.expand.setAttribute("aria-pressed", String(expanded));
+    paint();
+    if (!appeared) return;
+    fitInput();
+    read();
+  }
+
+  function open() {
+    if (!agent || available[agent.id] !== true) return;
+    if (!view) build();
+    chat = {
+      agentId: agent.id, conversation: null, revision: null, phase: "loading", running: false, status: "",
+      rows: [], older: null, loadingOlder: false, reading: false, again: false, timer: null,
+      pending: null, unsent: null, notice: null, modal: null, dismissed: null
+    };
+    if (view.draftFor !== agent.id) {
+      view.draftFor = agent.id;
+      view.input.value = "";
+    }
+    clearRows();
+    layout();
+    view.input.focus();
+  }
+
+  function close() {
+    if (!chat) return;
+    var within = view.root.contains(doc.activeElement);
+    root.clearTimeout(chat.timer);
+    chat = null;
+    closeDialog();
+    layout();
+    var toggle = doc.querySelector("[data-web-chat-toggle]");
+    if (within && toggle) toggle.focus();
+  }
+
+  function clearRows() {
+    chat.rows = [];
+    view.list.innerHTML = "";
+    view.pending.innerHTML = "";
+  }
+
+  // Moves to another generation of the conversation: New chat here or in another tab.
+  function restart(conversation, revision) {
+    clearRows();
+    chat.conversation = conversation;
+    chat.revision = typeof revision === "number" ? revision : null;
+    chat.older = null;
+    chat.running = false;
+    chat.status = "";
+    chat.pending = null;
+    chat.unsent = null;
+    chat.modal = null;
+    closeDialog();
+    paint();
+    read();
+  }
+
+  // ── painting ─────────────────────────────────────────────────────────────
+
+  function slateHtml() {
+    if (chat.phase === "not_ready") return '<p class="wc-note">Chat isn’t ready on this deployment yet.</p>';
+    if (chat.phase !== "ready" || chat.rows.length || chat.pending || chat.running) return "";
+    return '<div class="wc-empty">' + avatarHtml(agent) + '<h2 class="wc-empty-title">Chat with ' + esc(agent.name) + "</h2>" +
+      "<p>A private chat, like a DM. It uses the same instructions, connections, and memory as in Slack, and changes it makes are real.</p>" +
+      '<div class="wc-starters">' + STARTERS.map(function (text) {
+        return '<button type="button" class="wc-starter" data-wc="starter">' + esc(text) + "</button>";
+      }).join("") + "</div></div>";
+  }
+
+  function write(node, key, html) {
+    if (view[key] === html) return;
+    view[key] = html;
+    node.innerHTML = html;
+  }
+
+  function paint() {
+    if (!visible()) return;
+    write(view.slate, "slateFor", slateHtml());
+    write(view.status, "statusFor", chat.running ? draw.status(chat.status || "Thinking…") : "");
+    view.stop.hidden = !chat.running;
+    view.send.disabled = chat.phase !== "ready" || !!chat.pending;
+    view.new.disabled = chat.phase !== "ready" || !(chat.rows.length || chat.running);
+    view.notice.hidden = !chat.notice;
+    if (chat.notice) {
+      view["notice-text"].textContent = chat.notice.text;
+      view.retry.hidden = !chat.notice.retry;
+    }
+  }
+
+  function notify(text, retry, kind) {
+    chat.notice = { text: text, retry: retry || null, kind: kind || "action" };
+    paint();
+  }
+
+  function quiet(kind) {
+    if (!chat.notice || (kind && chat.notice.kind !== kind)) return;
+    chat.notice = null;
+    paint();
+  }
+
+  function atBottom() {
+    return view.body.scrollHeight - view.body.scrollTop - view.body.clientHeight < EDGE_PX;
+  }
+
+  function toBottom() { view.body.scrollTop = view.body.scrollHeight; }
+
+  function row(key) {
+    for (var i = 0; i < chat.rows.length; i++) if (chat.rows[i].key === key) return chat.rows[i];
+    return null;
+  }
+
+  // Draws a message into its own node, new or old, and leaves every other node alone.
+  function place(message, before) {
+    var entry = row(message.key);
+    if (!entry) {
+      entry = { key: message.key, node: doc.createElement("div") };
+      if (before) view.list.insertBefore(entry.node, before);
+      else view.list.appendChild(entry.node);
+      if (!before) chat.rows.push(entry);
+    }
+    entry.revision = message.revision;
+    draw.repaint(entry.node, message, {});
+    return entry;
+  }
+
+  function apply(body, first) {
+    var pinned = atBottom();
+    if (body.conversation !== chat.conversation) {
+      clearRows();
+      chat.conversation = body.conversation;
+    }
+    chat.revision = body.revision;
+    chat.phase = "ready";
+    chat.running = body.running === true;
+    chat.status = typeof body.status === "string" ? body.status : "";
+    (body.messages || []).forEach(function (message) { place(message, null); });
+    (body.deleted || []).forEach(function (key) {
+      var entry = row(key);
+      if (!entry) return;
+      view.list.removeChild(entry.node);
+      chat.rows.splice(chat.rows.indexOf(entry), 1);
+    });
+    if (first) chat.older = body.olderCursor || null;
+    if (chat.pending && chat.pending.revision !== null && body.revision >= chat.pending.revision) {
+      chat.pending = null;
+      view.pending.innerHTML = "";
+    }
+    chat.modal = body.modal || null;
+    quiet("read");
+    paint();
+    paintModal();
+    if (pinned) toBottom();
+    if (body.agentChanged === true) host.agentChanged(chat.agentId);
+  }
+
+  // ── reading ──────────────────────────────────────────────────────────────
+
+  function schedule() {
+    root.clearTimeout(chat.timer);
+    if (!visible() || doc.hidden) return;
+    var unreachable = chat.notice && chat.notice.kind === "read";
+    chat.timer = root.setTimeout(read, chat.running && !unreachable ? POLL_RUNNING_MS : POLL_IDLE_MS);
+  }
+
+  function failed(error, text, retry, kind) {
+    var code = error && error.message;
+    var payload = error && error.payload;
+    if (code === "chat_unavailable") return settle(chat.agentId, false);
+    if (code === "chat_not_ready") {
+      chat.phase = "not_ready";
+      return paint();
+    }
+    if (code === "conversation_replaced" && payload && typeof payload.conversation === "string") {
+      restart(payload.conversation, null);
+      return notify("This chat was started over in another tab.");
+    }
+    notify(text, retry, kind);
+  }
+
+  function read() {
+    var mine = chat;
+    if (!mine || !visible()) return;
+    if (mine.reading) {
+      mine.again = true;
+      return;
+    }
+    var sent = mine.conversation;
+    var first = mine.revision === null;
+    mine.reading = true;
+    root.clearTimeout(mine.timer);
+    function current() { return mine === chat && sent === mine.conversation && visible(); }
+    get({ conversation: sent, since: mine.revision }).then(function (body) {
+      if (current()) apply(body, first);
+    }).catch(function (error) {
+      if (current()) failed(error, "Can’t reach Chickpea right now.", read, "read");
+    }).then(function () {
+      if (mine !== chat) return;
+      mine.reading = false;
+      if (mine.again) {
+        mine.again = false;
+        read();
+      } else schedule();
+    });
+  }
+
+  function older() {
+    var mine = chat;
+    var sent = mine.conversation;
+    mine.loadingOlder = true;
+    function current() { return mine === chat && sent === mine.conversation && visible(); }
+    get({ conversation: sent, before: mine.older }).then(function (body) {
+      if (!current()) return;
+      var height = view.body.scrollHeight;
+      var anchor = mine.rows.length ? mine.rows[0].node : null;
+      var added = [];
+      (body.messages || []).forEach(function (message) {
+        if (!row(message.key)) added.push(place(message, anchor));
+      });
+      if (anchor) mine.rows = added.concat(mine.rows);
+      mine.older = body.olderCursor || null;
+      view.body.scrollTop += view.body.scrollHeight - height;
+    }).catch(function (error) {
+      if (current()) failed(error, "Couldn’t load earlier messages.", older);
+    }).then(function () { mine.loadingOlder = false; });
+  }
+
+  function scrolled() {
+    if (chat && view.body.scrollTop < EDGE_PX && chat.older && !chat.loadingOlder) older();
+  }
+
+  function wake() {
+    if (!chat) return;
+    if (visible() && !doc.hidden) read();
+    else root.clearTimeout(chat.timer);
+  }
+
+  // ── sending ──────────────────────────────────────────────────────────────
+
+  function fitInput() {
+    view.input.style.height = "auto";
+    view.input.style.height = Math.min(view.input.scrollHeight, COMPOSER_MAX_PX) + "px";
+  }
+
+  function send(text) {
+    var mine = chat;
+    // A message that failed goes out again under its first key, so one the server did take is not doubled.
+    var key = mine.unsent && mine.unsent.text === text ? mine.unsent.key : newKey();
+    mine.pending = { key: key, revision: null };
+    mine.notice = null;
+    view.pending.innerHTML = draw.message({ from: "person", sender: { name: "" }, text: { type: "plain_text", text: text }, names: [] }, {});
+    paint();
+    toBottom();
+    post("/messages", key, { conversation: mine.conversation, text: text }).then(function (body) {
+      if (mine !== chat || !mine.pending || mine.pending.key !== key) return;
+      mine.unsent = null;
+      mine.pending.revision = body && typeof body.revision === "number" ? body.revision : 0;
+      mine.running = true;
+      paint();
+      read();
+    }, function (error) {
+      if (mine !== chat || !mine.pending || mine.pending.key !== key) return;
+      mine.pending = null;
+      mine.unsent = { key: key, text: text };
+      view.pending.innerHTML = "";
+      if (!view.input.value) {
+        view.input.value = text;
+        fitInput();
+      }
+      paint();
+      failed(error, "Your message wasn’t sent.", submit);
+    });
+  }
+
+  function submit() {
+    if (!chat || chat.phase !== "ready" || chat.pending) return;
+    var text = view.input.value;
+    if (!text.trim()) return;
+    view.input.value = "";
+    fitInput();
+    send(text);
+  }
+
+  function act(rest, body, done) {
+    var mine = chat;
+    quiet();
+    return post(rest, newKey(), body).then(function (answer) {
+      if (mine === chat) done(answer || {});
+    }, function (error) {
+      if (mine !== chat) return;
+      if (error && error.message === "stale_control") {
+        notify("That changed. Here’s the latest.");
+        return read();
+      }
+      failed(error, "That didn’t go through.", null);
+    });
+  }
+
+  // ── presses ──────────────────────────────────────────────────────────────
+
+  function picked(control) {
+    var list = control.tagName === "SELECT" ? control.options : control.querySelectorAll("input");
+    var on = control.tagName === "SELECT" ? "selected" : "checked";
+    var indexes = [];
+    for (var i = 0; i < list.length; i++) {
+      var value = list[i].getAttribute("value");
+      if (list[i][on] && value) indexes.push(Number(value));
+    }
+    return indexes;
+  }
+
+  function many(control) { return control.tagName === "FIELDSET" || control.getAttribute("multiple") !== null; }
+
+  // What the viewer entered in a message's or a modal's controls, by control token.
+  function values(node) {
+    var out = {};
+    var controls = node.querySelectorAll("[data-sk-control]");
+    for (var i = 0; i < controls.length; i++) {
+      var control = controls[i];
+      var token = control.getAttribute("data-sk-control");
+      if (control.tagName === "BUTTON") continue;
+      if (control.tagName === "INPUT" || control.tagName === "TEXTAREA") out[token] = control.value;
+      else if (many(control)) out[token] = picked(control);
+      else if (picked(control).length) out[token] = picked(control)[0];
+    }
+    return out;
+  }
+
+  // The message or modal a control was drawn in, with the revision its tokens were issued for.
+  function drawnIn(control) {
+    if (chat.modal && view.modalBody && view.modalBody.contains(control)) return { key: chat.modal.key, revision: chat.modal.revision, node: view.modalBody };
+    for (var i = 0; i < chat.rows.length; i++) if (chat.rows[i].node.contains(control)) return chat.rows[i];
+    return null;
+  }
+
+  function press(control, extra) {
+    var target = drawnIn(control);
+    if (!target) return;
+    var entered = values(target.node);
+    return act("/press", Object.assign({
+      conversation: chat.conversation, message: target.key, messageRevision: target.revision,
+      control: control.getAttribute("data-sk-control")
+    }, Object.keys(entered).length ? { values: entered } : {}, extra || {}), function (answer) {
+      if (answer.errors) fieldErrors(answer.errors);
+      else read();
+    });
+  }
+
+  function pressButton(control) {
+    var title = control.getAttribute("data-sk-confirm-title");
+    if (title === null) return press(control);
+    confirmDialog({
+      title: title, text: control.getAttribute("data-sk-confirm-text") || "",
+      ok: control.getAttribute("data-sk-confirm-ok") || "Confirm", cancel: control.getAttribute("data-sk-confirm-cancel") || "Cancel",
+      danger: control.getAttribute("data-sk-confirm-style") === "danger"
+    }, function () { press(control); });
+  }
+
+  // ── dialogs, in Admin's dialog ───────────────────────────────────────────
+
+  function openDialog(kind, label, inner, onOk) {
+    var prior = doc.activeElement;
+    dialog = { kind: kind, onOk: onOk, prior: prior && view.root.contains(prior) ? prior : view.input };
+    view.dialog.innerHTML = '<div class="modal-backdrop wc-backdrop"><form class="modal-card wc-dialog" data-wc-part="dialog-card" role="dialog" aria-modal="true" aria-label="' + esc(label) + '">' + inner + "</form></div>";
+    view.panel.inert = true;
+    var cancel = view.dialog.querySelector('[data-wc="dialog-cancel"]');
+    if (cancel) cancel.focus();
+  }
+
+  function closeDialog() {
+    if (!dialog) return;
+    var prior = dialog.prior;
+    dialog = null;
+    view.modalBody = null;
+    view.dialog.innerHTML = "";
+    view.panel.inert = false;
+    if (chat && prior && prior.focus) prior.focus();
+  }
+
+  function footHtml(cancel, ok, danger) {
+    return '<div class="modal-foot"><button type="button" class="btn btn-ghost" data-wc="dialog-cancel">' + esc(cancel) + '</button><span class="spacer"></span>' +
+      '<button type="submit" class="btn ' + (danger ? "btn-danger" : "btn-primary") + '">' + esc(ok) + "</button></div>";
+  }
+
+  function confirmDialog(options, onOk) {
+    openDialog("confirm", options.title,
+      '<h2 class="modal-title">' + esc(options.title) + '</h2><p class="modal-body">' + esc(options.text) + "</p>" +
+      footHtml(options.cancel, options.ok, options.danger), onOk);
+  }
+
+  function label(text, fallback) { return text && typeof text.text === "string" && text.text ? text.text : fallback; }
+
+  function modalMessage(modal) {
+    return { from: "agent", sender: { name: "" }, blocks: modal.blocks, names: modal.names || [] };
+  }
+
+  // Shows the modal the server reports open, and repaints it in place so what the viewer typed stays.
+  function paintModal() {
+    var modal = chat.modal;
+    if (!modal || modal.key === chat.dismissed) {
+      if (dialog && dialog.kind === "modal") closeDialog();
+      return;
+    }
+    if (dialog && dialog.kind !== "modal") return;
+    if (!dialog) {
+      var title = label(modal.title, "Form");
+      openDialog("modal", title,
+        '<h2 class="modal-title">' + esc(title) + '</h2><div class="wc-form"><div data-wc-part="modal-body"></div></div>' +
+        footHtml(label(modal.close, "Cancel"), label(modal.submit, "Submit"), false), submitModal);
+      view.modalBody = part("modal-body");
+      var field = view.modalBody;
+      draw.repaint(field, modalMessage(modal), {});
+      var firstControl = field.querySelectorAll("[data-sk-control]")[0];
+      if (firstControl) firstControl.focus();
+      return;
+    }
+    draw.repaint(view.modalBody, modalMessage(modal), {});
+  }
+
+  function submitModal() {
+    var modal = chat.modal;
+    var body = { conversation: chat.conversation, message: modal.key, messageRevision: modal.revision, values: values(view.modalBody) };
+    if (modal.token) body.control = modal.token;
+    act("/press", body, function (answer) {
+      if (answer.errors) return fieldErrors(answer.errors);
+      closeDialog();
+      read();
+    });
+  }
+
+  function fieldErrors(errors) {
+    if (!view.modalBody) return;
+    var old = view.modalBody.querySelectorAll("[data-wc-error]");
+    for (var i = 0; i < old.length; i++) old[i].parentNode.removeChild(old[i]);
+    var controls = view.modalBody.querySelectorAll("[data-sk-control]");
+    var focused = false;
+    for (var j = 0; j < controls.length; j++) {
+      var control = controls[j];
+      var message = errors[control.getAttribute("data-sk-control")];
+      if (typeof message !== "string" || !message) continue;
+      var note = doc.createElement("p");
+      note.className = "field-error";
+      note.setAttribute("data-wc-error", "");
+      note.setAttribute("role", "alert");
+      note.textContent = message;
+      control.parentNode.insertBefore(note, control.nextSibling);
+      if (!focused) control.focus();
+      focused = true;
+    }
+  }
+
+  // ── events ───────────────────────────────────────────────────────────────
+
+  var ACTIONS = {
+    close: close,
+    expand: function () {
+      expanded = !expanded;
+      layout();
+    },
+    new: function () {
+      confirmDialog({
+        title: "Start a new chat?", text: "This clears the current chat. Changes already saved to the Agent stay.",
+        ok: "New chat", cancel: "Cancel", danger: false
+      }, function () {
+        act("/new", { conversation: chat.conversation }, function (answer) { restart(answer.conversation, answer.revision); });
+      });
+    },
+    stop: function () { act("/stop", { conversation: chat.conversation }, read); },
+    retry: function () {
+      var retry = chat.notice && chat.notice.retry;
+      quiet();
+      if (retry) retry();
+    },
+    starter: function (target) {
+      if (chat.phase === "ready" && !chat.pending) send(target.textContent);
+    },
+    "dialog-cancel": function () {
+      if (dialog && dialog.kind === "modal" && chat.modal) chat.dismissed = chat.modal.key;
+      closeDialog();
+    }
+  };
+
+  function clicked(event) {
+    if (!chat) return;
+    var action = event.target.closest("[data-wc]");
+    if (action) return ACTIONS[action.getAttribute("data-wc")](action);
+    var control = event.target.closest("[data-sk-control]");
+    if (control && control.tagName === "BUTTON") pressButton(control);
+  }
+
+  function changed(event) {
+    if (!chat) return;
+    var control = event.target.closest("[data-sk-control]");
+    if (!control || (view.modalBody && view.modalBody.contains(control))) return;
+    if (control.tagName !== "SELECT" && control.tagName !== "FIELDSET") return;
+    var choice = picked(control);
+    press(control, { choice: many(control) ? choice : choice[0] });
+  }
+
+  function submitted(event) {
+    event.preventDefault();
+    if (!chat) return;
+    if (!dialog) return submit();
+    var onOk = dialog.onOk;
+    if (dialog.kind === "modal") return onOk();
+    closeDialog();
+    onOk();
+  }
+
+  function keyed(event) {
+    if (event.key === "Escape" && dialog) return ACTIONS["dialog-cancel"]();
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.target !== view.input) return;
+    event.preventDefault();
+    submit();
+  }
+
+  function attach(adminHost) {
+    host = adminHost;
+    doc.addEventListener("click", function (event) {
+      if (!event.target || !event.target.closest || !event.target.closest("[data-web-chat-toggle]")) return;
+      if (visible()) close();
+      else open();
+    });
+    doc.addEventListener("visibilitychange", wake);
+    root.addEventListener("focus", wake);
+    return { buttonHtml: buttonHtml, show: show };
+  }
+
+  root.ChickpeaWebChat = { attach: attach };
+})(typeof globalThis !== "undefined" ? globalThis : window);

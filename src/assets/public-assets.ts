@@ -17,11 +17,16 @@ export const ADMIN_UI_STYLESHEET_PATH = 'admin-ui/admin.css';
 /** Draws web chat messages the way Slack does. Loaded before the application script, which will call it. */
 export const ADMIN_UI_SLACK_RENDER_SCRIPT_PATH = 'admin-ui/slack-render.js';
 export const ADMIN_UI_SLACK_RENDER_STYLESHEET_PATH = 'admin-ui/slack-render.css';
+/** The chat panel docked beside an Agent's page. Loaded after the renderer it draws with and before the application script that attaches it. */
+export const ADMIN_UI_WEB_CHAT_SCRIPT_PATH = 'admin-ui/web-chat.js';
+export const ADMIN_UI_WEB_CHAT_STYLESHEET_PATH = 'admin-ui/web-chat.css';
 export const ADMIN_UI_ASSET_PATHS = [
   ADMIN_UI_SCRIPT_PATH,
   ADMIN_UI_STYLESHEET_PATH,
   ADMIN_UI_SLACK_RENDER_SCRIPT_PATH,
   ADMIN_UI_SLACK_RENDER_STYLESHEET_PATH,
+  ADMIN_UI_WEB_CHAT_SCRIPT_PATH,
+  ADMIN_UI_WEB_CHAT_STYLESHEET_PATH,
 ] as const;
 
 // Only these public files may be read through the Node HTTP adapter. Never
