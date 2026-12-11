@@ -21,10 +21,14 @@ type Failure = Extract<WebChatResponse, { ok: false }>;
 type Patch = Record<string, SqlParam>;
 
 const MAX_PAGE = 1_000;
-/** A message the conversation's readers see: neither deleted nor shown to one person only. */
+/** Ten digits hold a `ts` until the year 2286, the width of every Slack `ts` today. */
+const TS_SECONDS_WIDTH = 10;
+/** How long a trigger opens a modal. Slack allows three seconds; a web turn's hops take longer. */
+export const WEB_CHAT_TRIGGER_TTL_MS = 30_000;
 /** A conversation's rows, in every table: the purge deletes by the same two columns. */
 const HERE = 'workspace_id = ? AND channel_id = ?';
 const here = ({ workspaceId, channelId }: { workspaceId: string; channelId: string }): SqlParam[] => [workspaceId, channelId];
+/** A message the conversation's readers see: neither deleted nor shown to one person only. */
 const visible = (alias = '') => `${alias}deleted_at IS NULL AND ${alias}ephemeral_recipient IS NULL`;
 
 export interface WebChatPerson {
@@ -94,8 +98,9 @@ export class WebChatStoreLogic {
       const conversation = this.live(input.workspaceId, input.channelId);
       if (!conversation) return WEB_CHAT_REFUSED;
       const earlier = this.db.get(
-        `SELECT * FROM web_chat_messages WHERE ${HERE} AND client_message_id = ?`,
+        `SELECT * FROM web_chat_messages WHERE ${HERE} AND author = ? AND client_message_id = ?`,
         ...here(conversation),
+        conversation.slackUserId,
         input.clientMessageId,
       );
       if (earlier) return { ok: true, conversation, message: messageOf(earlier), duplicate: true };
@@ -105,6 +110,25 @@ export class WebChatStoreLogic {
         text: input.text,
         client_message_id: input.clientMessageId,
       });
+    });
+  }
+
+  /**
+   * A trigger for one modal in the conversation, as `views.open` takes it:
+   * it opens one modal, once, until it expires. Undefined when the
+   * generation is not live.
+   */
+  issueTrigger(workspaceId: string, channelId: string): string | undefined {
+    return this.db.transaction(() => {
+      if (!this.live(workspaceId, channelId)) return undefined;
+      const at = this.now();
+      const triggerId = `${channelId}.trigger.${crypto.randomUUID()}`;
+      this.db.run(`DELETE FROM web_chat_triggers WHERE ${HERE} AND expires_at <= ?`, workspaceId, channelId, at);
+      this.db.run(
+        'INSERT INTO web_chat_triggers (workspace_id, channel_id, trigger_id, expires_at) VALUES (?, ?, ?, ?)',
+        workspaceId, channelId, triggerId, at + WEB_CHAT_TRIGGER_TTL_MS,
+      );
+      return triggerId;
     });
   }
 
@@ -180,8 +204,14 @@ export class WebChatStoreLogic {
         }
         case 'messages':
           return this.page(conversation, request);
-        case 'modal':
-          return this.modal(conversation, request);
+        case 'open_modal':
+          return this.spend(conversation, request.triggerId) ?? this.modal(conversation, request.view);
+        case 'update_modal': {
+          const open = conversation.openModal;
+          if (request.viewId !== open?.id) return fail('not_found');
+          if (request.hash !== undefined && request.hash !== open.hash) return fail('hash_conflict');
+          return this.modal(conversation, request.view, open.id);
+        }
         default:
           return WEB_CHAT_REFUSED;
       }
@@ -232,11 +262,15 @@ export class WebChatStoreLogic {
     return this.live(conversation.workspaceId, conversation.channelId)!;
   }
 
-  /** Slack-shaped, and after every `ts` the conversation holds, whatever the clock says. */
+  /**
+   * Slack-shaped, and after every `ts` the conversation holds, whatever the
+   * clock says. Its seconds are padded to a fixed width, so the text order
+   * every query uses is the numeric order for any clock.
+   */
   private mintTs(conversation: WebChatConversation): string {
     const last = this.db.get(`SELECT MAX(ts) AS ts FROM web_chat_messages WHERE ${HERE}`, ...here(conversation))?.ts;
     const micros = Math.max(this.now() * 1_000, typeof last === 'string' ? microsOf(last) + 1 : 0);
-    return `${Math.floor(micros / 1_000_000)}.${String(micros % 1_000_000).padStart(6, '0')}`;
+    return `${String(Math.floor(micros / 1_000_000)).padStart(TS_SECONDS_WIDTH, '0')}.${String(micros % 1_000_000).padStart(6, '0')}`;
   }
 
   private insert(conversation: WebChatConversation, columns: Patch): WebChatResponse {
@@ -260,6 +294,13 @@ export class WebChatStoreLogic {
 
   /** A reply joins its thread's root, whichever message of the thread it names. */
   private post(conversation: WebChatConversation, request: Extract<WebChatRequest, { op: 'post' }>): WebChatResponse {
+    const earlier = request.clientMessageId === undefined ? undefined : this.db.get(
+      `SELECT * FROM web_chat_messages WHERE ${HERE} AND author = ? AND client_message_id = ?`,
+      ...here(conversation),
+      request.botUserId,
+      request.clientMessageId,
+    );
+    if (earlier) return { ok: true, conversation, message: messageOf(earlier) };
     if (request.ephemeralRecipient !== undefined && request.ephemeralRecipient !== conversation.slackUserId) {
       return fail('user_not_in_channel');
     }
@@ -274,6 +315,7 @@ export class WebChatStoreLogic {
       sender_name: request.senderName ?? null,
       sender_avatar: request.senderAvatar ?? null,
       ephemeral_recipient: request.ephemeralRecipient ?? null,
+      client_message_id: request.clientMessageId ?? null,
       ...(request.stream ? { stream_chunks_json: JSON.stringify(request.stream), stream_state: 'streaming' } : {}),
     });
   }
@@ -339,15 +381,18 @@ export class WebChatStoreLogic {
     };
   }
 
-  /** Opens the conversation's modal, or redraws the open one that `viewId` names. */
-  private modal(conversation: WebChatConversation, request: Extract<WebChatRequest, { op: 'modal' }>): WebChatResponse {
-    if (request.viewId !== undefined && request.viewId !== conversation.openModal?.id) return fail('not_found');
+  /** Spends a trigger: undefined once, and Slack's refusal for one spent, expired, or never issued. */
+  private spend(conversation: WebChatConversation, triggerId: string): Failure | undefined {
+    const params = [...here(conversation), triggerId];
+    const trigger = this.db.get(`SELECT expires_at FROM web_chat_triggers WHERE ${HERE} AND trigger_id = ?`, ...params);
+    this.db.run(`DELETE FROM web_chat_triggers WHERE ${HERE} AND trigger_id = ?`, ...params);
+    return trigger && Number(trigger.expires_at) > this.now() ? undefined : fail('expired_trigger_id');
+  }
+
+  /** Stores `view` as the conversation's open modal: the one `viewId` names, or a new one. */
+  private modal(conversation: WebChatConversation, view: unknown, viewId?: string): WebChatResponse {
     const revision = conversation.revision + 1;
-    const modal: WebChatModal = {
-      id: request.viewId ?? `${conversation.channelId}.view.${revision}`,
-      hash: String(revision),
-      view: request.view,
-    };
+    const modal: WebChatModal = { id: viewId ?? `${conversation.channelId}.view.${revision}`, hash: String(revision), view };
     return { ok: true, conversation: this.bump(conversation, { open_modal_json: JSON.stringify(modal) }), modal };
   }
 

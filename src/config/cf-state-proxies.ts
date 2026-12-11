@@ -3899,21 +3899,26 @@ export class CfBoardStore implements BoardStore {
 }
 
 /**
- * Web conversations over the state RPC. A store that lacks the method, or
- * cannot be reached, refuses: the web conversation client never falls back
- * to Slack.
+ * Web conversations over the state RPC. The web conversation client never
+ * falls back to Slack. A store that lacks the method refuses as a generation
+ * that is gone does. One that cannot be reached, or did not answer, says so
+ * with the code Slack gives for an outage, so the caller retries and a write
+ * whose reply was lost is not read as refused.
  */
 export class CfWebChatStore implements WebChatStore {
   constructor(private readonly stub: TagStateStubSource) {}
 
   async execute(request: WebChatRequest): Promise<WebChatResponse> {
-    const refused: WebChatResponse = { ok: false, error: 'channel_not_found' };
+    const unavailable: WebChatResponse = { ok: false, error: 'service_unavailable' };
     const result = await rpcResultVia(this.stub, 'webChatExecute', (stub) => withStoreFallback(
       'webChatExecute',
       () => stub.webChatExecute(request),
-      async () => ({ ok: true as const, value: refused }),
+      async (reason) => ({
+        ok: true as const,
+        value: reason === 'method_missing' ? { ok: false as const, error: 'channel_not_found' } : unavailable,
+      }),
     ), request.op).catch(() => undefined);
-    return result?.ok ? result.value : refused;
+    return result?.ok ? result.value : unavailable;
   }
 }
 

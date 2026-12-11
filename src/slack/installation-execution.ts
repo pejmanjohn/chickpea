@@ -57,16 +57,23 @@ export interface SlackRunSpeaker {
   speaker?: SlackSpeaker;
 }
 
-export type SlackInstallationExecutionResolver = (
+/** Resolves an installation's context before any binding: what credential caching and speaker selection wrap. */
+export type SlackInstallationContextResolver = (
   workspaceId: string,
   /** The run's Agent and speaker; a run whose speaker is its Agent's own bot answers as that bot. */
   run?: SlackRunSpeaker,
+) => Promise<SlackInstallationExecutionContext>;
+
+export type SlackInstallationExecutionResolver = (
+  workspaceId: string,
+  run: SlackRunSpeaker | undefined,
   /**
-   * The channel id of the conversation the caller serves. Only a resolver
-   * made by withWebConversationBinding reads it, after the context is
-   * resolved, so no cache or speaker selection ever sees it.
+   * The channel id of the conversation the caller serves, or null when it
+   * serves none. Only a resolver made by withWebConversationBinding reads
+   * it, after the context is resolved, so no cache or speaker selection
+   * ever sees it.
    */
-  channelId?: string,
+  channelId: string | null,
 ) => Promise<SlackInstallationExecutionContext>;
 
 /** A turn job's run, as its resolver takes it. */
@@ -97,8 +104,8 @@ export function effectiveTurnSlackInstallationId(turn: NormalizedSlackTurn): str
 }
 
 export function cacheSlackInstallationExecutionContexts(
-  resolve: SlackInstallationExecutionResolver,
-): SlackInstallationExecutionResolver {
+  resolve: SlackInstallationContextResolver,
+): SlackInstallationContextResolver {
   const pending = new Map<string, Promise<SlackInstallationExecutionContext>>();
   return (workspaceId, run) => {
     // A run's speaker can pick another bot, so it is part of the key.

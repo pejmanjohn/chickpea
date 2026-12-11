@@ -11,7 +11,7 @@ import { purgeSettledConversation, STATE_STORE_CONVERSATION_PURGES } from '../sr
 import { DoSqlStateDb } from '../src/state/do-state-db.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import type { StateDb } from '../src/state/state-db.ts';
-import { WebChatStoreLogic } from '../src/web-chat/store.ts';
+import { WEB_CHAT_TRIGGER_TTL_MS, WebChatStoreLogic } from '../src/web-chat/store.ts';
 import type { WebChatRequest, WebChatResponse } from '../src/web-chat/types.ts';
 import { FakeObjectStorage } from './helpers/installation-objects.ts';
 
@@ -40,8 +40,11 @@ function harness(db: StateDb, clock = { at: 1_800_000_000_000 }) {
   const say = (channelId: string, text: string, clientMessageId = text) =>
     store.appendPersonMessage({ workspaceId: TEAM, channelId, clientMessageId, text }) as
       Extract<WebChatResponse, { ok: true }> & { duplicate?: true };
-  return { store, run, ok, say, clock, db };
+  const trigger = (channelId: string) => store.issueTrigger(TEAM, channelId)!;
+  return { store, run, ok, say, trigger, clock, db };
 }
+
+const WEB_TABLES = ['web_chat_conversations', 'web_chat_messages', 'web_chat_tombstones', 'web_chat_triggers'];
 
 function rows(db: StateDb, table: string, channelId: string): number {
   return Number(db.get(`SELECT COUNT(*) AS n FROM ${table} WHERE channel_id = ?`, channelId)!.n);
@@ -107,7 +110,7 @@ for (const [backend, open] of backends) {
   });
 
   test(`${backend}: every write bumps the revision by one, and a read or a refusal by none`, () => {
-    const { store, run, ok, say } = harness(open());
+    const { store, run, ok, say, trigger } = harness(open());
     const { channelId } = store.open(ADA);
     const revision = () => store.open(ADA).revision;
     const root = say(channelId, 'hi').message!.ts;
@@ -115,10 +118,10 @@ for (const [backend, open] of backends) {
     assert.deepEqual({ duplicate: say(channelId, 'hi').duplicate, revision: revision() }, { duplicate: true, revision: 1 });
 
     const writes: Op[] = [
-      { op: 'post', text: 'reply', threadTs: root },
+      { op: 'post', text: 'reply', threadTs: root, clientMessageId: 'retry-1' },
       { op: 'set_status', status: { status: 'Thinking' } },
       { op: 'react', ts: root, name: 'eyes' },
-      { op: 'modal', view: { type: 'modal' } },
+      { op: 'open_modal', triggerId: trigger(channelId), view: { type: 'modal' } },
     ];
     for (const [index, op] of writes.entries()) {
       const response = ok(channelId, op);
@@ -134,7 +137,9 @@ for (const [backend, open] of backends) {
       { op: 'update', ts: root, text: 'not the bot’s' },
       { op: 'update', ts: '1.000001', text: 'missing' },
       { op: 'post', text: 'no thread', threadTs: '1.000001' },
-      { op: 'modal', view: {}, viewId: 'Vother' },
+      { op: 'update_modal', view: {}, viewId: 'Vother' },
+      { op: 'open_modal', view: {}, triggerId: `${channelId}.trigger.never-issued` },
+      { op: 'post', text: 'reply', threadTs: root, clientMessageId: 'retry-1' },
     ];
     for (const op of refusals) run(channelId, op);
     assert.equal(revision(), settled);
@@ -263,16 +268,80 @@ for (const [backend, open] of backends) {
     assert.equal(older.nextCursor, undefined);
   });
 
-  test(`${backend}: a conversation holds one open modal and its status line`, () => {
-    const { store, run, ok } = harness(open());
+  test(`${backend}: a bot's repeated client message id answers its first message, apart from the person's ids`, () => {
+    const { store, ok, say } = harness(open());
     const { channelId } = store.open(ADA);
-    const opened = ok(channelId, { op: 'modal', view: { title: 'Key' } }).modal!;
+    const root = say(channelId, 'question', 'shared-id').message!;
+    const first = ok(channelId, { op: 'post', text: 'answer', threadTs: root.ts, clientMessageId: 'shared-id' });
+    assert.notEqual(first.message!.ts, root.ts, 'the person sent the same id, and the bot still posts');
+    assert.equal(first.message!.clientMessageId, 'shared-id');
+    const repeat = ok(channelId, { op: 'post', text: 'answer, sent again', threadTs: root.ts, clientMessageId: 'shared-id' });
+    assert.deepEqual(repeat.message, first.message, 'the repeat answers the message stored first');
+    assert.equal(repeat.conversation.revision, first.conversation.revision, 'and writes nothing');
+    assert.equal(say(channelId, 'question again', 'shared-id').message!.ts, root.ts, 'the person’s repeat is still the person’s message');
+    const other = ok(channelId, { op: 'post', text: 'from the app', clientMessageId: 'shared-id' }, 'UAPPBOT');
+    assert.notEqual(other.message!.ts, first.message!.ts, 'another bot’s ids are its own');
+    assert.deepEqual(ok(channelId, { op: 'messages', threadTs: root.ts, limit: 10 }).messages!.map(({ text }) => text), ['question', 'answer']);
+  });
+
+  test(`${backend}: messages keep their order when the clock gains a digit`, () => {
+    const { store, ok, say, clock } = harness(open(), { at: 9_999_999_000 });
+    const { channelId } = store.open(ADA);
+    const root = say(channelId, 'm0').message!.ts;
+    clock.at = 10_000_000_000;
+    const stamps = [root, ...['m1', 'm2'].map((text) => ok(channelId, { op: 'post', text, threadTs: root }).message!.ts)];
+    clock.at = 9_999_999_000;
+    stamps.push(ok(channelId, { op: 'post', text: 'm3', threadTs: root }).message!.ts);
+    assert.deepEqual(stamps, [...new Set(stamps)].sort(), 'each ts sorts after the ones before it');
+    assert.deepEqual(stamps.map(Number), [...stamps.map(Number)].sort((a, b) => a - b));
+    const thread = ok(channelId, { op: 'messages', threadTs: root, limit: 10 }).messages!;
+    assert.deepEqual(thread.map(({ text }) => text), ['m0', 'm1', 'm2', 'm3']);
+    assert.deepEqual(ok(channelId, { op: 'messages', threadTs: root, limit: 10, oldest: stamps[1]! }).messages!.map(({ text }) => text), ['m2', 'm3']);
+    assert.equal(ok(channelId, { op: 'messages', limit: 10 }).messages![0]!.latestReply, stamps[3]);
+  });
+
+  test(`${backend}: a trigger opens one modal, once, until it expires`, () => {
+    const { store, run, ok, trigger, clock, db } = harness(open());
+    const { channelId } = store.open(ADA);
+    const other = store.open(GRACE).channelId;
+    const expired = { ok: false, error: 'expired_trigger_id' };
+    const spent = trigger(channelId);
+    assert.ok(spent.startsWith(`${channelId}.trigger.`));
+    ok(channelId, { op: 'open_modal', triggerId: spent, view: {} });
+    assert.deepEqual(run(channelId, { op: 'open_modal', triggerId: spent, view: {} }), expired, 'a trigger opens once');
+    assert.deepEqual(run(channelId, { op: 'open_modal', triggerId: `${channelId}.trigger.${crypto.randomUUID()}`, view: {} }), expired, 'never issued');
+    assert.deepEqual(run(channelId, { op: 'open_modal', triggerId: trigger(other), view: {} }), expired, 'issued to another conversation');
+
+    const late = trigger(channelId);
+    const kept = trigger(channelId);
+    clock.at += WEB_CHAT_TRIGGER_TTL_MS;
+    assert.deepEqual(run(channelId, { op: 'open_modal', triggerId: late, view: {} }), expired, 'at its expiry');
+    clock.at -= 1;
+    ok(channelId, { op: 'open_modal', triggerId: kept, view: {} });
+    trigger(channelId);
+    assert.equal(rows(db, 'web_chat_triggers', channelId), 1, 'a spent trigger is gone');
+    clock.at += WEB_CHAT_TRIGGER_TTL_MS;
+    trigger(channelId);
+    assert.equal(rows(db, 'web_chat_triggers', channelId), 1, 'issuing drops the expired ones');
+
+    store.retire(TEAM, channelId);
+    assert.equal(store.issueTrigger(TEAM, channelId), undefined, 'a retired generation issues none');
+  });
+
+  test(`${backend}: a conversation holds one open modal and its status line`, () => {
+    const { store, run, ok, trigger } = harness(open());
+    const { channelId } = store.open(ADA);
+    const opened = ok(channelId, { op: 'open_modal', triggerId: trigger(channelId), view: { title: 'Key' } }).modal!;
     assert.ok(opened.id.startsWith(`${channelId}.view.`));
-    assert.deepEqual(run(channelId, { op: 'modal', view: {}, viewId: `${channelId}.view.99` }), { ok: false, error: 'not_found' });
-    const redrawn = ok(channelId, { op: 'modal', view: { title: 'Key', error: true }, viewId: opened.id });
+    assert.deepEqual(run(channelId, { op: 'update_modal', view: {}, viewId: `${channelId}.view.99` }), { ok: false, error: 'not_found' });
+    const redrawn = ok(channelId, { op: 'update_modal', view: { title: 'Key', error: true }, viewId: opened.id, hash: opened.hash });
     assert.equal(redrawn.modal!.id, opened.id);
     assert.notEqual(redrawn.modal!.hash, opened.hash);
     assert.deepEqual(redrawn.conversation.openModal, redrawn.modal);
+    assert.deepEqual(run(channelId, { op: 'update_modal', view: { title: 'Stale' }, viewId: opened.id, hash: opened.hash }),
+      { ok: false, error: 'hash_conflict' }, 'a hash from before the last redraw');
+    assert.deepEqual(store.open(ADA).openModal, redrawn.modal, 'a refused redraw changes nothing');
+    assert.equal(ok(channelId, { op: 'update_modal', view: { title: 'Key' }, viewId: opened.id }).modal!.id, opened.id, 'no hash, no check');
 
     assert.deepEqual(ok(channelId, { op: 'set_status', status: { status: 'Reading' } }).conversation.statusLine, { status: 'Reading' });
     assert.equal(ok(channelId, { op: 'set_status', status: null }).conversation.statusLine, undefined);
@@ -280,24 +349,24 @@ for (const [backend, open] of backends) {
   });
 
   test(`${backend}: the purge deletes only the purged conversation's rows`, () => {
-    const { store, ok, say, db } = harness(open());
+    const { store, ok, say, trigger, db } = harness(open());
     const kept = store.open(GRACE);
     const first = store.open(ADA);
     for (const { channelId } of [kept, first]) {
       const root = say(channelId, 'hello').message!.ts;
       ok(channelId, { op: 'post', text: 'hi', threadTs: root });
+      trigger(channelId);
     }
     const next = store.restart(TEAM, first.channelId)!;
     say(next.channelId, 'again');
     const web = STATE_STORE_CONVERSATION_PURGES.filter(({ tables }) => tables.some((table) => table.startsWith('web_chat_')));
-    assert.deepEqual(web.flatMap(({ tables }) => tables).sort(), ['web_chat_conversations', 'web_chat_messages', 'web_chat_tombstones']);
+    assert.deepEqual(web.flatMap(({ tables }) => tables).sort(), WEB_TABLES);
 
     assert.deepEqual(purgeSettledConversation(db, web, { workspaceId: 'T2', channelId: first.channelId }), { outcome: 'purged', rows: 0 });
-    assert.deepEqual(purgeSettledConversation(db, web, { workspaceId: TEAM, channelId: first.channelId }), { outcome: 'purged', rows: 4 });
+    assert.deepEqual(purgeSettledConversation(db, web, { workspaceId: TEAM, channelId: first.channelId }), { outcome: 'purged', rows: 5 });
     assert.deepEqual(purgeSettledConversation(db, web, { workspaceId: TEAM, channelId: first.channelId }), { outcome: 'purged', rows: 0 });
-    for (const table of ['web_chat_conversations', 'web_chat_messages', 'web_chat_tombstones']) {
-      assert.equal(rows(db, table, first.channelId), 0, table);
-    }
+    for (const table of WEB_TABLES) assert.equal(rows(db, table, first.channelId), 0, table);
+    assert.equal(rows(db, 'web_chat_triggers', kept.channelId), 1, 'another conversation keeps its trigger');
     assert.deepEqual(store.tombstones(TEAM), []);
     assert.deepEqual(
       [kept, next].map(({ channelId }) => [rows(db, 'web_chat_conversations', channelId), rows(db, 'web_chat_messages', channelId)]),
@@ -309,7 +378,7 @@ for (const [backend, open] of backends) {
 
 test('Node SQLite and Durable Object SQLite answer one conversation alike', () => {
   const transcripts = backends.map(([, open]) => {
-    const { store, run, say } = harness(open());
+    const { store, run, say, trigger } = harness(open());
     const first = store.open(ADA);
     const names = new Map<string, string>();
     const named = (id: string) => names.get(id) ?? names.set(id, `name_${names.size}`).get(id)!;
@@ -322,7 +391,7 @@ test('Node SQLite and Durable Object SQLite answer one conversation alike', () =
       run(first.channelId, { op: 'post', text: 'only you', ephemeralRecipient: 'UADA' }),
       run(first.channelId, { op: 'react', ts: root, name: 'eyes' }),
       run(first.channelId, { op: 'set_status', status: { status: 'Thinking', loading_messages: ['a', 'b'] } }),
-      run(first.channelId, { op: 'modal', view: { type: 'modal', blocks: [] } }),
+      run(first.channelId, { op: 'open_modal', triggerId: trigger(first.channelId), view: { type: 'modal', blocks: [] } }),
       run(first.channelId, { op: 'messages', threadTs: root, limit: 1 }),
       run(first.channelId, { op: 'messages', limit: 5 }),
       run(first.channelId, { op: 'delete', ts: root }),

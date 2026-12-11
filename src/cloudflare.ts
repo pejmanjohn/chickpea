@@ -2628,7 +2628,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     if (noted.value) {
       const woken = this.wakeRunnerAtReceipt({ kind: 'event.deliver', envelope: { workspaceId, eventId, eventTime, event } });
       if (woken) {
-        const verifying = noted.value(workspaceId).then(() => undefined, () => undefined);
+        const verifying = noted.value(workspaceId, undefined, null).then(() => undefined, () => undefined);
         // The runtime has waitUntil on DurableObjectState; the module declaration omits it.
         const state = this.ctx as DurableObjectState & { waitUntil?(promise: Promise<unknown>): void };
         if (typeof state.waitUntil === 'function') state.waitUntil(verifying);
@@ -2697,7 +2697,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     let result: StateRpcResult<SlackDirectDeliveryResult>;
     try {
       if (this.wakeRunnerAtReceipt({ kind: 'event.deliver', envelope: { workspaceId, eventId, eventTime, event } })) {
-        void resolveIdentity(workspaceId).catch(() => undefined);
+        void resolveIdentity(workspaceId, undefined, null).catch(() => undefined);
       }
       result = await calls.run(async () => {
         const local = localGatewayAppStores(stores);
@@ -2718,7 +2718,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
           throw error;
         }
         const botUserId = credentials.botUserId ?? installation.botUserId ??
-          (await resolveIdentity(workspaceId).catch(() => undefined))?.botUserId;
+          (await resolveIdentity(workspaceId, undefined, null).catch(() => undefined))?.botUserId;
         const admitted = new Set<string>();
         const slackState = this.admittingSlackState(local.slackState, (job) => {
           admitted.add(job.id);

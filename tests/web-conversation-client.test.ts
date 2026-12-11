@@ -14,18 +14,18 @@ import {
   type SlackInstallationExecutionContext,
   type SlackRunSpeaker,
 } from '../src/slack/installation-execution.ts';
-import { SlackTransportError, type SlackTransport } from '../src/slack/transport/types.ts';
+import { isRetryableDependencyFailure, SlackTransportError, type SlackTransport } from '../src/slack/transport/types.ts';
 import { bindWebConversation, withWebConversationBinding } from '../src/slack/web-conversation-binding.ts';
 import {
   ANSWERED_METHODS,
   createWebConversationClient,
   createWebConversationTransport,
   PASSED_THROUGH,
-  webTriggerId,
 } from '../src/slack/web-conversation-client.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { localWebChatStore } from '../src/state/tag-state-stores.ts';
-import { WebChatStoreLogic } from '../src/web-chat/store.ts';
+import { createSlackWebClient } from '../src/slack/web-client.ts';
+import { WEB_CHAT_TRIGGER_TTL_MS, WebChatStoreLogic } from '../src/web-chat/store.ts';
 import type { WebChatConversation, WebChatResponse, WebChatStore } from '../src/web-chat/types.ts';
 
 const TEAM = 'T1';
@@ -62,8 +62,14 @@ afterEach(() => {
   globalThis.fetch = realFetch;
 });
 
+/** A trigger shaped as the store's are, which no store issued. */
+function forgedTrigger(channelId: string): string {
+  return `${channelId}.trigger.${crypto.randomUUID()}`;
+}
+
 function harness() {
-  const logic = new WebChatStoreLogic(openStateDb(':memory:'), () => 1_800_000_000_000);
+  const clock = { at: 1_800_000_000_000 };
+  const logic = new WebChatStoreLogic(openStateDb(':memory:'), () => clock.at);
   const requests: string[] = [];
   const store: WebChatStore = {
     execute: async (request) => {
@@ -79,7 +85,8 @@ function harness() {
       Extract<WebChatResponse, { ok: true }>).message!.ts;
   const seen = (conversation: WebChatConversation, viewerSlackUserId = conversation.slackUserId) =>
     (logic.read({ workspaceId: TEAM, channelId: conversation.channelId, viewerSlackUserId }) as Extract<WebChatResponse, { ok: true }>);
-  return { logic, store, requests, slack, bound, say, seen };
+  const trigger = (conversation: Pick<WebChatConversation, 'channelId'>) => logic.issueTrigger(TEAM, conversation.channelId)!;
+  return { logic, store, requests, slack, bound, say, seen, trigger, clock };
 }
 
 /** The call is refused as Slack refuses, and nothing left the process: no real client call, no fetch. */
@@ -233,7 +240,7 @@ test('status, reactions, reads and modals are answered from the store', async ()
     { ok: true, members: ['UADA', BOT], response_metadata: { next_cursor: '' } });
 
   const view = { type: 'modal' as const, title: { type: 'plain_text' as const, text: 'Key' }, blocks: [] };
-  const opened = await client.views.open({ trigger_id: webTriggerId(channel), view });
+  const opened = await client.views.open({ trigger_id: h.trigger(conversation), view });
   assert.deepEqual({ ...opened.view, id: undefined, hash: undefined }, { ...view, id: undefined, hash: undefined });
   const viewId = opened.view!.id!;
   assert.deepEqual(h.seen(conversation).conversation.openModal, { id: viewId, hash: opened.view!.hash, view });
@@ -248,7 +255,7 @@ test('status, reactions, reads and modals are answered from the store', async ()
 
 /** Arguments that name `channel` wherever a method takes its conversation, and nothing else of note. */
 function argsFor(method: string, channel: string, ts: string): Args {
-  if (method === 'views.open') return { trigger_id: webTriggerId(channel), view: { type: 'modal' } };
+  if (method === 'views.open') return { trigger_id: forgedTrigger(channel), view: { type: 'modal' } };
   if (method === 'views.update') return { view_id: `${channel}.view.1`, view: { type: 'modal' } };
   if (method.startsWith('assistant.') || method.startsWith('agents.')) {
     return { channel_id: channel, thread_ts: ts, status: 'Working', title: 'Plans' };
@@ -331,8 +338,8 @@ test('a method outside the allowlist is refused whether or not it carries a web 
     ['admin.conversations.archive', { channel_id: 'C0REAL' }],
     ['https://slack.com/api/chat.postMessage', { channel: 'C0REAL', text: 'x' }],
     ['constructor', {}],
-    ['toString', {}],
   ];
+  await refused(h, () => client.apiCall('toString', {}), 'channel_not_found', 'apiCall toString');
   for (const [method, args] of refusedCalls) {
     await refused(h, () => api(client, method)(args), 'channel_not_found', method);
     await refused(h, () => client.apiCall(method, args), 'channel_not_found', `apiCall ${method}`);
@@ -345,12 +352,23 @@ test('a method outside the allowlist is refused whether or not it carries a web 
   await refused(h, () => client.users.info({ user: other }), 'channel_not_found', 'a web id as a person');
   await refused(h, () => api(client, 'users.info')({ user: 'UADA', include_locale: other }), 'web_conversation_reference');
   await refused(h, () => client.conversations.history({ channel: 'C0REAL', cursor: channel }), 'web_conversation_reference');
-  await refused(h, () => client.views.push({ trigger_id: webTriggerId(channel), view: { type: 'modal' } as never }), 'web_conversation_reference');
-  await refused(h, () => client.views.open({ trigger_id: `x${webTriggerId(channel)}`, view: { type: 'modal' } as never }), 'web_conversation_reference');
+  await refused(h, () => client.views.push({ trigger_id: h.trigger(conversation), view: { type: 'modal' } as never }), 'web_conversation_reference');
+  await refused(h, () => client.views.open({ trigger_id: `x${h.trigger(conversation)}`, view: { type: 'modal' } as never }), 'web_conversation_reference');
   await refused(h, () => client.views.open({ trigger_id: `${channel}.${other}.trigger`, view: { type: 'modal' } as never }), 'web_conversation_reference');
   assert.deepEqual(h.requests, [], 'no refused call reaches the store');
   assert.equal((client as unknown as { token?: unknown }).token, undefined);
   assert.equal((client as unknown as { then?: unknown }).then, undefined);
+});
+
+test('the client and its methods answer no key a caller reads to inspect, await, serialize or rebind them', () => {
+  const h = harness();
+  const client = h.bound(h.logic.open(ADA)) as unknown as Record<string | symbol, unknown>;
+  const keys = ['then', 'toJSON', 'toString', 'valueOf', 'bind', 'call', 'apply', Symbol.toPrimitive, Symbol.iterator, Symbol.asyncIterator];
+  for (const target of [client, client.chat, (client.chat as typeof client).postMessage, (client.users as typeof client).profile] as Array<typeof client>) {
+    for (const key of keys) assert.equal(target[key], undefined, String(key));
+  }
+  assert.equal(JSON.stringify({ client }), '{"client":{}}');
+  assert.equal(typeof (client.chat as typeof client).postMessage, 'function');
 });
 
 test('the allowlisted reads pass through to the real client with their arguments', async () => {
@@ -376,7 +394,117 @@ test('the allowlisted reads pass through to the real client with their arguments
     assert.deepEqual(await client.apiCall(method, args), { ok: true, from: 'installation', method });
   }
   assert.deepEqual(h.slack.calls, allowed.flatMap(([method, args]) => [{ method, args: args ?? {} }, { method, args: args ?? {} }]));
-  assert.deepEqual(h.requests, []);
+  assert.deepEqual(h.requests, allowed.flatMap(() => ['describe', 'describe']), 'each read first asks the store that the generation is live');
+});
+
+test('a client bound to a retired or never minted generation reads nothing from Slack', async () => {
+  const h = harness();
+  const retired = h.logic.open(ADA);
+  h.logic.restart(TEAM, retired.channelId);
+  const reads: Array<[string, Args | undefined]> = [
+    ['users.info', { user: 'UADA' }],
+    ['users.profile.get', { user: 'UADA' }],
+    ['auth.test', undefined],
+    ['conversations.info', { channel: 'C0REAL' }],
+    ['conversations.replies', { channel: 'C0REAL', ts: '1700000000.000100' }],
+    ['conversations.history', { channel: 'C0REAL', limit: 5 }],
+  ];
+  for (const [label, dead] of [['retired', retired], ['never minted', { channelId: 'Dweb_aaaaaaaaaaaaaaaa' }]] as const) {
+    const client = h.bound(dead);
+    for (const [method, args] of reads) {
+      await refused(h, () => api(client, method)(args), 'channel_not_found', `${method} from a ${label} generation`);
+      await refused(h, () => client.apiCall(method, args), 'channel_not_found', `apiCall ${method} from a ${label} generation`);
+    }
+  }
+
+  const live = h.logic.open(ADA);
+  const down = createWebConversationClient({
+    workspaceId: TEAM, channelId: live.channelId, botUserId: BOT, slack: h.slack.client,
+    store: new CfWebChatStore({ webChatExecute: () => Promise.reject(new Error('Network connection lost.')) } as unknown as TagStateRpc),
+  });
+  await refused(h, () => down.users.info({ user: 'UADA' }), 'service_unavailable', 'a read while the store is unreachable');
+  assert.deepEqual(h.slack.calls, []);
+});
+
+test('a real Slack client behind the binding sends the allowed reads and no write', async () => {
+  const h = harness();
+  const conversation = h.logic.open(ADA);
+  const sent: Array<{ url: string; authorization: string | null; body: string }> = [];
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input as RequestInfo, init);
+    sent.push({ url: request.url, authorization: request.headers.get('authorization'), body: await request.text() });
+    return Response.json({ ok: true, profile: { display_name: 'Ada' }, user: { id: 'UADA' } });
+  };
+  const bound = await bindWebConversation(
+    { client: createSlackWebClient('xoxb-installation'), botUserId: BOT, botToken: 'xoxb-installation' },
+    TEAM, conversation.channelId, () => h.store,
+  );
+  assert.equal('botToken' in bound, false);
+
+  assert.deepEqual((await bound.client.users.profile.get({ user: 'UADA' })).profile, { display_name: 'Ada' });
+  assert.equal((await bound.client.users.info({ user: 'UADA' })).user!.id, 'UADA');
+  assert.deepEqual(sent.map(({ url, authorization }) => [new URL(url).pathname, authorization]), [
+    ['/api/users.profile.get', 'Bearer xoxb-installation'],
+    ['/api/users.info', 'Bearer xoxb-installation'],
+  ]);
+  assert.ok(sent.every(({ body }) => new URLSearchParams(body).get('user') === 'UADA'));
+
+  const writes: Array<() => Promise<unknown>> = [
+    () => bound.client.chat.postMessage({ channel: 'C0REAL', text: 'out' }),
+    () => bound.client.users.profile.set({ profile: { status_text: 'x' } }),
+    () => bound.client.conversations.open({ users: 'UADA' }),
+    () => bound.client.apiCall('chat.postMessage', { channel: 'C0REAL', text: 'out' }),
+  ];
+  for (const write of writes) {
+    await assert.rejects(write, (error: unknown) => (error as { data?: { error?: string } }).data?.error === 'channel_not_found');
+  }
+  await bound.client.chat.postMessage({ channel: conversation.channelId, text: 'stored' });
+  assert.equal(sent.length, 2, 'no write, and no stored post, reached Slack');
+  assert.deepEqual(h.seen(conversation).messages!.map(({ text }) => text), ['stored']);
+});
+
+test('a post repeated with one idempotency key is stored once and answers its first message', async () => {
+  const h = harness();
+  const conversation = h.logic.open(ADA);
+  const { channelId } = conversation;
+  const root = h.say(conversation, 'hi');
+  const client = h.bound(conversation);
+  const transport = createWebConversationTransport(client, 'direct');
+
+  const first = await transport.postMessage({ channelId, threadTs: root, text: 'Once', idempotencyKey: 'op-1' });
+  const again = await transport.postMessage({ channelId, threadTs: root, text: 'Once', idempotencyKey: 'op-1' });
+  assert.deepEqual(again, first);
+  await transport.postMessage({ channelId, threadTs: root, text: 'Another', idempotencyKey: 'op-2' });
+  assert.deepEqual(h.seen(conversation).messages!.map(({ text }) => text), ['hi', 'Once', 'Another']);
+
+  const receipt = await client.chat.postMessage({ channel: channelId, thread_ts: root, text: 'Receipt', client_msg_id: 'outbox_1' } as never);
+  assert.equal((receipt.message as { client_msg_id?: string }).client_msg_id, 'outbox_1', 'the reply echoes the id');
+  const replayed = await client.chat.postMessage({ channel: channelId, thread_ts: root, text: 'Receipt', client_msg_id: 'outbox_1' } as never);
+  assert.deepEqual(replayed, receipt);
+  const replies = await client.conversations.replies({ channel: channelId, ts: root });
+  assert.deepEqual(replies.messages!.filter(({ text }) => text === 'Receipt').map((message) => (message as { client_msg_id?: string }).client_msg_id),
+    ['outbox_1'], 'a reader that reconciles by the id finds one message');
+});
+
+test('a trigger the store issued opens one modal once, and a stale hash does not redraw it', async () => {
+  const h = harness();
+  const conversation = h.logic.open(ADA);
+  const client = h.bound(conversation);
+  const view = { type: 'modal' as const, title: { type: 'plain_text' as const, text: 'Key' }, blocks: [] };
+
+  await refused(h, () => client.views.open({ trigger_id: forgedTrigger(conversation.channelId), view }), 'expired_trigger_id', 'a trigger no store issued');
+  const trigger = h.trigger(conversation);
+  const opened = await client.views.open({ trigger_id: trigger, view });
+  await refused(h, () => client.views.open({ trigger_id: trigger, view }), 'expired_trigger_id', 'a trigger used twice');
+  const late = h.trigger(conversation);
+  h.clock.at += WEB_CHAT_TRIGGER_TTL_MS;
+  await refused(h, () => client.views.open({ trigger_id: late, view }), 'expired_trigger_id', 'an expired trigger');
+  assert.equal(h.seen(conversation).conversation.openModal!.id, opened.view!.id, 'no refused open replaced the modal');
+
+  const viewId = opened.view!.id!;
+  const redrawn = await client.views.update({ view_id: viewId, hash: opened.view!.hash!, view: { ...view, blocks: [{ type: 'divider' }] } });
+  await refused(h, () => client.views.update({ view_id: viewId, hash: opened.view!.hash!, view }), 'hash_conflict');
+  assert.deepEqual(h.seen(conversation).conversation.openModal, { id: viewId, hash: redrawn.view!.hash, view: { ...view, blocks: [{ type: 'divider' }] } });
 });
 
 test('the transport follows the same rules', async () => {
@@ -425,24 +553,28 @@ test('the transport follows the same rules', async () => {
   assert.deepEqual(h.slack.calls.map(({ method }) => method), ['users.info', 'usergroups.list']);
 });
 
-test('a state store that lacks the method, fails or is unreachable refuses, and no fallback calls Slack', async () => {
+test('a state store that lacks the method refuses, one that fails or is unreachable asks for a retry, and no fallback calls Slack', async () => {
   const request = { workspaceId: TEAM, channelId: 'Dweb_aaaaaaaaaaaaaaaa', botUserId: BOT, op: 'post', text: 'x' } as const;
-  const stubs: Array<[string, Partial<TagStateRpc>]> = [
-    ['an older store', { webChatExecute: () => Promise.reject(new TypeError('The RPC receiver does not implement the method "webChatExecute".')) }],
-    ['a disconnected store', { webChatExecute: () => Promise.reject(new Error('Network connection lost.')) }],
-    ['a store whose init failed', { webChatExecute: async () => ({ ok: false, error: { code: 'internal', message: 'state store unavailable' } }) }],
-    ['a store with no such method', {}],
+  const stubs: Array<[string, Partial<TagStateRpc>, string]> = [
+    ['an older store', { webChatExecute: () => Promise.reject(new TypeError('The RPC receiver does not implement the method "webChatExecute".')) }, 'channel_not_found'],
+    ['a store with no such method', {}, 'channel_not_found'],
+    ['a disconnected store', { webChatExecute: () => Promise.reject(new Error('Network connection lost.')) }, 'service_unavailable'],
+    ['a store that rejected', { webChatExecute: () => Promise.reject(new Error('internal error')) }, 'service_unavailable'],
+    ['a store whose init failed', { webChatExecute: async () => ({ ok: false, error: { code: 'internal', message: 'state store unavailable' } }) }, 'service_unavailable'],
   ];
-  for (const [label, stub] of stubs) {
+  for (const [label, stub, error] of stubs) {
     const store = new CfWebChatStore(stub as TagStateRpc);
-    assert.deepEqual(await store.execute(request), { ok: false, error: 'channel_not_found' }, label);
+    assert.deepEqual(await store.execute(request), { ok: false, error }, label);
     const slack = recordingSlack();
     const client = createWebConversationClient({ workspaceId: TEAM, channelId: request.channelId, botUserId: BOT, store, slack: slack.client });
     await assert.rejects(() => client.chat.postMessage({ channel: request.channelId, text: 'x' }),
-      (error: unknown) => (error as { data?: { error?: string } }).data?.error === 'channel_not_found', label);
+      (thrown: unknown) => (thrown as { data?: { error?: string } }).data?.error === error, label);
     assert.deepEqual(slack.calls, [], label);
   }
   assert.equal(fetches, 0);
+  assert.equal(isRetryableDependencyFailure(new SlackTransportError('chat.postMessage', 'service_unavailable')), true,
+    'the transport reads an unreachable store as worth another try');
+  assert.equal(isRetryableDependencyFailure(new SlackTransportError('chat.postMessage', 'channel_not_found')), false);
 
   const logic = new WebChatStoreLogic(openStateDb(':memory:'));
   const { channelId } = logic.open(ADA);
@@ -476,7 +608,7 @@ test('a cached context never carries a binding to another person, generation or 
   const forAda = await resolve(TEAM, undefined, ada.channelId);
   const forGrace = await resolve(TEAM, undefined, grace.channelId);
   const forSlack = await resolve(TEAM, undefined, 'D0REALDM');
-  const unknown = await resolve(TEAM);
+  const unknown = await resolve(TEAM, undefined, null);
   assert.equal(resolutions, 1, 'the installation resolved once for all four');
   assert.equal(forSlack, cached, 'a Slack conversation gets the cached context itself');
   assert.equal(unknown, cached, 'a caller that names no conversation keeps the real client');
@@ -547,6 +679,10 @@ test('binding wraps a transport with the client, and leaves a Slack conversation
   for (const channelId of ['C0REAL', 'D0REALDM', undefined, null, `x${conversation.channelId}`, conversation.channelId.toUpperCase()]) {
     assert.equal(await bindWebConversation(execution, TEAM, channelId, () => assert.fail('no store is read')), execution);
   }
+  await assert.rejects(
+    () => bindWebConversation({ client: h.slack.client, botUserId: undefined }, TEAM, conversation.channelId, () => h.store),
+    /bot user id/, 'a context that does not know its bot binds no web conversation',
+  );
   const bound = await bindWebConversation(execution, TEAM, conversation.channelId, () => h.store);
   assert.deepEqual({ stores: bound.stores, botUserId: bound.botUserId, mode: bound.transport.mode }, { stores: 'kept', botUserId: BOT, mode: 'gateway' });
   assert.notEqual(bound.transport, realTransport);

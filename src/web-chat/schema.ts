@@ -48,14 +48,21 @@ export const WEB_CHAT_SCHEMA: readonly string[] = [
     deleted_at INTEGER,
     PRIMARY KEY (workspace_id, channel_id, ts)
   )`,
-  `CREATE UNIQUE INDEX IF NOT EXISTS idx_web_chat_messages_client_id
-    ON web_chat_messages(workspace_id, channel_id, client_message_id)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_web_chat_messages_author_client_id
+    ON web_chat_messages(workspace_id, channel_id, author, client_message_id)`,
   `CREATE INDEX IF NOT EXISTS idx_web_chat_messages_revision ON web_chat_messages(workspace_id, channel_id, revision)`,
   `CREATE TABLE IF NOT EXISTS web_chat_tombstones (
     workspace_id TEXT NOT NULL,
     channel_id TEXT NOT NULL,
     retired_at INTEGER NOT NULL,
     PRIMARY KEY (workspace_id, channel_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS web_chat_triggers (
+    workspace_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    trigger_id TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (workspace_id, channel_id, trigger_id)
   )`,
 ];
 

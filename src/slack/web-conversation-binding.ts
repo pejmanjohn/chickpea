@@ -1,7 +1,7 @@
 import type { WebClient } from '@slack/web-api';
 
 import type { WebChatStore } from '../web-chat/types.ts';
-import type { SlackInstallationExecutionResolver } from './installation-execution.ts';
+import type { SlackInstallationContextResolver, SlackInstallationExecutionResolver } from './installation-execution.ts';
 import type { SlackTransport } from './transport/types.ts';
 import { isWebConversationId } from './web-conversation-id.ts';
 
@@ -22,12 +22,14 @@ export async function bindWebConversation<T extends { client: WebClient; botUser
   store: () => WebChatStore,
 ): Promise<T> {
   if (!isWebConversationId(channelId)) return execution;
+  const { botUserId } = execution;
+  if (!botUserId) throw new Error('A web conversation cannot be bound without its bot user id');
   const { createWebConversationClient, createWebConversationTransport } = await import('./web-conversation-client.ts');
   const { botToken: _token, ...bound } = execution as T & { botToken?: string; transport?: SlackTransport };
   const client = createWebConversationClient({
     workspaceId,
     channelId,
-    botUserId: execution.botUserId ?? '',
+    botUserId,
     store: store(),
     slack: execution.client,
   });
@@ -40,7 +42,7 @@ export async function bindWebConversation<T extends { client: WebClient; botUser
 
 /** A resolver that binds each execution to the conversation its caller names. */
 export function withWebConversationBinding(
-  resolve: SlackInstallationExecutionResolver,
+  resolve: SlackInstallationContextResolver,
   store: () => WebChatStore,
 ): SlackInstallationExecutionResolver {
   return async (workspaceId, run, channelId) =>

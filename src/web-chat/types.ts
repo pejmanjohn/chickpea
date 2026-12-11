@@ -43,6 +43,7 @@ export interface WebChatMessage {
   blocks?: unknown[];
   stream?: { state: 'streaming' | 'stopped'; chunks: unknown[] };
   reactions: WebChatReaction[];
+  /** The id its author sent it with. Each author's ids are their own, so the bot's never meet the person's. */
   clientMessageId?: string;
   createdAt: number;
   updatedAt: number;
@@ -71,6 +72,8 @@ export type WebChatRequest =
   | (Target & { op: 'describe' })
   | (BotWrite & {
       op: 'post';
+      /** A repeat of this bot's id answers the message stored first and writes nothing. */
+      clientMessageId?: string;
       threadTs?: string;
       text: string;
       mrkdwn?: false;
@@ -97,9 +100,16 @@ export type WebChatRequest =
       cursor?: string;
       limit: number;
     })
-  | (Target & { op: 'modal'; view: unknown; viewId?: string });
+  /** Opens the modal with a trigger the store issued, which it spends. */
+  | (Target & { op: 'open_modal'; triggerId: string; view: unknown })
+  /** Redraws the open modal. A `hash` that is not its latest is refused, as in Slack. */
+  | (Target & { op: 'update_modal'; viewId: string; hash?: string; view: unknown });
 
-/** `error` is the code Slack answers with, and `channel_not_found` for a generation that is not live. */
+/**
+ * `error` is the code Slack answers with: `channel_not_found` for a
+ * generation that is not live, and `service_unavailable` from a store that
+ * could not be reached, which a caller may retry.
+ */
 export type WebChatResponse =
   | { ok: false; error: string }
   | {

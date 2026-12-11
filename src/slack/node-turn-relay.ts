@@ -64,6 +64,7 @@ import {
   verifySlackInstallationTurnAccess,
   type SlackInstallationAccessVerifier,
   type SlackInstallationExecutionContext,
+  type SlackInstallationContextResolver,
   type SlackInstallationExecutionResolver,
 } from './installation-execution.ts';
 import { withWebConversationBinding } from './web-conversation-binding.ts';
@@ -408,7 +409,7 @@ interface NodeTurnRelayDrainOptions {
   work?: WorkStore;
   client?: WebClient;
   /** Focused seam for proving identity isolation and rotation. */
-  resolveInstallation?: SlackInstallationExecutionResolver;
+  resolveInstallation?: SlackInstallationContextResolver;
   verifyInstallationAccess?: SlackInstallationAccessVerifier;
   executeTurn?: LedgerSlackTurnExecutor;
   productTelemetry?: ProductTelemetryCapture;

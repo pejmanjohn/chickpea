@@ -508,8 +508,12 @@ async function seedStateStore(db: StateDb, stores: TagStateStores, conversation:
     workspaceId, channelId, threadTs, NOW, NOW,
   );
   db.run('INSERT INTO web_chat_tombstones (channel_id, workspace_id, retired_at) VALUES (?, ?, ?)', channelId, workspaceId, NOW);
+  db.run(
+    'INSERT INTO web_chat_triggers (workspace_id, channel_id, trigger_id, expires_at) VALUES (?, ?, ?, ?)',
+    workspaceId, channelId, `${channelId}.trigger.${n}`, NOW,
+  );
   return [
-    ...['web_chat_conversations', 'web_chat_messages', 'web_chat_tombstones'].map((table) => (
+    ...['web_chat_conversations', 'web_chat_messages', 'web_chat_tombstones', 'web_chat_triggers'].map((table) => (
       { table, where: 'workspace_id = ? AND channel_id = ?', params: [workspaceId, channelId] }
     )),
     ...snapshotKeys.map((key) => ({ table: 'agent_snapshots', where: 'thread_key = ?', params: [key] })),

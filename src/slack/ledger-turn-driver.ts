@@ -47,6 +47,7 @@ import {
   verifySlackInstallationTurnAccess,
   type SlackInstallationAccessVerifier,
   type SlackInstallationExecutionContext,
+  type SlackInstallationContextResolver,
   type SlackInstallationExecutionResolver,
 } from './installation-execution.ts';
 import { withWebConversationBinding } from './web-conversation-binding.ts';
@@ -154,7 +155,9 @@ export function createLedgerSlackRunHandler(
   const { markCodingActiveWork } = options;
   const shouldResolveIdentity = Boolean(options.resolveInstallation) ||
     (!options.client && !options.executeTurn);
-  const resolveInstallation = options.resolveInstallation ??
+  const given = options.resolveInstallation;
+  // The cache holds contexts no conversation is bound to; the binding wraps what it returns.
+  const resolveInstallation: SlackInstallationContextResolver = given ? (workspaceId, run) => given(workspaceId, run, null) :
     ((workspaceId: string) => resolveSlackInstallationExecutionContext(
       workspaceId,
       options.platformEnv,

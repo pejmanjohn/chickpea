@@ -85,6 +85,7 @@ function slackMessage(message: WebChatMessage): Args {
 function post(binding: WebConversationBinding, args: Args, extra: Args = {}): Promise<Answered> {
   return stored(binding, {
     op: 'post',
+    clientMessageId: str(args.client_msg_id),
     threadTs: str(args.thread_ts),
     text: str(args.text) ?? str(args.markdown_text) ?? '',
     ...(args.mrkdwn === false ? { mrkdwn: false } : {}),
@@ -130,9 +131,9 @@ async function page(binding: WebConversationBinding, args: Args, threadTs?: stri
   };
 }
 
-async function modal(binding: WebConversationBinding, args: Args): Promise<Args> {
-  const { modal: opened } = await stored(binding, { op: 'modal', view: args.view, viewId: str(args.view_id) });
-  return { ok: true, view: { ...(args.view as object), id: opened!.id, hash: opened!.hash } };
+async function modal(binding: WebConversationBinding, view: unknown, request: Args & { op: 'open_modal' | 'update_modal' }): Promise<Args> {
+  const { modal: opened } = await stored(binding, { ...request, view });
+  return { ok: true, view: { ...(view as object), id: opened!.id, hash: opened!.hash } };
 }
 
 const channel = (args: Args) => args.channel;
@@ -241,23 +242,26 @@ const ANSWERED = new Map<string, Answer>(Object.entries({
       return { ok: true, members: [conversation.slackUserId, binding.botUserId], response_metadata: { next_cursor: '' } };
     },
   },
-  'views.open': { names: issuer('trigger_id'), answer: (binding, args) => modal(binding, { view: args.view }) },
-  'views.update': { names: issuer('view_id'), answer: modal },
+  'views.open': {
+    names: issuer('trigger_id'),
+    answer: (binding, args) => modal(binding, args.view, { op: 'open_modal', triggerId: String(args.trigger_id) }),
+  },
+  'views.update': {
+    names: issuer('view_id'),
+    answer: (binding, args) => modal(binding, args.view, { op: 'update_modal', viewId: String(args.view_id), hash: str(args.hash) }),
+  },
 } satisfies Record<string, Answer>));
 
 export const ANSWERED_METHODS: readonly string[] = [...ANSWERED.keys()];
 
-/** A trigger for one modal in the conversation, as `views.open` takes it. */
-export function webTriggerId(channelId: string): string {
-  return `${channelId}.trigger.${crypto.randomUUID()}`;
-}
-
 /**
  * One Slack call of a web turn. The bound conversation's own methods are
  * answered from the store. An allowlisted read that names no web
- * conversation goes to real Slack. Everything else is refused before any
- * request: every write, every file call, and any call that names another web
- * conversation. A call that carries no web id is not allowed for that.
+ * conversation goes to real Slack, once the store answers that the bound
+ * generation is live: a retired or never minted one reads nothing.
+ * Everything else is refused before any request: every write, every file
+ * call, and any call that names another web conversation. A call that
+ * carries no web id is not allowed for that.
  */
 async function call(binding: WebConversationBinding, method: string, args: Args = {}): Promise<Args> {
   const answered = ANSWERED.get(method);
@@ -265,10 +269,16 @@ async function call(binding: WebConversationBinding, method: string, args: Args 
   const named = webConversationRefusal(args);
   if (!named && PASSED_THROUGH.has(method)) {
     const real = method.split('.').reduce<unknown>((api, part) => (api as Args | undefined)?.[part], binding.slack);
-    if (typeof real === 'function') return real(args) as Promise<Args>;
+    if (typeof real === 'function') {
+      await stored(binding, { op: 'describe' });
+      return real(args) as Promise<Args>;
+    }
   }
   throw refusal(named ?? 'channel_not_found');
 }
+
+/** Keys a caller reads to inspect, await, serialize or rebind a value, none of them a Slack method. */
+const NOT_METHODS: ReadonlySet<string> = new Set(['then', 'toJSON', 'toString', 'valueOf', 'bind', 'call', 'apply']);
 
 /**
  * A Slack WebClient for one generation of one web conversation. Every method
@@ -277,11 +287,11 @@ async function call(binding: WebConversationBinding, method: string, args: Args 
  */
 export function createWebConversationClient(binding: WebConversationBinding): WebClient {
   const method = (path: string): unknown => new Proxy(async (args?: Args) => call(binding, path, args), {
-    get: (_target, property) => typeof property === 'string' && property !== 'then' ? method(`${path}.${property}`) : undefined,
+    get: (_target, property) => typeof property === 'string' && !NOT_METHODS.has(property) ? method(`${path}.${property}`) : undefined,
   });
   return new Proxy({}, {
     get(_target, property): unknown {
-      if (typeof property !== 'string' || property === 'then' || property === 'token') return undefined;
+      if (typeof property !== 'string' || NOT_METHODS.has(property) || property === 'token') return undefined;
       if (property === 'apiCall') return async (name: string, args?: Args) => call(binding, String(name), args);
       return method(property);
     },
