@@ -222,7 +222,9 @@ changing their source assets. PDF parsing remains server-side and is not a
 public asset.
 
 The Admin application's browser code lives in `assets/admin-ui/admin.js` and
-`assets/admin-ui/admin.css`, served the same way. `src/admin/page.ts` renders
+`assets/admin-ui/admin.css`, served the same way. The web chat's Slack renderer
+is its own pair beside them, `slack-render.js` and `slack-render.css`, listed
+with them in `ADMIN_UI_ASSET_PATHS`. `src/admin/page.ts` renders
 only the shell and a JSON config island the script reads at start-up. Static
 Assets do not count toward the Worker size limit, so browser code must never
 move back into a server template. `npm run build` fails when the uncompressed
