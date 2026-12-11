@@ -6802,6 +6802,16 @@
         "\"release\""
       ]
     },
+    "BrowserActionScope": {
+      "object": {
+        "actorMembershipId?": "string",
+        "actorSlackUserId": "string",
+        "agentId": "string",
+        "channelId": "string",
+        "threadTs": "string",
+        "workspaceId": "string"
+      }
+    },
     "BrowserCensus": {
       "object": {
         "contexts": "number",
@@ -23624,15 +23634,32 @@
           "object": {
             "admission": "#SlackCanonicalAdmissionInput",
             "authority": "#WebChatAuthority",
+            "browserReply?": "#WebBrowserReply",
             "kind": "\"admit\"",
             "send?": "#WebChatSend"
           }
         },
         {
           "object": {
+            "authority": "#WebChatAuthority",
+            "kind": "\"store\"",
+            "send": "#WebChatSend",
+            "turn": "#WebSendTurn"
+          }
+        },
+        {
+          "object": {
+            "authority?": "#WebChatAuthority",
             "channelId": "string",
             "clientMessageId": "string",
             "kind": "\"prepare\"",
+            "person": {
+              "object": {
+                "agentId": "string",
+                "membershipId": "string",
+                "slackUserId": "string"
+              }
+            },
             "text": "string",
             "workspaceId": "string"
           }
@@ -23641,6 +23668,16 @@
     },
     "SlackWebTurnAdmissionResponse": {
       "union": [
+        {
+          "object": {
+            "browserAnswered?": "true",
+            "conversation": "#WebChatConversation",
+            "kind": "\"admitted\"",
+            "ok": "true",
+            "result": "#SlackCanonicalAdmissionResult",
+            "stored?": "true"
+          }
+        },
         {
           "object": {
             "conversation": "#WebChatConversation",
@@ -23653,10 +23690,9 @@
         {
           "object": {
             "conversation": "#WebChatConversation",
-            "kind": "\"admitted\"",
-            "ok": "true",
-            "result": "#SlackCanonicalAdmissionResult",
-            "stored?": "true"
+            "fresh": "boolean",
+            "kind": "\"stored\"",
+            "ok": "true"
           }
         },
         {
@@ -26984,6 +27020,18 @@
         "userGroupId?": "string"
       }
     },
+    "WebBrowserReply": {
+      "object": {
+        "id": "string",
+        "scope": "#BrowserActionScope",
+        "word": {
+          "union": [
+            "\"approve\"",
+            "\"stop\""
+          ]
+        }
+      }
+    },
     "WebChatAuthority": {
       "object": {
         "agent": "string",
@@ -27248,9 +27296,19 @@
         }
       ]
     },
+    "WebSendTurn": {
+      "object": {
+        "channelId": "string",
+        "messageTs": "string",
+        "threadTs": "string",
+        "userId": "string",
+        "workspaceId": "string"
+      }
+    },
     "WebTurnRefusal": {
       "union": [
         "\"authority_changed\"",
+        "\"chat_unavailable\"",
         "\"conversation_replaced\"",
         "\"duplicate_message\"",
         "\"invalid_message\"",
