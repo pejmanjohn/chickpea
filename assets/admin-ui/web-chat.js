@@ -43,6 +43,8 @@
   // The open chat. It stays while Admin shows another page and ends when Admin shows another Agent.
   var chat = null;
   var view = null;
+  // Run history and Usage link to an Agent's page with ?chat=open; the chat opens once it is allowed.
+  var opening = /(?:^|[?&])chat=open(?:&|$)/.test((root.location && root.location.search) || "");
   var expanded = false;
   // The open dialogs: a modal the Agent opened, and a confirmation, which sits above it.
   var dialogs = { modal: null, confirm: null };
@@ -114,6 +116,11 @@
   function settle(agentId, value) {
     var was = available[agentId] === true;
     available[agentId] = value;
+    if (value && opening && agent && agent.id === agentId) {
+      opening = false;
+      forgetOpening();
+      if (!chat) open();
+    }
     // Admin draws again only when the button comes or goes.
     if (was === value) return;
     if (!value && chat && chat.agentId === agentId) close();
@@ -127,6 +134,13 @@
       // A check that failed says nothing new, so a chat an earlier answer allowed stays.
       if (available[agentId] !== true) settle(agentId, false);
     });
+  }
+
+  function forgetOpening() {
+    var place = root.location;
+    if (!place || !root.history || !root.history.replaceState) return;
+    var search = place.search.replace(/([?&])chat=open(&|$)/, function (_, lead, tail) { return tail ? lead : ""; });
+    root.history.replaceState(root.history.state, "", place.pathname + (search === "?" ? "" : search) + (place.hash || ""));
   }
 
   // Admin calls this after each render with the Agent its page shows.

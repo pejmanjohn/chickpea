@@ -350,3 +350,18 @@ test('New chat leaves the focus in the composer', async () => {
   await startNewChat(chat);
   assert.equal(chat.document.activeElement, chat.part('input'));
 });
+
+test('an Agent page reached with ?chat=open opens its chat once the viewer may chat, and drops the parameter', async () => {
+  const chat = harness(undefined, '?tab=runs&chat=open');
+  chat.admin.render();
+  await settle();
+  assert.equal(chat.part('panel').hidden, false);
+  assert.deepEqual(chat.addresses, [`/admin/agents/${chat.admin.agent!.id}?tab=runs`]);
+
+  const refused = harness(undefined, '?chat=open');
+  refused.server.available = false;
+  refused.admin.render();
+  await settle();
+  assert.equal(refused.document.querySelector('[data-wc-part="panel"]')?.hidden ?? true, true);
+  assert.deepEqual(refused.addresses, []);
+});

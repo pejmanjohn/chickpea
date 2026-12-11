@@ -34,12 +34,14 @@ export async function settle(): Promise<void> {
  * routes. `admin.render()` does what Admin's render() does to the page: it
  * replaces everything inside #app and tells the panel which Agent is showing.
  */
-export function harness(server = new FakeChatApi(PIPELINE.id)) {
+export function harness(server = new FakeChatApi(PIPELINE.id), search = '') {
   const document = new FakeDocument();
   const app = document.createElement('div');
   document.body.appendChild(app);
   const timers = new Map<number, { run: () => void; ms: number }>();
   const windowListeners: Record<string, () => void> = {};
+  const location = { pathname: `/admin/agents/${PIPELINE.id}`, search, hash: '' };
+  const addresses: string[] = [];
   const changedAgents: string[] = [];
   let nextTimer = 1;
   let nextClientKey = 1;
@@ -53,6 +55,8 @@ export function harness(server = new FakeChatApi(PIPELINE.id)) {
     },
     clearTimeout(id: number) { timers.delete(id); },
     addEventListener(type: string, listener: () => void) { windowListeners[type] = listener; },
+    location,
+    history: { state: null, replaceState(_state: unknown, _title: string, url: string) { addresses.push(url); } },
   });
   vm.runInContext(asset(ADMIN_UI_SLACK_RENDER_SCRIPT_PATH), sandbox);
   vm.runInContext(asset(ADMIN_UI_WEB_CHAT_SCRIPT_PATH), sandbox);
@@ -86,7 +90,7 @@ export function harness(server = new FakeChatApi(PIPELINE.id)) {
   };
   const part = (name: string) => find(`[data-wc-part="${name}"]`);
   return {
-    document, app, server, admin, timers, changedAgents, find, part, sandbox,
+    document, app, server, admin, timers, changedAgents, find, part, sandbox, addresses,
     toggle: () => document.querySelector('[data-web-chat-toggle]'),
     /** Shows the Agent page, waits for the availability answer, and opens the panel. */
     async open() {
