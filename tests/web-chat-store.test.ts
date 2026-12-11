@@ -66,6 +66,79 @@ function rows(db: StateDb, table: string, channelId: string): number {
 }
 
 for (const [backend, open] of backends) {
+  test(`${backend}: the chat routes read what one viewer sees, by page and by revision, and learn once that the Agent changed`, () => {
+    const { store, ok, say, db } = harness(authorityTables(open()));
+    const { channelId } = store.open(ADA);
+    const read = (extra: { since?: number; before?: string; limit?: number } = {}) => {
+      const answer = store.panel({ op: 'read', workspaceId: TEAM, channelId, viewerSlackUserId: 'UADA', limit: 2, ...extra });
+      assert.ok(answer.ok && answer.op === 'read', JSON.stringify(answer));
+      return { ...answer, texts: answer.messages.map(({ text }) => text) };
+    };
+    say(channelId, 'one');
+    const two = ok(channelId, { op: 'post', text: 'two' }).message!;
+    ok(channelId, { op: 'post', text: 'for Ada only', ephemeralRecipient: 'UADA' });
+    const start = read({ limit: 5 });
+    assert.deepEqual([start.texts, start.older, start.agentChanged], [['one', 'two', 'for Ada only'], undefined, false]);
+    const { texts: _texts, ...shown } = start;
+    assert.deepEqual(
+      store.panel({ op: 'read', workspaceId: TEAM, channelId, viewerSlackUserId: 'UGRACE', limit: 5 }),
+      { ...shown, messages: start.messages.slice(0, 2) },
+      'another viewer is shown no message sent to Ada alone',
+    );
+
+    const latest = read();
+    assert.deepEqual([latest.texts, latest.older], [['two', 'for Ada only'], two.ts]);
+    const older = read({ before: latest.older! });
+    assert.deepEqual([older.texts, older.older], [['one'], undefined]);
+
+    ok(channelId, { op: 'delete', ts: two.ts });
+    const since = read({ since: start.conversation.revision });
+    assert.deepEqual(since.messages.map(({ ts, deletedAt }) => [ts, deletedAt !== undefined]), [[two.ts, true]]);
+    assert.deepEqual(read({ limit: 5 }).texts, ['one', 'for Ada only'], 'a page holds no deleted message');
+
+    assert.equal(since.agentChanged, false);
+    db.run('UPDATE config_agents SET revision = 4');
+    const changed = read({ since: since.conversation.revision });
+    assert.deepEqual([changed.agentChanged, changed.conversation.revision, changed.texts], [true, since.conversation.revision + 1, []]);
+    assert.equal(read({ since: changed.conversation.revision }).agentChanged, false);
+    assert.equal(read({ since: start.conversation.revision }).agentChanged, true);
+    assert.equal(read().agentChanged, false, 'a first read has nothing to compare');
+
+    assert.deepEqual(
+      store.panel({ op: 'read', workspaceId: TEAM, channelId: 'Dweb_aaaaaaaaaaaaaaaa', viewerSlackUserId: 'UADA', limit: 2 }),
+      { ok: false, error: 'conversation_replaced' },
+    );
+  });
+
+  test(`${backend}: an action's first answer is kept for its person, Agent, action and key, for a day`, () => {
+    const { store, clock } = harness(open());
+    const answer = (extra: object, kept?: string) => store.panel({
+      op: 'answer', person: ADA, action: 'press', key: 'k1', ...(kept === undefined ? {} : { answer: kept }), ...extra,
+    } as Parameters<typeof store.panel>[0]);
+    assert.deepEqual(answer({}), { ok: true, op: 'answer' });
+    assert.deepEqual(answer({}, '{"revision":1}'), { ok: true, op: 'answer', answer: '{"revision":1}' });
+    assert.deepEqual(answer({}, '{"revision":2}'), { ok: true, op: 'answer', answer: '{"revision":1}' }, 'the first answer stays');
+    for (const other of [{ key: 'k2' }, { action: 'stop' }, { person: GRACE }, { person: { ...ADA, agentId: 'agent_other' } }]) {
+      assert.deepEqual(answer(other), { ok: true, op: 'answer' }, JSON.stringify(other));
+    }
+    clock.at += 24 * 60 * 60_000 + 1;
+    assert.deepEqual(answer({ key: 'k3' }, '{}'), { ok: true, op: 'answer', answer: '{}' });
+    assert.deepEqual(answer({}), { ok: true, op: 'answer' }, 'an answer past its day is dropped with the next one kept');
+  });
+
+  test(`${backend}: a store below the level a web turn needs serves no chat route`, () => {
+    const db = open();
+    const { channelId } = new WebChatStoreLogic(db, Date.now, 1).open(ADA);
+    const store = new WebChatStoreLogic(db);
+    for (const request of [
+      { op: 'open', person: ADA },
+      { op: 'read', workspaceId: TEAM, channelId, viewerSlackUserId: 'UADA', limit: 5 },
+      { op: 'answer', person: ADA, action: 'new', key: 'k1', answer: '{}' },
+    ] as const) {
+      assert.deepEqual(store.panel(request), { ok: false, error: 'unsupported' }, request.op);
+    }
+  });
+
   test(`${backend}: one live conversation per person and Agent, each generation on a fresh channel id`, () => {
     const { store, run, say } = harness(open());
     const first = store.open(ADA);

@@ -585,6 +585,26 @@ test('a state store that lacks the method refuses, one that fails or is unreacha
   assert.equal((await localWebChatStore({ webChat: async () => logic }).execute({ ...request, channelId })).ok, true);
 });
 
+test('a state store from before the chat routes serves none, and one that fails or is unreachable asks for a retry', async () => {
+  const open = { op: 'open', person: ADA } as const;
+  const stubs: Array<[string, Partial<TagStateRpc>, string]> = [
+    ['an older store', { webChatPanel: () => Promise.reject(new TypeError('The RPC receiver does not implement the method "webChatPanel".')) }, 'unsupported'],
+    ['a store with no such method', {}, 'unsupported'],
+    ['a disconnected store', { webChatPanel: () => Promise.reject(new Error('Network connection lost.')) }, 'unavailable'],
+    ['a store whose init failed', { webChatPanel: async () => ({ ok: false, error: { code: 'internal', message: 'state store unavailable' } }) }, 'unavailable'],
+  ];
+  for (const [label, stub, error] of stubs) {
+    assert.deepEqual(await new CfWebChatStore(stub as TagStateRpc).panel(open), { ok: false, error }, label);
+  }
+  const logic = new WebChatStoreLogic(openStateDb(':memory:'), Date.now, 1);
+  const answering = new CfWebChatStore({
+    webChatPanel: async (sent: Parameters<TagStateRpc['webChatPanel']>[0]) => ({ ok: true, value: logic.panel(sent) }),
+  } as TagStateRpc);
+  const answered = await answering.panel(open);
+  assert.ok(answered.ok && answered.op === 'open');
+  assert.deepEqual(await localWebChatStore({ webChat: async () => logic }).panel!(open), answered, 'the store\'s own port opens the same conversation');
+});
+
 function context(botUserId: string, client: WebClient, extra: Partial<SlackInstallationExecutionContext> = {}): SlackInstallationExecutionContext {
   return { workspaceId: TEAM, transportMode: 'direct', sharedAppReads: false, botUserId, client, ...extra };
 }
