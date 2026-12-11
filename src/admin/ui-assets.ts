@@ -6,6 +6,8 @@ import { fnv1aHash } from '../slack/agent-presence/hash.ts';
 export {
   ADMIN_UI_ASSET_PATHS,
   ADMIN_UI_SCRIPT_PATH,
+  ADMIN_UI_SLACK_RENDER_SCRIPT_PATH,
+  ADMIN_UI_SLACK_RENDER_STYLESHEET_PATH,
   ADMIN_UI_STYLESHEET_PATH,
 } from '../assets/public-assets.ts';
 
@@ -16,7 +18,7 @@ export function adminUiAssetUrl(path: string, version: string): string {
 let cachedVersion: Promise<string> | undefined;
 
 /**
- * Content hash of the shipped script and stylesheet. Assets are served with a
+ * Content hash of the shipped scripts and stylesheets. Assets are served with a
  * public cache lifetime, so the shell (which is never cached) must reference
  * the exact bytes deployed alongside it.
  */

@@ -229,6 +229,9 @@ confirmation is where the operator checks that it does not.
 Core owns the schema, the validator, a pure compile function, and the digest
 functions. They live in a new module, `src/management/agent-recipe.ts`.
 Nothing in that module is mounted on the MCP surface. The host imports it.
+Each digest is a SHA-256 over canonical JSON with every object's keys in code
+unit order, so a digest does not depend on the locale of the host that
+computes it.
 
 The first draft embedded the workspace recipe that `export_agents` writes.
 That schema allows a model name, a disabled Agent, a wider edit policy, MCP
@@ -249,7 +252,7 @@ type AgentRecipe = {
   samples: Sample[];           // at most 4
 };
 type AgentSetup = { name: string; description?: string; instructions: string;
-  skills: { name: string; description?: string; body: string }[] };
+  skills: { name: string; description: string; body: string }[] };
 type Schedule = { id: string; name: string; task: string; cron: string;
   post: 'always' | 'when_changed'; services: string[] };
 type Cover = { title: string; description: string; does: string[] };
@@ -285,6 +288,9 @@ Every object is strict. The rules below are part of the schema.
   has the edit policy `creator_and_admins`. The document cannot say otherwise.
 - IDs are unique within their list. Every `scheduleId`, `skill`, and
   `services` entry must name something the document holds.
+- A skill's `description` is required. It is not empty and holds at most
+  1,024 characters, which is what `create_agent`'s write rules require
+  (`skillsWriteProblem` in `src/config/agent-write-rules.ts`).
 - `Connection.service` is a canonical catalog preset ID. An alias or a display
   name is refused, so the stored value has one meaning.
 - A `time` question may target only a schedule whose cron names one minute and
@@ -315,7 +321,9 @@ A sample block holds data, never HTML, a link, an image address, or drawing
 instructions. The page draws each kind itself. An approval's actions are
 drawn as labels that do nothing. The operator's AI client writes samples as
 synthetic content. A sample is never captured from a run. The page labels
-every sample as a sample.
+every sample as a sample. Sample text takes no placeholders in the first
+version. The validator refuses any `{{` in a sample block, so the page shows a
+sample exactly as it was written, with or without answers.
 
 The document holds no time zone, no Channel, and no byline. The first two
 come from the visitor. The host writes the byline from the operator's
@@ -324,7 +332,7 @@ Chickpea display name when the recipe is published.
 ### Placeholders
 
 A placeholder such as `{{target_cost}}` may appear in the instructions, in
-skill text, in a schedule's task, and in sample text. Compile substitutes the
+skill text, and in a schedule's task. Compile substitutes the
 answers in one pass over the original text. Text that an answer supplied is
 never scanned again. No model takes part.
 
@@ -333,8 +341,9 @@ never scanned again. No model takes part.
   and `{{<scheduleId>_time}}`. The validator refuses a placeholder without a
   question and a placeholder question that nothing uses.
 - A text answer is one line of at most 200 characters. It contains no `{{`, no
-  control character, and no invisible formatting character. It also passes
-  the mention rule below.
+  control character, and no invisible formatting character other than the two
+  that [Checks on content](#checks-on-content) allows. It also passes the
+  mention rule below.
 - The workspace name and the Channel name pass the same rules before they are
   substituted. They come from Slack, and the visitor does not control what
   they held yesterday. A workspace name that fails is replaced by the fixed
@@ -394,10 +403,10 @@ live. A substituted value must not be able to form one.
 - These are refusals, not rewrites. The page asks the member to write the
   value without the character. A value is never changed silently, so the
   review shows exactly what was typed.
-- Placeholders are allowed only in instructions, skill text, schedule tasks,
-  and sample text. The Agent's name and handle, a schedule's name, and every
-  description take none. No substituted value therefore becomes a string that
-  Chickpea itself writes into Slack.
+- Placeholders are allowed only in instructions, skill text, and schedule
+  tasks. The Agent's name and handle, a schedule's name, every description,
+  and sample text take none. No substituted value therefore becomes a string
+  that Chickpea itself writes into Slack.
 - If a later change makes Core write a pending schedule's text into Slack, it
   must pass through `escapeMrkdwn` in `src/slack/ui/text.ts`.
 
@@ -454,7 +463,14 @@ characters there.
 - New checks by value for Slack IDs, installation IDs, and the common prefixes
   of ad, commerce, and payment keys. The first draft claimed
   `assertRecipeSafe` did this. It matches field names only.
-- Invisible formatting characters are refused in every field.
+- Invisible formatting characters are refused in every field and every
+  answer. That covers every format character and every default-ignorable code
+  point: the bidirectional controls, zero-width spaces, tag characters,
+  variation selectors, and fillers. Two are allowed, because joined emoji need
+  them: the zero-width joiner (U+200D) and variation selector 16 (U+FE0F). A
+  value made only of those two is empty, and the sensitive-value checks read
+  the text without them.
+- Half of a surrogate pair is refused as a control character is.
 
 These checks catch mistakes. They do not prove that a recipe holds nothing
 from a real workspace. The operator's review at publish is the control for
@@ -597,17 +613,19 @@ on the Agent's page.
 
 ### Time zones and daylight saving
 
-- The time zone is chosen from a list. A value is accepted only when it is
-  `UTC` or a member of `Intl.supportedValuesOf('timeZone')`, spelled exactly.
-  An abbreviation such as `EST`, a fixed offset such as `+05:30`, and any
-  other spelling are refused. This is stricter than `isIanaTimeZone` in
-  `src/routines/validation.ts`, which accepts whatever the runtime's `Intl`
-  accepts.
-- The list starts on the zone from the member's Slack profile, resolved to
-  the runtime's canonical name. When that result is not in the list, it starts
-  on `UTC`.
-- The value is stored exactly as it was accepted, and the review receipt
-  covers it.
+- The time zone is chosen from a list: `UTC`, then
+  `Intl.supportedValuesOf('timeZone')`. A value is valid when
+  `Intl.DateTimeFormat` accepts it, which is the rule `isIanaTimeZone` in
+  `src/routines/validation.ts` applies. `UTC` is always valid.
+- The value is stored and compared by the runtime's resolved name
+  (`resolvedOptions().timeZone`), and the review receipt covers that name. A
+  legacy spelling and a canonical spelling of one zone, such as
+  `Asia/Calcutta` and `Asia/Kolkata`, are therefore one value with one
+  digest. Which of the two the runtime calls resolved depends on its time
+  zone data, so the host and Core must run the same data, or a review made on
+  one can fail its digest check on the other.
+- The list starts on the zone from the member's Slack profile, by its
+  resolved name. When that name is not in the list, it starts on `UTC`.
 - A schedule runs at its local time in that zone, and a weekday is that
   weekday in the zone. Across a daylight saving change it behaves as every
   Chickpea schedule does, which `tests/routine-schedule.test.ts` pins. A time
