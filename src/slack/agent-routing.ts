@@ -10,6 +10,7 @@ import {
 import { agentAppIsLive, agentAppRouteSelection, agentsByAppBot } from './agent-apps/index.ts';
 import { agentMayAskTeammates, agentSlackHandle } from './agent-asks.ts';
 import type { NormalizedSlackTurn, SlackCoAddressed } from './types.ts';
+import { conversationKind } from './conversation-kind.ts';
 import { slackConversationKind } from './thread-key.ts';
 import { CHICKPEA_AGENT_ID } from '../config/agent-id.ts';
 import { boundedSlackPublicHandoff } from './public-context.ts';
@@ -30,7 +31,8 @@ type AgentRouteSource =
   | 'app_home'
   | 'creation_handoff'
   | 'agent_ask'
-  | 'front_desk';
+  | 'front_desk'
+  | 'web_conversation';
 
 type AgentRoutingDenialReason =
   | 'not_available'
@@ -115,6 +117,12 @@ interface ResolveAgentRouteInput {
    * takes the thread over from Chickpea; never Slack message text.
    */
   frontDeskAgentId?: string;
+  /**
+   * The Agent of the web conversation the turn's channel id names, read from
+   * the web conversation store. In a web conversation it alone is routed,
+   * and without it nothing is; never Slack message text, a card, or a wake.
+   */
+  webAgentId?: string;
   /** Authenticated Slack directory seam used only when a mentioned immutable
    * group id is absent from the stored Agent map. */
   transport?: Pick<SlackTransport, 'lookupUserGroup'>;
@@ -197,6 +205,9 @@ export async function resolveAgentRoute(
   }
   if (!actor.fullMember) {
     return denied(surface === 'direct' ? 'member_required' : 'not_available', []);
+  }
+  if (conversationKind(turn.channelId, slackConversationKind(turn)) === 'web') {
+    return webConversationRoute(input, installation);
   }
 
   const [agents, channelGrants, currentRoute] = await Promise.all([
@@ -494,6 +505,48 @@ export async function resolveAgentRoute(
   return severalAgents
     ? { ...routed, coAddressed: { agents: addressed.map(addressedAgent), position: 0 } }
     : routed;
+}
+
+/**
+ * A web conversation has one Agent. Message text selects nobody there, a
+ * card, an ask, or a wake that names another Agent is not admitted, the
+ * front desk hands nothing over, and the thread never changes hands.
+ */
+async function webConversationRoute(
+  input: ResolveAgentRouteInput,
+  installation: NonNullable<ResolveAgentRouteInput['installation']>,
+): Promise<AgentRoutingResult> {
+  const { turn, config, surface, actor, webAgentId } = input;
+  const seeds = [input.askAgentId, input.appHomeAgentId, input.agentApp?.agentId];
+  if (
+    webAgentId === undefined || input.frontDeskAgentId !== undefined ||
+    seeds.some((agentId) => agentId !== undefined && agentId !== webAgentId)
+  ) return { kind: 'ignore' };
+  const [agents, currentRoute] = await Promise.all([
+    config.listAgents(),
+    config.getAgentThreadRoute(turn.workspaceId, turn.channelId, turn.threadTs),
+  ]);
+  if (currentRoute && currentRoute.agentId !== webAgentId) return { kind: 'ignore' };
+  const selected = agents.find(({ id }) => id === webAgentId);
+  const access = await agentAccess({
+    agent: selected,
+    surface,
+    actor,
+    activeGrants: [],
+    workspaceManagementRoute: false,
+    ...(input.authorizeUserAgent ? { authorizeUserAgent: input.authorizeUserAgent } : {}),
+  });
+  if (!selected || access !== 'allowed') return denied('not_available', []);
+  return commitSelectedAgentRoute({
+    turn,
+    surface,
+    config,
+    installation,
+    selected,
+    source: 'web_conversation',
+    activeGrants: [],
+    currentRoute,
+  });
 }
 
 /** Whether a group mention's own label, `<!subteam^ID|@handle>`, names one of this installation's Agents. */

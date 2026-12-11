@@ -7,6 +7,7 @@ import {
 import { SLACK_CODE_SEGMENT } from './message-format.ts';
 import type { RequesterTextSource } from './requester-text-source.ts';
 import type { NormalizedSlackTurn } from './types.ts';
+import { isWebConversationId } from './web-conversation-id.ts';
 
 /**
  * Agent-to-Agent asks: an Agent that mentions a teammate's handle in a reply
@@ -175,7 +176,9 @@ export function createAgentAskCollector(input: {
   flush(outcome?: 'succeeded' | 'no_op' | 'failed' | 'stopped'): Promise<void>;
 } {
   const deliveries: Array<{ messageTs: string; text: string }> = [];
-  const eligible = Boolean(input.dispatch) && turnMayAskAgents(input.assignment);
+  // A web conversation has one Agent: its replies ask nobody.
+  const eligible = Boolean(input.dispatch) && !isWebConversationId(input.turn.channelId) &&
+    turnMayAskAgents(input.assignment);
   // A guest in a chain the thread's own Agent started: its answer goes back.
   const answersOwner = eligible && input.assignment.threadGuest === true &&
     Boolean(input.turn.agentAsk?.threadOwnerAgentId);
