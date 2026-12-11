@@ -194,6 +194,115 @@ test('Sign in with Slack binds a provisioned member to the same tuple and treats
   }
 });
 
+test('a provisioned member an Owner promotes to Admin before their first sign-in signs in as Admin', async () => {
+  const fixture = await installedFixture();
+  const backend = new NodeBetterAuthBackend(':memory:');
+  try {
+    const ownerService = admissionService(fixture, backend, () => ({
+      slackTeamId: 'TACME', slackUserId: 'UINSTALLER', displayName: 'Owner',
+    }));
+    const ownerStart = await ownerService.startFirstOwner({
+      setupId: fixture.setup.id, expectedSetupRevision: fixture.setup.revision,
+      browserBinding: BROWSER, redirectUri: REDIRECT,
+    });
+    await ownerService.callback({
+      purpose: 'first_owner', state: ownerStart.state, nonce: ownerStart.nonce,
+      browserBinding: BROWSER, redirectUri: REDIRECT, code: 'owner-code',
+      request: new Request(REDIRECT),
+    });
+    const owner = (await fixture.identity.resolveSlackIdentity('TACME', 'UINSTALLER'))!;
+    const provisioned = await fixture.identity.provisionSlackMember({
+      slackTeamId: 'TACME', slackUserId: 'UPROMOTED', displayName: 'Promoted',
+    });
+    await fixture.identity.updateMembershipAuthority({
+      membershipId: provisioned.resolution.membership.id, role: 'admin',
+      actorMembershipId: owner.membership.id, authenticationSurface: 'better_auth',
+      correlationId: 'promote_before_sign_in', reasonCode: 'owner_updated_member',
+      slackTeamId: 'TACME', slackUserId: 'UPROMOTED',
+    });
+
+    const promotedService = admissionService(fixture, backend, () => ({
+      slackTeamId: 'TACME', slackUserId: 'UPROMOTED', displayName: 'Promoted',
+    }));
+    const signIn = async (name: string) => {
+      const started = await promotedService.startLogin({
+        browserBinding: `${BROWSER}-${name}`, redirectUri: REDIRECT, destination: '/admin/team',
+      });
+      return promotedService.callback({
+        purpose: 'login', state: started.state, nonce: started.nonce,
+        browserBinding: `${BROWSER}-${name}`, redirectUri: REDIRECT, code: `${name}-code`,
+        request: new Request(REDIRECT),
+      });
+    };
+    const completed = await signIn('promoted');
+    assert.equal(completed.destination, '/admin/team');
+    assert.match(completed.sessionResponse.headers.get('set-cookie') ?? '', /better-auth\.session_token=/);
+    const bound = (await fixture.identity.resolveSlackIdentity('TACME', 'UPROMOTED'))!;
+    assert.equal(bound.binding.id, provisioned.resolution.binding.id);
+    assert.ok(bound.binding.betterAuthUserId);
+    assert.equal(bound.membership.role, 'admin');
+
+    for (const [status, id] of [['removed', 'remove_promoted'], ['active', 'restore_promoted']] as const) {
+      await fixture.identity.updateMembershipAuthority({
+        membershipId: bound.membership.id, status, actorMembershipId: owner.membership.id,
+        authenticationSurface: 'better_auth', correlationId: id, reasonCode: 'owner_updated_member',
+        slackTeamId: 'TACME', slackUserId: 'UPROMOTED',
+      });
+    }
+    const restored = await signIn('restored');
+    assert.match(restored.sessionResponse.headers.get('set-cookie') ?? '', /better-auth\.session_token=/);
+    assert.equal(
+      (await fixture.identity.resolveSlackIdentity('TACME', 'UPROMOTED'))!.binding.betterAuthUserId,
+      bound.binding.betterAuthUserId,
+    );
+  } finally {
+    backend.close();
+    fixture.close();
+  }
+});
+
+test('a sign-in the member abandoned never blocks their next one', async () => {
+  const fixture = await installedFixture();
+  const backend = new NodeBetterAuthBackend(':memory:');
+  try {
+    const ownerService = admissionService(fixture, backend, () => ({
+      slackTeamId: 'TACME', slackUserId: 'UINSTALLER', displayName: 'Owner',
+    }));
+    const ownerStart = await ownerService.startFirstOwner({
+      setupId: fixture.setup.id, expectedSetupRevision: fixture.setup.revision,
+      browserBinding: BROWSER, redirectUri: REDIRECT,
+    });
+    await ownerService.callback({
+      purpose: 'first_owner', state: ownerStart.state, nonce: ownerStart.nonce,
+      browserBinding: BROWSER, redirectUri: REDIRECT, code: 'owner-code',
+      request: new Request(REDIRECT),
+    });
+    await fixture.identity.provisionSlackMember({ slackTeamId: 'TACME', slackUserId: 'UMEMBER', displayName: 'Member' });
+    const abandoned = await fixture.identity.admitSlackLogin({
+      capabilityHash: sha256('abandoned-capability-0123456789abcdef'), slackTeamId: 'TACME', slackUserId: 'UMEMBER',
+      expiresAt: fixture.clock.now + 60_000,
+    });
+    fixture.clock.now += 24 * 60 * 60 * 1_000;
+
+    const memberService = admissionService(fixture, backend, () => ({
+      slackTeamId: 'TACME', slackUserId: 'UMEMBER', displayName: 'Member',
+    }));
+    const started = await memberService.startLogin({
+      browserBinding: `${BROWSER}-member`, redirectUri: REDIRECT, destination: '/admin',
+    });
+    const completed = await memberService.callback({
+      purpose: 'login', state: started.state, nonce: started.nonce,
+      browserBinding: `${BROWSER}-member`, redirectUri: REDIRECT, code: 'member-code',
+      request: new Request(REDIRECT),
+    });
+    assert.match(completed.sessionResponse.headers.get('set-cookie') ?? '', /better-auth\.session_token=/);
+    assert.equal((await fixture.identity.getAuthOperation(abandoned.id))?.status, 'expired');
+  } finally {
+    backend.close();
+    fixture.close();
+  }
+});
+
 test('an invitation admits only its exact Slack actor and consumes authority before session issuance', async () => {
   const fixture = await installedFixture();
   const backend = new NodeBetterAuthBackend(':memory:');

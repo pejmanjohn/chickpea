@@ -616,7 +616,7 @@ export class SlackAdmissionService {
   }): Promise<SlackAdmissionCallbackResult> {
     let operation = input.operation;
     if (operation.status !== 'active') {
-      if (operation.status !== 'reserved' || operation.chickpeaRole !== 'member' ||
+      if (operation.status !== 'reserved' || operation.kind !== 'login' ||
           !operation.organizationId || !input.attempt.admittedTeamId ||
           !input.attempt.admittedSlackUserId) {
         throw new SlackOidcError('invalid_state');
