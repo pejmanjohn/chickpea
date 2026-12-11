@@ -363,7 +363,14 @@ removal and Agent deletion retire every generation they touch.
 - **Purge.** It runs only after the retired generation's pending and
   running work has settled or been cancelled.
 
-An approval press that races New chat therefore either lands before the
+- **At apply.** An approval applies inside the turn, after dispatch
+  (`src/slack/run-turn.ts:1989-2031`), when the proposal is claimed
+  (`src/management/service.ts:4243`). For a proposal made in a web
+  conversation, the claim checks in the same transaction that the
+  generation is still live. The management store shares the state
+  database, so this is one transaction.
+
+An approval press that races New chat therefore either applies before the
 retirement commits, or is refused. It cannot apply afterwards.
 
 ## Retention: every copy of the text
