@@ -919,6 +919,7 @@ function classifyRoutineSlackRejection(
 ): RoutineDeliveryFailureClass {
   const code = slackPlatformErrorCode(error);
   if (slackErrorCode(error) === ErrorCode.RateLimitedError || code === 'ratelimited') return 'slack_rate_limited';
+  if (code === 'web_conversation_reference') return 'result_invalid';
   if (code && (UNAVAILABLE_DESTINATION_ERRORS.has(code) ||
       destination === 'direct_thread' && DEFINITIVE_DIRECT_THREAD_ERRORS.has(code))) {
     return destination === 'direct_thread' ? 'direct_thread_unavailable' : 'channel_destination_unavailable';
@@ -931,6 +932,7 @@ export function routineDeliveryFailure(failureClass: RoutineDeliveryFailureClass
     direct_thread_unavailable: 'The private routine thread could not receive a reply.',
     channel_destination_unavailable: 'The scheduled destination channel could not receive a reply. Restore access before resuming.',
     slack_rate_limited: 'Slack rate-limited the routine result after a bounded retry.',
+    result_invalid: 'The routine result was not safe to deliver.',
     delivery_unknown: 'Slack delivery may have completed but could not be confirmed; Chickpea did not retry it.',
   };
   return new RoutineRuntimeError(failureClass, messages[failureClass]);

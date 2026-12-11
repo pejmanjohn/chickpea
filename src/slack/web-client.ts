@@ -25,8 +25,12 @@ class WireGuardedWebClient extends WebClient {
     return super.apiCall(method, options);
   }
 
+  /** Each `file` is uploaded as bytes, unread. */
   override async filesUploadV2(options: FilesUploadV2Arguments): ReturnType<WebClient['filesUploadV2']> {
-    refuseWebConversation(options);
+    const uploads = (options as { file_uploads?: object[] }).file_uploads;
+    refuseWebConversation({
+      ...options, file: undefined, file_uploads: uploads?.map((upload) => ({ ...upload, file: undefined })),
+    });
     return super.filesUploadV2(options);
   }
 }

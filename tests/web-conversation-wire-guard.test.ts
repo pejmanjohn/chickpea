@@ -8,7 +8,9 @@ import { ErrorCode, WebAPIPlatformError, WebClient } from '@slack/web-api';
 import type { RoutineRuntimeAccess } from '../src/routines/runtime.ts';
 import { RoutineRuntimeError } from '../src/routines/runtime.ts';
 import { deliverRoutineResult, routineSlackClient } from '../src/routines/delivery.ts';
-import type { RoutineDefinition, RoutineRun, RoutineStore } from '../src/routines/types.ts';
+import type { PreparedExecution } from '../src/routines/execution.ts';
+import { deliverSavedResult } from '../src/routines/recovery.ts';
+import type { RecordRoutineDeliveryInput, RoutineDefinition, RoutineRun, RoutineStore } from '../src/routines/types.ts';
 import { SlackRefused, createAgentAppSlackApi } from '../src/slack/agent-apps/slack-api.ts';
 import { AttachmentReadError, readDirectSlackAttachment } from '../src/slack/attachment-client.ts';
 import {
@@ -114,6 +116,8 @@ test('a web id anywhere else is refused as a reference, never as a channel probl
   cyclic.self = cyclic;
   let deep: Record<string, unknown> = { leaf: 'C0123ABCDEF' };
   for (let level = 0; level < 40; level += 1) deep = { next: deep };
+  const hiddenIndex = ['C0123ABCDEF'];
+  Object.defineProperty(hiddenIndex, '0', { value: WEB_ID, enumerable: false });
 
   for (const [name, args] of Object.entries({
     text: { ...realPost, text: `see https://chickpea.test/chat/${WEB_ID}?x=1` },
@@ -130,27 +134,79 @@ test('a web id anywhere else is refused as a reference, never as a channel probl
     prototypeGetter: withPayload(new Origin()),
     ownFieldBehindToJSON: withPayload(new Tagged()),
     nestedPipe: withPayload({ origin: WEB_ID, pipe() {} }),
+    boxedString: withPayload({ origin: new String(WEB_ID) }),
+    hiddenArrayIndex: withPayload({ origin: hiddenIndex }),
     method: `https://slack.com/api/chat.postMessage?channel=${WEB_ID}`,
+    unreadable: withPayload({ get origin(): string { throw new Error('unreadable'); } }),
     cyclic,
     deep,
   })) {
     assert.equal(webConversationRefusal(args), 'web_conversation_reference', name);
   }
   assert.equal(webConversationRefusal(realPost), undefined);
+  assert.equal(webConversationRefusal(withPayload({ run: 'run_7', toJSON() { return this; } })), undefined);
   assert.equal(webConversationRefusal(undefined), undefined);
   assert.equal(webConversationRefusal(new URLSearchParams({ channel: 'C0123ABCDEF' })), undefined);
 });
 
+/** An object-mode stream holding a web id, which the SDK sends as JSON with its buffered chunks. */
+function bufferedStream(): Readable {
+  const stream = new Readable({ objectMode: true, read() {} });
+  stream.push(WEB_ID);
+  return stream;
+}
+
 test('the guard skips binary data only', () => {
   const bytes = new TextEncoder().encode(WEB_ID);
-  const buffered = new Readable({ objectMode: true, read() {} });
-  buffered.push(WEB_ID);
-  for (const file of [
-    Buffer.from(WEB_ID), bytes, bytes.buffer, new DataView(bytes.buffer), new Blob([bytes]),
-    new ReadableStream({ start: (controller) => controller.enqueue(bytes) }), buffered,
-  ]) {
+  for (const file of [Buffer.from(WEB_ID), bytes, bytes.buffer, new DataView(bytes.buffer), new Blob([bytes])]) {
     assert.equal(webConversationRefusal({ channel_id: 'C0123ABCDEF', file }), undefined, file.constructor.name);
+    assert.equal(webConversationRefusal(withPayload({ origin: [file] })), undefined, file.constructor.name);
   }
+  assert.equal(webConversationRefusal({ channel_id: 'C0123ABCDEF', file: bufferedStream() }), 'web_conversation_reference');
+});
+
+test('the guard reads no binary data, however large', async (t) => {
+  const toJSON = t.mock.method(Buffer.prototype, 'toJSON');
+  const large = Buffer.alloc(20 * 1_024 * 1_024);
+  const sent = recordFetch(t, () => Response.json({ ok: false, error: 'invalid_auth' }));
+  const client = createSlackWebClient(TOKEN);
+  const answered = (error: unknown) => slackPlatformErrorCode(error) === 'invalid_auth';
+
+  assert.equal(webConversationRefusal(large), undefined);
+  assert.equal(webConversationRefusal({ ...withPayload({ origin: { large } }), image: large }), undefined);
+  await assert.rejects(client.apiCall('users.setPhoto', { image: large }), answered);
+  await assert.rejects(client.files.uploadV2({ channel_id: 'C0123ABCDEF', filename: 'a.bin', file: large }), answered);
+  await assert.rejects(client.files.uploadV2({
+    channel_id: 'C0123ABCDEF', file_uploads: [{ filename: 'a.bin', file: large }],
+  }), answered);
+
+  assert.deepEqual(sent.map(({ method }) => method), ['users.setPhoto', 'files.getUploadURLExternal', 'files.getUploadURLExternal']);
+  assert.equal(toJSON.mock.callCount(), 0);
+});
+
+test('files.uploadV2 leaves unread only the file bytes it uploads', async (t) => {
+  const sent = recordFetch(t, () => Response.json({ ok: false, error: 'invalid_auth' }));
+  const client = createSlackWebClient(TOKEN);
+  const answered = (error: unknown) => slackPlatformErrorCode(error) === 'invalid_auth';
+  const bytes = () => Readable.from([Buffer.from(WEB_ID)]);
+
+  await assert.rejects(client.files.uploadV2({ channel_id: 'C0123ABCDEF', filename: 'a.txt', file: bytes() }), answered);
+  await assert.rejects(client.files.uploadV2({
+    channel_id: 'C0123ABCDEF', file_uploads: [{ filename: 'a.txt', file: bytes() }],
+  }), answered);
+  assert.equal(sent.length, 2);
+
+  await assert.rejects(client.files.uploadV2({
+    channel_id: 'C0123ABCDEF', filename: 'a.txt', file: bytes(), initial_comment: `see ${WEB_ID}`,
+  }), refusedAsSlack('web_conversation_reference'));
+  await assert.rejects(client.files.uploadV2({
+    channel_id: 'C0123ABCDEF', file_uploads: [{ filename: 'a.txt', file: bytes(), title: WEB_ID }],
+  }), refusedAsSlack('web_conversation_reference'));
+  await assert.rejects(
+    client.chat.postMessage(withPayload({ stream: bufferedStream() })),
+    refusedAsSlack('web_conversation_reference'),
+  );
+  assert.equal(sent.length, 2);
 });
 
 test('the shared WebClient refuses a web id as Slack would and sends nothing', async (t) => {
@@ -212,7 +268,7 @@ test('routine delivery uses the guarded client and still rejects a rate limit at
   assert.equal(sent.length, 1);
 });
 
-test('a routine post that mentions a web conversation is not diagnosed as a lost channel', async (t) => {
+test('a routine post that mentions a web conversation fails as an undeliverable result, never as a lost channel', async (t) => {
   const sent = recordFetch(t);
   const access = {
     config: { agentId: 'agent_default', agent: { id: 'agent_default', name: 'Default' } } as never,
@@ -220,11 +276,15 @@ test('a routine post that mentions a web conversation is not diagnosed as a lost
     botToken: TOKEN,
     botUserId: 'U0BOT000000',
   } as RoutineRuntimeAccess;
-  const failureClass = async (channelId: string, message: string) => {
+  const deliver = async (channelId: string, message: string) => {
+    const recorded: RecordRoutineDeliveryInput[] = [];
     const store = {
       claimDelivery: async () => 'claimed',
       listReportDateDeliveries: async () => [],
-      recordDelivery: async () => ({}),
+      recordDelivery: async (input: RecordRoutineDeliveryInput) => {
+        recorded.push(input);
+        return {};
+      },
     } as unknown as RoutineStore;
     const routine = {
       id: 'routine_daily', name: 'Daily', channelId, timezone: 'UTC', triggerKind: 'schedule',
@@ -235,15 +295,28 @@ test('a routine post that mentions a web conversation is not diagnosed as a lost
       run: { id: 'rrun_daily', scheduledFor: Date.UTC(2026, 6, 27, 16) } as RoutineRun,
     }).then(() => undefined, (error: unknown) => error);
     assert.ok(failure instanceof RoutineRuntimeError);
-    return failure.failureClass;
+    return {
+      failureClass: failure.failureClass,
+      publicError: failure.publicError,
+      recorded: recorded.map(({ outcome, failureClass }) => ({ outcome, failureClass })),
+    };
   };
 
-  assert.notEqual(
-    await failureClass('C0123ABCDEF', `Yesterday's chat: https://chickpea.test/chat/${WEB_ID}`),
-    'channel_destination_unavailable',
-  );
-  assert.equal(await failureClass(WEB_ID, 'Daily summary'), 'channel_destination_unavailable');
+  assert.deepEqual(await deliver('C0123ABCDEF', `Yesterday's chat: https://chickpea.test/chat/${WEB_ID}`), {
+    failureClass: 'result_invalid',
+    publicError: 'The routine result was not safe to deliver.',
+    recorded: [{ outcome: 'failed', failureClass: 'result_invalid' }],
+  });
+  assert.deepEqual((await deliver(WEB_ID, 'Daily summary')).recorded, [
+    { outcome: 'failed', failureClass: 'channel_destination_unavailable' },
+  ]);
   assert.deepEqual(sent, []);
+});
+
+test('a resumed run reports the refused result its delivery recorded, not an unconfirmed post', async () => {
+  const run = { id: 'rrun_daily', deadlineAt: 0, deliveryStatus: 'failed', failureClass: 'result_invalid' } as RoutineRun;
+  const delivery = await deliverSavedResult({ run, store: {}, clock: () => 0 } as unknown as PreparedExecution, {} as never, undefined);
+  assert.equal(delivery.kind === 'failed' ? delivery.failure.failureClass : delivery.kind, 'result_invalid');
 });
 
 test('raw Slack reads answer a web id with the result Slack gives for a missing channel', async (t) => {
@@ -285,7 +358,7 @@ test('Agent app Slack calls refuse a web id before sending', async () => {
   assert.equal(requests, 1);
 });
 
-type SlackApiUrlFile = { guard: 'applied' } | { guard: 'not_needed'; why: string };
+type SlackApiUrlFile = { guard: 'applied' } | { guard: 'not_needed'; why: string; rawFetches: number };
 
 /** Every file under src/ that names a Slack Web API URL, or the base one is built from. */
 const SLACK_API_URL_FILES: Record<string, SlackApiUrlFile> = {
@@ -294,27 +367,33 @@ const SLACK_API_URL_FILES: Record<string, SlackApiUrlFile> = {
   'src/slack/agent-apps/slack-api.ts': { guard: 'applied' },
   'src/slack/attachment-client.ts': {
     guard: 'not_needed',
-    why: 'sends files.info with a file id, which must match ^F[A-Z0-9_]+$ before any request',
+    why: 'sends files.info with a file id, which must match ^F[A-Z0-9_]+$ before any request, then downloads that file',
+    rawFetches: 2,
   },
   'src/auth/slack-oidc.ts': {
     guard: 'not_needed',
     why: 'Sign in with Slack: the OIDC token exchange, userInfo, and users.info for the person signing in',
+    rawFetches: 1,
   },
   'src/auth/slack-admission.ts': {
     guard: 'not_needed',
     why: 'hands the base to Sign in with Slack and builds its openid.connect.keys URL',
+    rawFetches: 0,
   },
   'src/auth/recovery.ts': {
     guard: 'not_needed',
     why: 'Owner recovery: the OAuth code exchange and the app manifest export and update',
+    rawFetches: 2,
   },
-  'src/slack/install-oauth.ts': { guard: 'not_needed', why: 'the install OAuth code exchange' },
-  'src/slack/app-creation.ts': { guard: 'not_needed', why: 'apps.manifest.create and apps.icon.set' },
+  'src/slack/install-oauth.ts': { guard: 'not_needed', why: 'the install OAuth code exchange', rawFetches: 1 },
+  'src/slack/app-creation.ts': { guard: 'not_needed', why: 'apps.manifest.create and apps.icon.set', rawFetches: 2 },
   'src/admin/routes.ts': {
     guard: 'not_needed',
-    why: 'reads SLACK_API_URL and hands it to the sign-in, recovery, install, app creation, and Agent app clients',
+    why: 'reads SLACK_API_URL and hands it to the sign-in, recovery, install, app creation, and Agent app clients; ' +
+      'its one fetch call hands a request to the in-process billing API',
+    rawFetches: 1,
   },
-  'src/slack/channels.ts': { guard: 'not_needed', why: 'names SLACK_API_URL in a comment only' },
+  'src/slack/channels.ts': { guard: 'not_needed', why: 'names SLACK_API_URL in a comment only', rawFetches: 0 },
 };
 
 /**
@@ -334,6 +413,9 @@ const GUARDED_FETCHES: Record<string, string[]> = {
   ],
   'src/slack/agent-apps/slack-api.ts': ['call: refuses the body first'],
 };
+
+/** A call through the platform fetch, or through the names Chickpea gives an injected one. */
+const RAW_FETCH = /\b(?:fetch|fetchImpl|fetcher)\(/g;
 
 /** `@slack/web-api` exports that construct a client. */
 const SLACK_SDK_CLIENTS = new Set(['WebClient', 'Methods']);
@@ -377,14 +459,15 @@ test('Slack requests leave Chickpea only through guarded paths', () => {
 
   const slackApiUrls = files.filter(({ text }) => /slack\.com\/api|SLACK_API_URL|apiBaseUrl|slackApiUrl/i.test(text));
   assert.deepEqual(slackApiUrls.map(({ path }) => path).sort(), Object.keys(SLACK_API_URL_FILES).sort());
+  const rawFetches = (path: string) => files.find((file) => file.path === path)!.text.match(RAW_FETCH)?.length ?? 0;
   for (const [path, file] of Object.entries(SLACK_API_URL_FILES)) {
     if (file.guard === 'applied') assert.ok(path in GUARDED_FETCHES, `${path} accounts for its fetches`);
+    else assert.equal(rawFetches(path), file.rawFetches, `${path} raw fetch sites`);
   }
 
   for (const [path, reasons] of Object.entries(GUARDED_FETCHES)) {
-    const text = files.find((file) => file.path === path)!.text;
-    assert.match(text, /webConversationRefusal\(/, `${path} applies the guard`);
-    assert.equal(text.match(/\b(?:fetch|fetchImpl)\(/g)?.length ?? 0, reasons.length, `${path} raw fetch sites`);
+    assert.match(files.find((file) => file.path === path)!.text, /webConversationRefusal\(/, `${path} applies the guard`);
+    assert.equal(rawFetches(path), reasons.length, `${path} raw fetch sites`);
   }
 });
 
