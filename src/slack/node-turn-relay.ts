@@ -555,7 +555,6 @@ function createNodeThreadDrain(
             error,
             effectiveTurnSlackInstallationId(job.turn),
           );
-          // A refused web turn is its person's or its conversation's change, not an installation to repair.
           if (!isWebTurnRefusal(unavailable)) recordSlackInstallationUnavailable(unavailable);
           if (unavailable.retryable) {
             if (!options.state) {

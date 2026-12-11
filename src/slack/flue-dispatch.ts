@@ -186,10 +186,9 @@ export class AgentPromptFailure extends Error {
 }
 
 /**
- * A web turn was not dispatched: its input was not staged, as when an older
- * Agent object refuses it, or its authorization was not confirmed as the
- * dispatch was to be sent. The turn waits with no attempt spent, and its
- * next attempt decides the chat rule again.
+ * A web turn was not dispatched: an older Agent object refused its staged
+ * input, or its authorization was not confirmed as the dispatch was to be
+ * sent. The turn waits with no attempt spent.
  */
 export class WebTurnUnstaged extends AgentPromptFailure {}
 
@@ -306,10 +305,7 @@ interface PromptSlackAgentInput {
    * naming the thread's agent object and its staging call, which activate it.
    */
   onAgentStaged?: (ms: number) => void;
-  /**
-   * A web turn's last fence, asked immediately before its dispatch is sent,
-   * a saved envelope's too (confirmWebTurn). False sends nothing.
-   */
+  /** A web turn's last fence, asked as its dispatch is sent, a saved envelope's too. False sends nothing. */
   dispatchAllowed?: () => Promise<boolean>;
   /** The turn's first dispatch is about to be sent: its model starts. Must not throw. */
   onDispatchSent?: () => void;

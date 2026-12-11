@@ -628,7 +628,7 @@ export class SlackStateLogic {
     presentations?: SlackRunPresentationStoreLogic,
     uiSurfaces?: UiSurfaceStoreLogic,
   ): SlackCanonicalAdmissionResult {
-    refuseWebConversation(input.turnJob?.turn.channelId ?? input.presentation?.root.channelId, 'The Slack admission');
+    refuseWebConversation(input.turnJob?.turn?.channelId ?? input.presentation?.root?.channelId, 'The Slack admission');
     return this.db.transaction(() => this.admitCanonicalInTransaction(input, work, turnJobs, presentations, uiSurfaces));
   }
 

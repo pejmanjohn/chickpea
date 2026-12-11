@@ -134,15 +134,6 @@ export function webProposalConversation(
   return door === 'slack' && workspaceId && isWebConversationId(channelId) ? { workspaceId, channelId } : undefined;
 }
 
-/**
- * Refuses a web conversation's proposal on a build or a store that applies
- * none. Not a ManagementError: nothing posts.
- */
-export function refuseWebProposal(reason: string): never {
-  console.warn(`[chickpea] A management approval from a web conversation was refused: ${reason}`);
-  throw new Error('This build cannot apply a change proposed in a web conversation.');
-}
-
 /** Closes a Slack interaction cleanup no build will run, so no sweep lists it again. */
 export function closedInteractionCleanup(progress: SlackInteractionProgress): SlackInteractionProgressPatch {
   return {

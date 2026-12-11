@@ -254,10 +254,7 @@ export async function claimOAuthContinuationResume(input: {
   return resumed;
 }
 
-/**
- * The task's conversation refused the resume for good: the continuation is
- * cancelled, so no repair pass asks again.
- */
+/** The task's conversation refused the resume for good: cancelled, so no repair pass asks again. */
 export async function refuseOAuthContinuationResume(input: {
   settings: SettingsStore;
   continuationId: string;

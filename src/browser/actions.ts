@@ -10,6 +10,7 @@
  * (a clone of the OAuth continuation pattern) and carry no secret.
  */
 import type { SettingsStore } from '../config/settings-store.ts';
+import type { StateDb } from '../state/state-db.ts';
 import {
   addSettingStringSetValues,
   readSettingStringSet,
@@ -207,11 +208,11 @@ export type BrowserActionReplyMiss = 'no_pending' | 'not_pending' | 'wrong_scope
  * What a reply does to a record: the record it leaves, or undefined with the
  * reason it answers nothing. An overdue record is left expired, with its reason.
  */
-export function answerBrowserActionRecord(
-  record: BrowserActionRecord,
+function answerBrowserActionRecord(
+  record: BrowserActionRecord | undefined,
   reply: { word: 'approve' | 'stop'; scope: BrowserActionScope; messageTs: string; now: number },
 ): { next?: BrowserActionRecord; miss?: BrowserActionReplyMiss } {
-  if (record.status !== 'pending') return { miss: 'not_pending' };
+  if (record?.status !== 'pending') return { miss: 'not_pending' };
   if (!sameScope(record, reply.scope)) return { miss: 'wrong_scope' };
   if (record.expiresAt <= reply.now) return { next: { ...record, status: 'expired', updatedAt: reply.now }, miss: 'expired' };
   return {
@@ -219,6 +220,24 @@ export function answerBrowserActionRecord(
       ? { ...record, status: 'approved', approvedMessageTs: reply.messageTs, updatedAt: reply.now }
       : { ...record, status: 'consumed', updatedAt: reply.now },
   };
+}
+
+/**
+ * A web conversation's admission answers the step its reply was read
+ * against, inside its own transaction on the state database: only that step,
+ * while its thread still points at it and it is still pending.
+ */
+export function answerBrowserActionInTransaction(
+  db: StateDb,
+  reply: { id: string; word: 'approve' | 'stop'; scope: BrowserActionScope; messageTs: string; now: number },
+): boolean {
+  const setting = (key: string) => db.get('SELECT value FROM app_settings WHERE key = ?', key)?.value;
+  if (setting(threadKey(reply.scope)) !== reply.id) return false;
+  const raw = setting(recordKey(reply.id));
+  const next = typeof raw === 'string' ? answerBrowserActionRecord(safeParse(raw), reply).next : undefined;
+  if (!next) return false;
+  db.run('UPDATE app_settings SET value = ?, updated_at = ? WHERE key = ?', JSON.stringify(next), reply.now, recordKey(reply.id));
+  return next.status !== 'expired';
 }
 
 export async function resolveBrowserActionReply(input: {
@@ -369,8 +388,6 @@ async function updateRecord(
   );
   return next ?? undefined;
 }
-
-export { recordKey as browserActionRecordKey, threadKey as browserActionThreadKey, safeParse as parseBrowserActionRecord };
 
 function recordKey(id: string): string {
   return `${RECORD_PREFIX}${id}`;

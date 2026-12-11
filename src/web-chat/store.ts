@@ -1,6 +1,4 @@
-import {
-  answerBrowserActionRecord, browserActionRecordKey, browserActionThreadKey, parseBrowserActionRecord,
-} from '../browser/actions.ts';
+import { answerBrowserActionInTransaction } from '../browser/actions.ts';
 import { mintWebConversationId } from '../slack/web-conversation-id.ts';
 import { BUILD_WEB_CONVERSATION_LEVEL, WEB_TURN_NEEDS_LEVEL } from '../slack/web-conversation-support.ts';
 import { promisify } from '../state/async-facade.ts';
@@ -215,26 +213,10 @@ export class WebChatStoreLogic {
     });
   }
 
-  /**
-   * Answers the browser step a send's reply was read against, with its
-   * admitted message: only that step, while its thread still points at it
-   * and it is still pending. Called inside the admission's transaction.
-   */
+  /** The browser step a send's reply was read against, answered with its admitted message. False leaves every step as it is. */
   private answerBrowserStep(reply: WebBrowserReply, messageTs: string): boolean {
-    const setting = (key: string) => {
-      const value = this.db.get('SELECT value FROM app_settings WHERE key = ?', key)?.value;
-      return typeof value === 'string' ? value : undefined;
-    };
     try {
-      if (setting(browserActionThreadKey(reply.scope)) !== reply.id) return false;
-      const raw = setting(browserActionRecordKey(reply.id));
-      const record = raw === undefined ? undefined : parseBrowserActionRecord(raw);
-      const next = record && answerBrowserActionRecord(record, { word: reply.word, scope: reply.scope, messageTs, now: this.now() }).next;
-      if (!next) return false;
-      this.db.run(
-        'UPDATE app_settings SET value = ?, updated_at = ? WHERE key = ?', JSON.stringify(next), this.now(), browserActionRecordKey(reply.id),
-      );
-      return next.status !== 'expired';
+      return answerBrowserActionInTransaction(this.db, { ...reply, messageTs, now: this.now() });
     } catch {
       return false;
     }

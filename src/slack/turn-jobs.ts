@@ -576,8 +576,7 @@ export class TurnJobStoreLogic {
    * Persist a job write-once by id. Returns true when newly enqueued, false
    * when the id already existed (a duplicate enqueue — ignored). The caller
    * arms the alarm regardless: re-arming for an already-queued job is harmless.
-   * A web turn is queued by its own admission's transaction
-   * (enqueueInTransaction); here only a repeat of that row is taken.
+   * A web turn is queued by its own admission; here only its repeat is taken.
    */
   enqueue(job: TurnJob): boolean {
     if (isWebConversationId(job.turn?.channelId) && !this.db.get('SELECT 1 FROM turn_jobs WHERE id = ?', job.id)) {
@@ -1554,9 +1553,7 @@ export class TurnJobStoreLogic {
         this.acknowledgeStopNotice(job.id);
         continue;
       }
-      // A web turn this build never dispatched has no run here to stop, and
-      // its notice goes to no runner or Agent. One already dispatched is
-      // still stopped: a stop only ever ends work.
+      // A web turn this build never dispatched has no run to stop; a dispatched one is still stopped.
       if (webTurnAwaitsSupport(job.turn.channelId) && !job.dispatchEnvelope && !job.dispatchReceipt) {
         this.deferStopNotice(job.id, now);
         continue;
@@ -1620,8 +1617,7 @@ export class TurnJobStoreLogic {
    * Agent conversation. The original row may already be terminal (it posted
    * the authorization link); the continuation id makes callback replay
    * idempotent while the new plan resolves the newly-ready account live. A
-   * web conversation's task is resumed by web admission instead, and never
-   * here.
+   * web conversation's task is resumed by web admission, never here.
    */
   resumeAfterOAuth(originalTaskId: string, continuationId: string): boolean {
     const id = oauthResumeTurnJobId(continuationId);
