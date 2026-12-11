@@ -3,7 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { displayMessage } from '../src/web-chat/display-model.ts';
-import { FakeDocument } from './helpers/web-chat-dom.ts';
+import { FakeDocument, FakeElement } from './helpers/web-chat-dom.ts';
 import {
   DISPLAY_OPTIONS,
   loadSlackRenderer,
@@ -510,13 +510,21 @@ test('a repaint returns a draft only to a control the display model defines the 
   assert.equal(drafted({ placeholder: plainText('Why') }, { placeholder: plainText('Why') }), 'first draft');
 });
 
-test('a repaint restores a large selection in time proportional to its size', () => {
-  const names = Array.from({ length: 80_000 }, (_, index) => `User ${index}`);
+test('a repaint restores a large selection reading each choice a fixed number of times', () => {
+  const names = Array.from({ length: 20_000 }, (_, index) => `User ${index}`);
   const node = new FakeDocument().mount(render.message(owners(names), RENDER_OPTIONS));
   for (const option of node.control('0.element').options) option.selected = true;
-  const started = performance.now();
-  assert.equal(render.repaint(node, { ...owners(names), reactions: ['eyes'] }, RENDER_OPTIONS), true);
-  const elapsed = performance.now() - started;
+  const read = FakeElement.prototype.getAttribute;
+  let choiceReads = 0;
+  FakeElement.prototype.getAttribute = function (this: FakeElement, name: string) {
+    if (name === 'data-sk-choice') choiceReads += 1;
+    return read.call(this, name);
+  };
+  try {
+    assert.equal(render.repaint(node, { ...owners(names), reactions: ['eyes'] }, RENDER_OPTIONS), true);
+  } finally {
+    FakeElement.prototype.getAttribute = read;
+  }
   assert.equal(node.control('0.element').options.filter((option) => option.selected).length, names.length);
-  assert.ok(elapsed < 3000, `restoring ${names.length} choices took ${Math.round(elapsed)} ms: under a second when each is looked up once, and several when each scans the rest`);
+  assert.ok(choiceReads <= 3 * names.length, `a repaint read ${choiceReads} choices for ${names.length} options: once to keep and once to restore each, not once per pair`);
 });
