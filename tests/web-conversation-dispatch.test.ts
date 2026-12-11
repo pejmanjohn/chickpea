@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-import type { AgentInstanceHandle } from '@flue/runtime';
+import { AgentInstanceExistsError, type AgentInstanceHandle } from '@flue/runtime';
 
 import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { CHICKPEA_AGENT_ID } from '../src/config/agent-id.ts';
@@ -92,6 +92,47 @@ test('nothing is dispatched for a web turn whose authorization is not confirmed 
   assert.match(readFileSync(new URL('../src/slack/run-turn.ts', import.meta.url), 'utf8'),
     /isWebConversationId\(turn\.channelId\)\s*\? \{ dispatchAllowed: async \(\) => await options\.installationContext\?\.confirmWebTurn\?\.\(\) === true \}/,
     'every web turn is dispatched with the fence, and one whose context has none is refused');
+});
+
+// Defect caught: Flue refusing the create-only dispatch, and the keyed send
+// after the instance was reconciled starting the turn with no fence asked.
+test('the send after an existing instance is reconciled asks the fence again, and a refusal gives the attempt back', async () => {
+  const events: string[] = [];
+  const reconciled = { ...ENVELOPE, uid: 'inst_existing' } as FlueDispatchEnvelopeV1;
+  const state: SlackFlueDispatchState = {
+    prepare: async () => ENVELOPE,
+    reconcileExistingInstance: async (uid) => { events.push(`reconcile:${uid}`); return reconciled; },
+    recordReceipt: async (receipt) => { events.push('receipt'); return receipt; },
+    recordSettlement: async (settlement) => settlement,
+    markRecoveryRequired: async (reason) => { events.push(`recovery:${reason}`); },
+  };
+  let sends = 0;
+  const handle = {
+    id: ENVELOPE.instanceId,
+    dispatch: async () => {
+      sends += 1;
+      if (sends === 1) throw new AgentInstanceExistsError({ id: ENVELOPE.instanceId, uid: 'inst_existing' });
+      events.push('dispatch');
+      return { submissionId: 'sub_1', acceptedAt: new Date(NOW).toISOString(), uid: 'inst_existing' };
+    },
+    read: async () => ({ text: 'done', data: {}, submissionId: 'sub_1', uid: 'inst_existing', metadata: {} }),
+    abort: async () => {},
+  } as unknown as AgentInstanceHandle;
+  let asked = 0;
+  const prompt = (allowed: () => boolean) => promptSlackThreadAgent({
+    message: 'hello', state, turnId: 'turn_1', conversationKey: 'T1:D:1.0', requestedModel: 'local-stub/x', handle,
+    now: () => NOW,
+    dispatchAllowed: async () => { asked += 1; events.push('asked'); return allowed(); },
+  });
+  const refused = await prompt(() => asked === 1).then(() => undefined, (error: unknown) => error);
+  assert.ok(refused instanceof WebTurnUnstaged && refused.retryable, 'the turn waits, and its retry asks again');
+  assert.deepEqual(events, ['asked', 'reconcile:inst_existing', 'asked'], 'nothing is sent, and no recovery is asked for');
+  assert.equal(state.dispatchEnvelope, reconciled, 'the retry sends the reconciled envelope');
+
+  events.length = 0;
+  sends = 1;
+  await prompt(() => true);
+  assert.deepEqual(events.slice(0, 3), ['asked', 'dispatch', 'receipt']);
 });
 
 // Defect caught: a person pressing New chat, or losing access, logged as an
