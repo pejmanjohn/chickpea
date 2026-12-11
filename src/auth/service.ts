@@ -31,6 +31,8 @@ interface AuthServiceOptions {
    * response (waitUntil) so the write's store round trip leaves the request
    * path; without a host scheduler the write is awaited as before. */
   background?: (task: () => Promise<void>) => Promise<void>;
+  /** True for a signed-in person's request that writes no success audit row (the web chat poll). */
+  unaudited?: (request: Request) => boolean;
 }
 
 const principalByRequest = new WeakMap<Request, AuthPrincipal>();
@@ -92,6 +94,7 @@ export class AuthService implements AdminAuthenticationService {
       userId: principal.userId,
       membershipId: principal.membershipId,
     };
+    if (!principal.machine && this.options.unaudited?.(request)) return principal;
     const write = () => this.options.identity.recordAuthAudit(successAudit);
     await (this.options.background ? this.options.background(write) : write());
     return principal;

@@ -3459,6 +3459,67 @@ export async function admitWebConversationMessage(input: {
   return web;
 }
 
+/** The single-surface requests whose answer is read again as the web press route reads a card. */
+const WEB_SURFACE_REREADS: ReadonlySet<string> = new Set(['get_surface', 'bind_surface_message', 'close_surface', 'settle_surface']);
+
+/**
+ * The stores a press in a web conversation is handled with: every read of the
+ * surface store hides a web card from Slack's handlers, so this press reads
+ * its card by the one read that returns it.
+ */
+function withWebSurfaces(stores: AppStores): AppStores {
+  const execute = stores.slackState.executeUiSurface?.bind(stores.slackState);
+  if (!execute) return stores;
+  const slackState = new Proxy(stores.slackState, {
+    get(target, property) {
+      if (property === 'executeUiSurface') {
+        return async (request: Parameters<typeof execute>[0]) => {
+          const answer = request.kind === 'get_surface' ? undefined : await execute(request);
+          return WEB_SURFACE_REREADS.has(request.kind) && 'id' in request
+            ? execute({ kind: 'get_web_surface', id: request.id })
+            : answer!;
+        };
+      }
+      const value = Reflect.get(target, property, target) as unknown;
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return { ...stores, slackState };
+}
+
+/**
+ * A press on a control of a message in a web conversation, as the action
+ * Slack's interaction route parses from `block_actions`, handed to the same
+ * handler with the presser's own Slack user. The answer it admits passes the
+ * web admission: the generation is checked live and the chat rule decided
+ * again. `unsupported` for a control that opens a modal, until web modals
+ * land (delivery step 5); `unavailable` when the workspace cannot run a turn
+ * now. The caller has checked the chat rule and that the conversation is the
+ * presser's live one.
+ */
+export async function pressWebConversationControl(
+  action: SlackUiAction,
+  platformEnv?: PlatformEnv,
+  provided?: { stores?: AppStores; gatewayClient?: GatewayDeploymentClient; enqueueTurn?: SlackEventExecution['enqueueTurn'] },
+): Promise<'handled' | 'unsupported' | 'unavailable'> {
+  if (!isWebConversationId(action.channelId) || opensModal(action)) return 'unsupported';
+  const stores = provided?.stores ?? resolveStores(platformEnv);
+  const installation = await stores.config.getWorkspaceInstallation(action.workspaceId);
+  if (!installation || installation.runtimeContract !== 'chickpea-v1') return 'unavailable';
+  const context = installation.transportMode === 'gateway'
+    ? await gatewaySlackUiContext(
+        { workspaceId: action.workspaceId, bindingId: installation.gatewayBindingId ?? '' },
+        platformEnv,
+        provided?.gatewayClient,
+        { stores, ...(provided?.enqueueTurn ? { enqueueTurn: provided.enqueueTurn } : {}) },
+        action.channelId,
+      )
+    : await directSlackUiContext(action.workspaceId, installation.appId ?? '', platformEnv, action.channelId);
+  if (!context) return 'unavailable';
+  await handleSlackUiAction({ ...context, stores: withWebSurfaces(context.stores), action });
+  return 'handled';
+}
+
 /**
  * A Stop button press that stopped nothing, as one content-free
  * `steering.stop_button` token, so a button that does nothing shows in the

@@ -10,6 +10,9 @@ import type {
   WebChatConversation,
   WebChatMessage,
   WebChatModal,
+  WebChatPanelRequest,
+  WebChatPanelResponse,
+  WebChatPerson,
   WebChatReaction,
   WebChatRequest,
   WebChatResponse,
@@ -39,12 +42,10 @@ const here = ({ workspaceId, channelId }: { workspaceId: string; channelId: stri
 /** A message the conversation's readers see: neither deleted nor shown to one person only. */
 const visible = (alias = '') => `${alias}deleted_at IS NULL AND ${alias}ephemeral_recipient IS NULL`;
 
-export interface WebChatPerson {
-  workspaceId: string;
-  agentId: string;
-  membershipId: string;
-  slackUserId: string;
-}
+export type { WebChatPerson };
+
+/** How long the first answer to a press, Stop or New chat is kept for a repeat of its key. */
+const ANSWER_TTL_MS = 24 * 60 * 60_000;
 
 /**
  * Web conversations in the installation's state database. Synchronous, so a
@@ -286,6 +287,87 @@ export class WebChatStoreLogic {
         input.viewerSlackUserId,
       ).map(messageOf);
       return { ok: true, conversation, messages };
+    });
+  }
+
+  /** What Admin's chat routes ask (WebChatPanelRequest). A store that starts no web conversation serves none. */
+  panel(request: WebChatPanelRequest): WebChatPanelResponse {
+    if (!this.supported) return { ok: false, error: 'unsupported' };
+    if (request.op === 'open') return { ok: true, op: 'open', conversation: this.open(request.person) };
+    if (request.op === 'answer') return { ok: true, op: 'answer', ...optional('answer', this.answer(request)) };
+    return this.db.transaction((): WebChatPanelResponse => {
+      const live = this.live(request.workspaceId, request.channelId);
+      if (!live) return { ok: false, error: 'conversation_replaced' };
+      const { conversation, changedAt } = this.noteAgent(live);
+      const seen = `${HERE} AND (ephemeral_recipient IS NULL OR ephemeral_recipient = ?)`;
+      const viewer = [...here(conversation), request.viewerSlackUserId];
+      const agentChanged = request.since !== undefined && changedAt > request.since;
+      if (request.since !== undefined) {
+        const messages = this.db.all(
+          `SELECT * FROM web_chat_messages WHERE ${seen} AND revision > ? ORDER BY ts`, ...viewer, request.since,
+        ).map(messageOf);
+        return { ok: true, op: 'read', conversation, messages, agentChanged };
+      }
+      const limit = Math.min(Math.max(Math.trunc(request.limit) || 1, 1), MAX_PAGE);
+      const rows = this.db.all(
+        `SELECT * FROM web_chat_messages WHERE ${seen} AND deleted_at IS NULL${request.before === undefined ? '' : ' AND ts < ?'}
+         ORDER BY ts DESC LIMIT ?`,
+        ...viewer, ...(request.before === undefined ? [] : [request.before]), limit + 1,
+      );
+      const messages = rows.slice(0, limit).map(messageOf).reverse();
+      return {
+        ok: true, op: 'read', conversation, messages, agentChanged,
+        ...(rows.length > limit ? { older: messages[0]!.ts } : {}),
+      };
+    });
+  }
+
+  /**
+   * The conversation, with the revision at which its Agent's configuration
+   * was last seen to change. A change counts as a write, so a reader that
+   * asks for what followed its revision learns of it once.
+   */
+  private noteAgent(conversation: WebChatConversation): { conversation: WebChatConversation; changedAt: number } {
+    const row = this.db.get(
+      `SELECT agent_revision AS seen, agent_changed_revision AS changed_at FROM web_chat_conversations WHERE ${HERE}`,
+      ...here(conversation),
+    );
+    const changedAt = Number(row?.changed_at ?? 0);
+    let now: unknown;
+    try {
+      now = this.db.get('SELECT revision FROM config_agents WHERE id = ?', conversation.agentId)?.revision;
+    } catch {
+      // A database with no Agents has none to change.
+    }
+    if (typeof now !== 'number' || now === row?.seen) return { conversation, changedAt };
+    if (row?.seen === null || row?.seen === undefined) {
+      this.db.run(`UPDATE web_chat_conversations SET agent_revision = ? WHERE ${HERE}`, now, ...here(conversation));
+      return { conversation, changedAt };
+    }
+    const next = this.bump(conversation, { agent_revision: now, agent_changed_revision: conversation.revision + 1 });
+    return { conversation: next, changedAt: next.revision };
+  }
+
+  /** The first answer kept under the key; `answer` is kept when there is none. Answers past their day are dropped. */
+  private answer(request: Extract<WebChatPanelRequest, { op: 'answer' }>): string | undefined {
+    const { person } = request;
+    const key = [person.workspaceId, person.membershipId, person.agentId, request.action, request.key];
+    return this.db.transaction(() => {
+      if (request.answer !== undefined) {
+        const at = this.now();
+        this.db.run('DELETE FROM web_chat_answers WHERE created_at < ?', at - ANSWER_TTL_MS);
+        this.db.run(
+          `INSERT OR IGNORE INTO web_chat_answers
+             (workspace_id, membership_id, agent_id, action, idempotency_key, answer_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          ...key, request.answer, at,
+        );
+      }
+      return text(this.db.get(
+        `SELECT answer_json FROM web_chat_answers
+         WHERE workspace_id = ? AND membership_id = ? AND agent_id = ? AND action = ? AND idempotency_key = ?`,
+        ...key,
+      )?.answer_json);
     });
   }
 

@@ -125,7 +125,64 @@ export type WebChatResponse =
 /** The store as the web conversation client reaches it: in process, or over the state RPC. */
 export interface WebChatStore {
   execute(request: WebChatRequest): Promise<WebChatResponse>;
+  /** What Admin's chat routes ask. Absent from a store built before them, which then serves no route. */
+  panel?(request: WebChatPanelRequest): Promise<WebChatPanelResponse>;
 }
+
+/** The person a conversation belongs to, and the Agent it is with. */
+export interface WebChatPerson {
+  workspaceId: string;
+  agentId: string;
+  membershipId: string;
+  slackUserId: string;
+}
+
+/** The actions of a person the routes answer once per Idempotency-Key. A send is answered by its client message id. */
+export type WebChatAction = 'press' | 'stop' | 'new';
+
+/**
+ * What Admin's chat routes ask of the store. The caller has decided the chat
+ * rule; the store names the person's own conversation and nobody else's.
+ */
+export type WebChatPanelRequest =
+  /** The person's live conversation with the Agent, started when there is none. */
+  | { op: 'open'; person: WebChatPerson }
+  /**
+   * What the viewer sees. With `since`: every message written after that
+   * revision, deleted ones too. Otherwise a page of at most `limit`, the
+   * latest or the one before the message at `before`. Oldest first.
+   */
+  | {
+      op: 'read';
+      workspaceId: string;
+      channelId: string;
+      viewerSlackUserId: string;
+      since?: number;
+      before?: string;
+      limit: number;
+    }
+  /** The first answer an action of the person got under `key`; with `answer`, kept when there is none yet. */
+  | { op: 'answer'; person: WebChatPerson; action: WebChatAction; key: string; answer?: string };
+
+/**
+ * `unsupported`: the store starts no web conversation, or is from before
+ * these requests. `unavailable`: it could not be reached. `conversation_replaced`:
+ * the generation named is not live.
+ */
+export type WebChatPanelResponse =
+  | { ok: false; error: 'unsupported' | 'unavailable' | 'conversation_replaced' }
+  | { ok: true; op: 'open'; conversation: WebChatConversation }
+  | {
+      ok: true;
+      op: 'read';
+      conversation: WebChatConversation;
+      messages: WebChatMessage[];
+      /** The oldest message of a page that has older ones before it. */
+      older?: string;
+      /** The Agent's configuration changed after revision `since`. */
+      agentChanged: boolean;
+    }
+  | { ok: true; op: 'answer'; answer?: string };
 
 /**
  * The local authority the chat rule was decided from: the membership's role,

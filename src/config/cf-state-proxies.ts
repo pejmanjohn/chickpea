@@ -116,7 +116,9 @@ import { turnReads } from './turn-reads.ts';
 import { isSandboxDisconnect } from '../sandbox/reconnect.ts';
 import { type AgentAppBot, agentAppBots } from '../slack/agent-app-bots.ts';
 import { withStoreFallback } from './store-fallback.ts';
-import type { WebChatRequest, WebChatResponse, WebRetirementRequest, WebRetirementResponse, WebChatStore } from '../web-chat/types.ts';
+import type {
+  WebChatPanelRequest, WebChatPanelResponse, WebChatRequest, WebChatResponse, WebRetirementRequest, WebRetirementResponse, WebChatStore,
+} from '../web-chat/types.ts';
 import { BoardError, BoardStoreUpdatingError, type BoardErrorCode } from '../board/errors.ts';
 import type {
   AnswerBoardTaskInput,
@@ -3947,6 +3949,20 @@ export class CfWebChatStore implements WebChatStore {
       async (reason) => ({
         ok: true as const,
         value: reason === 'method_missing' ? { ok: false as const, error: 'channel_not_found' } : unavailable,
+      }),
+    ), request.op).catch(() => undefined);
+    return result?.ok ? result.value : unavailable;
+  }
+
+  /** A store that lacks the method serves no chat route; one that cannot be reached says so, and the route may be asked again. */
+  async panel(request: WebChatPanelRequest): Promise<WebChatPanelResponse> {
+    const unavailable: WebChatPanelResponse = { ok: false, error: 'unavailable' };
+    const result = await rpcResultVia(this.stub, 'webChatPanel', (stub) => withStoreFallback(
+      'webChatPanel',
+      () => stub.webChatPanel(request),
+      async (reason) => ({
+        ok: true as const,
+        value: reason === 'method_missing' ? { ok: false as const, error: 'unsupported' as const } : unavailable,
       }),
     ), request.op).catch(() => undefined);
     return result?.ok ? result.value : unavailable;

@@ -1,3 +1,4 @@
+import { addColumnIfMissing } from '../state/schema-links.ts';
 import { schemaInstallRequired, type StateDb } from '../state/state-db.ts';
 
 /**
@@ -64,9 +65,25 @@ export const WEB_CHAT_SCHEMA: readonly string[] = [
     expires_at INTEGER NOT NULL,
     PRIMARY KEY (workspace_id, channel_id, trigger_id)
   )`,
+  // The first answer a person's press, Stop or New chat got under its Idempotency-Key. It holds no message text.
+  `CREATE TABLE IF NOT EXISTS web_chat_answers (
+    workspace_id TEXT NOT NULL,
+    membership_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    answer_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (workspace_id, membership_id, agent_id, action, idempotency_key)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_web_chat_answers_created ON web_chat_answers(created_at)`,
 ];
+
+/** The Agent's configuration revision a read last saw, and the conversation revision at which it was seen to change. */
+const CONVERSATION_COLUMNS = ['agent_revision', 'agent_changed_revision'] as const;
 
 export function installWebChatSchema(db: StateDb): void {
   if (!schemaInstallRequired(db)) return;
   for (const statement of WEB_CHAT_SCHEMA) db.exec(statement);
+  for (const column of CONVERSATION_COLUMNS) addColumnIfMissing(db, 'web_chat_conversations', column, 'INTEGER');
 }

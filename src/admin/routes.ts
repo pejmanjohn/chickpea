@@ -504,6 +504,7 @@ import {
   getSlackCredentialDependencies,
   getSlackCredentialResolutionDependencies,
   getSlackStateStore,
+  getWebChatStore,
   getUsageStore,
   getWorkStore,
   isCloudflareTarget,
@@ -783,6 +784,8 @@ import {
   type Permission,
 } from '../auth/permissions.ts';
 import { validateMutationProvenance } from '../auth/request-provenance.ts';
+import { isWebChatApiPath, isWebChatPoll } from '../web-chat/links.ts';
+import type { WebChatRoute, WebChatRouteHost } from './web-chat-routes.ts';
 import { recoveryOnlyGate, requestAuthControl as sharedRequestAuthControl } from '../auth/request-auth-control.ts';
 import { AuthRateLimitError, AuthRateLimiter } from '../auth/rate-limit.ts';
 import { requestAuthSourceKey } from '../auth/source-key.ts';
@@ -1128,6 +1131,8 @@ interface AdminRoutesOptions {
   slackInstallRandomBytes?: ((length: number) => Uint8Array) | undefined;
   /** Agent-facing Slack capability seam. Production resolves the direct app token. */
   slackTransport?: SlackTransport | ((workspaceId: string) => Promise<SlackTransport>) | undefined;
+  /** Web chat seams for route tests: the store, the level the installation reports, and the Slack-side admissions. */
+  webChat?: Partial<Pick<WebChatRouteHost, 'webChat' | 'level' | 'admit' | 'press'>> | undefined;
 }
 
 const MAX_SLACK_INSTALLATION_ADMIN_BODY_BYTES = 64 * 1_024;
@@ -3323,6 +3328,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         ...(hosted ? {} : { personalTokens: new PersonalTokenService(identityStore, { directory }) }),
         authControl: () => requestAuthControl(c),
         background: (task) => backgroundTask(c, task),
+        unaudited: isWebChatPoll,
       });
     }
     const organization = await identityStore.getOrganization();
@@ -3575,15 +3581,17 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
             await enforceAgentRouteAuthority(c, principal);
             await enforceAgentMemoryAuthority(c, principal);
           });
-          await backgroundTask(c, () => identity(c).recordAuthAudit({
-            event: 'authorization',
-            outcome: 'success',
-            action: permission,
-            correlationId: principal.correlationId,
-            authenticatorKind: principal.authenticatorKind,
-            userId: principal.userId,
-            membershipId: principal.membershipId,
-          }));
+          if (principal.machine || !isWebChatPoll(c.req.raw)) {
+            await backgroundTask(c, () => identity(c).recordAuthAudit({
+              event: 'authorization',
+              outcome: 'success',
+              action: permission,
+              correlationId: principal.correlationId,
+              authenticatorKind: principal.authenticatorKind,
+              userId: principal.userId,
+              membershipId: principal.membershipId,
+            }));
+          }
         } catch (error) {
           if (error instanceof AuthorizationError) {
             await identity(c).recordAuthAudit({
@@ -3642,7 +3650,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           return c.json({ error: 'not_found' }, 404);
         }
         if (error instanceof AuthorizationError) {
-          return c.json({ error: 'forbidden' }, 403);
+          // A chat route answers whoever may not chat one way, whichever rule refused them.
+          return c.json({ error: isWebChatApiPath(c.req.path) ? 'chat_unavailable' : 'forbidden' }, 403);
         }
         if (error instanceof AuthUnavailableError) {
           return c.json({ error: 'authentication_unavailable' }, 503);
@@ -10778,6 +10787,33 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       return internalError(c, err);
     }
   });
+
+  // The chat routes load with the first chat request, and decide their own policy on every one.
+  const webChatRoute = (route: WebChatRoute) => async (c: Context): Promise<Response> => {
+    try {
+      const env = c.env as PlatformEnv | undefined;
+      const { handleWebChatRoute } = await import('./web-chat-routes.ts');
+      const origin = agentAvatarOrigin(c);
+      return await handleWebChatRoute(c, {
+        principal: principalByContext.get(c),
+        env,
+        stores: { config: store(c), identity: identity(c), slackState: slackState(c) },
+        webChat: getWebChatStore(env),
+        transport: (workspaceId) => agentSlackTransport(c, workspaceId),
+        placementFacts: (agent, transport) => agentDmPlacementFacts(env, agent, transport),
+        origin: origin.publicOrigin,
+        agentAvatar: (agent) => agentAvatarUrlForPresentation(agent, origin.publicOrigin, origin.installationId),
+        ...options.webChat,
+      }, route, c.req.param('id')!);
+    } catch (error) {
+      return internalError(c, error);
+    }
+  };
+  app.get('/admin/api/agents/:id/chat/availability', webChatRoute('availability'));
+  app.get('/admin/api/agents/:id/chat', webChatRoute('read'));
+  for (const route of ['messages', 'press', 'stop', 'new'] as const) {
+    app.post(`/admin/api/agents/:id/chat/${route}`, webChatRoute(route));
+  }
 
   app.get('/admin/api/agents/:id/memory', async (c) => {
     try {
