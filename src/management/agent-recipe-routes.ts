@@ -8,6 +8,7 @@
 import { type Context, Hono } from 'hono';
 
 import { resolveModelReadiness } from '../config/model-readiness.ts';
+import { installationScopeOf } from '../config/installation-scope.ts';
 import {
   getSettingsStore,
   getSlackCredentialResolutionDependencies,
@@ -22,6 +23,7 @@ import { createDirectSlackTransport } from '../slack/transport/direct.ts';
 import { createGatewaySlackTransport } from '../slack/transport/gateway.ts';
 import type { SlackTransport } from '../slack/transport/types.ts';
 import {
+  type AgentRecipeCaller,
   type AgentRecipeDependencies,
   createAgentFromRecipeRequest,
   readAgentRecipeContext,
@@ -30,7 +32,6 @@ import {
 import {
   AGENT_RECIPE_CONTEXT_PATH,
   AGENT_RECIPE_CREATE_PATH,
-  type AgentRecipeHandoff,
   agentRecipeHandoffOf,
 } from './agent-recipe-handoff.ts';
 import { AGENT_RECIPE_LIMITS } from './agent-recipe.ts';
@@ -44,14 +45,41 @@ export interface AgentRecipeRoutesDeps {
 const MAX_CREATE_BYTES = AGENT_RECIPE_LIMITS.documentBytes + AGENT_RECIPE_LIMITS.answersBytes + 16 * 1024;
 const MAX_CONTEXT_BYTES = 4 * 1024;
 
-/** The JSON body, or undefined when it is too large or is not JSON. A recipe route reads nothing else of a request. */
+/**
+ * The JSON body, or undefined when it is too large or is not JSON. A recipe
+ * route reads nothing else of a request. The bytes are counted as they
+ * arrive, whatever Content-Length says or omits: past the cap the stream is
+ * cancelled, and nothing read so far is decoded or parsed.
+ */
 async function readBody(c: Context, maxBytes: number): Promise<unknown> {
+  const stream = c.req.raw.body;
+  if (!stream) return undefined;
   const declared = Number(c.req.header('content-length') ?? 0);
-  if (Number.isFinite(declared) && declared > maxBytes) return undefined;
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await stream.cancel().catch(() => undefined);
+    return undefined;
+  }
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
   try {
-    const raw = await c.req.text();
-    if (new TextEncoder().encode(raw).byteLength > maxBytes) return undefined;
-    return JSON.parse(raw);
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return undefined;
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   } catch {
     return undefined;
   }
@@ -104,14 +132,16 @@ export function createAgentRecipeRoutes(deps: AgentRecipeRoutesDeps = {}): Hono 
 
   const serve = (
     maxBytes: number,
-    run: (c: Context, env: PlatformEnv, handoff: AgentRecipeHandoff, body: unknown) => Promise<Response>,
+    run: (c: Context, env: PlatformEnv, caller: AgentRecipeCaller, body: unknown) => Promise<Response>,
   ) => async (c: Context): Promise<Response> => {
     const env = c.env as PlatformEnv | undefined;
     const handoff = agentRecipeHandoffOf(env);
     if (!env || !handoff) return c.notFound();
     c.header('Cache-Control', 'no-store');
     try {
-      return await run(c, env, handoff, await readBody(c, maxBytes));
+      // The env that carried the handoff says which installation this call reaches; the handoff says whose session it is.
+      const caller = { handoff, installationId: installationScopeOf(env)?.installationId };
+      return await run(c, env, caller, await readBody(c, maxBytes));
     } catch (error) {
       // The error's name only: a recipe route's log never names a member, a workspace or an Agent.
       console.error(JSON.stringify({
@@ -121,14 +151,14 @@ export function createAgentRecipeRoutes(deps: AgentRecipeRoutesDeps = {}): Hono 
     }
   };
 
-  app.post(AGENT_RECIPE_CONTEXT_PATH, serve(MAX_CONTEXT_BYTES, async (c, env, handoff, body) => {
-    const context = await readAgentRecipeContext(dependencies(env), handoff, body);
+  app.post(AGENT_RECIPE_CONTEXT_PATH, serve(MAX_CONTEXT_BYTES, async (c, env, caller, body) => {
+    const context = await readAgentRecipeContext(dependencies(env), caller, body);
     if (!('error' in context)) return c.json(context);
     return c.json(context, context.error === 'forbidden' ? 403 : 400);
   }));
 
-  app.post(AGENT_RECIPE_CREATE_PATH, serve(MAX_CREATE_BYTES, async (c, env, handoff, body) => {
-    const answer = await createAgentFromRecipeRequest(dependencies(env), handoff, body);
+  app.post(AGENT_RECIPE_CREATE_PATH, serve(MAX_CREATE_BYTES, async (c, env, caller, body) => {
+    const answer = await createAgentFromRecipeRequest(dependencies(env), caller, body);
     if ('error' in answer) return c.json(answer, 403);
     return c.json(answer, 'refused' in answer ? 409 : 200);
   }));

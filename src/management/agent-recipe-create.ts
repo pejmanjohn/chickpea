@@ -3,7 +3,8 @@
  * (docs/design/agent-recipes.md, "Review, then Create"): read the context the
  * review step shows, and create the Agent the member reviewed. Nothing here
  * trusts the request for who is asking: the member comes from the handoff,
- * and their membership, role and Channel are read again on every call.
+ * and their membership, role and Channel are read again on every call, and
+ * the membership and role once more just before Create writes.
  */
 import { randomUUID } from 'node:crypto';
 
@@ -17,7 +18,6 @@ import type { ConfigStore } from '../config/store.ts';
 import type { AgentCreateInput } from '../config/types.ts';
 import type { IdentityStore, OrganizationRole } from '../identity/types.ts';
 import { requireActiveMembership, RoutineAuthorityError } from '../routines/agent-authority.ts';
-import { memberChannelViews } from '../slack/agent-access.ts';
 import { defaultAgentAvatarFileNamed, defaultAgentAvatarSeedFor } from '../slack/agent-presence/default-avatar-pool.ts';
 import type { SlackChannel, SlackTransport } from '../slack/transport/types.ts';
 import type { AgentRecipeHandoff } from './agent-recipe-handoff.ts';
@@ -58,7 +58,18 @@ export interface AgentRecipeDependencies {
   beforeInsert?: () => void | Promise<void>;
 }
 
-/** The member no longer stands in the workspace, or the installation no longer serves Slack. */
+/** Who a recipe route is asked to act for, and the installation the env it was called with is scoped to. */
+export interface AgentRecipeCaller {
+  handoff: AgentRecipeHandoff;
+  /** `installationScopeOf(env)`, read by the route from the env that carried the handoff. */
+  installationId: string | undefined;
+}
+
+/**
+ * The one refusal for a handoff Core will not act on: another installation's
+ * or workspace's, a person who is not an active member, a role that may not
+ * create Agents, or an installation that no longer serves Slack.
+ */
 export const AGENT_RECIPE_FORBIDDEN = { error: 'forbidden' } as const;
 export type AgentRecipeForbidden = typeof AGENT_RECIPE_FORBIDDEN;
 
@@ -107,14 +118,18 @@ interface RecipeMember {
 }
 
 /**
- * The handoff's member, while the installation serves its Slack workspace,
- * their membership is active, and their role may create Agents. The host named
- * a Slack user; everything else is read here.
+ * The handoff's member, while the handoff is for this env's installation and
+ * that installation's workspace, the installation serves Slack, the membership
+ * is active, and the role may create Agents. The host named a Slack user in a
+ * workspace and an installation; everything else is read here.
  */
-async function recipeMember(deps: AgentRecipeDependencies, handoff: AgentRecipeHandoff): Promise<RecipeMember | undefined> {
+async function recipeMember(deps: AgentRecipeDependencies, caller: AgentRecipeCaller): Promise<RecipeMember | undefined> {
+  const { handoff } = caller;
+  // A session of one installation never acts through another's env, whoever its Slack user also is there.
+  if (!caller.installationId || handoff.installationId !== caller.installationId) return undefined;
   const organization = await deps.identity.getOrganization();
   const workspaceId = organization?.slackTeamId;
-  if (!organization || !workspaceId) return undefined;
+  if (!organization || !workspaceId || handoff.slackTeamId !== workspaceId) return undefined;
   const installation = await deps.config.getWorkspaceInstallation(workspaceId);
   if (!installation || installation.health === 'revoked') return undefined;
   const resolution = await deps.identity.resolveSlackIdentity(workspaceId, handoff.slackUserId, organization.id);
@@ -132,44 +147,56 @@ async function recipeMember(deps: AgentRecipeDependencies, handoff: AgentRecipeH
 
 const channelName = (channel: SlackChannel): string => channel.name?.trim() || channel.id;
 
+type MemberChannels = Pick<AgentRecipeContext, 'channels' | 'channelsTruncated'>;
+
+/** No Channel to choose, and the list is not known to be whole: Slack could not be read. */
+const NO_CHANNELS: MemberChannels = { channels: [], channelsTruncated: true };
+
 /**
  * The Channels a member may choose: every public Channel, and a private one
  * that both Chickpea and the member are in. When Slack cannot say which
- * private Channels the member is in, none is offered.
+ * private Channels the member is in, none is offered. The list is marked
+ * truncated when it may lack a Channel the member could choose: the transport
+ * stopped paging Slack's directory at its bound, or Slack did not say which
+ * private Channels the member is in.
  */
-async function memberChannels(slack: RecipeSlack, slackUserId: string): Promise<AgentRecipeContext['channels']> {
+async function memberChannels(slack: RecipeSlack, slackUserId: string): Promise<MemberChannels> {
   const [directory, joined] = await Promise.all([
     slack.listChannels(),
     slack.listMemberChannels(slackUserId).catch(() => undefined),
   ]);
-  return directory.channels
-    .filter((channel) => !channel.archived && !channel.mpim &&
-      (!channel.private || (channel.member && joined?.has(channel.id) === true)))
-    .map((channel) => ({ id: channel.id, name: channelName(channel) }))
-    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return {
+    channels: directory.channels
+      .filter((channel) => !channel.archived && !channel.mpim &&
+        (!channel.private || (channel.member && joined?.has(channel.id) === true)))
+      .map((channel) => ({ id: channel.id, name: channelName(channel) }))
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
+    channelsTruncated: directory.truncated || !joined,
+  };
 }
 
-/** The context the review step shows. Slack being unreachable empties the Channel list; it never fails the read. */
+/** The context the review step shows. Slack being unreachable empties the Channel list and marks it truncated; it never fails the read. */
 export async function readAgentRecipeContext(
   deps: AgentRecipeDependencies,
-  handoff: AgentRecipeHandoff,
+  caller: AgentRecipeCaller,
   body: unknown,
 ): Promise<AgentRecipeContext | AgentRecipeForbidden | { error: 'invalid_request' }> {
-  const member = await recipeMember(deps, handoff);
+  const member = await recipeMember(deps, caller);
   if (!member) return AGENT_RECIPE_FORBIDDEN;
   const parsed = agentRecipeContextRequestSchema.safeParse(body);
   if (!parsed.success) return { error: 'invalid_request' };
   const slack = await deps.slack(member.workspaceId).catch(() => undefined);
-  const [workspaceName, ready, channels, profile] = await Promise.all([
+  const [workspaceName, ready, chooseable, profile] = await Promise.all([
     deps.workspaceName(member.workspaceId),
     deps.ready(member.workspaceId),
-    slack ? memberChannels(slack, member.slackUserId).catch(() => []) : [],
+    slack ? memberChannels(slack, member.slackUserId).catch(() => NO_CHANNELS) : NO_CHANNELS,
     slack?.lookupMember(member.slackUserId).catch(() => undefined),
   ]);
   const timeZone = resolveRecipeTimeZone(profile?.timezone);
   return {
     workspaceName,
-    channels,
+    channels: chooseable.channels,
+    channelsTruncated: chooseable.channelsTruncated,
     ...(timeZone === undefined ? {} : { timeZone }),
     ready,
     services: [...new Set(parsed.data.services)].map((service) => ({
@@ -180,22 +207,23 @@ export async function readAgentRecipeContext(
 }
 
 /**
- * Slack's view of one Channel for the member, and its name. One lookup serves
- * both: compile needs the name, and the view decides whether the member may
- * choose it.
+ * The name of a Channel the member may choose, by Slack's view now: a public
+ * Channel, or a private one both Chickpea and the member are in. Undefined
+ * for every other Channel, whatever the reason.
+ *
+ * Both Slack reads are made for every Channel ID, whatever either answers, so
+ * a Channel the member cannot see costs what a missing one does. Neither
+ * failure is logged: a log line here would say which read failed, and so
+ * whether the ID names a Channel.
  */
-async function chosenChannel(
-  slack: RecipeSlack,
-  channelId: string,
-  slackUserId: string,
-): Promise<{ name: string; shown: boolean } | undefined> {
-  let channel: SlackChannel | undefined;
-  const view = (await memberChannelViews([channelId], slackUserId, {
-    lookupChannel: async (id) => (channel = await slack.lookupChannel(id)),
-    listMemberChannels: (userId) => slack.listMemberChannels(userId),
-  })).get(channelId);
-  if (!channel) return undefined;
-  return { name: channelName(channel), shown: view === 'shown' && !channel.mpim };
+async function chosenChannelName(slack: RecipeSlack, channelId: string, slackUserId: string): Promise<string | undefined> {
+  const [channel, joined] = await Promise.all([
+    slack.lookupChannel(channelId).catch(() => undefined),
+    slack.listMemberChannels(slackUserId).catch(() => undefined),
+  ]);
+  if (!channel || channel.id !== channelId || channel.archived || channel.mpim) return undefined;
+  if (channel.private && !(channel.member && joined?.has(channelId) === true)) return undefined;
+  return channelName(channel);
 }
 
 const refused = (reason: AgentRecipeRefused['refused']): AgentRecipeRefused => ({ refused: reason });
@@ -212,11 +240,11 @@ function newAgentId(handle: string): string {
  */
 export async function createAgentFromRecipeRequest(
   deps: AgentRecipeDependencies,
-  handoff: AgentRecipeHandoff,
+  caller: AgentRecipeCaller,
   body: unknown,
 ): Promise<AgentRecipeCreated | AgentRecipeRefused | AgentRecipeForbidden> {
   // 1. The member, from the handoff alone.
-  const member = await recipeMember(deps, handoff);
+  const member = await recipeMember(deps, caller);
   if (!member) return AGENT_RECIPE_FORBIDDEN;
 
   // 2. The request, and its own expiry.
@@ -241,13 +269,13 @@ export async function createAgentFromRecipeRequest(
   // name is Slack's, read now.
   let channel: { id: string; name: string } | undefined;
   if (payload.channelId !== undefined) {
-    const found = await deps.slack(member.workspaceId)
-      .then((slack) => chosenChannel(slack, payload.channelId!, member.slackUserId))
+    const name = await deps.slack(member.workspaceId)
+      .then((slack) => chosenChannelName(slack, payload.channelId!, member.slackUserId))
       .catch(() => undefined);
     // A Channel this member may not choose is refused here, before the compile
     // that reads its name: the digest check never answers about a name they cannot see.
-    if (!found?.shown) return refused('channel_unavailable');
-    channel = { id: payload.channelId, name: found.name };
+    if (name === undefined) return refused('channel_unavailable');
+    channel = { id: payload.channelId, name };
   }
   const compiled = compileAgentRecipe({
     document: payload.document,
@@ -273,11 +301,19 @@ export async function createAgentFromRecipeRequest(
     return refused('channel_unavailable');
   }
 
-  // 6. A new Agent would resolve a usable model, now. The last check before the write.
+  // 6. A new Agent would resolve a usable model, now.
   if (!await deps.ready(member.workspaceId)) return refused('not_ready');
+
+  // 7. The member again, the last check before the write. Steps 4 to 6 waited
+  // on Slack and on the model provider, and a member suspended, demoted or
+  // rebound in that time, or an installation revoked in it, creates nothing.
+  const current = await recipeMember(deps, caller);
+  if (current?.membershipId !== member.membershipId || current.workspaceId !== member.workspaceId) {
+    return AGENT_RECIPE_FORBIDDEN;
+  }
   await deps.beforeInsert?.();
 
-  // 7. The Agent, its waiting setup and the replay record, in one transaction.
+  // 8. The Agent, its waiting setup and the replay record, in one transaction.
   // No fallback: a store without the method rejects, and nothing is created.
   const input: AgentCreateInput = {
     id: agentId,

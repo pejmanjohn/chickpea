@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 
-import { InstallationContextError, scopeInstallationEnv } from '../src/config/installation-scope.ts';
+import { InstallationContextError, installationScopeOf, scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import { resolveInstallationEnv, type InstallationLookup } from '../src/config/installation-lookup.ts';
 import { resolveModelReadiness, type ModelUnavailable } from '../src/config/model-readiness.ts';
 import { resetPlatformFundingForTests } from '../src/config/platform-funding.ts';
@@ -18,8 +18,11 @@ import {
   type AgentRecipeCreate,
   agentRecipeContextSchema,
   agentRecipeCreatedSchema,
+  agentRecipeFailedSchema,
   agentRecipeForbiddenSchema,
+  type AgentRecipeHandoff,
   agentRecipeHandoffOf,
+  agentRecipeInvalidRequestSchema,
   agentRecipeRefusedSchema,
   withAgentRecipeHandoff,
 } from '../src/management/agent-recipe-host.ts';
@@ -44,7 +47,10 @@ const MEMBER = 'U0MEMBER1';
 const SECOND_MEMBER = 'U0MEMBER2';
 const STRANGER = 'U0STRANGER';
 const MINUTE = 60_000;
-const ENV = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId: 'inst_a' });
+const INSTALLATION = 'inst_a';
+const ENV = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId: INSTALLATION });
+/** A well-formed handoff for the handoff's own tests, which reach no store. */
+const HANDOFF: AgentRecipeHandoff = { slackUserId: MEMBER, slackTeamId: 'T0ACME', installationId: INSTALLATION };
 const NO_DEPLOYMENT_KEYS = {
   CHICKPEA_TENANCY: undefined,
   ANTHROPIC_API_KEY: undefined,
@@ -88,10 +94,16 @@ interface Kit {
   f: ManagementAdapterFixture;
   workspaceId: string;
   members: Record<string, { membershipId: string }>;
-  slack: { channels: SlackChannel[]; joined: Map<string, Set<string>>; down: boolean; timezone: string | undefined };
+  slack: {
+    channels: SlackChannel[]; joined: Map<string, Set<string>>; down: boolean; timezone: string | undefined;
+    truncated: boolean; calls: string[];
+  };
   state: { ready: boolean; workspaceName: string };
   deps: AgentRecipeDependencies;
-  post: (path: string, slackUserId: string | undefined, body: unknown, init?: RequestInit, env?: object) => Promise<Response>;
+  /** The handoff a host builds for this installation's session of one Slack user. */
+  handoff: (slackUserId: string) => AgentRecipeHandoff;
+  /** Posts with the handoff of this installation's session for a Slack user, with a given handoff, or with none. */
+  post: (path: string, as: string | AgentRecipeHandoff | undefined, body: unknown, init?: RequestInit, env?: object) => Promise<Response>;
   /** What the host sends after a review made now: compiled with the context's own names. */
   reviewed: (overrides?: Partial<AgentRecipeCreate> & { channelName?: string }) => AgentRecipeCreate;
   agents: () => Promise<string[]>;
@@ -105,10 +117,17 @@ async function invite(f: ManagementAdapterFixture, slackUserId: string, displayN
   return resolution;
 }
 
-async function kit(t: TestContext, options: { install?: boolean } = {}): Promise<Kit> {
-  const f = await createManagementAdapterFixture('recipe-handoff');
+async function kit(
+  t: TestContext,
+  options: { install?: boolean; suffix?: string; teamId?: string; installationId?: string } = {},
+): Promise<Kit> {
+  const f = await createManagementAdapterFixture(
+    options.suffix ?? 'recipe-handoff', {}, options.teamId ? { teamId: options.teamId } : {},
+  );
   t.after(() => f.close());
   const workspaceId = f.owner.user.slackTeamId;
+  const installationId = options.installationId ?? INSTALLATION;
+  const ownEnv = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId });
   if (options.install !== false) {
     await f.config.materializeChickpeaAgent();
     await f.config.ensureWorkspaceInstallation({ workspaceId, teamId: workspaceId, transportMode: 'direct', runtimeContract: 'chickpea-v1' });
@@ -125,17 +144,24 @@ async function kit(t: TestContext, options: { install?: boolean } = {}): Promise
     joined: new Map([[MEMBER, new Set([JOINED_PRIVATE])], [SECOND_MEMBER, new Set<string>()]]),
     down: false,
     timezone: 'Asia/Calcutta',
+    truncated: false,
+    calls: [],
   };
   const up = () => { if (slack.down) throw new Error('Slack is unreachable'); };
   const transport: RecipeSlack = {
     lookupChannel: async (id) => {
+      slack.calls.push('lookupChannel');
       up();
       const channel = slack.channels.find((candidate) => candidate.id === id);
       if (!channel) throw new Error('channel_not_found');
       return channel;
     },
-    listChannels: async () => { up(); return { channels: slack.channels, truncated: false }; },
-    listMemberChannels: async (userId) => { up(); return slack.joined.get(userId) ?? new Set(); },
+    listChannels: async () => { up(); return { channels: slack.channels, truncated: slack.truncated }; },
+    listMemberChannels: async (userId) => {
+      slack.calls.push('listMemberChannels');
+      up();
+      return slack.joined.get(userId) ?? new Set();
+    },
     lookupMember: async (id) => { up(); 
       return {
         id, deleted: false, bot: false, appUser: false, restricted: false, ultraRestricted: false, stranger: false,
@@ -153,15 +179,16 @@ async function kit(t: TestContext, options: { install?: boolean } = {}): Promise
   };
   const app = createAgentRecipeRoutes({ dependencies: () => deps });
   let requests = 0;
+  const handoff = (slackUserId: string): AgentRecipeHandoff => ({ slackUserId, slackTeamId: workspaceId, installationId });
   return {
-    f, workspaceId, slack, state, deps,
+    f, workspaceId, slack, state, deps, handoff,
     members: { [MEMBER]: { membershipId: member.membership.id }, [SECOND_MEMBER]: { membershipId: second.membership.id } },
-    post: async (path, slackUserId, body, init = {}, env = ENV) => app.request(path, {
+    post: async (path, as, body, init = {}, env = ownEnv) => app.request(path, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: typeof body === 'string' ? body : JSON.stringify(body),
       ...init,
-    }, slackUserId ? withAgentRecipeHandoff(env as PlatformEnv, { slackUserId }) : env),
+    }, as ? withAgentRecipeHandoff(env as PlatformEnv, typeof as === 'string' ? handoff(as) : as) : env),
     reviewed: ({ channelName = 'reports', ...overrides } = {}) => {
       const request = {
         document: reportRecipe(),
@@ -208,21 +235,81 @@ async function forbidden(response: Response) {
 // The handoff.
 
 test('a recipe handoff is attached only to one installation\'s env, once, and well formed', () => {
-  const handed = withAgentRecipeHandoff(ENV, { slackUserId: MEMBER });
-  assert.deepEqual(agentRecipeHandoffOf(handed), { slackUserId: MEMBER });
+  const handed = withAgentRecipeHandoff(ENV, HANDOFF);
+  assert.deepEqual(agentRecipeHandoffOf(handed), HANDOFF);
   assert.equal(agentRecipeHandoffOf(ENV), undefined, 'the input env is never changed');
   assert.ok(Object.isFrozen(handed) && Object.isFrozen(agentRecipeHandoffOf(handed)));
+  // Only the three named fields are carried.
+  assert.deepEqual(
+    agentRecipeHandoffOf(withAgentRecipeHandoff(ENV, { ...HANDOFF, role: 'owner', membershipId: 'mem_1' } as never)),
+    HANDOFF,
+  );
 
   const invalid = (run: () => unknown) => assert.throws(run, InstallationContextError);
-  invalid(() => withAgentRecipeHandoff({}, { slackUserId: MEMBER }));
-  invalid(() => withAgentRecipeHandoff({ CHICKPEA_TENANCY: 'standalone' }, { slackUserId: MEMBER }));
+  invalid(() => withAgentRecipeHandoff({}, HANDOFF));
+  invalid(() => withAgentRecipeHandoff({ CHICKPEA_TENANCY: 'standalone' }, HANDOFF));
   // Installation tenancy, but no installation was found for the request.
-  invalid(() => withAgentRecipeHandoff({ CHICKPEA_TENANCY: 'installation' }, { slackUserId: MEMBER }));
-  invalid(() => withAgentRecipeHandoff(handed, { slackUserId: SECOND_MEMBER }));
+  invalid(() => withAgentRecipeHandoff({ CHICKPEA_TENANCY: 'installation' }, HANDOFF));
+  invalid(() => withAgentRecipeHandoff(handed, { ...HANDOFF, slackUserId: SECOND_MEMBER }));
   for (const slackUserId of ['', 'u0member1', 'U0 MEMBER', 'U0MEMBER1\n', 42, undefined]) {
-    invalid(() => withAgentRecipeHandoff(ENV, { slackUserId } as never));
+    invalid(() => withAgentRecipeHandoff(ENV, { ...HANDOFF, slackUserId } as never));
+  }
+  // The session's workspace and installation are required: a user ID alone is no handoff.
+  invalid(() => withAgentRecipeHandoff(ENV, { slackUserId: MEMBER } as never));
+  for (const slackTeamId of ['', 't0acme', 'T0 ACME', 'T0ACME\n', 42, undefined]) {
+    invalid(() => withAgentRecipeHandoff(ENV, { ...HANDOFF, slackTeamId } as never));
+  }
+  for (const installationId of ['', 'inst a', 'inst~a', '-inst', 'x'.repeat(65), 42, undefined]) {
+    invalid(() => withAgentRecipeHandoff(ENV, { ...HANDOFF, installationId } as never));
   }
   invalid(() => withAgentRecipeHandoff(ENV, undefined as never));
+});
+
+// Finding 1 of the security delta review: the session's workspace and installation are bound.
+
+test('a session of one installation is refused through another installation\'s env, though its Grid user is a member of both', async (t) => {
+  const a = await kit(t, { suffix: 'recipe-grid-a', teamId: 'T0GRIDA', installationId: 'inst_a' });
+  const b = await kit(t, { suffix: 'recipe-grid-b', teamId: 'T0GRIDB', installationId: 'inst_b' });
+  // One Enterprise Grid person, the same Slack user ID in both workspaces, an eligible member of each.
+  const GRID = 'W0GRIDUSER';
+  const inA = await invite(a.f, GRID, 'Grid Person');
+  const inB = await invite(b.f, GRID, 'Grid Person');
+  const envOf = { inst_a: scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId: 'inst_a' }),
+    inst_b: scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId: 'inst_b' }) };
+  // One Core serving both installations: the env's scope picks the stores, as it does in the Worker.
+  const app = createAgentRecipeRoutes({
+    dependencies: (env) => installationScopeOf(env)?.installationId === 'inst_b' ? b.deps : a.deps,
+  });
+  const call = (path: string, handoff: AgentRecipeHandoff, env: keyof typeof envOf, body: unknown) => app.request(path, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }, withAgentRecipeHandoff(envOf[env] as PlatformEnv, handoff));
+
+  const pairings: Array<[string, AgentRecipeHandoff]> = [
+    ['workspace A\'s session', a.handoff(GRID)],
+    ['A\'s session relabelled with B\'s installation', { ...a.handoff(GRID), installationId: 'inst_b' }],
+    ['A\'s session relabelled with B\'s workspace', { ...a.handoff(GRID), slackTeamId: b.workspaceId }],
+  ];
+  for (const [label, handoff] of pairings) {
+    const context = await call(AGENT_RECIPE_CONTEXT_PATH, handoff, 'inst_b', { services: [] });
+    const create = await call(AGENT_RECIPE_CREATE_PATH, handoff, 'inst_b', b.reviewed());
+    for (const response of [context, create]) {
+      assert.equal(response.status, 403, label);
+      // The one answer a non-member gets: nothing says the person is a member of B.
+      assert.deepEqual(await response.json(), { error: 'forbidden' }, label);
+    }
+  }
+  assert.deepEqual(await b.agents(), [], 'nothing was created in B');
+  assert.deepEqual(await a.agents(), []);
+
+  // The refusal is the pairing's, not the person's: each session works through its own installation's env.
+  const madeInB = await created(await call(AGENT_RECIPE_CREATE_PATH, b.handoff(GRID), 'inst_b', b.reviewed()));
+  assert.equal((await b.f.config.getAgent(madeInB.agentId)).creatorMembershipId, inB.membership.id);
+  const madeInA = await created(await call(AGENT_RECIPE_CREATE_PATH, a.handoff(GRID), 'inst_a', a.reviewed()));
+  assert.equal((await a.f.config.getAgent(madeInA.agentId)).creatorMembershipId, inA.membership.id);
+  assert.equal((await call(AGENT_RECIPE_CONTEXT_PATH, b.handoff(GRID), 'inst_b', { services: [] })).status, 200);
+  // And the reverse pairing is refused the same way.
+  await forbidden(await call(AGENT_RECIPE_CREATE_PATH, b.handoff(GRID), 'inst_a', a.reviewed()));
+  await forbidden(await call(AGENT_RECIPE_CONTEXT_PATH, b.handoff(GRID), 'inst_a', { services: [] }));
 });
 
 test('nothing but the handoff reaches a recipe route: a forged one finds no route', async (t) => {
@@ -234,9 +321,9 @@ test('nothing but the handoff reaches a recipe route: a forged one finds no rout
     ['headers that name the member', {
       headers: { 'content-type': 'application/json', 'x-slack-user-id': MEMBER, 'x-chickpea-agent-recipe-handoff': MEMBER, authorization: `Bearer ${MEMBER}` },
     }, ENV],
-    ['deployment variables that name the member', {}, { ...ENV, slackUserId: MEMBER, 'chickpea.agent-recipe-handoff': { slackUserId: MEMBER } }],
-    ['a symbol with the handoff\'s description', {}, { ...ENV, [Symbol('chickpea.agent-recipe-handoff')]: { slackUserId: MEMBER } }],
-    ['the registered symbol of that name', {}, { ...ENV, [Symbol.for('chickpea.agent-recipe-handoff')]: { slackUserId: MEMBER } }],
+    ['deployment variables that name the member', {}, { ...ENV, ...HANDOFF, 'chickpea.agent-recipe-handoff': HANDOFF }],
+    ['a symbol with the handoff\'s description', {}, { ...ENV, [Symbol('chickpea.agent-recipe-handoff')]: HANDOFF }],
+    ['the registered symbol of that name', {}, { ...ENV, [Symbol.for('chickpea.agent-recipe-handoff')]: HANDOFF }],
   ];
   for (const [label, init, env] of forgeries) {
     for (const path of [AGENT_RECIPE_CONTEXT_PATH, AGENT_RECIPE_CREATE_PATH]) {
@@ -272,6 +359,7 @@ test('the context names the workspace, the Channels this member may choose, thei
     workspaceName: 'Acme Robotics',
     // Public Channels, and the private one both Chickpea and the member are in. Never the archived one.
     channels: [{ id: JOINED_PRIVATE, name: 'finance' }, { id: PUBLIC, name: 'reports' }],
+    channelsTruncated: false,
     timeZone: resolveRecipeTimeZone('Asia/Calcutta'),
     ready: true,
     services: [{ service: 'linear', available: true }, { service: 'not-a-service', available: false }],
@@ -281,20 +369,49 @@ test('the context names the workspace, the Channels this member may choose, thei
   k.state.ready = false;
   k.slack.timezone = 'Not/AZone';
   const other = agentRecipeContextSchema.parse(await (await k.post(AGENT_RECIPE_CONTEXT_PATH, SECOND_MEMBER, { services: [] })).json());
-  assert.deepEqual(other, { workspaceName: 'Acme Robotics', channels: [{ id: PUBLIC, name: 'reports' }], ready: false, services: [] });
+  assert.deepEqual(other, {
+    workspaceName: 'Acme Robotics', channels: [{ id: PUBLIC, name: 'reports' }], channelsTruncated: false, ready: false, services: [],
+  });
 });
 
 test('the context is still read when Slack is unreachable, with no Channel to choose', async (t) => {
   const k = await kit(t);
   k.slack.down = true;
   const context = agentRecipeContextSchema.parse(await (await k.post(AGENT_RECIPE_CONTEXT_PATH, MEMBER, { services: [] })).json());
-  assert.deepEqual(context, { workspaceName: 'Acme Robotics', channels: [], ready: true, services: [] });
-  // Slack cannot say which private Channels the member is in: none is offered.
+  // No Channel, and the answer says the list is not whole, so the page never reads it as "no Channels".
+  assert.deepEqual(context, { workspaceName: 'Acme Robotics', channels: [], channelsTruncated: true, ready: true, services: [] });
+  // Slack cannot say which private Channels the member is in: none is offered, and the answer says so.
   k.slack.down = false;
   const slack = await kitTransport(k);
   k.deps.slack = async () => ({ ...slack, listMemberChannels: async () => { throw new Error('ratelimited'); } });
   const partial = agentRecipeContextSchema.parse(await (await k.post(AGENT_RECIPE_CONTEXT_PATH, MEMBER, { services: [] })).json());
   assert.deepEqual(partial.channels, [{ id: PUBLIC, name: 'reports' }]);
+  assert.equal(partial.channelsTruncated, true);
+});
+
+test('a Channel directory cut at Core\'s bound is marked truncated, never returned as if whole', async (t) => {
+  const k = await kit(t);
+  const read = async () =>
+    agentRecipeContextSchema.parse(await (await k.post(AGENT_RECIPE_CONTEXT_PATH, MEMBER, { services: [] })).json());
+  assert.equal((await read()).channelsTruncated, false);
+  // Slack holds more Channels than the transport pages through.
+  k.slack.truncated = true;
+  const cut = await read();
+  assert.equal(cut.channelsTruncated, true);
+  assert.deepEqual(cut.channels, [{ id: JOINED_PRIVATE, name: 'finance' }, { id: PUBLIC, name: 'reports' }]);
+  // The flag is part of the host's schema: an answer without it does not parse.
+  const { channelsTruncated: _flag, ...without } = cut;
+  assert.equal(agentRecipeContextSchema.safeParse(without).success, false);
+  // A Channel past the cut is still one Create accepts: Create looks the chosen Channel up on its own.
+  k.slack.channels.push({ id: 'C0PASTCUT', name: 'past-cut', private: false, member: false, archived: false });
+  const listed = k.deps.slack;
+  k.deps.slack = async (workspaceId) => {
+    const slack = await listed(workspaceId);
+    return { ...slack, listChannels: async () => ({ channels: k.slack.channels.slice(0, 4), truncated: true }) };
+  };
+  assert.ok(!(await read()).channels.some(({ id }) => id === 'C0PASTCUT'));
+  const answer = await created(await k.post(AGENT_RECIPE_CREATE_PATH, MEMBER, k.reviewed({ channelId: 'C0PASTCUT', channelName: 'past-cut' })));
+  assert.equal(answer.created, true);
 });
 
 async function kitTransport(k: Kit): Promise<RecipeSlack> {
@@ -304,7 +421,9 @@ async function kitTransport(k: Kit): Promise<RecipeSlack> {
 test('the context refuses a malformed request and a person who is not a member', async (t) => {
   const k = await kit(t);
   for (const body of [{}, { services: 'linear' }, { services: [], extra: true }, 'not json']) {
-    assert.equal((await k.post(AGENT_RECIPE_CONTEXT_PATH, MEMBER, body)).status, 400);
+    const response = await k.post(AGENT_RECIPE_CONTEXT_PATH, MEMBER, body);
+    assert.equal(response.status, 400);
+    agentRecipeInvalidRequestSchema.parse(await response.json());
   }
   await forbidden(await k.post(AGENT_RECIPE_CONTEXT_PATH, STRANGER, { services: [] }));
 });
@@ -548,15 +667,181 @@ test('readiness lost after the review refuses Create and writes nothing', async 
   assert.equal((await created(await k.post(AGENT_RECIPE_CREATE_PATH, MEMBER, request))).created, true);
 });
 
-test('readiness is the last check before the write', async (t) => {
+test('readiness is checked after the Channel, and only the member\'s second check follows it', async (t) => {
   const k = await kit(t);
   const order: string[] = [];
   const slack = await kitTransport(k);
   k.deps.slack = async () => ({ ...slack, lookupChannel: async (id) => { order.push('channel'); return slack.lookupChannel(id); } });
   k.deps.ready = async () => { order.push('ready'); return true; };
   k.deps.beforeInsert = () => { order.push('insert'); };
+  const identity = k.deps.identity;
+  k.deps.identity = new Proxy(identity, {
+    get: (target, property) => {
+      const value = Reflect.get(target, property, target) as unknown;
+      if (property !== 'getOrganization' || typeof value !== 'function') return typeof value === 'function' ? value.bind(target) : value;
+      return async () => { if (order.at(-1) !== 'member') order.push('member'); return identity.getOrganization(); };
+    },
+  });
   await created(await k.post(AGENT_RECIPE_CREATE_PATH, MEMBER, k.reviewed()));
-  assert.deepEqual(order, ['channel', 'ready', 'insert']);
+  assert.deepEqual(order, ['member', 'channel', 'ready', 'member', 'insert']);
+});
+
+// Finding 2 of the security delta review: authority is read again just before the write.
+
+test('a member or installation revoked while Create waits on Slack or the model creates nothing', async (t) => {
+  const suspend = (k: Kit, correlationId: string) => k.f.identity.updateMembershipAuthority({
+    membershipId: k.members[MEMBER]!.membershipId,
+    status: 'suspended',
+    actorMembershipId: k.f.owner.membership.id,
+    authenticationSurface: 'better_auth',
+    correlationId,
+    reasonCode: correlationId,
+  });
+  const during: Array<[string, (k: Kit, act: () => Promise<unknown>) => Promise<void>, (k: Kit) => Promise<unknown>]> = [
+    ['the member is suspended during the model check', async (k, act) => {
+      k.deps.ready = async () => { await act(); return true; };
+    }, (k) => suspend(k, 'recipe_suspend_model')],
+    ['the member is suspended during the Slack lookup', async (k, act) => {
+      const slack = await kitTransport(k);
+      k.deps.slack = async () => ({ ...slack, lookupChannel: async (id) => { await act(); return slack.lookupChannel(id); } });
+    }, (k) => suspend(k, 'recipe_suspend_slack')],
+    ['the installation is revoked during the model check', async (k, act) => {
+      k.deps.ready = async () => { await act(); return true; };
+    }, (k) => k.f.config.updateWorkspaceInstallation(k.workspaceId, { health: 'revoked' })],
+  ];
+  for (const [label, arrange, revoke] of during) {
+    const k = await kit(t, { suffix: `recipe-stale-${during.findIndex(([name]) => name === label)}` });
+    let acted = 0;
+    let inserted = false;
+    await arrange(k, async () => { acted += 1; await revoke(k); });
+    k.deps.beforeInsert = () => { inserted = true; };
+    const request = k.reviewed();
+    await forbidden(await k.post(AGENT_RECIPE_CREATE_PATH, MEMBER, request));
+    assert.equal(acted, 1, `${label}: the revocation happened after the first check passed`);
+    assert.equal(inserted, false, `${label}: the store transaction was never reached`);
+    assert.deepEqual(await k.agents(), [], label);
+    assert.equal(
+      await k.f.config.getAgentRecipeCreate({ workspaceId: k.workspaceId, membershipId: k.members[MEMBER]!.membershipId, requestId: request.requestId }),
+      null, `${label}: no replay record`,
+    );
+  }
+});
+
+test('a handoff whose Slack user no longer resolves to the first check\'s membership is refused at the write', async (t) => {
+  const k = await kit(t);
+  // While Create waits on the model, the handoff's Slack user comes to resolve to another membership.
+  const identity = k.deps.identity;
+  let swapped = false;
+  k.deps.ready = async () => { swapped = true; return true; };
+  k.deps.identity = new Proxy(identity, {
+    get: (target, property) => {
+      const value = Reflect.get(target, property, target) as unknown;
+      if (typeof value !== 'function') return value;
+      if (property !== 'resolveSlackIdentity') return value.bind(target);
+      return async (teamId: string, slackUserId: string, organizationId?: string) =>
+        identity.resolveSlackIdentity(teamId, swapped ? SECOND_MEMBER : slackUserId, organizationId);
+    },
+  });
+  await forbidden(await k.post(AGENT_RECIPE_CREATE_PATH, MEMBER, k.reviewed()));
+  assert.equal(swapped, true);
+  assert.deepEqual(await k.agents(), []);
+});
+
+// Finding 3 of the security delta review: a Channel the member cannot see is indistinguishable from a missing one.
+
+test('every Channel refusal makes the same Slack reads, logs nothing, and answers alike', async (t) => {
+  const k = await kit(t);
+  const logged: unknown[][] = [];
+  for (const method of ['log', 'info', 'warn', 'error'] as const) {
+    t.mock.method(console, method, (...args: unknown[]) => { logged.push(args); });
+  }
+  const reads = async (request: AgentRecipeCreate) => {
+    k.slack.calls.length = 0;
+    const response = await k.post(AGENT_RECIPE_CREATE_PATH, MEMBER, request);
+    return { status: response.status, body: await response.json() as unknown, calls: [...k.slack.calls].sort() };
+  };
+  const hidden = await reads(k.reviewed({ channelId: OTHER_PRIVATE, channelName: 'board' }));
+  const missing = await reads(k.reviewed({ channelId: 'C0MISSING', channelName: 'board' }));
+  const archived = await reads(k.reviewed({ channelId: ARCHIVED, channelName: 'old' }));
+  for (const answer of [hidden, missing, archived]) {
+    assert.deepEqual(answer, { status: 409, body: { refused: 'channel_unavailable' }, calls: ['listMemberChannels', 'lookupChannel'] });
+  }
+  // Slack failing either read, or both, is the same answer again.
+  const slack = await kitTransport(k);
+  for (const failing of [['lookupChannel'], ['listMemberChannels'], ['lookupChannel', 'listMemberChannels']] as const) {
+    const fail = (name: 'lookupChannel' | 'listMemberChannels') => (failing as readonly string[]).includes(name);
+    k.deps.slack = async () => ({
+      ...slack,
+      lookupChannel: async (id) => { const channel = await slack.lookupChannel(id); if (fail('lookupChannel')) throw new Error('ratelimited'); return channel; },
+      listMemberChannels: async (id) => { const joined = await slack.listMemberChannels(id); if (fail('listMemberChannels')) throw new Error('ratelimited'); return joined; },
+    });
+    assert.deepEqual(
+      await reads(k.reviewed({ channelId: JOINED_PRIVATE, channelName: 'finance' })),
+      { status: 409, body: { refused: 'channel_unavailable' }, calls: ['listMemberChannels', 'lookupChannel'] },
+      failing.join('+'),
+    );
+  }
+  k.deps.slack = async () => slack;
+  // A Channel the member may choose makes the same two reads, so the reads say nothing either.
+  assert.deepEqual((await reads(k.reviewed())).calls, ['listMemberChannels', 'lookupChannel']);
+  assert.deepEqual(logged, [], 'no log line tells one refusal from another');
+  assert.equal((await k.agents()).length, 1);
+});
+
+// Finding 4 of the security delta review: the body is capped as it streams.
+
+test('a body with no Content-Length is cut off at the cap, before it is buffered or parsed', async (t) => {
+  const k = await kit(t);
+  const app = createAgentRecipeRoutes({ dependencies: () => k.deps });
+  const chunk = new TextEncoder().encode('x'.repeat(64 * 1024));
+  const stream = (limit: number) => {
+    const state = { pulled: 0, cancelled: false };
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (state.pulled === 0) controller.enqueue(new TextEncoder().encode('{"document":"'));
+        else if (state.pulled < limit) controller.enqueue(chunk);
+        else { controller.enqueue(new TextEncoder().encode('"}')); controller.close(); }
+        state.pulled += 1;
+      },
+      cancel() { state.cancelled = true; },
+    }, { highWaterMark: 0 });
+    return { state, body };
+  };
+  const send = (path: string, body: ReadableStream<Uint8Array>) => {
+    const request = new Request(`http://core.invalid${path}`, { method: 'POST', body, duplex: 'half' } as RequestInit);
+    assert.equal(request.headers.get('content-length'), null);
+    return app.request(request, undefined, withAgentRecipeHandoff(ENV as PlatformEnv, k.handoff(MEMBER)));
+  };
+  // 64 MiB on offer. The create route stops within a chunk of its cap and the context route within one of its own.
+  const create = stream(1024);
+  assert.equal(await refusal(await send(AGENT_RECIPE_CREATE_PATH, create.body)), 'invalid');
+  assert.equal(create.state.cancelled, true, 'the stream was cancelled');
+  assert.ok(create.state.pulled * chunk.byteLength < 1024 * 1024, `read ${create.state.pulled} chunks`);
+  const context = stream(1024);
+  const answer = await send(AGENT_RECIPE_CONTEXT_PATH, context.body);
+  assert.equal(answer.status, 400);
+  assert.equal(context.state.cancelled, true);
+  assert.ok(context.state.pulled <= 3, `read ${context.state.pulled} chunks`);
+
+  // A streamed body within the cap is read whole, with no Content-Length either.
+  const small = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const bytes = new TextEncoder().encode(JSON.stringify(k.reviewed()));
+      controller.enqueue(bytes.slice(0, 100));
+      controller.enqueue(bytes.slice(100));
+      controller.close();
+    },
+  });
+  assert.equal((await created(await send(AGENT_RECIPE_CREATE_PATH, small))).created, true);
+  // A Content-Length that understates the body does not raise the cap, and bytes that are not UTF-8 are not parsed.
+  const understated = await k.post(AGENT_RECIPE_CONTEXT_PATH, MEMBER, `{"services":[],"pad":"${'x'.repeat(8 * 1024)}"}`, {
+    headers: { 'content-type': 'application/json', 'content-length': '10' },
+  });
+  assert.equal(understated.status, 400);
+  const notText = await send(AGENT_RECIPE_CONTEXT_PATH, new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new Uint8Array([0x7b, 0xff, 0xfe, 0x7d])); controller.close(); },
+  }));
+  assert.equal(notText.status, 400);
 });
 
 test('a person who is not an active member creates nothing', async (t) => {
@@ -609,7 +894,7 @@ test('a disabled installation serves no recipe call', async (t) => {
       status,
     );
   }
-  assert.throws(() => withAgentRecipeHandoff({ CHICKPEA_TENANCY: 'installation' }, { slackUserId: MEMBER }), InstallationContextError);
+  assert.throws(() => withAgentRecipeHandoff({ CHICKPEA_TENANCY: 'installation' }, HANDOFF), InstallationContextError);
 
   // Core's own record: the workspace's Slack connection was revoked after the host's check.
   const k = await kit(t);
@@ -637,7 +922,7 @@ test('Create has no fallback: a store without the recipe method fails the call a
   };
   const response = await k.post(AGENT_RECIPE_CREATE_PATH, MEMBER, k.reviewed());
   assert.equal(response.status, 500);
-  assert.deepEqual(await response.json(), { error: 'internal_error' });
+  assert.deepEqual(agentRecipeFailedSchema.parse(await response.json()), { error: 'internal_error' });
   assert.deepEqual(await k.agents(), []);
 });
 

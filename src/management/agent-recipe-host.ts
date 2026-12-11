@@ -6,9 +6,11 @@
  * Core's routes parse and answer with the same ones.
  *
  * Both calls are a POST with a JSON body, on an env that carries the handoff.
- * Each answers 404 without one, and 403 with `agentRecipeForbiddenSchema`
- * when the member no longer stands in the workspace. The context call answers
- * 200. Create answers 200 with `agentRecipeCreatedSchema`, or 409 with
+ * Each answers 404 without one, 403 with `agentRecipeForbiddenSchema` for a
+ * handoff Core will not act on, and 500 with `agentRecipeFailedSchema` when
+ * the call itself failed. The context call answers 200 with
+ * `agentRecipeContextSchema`, or 400 with `agentRecipeInvalidRequestSchema`.
+ * Create answers 200 with `agentRecipeCreatedSchema`, or 409 with
  * `agentRecipeRefusedSchema`.
  */
 import { z } from 'zod';
@@ -41,6 +43,13 @@ export const agentRecipeContextSchema = z.strictObject({
   workspaceName: z.string(),
   /** The Channels this member may choose, by Slack's own view of them now. */
   channels: z.array(z.strictObject({ id: zChannelId, name: z.string() })),
+  /**
+   * `channels` may lack a Channel this member could choose: Slack's directory
+   * is longer than Core reads, Slack did not say which private Channels the
+   * member is in, or Slack could not be read at all. Create checks the chosen
+   * Channel on its own, so one missing here is not thereby refused.
+   */
+  channelsTruncated: z.boolean(),
   /** The member's Slack profile zone by its resolved name, when Slack gave one the runtime knows. */
   timeZone: z.string().exactOptional(),
   /** A new Agent could answer now. Advice for the page: Create decides again. */
@@ -82,8 +91,20 @@ export const AGENT_RECIPE_REFUSALS = [
 
 export const agentRecipeRefusedSchema = z.strictObject({ refused: z.enum(AGENT_RECIPE_REFUSALS) });
 
-/** The member is not an active member of this installation's workspace, or the installation no longer serves Slack. */
+/**
+ * Core will not act on this handoff. One answer for every cause: the handoff
+ * names another installation or another workspace than the env's, the person
+ * is not an active member there, their role may not create Agents, or the
+ * installation no longer serves Slack. Create answers it too when any of
+ * those changed between its first check and its write.
+ */
 export const agentRecipeForbiddenSchema = z.strictObject({ error: z.literal('forbidden') });
+
+/** The context call's body is too large, is not JSON, or is not `agentRecipeContextRequestSchema`. */
+export const agentRecipeInvalidRequestSchema = z.strictObject({ error: z.literal('invalid_request') });
+
+/** The call failed inside Core. Nothing was created. */
+export const agentRecipeFailedSchema = z.strictObject({ error: z.literal('internal_error') });
 
 export type AgentRecipeContextRequest = z.infer<typeof agentRecipeContextRequestSchema>;
 export type AgentRecipeContext = z.infer<typeof agentRecipeContextSchema>;

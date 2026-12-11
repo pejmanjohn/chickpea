@@ -25,6 +25,6 @@ test('the app serves the recipe routes to a host handoff and to nothing else', a
     }
     assert.equal((await call(path, ENV, { method: 'GET', body: null })).status, 404, path);
     // With the handoff the route exists. This env has no installation behind it, so the call fails past the gate.
-    assert.notEqual((await call(path, withAgentRecipeHandoff(ENV, { slackUserId: 'U0MEMBER1' }))).status, 404, path);
+    assert.notEqual((await call(path, withAgentRecipeHandoff(ENV, { slackUserId: 'U0MEMBER1', slackTeamId: 'T0ACME', installationId: 'inst_a' }))).status, 404, path);
   }
 });

@@ -679,9 +679,26 @@ authenticator requires the cookie it was routed with
 Core adds a host handoff of the same kind that an Agent's own Slack app
 already uses (`withAgentSlackAppHandoff` in `src/slack/agent-apps/host.ts`).
 The host has already verified the session and found the installation. It then
-attaches the member's Slack user ID to the request's environment under a
-symbol that only Core's module holds. No header, body, or deployment variable
-can forge it.
+attaches the handoff to the request's environment under a symbol that only
+Core's module holds. No header, body, or deployment variable can forge it.
+
+```ts
+type AgentRecipeHandoff = {
+  slackUserId: string;      // the session's Slack user
+  slackTeamId: string;      // the Slack workspace the session signed in to
+  installationId: string;   // the installation the session and receipt belong to
+};
+```
+
+The host takes all three values from the verified session and the review
+receipt. It never takes them from the environment it is about to call. A
+Slack user ID alone does not name a workspace: one person in an Enterprise
+Grid has the same ID in every workspace of the Grid, and can be a member of
+two installations. Core therefore refuses a handoff unless `installationId`
+is the installation the environment is scoped to, and `slackTeamId` is that
+installation's workspace. A session of one installation that reaches another
+installation's environment is refused, even when its Slack user is a member
+of both.
 
 Core serves two recipe routes that accept only the handoff. They are outside
 the paths a browser can reach, so a member cannot call them. Core exports the
@@ -689,9 +706,13 @@ request and response schemas, and the host builds and reads the calls with
 them.
 
 ```ts
+type AgentRecipeContextRequest = {
+  services: string[];                         // the services the recipe names
+};
 type AgentRecipeContext = {
   workspaceName: string;
   channels: { id: string; name: string }[];   // ones this member may choose
+  channelsTruncated: boolean;                 // the list may lack some
   timeZone?: string;
   ready: boolean;                             // a new Agent could answer now
   services: { service: string; available: boolean }[];
@@ -710,9 +731,37 @@ type AgentRecipeRefused = { refused: 'not_ready' | 'request_conflict'
   | 'expired' | 'invalid' | 'channel_unavailable' | 'digest_mismatch' };
 ```
 
+Both calls are a `POST` with a JSON body. Core counts the body's bytes as
+they arrive and stops reading at a fixed cap, whether or not the request
+declares a length.
+
+| Status | Body | When |
+| --- | --- | --- |
+| 404 | none | The environment carries no handoff. Both routes |
+| 403 | `{ error: 'forbidden' }` | Core will not act on the handoff. Both routes |
+| 200 | `AgentRecipeContext` | The context call |
+| 400 | `{ error: 'invalid_request' }` | The context call's body is not an `AgentRecipeContextRequest` |
+| 200 | `AgentRecipeCreated` | Create made the Agent, or had already made it |
+| 409 | `AgentRecipeRefused` | Create refused, and wrote nothing |
+| 500 | `{ error: 'internal_error' }` | The call failed inside Core. Both routes |
+
+The 403 is one answer for every cause, and it never says which. The causes
+are a handoff for another installation or another workspace, a person who is
+not an active member, a role that may not create Agents, and an installation
+whose Slack connection is revoked or missing.
+
+The context call reads Slack's Channel directory up to the bound that Core's
+Slack transport already has. `channelsTruncated` is true when the list may
+lack a Channel that the member could choose. That happens when the directory
+is longer than the bound, when Slack does not say which private Channels the
+member is in, and when Slack cannot be read. Create looks up the chosen
+Channel on its own, so a Channel missing from a truncated list can still be
+chosen by its ID.
+
 On a create call Core does the following, in this order.
 
-1. It resolves the member from the handoff and checks that the membership is
+1. It checks the handoff against the environment and the installation's
+   workspace, resolves the member from it, and checks that the membership is
    active. It then acts with that member's permissions, as `create_agent`
    does.
 2. It parses the request. It refuses with `expired` when `expiresAt` has
@@ -721,14 +770,37 @@ On a create call Core does the following, in this order.
    `requestId`. When one exists with the same payload digest, it returns the
    recorded Agent with `created: false` and checks nothing further. When one
    exists with another digest, it refuses with `request_conflict`.
-4. It validates the document and the answers again and compiles them. It
-   refuses with `digest_mismatch` when its compiled digest differs from
-   `compiledDigest`.
-5. It checks that the member may choose the Channel, at that moment.
+4. It reads the chosen Channel from Slack and refuses with
+   `channel_unavailable` unless the member may choose it at that moment. This
+   check comes before the compile, because the compile substitutes the
+   Channel's name and the digest check must never confirm a guess at the name
+   of a Channel the member cannot see. It then validates the document and the
+   answers again and compiles them. It refuses with `digest_mismatch` when
+   its compiled digest differs from `compiledDigest`.
+5. It refuses with `channel_unavailable` when Chickpea's own record of the
+   Channel says it is archived.
 6. It checks that a new Agent would resolve a usable model, at that moment.
    See [New workspaces](#new-workspaces). It refuses with `not_ready`.
-7. It creates the Agent, its waiting setup, and the replay record in one
+7. It repeats every check of step 1 and refuses with the 403 unless they pass
+   and resolve the same membership. Steps 4 to 6 wait on Slack and on the
+   model provider. A member who is suspended or demoted in that time creates
+   nothing, and neither does an installation whose Slack connection is
+   revoked in that time.
+8. It creates the Agent, its waiting setup, and the replay record in one
    transaction.
+
+The membership is therefore checked at admission and again as the last check
+before the write. No lock joins step 7 to step 8. A revocation that lands
+between them, during one read of the store and no outside call, does not stop
+that Create. The Agent it makes is private to its creator.
+
+For the Channel in step 4, Core makes the same two Slack reads for every
+Channel ID: the Channel itself, and the Channels the member is in. It makes
+both whatever either one answers. A private Channel the member is not in, a
+Channel ID that does not exist, an archived Channel, and a failed Slack read
+all get the same `channel_unavailable`, after the same reads. Core writes no
+log line for any of them. The only log a recipe route writes is the error
+class of a failed call.
 
 The route always creates a new Agent. It never updates or replaces one, and it
 picks a free handle when the recipe's handle is taken. The Agent is created
@@ -821,11 +893,13 @@ digest. So the page's `ready` is advice, and Create decides.
   then checks that model with `resolveModelReadiness` in
   `src/config/model-readiness.ts`. That is the resolution a turn uses and the
   check `check_agent` makes.
-- The create call runs it as its last check, immediately before the store
-  transaction. When it fails, Core refuses with `not_ready` and writes
-  nothing. The host shows the setup line again.
+- The create call runs it after every other check of the request. Only the
+  second membership check follows it, and then the store transaction. When it
+  fails, Core refuses with `not_ready` and writes nothing. The host shows the
+  setup line again.
 - The check reads provider state outside the config store, so it cannot be
-  part of the insert's transaction. The gap is the one call between them.
+  part of the insert's transaction. The gap is the membership check between
+  them.
   That is accepted. An Agent that loses its model a moment after Create is in
   the state any Agent reaches when a provider is removed, and Admin already
   shows how to repair it.
