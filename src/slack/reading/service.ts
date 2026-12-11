@@ -7,7 +7,10 @@ import { lookupSlackDisplayNames } from '../context-names.ts';
 import { readSlackIdentityProfile } from '../identity-profile.ts';
 import { boundedDisplayName, type SlackFileSummary } from '../message-text.ts';
 import { retainedContextMessage, seedSlackThreadRecord } from '../public-context.ts';
-import { emitSlackRead, isSlackRateLimitError, slackRetryAfterMs, type SlackReadGate } from '../read-budget.ts';
+import {
+  emitSlackRead, isSlackRateLimitError, slackRetryAfterMs, UNGATED_SLACK_READS, type SlackReadGate,
+} from '../read-budget.ts';
+import { isWebConversationId } from '../web-conversation-id.ts';
 import { slackPlatformErrorCode } from '../errors.ts';
 import {
   atOrBeforeSlackWatermark,
@@ -96,6 +99,11 @@ export class SlackReadingService {
 
   constructor(private readonly options: SlackReadingServiceOptions) {}
 
+  /** The conversation the turn runs in. */
+  get currentChannelId(): string {
+    return this.options.authority.current.channelId;
+  }
+
   async readThread(input: { target: SlackReadTarget; cursor?: string; limit?: number; signal?: AbortSignal }): Promise<JsonResult> {
     const { target } = input;
     if (!target.ts) throw new SlackReadError('invalid_target', 'A thread needs a message link or a message timestamp; for a whole channel use read_slack_channel.');
@@ -109,7 +117,7 @@ export class SlackReadingService {
     const anchorTs = target.threadTs ?? target.ts;
     const slackCursor = decodeCursor(input.cursor, 'thread', target.channelId, anchorTs);
     const current = this.options.authority.current;
-    const limit = this.pageLimit(input.limit);
+    const limit = this.pageLimit(input.limit, target.channelId);
 
     let response;
     try {
@@ -118,7 +126,7 @@ export class SlackReadingService {
         ts: anchorTs,
         limit,
         ...(slackCursor ? { cursor: slackCursor } : {}),
-      }), input.signal);
+      }), input.signal, target.channelId);
     } catch (error) {
       if (error instanceof SlackReadError && error.code === 'rate_limited' && conversation.current) {
         const recorded = await this.currentThreadRecord(target);
@@ -134,7 +142,7 @@ export class SlackReadingService {
     const replyCount = raw.find((row) => row.ts === rootTs)?.reply_count;
     const nextCursor = response.response_metadata?.next_cursor?.trim();
     emitSlackRead({
-      source: 'tool', method: 'conversations.replies', gated: this.options.gate.gated, outcome: 'ok',
+      source: 'tool', method: 'conversations.replies', gated: this.gateFor(target.channelId).gated, outcome: 'ok',
       limit, rows: page, rootTs, hasCursor: Boolean(nextCursor),
     });
     let messages = toContextMessages(raw, this.options.self);
@@ -177,7 +185,7 @@ export class SlackReadingService {
       const readThrough = conversation.kind === 'dm' ? await this.readThrough() : this.options.authority.current.messageTs;
       if (latest === undefined || !atOrBeforeSlackWatermark(latest, readThrough)) latest = readThrough;
     }
-    const limit = this.pageLimit(input.limit);
+    const limit = this.pageLimit(input.limit, target.channelId);
     const response = await this.slackRead('conversations.history', () => this.options.client.conversations.history({
       channel: target.channelId,
       limit,
@@ -185,11 +193,11 @@ export class SlackReadingService {
       ...(oldest ? { oldest } : {}),
       ...(latest ? { latest } : {}),
       ...(slackCursor ? { cursor: slackCursor } : {}),
-    }), input.signal);
+    }), input.signal, target.channelId);
     const page = (response.messages ?? []) as unknown as SlackWebApiMessage[];
     const nextCursor = response.response_metadata?.next_cursor?.trim();
     emitSlackRead({
-      source: 'tool', method: 'conversations.history', gated: this.options.gate.gated, outcome: 'ok',
+      source: 'tool', method: 'conversations.history', gated: this.gateFor(target.channelId).gated, outcome: 'ok',
       limit, rows: page, hasCursor: Boolean(nextCursor),
     });
     // The model reads chronologically, whatever order Slack returned.
@@ -253,13 +261,15 @@ export class SlackReadingService {
     method: 'conversations.history' | 'conversations.replies',
     call: () => Promise<T>,
     signal: AbortSignal | undefined,
+    channelId: string,
   ): Promise<T> {
     if (this.reads >= MAX_SLACK_READS_PER_REQUEST) throw new SlackReadError('read_limit');
     // An abandoned call spends neither this request's cap nor the shared budget.
     signal?.throwIfAborted();
-    const decision = await this.options.gate.reserve(method);
+    const gate = this.gateFor(channelId);
+    const decision = await gate.reserve(method);
     if (!decision.ok) {
-      emitSlackRead({ source: 'tool', method, gated: this.options.gate.gated, outcome: 'refused' });
+      emitSlackRead({ source: 'tool', method, gated: gate.gated, outcome: 'refused' });
       throw new SlackReadError('rate_limited', undefined, decision.retryAt);
     }
     this.reads += 1;
@@ -268,16 +278,21 @@ export class SlackReadingService {
       return await call();
     } catch (error) {
       if (isSlackRateLimitError(error)) {
-        emitSlackRead({ source: 'tool', method, gated: this.options.gate.gated, outcome: 'rate_limited' });
-        await this.options.gate.rateLimited(method, slackRetryAfterMs(error));
+        emitSlackRead({ source: 'tool', method, gated: gate.gated, outcome: 'rate_limited' });
+        await gate.rateLimited(method, slackRetryAfterMs(error));
       }
       throw readFailure(error);
     }
   }
 
-  private pageLimit(requested: number | undefined): number {
+  private pageLimit(requested: number | undefined, channelId: string): number {
     const limit = Math.min(requested ?? DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT);
-    return this.options.gate.gated ? Math.min(limit, PACED_PAGE_LIMIT) : limit;
+    return this.gateFor(channelId).gated ? Math.min(limit, PACED_PAGE_LIMIT) : limit;
+  }
+
+  /** A web conversation is read from its own store, so it spends none of the workspace's Slack read budget. */
+  private gateFor(channelId: string): SlackReadGate {
+    return isWebConversationId(channelId) ? UNGATED_SLACK_READS : this.options.gate;
   }
 
   /**

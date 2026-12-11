@@ -4,6 +4,7 @@ import { platformBilling } from '../config/platform-billing.ts';
 import { UsageStateError } from '../usage/store.ts';
 import { COMPOSIO_CONNECTOR_PRICE_VERSION } from '../usage/connectors/pricing.ts';
 import { USAGE_PROVIDER_GUIDANCE } from '../usage/provider-guidance.ts';
+import { isWebConversationId } from '../slack/web-conversation-id.ts';
 import { RELEASE_PRICE_CATALOGS } from '../usage/pricing/catalog.ts';
 import { estimateByTokenType } from '../usage/pricing/estimate.ts';
 import type {
@@ -16,6 +17,7 @@ import type {
   UsageQuery,
   UsageStore,
 } from '../usage/types.ts';
+import { webChatAdminPath } from '../web-chat/links.ts';
 import type { WorkStore } from '../work/types.ts';
 
 interface UsageAdminApiOptions {
@@ -287,6 +289,8 @@ async function slackMessage(
     return posted ? { workspaceId, ...posted } : undefined;
   }
   if (operation.operationKind !== 'interactive_turn' || !channelId) return undefined;
+  // A web chat's messages are not in Slack: nothing to link, and no permalink to ask for.
+  if (isWebConversationId(channelId)) return undefined;
   if (operation.slackMessageTs) {
     return {
       workspaceId,
@@ -380,6 +384,7 @@ function usageOperationBase(
   slackMessagePath: string | null,
 ): Record<string, unknown> {
   const operation = detail.operation;
+  const web = isWebConversationId(operation.channelId);
   return {
     operationId: operation.operationId,
     runId: operation.runId ?? null,
@@ -391,11 +396,13 @@ function usageOperationBase(
     installationId: operation.installationId,
     workspaceId: operation.workspaceId,
     agentId: operation.agentId,
-    channelId: operation.channelId,
+    channelId: web ? null : operation.channelId,
     conversationKind: operation.conversationKind,
     routineId: operation.routineId,
     routineRunId: operation.routineRunId,
     slackMessagePath,
+    /** A web chat run links to its Agent's page with the chat open, never to Slack. */
+    webChatPath: web && operation.agentId ? webChatAdminPath(operation.agentId) : null,
     requestedProvider: operation.requestedProvider,
     requestedModel: operation.requestedModel,
     credentialRefId: operation.credentialRefId,

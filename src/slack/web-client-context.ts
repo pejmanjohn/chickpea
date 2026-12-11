@@ -52,6 +52,7 @@ import { type AgentAppBot, agentAppSiblings } from './agent-app-bots.ts';
 import type { NormalizedSlackTurn, SlackCoAddressed } from './types.ts';
 import { boundedSlackPublicHandoff, type SlackPublicHandoffMessage } from './public-context.ts';
 import { isSlackContentMessageSubtype } from './message-subtypes.ts';
+import { isWebConversationId } from './web-conversation-id.ts';
 import { slackFileSummaries } from './message-text.ts';
 import { AGENT_ASK_SILENT_REPLY } from './agent-asks.ts';
 import {
@@ -126,7 +127,8 @@ export async function hydrateSlackContextViaWebClient(
   options: HydrateSlackContextOptions = {},
 ): Promise<SlackTurnContext> {
   const maxMessages = options.maxMessages ?? DEFAULT_MAX_MESSAGES;
-  const gate = options.readGate ?? UNGATED_SLACK_READS;
+  // A web conversation is read from its own store: no Slack read is reserved, paced, or answered from the record.
+  const gate = isWebConversationId(turn.channelId) ? UNGATED_SLACK_READS : options.readGate ?? UNGATED_SLACK_READS;
   const self = options.self ?? {};
   const followUps = options.followUps ?? [];
 

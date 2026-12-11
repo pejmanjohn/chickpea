@@ -2445,12 +2445,18 @@
     return (agent && agent.name) || agentId;
   }
 
+  // A run in a web chat links to its Agent's page with the chat open, never to Slack.
+  function usageWebChatPath(operation) {
+    return typeof operation.webChatPath === "string" && operation.webChatPath.indexOf("/admin/agents/") === 0 ? operation.webChatPath : "";
+  }
+
   function usageWorkLabel(operation) {
     if (operation.operationKind === "routine_run") {
       return operation.routineLabel || (state.usageRoutineNames && state.usageRoutineNames[operation.routineId]) || "Scheduled work";
     }
     if (operation.operationKind === "interaction_classification") return "Interaction classification";
     if (operation.operationKind === "test_turn") return "Practice run";
+    if (usageWebChatPath(operation)) return "Web chat";
     if (operation.conversationKind === "direct_message") return "Direct message";
     return operation.channelLabel ? "#" + operation.channelLabel : operation.channelId || "Interactive turn";
   }
@@ -2527,6 +2533,8 @@
       var label = esc(usageWorkLabel(operation));
       if (typeof operation.slackMessagePath === "string" && operation.slackMessagePath.indexOf("/admin/api/usage/operations/") === 0) {
         label = '<a class="usage-work-link" href="' + esc(operation.slackMessagePath) + '" target="_blank" rel="noopener noreferrer" title="Open in Slack">' + label + '</a>';
+      } else if (usageWebChatPath(operation)) {
+        label = '<a class="usage-work-link" href="' + esc(usageWebChatPath(operation)) + '">' + label + '</a>';
       }
       return '<tr><td><strong class="usage-work-label">' + label + '</strong><div class="hint">' + esc(new Date(operation.startedAt).toLocaleString()) + '</div></td>' +
         '<td>' + esc(agentLabel) + '</td><td>' + esc(usageOperationProvider(detail)) + '</td><td>' + esc(usageOperationModel(detail)) + '</td>' +
@@ -3063,7 +3071,9 @@
     fields.push(field("When", esc(billedUsageWhen(operation.startedAt) + took)));
     var slack = typeof operation.slackMessagePath === "string" && operation.slackMessagePath.indexOf("/admin/api/usage/operations/") === 0
       ? '<div class="u-detail-acts"><a class="btn btn-ghost btn-sm" href="' + esc(operation.slackMessagePath) + '" target="_blank" rel="noopener noreferrer">Open in Slack</a></div>'
-      : '';
+      : usageWebChatPath(operation)
+        ? '<div class="u-detail-acts"><a class="btn btn-ghost btn-sm" href="' + esc(usageWebChatPath(operation)) + '">Web chat</a></div>'
+        : '';
     return '<tr class="u-detail" id="' + detailId + '"><td colspan="5"><div class="u-detail-grid">' + fields.join("") + '</div>' + slack + '</td></tr>';
   }
 

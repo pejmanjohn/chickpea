@@ -33,6 +33,7 @@ import {
   type ManagementRequestRecord,
 } from './types.ts';
 import type { SlackManagementSignal } from './slack-tools.ts';
+import { isWebConversationId } from '../slack/web-conversation-id.ts';
 
 const ACTION_LEASE_MS = 30_000;
 const ACTION_MAX_ATTEMPTS = 3;
@@ -439,7 +440,12 @@ function validateStandaloneScheduleOperation(
         (signal.agentId !== CHICKPEA_AGENT_ID && operation.agentId !== signal.agentId)) {
       throw new ManagementError('forbidden', 'The addressed user Agent must own this schedule.');
     }
-    if (direct) {
+    if (direct && isWebConversationId(signal.channelId)) {
+      const place = operation.routineId === undefined ? 'initiator_dm' : undefined;
+      if (operation.channelId !== undefined || operation.destination?.kind !== place) {
+        throw new ManagementError('invalid_request', 'A schedule made here must post in your Slack DM.');
+      }
+    } else if (direct) {
       if (operation.channelId !== undefined || operation.destination?.kind !== 'current_dm_thread') {
         throw new ManagementError('invalid_request', 'A DM schedule must use the current DM thread.');
       }

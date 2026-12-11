@@ -89,6 +89,7 @@ import { parseThreadFileIds } from '../slack/thread-files.ts';
 import { isRequesterTextSource, type RequesterTextSource } from '../slack/requester-text-source.ts';
 import type { GatewayAttachmentClient } from '../slack/gateway/client.ts';
 import type { SlackSpeaker } from '../slack/speaker.ts';
+import { isWebConversationId } from '../slack/web-conversation-id.ts';
 
 const SIGNAL_ATTRIBUTE_KEYS = [
   'workspaceId',
@@ -1510,7 +1511,10 @@ export function scheduleToolOperation(
     agentId: ownerAgentId,
     workspaceId: signal.workspaceId,
     ...(signal.conversationKind === 'im'
-      ? { destination: { kind: 'current_dm_thread' as const } }
+      ? isWebConversationId(signal.channelId)
+        // "Here" in a web conversation is a new thread in the person's Slack DM; an edit keeps its schedule's place.
+        ? data.action === 'create' ? { destination: { kind: 'initiator_dm' as const } } : {}
+        : { destination: { kind: 'current_dm_thread' as const } }
       : {
           channelId: signal.channelId,
           ...(data.delivery === 'thread' ? { destination: { kind: 'current_channel_thread' as const } } : {}),

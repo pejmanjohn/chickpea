@@ -151,7 +151,7 @@ export const zRunSteps = z.union([
 const zOutcome = z.enum(['answered', 'failed', 'stopped', 'running', 'unknown']);
 
 const zWhere = z.strictObject({
-  kind: z.enum(['your_dm', 'channel', 'schedule']),
+  kind: z.enum(['your_dm', 'channel', 'schedule', 'web_chat']).describe('web_chat: your chat with the Agent in Admin, which is not in Slack.'),
   channelId: z.string().optional().describe('The public Slack Channel, for a Channel run or a schedule that posts in one.'),
   channelName: z.string().optional(),
   schedule: z.string().optional().describe('The schedule\'s name, for a schedule run; list_schedules has its task.'),
@@ -183,6 +183,7 @@ export const listAgentRunsOutput = z.strictObject({
     charged: zCharged.optional(),
     ask: z.string().optional().describe('The start of what you asked, only on runs you asked for, while Chickpea keeps the words.'),
     slackUrl: z.string().optional(),
+    adminUrl: z.string().optional().describe('For a web_chat run: the Agent\'s Admin page with the chat open.'),
   })),
   summary: z.strictObject({
     from: z.string(),
@@ -220,6 +221,7 @@ export const getAgentRunOutput = z.strictObject({
   moreSteps: z.number().int().positive().optional().describe('How many more write steps it took after the 25 listed.'),
   read: z.array(z.string()).optional().describe('The services it read, by name, in the order first read.'),
   slackUrl: z.string().optional(),
+  adminUrl: z.string().optional().describe('For a web_chat run: the Agent\'s Admin page with the chat open.'),
   nextStep: z.string(),
   note: z.string(),
 });
