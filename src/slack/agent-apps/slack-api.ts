@@ -5,6 +5,7 @@
 import { readBoundedText } from '../../http/bounded-body.ts';
 import { createdSlackApp, safeSlackError } from '../app-creation.ts';
 import type { SlackAppCreateManifest, SlackAppManifest } from '../app-manifest.ts';
+import { carriesWebConversationId } from '../web-conversation-id.ts';
 
 const SLACK_API = 'https://slack.com/api';
 const MAX_RESPONSE_BYTES = 64 * 1_024;
@@ -144,6 +145,7 @@ export function createAgentAppSlackApi(options: AgentAppSlackApiOptions = {}): A
   const retireTimeoutMs = options.retireTimeoutMs ?? RETIRE_TIMEOUT_MS;
 
   async function call(method: string, init: RequestInit, manifest?: SlackAppCreateManifest | SlackAppManifest): Promise<Answer> {
+    if (carriesWebConversationId(init.body)) return { kind: 'refused', code: 'channel_not_found', errors: [] };
     let response: Response;
     try {
       response = await fetchImpl(url(method), init);

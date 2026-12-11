@@ -1,6 +1,5 @@
-import { ErrorCode, WebClient, type ChatPostMessageResponse } from '@slack/web-api';
+import { ErrorCode, type WebClient, type ChatPostMessageResponse } from '@slack/web-api';
 
-import { isCloudflareTarget } from '../config/runtime-target.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type { ConfigStore } from '../config/store.ts';
 import {
@@ -39,6 +38,7 @@ import {
   type SlackArtifactReceipt,
 } from '../slack/artifact-receipts.ts';
 import type { SlackFileTransport } from '../slack/file-transport.ts';
+import { createSlackWebClient } from '../slack/web-client.ts';
 import { ARTIFACT_UNDELIVERED_NOTE } from '../slack/web-client-presenter.ts';
 import type { SlackStateStore } from '../slack/claim-store.ts';
 import {
@@ -792,19 +792,7 @@ function routineReplyFooter(
 }
 
 function createRoutineSlackClient(botToken: string): WebClient {
-  const slackApiUrl = process.env.SLACK_API_URL;
-  return new WebClient(botToken, {
-    retryConfig: { retries: 0 },
-    rejectRateLimitedCalls: true,
-    timeout: ROUTINE_SLACK_TIMEOUT_MS,
-    fetch: (request, init) => {
-      const patched = isCloudflareTarget() && init?.redirect === 'error'
-        ? { ...init, redirect: 'manual' as RequestRedirect }
-        : init;
-      return globalThis.fetch(request, patched);
-    },
-    ...(slackApiUrl ? { slackApiUrl } : {}),
-  });
+  return createSlackWebClient(botToken, { rejectRateLimitedCalls: true, timeoutMs: ROUTINE_SLACK_TIMEOUT_MS });
 }
 
 function requiredRoutineBotToken(access: RoutineRuntimeAccess): string {

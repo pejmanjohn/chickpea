@@ -1,6 +1,13 @@
-import { WebClient, WebClientEvent } from '@slack/web-api';
+import {
+  WebAPIPlatformError,
+  WebClient,
+  WebClientEvent,
+  type FilesUploadV2Arguments,
+  type WebAPICallResult,
+} from '@slack/web-api';
 
 import { isCloudflareTarget } from '../config/runtime-target.ts';
+import { carriesWebConversationId } from './web-conversation-id.ts';
 
 /**
  * `rejectRateLimitedCalls`: a rate-limited call fails at once instead of waiting out Retry-After. `timeoutMs`: how
@@ -8,13 +15,34 @@ import { isCloudflareTarget } from '../config/runtime-target.ts';
  */
 export interface SlackWebClientOptions { rejectRateLimitedCalls?: boolean; timeoutMs?: number; onRateLimited?(): void }
 
+/**
+ * Every SDK method funnels through `apiCall`, except `files.uploadV2`, which
+ * sends the file's bytes before the call that names its channel.
+ */
+class WireGuardedWebClient extends WebClient {
+  override async apiCall(method: string, options?: Record<string, unknown>): Promise<WebAPICallResult> {
+    refuseWebConversation(options);
+    return super.apiCall(method, options);
+  }
+
+  override async filesUploadV2(options: FilesUploadV2Arguments): ReturnType<WebClient['filesUploadV2']> {
+    refuseWebConversation(options);
+    return super.filesUploadV2(options);
+  }
+}
+
+/** Slack's own answer for a conversation it does not have, given before anything is sent. */
+function refuseWebConversation(args: unknown): void {
+  if (carriesWebConversationId(args)) throw new WebAPIPlatformError({ ok: false, error: 'channel_not_found' });
+}
+
 /** Build an identity-specific client shared by admission and execution. The
  * fetch wrapper avoids workerd's receiver check, and `manual` replaces the
  * SDK's unsupported `redirect: error` edge value. Slack calls never redirect.
  * Retries stay adapter-owned and every request has a fixed timeout. */
 export function createSlackWebClient(botToken: string | undefined, options: SlackWebClientOptions = {}): WebClient {
   const slackApiUrl = process.env.SLACK_API_URL;
-  const client = new WebClient(botToken, {
+  const client = new WireGuardedWebClient(botToken, {
     retryConfig: { retries: 0 },
     timeout: options.timeoutMs ?? 10_000,
     ...(options.rejectRateLimitedCalls ? { rejectRateLimitedCalls: true } : {}),

@@ -7,6 +7,7 @@ import { readBoundedBytes } from '../../http/bounded-body.ts';
 import { primeStoredSlackPublicUrl, SLACK_SETTING_KEYS } from '../credentials.ts';
 import type { CredentialKeyring } from '../secret-envelope.ts';
 import { SlackTransportError } from '../transport/types.ts';
+import { carriesWebConversationId } from '../web-conversation-id.ts';
 import {
   GatewayDeploymentIdentityUnavailableError,
   GATEWAY_DEPLOYMENT_IDENTITY_SETTING,
@@ -546,6 +547,9 @@ export class GatewayDeploymentClient implements GatewayOperationClient {
   ): Promise<Record<string, unknown>> {
     if (!gatewayOperationAllowed(operation)) {
       throw new SlackTransportError(String(operation), 'operation_not_allowed');
+    }
+    if (carriesWebConversationId(input)) {
+      throw new SlackTransportError(operation, 'channel_not_found', { retryable: false, effectOutcome: 'failed' });
     }
     // Refuse unsendable files before base64 allocation and request signing.
     if ((operation === 'files.uploadV2' || operation === 'chickpea.files.stage') &&

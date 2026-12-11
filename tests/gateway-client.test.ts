@@ -317,6 +317,40 @@ test('gateway uploads reject oversized encoded requests before sending any file 
   }
 });
 
+test('gateway operations refuse a web conversation id before signing or sending', async () => {
+  const { settings, config } = gatewayStores(() => NOW);
+  const gateway = new FakeGateway();
+  const client = new GatewayDeploymentClient({
+    settings, config, keyring: generateCredentialKeyring('key_gateway'),
+    gatewayBaseUrl: 'https://gateway.chickpea.test', fetch: gateway.fetch, now: () => NOW,
+  });
+  const webId = 'Dweb_abcdefghijkl2345';
+  const refused = (error: unknown) => error instanceof SlackTransportError &&
+    error.code === 'channel_not_found' && !error.retryable && error.effectOutcome === 'failed';
+  try {
+    await client.beginClaim();
+    await client.refreshClaim();
+    const before = gateway.requests.length;
+    await assert.rejects(client.call('chat.postMessage', { channel: webId, text: 'hi' }), refused);
+    await assert.rejects(client.call('chat.update', {
+      channel: 'C_SUPPORT', ts: '1.0',
+      blocks: [{ type: 'section', text: { type: 'mrkdwn', text: `from <${webId}>` } }],
+    }), refused);
+    await assert.rejects(
+      createGatewaySlackWebClient(client).conversations.replies({ channel: webId, ts: '1.0' }),
+      refused,
+    );
+    assert.equal(gateway.requests.length, before);
+
+    const input = { channel: 'C_SUPPORT', text: 'hi', blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'D0123ABCDEF' } }] };
+    await client.call('chat.postMessage', input);
+    assert.deepEqual(gateway.operations.at(-1), { operation: 'chat.postMessage', input });
+  } finally {
+    settings.close();
+    config.close();
+  }
+});
+
 test('a delayed create cannot replace an installation that bound while it was in flight', async () => {
   const stores = gatewayStores(() => NOW);
   const gateway = new FakeGateway();
