@@ -1,6 +1,6 @@
 import type { SlackWebAdmission } from '../channels/slack-admission-contract.ts';
 import type { AppStores, PlatformEnv } from '../config/state-backend.ts';
-import type { WebChatConversation, WebChatSend } from './types.ts';
+import type { WebChatAuthority, WebChatConversation, WebChatSend } from './types.ts';
 
 /**
  * How a send ended. `accepted`: its message is stored, by this call or by an
@@ -14,7 +14,8 @@ import type { WebChatConversation, WebChatSend } from './types.ts';
  * - `duplicate_message`: the client message id was sent before with other text.
  * - `invalid_message`: the client message id is not one the store keeps.
  * - `not_admitted`: admission took no turn for it.
- * - `unavailable`: Slack or a store could not answer; the caller may retry.
+ * - `unavailable`: Slack or a store could not answer, or failed; the caller
+ *   may retry with the same client message id.
  */
 export type WebChatSendOutcome =
   | { outcome: 'accepted'; conversation: WebChatConversation; duplicate?: true }
@@ -53,46 +54,56 @@ const SEND_ATTEMPTS = 3;
 
 /**
  * A person's send in their web conversation. The store names the message's
- * `ts`, and the DM admission builds the turn on it. That admission decides
- * the whole chat rule before it reads the text, outside any transaction
- * because it awaits Slack; the store then admits the turn only while the
- * authority the rule read is unchanged, in the transaction that stores the
- * message. An authority that changed is decided again there, so an edit of
- * the Agent during a send refuses nothing.
+ * `ts`, to the conversation's own person only, and the DM admission builds
+ * the turn on it. That admission decides the whole chat rule before it reads
+ * the text, outside any transaction because it awaits Slack; the store then
+ * admits the turn only while the authority the rule read is unchanged, in the
+ * transaction that stores the message. An authority that changed is decided
+ * again there, so an edit of the Agent during a send refuses nothing. A
+ * repeat of a send takes the same path, so the rule is decided before
+ * anything of the conversation is answered: its claims, held by the first,
+ * make it a duplicate.
  */
 export async function sendWebChatMessage(input: WebChatSendInput): Promise<WebChatSendOutcome> {
-  const { stores, workspaceId, channelId, clientMessageId, text } = input;
-  const admit = input.admit ?? (await import('../channels/slack.ts')).admitWebConversationMessage;
-  const prepare = async () =>
-    await stores.slackState.admitWebTurn?.({ kind: 'prepare', workspaceId, channelId, clientMessageId, text }) ??
-      { ok: false as const, error: 'unsupported' as const };
-  for (let attempt = 1; attempt <= SEND_ATTEMPTS; attempt += 1) {
-    const prepared = await prepare();
-    if (!prepared.ok) return { outcome: refusalOutcome(prepared.error) };
-    if (prepared.kind !== 'prepared') return { outcome: 'unavailable' };
-    const { conversation } = prepared;
-    if (conversation.agentId !== input.agentId || conversation.membershipId !== input.membershipId ||
-        conversation.slackUserId !== input.slackUserId) {
-      return { outcome: 'chat_unavailable' };
+  const { stores, workspaceId, channelId, clientMessageId, text, agentId, membershipId, slackUserId } = input;
+  const prepare = async (authority?: WebChatAuthority) =>
+    await stores.slackState.admitWebTurn?.({
+      kind: 'prepare', workspaceId, channelId, person: { agentId, membershipId, slackUserId }, clientMessageId, text,
+      ...(authority ? { authority } : {}),
+    }) ?? { ok: false as const, error: 'unsupported' as const };
+  try {
+    const admit = input.admit ?? (await import('./admission.ts')).admitWebConversationMessage;
+    for (let attempt = 1; attempt <= SEND_ATTEMPTS; attempt += 1) {
+      const prepared = await prepare();
+      if (!prepared.ok) return { outcome: refusalOutcome(prepared.error) };
+      if (prepared.kind !== 'prepared') return { outcome: 'unavailable' };
+      const web = await admit({
+        workspaceId,
+        channelId,
+        slackUserId,
+        messageTs: prepared.ts,
+        threadTs: prepared.conversation.rootTs ?? prepared.ts,
+        send: { clientMessageId, text },
+        ...(input.platformEnv ? { platformEnv: input.platformEnv } : {}),
+      });
+      if (!web) return { outcome: 'unavailable' };
+      // The conversation gained a message since the turn was built: built again on the next `ts`.
+      if (web.refusal === 'ts_conflict') continue;
+      if (web.refusal) return { outcome: refusalOutcome(web.refusal) };
+      const duplicate = web.outcome?.kind === 'duplicate';
+      if (web.outcome?.kind !== 'admitted' && !duplicate && !web.stored) return { outcome: 'not_admitted' };
+      // Read again under the authority the rule passed on: the message as stored, and whose it is.
+      const stored = await prepare(web.authority).catch(() => undefined);
+      if (stored?.ok && stored.kind === 'prepared' && stored.earlier) {
+        return { outcome: 'accepted', conversation: stored.conversation, ...(duplicate || prepared.earlier ? { duplicate: true as const } : {}) };
+      }
+      if (stored && !stored.ok && stored.error !== 'authority_changed') return { outcome: refusalOutcome(stored.error) };
+      // Admitted by this call, though the conversation could not be read back.
+      if (!duplicate) return { outcome: 'accepted', conversation: prepared.conversation };
+      return { outcome: 'unavailable' };
     }
-    if (prepared.earlier) return { outcome: 'accepted', conversation, duplicate: true };
-    const web = await admit({
-      workspaceId,
-      channelId,
-      slackUserId: input.slackUserId,
-      messageTs: prepared.ts,
-      threadTs: conversation.rootTs ?? prepared.ts,
-      send: { clientMessageId, text },
-      ...(input.platformEnv ? { platformEnv: input.platformEnv } : {}),
-    });
-    if (!web) return { outcome: 'unavailable' };
-    if (web.stored) {
-      const stored = await prepare().catch(() => undefined);
-      return { outcome: 'accepted', conversation: stored?.ok ? stored.conversation : conversation };
-    }
-    // The conversation gained a message, or another send of this id won: the next pass reads which.
-    if (web.refusal === 'ts_conflict' || web.outcome?.kind === 'duplicate') continue;
-    return { outcome: web.refusal === undefined ? 'not_admitted' : refusalOutcome(web.refusal) };
+  } catch (error) {
+    console.warn('[chickpea] web conversation send failed:', error instanceof Error ? error.name : typeof error);
   }
   return { outcome: 'unavailable' };
 }

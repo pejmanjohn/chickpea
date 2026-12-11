@@ -67,7 +67,7 @@ import {
   type SlackInstallationContextResolver,
   type SlackInstallationExecutionResolver,
 } from './installation-execution.ts';
-import { webRepairAuthorizer, withWebConversationBinding } from './web-conversation-binding.ts';
+import { withWebConversationBinding } from './web-conversation-binding.ts';
 import { withAgentAppExecution } from './agent-apps/index.ts';
 import { recordSlackInstallationUnavailable } from './installation-observability.ts';
 import {
@@ -555,7 +555,8 @@ function createNodeThreadDrain(
             error,
             effectiveTurnSlackInstallationId(job.turn),
           );
-          recordSlackInstallationUnavailable(unavailable);
+          // A refused web turn is its person's or its conversation's change, not an installation to repair.
+          if (!isWebTurnRefusal(unavailable)) recordSlackInstallationUnavailable(unavailable);
           if (unavailable.retryable) {
             if (!options.state) {
               scheduleNodeTurnRelayRetry(env, unavailable.retryAfterMs);
@@ -938,7 +939,9 @@ async function drainNodeWakePassOnce(options: NodeTurnRelayDrainOptions): Promis
     env,
     shouldResolveIdentity ? runClient : undefined,
     options.webConversationLevel,
-    shouldResolveIdentity ? webRepairAuthorizer(installationFor) : undefined,
+    shouldResolveIdentity
+      ? async (root) => (await import('../web-chat/turn-fence.ts')).authorizeWebRepair(installationFor, root)
+      : undefined,
   );
   await state.maintainRunPresentations?.(100);
   if (!options.state) {
@@ -1017,7 +1020,7 @@ async function drainPresentationRepairs(
   env: PlatformEnv | undefined,
   runClient?: (workspaceId: string, turnJobId: string, channelId: string) => Promise<WebClient>,
   webConversationLevel?: number,
-  authorizeWebTurn?: ReturnType<typeof webRepairAuthorizer>,
+  authorizeWebTurn?: Parameters<typeof drainSlackPresentationRepairs>[0]['authorizeWebTurn'],
 ): Promise<void> {
   const presentationState = slackPresentationStatePort(state, env);
   if (!state.listRunPresentationsForRepair || !presentationState) return;

@@ -1,6 +1,6 @@
 import type { SlackInteractionProgress, SlackInteractionProgressPatch } from '../config/state-rpc.ts';
 import type { RunnerTurnJobView } from './turn-jobs.ts';
-import { isWebConversationId, WEB_CONVERSATION_ID_GLOB } from './web-conversation-id.ts';
+import { isWebConversationId, WEB_CONVERSATION_ID_GLOB, webConversationIdsIn } from './web-conversation-id.ts';
 
 /**
  * A build's web conversation level. A consumer compares its own build's level
@@ -107,6 +107,15 @@ export function runnerBeginView(
   turnJobs.markError(id);
   logWebTurnNotRunnable();
   return turnJobs.runnerView(id);
+}
+
+/**
+ * True for a hand-off a runner at `level` refuses before it imports the
+ * turn's presentation or arms any work: the thread is a web conversation's,
+ * and the runner runs nothing there.
+ */
+export function runnerRefusesHandoff(threadKey: unknown, level = BUILD_WEB_CONVERSATION_LEVEL): boolean {
+  return level < WEB_TURN_NEEDS_LEVEL && typeof threadKey === 'string' && webConversationIdsIn(threadKey).length > 0;
 }
 
 /**

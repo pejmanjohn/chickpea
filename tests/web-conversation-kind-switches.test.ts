@@ -180,8 +180,8 @@ test('a web turn row is refused without a thread key; a Slack row is written as 
       turn: dmTurn('5000.000200', 'Hello.', { channelId, workspaceId }),
       assignment: { agentId: 'agent_support' },
     }) as never;
-    assert.throws(() => turnJobs.enqueue(job(WEB, 'T:1')), /needs a thread key/);
-    turnJobs.enqueue(job(WEB, 'T1'));
+    assert.throws(() => turnJobs.enqueueInTransaction(job(WEB, 'T:1')), /needs a thread key/);
+    turnJobs.enqueueInTransaction(job(WEB, 'T1'));
     turnJobs.enqueue(job('D1', 'T:1'));
     assert.deepEqual(
       db.all('SELECT thread_key FROM turn_jobs ORDER BY id').map((row) => row.thread_key === null),

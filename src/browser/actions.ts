@@ -203,6 +203,24 @@ export async function getBrowserActionForThread(
  */
 export type BrowserActionReplyMiss = 'no_pending' | 'not_pending' | 'wrong_scope' | 'expired';
 
+/**
+ * What a reply does to a record: the record it leaves, or undefined with the
+ * reason it answers nothing. An overdue record is left expired, with its reason.
+ */
+export function answerBrowserActionRecord(
+  record: BrowserActionRecord,
+  reply: { word: 'approve' | 'stop'; scope: BrowserActionScope; messageTs: string; now: number },
+): { next?: BrowserActionRecord; miss?: BrowserActionReplyMiss } {
+  if (record.status !== 'pending') return { miss: 'not_pending' };
+  if (!sameScope(record, reply.scope)) return { miss: 'wrong_scope' };
+  if (record.expiresAt <= reply.now) return { next: { ...record, status: 'expired', updatedAt: reply.now }, miss: 'expired' };
+  return {
+    next: reply.word === 'approve'
+      ? { ...record, status: 'approved', approvedMessageTs: reply.messageTs, updatedAt: reply.now }
+      : { ...record, status: 'consumed', updatedAt: reply.now },
+  };
+}
+
 export async function resolveBrowserActionReply(input: {
   settings: SettingsStore;
   word: 'approve' | 'stop';
@@ -218,21 +236,9 @@ export async function resolveBrowserActionReply(input: {
   const now = input.now ?? Date.now();
   let reason: BrowserActionReplyMiss = 'no_pending';
   const answered = (record: BrowserActionRecord): BrowserActionRecord | undefined => {
-    if (record.status !== 'pending') {
-      reason = 'not_pending';
-      return undefined;
-    }
-    if (!sameScope(record, input.scope)) {
-      reason = 'wrong_scope';
-      return undefined;
-    }
-    if (record.expiresAt <= now) {
-      reason = 'expired';
-      return { ...record, status: 'expired', updatedAt: now };
-    }
-    return word === 'approve'
-      ? { ...record, status: 'approved', approvedMessageTs: input.messageTs, updatedAt: now }
-      : { ...record, status: 'consumed', updatedAt: now };
+    const { next, miss } = answerBrowserActionRecord(record, { word, scope: input.scope, messageTs: input.messageTs, now });
+    if (miss) reason = miss;
+    return next;
   };
   let outcome: BrowserActionRecord | undefined;
   if (input.peek) {
@@ -363,6 +369,8 @@ async function updateRecord(
   );
   return next ?? undefined;
 }
+
+export { recordKey as browserActionRecordKey, threadKey as browserActionThreadKey, safeParse as parseBrowserActionRecord };
 
 function recordKey(id: string): string {
   return `${RECORD_PREFIX}${id}`;

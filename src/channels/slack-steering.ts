@@ -21,6 +21,7 @@ import type {
   TurnStopSource,
 } from '../slack/turn-job-types.ts';
 import type { NormalizedSlackTurn } from '../slack/types.ts';
+import { refuseWebConversation } from '../slack/web-conversation-id.ts';
 
 export type SlackSteeringAdmission = Extract<TurnSteeringRequest, { kind: 'stop' | 'check_in' }>;
 
@@ -220,6 +221,7 @@ export async function steerTopLevelDirectMessage(input: {
   platformEnv: PlatformEnv | undefined;
 }): Promise<void> {
   const { turn, state } = input;
+  refuseWebConversation(turn.channelId, 'Top-level DM steering');
   if (!(await claimSteeringMessage(state, input.evtKey, input.msgKey))) return;
   const target = steeringReplyTarget(turn);
   let decision: Extract<TurnSteeringDecision, { outcome: 'stopped' | 'check_in' }> | undefined;

@@ -53,6 +53,13 @@ import { webConversationIsDmShaped } from '../slack/conversation-kind.ts';
 import { BUILD_WEB_CONVERSATION_LEVEL, WEB_TURN_NEEDS_LEVEL, webProposalConversation } from '../slack/web-conversation-support.ts';
 import { webConversationIsLive } from '../web-chat/retire.ts';
 
+/** Web work enters only through web admission: the generic claim takes no proposal made in a web conversation. */
+function refuseWebProposalClaim(proposal: ManagementChangeSetProposalRecord): void {
+  if (webProposalConversation({ kind: 'stored' }, proposal.approvalScopeKey)) {
+    throw new ManagementError('proposal_stale', 'The confirmation is no longer available.');
+  }
+}
+
 function actingAgentIdFromOriginKey(originKey: string): string | undefined {
   const marker = ':agent:';
   const offset = originKey.lastIndexOf(marker);
@@ -912,8 +919,10 @@ export class ManagementStoreLogic {
     return row ? changeSetProposalFromRow(row) : undefined;
   }
 
-  claimChangeSetProposal(input: ClaimManagementProposalInput): ManagementChangeSetProposalRecord {
+  /** `web`: the claim comes from claimWebChangeSetProposal, the only one a web conversation's proposal takes. */
+  claimChangeSetProposal(input: ClaimManagementProposalInput, web = false): ManagementChangeSetProposalRecord {
     const proposal = this.requireChangeSetProposal(input.proposalId);
+    if (!web) refuseWebProposalClaim(proposal);
     assertProposalClaimBinding(proposal, input);
     if (proposal.status === 'completed') return proposal;
     if (proposal.status === 'applying') {
@@ -949,15 +958,17 @@ export class ManagementStoreLogic {
         throw new ManagementError('proposal_stale', 'The confirmation is no longer available.');
       }
       return 'expectedUpdatedAt' in input.claim
-        ? this.reclaimChangeSetProposal(input.claim)
-        : this.claimChangeSetProposal(input.claim);
+        ? this.reclaimChangeSetProposal(input.claim, true)
+        : this.claimChangeSetProposal(input.claim, true);
     });
   }
 
   reclaimChangeSetProposal(
     input: ReclaimManagementChangeSetProposalInput,
+    web = false,
   ): ManagementChangeSetProposalRecord {
     const proposal = this.requireChangeSetProposal(input.proposalId);
+    if (!web) refuseWebProposalClaim(proposal);
     assertProposalClaimBinding(proposal, input);
     if (proposal.status === 'completed') return proposal;
     if (proposal.status !== 'applying' || proposal.updatedAt !== input.expectedUpdatedAt) {

@@ -1,3 +1,5 @@
+import type { BrowserActionScope } from '../browser/actions.ts';
+
 /** One generation of a person's web conversation with an Agent. Its channel id names it everywhere else. */
 export interface WebChatConversation {
   id: string;
@@ -148,35 +150,82 @@ export interface WebChatSend {
 }
 
 /**
- * `conversation_replaced`: the generation is not live. `authority_changed`:
- * the membership or the Agent changed since access was decided.
+ * `conversation_replaced`: the generation is not live. `chat_unavailable`:
+ * the conversation is not the person's who asks. `authority_changed`: the
+ * membership or the Agent changed since access was decided.
  * `duplicate_message`: the client message id was sent before with other text.
  * `invalid_message`: the client message id is not one the store keeps.
  * `ts_conflict`: the conversation gained a message since the turn was built,
  * so the caller builds it again. `unsupported`: the store admits no web turn.
  */
 export type WebTurnRefusal =
-  | 'conversation_replaced' | 'authority_changed' | 'duplicate_message' | 'invalid_message' | 'ts_conflict' | 'unsupported';
+  | 'conversation_replaced' | 'chat_unavailable' | 'authority_changed' | 'duplicate_message' | 'invalid_message'
+  | 'ts_conflict' | 'unsupported';
+
+/** Whose turn a send is, and where its message goes. */
+export interface WebSendTurn {
+  workspaceId: string;
+  channelId: string;
+  userId: string;
+  messageTs: string;
+  threadTs: string;
+}
 
 /**
- * The two writes that admit work into a web conversation, which only web
- * conversations use: a store from before them knows neither, so it admits
+ * The browser step a send's "approve" or "stop" was read against. The
+ * admission's transaction answers that step only: one that replaced it, or
+ * that is no longer pending, is left as it is.
+ */
+export interface WebBrowserReply {
+  id: string;
+  word: 'approve' | 'stop';
+  scope: BrowserActionScope;
+}
+
+/**
+ * The writes that admit work into a web conversation, which only web
+ * conversations use: a store from before them knows none, so it admits
  * nothing. `Admission` is the canonical admission the Slack DM path builds.
  */
 export type WebTurnAdmissionRequest<Admission> =
-  /** Before a send's turn is built: the `ts` it will carry, or the message an earlier send of the same id stored. It writes nothing. */
-  | { kind: 'prepare'; workspaceId: string; channelId: string; clientMessageId: string; text: string }
+  /**
+   * Before a send's turn is built: the `ts` it will carry, or the message an
+   * earlier send of the same id stored. It writes nothing, and answers only
+   * the conversation's own person; with `authority`, only while the store
+   * still reads the same.
+   */
+  | {
+      kind: 'prepare';
+      workspaceId: string;
+      channelId: string;
+      person: { agentId: string; membershipId: string; slackUserId: string };
+      clientMessageId: string;
+      text: string;
+      authority?: WebChatAuthority;
+    }
+  /**
+   * Stores a send's message, under the checks its admission makes, and
+   * queues nothing: what reads the message's words before its turn is built
+   * reads a message the conversation holds. Its admission follows.
+   */
+  | { kind: 'store'; turn: WebSendTurn; authority: WebChatAuthority; send: WebChatSend }
   /**
    * Admits one turn while the store reads `authority` unchanged. `send` is
    * absent for a press, a modal submit, a setup wake and a follow-up.
    */
-  | { kind: 'admit'; admission: Admission; authority: WebChatAuthority; send?: WebChatSend };
+  | { kind: 'admit'; admission: Admission; authority: WebChatAuthority; send?: WebChatSend; browserReply?: WebBrowserReply };
 
 export type WebTurnAdmissionResponse<Result> =
   | { ok: false; error: WebTurnRefusal }
   | { ok: true; kind: 'prepared'; conversation: WebChatConversation; ts: string; earlier?: WebChatMessage }
-  /** `stored`: the send's message is in the conversation, by this admission or an earlier one of the same message. */
-  | { ok: true; kind: 'admitted'; conversation: WebChatConversation; result: Result; stored?: true };
+  /** `fresh`: this request stored the message; false when an earlier one had. */
+  | { ok: true; kind: 'stored'; conversation: WebChatConversation; fresh: boolean }
+  /**
+   * `stored`: the send's message is in the conversation, by this admission
+   * or an earlier one of the same message. `browserAnswered`: its browser
+   * step was answered with it.
+   */
+  | { ok: true; kind: 'admitted'; conversation: WebChatConversation; result: Result; stored?: true; browserAnswered?: true };
 
 /**
  * New chat: retires the generation, deletes its conversation and starts the

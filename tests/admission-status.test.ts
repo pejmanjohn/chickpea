@@ -484,7 +484,7 @@ test("a web turn's hand-off on this build wakes nothing, shows nothing and reach
         assignment: { ...admitted.job.assignment, channelId },
       };
       h.presentations.putSnapshot({ ...admitted.presentation, root: { ...admitted.presentation.root, channelId } });
-      h.turnJobs.enqueue(job);
+      h.turnJobs.enqueueInTransaction(job);
       return { h, job, dispatched: await h.probe.dispatchToRunners(h.stores, true) };
     };
     const slack = await handOver('D1');

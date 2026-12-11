@@ -332,10 +332,11 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
         settings: stores.settings,
         actorMembershipId: admittedActorMembershipId,
         address: commandAddress,
-        // In a web conversation the answer is committed with the accepted admission.
+        // In a web conversation the admission's own transaction answers the step.
         ...(web ? { peek: true } : {}),
       })
     : undefined;
+  if (web && browserActionAnswered?.reply) web.browserReply = browserActionAnswered.reply;
 
   // A stop phrase or check-in typed alone is decided at admission, outside
   // the thread's queue, so it reaches a running (even a stuck) run without a
@@ -352,7 +353,8 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
   const steeringCommand = steeringPhrase && !browserActionAnswered && !candidateTurn && !routedHandoff && slackClient
     ? steeringPhrase
     : undefined;
-  if (steeringCommand && slackClient && slackConversationKind(turn) === 'im' &&
+  // A web conversation is one thread: its first message steers there, inside its own admission.
+  if (steeringCommand && slackClient && !web && slackConversationKind(turn) === 'im' &&
       turn.messageTs === turn.threadTs) {
     await steerTopLevelDirectMessage({
       command: steeringCommand,
@@ -408,6 +410,8 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
         ...(routedReads?.proposal ? { proposal: routedReads.proposal } : {}),
         latestAgentTurnMessageTs: async (query) => await state.latestAgentTurnMessageTs?.(query),
         judge: async (reply) => {
+          // A web send's words are judged only as a message its conversation holds, stored under the chat rule.
+          if (web && !(await (await import('../web-chat/turn-fence.ts')).storeWebSend(state, web, turn))) return 'other';
           const requestedModel = assignment.model ?? null;
           const judgment = await classifySlackManagementApproval({ ...reply, requestedModel }, {
             env: platformEnv,
@@ -435,6 +439,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
         return undefined;
       })
     : undefined;
+  if (web?.refusal) return NOT_ADMITTED;
   if (typedApproval?.kind === 'approve') {
     turn.managementApprovalProposalId = typedApproval.proposalId;
     turn.interactionIntent = { disposition: 'reply', reason: 'substantive_request' };

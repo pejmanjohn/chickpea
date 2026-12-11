@@ -7,6 +7,7 @@ import {
 } from './command-address.ts';
 import { slackBrowserActionReply } from './interaction-intent.ts';
 import { conversationThreadTs } from './thread-key.ts';
+import type { WebBrowserReply } from '../web-chat/types.ts';
 import type { NormalizedSlackTurn } from './types.ts';
 
 /**
@@ -28,32 +29,34 @@ export async function admitSlackBrowserActionReply(input: {
   address?: SlackCommandAddress;
   now?: number;
   /**
-   * Read the pending action and change nothing: the answer then carries
-   * `commit`, which answers the action once the reply's turn is admitted.
+   * Read the pending action and change nothing: the answer then carries the
+   * `reply` a web conversation's admission answers the action with, in the
+   * transaction that admits the reply's turn.
    */
   peek?: boolean;
-}): Promise<{ kind: 'approved' | 'stopped'; id: string; commit?: () => Promise<void> } | undefined> {
+}): Promise<{ kind: 'approved' | 'stopped'; id: string; reply?: WebBrowserReply } | undefined> {
   const word = slackBrowserActionReply(
     stripResolvedSlackCommandAddress(input.turn.text, input.address),
   );
   if (!word) return undefined;
   const { turn } = input;
-  const reply = {
+  const scope = {
+    workspaceId: turn.workspaceId,
+    channelId: turn.channelId,
+    // The same thread coordinate the Agent's Slack signal carries.
+    threadTs: conversationThreadTs(turn, input.assignment.runtimeContract),
+    agentId: input.assignment.agent.id,
+    actorSlackUserId: turn.userId,
+    ...(input.actorMembershipId ? { actorMembershipId: input.actorMembershipId } : {}),
+  };
+  const answer = await resolveBrowserActionReply({
     settings: input.settings,
     word,
-    scope: {
-      workspaceId: turn.workspaceId,
-      channelId: turn.channelId,
-      // The same thread coordinate the Agent's Slack signal carries.
-      threadTs: conversationThreadTs(turn, input.assignment.runtimeContract),
-      agentId: input.assignment.agent.id,
-      actorSlackUserId: turn.userId,
-      ...(input.actorMembershipId ? { actorMembershipId: input.actorMembershipId } : {}),
-    },
+    scope,
     messageTs: turn.messageTs,
     ...(input.now === undefined ? {} : { now: input.now }),
-  };
-  const answer = await resolveBrowserActionReply({ ...reply, ...(input.peek ? { peek: true } : {}) }).catch(() => undefined);
+    ...(input.peek ? { peek: true } : {}),
+  }).catch(() => undefined);
   console.info('[chickpea] browser_action.reply', {
     word,
     outcome: answer?.kind ?? 'error',
@@ -62,13 +65,5 @@ export async function admitSlackBrowserActionReply(input: {
   if (!answer || answer.kind === 'none') return undefined;
   if (answer.kind === 'approved') turn.approvedBrowserActionId = answer.id;
   turn.interactionIntent = { disposition: 'reply', reason: 'substantive_request' };
-  if (!input.peek) return answer;
-  return {
-    ...answer,
-    commit: async () => {
-      await resolveBrowserActionReply(reply).catch(() => {
-        console.warn('[chickpea] browser_action.reply was not recorded with its admitted message');
-      });
-    },
-  };
+  return input.peek ? { ...answer, reply: { id: answer.id, word, scope } } : answer;
 }

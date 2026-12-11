@@ -1,3 +1,6 @@
+import {
+  answerBrowserActionRecord, browserActionRecordKey, browserActionThreadKey, parseBrowserActionRecord,
+} from '../browser/actions.ts';
 import { mintWebConversationId } from '../slack/web-conversation-id.ts';
 import { BUILD_WEB_CONVERSATION_LEVEL, WEB_TURN_NEEDS_LEVEL } from '../slack/web-conversation-support.ts';
 import { promisify } from '../state/async-facade.ts';
@@ -13,6 +16,7 @@ import type {
   WebChatReaction,
   WebChatRequest,
   WebChatResponse,
+  WebBrowserReply,
   WebChatAuthority,
   WebChatStore,
   WebRetirementRequest,
@@ -149,9 +153,9 @@ export class WebChatStoreLogic {
    * decided from is checked unchanged, and for a person's send its `ts` is
    * checked to follow every message and its message is stored with the turn
    * `admit` queues. A send that is refused, or whose turn was claimed
-   * already, stores nothing. A send admitted again with the `ts` and text its
-   * message was stored under (a typed stop whose run had ended) queues its
-   * turn and stores nothing more.
+   * already, stores nothing. A send admitted with the `ts` and text its
+   * message was stored under (by `store`, or a typed stop whose run had
+   * ended) queues its turn and stores nothing more.
    */
   admitTurn<Admission extends WebAdmittedTurn, Result extends { claimed: boolean }>(
     request: WebTurnAdmissionRequest<Admission>,
@@ -162,41 +166,78 @@ export class WebChatStoreLogic {
       if (request.kind === 'prepare') {
         const conversation = this.live(request.workspaceId, request.channelId);
         if (!conversation) return refuse('conversation_replaced');
+        // Before anything of the conversation is compared or answered: only its own person asks.
+        const { person } = request;
+        if (conversation.agentId !== person.agentId || conversation.membershipId !== person.membershipId ||
+            conversation.slackUserId !== person.slackUserId) {
+          return refuse('chat_unavailable');
+        }
+        if (request.authority && !sameAuthority(request.authority, this.authority(conversation))) return refuse('authority_changed');
         if (!CLIENT_MESSAGE_ID.test(request.clientMessageId)) return refuse('invalid_message');
         const earlier = this.sent(conversation, request.clientMessageId);
         if (earlier && earlier.text !== request.text) return refuse('duplicate_message');
         return { ok: true, kind: 'prepared', conversation, ts: earlier?.ts ?? this.mintTs(conversation), ...optional('earlier', earlier) };
       }
-      const turn = request.admission.turnJob?.turn;
+      const turn = request.kind === 'store' ? request.turn : request.admission.turnJob?.turn;
       const conversation = turn && this.live(turn.workspaceId, turn.channelId);
       if (!conversation || turn.userId !== conversation.slackUserId) return refuse('conversation_replaced');
       if (!request.authority || !sameAuthority(request.authority, this.authority(conversation))) return refuse('authority_changed');
       const { send } = request;
-      if (!send) return { ok: true, kind: 'admitted', conversation, result: admit(request.admission) };
+      if (!send) return { ok: true, kind: 'admitted', conversation, result: admit((request as { admission: Admission }).admission) };
       if (!CLIENT_MESSAGE_ID.test(send.clientMessageId)) return refuse('invalid_message');
       const earlier = this.sent(conversation, send.clientMessageId);
       if (earlier) {
         if (earlier.text !== send.text) return refuse('duplicate_message');
         if (earlier.ts !== turn.messageTs) return refuse('ts_conflict');
-        return { ok: true, kind: 'admitted', conversation, result: admit(request.admission), stored: true };
+      } else {
+        const last = this.db.get(`SELECT MAX(ts) AS ts FROM web_chat_messages WHERE ${HERE}`, ...here(conversation))?.ts;
+        if (!SLACK_TS.test(turn.messageTs) || (typeof last === 'string' && microsOf(turn.messageTs) <= microsOf(last))) {
+          return refuse('ts_conflict');
+        }
+        if (turn.threadTs !== (conversation.rootTs ?? turn.messageTs)) return refuse('ts_conflict');
       }
-      const last = this.db.get(`SELECT MAX(ts) AS ts FROM web_chat_messages WHERE ${HERE}`, ...here(conversation))?.ts;
-      if (!SLACK_TS.test(turn.messageTs) || (typeof last === 'string' && microsOf(turn.messageTs) <= microsOf(last))) {
-        return refuse('ts_conflict');
-      }
-      if (turn.threadTs !== (conversation.rootTs ?? turn.messageTs)) return refuse('ts_conflict');
-      const result = admit(request.admission);
-      if (!result.claimed) return { ok: true, kind: 'admitted', conversation, result };
-      const stored = this.insert(conversation, {
+      const store = () => (this.insert(conversation, {
         author: conversation.slackUserId,
         thread_ts: conversation.rootTs ?? null,
         text: send.text,
         client_message_id: send.clientMessageId,
-      }, turn.messageTs);
+      }, turn.messageTs) as { conversation: WebChatConversation }).conversation;
+      if (request.kind === 'store') {
+        return { ok: true, kind: 'stored', conversation: earlier ? conversation : store(), fresh: !earlier };
+      }
+      const result = admit(request.admission);
+      if (!result.claimed) return { ok: true, kind: 'admitted', conversation, result, ...(earlier ? { stored: true as const } : {}) };
+      const answered = request.browserReply !== undefined && this.answerBrowserStep(request.browserReply, turn.messageTs);
       return {
-        ok: true, kind: 'admitted', conversation: (stored as { conversation: WebChatConversation }).conversation, result, stored: true,
+        ok: true, kind: 'admitted', conversation: earlier ? conversation : store(), result, stored: true,
+        ...(answered ? { browserAnswered: true as const } : {}),
       };
     });
+  }
+
+  /**
+   * Answers the browser step a send's reply was read against, with its
+   * admitted message: only that step, while its thread still points at it
+   * and it is still pending. Called inside the admission's transaction.
+   */
+  private answerBrowserStep(reply: WebBrowserReply, messageTs: string): boolean {
+    const setting = (key: string) => {
+      const value = this.db.get('SELECT value FROM app_settings WHERE key = ?', key)?.value;
+      return typeof value === 'string' ? value : undefined;
+    };
+    try {
+      if (setting(browserActionThreadKey(reply.scope)) !== reply.id) return false;
+      const raw = setting(browserActionRecordKey(reply.id));
+      const record = raw === undefined ? undefined : parseBrowserActionRecord(raw);
+      const next = record && answerBrowserActionRecord(record, { word: reply.word, scope: reply.scope, messageTs, now: this.now() }).next;
+      if (!next) return false;
+      this.db.run(
+        'UPDATE app_settings SET value = ?, updated_at = ? WHERE key = ?', JSON.stringify(next), this.now(), browserActionRecordKey(reply.id),
+      );
+      return next.status !== 'expired';
+    } catch {
+      return false;
+    }
   }
 
   /**

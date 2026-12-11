@@ -21,6 +21,14 @@ export function isWebConversationId(value: unknown): value is string {
   return typeof value === 'string' && value.length === 21 && WEB_CONVERSATION_ID.test(value);
 }
 
+/**
+ * Web work enters only through web admission: a shared Slack entry point
+ * handed a web conversation refuses it.
+ */
+export function refuseWebConversation(channelId: unknown, entry: string): void {
+  if (isWebConversationId(channelId)) throw new Error(`${entry} admits nothing into a web conversation.`);
+}
+
 /** A fresh id for one generation of a web conversation: 80 random bits. */
 export function mintWebConversationId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));

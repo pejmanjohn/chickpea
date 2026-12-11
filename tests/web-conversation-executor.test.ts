@@ -1,135 +1,27 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { createBrowserAction, getBrowserAction } from '../src/browser/actions.ts';
-import { admitWebConversationMessage } from '../src/channels/slack.ts';
 import { CfSlackStateStore } from '../src/config/cf-state-proxies.ts';
 import type { TagStateRpc, TurnJob } from '../src/config/state-rpc.ts';
 import { ManagementStoreLogic } from '../src/management/store.ts';
 import { ManagementError } from '../src/management/types.ts';
 import { webProposalClaims } from '../src/management/web-proposal-claim.ts';
 import { runNodeScheduledDuties } from '../src/routines/node-duties.ts';
-import { SqliteSlackStateStore } from '../src/slack/claim-store.ts';
-import { createGatewaySlackWebClient } from '../src/slack/gateway/web-client.ts';
 import {
   SlackInstallationUnavailableError,
   verifySlackInstallationTurnAccess,
   type SlackInstallationExecutionContext,
-  type SlackInstallationExecutionResolver,
 } from '../src/slack/installation-execution.ts';
 import { createGatewaySlackTransport } from '../src/slack/transport/gateway.ts';
-import type { SlackTransport } from '../src/slack/transport/types.ts';
-import { bindWebConversation, webRepairAuthorizer } from '../src/slack/web-conversation-binding.ts';
+import { bindWebConversation } from '../src/slack/web-conversation-binding.ts';
 import { isWebTurnRefusal, WEB_TURN_REFUSED_REASON } from '../src/slack/web-conversation-support.ts';
-import { promisify } from '../src/state/async-facade.ts';
-import { openStateDb, type NodeStateDb } from '../src/state/node-state-db.ts';
+import { admitWebConversationMessage } from '../src/web-chat/admission.ts';
 import { startNewWebChat } from '../src/web-chat/retirement.ts';
-import { sendWebChatMessage, type WebChatSendInput } from '../src/web-chat/send.ts';
 import { WebChatStoreLogic } from '../src/web-chat/store.ts';
-import { authorizeWebTurn } from '../src/web-chat/turn-fence.ts';
-import { type AdmissionFixture, dmTurn, withAdmissionFixture } from './helpers/admission-fixture.ts';
-
-interface World extends AdmissionFixture {
-  db: NodeStateDb;
-  logic: WebChatStoreLogic;
-  channelId: string;
-  membershipId: string;
-  /** What Slack says of the person now, over the workspace's full member. */
-  slack: { user: Record<string, unknown>; fails: boolean; asked: string[] };
-  send(clientMessageId: string, text: string, overrides?: Partial<WebChatSendInput>): ReturnType<typeof sendWebChatMessage>;
-  /** A web turn's preflight where it would be dispatched, repaired or reattached. */
-  dispatch(turn: TurnJob['turn']): Promise<void>;
-  /** Whether the run the conversation's person started may have its presentation repaired. */
-  mayRepair(): Promise<'allowed' | 'denied' | 'unavailable'>;
-  messages(channelId?: string): Array<{ ts: string; text: string; thread: string | null }>;
-  count(table: string, channelId?: string): number;
-}
-
-/**
- * An installation whose stores share one database file, as they do in
- * service, with a live web conversation for the Agent's creator. The stores
- * are asked as a build that runs web turns: this build's own level is raised
- * by its own change.
- */
-async function withWorld(run: (world: World) => Promise<void>, level = 1): Promise<void> {
-  const directory = mkdtempSync(join(tmpdir(), 'chickpea-web-executor-'));
-  const stateDbPath = join(directory, 'state.db');
-  try {
-    await withAdmissionFixture(async (fixture) => {
-      const db = openStateDb(stateDbPath);
-      const logic = new WebChatStoreLogic(db, Date.now, 1);
-      fixture.stores.webChat = promisify(logic, { close: () => undefined });
-      const state = new SqliteSlackStateStore(stateDbPath, Date.now, { webConversationLevel: level });
-      fixture.stores.slackState = state;
-      const support = await fixture.stores.config.getAgent('agent_support');
-      const membershipId = support.creatorMembershipId!;
-      const { channelId } = logic.open({ workspaceId: 'T1', agentId: 'agent_support', membershipId, slackUserId: 'U1' });
-      const { stores, gateway, enqueued } = fixture;
-      const slack: World['slack'] = { user: {}, fails: false, asked: [] };
-      const call = gateway.call.bind(gateway) as (operation: string, ...rest: unknown[]) => Promise<{ user?: object }>;
-      (gateway as unknown as { call: typeof call }).call = async (operation, ...rest) => {
-        slack.asked.push(operation);
-        if (operation !== 'users.info') return call(operation, ...rest);
-        if (slack.fails) throw new Error('Slack did not answer.');
-        return { user: { ...(await call(operation, ...rest)).user, ...slack.user } };
-      };
-      // An executor's resolver: the installation's context, bound to the turn's conversation with the stores the rule reads.
-      const context: SlackInstallationExecutionContext & { transport: SlackTransport } = {
-        workspaceId: 'T1', transportMode: 'gateway', sharedAppReads: false, botUserId: 'UBOT',
-        transport: createGatewaySlackTransport(gateway), client: createGatewaySlackWebClient(gateway),
-      };
-      const resolve: SlackInstallationExecutionResolver = (_workspaceId, _run, conversation) => bindWebConversation(
-        context, 'T1', conversation, () => stores.webChat!, () => ({ identity: stores.identity, config: stores.config }),
-      );
-      const world: World = {
-        ...fixture,
-        db,
-        logic,
-        channelId,
-        membershipId,
-        slack,
-        send: (clientMessageId, text, overrides = {}) => sendWebChatMessage({
-          workspaceId: 'T1', channelId, agentId: 'agent_support', membershipId, slackUserId: 'U1',
-          clientMessageId, text, stores,
-          admit: (message) => admitWebConversationMessage({
-            ...message,
-            provided: {
-              stores,
-              gatewayClient: gateway,
-              enqueueTurn: async (job: TurnJob) => {
-                enqueued.push(job);
-                return { ok: true, value: null };
-              },
-            },
-          }),
-          ...overrides,
-        }),
-        dispatch: async (turn) => verifySlackInstallationTurnAccess(await resolve('T1', undefined, turn.channelId), turn),
-        mayRepair: () => webRepairAuthorizer(resolve)({ workspaceId: 'T1', channelId, requesterUserId: 'U1' }),
-        messages: (id = channelId) => db.all(
-          'SELECT ts, text, thread_ts FROM web_chat_messages WHERE channel_id = ? ORDER BY ts', id,
-        ).map((row) => ({ ts: String(row.ts), text: String(row.text), thread: row.thread_ts === null ? null : String(row.thread_ts) })),
-        count: (table, id = channelId) => Number(db.get(
-          table === 'turn_jobs'
-            ? 'SELECT COUNT(*) AS n FROM turn_jobs WHERE thread_key LIKE ?'
-            : `SELECT COUNT(*) AS n FROM ${table} WHERE channel_id = ?`,
-          table === 'turn_jobs' ? `T1:${id}:%` : id,
-        )?.n),
-      };
-      try {
-        await run(world);
-      } finally {
-        state.close();
-        db.close();
-      }
-    }, { stateDbPath });
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-}
+import { authorizeWebRepair, authorizeWebTurn } from '../src/web-chat/turn-fence.ts';
+import { dmTurn } from './helpers/admission-fixture.ts';
+import { type World, withWorld } from './helpers/web-chat-world.ts';
 
 const refusedFinally = (error: unknown) =>
   error instanceof SlackInstallationUnavailableError && error.reasonCode === WEB_TURN_REFUSED_REASON && !error.retryable;
@@ -369,7 +261,7 @@ test('a web turn is authorized again where it would run: the generation, its per
     const context = { workspaceId: 'T1', transportMode: 'gateway', sharedAppReads: false, botUserId: 'UBOT', client: {} as never } satisfies SlackInstallationExecutionContext;
     const unasked = await bindWebConversation(context, 'T1', world.channelId, () => stores.webChat!);
     await assert.rejects(verifySlackInstallationTurnAccess(unasked, turn), isWebTurnRefusal);
-    assert.equal(await webRepairAuthorizer(async () => unasked)({ workspaceId: 'T1', channelId: world.channelId, requesterUserId: 'U1' }), 'denied');
+    assert.equal(await authorizeWebRepair(async () => unasked, { workspaceId: 'T1', channelId: world.channelId, requesterUserId: 'U1' }), 'denied');
     assert.equal(await world.mayRepair(), 'allowed');
     await verifySlackInstallationTurnAccess(context, dmTurn('7000.000200', 'Hello.'));
 
@@ -571,7 +463,7 @@ test('a store that admits no web turn, or is from before the methods, admits not
   for (const [label, stub] of older) {
     const store = new CfSlackStateStore(stub as TagStateRpc);
     assert.deepEqual(
-      await store.admitWebTurn({ kind: 'prepare', workspaceId: 'T1', channelId: 'Dweb_aaaaaaaaaaaaaaaa', clientMessageId: 'm1', text: 'x' }),
+      await store.admitWebTurn({ kind: 'prepare', workspaceId: 'T1', channelId: 'Dweb_aaaaaaaaaaaaaaaa', person: { agentId: 'a', membershipId: 'm', slackUserId: 'U1' }, clientMessageId: 'm1', text: 'x' }),
       { ok: false, error: 'unsupported' },
       label,
     );

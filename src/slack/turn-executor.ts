@@ -297,7 +297,8 @@ export async function executeTurnJob(
       error,
       effectiveTurnSlackInstallationId(job.turn),
     );
-    recordSlackInstallationUnavailable(unavailable);
+    // A refused web turn is its person's or its conversation's change, not an installation to repair.
+    if (!isWebTurnRefusal(unavailable)) recordSlackInstallationUnavailable(unavailable);
     if (unavailable.retryable) {
       // Bounded like every other hint: an hour-long Retry-After must not park
       // the whole drain's re-arm.

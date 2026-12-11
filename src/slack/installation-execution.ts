@@ -58,6 +58,12 @@ export interface SlackInstallationExecutionContext {
    * any change to what the rule reads.
    */
   authorizeWebTurn?: (turn: WebTurnIdentity) => Promise<'allowed' | 'denied' | 'unavailable'>;
+  /**
+   * Asked as a web turn's dispatch is sent: the store still holds its
+   * generation live and reads the authority `authorizeWebTurn` last allowed
+   * it on (webTurnFence).
+   */
+  confirmWebTurn?: () => Promise<boolean>;
 }
 
 /** Whose turn a web turn is: what its authorization reads of it. */

@@ -1424,7 +1424,7 @@ test("the state store's begin hands a web turn to no runner below the level it n
   const db = openStateDb(':memory:');
   let clock = Date.now();
   const turns = new TurnJobStoreLogic(db, () => clock);
-  turns.enqueue(webJob('turn_web'));
+  turns.enqueueInTransaction(webJob('turn_web'));
   turns.enqueue(threadJob('turn_slack'));
   const apply = storeFunction<(stores: object, op: object, env: object) => { view: { status: string; job?: { id: string } } }>(
     'applyThreadRunnerTurnOp',
@@ -1470,7 +1470,7 @@ test("the state store's interaction cleanup drain leaves a settled web turn alon
   );
   const resolveInstallation = async (): Promise<never> => { resolved.push('resolved'); throw new Error('stop here'); };
   const pendingCleanup = (job: TurnJob) => {
-    turns.enqueue(job);
+    turns.enqueueInTransaction(job);
     turns.recordSlackInteractionProgress(job.id, {
       acknowledgment: { channelId: job.turn.channelId, messageTs: job.turn.messageTs, name: 'eyes', created: true, cleanup: 'pending' },
     });

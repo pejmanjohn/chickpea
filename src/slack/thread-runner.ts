@@ -46,8 +46,10 @@ import {
   turnJobRunSpeaker,
   verifySlackInstallationTurnAccess,
 } from './installation-execution.ts';
-import { closedInteractionCleanup, isWebTurnRefusal } from './web-conversation-support.ts';
-import { webRepairAuthorizer, withWebConversationBinding } from './web-conversation-binding.ts';
+import {
+  closedInteractionCleanup, isWebTurnRefusal, runnerRefusesHandoff, WEB_CONVERSATION_UNSUPPORTED_REASON,
+} from './web-conversation-support.ts';
+import { withWebConversationBinding } from './web-conversation-binding.ts';
 import { resolveSlackPublicUrl } from './credentials.ts';
 import { abortSlackThreadAgent } from './flue-dispatch.ts';
 import { parseMidRunReplyRequest, type MidRunReplyOutcome, type MidRunReplyRequest } from './midrun-reply.ts';
@@ -244,6 +246,7 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
       console.warn('[chickpea] thread runner refused a turn of another installation');
       return { admitted: false, refused: 'installation_mismatch' };
     }
+    if (runnerRefusesHandoff(job?.threadKey)) return { admitted: false, refused: WEB_CONVERSATION_UNSUPPORTED_REASON };
     const payload = (job?.payload ?? {}) as ThreadRunnerJobPayload;
     // Only after the ownership check: this installation's identity, checked
     // again against the runner's own reads when the turn resolves it.
@@ -642,7 +645,7 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
         resolveClient: async (workspaceId, turnJobId, owner, channelId) => (await resolveInstallation(
           workspaceId, owner.kind === 'agent_app' ? await rows.ownBotRun(turnJobId) : undefined, channelId,
         )).client,
-        authorizeWebTurn: webRepairAuthorizer(resolveInstallation),
+        authorizeWebTurn: async (root) => (await import('../web-chat/turn-fence.ts')).authorizeWebRepair(resolveInstallation, root),
         onFailure: (_presentation, error) => {
           console.warn('[chickpea] Slack presentation repair failed:', sanitizeError(error));
         },

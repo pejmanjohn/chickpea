@@ -399,14 +399,44 @@ test("the shared presentation repair drain leaves a web conversation's presentat
   const supporting = await repaired(WEB_CHANNEL, { ...RUNS_WEB, authorizeWebTurn: async () => 'allowed' });
   assert.deepEqual([supporting.touched, supporting.result.attempted], [['transitionRunPresentation'], 1]);
   const unrepaired = { touched: [], result: { attempted: 0, retryableRemaining: 0 } };
-  for (const access of ['denied', 'unavailable'] as const) {
-    assert.deepEqual(await repaired(WEB_CHANNEL, { ...RUNS_WEB, authorizeWebTurn: async () => access }), unrepaired,
-      `${access}: the person's chat rule is asked first, and nothing of the run is touched`);
-  }
+  assert.deepEqual(await repaired(WEB_CHANNEL, { ...RUNS_WEB, authorizeWebTurn: async () => 'unavailable' }), unrepaired,
+    'unavailable: the person\'s chat rule is asked first, and nothing of the run is touched');
   assert.deepEqual(await repaired(WEB_CHANNEL, { ...RUNS_WEB, authorizeWebTurn: async () => { throw new Error('unreachable store'); } }), unrepaired);
-  assert.deepEqual(await repaired(WEB_CHANNEL, RUNS_WEB), unrepaired, 'a drain that cannot ask repairs no web run');
+  // A refusal records an attempt and repairs nothing: no client is resolved for it.
+  const refused = { touched: ['transitionRunPresentation'], result: { attempted: 0, retryableRemaining: 0 } };
+  assert.deepEqual(await repaired(WEB_CHANNEL, { ...RUNS_WEB, authorizeWebTurn: async () => 'denied' }), refused);
+  assert.deepEqual(await repaired(WEB_CHANNEL, RUNS_WEB), refused, 'a drain that cannot ask repairs no web run');
   const slack = await repaired(SLACK_CHANNEL);
   assert.deepEqual([slack.touched, slack.result.attempted], [['transitionRunPresentation'], 1], 'a Slack run is repaired as before');
+});
+
+// Defect caught: a refused web presentation asking the chat rule, and Slack behind it, on every drain.
+test('a web presentation whose person is refused is asked again only after the repair backoff', async () => {
+  let asked = 0;
+  let stored = owedRepair(WEB_CHANNEL);
+  const state = {
+    transitionRunPresentation: async ({ mutation }: { mutation: { kind: string; nextRetryAt: number } }) => {
+      assert.equal(mutation.kind, 'record_repair_attempt');
+      stored = { ...stored, repair: { attempts: (stored.repair?.attempts ?? 0) + 1, nextRetryAt: mutation.nextRetryAt } } as SlackRunPresentationV3;
+      return { outcome: 'applied', presentation: stored };
+    },
+  } as unknown as SlackPresentationStatePort;
+  const drain = (now: number) => drainSlackPresentationRepairs({
+    presentations: [stored],
+    state,
+    resolveClient: async () => assert.fail('a refused run is not repaired'),
+    now: () => now,
+    ...RUNS_WEB,
+    authorizeWebTurn: async () => { asked += 1; return 'denied'; },
+  });
+  assert.deepEqual(await drain(1_000), { attempted: 0, retryableRemaining: 0 });
+  const retryAt = stored.repair!.nextRetryAt!;
+  assert.ok(retryAt > 1_000);
+  assert.deepEqual(await drain(2_000), { attempted: 0, retryableRemaining: 1, nextRetryAt: retryAt }, 'not asked again before its backoff');
+  assert.equal(asked, 1);
+  await drain(retryAt);
+  assert.equal(asked, 2, 'and asked again once it is due');
+  assert.ok(stored.repair!.nextRetryAt! - retryAt > retryAt - 1_000, 'with a longer wait each time');
 });
 
 /** The ledger handler over one turn per run id, recording what it wrote; a turn it takes up stops at its attempt. */
@@ -531,7 +561,7 @@ test('the state store hands a web turn to no runner below the level it needs, an
   const db = openStateDb(':memory:');
   t.after(() => db.close());
   const turns = new TurnJobStoreLogic(db, () => clock);
-  const enqueue = (id: string, channelId: string) => turns.enqueue({
+  const enqueue = (id: string, channelId: string) => turns.enqueueInTransaction({
     id, evtKey: `evt:${id}`, msgKey: `msg:${id}`,
     turn: { ...dm(channelId), eventId: `Ev_${id}` }, assignment: assignment(channelId),
   });
@@ -672,7 +702,7 @@ test("a web turn this build ends owes no Slack cleanup, and a settled one's clea
   t.after(() => db.close());
   const turns = new TurnJobStoreLogic(db);
   const owing = (id: string, channelId: string) => {
-    turns.enqueue({
+    turns.enqueueInTransaction({
       id, evtKey: `evt:${id}`, msgKey: `msg:${id}`,
       turn: { ...dm(channelId), workspaceId: `T_${id}`, eventId: `Ev_${id}` }, assignment: assignment(channelId),
     });
@@ -837,7 +867,7 @@ test("a web run whose turn ended before its Run settled is settled on its next c
   const turns = new TurnJobStoreLogic(db, () => clock);
   const admit = (suffix: string, channelId: string, at: number) => {
     const run = work.admitShadowRun(prepareSubmitRun(ledgerSubmission(suffix, at, 'one-conversation'))).run;
-    turns.enqueue({
+    turns.enqueueInTransaction({
       id: `turn_${suffix}`, evtKey: `evt:${suffix}`, msgKey: `msg:${suffix}`, runId: run.id, executionAuthority: 'ledger',
       turn: { ...dm(channelId), eventId: `Ev_${suffix}`, messageTs: `1793440000.00${at - NOW}00` }, assignment: assignment(channelId),
     });
