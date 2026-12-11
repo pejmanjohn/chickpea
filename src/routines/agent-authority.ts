@@ -461,7 +461,7 @@ export async function isActiveRoutineActor(input: {
   }
 }
 
-async function requireActiveMembership(
+export async function requireActiveMembership(
   identity: IdentityStore,
   membershipId: string,
   workspaceId: string,

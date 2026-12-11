@@ -338,6 +338,8 @@ import {
   type RoutineRpcResponse,
 } from './routines/types.ts';
 import type { RoutineDayPostRpcRequest, RoutineDayPostRpcResponse } from './routines/day-post-types.ts';
+import type { RecipeRoutineRpcRequest, RecipeRoutineRpcResponse } from './routines/recipe-types.ts';
+import type { ConfigRecipeRpcRequest, ConfigRecipeRpcResponse } from './config/agent-recipe-store.ts';
 import type { RoutineRecoveryRpcRequest, RoutineRecoveryRpcResponse } from './routines/recovery-types.ts';
 import {
   createRoutineScheduledHandler,
@@ -2264,6 +2266,17 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   ): Promise<StateRpcResult<RoutineDayPostRpcResponse>> {
     const { executeDayPostRequest } = await import('./routines/day-post-store.ts');
     return this.call((stores) => executeDayPostRequest(stores.routines, request));
+  }
+
+  /** Agent recipes, loaded on first use as routinesDayPost is. */
+  async configRecipe(request: ConfigRecipeRpcRequest): Promise<StateRpcResult<ConfigRecipeRpcResponse>> {
+    const { executeConfigRecipeRequest } = await import('./config/agent-recipe-store.ts');
+    return this.call((stores) => executeConfigRecipeRequest(stores.config, request));
+  }
+
+  async routinesRecipe(request: RecipeRoutineRpcRequest): Promise<StateRpcResult<RecipeRoutineRpcResponse>> {
+    const { executeRecipeRoutineRequest } = await import('./routines/recipe-store.ts');
+    return this.call((stores) => executeRecipeRoutineRequest(stores.routines, request));
   }
 
   /** Loaded on first use, as routinesDayPost is. */

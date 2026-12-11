@@ -2,7 +2,14 @@ import { createHash } from 'node:crypto';
 
 import { listWebsiteLogins } from '../../src/browser/logins.ts';
 import { readBrowserSessionUsage } from '../../src/browser/session-lease.ts';
+import {
+  createAgentFromRecipe,
+  getAgentPendingSetup,
+  getAgentRecipeCreate,
+  updateAgentPendingSetup,
+} from '../../src/config/agent-recipe-store.ts';
 import type { ConfigStoreLogic } from '../../src/config/store.ts';
+import { recipeRoutineId } from '../../src/routines/ids.ts';
 import type { SettingsStoreLogic } from '../../src/config/settings-store.ts';
 import type { SignInGroupPolicy } from '../../src/config/sign-in-group.ts';
 import type {
@@ -41,6 +48,7 @@ const CONCIERGE = 'agent_scenario_concierge';
 const SCOUT = 'agent_scenario_scout';
 const ARCHIVIST = 'agent_scenario_archivist';
 const TEMPORARY = 'agent_scenario_temporary';
+const REPORTER = 'agent_scenario_reporter';
 
 const ROOT_TS = '1792080000.000100';
 const TRANSFER_TS = '1792080030.000150';
@@ -1346,6 +1354,82 @@ function writeAgentChanges(config: ConfigStoreLogic): void {
   ), 'delete Agent with memory');
 }
 
+/**
+ * An Agent a recipe created, with the setup that waits on it and the request's
+ * replay record. Its creator pressed start, and the start is unresolved.
+ * Releases before the recipe store keep neither the record nor the column.
+ */
+function writeRecipeAgent(config: ConfigStoreLogic): void {
+  if (!('createAgentFromRecipe' in config)) return;
+  const created = createAgentFromRecipe(config, {
+    workspaceId: WORKSPACE,
+    membershipId: MEMBER,
+    requestId: 'request_scenario_recipe',
+    payloadDigest: createHash('sha256').update('scenario-recipe-request').digest('hex'),
+    expiresAt: SCENARIO_NOW + HOUR,
+    creationFence: { credentialIncarnation: incarnation(6) },
+    agent: {
+      id: REPORTER,
+      name: 'Scenario Reporter',
+      description: 'Posts a synthetic weekly report.',
+      instructions: 'Report the three largest changes each week.',
+      enabled: true,
+      lifecycle: 'active',
+      creatorMembershipId: MEMBER,
+      editPolicy: 'creator_and_admins',
+      unplacedDmAccess: 'creator_only',
+      slackPresence: {
+        requestedHandle: 'scenario-reporter',
+        normalizedHandle: 'scenario-reporter',
+        desiredState: 'active',
+        health: 'pending',
+        avatar: { kind: 'generated', revision: 1, seed: 'chickpea-avatar-v1:02:agent_scenario_reporter' },
+      },
+      ...NO_CONNECTIONS,
+    },
+    pendingSetup: {
+      version: 1,
+      channelId: CHANNEL_RESEARCH,
+      services: [{ service: 'notion', required: true }, { service: 'linear', required: false }],
+      schedules: [
+        {
+          key: 'weekly',
+          name: 'Weekly report',
+          task: 'Post the weekly report for Example Workspace.',
+          cron: '0 9 * * 1',
+          timezone: 'America/Los_Angeles',
+          post: 'always',
+          services: ['notion'],
+        },
+        {
+          key: 'changes',
+          name: 'Change watch',
+          task: 'Post when the synthetic totals change.',
+          cron: '30 14 * * *',
+          timezone: 'America/Los_Angeles',
+          post: 'when_changed',
+          services: [],
+        },
+      ],
+    },
+  });
+  must(created.outcome === 'created', 'create Agent from recipe');
+  const { agentRevision, pendingSetup } = getAgentPendingSetup(config, REPORTER);
+  must(updateAgentPendingSetup(config, REPORTER, {
+    ...pendingSetup!,
+    activation: {
+      id: 'activation_scenario',
+      channelId: CHANNEL_RESEARCH,
+      actorMembershipId: MEMBER,
+      schedules: [{
+        key: 'changes',
+        scheduleId: recipeRoutineId(REPORTER, incarnation(6), 'activation_scenario', 'changes'),
+        requiredConnectionAccountIds: [],
+      }],
+    },
+  }, agentRevision).outcome === 'written', 'record a start');
+}
+
 export function writeConfigStorageScenario(kit: ConfigStorageKit, db: StateDb): void {
   const stores = kit(db);
   const { config, settings } = stores;
@@ -1357,6 +1441,7 @@ export function writeConfigStorageScenario(kit: ConfigStorageKit, db: StateDb): 
   writeConnections(config);
   writeSchedules(config);
   writeAgentChanges(config);
+  writeRecipeAgent(config);
   for (const key of [...LEGACY_SECRET_KEYS, ...CURRENT_SECRET_KEYS]) {
     settings.setSetting(key, JSON.stringify({ synthetic: key }));
   }
@@ -1382,6 +1467,12 @@ export async function readConfigStorageScenario(kit: ConfigStorageKit, db: State
     agents,
     // v0.1.37 kept no first ask, so its fixture reads null for every Agent.
     agentFirstAsks: agentIds.map((id) => 'getAgentFirstAsk' in config ? config.getAgentFirstAsk(id) : null),
+    // A release before the column existed kept no pending setup, and this code reads none from what it stored.
+    agentPendingSetups: agentIds.map((id) =>
+      'getAgentPendingSetup' in config ? getAgentPendingSetup(config, id).pendingSetup : null),
+    agentRecipeCreate: 'getAgentRecipeCreate' in config
+      ? getAgentRecipeCreate(config, { workspaceId: WORKSPACE, membershipId: MEMBER, requestId: 'request_scenario_recipe' })
+      : null,
     agentReferences: agentIds.map((id) => config.getAgentReferences(id)),
     channels: config.listChannels(),
     channelGrants: config.listAgentChannelGrants(),

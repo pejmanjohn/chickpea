@@ -74,6 +74,8 @@ import type {
 import type { MemoryRpcRequest, MemoryRpcResponse } from '../memory/types.ts';
 import type { RoutineRpcRequest, RoutineRpcResponse } from '../routines/types.ts';
 import type { RoutineDayPostRpcRequest, RoutineDayPostRpcResponse } from '../routines/day-post-types.ts';
+import type { RecipeRoutineRpcRequest, RecipeRoutineRpcResponse } from '../routines/recipe-types.ts';
+import type { ConfigRecipeRpcRequest, ConfigRecipeRpcResponse } from './agent-recipe-store.ts';
 import type { RoutineRecoveryRpcRequest, RoutineRecoveryRpcResponse } from '../routines/recovery-types.ts';
 import type { UsageRpcRequest, UsageRpcResponse } from '../usage/types.ts';
 import type { WorkRpcRequest, WorkRpcResponse } from '../work/types.ts';
@@ -763,6 +765,14 @@ export interface TagStateRpc {
   // -- routines + scheduled-work audit ------------------------------------
   routinesExecute(request: RoutineRpcRequest): Promise<StateRpcResult<RoutineRpcResponse>>;
   routinesDayPost(request: RoutineDayPostRpcRequest): Promise<StateRpcResult<RoutineDayPostRpcResponse>>;
+  /**
+   * Agent recipes: Create's replay record and the setup that waits on an
+   * Agent (configRecipe), and the fenced start of its schedules
+   * (routinesRecipe). Added after routinesDayPost, and called with no
+   * fallback: a store on older code rejects the call, and nothing runs.
+   */
+  configRecipe(request: ConfigRecipeRpcRequest): Promise<StateRpcResult<ConfigRecipeRpcResponse>>;
+  routinesRecipe(request: RecipeRoutineRpcRequest): Promise<StateRpcResult<RecipeRoutineRpcResponse>>;
   routinesRecovery(request: RoutineRecoveryRpcRequest): Promise<StateRpcResult<RoutineRecoveryRpcResponse>>;
   // -- usage observability ------------------------------------------------
   usageExecute(request: UsageRpcRequest): Promise<StateRpcResult<UsageRpcResponse>>;
