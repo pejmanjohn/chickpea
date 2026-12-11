@@ -1,19 +1,22 @@
 /**
  * The opaque names the browser holds for a web conversation: the handle of a
- * generation, and the keys, cursors and control tokens issued inside it. A
- * generation's channel id never leaves the server, so it is the secret each
- * is made from. The handle is a digest of it. The others are sealed under a
- * key derived from it, so a name issued in another conversation, to another
- * person or for another Agent does not open, and nothing in one tells a
- * Slack `ts`, a block path or an id.
+ * generation, and the keys, cursors and control tokens issued inside it.
+ * Each is made under the installation's own secret and the generation's
+ * channel id, neither of which leaves the server: the handle is a keyed
+ * digest, and the others are sealed under a key derived from both. So a
+ * name issued in another conversation, to another person or for another
+ * Agent does not open, nothing in one tells a Slack `ts`, a block path or
+ * an id, and a channel id that got out makes no name.
  */
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const IV_BYTES = 12;
 
-async function digest(text: string): Promise<Uint8Array<ArrayBuffer>> {
-  return new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(text)));
+/** A keyed digest of `text` under the installation's secret. */
+async function mac(secret: string, text: string): Promise<Uint8Array<ArrayBuffer>> {
+  const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(text)));
 }
 
 /** Lowercase hex: no name the browser holds can read as a Slack id, which is uppercase. */
@@ -27,8 +30,8 @@ function bytesOf(token: string): Uint8Array<ArrayBuffer> | undefined {
 }
 
 /** The handle the browser names a generation by. */
-export async function webChatHandle(channelId: string): Promise<string> {
-  return hex((await digest(`web-chat-handle:${channelId}`)).slice(0, 18));
+export async function webChatHandle(secret: string, channelId: string): Promise<string> {
+  return hex((await mac(secret, `web-chat-handle:${channelId}`)).slice(0, 18));
 }
 
 /** What a sealed name is for. One kind never opens as another. */
@@ -41,15 +44,15 @@ export interface WebChatSealer {
   open(kind: WebChatNameKind, token: unknown): Promise<unknown>;
 }
 
-export async function webChatSealer(channelId: string): Promise<WebChatSealer> {
+export async function webChatSealer(secret: string, channelId: string): Promise<WebChatSealer> {
   const key = await crypto.subtle.importKey(
-    'raw', await digest(`web-chat-seal:${channelId}`), 'AES-GCM', false, ['encrypt', 'decrypt'],
+    'raw', await mac(secret, `web-chat-seal:${channelId}`), 'AES-GCM', false, ['encrypt', 'decrypt'],
   );
   return {
     async seal(kind, value) {
       const plain = JSON.stringify(value);
       // Derived from the value under the secret, so equal values share a name and no value shares another's.
-      const iv = (await digest(`web-chat-iv:${channelId}:${kind}:${plain}`)).slice(0, IV_BYTES);
+      const iv = (await mac(secret, `web-chat-iv:${channelId}:${kind}:${plain}`)).slice(0, IV_BYTES);
       const sealed = new Uint8Array(await crypto.subtle.encrypt(
         { name: 'AES-GCM', iv, additionalData: encoder.encode(kind) }, key, encoder.encode(plain),
       ));

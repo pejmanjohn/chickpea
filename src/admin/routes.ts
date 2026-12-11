@@ -767,6 +767,7 @@ import { hostedLoginFence, type HostedSessionRead } from '../auth/hosted-login.t
 import {
   resolveBetterAuthEnvironment,
   resolveBetterAuthBootstrapEnvironment,
+  stableAuthSecret,
   type BetterAuthEnvironment,
 } from '../auth/better-auth-environment.ts';
 import { SlackAdmissionService } from '../auth/slack-admission.ts';
@@ -784,7 +785,7 @@ import {
   type Permission,
 } from '../auth/permissions.ts';
 import { validateMutationProvenance } from '../auth/request-provenance.ts';
-import { isWebChatApiPath, isWebChatPoll } from '../web-chat/links.ts';
+import { isWebChatApiPath } from '../web-chat/links.ts';
 import type { WebChatRoute, WebChatRouteHost } from './web-chat-routes.ts';
 import { recoveryOnlyGate, requestAuthControl as sharedRequestAuthControl } from '../auth/request-auth-control.ts';
 import { AuthRateLimitError, AuthRateLimiter } from '../auth/rate-limit.ts';
@@ -1131,8 +1132,8 @@ interface AdminRoutesOptions {
   slackInstallRandomBytes?: ((length: number) => Uint8Array) | undefined;
   /** Agent-facing Slack capability seam. Production resolves the direct app token. */
   slackTransport?: SlackTransport | ((workspaceId: string) => Promise<SlackTransport>) | undefined;
-  /** Web chat seams for route tests: the store, the level the installation reports, and the Slack-side admissions. */
-  webChat?: Partial<Pick<WebChatRouteHost, 'webChat' | 'level' | 'admit' | 'press'>> | undefined;
+  /** Web chat seams for route tests: the store, the secret and level of the installation, and the Slack-side admissions. */
+  webChat?: Partial<Pick<WebChatRouteHost, 'webChat' | 'secret' | 'level' | 'admit' | 'press'>> | undefined;
 }
 
 const MAX_SLACK_INSTALLATION_ADMIN_BODY_BYTES = 64 * 1_024;
@@ -1921,6 +1922,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   const app = new Hono();
   app.route('/', createPublicAssetRoutes());
   const principalByContext = new WeakMap<object, AuthPrincipal>();
+  const chatAuditByContext = new WeakMap<object, (outcome: 'success' | 'denied') => Promise<void>>();
   const betterAuthByContext = new WeakMap<object, Promise<BetterAuthContext | undefined>>();
   const managedProvidersByContext = new WeakMap<object, ManagedConnectionProviderRegistry>();
   type ResolvedManagedProviderContext = {
@@ -3328,7 +3330,6 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         ...(hosted ? {} : { personalTokens: new PersonalTokenService(identityStore, { directory }) }),
         authControl: () => requestAuthControl(c),
         background: (task) => backgroundTask(c, task),
-        unaudited: isWebChatPoll,
       });
     }
     const organization = await identityStore.getOrganization();
@@ -3569,41 +3570,45 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     }
     if (authService) {
       try {
-        const principal = await timed('auth', () => authService.authenticateRequest(c.req.raw));
+        // A chat route decides who may chat, and records each request once it has (webChatRoute).
+        const chat = isWebChatApiPath(c.req.path);
+        const principal = await timed('auth', () => authService.authenticateRequest(c.req.raw, { deferSuccessAudit: chat }));
         copyAuthResponseCookies(c, authService.takeResponseHeaders?.(c.req.raw));
         principalByContext.set(c, principal);
         setRequestPrincipal(c.req.raw, principal);
         const permission = permissionForAdminRequest(c, principal);
+        const authenticated = authService.takeSuccessAudit?.(c.req.raw);
+        const recordAuthorization = async (outcome: 'success' | 'denied', reasonCode?: string): Promise<void> => {
+          const write = async () => {
+            await authenticated?.();
+            await identity(c).recordAuthAudit({
+              event: 'authorization',
+              outcome,
+              action: permission,
+              correlationId: principal.correlationId,
+              authenticatorKind: principal.authenticatorKind,
+              userId: principal.userId,
+              membershipId: principal.membershipId,
+              ...(reasonCode ? { reasonCode } : {}),
+            });
+          };
+          await (outcome === 'success' ? backgroundTask(c, write) : write());
+        };
         try {
           if (principal.machine && !machinePrincipalAllowed(c)) throw new AuthorizationError();
           requirePermission(principal, permission);
-          await timed('authz', async () => {
-            await enforceAgentRouteAuthority(c, principal);
-            await enforceAgentMemoryAuthority(c, principal);
-          });
-          if (principal.machine || !isWebChatPoll(c.req.raw)) {
-            await backgroundTask(c, () => identity(c).recordAuthAudit({
-              event: 'authorization',
-              outcome: 'success',
-              action: permission,
-              correlationId: principal.correlationId,
-              authenticatorKind: principal.authenticatorKind,
-              userId: principal.userId,
-              membershipId: principal.membershipId,
-            }));
+          if (chat) {
+            chatAuditByContext.set(c, (outcome) => recordAuthorization(outcome, outcome === 'denied' ? 'chat_unavailable' : undefined));
+          } else {
+            await timed('authz', async () => {
+              await enforceAgentRouteAuthority(c, principal);
+              await enforceAgentMemoryAuthority(c, principal);
+            });
+            await recordAuthorization('success');
           }
         } catch (error) {
           if (error instanceof AuthorizationError) {
-            await identity(c).recordAuthAudit({
-              event: 'authorization',
-              outcome: 'denied',
-              action: permission,
-              correlationId: principal.correlationId,
-              authenticatorKind: principal.authenticatorKind,
-              userId: principal.userId,
-              membershipId: principal.membershipId,
-              reasonCode: 'permission_denied',
-            });
+            await recordAuthorization('denied', 'permission_denied');
             // A page lands somewhere this person may open, never on JSON.
             if (isAdminPageGet(c) && !principal.machine) {
               authResponseHeaders(c);
@@ -10790,6 +10795,12 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
 
   // The chat routes load with the first chat request, and decide their own policy on every one.
   const webChatRoute = (route: WebChatRoute) => async (c: Context): Promise<Response> => {
+    let audited = false;
+    const audit = async (outcome: 'success' | 'denied'): Promise<void> => {
+      if (audited) return;
+      audited = true;
+      await chatAuditByContext.get(c)?.(outcome);
+    };
     try {
       const env = c.env as PlatformEnv | undefined;
       const { handleWebChatRoute } = await import('./web-chat-routes.ts');
@@ -10802,10 +10813,13 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         placementFacts: (agent, transport) => agentDmPlacementFacts(env, agent, transport),
         origin: origin.publicOrigin,
         agentAvatar: (agent) => agentAvatarUrlForPresentation(agent, origin.publicOrigin, origin.installationId),
+        secret: options.authSecret ?? stableAuthSecret(env),
+        audit,
         ...options.webChat,
         webChat: options.webChat?.webChat ?? getWebChatStore(env),
       }, route, c.req.param('id')!);
     } catch (error) {
+      await audit('success');
       return internalError(c, error);
     }
   };

@@ -11,6 +11,7 @@ export type RetiredWebConversations =
  * the Agent's deletion or the member's removal. Each channel id gets a
  * tombstone, which is kept, and the conversation is deleted: messages,
  * modal, status line and triggers. The generation's row stays, with no text.
+ * The Agent's or the member's first answers (web_chat_answers) go too.
  */
 export function retireWebConversationsOf(db: StateDb, of: RetiredWebConversations, at: number): number {
   const [where, params]: [string, SqlParam[]] = 'channelId' in of
@@ -27,7 +28,7 @@ export function retireWebConversationsOf(db: StateDb, of: RetiredWebConversation
     for (const table of ['web_chat_messages', 'web_chat_triggers']) {
       db.run(`DELETE FROM ${table} WHERE (workspace_id, channel_id) IN (${retiring})`, ...params);
     }
-    return db.run(
+    const retired = db.run(
       `UPDATE web_chat_conversations
        SET retired_at = ?, updated_at = ?, open_modal_json = NULL, status_line_json = NULL
        WHERE ${where} AND retired_at IS NULL`,
@@ -35,6 +36,9 @@ export function retireWebConversationsOf(db: StateDb, of: RetiredWebConversation
       at,
       ...params,
     ).changes;
+    // New chat keeps its answer for a retry; an Agent or a member that is gone has no retry to answer.
+    if (!('channelId' in of)) db.run(`DELETE FROM web_chat_answers WHERE ${where}`, ...params);
+    return retired;
   } catch (error) {
     if (missingTable(error)) return 0;
     throw error;

@@ -7,7 +7,8 @@ import test from 'node:test';
 import { Hono } from 'hono';
 
 import { createAdminRoutes } from '../src/admin/routes.ts';
-import { AuthDeniedError } from '../src/auth/service.ts';
+import type { WebChatPress } from '../src/admin/web-chat-routes.ts';
+import { AuthDeniedError, AuthService } from '../src/auth/service.ts';
 import type { AdminAuthenticationService, AuthPrincipal } from '../src/auth/types.ts';
 import type { AgentSnapshotStore } from '../src/config/snapshot-store.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
@@ -19,8 +20,13 @@ import { agentRoutineDeletion } from '../src/routines/store.ts';
 import { SqliteSlackStateStore } from '../src/slack/claim-store.ts';
 import type { SlackChannel, SlackMember, SlackTransport } from '../src/slack/transport/types.ts';
 import type { SlackUiAction } from '../src/slack/ui/interaction-payload.ts';
+import { readFormSubmission } from '../src/slack/ui/render-form.ts';
+import { renderUiSurface } from '../src/slack/ui/render.ts';
+import type { UiSurfaceRecord } from '../src/slack/ui/surface.ts';
 import { promisify } from '../src/state/async-facade.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
+import { webChatHandle, webChatSealer } from '../src/web-chat/handles.ts';
+import { localDateTimeSeconds } from '../src/web-chat/local-time.ts';
 import { WebChatStoreLogic } from '../src/web-chat/store.ts';
 import type { WebChatSendInput } from '../src/web-chat/send.ts';
 import type { WebChatStore } from '../src/web-chat/types.ts';
@@ -57,9 +63,20 @@ interface World {
   guests: Set<string>;
   /** Every Slack user whose record the routes asked Slack for. */
   lookups: string[];
+  /** What the click handler makes of the next press, and a promise it waits for first. */
+  click: { outcome: Awaited<ReturnType<WebChatPress>>; wait?: Promise<void> };
+  /** The private Channels the Owner is in, as Slack lists them now. */
+  mine: Set<string>;
+  /** What the routes asked of Slack and the stores besides: Channel lookups, group listings, membership listings. */
+  asked: { channels: string[]; groups: number; memberships: number };
+  /** Runs once, after the first of a read's two store reads (its messages, its running turn) returns. */
+  between: { run?: () => void };
+  identities: SqliteIdentityStore;
+  /** A request to any Admin path. */
+  admin(as: string, method: 'GET' | 'POST', path: string): Promise<{ status: number; body: Json }>;
 }
 
-async function world(t: test.TestContext, options: { guests?: string[] } = {}): Promise<World> {
+async function world(t: test.TestContext, options: { guests?: string[]; realAuth?: true; secret?: null } = {}): Promise<World> {
   TEAM = `T_WEBCHAT${worlds += 1}`;
   const directory = mkdtempSync(join(tmpdir(), 'chickpea-web-chat-routes-'));
   const path = join(directory, 'state.db');
@@ -103,6 +120,7 @@ async function world(t: test.TestContext, options: { guests?: string[] } = {}): 
     owner: principal(owner),
     member: principal(member),
     token: principal(owner, { authenticatorKind: 'personal_token', machine: true }),
+    other: principal(owner, { authenticatorKind: 'recovery' }),
   };
   const control = {
     installationId: 'installation_test', authMode: 'slack_active', healthGate: 'normal', canonicalAdminOrigin: ORIGIN,
@@ -114,20 +132,45 @@ async function world(t: test.TestContext, options: { guests?: string[] } = {}): 
       if (property === 'getAuthControl') return async () => control;
       if (property === 'getOrganization') return async () => ({ ...await target.getOrganization(), canonicalAdminOrigin: ORIGIN });
       if (property === 'recordAuthAudit') return async (input: RecordIdentityAuthAuditInput) => void audits.push(input);
+      if (property === 'listMemberships') {
+        return async () => {
+          asked.memberships += 1;
+          return target.listMemberships();
+        };
+      }
       const value = Reflect.get(target, property, receiver) as unknown;
       return typeof value === 'function' ? value.bind(target) : value;
     },
   });
-  const authService: AdminAuthenticationService = {
-    async authenticateRequest(request) {
-      const named = principals[request.headers.get('authorization')?.replace('Bearer ', '') ?? ''];
-      if (!named) throw new AuthDeniedError();
-      return named;
-    },
-  };
+  const named = (request: Request) => principals[request.headers.get('x-as') ?? ''];
+  const authService: AdminAuthenticationService = options.realAuth
+    ? new AuthService({
+        identity,
+        sessionAuthenticator: {
+          kind: 'better_auth',
+          authenticate: async (request) => named(request) && { principal: named(request)! },
+        },
+      })
+    : {
+        async authenticateRequest(request) {
+          const principal = named(request);
+          if (!principal) throw new AuthDeniedError();
+          return principal;
+        },
+      };
 
   const guests = new Set<string>(options.guests);
   const lookups: string[] = [];
+  const mine = new Set<string>();
+  const asked: World['asked'] = { channels: [], groups: 0, memberships: 0 };
+  const click: World['click'] = { outcome: 'admitted' };
+  const between: World['between'] = {};
+  const afterFirst = <T>(answer: T): T => {
+    const { run } = between;
+    delete between.run;
+    run?.();
+    return answer;
+  };
   const channels: Record<string, SlackChannel> = {
     C_PUBLIC001: { id: 'C_PUBLIC001', name: 'general', private: false, member: true, archived: false },
     C_SECRET001: { id: 'C_SECRET001', name: 'layoffs', private: true, member: true, archived: false },
@@ -139,13 +182,20 @@ async function world(t: test.TestContext, options: { guests?: string[] } = {}): 
       return slackMember(id, TEAM, { displayName: id === 'U_TEAMMATE1' ? 'Robin Vale' : 'Sam Rivera', ...(guests.has(id) ? { restricted: true } : {}) });
     },
     lookupChannel: async (id: string) => {
+      asked.channels.push(id);
       if (!channels[id]) throw new Error('channel_not_found');
       return channels[id];
     },
     listChannels: async () => ({ channels: Object.values(channels), truncated: false }),
-    listMemberChannels: async () => new Set(['C_PUBLIC001']),
-    channelHasMember: async (id: string) => id === 'C_PUBLIC001',
-    lookupUserGroup: async (id: string) => id === 'S_SUPPORT01' ? { id, name: 'Support', handle: 'support', disabled: false } : undefined,
+    listMemberChannels: async () => new Set(['C_PUBLIC001', ...mine]),
+    channelHasMember: async (id: string) => id === 'C_PUBLIC001' || mine.has(id),
+    listUserGroups: async () => {
+      asked.groups += 1;
+      return [
+        { id: 'S_SUPPORT01', name: 'Support', handle: 'support', disabled: false },
+        { id: 'S_SALES0001', name: 'Sales', handle: 'sales', disabled: false },
+      ];
+    },
   } as unknown as SlackTransport;
 
   const level = { value: 1 };
@@ -160,7 +210,7 @@ async function world(t: test.TestContext, options: { guests?: string[] } = {}): 
   };
   const slackState = new Proxy(state, {
     get(target, property) {
-      if (property === 'runningDirectThreads') return async () => running.value ? ['thread'] : [];
+      if (property === 'runningDirectThreads') return async () => afterFirst(running.value ? ['thread'] : []);
       if (property === 'steerTurn') {
         return async (request: Json) => {
           stops.push(request);
@@ -178,27 +228,40 @@ async function world(t: test.TestContext, options: { guests?: string[] } = {}): 
     slackTransport: transport,
     knownProviders: new Set(['openai']),
     webChat: {
-      webChat,
+      webChat: {
+        execute: (request) => webChat.execute(request),
+        panel: async (request) => request.op === 'read' ? afterFirst(await webChat.panel!(request)) : webChat.panel!(request),
+      },
       level: async () => level.value,
       admit,
+      secret: options.secret === null ? undefined : 'the-installation-secret',
       press: async (action) => {
         pressed.push(action);
-        return 'handled';
+        await click.wait;
+        return click.outcome;
       },
     },
   }));
 
   const ownerPerson = { workspaceId: TEAM, agentId: AGENT, membershipId: owner.membership.id, slackUserId: 'U_OWNER0001' };
   return {
-    logic, config, audits, level, pressed, admitted, running, stops, guests, lookups,
+    logic, config, audits, level, pressed, admitted, running, stops, guests, lookups, click, mine, asked, between, identities,
     ownerSlackUserId: 'U_OWNER0001',
     channel: () => logic.open(ownerPerson).channelId,
+    async admin(as, method, path) {
+      const response = await app.request(`${ORIGIN}${path}`, {
+        method,
+        headers: { 'x-as': as, origin: ORIGIN, 'sec-fetch-site': 'same-origin', ...(method === 'POST' ? { 'content-type': 'application/json' } : {}) },
+        ...(method === 'POST' ? { body: '{}' } : {}),
+      });
+      return { status: response.status, body: await response.json() as Json };
+    },
     async request(as, route, init = {}) {
       const url = `${ORIGIN}/admin/api/agents/${init.agent ?? AGENT}/chat${route}${init.query ? `?${init.query}` : ''}`;
       const response = await app.request(url, {
         method: init.method ?? 'GET',
         headers: {
-          authorization: `Bearer ${as}`, origin: ORIGIN, 'sec-fetch-site': 'same-origin',
+          'x-as': as, origin: ORIGIN, 'sec-fetch-site': 'same-origin',
           ...(init.method ? { 'content-type': 'application/json' } : {}),
           ...(init.key ? { 'idempotency-key': init.key } : {}),
         },
@@ -239,8 +302,26 @@ test('the Chat button shows for a person who may edit the Agent and may DM it, o
   assert.deepEqual(await available(w, 'member'), { status: 200, body: { available: false } }, 'may edit, may not DM');
   assert.deepEqual(await available(w, 'member', PUBLIC_AGENT), { status: 200, body: { available: false } }, 'may DM, may not edit');
   assert.deepEqual(await available(w, 'token'), { status: 200, body: { available: false } }, 'a personal token');
+  assert.deepEqual(await available(w, 'other'), { status: 200, body: { available: false } }, 'signed in by anything but a browser session');
   w.level.value = 0;
   assert.deepEqual(await available(w, 'owner'), { status: 200, body: { available: false } }, 'a store below the level');
+
+  const keyless = await world(t, { secret: null });
+  assert.deepEqual(await available(keyless, 'owner'), { status: 200, body: { available: false } });
+  assert.deepEqual(await keyless.request('owner', ''), { status: 503, body: { error: 'chat_not_ready' } }, 'no installation secret, no names to issue');
+});
+
+test('an Agent that does not exist answers as one the person may not chat with; Admin\'s other routes answer as before', async (t) => {
+  const w = await world(t);
+  const { body: { conversation } } = await w.request('owner', '');
+  assert.deepEqual(await available(w, 'owner', 'agent_missing'), await available(w, 'member', PUBLIC_AGENT));
+  const hidden = await everyRoute(w, 'member', conversation, PUBLIC_AGENT);
+  const missing = await everyRoute(w, 'member', conversation, 'agent_missing');
+  assert.deepEqual(missing, hidden);
+  for (const answer of missing) assert.deepEqual([answer.status, answer.body], [403, { error: 'chat_unavailable' }], answer.route || '/');
+
+  assert.deepEqual(await w.admin('member', 'GET', '/admin/api/agents/agent_missing/memory'), { status: 404, body: { error: 'not_found' } });
+  assert.deepEqual(await w.admin('member', 'POST', `/admin/api/agents/${PUBLIC_AGENT}/memory`), { status: 403, body: { error: 'forbidden' } });
 });
 
 test('every chat route refuses a personal token, a person who may not DM the Agent, one who may not edit it, and a guest', async (t) => {
@@ -252,6 +333,7 @@ test('every chat route refuses a personal token, a person who may not DM the Age
     }
   };
   await refusedAll('token', AGENT, 'a personal token');
+  await refusedAll('other', AGENT, 'signed in by anything but a browser session');
   await refusedAll('member', AGENT, 'may edit, may not DM');
   await refusedAll('member', PUBLIC_AGENT, 'may DM, may not edit');
 
@@ -312,6 +394,14 @@ test('a send is accepted once per client message id, and the id is bound to its 
     await w.request('owner', '/messages', { method: 'POST', key: 'message-3', body: { conversation: 'another-handle', text: 'Hi' } }),
     { status: 409, body: { error: 'conversation_replaced', conversation } },
   );
+  for (const named of [{}, { conversation: 7 }, { conversation: null }]) {
+    assert.deepEqual(
+      await w.request('owner', '/messages', { method: 'POST', key: 'message-4', body: { ...named, text: 'Into whichever chat is live' } }),
+      { status: 400, body: { error: 'invalid_request' } },
+      'a send names its generation',
+    );
+  }
+  assert.deepEqual(w.admitted, ['What is on today?']);
 
   const { body } = await w.request('owner', '');
   assert.deepEqual(body.messages.map((message: Json) => [message.from, message.text.text, message.clientMessageId]), [
@@ -543,19 +633,345 @@ test('New chat replaces the generation: the old handle learns the new one, and a
   assert.deepEqual([body.conversation, body.revision, body.messages], [started.body.conversation, 0, []]);
 });
 
-test('the poll writes no success audit row; every other chat request and every refusal writes its own', async (t) => {
+test('a permitted read of what changed writes no audit row; any other chat request writes how it was decided', async (t) => {
   const w = await world(t);
+  const { body: { conversation, revision } } = await w.request('owner', '');
+  const rows = async (as: string, route: string, init: Parameters<World['request']>[2] = {}) => {
+    w.audits.length = 0;
+    await w.request(as, route, init);
+    return w.audits.map(({ event, outcome, reasonCode }) => [event, outcome, ...(reasonCode ? [reasonCode] : [])].join(':'));
+  };
+  const poll = { query: `conversation=${conversation}&since=${revision}` };
+  const denied = ['authorization:denied:chat_unavailable'];
+
+  assert.deepEqual(await rows('owner', '', poll), []);
+  assert.deepEqual(await rows('owner', '', { query: `conversation=${conversation}` }), ['authorization:success'], 'the first read');
+  assert.deepEqual(await rows('owner', '', { query: `conversation=${conversation}&before=forged` }), ['authorization:success'], 'a page of history');
+  assert.deepEqual(await rows('owner', '/availability'), ['authorization:success']);
+  assert.deepEqual(await rows('owner', '/stop', { method: 'POST', key: 'stop-1', body: { conversation } }), ['authorization:success']);
+
+  assert.deepEqual(await rows('member', '', poll), denied, 'a poll the chat rule refuses');
+  assert.deepEqual(await rows('member', ''), denied);
+  assert.deepEqual(await rows('member', '/messages', { method: 'POST', key: 'message-1', body: { conversation, text: 'Hi' } }), denied);
+  assert.deepEqual(await rows('member', '/stop', { method: 'POST', key: 'stop-1', agent: PUBLIC_AGENT, body: { conversation } }), denied);
+  assert.deepEqual(await rows('token', '', poll), denied, 'a token\'s poll');
+  assert.deepEqual(await rows('owner', '', { ...poll, agent: 'agent_missing' }), denied);
+
+  for (let index = 1; index <= 60; index += 1) post(w, `Message ${index}`);
+  assert.deepEqual(await rows('owner', '', { query: `conversation=${conversation}&since=0` }), ['authorization:success'], 'history, read by a revision');
+  w.level.value = 0;
+  assert.deepEqual(await rows('owner', '', poll), ['authorization:success'], 'a poll that was not served');
+});
+
+test('the Admin gate holds the sign-in\'s own audit row for a chat request, and writes it unless the request is a permitted poll', async (t) => {
+  const w = await world(t, { realAuth: true });
   const { body: { conversation, revision } } = await w.request('owner', '');
   const rows = async (as: string, query: string) => {
     w.audits.length = 0;
-    await w.request(as, '', { query });
-    return w.audits.map(({ event, outcome }) => `${event}:${outcome}`);
+    const { status } = await w.request(as, '', { query });
+    return [status, ...w.audits.map(({ event, outcome }) => `${event}:${outcome}`)];
+  };
+  assert.deepEqual(await rows('owner', `conversation=${conversation}&since=${revision}`), [200]);
+  assert.deepEqual(await rows('owner', `conversation=${conversation}`), [200, 'authentication:success', 'authorization:success']);
+  assert.deepEqual(await rows('member', `conversation=${conversation}&since=${revision}`), [403, 'authentication:success', 'authorization:denied']);
+  assert.deepEqual(await rows('nobody', `since=${revision}`), [401, 'authentication:denied']);
+
+  w.audits.length = 0;
+  await w.admin('owner', 'GET', `/admin/api/agents/${AGENT}/memory?since=1`);
+  assert.deepEqual(
+    w.audits.map(({ event, outcome }) => `${event}:${outcome}`), ['authentication:success', 'authorization:success'],
+    'no other path is a poll',
+  );
+});
+
+/** A card with one button, drawn for the Owner, and a press of it under `key`. */
+async function buttonCard(w: World) {
+  post(w, 'A card', CARD);
+  const { body } = await w.request('owner', '');
+  const [card] = body.messages;
+  const [button, select] = card.blocks[1].elements;
+  const pressBody = { conversation: body.conversation, message: card.key, messageRevision: card.revision, control: button.token };
+  const pressAs = (key: string, extra: Json = {}) => w.request('owner', '/press', { method: 'POST', key, body: { ...pressBody, ...extra } });
+  return { body, card, select, pressAs };
+}
+
+test('an Idempotency-Key names one request: a repeat waits for the first answer, any other request is refused, and a refusal gives the key back', async (t) => {
+  const w = await world(t);
+  const { select, pressAs } = await buttonCard(w);
+  const held = () => {
+    let release!: () => void;
+    w.click.wait = new Promise((resolve) => { release = resolve; });
+    return () => {
+      delete w.click.wait;
+      release();
+    };
   };
 
-  assert.deepEqual(await rows('owner', `conversation=${conversation}&since=${revision}`), []);
-  assert.deepEqual(await rows('owner', `conversation=${conversation}`), ['authorization:success'], 'the first read');
-  assert.deepEqual(await rows('token', `conversation=${conversation}&since=${revision}`), ['authorization:success'], 'a token\'s poll is refused, and recorded');
-  w.audits.length = 0;
-  await w.request('member', '/stop', { method: 'POST', key: 'stop-1', agent: PUBLIC_AGENT, body: { conversation } });
-  assert.deepEqual(w.audits.map(({ event, outcome }) => `${event}:${outcome}`), ['authorization:denied']);
+  const reached = async (presses: number) => {
+    while (w.pressed.length < presses) await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+
+  let release = held();
+  const early = pressAs('press-1');
+  await reached(1);
+  const late = pressAs('press-1');
+  setTimeout(release, 150);
+  const [first, second] = await Promise.all([early, late]);
+  assert.equal(first!.status, 200, JSON.stringify(first));
+  assert.deepEqual(second, first, 'the second waited for the first answer');
+  assert.equal(w.pressed.length, 1, 'and pressed nothing');
+
+  const reused = { status: 409, body: { error: 'idempotency_key_reused' } };
+  assert.deepEqual(await pressAs('press-1', { control: select.token, choice: 0 }), reused, 'another control under the key');
+  assert.deepEqual(await pressAs('press-1', { values: {} }), reused, 'another payload under the key');
+  assert.deepEqual(await pressAs('press-1'), first, 'the same request gets its first answer');
+  assert.equal(w.pressed.length, 1);
+
+  w.click.outcome = 'unavailable';
+  assert.deepEqual(await pressAs('press-2'), { status: 503, body: { error: 'unavailable' } });
+  w.click.outcome = 'admitted';
+  assert.equal((await pressAs('press-2')).status, 200, 'a refused action is decided again under its key');
+  assert.equal(w.pressed.length, 3);
+
+  release = held();
+  const slow = pressAs('press-3');
+  await reached(4);
+  assert.deepEqual(await pressAs('press-3'), { status: 409, body: { error: 'request_in_progress' } }, 'a first answer that does not come');
+  release();
+  assert.equal((await slow).status, 200);
+  assert.equal(w.pressed.length, 4);
+});
+
+test('a press answers as the click handler decided it, and only an admitted one keeps its answer', async (t) => {
+  const w = await world(t);
+  const { body, pressAs } = await buttonCard(w);
+  const done = { status: 200, body: { conversation: body.conversation, revision: body.revision } };
+  const stale = { status: 409, body: { error: 'stale_control' } };
+  const outcomes: Array<[World['click']['outcome'], { status: number; body: Json }]> = [
+    ['ignored', done], ['invalid', done], ['answered', stale], ['closed', stale], ['not_current', stale],
+    ['unavailable', { status: 503, body: { error: 'unavailable' } }], ['wrong_user', { status: 403, body: { error: 'not_allowed' } }],
+    ['unsupported', { status: 400, body: { error: 'unsupported' } }],
+  ];
+  for (const [outcome, answer] of outcomes) {
+    w.click.outcome = outcome;
+    w.pressed.length = 0;
+    assert.deepEqual(await pressAs(`press-${outcome}`), answer, outcome);
+    assert.deepEqual(await pressAs(`press-${outcome}`), answer, `${outcome}, pressed again`);
+    assert.equal(w.pressed.length, 2, `${outcome} keeps no answer: a repeat is decided again`);
+  }
+  w.click.outcome = 'admitted';
+  w.pressed.length = 0;
+  assert.deepEqual(await pressAs('press-admitted'), done);
+  w.click.outcome = 'closed';
+  assert.deepEqual(await pressAs('press-admitted'), done, 'the first answer');
+  assert.equal(w.pressed.length, 1);
+});
+
+const PICKERS = [{
+  type: 'actions', block_id: 'chickpea.ui.v1.a.surface0002',
+  elements: [
+    { type: 'button', action_id: 'chickpea.ui.v1.choice.0', value: 'surface0002:0', text: { type: 'plain_text', text: 'Send' } },
+    { type: 'conversations_select', action_id: 'chickpea.ui.v1.channel' },
+    { type: 'multi_users_select', action_id: 'chickpea.ui.v1.people' },
+  ],
+}];
+
+test('a picker offers on a press what the viewer may choose now: a choice no longer offered is stale, and the card is given again', async (t) => {
+  const w = await world(t);
+  w.mine.add('C_SECRET001');
+  post(w, 'Pick', PICKERS);
+  const { body } = await w.request('owner', '');
+  const { conversation } = body;
+  const labels = (element: Json) => element.options.map((option: Json) => option.text.text);
+  const drawn = (message: Json) => {
+    const [button, channel, people] = message.blocks[0].elements;
+    return { message, button, channel, people };
+  };
+  let card = drawn(body.messages[0]);
+  let keys = 0;
+  const pressAs = (extra: Json) => w.request('owner', '/press', {
+    method: 'POST', key: `press-${keys += 1}`,
+    body: { conversation, message: card.message.key, messageRevision: card.message.revision, control: card.button.token, ...extra },
+  });
+  const again = async (since: number) => {
+    const { body: next } = await w.request('owner', '', { query: `conversation=${conversation}&since=${since}` });
+    assert.deepEqual(next.messages.map((message: Json) => message.key), [card.message.key], 'the next read gives the card again');
+    assert.ok(next.messages[0].revision > card.message.revision);
+    card = drawn(next.messages[0]);
+    return next;
+  };
+  const stale = { status: 409, body: { error: 'stale_control' } };
+  assert.deepEqual(labels(card.channel), ['general', 'layoffs']);
+
+  // The Owner leaves the private Channel moments after the card was drawn with it.
+  w.mine.delete('C_SECRET001');
+  assert.deepEqual(await pressAs({ values: { [card.channel.token]: 1 } }), stale, 'chosen beside the press');
+  assert.deepEqual(w.pressed, []);
+  const second = await again(body.revision);
+  assert.deepEqual(labels(card.channel), ['general']);
+  w.mine.add('C_SECRET001');
+  assert.deepEqual(await pressAs({ control: card.channel.token, choice: 0 }), stale, 'the picker itself, whatever it offers by now');
+  assert.deepEqual(w.pressed, []);
+  const third = await again(second.revision);
+  assert.equal((await pressAs({ control: card.channel.token, choice: 1 })).status, 200);
+  assert.deepEqual(w.pressed.map(({ selected }) => selected), [['C_SECRET001']]);
+
+  // A teammate joins the workspace while the card is on screen.
+  const before = labels(card.people);
+  await w.identities.provisionSlackMember({ slackTeamId: TEAM, slackUserId: 'U_JOINER001' });
+  assert.deepEqual(await pressAs({ values: { [card.people.token]: [0] } }), stale);
+  await again(third.revision);
+  assert.equal(labels(card.people).length, before.length + 1);
+  assert.equal((await pressAs({ values: { [card.people.token]: [0] } })).status, 200, 'and its press goes through');
+  assert.equal(w.pressed.length, 2);
+});
+
+test('a date, a time, and a date and time are read as the browser sends them, in the timezone of the person\'s Slack profile', async (t) => {
+  const w = await world(t);
+  const form = {
+    title: 'Book a room', answerFrom: 'requester' as const,
+    fields: [
+      { key: 'day', label: 'Day', type: 'date' as const }, { key: 'from', label: 'From', type: 'time' as const },
+      { key: 'until', label: 'Until', type: 'datetime' as const },
+    ],
+  };
+  const surface = {
+    id: 'd'.repeat(32), namespace: 'ui', workspaceId: TEAM, channelId: w.channel(), threadTs: '1.000001', conversationThreadTs: '1.000001',
+    conversationKind: 'im', agentId: AGENT, turnJobId: 'job', requesterUserId: w.ownerSlackUserId, spec: { kind: 'form', form },
+    status: 'open', createdAt: Date.now(), updatedAt: Date.now(), expiresAt: Date.now() + 60_000,
+  } as UiSurfaceRecord;
+  const rendered = renderUiSurface(surface);
+  post(w, rendered.text, rendered.blocks);
+  const { body } = await w.request('owner', '');
+  const [card] = body.messages;
+  const inputs = card.blocks.filter((block: Json) => block.type === 'input').map((block: Json) => block.element);
+  assert.deepEqual(inputs.map((input: Json) => input.type), ['datepicker', 'timepicker', 'datetimepicker']);
+  const submit = card.blocks.flatMap((block: Json) => block.elements ?? []).find((element: Json) => element.type === 'button');
+  let keys = 0;
+  const submitWith = (...entered: unknown[]) => w.request('owner', '/press', {
+    method: 'POST', key: `press-${keys += 1}`,
+    body: {
+      conversation: body.conversation, message: card.key, messageRevision: card.revision, control: submit.token,
+      values: Object.fromEntries(inputs.map((input: Json, index: number) => [input.token, entered[index]])),
+    },
+  });
+
+  assert.equal((await submitWith('2026-12-11', '10:00', '2026-12-11T10:00')).status, 200);
+  // The Owner's Slack profile is in Paris, an hour ahead of UTC in December.
+  assert.deepEqual(readFormSubmission(surface, form, w.pressed[0]!.state), {
+    ok: true, values: { day: '2026-12-11', from: '10:00', until: '2026-12-11T09:00:00.000Z' },
+  });
+  assert.equal((await submitWith('', '', '')).status, 200);
+  assert.deepEqual(readFormSubmission(surface, form, w.pressed[1]!.state), { ok: true, values: {} }, 'a field left empty');
+
+  for (const entered of [
+    ['2026-02-30', '10:00', '2026-12-11T10:00'], ['11/12/2026', '10:00', '2026-12-11T10:00'], ['2026-12-11', '25:00', '2026-12-11T10:00'],
+    ['2026-12-11', '10:00', '1797066000'], ['2026-12-11', '10:00', '2026-12-11 10:00'], ['2026-12-11', '10:00', 1797066000],
+  ]) {
+    assert.deepEqual(await submitWith(...entered), { status: 400, body: { error: 'invalid_request' } }, JSON.stringify(entered));
+  }
+  assert.equal(w.pressed.length, 2);
+
+  const at = (value: string, zone?: string) => new Date(localDateTimeSeconds(value, zone)! * 1_000).toISOString();
+  assert.equal(at('2026-07-01T09:30', 'America/New_York'), '2026-07-01T13:30:00.000Z', 'daylight time');
+  assert.equal(at('2026-01-15T09:30', 'America/New_York'), '2026-01-15T14:30:00.000Z');
+  assert.equal(at('2026-01-15T09:30:45', 'Asia/Kolkata'), '2026-01-15T04:00:00.000Z', 'seconds a browser adds are dropped');
+  assert.equal(at('2026-01-15T09:30'), '2026-01-15T09:30:00.000Z', 'a profile with no timezone reads as UTC');
+  assert.equal(at('2026-01-15T09:30', 'Not/AZone'), '2026-01-15T09:30:00.000Z');
+});
+
+test('a card shown only to the viewer is pressed as Slack presses an ephemeral message', async (t) => {
+  const w = await world(t);
+  const stored = w.logic.execute({
+    op: 'post', workspaceId: TEAM, channelId: w.channel(), botUserId: BOT, text: 'Only you', blocks: CARD, ephemeralRecipient: w.ownerSlackUserId,
+  });
+  assert.ok(stored.ok);
+  const { body } = await w.request('owner', '');
+  const [card] = body.messages;
+  const answer = await w.request('owner', '/press', {
+    method: 'POST', key: 'press-1',
+    body: { conversation: body.conversation, message: card.key, messageRevision: card.revision, control: card.blocks[1].elements[0].token },
+  });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.deepEqual(w.pressed.map(({ isEphemeral, actionId }) => [isEphemeral, actionId]), [[true, 'chickpea.ui.v1.choice.0']]);
+});
+
+test('a read by revision holds a page at most, and asks Slack for a bounded number of names, each once', async (t) => {
+  const w = await world(t);
+  for (let index = 1; index <= 120; index += 1) post(w, `Message ${index}`);
+  const { body: start } = await w.request('owner', '');
+  const since = async (revision: number) => (await w.request('owner', '', { query: `conversation=${start.conversation}&since=${revision}` })).body;
+  const texts = (body: Json) => body.messages.map((message: Json) => message.text.text);
+
+  const all = await since(0);
+  assert.deepEqual([texts(all), all.olderCursor, all.resync], [texts(start), start.olderCursor, true], 'more than a page changed: the latest page, as a first read');
+  const some = await since(start.revision - 3);
+  assert.deepEqual([texts(some), some.olderCursor, 'resync' in some], [['Message 118', 'Message 119', 'Message 120'], null, false]);
+
+  const strangers = Array.from({ length: 60 }, (_, index) => `<@U_STRANGE${String(index).padStart(2, '0')}>`).join(' ');
+  post(w, `${strangers} <#C_GONE00001> <!subteam^S_SUPPORT01> <!subteam^S_SALES0001> <!subteam^S_NOBODY001>`);
+  w.lookups.length = 0;
+  const mentions = await since(start.revision);
+  assert.equal(w.lookups.length, 50, 'the names one response asks for');
+  assert.equal(mentions.messages[0].names.length, 64);
+  post(w, '<#C_GONE00001> <!subteam^S_SUPPORT01> <!subteam^S_SALES0001>');
+  const { messages: [named] } = await since(mentions.revision);
+  assert.deepEqual(named.names.map(({ name }: Json) => name), ['private-channel', 'support', 'sales']);
+  await since(mentions.revision);
+  await since(start.revision);
+  assert.deepEqual([w.asked.channels, w.asked.groups], [['C_GONE00001'], 1], 'a Channel Slack does not know is asked for once, and the groups are listed once');
+  assert.equal(w.lookups.length, 50, 'and no name is asked for again');
+
+  for (let index = 0; index < 3; index += 1) post(w, 'Pick', PICKERS);
+  w.asked.memberships = 0;
+  const { messages } = await since(mentions.revision + 1);
+  assert.equal(messages.length, 3);
+  assert.equal(w.asked.memberships, 1, 'one directory serves every picker of a response');
+});
+
+test('names that fill what the routes remember of Slack push out the oldest of them, not what a poll reads every second', async (t) => {
+  const w = await world(t);
+  const { body: start } = await w.request('owner', '');
+  let revision = start.revision;
+  for (let message = 0; message < 42; message += 1) {
+    post(w, Array.from({ length: 50 }, (_, index) => `<@U_CROWD${String(message * 50 + index).padStart(5, '0')}>`).join(' '));
+    revision = (await w.request('owner', '', { query: `conversation=${start.conversation}&since=${revision}` })).body.revision;
+  }
+  assert.equal(w.lookups.length, 1 + 42 * 50);
+  assert.deepEqual(w.lookups.filter((id) => id === w.ownerSlackUserId), [w.ownerSlackUserId], 'the viewer\'s own record is still remembered');
+});
+
+test('a turn that ends while a read is served costs one more poll, never its last reply', async (t) => {
+  const w = await world(t);
+  const { body: start } = await w.request('owner', '');
+  w.running.value = true;
+  w.between.run = () => {
+    post(w, 'The last reply');
+    w.running.value = false;
+  };
+  const { body } = await w.request('owner', '', { query: `conversation=${start.conversation}&since=${start.revision}` });
+  assert.deepEqual([body.running, body.messages.map((message: Json) => message.text.text)], [true, ['The last reply']]);
+  assert.equal((await w.request('owner', '', { query: `conversation=${start.conversation}&since=${body.revision}` })).body.running, false);
+});
+
+test('no web conversation id reaches the browser, whoever wrote it, and a name is made under the installation\'s secret', async (t) => {
+  const w = await world(t);
+  const channelId = w.channel();
+  post(w, `You are chatting in ${channelId}.`);
+  post(w, 'A card', [{ type: 'section', text: { type: 'mrkdwn', text: `Conversation *${channelId}*` } }]);
+  w.logic.execute({ op: 'set_status', workspaceId: TEAM, channelId, status: { method: 'assistant.threads.setStatus', status: `Reading ${channelId}…` } });
+  w.running.value = true;
+  const { body } = await w.request('owner', '');
+  assert.doesNotMatch(JSON.stringify(body), /Dweb_/);
+  assert.deepEqual(
+    [body.messages[0].text.text, body.messages[1].blocks[0].text.text, body.status],
+    ['You are chatting in this chat.', 'Conversation *this chat*', 'Reading this chat…'],
+  );
+
+  assert.equal(body.conversation, await webChatHandle('the-installation-secret', channelId));
+  assert.notEqual(body.conversation, await webChatHandle('another-secret', channelId));
+  const outsider = await webChatSealer('a-guess', channelId);
+  assert.equal(await outsider.open('message', body.messages[0].key), undefined, 'the id alone opens no name');
+  const ours = await webChatSealer('the-installation-secret', channelId);
+  assert.match(String(await ours.open('message', body.messages[0].key)), /^\d{10}\.\d{6}$/);
 });

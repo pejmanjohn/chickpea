@@ -31,17 +31,20 @@ interface AuthServiceOptions {
    * response (waitUntil) so the write's store round trip leaves the request
    * path; without a host scheduler the write is awaited as before. */
   background?: (task: () => Promise<void>) => Promise<void>;
-  /** True for a signed-in person's request that writes no success audit row (the web chat poll). */
-  unaudited?: (request: Request) => boolean;
 }
 
 const principalByRequest = new WeakMap<Request, AuthPrincipal>();
+const successAuditByRequest = new WeakMap<Request, () => Promise<void>>();
 const responseHeadersByRequest = new WeakMap<Request, Headers>();
 
 export class AuthService implements AdminAuthenticationService {
   constructor(private readonly options: AuthServiceOptions) {}
 
-  async authenticateRequest(request: Request): Promise<AuthPrincipal> {
+  /**
+   * `deferSuccessAudit` holds the success audit row for the caller to write
+   * (takeSuccessAudit) once it has decided the request, or to leave unwritten.
+   */
+  async authenticateRequest(request: Request, options: { deferSuccessAudit?: boolean } = {}): Promise<AuthPrincipal> {
     const requestCorrelationId = correlationId(request);
     const control = this.options.authControl
       ? await this.options.authControl(request)
@@ -94,10 +97,16 @@ export class AuthService implements AdminAuthenticationService {
       userId: principal.userId,
       membershipId: principal.membershipId,
     };
-    if (!principal.machine && this.options.unaudited?.(request)) return principal;
     const write = () => this.options.identity.recordAuthAudit(successAudit);
-    await (this.options.background ? this.options.background(write) : write());
+    if (options.deferSuccessAudit) successAuditByRequest.set(request, write);
+    else await (this.options.background ? this.options.background(write) : write());
     return principal;
+  }
+
+  takeSuccessAudit(request: Request): (() => Promise<void>) | undefined {
+    const write = successAuditByRequest.get(request);
+    successAuditByRequest.delete(request);
+    return write;
   }
 
   takeResponseHeaders(request: Request): Headers | undefined {

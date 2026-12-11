@@ -65,7 +65,8 @@ export const WEB_CHAT_SCHEMA: readonly string[] = [
     expires_at INTEGER NOT NULL,
     PRIMARY KEY (workspace_id, channel_id, trigger_id)
   )`,
-  // The first answer a person's press, Stop or New chat got under its Idempotency-Key. It holds no message text.
+  // The first answer a person's press, Stop or New chat got under its Idempotency-Key, empty while the
+  // request that reserved the key runs. It holds no message text.
   `CREATE TABLE IF NOT EXISTS web_chat_answers (
     workspace_id TEXT NOT NULL,
     membership_id TEXT NOT NULL,
@@ -86,4 +87,6 @@ export function installWebChatSchema(db: StateDb): void {
   if (!schemaInstallRequired(db)) return;
   for (const statement of WEB_CHAT_SCHEMA) db.exec(statement);
   for (const column of CONVERSATION_COLUMNS) addColumnIfMissing(db, 'web_chat_conversations', column, 'INTEGER');
+  // A digest of the request the key was first used for.
+  addColumnIfMissing(db, 'web_chat_answers', 'fingerprint', 'TEXT');
 }

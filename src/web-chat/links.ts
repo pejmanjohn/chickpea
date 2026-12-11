@@ -10,14 +10,3 @@ export function webChatAdminPath(agentId: string): string {
 export function isWebChatApiPath(path: string): boolean {
   return /^\/admin\/api\/agents\/[^/]+\/chat(?:\/|$)/.test(path);
 }
-
-/**
- * True for the panel's poll: a read of what changed since a revision, about
- * once a second while a turn runs. A signed-in person's poll writes no
- * success audit row; a refusal is still recorded.
- */
-export function isWebChatPoll(request: Request): boolean {
-  if (request.method !== 'GET') return false;
-  const url = new URL(request.url);
-  return /^\/admin\/api\/agents\/[^/]+\/chat$/.test(url.pathname) && url.searchParams.has('since');
-}

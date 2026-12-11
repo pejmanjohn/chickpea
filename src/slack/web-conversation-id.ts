@@ -32,6 +32,11 @@ export function webConversationIdsIn(value: string): string[] {
   return value.match(new RegExp(WEB_CONVERSATION_ID, 'g')) ?? [];
 }
 
+/** `text` as a browser may be sent it: a web conversation id is a server-side name, so each reads as `replacement`. */
+export function withoutWebConversationIds(text: string, replacement: string): string {
+  return text.replace(new RegExp(WEB_CONVERSATION_ID, 'g'), replacement);
+}
+
 /**
  * Reads every key and value as the gateway encodes them (own enumerable
  * properties) and as the SDK's `JSON.stringify` does (`toJSON` results, boxed

@@ -148,9 +148,11 @@ export type WebChatPanelRequest =
   /** The person's live conversation with the Agent, started when there is none. */
   | { op: 'open'; person: WebChatPerson }
   /**
-   * What the viewer sees. With `since`: every message written after that
-   * revision, deleted ones too. Otherwise a page of at most `limit`, the
-   * latest or the one before the message at `before`. Oldest first.
+   * What the viewer sees, oldest first. With `since`: the messages written
+   * after that revision, deleted ones too, when at most `limit` were.
+   * Otherwise a page of at most `limit`: the latest, or the one before the
+   * message at `before`. A `since` with more changes than `limit` gets the
+   * latest page and what was deleted, marked `resync`.
    */
   | {
       op: 'read';
@@ -161,8 +163,22 @@ export type WebChatPanelRequest =
       before?: string;
       limit: number;
     }
-  /** The first answer an action of the person got under `key`; with `answer`, kept when there is none yet. */
-  | { op: 'answer'; person: WebChatPerson; action: WebChatAction; key: string; answer?: string };
+  /** One message as the viewer sees it: an ephemeral one sent to them too. With `touch`, counted as changed first. */
+  | { op: 'message'; workspaceId: string; channelId: string; viewerSlackUserId: string; ts: string; touch?: true }
+  /**
+   * An action's Idempotency-Key, bound to the fingerprint of its request.
+   * Alone, it reserves the key. With `answer`, the reservation keeps the
+   * action's answer. With `release`, a reservation that kept none is dropped.
+   */
+  | {
+      op: 'answer';
+      person: WebChatPerson;
+      action: WebChatAction;
+      key: string;
+      fingerprint: string;
+      answer?: string;
+      release?: true;
+    };
 
 /**
  * `unsupported`: the store starts no web conversation, or is from before
@@ -181,8 +197,16 @@ export type WebChatPanelResponse =
       older?: string;
       /** The Agent's configuration changed after revision `since`. */
       agentChanged: boolean;
+      /** More changed after `since` than a page holds: `messages` is the latest page, and what was deleted. */
+      resync?: true;
     }
-  | { ok: true; op: 'answer'; answer?: string };
+  | { ok: true; op: 'message'; conversation: WebChatConversation; message?: WebChatMessage }
+  /**
+   * `reserved`: the key is this request's to act under. `pending`: a request
+   * with the same fingerprint holds it and has not answered. `answered`: its
+   * first answer. `mismatch`: the key was used for another request.
+   */
+  | { ok: true; op: 'answer'; state: 'reserved' | 'pending' | 'answered' | 'mismatch'; answer?: string };
 
 /**
  * The local authority the chat rule was decided from: the membership's role,

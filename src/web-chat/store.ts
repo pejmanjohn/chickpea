@@ -45,7 +45,11 @@ const visible = (alias = '') => `${alias}deleted_at IS NULL AND ${alias}ephemera
 export type { WebChatPerson };
 
 /** How long the first answer to a press, Stop or New chat is kept for a repeat of its key. */
-const ANSWER_TTL_MS = 24 * 60 * 60_000;
+export const WEB_CHAT_ANSWER_TTL_MS = 24 * 60 * 60_000;
+/** How long a key stays reserved for a request that has not answered: longer than any action runs. */
+export const WEB_CHAT_RESERVATION_TTL_MS = 60_000;
+/** The deleted messages a resync names at most. */
+const MAX_RESYNC_DELETED = 1_000;
 
 /**
  * Web conversations in the installation's state database. Synchronous, so a
@@ -294,30 +298,50 @@ export class WebChatStoreLogic {
   panel(request: WebChatPanelRequest): WebChatPanelResponse {
     if (!this.supported) return { ok: false, error: 'unsupported' };
     if (request.op === 'open') return { ok: true, op: 'open', conversation: this.open(request.person) };
-    if (request.op === 'answer') return { ok: true, op: 'answer', ...optional('answer', this.answer(request)) };
+    if (request.op === 'answer') return this.answer(request);
     return this.db.transaction((): WebChatPanelResponse => {
       const live = this.live(request.workspaceId, request.channelId);
       if (!live) return { ok: false, error: 'conversation_replaced' };
-      const { conversation, changedAt } = this.noteAgent(live);
       const seen = `${HERE} AND (ephemeral_recipient IS NULL OR ephemeral_recipient = ?)`;
+      if (request.op === 'message') {
+        const row = this.db.get(
+          `SELECT * FROM web_chat_messages WHERE ${seen} AND deleted_at IS NULL AND ts = ?`,
+          ...here(live), request.viewerSlackUserId, request.ts,
+        );
+        if (!row) return { ok: true, op: 'message', conversation: live };
+        if (!request.touch) return { ok: true, op: 'message', conversation: live, message: messageOf(row) };
+        const conversation = this.bump(live);
+        this.db.run(
+          `UPDATE web_chat_messages SET revision = ? WHERE ${HERE} AND ts = ?`, conversation.revision, ...here(live), request.ts,
+        );
+        return { ok: true, op: 'message', conversation, message: { ...messageOf(row), revision: conversation.revision } };
+      }
+      const { conversation, changedAt } = this.noteAgent(live);
       const viewer = [...here(conversation), request.viewerSlackUserId];
       const agentChanged = request.since !== undefined && changedAt > request.since;
-      if (request.since !== undefined) {
-        const messages = this.db.all(
-          `SELECT * FROM web_chat_messages WHERE ${seen} AND revision > ? ORDER BY ts`, ...viewer, request.since,
-        ).map(messageOf);
-        return { ok: true, op: 'read', conversation, messages, agentChanged };
-      }
       const limit = Math.min(Math.max(Math.trunc(request.limit) || 1, 1), MAX_PAGE);
+      let deleted: WebChatMessage[] = [];
+      if (request.since !== undefined) {
+        const changed = this.db.all(
+          `SELECT * FROM web_chat_messages WHERE ${seen} AND revision > ? ORDER BY ts LIMIT ?`, ...viewer, request.since, limit + 1,
+        );
+        if (changed.length <= limit) return { ok: true, op: 'read', conversation, messages: changed.map(messageOf), agentChanged };
+        deleted = this.db.all(
+          `SELECT * FROM web_chat_messages WHERE ${seen} AND revision > ? AND deleted_at IS NOT NULL ORDER BY ts DESC LIMIT ?`,
+          ...viewer, request.since, MAX_RESYNC_DELETED,
+        ).map(messageOf);
+      }
+      const before = request.since === undefined ? request.before : undefined;
       const rows = this.db.all(
-        `SELECT * FROM web_chat_messages WHERE ${seen} AND deleted_at IS NULL${request.before === undefined ? '' : ' AND ts < ?'}
+        `SELECT * FROM web_chat_messages WHERE ${seen} AND deleted_at IS NULL${before === undefined ? '' : ' AND ts < ?'}
          ORDER BY ts DESC LIMIT ?`,
-        ...viewer, ...(request.before === undefined ? [] : [request.before]), limit + 1,
+        ...viewer, ...(before === undefined ? [] : [before]), limit + 1,
       );
       const messages = rows.slice(0, limit).map(messageOf).reverse();
       return {
-        ok: true, op: 'read', conversation, messages, agentChanged,
+        ok: true, op: 'read', conversation, messages: [...deleted, ...messages], agentChanged,
         ...(rows.length > limit ? { older: messages[0]!.ts } : {}),
+        ...(request.since === undefined ? {} : { resync: true as const }),
       };
     });
   }
@@ -348,26 +372,41 @@ export class WebChatStoreLogic {
     return { conversation: next, changedAt: next.revision };
   }
 
-  /** The first answer kept under the key; `answer` is kept when there is none. Answers past their day are dropped. */
-  private answer(request: Extract<WebChatPanelRequest, { op: 'answer' }>): string | undefined {
-    const { person } = request;
+  /**
+   * The key's reservation and first answer (WebChatPanelRequest). Answers
+   * past their day and reservations that never answered are dropped first,
+   * so neither is read again.
+   */
+  private answer(request: Extract<WebChatPanelRequest, { op: 'answer' }>): WebChatPanelResponse {
+    const { person, fingerprint } = request;
     const key = [person.workspaceId, person.membershipId, person.agentId, request.action, request.key];
-    return this.db.transaction(() => {
-      if (request.answer !== undefined) {
-        const at = this.now();
-        this.db.run('DELETE FROM web_chat_answers WHERE created_at < ?', at - ANSWER_TTL_MS);
-        this.db.run(
-          `INSERT OR IGNORE INTO web_chat_answers
-             (workspace_id, membership_id, agent_id, action, idempotency_key, answer_json, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          ...key, request.answer, at,
-        );
+    const keyed = 'workspace_id = ? AND membership_id = ? AND agent_id = ? AND action = ? AND idempotency_key = ?';
+    const mine = `${keyed} AND fingerprint = ? AND answer_json = ''`;
+    return this.db.transaction((): WebChatPanelResponse => {
+      const at = this.now();
+      this.db.run(
+        `DELETE FROM web_chat_answers WHERE created_at < ? OR (answer_json = '' AND created_at < ?)`,
+        at - WEB_CHAT_ANSWER_TTL_MS, at - WEB_CHAT_RESERVATION_TTL_MS,
+      );
+      if (request.release) this.db.run(`DELETE FROM web_chat_answers WHERE ${mine}`, ...key, fingerprint);
+      else if (request.answer !== undefined) {
+        this.db.run(`UPDATE web_chat_answers SET answer_json = ?, created_at = ? WHERE ${mine}`, request.answer, at, ...key, fingerprint);
       }
-      return text(this.db.get(
-        `SELECT answer_json FROM web_chat_answers
-         WHERE workspace_id = ? AND membership_id = ? AND agent_id = ? AND action = ? AND idempotency_key = ?`,
-        ...key,
-      )?.answer_json);
+      const row = this.db.get(`SELECT fingerprint, answer_json FROM web_chat_answers WHERE ${keyed}`, ...key);
+      if (!row) {
+        if (request.release || request.answer !== undefined) return { ok: true, op: 'answer', state: 'reserved' };
+        this.db.run(
+          `INSERT INTO web_chat_answers
+             (workspace_id, membership_id, agent_id, action, idempotency_key, fingerprint, answer_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, '', ?)`,
+          ...key, fingerprint, at,
+        );
+        return { ok: true, op: 'answer', state: 'reserved' };
+      }
+      if (row.fingerprint !== fingerprint) return { ok: true, op: 'answer', state: 'mismatch' };
+      return row.answer_json === ''
+        ? { ok: true, op: 'answer', state: 'pending' }
+        : { ok: true, op: 'answer', state: 'answered', answer: String(row.answer_json) };
     });
   }
 

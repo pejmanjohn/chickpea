@@ -22,6 +22,8 @@ export interface PrincipalAuthenticator {
 }
 
 export interface AdminAuthenticationService {
-  authenticateRequest(request: Request): Promise<AuthPrincipal>;
+  authenticateRequest(request: Request, options?: { deferSuccessAudit?: boolean }): Promise<AuthPrincipal>;
   takeResponseHeaders?(request: Request): Headers | undefined;
+  /** The success audit row a request deferred, to write once the request is decided. */
+  takeSuccessAudit?(request: Request): (() => Promise<void>) | undefined;
 }

@@ -14,6 +14,14 @@ import type { UiSurfaceRecord } from './surface.ts';
 export type UiRefusal = 'unavailable' | 'wrong_user' | 'not_current' | 'answered' | 'closed';
 
 /**
+ * What a click came to. `admitted`: its answer was claimed with its turn.
+ * `ignored`: there was nothing to answer, as for a field's change, a link,
+ * or a host card that answers by itself. `invalid`: a form's values were
+ * refused. Any other is the refusal the clicker was told.
+ */
+export type SlackUiClickOutcome = 'admitted' | 'ignored' | 'invalid' | UiRefusal;
+
+/**
  * A click travelling through ordinary Slack admission. The ingress starts
  * `outcome` at `unavailable`, so every early return in admission is a refusal;
  * admission sets a more specific refusal or `admitted`.

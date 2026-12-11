@@ -110,20 +110,107 @@ for (const [backend, open] of backends) {
     );
   });
 
-  test(`${backend}: an action's first answer is kept for its person, Agent, action and key, for a day`, () => {
+  test(`${backend}: a read by revision holds a page of changes at most; more than that is the latest page and what was deleted`, () => {
+    const { store, ok } = harness(open());
+    const { channelId } = store.open(ADA);
+    const read = (since: number) => {
+      const answer = store.panel({ op: 'read', workspaceId: TEAM, channelId, viewerSlackUserId: 'UADA', limit: 3, since });
+      assert.ok(answer.ok && answer.op === 'read', JSON.stringify(answer));
+      return answer;
+    };
+    const posted = ['one', 'two', 'three', 'four', 'five'].map((text) => ok(channelId, { op: 'post', text }).message!);
+    ok(channelId, { op: 'delete', ts: posted[0]!.ts });
+
+    const delta = read(3);
+    assert.deepEqual([delta.messages.map(({ text }) => text), delta.resync, delta.older], [['', 'four', 'five'], undefined, undefined]);
+    const resync = read(0);
+    assert.deepEqual(
+      [resync.messages.map(({ text, deletedAt }) => deletedAt === undefined ? text : 'deleted'), resync.resync, resync.older],
+      [['deleted', 'three', 'four', 'five'], true, posted[2]!.ts],
+    );
+  });
+
+  test(`${backend}: a message is read as its viewer sees it, and one touched counts as changed`, () => {
+    const { store, ok } = harness(open());
+    const { channelId } = store.open(ADA);
+    const mine = ok(channelId, { op: 'post', text: 'for Ada only', ephemeralRecipient: 'UADA' }).message!;
+    const message = (viewerSlackUserId: string, extra: { ts?: string; touch?: true } = {}) => {
+      const answer = store.panel({ op: 'message', workspaceId: TEAM, channelId, viewerSlackUserId, ts: mine.ts, ...extra });
+      assert.ok(answer.ok && answer.op === 'message', JSON.stringify(answer));
+      return answer;
+    };
+    assert.deepEqual(message('UADA').message, mine);
+    assert.equal(message('UGRACE').message, undefined, 'nobody else sees it');
+    assert.equal(message('UADA', { ts: '1.000001' }).message, undefined);
+
+    const touched = message('UADA', { touch: true });
+    assert.deepEqual(
+      [touched.conversation.revision, touched.message],
+      [mine.revision + 1, { ...mine, revision: mine.revision + 1 }],
+    );
+    const since = store.panel({ op: 'read', workspaceId: TEAM, channelId, viewerSlackUserId: 'UADA', limit: 5, since: mine.revision });
+    assert.ok(since.ok && since.op === 'read');
+    assert.deepEqual(since.messages.map(({ ts }) => ts), [mine.ts], 'the next read by revision holds it');
+    assert.equal(message('UGRACE', { touch: true }).conversation.revision, mine.revision + 1, 'a message the viewer does not see is not touched');
+    const gone = ok(channelId, { op: 'post', text: 'gone' }).message!;
+    ok(channelId, { op: 'delete', ts: gone.ts });
+    assert.equal(message('UADA', { ts: gone.ts }).message, undefined, 'a deleted message is none');
+  });
+
+  test(`${backend}: a key is reserved for one request, answers only that request again, and is forgotten after its day`, () => {
     const { store, clock } = harness(open());
-    const answer = (extra: object, kept?: string) => store.panel({
-      op: 'answer', person: ADA, action: 'press', key: 'k1', ...(kept === undefined ? {} : { answer: kept }), ...extra,
+    const answer = (extra: object = {}) => store.panel({
+      op: 'answer', person: ADA, action: 'press', key: 'k1', fingerprint: 'f1', ...extra,
     } as Parameters<typeof store.panel>[0]);
-    assert.deepEqual(answer({}), { ok: true, op: 'answer' });
-    assert.deepEqual(answer({}, '{"revision":1}'), { ok: true, op: 'answer', answer: '{"revision":1}' });
-    assert.deepEqual(answer({}, '{"revision":2}'), { ok: true, op: 'answer', answer: '{"revision":1}' }, 'the first answer stays');
+    const state = (extra: object = {}) => {
+      const { ok: _ok, op: _op, ...rest } = answer(extra) as { ok: true; op: 'answer' };
+      return rest;
+    };
+    assert.deepEqual(state(), { state: 'reserved' });
+    assert.deepEqual(state(), { state: 'pending' }, 'a second request with the key waits for the first');
+    assert.deepEqual(state({ fingerprint: 'f2' }), { state: 'mismatch' }, 'the key names one request');
+    assert.deepEqual(state({ fingerprint: 'f2', answer: '{"revision":9}' }), { state: 'mismatch' }, 'another request keeps no answer under it');
     for (const other of [{ key: 'k2' }, { action: 'stop' }, { person: GRACE }, { person: { ...ADA, agentId: 'agent_other' } }]) {
-      assert.deepEqual(answer(other), { ok: true, op: 'answer' }, JSON.stringify(other));
+      assert.deepEqual(state(other), { state: 'reserved' }, JSON.stringify(other));
     }
+
+    assert.deepEqual(state({ release: true }), { state: 'reserved' }, 'a refused action gives its key back');
+    assert.deepEqual(state(), { state: 'reserved' }, 'and the next request decides again');
+    assert.deepEqual(state({ answer: '{"revision":1}' }), { state: 'answered', answer: '{"revision":1}' });
+    assert.deepEqual(state({ answer: '{"revision":2}' }), { state: 'answered', answer: '{"revision":1}' }, 'the first answer stays');
+    assert.deepEqual(state({ release: true }), { state: 'answered', answer: '{"revision":1}' }, 'an answer is not released');
+    assert.deepEqual(state({ fingerprint: 'f2' }), { state: 'mismatch' });
+
     clock.at += 24 * 60 * 60_000 + 1;
-    assert.deepEqual(answer({ key: 'k3' }, '{}'), { ok: true, op: 'answer', answer: '{}' });
-    assert.deepEqual(answer({}), { ok: true, op: 'answer' }, 'an answer past its day is dropped with the next one kept');
+    assert.deepEqual(state(), { state: 'reserved' }, 'an answer past its day is not read again');
+
+    assert.deepEqual(state({ key: 'k9' }), { state: 'reserved' });
+    clock.at += 60_001;
+    assert.deepEqual(state({ key: 'k9' }), { state: 'reserved' }, 'a reservation that never answered is given up');
+  });
+
+  test(`${backend}: an Agent's deletion and a member's removal drop their first answers; New chat keeps its own`, () => {
+    const db = open();
+    const { store } = harness(db);
+    const keep = (person: typeof ADA, key: string) => {
+      const request = { op: 'answer' as const, person, action: 'new' as const, key, fingerprint: 'f' };
+      store.panel(request);
+      store.panel({ ...request, answer: '{}' });
+    };
+    const kept = () => db.all('SELECT membership_id, agent_id FROM web_chat_answers ORDER BY membership_id, agent_id')
+      .map((row) => `${String(row.membership_id)}:${String(row.agent_id)}`);
+    const other = { ...ADA, agentId: 'agent_other' };
+    for (const person of [ADA, GRACE, other]) {
+      store.open(person);
+      keep(person, 'k1');
+    }
+    store.restart(TEAM, store.open(ADA).channelId);
+    assert.equal(kept().length, 3, 'New chat keeps the answer its retry reads');
+
+    db.transaction(() => retireWebConversationsOf(db, { agentId: 'agent_other' }, 5));
+    assert.deepEqual(kept(), ['mem_ada:agent_planner', 'mem_grace:agent_planner']);
+    db.transaction(() => retireWebConversationsOf(db, { membershipId: 'mem_ada' }, 6));
+    assert.deepEqual(kept(), ['mem_grace:agent_planner']);
   });
 
   test(`${backend}: a store below the level a web turn needs serves no chat route`, () => {
@@ -133,7 +220,7 @@ for (const [backend, open] of backends) {
     for (const request of [
       { op: 'open', person: ADA },
       { op: 'read', workspaceId: TEAM, channelId, viewerSlackUserId: 'UADA', limit: 5 },
-      { op: 'answer', person: ADA, action: 'new', key: 'k1', answer: '{}' },
+      { op: 'answer', person: ADA, action: 'new', key: 'k1', fingerprint: 'f1' },
     ] as const) {
       assert.deepEqual(store.panel(request), { ok: false, error: 'unsupported' }, request.op);
     }

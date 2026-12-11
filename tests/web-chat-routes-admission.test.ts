@@ -78,6 +78,7 @@ async function withChatLane(run: (lane: Lane) => Promise<void>): Promise<void> {
         webChat: {
           webChat: stores.webChat,
           level: async () => 1,
+          secret: 'the-installation-secret',
           admit: (message) => admitWebConversationMessage({ ...message, provided }),
           press: (action) => pressWebConversationControl(action, undefined, provided),
         },
@@ -180,5 +181,37 @@ test('a press on a card is admitted through the Slack click handler as the perso
     assert.deepEqual(await request('/press', { key: 'press-1', body: pressBody }), pressed, 'a repeat of the key gets the first answer');
     assert.deepEqual(await request('/press', { key: 'press-2', body: pressBody }), { status: 409, body: { error: 'stale_control' } });
     assert.equal(enqueued.length, 2);
+  });
+});
+
+test('a press on a card that expired on screen is stale, queues nothing, and is not the answer a retry of its key gets', async () => {
+  await withChatLane(async ({ request, enqueued, logic, stores }) => {
+    const { body: { conversation } } = await request('');
+    await request('/messages', { key: 'message-1', body: { conversation, text: 'Should we raise the budget?' } });
+    const { channelId, messageTs: rootTs } = enqueued[0]!.turn;
+    const surface: UiSurfaceRecord = {
+      id: 'e'.repeat(32), namespace: 'ui', workspaceId: 'T1', channelId, threadTs: rootTs, conversationThreadTs: rootTs,
+      conversationKind: 'im', agentId: 'agent_support', turnJobId: `msg:${channelId}:${rootTs}`, requesterUserId: 'U1',
+      spec: { kind: 'question', question: { question: 'Raise the daily budget?', options: [{ label: 'Raise it' }, { label: 'Keep it' }] } },
+      status: 'pending_delivery', createdAt: Date.now() - 120_000, updatedAt: Date.now() - 120_000, expiresAt: Date.now() - 60_000,
+    } as UiSurfaceRecord;
+    await stores.slackState.executeUiSurface!({ kind: 'put_surface', record: surface });
+    const posted = logic.execute({
+      op: 'post', workspaceId: 'T1', channelId, botUserId: 'UBOT', threadTs: rootTs, senderName: 'support', ...renderUiSurface(surface),
+    });
+    assert.ok(posted.ok);
+    const { body: drawn } = await request('');
+    const card = drawn.messages[1];
+    const [button] = card.blocks.flatMap((block: Json) => block.elements ?? []).filter((element: Json) => element.type === 'button');
+    const pressBody = { conversation, message: card.key, messageRevision: card.revision, control: button.token };
+
+    const stale = { status: 409, body: { error: 'stale_control' } };
+    assert.deepEqual(await request('/press', { key: 'press-1', body: pressBody }), stale);
+    assert.equal(enqueued.length, 1, 'no turn');
+    const { body: after } = await request('', { query: `since=${drawn.revision}` });
+    const redrawn = after.messages.find((message: Json) => message.key === card.key);
+    assert.ok(redrawn && redrawn.revision > card.revision, 'the next read gives the card as it is now');
+    assert.doesNotMatch(JSON.stringify(redrawn), /"token"/);
+    assert.deepEqual(await request('/press', { key: 'press-1', body: pressBody }), stale, 'the retry is decided again, not answered 200');
   });
 });
