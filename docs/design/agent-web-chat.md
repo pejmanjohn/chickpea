@@ -197,7 +197,6 @@ Every Slack request leaves Chickpea through one of these paths:
   gateway transport (`src/slack/transport/gateway.ts`) both use.
 - The raw-fetch helpers that take conversation ids:
   - `src/slack/credentials.ts`
-  - `src/slack/attachment-client.ts`
   - `src/slack/agent-apps/slack-api.ts`
 
 Each runs one stateless check before any I/O. A request that carries a web
@@ -222,7 +221,9 @@ Two paths that could post with no web id are closed explicitly:
 
 A test fails when code outside the wire paths constructs a `WebClient` or
 writes a `slack.com/api` URL. The auth flows that never carry a
-conversation id are on its allowlist by name.
+conversation id are on its allowlist by name, as is
+`src/slack/attachment-client.ts`, which sends only a file id that must
+match `^F[A-Z0-9_]+$` first.
 
 ### Places that switch on the kind
 

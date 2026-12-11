@@ -1,6 +1,7 @@
 import { gatewayStores } from './helpers/gateway-stores.ts';
 import type { RefreshGatewayClaimSetupInput } from '../src/config/store.ts';
 import assert from 'node:assert/strict';
+import { Readable } from 'node:stream';
 import { test } from 'node:test';
 
 import {
@@ -325,21 +326,37 @@ test('gateway operations refuse a web conversation id before signing or sending'
     gatewayBaseUrl: 'https://gateway.chickpea.test', fetch: gateway.fetch, now: () => NOW,
   });
   const webId = 'Dweb_abcdefghijkl2345';
-  const refused = (error: unknown) => error instanceof SlackTransportError &&
-    error.code === 'channel_not_found' && !error.retryable && error.effectOutcome === 'failed';
+  const refused = (code: string) => (error: unknown) => error instanceof SlackTransportError &&
+    error.code === code && !error.retryable && error.effectOutcome === 'failed';
+  class Tagged {
+    readonly origin = webId;
+    toJSON() { return 'tagged'; }
+  }
+  const buffered = new Readable({ objectMode: true, read() {} });
+  buffered.push(webId);
   try {
     await client.beginClaim();
     await client.refreshClaim();
     const before = gateway.requests.length;
-    await assert.rejects(client.call('chat.postMessage', { channel: webId, text: 'hi' }), refused);
+    await assert.rejects(client.call('chat.postMessage', { channel: webId, text: 'hi' }), refused('channel_not_found'));
+    await assert.rejects(
+      createGatewaySlackWebClient(client).conversations.replies({ channel: webId, ts: '1.0' }),
+      refused('channel_not_found'),
+    );
+    for (const metadata of [
+      { event_type: 'reply', event_payload: { toJSON: () => ({ origin: webId }) } },
+      { event_type: 'reply', event_payload: new Tagged() },
+      { event_type: 'reply', event_payload: { buffered } },
+    ]) {
+      await assert.rejects(
+        client.call('chat.postMessage', { channel: 'C_SUPPORT', text: 'hi', metadata }),
+        refused('web_conversation_reference'),
+      );
+    }
     await assert.rejects(client.call('chat.update', {
       channel: 'C_SUPPORT', ts: '1.0',
       blocks: [{ type: 'section', text: { type: 'mrkdwn', text: `from <${webId}>` } }],
-    }), refused);
-    await assert.rejects(
-      createGatewaySlackWebClient(client).conversations.replies({ channel: webId, ts: '1.0' }),
-      refused,
-    );
+    }), refused('web_conversation_reference'));
     assert.equal(gateway.requests.length, before);
 
     const input = { channel: 'C_SUPPORT', text: 'hi', blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'D0123ABCDEF' } }] };

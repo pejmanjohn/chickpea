@@ -21,7 +21,7 @@ import { slackInstallationCredentialId } from './hosted-slack-app.ts';
 import { parseSlackGrantedScopes } from './scopes.ts';
 import { slackPendingExternalShare } from './transport/shared.ts';
 import { nonEmpty } from '../security/content-validation.ts';
-import { carriesWebConversationId } from './web-conversation-id.ts';
+import { webConversationRefusal, type WebConversationRefusal } from './web-conversation-id.ts';
 
 /**
  * Slack credential resolution is backed by one complete encrypted TAG_STATE
@@ -703,9 +703,12 @@ async function fetchSlackTruthJson(
   }
 }
 
-/** What `fetchSlackTruthJson` returns when Slack answers `channel_not_found`. */
-function slackChannelNotFound(): SlackTruthJsonResult {
-  return { ok: true, body: { ok: false, error: 'channel_not_found' }, error: undefined, retryAfterMs: undefined };
+/**
+ * What `fetchSlackTruthJson` returns when Slack answers `error`. No
+ * `grantedScopes`: only `auth.test` reads them, and it has no parameters.
+ */
+function slackRefused(error: WebConversationRefusal): SlackTruthJsonResult {
+  return { ok: true, body: { ok: false, error }, error: undefined, retryAfterMs: undefined };
 }
 
 /**
@@ -720,7 +723,8 @@ function slackFormPost(
   params: URLSearchParams | undefined,
   options: { timeoutMs?: number | undefined } = {},
 ): Promise<SlackTruthJsonResult> {
-  if (carriesWebConversationId(params)) return Promise.resolve(slackChannelNotFound());
+  const refusal = webConversationRefusal(params);
+  if (refusal) return Promise.resolve(slackRefused(refusal));
   return fetchSlackTruthJson(
     `${slackApiBase()}/${method}`,
     {
@@ -1074,14 +1078,16 @@ export async function slackConversationsJoin(
   botToken: string,
   channelId: string,
 ): Promise<SlackConversationsJoinResult> {
-  if (carriesWebConversationId(channelId)) return { ok: false, error: 'channel_not_found' };
+  const params = new URLSearchParams({ channel: channelId });
+  const refusal = webConversationRefusal(params);
+  if (refusal) return { ok: false, error: refusal };
   const response = await fetch(`${slackApiBase()}/conversations.join`, {
     method: 'POST',
     headers: {
       authorization: `Bearer ${botToken}`,
       'content-type': 'application/x-www-form-urlencoded',
     },
-    body: new URLSearchParams({ channel: channelId }).toString(),
+    body: params.toString(),
   });
   const body = (await response.json()) as Record<string, unknown>;
   return {

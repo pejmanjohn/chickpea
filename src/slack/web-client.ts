@@ -7,7 +7,7 @@ import {
 } from '@slack/web-api';
 
 import { isCloudflareTarget } from '../config/runtime-target.ts';
-import { carriesWebConversationId } from './web-conversation-id.ts';
+import { webConversationRefusal } from './web-conversation-id.ts';
 
 /**
  * `rejectRateLimitedCalls`: a rate-limited call fails at once instead of waiting out Retry-After. `timeoutMs`: how
@@ -21,7 +21,7 @@ export interface SlackWebClientOptions { rejectRateLimitedCalls?: boolean; timeo
  */
 class WireGuardedWebClient extends WebClient {
   override async apiCall(method: string, options?: Record<string, unknown>): Promise<WebAPICallResult> {
-    refuseWebConversation(options);
+    refuseWebConversation(options, method);
     return super.apiCall(method, options);
   }
 
@@ -31,9 +31,10 @@ class WireGuardedWebClient extends WebClient {
   }
 }
 
-/** Slack's own answer for a conversation it does not have, given before anything is sent. */
-function refuseWebConversation(args: unknown): void {
-  if (carriesWebConversationId(args)) throw new WebAPIPlatformError({ ok: false, error: 'channel_not_found' });
+/** The SDK sends an absolute URL given as the method as is, so it is checked too. */
+function refuseWebConversation(args: unknown, method?: string): void {
+  const error = webConversationRefusal(args) ?? webConversationRefusal(method);
+  if (error) throw new WebAPIPlatformError({ ok: false, error });
 }
 
 /** Build an identity-specific client shared by admission and execution. The
