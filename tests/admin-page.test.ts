@@ -656,6 +656,8 @@ function runAdminPageHarness(
     ) => Promise<FakeResponse>;
     agentScheduleControlError?: { status: number; error: string; message?: string };
     agentDetailFetch?: (agentId: string, call: number) => Promise<FakeResponse>;
+    /** Stands in for the chat panel's script (assets/admin-ui/web-chat.js), which this harness does not load. */
+    webChat?: { attach(host: Record<string, (...args: never[]) => unknown>): { buttonHtml(agentId: string): string; show(agent: unknown): void } };
     memoryGetFetch?: (agentId: string, call: number) => Promise<FakeResponse>;
     scheduledWork?: ScheduledWorkFixture;
     scheduledPrivateHealth?: Array<Record<string, unknown>>;
@@ -1327,6 +1329,7 @@ function runAdminPageHarness(
   const intervals = new Map<number, () => void>();
   const window = {
     event: undefined as unknown,
+    ChickpeaWebChat: options.webChat,
     setInterval(callback: () => void) {
       const intervalId = nextTimerId++;
       intervals.set(intervalId, callback);
@@ -23739,4 +23742,76 @@ test('a custom REST API whose key wasn\'t saved says so without an edit to fix i
   assert.ok(harness.app.innerHTML.includes(
     'role="alert">Reports API: Chickpea saved the connection, but not its key. Enter it with Set up on its row.</div>',
   ), harness.app.innerHTML);
+});
+
+function webChatStub() {
+  const shown: Array<{ id: string; name: string } | null> = [];
+  let host: Record<string, (...args: never[]) => unknown> | undefined;
+  return {
+    shown,
+    agentChanged: (agentId: string) => (host!.agentChanged as (agentId: string) => void)(agentId),
+    webChat: {
+      attach(given: Record<string, (...args: never[]) => unknown>) {
+        host = given;
+        return {
+          buttonHtml: (agentId: string) => `<button data-web-chat-toggle data-stub-for="${agentId}">Chat</button>`,
+          show(agent: unknown) { shown.push(agent as { id: string; name: string } | null); },
+        };
+      },
+    },
+  };
+}
+
+test('the Agent header carries the chat panel\'s button, and each render tells the panel which Agent is showing', async () => {
+  const chat = webChatStub();
+  const harness = runAdminPageHarness({ initialPath: '/admin/agents/agent_release', webChat: chat.webChat });
+  await flushAsync();
+  assert.match(
+    harness.app.innerHTML,
+    /<div class="agent-profile-header-actions"><span class="agent-status-chip[^>]*>.*?<\/span><button data-web-chat-toggle data-stub-for="agent_release">Chat<\/button><div class="agent-overflow">/,
+  );
+  assert.deepEqual({ ...chat.shown.at(-1) }, { id: releaseAgent.id, name: releaseAgent.name, avatar: '' });
+
+  harness.listeners.click?.({ target: actionTarget({ 'data-action': 'profiles-back' }) });
+  await flushAsync();
+  assert.equal(chat.shown.at(-1), null);
+  assert.doesNotMatch(harness.app.innerHTML, /data-web-chat-toggle/);
+});
+
+test('Admin without the chat panel\'s script draws the Agent page with no Chat button', async () => {
+  const harness = runAdminPageHarness({ initialPath: '/admin/agents/agent_release' });
+  await flushAsync();
+  assert.match(harness.app.innerHTML, /agent-profile-header-actions/);
+  assert.doesNotMatch(harness.app.innerHTML, /web-chat/);
+});
+
+test('a chat turn that changed the Agent rereads its page, and leaves an unsaved draft alone', async () => {
+  const chat = webChatStub();
+  let instructions = 'Instructions before the chat.';
+  const harness = runAdminPageHarness({
+    initialPath: '/admin/agents/agent_release',
+    webChat: chat.webChat,
+    agentDetailFetch: () => Promise.resolve(jsonResponse({ agent: { ...releaseAgent, instructions } })),
+  });
+  await flushAsync();
+  const detailGets = harness.agentDetailGets();
+
+  instructions = 'Put the deal owner first.';
+  chat.agentChanged('agent_ops');
+  await flushAsync();
+  assert.equal(harness.agentDetailGets(), detailGets, 'a change to an Agent that is not showing rereads nothing');
+
+  chat.agentChanged(releaseAgent.id);
+  await flushAsync();
+  assert.equal(harness.agentDetailGets(), detailGets + 1);
+  assert.match(harness.app.innerHTML, /data-action="profile-instructions">Put the deal owner first\.<\/textarea>/);
+
+  harness.listeners.input?.({ target: inputTarget({ 'data-action': 'profile-instructions' }, 'My unsaved edit.') });
+  instructions = 'Cap lists at five deals.';
+  chat.agentChanged(releaseAgent.id);
+  await flushAsync();
+  assert.equal(harness.agentDetailGets(), detailGets + 1, 'an unsaved draft is not reread over');
+  harness.listeners.click?.({ target: actionTarget({ 'data-action': 'agent-overflow-toggle' }) });
+  assert.match(harness.app.innerHTML, /data-action="profile-instructions">My unsaved edit\.<\/textarea>/);
+  assert.doesNotMatch(harness.app.innerHTML, /Cap lists at five deals/);
 });

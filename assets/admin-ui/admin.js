@@ -1337,6 +1337,7 @@
       if (routineDeleteCancel && routineDeleteCancel.focus) routineDeleteCancel.focus();
     }
     restoreTypingFocus(app, typingFocus);
+    if (webChat) webChat.show(webChatAgent());
     syncUrl();
     // Replacing the old nested .main scroller used to make every destination
     // start at the top. Document scrolling keeps its offset across innerHTML
@@ -12995,6 +12996,7 @@
     var status = archived ? "Archived" : draft.enabled === false ? "Disabled" : "Active";
     return '<div class="agent-profile-header-actions">' +
       '<span class="agent-status-chip ' + (status === "Active" ? "enabled" : "disabled") + '"><span aria-hidden="true"></span>' + status + '</span>' +
+      (webChat ? webChat.buttonHtml(draft.id) : "") +
       '<div class="agent-overflow"><button type="button" class="agent-overflow-trigger" data-action="agent-overflow-toggle" aria-label="Actions for ' + esc(draft.name || "Agent") + '" aria-haspopup="menu" aria-expanded="' + (open ? "true" : "false") + '">' + icon("ellipsis") + '</button>' + menu + '</div></div>';
   }
 
@@ -18066,6 +18068,30 @@
     var id = "agent_" + slug;
     if (!agentById(id)) return id;
     return id + "_" + Date.now().toString(36);
+  }
+
+  // The chat panel (web-chat.js) keeps its nodes outside #app, so render()
+  // never replaces them. It is absent when its script did not load.
+  var webChat = typeof window !== "undefined" && window.ChickpeaWebChat
+    ? window.ChickpeaWebChat.attach({
+        api: api,
+        render: renderPreservingPagePosition,
+        // A turn changed the Agent: reread its page. Both loads leave an unsaved draft alone.
+        agentChanged: function (agentId) {
+          var shown = webChatAgent();
+          if (!shown || shown.id !== agentId) return;
+          loadVisibleAgentDetail(agentId);
+          revalidateProfileTab(state.profileTab);
+        }
+      })
+    : null;
+
+  // The saved Agent whose page is showing, for the chat panel.
+  function webChatAgent() {
+    var draft = state.view === "profiles" && state.profileScreen === "edit" ? state.profileDraft : null;
+    return draft && draft.id && draft.canEdit !== false
+      ? { id: draft.id, name: draft.name || "Agent", avatar: agentAvatarUrlForAdmin(draft) }
+      : null;
   }
 
   // Bring a capability tab into view after a validation failure elsewhere on
