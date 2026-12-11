@@ -8,9 +8,13 @@ import { handoffCreatedAgentThread, resolveAgentRoute } from '../src/slack/agent
 import { frontDeskConversation } from '../src/slack/front-desk.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
 import type { UiSurfaceRecord } from '../src/slack/ui/surface.ts';
+import { promisify } from '../src/state/async-facade.ts';
+import { openStateDb } from '../src/state/node-state-db.ts';
+import { WebChatStoreLogic } from '../src/web-chat/store.ts';
 import { type AdmissionFixture, dmTurn, withAdmissionFixture } from './helpers/admission-fixture.ts';
 
-const WEB_CHANNEL = 'Dweb_abcdefghijklmnop';
+/** The live web conversation each test runs in; the binding answers only a live generation. */
+let WEB_CHANNEL = '';
 const SUPPORT = '<!subteam^SSUPPORT|@support>';
 const BILLING = '<!subteam^SBILLING|@billing>';
 const pinned = { webAgentId: 'agent_support' };
@@ -30,6 +34,23 @@ function slackOperations({ gateway }: AdmissionFixture): string[] {
   return asked;
 }
 
+async function withWebConversation(run: (fixture: AdmissionFixture) => Promise<void>): Promise<void> {
+  await withAdmissionFixture(async (fixture) => {
+    const db = openStateDb(':memory:');
+    const logic = new WebChatStoreLogic(db);
+    fixture.stores.webChat = promisify(logic, { close: () => db.close() });
+    const support = await fixture.stores.config.getAgent('agent_support');
+    WEB_CHANNEL = logic.open({
+      workspaceId: 'T1', agentId: 'agent_support', membershipId: support.creatorMembershipId!, slackUserId: 'U1',
+    }).channelId;
+    try {
+      await run(fixture);
+    } finally {
+      db.close();
+    }
+  });
+}
+
 async function addBilling({ stores }: AdmissionFixture): Promise<void> {
   const support = await stores.config.getAgent('agent_support');
   await stores.config.createAgent({
@@ -46,7 +67,7 @@ async function addBilling({ stores }: AdmissionFixture): Promise<void> {
 }
 
 test('a turn in a web conversation is admitted as a DM for the conversation\'s Agent', async () => {
-  await withAdmissionFixture(async ({ stores, enqueued, admission }) => {
+  await withWebConversation(async ({ stores, enqueued, admission }) => {
     const outcome = await admitSlackTurn(await admission(webTurn('6000.000100', 'Hello there.'), pinned));
 
     assert.equal(outcome.kind, 'admitted');
@@ -57,7 +78,7 @@ test('a turn in a web conversation is admitted as a DM for the conversation\'s A
 });
 
 test('a web conversation with no Agent named by the host admits nothing, says nothing, and takes no claim', async () => {
-  await withAdmissionFixture(async (fixture) => {
+  await withWebConversation(async (fixture) => {
     const { stores, enqueued, admission } = fixture;
     const asked = slackOperations(fixture);
     const turn = webTurn('6050.000100', `${SUPPORT} Hello there.`);
@@ -70,7 +91,7 @@ test('a web conversation with no Agent named by the host admits nothing, says no
 });
 
 test('a web id under any Slack kind but a DM is not admitted, before anything is asked of Slack', async () => {
-  await withAdmissionFixture(async (fixture) => {
+  await withWebConversation(async (fixture) => {
     const { stores, enqueued, admission } = fixture;
     const asked = slackOperations(fixture);
     const { channelType: _kind, ...kindless } = webTurn('6100.000300', `${SUPPORT} Hello there.`, { source: 'agent_mention' });
@@ -89,7 +110,7 @@ test('a web id under any Slack kind but a DM is not admitted, before anything is
 });
 
 test('a mention in a web conversation selects no other Agent, hands nothing over, and co-addresses nobody', async () => {
-  await withAdmissionFixture(async (fixture) => {
+  await withWebConversation(async (fixture) => {
     const { stores, enqueued, admission } = fixture;
     await addBilling(fixture);
 
@@ -118,7 +139,7 @@ test('a mention in a web conversation selects no other Agent, hands nothing over
 });
 
 test('a web thread another Agent holds is not taken over for the conversation\'s Agent', async () => {
-  await withAdmissionFixture(async (fixture) => {
+  await withWebConversation(async (fixture) => {
     const { stores, enqueued, admission } = fixture;
     await addBilling(fixture);
     await admitSlackTurn(await admission(webTurn('6400.000100', 'Hello there.'), pinned));
@@ -131,7 +152,7 @@ test('a web thread another Agent holds is not taken over for the conversation\'s
 });
 
 test('a web conversation whose Agent the person cannot use is not admitted, and no refusal is posted', async () => {
-  await withAdmissionFixture(async (fixture) => {
+  await withWebConversation(async (fixture) => {
     const { stores, enqueued, admission } = fixture;
     const asked = slackOperations(fixture);
     await stores.config.createAgent({
@@ -161,7 +182,7 @@ test('a web conversation whose Agent the person cannot use is not admitted, and 
 });
 
 test('a thread in a web conversation is not handed to a created Agent', async () => {
-  await withAdmissionFixture(async ({ stores }) => {
+  await withWebConversation(async ({ stores }) => {
     const support = await stores.config.getAgent('agent_support');
     const handoff = (channelId: string) => handoffCreatedAgentThread({
       workspaceId: 'T1', channelId, threadTs: '6470.000100', welcomeMessageTs: '6470.000200',
@@ -176,7 +197,7 @@ test('a thread in a web conversation is not handed to a created Agent', async ()
 });
 
 test('a setup wake, an ask, and a takeover in a web conversation reach only the conversation\'s Agent', async () => {
-  await withAdmissionFixture(async (fixture) => {
+  await withWebConversation(async (fixture) => {
     const { enqueued, admission } = fixture;
     await addBilling(fixture);
     await admitSlackTurn(await admission(webTurn('6500.000100', 'Hello there.'), pinned));
@@ -214,7 +235,7 @@ test('a setup wake, an ask, and a takeover in a web conversation reach only the 
 });
 
 test('an answer to a card in a web conversation is admitted only for the conversation\'s Agent', async () => {
-  await withAdmissionFixture(async (fixture) => {
+  await withWebConversation(async (fixture) => {
     const { stores, enqueued, admission } = fixture;
     await addBilling(fixture);
     await admitSlackTurn(await admission(webTurn('6600.000100', 'Hello there.'), pinned));
