@@ -166,7 +166,8 @@ const VISUAL_CHANNELS = Object.freeze([
   { id: 'C_RELEASES', name: 'release-room', is_private: false, is_member: true, is_archived: false },
   { id: 'C_SUPPORT', name: 'customer-support', is_private: false, is_member: false, is_archived: false },
   { id: 'C_CUSTOMER', name: 'customer-insights', is_private: true, is_member: true, is_archived: false },
-  { id: 'C_UNASSIGNED', name: 'product-feedback', is_private: false, is_member: true, is_archived: false },
+  // Slack-shaped, as the recipe setup's schedule Channel check needs (slack/schedule-channel-view.ts).
+  { id: 'C0UNASSIGNED', name: 'product-feedback', is_private: false, is_member: true, is_archived: false },
   { id: 'C_ARCHIVED', name: 'research-archive', is_private: true, is_member: true, is_archived: true },
   { id: 'C_DISCOVERED', name: 'design-critique', is_private: false, is_member: true, is_archived: false },
 ]);
@@ -403,7 +404,7 @@ async function seedConfig(store, runtimeContract) {
     },
     {
       workspaceId: WORKSPACE_ID,
-      channelId: 'C_UNASSIGNED',
+      channelId: 'C0UNASSIGNED',
       label: 'product-feedback',
       lifecycle: 'active',
       agentId: null,
@@ -554,7 +555,7 @@ async function seedRecipeSetup(store, ownerMembershipId) {
       },
       pendingSetup: {
         version: 1,
-        channelId: 'C_UNASSIGNED',
+        channelId: 'C0UNASSIGNED',
         services: [{ service: 'hubspot-managed', required: true }, { service: 'zendesk', required: false }],
         schedules,
       },
@@ -594,7 +595,7 @@ async function seedRecipeSetup(store, ownerMembershipId) {
   }
   await store.putAgentChannelGrant({
     workspaceId: WORKSPACE_ID,
-    channelId: 'C_UNASSIGNED',
+    channelId: 'C0UNASSIGNED',
     agentId: 'agent_recipe_ledger',
     status: 'active',
     createdByMembershipId: ownerMembershipId,

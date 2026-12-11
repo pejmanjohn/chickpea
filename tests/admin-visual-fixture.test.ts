@@ -359,8 +359,8 @@ test('visual fixture seeds the real Agent, Channel, readiness, capability, and m
     assert.equal(byId.get('C_RELEASES')?.source, 'granted_and_discovered');
     assert.equal(byId.get('C_RELEASES')?.readiness.code, 'ready');
     assert.equal(byId.get('C_SUPPORT')?.readiness.code, 'membership_required');
-    assert.deepEqual(byId.get('C_UNASSIGNED')?.grants, []);
-    assert.equal(byId.get('C_UNASSIGNED')?.readiness.code, 'no_agents');
+    assert.deepEqual(byId.get('C0UNASSIGNED')?.grants, []);
+    assert.equal(byId.get('C0UNASSIGNED')?.readiness.code, 'no_agents');
     assert.equal(byId.get('C_DISCOVERED')?.source, 'discovered');
 
     const memory = await fixtureJson<{
