@@ -191,6 +191,11 @@ const EXEMPT: ReadonlyArray<{ reason: string; tables: readonly string[] }> = [
       'slack_workspace_replies_read_budgets',
     ],
   },
+  {
+    reason: "The first answer a person's press, Stop or New chat got in web chat, by person, Agent and Idempotency-Key: " +
+      'an opaque handle and a revision, no channel id or text; dropped after a day.',
+    tables: ['web_chat_answers'],
+  },
 ];
 const EXEMPT_TABLES = EXEMPT.flatMap(({ tables }) => tables);
 

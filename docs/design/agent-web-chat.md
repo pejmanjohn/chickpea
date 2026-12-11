@@ -551,9 +551,11 @@ SQLite store.
 
 - `web_chat_conversations`: id, generation, workspace, Agent, membership,
   Slack user, channel id, root `ts`, revision, open modal, status line,
-  times, retired time. There is a unique live row per (workspace,
-  membership, Agent). The channel id is unique across generations, and it
-  is how every other record finds its conversation.
+  times, retired time, and the Agent's configuration revision a read last
+  saw with the conversation revision at which it changed. There is a
+  unique live row per (workspace, membership, Agent). The channel id is
+  unique across generations, and it is how every other record finds its
+  conversation.
 - `web_chat_messages`: conversation, `ts`, revision, author, ephemeral
   recipient, sender name and avatar, `text`, `blocks`, stream chunks,
   reactions, file references, the client message id (unique per
@@ -561,6 +563,9 @@ SQLite store.
 - `web_chat_files`: conversation, file id, name, type, size, and bytes in
   bounded chunks.
 - `web_chat_tombstones`: retired channel ids, kept.
+- `web_chat_answers`: the first answer a press, Stop, or New chat got, by
+  person, Agent, action, and Idempotency-Key. Each is a handle and a
+  revision, with no text, and is dropped after a day.
 
 Every write bumps the conversation's revision. The store itself enforces
 the build's level: below the level a web turn needs it starts no
@@ -641,6 +646,11 @@ The route projects stored payloads into a display model. The browser never
 receives `action_id`, `block_id`, `value`, `private_metadata`, or any
 Slack, surface, or proposal id.
 
+- **Handles, keys, and tokens.** The handle of a generation is a digest
+  of its channel id. A message key, a page cursor, and a control token are
+  sealed under a key derived from that channel id, which never leaves the
+  server. One issued in another conversation, to another person, or for
+  another Agent does not open.
 - **Controls** carry opaque tokens.
 - **Pickers.** A select, user picker, or Channel picker gets its options
   from the server, limited to what the person may choose. A submitted
@@ -649,8 +659,8 @@ Slack, surface, or proposal id.
   enough without Slack's own picker.
 - **Modal field errors** are keyed by opaque field tokens, not by block id.
 - **Mentions** resolve to names on the server, with the viewer's own
-  Channel visibility. Names are cached on the message for a short time and
-  checked again after it. An id the viewer may not see renders as
+  Channel visibility. Names are kept in memory for a minute and asked of
+  Slack again after it. An id the viewer may not see renders as
   `@someone` or `#private-channel`.
 - **Deletions.** A change set reports deleted messages as well as changed
   ones.
