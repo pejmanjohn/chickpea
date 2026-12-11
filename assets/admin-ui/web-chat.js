@@ -234,7 +234,7 @@
     chat = {
       agentId: agent.id, conversation: null, revision: null, phase: "loading", running: false, status: "",
       rows: [], older: null, loadingOlder: false, reading: false, again: false, timer: null,
-      olderHold: 0, pending: null, unsent: null, notice: null, modal: null, closed: null, out: {}
+      olderHold: 0, pending: null, unsent: null, notice: null, modal: null, closed: null, out: {}, waiting: {}
     };
     if (view.draftFor !== agent.id) {
       view.draftFor = agent.id;
@@ -258,6 +258,7 @@
 
   function clearRows() {
     chat.rows = [];
+    chat.waiting = {};
     view.list.innerHTML = "";
     view.pending.innerHTML = "";
   }
@@ -370,12 +371,18 @@
     fitInput();
   }
 
-  // A message a read reports for the first time goes where its time puts it. One older than every
-  // loaded message, while older pages are still unloaded, waits for its page.
+  // A message a read reports for the first time goes where its time puts it. One that may sit
+  // above every loaded message, while older pages are still unloaded, waits for its page, and
+  // that page draws this copy if it is newer than the page's own.
   function arrive(message) {
     var rows = chat.rows;
     if (row(message.key) || typeof message.at !== "number") return place(message, null);
-    if (chat.older && rows.length && typeof rows[0].at === "number" && message.at < rows[0].at) return null;
+    var first = rows.length ? rows[0].at : null, last = rows.length ? rows[rows.length - 1].at : null;
+    if (chat.older && typeof first === "number" &&
+        (message.at < first || (message.at === first && message.at < last))) {
+      chat.waiting[message.key] = message;
+      return null;
+    }
     for (var i = 0; i < rows.length; i++) {
       if (typeof rows[i].at !== "number" || rows[i].at <= message.at) continue;
       var entry = place(message, rows[i].node);
@@ -400,7 +407,10 @@
     });
     (body.deleted || []).forEach(function (key) {
       var entry = row(key);
-      if (!entry) return;
+      if (!entry) {
+        chat.waiting[key] = false;
+        return;
+      }
       view.list.removeChild(entry.node);
       chat.rows.splice(chat.rows.indexOf(entry), 1);
     });
@@ -488,6 +498,10 @@
       var anchor = mine.rows.length ? mine.rows[0].node : null;
       var added = [];
       (body.messages || []).forEach(function (message) {
+        var later = mine.waiting[message.key];
+        if (later === false) return;
+        if (later && later.revision > message.revision) message = later;
+        delete mine.waiting[message.key];
         if (!row(message.key)) added.push(place(message, anchor));
       });
       if (anchor) mine.rows = added.concat(mine.rows);

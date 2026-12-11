@@ -379,8 +379,57 @@ test('a message a read reports for the first time goes where its time puts it, o
   await chat.poll();
   assert.deepEqual(shown(), ['three', 'four'], 'a message above the loaded pages waits for its page');
 
-  const between = chat.server.say(agentMessage({ markdown: 'three and a half', at: minute(5) }));
-  chat.server.edit(between, agentMessage({ markdown: 'three and a half', at: minute(5) }));
+  chat.server.say(agentMessage({ markdown: 'three and a half', at: minute(5) }));
   await chat.poll();
   assert.deepEqual(shown(), ['three', 'three and a half', 'four']);
+
+  chat.part('body').scrollTop = 0;
+  chat.part('body').dispatch('scroll');
+  await settle();
+  assert.deepEqual(shown(), ['one, redrawn', 'two', 'three', 'three and a half', 'four'], 'its page draws it once, in order');
+});
+
+test('an older page answered before a redraw or a deletion does not undo it', async () => {
+  const chat = harness();
+  chat.server.pageSize = 2;
+  const minute = (n: number) => Date.UTC(2026, 11, 10, 22, n);
+  const keys = ['one', 'two', 'three', 'four'].map((text, n) => chat.server.say(agentMessage({ markdown: text, at: minute(n * 2) })));
+  await chat.openSized(600, 400);
+  const shown = () => chat.messages().map((message) => message.textContent.replace(/^.*? [AP]M/, '').trim());
+
+  const answer = chat.server.fetch.bind(chat.server);
+  let deliver: () => void = () => {};
+  chat.server.fetch = (url, options) => {
+    if (!url.includes('before=')) return answer(url, options);
+    const stale = answer(url, options);
+    return new Promise((resolve) => { deliver = () => resolve(stale); });
+  };
+  chat.part('body').scrollTop = 0;
+  chat.part('body').dispatch('scroll');
+  await settle();
+  chat.server.edit(keys[1]!, agentMessage({ markdown: 'two, redrawn', at: minute(2) }));
+  chat.server.remove(keys[0]!);
+  await chat.poll();
+  deliver();
+  await settle();
+  assert.deepEqual(shown(), ['two, redrawn', 'three', 'four']);
+});
+
+test('a redrawn message sharing its millisecond with the oldest loaded one waits for its page', async () => {
+  const chat = harness();
+  chat.server.pageSize = 2;
+  const same = Date.UTC(2026, 11, 10, 22, 4);
+  const keys = [['one', same - 60_000], ['two', same], ['three', same], ['four', same + 60_000]]
+    .map(([text, at]) => chat.server.say(agentMessage({ markdown: text, at })));
+  await chat.openSized(600, 400);
+  const shown = () => chat.messages().map((message) => message.textContent.replace(/^.*? [AP]M/, '').trim());
+  assert.deepEqual(shown(), ['three', 'four']);
+
+  chat.server.edit(keys[1]!, agentMessage({ markdown: 'two, redrawn', at: same }));
+  await chat.poll();
+  assert.deepEqual(shown(), ['three', 'four']);
+  chat.part('body').scrollTop = 0;
+  chat.part('body').dispatch('scroll');
+  await settle();
+  assert.deepEqual(shown(), ['one', 'two, redrawn', 'three', 'four']);
 });
