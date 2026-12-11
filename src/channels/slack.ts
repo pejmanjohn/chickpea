@@ -250,6 +250,7 @@ import {
 import {
   closeAgentChoiceSurface,
   redrawUiSurface,
+  slackSubmissionCard,
   surfaceMessenger,
   uiSurfaceRecord,
 } from '../slack/ui/host-surfaces.ts';
@@ -886,7 +887,7 @@ function handleAgentAppSlackInteractions(
     const cardId = boardAnswer ? undefined : submission.callbackId === KEY_FORM_CALLBACK_ID
       ? (await import('../slack/ui/key-card.ts')).parseKeyFormMetadata(submission.privateMetadata)?.cardId
       : viewSubmissionSurfaceId(submission);
-    const card = cardId ? await readUiSurface(execution.stores!, cardId) : undefined;
+    const card = slackSubmissionCard(cardId ? await readUiSurface(execution.stores!, cardId) : undefined);
     const place = asked ? { channelId: asked.channelId, messageTs: asked.messageTs, threadTs: asked.threadTs }
       : card?.messageTs ? { channelId: card.channelId, messageTs: card.messageTs, threadTs: card.threadTs } : undefined;
     const refused = await agentAppCardRefused(card, place, bot);
@@ -2589,7 +2590,7 @@ async function handleSlackUiViewSubmission(
   if (!surfaceId || !stores.slackState.executeUiSurface) return;
   const state = stores.slackState as UiSurfaceState;
   emitUiInteraction('received');
-  const surface = await uiSurfaceRecord(state, { kind: 'get_surface', id: surfaceId });
+  const surface = slackSubmissionCard(await uiSurfaceRecord(state, { kind: 'get_surface', id: surfaceId }));
   const reading = readViewSubmission(submission, surface);
   const refuse = async (refusal: UiRefusal, current: UiSurfaceRecord) => {
     emitUiInteraction('refused', refusal);
@@ -2922,7 +2923,7 @@ async function receiveSlackUiViewSubmission(
     pendingContext,
     surfaceId ? readUiSurface(resolveStores(platformEnv), surfaceId) : undefined,
   ]);
-  const reading = readViewSubmission(submission, context ? surface : undefined);
+  const reading = readViewSubmission(submission, context ? slackSubmissionCard(surface) : undefined);
   const ack = slackInteractionAckOf(platformEnv);
   if (!reading.ok && (!ack || ack.claim())) return Response.json(reading.responseAction);
   if (!context) return undefined;

@@ -236,3 +236,51 @@ test('a stored Agent welcome this release cannot read is given up on by the drai
     db.close();
   }
 });
+
+// Defect caught: a web thread's receipt whose wake was not queued being posted to Slack with the web id as its channel.
+test('a web conversation receipt with no queued wake fails for good and is never handed to Slack', async (context) => {
+  context.mock.method(console, 'warn', () => undefined);
+  context.mock.method(console, 'info', () => undefined);
+  const management = new SqliteManagementStore(':memory:');
+  try {
+    const pending = { ...RECEIPT, receipt: { kind: 'schedule_action' as const, transition: 'pending' as const } };
+    const put = (outboxId: string, destination: ManagementReceiptOutboxRecord['destination']) =>
+      management.putOutbox({ ...pending, outboxId, operationId: outboxId, destination });
+    await put('web_refused', RECEIPT.destination);
+    await put('web_plain', WEB_THREAD);
+    await put('web_reaction', { kind: 'reaction', workspaceId: 'T1', channelId: WEB_CHANNEL, messageTs: '1793440000.000100' });
+    await put('web_throws', RECEIPT.destination);
+    await put('web_queued', RECEIPT.destination);
+    await put('slack_refused', { ...WEB_THREAD, channelId: 'D1', wake: { ...WAKE, conversationKind: 'im' } });
+
+    const delivered: string[] = [];
+    const gaveUp: string[][] = [];
+    const result = await drainManagementReceiptOutbox({
+      management,
+      now: () => 10,
+      wake: async ({ setupOperationId }) => {
+        if (setupOperationId === 'web_throws') throw new Error('the state store did not answer');
+        return setupOperationId === 'web_queued' ? 'queued' : 'refused';
+      },
+      deliver: async ({ outboxId }) => { delivered.push(outboxId); return { deliveryRef: 'slack:D1:1.000001' }; },
+      onTerminalFailure: async ({ outboxId }, failureCode) => { gaveUp.push([outboxId, failureCode]); },
+    });
+
+    assert.deepEqual(delivered, ['slack_refused'], 'only the Slack thread falls back to a post');
+    assert.deepEqual(result, { delivered: 2, retried: 1, failed: 3 });
+    assert.deepEqual(gaveUp.sort(), [
+      ['web_plain', 'web_conversation'], ['web_reaction', 'web_conversation'], ['web_refused', 'web_conversation'],
+    ], 'each goes through the terminal handling once');
+    const settled = async (outboxId: string) => {
+      const row = await management.getOutboxForOperation(outboxId);
+      return [row?.status, row?.failureCode, row?.deliveryRef];
+    };
+    for (const outboxId of ['web_refused', 'web_plain', 'web_reaction']) {
+      assert.deepEqual(await settled(outboxId), ['failed', 'web_conversation', undefined], outboxId);
+    }
+    assert.deepEqual(await settled('web_throws'), ['pending', 'slack_delivery_failed', undefined], 'a wake that failed is tried again');
+    assert.deepEqual(await settled('web_queued'), ['delivered', undefined, 'wake:web_queued'], 'a queued wake is the receipt, as before');
+  } finally {
+    management.close();
+  }
+});

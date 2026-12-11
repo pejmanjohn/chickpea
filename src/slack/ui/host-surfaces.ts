@@ -8,6 +8,7 @@ import { resolveHostSlackManagementProposal } from '../../management/slack-appro
 import type { ManagementStore } from '../../management/store.ts';
 import type { SlackStateStore } from '../claim-store.ts';
 import { conversationThreadTs, slackConversationKind } from '../thread-key.ts';
+import { isWebConversationId } from '../web-conversation-id.ts';
 import { slackTimestampUnits } from '../thread-context.ts';
 import type { NormalizedSlackTurn } from '../types.ts';
 import { checkSlackBlocks } from './block-kit-limits.ts';
@@ -61,6 +62,17 @@ export async function uiSurfaceRecord(
 ): Promise<UiSurfaceRecord | undefined> {
   const response = await state.executeUiSurface(request);
   return response.kind === 'surface' ? response.surface ?? undefined : undefined;
+}
+
+/**
+ * The card a Slack modal or key form submission names, or none when it sits in
+ * a web conversation: the submission reads as one for a card that is gone, so
+ * nothing is read back, saved, or said in Slack for it.
+ */
+export function slackSubmissionCard(card: UiSurfaceRecord | undefined): UiSurfaceRecord | undefined {
+  if (!card || !isWebConversationId(card.channelId)) return card;
+  console.warn('[chickpea] Slack submission refused: its card is in a web conversation');
+  return undefined;
 }
 
 /** Redraw a posted surface from its stored state; a failed edit is only logged. */

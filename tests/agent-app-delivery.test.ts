@@ -4755,6 +4755,28 @@ function submitCard(h: Harness, surfaceId: string) {
   }, { settle: true });
 }
 
+// Defect caught: an Agent app's submission recovering a web conversation from a stored card and reading it back from Slack.
+test("a modal submission through an Agent's app that names a card in a web conversation is refused before Slack is asked about it", async (t) => withHarness(t, async (h) => {
+  const warn = t.mock.method(console, 'warn', () => undefined);
+  const threadTs = '1900011900.000100';
+  const surfaceId = uiSurfaceId(`msg:Dweb:${threadTs}`, 'form:1');
+  const now = Date.now();
+  await h.stores.slackState.executeUiSurface!({
+    kind: 'put_surface',
+    record: {
+      id: surfaceId, namespace: 'ui', workspaceId: TEAM, channelId: 'Dweb_abcdefghijklmnop', threadTs, conversationThreadTs: threadTs,
+      conversationKind: 'im', agentId: 'agent_support', turnJobId: `msg:Dweb:${threadTs}`, requesterUserId: 'U1',
+      spec: { kind: 'approval', approval: 'workspace_change', proposalId: 'proposal_web' },
+      status: 'open', messageTs: '1900011900.000300', createdAt: now, updatedAt: now, expiresAt: now + 60_000,
+    },
+  });
+  h.calls.length = 0;
+  const submitted = await submitCard(h, surfaceId);
+  assert.deepEqual([submitted.status, await submitted.text()], [200, '']);
+  assert.deepEqual(h.calls, [], 'nothing is asked of Slack');
+  assert.deepEqual(interactionsRefused(warn), [{ component: 'agent_apps', event: 'interaction_refused', appId: AGENT_APP, reason: 'no_card' }]);
+}));
+
 test("a press or modal submission through an Agent's app on a card its bot did not post is refused, with one line and no content", async (t) => withHarness(t, async (h) => {
   const warn = t.mock.method(console, 'warn', () => undefined);
   const chickpeaPosted = (agentId: string, threadTs: string, cardTs: string, stored = true) =>
