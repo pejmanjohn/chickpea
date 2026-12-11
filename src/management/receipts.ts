@@ -66,6 +66,7 @@ const PERMANENT_DELIVERY_CODES = new Set([
   'is_archived',
   'operation_not_allowed',
   'introduction_recipient_ineligible',
+  'web_conversation_reference',
   'web_conversation',
 ]);
 const PERSONA_FALLBACK_CODES = new Set([

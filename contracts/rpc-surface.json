@@ -15803,6 +15803,7 @@
             "\"channel_destination_unavailable\"",
             "\"delivery_unknown\"",
             "\"direct_thread_unavailable\"",
+            "\"result_invalid\"",
             "\"slack_rate_limited\""
           ]
         },

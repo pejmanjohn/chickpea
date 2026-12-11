@@ -2377,7 +2377,8 @@ export class RoutineStoreLogic {
       !Number.isSafeInteger(input.at) ||
       !['delivered', 'unknown', 'failed'].includes(input.outcome) ||
       (input.failureClass !== undefined &&
-        (!['direct_thread_unavailable', 'channel_destination_unavailable', 'slack_rate_limited', 'delivery_unknown'].includes(input.failureClass) ||
+        (!['direct_thread_unavailable', 'channel_destination_unavailable', 'slack_rate_limited', 'result_invalid',
+          'delivery_unknown'].includes(input.failureClass) ||
           input.outcome !== (input.failureClass === 'delivery_unknown' ? 'unknown' : 'failed'))) ||
       (input.channelId !== undefined && !isOpaqueRoutineId(input.channelId)) ||
       (input.messageTs !== undefined && !/^\d{1,20}\.\d{1,12}$/.test(input.messageTs)) ||

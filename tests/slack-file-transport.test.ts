@@ -5,6 +5,7 @@ import { createSlackFileTransport, resolveFileShares, slackFileCompletionFailure
 import { createGatewaySlackWebClient } from '../src/slack/gateway/web-client.ts';
 import type { GatewayOperationClient } from '../src/slack/gateway/client.ts';
 import { SlackTransportError } from '../src/slack/transport/types.ts';
+import { createSlackWebClient } from '../src/slack/web-client.ts';
 
 const fileId = 'F12345678';
 const channelId = 'C12345678';
@@ -165,6 +166,18 @@ for (const code of ['internal_error', 'fatal_error', 'already_complete', 'unexpe
 test('known Slack rejection allows an honest fallback consistently across transports', () => {
   assert.equal(slackFileCompletionFailureOutcome({ code: ErrorCode.PlatformError, data: { error: 'missing_scope' } }), 'failed');
   assert.equal(slackFileCompletionFailureOutcome(new SlackTransportError('files.completeUploadExternal', 'missing_scope')), 'failed');
+});
+test('a completion refused for naming a web conversation was never sent, on either transport', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }));
+  const refusal = await createSlackWebClient('xoxb-test').files.completeUploadExternal({
+    files: [{ id: fileId }], channel_id: channelId, initial_comment: 'From Dweb_abcdefghijkl2345',
+  }).then(() => undefined, (error: unknown) => error);
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal(slackFileCompletionFailureOutcome(refusal), 'failed');
+  assert.equal(
+    slackFileCompletionFailureOutcome(new SlackTransportError('files.completeUploadExternal', 'web_conversation_reference')),
+    'failed',
+  );
 });
 
 test('direct private staging completes once without a destination and preserves byte subviews', async () => {

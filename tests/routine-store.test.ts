@@ -1543,6 +1543,34 @@ test('occurrence uniqueness, admission attempts, and atomic legacy begin prevent
   }
 });
 
+test('a result Chickpea refused to send records a definite result_invalid delivery failure', async () => {
+  const store = new SqliteRoutineStore(':memory:', () => CREATED_AT);
+  try {
+    const routine = await confirmDraft(store, createDraft('routine_result_refused'), 'result-refused');
+    const run = await store.createOccurrence({
+      runId: 'rrun_result_refused', idempotencyKey: 'result-refused', routineId: routine.id,
+      routineVersion: routine.version, scheduledFor: NEXT_RUN, triggerSource: 'run_now', requestedBy: 'U_MEMBER',
+      queuedAt: CREATED_AT, deadlineAt: CREATED_AT + 15 * 60 * 1_000,
+    });
+    await store.startAdmissionAttempt({
+      occurrenceId: run.id, owner: 'manual', leaseUntil: CREATED_AT + 120_000, invokeStartedAt: CREATED_AT + 1,
+    });
+    await store.beginOccurrence({ occurrenceId: run.id, flueRunId: 'run_result_refused', startedAt: CREATED_AT + 2 });
+    await store.claimDelivery({ occurrenceId: run.id, at: CREATED_AT + 3, leaseUntil: CREATED_AT + 60_003 });
+    await assert.rejects(
+      () => store.recordDelivery({ occurrenceId: run.id, outcome: 'unknown', failureClass: 'result_invalid', at: CREATED_AT + 4 }),
+      (error: unknown) => error instanceof RoutineStateError && error.code === 'routine_delivery_invalid',
+    );
+    const recorded = await store.recordDelivery({
+      occurrenceId: run.id, outcome: 'failed', failureClass: 'result_invalid', at: CREATED_AT + 4,
+    });
+    assert.equal(recorded.deliveryStatus, 'failed');
+    assert.equal(recorded.failureClass, 'result_invalid');
+  } finally {
+    store.close();
+  }
+});
+
 test('attributable failures auto-pause at three, an uncertain external write pauses at once, and an unconfirmed post alone never pauses', async () => {
   const store = new SqliteRoutineStore(':memory:', () => CREATED_AT);
   try {

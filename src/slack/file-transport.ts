@@ -284,7 +284,7 @@ const DEFINITIVE_COMPLETION_REJECTIONS = new Set([
   'invalid_arguments', 'invalid_array_arg', 'invalid_blocks', 'invalid_blocks_format',
   'file_not_found', 'files_not_found', 'file_uploads_disabled',
   'file_uploads_except_images_disabled', 'method_not_supported_for_channel_type',
-  'gateway_request_too_large', 'operation_not_allowed', 'unsupported_operation',
+  'gateway_request_too_large', 'operation_not_allowed', 'unsupported_operation', 'web_conversation_reference',
 ]);
 
 export function slackFileCompletionFailureOutcome(error: unknown): 'failed' | 'unknown' {

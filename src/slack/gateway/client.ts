@@ -7,6 +7,7 @@ import { readBoundedBytes } from '../../http/bounded-body.ts';
 import { primeStoredSlackPublicUrl, SLACK_SETTING_KEYS } from '../credentials.ts';
 import type { CredentialKeyring } from '../secret-envelope.ts';
 import { SlackTransportError } from '../transport/types.ts';
+import { webConversationRefusal } from '../web-conversation-id.ts';
 import {
   GatewayDeploymentIdentityUnavailableError,
   GATEWAY_DEPLOYMENT_IDENTITY_SETTING,
@@ -555,6 +556,9 @@ export class GatewayDeploymentClient implements GatewayOperationClient {
         retryable: false, effectOutcome: 'failed',
       });
     }
+    const encoded = encodeGatewayInput(input);
+    const refusal = webConversationRefusal(encoded);
+    if (refusal) throw new SlackTransportError(operation, refusal, { retryable: false, effectOutcome: 'failed' });
     const binding = await this.loadBinding();
     if (!binding) throw new SlackTransportError(operation, 'gateway_not_connected', { retryable: true });
     const identity = await this.identity();
@@ -568,7 +572,7 @@ export class GatewayDeploymentClient implements GatewayOperationClient {
       bindingId: binding.bindingId,
       workspaceId: binding.workspaceId,
       operation,
-      input: encodeGatewayInput(input),
+      input: encoded,
     } satisfies Omit<GatewayOperationRequest, 'signature'>;
     const request = await signGatewayRequest(identity, unsigned);
     const body = JSON.stringify(request);
@@ -612,6 +616,10 @@ export class GatewayDeploymentClient implements GatewayOperationClient {
   ): Promise<GatewayAttachmentRead> {
     if (!isGatewayId(fileId)) {
       throw new SlackTransportError(GATEWAY_ATTACHMENT_OPERATION, 'invalid_file_id');
+    }
+    const refusal = webConversationRefusal(fileId);
+    if (refusal) {
+      throw new SlackTransportError(GATEWAY_ATTACHMENT_OPERATION, refusal, { retryable: false, effectOutcome: 'failed' });
     }
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 ||
         maxBytes > MAX_GATEWAY_ATTACHMENT_BYTES) {

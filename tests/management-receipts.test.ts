@@ -18,6 +18,7 @@ import {
   type RoutineScheduleAction,
 } from '../src/routines/types.ts';
 import { SlackTransportError } from '../src/slack/transport/types.ts';
+import { createSlackWebClient } from '../src/slack/web-client.ts';
 import type {
   ChickpeaIntroductionAgent,
   ManagementAgentCreatedWelcome,
@@ -267,6 +268,29 @@ test('the outbox drain records the real Slack failure code and settles permanent
       outboxId: ACKNOWLEDGEMENT.outboxId,
       failureCode: 'missing_scope',
     }]);
+  } finally {
+    management.close();
+  }
+});
+
+test('the outbox settles a send refused for naming a web conversation at once', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }));
+  const management = new SqliteManagementStore(':memory:');
+  try {
+    await management.putOutbox({ ...ACKNOWLEDGEMENT, status: 'pending', attempts: 0 });
+    const drained = await drainManagementReceiptOutbox({
+      management,
+      now: () => ACKNOWLEDGEMENT.nextAttemptAt,
+      deliver: async () => {
+        await createSlackWebClient('xoxb-test').chat.postMessage({ channel: 'C0123ABCDEF', text: 'From Dweb_abcdefghijkl2345' });
+        return { deliveryRef: 'unreachable' };
+      },
+    });
+    assert.deepEqual(drained, { delivered: 0, retried: 0, failed: 1 });
+    const record = await management.getOutboxForOperation(ACKNOWLEDGEMENT.operationId);
+    assert.equal(record?.status, 'failed');
+    assert.equal(record?.failureCode, 'web_conversation_reference');
+    assert.equal(fetch.mock.callCount(), 0);
   } finally {
     management.close();
   }
