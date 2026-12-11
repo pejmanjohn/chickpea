@@ -17,6 +17,16 @@ import { z } from 'zod';
 
 import { AGENT_RECIPE_LIMITS, agentRecipeSchema } from './agent-recipe.ts';
 
+/*
+ * The handoff's three values come from the host's verified session and its
+ * review receipt. `slackTeamId` is the Slack workspace the session signed in
+ * to, and `installationId` the installation the session and receipt belong
+ * to. Neither is read from the env the host is about to call: a Slack user ID
+ * is the same in every workspace of an Enterprise Grid, so the ID alone does
+ * not say which workspace the session is for. `withAgentRecipeHandoff` throws
+ * on a malformed handoff. A well-formed one for another installation or
+ * workspace than the env's attaches, and both routes answer it 403.
+ */
 export {
   AGENT_RECIPE_CONTEXT_PATH,
   AGENT_RECIPE_CREATE_PATH,
