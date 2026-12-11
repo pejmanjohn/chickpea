@@ -45,6 +45,7 @@ import { createPublicAssetRoutes } from '../assets/routes.ts';
 import { adminUiAssetVersion } from './ui-assets.ts';
 import { createRoutineAdminApi } from './routines-api.ts';
 import { createAgentPendingSetupAdminApi } from './agent-pending-setup-api.ts';
+import { scheduleChannelView } from '../slack/schedule-channel-view.ts';
 import {
   RoutineContentAccessResolver,
   routineContentReadable,
@@ -721,7 +722,6 @@ import {
 } from '../slack/agent-presence/announcements.ts';
 import { AgentPresenceReconciler } from '../slack/agent-presence/reconciler.ts';
 import {
-  memberChannelViews,
   resolvePrivateAgentAudience,
   type PrivateAgentAudience,
 } from '../slack/agent-access.ts';
@@ -7060,11 +7060,21 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       config: store(c),
       routines: routines(c),
       identity: identity(c),
-      // Slack's own view, read for this request. A Channel Slack cannot confirm is never posted to.
-      channelView: async ({ workspaceId, channelId, slackUserId }) => {
+      // The check a schedule's own run makes, read from Slack for this request: a real Channel of this
+      // workspace that a bot of the Agent is in, and the person in it unless Admin's schedules policy
+      // exempts them. A conversation Slack cannot confirm is never posted to.
+      channelView: async ({ workspaceId, channelId, slackUserId, role, agent, starting }) => {
         try {
-          const views = await memberChannelViews([channelId], slackUserId, await agentSlackTransport(c, workspaceId));
-          return views.get(channelId) ?? 'unavailable';
+          return await scheduleChannelView({
+            workspaceId,
+            channelId,
+            slackUserId,
+            configuresWorkspace: permissionForRole(role).has('admin.configure'),
+            botMustBeIn: starting,
+            transport: await agentDmPlacementFacts(
+              c.env as PlatformEnv | undefined, agent, await agentSlackTransport(c, workspaceId),
+            ),
+          });
         } catch {
           return 'unavailable';
         }

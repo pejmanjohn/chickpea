@@ -43,6 +43,10 @@ export interface SlackChannel {
   mpim?: true;
   /** Shared beyond this workspace (Slack Connect or across an organization), or about to be. */
   shared?: true;
+  /** Slack's `is_frozen`: nobody may post there. */
+  frozen?: true;
+  /** Slack's `team_id`, when it names one: the workspace the conversation belongs to. */
+  teamId?: string;
   contextTeamId?: string;
 }
 

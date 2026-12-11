@@ -11,6 +11,8 @@ import type { InstallationObjectRecorder } from '../state/object-inventory.ts';
 import {
   hashRoutineValue,
   isOpaqueRoutineId,
+  recipeRoutineActivationDigest,
+  recipeRoutineId,
   routineAuditId,
   routineDestinationBindingDigest,
   scheduledOccurrenceKey,
@@ -332,6 +334,11 @@ const ATTRIBUTABLE_FAILURES = new Set<RoutineRun['failureClass']>([
   'tool_failed',
   'result_invalid',
 ]);
+/** Leaves out a Channel routine a recipe's start staged and has not activated (recipe-store.ts): nobody lists it. */
+const NOT_STAGED_SQL = `NOT (COALESCE(destination_kind, 'channel') = 'channel' AND EXISTS (
+  SELECT 1 FROM routine_pending_authority WHERE routine_pending_authority.routine_id = routines.id
+))`;
+
 const ACCESS_FAILURES = new Set<RoutineRun['failureClass']>([
   'creator_ineligible',
   'channel_ineligible',
@@ -1363,9 +1370,9 @@ export class RoutineStoreLogic {
       clauses.push('channel_id = ?');
       params.push(channelId);
     }
-    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    clauses.push(NOT_STAGED_SQL);
     return this.db
-      .all(`SELECT * FROM routines ${where} ORDER BY created_at, id`, ...params)
+      .all(`SELECT * FROM routines WHERE ${clauses.join(' AND ')} ORDER BY created_at, id`, ...params)
       .map((row) => rowToRoutine(row as unknown as RoutineRow));
   }
 
@@ -1404,8 +1411,9 @@ export class RoutineStoreLogic {
       );
       params.push(input.runStatus);
     }
+    clauses.push(NOT_STAGED_SQL);
     const cursor = input.cursor ?? 0;
-    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const where = `WHERE ${clauses.join(' AND ')}`;
     const rows = this.db.all(
       `SELECT * FROM routines ${where}
        ORDER BY
@@ -3238,29 +3246,55 @@ export class RoutineStoreLogic {
   }
 
   /**
-   * Deletes a Channel routine that never became active, which only a recipe's
-   * start makes; any other routine is left alone. In the caller's transaction.
+   * Removes a routine a recipe's start staged and never activated, in the
+   * caller's transaction: only while its pending row holds that start's digest
+   * and no other Agent holds a reference to it. The pending row decides, not
+   * the state, so a disable changes nothing. It held no task and never ran,
+   * so its rows go and no tombstone is left.
    */
-  deleteWaitingChannelRoutine(routineId: string): boolean {
+  deleteStagedRecipeRoutine(routineId: string, digest: string, agentId: string): boolean {
     const current = this.getRoutine(routineId);
+    const reference = this.config.getAgentScheduleReference(routineId);
     if (!current || current.deletedAt !== null || current.destination.kind !== 'channel' ||
-        current.state === 'active' || !this.db.get(
-          'SELECT 1 AS waiting FROM routine_pending_authority WHERE routine_id = ?', routineId)) return false;
-    this.tombstoneRoutine(current, {
-      actorId: null,
-      actorClass: 'system',
-      confirmationId: null,
-      idempotencyKey: `routine:recipe-released:${routineId}`,
-      at: this.now(),
-    });
+        (reference && reference.agentId !== agentId) || this.db.get(
+          'SELECT destination_binding_digest AS digest FROM routine_pending_authority WHERE routine_id = ?', routineId,
+        )?.digest !== digest) return false;
+    if (this.db.get('SELECT 1 AS ran FROM routine_runs WHERE routine_id = ? LIMIT 1', routineId)) {
+      // Only a store on older code could have run it: its runs keep their routine, as a deleted one.
+      this.tombstoneRoutine(current, {
+        actorId: null, actorClass: 'system', confirmationId: null,
+        idempotencyKey: `routine:recipe-released:${routineId}`, at: this.now(),
+      });
+    } else {
+      for (const table of ['revisions', 'request_provenance', 'schedule_reservations']) {
+        this.db.run(`DELETE FROM routine_${table} WHERE routine_id = ?`, routineId);
+      }
+      this.db.run('DELETE FROM routines WHERE id = ?', routineId);
+    }
     this.db.run('DELETE FROM routine_pending_authority WHERE routine_id = ?', routineId);
+    this.db.run('DELETE FROM config_agent_schedule_references WHERE schedule_id = ? AND agent_id = ?', routineId, agentId);
     return true;
   }
 
+  /** For an archive, a restore or a delete: removes what the Agent's unresolved start staged, by the IDs derived here. */
   deleteAgentWaitingRoutines(agentId: string): string[] {
-    return this.config.listAgentScheduleReferences(agentId)
-      .map(({ scheduleId }) => scheduleId)
-      .filter((scheduleId) => this.deleteWaitingChannelRoutine(scheduleId));
+    const row = this.db.get('SELECT credential_incarnation, pending_setup_json FROM config_agents WHERE id = ?', agentId);
+    let start: { id?: unknown; channelId?: unknown; schedules?: unknown } | undefined;
+    try {
+      start = JSON.parse(String(row?.pending_setup_json ?? 'null'))?.activation;
+    } catch {
+      return [];
+    }
+    if (typeof start?.id !== 'string' || typeof start.channelId !== 'string' || !Array.isArray(start.schedules)) return [];
+    const deleted: string[] = [];
+    for (const entry of start.schedules as Array<{ key?: unknown } | null>) {
+      const routineId = recipeRoutineId(agentId, String(row!.credential_incarnation), start.id, String(entry?.key));
+      const workspaceId = this.getRoutine(routineId)?.workspaceId;
+      if (workspaceId !== undefined && this.deleteStagedRecipeRoutine(routineId, recipeRoutineActivationDigest(
+        routineId, agentId, start.id, String(entry?.key), workspaceId, start.channelId,
+      ), agentId)) deleted.push(routineId);
+    }
+    return deleted;
   }
 
   // The recipe side loads on first use (recipe-store.ts), as day posts do.

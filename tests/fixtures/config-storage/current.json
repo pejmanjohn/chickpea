@@ -1,5 +1,5 @@
 {
-  "scenario": "5cbbd19c32e7aa112d67f41636971432da023e4e6c156ba9a700fa99521fadd3",
+  "scenario": "09fddef39e5293617f0a4c922d210fae750701c9ab339f347dde0ccbf8553387",
   "contract": {
     "schemaVersion": 12,
     "schemaMarker": "agent-first-v1",
@@ -215,7 +215,7 @@
             "website_logins_json": "[]",
             "first_ask": "null",
             "unplaced_dm_access": "\"creator_only\"",
-            "pending_setup_json": "{\"activation\":{\"actorMembershipId\":\"membership_scenario_member\",\"channelId\":\"C0SCENARIO1\",\"id\":\"activation_scenario\",\"schedules\":[{\"key\":\"changes\",\"requiredConnectionAccountIds\":[],\"scheduleId\":\"routine_scenario_changes\"}]},\"channelId\":\"C0SCENARIO1\",\"schedules\":[{\"cron\":\"0 9 * * 1\",\"key\":\"weekly\",\"name\":\"Weekly report\",\"post\":\"always\",\"services\":[\"notion\"],\"task\":\"Post the weekly report for Example Workspace.\",\"timezone\":\"America/Los_Angeles\"},{\"cron\":\"30 14 * * *\",\"key\":\"changes\",\"name\":\"Change watch\",\"post\":\"when_changed\",\"services\":[],\"task\":\"Post when the synthetic totals change.\",\"timezone\":\"America/Los_Angeles\"}],\"services\":[{\"required\":true,\"service\":\"notion\"},{\"required\":false,\"service\":\"linear\"}],\"version\":1}"
+            "pending_setup_json": "{\"activation\":{\"actorMembershipId\":\"membership_scenario_member\",\"channelId\":\"C0SCENARIO1\",\"id\":\"activation_scenario\",\"schedules\":[{\"key\":\"changes\",\"requiredConnectionAccountIds\":[],\"scheduleId\":\"routine_795c44b480e025a75d4904bf0c098102\"}]},\"channelId\":\"C0SCENARIO1\",\"schedules\":[{\"cron\":\"0 9 * * 1\",\"key\":\"weekly\",\"name\":\"Weekly report\",\"post\":\"always\",\"services\":[\"notion\"],\"task\":\"Post the weekly report for Example Workspace.\",\"timezone\":\"America/Los_Angeles\"},{\"cron\":\"30 14 * * *\",\"key\":\"changes\",\"name\":\"Change watch\",\"post\":\"when_changed\",\"services\":[],\"task\":\"Post when the synthetic totals change.\",\"timezone\":\"America/Los_Angeles\"}],\"services\":[{\"required\":true,\"service\":\"notion\"},{\"required\":false,\"service\":\"linear\"}],\"version\":1}"
           },
           "[\"\\\"agent_scenario_researcher\\\"\"]": {
             "id": "\"agent_scenario_researcher\"",

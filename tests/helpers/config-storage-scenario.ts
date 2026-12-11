@@ -9,6 +9,7 @@ import {
   updateAgentPendingSetup,
 } from '../../src/config/agent-recipe-store.ts';
 import type { ConfigStoreLogic } from '../../src/config/store.ts';
+import { recipeRoutineId } from '../../src/routines/ids.ts';
 import type { SettingsStoreLogic } from '../../src/config/settings-store.ts';
 import type { SignInGroupPolicy } from '../../src/config/sign-in-group.ts';
 import type {
@@ -1420,7 +1421,11 @@ function writeRecipeAgent(config: ConfigStoreLogic): void {
       id: 'activation_scenario',
       channelId: CHANNEL_RESEARCH,
       actorMembershipId: MEMBER,
-      schedules: [{ key: 'changes', scheduleId: 'routine_scenario_changes', requiredConnectionAccountIds: [] }],
+      schedules: [{
+        key: 'changes',
+        scheduleId: recipeRoutineId(REPORTER, incarnation(6), 'activation_scenario', 'changes'),
+        requiredConnectionAccountIds: [],
+      }],
     },
   }, agentRevision).outcome === 'written', 'record a start');
 }

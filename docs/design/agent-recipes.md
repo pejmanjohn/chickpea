@@ -874,9 +874,14 @@ already carries the time the member chose. `activation` is explained under
 - Only dedicated store methods touch the column. `getAgentPendingSetup` reads
   it. `createAgentFromRecipe` writes it with the Agent.
   `updateAgentPendingSetup` replaces it, conditional on the Agent's revision.
-  The archive clears it. Each is a new state RPC method, which
-  `verify:rpc-contract` passes as an addition. No existing method is removed
-  or retyped.
+  The archive and the restore clear it.
+- The state RPC gains two methods, not one for each store method. Both load
+  their code on first use, so none of it is on the reply path.
+  `configRecipe` carries the four config store methods above as request
+  kinds. `routinesRecipe` carries the three steps of a start as request
+  kinds. `verify:rpc-contract` passes each as an addition. No existing
+  method is removed or retyped. Each method reads its request as untrusted.
+  It checks the envelope, the IDs, and the lists before any step runs.
 - Read old. A row written before the column existed reads as no pending
   setup. A record whose `version` the build does not know also reads as none,
   and the build leaves the stored value alone.
@@ -892,7 +897,9 @@ already carries the time the member chose. `activation` is explained under
 - Deleting the Agent deletes the record. Archiving the Agent clears it in the
   archive's own transaction, after any unresolved start is cancelled as
   described below. The archive snapshot does not hold it, so a restore does
-  not bring it back. `export_agents` never includes it. An installation
+  not bring it back. The restore clears the column too, and cancels a start
+  it finds. This covers an archive made by a store on older code, which does
+  not know the column. `export_agents` never includes it. An installation
   restore returns the row as it was stored.
 
 ### Why schedules wait
@@ -921,7 +928,15 @@ that moment.
 - The caller is the Agent's creator, their membership is active, and they may
   still edit the Agent.
 - The Agent is active and enabled, and it answers in the stored Channel.
-- The caller may post schedules to that Channel.
+- The caller may post schedules to that Channel. This is the check a
+  schedule's own run makes, read from Slack at that moment. The conversation
+  is a Channel of this workspace. It is not a DM or a group DM. It is not
+  archived or frozen. A bot of the Agent is in it. The caller is in it,
+  public or private, unless they are an Owner or Admin, of whom Admin's
+  schedules policy asks no membership. Any other answer refuses the start.
+  When Slack does not answer, nothing starts. Choosing a Channel makes the
+  same check without the bot, because the Agent joins the Channel
+  afterwards.
 - For each waiting schedule, every service it names resolves to exactly one
   usable connection on the Agent. Those become its `requiredConnections`.
 
@@ -953,36 +968,92 @@ therefore works as follows.
    membership, and, for each schedule that passed the checks, the connection
    account IDs the checks resolved. These values are frozen. No later step
    resolves an account or reads the Channel again from anywhere else.
-2. Save each schedule inactive. The routine is created in the state
+2. Stage each schedule. A routine is created in the state
    `pending_authority`, which a schedule to a DM already uses until it is
-   bound. A routine in that state does not run. Its ID is deterministic,
-   `deterministicRoutineId` over the Agent's ID, its credential incarnation,
-   the schedule's `key`, and the activation's ID. One schedule in one
-   activation can therefore become one routine at most, however many times
-   the step runs, and two activations never share a routine ID. The save and
-   the bind of the Agent reference, with the frozen account IDs, run in one
-   transaction, `saveRecipeRoutineInactive`. It first checks that the Agent's
-   `activation` still has this ID and still lists this schedule, and writes
-   nothing when it does not. A request that stalled and wakes after its
-   activation was cancelled or replaced therefore cannot create or bind a
-   routine.
+   bound. A routine in that state does not run. The staged routine holds the
+   Channel and the creator and nothing else. It has no name, no task, no
+   schedule, no revision, no work binding, and no Agent reference. The task
+   stays in the Agent's record, which only its creator reads. Its ID is
+   derived, `recipeRoutineId` over the Agent's ID, its credential
+   incarnation, the activation's ID, and the schedule's `key`. One schedule
+   in one activation can therefore become one routine at most, however many
+   times the step runs, and two activations never share a routine ID. The
+   step is one transaction, `saveRecipeRoutineInactive`. It first checks that
+   the Agent's `activation` still has this ID and still lists this schedule,
+   and writes nothing when it does not. A request that stalled and wakes
+   after its activation was cancelled or replaced therefore cannot create a
+   routine. The routine's pending row holds a digest of the routine, the
+   Agent, the activation, the schedule, and the Channel.
 3. Activate and remove in one transaction. A new routine store method,
    `activateRecipeRoutine`, does what `activateDirectRoutine` does for a DM,
-   for a Channel. The routine store and the config store share one database,
-   and `activateDirectRoutine` already reads the Agent reference inside its
-   transaction. The new method checks that the Agent's `activation` still has
-   this ID and still lists this schedule with this routine. It checks that the
-   reference names this Agent, the frozen Channel, the frozen member, and the
-   frozen accounts, and that it is active. It then makes the routine active,
-   removes the schedule from `schedules` and from `activation`, and removes
+   for a Channel. The routine store and the config store share one database.
+   The method checks that the Agent's `activation` still has this ID and
+   still lists this schedule with the derived routine. It checks that the
+   routine is exactly as staged, at its first version, with no task and no
+   reference, and that its pending row holds this start's digest. It then
+   writes the task and the schedule into the routine, writes its first
+   revision and its work binding, binds the Agent reference with the frozen
+   member and the frozen accounts, and makes the routine active. It removes
+   the schedule from `schedules` and from `activation`, and removes
    `activation` when it lists nothing more. A live schedule and its waiting
    entry cannot both exist after it commits, or both be missing.
 
+**Nothing to read before activation.** A member of the Channel can read an
+ordinary schedule there. A waiting schedule is its creator's alone, so no
+routine read may return it before step 3 commits. A crash between steps 2 and
+3 leaves a staged routine behind, and it must not be readable either.
+
+- The staged routine holds no task, name, or schedule to return, and no
+  revision.
+- It has no work binding, so the content check finds nothing to decide from
+  and answers the same for a member of the Channel as for anyone.
+- The store's lists leave out a Channel routine that has a pending row. That
+  covers Admin's schedules, the management reads, and Slack's schedule
+  commands. The pending row decides, not the routine's state, so a disable
+  does not bring it into a list.
+- Releasing a staged routine removes its rows. It never ran and never held a
+  task, so no tombstone is left to list.
+
+**Stores on older code.** The project never downgrades, but a rolling deploy
+can leave a store on older code serving these rows for a short time. That
+store has no guard on its resume. It must not be able to turn a staged
+routine into one that runs. Gating recipe writes until every store has the
+guard was considered and rejected, because nothing tells one store what code
+another runs. The design instead stages a routine that no code can run.
+
+- A run reads its Agent reference first, on every build, and refuses a
+  routine that has none. The creator's reference is written only in step 3,
+  with the routine's task, in one transaction. No older control writes a
+  reference.
+- The older resume computes the next run from the routine's schedule. A
+  staged routine has none, so that resume fails before it writes.
+- An older store lists the staged routine, as a routine with no name. A
+  person who may edit schedules in that Channel could disable it and then
+  save a task of their own into it from Slack, which binds it to them. That
+  is their own schedule, with their text and their authority, as if they had
+  made one. It holds nothing of the creator's and never runs as the creator.
+- Step 3 refuses a routine that is not exactly as staged. If an older store
+  disabled it, changed it, or bound it, the start releases it. The schedule
+  waits again with its task intact, and the creator's next start derives a
+  new routine.
+- An older archive does not clear the column and does not remove a staged
+  routine. The staged routine still cannot run or be read. A restore by this
+  code clears both. A restore by older code leaves the creator's own start
+  in the record, and the next read here reconciles it with every check made
+  again for the creator, so it finishes only where a new start would.
+- An older delete removes the Agent's row, and the record with it. A staged
+  routine it leaves behind holds nothing and can never run.
+
 The activation's ID is the fence for every step. A request that stalled and
 wakes after its activation was resolved or cancelled fails step 2 or step 3,
-because the ID is gone, and writes nothing. Cleanup is fenced the same way. It
-deletes a routine only by the IDs of the activation it is resolving, so it
-can never touch a routine that a later activation created. A test stalls a
+because the ID is gone, and writes nothing. Cleanup is fenced the same way.
+The stores never take a routine's ID from a caller. They derive it from the
+Agent, the activation, and the schedule, and a step that names any other
+routine writes nothing. `updateAgentPendingSetup` refuses an `activation`
+that names any routine but the derived ones. Cleanup removes a routine only
+when it is the derived one, its pending row holds that activation's digest,
+and no other Agent holds a reference to it. It can therefore never touch a
+routine that a later activation created, or a routine of another Agent. A test stalls a
 worker between steps, cancels the activation, starts another to a different
 Channel, then resumes the stalled worker. The second activation must finish
 with exactly one routine per schedule, and the stalled worker must leave
@@ -996,16 +1067,17 @@ reconciles an unresolved `activation`. So do archive and delete.
   it repeats the start's checks for that member. Both steps are safe to
   repeat. A routine that is already active with its entry gone is a finished
   step.
-- When a check now fails, the schedule is released. Reconcile deletes the
-  inactive routine and its reference by the deterministic ID, and removes the
-  schedule from `activation` with a conditional write. It stays in
-  `schedules`, and the page says what it needs.
-- Cancelling an activation deletes its inactive routines by that
-  activation's IDs before it removes `activation`. A crash during the cancel
+- When a check now fails, the schedule is released. Reconcile removes the
+  staged routine by its derived ID, and removes the schedule from
+  `activation` with a conditional write. It stays in `schedules`, and the
+  page says what it needs.
+- Cancelling an activation removes its staged routines by that
+  activation's derived IDs before it removes `activation`. A crash during the cancel
   leaves `activation` in place, and the next reconcile finishes the cancel.
-- Archive and delete cancel instead of finishing. They delete every inactive
-  routine with one of the Agent's deterministic IDs. Delete already removes
-  the Agent's routines through `deleteAgentRoutines`.
+- Archive, restore, and delete cancel instead of finishing. They remove
+  every staged routine of the Agent's unresolved start, by its derived IDs.
+  Delete already removes the Agent's live routines through
+  `deleteAgentRoutines`.
 
 **Serialized changes.** Choosing another Channel, removing a waiting schedule,
 dismissing the card, and a second start all reconcile first. Each then writes
@@ -1021,13 +1093,17 @@ with a condition on the Agent's revision, and each is refused while an
 - A removal applies only to a waiting schedule. Once step 3 has committed, the
   schedule is an ordinary one, and the member deletes it as such.
 
-The new store methods follow the rule above for old stores. An inactive save
-is a new method, not a flag on the existing one, because an older store would
-ignore a flag and create the routine active.
+The new store methods follow the rule above for old stores. Staging is a new
+method, not a flag on the existing save, because an older store would ignore
+a flag and create the routine active.
 
 Tests stop the start after each step and then press again, change the Channel,
 and remove the schedule. Each expects one routine at most, none active behind
 a waiting entry, and none posting to a Channel the record no longer names.
+Tests also read every routine list, detail, revision, and content check
+after a crash between steps 2 and 3, refuse each conversation a schedule may
+not post to at a start and at reconcile, and send a malformed activation that
+names another Agent's routine.
 
 Admin gains three routes for the Agent's page. One reads the record with the
 state of each item. One starts the schedules. One changes the Channel,
@@ -1264,13 +1340,14 @@ membership. The companion note lists its cases.
 | --- | --- | --- |
 | Each authoring client can send a fixed request header to an MCP server | Connect Claude Code, Codex, and ChatGPT to a stub | H1 |
 | A model resolves for a new Agent in a freshly installed hosted workspace | Read `ready` on a new workspace on a lane | C3 |
-| A routine in `pending_authority` with a Channel destination never runs, shows as waiting, and can be made active | A test against the routine store before the activation is built | C2 |
+| A routine in `pending_authority` with a Channel destination never runs, is returned by no list, and can be made active only by its activation | A test against the routine store before the activation is built | C2 |
 | Every catalog preset a recipe may name can be started from the Agent's page | Start each on a lane | C4 |
 | The browser allows the cover's form to follow the sign-in redirect to Slack under the page's content policy | Press it in Chrome and Safari on staging | H3 |
 
 ## Review findings and resolutions
 
-C is the first review and G is the second. R is the delta re-review of the
+C is the first review and G is the second. S is the security review of the
+code for pending setup. R is the delta re-review of the
 first revision. R1 to R7 are its remaining problems, and the two rows after
 them are the work it still asked for on C10 and C6. Numbers are the reviews'
 own.
@@ -1309,6 +1386,10 @@ own.
 | F2. The refusal page's form policy blocks the retry's redirect to Slack | Accepted | The private companion gives the refusal variant the cover's form policy |
 | F3. Mention checks miss `{{agent_name}}` and sequences formed across a placeholder boundary | Accepted | [Substituted values and Slack](#substituted-values-and-slack) |
 | F4. The setup sanitizer answers `/admin` when it rejects a path | Accepted | [Coming back from a connection](#coming-back-from-a-connection) |
+| S1. A staged routine discloses the creator's waiting task before activation | Accepted | [A start is a fenced activation](#a-start-is-a-fenced-activation). The staged routine holds no task, and step 3 writes it. The lists leave a staged routine out |
+| S2. A store on older code can resume a staged Channel routine | Accepted | [A start is a fenced activation](#a-start-is-a-fenced-activation), "Stores on older code". The Agent reference is published only in step 3, and a staged routine has no schedule to resume |
+| S3. A start substitutes Channel visibility for schedule authorization | Accepted | [Starting schedules](#starting-schedules). The start and reconcile make the check a schedule's run makes |
+| S4. Internal RPC input can defeat the cleanup fence | Accepted | [A start is a fenced activation](#a-start-is-a-fenced-activation), [Storage](#storage). IDs are derived, cleanup checks the digest and the owning reference, and requests are validated |
 
 Two defaults that the first draft took from the agents' own reading changed.
 Accounts are still connected after Create, but on the Agent's page, not on a

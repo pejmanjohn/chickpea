@@ -1,7 +1,7 @@
 /**
  * The probe C2 of docs/design/agent-recipes.md waits on: a routine stored in
- * `pending_authority` with a Channel destination never runs, shows as
- * waiting, and can be made active only by its activation.
+ * `pending_authority` with a Channel destination never runs, is returned by
+ * no list, and can be made active only by its activation.
  *
  * The routine here is the worst case the store could hold: a Channel routine
  * forced into `pending_authority` while it keeps a due `next_run_at`, its
@@ -214,10 +214,19 @@ test('the DM activation cannot make a Channel routine active', () => {
   assert.equal(read().state, 'pending_authority');
 });
 
-test('it lists as waiting, and Admin\'s current schedules leave it out', () => {
+test('no list returns it: it is its start\'s alone until it is activated', () => {
   const { routines } = waitingChannelRoutine();
-  assert.deepEqual(routines.listRoutines(WORKSPACE, CHANNEL).map(({ id, state }) => [id, state]),
-    [[ROUTINE, 'pending_authority']]);
-  const page = routines.listAdminRoutinePage({ state: 'current', limit: 20 });
-  assert.deepEqual(page.routines.map(({ id }) => id), []);
+  assert.deepEqual(routines.listRoutines(WORKSPACE, CHANNEL), []);
+  assert.deepEqual(routines.listRoutines(), []);
+  for (const state of ['current', 'all', 'disabled', 'deleted'] as const) {
+    assert.deepEqual(routines.listAdminRoutinePage({ state, limit: 20 }).routines, [], state);
+  }
+  assert.equal(routines.getRoutine(ROUTINE)!.state, 'pending_authority');
+});
+
+test('a DM routine in the same state is still listed, as it was', () => {
+  const { db, routines } = waitingChannelRoutine();
+  db.run("UPDATE routines SET destination_kind = 'direct_thread', direct_thread_ts = '1700000000.000100', direct_owner_membership_id = 'membership_probe' WHERE id = ?", ROUTINE);
+  assert.deepEqual(routines.listRoutines(WORKSPACE, CHANNEL).map(({ id, state }) => [id, state]), [[ROUTINE, 'pending_authority']]);
+  assert.deepEqual(routines.listAdminRoutinePage({ state: 'all', limit: 20 }).routines.map(({ id }) => id), [ROUTINE]);
 });
