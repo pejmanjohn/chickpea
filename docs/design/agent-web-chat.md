@@ -393,33 +393,51 @@ conversation client serves it.
 
 ### Sends, Stop, and New chat
 
-- **Send.** The browser sends a client message id with each send.
-  1. The DM access evaluation runs first, outside any transaction, because
-     it awaits Slack facts about Channel placement. Those facts have the
-     same freshness they have when a Slack DM is admitted. The evaluation
-     records the local authority revisions it read: the membership's status
-     and role, and the Agent's configuration revision, which covers its DM
-     setting and Channel grants.
-  2. The store names the message's `ts`, or returns the message an earlier
-     send of the same client message id stored. The turn is built on that
-     `ts`, because its job id, thread key and Run carry it.
+- **Send.** The browser sends a client message id with each send. The store
+  keeps an id of at most 128 letters, digits, dots, dashes and underscores,
+  and refuses any other.
+  1. The store names the message's `ts`, or returns the message an earlier
+     send of the same client message id stored. This step writes nothing.
+     The turn is built on that `ts`, because its job id, thread key and Run
+     carry it.
+  2. The chat rule (rule 2) is decided before anything reads the message's
+     text. It runs outside any transaction, because it awaits Slack's record
+     of the person and Slack facts about Channel placement. Those facts have
+     the same freshness they have when a Slack DM is admitted. The decision
+     records the local authority it read: the membership's status and role,
+     whether its access is active, the Slack user linked to it, and the
+     Agent's configuration revision, which covers its DM setting, with its
+     Channel grants.
   3. Then, in one store transaction, the server:
      1. checks that the generation is live;
-     2. checks that those local revisions are unchanged;
+     2. checks that the authority is unchanged;
      3. checks that the `ts` still follows every message of the
         conversation, and refuses the send to be built again when it does
         not;
      4. admits the turn;
      5. stores the person's message under that `ts`.
 
-  If a revision changed, the send is refused and nothing is stored. The
+  If the authority changed, the rule is decided again and the admission is
+  tried again, at most three times. An edit of the Agent during a send
+  therefore refuses nothing. The send is refused as unavailable only when
+  the person no longer passes the rule, and nothing is stored. The
   event claim is `web:<channel id>:<client message id>`. The stored
   message's text binds the id: a retry with the same id and text finds the
   earlier admission and returns it, and a retry with the same id and
   different text is refused. A job committed before its hand-off failed is picked up by the
-  existing reconcile, as for a Slack event. The extraction of the
-  admission core from `processSlackEvent` is its own commit, with no
-  behavior change for Slack.
+  existing reconcile, as for a Slack event.
+
+  A typed stop that the running turn takes is stored and reported as
+  accepted. If that turn had already ended, the same message is admitted
+  again under its own `ts` and queued as an ordinary turn.
+
+  The person's message enters the thread record only after this admission.
+  A typed "approve" or "stop" that answers a browser step is read before the
+  admission and answers the step only once its message is admitted.
+
+  A press, a modal submit, a setup wake and a follow-up turn decide the same
+  rule first and are admitted by the same store method, which compares their
+  authority the same way.
 - **Stop.** The same stop path as Slack's Stop button.
 - **New chat.** The server stops a running turn through the Stop path,
   then, in one transaction:
@@ -459,10 +477,15 @@ DM.
   turn's channel id in the web conversation store, and checks the live
   generation and the whole chat rule (rule 2): the member facts Slack
   admission checks, edit access, and DM access. Sends and every other
-  admission use the same rule. Today the direct-turn preflight trusts admission
-  (`src/slack/installation-execution.ts:217`). A `web` turn does not.
+  admission use the same rule. The store then checks, with the generation,
+  that the authority the rule read is unchanged; when it changed, the turn
+  is asked again. The turn must also be the conversation's person's own.
+  Today the direct-turn preflight trusts admission
+  (`src/slack/installation-execution.ts:217`). A `web` turn does not. A web
+  run's presentation is repaired only after the same check passes.
 - **On write.** Late writes from a stopping turn hit the tombstone and get
-  `channel_not_found`.
+  `channel_not_found`. A late copy for the thread record is refused the
+  same way.
 - **Deletion.** The conversation is deleted in the transaction that
   retires it. Nothing waits for the retired generation's work to settle,
   so no deadline is needed. A stopped or late turn's writes to the
@@ -471,9 +494,10 @@ DM.
 - **At apply.** An approval applies inside the turn, after dispatch
   (`src/slack/run-turn.ts:1989-2031`), when the proposal is claimed
   (`src/management/service.ts:4243`). For a proposal made in a web
-  conversation, the claim reads the proposal's channel id and checks in
-  the same transaction that the generation is still live. The management store shares the state
-  database, so this is one transaction.
+  conversation, the claim reads the channel id from the proposal's own
+  stored scope and checks in the same transaction that the generation is
+  still live. A claim that names any other conversation is refused. The
+  management store shares the state database, so this is one transaction.
 
 So an approval pressed after New chat commits is refused. One claimed
 before it finishes applying, as an approval in a Slack thread the person
@@ -484,7 +508,9 @@ has moved on from does.
 A web chat is a DM, so it keeps what a DM keeps. It adds one thing a DM
 keeps in Slack: the conversation the panel shows.
 
-**The conversation** is the `web_chat_*` rows: messages, modals, and files.
+**The conversation** is the `web_chat_*` rows: messages, the open modal,
+the status line, modal triggers, and files. The generation's own row stays
+with no content: it says whose generation it was.
 It is deleted when the person presses New chat, when their membership is
 removed, and when the Agent is deleted, in the transaction that retires the
 generation and tombstones its channel id. A turn still running at New chat
@@ -536,7 +562,9 @@ SQLite store.
   bounded chunks.
 - `web_chat_tombstones`: retired channel ids, kept.
 
-Every write bumps the conversation's revision. New store methods ship
+Every write bumps the conversation's revision. The store itself enforces
+the build's level: below the level a web turn needs it starts no
+generation, admits nothing, and claims no web proposal. New store methods ship
 behind `withStoreFallback`. The web conversation client's fallback is
 always a refusal and never a Slack call.
 
