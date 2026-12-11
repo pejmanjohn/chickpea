@@ -201,8 +201,8 @@ interface ManagementReceiptDeliveryResult {
 
 interface AgentWelcomePresentationRuntime {
   state: SlackPresentationStatePort;
-  /** The client that edits a turn's presentation: the bot its run speaks with. */
-  resolveClient(workspaceId: string, turnJobId: string): Promise<WebClient>;
+  /** The client that edits a turn's presentation in `channelId`: the bot its run speaks with. */
+  resolveClient(workspaceId: string, turnJobId: string, channelId: string): Promise<WebClient>;
 }
 
 /** The Work calls that settle the Run of the turn an Agent welcome finishes. */
@@ -691,8 +691,8 @@ export async function deliverManagementReceiptToSlack(
     }
     const destination = record.destination;
     const execution = await (input.resolveInstallation
-      ? input.resolveInstallation(destination.workspaceId)
-      : resolveSlackInstallationExecutionContext(destination.workspaceId, input.env));
+      ? input.resolveInstallation(destination.workspaceId, undefined, destination.channelId)
+      : resolveSlackInstallationExecutionContext(destination.workspaceId, input.env, { conversation: destination.channelId }));
     if (execution.workspaceId !== destination.workspaceId) {
       throw new Error('Acknowledgement workspace does not match the Slack installation.');
     }
@@ -748,8 +748,8 @@ export async function deliverManagementReceiptToSlack(
     }
   }
   const execution = await (input.resolveInstallation
-    ? input.resolveInstallation(workspaceId)
-    : resolveSlackInstallationExecutionContext(workspaceId, input.env));
+    ? input.resolveInstallation(workspaceId, undefined, channel)
+    : resolveSlackInstallationExecutionContext(workspaceId, input.env, { conversation: channel }));
   if (execution.workspaceId !== workspaceId) {
     throw new Error('Receipt workspace does not match the Slack installation.');
   }

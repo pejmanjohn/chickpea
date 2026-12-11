@@ -611,7 +611,7 @@ test('a dropped row whose 👀 removal fails keeps its receipt pending for the r
       await options.stopEnding!.finish();
       await options.onDelivered?.('stopped');
     });
-    const client = (await h.ports.resolveInstallation('T_MID')).client as unknown as {
+    const client = (await h.ports.resolveInstallation('T_MID', undefined, null)).client as unknown as {
       reactions: { remove: (input: Record<string, unknown>) => Promise<unknown> };
     };
     const remove = client.reactions.remove;
@@ -725,7 +725,7 @@ test('messages folded in late lose their 👀 when the reply that answered them 
 test('a late member whose removal fails at the reply keeps its receipt for the sweep, which removes it', async () => {
   const { db, turns, h } = lateFoldThread();
   try {
-    const client = (await h.ports.resolveInstallation('T_MID')).client as unknown as {
+    const client = (await h.ports.resolveInstallation('T_MID', undefined, null)).client as unknown as {
       reactions: { remove: (input: Record<string, unknown>) => Promise<unknown> };
     };
     const remove = client.reactions.remove;

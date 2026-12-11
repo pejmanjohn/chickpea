@@ -164,11 +164,23 @@ environment and stores. These are `resolveSlackInstallationExecutionContext`
 `resolveInstallation` port, and the admission and UI execution factories in
 `src/channels/slack.ts`. Each takes the channel id it serves.
 
-For a web id each reads the conversation from the web conversation store
-by that id, and returns a context whose `client` and transport are the web
-conversation client. That client is bound to one generation of one
-conversation and to one person, and it writes through the installation's
-own store.
+For a web id each returns a context whose `client` and transport are the
+web conversation client, and which holds no token. The binding names the
+channel id only. It reads nothing when it is made, so a client can be bound
+to a retired generation or to an id that was never minted.
+
+The store decides on every call. Each call the client answers runs in one
+store transaction that checks the generation is live and finds its person
+from the channel id. Each read the client passes to Slack first asks the
+store the same question. A generation that is not live gets
+`channel_not_found` for both, and no request leaves for Slack. A store
+that cannot be reached answers `service_unavailable`, which a caller
+retries, and that call does not reach Slack either.
+
+A context that does not know its bot user id binds no web conversation.
+The resolver's conversation argument is required: a caller passes its
+channel id, or `null` when it serves no conversation, such as an identity
+check or a DM to an Owner.
 
 The binding happens last, after two other steps:
 
@@ -216,6 +228,16 @@ The web conversation client answers like Slack for its own conversation:
 - `conversations.replies`, `conversations.history`, `conversations.info`,
   `conversations.members`
 - `views.open` and `views.update` with a web trigger or view id
+
+A bot's `client_msg_id` is kept with its message. A repeat of the id by
+the same bot answers the message stored first and writes nothing, as Slack
+does for a retried post. A bot's ids and the person's client message ids
+never meet, because each author's ids are their own.
+
+The store issues each web trigger and keeps it for 30 seconds.
+`views.open` spends it, and answers `expired_trigger_id` for a trigger
+that is spent, expired, or was never issued. `views.update` with a `hash`
+that is not the open modal's latest answers `hash_conflict`.
 
 It refuses every other method on its own conversation with
 `channel_not_found`. It refuses every method on another conversation the

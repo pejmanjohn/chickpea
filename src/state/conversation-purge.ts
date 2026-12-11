@@ -310,6 +310,10 @@ export const STATE_STORE_CONVERSATION_PURGES: readonly ConversationPurge[] = [
   turnJobs,
   presentations,
   receiptOutbox,
+  channelRows('web_chat_messages'),
+  channelRows('web_chat_conversations'),
+  channelRows('web_chat_tombstones'),
+  channelRows('web_chat_triggers'),
 ];
 
 /** The same for a thread runner's own storage. */

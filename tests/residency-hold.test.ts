@@ -8,6 +8,7 @@ import ts from 'typescript';
 import { slackThreadCloudflareExtension } from '../src/agents/turn-input.ts';
 import { objectInstallationEnv } from '../src/config/installation-scope.ts';
 import { RunnerBootMarks } from '../src/observability/runtime-latency.ts';
+import { withWebConversationBinding } from '../src/slack/web-conversation-binding.ts';
 import { SlackStatusRegistry } from '../src/slack/status-registry.ts';
 import { ThreadRunnerJobStore } from '../src/slack/thread-runner-jobs.ts';
 import { createRunnerSupersedeState, runnerLoopScheduler } from '../src/slack/thread-runner-loop.ts';
@@ -204,6 +205,7 @@ function threadRunner(env: Record<string, unknown> = HOLD_ENV) {
     deploymentTenancy: () => 'standalone',
     withAgentAppExecution: (resolve: unknown) => resolve,
     cacheSlackInstallationExecutionContexts: (resolve: unknown) => resolve,
+    withWebConversationBinding,
     RunnerStops: class {},
     runnerTurnJobsPort: () => ({}),
     runnerSlackPort: () => ({}),

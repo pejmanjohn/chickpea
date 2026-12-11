@@ -31,6 +31,9 @@ import type { TurnJob } from '../slack/turn-job-types.ts';
 import { TurnJobStoreLogic } from '../slack/turn-jobs.ts';
 import { UiSurfaceStoreLogic } from '../slack/ui/surface-store.ts';
 import { UsageStoreLogic } from '../usage/store.ts';
+import { installWebChatSchema } from '../web-chat/schema.ts';
+import type { WebChatStoreLogic } from '../web-chat/store.ts';
+import type { WebChatStore } from '../web-chat/types.ts';
 import { WorkStoreLogic } from '../work/store.ts';
 import { InstallationObjectInventoryLogic } from './object-inventory.ts';
 import { attachStateDb } from './schema-lifecycle.ts';
@@ -66,6 +69,8 @@ export interface TagStateStores {
    */
   afterBoardWrite?: () => Promise<void>;
   management: ManagementStoreLogic;
+  /** Web conversations (src/web-chat), loaded on first use; their tables install with the other stores'. */
+  webChat: () => Promise<WebChatStoreLogic>;
   /** Test runs, over the management table and the usage store (management/test-runs.ts). */
   testRuns: TestRunStoreLogic;
   /** How this state store's own settings ports keep connection secrets: under its installation's env. */
@@ -122,6 +127,7 @@ export function buildTagStateStores(
     usage: new UsageStoreLogic(db),
     management: new ManagementStoreLogic(db),
     board: boardLoader(db),
+    webChat: webChatLoader(db),
     ...(options.afterBoardWrite ? { afterBoardWrite: options.afterBoardWrite } : {}),
     connectionSecretCustody: connectionSecretCustody(env),
   } as Omit<TagStateStores, 'work' | 'testRuns'>;
@@ -156,7 +162,25 @@ export function localGatewayAppStores(stores: TagStateStores): AppStores {
     work: promiseBackedStatePort(stores.work),
     board: lazyBoardStore(stores.board, stores.afterBoardWrite),
     management: promiseBackedStatePort(stores.management),
+    webChat: localWebChatStore(stores),
   } as unknown as AppStores;
+}
+
+/** This state store's own web conversations, as the port the web conversation client writes through. */
+export function localWebChatStore(stores: Pick<TagStateStores, 'webChat'>): WebChatStore {
+  return { execute: async (request) => (await stores.webChat()).execute(request) };
+}
+
+function webChatLoader(db: StateDb): () => Promise<WebChatStoreLogic> {
+  installWebChatSchema(db);
+  let loading: Promise<WebChatStoreLogic> | undefined;
+  return () => loading ??= import('../web-chat/store.ts').then(
+    ({ WebChatStoreLogic }) => new WebChatStoreLogic(attachStateDb(db)),
+    (error: unknown) => {
+      loading = undefined;
+      throw error;
+    },
+  );
 }
 
 function boardLoader(db: StateDb): () => Promise<BoardStoreLogic> {

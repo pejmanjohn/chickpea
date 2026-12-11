@@ -110,12 +110,15 @@ function slack() {
   const installation = bot('installation');
   const app = bot('app');
   const runs: Array<SlackRunSpeaker | undefined> = [];
+  const conversations: Array<string | null> = [];
   return {
+    conversations,
     calls,
     runs,
     fail: (code: string, extra: Record<string, unknown> = {}) => failures.push(Object.assign(new Error(code), { data: { error: code } }, extra)),
-    resolveInstallation: async (workspaceId: string, run?: SlackRunSpeaker) => {
+    resolveInstallation: async (workspaceId: string, run: SlackRunSpeaker | undefined, channelId: string | null) => {
       runs.push(run);
+      conversations.push(channelId);
       return { workspaceId, client: run?.speaker?.kind === 'own_bot' ? app : installation } as unknown as SlackInstallationExecutionContext;
     },
   };
@@ -145,6 +148,7 @@ test('a card posts once with client_msg_id, then every claim and completion redr
   assert.deepEqual(cardRow, [], 'settled');
   assert.equal(post!.method, 'postMessage');
   assert.equal(post!.args.channel, 'C_ENG');
+  assert.deepEqual(fake.conversations, ['C_ENG'], 'the installation bot is resolved for the conversation it posts in');
   assert.equal(post!.args.thread_ts, THREAD.threadTs);
   assert.match(String(post!.args.client_msg_id), /^bo_/, 'the outbox row\'s id, so a crash never posts twice');
   assert.ok(blockIds(post!).every((id) => id.startsWith(`${BOARD_BLOCK_ID_PREFIX}card.${task.id}`)));
@@ -221,6 +225,7 @@ test('an Agent app\'s own bot posts the card in its thread, and the binding keep
   logic.claimTask({ organizationId: ORG, taskId: task.id, actor: ALICE, idempotencyKey: key(), at: T0 + 2_000 });
   await drainBoardOutbox(deps(logic, fake, { ...app, postSpeaker: async () => assert.fail('the kept bot is not asked again'), at: () => T0 + 3_000 }));
   assert.deepEqual(fake.calls.map(({ bot, method }) => `${bot}:${method}`), ['app:postMessage', 'app:update']);
+  assert.deepEqual(fake.conversations, ['C_ENG', 'C_ENG'], 'each post resolves its client for the conversation it posts in');
   assert.deepEqual(fake.runs.at(-1), { agentId: 'agent_oncall', speaker: { kind: 'own_bot', botUserId: 'U_APPBOT' } });
 
   logic.updateTask({ organizationId: ORG, taskId: task.id, actor: ALICE, idempotencyKey: key(), at: T0 + 4_000, action: 'release' });

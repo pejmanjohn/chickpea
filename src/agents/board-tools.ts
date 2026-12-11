@@ -56,6 +56,7 @@ export async function slackBoardToolDeps(
     channelIsPublic: async () => {
       try {
         const workspace = await resolveSlackInstallationExecutionContext(principal.workspaceId, env, {
+          conversation: principal.channelId,
           config,
           settings: getSettingsStore(env),
           credentialDependencies: getSlackCredentialResolutionDependencies(env),

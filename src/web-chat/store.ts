@@ -1,0 +1,492 @@
+import { mintWebConversationId } from '../slack/web-conversation-id.ts';
+import { promisify } from '../state/async-facade.ts';
+import { openStateDb, resolveStateDbPath } from '../state/node-state-db.ts';
+import type { SqlParam, StateDb } from '../state/state-db.ts';
+import { installWebChatSchema } from './schema.ts';
+import type {
+  WebChatConversation,
+  WebChatMessage,
+  WebChatModal,
+  WebChatReaction,
+  WebChatRequest,
+  WebChatResponse,
+  WebChatStore,
+} from './types.ts';
+
+/** The answer for a generation that is not live. */
+const WEB_CHAT_REFUSED: WebChatResponse = { ok: false, error: 'channel_not_found' };
+
+type Row = Record<string, unknown>;
+type Failure = Extract<WebChatResponse, { ok: false }>;
+type Patch = Record<string, SqlParam>;
+
+const MAX_PAGE = 1_000;
+/** Ten digits hold a `ts` until the year 2286, the width of every Slack `ts` today. */
+const TS_SECONDS_WIDTH = 10;
+/** How long a trigger opens a modal. Slack allows three seconds; a web turn's hops take longer. */
+export const WEB_CHAT_TRIGGER_TTL_MS = 30_000;
+/** A conversation's rows, in every table: the purge deletes by the same two columns. */
+const HERE = 'workspace_id = ? AND channel_id = ?';
+const here = ({ workspaceId, channelId }: { workspaceId: string; channelId: string }): SqlParam[] => [workspaceId, channelId];
+/** A message the conversation's readers see: neither deleted nor shown to one person only. */
+const visible = (alias = '') => `${alias}deleted_at IS NULL AND ${alias}ephemeral_recipient IS NULL`;
+
+export interface WebChatPerson {
+  workspaceId: string;
+  agentId: string;
+  membershipId: string;
+  slackUserId: string;
+}
+
+/**
+ * Web conversations in the installation's state database. Synchronous, so a
+ * Durable Object and Node run the same SQL, and each method is one
+ * transaction: a `ts` is minted, and a generation checked live, in the
+ * transaction that writes.
+ */
+export class WebChatStoreLogic {
+  constructor(private readonly db: StateDb, private readonly now: () => number = Date.now) {
+    installWebChatSchema(db);
+  }
+
+  /** The person's live conversation with the Agent, started when there is none. */
+  open(person: WebChatPerson): WebChatConversation {
+    return this.db.transaction(() => {
+      const live = this.db.get(
+        `SELECT * FROM web_chat_conversations
+         WHERE workspace_id = ? AND membership_id = ? AND agent_id = ? AND retired_at IS NULL`,
+        person.workspaceId,
+        person.membershipId,
+        person.agentId,
+      );
+      return live ? conversationOf(live) : this.start(person, crypto.randomUUID(), 1);
+    });
+  }
+
+  /** Retires a live generation and tombstones its channel id until its purge. False when it is not live. */
+  retire(workspaceId: string, channelId: string): boolean {
+    return this.db.transaction(() => this.retireLive(workspaceId, channelId) !== undefined);
+  }
+
+  /** New chat: retires the generation and starts the next, together. Undefined when it is not live. */
+  restart(workspaceId: string, channelId: string): WebChatConversation | undefined {
+    return this.db.transaction(() => {
+      const retired = this.retireLive(workspaceId, channelId);
+      return retired && this.start(retired, retired.id, retired.generation + 1);
+    });
+  }
+
+  /** Retired channel ids whose rows are still to purge, oldest first. */
+  tombstones(workspaceId: string): string[] {
+    return this.db.all(
+      'SELECT channel_id FROM web_chat_tombstones WHERE workspace_id = ? ORDER BY retired_at, channel_id',
+      workspaceId,
+    ).map((row) => String(row.channel_id));
+  }
+
+  /**
+   * Stores the person's message. A repeat of its client message id returns
+   * the message stored first and writes nothing.
+   */
+  appendPersonMessage(input: {
+    workspaceId: string;
+    channelId: string;
+    clientMessageId: string;
+    text: string;
+  }): WebChatResponse & { duplicate?: true } {
+    return this.db.transaction(() => {
+      const conversation = this.live(input.workspaceId, input.channelId);
+      if (!conversation) return WEB_CHAT_REFUSED;
+      const earlier = this.db.get(
+        `SELECT * FROM web_chat_messages WHERE ${HERE} AND author = ? AND client_message_id = ?`,
+        ...here(conversation),
+        conversation.slackUserId,
+        input.clientMessageId,
+      );
+      if (earlier) return { ok: true, conversation, message: messageOf(earlier), duplicate: true };
+      return this.insert(conversation, {
+        author: conversation.slackUserId,
+        thread_ts: conversation.rootTs ?? null,
+        text: input.text,
+        client_message_id: input.clientMessageId,
+      });
+    });
+  }
+
+  /**
+   * A trigger for one modal in the conversation, as `views.open` takes it:
+   * it opens one modal, once, until it expires. Undefined when the
+   * generation is not live.
+   */
+  issueTrigger(workspaceId: string, channelId: string): string | undefined {
+    return this.db.transaction(() => {
+      if (!this.live(workspaceId, channelId)) return undefined;
+      const at = this.now();
+      const triggerId = `${channelId}.trigger.${crypto.randomUUID()}`;
+      this.db.run(`DELETE FROM web_chat_triggers WHERE ${HERE} AND expires_at <= ?`, workspaceId, channelId, at);
+      this.db.run(
+        'INSERT INTO web_chat_triggers (workspace_id, channel_id, trigger_id, expires_at) VALUES (?, ?, ?, ?)',
+        workspaceId, channelId, triggerId, at + WEB_CHAT_TRIGGER_TTL_MS,
+      );
+      return triggerId;
+    });
+  }
+
+  /**
+   * What `viewerSlackUserId` sees that changed after revision `since`:
+   * deleted messages as well, and the ephemeral ones sent to them.
+   */
+  read(input: {
+    workspaceId: string;
+    channelId: string;
+    viewerSlackUserId: string;
+    since?: number;
+  }): WebChatResponse {
+    return this.db.transaction(() => {
+      const conversation = this.live(input.workspaceId, input.channelId);
+      if (!conversation) return WEB_CHAT_REFUSED;
+      const messages = this.db.all(
+        `SELECT * FROM web_chat_messages WHERE ${HERE} AND revision > ?
+           AND (ephemeral_recipient IS NULL OR ephemeral_recipient = ?) ORDER BY ts`,
+        ...here(conversation),
+        input.since ?? 0,
+        input.viewerSlackUserId,
+      ).map(messageOf);
+      return { ok: true, conversation, messages };
+    });
+  }
+
+  execute(request: WebChatRequest): WebChatResponse {
+    return this.db.transaction(() => {
+      const conversation = this.live(request.workspaceId, request.channelId);
+      if (!conversation) return WEB_CHAT_REFUSED;
+      switch (request.op) {
+        case 'describe':
+          return { ok: true, conversation };
+        case 'post':
+          return this.post(conversation, request);
+        case 'update':
+          return this.change(conversation, request, 'cant_update_message', () => ({
+            ...(request.text === undefined ? {} : { text: request.text }),
+            ...(request.blocks === undefined ? {} : { blocks_json: JSON.stringify(request.blocks) }),
+          }));
+        case 'delete':
+          return this.change(conversation, request, 'cant_delete_message', () => ({
+            text: '', blocks_json: null, stream_chunks_json: null, stream_state: null, reactions_json: null,
+            sender_name: null, sender_avatar: null, deleted_at: this.now(),
+          }));
+        case 'append_stream':
+          return this.change(conversation, request, 'cant_update_message', (message) => {
+            if (message.stream?.state !== 'streaming') return 'message_not_in_streaming_state';
+            return {
+              text: message.text + request.text,
+              stream_chunks_json: JSON.stringify([...message.stream.chunks, ...request.chunks]),
+              ...(request.stop ? { stream_state: 'stopped' } : {}),
+              ...(request.stop?.blocks ? { blocks_json: JSON.stringify(request.stop.blocks) } : {}),
+            };
+          });
+        case 'react':
+          return this.change(conversation, request, undefined, (message) => {
+            const users = message.reactions.find(({ name }) => name === request.name)?.users ?? [];
+            const reacted = users.includes(request.botUserId);
+            if (reacted !== (request.remove === true)) return reacted ? 'already_reacted' : 'no_reaction';
+            const next = request.remove ? users.filter((user) => user !== request.botUserId) : [...users, request.botUserId];
+            const others = message.reactions.filter(({ name }) => name !== request.name);
+            return {
+              reactions_json: JSON.stringify(next.length > 0 ? [...others, { name: request.name, users: next }] : others),
+            };
+          });
+        case 'set_status':
+          return { ok: true, conversation: this.bump(conversation, { status_line_json: jsonOrNull(request.status) }) };
+        case 'message': {
+          const message = this.shown(conversation, request.ts);
+          return message ? { ok: true, conversation, message } : fail('message_not_found');
+        }
+        case 'messages':
+          return this.page(conversation, request);
+        case 'open_modal':
+          return this.spend(conversation, request.triggerId) ?? this.modal(conversation, request.view);
+        case 'update_modal': {
+          const open = conversation.openModal;
+          if (request.viewId !== open?.id) return fail('not_found');
+          if (request.hash !== undefined && request.hash !== open.hash) return fail('hash_conflict');
+          return this.modal(conversation, request.view, open.id);
+        }
+        default:
+          return WEB_CHAT_REFUSED;
+      }
+    });
+  }
+
+  private start(person: WebChatPerson, id: string, generation: number): WebChatConversation {
+    const at = this.now();
+    const channelId = mintWebConversationId();
+    this.db.run(
+      `INSERT INTO web_chat_conversations
+         (channel_id, workspace_id, id, generation, agent_id, membership_id, slack_user_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      channelId, person.workspaceId, id, generation, person.agentId, person.membershipId, person.slackUserId, at, at,
+    );
+    return this.live(person.workspaceId, channelId)!;
+  }
+
+  private live(workspaceId: string, channelId: string): WebChatConversation | undefined {
+    const row = this.db.get(
+      `SELECT * FROM web_chat_conversations WHERE ${HERE} AND retired_at IS NULL`,
+      workspaceId,
+      channelId,
+    );
+    return row && conversationOf(row);
+  }
+
+  private retireLive(workspaceId: string, channelId: string): WebChatConversation | undefined {
+    const conversation = this.live(workspaceId, channelId);
+    if (!conversation) return undefined;
+    const at = this.now();
+    this.db.run(`UPDATE web_chat_conversations SET retired_at = ?, updated_at = ? WHERE ${HERE}`, at, at, workspaceId, channelId);
+    this.db.run(
+      'INSERT INTO web_chat_tombstones (workspace_id, channel_id, retired_at) VALUES (?, ?, ?)',
+      workspaceId, channelId, at,
+    );
+    return conversation;
+  }
+
+  /** Counts one write: the conversation's next revision, with `patch` applied to its row. */
+  private bump(conversation: WebChatConversation, patch: Patch = {}): WebChatConversation {
+    const columns = { ...patch, revision: conversation.revision + 1, updated_at: this.now() };
+    this.db.run(
+      `UPDATE web_chat_conversations SET ${assignments(columns)} WHERE ${HERE}`,
+      ...Object.values(columns),
+      ...here(conversation),
+    );
+    return this.live(conversation.workspaceId, conversation.channelId)!;
+  }
+
+  /**
+   * Slack-shaped, and after every `ts` the conversation holds, whatever the
+   * clock says. Its seconds are padded to a fixed width, so the text order
+   * every query uses is the numeric order for any clock.
+   */
+  private mintTs(conversation: WebChatConversation): string {
+    const last = this.db.get(`SELECT MAX(ts) AS ts FROM web_chat_messages WHERE ${HERE}`, ...here(conversation))?.ts;
+    const micros = Math.max(this.now() * 1_000, typeof last === 'string' ? microsOf(last) + 1 : 0);
+    return `${String(Math.floor(micros / 1_000_000)).padStart(TS_SECONDS_WIDTH, '0')}.${String(micros % 1_000_000).padStart(6, '0')}`;
+  }
+
+  private insert(conversation: WebChatConversation, columns: Patch): WebChatResponse {
+    const ts = this.mintTs(conversation);
+    const next = this.bump(conversation, conversation.rootTs ? {} : { root_ts: ts });
+    const row = {
+      workspace_id: conversation.workspaceId,
+      channel_id: conversation.channelId,
+      ts,
+      revision: next.revision,
+      created_at: next.updatedAt,
+      updated_at: next.updatedAt,
+      ...columns,
+    };
+    this.db.run(
+      `INSERT INTO web_chat_messages (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map(() => '?').join(', ')})`,
+      ...Object.values(row),
+    );
+    return { ok: true, conversation: next, message: this.stored(conversation, ts)! };
+  }
+
+  /** A reply joins its thread's root, whichever message of the thread it names. */
+  private post(conversation: WebChatConversation, request: Extract<WebChatRequest, { op: 'post' }>): WebChatResponse {
+    const earlier = request.clientMessageId === undefined ? undefined : this.db.get(
+      `SELECT * FROM web_chat_messages WHERE ${HERE} AND author = ? AND client_message_id = ?`,
+      ...here(conversation),
+      request.botUserId,
+      request.clientMessageId,
+    );
+    if (earlier) return { ok: true, conversation, message: messageOf(earlier) };
+    if (request.ephemeralRecipient !== undefined && request.ephemeralRecipient !== conversation.slackUserId) {
+      return fail('user_not_in_channel');
+    }
+    const parent = request.threadTs === undefined ? undefined : this.shown(conversation, request.threadTs);
+    if (request.threadTs !== undefined && !parent) return fail('thread_not_found');
+    return this.insert(conversation, {
+      author: request.botUserId,
+      thread_ts: parent ? parent.threadTs ?? parent.ts : null,
+      text: request.text,
+      mrkdwn: request.mrkdwn === false ? 0 : null,
+      blocks_json: request.blocks ? JSON.stringify(request.blocks) : null,
+      sender_name: request.senderName ?? null,
+      sender_avatar: request.senderAvatar ?? null,
+      ephemeral_recipient: request.ephemeralRecipient ?? null,
+      client_message_id: request.clientMessageId ?? null,
+      ...(request.stream ? { stream_chunks_json: JSON.stringify(request.stream), stream_state: 'streaming' } : {}),
+    });
+  }
+
+  /** Rewrites one visible message, or answers the error code `patch` returns. `notOwn` refuses another author's message. */
+  private change(
+    conversation: WebChatConversation,
+    request: { ts: string; botUserId: string },
+    notOwn: string | undefined,
+    patch: (message: WebChatMessage) => Patch | string,
+  ): WebChatResponse {
+    const message = this.shown(conversation, request.ts);
+    if (!message) return fail('message_not_found');
+    if (notOwn && message.author !== request.botUserId) return fail(notOwn);
+    const columns = patch(message);
+    if (typeof columns === 'string') return fail(columns);
+    const next = this.bump(conversation);
+    const written = { ...columns, revision: next.revision, updated_at: next.updatedAt };
+    this.db.run(
+      `UPDATE web_chat_messages SET ${assignments(written)} WHERE ${HERE} AND ts = ?`,
+      ...Object.values(written),
+      ...here(conversation),
+      request.ts,
+    );
+    return { ok: true, conversation: next, message: this.stored(conversation, request.ts)! };
+  }
+
+  private page(conversation: WebChatConversation, request: Extract<WebChatRequest, { op: 'messages' }>): WebChatResponse {
+    const thread = request.threadTs;
+    if (thread !== undefined && !this.shown(conversation, thread)) return fail('thread_not_found');
+    const where = ['m.workspace_id = ? AND m.channel_id = ?', visible('m.')];
+    const params: SqlParam[] = here(conversation);
+    const bound = (sql: string, value: string | undefined) => {
+      if (value === undefined) return;
+      where.push(sql);
+      params.push(value);
+    };
+    if (thread === undefined) where.push('m.thread_ts IS NULL');
+    else {
+      where.push('(m.ts = ? OR m.thread_ts = ?)');
+      params.push(thread, thread);
+    }
+    bound(request.inclusive ? 'm.ts >= ?' : 'm.ts > ?', request.oldest);
+    bound(request.inclusive ? 'm.ts <= ?' : 'm.ts < ?', request.latest);
+    bound(thread === undefined ? 'm.ts < ?' : 'm.ts > ?', request.cursor);
+    const limit = Math.min(Math.max(Math.trunc(request.limit) || 1, 1), MAX_PAGE);
+    const replies =
+      `FROM web_chat_messages r WHERE r.workspace_id = m.workspace_id AND r.channel_id = m.channel_id
+         AND r.thread_ts = m.ts AND ${visible('r.')}`;
+    const rows = this.db.all(
+      `SELECT m.*, (SELECT COUNT(*) ${replies}) AS reply_count, (SELECT MAX(r.ts) ${replies}) AS latest_reply
+       FROM web_chat_messages m WHERE ${where.join(' AND ')}
+       ORDER BY m.ts ${thread === undefined ? 'DESC' : 'ASC'} LIMIT ?`,
+      ...params,
+      limit + 1,
+    );
+    const messages = rows.slice(0, limit).map(messageOf);
+    return {
+      ok: true,
+      conversation,
+      messages,
+      ...(rows.length > limit ? { nextCursor: messages[messages.length - 1]!.ts } : {}),
+    };
+  }
+
+  /** Spends a trigger: undefined once, and Slack's refusal for one spent, expired, or never issued. */
+  private spend(conversation: WebChatConversation, triggerId: string): Failure | undefined {
+    const params = [...here(conversation), triggerId];
+    const trigger = this.db.get(`SELECT expires_at FROM web_chat_triggers WHERE ${HERE} AND trigger_id = ?`, ...params);
+    this.db.run(`DELETE FROM web_chat_triggers WHERE ${HERE} AND trigger_id = ?`, ...params);
+    return trigger && Number(trigger.expires_at) > this.now() ? undefined : fail('expired_trigger_id');
+  }
+
+  /** Stores `view` as the conversation's open modal: the one `viewId` names, or a new one. */
+  private modal(conversation: WebChatConversation, view: unknown, viewId?: string): WebChatResponse {
+    const revision = conversation.revision + 1;
+    const modal: WebChatModal = { id: viewId ?? `${conversation.channelId}.view.${revision}`, hash: String(revision), view };
+    return { ok: true, conversation: this.bump(conversation, { open_modal_json: JSON.stringify(modal) }), modal };
+  }
+
+  private stored(conversation: WebChatConversation, ts: string, only = ''): WebChatMessage | undefined {
+    const row = this.db.get(`SELECT * FROM web_chat_messages WHERE ${HERE} AND ts = ?${only}`, ...here(conversation), ts);
+    return row && messageOf(row);
+  }
+
+  private shown(conversation: WebChatConversation, ts: string): WebChatMessage | undefined {
+    return this.stored(conversation, ts, ` AND ${visible()}`);
+  }
+}
+
+export interface SqliteWebChatStore extends WebChatStore {
+  close(): void;
+}
+
+/** Node's store, over the same state database file as the other stores. */
+export class SqliteWebChatStore {
+  constructor(path: string = resolveStateDbPath()) {
+    const db = openStateDb(path);
+    // The Proxy facade drops the `implements` check; this typed binding keeps it.
+    const _conforms: WebChatStore = promisify(new WebChatStoreLogic(db), { close: () => db.close() });
+    return _conforms as unknown as SqliteWebChatStore;
+  }
+}
+
+function fail(error: string): Failure {
+  return { ok: false, error };
+}
+
+function assignments(columns: Patch): string {
+  return Object.keys(columns).map((column) => `${column} = ?`).join(', ');
+}
+
+function microsOf(ts: string): number {
+  const [seconds, micros] = ts.split('.');
+  return Number(seconds) * 1_000_000 + Number(micros);
+}
+
+function jsonOrNull(value: unknown): string | null {
+  return value === null || value === undefined ? null : JSON.stringify(value);
+}
+
+function parsed<T>(value: unknown): T | undefined {
+  return typeof value === 'string' ? JSON.parse(value) as T : undefined;
+}
+
+function text(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
+function optional<K extends string, V>(key: K, value: V | undefined | null): { [P in K]?: V } {
+  return (value === undefined || value === null ? {} : { [key]: value }) as { [P in K]?: V };
+}
+
+function conversationOf(row: Row): WebChatConversation {
+  return {
+    id: String(row.id),
+    generation: Number(row.generation),
+    workspaceId: String(row.workspace_id),
+    agentId: String(row.agent_id),
+    membershipId: String(row.membership_id),
+    slackUserId: String(row.slack_user_id),
+    channelId: String(row.channel_id),
+    revision: Number(row.revision),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+    ...optional('rootTs', text(row.root_ts)),
+    ...optional('openModal', parsed<WebChatModal>(row.open_modal_json)),
+    ...optional('statusLine', parsed<unknown>(row.status_line_json)),
+    ...optional('retiredAt', row.retired_at === null ? undefined : Number(row.retired_at)),
+  };
+}
+
+function messageOf(row: Row): WebChatMessage {
+  const chunks = parsed<unknown[]>(row.stream_chunks_json);
+  return {
+    ts: String(row.ts),
+    revision: Number(row.revision),
+    author: String(row.author),
+    text: String(row.text),
+    reactions: parsed<WebChatReaction[]>(row.reactions_json) ?? [],
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+    ...(row.mrkdwn === 0 ? { mrkdwn: false as const } : {}),
+    ...optional('threadTs', text(row.thread_ts)),
+    ...optional('ephemeralRecipient', text(row.ephemeral_recipient)),
+    ...optional('senderName', text(row.sender_name)),
+    ...optional('senderAvatar', text(row.sender_avatar)),
+    ...optional('blocks', parsed<unknown[]>(row.blocks_json)),
+    ...optional('stream', chunks && { state: row.stream_state === 'stopped' ? 'stopped' as const : 'streaming' as const, chunks }),
+    ...optional('clientMessageId', text(row.client_message_id)),
+    ...optional('deletedAt', row.deleted_at === null || row.deleted_at === undefined ? undefined : Number(row.deleted_at)),
+    ...(Number(row.reply_count) > 0 ? { replyCount: Number(row.reply_count), latestReply: String(row.latest_reply) } : {}),
+  };
+}

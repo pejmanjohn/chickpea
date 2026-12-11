@@ -1,6 +1,7 @@
 import {
   CfAgentSnapshotStore,
   CfBoardStore,
+  CfWebChatStore,
   CfConfigStore,
   CfIdentityStore,
   CfMemoryStateStore,
@@ -29,6 +30,8 @@ import { SqliteUsageStore } from '../usage/store.ts';
 import type { UsageStore } from '../usage/types.ts';
 import { lazyBoardStore } from '../board/lazy.ts';
 import type { BoardStore } from '../board/types.ts';
+import type { SqliteWebChatStore } from '../web-chat/store.ts';
+import type { WebChatStore } from '../web-chat/types.ts';
 import { SqliteWorkStore } from '../work/store.ts';
 import type { WorkStore } from '../work/types.ts';
 import { SqliteIdentityStore } from '../identity/store.ts';
@@ -81,6 +84,8 @@ export interface AppStores {
   work: WorkStore;
   board: BoardStore;
   management: ManagementStore;
+  /** Web conversations. Absent from a store set built before them, which then resolves its own (getWebChatStore). */
+  webChat?: WebChatStore;
 }
 
 // Node singletons, cached by resolved DB path exactly like the pre-refactor
@@ -102,6 +107,7 @@ let cachedUsageStore: CachedStore<SqliteUsageStore> | undefined;
 let cachedWorkStore: CachedStore<SqliteWorkStore> | undefined;
 let cachedBoardStore: CachedStore<BoardStore & { close(): void }> | undefined;
 let cachedManagementStore: CachedStore<SqliteManagementStore> | undefined;
+let cachedWebChatStore: CachedStore<WebChatStore & { close(): void }> | undefined;
 
 /** Close process-local Node stores without opening another database path. */
 export function closeNodeStateStores(): void {
@@ -117,6 +123,7 @@ export function closeNodeStateStores(): void {
   cachedWorkStore?.store.close();
   cachedBoardStore?.store.close();
   cachedManagementStore?.store.close();
+  cachedWebChatStore?.store.close();
   cachedConfigStore = undefined;
   cachedIdentityStore = undefined;
   cachedSnapshotStore = undefined;
@@ -128,6 +135,7 @@ export function closeNodeStateStores(): void {
   cachedWorkStore = undefined;
   cachedBoardStore = undefined;
   cachedManagementStore = undefined;
+  cachedWebChatStore = undefined;
 }
 
 function nodeCached<T extends { close(): void }>(
@@ -302,6 +310,25 @@ export function getManagementStore(env?: PlatformEnv): ManagementStore {
   return cachedManagementStore.store;
 }
 
+/** Web conversations. The Node store opens on its first call, so its SQL loads with the first web chat. */
+export function getWebChatStore(env?: PlatformEnv): WebChatStore {
+  if (isCloudflareTarget()) {
+    return new CfWebChatStore(freshTagStateStubs(env));
+  }
+  cachedWebChatStore = nodeCached(cachedWebChatStore, (path) => {
+    let opened: SqliteWebChatStore | undefined;
+    return {
+      execute: async (request) => {
+        const { SqliteWebChatStore } = await import('../web-chat/store.ts');
+        opened ??= new SqliteWebChatStore(path);
+        return opened.execute(request);
+      },
+      close: () => opened?.close(),
+    };
+  });
+  return cachedWebChatStore.store;
+}
+
 /**
  * The installation's test runs, which only a deployment serving many
  * installations serves: the run's instance is erased with the host erase.
@@ -360,5 +387,6 @@ export function resolveStores(env?: PlatformEnv): AppStores {
     work: getWorkStore(env),
     board: getBoardStore(env),
     management: getManagementStore(env),
+    webChat: getWebChatStore(env),
   };
 }

@@ -132,6 +132,7 @@ export function useSlackListsTools(
     await assertSlackListsAccess(plan, signal, config, identity);
     const settings = getSettingsStore(env);
     const installation = await resolveSlackInstallationExecutionContext(principal.workspaceId, env, {
+      conversation: principal.channelId,
       config,
       settings,
       credentialDependencies: getSlackCredentialResolutionDependencies(env),

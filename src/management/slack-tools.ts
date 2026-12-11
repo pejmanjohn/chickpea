@@ -1259,10 +1259,10 @@ async function invokeLiveSlackTool<TName extends WorkspaceManagementToolName>(
  */
 export function turnSlackFiles(
   env: PlatformEnv | undefined,
-  signal: Pick<SlackManagementSignal, 'agentId' | 'workspaceId'> & { turnJobId?: string },
+  signal: Pick<SlackManagementSignal, 'agentId' | 'workspaceId' | 'channelId'> & { turnJobId?: string },
   speakerOf?: (turnJobId: string) => Promise<SlackSpeaker | undefined>,
 ): (installation: GatewayAttachmentClient) => GatewayAttachmentClient {
-  const plan = { agentId: signal.agentId, conversation: { workspaceId: signal.workspaceId } };
+  const plan = { agentId: signal.agentId, conversation: { workspaceId: signal.workspaceId, channelId: signal.channelId } };
   return (installation) => ({ readAttachment: async (...read) => {
     const [{ runAttachmentClient }, { turnSpeakerSource }] = await Promise.all([
       import('../slack/agent-apps/files.ts'), import('../slack/run-principal.ts'),

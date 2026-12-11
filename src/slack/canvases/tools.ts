@@ -126,6 +126,7 @@ export async function slackCanvasService(
   const settings = getSettingsStore(env);
   const [installation, { SlackCanvasService, createSlackCanvasesCall }] = await Promise.all([
     resolveSlackInstallationExecutionContext(principal.workspaceId, env, {
+      conversation: principal.channelId,
       config,
       settings,
       credentialDependencies: getSlackCredentialResolutionDependencies(env),

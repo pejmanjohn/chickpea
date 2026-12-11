@@ -115,6 +115,7 @@ import { turnReads } from './turn-reads.ts';
 import { isSandboxDisconnect } from '../sandbox/reconnect.ts';
 import { type AgentAppBot, agentAppBots } from '../slack/agent-app-bots.ts';
 import { withStoreFallback } from './store-fallback.ts';
+import type { WebChatRequest, WebChatResponse, WebChatStore } from '../web-chat/types.ts';
 import { BoardError, BoardStoreUpdatingError, type BoardErrorCode } from '../board/errors.ts';
 import type {
   AnswerBoardTaskInput,
@@ -3894,6 +3895,30 @@ export class CfBoardStore implements BoardStore {
       if (error instanceof BoardError && error.code === 'board_unknown_operation') throw new BoardStoreUpdatingError();
       throw error;
     }
+  }
+}
+
+/**
+ * Web conversations over the state RPC. The web conversation client never
+ * falls back to Slack. A store that lacks the method refuses as a generation
+ * that is gone does. One that cannot be reached, or did not answer, says so
+ * with the code Slack gives for an outage, so the caller retries and a write
+ * whose reply was lost is not read as refused.
+ */
+export class CfWebChatStore implements WebChatStore {
+  constructor(private readonly stub: TagStateStubSource) {}
+
+  async execute(request: WebChatRequest): Promise<WebChatResponse> {
+    const unavailable: WebChatResponse = { ok: false, error: 'service_unavailable' };
+    const result = await rpcResultVia(this.stub, 'webChatExecute', (stub) => withStoreFallback(
+      'webChatExecute',
+      () => stub.webChatExecute(request),
+      async (reason) => ({
+        ok: true as const,
+        value: reason === 'method_missing' ? { ok: false as const, error: 'channel_not_found' } : unavailable,
+      }),
+    ), request.op).catch(() => undefined);
+    return result?.ok ? result.value : unavailable;
   }
 }
 

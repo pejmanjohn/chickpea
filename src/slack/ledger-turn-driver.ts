@@ -2,7 +2,7 @@ import type { WebClient } from '@slack/web-api';
 
 import { reportInteractiveDelivery } from '../config/hosted-activity.ts';
 import { installationScopeOf } from '../config/installation-scope.ts';
-import type { PlatformEnv } from '../config/state-backend.ts';
+import { getWebChatStore, type PlatformEnv } from '../config/state-backend.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import { givenUpRecoveryText } from '../usage/run-settlement.ts';
 import type { UsageStore } from '../usage/types.ts';
@@ -47,8 +47,10 @@ import {
   verifySlackInstallationTurnAccess,
   type SlackInstallationAccessVerifier,
   type SlackInstallationExecutionContext,
+  type SlackInstallationContextResolver,
   type SlackInstallationExecutionResolver,
 } from './installation-execution.ts';
+import { withWebConversationBinding } from './web-conversation-binding.ts';
 import { recordSlackInstallationUnavailable } from './installation-observability.ts';
 import type { SlackInteractionIntent } from './interaction-intent.ts';
 import type { SlackInteractionProgressPatch } from '../config/state-rpc.ts';
@@ -153,14 +155,19 @@ export function createLedgerSlackRunHandler(
   const { markCodingActiveWork } = options;
   const shouldResolveIdentity = Boolean(options.resolveInstallation) ||
     (!options.client && !options.executeTurn);
-  const resolveInstallation = options.resolveInstallation ??
+  const given = options.resolveInstallation;
+  // The cache holds contexts no conversation is bound to; the binding wraps what it returns.
+  const resolveInstallation: SlackInstallationContextResolver = given ? (workspaceId, run) => given(workspaceId, run, null) :
     ((workspaceId: string) => resolveSlackInstallationExecutionContext(
       workspaceId,
       options.platformEnv,
       { ...(options.settingsStore ? { settings: options.settingsStore } : {}) },
     ));
   const verifyInstallationAccess = options.verifyInstallationAccess ?? verifySlackInstallationTurnAccess;
-  const installationFor = cacheSlackInstallationExecutionContexts(resolveInstallation);
+  const installationFor = withWebConversationBinding(
+    cacheSlackInstallationExecutionContexts(resolveInstallation),
+    () => getWebChatStore(options.platformEnv),
+  );
   return async (claim) => {
     const job = await options.turns.getPendingByRunId(claim.run.id);
     if (!job || job.executionAuthority !== 'ledger') {
@@ -179,7 +186,7 @@ export function createLedgerSlackRunHandler(
     if (shouldResolveIdentity) {
       try {
         const workspaceId = effectiveTurnSlackInstallationId(job.turn);
-        installationContext = await installationFor(workspaceId, ownBotRun(job));
+        installationContext = await installationFor(workspaceId, ownBotRun(job), job.turn.channelId);
         await verifyInstallationAccess(installationContext, job.turn);
       } catch (error) {
         const unavailable = normalizeSlackInstallationExecutionError(

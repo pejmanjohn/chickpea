@@ -5,6 +5,8 @@ import { resolveModelCredentialAttribution } from '../config/model-credential-re
 import { liveChannelConfigurationEnabled } from '../config/live-channel-config.ts';
 import { getOrCreateSnapshot } from '../config/snapshot-store.ts';
 import { webConversationIsDmShaped } from '../slack/conversation-kind.ts';
+import { bindWebConversation } from '../slack/web-conversation-binding.ts';
+import { getWebChatStore } from '../config/state-backend.ts';
 import { frontDeskTakeoverKey } from '../slack/front-desk.ts';
 import {
   classifySlackInteraction,
@@ -99,12 +101,21 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
       : ask.messageKey ?? askMessageKey(turn.channelId, turn.messageTs, ask.targetAgentId)
     : `msg:${turn.channelId}:${turn.messageTs}`;
 
-  const runtimeTransport = execution?.transport ?? (
+  const installationTransport = execution?.transport ?? (
     credentials.botToken ? createDirectSlackTransport(credentials.botToken, ownerUserGroupToken(credentials, stores.settings)) : undefined
   );
-  const runtimeClient = execution?.client ?? (
+  const installationClient = execution?.client ?? (
     credentials.botToken ? createSlackWebClient(credentials.botToken) : undefined
   );
+  // The turn's own calls go to its conversation; Chickpea's access check keeps the installation's placement facts.
+  const { transport: runtimeTransport, client: runtimeClient } = installationTransport && installationClient
+    ? await bindWebConversation(
+        { transport: installationTransport, client: installationClient, botUserId: resolvedBotUserId },
+        turn.workspaceId,
+        turn.channelId,
+        () => stores.webChat ?? getWebChatStore(platformEnv),
+      )
+    : { transport: installationTransport, client: installationClient };
   if (turn.source === 'reaction_added') {
     if (!runtimeClient || !(await resolveReactionTargetContext(turn, runtimeClient))) {
       await state.claim(evtKey);
@@ -356,7 +367,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
         surface,
         actor: agentRoutingActor,
         config: stores.config,
-        placementFacts: execution?.placementFacts ?? runtimeTransport,
+        placementFacts: execution?.placementFacts ?? installationTransport!,
       })
     : Promise.resolve(false);
   // An eligible message posted while its thread's run is in progress gets
