@@ -206,8 +206,16 @@
 }
 .sk-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .sk-table caption { padding: 8px 12px; font-weight: 700; text-align: left; }
+/* A cell wraps between words, and a column is as wide as its longest word up to
+   the cap, so a figure stays whole and only a longer unbroken run is split. */
 .sk-table th,
-.sk-table td { padding: 6px 12px; border-top: 1px solid var(--sk-line); vertical-align: top; }
+.sk-table td {
+  max-width: 240px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--sk-line);
+  overflow-wrap: break-word;
+  vertical-align: top;
+}
 .sk-table thead th { border-top: 0; background: var(--sk-wash); font-weight: 700; }
 .sk-table tbody th { font-weight: 700; }
 .sk-al-left { text-align: left; }
