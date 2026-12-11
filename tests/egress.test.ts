@@ -102,7 +102,7 @@ test('nothing reads, writes or serves the retired Outbound access setting', () =
   assert.deepEqual(named, [], 'the installation egress policy is DEFAULT_EGRESS_POLICY; no setting or route changes it');
   assert.ok(RETIRED_SETTING_KEYS.has('egress.policy'), 'a stored policy row is retired, not read');
   assert.match(
-    readFileSync(join(root, 'src', 'channels', 'slack.ts'), 'utf8'),
+    readFileSync(join(root, 'src', 'channels', 'slack-admission-commit.ts'), 'utf8'),
     /egressPolicy: DEFAULT_EGRESS_POLICY,/,
     'the execution authority canary is given the default policy',
   );
