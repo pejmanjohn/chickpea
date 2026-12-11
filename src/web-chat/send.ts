@@ -1,7 +1,7 @@
 import type { SlackWebAdmission } from '../channels/slack-admission-contract.ts';
 import type { AppStores, PlatformEnv } from '../config/state-backend.ts';
 import type { PrivateAgentPlacementFacts } from '../slack/agent-access.ts';
-import { decideWebChatAccess } from './access.ts';
+import { type WebChatAccessInput, decideWebChatAccess } from './access.ts';
 import type { WebChatConversation, WebChatSend } from './types.ts';
 
 /**
@@ -35,6 +35,7 @@ export interface WebChatSendInput {
   stores: Pick<AppStores, 'identity' | 'config' | 'slackState'>;
   /** The installation's own Slack facts, as fresh as a Slack DM's admission reads them. */
   placementFacts: PrivateAgentPlacementFacts;
+  slackMember: WebChatAccessInput['slackMember'];
   platformEnv?: PlatformEnv;
   /** The DM admission of the message; the Slack channel's own by default. */
   admit?: (message: {
@@ -66,6 +67,7 @@ export async function sendWebChatMessage(input: WebChatSendInput): Promise<WebCh
     slackUserId: input.slackUserId,
     identity: stores.identity,
     config: stores.config,
+    slackMember: input.slackMember,
     placementFacts: input.placementFacts,
   });
   if (decision.access !== 'allowed') return { outcome: decision.access === 'denied' ? 'chat_unavailable' : 'unavailable' };

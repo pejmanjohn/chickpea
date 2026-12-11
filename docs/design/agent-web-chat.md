@@ -322,10 +322,11 @@ match `^F[A-Z0-9_]+$` first.
   destination is normalized before it is saved. "Deliver here"
   (`current_dm_thread`) becomes a new thread in the person's real DM with
   the Agent (`initiator_dm`). The existing save and compensation path then
-  opens the DM and starts the thread (`src/management/service.ts:7342`,
-  `:7463`). No schedule ever stores a web id, so routine runtime,
-  recovery, and validation need no branch. A schedule that posts to a
-  Channel is unchanged.
+  opens the DM and starts the thread (`src/management/service.ts:6959`,
+  `:6995`, `:7068`). A web turn then lists and changes the person's own
+  DM schedules, as a signed-in MCP caller does. No schedule ever stores a
+  web id, so routine runtime, recovery, and validation need no branch. A
+  schedule that posts to a Channel is unchanged.
 - **Files.** For `web`, artifact staging uses a web file transport in place
   of `stagePrivate`'s Slack upload (`src/slack/artifact-staging.ts:89`).
   - The bytes go to Chickpea's state storage, owned by the conversation and
@@ -346,7 +347,11 @@ match `^F[A-Z0-9_]+$` first.
   quotes a DM's thread record to its own person
   (`src/management/mcp-v5/run-history.ts:121`, `:757`). For a web run it
   quotes only to the person whose conversation it is, while that person
-  passes rule 2. Everyone else sees the run without an excerpt.
+  passes rule 2; once they do not, the run stays listed with no words
+  quoted. From everyone else the run is hidden and counted, as another
+  person's DM is. Usage names the run "Web chat" in its activity row and
+  in the by-channel breakdown, links the chat only for the run's own
+  person, and sends the browser no id that holds the conversation's id.
 - **Receipts and Agent apps.** Receipts that a DM turn would post in its
   thread go into the web conversation. Receipts that a DM turn would send
   to the person's DM are unchanged.

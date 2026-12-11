@@ -7104,6 +7104,10 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     work,
     agentNames: usageAgentNames,
     personNames: usagePersonNames,
+    viewerMembershipId: (c) => {
+      const principal = principalByContext.get(c);
+      return principal && !principal.machine ? principal.membershipId : undefined;
+    },
     channelLabels: async (c) => new Map((await store(c).listChannels()).flatMap((channel) =>
       channel.label ? [[channelLabelKey(channel.workspaceId, channel.channelId), channel.label]] : [])),
     routineMessage: async (c, routineRunId) => {

@@ -186,7 +186,7 @@ export class WebChatStoreLogic {
    * database now. A table that is missing reads as nothing, which matches no
    * authority a caller read.
    */
-  authority(conversation: Pick<WebChatConversation, 'workspaceId' | 'membershipId' | 'agentId'>): WebChatAuthority {
+  authority(conversation: Pick<WebChatConversation, 'workspaceId' | 'membershipId' | 'agentId' | 'slackUserId'>): WebChatAuthority {
     const read = (sql: string, ...params: SqlParam[]): Row[] => {
       try {
         return this.db.all(sql, ...params);
@@ -194,7 +194,17 @@ export class WebChatStoreLogic {
         return [];
       }
     };
-    const [membership] = read('SELECT status, role FROM identity_memberships WHERE membership_id = ?', conversation.membershipId);
+    const [membership] = read(
+      'SELECT status, role, organization_id FROM identity_memberships WHERE membership_id = ?', conversation.membershipId,
+    );
+    const [overlay] = read(
+      'SELECT organization_id, access_status FROM identity_membership_access_overlays WHERE membership_id = ?',
+      conversation.membershipId,
+    );
+    const [linked] = read(
+      'SELECT membership_id FROM identity_slack_bindings WHERE slack_team_id = ? AND slack_user_id = ? LIMIT 1',
+      conversation.workspaceId, conversation.slackUserId,
+    );
     const [agent] = read('SELECT revision FROM config_agents WHERE id = ?', conversation.agentId);
     const grants = read(
       `SELECT channel_id, status, revision FROM config_agent_channel_grants
@@ -203,7 +213,12 @@ export class WebChatStoreLogic {
     );
     return webChatAuthority({
       membershipId: conversation.membershipId,
-      membership: membership && { status: String(membership.status), role: String(membership.role) },
+      slackUserId: conversation.slackUserId,
+      membership: membership && {
+        status: String(membership.status), role: String(membership.role), organizationId: String(membership.organization_id),
+      },
+      overlay: overlay && { organizationId: String(overlay.organization_id), accessStatus: String(overlay.access_status) },
+      linkedMembershipId: linked && String(linked.membership_id),
       agentId: conversation.agentId,
       agentRevision: agent && Number(agent.revision),
       grants: grants.map((grant) => ({
@@ -261,7 +276,9 @@ export class WebChatStoreLogic {
       if (!conversation) return WEB_CHAT_REFUSED;
       switch (request.op) {
         case 'describe':
-          return { ok: true, conversation };
+          return request.authority && !sameAuthority(request.authority, this.authority(conversation))
+            ? fail('authority_changed')
+            : { ok: true, conversation };
         case 'post':
           return this.post(conversation, request);
         case 'update':

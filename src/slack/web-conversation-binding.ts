@@ -1,7 +1,6 @@
 import type { WebClient } from '@slack/web-api';
 
-import type { ConfigStore } from '../config/store.ts';
-import type { IdentityStore } from '../identity/types.ts';
+import type { WebChatAccessInput } from '../web-chat/access.ts';
 import type { WebChatStore } from '../web-chat/types.ts';
 import type { NormalizedSlackTurn } from './types.ts';
 import type { SlackInstallationContextResolver, SlackInstallationExecutionResolver } from './installation-execution.ts';
@@ -49,11 +48,13 @@ export async function bindWebConversation<T extends { client: WebClient; botUser
               import('../web-chat/turn-fence.ts'),
               import('./transport/direct.ts'),
             ]);
+            const slack = bound.transport ?? createDirectSlackTransportFromWebClient(execution.client);
             return authorizeWebTurn({
               turn,
               store: store(),
               ...authority(),
-              placementFacts: bound.transport ?? createDirectSlackTransportFromWebClient(execution.client),
+              slackMember: (slackUserId) => slack.lookupMember(slackUserId),
+              placementFacts: slack,
             });
           },
         }
@@ -61,11 +62,8 @@ export async function bindWebConversation<T extends { client: WebClient; botUser
   } as T;
 }
 
-/** The stores a web turn's authorization is read from before it is dispatched, repaired or reattached. */
-export interface WebTurnAuthority {
-  identity: Pick<IdentityStore, 'getMembership'>;
-  config: Pick<ConfigStore, 'getAgent' | 'listAgentChannelGrants'>;
-}
+/** The stores the chat rule is read from before a web turn is dispatched, repaired or reattached. */
+export type WebTurnAuthority = Pick<WebChatAccessInput, 'identity' | 'config'>;
 
 /** A resolver that binds each execution to the conversation its caller names. */
 export function withWebConversationBinding(

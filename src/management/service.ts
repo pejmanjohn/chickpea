@@ -3255,7 +3255,8 @@ export class WorkspaceManagementService {
       throw new ManagementError('invalid_request', 'Routine management is unavailable.');
     }
     const directOrigin = slackDirectOrigin(actor);
-    const inspectedChannelId = directOrigin ? directOrigin.channelId : input.channelId;
+    // A web conversation holds no schedule, so the channel a web turn names filters nothing.
+    const inspectedChannelId = directOrigin ? directOrigin.channelId : isWebOrigin(actor) ? undefined : input.channelId;
     if (directOrigin && input.channelId && input.channelId !== directOrigin.channelId) {
       return { routines: [] };
     }
@@ -4791,6 +4792,7 @@ export class WorkspaceManagementService {
           membershipId: context.membershipId,
           slackUserId: user.slackUserId,
           identity: this.stores.identity,
+          slackMember: this.stores.slackMember ?? (async () => { throw new Error('Slack is not connected.'); }),
           config: this.stores.config,
           placementFacts: await this.slackFactsFor(user.slackTeamId),
         }) === 'allowed';

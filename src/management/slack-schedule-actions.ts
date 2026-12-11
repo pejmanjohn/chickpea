@@ -188,8 +188,9 @@ async function bindScheduleOperationToRequester(
       throw new ManagementError('invalid_request', 'The scheduled work was not found.');
     }
     previous = await routines.getRoutine(operation.routineId);
+    // A web conversation holds no schedule: its turn reaches the person's DM schedules, and the service checks whose they are.
     if (!previous || previous.deletedAt !== null || previous.workspaceId !== signal.workspaceId ||
-        previous.channelId !== signal.channelId ||
+        (previous.channelId !== signal.channelId && !isWebConversationId(signal.channelId)) ||
         (signal.conversationKind === 'im') !== (previous.destination.kind === 'direct_thread')) {
       throw new ManagementError('invalid_request', 'The scheduled work was not found.');
     }

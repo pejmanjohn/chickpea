@@ -7,6 +7,7 @@ import { WORKSPACE_SLACK_INSTALLATION_ID } from '../config/types.ts';
 import { promisify } from '../state/async-facade.ts';
 import { openStateDb } from '../state/node-state-db.ts';
 import { schemaInstallRequired, type StateDb } from '../state/state-db.ts';
+import { membershipAccessIsActive } from './access.ts';
 import { identityError } from './errors.ts';
 import { STANDALONE_INSTALLATION_IDENTITY, type InstallationIdentity } from './installation-binding.ts';
 import { installIdentityMigrations } from './migrations.ts';
@@ -1821,9 +1822,7 @@ export class IdentityStoreLogic {
 
   /** Active status and no suspended access overlay, as the session principal requires. */
   private hasActiveAccess(membership: Membership): boolean {
-    const access = this.getMembershipAccessOverlay(membership.id);
-    return membership.status === 'active' &&
-      (!access || (access.organizationId === membership.organizationId && access.accessStatus === 'active'));
+    return membershipAccessIsActive(membership, this.getMembershipAccessOverlay(membership.id));
   }
 
   settleSlackOidcAttempt(input: SettleSlackOidcAttemptInput): SlackOidcAttempt {

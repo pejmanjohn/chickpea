@@ -69,7 +69,8 @@ interface BotWrite extends Target {
  * conversation's revision.
  */
 export type WebChatRequest =
-  | (Target & { op: 'describe' })
+  /** With `authority`: refused as `authority_changed` unless the store still reads the same. */
+  | (Target & { op: 'describe'; authority?: WebChatAuthority })
   | (BotWrite & {
       op: 'post';
       /** A repeat of this bot's id answers the message stored first and writes nothing. */

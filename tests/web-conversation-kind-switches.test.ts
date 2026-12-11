@@ -5,7 +5,9 @@ import { scheduleToolOperation, type SlackManagementSignal } from '../src/manage
 import { SlackReadError } from '../src/slack/reading/errors.ts';
 import { resolveSlackReadTarget } from '../src/slack/reading/links.ts';
 import { SlackReadingService } from '../src/slack/reading/service.ts';
+import { hydrateTurnSlackContext } from '../src/slack/turn-context-reads.ts';
 import { TurnJobStoreLogic } from '../src/slack/turn-jobs.ts';
+import { readCardSetMessage } from '../src/slack/ui/card-set-message.ts';
 import { hydrateSlackContextViaWebClient } from '../src/slack/web-client-context.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { dmTurn } from './helpers/admission-fixture.ts';
@@ -58,6 +60,44 @@ test('turn context for a web conversation is read from its client with no Slack 
     assert.deepEqual(client.calls.map(([method]) => method), read ? ['replies'] : [], channelId);
     assert.equal(context.degradations.some((code) => code.endsWith('read_budget')), !read, channelId);
     if (read) assert.equal(client.calls[0]![1].limit, 200, 'the page is not the paced app\'s 15');
+  }
+});
+
+test('a turn on a shared app reads a web conversation unpaced and seeds its record uncapped; a Slack DM is paced and capped', async () => {
+  for (const [channelId, web] of [[WEB, true], ['D1', false]] as const) {
+    const client = conversationClient();
+    const turn = dmTurn('5000.000200', 'And now?', { channelId, threadTs: '5000.000100', workspaceId: `T_PACED_${web}` });
+    const unpaced = await hydrateTurnSlackContext({ client: client as never, turn, sharedAppReads: true, pacedReads: false });
+    assert.equal(unpaced.degradations.includes('slack_context.thread:not_read'), !web, channelId);
+    assert.deepEqual(client.calls.map(([method]) => method), web ? ['replies'] : [], channelId);
+
+    const seeded: Array<{ gapBeforeTs?: string }> = [];
+    const more = { ...client, conversations: { ...client.conversations, replies: async (args: Record<string, unknown>) => ({
+      ...await client.conversations.replies(args), response_metadata: { next_cursor: 'more' },
+    }) } };
+    await hydrateTurnSlackContext({
+      client: more as never, turn, sharedAppReads: true, maxPages: 1,
+      record: {
+        listSlackPublicContext: async () => [],
+        seedSlackPublicContext: async (rows: never[]) => { seeded.push(...rows); return rows.length; },
+      } as never,
+    });
+    assert.equal(client.calls.at(-1)![1].limit, web ? 200 : 15, channelId);
+    assert.equal(seeded.length, 1, channelId);
+    assert.equal(seeded[0]!.gapBeforeTs !== undefined, !web, 'only a capped Slack read marks a gap');
+  }
+});
+
+test('a card redraw reads a web conversation with no Slack read reserved; a Slack thread waits for the budget', async () => {
+  for (const [channelId, web] of [[WEB, true], ['D1', false]] as const) {
+    const gate = spentGate();
+    const client = conversationClient();
+    const read = await readCardSetMessage(client as never, gate as never, {
+      id: 'surface_1', channelId, threadTs: '5000.000100', messageTs: '5000.000100', createdAt: 5_000_000,
+    } as never);
+    assert.deepEqual(gate.reserved, web ? [] : ['conversations.replies'], channelId);
+    assert.deepEqual(client.calls.map(([method]) => method), web ? ['replies'] : [], channelId);
+    assert.equal(read, web ? 'not_in_thread' : 'read_budget', channelId);
   }
 });
 

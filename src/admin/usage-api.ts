@@ -1,10 +1,12 @@
+import { createHash } from 'node:crypto';
+
 import { Hono, type Context } from 'hono';
 
 import { platformBilling } from '../config/platform-billing.ts';
 import { UsageStateError } from '../usage/store.ts';
 import { COMPOSIO_CONNECTOR_PRICE_VERSION } from '../usage/connectors/pricing.ts';
 import { USAGE_PROVIDER_GUIDANCE } from '../usage/provider-guidance.ts';
-import { isWebConversationId } from '../slack/web-conversation-id.ts';
+import { isWebConversationId, webConversationIdsIn } from '../slack/web-conversation-id.ts';
 import { RELEASE_PRICE_CATALOGS } from '../usage/pricing/catalog.ts';
 import { estimateByTokenType } from '../usage/pricing/estimate.ts';
 import type {
@@ -36,6 +38,8 @@ interface UsageAdminApiOptions {
   agentNames: (c: Context) => Promise<ReadonlyMap<string, string>>;
   /** Display names keyed by Chickpea membership ID. */
   personNames: (c: Context) => Promise<ReadonlyMap<string, string> | null>;
+  /** The signed-in person's membership; undefined for a token. A web chat run links to the chat only for its own person. */
+  viewerMembershipId?: (c: Context) => string | undefined;
 }
 
 export interface SlackMessage {
@@ -173,7 +177,9 @@ export function createUsageAdminApi(options: UsageAdminApiOptions): Hono {
 
   app.get('/usage/operations', async (c) => {
     try {
-      const page = await options.store(c).listOperations(parseCustomerUsageQuery(c, false));
+      const page = await options.store(c).listOperations(
+        await withWebCursor(options.store(c), parseCustomerUsageQuery(c, false)),
+      );
       const visibility = await usageRunVisibility(options.work?.(c), page.items);
       const channelLabels = await currentChannelLabels(options, c, page.items, visibility);
       const hosted = platformBilling() && await (await hostedUsage()).hostedActivity(
@@ -185,10 +191,11 @@ export function createUsageAdminApi(options: UsageAdminApiOptions): Hono {
             visibility.get(detail.operation.runId ?? '') ?? false,
             channelLabels,
             await hasSlackMessage(options, c, detail),
+            options.viewerMembershipId?.(c),
           ),
           ...(hosted ? { hosted: hosted[index] } : {}),
         }))),
-        nextCursor: page.nextCursor ? encodeCursor(page.nextCursor) : null,
+        nextCursor: page.nextCursor ? encodeCursor(withoutWebIds(page.nextCursor)) : null,
       });
     } catch (error) {
       return usageError(c, error);
@@ -209,6 +216,7 @@ export function createUsageAdminApi(options: UsageAdminApiOptions): Hono {
         visibility.get(detail.operation.runId ?? '') ?? false,
         channelLabels,
         await hasSlackMessage(options, c, detail),
+        options.viewerMembershipId?.(c),
       ));
     } catch (error) {
       return usageError(c, error);
@@ -253,13 +261,58 @@ function usageDetailProjection(
   publicLabels: boolean,
   channelLabels: ReadonlyMap<string, string>,
   linked: boolean,
+  viewerMembershipId: string | undefined,
 ): Record<string, unknown> {
   const slackMessagePath = linked
     ? `/admin/api/usage/operations/${encodeURIComponent(detail.operation.operationId)}/slack-message`
     : null;
-  return publicLabels
+  const projected = publicLabels
     ? publicUsageDetail(detail, channelLabels, slackMessagePath)
     : redactedUsageDetail(detail, slackMessagePath);
+  const { operation } = detail;
+  if (!isWebConversationId(operation.channelId)) return projected;
+  const own = viewerMembershipId !== undefined && operation.requesterMembershipId === viewerMembershipId;
+  return withoutWebIds({
+    ...projected,
+    operation: {
+      ...projected.operation as Record<string, unknown>,
+      channelId: null,
+      webChat: true,
+      webChatPath: own && operation.agentId ? webChatAdminPath(operation.agentId) : null,
+    },
+  });
+}
+
+/**
+ * A web turn's ids are built from its conversation's id, which stays on the
+ * server. Every string that holds one leaves as a digest: it still names its
+ * row, and a cursor that holds it is found again by `withWebCursor`.
+ */
+function withoutWebIds<T>(value: T): T {
+  if (typeof value === 'string') {
+    return (webConversationIdsIn(value).length
+      ? `${WEB_ROW}${createHash('sha256').update(value).digest('base64url').slice(0, 22)}`
+      : value) as T;
+  }
+  if (Array.isArray(value)) return value.map(withoutWebIds) as T;
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, withoutWebIds(entry)])) as T;
+  }
+  return value;
+}
+
+const WEB_ROW = 'web_';
+
+/** The page after a web chat row: its cursor names the row by digest, so find the row that started then. */
+async function withWebCursor(store: UsageStore, query: UsageQuery): Promise<UsageQuery> {
+  const { cursor } = query;
+  if (!cursor?.operationId.startsWith(WEB_ROW)) return query;
+  const { items } = await store.listOperations({
+    from: cursor.startedAt, to: cursor.startedAt + 1, limit: 100, excludePrivateRoutines: true,
+  });
+  const row = items.find(({ operation }) => withoutWebIds(operation.operationId) === cursor.operationId);
+  if (!row) throw new UsageStateError('usage_query_invalid', 'Invalid usage cursor.');
+  return { ...query, cursor: { ...cursor, operationId: row.operation.operationId } };
 }
 
 async function hasSlackMessage(
@@ -384,7 +437,6 @@ function usageOperationBase(
   slackMessagePath: string | null,
 ): Record<string, unknown> {
   const operation = detail.operation;
-  const web = isWebConversationId(operation.channelId);
   return {
     operationId: operation.operationId,
     runId: operation.runId ?? null,
@@ -396,13 +448,11 @@ function usageOperationBase(
     installationId: operation.installationId,
     workspaceId: operation.workspaceId,
     agentId: operation.agentId,
-    channelId: web ? null : operation.channelId,
+    channelId: operation.channelId,
     conversationKind: operation.conversationKind,
     routineId: operation.routineId,
     routineRunId: operation.routineRunId,
     slackMessagePath,
-    /** A web chat run links to its Agent's page with the chat open, never to Slack. */
-    webChatPath: web && operation.agentId ? webChatAdminPath(operation.agentId) : null,
     requestedProvider: operation.requestedProvider,
     requestedModel: operation.requestedModel,
     credentialRefId: operation.credentialRefId,

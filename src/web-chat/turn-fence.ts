@@ -1,38 +1,41 @@
-import type { ConfigStore } from '../config/store.ts';
-import type { IdentityStore } from '../identity/types.ts';
-import type { PrivateAgentPlacementFacts } from '../slack/agent-access.ts';
-import { type WebChatAccess, resolveWebChatDmAccess } from './access.ts';
+import { type WebChatAccess, type WebChatAccessInput, decideWebChatAccess } from './access.ts';
 import type { WebChatStore } from './types.ts';
 
 /**
  * Whether a web turn may still run, asked again where it is dispatched,
- * repaired or reattached: its conversation's generation is live, the turn is
- * that conversation's person's, their membership is active, and they may
- * still DM its Agent. `denied` ends the turn; `unavailable`, from a store or
- * Slack that could not answer, leaves it to be asked again.
+ * repaired or reattached, and before its text is classified: its
+ * conversation's generation is live, the turn is that conversation's
+ * person's, and they pass the whole chat rule now. The store then checks, with
+ * the generation, that the authority the rule read is unchanged. `denied`
+ * ends the turn; `unavailable`, from a store or Slack that could not answer
+ * or an authority that changed meanwhile, leaves it to be asked again.
  */
 export async function authorizeWebTurn(input: {
-  turn: { workspaceId: string; channelId: string; userId: string };
+  turn: { workspaceId: string; channelId: string; userId: string; actorMembershipId?: string };
   store: WebChatStore;
-  identity: Pick<IdentityStore, 'getMembership'>;
-  config: Pick<ConfigStore, 'getAgent' | 'listAgentChannelGrants'>;
-  placementFacts: PrivateAgentPlacementFacts;
-}): Promise<WebChatAccess> {
-  const { turn } = input;
-  const described = await input.store.execute({ op: 'describe', workspaceId: turn.workspaceId, channelId: turn.channelId });
-  if (!described.ok) return described.error === 'channel_not_found' ? 'denied' : 'unavailable';
-  const { conversation } = described;
-  if (conversation.slackUserId !== turn.userId) return 'denied';
+} & Pick<WebChatAccessInput, 'identity' | 'config' | 'slackMember' | 'placementFacts'>): Promise<WebChatAccess> {
+  const { turn, store } = input;
+  const target = { op: 'describe' as const, workspaceId: turn.workspaceId, channelId: turn.channelId };
+  const refusal = (error: string): WebChatAccess => error === 'channel_not_found' ? 'denied' : 'unavailable';
   try {
-    return await resolveWebChatDmAccess({
+    const described = await store.execute(target);
+    if (!described.ok) return refusal(described.error);
+    const { conversation } = described;
+    if (conversation.slackUserId !== turn.userId) return 'denied';
+    if (turn.actorMembershipId !== undefined && turn.actorMembershipId !== conversation.membershipId) return 'denied';
+    const decision = await decideWebChatAccess({
       workspaceId: turn.workspaceId,
       agentId: conversation.agentId,
       membershipId: conversation.membershipId,
       slackUserId: conversation.slackUserId,
       identity: input.identity,
       config: input.config,
+      slackMember: input.slackMember,
       placementFacts: input.placementFacts,
     });
+    if (decision.access !== 'allowed') return decision.access;
+    const unchanged = await store.execute({ ...target, authority: decision.authority });
+    return unchanged.ok ? 'allowed' : refusal(unchanged.error);
   } catch {
     return 'unavailable';
   }

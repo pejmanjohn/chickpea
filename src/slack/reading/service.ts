@@ -8,9 +8,8 @@ import { readSlackIdentityProfile } from '../identity-profile.ts';
 import { boundedDisplayName, type SlackFileSummary } from '../message-text.ts';
 import { retainedContextMessage, seedSlackThreadRecord } from '../public-context.ts';
 import {
-  emitSlackRead, isSlackRateLimitError, slackRetryAfterMs, UNGATED_SLACK_READS, type SlackReadGate,
+  emitSlackRead, isSlackRateLimitError, slackReadGateFor, slackRetryAfterMs, type SlackReadGate,
 } from '../read-budget.ts';
-import { isWebConversationId } from '../web-conversation-id.ts';
 import { slackPlatformErrorCode } from '../errors.ts';
 import {
   atOrBeforeSlackWatermark,
@@ -290,9 +289,8 @@ export class SlackReadingService {
     return this.gateFor(channelId).gated ? Math.min(limit, PACED_PAGE_LIMIT) : limit;
   }
 
-  /** A web conversation is read from its own store, so it spends none of the workspace's Slack read budget. */
   private gateFor(channelId: string): SlackReadGate {
-    return isWebConversationId(channelId) ? UNGATED_SLACK_READS : this.options.gate;
+    return slackReadGateFor(channelId, this.options.gate);
   }
 
   /**
