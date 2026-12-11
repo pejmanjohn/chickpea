@@ -1,6 +1,6 @@
 import type { SlackInteractionProgress, SlackInteractionProgressPatch } from '../config/state-rpc.ts';
 import type { RunnerTurnJobView } from './turn-jobs.ts';
-import { isWebConversationId, WEB_CONVERSATION_ID_GLOB, webConversationRefusal } from './web-conversation-id.ts';
+import { isWebConversationId, WEB_CONVERSATION_ID_GLOB } from './web-conversation-id.ts';
 
 /**
  * A build's web conversation level. A consumer compares its own build's level
@@ -90,9 +90,11 @@ export function runnerBeginView(
   return turnJobs.runnerView(id);
 }
 
-/** Refuses a proposal a web conversation made or approves. The error is no ManagementError, so nothing is posted. */
-export function refuseWebProposal(origin: unknown, scopeKey: unknown): void {
-  if (BUILD_WEB_CONVERSATION_LEVEL >= WEB_TURN_NEEDS_LEVEL || !webConversationRefusal([origin, scopeKey])) return;
+/** Refuses a web conversation's proposal by its coordinates, never typed text. Not a ManagementError: nothing posts. */
+export function refuseWebProposal(origin: { kind: string; channelId?: string }, scopeKey: string | undefined): void {
+  if (BUILD_WEB_CONVERSATION_LEVEL >= WEB_TURN_NEEDS_LEVEL) return;
+  const scopeChannel = scopeKey?.startsWith('slack:') ? scopeKey.split(':')[2] : undefined;
+  if (!(origin.kind === 'slack' && isWebConversationId(origin.channelId)) && !isWebConversationId(scopeChannel)) return;
   console.warn('[chickpea] A management approval from a web conversation was refused: this build applies none');
   throw new Error('This build cannot apply a change proposed in a web conversation.');
 }

@@ -526,6 +526,16 @@ the change that raises the build's level to 1.
 The chat routes also stay off until the installation's state store reports
 the needed level. That keeps the panel from offering what cannot run yet.
 
+Skew only ever runs one way. Chickpea rolls forward and never back
+(`AGENTS.md`), and a state store admits a `web` turn only once it reports
+the needed level. So a state store that holds a `web` row never runs code
+below that level again. The objects that can be older than the store holding
+a `web` row are runners, Flue instances, and a Node process while it
+restarts. The guards above cover those. A state store below the needed
+level never meets a `web` row, so the paths that would matter only inside
+such a store are not part of this design. Rolling a store back after it
+admitted `web` turns is unsupported, like any other rollback.
+
 ## The read route and the display model
 
 `GET .../chat?since=<revision>` returns what changed since that revision,

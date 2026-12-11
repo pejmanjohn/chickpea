@@ -208,6 +208,26 @@ test('this build applies no change that a web conversation proposed, and refuses
   }
 });
 
+// Defect caught: the web refusal scanning the person's own words, so a Slack
+// approval whose text mentions a web-shaped id is refused in a Slack thread.
+test('a Slack approval applies even when the person\'s message names a web-shaped id', async () => {
+  const { f, chickpea, desk, turn, signal, tool, hostApproves } = await setup('approval-web-text');
+  try {
+    const proposalId = heldProposalId(await tool(signal(CHICKPEA_AGENT_ID, turn('Archive Desk, see Dweb_abcdefghijklmnop.')), 'apply_workspace_changes', {
+      idempotencyKey: 'archive-desk-web-text',
+      operations: [{ itemId: 'archive', kind: 'archive_agent', agentId: desk.id, expectedRevision: desk.revision }],
+    }));
+    const click = turn('Approved the proposed workspace changes with the Approve button. Dweb_abcdefghijklmnop', {
+      uiResponse: { surfaceId: 'surface_approval', namespace: 'host', kind: 'approval', choice: 0 },
+    });
+    const approval = await hostApproves(chickpea, click, proposalId);
+    assert.ok(approval.kind === 'message' && /^Applied/.test(approval.text), JSON.stringify(approval));
+    assert.equal((await f.config.getAgent(desk.id)).lifecycle, 'archived');
+  } finally {
+    f.close();
+  }
+});
+
 test('the person\'s Approve click applies the held change as the typed "approve" does', async () => {
   const { f, chickpea, desk, turn, signal, tool, hostApproves } = await setup('approval-click');
   try {
