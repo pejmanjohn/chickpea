@@ -4136,6 +4136,21 @@
           },
           "fallback": true
         },
+        "webChatPanel": {
+          "params": [
+            {
+              "name": "request",
+              "type": "#WebChatPanelRequest"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "#WebChatPanelResponse"
+            ]
+          },
+          "fallback": true
+        },
         "webChatRetire": {
           "params": [
             {
@@ -25660,6 +25675,12 @@
         {
           "object": {
             "id": "string",
+            "kind": "\"get_web_surface\""
+          }
+        },
+        {
+          "object": {
+            "id": "string",
             "kind": "\"open_surface\""
           }
         },
@@ -26984,6 +27005,13 @@
         "userGroupId?": "string"
       }
     },
+    "WebChatAction": {
+      "union": [
+        "\"new\"",
+        "\"press\"",
+        "\"stop\""
+      ]
+    },
     "WebChatAuthority": {
       "object": {
         "agent": "string",
@@ -27053,6 +27081,86 @@
         "hash": "string",
         "id": "string",
         "view": "unknown"
+      }
+    },
+    "WebChatPanelRequest": {
+      "union": [
+        {
+          "object": {
+            "action": "#WebChatAction",
+            "answer?": "string",
+            "key": "string",
+            "op": "\"answer\"",
+            "person": "#WebChatPerson"
+          }
+        },
+        {
+          "object": {
+            "before?": "string",
+            "channelId": "string",
+            "limit": "number",
+            "op": "\"read\"",
+            "since?": "number",
+            "viewerSlackUserId": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "op": "\"open\"",
+            "person": "#WebChatPerson"
+          }
+        }
+      ]
+    },
+    "WebChatPanelResponse": {
+      "union": [
+        {
+          "object": {
+            "agentChanged": "boolean",
+            "conversation": "#WebChatConversation",
+            "messages": {
+              "array": "#WebChatMessage"
+            },
+            "ok": "true",
+            "older?": "string",
+            "op": "\"read\""
+          }
+        },
+        {
+          "object": {
+            "answer?": "string",
+            "ok": "true",
+            "op": "\"answer\""
+          }
+        },
+        {
+          "object": {
+            "conversation": "#WebChatConversation",
+            "ok": "true",
+            "op": "\"open\""
+          }
+        },
+        {
+          "object": {
+            "error": {
+              "union": [
+                "\"conversation_replaced\"",
+                "\"unavailable\"",
+                "\"unsupported\""
+              ]
+            },
+            "ok": "false"
+          }
+        }
+      ]
+    },
+    "WebChatPerson": {
+      "object": {
+        "agentId": "string",
+        "membershipId": "string",
+        "slackUserId": "string",
+        "workspaceId": "string"
       }
     },
     "WebChatReaction": {
