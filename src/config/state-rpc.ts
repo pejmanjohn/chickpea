@@ -112,6 +112,8 @@ import type {
 } from '../management/tool-adapter.ts';
 import type {
   SlackCanonicalAdmissionInput,
+  SlackWebTurnAdmissionRequest,
+  SlackWebTurnAdmissionResponse,
   SlackCanonicalAdmissionResult,
   SlackDeliveryNote,
   SlackEditAdmission,
@@ -784,6 +786,8 @@ export interface TagStateRpc {
 
   // -- Web conversations --------------------------------------------------
   webChatExecute(request: WebChatRequest): Promise<StateRpcResult<WebChatResponse>>;
+  /** Admits work into a web conversation (WebChatStoreLogic.admitTurn). A store from before it admits none. */
+  webChatAdmit(request: SlackWebTurnAdmissionRequest): Promise<StateRpcResult<SlackWebTurnAdmissionResponse>>;
   runtimeDrainStatus(): Promise<StateRpcResult<RuntimeDrainStatus>>;
   maintainWork(at: number): Promise<StateRpcResult<null>>;
   // -- turn relay (Cloudflare turn-horizon fix) ----------------------------

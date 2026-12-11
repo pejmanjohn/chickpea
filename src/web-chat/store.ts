@@ -2,6 +2,7 @@ import { mintWebConversationId } from '../slack/web-conversation-id.ts';
 import { promisify } from '../state/async-facade.ts';
 import { openStateDb, resolveStateDbPath } from '../state/node-state-db.ts';
 import type { SqlParam, StateDb } from '../state/state-db.ts';
+import { sameAuthority, webChatAuthority } from './authority.ts';
 import { installWebChatSchema } from './schema.ts';
 import type {
   WebChatConversation,
@@ -10,7 +11,10 @@ import type {
   WebChatReaction,
   WebChatRequest,
   WebChatResponse,
+  WebChatAuthority,
   WebChatStore,
+  WebTurnAdmissionRequest,
+  WebTurnAdmissionResponse,
 } from './types.ts';
 
 /** The answer for a generation that is not live. */
@@ -110,6 +114,82 @@ export class WebChatStoreLogic {
         text: input.text,
         client_message_id: input.clientMessageId,
       });
+    });
+  }
+
+  /**
+   * Admits work into the conversation in one transaction: the generation is
+   * checked live, and for a person's send the authority its access was
+   * decided from is checked unchanged, its `ts` is checked to follow every
+   * message, and its message is stored with the turn `admit` queues. A send
+   * that is refused, or whose turn was claimed already, stores nothing.
+   */
+  admitTurn<Admission extends WebAdmittedTurn, Result extends { claimed: boolean }>(
+    request: WebTurnAdmissionRequest<Admission>,
+    admit: (admission: Admission) => Result,
+  ): WebTurnAdmissionResponse<Result> {
+    return this.db.transaction((): WebTurnAdmissionResponse<Result> => {
+      if (request.kind === 'prepare') {
+        const conversation = this.live(request.workspaceId, request.channelId);
+        if (!conversation) return refuse('conversation_replaced');
+        const earlier = this.sent(conversation, request.clientMessageId);
+        if (earlier && earlier.text !== request.text) return refuse('duplicate_message');
+        return { ok: true, kind: 'prepared', conversation, ts: earlier?.ts ?? this.mintTs(conversation), ...optional('earlier', earlier) };
+      }
+      const turn = request.admission.turnJob?.turn;
+      const conversation = turn && this.live(turn.workspaceId, turn.channelId);
+      if (!conversation || turn.userId !== conversation.slackUserId) return refuse('conversation_replaced');
+      const { send } = request;
+      if (!send) return { ok: true, kind: 'admitted', conversation, result: admit(request.admission) };
+      if (!sameAuthority(send.authority, this.authority(conversation))) return refuse('authority_changed');
+      const earlier = this.sent(conversation, send.clientMessageId);
+      if (earlier) return refuse(earlier.text === send.text ? 'ts_conflict' : 'duplicate_message');
+      const last = this.db.get(`SELECT MAX(ts) AS ts FROM web_chat_messages WHERE ${HERE}`, ...here(conversation))?.ts;
+      if (!SLACK_TS.test(turn.messageTs) || (typeof last === 'string' && microsOf(turn.messageTs) <= microsOf(last))) {
+        return refuse('ts_conflict');
+      }
+      if (turn.threadTs !== (conversation.rootTs ?? turn.messageTs)) return refuse('ts_conflict');
+      const result = admit(request.admission);
+      if (!result.claimed) return { ok: true, kind: 'admitted', conversation, result };
+      const stored = this.insert(conversation, {
+        author: conversation.slackUserId,
+        thread_ts: conversation.rootTs ?? null,
+        text: send.text,
+        client_message_id: send.clientMessageId,
+      }, turn.messageTs);
+      return { ok: true, kind: 'admitted', conversation: (stored as { conversation: WebChatConversation }).conversation, result };
+    });
+  }
+
+  /**
+   * The authority a person's access to the conversation's Agent is decided
+   * from, as the installation's identity and config stores hold it in this
+   * database now. A table that is missing reads as nothing, which matches no
+   * authority a caller read.
+   */
+  authority(conversation: Pick<WebChatConversation, 'workspaceId' | 'membershipId' | 'agentId'>): WebChatAuthority {
+    const read = (sql: string, ...params: SqlParam[]): Row[] => {
+      try {
+        return this.db.all(sql, ...params);
+      } catch {
+        return [];
+      }
+    };
+    const [membership] = read('SELECT status, role FROM identity_memberships WHERE membership_id = ?', conversation.membershipId);
+    const [agent] = read('SELECT revision FROM config_agents WHERE id = ?', conversation.agentId);
+    const grants = read(
+      `SELECT channel_id, status, revision FROM config_agent_channel_grants
+       WHERE workspace_id = ? AND agent_id = ? ORDER BY channel_id`,
+      conversation.workspaceId, conversation.agentId,
+    );
+    return webChatAuthority({
+      membershipId: conversation.membershipId,
+      membership: membership && { status: String(membership.status), role: String(membership.role) },
+      agentId: conversation.agentId,
+      agentRevision: agent && Number(agent.revision),
+      grants: grants.map((grant) => ({
+        channelId: String(grant.channel_id), status: String(grant.status), revision: Number(grant.revision),
+      })),
     });
   }
 
@@ -273,8 +353,19 @@ export class WebChatStoreLogic {
     return `${String(Math.floor(micros / 1_000_000)).padStart(TS_SECONDS_WIDTH, '0')}.${String(micros % 1_000_000).padStart(6, '0')}`;
   }
 
-  private insert(conversation: WebChatConversation, columns: Patch): WebChatResponse {
-    const ts = this.mintTs(conversation);
+  /** The person's own message sent with `clientMessageId`. */
+  private sent(conversation: WebChatConversation, clientMessageId: string): WebChatMessage | undefined {
+    const row = this.db.get(
+      `SELECT * FROM web_chat_messages WHERE ${HERE} AND author = ? AND client_message_id = ?`,
+      ...here(conversation),
+      conversation.slackUserId,
+      clientMessageId,
+    );
+    return row && messageOf(row);
+  }
+
+  private insert(conversation: WebChatConversation, columns: Patch, at?: string): WebChatResponse {
+    const ts = at ?? this.mintTs(conversation);
     const next = this.bump(conversation, conversation.rootTs ? {} : { root_ts: ts });
     const row = {
       workspace_id: conversation.workspaceId,
@@ -404,6 +495,17 @@ export class WebChatStoreLogic {
   private shown(conversation: WebChatConversation, ts: string): WebChatMessage | undefined {
     return this.stored(conversation, ts, ` AND ${visible()}`);
   }
+}
+
+/** The part of a canonical admission the store reads: the turn it queues. */
+export interface WebAdmittedTurn {
+  turnJob?: { turn: { workspaceId: string; channelId: string; userId: string; messageTs: string; threadTs: string } };
+}
+
+const SLACK_TS = /^\d{10}\.\d{6}$/;
+
+function refuse(error: Extract<WebTurnAdmissionResponse<never>, { ok: false }>['error']) {
+  return { ok: false as const, error };
 }
 
 export interface SqliteWebChatStore extends WebChatStore {

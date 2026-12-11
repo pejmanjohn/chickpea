@@ -4,6 +4,8 @@ import { deliverDueStopNotices, MAX_TURN_DRAIN_BATCH, type TurnJobStoreLogic } f
 import type { SlackRunPresentationStoreLogic } from './run-presentations.ts';
 import { defaultSlackStatusRegistry } from './status-registry.ts';
 import type { UiSurfaceStoreLogic } from './ui/surface-store.ts';
+import { BUILD_WEB_CONVERSATION_LEVEL, WEB_TURN_NEEDS_LEVEL } from './web-conversation-support.ts';
+import type { WebChatStoreLogic } from '../web-chat/store.ts';
 
 /**
  * Promise-shaped Slack state port for code already running inside the shared
@@ -18,9 +20,16 @@ export function localSlackStateStore(input: {
   turnJobs: TurnJobStoreLogic;
   presentations: SlackRunPresentationStoreLogic;
   uiSurfaces?: UiSurfaceStoreLogic;
+  /** Web conversations over the same database. Without them nothing is admitted into one. */
+  webChat?: () => Promise<WebChatStoreLogic>;
 }): SlackStateStore {
   const { slack, work, turnJobs, presentations, uiSurfaces } = input;
   return {
+    admitWebTurn: async (request) => {
+      if (!input.webChat || BUILD_WEB_CONVERSATION_LEVEL < WEB_TURN_NEEDS_LEVEL) return { ok: false, error: 'unsupported' };
+      return (await input.webChat()).admitTurn(request, (admission) =>
+        slack.admitCanonicalInTransaction(admission, work, turnJobs, presentations, uiSurfaces));
+    },
     claim: async (key) => slack.claim(key),
     release: async (key) => slack.release(key),
     start: async (key) => slack.start(key),

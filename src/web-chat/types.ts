@@ -125,3 +125,49 @@ export type WebChatResponse =
 export interface WebChatStore {
   execute(request: WebChatRequest): Promise<WebChatResponse>;
 }
+
+/**
+ * The local authority a person's DM access was decided from: their
+ * membership's status and role, and the Agent's configuration revision with
+ * its Channel grants. A send is admitted only while the store still reads the
+ * same.
+ */
+export interface WebChatAuthority {
+  membershipId: string;
+  membership: string;
+  agentId: string;
+  agent: string;
+}
+
+/** A person's message, stored in the transaction that admits its turn. */
+export interface WebChatSend {
+  clientMessageId: string;
+  text: string;
+  authority: WebChatAuthority;
+}
+
+/**
+ * `conversation_replaced`: the generation is not live. `authority_changed`:
+ * the membership or the Agent changed since access was decided.
+ * `duplicate_message`: the client message id was sent before with other text.
+ * `ts_conflict`: the conversation gained a message since the turn was built,
+ * so the caller builds it again. `unsupported`: the store admits no web turn.
+ */
+export type WebTurnRefusal =
+  | 'conversation_replaced' | 'authority_changed' | 'duplicate_message' | 'ts_conflict' | 'unsupported';
+
+/**
+ * The two writes that admit work into a web conversation, which only web
+ * conversations use: a store from before them knows neither, so it admits
+ * nothing. `Admission` is the canonical admission the Slack DM path builds.
+ */
+export type WebTurnAdmissionRequest<Admission> =
+  /** Before a send's turn is built: the `ts` it will carry, or the message an earlier send of the same id stored. */
+  | { kind: 'prepare'; workspaceId: string; channelId: string; clientMessageId: string; text: string }
+  /** Admits one turn. `send` is absent for a press, a modal submit, a setup wake and a follow-up. */
+  | { kind: 'admit'; admission: Admission; send?: WebChatSend };
+
+export type WebTurnAdmissionResponse<Result> =
+  | { ok: false; error: WebTurnRefusal }
+  | { ok: true; kind: 'prepared'; conversation: WebChatConversation; ts: string; earlier?: WebChatMessage }
+  | { ok: true; kind: 'admitted'; conversation: WebChatConversation; result: Result };

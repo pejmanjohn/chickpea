@@ -211,6 +211,8 @@ import {
 } from './sandbox/warm-window.ts';
 import type {
   SlackCanonicalAdmissionInput,
+  SlackWebTurnAdmissionRequest,
+  SlackWebTurnAdmissionResponse,
   SlackDeliveryNote,
   SlackDirectDelivery,
   SlackDirectDeliveryResult,
@@ -301,6 +303,7 @@ import {
   closedInteractionCleanup,
   logWebTurnNotRunnable,
   runnerBeginView,
+  WEB_TURN_NEEDS_LEVEL,
   webTurnSupport,
 } from './slack/web-conversation-support.ts';
 import type { TurnFoldRequest, TurnSteeringDecision } from './slack/turn-job-types.ts';
@@ -2334,6 +2337,24 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return this.call(() => webChat.execute(request));
   }
 
+  async webChatAdmit(request: SlackWebTurnAdmissionRequest): Promise<StateRpcResult<SlackWebTurnAdmissionResponse>> {
+    const loader = this.call((stores) => stores.webChat);
+    if (!loader.ok) return loader;
+    const webChat = await loader.value();
+    const result = this.call((stores): SlackWebTurnAdmissionResponse => {
+      if (BUILD_WEB_CONVERSATION_LEVEL < WEB_TURN_NEEDS_LEVEL) return { ok: false, error: 'unsupported' };
+      return webChat.admitTurn(request, (admission) => stores.slack.admitCanonicalInTransaction(
+        admission, stores.work, stores.turnJobs, stores.presentations, stores.uiSurfaces,
+      ));
+    });
+    if (request.kind === 'admit' && result.ok && result.value.ok && result.value.kind === 'admitted') {
+      const admitted = result.value.result;
+      if (admitted.claimed && 'steered' in admitted) await this.offerCreatedStop(admitted.steered);
+      if (request.admission.turnJob && 'admission' in admitted) await this.afterSlackAdmission(request.admission.turnJob);
+    }
+    return result;
+  }
+
   async runtimeDrainStatus(): Promise<StateRpcResult<RuntimeDrainStatus>> {
     return this.call((stores) => {
       const categories = {
@@ -2773,6 +2794,15 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
         if (result.claimed && 'steered' in result) await this.offerCreatedStop(result.steered);
         if (input.turnJob && 'admission' in result) admitted(input.turnJob);
         return result;
+      },
+      admitWebTurn: async (request) => {
+        const response = await local.admitWebTurn!(request);
+        if (request.kind === 'admit' && response.ok && response.kind === 'admitted') {
+          const { result } = response;
+          if (result.claimed && 'steered' in result) await this.offerCreatedStop(result.steered);
+          if (request.admission.turnJob && 'admission' in result) admitted(request.admission.turnJob);
+        }
+        return response;
       },
       steerTurn: async (request, enqueue) => {
         const decision = await local.steerTurn!(request, enqueue);

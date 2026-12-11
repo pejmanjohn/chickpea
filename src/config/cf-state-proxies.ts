@@ -206,6 +206,8 @@ import type {
 } from '../identity/types.ts';
 import type {
   SlackCanonicalAdmissionInput,
+  SlackWebTurnAdmissionRequest,
+  SlackWebTurnAdmissionResponse,
   SlackDeliveryNote,
   SlackDirectDelivery,
   SlackDirectDeliveryAdmission,
@@ -2211,6 +2213,15 @@ export class CfSlackStateStore implements SlackStateStore {
 
   async admitCanonical(input: SlackCanonicalAdmissionInput) {
     return rpcVia(this.stub,'admitSlackTurn', (stub) => stub.admitSlackTurn(input));
+  }
+
+  /** A store that lacks the method, or cannot be reached, admits nothing into a web conversation. */
+  async admitWebTurn(request: SlackWebTurnAdmissionRequest): Promise<SlackWebTurnAdmissionResponse> {
+    return rpcVia(this.stub, 'webChatAdmit', (stub) => withStoreFallback<StateRpcResult<SlackWebTurnAdmissionResponse>>(
+      'webChatAdmit',
+      () => stub.webChatAdmit(request),
+      async () => ({ ok: true, value: { ok: false, error: 'unsupported' } }),
+    ));
   }
 
   async noteDelivery(note: SlackDeliveryNote) {
