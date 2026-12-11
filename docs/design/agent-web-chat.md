@@ -668,7 +668,11 @@ Slack, surface, or proposal id.
 The browser polls about once a second while a turn runs. While the panel
 is visible and idle it rereads every 15 seconds and on focus. Repaired
 replies and work started from another tab therefore appear without a
-send. The poll is exempt from the per-request success audit row. Admin has no streaming responses today, and
+send. The poll is exempt from the per-request success audit row. A read
+reuses Slack's record of the person and of the Agent's Channels for up to
+30 seconds, so the poll does not call Slack once a second. Membership,
+edit access, and the Agent are read from the stores on every request, and
+every send, press, Stop, and New chat asks Slack again. Admin has no streaming responses today, and
 it serves Admin requests one at a time behind one state store
 (`assets/admin-ui/admin.js:18053`), so a held connection could stall other
 Admin calls.

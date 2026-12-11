@@ -27,7 +27,9 @@ import type { WebChatStore } from '../src/web-chat/types.ts';
 import { slackMember } from './helpers/slack-members.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
 
-const TEAM = 'T_WEBCHAT1';
+/** Each world's own workspace, so what one test's routes kept of Slack's answers is not another's. */
+let TEAM = '';
+let worlds = 0;
 const ORIGIN = 'http://localhost';
 const BOT = 'U_AGENTBOT1';
 /** Created by the Owner, in no Channel: only the Owner may DM it. Everyone may edit it. */
@@ -53,9 +55,12 @@ interface World {
   /** Every stop asked of the turn store. */
   stops: Json[];
   guests: Set<string>;
+  /** Every Slack user whose record the routes asked Slack for. */
+  lookups: string[];
 }
 
-async function world(t: test.TestContext): Promise<World> {
+async function world(t: test.TestContext, options: { guests?: string[] } = {}): Promise<World> {
+  TEAM = `T_WEBCHAT${worlds += 1}`;
   const directory = mkdtempSync(join(tmpdir(), 'chickpea-web-chat-routes-'));
   const path = join(directory, 'state.db');
   const keyring = process.env.CHICKPEA_CREDENTIAL_KEYRING_PATH;
@@ -121,15 +126,18 @@ async function world(t: test.TestContext): Promise<World> {
     },
   };
 
-  const guests = new Set<string>();
+  const guests = new Set<string>(options.guests);
+  const lookups: string[] = [];
   const channels: Record<string, SlackChannel> = {
     C_PUBLIC001: { id: 'C_PUBLIC001', name: 'general', private: false, member: true, archived: false },
     C_SECRET001: { id: 'C_SECRET001', name: 'layoffs', private: true, member: true, archived: false },
   };
   const transport = {
     mode: 'direct',
-    lookupMember: async (id: string): Promise<SlackMember> =>
-      slackMember(id, TEAM, { displayName: id === 'U_TEAMMATE1' ? 'Robin Vale' : 'Sam Rivera', ...(guests.has(id) ? { restricted: true } : {}) }),
+    lookupMember: async (id: string): Promise<SlackMember> => {
+      lookups.push(id);
+      return slackMember(id, TEAM, { displayName: id === 'U_TEAMMATE1' ? 'Robin Vale' : 'Sam Rivera', ...(guests.has(id) ? { restricted: true } : {}) });
+    },
     lookupChannel: async (id: string) => {
       if (!channels[id]) throw new Error('channel_not_found');
       return channels[id];
@@ -182,7 +190,7 @@ async function world(t: test.TestContext): Promise<World> {
 
   const ownerPerson = { workspaceId: TEAM, agentId: AGENT, membershipId: owner.membership.id, slackUserId: 'U_OWNER0001' };
   return {
-    logic, config, audits, level, pressed, admitted, running, stops, guests,
+    logic, config, audits, level, pressed, admitted, running, stops, guests, lookups,
     ownerSlackUserId: 'U_OWNER0001',
     channel: () => logic.open(ownerPerson).channelId,
     async request(as, route, init = {}) {
@@ -231,9 +239,6 @@ test('the Chat button shows for a person who may edit the Agent and may DM it, o
   assert.deepEqual(await available(w, 'member'), { status: 200, body: { available: false } }, 'may edit, may not DM');
   assert.deepEqual(await available(w, 'member', PUBLIC_AGENT), { status: 200, body: { available: false } }, 'may DM, may not edit');
   assert.deepEqual(await available(w, 'token'), { status: 200, body: { available: false } }, 'a personal token');
-  w.guests.add(w.ownerSlackUserId);
-  assert.deepEqual(await available(w, 'owner'), { status: 200, body: { available: false } }, 'a guest in Slack');
-  w.guests.clear();
   w.level.value = 0;
   assert.deepEqual(await available(w, 'owner'), { status: 200, body: { available: false } }, 'a store below the level');
 });
@@ -249,12 +254,33 @@ test('every chat route refuses a personal token, a person who may not DM the Age
   await refusedAll('token', AGENT, 'a personal token');
   await refusedAll('member', AGENT, 'may edit, may not DM');
   await refusedAll('member', PUBLIC_AGENT, 'may DM, may not edit');
-  w.guests.add(w.ownerSlackUserId);
-  await refusedAll('owner', AGENT, 'a guest');
 
-  assert.deepEqual(w.admitted, []);
-  assert.deepEqual(w.pressed, []);
+  const guest = await world(t, { guests: ['U_OWNER0001'] });
+  assert.deepEqual(await available(guest, 'owner'), { status: 200, body: { available: false } }, 'a guest sees no Chat button');
+  for (const answer of await everyRoute(guest, 'owner', conversation)) {
+    assert.deepEqual([answer.status, answer.body], [403, { error: 'chat_unavailable' }], `a guest: ${answer.route || '/'}`);
+  }
+
+  assert.deepEqual([...w.admitted, ...guest.admitted], []);
+  assert.deepEqual([...w.pressed, ...guest.pressed], []);
   assert.equal((await w.request('nobody', '')).status, 401);
+});
+
+test('a read reuses what Slack said of the viewer moments ago; a send asks Slack again', async (t) => {
+  const w = await world(t);
+  const { body: { conversation, revision } } = await w.request('owner', '');
+  for (let poll = 0; poll < 3; poll += 1) await w.request('owner', '', { query: `conversation=${conversation}&since=${revision}` });
+  await available(w, 'owner');
+  assert.deepEqual(w.lookups, [w.ownerSlackUserId], 'the poll does not ask Slack once a second');
+
+  w.guests.add(w.ownerSlackUserId);
+  assert.equal((await w.request('owner', '', { query: `since=${revision}` })).status, 200);
+  assert.deepEqual(
+    await w.request('owner', '/messages', { method: 'POST', key: 'message-1', body: { conversation, text: 'Hello' } }),
+    { status: 403, body: { error: 'chat_unavailable' } },
+  );
+  assert.deepEqual(w.lookups, [w.ownerSlackUserId, w.ownerSlackUserId]);
+  assert.deepEqual(w.admitted, []);
 });
 
 test('while the state store reports a level below the one a web turn needs, every route answers that chat is not ready', async (t) => {

@@ -65,7 +65,42 @@ const PAGE_SIZE = 50;
 const MAX_TEXT_CHARS = 40_000;
 const MAX_PICKER_OPTIONS = 500;
 const NAME_TTL_MS = 60_000;
-const MAX_CACHED_NAMES = 2_000;
+/** How long a read reuses Slack's record of the viewer and of the Agent's Channels. An action asks Slack again. */
+const READ_FACTS_TTL_MS = 30_000;
+const MAX_REMEMBERED = 2_000;
+
+const remembered = new Map<string, { answer: Promise<unknown>; until: number }>();
+
+/**
+ * Slack's answer to `ask`, kept in this process for `ttlMs`, so the panel's
+ * poll does not ask Slack once a second. An answer that failed is not kept.
+ */
+function remember<T>(key: string, ttlMs: number, ask: () => Promise<T>): Promise<T> {
+  const now = Date.now();
+  const kept = remembered.get(key);
+  if (kept && kept.until > now) return kept.answer as Promise<T>;
+  if (remembered.size >= MAX_REMEMBERED) remembered.clear();
+  const answer = ask();
+  remembered.set(key, { answer, until: now + ttlMs });
+  answer.catch(() => {
+    if (remembered.get(key)?.answer === answer) remembered.delete(key);
+  });
+  return answer;
+}
+
+/** The placement facts, each answer kept as `remember` keeps it. */
+function rememberedFacts(facts: PrivateAgentPlacementFacts, scope: string): PrivateAgentPlacementFacts {
+  return new Proxy(facts, {
+    get(target, property) {
+      const value = Reflect.get(target, property, target) as unknown;
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]) => remember(
+        `${scope}:${String(property)}:${JSON.stringify(args)}`, READ_FACTS_TTL_MS,
+        async () => (value as (...asked: unknown[]) => unknown).apply(target, args),
+      );
+    },
+  });
+}
 
 interface Viewer {
   agent: CustomAgentConfig;
@@ -90,8 +125,13 @@ function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
-/** The chat policy: who is asking, and whether they may chat with this Agent now. */
-async function viewerOf(host: WebChatRouteHost, agentId: string): Promise<Viewer | Refusal> {
+/**
+ * The chat policy: who is asking, and whether they may chat with this Agent
+ * now. The stores are read on every request. `reading` (a read, or the
+ * Chat button's check) may reuse what Slack answered moments ago; an action
+ * asks Slack again, and what it admits is decided once more at admission.
+ */
+async function viewerOf(host: WebChatRouteHost, agentId: string, reading: boolean): Promise<Viewer | Refusal> {
   const { principal, stores } = host;
   if (!principal || principal.machine || principal.authenticatorKind === 'personal_token') return CHAT_UNAVAILABLE;
   if (await (host.level?.() ?? installationWebConversationLevel(host.env)) < WEB_TURN_NEEDS_LEVEL) return CHAT_NOT_READY;
@@ -116,8 +156,10 @@ async function viewerOf(host: WebChatRouteHost, agentId: string): Promise<Viewer
     ...person,
     identity: stores.identity,
     config: stores.config,
-    slackMember: (slackUserId) => transport.lookupMember(slackUserId),
-    placementFacts,
+    slackMember: (slackUserId) => reading
+      ? remember(`${workspaceId}:member:${slackUserId}`, READ_FACTS_TTL_MS, () => transport.lookupMember(slackUserId))
+      : transport.lookupMember(slackUserId),
+    placementFacts: reading ? rememberedFacts(placementFacts, `${workspaceId}:${agent.id}:placement`) : placementFacts,
   });
   if (access !== 'allowed') return access === 'denied' ? CHAT_UNAVAILABLE : TRY_AGAIN;
   return { agent, person, name: user.displayName ?? '', agentAvatarUrl: host.agentAvatar(agent), transport };
@@ -143,8 +185,6 @@ async function replaced(host: WebChatRouteHost, viewer: Viewer): Promise<Refusal
   return refused(live) ? live : { status: 409, error: 'conversation_replaced', conversation: live.handle };
 }
 
-const cachedNames = new Map<string, { name: string | undefined; until: number }>();
-
 /** Names as this viewer may see them, asked of Slack once a minute at most. */
 async function namesFor(chat: Chat, messages: readonly StoredSlackMessage[]): Promise<DisplayNameLookup> {
   const { transport, person } = chat;
@@ -159,23 +199,14 @@ async function namesFor(chat: Chat, messages: readonly StoredSlackMessage[]): Pr
     },
     group: async (id) => (await transport.lookupUserGroup(id))?.handle,
   };
-  const found = new Map<string, string | undefined>();
-  const now = Date.now();
   const mentioned = new Set(messages.flatMap((message) =>
     Object.entries(mentionedIds(message)).flatMap(([kind, ids]) => ids.map((id) => `${kind}:${id}`))));
+  const found = new Map<string, string | undefined>();
   await Promise.all([...mentioned].map(async (mention) => {
     const kind = mention.slice(0, mention.indexOf(':')) as keyof typeof lookups;
-    const id = mention.slice(kind.length + 1);
-    const key = `${person.workspaceId}:${kind === 'channel' ? person.slackUserId : ''}:${mention}`;
-    const cached = cachedNames.get(key);
-    if (cached && cached.until > now) {
-      found.set(mention, cached.name);
-      return;
-    }
-    const name = await lookups[kind](id).catch(() => undefined);
-    if (cachedNames.size >= MAX_CACHED_NAMES) cachedNames.clear();
-    cachedNames.set(key, { name, until: now + NAME_TTL_MS });
-    found.set(mention, name);
+    // A Channel's name depends on who asks; a person's and a group's do not.
+    const key = `${person.workspaceId}:name:${kind === 'channel' ? person.slackUserId : ''}:${mention}`;
+    found.set(mention, await remember(key, NAME_TTL_MS, () => lookups[kind](mention.slice(kind.length + 1))).catch(() => undefined));
   }));
   return {
     user: (id) => found.get(`user:${id}`),
@@ -518,10 +549,10 @@ async function once(
 export async function handleWebChatRoute(c: Context, host: WebChatRouteHost, route: WebChatRoute, agentId: string): Promise<Response> {
   c.header('Cache-Control', 'no-store');
   if (route === 'availability') {
-    const viewer = await viewerOf(host, agentId).catch(() => TRY_AGAIN);
+    const viewer = await viewerOf(host, agentId, true).catch(() => TRY_AGAIN);
     return c.json({ available: !refused(viewer) });
   }
-  const viewer = await viewerOf(host, agentId);
+  const viewer = await viewerOf(host, agentId, route === 'read');
   let answer: object | Refusal = viewer;
   if (!refused(viewer)) {
     if (route === 'read') {
