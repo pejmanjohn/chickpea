@@ -17,6 +17,7 @@ import type { NormalizedSlackTurn } from '../types.ts';
 import { agentSlackAppsHost } from './host.ts';
 import { agentAppBotCredentials, liveOwnBot } from './live.ts';
 import { createSlackWebClient } from '../web-client.ts';
+import { isWebConversationId } from '../web-conversation-id.ts';
 
 /** The bot that heard a turn at admission. */
 export interface SlackTurnHearing {
@@ -160,7 +161,10 @@ export async function admissionSpeaker(input: {
     const appDm = (live: ActiveAgentApp) => botMembership(live.botUserId, turn.channelId, () =>
       isAgentAppDm(input.env, { agentId: input.agentId, appId: live.app.appId, userId: turn.userId, channelId: turn.channelId }));
     if (hearing.agentApp) turn.dmBotUserId = hearing.botUserId;
-    else if (hearing.byHost && app && !turn.dmBotUserId && (await appDm(app)).member) turn.dmBotUserId = app.botUserId;
+    // A web conversation is no Agent app's Slack DM, and the person's Slack id must not open one.
+    else if (hearing.byHost && app && !turn.dmBotUserId && !isWebConversationId(turn.channelId) && (await appDm(app)).member) {
+      turn.dmBotUserId = app.botUserId;
+    }
     if (!turn.dmBotUserId) return speakerFor(presence, { kind: 'chickpea_dm' });
     if (presence?.kind !== 'agent_app' || (app && app.botUserId !== turn.dmBotUserId)) {
       return { kind: 'unavailable', reason: 'no_bot_can_post' };

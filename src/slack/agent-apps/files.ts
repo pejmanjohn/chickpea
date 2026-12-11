@@ -5,11 +5,12 @@ import {
   getConfigStore, getSettingsStore, getSlackCredentialResolutionDependencies, getWebChatStore, type PlatformEnv,
 } from '../../config/state-backend.ts';
 import { bindWebConversation } from '../web-conversation-binding.ts';
-import { createSlackAttachmentClient, readDirectSlackAttachment } from '../attachment-client.ts';
+import { AttachmentReadError, createSlackAttachmentClient, readDirectSlackAttachment } from '../attachment-client.ts';
 import type { GatewayAttachmentClient } from '../gateway/client.ts';
 import { resolveSlackInstallationExecutionContext } from '../installation-execution.ts';
 import { runSpeaker, type SlackRunSpeakerSource } from '../run-principal.ts';
 import type { SlackSpeaker } from '../speaker.ts';
+import { isWebConversationId } from '../web-conversation-id.ts';
 import { speakerOwnBot } from './place.ts';
 
 type RunPlan = Pick<RuntimePlanV2, 'agentId'> & { conversation: Pick<RuntimePlanV2['conversation'], 'workspaceId'> };
@@ -35,18 +36,21 @@ async function runOwnBot(
  * shared in an Agent app's own DM, or in a private Channel only that app's bot
  * is in, is visible to that bot alone, so a run whose admission chose it reads
  * with its token, and fails as its run does when that app can no longer
- * answer. Every other run reads through the installation, as before.
+ * answer. Every other run reads through the installation, as before. A web
+ * conversation holds no Slack file, so its run is answered `file_not_found`
+ * before any bot is chosen.
  */
 export function runAttachmentClient(
   env: PlatformEnv | undefined,
-  plan: RunPlan,
+  plan: RunPlan & { conversation: { channelId: string } },
   run: SlackRunSpeakerSource | undefined,
   options: { installation?: GatewayAttachmentClient; speakerOf?: (runKey: string) => Promise<SlackSpeaker | undefined> } = {},
 ): GatewayAttachmentClient {
-  const { agentId, conversation: { workspaceId } } = plan;
+  const { agentId, conversation: { workspaceId, channelId } } = plan;
   const { installation = createSlackAttachmentClient(env), speakerOf } = options;
   return {
     async readAttachment(fileId, maxBytes, signal, accept) {
+      if (isWebConversationId(channelId)) throw new AttachmentReadError('file_not_found');
       const bot = await runOwnBot(env, { workspaceId, agentId }, run, speakerOf);
       if (!bot) return installation.readAttachment(fileId, maxBytes, signal, accept);
       return readDirectSlackAttachment({
