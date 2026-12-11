@@ -19,6 +19,7 @@ import type { SlackFormKeyOutcome } from '../management/slack-key-save.ts';
 import { setupWakeAgent, type SavedKeyCheck } from '../management/setup-wake.ts';
 import type { ManagementSetupRecord } from '../management/types.ts';
 import type { SlackStateStore } from './claim-store.ts';
+import { carriedWebDestination } from './conversation-kind.ts';
 import { conversationThreadTs, slackConversationKind } from './thread-key.ts';
 import type { NormalizedSlackTurn } from './types.ts';
 import type { GatewayDeploymentClient } from './gateway/client.ts';
@@ -480,6 +481,7 @@ async function wakeOnUnsavedKey(
       agentId: agent.agentId,
       slackUserId,
       ...(setup.origin.conversationKind ? { conversationKind: setup.origin.conversationKind } : {}),
+      ...carriedWebDestination(setup.origin),
       note: finding.kind === 'pending'
         ? (await import('../management/pending-key-note.ts')).pendingKeyWakeNote({
           person: person?.displayName ?? 'The person', connector: row.label, host, reason: finding.reason, door: 'form',
@@ -494,7 +496,7 @@ async function wakeOnUnsavedKey(
 
 interface KeyCardDelivery {
   turn: Pick<NormalizedSlackTurn, 'workspaceId' | 'channelId' | 'threadTs' | 'messageTs' | 'userId' |
-    'actorMembershipId' | 'source' | 'channelType' | 'sessionThreadTs'>;
+    'actorMembershipId' | 'source' | 'channelType' | 'sessionThreadTs' | 'webDestination'>;
   assignment: { agent: { id: string; name: string }; runtimeContract?: ResolvedAssignment['runtimeContract'] };
   turnJobId: string;
   state: SlackStateStore;
@@ -561,6 +563,7 @@ async function postKeyCard(input: Omit<KeyCardDelivery, 'state' | 'management'> 
       threadTs: turn.threadTs,
       conversationThreadTs: conversationThreadTs(turn, assignment.runtimeContract),
       conversationKind: slackConversationKind(turn) === 'im' ? 'im' : 'channel',
+      ...carriedWebDestination(turn),
       agentId,
       turnJobId: input.turnJobId,
       requesterUserId: turn.userId,

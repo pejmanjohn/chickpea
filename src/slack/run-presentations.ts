@@ -13,6 +13,7 @@ import { hasCredentialLikeContent } from '../security/content-validation.ts';
 import { SlackArtifactReceiptSchema } from './artifact-receipts.ts';
 import type { SlackReplyClosing } from './reply-continuations.ts';
 import * as v from 'valibot';
+import { readWebDestination, type WebAddressed } from './conversation-kind.ts';
 
 export const SLACK_PRESENTATION_RETENTION_MS = 30 * 24 * 60 * 60 * 1_000;
 export const SLACK_PRESENTATION_FINALIZED_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
@@ -345,7 +346,7 @@ interface SlackPresentationRepairSchedule {
   nextRetryAt: number;
 }
 
-export interface SlackPresentationRoot {
+export interface SlackPresentationRoot extends WebAddressed {
   workspaceId: string;
   channelId: string;
   threadTs: string;
@@ -3284,6 +3285,7 @@ function validateCreateInput(input: SlackRunPresentationCreateInput): void {
   validateId(input.root.channelId, 'Channel id');
   validateSlackTimestamp(input.root.threadTs, 'Slack root timestamp');
   validateId(input.root.requesterUserId, 'Requester user id');
+  validateRootDestination(input.root);
   if (input.schemaVersion === 3) {
     validateOwner(input.owner);
     validatePositiveInteger(input.sessionGeneration, 'Session generation');
@@ -3371,6 +3373,7 @@ function decodePresentation(row: PresentationRow): SlackRunPresentation {
   ) {
     throw stateError('invalid_input', 'Stored presentation columns do not match payload.');
   }
+  validateRootDestination(presentation.root);
   if (presentation.stream.priorStreamMessageTs !== undefined) {
     validateSlackTimestamp(presentation.stream.priorStreamMessageTs, 'Retired Slack stream coordinate');
   }
@@ -3846,6 +3849,14 @@ function requireState(
   }
   if (presentation.stream.state !== expected) {
     throw stateError('invalid_transition', `Presentation is not ${expected}.`);
+  }
+}
+
+function validateRootDestination(root: SlackPresentationRoot): void {
+  try {
+    readWebDestination(root.channelId, root.webDestination);
+  } catch {
+    throw stateError('invalid_input', 'Presentation root does not match its conversation kind.');
   }
 }
 

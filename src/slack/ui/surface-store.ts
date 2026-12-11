@@ -14,6 +14,7 @@ import {
   type UiSurfaceSpec,
   type UiSurfaceStatus,
 } from './surface.ts';
+import { ConversationKindMismatchError, readWebDestination } from '../conversation-kind.ts';
 
 /** Settled surfaces stay readable this long so a late click can explain itself. */
 const RETAIN_SETTLED_MS = 30 * 24 * 60 * 60_000;
@@ -166,7 +167,7 @@ export class UiSurfaceStoreLogic {
       record.channelId,
       record.threadTs,
       record.conversationThreadTs,
-      record.conversationKind,
+      record.webDestination ? JSON.stringify(record.webDestination) : record.conversationKind,
       record.agentId,
       record.turnJobId,
       record.requesterUserId,
@@ -583,6 +584,9 @@ function validateRecord(record: UiSurfaceRecord): void {
   if (record.namespace !== 'ui' && record.namespace !== 'host') {
     throw new Error('UI surface namespace is invalid.');
   }
+  if (readWebDestination(record.channelId, record.webDestination) && record.conversationKind !== 'im') {
+    throw new ConversationKindMismatchError();
+  }
   if (!STATUSES.has(record.status)) throw new Error('UI surface status is invalid.');
   if (new TextEncoder().encode(JSON.stringify(record.spec)).byteLength > UI_SURFACE_MAX_SPEC_BYTES) {
     throw new Error('UI surface spec exceeds 16 KiB.');
@@ -594,6 +598,11 @@ function decode(row: UiSurfaceRow): UiSurfaceRecord | undefined {
     if (!STATUSES.has(row.status as UiSurfaceStatus)) return undefined;
     if (row.namespace !== 'ui' && row.namespace !== 'host') return undefined;
     const spec = JSON.parse(row.spec_json) as UiSurfaceSpec;
+    // A web conversation's row keeps its destination where a Slack row keeps `im` or `channel`.
+    const webDestination = readWebDestination(
+      row.channel_id,
+      row.conversation_kind.startsWith('{') ? JSON.parse(row.conversation_kind) : undefined,
+    );
     const record: UiSurfaceRecord = {
       id: row.id,
       namespace: row.namespace,
@@ -601,7 +610,8 @@ function decode(row: UiSurfaceRow): UiSurfaceRecord | undefined {
       channelId: row.channel_id,
       threadTs: row.thread_ts,
       conversationThreadTs: row.conversation_thread_ts,
-      conversationKind: row.conversation_kind === 'im' ? 'im' : 'channel',
+      conversationKind: webDestination || row.conversation_kind === 'im' ? 'im' : 'channel',
+      ...(webDestination ? { webDestination } : {}),
       agentId: row.agent_id,
       turnJobId: row.turn_job_id,
       requesterUserId: row.requester_user_id,

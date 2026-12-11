@@ -39,6 +39,7 @@ import type {
 import type { GroupDmEligibility } from '../slack/agent-access.ts';
 import type { SlackCommandAddress } from '../slack/command-address.ts';
 import type { ApiConnectionCheck, CheckedMcpConnection, ConnectionAuthShape } from '../connections/connection-check.ts';
+import type { WebConversationDestination } from '../slack/conversation-kind.ts';
 import type { RequesterTextSource } from '../slack/requester-text-source.ts';
 
 export type { ConnectionAuthShape };
@@ -66,6 +67,8 @@ export type ManagementOrigin =
       approvedProposalId?: string;
       /** Trusted normalized Slack surface. Missing legacy origins receive no implicit Channel grant. */
       conversationKind?: 'channel' | 'im' | 'mpim';
+      /** Set by the host for a request made in a web conversation, which has a DM's shape. */
+      webDestination?: WebConversationDestination;
       /** Trusted Agent selected by Slack routing, never by model text. */
       agentId?: string;
       /** Web content entered this conversation, so text the model writes may be that content's. */
@@ -914,6 +917,8 @@ export type ManagementReceiptDestination =
       workspaceId: string;
       channelId: string;
       threadTs: string;
+      /** The web conversation the thread is in, when it is one's. */
+      webDestination?: WebConversationDestination;
       /** Wake this Agent in the thread instead of posting the receipt, when it can run. */
       wake?: ManagementSetupWake;
     }
@@ -932,6 +937,8 @@ export type ManagementReceiptDestination =
       workspaceId: string;
       channelId: string;
       messageTs: string;
+      /** The web conversation the message is in, when it is one's. */
+      webDestination?: WebConversationDestination;
     };
 
 type ManagementReceiptOutboxStatus =
@@ -946,6 +953,8 @@ export interface ManagementSetupWake {
   /** The Slack member who finished the setup: the wake runs as them. */
   slackUserId: string;
   conversationKind?: 'channel' | 'im' | 'mpim';
+  /** The web conversation the setup was asked for in: the wake's turn runs there. */
+  webDestination?: WebConversationDestination;
   /** Chickpea's note that starts the turn. Never a key, a token or an ID. */
   note: string;
 }

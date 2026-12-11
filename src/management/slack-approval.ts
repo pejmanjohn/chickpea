@@ -45,6 +45,7 @@ import {
   managementApprovalScopeKey,
   managementResultFullyApplied,
 } from './contracts.ts';
+import { carriedWebDestination } from '../slack/conversation-kind.ts';
 
 export interface SlackManagementApprovalDependencies {
   identity: Pick<IdentityStore, 'resolveSlackIdentity'>;
@@ -519,6 +520,7 @@ async function formatHostSlackManagementReceipt(input: {
           workspaceId: input.turn.workspaceId,
           channelId: input.turn.channelId,
           threadTs: input.turn.threadTs,
+          ...carriedWebDestination(input.turn),
         },
         receipt,
         status: 'pending',
@@ -623,6 +625,7 @@ async function approvalContinuation(input: {
         agentId,
         slackUserId: turn.userId,
         conversationKind: slackConversationKind(turn),
+        ...carriedWebDestination(turn),
         note: approvalWakeNote({ person: person ?? 'The person', steps }),
       },
       notice: pasted.size > 0 ? TEST_PASTED_KEY : CARRY_ON,

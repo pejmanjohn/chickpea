@@ -257,6 +257,7 @@ import {
   renderSetupDeparturePage,
   renderSetupPanelPage,
 } from './connector-landing-page.ts';
+import { carriedWebDestination } from '../slack/conversation-kind.ts';
 
 const CAPABILITY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const SETUP_ID_PATTERN = /^setup_[A-Za-z0-9_-]{1,128}$/;
@@ -3062,6 +3063,7 @@ async function setupWakeFor(
     agentId: agent.agentId,
     slackUserId: person.slackUserId,
     ...(setup.origin.conversationKind ? { conversationKind: setup.origin.conversationKind } : {}),
+    ...carriedWebDestination(setup.origin),
     note: setupWakeNote({
       person: person.displayName ?? 'The person',
       connector: result.connector ?? setup.target.targetLabel,
@@ -4777,6 +4779,7 @@ async function wakeOnPendingKey(
       agentId: agent.agentId,
       slackUserId: person.slackUserId,
       ...(setup.origin.conversationKind ? { conversationKind: setup.origin.conversationKind } : {}),
+      ...carriedWebDestination(setup.origin),
       note: pendingKeyWakeNote({ person: person.displayName ?? 'The person', connector, host: error.host, reason: error.reason, door: 'link' }),
     },
     notice: `${error.host} didn't accept the key for ${connector}. Chickpea saved it, but it isn't in use until it works.`,

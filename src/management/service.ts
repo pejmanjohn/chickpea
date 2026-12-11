@@ -383,6 +383,7 @@ import {
   isRoutineOperation,
 } from './types.ts';
 import { ADMIN_PATH, adminSettingsLinks, adminTeamLinks } from './admin-links.ts';
+import { carriedWebDestination } from '../slack/conversation-kind.ts';
 
 const MANAGEMENT_CHANGE_SET_APPLY_LEASE_MS = 30_000;
 /** try_connection's limit outside Slack, per member. */
@@ -2170,6 +2171,7 @@ export class WorkspaceManagementService {
         workspaceId: actor.origin.workspaceId,
         channelId: actor.origin.channelId,
         threadTs: actor.origin.threadTs,
+        ...carriedWebDestination(actor.origin),
       },
       receipt,
       status: 'pending',
@@ -10743,6 +10745,7 @@ async function queueAppliedPrivateDmRoutineAcknowledgement(
         workspaceId: origin.workspaceId,
         channelId: origin.channelId,
         messageTs: origin.messageTs,
+        ...carriedWebDestination(origin),
       },
       receipt: { kind: 'routine_saved_reaction', emojiName: 'white_check_mark' },
       status: 'pending',

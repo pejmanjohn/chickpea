@@ -298,6 +298,7 @@ import {
   releaseSteeringMessage,
   refuseSlackStop,
 } from './slack-steering.ts';
+import { carriedWebDestination } from '../slack/conversation-kind.ts';
 
 export const MAX_SLACK_INGRESS_BYTES = 1_048_576;
 
@@ -1888,6 +1889,7 @@ export async function admitSetupWake(
     source: 'agent_mention',
     contextMode: request.contextMode ?? 'thread',
     ...(wake.conversationKind ? { channelType: wake.conversationKind } : {}),
+    ...carriedWebDestination(wake),
     setupWake: {
       setupOperationId: request.setupOperationId,
       notice: request.notice,
@@ -2669,7 +2671,7 @@ async function admitUiAnswer(
     event: {
       type: 'message',
       channel: surface.channelId,
-      channel_type: surface.conversationKind === 'im' ? 'im' : 'channel',
+      channel_type: surface.conversationKind,
       user: input.userId,
       text: uiResponseTurnText(surface, answer, input.userId),
       ts: input.messageTs,

@@ -1,3 +1,4 @@
+import type { WebConversationDestination } from './conversation-kind.ts';
 import type { SlackInteractionIntent } from './interaction-intent.ts';
 import type { SlackSpeaker } from './speaker.ts';
 
@@ -209,6 +210,12 @@ export interface NormalizedSlackTurn {
    * that names none. Read it through slackConversationKind.
    */
   channelType?: string;
+  /**
+   * Set only by the host for a turn in a web conversation, whose channel id
+   * is a web one. Such a turn has a DM's Slack shape; this names where its
+   * work is delivered. Read its kind through conversationKind.
+   */
+  webDestination?: WebConversationDestination;
   /**
    * Set at admission only from the conversation's Slack facts: whether it is
    * shared beyond this workspace (Slack Connect or across an organization),

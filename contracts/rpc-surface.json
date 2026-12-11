@@ -8582,7 +8582,8 @@
                   "union": [
                     "\"channel\"",
                     "\"im\"",
-                    "\"mpim\""
+                    "\"mpim\"",
+                    "\"web\""
                   ]
                 },
                 "eventId": "string",
@@ -8601,6 +8602,8 @@
                 "threadImages?": "string",
                 "threadTs": "string",
                 "turnJobId": "string",
+                "webConversationId?": "string",
+                "webGeneration?": "string",
                 "workspaceChangeTools?": "\"mounted\"",
                 "workspaceId": "string"
               }
@@ -13002,6 +13005,7 @@
             "channelId": "string",
             "kind": "\"reaction\"",
             "messageTs": "string",
+            "webDestination?": "#WebConversationDestination",
             "workspaceId": "string"
           }
         },
@@ -13011,6 +13015,7 @@
             "kind": "\"thread\"",
             "threadTs": "string",
             "wake?": "#ManagementSetupWake",
+            "webDestination?": "#WebConversationDestination",
             "workspaceId": "string"
           }
         },
@@ -13743,7 +13748,8 @@
           ]
         },
         "note": "string",
-        "slackUserId": "string"
+        "slackUserId": "string",
+        "webDestination?": "#WebConversationDestination"
       }
     },
     "ManagementUndoRecord": {
@@ -14363,6 +14369,7 @@
         "threadTs": "string",
         "uiResponse?": "#SlackUiResponse",
         "userId": "string",
+        "webDestination?": "#WebConversationDestination",
         "workspaceId": "string"
       }
     },
@@ -19389,6 +19396,7 @@
         "guest?": "true",
         "surface": "#RuntimePlanSurface",
         "threadTs": "string",
+        "webDestination?": "#WebConversationDestination",
         "workspaceId": "string"
       }
     },
@@ -21911,6 +21919,7 @@
         "channelId": "string",
         "requesterUserId": "string",
         "threadTs": "string",
+        "webDestination?": "#WebConversationDestination",
         "workspaceId": "string"
       }
     },
@@ -23553,6 +23562,7 @@
             "messageTs?": "string",
             "publicDocRead?": "true",
             "threadTs": "string",
+            "webDestination?": "#WebConversationDestination",
             "workspaceId": "string"
           }
         },
@@ -25048,6 +25058,7 @@
         "threadTs": "string",
         "turnJobId": "string",
         "updatedAt": "number",
+        "webDestination?": "#WebConversationDestination",
         "workspaceId": "string"
       }
     },
@@ -26475,6 +26486,13 @@
         "pendingCreate?": "#PendingUserGroupCreate",
         "requestedHandle": "string",
         "userGroupId?": "string"
+      }
+    },
+    "WebConversationDestination": {
+      "object": {
+        "conversationId": "string",
+        "generation": "number",
+        "kind": "\"web\""
       }
     },
     "WebsiteLoginGrant": {

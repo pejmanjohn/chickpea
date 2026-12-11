@@ -1,3 +1,4 @@
+import type { ConversationKind, SlackConversationKind } from './conversation-kind.ts';
 import type { NormalizedSlackTurn } from './types.ts';
 import type { AssignmentSurface } from '../config/resolver.ts';
 import type { ResolvedAssignment } from '../config/types.ts';
@@ -30,7 +31,7 @@ export function slackConversationKey(conversation: {
   return `${conversation.workspaceId}:${conversation.channelId}:${conversation.threadTs}`;
 }
 
-export type SlackConversationKind = 'channel' | 'im' | 'mpim';
+export type { SlackConversationKind };
 
 /**
  * Trusted Slack conversation shape. Direct-message events can omit
@@ -42,6 +43,13 @@ export function slackConversationKind(
   if (turn.channelType === 'mpim') return 'mpim';
   if (turn.source === 'dm_message' || turn.channelType === 'im') return 'im';
   return 'channel';
+}
+
+/** The turn's typed kind: `web` in a web conversation, otherwise its Slack kind. */
+export function conversationKind(
+  turn: Pick<NormalizedSlackTurn, 'source' | 'channelType' | 'webDestination'>,
+): ConversationKind {
+  return turn.webDestination ? 'web' : slackConversationKind(turn);
 }
 
 /** A group DM's access is a DM's, private use (resolveTurnAgentAccess), never a Channel grant. */

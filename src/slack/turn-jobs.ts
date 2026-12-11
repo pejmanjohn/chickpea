@@ -62,6 +62,12 @@ import type { UsagePersistenceEvent } from '../usage/runtime-recorder.ts';
 import type { SlackInteractionIntent } from './interaction-intent.ts';
 import type { SlackRunSpeaker } from './installation-execution.ts';
 import type { SlackSpeaker } from './speaker.ts';
+import {
+  readWebDestinationAttributes,
+  sameWebDestination,
+  type SlackConversationKind,
+  webDestinationAttributes,
+} from './conversation-kind.ts';
 import { conversationThreadTs, slackAgentThreadKey, slackConversationKind } from './thread-key.ts';
 import { runtimePlanGuestSandboxKey } from '../sandbox/thread-key.ts';
 import {
@@ -2252,6 +2258,7 @@ export class TurnJobStoreLogic {
       if (
         turn.workspaceId !== decision.runtimePlan.conversation.workspaceId ||
         turn.channelId !== decision.runtimePlan.conversation.channelId ||
+        !sameWebDestination(turn.webDestination, decision.runtimePlan.conversation.webDestination) ||
         !signalThreadMatchesTurn
       ) {
         throw new Error('Slack signal coordinates do not match RuntimePlanV2.');
@@ -2285,7 +2292,9 @@ export class TurnJobStoreLogic {
             workspaceId: turn.workspaceId,
             channelId: turn.channelId,
             threadTs: signalThreadTs,
-            conversationKind: slackConversationKind(turn),
+            ...(turn.webDestination
+              ? webDestinationAttributes(turn.webDestination)
+              : { conversationKind: slackConversationKind(turn) }),
             slackUserId: turn.userId,
             eventId: turn.eventId,
             messageTs: turn.messageTs,
@@ -3567,7 +3576,7 @@ function parseSlackSignalMessage(
   }
   const attributes = exactObject(message.attributes, 'Flue Slack signal attributes', [
     'workspaceId', 'channelId', 'threadTs', 'slackUserId', 'eventId', 'messageTs', 'turnJobId',
-    'conversationKind',
+    'conversationKind', 'webConversationId', 'webGeneration',
     'requesterText',
     'requesterTextSource',
     'requesterTimezone',
@@ -3578,13 +3587,17 @@ function parseSlackSignalMessage(
     'admittedListIds',
     'workspaceChangeTools',
   ]);
+  const channelId = validateBoundedString(attributes.channelId, 'Slack channel id', 128);
+  const webDestination = readWebDestinationAttributes(channelId, attributes);
   const parsed = {
     workspaceId: validateBoundedString(attributes.workspaceId, 'Slack workspace id', 128),
-    channelId: validateBoundedString(attributes.channelId, 'Slack channel id', 128),
+    channelId,
     threadTs: validateBoundedString(attributes.threadTs, 'Slack thread timestamp', 80),
-    ...(attributes.conversationKind === undefined
-      ? {}
-      : { conversationKind: validateConversationKind(attributes.conversationKind) }),
+    ...(webDestination
+      ? webDestinationAttributes(webDestination)
+      : attributes.conversationKind === undefined
+        ? {}
+        : { conversationKind: validateConversationKind(attributes.conversationKind) }),
     slackUserId: validateBoundedString(attributes.slackUserId, 'Slack user id', 128),
     eventId: validateBoundedString(attributes.eventId, 'Slack event id', 256),
     messageTs: validateBoundedString(attributes.messageTs, 'Slack message timestamp', 80),
@@ -3639,7 +3652,8 @@ function parseSlackSignalMessage(
   if (initialData && (
     parsed.workspaceId !== initialData.conversation.workspaceId ||
     parsed.channelId !== initialData.conversation.channelId ||
-    parsed.threadTs !== initialData.conversation.threadTs
+    parsed.threadTs !== initialData.conversation.threadTs ||
+    !sameWebDestination(webDestination, initialData.conversation.webDestination)
   )) {
     throw new Error('Flue Slack signal does not match its RuntimePlanV2.');
   }
@@ -3663,7 +3677,8 @@ function validateWorkspaceChangeTools(value: unknown): 'mounted' {
   throw new Error('Flue Slack change-tools signal is invalid.');
 }
 
-function validateConversationKind(value: unknown): 'channel' | 'im' | 'mpim' {
+/** A Slack kind: a `web` kind is read with its destination (readWebDestinationAttributes). */
+function validateConversationKind(value: unknown): SlackConversationKind {
   if (value === 'channel' || value === 'im' || value === 'mpim') return value;
   throw new Error('Slack conversation kind is invalid.');
 }

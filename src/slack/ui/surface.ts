@@ -9,6 +9,7 @@ import type {
   PresentDetailsSpec,
   RequestFormSpec,
 } from './presentation-tools.ts';
+import type { WebConversationDestination } from '../conversation-kind.ts';
 
 /**
  * A durable interactive surface: one host-owned Slack message whose controls
@@ -172,6 +173,8 @@ export interface UiSurfaceRecord {
   /** The Agent conversation thread (legacy contracts use a session key). */
   conversationThreadTs: string;
   conversationKind: 'channel' | 'im';
+  /** Set for a surface posted in a web conversation, which has a DM's shape; its answer's turn carries it on. */
+  webDestination?: WebConversationDestination;
   agentId: string;
   turnJobId: string;
   requesterUserId: string;

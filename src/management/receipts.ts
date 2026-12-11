@@ -47,6 +47,7 @@ import type {
 } from './types.ts';
 import { emitManagementMetric } from './telemetry.ts';
 import { managementResultFullyApplied } from './contracts.ts';
+import { carriedWebDestination } from '../slack/conversation-kind.ts';
 
 /** The most Agents Chickpea's introduction lists by name. */
 export const CHICKPEA_INTRODUCTION_MAX_AGENTS = 5;
@@ -873,6 +874,7 @@ function receiptDestination(
       workspaceId: setup.origin.workspaceId,
       channelId: setup.origin.channelId,
       threadTs: setup.origin.threadTs,
+      ...carriedWebDestination(setup.origin),
       ...(wake ? { wake } : {}),
     };
   }

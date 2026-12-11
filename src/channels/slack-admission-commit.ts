@@ -3,6 +3,7 @@ import { isCloudflareTarget } from '../config/runtime-target.ts';
 import type { AssignmentSurface } from '../config/resolver.ts';
 import { type TurnJob, tagStateStub } from '../config/state-rpc.ts';
 import type { ResolvedAssignment } from '../config/types.ts';
+import { carriedWebDestination } from '../slack/conversation-kind.ts';
 import { classifySlackInteraction } from '../slack/interaction-intent.ts';
 import { type SlackAdmissionTruth, prepareSlackShadowAdmission } from '../slack/work-admission.ts';
 import { createSlackWebClient, sanitizeError } from '../slack/run-turn.ts';
@@ -218,6 +219,7 @@ export async function commitTurnAdmission(input: {
               channelId: turn.channelId,
               threadTs: turn.threadTs,
               requesterUserId: turn.userId,
+              ...carriedWebDestination(turn),
             },
             owner,
             sessionGeneration,

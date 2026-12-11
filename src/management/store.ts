@@ -47,6 +47,7 @@ import {
   type StoredManagementOrigin,
   isRoutineOperation,
 } from './types.ts';
+import { readWebDestination } from '../slack/conversation-kind.ts';
 
 function actingAgentIdFromOriginKey(originKey: string): string | undefined {
   const marker = ':agent:';
@@ -2325,11 +2326,21 @@ function assertPrivateChannelSetupSettlement(
   }
 }
 
+/** A stored destination whose conversation kind and channel id disagree is refused. */
+function outboxDestination(
+  destination: ManagementReceiptOutboxRecord['destination'],
+): ManagementReceiptOutboxRecord['destination'] {
+  if (destination.kind === 'thread' || destination.kind === 'reaction') {
+    readWebDestination(destination.channelId, destination.webDestination);
+  }
+  return destination;
+}
+
 function outboxFromRow(row: ManagementOutboxRow): ManagementReceiptOutboxRecord {
   return {
     outboxId: row.outbox_id,
     operationId: row.operation_id,
-    destination: JSON.parse(row.destination_json) as ManagementReceiptOutboxRecord['destination'],
+    destination: outboxDestination(JSON.parse(row.destination_json) as ManagementReceiptOutboxRecord['destination']),
     receipt: JSON.parse(row.receipt_json) as ManagementReceiptOutboxRecord['receipt'],
     status: row.status,
     attempts: Number(row.attempts),

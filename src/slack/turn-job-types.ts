@@ -7,6 +7,7 @@ import type { WorkTraceCorrelation } from '../work/trace-correlation.ts';
 import type { SlackTablePresentation } from './table-presentation.ts';
 import type { SlackArtifactReceipt } from './artifact-receipts.ts';
 import type { SlackAgentCreationTerminalIntent } from './agent-creation-terminal.ts';
+import type { ConversationKind } from './conversation-kind.ts';
 import type { NormalizedSlackTurn } from './types.ts';
 import type { CodingWorkerUsageRecord } from './coding-worker-run.ts';
 import type { FoldedMessage } from './follow-ups.ts';
@@ -46,7 +47,10 @@ interface FlueDispatchEnvelopeV2 extends FlueDispatchEnvelopeBase {
       workspaceId: string;
       channelId: string;
       threadTs: string;
-      conversationKind?: 'channel' | 'im' | 'mpim';
+      conversationKind?: ConversationKind;
+      /** Present exactly when conversationKind is `web`: the destination's id and its generation, in decimal. */
+      webConversationId?: string;
+      webGeneration?: string;
       slackUserId: string;
       eventId: string;
       messageTs: string;

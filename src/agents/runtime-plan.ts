@@ -32,6 +32,11 @@ import {
 } from '../connections/request-tool.ts';
 import { WORKSPACE_TOOL_NAMES } from '../sandbox/workspace-tools.ts';
 import { ownerBoundSandboxKey, runtimePlanGuestSandboxKey } from '../sandbox/thread-key.ts';
+import {
+  carriedWebDestination,
+  readWebDestination,
+  type WebConversationDestination,
+} from '../slack/conversation-kind.ts';
 import { conversationThreadTs, slackAgentContinuityKey, slackConversationKey, slackTurnSurface } from '../slack/thread-key.ts';
 import { FRONT_DESK_MAX_AGENTS } from '../slack/front-desk.ts';
 import type { NormalizedSlackTurn } from '../slack/types.ts';
@@ -104,6 +109,12 @@ export interface RuntimePlanConversationV2 {
    * Sandbox is its own (runtimePlanGuestSandboxKey).
    */
   guest?: true;
+  /**
+   * Present only on a web conversation's plan, so every Slack conversation's
+   * plan keeps the shape an earlier release reads; an earlier reader refuses
+   * a plan that has it.
+   */
+  webDestination?: WebConversationDestination;
 }
 
 export interface RuntimePlanSkillV2 {
@@ -510,6 +521,7 @@ export function compileRuntimePlanV2(input: CompileRuntimePlanV2Input): RuntimeP
       surface: surfaceForTurn(turn),
       continuityKey: slackTurnContinuityKey(turn, input.assignment),
       ...(input.assignment.threadGuest ? { guest: true as const } : {}),
+      ...carriedWebDestination(turn),
     },
     ...(artifactThread ? { artifactThreadTs: artifactThread } : {}),
   });
@@ -1144,7 +1156,8 @@ export function parseRuntimePlanV2(
     'surface',
     'continuityKey',
     'guest',
-  ], ['guest']);
+    'webDestination',
+  ], ['guest', 'webDestination']);
   if (conversationRecord.guest !== undefined && conversationRecord.guest !== true) {
     throw new Error('Runtime plan conversation.guest must be true when present.');
   }
@@ -1163,13 +1176,16 @@ export function parseRuntimePlanV2(
   const surface: RuntimePlanSurface = persistedSurface === 'app_home'
     ? 'direct_message'
     : persistedSurface;
+  const conversationChannelId = slackIdentity(conversationRecord.channelId, 'conversation.channelId');
+  const webDestination = readWebDestination(conversationChannelId, conversationRecord.webDestination);
   const conversation: RuntimePlanConversationV2 = {
     workspaceId: slackIdentity(conversationRecord.workspaceId, 'conversation.workspaceId'),
-    channelId: slackIdentity(conversationRecord.channelId, 'conversation.channelId'),
+    channelId: conversationChannelId,
     threadTs: conversationThread(conversationRecord.threadTs, test),
     surface,
     continuityKey: opaqueAgentId(conversationRecord.continuityKey, 'conversation.continuityKey'),
     ...(conversationRecord.guest === true ? { guest: true as const } : {}),
+    ...(webDestination ? { webDestination } : {}),
   };
   const model = boundedString(record.model, 'model', 3, 240);
   const runtimeModel = record.runtimeModel === undefined

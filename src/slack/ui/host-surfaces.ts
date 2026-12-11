@@ -7,6 +7,7 @@ import type { IdentityStore } from '../../identity/types.ts';
 import { resolveHostSlackManagementProposal } from '../../management/slack-approval.ts';
 import type { ManagementStore } from '../../management/store.ts';
 import type { SlackStateStore } from '../claim-store.ts';
+import { carriedWebDestination } from '../conversation-kind.ts';
 import { conversationThreadTs, slackConversationKind } from '../thread-key.ts';
 import { slackTimestampUnits } from '../thread-context.ts';
 import type { NormalizedSlackTurn } from '../types.ts';
@@ -182,6 +183,7 @@ export async function deliverHostApprovalSurfaces(input: HostApprovalTurn & {
         threadTs: turn.threadTs,
         conversationThreadTs: threadTs,
         conversationKind: kind === 'im' ? 'im' : 'channel',
+        ...carriedWebDestination(turn),
         agentId: assignment.agent.id,
         turnJobId: input.turnJobId,
         requesterUserId: turn.userId,
@@ -395,7 +397,7 @@ export async function abandonTurnSurfaces(state: SlackStateStore, turnJobId: str
  */
 export async function prepareDisplaySurfaces(input: {
   state: SlackStateStore;
-  turn: Pick<NormalizedSlackTurn, 'workspaceId' | 'channelId' | 'threadTs' | 'userId' | 'source' | 'channelType'>;
+  turn: Pick<NormalizedSlackTurn, 'workspaceId' | 'channelId' | 'threadTs' | 'userId' | 'source' | 'channelType' | 'webDestination'>;
   agentId: string;
   turnJobId: string;
   /** This attempt's components; undefined when replaying a settled answer. */
@@ -420,6 +422,7 @@ export async function prepareDisplaySurfaces(input: {
           threadTs: input.turn.threadTs,
           conversationThreadTs: input.turn.threadTs,
           conversationKind: slackConversationKind(input.turn) === 'im' ? 'im' : 'channel',
+          ...carriedWebDestination(input.turn),
           agentId: input.agentId,
           turnJobId: input.turnJobId,
           requesterUserId: input.turn.userId,

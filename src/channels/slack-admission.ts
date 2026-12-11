@@ -4,6 +4,7 @@ import { resolveEffectiveSlackConfig } from '../config/effective-config.ts';
 import { resolveModelCredentialAttribution } from '../config/model-credential-refs.ts';
 import { liveChannelConfigurationEnabled } from '../config/live-channel-config.ts';
 import { getOrCreateSnapshot } from '../config/snapshot-store.ts';
+import { webDestinationMatchesChannel } from '../slack/conversation-kind.ts';
 import { frontDeskTakeoverKey } from '../slack/front-desk.ts';
 import {
   classifySlackInteraction,
@@ -77,6 +78,11 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
       choice: ui.choice,
       ...(ui.values?.length ? { values: ui.values } : {}),
     };
+    if (ui.surface.webDestination) turn.webDestination = ui.surface.webDestination;
+  }
+  if (!webDestinationMatchesChannel(turn.channelId, turn.webDestination)) {
+    console.warn('[chickpea] turn not admitted: its conversation kind does not match its channel id');
+    return NOT_ADMITTED;
   }
   const state = stores.slackState;
   const liveChannelConfig = liveChannelConfigurationEnabled(platformEnv);
