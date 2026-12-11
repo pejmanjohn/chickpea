@@ -237,21 +237,20 @@ async function pickersFor(host: WebChatRouteHost, chat: Chat, blocks: readonly u
   const users = async () => {
     const members = (await host.stores.identity.listMemberships()).filter(({ status }) => status === 'active');
     const people = await Promise.all(members.map(({ userId }) => host.stores.identity.getUser(userId)));
-    return people.flatMap((user) => user?.slackTeamId === chat.person.workspaceId
+    return people.flatMap((user) => user?.slackTeamId === workspaceId
       ? [{ id: user.slackUserId, label: user.displayName ?? '' }]
       : []);
   };
-  const channels = async () => {
-    const [listed, mine] = await Promise.all([
-      chat.transport.listChannels(), chat.transport.listMemberChannels(chat.person.slackUserId),
-    ]);
+  const { workspaceId, slackUserId } = chat.person;
+  const channels = () => remember(`${workspaceId}:channels:${slackUserId}`, READ_FACTS_TTL_MS, async () => {
+    const [listed, mine] = await Promise.all([chat.transport.listChannels(), chat.transport.listMemberChannels(slackUserId)]);
     return listed.channels.flatMap((channel) => !channel.archived && channel.name && (!channel.private || mine.has(channel.id))
       ? [{ id: channel.id, label: channel.name }]
       : []);
-  };
+  });
   return {
     user: drawn.includes('users_select"') ? ordered(await users().catch(() => [])) : [],
-    channel: drawn.includes('conversations_select"') ? ordered(await channels().catch(() => [])) : [],
+    channel: drawn.includes('conversations_select"') ? ordered([...await channels().catch(() => [])]) : [],
   };
 }
 
@@ -311,9 +310,10 @@ async function shown(host: WebChatRouteHost, chat: Chat, message: WebChatMessage
   };
 }
 
+/** The working status as Slack's assistant thread shows it. An Agent Session's state is not a line to read. */
 function statusText(line: unknown): string | null {
-  const status = record(line)?.status;
-  return typeof status === 'string' && status ? status : null;
+  const { method, status } = record(line) ?? {};
+  return method === 'assistant.threads.setStatus' && typeof status === 'string' && status ? status : null;
 }
 
 async function readChat(c: Context, host: WebChatRouteHost, viewer: Viewer): Promise<object | Refusal> {
@@ -559,9 +559,9 @@ export async function handleWebChatRoute(c: Context, host: WebChatRouteHost, rou
       answer = await readChat(c, host, viewer);
     } else {
       const body = record(await readJson(c));
-      answer = !body ? INVALID_REQUEST
-        : route === 'messages' ? await send(c, host, viewer, body)
-        : await once(c, host, viewer, route, body);
+      answer = route === 'messages' ? await send(c, host, viewer, body ?? {})
+        : body ? await once(c, host, viewer, route, body)
+        : INVALID_REQUEST;
     }
   }
   if (!refused(answer)) return c.json(answer);

@@ -380,6 +380,8 @@ test('a read by revision gives what changed, the keys of what was deleted, the w
   assert.deepEqual(edited.messages.map((message: Json) => [message.key, message.text.text]), [[start.messages[0].key, 'First, edited']]);
   assert.ok(edited.messages[0].revision > start.messages[0].revision);
   assert.deepEqual([edited.running, edited.status], [true, 'Checking HubSpot…']);
+  w.logic.execute({ op: 'set_status', workspaceId: TEAM, channelId: w.channel(), status: { method: 'agents.sessions.setStatus', status: 'processing' } });
+  assert.equal((await since(start.revision)).body.status, null, 'an Agent Session\'s state is not a status line');
 
   w.running.value = false;
   w.logic.execute({ op: 'delete', workspaceId: TEAM, channelId: w.channel(), botUserId: BOT, ts: first });
