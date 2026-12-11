@@ -31,6 +31,15 @@ export const WEB_CONVERSATION_SUPPORT_WAIT_MS = 15 * 60_000;
 export const WEB_CONVERSATION_UNSUPPORTED_REASON = 'web_conversation_unsupported';
 
 /**
+ * How long a dispatched web turn may go without its Flue run settling before
+ * it is ended as not runnable. No turn runs for a day. Once its conversation
+ * is retired nothing it writes is kept, so it is ended as soon as a turn's
+ * own time is over.
+ */
+export const WEB_TURN_SETTLEMENT_DEADLINE_MS = 24 * 60 * 60_000;
+export const RETIRED_WEB_TURN_SETTLEMENT_DEADLINE_MS = 15 * 60_000;
+
+/**
  * Why a web turn's preflight failed: its conversation was replaced, or its
  * person may no longer chat with its Agent. Final unless the preflight says
  * it may be asked again.

@@ -2985,6 +2985,30 @@ export class TurnJobStoreLogic {
     this.releaseStop(id);
   }
 
+  /**
+   * Ends, as not runnable, each web turn whose dispatch started before
+   * `startedBefore` and whose Flue run has still not settled: an unsettled
+   * row holds its conversation's purge, so none may wait for ever. With
+   * `threadKeyPrefix`, only that conversation's turns. Nothing is posted; the
+   * operator log names how many ended.
+   */
+  endUnsettledWebTurns(startedBefore: number, threadKeyPrefix?: string): number {
+    const scope = threadKeyPrefix === undefined ? '' : ' AND substr(thread_key, 1, ?) = ?';
+    const rows = this.db.all(
+      `SELECT id FROM turn_jobs
+       WHERE delivered = 0 AND dispatch_started_at IS NOT NULL AND dispatch_started_at < ?
+         AND flue_settlement_json IS NULL AND json_extract(turn_json, '$.channelId') GLOB ?${scope}`,
+      startedBefore,
+      WEB_CONVERSATION_ID_GLOB,
+      ...(threadKeyPrefix === undefined ? [] : [threadKeyPrefix.length, threadKeyPrefix]),
+    );
+    for (const row of rows) this.markError(String(row.id));
+    if (rows.length > 0) {
+      console.warn(`[chickpea] ${rows.length} web conversation turn(s) ended as not runnable: the run did not settle by its deadline`);
+    }
+    return rows.length;
+  }
+
   /** Only a never-dispatched row may be physically discarded for redrive. */
   discard(id: string): boolean {
     const deleted = this.db.run(

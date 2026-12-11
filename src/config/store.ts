@@ -1,4 +1,5 @@
 import { IdentityStoreLogic } from '../identity/store.ts';
+import { retireWebConversationsOf } from '../web-chat/retire.ts';
 import { isRecord } from '../security/content-validation.ts';
 import { SettingsStoreLogic } from './settings-store.ts';
 import type { GatewayWorkspaceBinding } from '../slack/gateway/protocol.ts';
@@ -2865,6 +2866,8 @@ export class ConfigStoreLogic {
       this.deleteRevokedAgentConnectionBindings(agentId);
       this.deleteAgentThreadRoutes(agentId);
       this.deleteAgentSchedules(agentId);
+      // A deleted Agent's web conversations end with it; their purge follows once their turns settle.
+      retireWebConversationsOf(this.db, { agentId }, Date.now());
       const deleted = this.db.run(
         'DELETE FROM config_agents WHERE id = ? AND revision = ? AND credential_incarnation = ?',
         agentId,
@@ -2910,6 +2913,8 @@ export class ConfigStoreLogic {
       this.deleteRevokedAgentConnectionBindings(agentId);
       this.deleteAgentThreadRoutes(agentId);
       this.deleteAgentSchedules(agentId);
+      // A deleted Agent's web conversations end with it; their purge follows once their turns settle.
+      retireWebConversationsOf(this.db, { agentId }, Date.now());
       const deleted = this.db.run(
         'DELETE FROM config_agents WHERE id = ? AND revision = ? AND credential_incarnation = ?',
         agentId,

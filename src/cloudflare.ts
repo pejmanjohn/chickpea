@@ -305,6 +305,7 @@ import {
   logWebTurnNotRunnable,
   runnerBeginView,
   WEB_TURN_NEEDS_LEVEL,
+  WEB_TURN_SETTLEMENT_DEADLINE_MS,
   webTurnSupport,
 } from './slack/web-conversation-support.ts';
 import type { TurnFoldRequest, TurnSteeringDecision } from './slack/turn-job-types.ts';
@@ -2380,6 +2381,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     const result = this.call((stores) => {
       stores.work.purgeContent(at, 100);
       stores.presentations.maintain(100);
+      stores.turnJobs.endUnsettledWebTurns(at - WEB_TURN_SETTLEMENT_DEADLINE_MS);
       return stores.turnJobs.hasPending('legacy') || stores.turnJobs.hasPending('ledger');
     });
     if (!result.ok) return result;
