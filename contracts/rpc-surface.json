@@ -4106,6 +4106,21 @@
             ]
           }
         },
+        "webChatAdmit": {
+          "params": [
+            {
+              "name": "request",
+              "type": "#SlackWebTurnAdmissionRequest"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "#SlackWebTurnAdmissionResponse"
+            ]
+          },
+          "fallback": true
+        },
         "webChatExecute": {
           "params": [
             {
@@ -4117,6 +4132,21 @@
             "ref": "#StateRpcResult",
             "args": [
               "#WebChatResponse"
+            ]
+          },
+          "fallback": true
+        },
+        "webChatRetire": {
+          "params": [
+            {
+              "name": "request",
+              "type": "#WebRetirementRequest"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "#WebRetirementResponse"
             ]
           },
           "fallback": true
@@ -7271,6 +7301,22 @@
           }
         }
       ]
+    },
+    "ClaimWebManagementProposalInput": {
+      "object": {
+        "claim": {
+          "union": [
+            "#ClaimManagementProposalInput",
+            "#ReclaimManagementChangeSetProposalInput"
+          ]
+        },
+        "conversation": {
+          "object": {
+            "channelId": "string",
+            "workspaceId": "string"
+          }
+        }
+      }
     },
     "CodingWorkerBinding": {
       "union": [
@@ -13553,6 +13599,12 @@
         },
         {
           "object": {
+            "input": "#ClaimWebManagementProposalInput",
+            "kind": "\"claim_web_change_set_proposal\""
+          }
+        },
+        {
+          "object": {
             "input": "#PutManagementSetupInput",
             "kind": "\"put_setup\""
           }
@@ -16745,6 +16797,26 @@
             "setupRevision": "number"
           }
         }
+      }
+    },
+    "RetiredWebConversation": {
+      "object": {
+        "channelId": "string",
+        "state": {
+          "union": [
+            "\"pending\"",
+            "\"ready\""
+          ]
+        },
+        "transcripts": {
+          "array": {
+            "object": {
+              "continuityKey": "string",
+              "instanceId": "string"
+            }
+          }
+        },
+        "workspaceId": "string"
       }
     },
     "RevokeManagementSetupInput": {
@@ -23566,6 +23638,53 @@
         }
       }
     },
+    "SlackWebTurnAdmissionRequest": {
+      "union": [
+        {
+          "object": {
+            "admission": "#SlackCanonicalAdmissionInput",
+            "kind": "\"admit\"",
+            "send?": "#WebChatSend"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "clientMessageId": "string",
+            "kind": "\"prepare\"",
+            "text": "string",
+            "workspaceId": "string"
+          }
+        }
+      ]
+    },
+    "SlackWebTurnAdmissionResponse": {
+      "union": [
+        {
+          "object": {
+            "conversation": "#WebChatConversation",
+            "earlier?": "#WebChatMessage",
+            "kind": "\"prepared\"",
+            "ok": "true",
+            "ts": "string"
+          }
+        },
+        {
+          "object": {
+            "conversation": "#WebChatConversation",
+            "kind": "\"admitted\"",
+            "ok": "true",
+            "result": "#SlackCanonicalAdmissionResult"
+          }
+        },
+        {
+          "object": {
+            "error": "#WebTurnRefusal",
+            "ok": "false"
+          }
+        }
+      ]
+    },
     "SlackWorkspaceManagementRpcRequest": {
       "object": {
         "args": {
@@ -26883,6 +27002,14 @@
         "userGroupId?": "string"
       }
     },
+    "WebChatAuthority": {
+      "object": {
+        "agent": "string",
+        "agentId": "string",
+        "membership": "string",
+        "membershipId": "string"
+      }
+    },
     "WebChatConversation": {
       "object": {
         "agentId": "string",
@@ -27107,6 +27234,82 @@
             "ok": "false"
           }
         }
+      ]
+    },
+    "WebChatSend": {
+      "object": {
+        "authority": "#WebChatAuthority",
+        "clientMessageId": "string",
+        "text": "string"
+      }
+    },
+    "WebRetirementRequest": {
+      "union": [
+        {
+          "object": {
+            "channelId": "string",
+            "erased": {
+              "array": "string"
+            },
+            "op": "\"purge\"",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "op": "\"restart\"",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "op": "\"scan\""
+          }
+        }
+      ]
+    },
+    "WebRetirementResponse": {
+      "union": [
+        {
+          "object": {
+            "conversation?": "#WebChatConversation",
+            "op": "\"restart\""
+          }
+        },
+        {
+          "object": {
+            "op": "\"purge\"",
+            "outcome": {
+              "union": [
+                "\"pending\"",
+                "\"purged\""
+              ]
+            }
+          }
+        },
+        {
+          "object": {
+            "op": "\"scan\"",
+            "retired": {
+              "array": "#RetiredWebConversation"
+            }
+          }
+        },
+        {
+          "object": {
+            "op": "\"unsupported\""
+          }
+        }
+      ]
+    },
+    "WebTurnRefusal": {
+      "union": [
+        "\"authority_changed\"",
+        "\"conversation_replaced\"",
+        "\"duplicate_message\"",
+        "\"ts_conflict\"",
+        "\"unsupported\""
       ]
     },
     "WebsiteLoginGrant": {
