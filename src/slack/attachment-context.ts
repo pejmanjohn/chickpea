@@ -42,6 +42,8 @@ const CARRIED_SLACK_TURN_ATTRIBUTE_KEYS = [
   'messageTs',
   'turnJobId',
   'conversationKind',
+  'webConversationId',
+  'webGeneration',
   'requesterText',
   'requesterTextSource',
   'requesterTimezone',

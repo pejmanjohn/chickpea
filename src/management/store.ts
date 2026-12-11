@@ -1337,6 +1337,7 @@ export class ManagementStoreLogic {
   }
 
   private insertOutboxIfAbsent(record: ManagementReceiptOutboxRecord): boolean {
+    outboxDestination(record.destination);
     return this.db.run(
       `INSERT OR IGNORE INTO management_receipt_outbox (
         outbox_id, operation_id, destination_json, receipt_json, status,
@@ -1658,6 +1659,19 @@ export class ManagementStoreLogic {
       ) as unknown as ManagementOutboxRow[];
       const claimed: ManagementReceiptOutboxRecord[] = [];
       for (const row of rows) {
+        try {
+          outboxFromRow(row);
+        } catch {
+          // A row this release refuses can never deliver, and must not hold the batch behind it.
+          this.db.run(
+            `UPDATE management_receipt_outbox
+             SET status = 'failed', failure_code = 'unreadable_record', updated_at = ?
+             WHERE outbox_id = ? AND status IN ('pending', 'delivering')`,
+            at,
+            row.outbox_id,
+          );
+          continue;
+        }
         const updated = this.db.run(
           `UPDATE management_receipt_outbox
            SET status = 'delivering', attempts = attempts + 1,
@@ -2196,6 +2210,7 @@ function changeSetProposalFromRow(
  */
 function storedOrigin(origin: ManagementOrigin): StoredManagementOrigin {
   if (origin.kind !== 'slack') return origin;
+  readWebDestination(origin.channelId, origin.webDestination);
   const {
     approvedProposalId: _approval,
     requestText: _message,
@@ -2255,13 +2270,18 @@ function undoFromRow(row: ManagementUndoRow): ManagementUndoRecord {
   };
 }
 
+function setupOrigin(origin: ManagementSetupRecord['origin']): ManagementSetupRecord['origin'] {
+  if (origin.kind === 'slack') readWebDestination(origin.channelId, origin.webDestination);
+  return origin;
+}
+
 function setupFromRow(row: ManagementSetupRow): ManagementSetupRecord {
   return {
     setupOperationId: row.setup_operation_id,
     organizationId: row.organization_id,
     actorUserId: row.actor_user_id,
     actorMembershipId: row.actor_membership_id,
-    origin: JSON.parse(row.origin_json) as ManagementSetupRecord['origin'],
+    origin: setupOrigin(JSON.parse(row.origin_json) as ManagementSetupRecord['origin']),
     action: row.action,
     target: JSON.parse(row.target_json) as ManagementSetupRecord['target'],
     scopes: JSON.parse(row.scopes_json) as string[],
@@ -2326,12 +2346,15 @@ function assertPrivateChannelSetupSettlement(
   }
 }
 
-/** A stored destination whose conversation kind and channel id disagree is refused. */
+/** A destination, or its wake, whose conversation kind and channel id disagree is refused. */
 function outboxDestination(
   destination: ManagementReceiptOutboxRecord['destination'],
 ): ManagementReceiptOutboxRecord['destination'] {
   if (destination.kind === 'thread' || destination.kind === 'reaction') {
     readWebDestination(destination.channelId, destination.webDestination);
+    if (destination.kind === 'thread' && destination.wake) {
+      readWebDestination(destination.channelId, destination.wake.webDestination);
+    }
   }
   return destination;
 }

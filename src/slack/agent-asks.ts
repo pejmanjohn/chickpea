@@ -175,7 +175,8 @@ export function createAgentAskCollector(input: {
   flush(outcome?: 'succeeded' | 'no_op' | 'failed' | 'stopped'): Promise<void>;
 } {
   const deliveries: Array<{ messageTs: string; text: string }> = [];
-  const eligible = Boolean(input.dispatch) && turnMayAskAgents(input.assignment);
+  // A web conversation has one Agent: its replies ask nobody.
+  const eligible = Boolean(input.dispatch) && !input.turn.webDestination && turnMayAskAgents(input.assignment);
   // A guest in a chain the thread's own Agent started: its answer goes back.
   const answersOwner = eligible && input.assignment.threadGuest === true &&
     Boolean(input.turn.agentAsk?.threadOwnerAgentId);

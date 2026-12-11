@@ -10697,6 +10697,7 @@ export function slackManagementOrigin(
     ...(signal.requesterText === undefined ? {} : { requestText: signal.requesterText }),
     ...(signal.requesterTextSource ? { requestTextSource: signal.requesterTextSource } : {}),
     ...(signal.conversationKind ? { conversationKind: signal.conversationKind } : {}),
+    ...carriedWebDestination(signal),
     ...(signal.publicDocRead ? { publicDocRead: true } : {}),
     ...(signal.attachmentFileIds ? { attachmentFileIds: signal.attachmentFileIds } : {}),
     agentId: signal.agentId,

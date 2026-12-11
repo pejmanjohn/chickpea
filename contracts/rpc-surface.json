@@ -8582,8 +8582,7 @@
                   "union": [
                     "\"channel\"",
                     "\"im\"",
-                    "\"mpim\"",
-                    "\"web\""
+                    "\"mpim\""
                   ]
                 },
                 "eventId": "string",
@@ -20872,6 +20871,7 @@
         },
         "threadTs": "string",
         "turnJobId": "string",
+        "webDestination?": "#WebConversationDestination",
         "workspaceChangeTools?": "true",
         "workspaceId": "string"
       }

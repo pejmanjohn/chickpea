@@ -67,22 +67,24 @@ function webGeneration(value: unknown): number {
 }
 
 /**
- * A stored record's web destination, read against its channel id. A web
- * destination on a channel that is not a web conversation's, and a web
- * channel with no web destination, are both refused.
+ * A stored record's web destination, shape-parsed and read against its
+ * channel id. A web destination on a channel that is not a web
+ * conversation's, and a web channel with no web destination, are both refused.
  */
 export function readWebDestination(channelId: string, value: unknown): WebConversationDestination | undefined {
   const destination = value === undefined ? undefined : parseWebConversationDestination(value);
-  if (!webDestinationMatchesChannel(channelId, destination)) throw new ConversationKindMismatchError();
+  if (isWebChannelId(channelId) !== (destination !== undefined)) throw new ConversationKindMismatchError();
   return destination;
 }
 
-/** Whether a web destination and a channel id agree: both a web conversation's, or neither. */
-export function webDestinationMatchesChannel(
-  channelId: string,
-  destination: WebConversationDestination | undefined,
-): boolean {
-  return isWebChannelId(channelId) === (destination !== undefined);
+/** Whether readWebDestination accepts the pair. */
+export function webDestinationMatchesChannel(channelId: string, destination: unknown): boolean {
+  try {
+    readWebDestination(channelId, destination);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** The property a record derived from `source` carries on: its web destination, or nothing. */
@@ -97,14 +99,15 @@ export function sameWebDestination(
   return left?.conversationId === right?.conversationId && left?.generation === right?.generation;
 }
 
-/** A web destination as the string attributes a Slack signal carries. */
+/**
+ * A web destination as the string attributes a Slack signal carries, beside
+ * the `im` kind a web turn has.
+ */
 export function webDestinationAttributes(destination: WebConversationDestination): {
-  conversationKind: 'web';
   webConversationId: string;
   webGeneration: string;
 } {
   return {
-    conversationKind: 'web',
     webConversationId: destination.conversationId,
     webGeneration: String(destination.generation),
   };
@@ -112,17 +115,16 @@ export function webDestinationAttributes(destination: WebConversationDestination
 
 /**
  * The web destination a signal's attributes name, read against its channel
- * id. A `web` kind without its destination, a destination under another
- * kind, and either side disagreeing with the channel id are refused.
+ * id. A destination under a kind other than `im`, and a destination that
+ * disagrees with the channel id, are refused.
  */
 export function readWebDestinationAttributes(
   channelId: string,
   attributes: { conversationKind?: unknown; webConversationId?: unknown; webGeneration?: unknown },
 ): WebConversationDestination | undefined {
   const { conversationKind, webConversationId, webGeneration } = attributes;
-  const named = webConversationId !== undefined || webGeneration !== undefined;
-  if ((conversationKind === 'web') !== named) throw new ConversationKindMismatchError();
-  if (!named) return readWebDestination(channelId, undefined);
+  if (webConversationId === undefined && webGeneration === undefined) return readWebDestination(channelId, undefined);
+  if (conversationKind !== 'im') throw new ConversationKindMismatchError();
   if (typeof webGeneration !== 'string' || !/^[1-9]\d{0,15}$/.test(webGeneration)) {
     throw new Error('Web conversation generation is invalid.');
   }

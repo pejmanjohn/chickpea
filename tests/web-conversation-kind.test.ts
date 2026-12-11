@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
+import type { DeliveredMessage } from '@flue/runtime';
 import { test } from 'node:test';
 import { compileRuntimePlanV2, parseRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { createSlackTurnInput, parseSlackTurnInput, serializeSlackTurnInput } from '../src/agents/turn-input.ts';
 import { CHICKPEA_AGENT_ID } from '../src/config/agent-id.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
-import { SqliteManagementStore } from '../src/management/store.ts';
+import { ManagementStoreLogic, SqliteManagementStore } from '../src/management/store.ts';
 import type { ManagementReceiptOutboxRecord } from '../src/management/types.ts';
+import { slackManagementOrigin } from '../src/management/service.ts';
+import { parseSlackManagementSignal } from '../src/management/slack-tools.ts';
+import { slackAttachmentTurnContext } from '../src/slack/attachment-context.ts';
+import { resolveSlackRunPrincipal } from '../src/slack/run-principal.ts';
 import {
   ConversationKindMismatchError,
   parseWebConversationDestination,
@@ -53,6 +58,17 @@ function plan(turn: NormalizedSlackTurn) {
 
 const jsonCopy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
+/** The turn's frozen plan and the signal its Agent is sent, through the stored job. */
+function dispatched(jobs: TurnJobStoreLogic, turn: NormalizedSlackTurn) {
+  const id = `msg:${turn.channelId}:${turn.messageTs}`;
+  jobs.enqueue({ id, evtKey: `evt:${turn.eventId}`, msgKey: id, turn, assignment: assignment(turn.channelId) });
+  const { runtimePlan } = jobs.freezeRuntimePlan(id, plan(turn));
+  jobs.prepareFlueDispatch(id, turn.text, { generation: id });
+  const envelope = jobs.getDispatchEnvelope(id);
+  assert.ok(envelope?.schemaVersion === 2);
+  return { runtimePlan, message: envelope.message satisfies Extract<DeliveredMessage, { kind: 'signal' }> };
+}
+
 test('the web channel id is Dweb_ and exactly 16 lowercase base32 characters', () => {
   assert.equal(isWebChannelId(WEB_CHANNEL), true);
   assert.equal(isWebChannelId('Dweb_abcdefghij234567'), true);
@@ -97,7 +113,7 @@ test('the kind and generation go from the stored job to the frozen plan, the sig
     const envelope = jobs.getDispatchEnvelope(id);
     assert.equal(envelope?.schemaVersion, 2);
     const attributes = envelope?.schemaVersion === 2 ? envelope.message.attributes : undefined;
-    assert.equal(attributes?.conversationKind, 'web');
+    assert.equal(attributes?.conversationKind, 'im', 'an earlier Agent build reads a DM');
     assert.equal(attributes?.webConversationId, 'wc_0123');
     assert.equal(attributes?.webGeneration, '3');
     assert.deepEqual(parseRuntimePlanV2(envelope?.initialData).conversation.webDestination, WEB, 'creation data');
@@ -190,9 +206,10 @@ test('a plan whose kind and channel id disagree is refused', () => {
   const db = openStateDb(':memory:');
   try {
     const jobs = new TurnJobStoreLogic(db);
-    const stray = dm({ webDestination: WEB });
-    jobs.enqueue({ id: 'msg:D1:stray', evtKey: 'evt:Ev1', msgKey: 'msg:D1:stray', turn: stray, assignment: assignment('D1') });
-    assert.throws(() => jobs.freezeRuntimePlan('msg:D1:stray', plan(stray)), ConversationKindMismatchError);
+    const turn = dm();
+    jobs.enqueue({ id: 'msg:D1:stray', evtKey: 'evt:Ev1', msgKey: 'msg:D1:stray', turn, assignment: assignment('D1') });
+    assert.throws(() => jobs.freezeRuntimePlan('msg:D1:stray', plan({ ...turn, webDestination: WEB })),
+      ConversationKindMismatchError);
   } finally {
     db.close();
   }
@@ -216,21 +233,86 @@ test('a signal whose kind and channel id disagree is refused', () => {
       db.close();
     }
   };
-  assert.throws(() => frozenEnvelope(webTurn(), (a) => { a.conversationKind = 'im'; }), ConversationKindMismatchError,
-    'a web id under a Slack kind');
-  assert.throws(() => frozenEnvelope(webTurn(), (a) => {
-    a.conversationKind = 'im'; delete a.webConversationId; delete a.webGeneration;
-  }), ConversationKindMismatchError, 'a web id with no destination');
-  assert.throws(() => frozenEnvelope(webTurn(), (a) => { delete a.webGeneration; }), /generation is invalid/,
-    'a web kind with no generation');
+  for (const kind of ['channel', 'mpim', 'web']) {
+    assert.throws(() => frozenEnvelope(webTurn(), (a) => { a.conversationKind = kind; }), ConversationKindMismatchError,
+      `a destination under kind ${kind}`);
+  }
+  assert.throws(() => frozenEnvelope(webTurn(), (a) => { delete a.webConversationId; delete a.webGeneration; }),
+    ConversationKindMismatchError, 'a web id with no destination');
+  assert.throws(() => frozenEnvelope(webTurn(), (a) => { delete a.webGeneration; }), /generation is invalid/);
   assert.throws(() => frozenEnvelope(webTurn(), (a) => { a.webGeneration = '03'; }), /generation is invalid/);
   assert.throws(() => frozenEnvelope(webTurn(), (a) => { a.webGeneration = '4'; }), /does not match its RuntimePlanV2/,
     'another generation than its plan');
-  assert.throws(() => frozenEnvelope(dm(), (a) => { a.conversationKind = 'web'; }), ConversationKindMismatchError,
-    'a web kind with no destination');
-  assert.throws(() => frozenEnvelope(dm(), (a) => {
-    a.conversationKind = 'web'; a.webConversationId = 'wc_0123'; a.webGeneration = '3';
-  }), ConversationKindMismatchError, 'a web kind on a Slack id');
+  assert.throws(() => frozenEnvelope(dm(), (a) => { a.conversationKind = 'web'; }), /conversation kind is invalid/,
+    'web is no signal kind');
+  assert.throws(() => frozenEnvelope(dm(), (a) => { a.webConversationId = 'wc_0123'; a.webGeneration = '3'; }),
+    ConversationKindMismatchError, 'a destination on a Slack id');
+});
+
+test('a web signal gives the Agent a message principal in a DM, with the destination', () => {
+  const db = openStateDb(':memory:');
+  try {
+    const { message, runtimePlan } = dispatched(new TurnJobStoreLogic(db), webTurn());
+    const principal = resolveSlackRunPrincipal(message, runtimePlan);
+    assert.equal(principal?.origin, 'message');
+    assert.equal(principal?.conversationKind, 'im');
+    assert.deepEqual(principal?.origin === 'message' && principal.signal.webDestination, WEB);
+
+    // An upload turn's later renders read the attachment analysis signal in the message's place.
+    const { workspaceId, channelId, threadTs } = message.attributes;
+    const later: DeliveredMessage = {
+      kind: 'signal', type: 'slack.attachment_context', tagName: 'slack_attachment_context', body: '',
+      attributes: { workspaceId, channelId, threadTs, ...slackAttachmentTurnContext(message).attributes },
+    };
+    assert.deepEqual(parseSlackManagementSignal(later, runtimePlan)?.webDestination, WEB);
+
+    const otherGeneration = { ...message, attributes: { ...message.attributes, webGeneration: '4' } };
+    assert.equal(resolveSlackRunPrincipal(otherGeneration, runtimePlan), undefined, 'not its plan\'s generation');
+    const { webConversationId: _id, webGeneration: _generation, ...bare } = message.attributes ?? {};
+    assert.equal(resolveSlackRunPrincipal({ ...message, attributes: bare }, runtimePlan), undefined, 'no destination');
+  } finally {
+    db.close();
+  }
+});
+
+test('a Slack signal\'s principal and origin carry no destination', () => {
+  const db = openStateDb(':memory:');
+  try {
+    const { message, runtimePlan } = dispatched(new TurnJobStoreLogic(db), dm());
+    const signal = parseSlackManagementSignal(message, runtimePlan);
+    assert.ok(signal);
+    assert.equal('webDestination' in signal, false);
+    assert.equal('webDestination' in slackManagementOrigin(signal), false);
+  } finally {
+    db.close();
+  }
+});
+
+test('a stored turn whose destination and channel id disagree is not enqueued, decoded or dispatched', () => {
+  const db = openStateDb(':memory:');
+  try {
+    const jobs = new TurnJobStoreLogic(db);
+    const job = (turn: NormalizedSlackTurn) => {
+      const id = `msg:${turn.channelId}:${turn.messageTs}`;
+      return { id, evtKey: `evt:${turn.eventId}`, msgKey: id, turn, assignment: assignment(turn.channelId) };
+    };
+    assert.throws(() => jobs.enqueue(job(dm({ webDestination: WEB }))), ConversationKindMismatchError);
+    assert.throws(() => jobs.enqueue(job(dm({ channelId: WEB_CHANNEL }))), ConversationKindMismatchError);
+    assert.deepEqual(jobs.listPending(), []);
+
+    const turn = webTurn();
+    const { id } = job(turn);
+    jobs.enqueue(job(turn));
+    jobs.freezeRuntimePlan(id, plan(turn));
+    const { webDestination: _destination, ...stripped } = turn;
+    for (const stored of [stripped, { ...turn, webDestination: { ...WEB, generation: '3' } }]) {
+      db.run('UPDATE turn_jobs SET turn_json = ? WHERE id = ?', JSON.stringify(stored), id);
+      assert.throws(() => jobs.prepareFlueDispatch(id, turn.text, { generation: id }));
+      assert.throws(() => jobs.resumeAfterOAuth(id, 'continuation_1'));
+    }
+  } finally {
+    db.close();
+  }
 });
 
 function surface(patch: Partial<UiSurfaceRecord> = {}): UiSurfaceRecord {
@@ -280,6 +362,51 @@ test('a surface keeps its web destination, a Slack surface reads as before, and 
   }
 });
 
+test('a web surface row reads as a DM to an earlier release, and rows written before the column still read', () => {
+  const db = openStateDb(':memory:');
+  try {
+    // The table as the release before the column created it, with one row of each Slack kind.
+    db.exec(`CREATE TABLE ui_surfaces (
+      id TEXT PRIMARY KEY, namespace TEXT NOT NULL, workspace_id TEXT NOT NULL, channel_id TEXT NOT NULL,
+      thread_ts TEXT NOT NULL, conversation_thread_ts TEXT NOT NULL, conversation_kind TEXT NOT NULL,
+      agent_id TEXT NOT NULL, turn_job_id TEXT NOT NULL, requester_user_id TEXT NOT NULL, spec_json TEXT NOT NULL,
+      status TEXT NOT NULL, message_ts TEXT, resolution_json TEXT, created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
+    )`);
+    for (const [id, channelId, kind] of [['a'.repeat(32), 'D1', 'im'], ['c'.repeat(32), 'C1', 'channel']] as const) {
+      const old = surface({ id, channelId });
+      db.run(
+        `INSERT INTO ui_surfaces VALUES (?, 'ui', 'T1', ?, ?, ?, ?, ?, ?, 'U1', ?, 'pending_delivery', NULL, NULL, 1, 1, ?)`,
+        id, channelId, old.threadTs, old.conversationThreadTs, kind, old.agentId, old.turnJobId,
+        JSON.stringify(old.spec), old.expiresAt,
+      );
+    }
+
+    const surfaces = new UiSurfaceStoreLogic(db);
+    assert.equal(surfaces.get('a'.repeat(32))?.conversationKind, 'im');
+    assert.equal(surfaces.get('c'.repeat(32))?.conversationKind, 'channel');
+    assert.equal('webDestination' in surfaces.get('a'.repeat(32))!, false);
+
+    surfaces.put(surface({ id: 'b'.repeat(32), channelId: WEB_CHANNEL, webDestination: WEB }));
+    const row = db.get('SELECT conversation_kind, web_destination_json FROM ui_surfaces WHERE id = ?', 'b'.repeat(32));
+    // An earlier release reads only this column, and reads anything but `im` as a Channel.
+    assert.equal(row?.conversation_kind, 'im');
+    assert.deepEqual(JSON.parse(String(row?.web_destination_json)), WEB);
+    assert.equal(
+      db.get('SELECT web_destination_json FROM ui_surfaces WHERE id = ?', 'a'.repeat(32))?.web_destination_json,
+      null,
+    );
+
+    db.run('UPDATE ui_surfaces SET conversation_kind = ? WHERE id = ?', 'channel', 'b'.repeat(32));
+    assert.equal(surfaces.get('b'.repeat(32)), undefined, 'a destination beside a Channel kind is not read');
+    db.run('UPDATE ui_surfaces SET conversation_kind = ?, web_destination_json = ? WHERE id = ?',
+      'im', JSON.stringify({ ...WEB, generation: 0 }), 'b'.repeat(32));
+    assert.equal(surfaces.get('b'.repeat(32)), undefined, 'a destination that does not parse is not read');
+  } finally {
+    db.close();
+  }
+});
+
 test('a surface posted from a web turn carries the turn\'s destination', async () => {
   const db = openStateDb(':memory:');
   try {
@@ -313,10 +440,14 @@ test('a surface posted from a web turn carries the turn\'s destination', async (
   }
 });
 
+const WEB_THREAD = {
+  kind: 'thread' as const, workspaceId: 'T1', channelId: WEB_CHANNEL, threadTs: '1793440000.000100', webDestination: WEB,
+};
+
 const RECEIPT: ManagementReceiptOutboxRecord = {
   outboxId: 'receipt_web_1',
   operationId: 'operation_web_1',
-  destination: { kind: 'thread', workspaceId: 'T1', channelId: WEB_CHANNEL, threadTs: '1793440000.000100', webDestination: WEB },
+  destination: WEB_THREAD,
   receipt: { kind: 'routine_saved_reaction', emojiName: 'white_check_mark' },
   status: 'pending',
   attempts: 0,
@@ -325,7 +456,7 @@ const RECEIPT: ManagementReceiptOutboxRecord = {
   updatedAt: 1,
 };
 
-test('a delayed receipt keeps its web destination, and a mismatched row is refused', async () => {
+test('a delayed receipt keeps its web destination, and a mismatched one is refused before it is stored', async () => {
   const management = new SqliteManagementStore(':memory:');
   try {
     await management.putOutbox(RECEIPT);
@@ -337,20 +468,66 @@ test('a delayed receipt keeps its web destination, and a mismatched row is refus
     await management.putOutbox(slack);
     assert.deepEqual((await management.getOutboxForOperation('operation_slack_1'))?.destination, slack.destination);
 
-    await management.putOutbox({ ...RECEIPT, outboxId: 'receipt_bad_1', operationId: 'operation_bad_1',
-      destination: { kind: 'thread', workspaceId: 'T1', channelId: 'D1', threadTs: '1793440000.000100', webDestination: WEB } })
-      .then(() => management.getOutboxForOperation('operation_bad_1'))
-      .then(() => assert.fail('a web destination on a Slack id was read'), (error: unknown) => {
-        assert.ok(error instanceof ConversationKindMismatchError);
-      });
-    await management.putOutbox({ ...RECEIPT, outboxId: 'receipt_bad_2', operationId: 'operation_bad_2',
-      destination: { kind: 'reaction', workspaceId: 'T1', channelId: WEB_CHANNEL, messageTs: '1793440000.000100' } })
-      .then(() => management.getOutboxForOperation('operation_bad_2'))
-      .then(() => assert.fail('a web id with no destination was read'), (error: unknown) => {
-        assert.ok(error instanceof ConversationKindMismatchError);
-      });
+    const wake = { agentId: 'agent_support', slackUserId: 'U1', note: 'The key is saved.' };
+    const refused: Array<[string, ManagementReceiptOutboxRecord['destination'], RegExp | typeof ConversationKindMismatchError]> = [
+      ['a web destination on a Slack id',
+        { kind: 'thread', workspaceId: 'T1', channelId: 'D1', threadTs: '1793440000.000100', webDestination: WEB },
+        ConversationKindMismatchError],
+      ['a web id with no destination',
+        { kind: 'reaction', workspaceId: 'T1', channelId: WEB_CHANNEL, messageTs: '1793440000.000100' },
+        ConversationKindMismatchError],
+      ['a wake with no destination on a web id', { ...WEB_THREAD, wake }, ConversationKindMismatchError],
+      ['a wake whose destination does not parse',
+        { ...WEB_THREAD, wake: { ...wake, webDestination: { ...WEB, generation: '3' } as never } },
+        /generation is invalid/],
+    ];
+    for (const [label, destination, error] of refused) {
+      await assert.rejects(
+        management.putOutbox({ ...RECEIPT, outboxId: 'receipt_bad', operationId: 'operation_bad', destination }),
+        error,
+        label,
+      );
+      assert.equal(await management.getOutboxForOperation('operation_bad'), undefined, `${label}: nothing is stored`);
+    }
+    const waking = { ...WEB_THREAD, wake: { ...wake, webDestination: WEB } };
+    await management.putOutbox({ ...RECEIPT, outboxId: 'receipt_wake', operationId: 'operation_wake', destination: waking });
+    assert.deepEqual((await management.getOutboxForOperation('operation_wake'))?.destination, waking);
   } finally {
     management.close();
+  }
+});
+
+test('a stored receipt this release refuses fails alone, and the receipts due with it are claimed', () => {
+  const db = openStateDb(':memory:');
+  try {
+    const management = new ManagementStoreLogic(db);
+    management.putOutbox({ ...RECEIPT, nextAttemptAt: 2 });
+    const bad = (outboxId: string, destination: unknown) => db.run(
+      `INSERT INTO management_receipt_outbox (
+        outbox_id, operation_id, destination_json, receipt_json, status, attempts, next_attempt_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, 'pending', 0, 1, 1, 1)`,
+      outboxId, outboxId, JSON.stringify(destination), JSON.stringify(RECEIPT.receipt),
+    );
+    bad('receipt_bad_1', { kind: 'thread', workspaceId: 'T1', channelId: 'D1', threadTs: '1793440000.000100', webDestination: WEB });
+    bad('receipt_bad_2', {
+      ...WEB_THREAD,
+      wake: { agentId: 'agent_support', slackUserId: 'U1', note: 'The key is saved.', webDestination: { ...WEB, generation: 0 } },
+    });
+
+    const claimed = management.claimDueOutbox(10, 25, 60_000);
+    assert.deepEqual(claimed.map(({ outboxId, status }) => [outboxId, status]), [['receipt_web_1', 'delivering']]);
+    assert.deepEqual(
+      db.all('SELECT outbox_id, status, failure_code, attempts FROM management_receipt_outbox ORDER BY outbox_id')
+        .map((row) => [row.outbox_id, row.status, row.failure_code, row.attempts]),
+      [
+        ['receipt_bad_1', 'failed', 'unreadable_record', 0],
+        ['receipt_bad_2', 'failed', 'unreadable_record', 0],
+        ['receipt_web_1', 'delivering', null, 1],
+      ],
+    );
+    assert.deepEqual(management.claimDueOutbox(120_000, 25, 180_000).map(({ outboxId }) => outboxId), ['receipt_web_1']);
+  } finally {
+    db.close();
   }
 });
 

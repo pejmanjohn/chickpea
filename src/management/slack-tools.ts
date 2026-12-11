@@ -87,6 +87,11 @@ import { parseAdmittedSlackListIds } from '../slack/lists/admission.ts';
 import { parseAttachmentFileIds } from '../slack/attachment-file-ids.ts';
 import { parseThreadFileIds } from '../slack/thread-files.ts';
 import { isRequesterTextSource, type RequesterTextSource } from '../slack/requester-text-source.ts';
+import {
+  readWebDestinationAttributes,
+  sameWebDestination,
+  type WebConversationDestination,
+} from '../slack/conversation-kind.ts';
 import type { GatewayAttachmentClient } from '../slack/gateway/client.ts';
 import type { SlackSpeaker } from '../slack/speaker.ts';
 
@@ -134,6 +139,8 @@ export interface SlackManagementSignal {
   threadTs: string;
   /** Trusted normalized Slack surface. Missing legacy signals are never DM-authorized. */
   conversationKind?: 'channel' | 'im' | 'mpim';
+  /** The web conversation the request was made in, which has a DM's shape. */
+  webDestination?: WebConversationDestination;
   slackUserId: string;
   eventId: string;
   messageTs: string;
@@ -1115,10 +1122,17 @@ export function parseSlackManagementSignal(
   }
   const requesterTextSource = delivery.attributes.requesterTextSource;
   if (requesterTextSource !== undefined && !isRequesterTextSource(requesterTextSource)) return undefined;
+  let webDestination: WebConversationDestination | undefined;
+  try {
+    webDestination = readWebDestinationAttributes(values.channelId, delivery.attributes);
+  } catch {
+    return undefined;
+  }
   if (
     values.workspaceId !== plan.conversation.workspaceId ||
     values.channelId !== plan.conversation.channelId ||
-    values.threadTs !== plan.conversation.threadTs
+    values.threadTs !== plan.conversation.threadTs ||
+    !sameWebDestination(webDestination, plan.conversation.webDestination)
   ) return undefined;
   const admittedListIds = parseAdmittedSlackListIds(delivery.attributes.admittedListIds);
   if (delivery.attributes.admittedListIds !== undefined && !admittedListIds) return undefined;
@@ -1129,6 +1143,7 @@ export function parseSlackManagementSignal(
   return {
     ...values,
     ...(conversationKind ? { conversationKind } : {}),
+    ...(webDestination ? { webDestination } : {}),
     ...(delivery.attributes.requesterText === undefined
       ? {}
       : { requesterText: boundedAttribute(delivery.attributes.requesterText, 'requesterText', 40_000) }),

@@ -1,4 +1,5 @@
 import { schemaInstallRequired, type StateDb } from '../../state/state-db.ts';
+import { addColumnIfMissing } from '../../state/schema-links.ts';
 import { cardOfSlot, cardRequestButtonAt, cardSetSettled, cardSettlementsOf } from './card-set.ts';
 import type { SlackUiMessage } from './interaction-payload.ts';
 import {
@@ -31,6 +32,8 @@ interface UiSurfaceRow {
   thread_ts: string;
   conversation_thread_ts: string;
   conversation_kind: string;
+  /** A web conversation's destination, beside the `im` an earlier release reads as its kind. */
+  web_destination_json?: string | null;
   agent_id: string;
   turn_job_id: string;
   requester_user_id: string;
@@ -131,6 +134,7 @@ export class UiSurfaceStoreLogic {
         expires_at INTEGER NOT NULL
       )`,
     );
+    addColumnIfMissing(db, 'ui_surfaces', 'web_destination_json', 'TEXT');
     db.exec(
       `CREATE INDEX IF NOT EXISTS ui_surfaces_thread_idx
        ON ui_surfaces (workspace_id, channel_id, thread_ts, agent_id, status)`,
@@ -159,15 +163,15 @@ export class UiSurfaceStoreLogic {
       `INSERT OR IGNORE INTO ui_surfaces (
         id, namespace, workspace_id, channel_id, thread_ts, conversation_thread_ts,
         conversation_kind, agent_id, turn_job_id, requester_user_id, spec_json, status,
-        message_ts, resolution_json, created_at, updated_at, expires_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+        message_ts, resolution_json, created_at, updated_at, expires_at, web_destination_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
       record.id,
       record.namespace,
       record.workspaceId,
       record.channelId,
       record.threadTs,
       record.conversationThreadTs,
-      record.webDestination ? JSON.stringify(record.webDestination) : record.conversationKind,
+      record.conversationKind,
       record.agentId,
       record.turnJobId,
       record.requesterUserId,
@@ -177,6 +181,7 @@ export class UiSurfaceStoreLogic {
       record.createdAt,
       record.updatedAt,
       record.expiresAt,
+      record.webDestination ? JSON.stringify(record.webDestination) : null,
     );
     return this.get(record.id)!;
   }
@@ -598,11 +603,11 @@ function decode(row: UiSurfaceRow): UiSurfaceRecord | undefined {
     if (!STATUSES.has(row.status as UiSurfaceStatus)) return undefined;
     if (row.namespace !== 'ui' && row.namespace !== 'host') return undefined;
     const spec = JSON.parse(row.spec_json) as UiSurfaceSpec;
-    // A web conversation's row keeps its destination where a Slack row keeps `im` or `channel`.
     const webDestination = readWebDestination(
       row.channel_id,
-      row.conversation_kind.startsWith('{') ? JSON.parse(row.conversation_kind) : undefined,
+      row.web_destination_json ? JSON.parse(row.web_destination_json) : undefined,
     );
+    if (webDestination && row.conversation_kind !== 'im') return undefined;
     const record: UiSurfaceRecord = {
       id: row.id,
       namespace: row.namespace,
@@ -610,7 +615,7 @@ function decode(row: UiSurfaceRow): UiSurfaceRecord | undefined {
       channelId: row.channel_id,
       threadTs: row.thread_ts,
       conversationThreadTs: row.conversation_thread_ts,
-      conversationKind: webDestination || row.conversation_kind === 'im' ? 'im' : 'channel',
+      conversationKind: row.conversation_kind === 'im' ? 'im' : 'channel',
       ...(webDestination ? { webDestination } : {}),
       agentId: row.agent_id,
       turnJobId: row.turn_job_id,

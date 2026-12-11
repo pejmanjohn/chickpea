@@ -63,6 +63,7 @@ import type { SlackInteractionIntent } from './interaction-intent.ts';
 import type { SlackRunSpeaker } from './installation-execution.ts';
 import type { SlackSpeaker } from './speaker.ts';
 import {
+  readWebDestination,
   readWebDestinationAttributes,
   sameWebDestination,
   type SlackConversationKind,
@@ -651,6 +652,7 @@ export class TurnJobStoreLogic {
   }
 
   private insert(job: TurnJob): boolean {
+    readWebDestination(job.turn.channelId, job.turn.webDestination);
     const enqueuedAt = this.now();
     const threadKey = stopThreadKeyOf(job.turn, job.assignment);
     const messageTs = validSlackTs(job.turn.messageTs) ? job.turn.messageTs : null;
@@ -1117,7 +1119,7 @@ export class TurnJobStoreLogic {
     let headTurn: NormalizedSlackTurn;
     let headAssignment: ResolvedAssignment;
     try {
-      headTurn = JSON.parse(String(head.turn_json)) as NormalizedSlackTurn;
+      headTurn = storedTurn(head.turn_json);
       headAssignment = JSON.parse(String(head.assignment_json)) as ResolvedAssignment;
     } catch {
       return none;
@@ -1234,7 +1236,7 @@ export class TurnJobStoreLogic {
       let turn: NormalizedSlackTurn;
       let assignment: ResolvedAssignment;
       try {
-        turn = JSON.parse(String(row.turn_json)) as NormalizedSlackTurn;
+        turn = storedTurn(row.turn_json);
         assignment = JSON.parse(String(row.assignment_json)) as ResolvedAssignment;
       } catch {
         break;
@@ -1312,7 +1314,7 @@ export class TurnJobStoreLogic {
     )) {
       let turn: NormalizedSlackTurn;
       try {
-        turn = JSON.parse(String(row.turn_json)) as NormalizedSlackTurn;
+        turn = storedTurn(row.turn_json);
       } catch {
         continue;
       }
@@ -1349,7 +1351,7 @@ export class TurnJobStoreLogic {
     if (typeof row?.thread_key !== 'string') return undefined;
     let turn: NormalizedSlackTurn;
     try {
-      turn = JSON.parse(String(row.turn_json)) as NormalizedSlackTurn;
+      turn = storedTurn(row.turn_json);
     } catch {
       return undefined;
     }
@@ -1379,7 +1381,7 @@ export class TurnJobStoreLogic {
       if (!record) return [];
       let turn: NormalizedSlackTurn;
       try {
-        turn = JSON.parse(String(row.turn_json)) as NormalizedSlackTurn;
+        turn = storedTurn(row.turn_json);
       } catch {
         // An unreadable member must not block its head's tombstone.
         return [];
@@ -1737,7 +1739,7 @@ export class TurnJobStoreLogic {
       row.thread_key,
       id,
     ).some((other) => runnerKeyOf({
-      turn: JSON.parse(String(other.turn_json)) as NormalizedSlackTurn,
+      turn: storedTurn(other.turn_json),
       assignment: JSON.parse(String(other.assignment_json)) as ResolvedAssignment,
     }) === runner);
     return !held && this.assignRunner(id) ? job : undefined;
@@ -1832,7 +1834,7 @@ export class TurnJobStoreLogic {
     );
     if (!row) return undefined;
     return threadKey(
-      JSON.parse(String(row.turn_json)) as NormalizedSlackTurn,
+      storedTurn(row.turn_json),
       JSON.parse(String(row.assignment_json)) as ResolvedAssignment,
     );
   }
@@ -1957,7 +1959,7 @@ export class TurnJobStoreLogic {
       try {
         return [{
           id: String(row.id),
-          turn: JSON.parse(String(row.turn_json)) as NormalizedSlackTurn,
+          turn: storedTurn(row.turn_json),
           assignment: JSON.parse(String(row.assignment_json)) as ResolvedAssignment,
           ...(typeof row.run_id === 'string' ? { runId: row.run_id } : {}),
           executionAuthority: row.execution_authority as RunExecutionAuthority,
@@ -2021,7 +2023,7 @@ export class TurnJobStoreLogic {
       input.workspaceId,
     );
     for (const row of rows) {
-      const turn = JSON.parse(String(row.turn_json)) as NormalizedSlackTurn;
+      const turn = storedTurn(row.turn_json);
       const text = personRequestText(turn);
       if (text === undefined || personRequestTextSource(turn) || turn.source === 'reaction_added') continue;
       return { userId: turn.userId, text };
@@ -2251,7 +2253,7 @@ export class TurnJobStoreLogic {
       const continuing = binding?.instanceId === decision.instanceId ? binding : undefined;
       const row = this.db.get('SELECT turn_json FROM turn_jobs WHERE id = ?', id);
       if (!row?.turn_json) throw new Error('TurnJob is unavailable for Flue dispatch.');
-      const turn = JSON.parse(String(row.turn_json)) as NormalizedSlackTurn;
+      const turn = storedTurn(row.turn_json);
       const signalThreadTs = decision.runtimePlan.conversation.threadTs;
       const signalThreadMatchesTurn = signalThreadTs === turn.threadTs ||
         signalThreadTs === turn.sessionThreadTs;
@@ -2292,9 +2294,8 @@ export class TurnJobStoreLogic {
             workspaceId: turn.workspaceId,
             channelId: turn.channelId,
             threadTs: signalThreadTs,
-            ...(turn.webDestination
-              ? webDestinationAttributes(turn.webDestination)
-              : { conversationKind: slackConversationKind(turn) }),
+            conversationKind: slackConversationKind(turn),
+            ...(turn.webDestination ? webDestinationAttributes(turn.webDestination) : {}),
             slackUserId: turn.userId,
             eventId: turn.eventId,
             messageTs: turn.messageTs,
@@ -3110,7 +3111,7 @@ export class TurnJobStoreLogic {
    */
   private decodeWithoutRunRecords(row: TurnJobRow): PendingTurnJob {
     return this.decodeRow(row, {
-      turn: JSON.parse(row.turn_json) as NormalizedSlackTurn,
+      turn: storedTurn(row.turn_json),
       assignment: JSON.parse(row.assignment_json) as ResolvedAssignment,
     });
   }
@@ -3270,7 +3271,7 @@ function keyStopThreadRow(
   row: Record<string, unknown>,
 ): { threadKey: string; messageTs?: string } | undefined {
   try {
-    const turn = JSON.parse(String(row.turn_json)) as NormalizedSlackTurn;
+    const turn = storedTurn(row.turn_json);
     const assignment = JSON.parse(String(row.assignment_json)) as ResolvedAssignment;
     const threadKey = stopThreadKeyOf(turn, assignment);
     if (!threadKey) return undefined;
@@ -3340,6 +3341,13 @@ type TurnJobRecords = Pick<
   'turn' | 'assignment' | 'runtimePlan' | 'dispatchEnvelope' | 'dispatchReceipt' | 'flueSettlement'
 >;
 
+/** A stored turn, refused when its web destination and channel id disagree. */
+function storedTurn(turnJson: unknown): NormalizedSlackTurn {
+  const turn = JSON.parse(String(turnJson)) as NormalizedSlackTurn;
+  readWebDestination(turn.channelId, turn.webDestination);
+  return turn;
+}
+
 /**
  * The row's records that this release reads strictly. Pure, so a throw means
  * only that this release cannot read the row: it is corrupt, or a newer
@@ -3347,7 +3355,7 @@ type TurnJobRecords = Pick<
  */
 function parseTurnJobRecords(row: TurnJobRow): TurnJobRecords {
   return {
-    turn: JSON.parse(row.turn_json) as NormalizedSlackTurn,
+    turn: storedTurn(row.turn_json),
     assignment: JSON.parse(row.assignment_json) as ResolvedAssignment,
     ...(row.runtime_plan_json
       ? { runtimePlan: parseRuntimePlanV2(JSON.parse(row.runtime_plan_json)) }
@@ -3593,11 +3601,10 @@ function parseSlackSignalMessage(
     workspaceId: validateBoundedString(attributes.workspaceId, 'Slack workspace id', 128),
     channelId,
     threadTs: validateBoundedString(attributes.threadTs, 'Slack thread timestamp', 80),
-    ...(webDestination
-      ? webDestinationAttributes(webDestination)
-      : attributes.conversationKind === undefined
-        ? {}
-        : { conversationKind: validateConversationKind(attributes.conversationKind) }),
+    ...(attributes.conversationKind === undefined
+      ? {}
+      : { conversationKind: validateConversationKind(attributes.conversationKind) }),
+    ...(webDestination ? webDestinationAttributes(webDestination) : {}),
     slackUserId: validateBoundedString(attributes.slackUserId, 'Slack user id', 128),
     eventId: validateBoundedString(attributes.eventId, 'Slack event id', 256),
     messageTs: validateBoundedString(attributes.messageTs, 'Slack message timestamp', 80),
@@ -3677,7 +3684,6 @@ function validateWorkspaceChangeTools(value: unknown): 'mounted' {
   throw new Error('Flue Slack change-tools signal is invalid.');
 }
 
-/** A Slack kind: a `web` kind is read with its destination (readWebDestinationAttributes). */
 function validateConversationKind(value: unknown): SlackConversationKind {
   if (value === 'channel' || value === 'im' || value === 'mpim') return value;
   throw new Error('Slack conversation kind is invalid.');

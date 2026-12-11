@@ -393,7 +393,8 @@ export async function resolveAdmissionAssignment(input: {
         return;
       }
       routedHandoff = routed.handoff;
-      if (routed.coAddressed) turn.coAddressed = routed.coAddressed;
+      // A web conversation has one Agent: a message there fans out to no other.
+      if (routed.coAddressed && !turn.webDestination) turn.coAddressed = routed.coAddressed;
       let routedAssignment = routed.assignment;
       if (routed.handoffFallbackRequired && routed.previousAgentId && routed.route.handoff) {
         const fallbackContext = await hydrateSlackPublicHandoffFallback(

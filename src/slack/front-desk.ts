@@ -146,13 +146,13 @@ export function frontDeskHandoffRunnerWake(
 }
 
 /**
- * Whether this conversation can have a front desk: a one-to-one DM, at the
- * root of its thread.
+ * Whether this conversation can have a front desk: a one-to-one Slack DM, at
+ * the root of its thread. A web conversation has one Agent and no front desk.
  */
 export function frontDeskConversation(
-  turn: Pick<NormalizedSlackTurn, 'source' | 'channelType' | 'threadTs' | 'messageTs'>,
+  turn: Pick<NormalizedSlackTurn, 'source' | 'channelType' | 'threadTs' | 'messageTs' | 'webDestination'>,
 ): boolean {
-  return slackConversationKind(turn) === 'im' && turn.threadTs === turn.messageTs;
+  return slackConversationKind(turn) === 'im' && !turn.webDestination && turn.threadTs === turn.messageTs;
 }
 
 /**
