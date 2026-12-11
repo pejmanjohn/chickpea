@@ -316,6 +316,12 @@ const REFUSED_CONVERSATIONS: Array<[string, string, (slack: FakeSlack) => void]>
   ['a DM', DM, () => undefined],
   ['a group DM', CHANNEL, (slack) => { slack.channels.set(CHANNEL, { private: true, mpim: true }); }],
   ['a conversation of another workspace', CHANNEL, (slack) => { slack.channels.set(CHANNEL, { teamId: 'T0FOREIGN' }); }],
+  ['a conversation seen from another workspace, with no team_id', CHANNEL, (slack) => {
+    slack.channels.set(CHANNEL, { contextTeamId: 'T0FOREIGN' });
+  }],
+  ['a conversation seen from another workspace, whatever its team_id says', CHANNEL, (slack) => {
+    slack.channels.set(CHANNEL, { teamId: WORKSPACE, contextTeamId: 'T0FOREIGN' });
+  }],
   ['a frozen Channel', CHANNEL, (slack) => { slack.channels.set(CHANNEL, { frozen: true }); }],
   ['an archived Channel', CHANNEL, (slack) => { slack.channels.set(CHANNEL, { archived: true }); }],
   ['a public Channel the bot is not in', CHANNEL, (slack) => { slack.channels.set(CHANNEL, { member: false }); }],
