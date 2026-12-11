@@ -1750,7 +1750,9 @@ test('a web chat run shows its own person Web chat and a link to the Agent\'s pa
   assert.match(JSON.stringify(listed.content), /Web chat/);
   assert.doesNotMatch(JSON.stringify(listed), /slack\.com\/archives|Dweb_/);
 
-  const opened = structured(await w.call('get_agent_run', { runId: row!.runId })) as Record<string, any>;
+  const openedResult = await w.call('get_agent_run', { runId: row!.runId });
+  assert.match(openedResult.content[0]!.text, /in Web chat: .*quoted in ask and reply; what it showed in the chat is in components/);
+  const opened = structured(openedResult) as Record<string, any>;
   assert.equal(opened.ask.text, 'What changed in the Q3 plan?');
   assert.equal(opened.reply.text, 'Three things changed.');
   assert.equal(opened.slackUrl, undefined);
@@ -1765,7 +1767,10 @@ test('a web chat run shows its own person Web chat and a link to the Agent\'s pa
   const after = await list(w);
   assert.equal(after.runs.length, 1);
   assert.equal((after.runs[0] as Record<string, unknown>).ask, undefined);
-  const withheld = structured(await w.call('get_agent_run', { runId: row!.runId })) as Record<string, any>;
+  const withheldResult = await w.call('get_agent_run', { runId: row!.runId });
+  assert.match(withheldResult.content[0]!.text, /Its words are not quoted; what it changed is in steps\./);
+  assert.doesNotMatch(withheldResult.content[0]!.text, /Slack|ask and reply/);
+  const withheld = structured(withheldResult) as Record<string, any>;
   assert.equal(withheld.ask, undefined);
   assert.equal(withheld.reply.text, undefined);
   assert.deepEqual(withheld.where, { kind: 'web_chat' });

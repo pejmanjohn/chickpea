@@ -2445,7 +2445,7 @@
     return (agent && agent.name) || agentId;
   }
 
-  // A run in a web chat links to its Agent's page with the chat open, never to Slack.
+  // A run in a web chat links to its Agent's page with the chat open, never to Slack, and only for the person whose chat it is.
   function usageWebChatPath(operation) {
     return typeof operation.webChatPath === "string" && operation.webChatPath.indexOf("/admin/agents/") === 0 ? operation.webChatPath : "";
   }
@@ -2456,7 +2456,7 @@
     }
     if (operation.operationKind === "interaction_classification") return "Interaction classification";
     if (operation.operationKind === "test_turn") return "Practice run";
-    if (usageWebChatPath(operation)) return "Web chat";
+    if (operation.webChat === true) return "Web chat";
     if (operation.conversationKind === "direct_message") return "Direct message";
     return operation.channelLabel ? "#" + operation.channelLabel : operation.channelId || "Interactive turn";
   }
@@ -2509,8 +2509,8 @@
     var rows = groups.map(function (group) {
       var channel = state.usageGroupBy === "channel" ? (state.channelIndex || []).find(function (candidate) { return candidate.channelId === group.key; }) : null;
       var agentName = state.usageGroupBy === "agent" && group.key !== "unknown" ? usageAgentName(group.key) : "";
-      var label = group.label || agentName || (channel && normalizeChannelLabel(channel.channelName)) || (state.usageGroupBy === "channel" && group.key === "direct_message" ? "Direct message" : group.key) || "Unknown";
-      label = state.usageGroupBy === "channel" && label !== "Direct message" && !String(label).startsWith("#") ? "#" + label : label;
+      var label = group.label || agentName || (channel && normalizeChannelLabel(channel.channelName)) || (state.usageGroupBy === "channel" && group.key === "direct_message" ? "Direct message" : state.usageGroupBy === "channel" && group.key === "web_chat" ? "Web chat" : group.key) || "Unknown";
+      label = state.usageGroupBy === "channel" && label !== "Direct message" && label !== "Web chat" && !String(label).startsWith("#") ? "#" + label : label;
       return '<tr><td><button type="button" class="usage-row-action" data-action="usage-group-filter" data-value="' + esc(group.key) + '" data-label="' + esc(label) + '">' + esc(label) + '</button></td>' +
         '<td class="number">' + usageInt(group.operationCount) + '</td><td class="number">' + usageInt(group.inputTokens) + '</td>' +
         '<td class="number">' + usageInt(usageCachedTokens(group)) + '</td><td class="number">' + usageInt(group.outputTokens) + '</td><td class="number">' + usageInt(group.totalTokens) + '</td>' +

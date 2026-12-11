@@ -9,6 +9,7 @@ import { isWebConversationId } from '../../slack/web-conversation-id.ts';
 import type { SlackChannel } from '../../slack/transport/types.ts';
 import { UI_SURFACE_TTL_MS, type UiSurfaceRecord } from '../../slack/ui/surface.ts';
 import type { UsageOperation, UsageOperationDetail, UsageRunHistoryScope } from '../../usage/types.ts';
+import { usageChannelKey } from '../../usage/rollups.ts';
 import { formatUsageDollars, type UsageMicros } from '../../usage/usage-display.ts';
 import type { RunCharge, RunHistorySources } from '../run-history-sources.ts';
 import { agentLinks, agentNotFound, readWorkspace, slackDirectory, type FiveZeroDeps } from './reads.ts';
@@ -691,7 +692,7 @@ async function operationAskedAt(found: Access, channelId: string, messageTs: str
     const { items, nextCursor } = await found.history.sources.usage.listOperations({
       from,
       to,
-      filters: { channel: [direct ? 'direct_message' : channelId], workKind: ['interactive_turn'] },
+      filters: { channel: [usageChannelKey(channelId, direct)], workKind: ['interactive_turn'] },
       runHistory: { membershipId: found.caller.membershipId, rows: 'visible' },
       limit: USAGE_PAGE,
       ...(cursor ? { cursor } : {}),
@@ -868,7 +869,7 @@ async function askShared(sources: RunHistorySources, caller: Caller, run: UsageO
       // how many DMs other people sent the Agent never decides whether this reply is kept.
       filters: {
         agent: [run.agentId],
-        channel: [run.conversationKind === 'direct_message' ? 'direct_message' : run.channelId],
+        channel: [usageChannelKey(run.channelId, run.conversationKind === 'direct_message')],
         workKind: ['interactive_turn'],
       },
       runHistory: { membershipId: caller.membershipId, rows: 'visible' },
@@ -1013,8 +1014,12 @@ export function listText(output: ListOutput): string {
 
 export function runText(output: GetOutput): string {
   const place = placeText(output.where);
+  const web = output.where.kind === 'web_chat';
+  const holds = web && 'state' in output.reply
+    ? 'Its words are not quoted; what it changed is in steps.'
+    : `Its words are quoted in ask and reply; what it showed in ${web ? 'the chat' : 'Slack'} is in components; what it changed is in steps.`;
   return [
-    `${output.agent.name}'s run of ${output.when} in ${place}: ${output.outcome}. Its words are quoted in ask and reply; what it showed in Slack is in components; what it changed is in steps. runId: ${output.runId}`,
+    `${output.agent.name}'s run of ${output.when} in ${place}: ${output.outcome}. ${holds} runId: ${output.runId}`,
     `Next: ${output.nextStep}`,
   ].join('\n');
 }
