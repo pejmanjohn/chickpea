@@ -1029,10 +1029,13 @@ Tests stop the start after each step and then press again, change the Channel,
 and remove the schedule. Each expects one routine at most, none active behind
 a waiting entry, and none posting to a Channel the record no longer names.
 
-Admin gains three routes for the Agent's page. One reads the record with the
-state of each item. One starts the schedules. One changes the Channel,
-removes a waiting schedule, or dismisses the card. Each is an Admin API route
-under the existing session and its checks.
+Admin gains four routes for the Agent's page. One reads the record with the
+state of each item. One starts the schedules, and says why any schedule it
+put back to waiting did not start. One cancels a start that stays
+unresolved, as one does while Slack cannot confirm its Channel. One changes
+the Channel, removes a waiting schedule, or dismisses the card. Each is an
+Admin API route under the existing session and its checks, for the creator
+only.
 
 ## The Agent page landing
 

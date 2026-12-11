@@ -1,8 +1,8 @@
 /**
  * Admin's API for the setup that waits on an Agent a recipe created
  * (docs/design/agent-recipes.md): read the record with each item's state,
- * start the schedules, and choose another Channel, remove a waiting schedule
- * or dismiss the listed accounts. Each is for the Agent's creator only, under
+ * start the schedules, cancel a start that stays unresolved, and choose
+ * another Channel, remove a waiting schedule or dismiss the listed accounts. Each is for the Agent's creator only, under
  * the Admin session and its checks. The membership, the right to edit and the
  * Channel are read again on every request; nothing is taken from the session
  * beyond who is signed in.
@@ -15,6 +15,7 @@ import type { AuthPrincipal } from '../auth/types.ts';
 import { UnknownAgentError } from '../config/errors.ts';
 import {
   AgentPendingSetupError,
+  cancelAgentPendingSetupStartAsCreator,
   changeAgentPendingSetup,
   readAgentPendingSetupView,
   startAgentPendingSetup,
@@ -80,6 +81,15 @@ export function createAgentPendingSetupAdminApi(options: AgentPendingSetupAdminA
     if (!safeMutationRequest(c)) return c.json({ error: 'cross_origin_denied' }, 403);
     try {
       return c.json(await startAgentPendingSetup(options.dependencies(c), c.req.param('id'), actor(c)));
+    } catch (error) {
+      return failure(c, error);
+    }
+  });
+
+  app.post('/agents/:id/pending-setup/cancel', async (c) => {
+    if (!safeMutationRequest(c)) return c.json({ error: 'cross_origin_denied' }, 403);
+    try {
+      return c.json(await cancelAgentPendingSetupStartAsCreator(options.dependencies(c), c.req.param('id'), actor(c)));
     } catch (error) {
       return failure(c, error);
     }

@@ -207,12 +207,14 @@ async function reconcile(
   deps: AgentPendingSetupDependencies,
   agentId: string,
   workspaceId: string,
+  /** Collects each schedule this pass puts back to waiting, with why. */
+  released?: AgentPendingSetupReleased[],
 ): Promise<AgentPendingSetupRead> {
   // A fenced pass means another request moved the start on: read again and help, a bounded number of times.
   for (let pass = 0; pass < RECONCILE_PASSES; pass += 1) {
     const read = await deps.config.getAgentPendingSetup(agentId);
     const activation = read.pendingSetup?.activation;
-    if (!activation || await runActivation(deps, agentId, workspaceId, activation) === 'blocked') return read;
+    if (!activation || await runActivation(deps, agentId, workspaceId, activation, released) === 'blocked') return read;
   }
   return deps.config.getAgentPendingSetup(agentId);
 }
@@ -225,6 +227,7 @@ async function runActivation(
   agentId: string,
   workspaceId: string,
   activation: AgentPendingSetupActivation,
+  released?: AgentPendingSetupReleased[],
 ): Promise<'resolved' | 'fenced' | 'blocked'> {
   const fence = { agentId, activationId: activation.id };
   const agent = await deps.config.getAgent(agentId);
@@ -234,7 +237,10 @@ async function runActivation(
   // Slack could not say: the start stays as it is, and the next read tries again.
   if (refusal === 'slack_unavailable') return 'blocked';
   if (refusal || !member) {
-    return (await deps.routines.releaseRecipeRoutines(fence)).outcome === 'fenced' ? 'fenced' : 'resolved';
+    if ((await deps.routines.releaseRecipeRoutines(fence)).outcome === 'fenced') return 'fenced';
+    const reason = releaseReason(refusal ?? 'forbidden');
+    released?.push(...activation.schedules.map(({ key }) => ({ key, reason })));
+    return 'resolved';
   }
   for (const { key, scheduleId } of activation.schedules) {
     const step = { ...fence, scheduleKey: key, routineId: scheduleId };
@@ -243,8 +249,10 @@ async function runActivation(
     await deps.betweenSteps?.('saved', key);
     const activated = saved.outcome === 'refused' ? saved : await deps.routines.activateRecipeRoutine(step);
     if (activated.outcome === 'fenced') return 'fenced';
-    if (activated.outcome === 'refused' &&
-        (await deps.routines.releaseRecipeRoutines({ ...fence, scheduleKeys: [key] })).outcome === 'fenced') return 'fenced';
+    if (activated.outcome === 'refused') {
+      if ((await deps.routines.releaseRecipeRoutines({ ...fence, scheduleKeys: [key] })).outcome === 'fenced') return 'fenced';
+      released?.push({ key, reason: releaseReason(activated.reason) });
+    }
   }
   return 'resolved';
 }
@@ -337,6 +345,8 @@ export async function readAgentPendingSetupView(
 export interface AgentPendingSetupStartResult {
   /** The schedules that waited when this request began and are live now. */
   started: string[];
+  /** The schedules this request's start put back to waiting, and why; absent when none. */
+  released?: AgentPendingSetupReleased[];
   pendingSetup: AgentPendingSetupView | null;
 }
 
@@ -351,13 +361,17 @@ export async function startAgentPendingSetup(
 ): Promise<AgentPendingSetupStartResult> {
   const { workspaceId, member } = await creatorContext(deps, agentId, actor);
   const waitingBefore = new Set((await deps.config.getAgentPendingSetup(agentId)).pendingSetup?.schedules.map(({ key }) => key));
+  const released: AgentPendingSetupReleased[] = [];
   // A start that another request began is finished first: two presses make one set of routines.
-  const read = await reconcile(deps, agentId, workspaceId);
+  const read = await reconcile(deps, agentId, workspaceId, released);
   const finish = async (): Promise<AgentPendingSetupStartResult> => {
-    const after = await clearWhenDone(deps, agentId, workspaceId, member.membershipId, await reconcile(deps, agentId, workspaceId));
+    const after = await clearWhenDone(deps, agentId, workspaceId, member.membershipId, await reconcile(deps, agentId, workspaceId, released));
     const waiting = new Set(after.pendingSetup?.schedules.map(({ key }) => key));
+    // Only a schedule still waiting is reported, each once with its latest reason: one released and then started is live.
+    const stillWaiting = [...new Map(released.map((entry) => [entry.key, entry])).values()].filter(({ key }) => waiting.has(key));
     return {
       started: [...waitingBefore].filter((key) => !waiting.has(key)),
+      ...(stillWaiting.length ? { released: stillWaiting } : {}),
       pendingSetup: await projectView(deps, await deps.config.getAgent(agentId), member, workspaceId, after),
     };
   };
@@ -395,6 +409,42 @@ export async function startAgentPendingSetup(
   // The write lost to something that started nothing, such as an edit of the Agent: this press did not start either, so it says so.
   if (recorded.outcome === 'refused' && result.started.length === 0) throw new AgentPendingSetupError('conflict');
   return result;
+}
+
+/**
+ * Why a schedule a start held went back to waiting, said in terms the creator
+ * can act on. `interrupted` covers a waiting routine that changed under the
+ * start, such as one turned off or deleted, and anything else: start again.
+ */
+export type AgentPendingSetupReleaseReason =
+  | 'capacity'
+  | 'schedule_invalid'
+  | 'connection_unavailable'
+  | 'channel_unavailable'
+  | 'agent_unavailable'
+  | 'interrupted';
+
+/** A schedule this request's start put back to waiting, and why. */
+export interface AgentPendingSetupReleased {
+  key: string;
+  reason: AgentPendingSetupReleaseReason;
+}
+
+const CAPACITY_REFUSALS = new Set(['routine_active_limit', 'routine_channel_limit', 'routine_scheduled_capacity', 'routine_cluster_capacity']);
+const SCHEDULE_REFUSALS = new Set([
+  'routine_invalid_schedule', 'routine_invalid_timezone', 'routine_nonexistent_local_time', 'routine_schedule_exhausted',
+  'routine_schedule_out_of_range', 'routine_schedule_too_frequent',
+]);
+
+/** A store refusal of one schedule, or a refusal of the whole start, as the reason the creator reads. */
+function releaseReason(refusal: string): AgentPendingSetupReleaseReason {
+  if (CAPACITY_REFUSALS.has(refusal)) return 'capacity';
+  if (SCHEDULE_REFUSALS.has(refusal)) return 'schedule_invalid';
+  if (refusal === 'routine_recipe_connection_unavailable') return 'connection_unavailable';
+  if (refusal === 'routine_recipe_channel_unavailable' || refusal === 'channel_unavailable' ||
+      refusal === 'agent_not_in_channel') return 'channel_unavailable';
+  if (refusal === 'routine_recipe_agent_unavailable' || refusal === 'agent_unavailable') return 'agent_unavailable';
+  return 'interrupted';
 }
 
 export interface AgentPendingSetupChangeResult {
@@ -443,6 +493,25 @@ export async function changeAgentPendingSetup(
     startedBeforeChange,
     pendingSetup: await projectView(deps, await deps.config.getAgent(agentId), member, workspaceId, after),
   };
+}
+
+/**
+ * The creator cancels a start that stays unresolved, as one does while Slack
+ * cannot confirm its Channel: its inactive routines are deleted, and its
+ * schedules wait again. A schedule the start already made live stays live. A
+ * start already resolved leaves nothing to cancel, and the record is returned
+ * as it is.
+ */
+export async function cancelAgentPendingSetupStartAsCreator(
+  deps: AgentPendingSetupDependencies,
+  agentId: string,
+  actor: AgentPendingSetupActor,
+): Promise<{ pendingSetup: AgentPendingSetupView | null }> {
+  const { workspaceId, member } = await creatorContext(deps, agentId, actor);
+  const read = await cancelAgentPendingSetupStart(deps, agentId);
+  // A fenced release means another request resolved or replaced the start: the next read says what it holds.
+  if (read.pendingSetup?.activation) throw new AgentPendingSetupError('conflict');
+  return { pendingSetup: await projectView(deps, await deps.config.getAgent(agentId), member, workspaceId, read) };
 }
 
 /** Cancels an unresolved start: its inactive routines are deleted, and its schedules wait again. */
