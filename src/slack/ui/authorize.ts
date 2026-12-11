@@ -4,6 +4,7 @@ import type { ResolvedAssignment } from '../../config/types.ts';
 import type { IdentityStore } from '../../identity/types.ts';
 import { resolveHostSlackManagementApproval } from '../../management/slack-approval.ts';
 import type { ManagementStore } from '../../management/store.ts';
+import type { WebBrowserReply } from '../../web-chat/types.ts';
 import { conversationThreadTs } from '../thread-key.ts';
 import type { NormalizedSlackTurn } from '../types.ts';
 import { cardSettlementsOf } from './card-set.ts';
@@ -50,6 +51,11 @@ export async function authorizeUiResponse(input: {
     management: Pick<ManagementStore, 'getActiveChangeSetProposal'>;
     settings: SettingsStore;
   };
+  /**
+   * A press in a web conversation: the browser step its card names is
+   * answered by the admission's own transaction, with the turn it claims.
+   */
+  web?: { browserReply?: WebBrowserReply };
 }): Promise<UiRefusal | undefined> {
   const { admission, turn, assignment } = input;
   const { surface } = admission;
@@ -87,20 +93,20 @@ export async function authorizeUiResponse(input: {
   const record = await getBrowserAction(input.stores.settings, spec.browserActionId);
   if (!record || record.status !== 'pending' || record.expiresAt <= Date.now()) return 'not_current';
   if (record.actorSlackUserId !== turn.userId) return 'wrong_user';
+  const word = decision === 'approve' ? 'approve' : 'stop';
+  const scope = {
+    workspaceId: turn.workspaceId,
+    channelId: turn.channelId,
+    threadTs: conversationThreadTs(turn, assignment.runtimeContract),
+    agentId: assignment.agent.id,
+    actorSlackUserId: turn.userId,
+    ...(input.actorMembershipId ? { actorMembershipId: input.actorMembershipId } : {}),
+  };
   const answer = await resolveBrowserActionReply({
-    settings: input.stores.settings,
-    word: decision === 'approve' ? 'approve' : 'stop',
-    scope: {
-      workspaceId: turn.workspaceId,
-      channelId: turn.channelId,
-      threadTs: conversationThreadTs(turn, assignment.runtimeContract),
-      agentId: assignment.agent.id,
-      actorSlackUserId: turn.userId,
-      ...(input.actorMembershipId ? { actorMembershipId: input.actorMembershipId } : {}),
-    },
-    messageTs: turn.messageTs,
+    settings: input.stores.settings, word, scope, messageTs: turn.messageTs, ...(input.web ? { peek: true } : {}),
   });
   if (answer.kind === 'none' || answer.id !== spec.browserActionId) return 'not_current';
+  if (input.web) input.web.browserReply = { id: spec.browserActionId, word, scope };
   if (answer.kind === 'approved') turn.approvedBrowserActionId = answer.id;
   return undefined;
 }

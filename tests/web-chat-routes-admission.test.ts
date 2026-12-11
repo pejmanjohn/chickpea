@@ -10,6 +10,8 @@ import { createAdminRoutes } from '../src/admin/routes.ts';
 import type { AdminAuthenticationService } from '../src/auth/types.ts';
 import { pressWebConversationControl } from '../src/channels/slack.ts';
 import { admitWebConversationMessage } from '../src/web-chat/admission.ts';
+import { createBrowserAction, getBrowserAction } from '../src/browser/actions.ts';
+import { conversationThreadTs } from '../src/slack/thread-key.ts';
 import type { AgentSnapshotStore } from '../src/config/snapshot-store.ts';
 import type { AuthControl, IdentityStore } from '../src/identity/types.ts';
 import { SqliteSlackStateStore } from '../src/slack/claim-store.ts';
@@ -214,5 +216,58 @@ test('a press on a card that expired on screen is stale, queues nothing, and is 
     assert.ok(redrawn && redrawn.revision > card.revision, 'the next read gives the card as it is now');
     assert.doesNotMatch(JSON.stringify(redrawn), /"token"/);
     assert.deepEqual(await request('/press', { key: 'press-1', body: pressBody }), stale, 'the retry is decided again, not answered 200');
+  });
+});
+
+test('a press on a browser step\'s card answers that step alone, with its turn: an older card leaves the step that replaced it as it is', async () => {
+  await withChatLane(async ({ request, enqueued, logic, stores }) => {
+    const { body: { conversation } } = await request('');
+    await request('/messages', { key: 'message-1', body: { conversation, text: 'Change my plan' } });
+    const { turn } = enqueued[0]!;
+    const { channelId, messageTs: rootTs } = turn;
+    const owner = await stores.identity.resolveSlackIdentity('T1', 'U1');
+    const step = async (name: string) => {
+      const action = await createBrowserAction(stores.settings, {
+        workspaceId: 'T1', channelId, threadTs: conversationThreadTs(turn, 'chickpea-v1'), agentId: 'agent_support',
+        actorSlackUserId: 'U1', actorMembershipId: owner!.membership.id, loginId: `wl_${'a'.repeat(32)}`, host: 'billing.example.com',
+        url: 'https://billing.example.com/plan', title: 'Plan', ref: 'e4', role: 'button', name, occurrence: 0, action: 'click',
+        description: `click "${name}"`,
+      });
+      const surface = {
+        id: action.id, namespace: 'host', workspaceId: 'T1', channelId, threadTs: rootTs, conversationThreadTs: rootTs,
+        conversationKind: 'im', agentId: 'agent_support', turnJobId: `msg:${channelId}:${rootTs}`, requesterUserId: 'U1',
+        spec: { kind: 'approval', approval: 'browser_step', browserActionId: action.id, description: action.description, host: action.host },
+        status: 'pending_delivery', createdAt: Date.now(), updatedAt: Date.now(), expiresAt: Date.now() + 60_000,
+      } as UiSurfaceRecord;
+      await stores.slackState.executeUiSurface!({ kind: 'put_surface', record: surface });
+      assert.ok(logic.execute({
+        op: 'post', workspaceId: 'T1', channelId, botUserId: 'UBOT', threadTs: rootTs, senderName: 'support', ...renderUiSurface(surface),
+      }).ok);
+      return action.id;
+    };
+    // Each step replaces the one before it as the step the thread is holding.
+    const [first, second, live] = [await step('Downgrade'), await step('Cancel plan'), await step('Confirm change')];
+    const { body: drawn } = await request('');
+    const cards = drawn.messages.slice(1).map((message: Json) => ({
+      message,
+      buttons: message.blocks.flatMap((block: Json) => block.elements ?? []).filter((element: Json) => element.type === 'button'),
+    }));
+    assert.deepEqual(cards.map(({ buttons }: Json) => buttons.length), [2, 2, 2]);
+    const pressCard = (card: Json, button: number, key: string) => request('/press', {
+      key, body: { conversation, message: card.message.key, messageRevision: card.message.revision, control: card.buttons[button].token },
+    });
+    const statuses = async () => Promise.all([first, second, live].map(async (id) => (await getBrowserAction(stores.settings, id))?.status));
+
+    const stale = { status: 409, body: { error: 'stale_control' } };
+    assert.deepEqual(await pressCard(cards[0], 1, 'press-1'), stale, 'the older card\'s second button');
+    assert.deepEqual(await pressCard(cards[1], 0, 'press-2'), stale, 'the older card\'s first button');
+    assert.deepEqual(await statuses(), ['pending', 'pending', 'pending'], 'the step that replaced them is untouched');
+    assert.equal(enqueued.length, 1);
+
+    const approved = await pressCard(cards[2], 0, 'press-3');
+    assert.equal(approved.status, 200, JSON.stringify(approved.body));
+    assert.deepEqual(await statuses(), ['pending', 'pending', 'approved']);
+    assert.equal(enqueued.length, 2);
+    assert.equal(enqueued[1]!.turn.approvedBrowserActionId, live);
   });
 });

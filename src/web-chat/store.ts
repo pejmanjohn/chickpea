@@ -186,7 +186,12 @@ export class WebChatStoreLogic {
       if (!conversation || turn.userId !== conversation.slackUserId) return refuse('conversation_replaced');
       if (!request.authority || !sameAuthority(request.authority, this.authority(conversation))) return refuse('authority_changed');
       const { send } = request;
-      if (!send) return { ok: true, kind: 'admitted', conversation, result: admit((request as { admission: Admission }).admission) };
+      if (!send) {
+        const result = admit((request as { admission: Admission }).admission);
+        const answered = result.claimed && request.kind === 'admit' && request.browserReply !== undefined &&
+          this.answerBrowserStep(request.browserReply, turn.messageTs);
+        return { ok: true, kind: 'admitted', conversation, result, ...(answered ? { browserAnswered: true as const } : {}) };
+      }
       if (!CLIENT_MESSAGE_ID.test(send.clientMessageId)) return refuse('invalid_message');
       const earlier = this.sent(conversation, send.clientMessageId);
       if (earlier) {
@@ -218,7 +223,7 @@ export class WebChatStoreLogic {
     });
   }
 
-  /** The browser step a send's reply was read against, answered with its admitted message. False leaves every step as it is. */
+  /** The browser step a send's reply or a card's press was read against, answered with its admitted message. False leaves every step as it is. */
   private answerBrowserStep(reply: WebBrowserReply, messageTs: string): boolean {
     try {
       return answerBrowserActionInTransaction(this.db, { ...reply, messageTs, now: this.now() });
