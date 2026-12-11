@@ -563,12 +563,6 @@ const ADDRESSING_SITES: Record<string, { covered: string; sites: readonly string
       'const stub = namespace.get(namespace.idFromName(instanceId)) as { chickpeaHostErase(request: ObjectHostRequest): Promise<ObjectEraseResult>;',
     ],
   },
-  'web-chat/retirement.ts': {
-    covered: "slack_agent, recorded when its turn was dispatched: a retired web conversation's purge only erases an instance its binding already names (host erase)",
-    sites: [
-      'const stub = namespace.get(namespace.idFromName(instanceId)) as { chickpeaHostErase(request: ObjectHostRequest): Promise<unknown>;',
-    ],
-  },
 };
 
 const ADDRESSING = /\.(?:getByName|idFromName|idFromString|newUniqueId)\(|\b(?:getAgentByName|getServerByName|getSandbox)\(|(?<![.\w])init\(/g;

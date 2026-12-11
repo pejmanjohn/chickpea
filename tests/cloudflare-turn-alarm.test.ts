@@ -36,13 +36,13 @@ import {
   StopAbortFence,
 } from '../src/slack/runner-stops.ts';
 import type { TurnSteeringRequest, TurnStopNotice } from '../src/slack/turn-job-types.ts';
+import { isWebConversationId } from '../src/slack/web-conversation-id.ts';
 import {
   BUILD_WEB_CONVERSATION_LEVEL,
   closedInteractionCleanup,
   isWebTurnRefusal,
   logWebTurnNotRunnable,
   logWebTurnRefused,
-  WEB_TURN_SETTLEMENT_DEADLINE_MS,
   runnerBeginView,
   webTurnSupport,
   webWaitOpen,
@@ -66,7 +66,7 @@ import { givenUpRecoveryText } from '../src/usage/run-settlement.ts';
 const stopGlobals = {
   isTurnJobStopRefusal, TURN_STOP_HOLD_RETRY_MS, turnJobGate, removeEndedReceipts,
   webTurnSupport, WEB_CONVERSATION_SUPPORT_RETRY_MS, logWebTurnNotRunnable, webWaitOpen, WebTurnUnstaged,
-  isWebTurnRefusal, logWebTurnRefused,
+  isWebTurnRefusal, logWebTurnRefused, isWebConversationId,
 };
 
 // Execute the production RPC methods and alarm helper, not a copy of their
@@ -140,7 +140,6 @@ type Probe = {
 };
 const ProbeClass = vm.runInNewContext(compiled, {
   Date,
-  WEB_TURN_SETTLEMENT_DEADLINE_MS,
   ResidencyHold,
   storeResidencyHoldMs,
   emitResidencyHold: () => undefined,
@@ -192,7 +191,6 @@ function fixture(initialAlarm: number | null, result?: Result, env: object = RUN
         dispatchableNow: () => undefined,
         retrySlackInstallationRecovery: () => 1,
         hasPending: () => true,
-        endUnsettledWebTurns: () => 0,
       },
       work: { purgeContent() {} },
       presentations: { maintain() {} },

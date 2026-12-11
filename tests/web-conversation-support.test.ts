@@ -107,10 +107,13 @@ async function executed(
   authorization: 'allowed' | 'denied' | 'unavailable' | 'none' = 'allowed',
 ) {
   const calls: string[] = [];
+  const classified: string[] = [];
   const retries: Array<number | undefined> = [];
   const record = (name: string) => async () => { calls.push(name); };
   const ports = {
     env: {},
+    // The early Clef calls, which send the turn's text to the classifier.
+    startJudgment: (turn: { text: string }) => { classified.push(turn.text); return undefined; },
     turnJobs: {
       recordAttempt: record('recordAttempt'), markRecoveryRequired: record('markRecoveryRequired'),
       markDelivered: async () => { calls.push('markDelivered'); return []; }, markError: record('markError'),
@@ -139,18 +142,18 @@ async function executed(
     onRetry: (afterMs) => { retries.push(afterMs); },
     ...build,
   });
-  return { settled, calls, retries };
+  return { settled, calls, retries, classified };
 }
 
 test('the turn executor leaves a web turn pending on this build, ends it once the wait is over, and runs it at the level it needs', async () => {
   const reattaching = { dispatchReceipt: { submissionId: 'sub_1', acceptedAt: new Date().toISOString() } as never };
   for (const patch of [{}, reattaching]) {
     const refused = await executed(WEB_CHANNEL, patch);
-    assert.deepEqual(refused, { settled: false, calls: [], retries: [WEB_CONVERSATION_SUPPORT_RETRY_MS] },
+    assert.deepEqual(refused, { settled: false, calls: [], retries: [WEB_CONVERSATION_SUPPORT_RETRY_MS], classified: [] },
       'nothing is resolved, recorded, dispatched or reattached, and the turn is driven again later');
   }
   assert.deepEqual(await executed(WEB_CHANNEL, { enqueuedAt: Date.now() - PAST_THE_WAIT }),
-    { settled: true, calls: ['markError'], retries: [] },
+    { settled: true, calls: ['markError'], retries: [], classified: [] },
     'the row ends as an error with no Slack installation resolved, and its thread goes on');
 
   const ran = await executed(WEB_CHANNEL, {}, RUNS_WEB);
@@ -165,7 +168,7 @@ test('the turn executor authorizes a web turn again before it dispatches or reat
   for (const patch of [{}, reattaching]) {
     for (const refusal of ['denied', 'none'] as const) {
       assert.deepEqual(await executed(WEB_CHANNEL, patch, RUNS_WEB, refusal),
-        { settled: true, calls: ['resolveInstallation', 'markError'], retries: [] },
+        { settled: true, calls: ['resolveInstallation', 'markError'], retries: [], classified: [] },
         `${refusal}: the row ends as not runnable, nothing is dispatched or reattached, and its thread goes on`);
     }
     const asked = await executed(WEB_CHANNEL, patch, RUNS_WEB, 'unavailable');
@@ -174,6 +177,11 @@ test('the turn executor authorizes a web turn again before it dispatches or reat
   }
   const slack = await executed(SLACK_CHANNEL, {}, RUNS_WEB, 'none');
   assert.deepEqual([slack.settled, slack.calls.includes('runTurn')], [true, true], 'a Slack DM turn is not asked');
+  assert.equal(slack.classified.length, 1, 'and its text is classified beside the installation\'s resolution, as before');
+  for (const authorization of ['allowed', 'denied', 'unavailable', 'none'] as const) {
+    assert.deepEqual((await executed(WEB_CHANNEL, {}, RUNS_WEB, authorization)).classified, [],
+      `${authorization}: a web turn's text leaves for no classifier ahead of its authorization`);
+  }
 });
 
 /** A thread runner with one admitted job, whose state store row is in `channelId` and was admitted at the runner's start. */
@@ -367,7 +375,10 @@ function owedRepair(channelId: string): SlackRunPresentationV3 {
 }
 
 /** The repair drain the state store, the Node relay and a thread runner share, over one presentation. */
-async function repaired(channelId: string, build: { webConversationLevel?: number } = {}) {
+async function repaired(
+  channelId: string,
+  build: { webConversationLevel?: number; authorizeWebTurn?: () => Promise<'allowed' | 'denied' | 'unavailable'> } = {},
+) {
   const touched: string[] = [];
   const state = new Proxy({}, {
     get: (_target, key) => async () => { touched.push(String(key)); throw new Error('stop here'); },
@@ -385,8 +396,15 @@ async function repaired(channelId: string, build: { webConversationLevel?: numbe
 test("the shared presentation repair drain leaves a web conversation's presentation alone on this build", async () => {
   assert.deepEqual(await repaired(WEB_CHANNEL), { touched: [], result: { attempted: 0, retryableRemaining: 0 } },
     'no repair attempt is recorded, no client is resolved, and no retry is armed for it');
-  const supporting = await repaired(WEB_CHANNEL, RUNS_WEB);
+  const supporting = await repaired(WEB_CHANNEL, { ...RUNS_WEB, authorizeWebTurn: async () => 'allowed' });
   assert.deepEqual([supporting.touched, supporting.result.attempted], [['transitionRunPresentation'], 1]);
+  const unrepaired = { touched: [], result: { attempted: 0, retryableRemaining: 0 } };
+  for (const access of ['denied', 'unavailable'] as const) {
+    assert.deepEqual(await repaired(WEB_CHANNEL, { ...RUNS_WEB, authorizeWebTurn: async () => access }), unrepaired,
+      `${access}: the person's chat rule is asked first, and nothing of the run is touched`);
+  }
+  assert.deepEqual(await repaired(WEB_CHANNEL, { ...RUNS_WEB, authorizeWebTurn: async () => { throw new Error('unreachable store'); } }), unrepaired);
+  assert.deepEqual(await repaired(WEB_CHANNEL, RUNS_WEB), unrepaired, 'a drain that cannot ask repairs no web run');
   const slack = await repaired(SLACK_CHANNEL);
   assert.deepEqual([slack.touched, slack.result.attempted], [['transitionRunPresentation'], 1], 'a Slack run is repaired as before');
 });
