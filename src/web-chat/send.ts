@@ -6,7 +6,7 @@ import type { WebChatAuthority, WebChatConversation, WebChatSend } from './types
  * How a send ended. `accepted`: its message is stored, by this call or by an
  * earlier one with the same client message id and text, and its turn is
  * queued, or the message was a stop the running turn took. Anything else
- * stored nothing:
+ * queued nothing:
  * - `chat_unavailable`: the person may not chat with the Agent, or the
  *   conversation is not theirs.
  * - `chat_not_ready`: the installation's state store admits no web turn yet.
@@ -15,7 +15,9 @@ import type { WebChatAuthority, WebChatConversation, WebChatSend } from './types
  * - `invalid_message`: the client message id is not one the store keeps.
  * - `not_admitted`: admission took no turn for it.
  * - `unavailable`: Slack or a store could not answer, or failed; the caller
- *   may retry with the same client message id.
+ *   may retry with the same client message id. A send whose message was
+ *   stored before its turn could be queued ends this way, or as the refusal
+ *   that stopped it, and its retry queues the turn.
  */
 export type WebChatSendOutcome =
   | { outcome: 'accepted'; conversation: WebChatConversation; duplicate?: true }
