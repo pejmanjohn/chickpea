@@ -63,8 +63,9 @@ const SEND_ATTEMPTS = 3;
  * transaction that stores the message. An authority that changed is decided
  * again there, so an edit of the Agent during a send refuses nothing. A
  * repeat of a send takes the same path, so the rule is decided before
- * anything of the conversation is answered: its claims, held by the first,
- * make it a duplicate.
+ * anything of the conversation is answered: the message records that it was
+ * admitted, so the repeat is a duplicate however old. The conversation
+ * answered is one read under the authority the rule passed on, never before.
  */
 export async function sendWebChatMessage(input: WebChatSendInput): Promise<WebChatSendOutcome> {
   const { stores, workspaceId, channelId, clientMessageId, text, agentId, membershipId, slackUserId } = input;
@@ -84,7 +85,7 @@ export async function sendWebChatMessage(input: WebChatSendInput): Promise<WebCh
         channelId,
         slackUserId,
         messageTs: prepared.ts,
-        threadTs: prepared.conversation.rootTs ?? prepared.ts,
+        threadTs: prepared.rootTs ?? prepared.ts,
         send: { clientMessageId, text },
         ...(input.platformEnv ? { platformEnv: input.platformEnv } : {}),
       });
@@ -94,14 +95,15 @@ export async function sendWebChatMessage(input: WebChatSendInput): Promise<WebCh
       if (web.refusal) return { outcome: refusalOutcome(web.refusal) };
       const duplicate = web.outcome?.kind === 'duplicate';
       if (web.outcome?.kind !== 'admitted' && !duplicate && !web.stored) return { outcome: 'not_admitted' };
+      const repeat = duplicate ? { duplicate: true as const } : {};
       // Read again under the authority the rule passed on: the message as stored, and whose it is.
       const stored = await prepare(web.authority).catch(() => undefined);
-      if (stored?.ok && stored.kind === 'prepared' && stored.earlier) {
-        return { outcome: 'accepted', conversation: stored.conversation, ...(duplicate || prepared.earlier ? { duplicate: true as const } : {}) };
+      if (stored?.ok && stored.kind === 'prepared' && stored.earlier && stored.conversation) {
+        return { outcome: 'accepted', conversation: stored.conversation, ...repeat };
       }
       if (stored && !stored.ok && stored.error !== 'authority_changed') return { outcome: refusalOutcome(stored.error) };
-      // Admitted by this call, though the conversation could not be read back.
-      if (!duplicate) return { outcome: 'accepted', conversation: prepared.conversation };
+      // Not read back: the conversation as the admitting transaction read it, under that same authority.
+      if (web.admitted) return { outcome: 'accepted', conversation: web.admitted, ...repeat };
       return { outcome: 'unavailable' };
     }
   } catch (error) {
@@ -123,6 +125,7 @@ function refusalOutcome(refusal: NonNullable<SlackWebAdmission['refusal']>): Exc
     // Still changing after it was decided again: nobody lost access, and the send may be tried again.
     case 'authority_changed':
     case 'ts_conflict':
+    case 'judging':
     case 'failed':
       return 'unavailable';
   }

@@ -183,27 +183,35 @@ export async function admitWebCanonically(
     authority,
     ...(web.send ? { send: web.send } : {}),
     ...(web.browserReply ? { browserReply: web.browserReply } : {}),
+    ...(web.declinedProposalId ? { declinedProposalId: web.declinedProposalId } : {}),
+    ...(web.judging ? { judging: web.judging } : {}),
   }));
   if (response?.kind !== 'admitted') {
     if (response) web.refusal = 'failed';
     return { claimed: false };
   }
+  web.admitted = response.conversation;
   if (response.stored) web.stored = true;
   if (response.browserAnswered) web.browserAnswered = true;
+  if (response.declined) web.declined = true;
   return response.result;
 }
 
 /**
  * Stores a send's message before its turn is built, so its words are read
- * only as a message the conversation holds. True when this call stored it;
- * false leaves any refusal on `web`.
+ * only as a message the conversation holds, and holds that message for this
+ * admission while it reads them. True when they may be read now. False for a
+ * send admitted before, whose words are read no more, and for one refused,
+ * which leaves its refusal on `web`: another call reading the same message
+ * now refuses this one as `judging`.
  */
 export async function storeWebSend(state: SlackStateStore, web: SlackWebAdmission, turn: WebSendTurn): Promise<boolean> {
   const { send } = web;
   if (!send) return false;
+  const judging = web.judging ??= crypto.randomUUID();
   const { workspaceId, channelId, userId, messageTs, threadTs } = turn;
   const response = await askWebStore(state, web, (authority) => ({
-    kind: 'store', turn: { workspaceId, channelId, userId, messageTs, threadTs }, authority, send,
+    kind: 'store', turn: { workspaceId, channelId, userId, messageTs, threadTs }, authority, send, judging,
   }));
-  return response?.kind === 'stored' && response.fresh;
+  return response?.kind === 'stored' && !response.admitted;
 }

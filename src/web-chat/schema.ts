@@ -1,3 +1,4 @@
+import { addColumnIfMissing } from '../state/schema-links.ts';
 import { schemaInstallRequired, type StateDb } from '../state/state-db.ts';
 
 /**
@@ -69,4 +70,6 @@ export const WEB_CHAT_SCHEMA: readonly string[] = [
 export function installWebChatSchema(db: StateDb): void {
   if (!schemaInstallRequired(db)) return;
   for (const statement of WEB_CHAT_SCHEMA) db.exec(statement);
+  // A person's send, as its message records it (WebSendRecord). It holds ids, never text.
+  addColumnIfMissing(db, 'web_chat_messages', 'send_json', 'TEXT');
 }

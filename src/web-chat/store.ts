@@ -1,6 +1,6 @@
 import { answerBrowserActionInTransaction } from '../browser/actions.ts';
 import { mintWebConversationId } from '../slack/web-conversation-id.ts';
-import { BUILD_WEB_CONVERSATION_LEVEL, WEB_TURN_NEEDS_LEVEL } from '../slack/web-conversation-support.ts';
+import { BUILD_WEB_CONVERSATION_LEVEL, WEB_TURN_NEEDS_LEVEL, webProposalConversation } from '../slack/web-conversation-support.ts';
 import { promisify } from '../state/async-facade.ts';
 import { openStateDb, resolveStateDbPath } from '../state/node-state-db.ts';
 import type { SqlParam, StateDb } from '../state/state-db.ts';
@@ -19,8 +19,10 @@ import type {
   WebChatStore,
   WebRetirementRequest,
   WebRetirementResponse,
+  WebSendRecord,
   WebTurnAdmissionRequest,
   WebTurnAdmissionResponse,
+  WebTurnStop,
 } from './types.ts';
 
 /** The answer for a generation that is not live. */
@@ -35,6 +37,8 @@ const MAX_PAGE = 1_000;
 const TS_SECONDS_WIDTH = 10;
 /** How long a trigger opens a modal. Slack allows three seconds; a web turn's hops take longer. */
 export const WEB_CHAT_TRIGGER_TTL_MS = 30_000;
+/** How long one call holds a send's message while it reads its words: longer than that reading takes. */
+export const WEB_SEND_JUDGING_MS = 30_000;
 /** A conversation's rows, in every table: its retirement deletes by the same two columns. */
 const HERE = 'workspace_id = ? AND channel_id = ?';
 const here = ({ workspaceId, channelId }: { workspaceId: string; channelId: string }): SqlParam[] => [workspaceId, channelId];
@@ -105,11 +109,28 @@ export class WebChatStoreLogic {
     });
   }
 
-  /** New chat (WebRetirementRequest), over this database. */
-  retirement(request: WebRetirementRequest): WebRetirementResponse {
-    if (request.op !== 'restart') return { op: 'unsupported' };
-    const conversation = this.restart(request.workspaceId, request.channelId, request.slackUserId);
-    return { op: 'restart', ...(conversation ? { conversation } : {}) };
+  /** New chat, and the stop of a running turn (WebRetirementRequest), over this database. `stop` decides a stop in the turn queue. */
+  retirement(request: WebRetirementRequest, stop?: WebTurnStop): WebRetirementResponse {
+    if (request.op === 'restart') {
+      const conversation = this.restart(request.workspaceId, request.channelId, request.slackUserId);
+      return { op: 'restart', ...(conversation ? { conversation } : {}) };
+    }
+    if (request.op !== 'stop' || !this.supported || !stop) return { op: 'unsupported' };
+    return this.db.transaction((): WebRetirementResponse => {
+      const live = this.live(request.workspaceId, request.channelId);
+      const thread = `${request.workspaceId}:${request.channelId}:`;
+      if (!live?.rootTs || live.membershipId !== request.membershipId ||
+          ![`${thread}${live.rootTs}`, `${thread}dm`].includes(request.threadKey)) {
+        return { op: 'stop' };
+      }
+      return {
+        op: 'stop',
+        decision: stop({
+          kind: 'stop', threadKey: request.threadKey, source: 'button', stopperUserId: live.slackUserId,
+          cutoffTs: request.cutoffTs, agentId: live.agentId,
+        }),
+      };
+    });
   }
 
   /** Retired channel ids, oldest first. They are kept: each refuses every later write to its conversation. */
@@ -153,7 +174,10 @@ export class WebChatStoreLogic {
    * `admit` queues. A send that is refused, or whose turn was claimed
    * already, stores nothing. A send admitted with the `ts` and text its
    * message was stored under (by `store`, or a typed stop whose run had
-   * ended) queues its turn and stores nothing more.
+   * ended) queues its turn and stores nothing more. The message records the
+   * send (WebSendRecord): its admission answers its browser step and
+   * declines its change set, once, and a send admitted before is admitted
+   * no more.
    */
   admitTurn<Admission extends WebAdmittedTurn, Result extends { claimed: boolean }>(
     request: WebTurnAdmissionRequest<Admission>,
@@ -173,8 +197,11 @@ export class WebChatStoreLogic {
         if (request.authority && !sameAuthority(request.authority, this.authority(conversation))) return refuse('authority_changed');
         if (!CLIENT_MESSAGE_ID.test(request.clientMessageId)) return refuse('invalid_message');
         const earlier = this.sent(conversation, request.clientMessageId);
+        const coordinates = { ts: earlier?.ts ?? this.mintTs(conversation), ...optional('rootTs', conversation.rootTs) };
+        // Whether the id was sent before, with what text, and the conversation itself: only under an authority the store still reads.
+        if (!request.authority) return { ok: true, kind: 'prepared', ...coordinates };
         if (earlier && earlier.text !== request.text) return refuse('duplicate_message');
-        return { ok: true, kind: 'prepared', conversation, ts: earlier?.ts ?? this.mintTs(conversation), ...optional('earlier', earlier) };
+        return { ok: true, kind: 'prepared', ...coordinates, conversation, ...optional('earlier', earlier) };
       }
       const turn = request.kind === 'store' ? request.turn : request.admission.turnJob?.turn;
       const conversation = turn && this.live(turn.workspaceId, turn.channelId);
@@ -194,29 +221,119 @@ export class WebChatStoreLogic {
         }
         if (turn.threadTs !== (conversation.rootTs ?? turn.messageTs)) return refuse('ts_conflict');
       }
-      const store = () => (this.insert(conversation, {
-        author: conversation.slackUserId,
-        thread_ts: conversation.rootTs ?? null,
-        text: send.text,
-        client_message_id: send.clientMessageId,
-      }, turn.messageTs) as { conversation: WebChatConversation }).conversation;
+      const at = this.now();
+      const record = earlier && this.sendRecord(conversation, earlier.ts);
+      const admitted = record !== undefined && 'admitted' in record;
+      if (record && 'judging' in record && record.judging.until > at && record.judging.by !== request.judging) return refuse('judging');
+      /** Leaves `next` on the send's message, storing the message when the conversation does not hold it. */
+      const write = (next: WebSendRecord | undefined): WebChatConversation => {
+        const json = next ? JSON.stringify(next) : null;
+        if (!earlier) {
+          return (this.insert(conversation, {
+            author: conversation.slackUserId,
+            thread_ts: conversation.rootTs ?? null,
+            text: send.text,
+            client_message_id: send.clientMessageId,
+            send_json: json,
+          }, turn.messageTs) as { conversation: WebChatConversation }).conversation;
+        }
+        this.db.run(`UPDATE web_chat_messages SET send_json = ? WHERE ${HERE} AND ts = ?`, json, ...here(conversation), earlier.ts);
+        return conversation;
+      };
       if (request.kind === 'store') {
-        return { ok: true, kind: 'stored', conversation: earlier ? conversation : store(), fresh: !earlier };
+        if (admitted) return { ok: true, kind: 'stored', conversation, admitted };
+        const held = write({ judging: { by: request.judging, until: at + WEB_SEND_JUDGING_MS } });
+        return { ok: true, kind: 'stored', conversation: held, admitted };
       }
+      // Admitted once: a repeat claims nothing and answers nothing, whatever became of the claims its admission took.
+      if (admitted) return { ok: true, kind: 'admitted', conversation, result: { claimed: false } as Result, stored: true };
       const result = admit(request.admission);
       if (!result.claimed) return { ok: true, kind: 'admitted', conversation, result, ...(earlier ? { stored: true as const } : {}) };
-      const answered = request.browserReply !== undefined && this.answerBrowserStep(request.browserReply, turn.messageTs);
+      // A stop or check-in the thread's run did not take is settled by its caller, which may admit the message again.
+      const steered = (result as { steered?: { outcome?: string } }).steered?.outcome;
+      if (steered !== undefined && steered !== 'stopped' && steered !== 'check_in') {
+        return { ok: true, kind: 'admitted', conversation: write(record), result, stored: true };
+      }
+      const { browserReply, declinedProposalId } = request;
+      const job = request.admission.turnJob;
+      const approvedProposalId = job?.turn.managementApprovalProposalId;
+      const browserAnswered = browserReply !== undefined && this.answerBrowserStep(browserReply, turn, conversation);
+      const declined = declinedProposalId !== undefined && approvedProposalId === undefined &&
+        this.declineProposal(conversation, declinedProposalId, at);
+      const proposalId = approvedProposalId ?? declinedProposalId;
       return {
-        ok: true, kind: 'admitted', conversation: earlier ? conversation : store(), result, stored: true,
-        ...(answered ? { browserAnswered: true as const } : {}),
+        ok: true, kind: 'admitted', result, stored: true,
+        conversation: write({
+          admitted: {
+            at,
+            ...(steered === undefined && job?.id !== undefined ? { turnId: job.id } : {}),
+            ...(browserReply ? { browser: { id: browserReply.id, word: browserReply.word, answered: browserAnswered } } : {}),
+            ...(proposalId === undefined ? {} : {
+              proposal: approvedProposalId === undefined
+                ? { id: proposalId, decision: 'decline' as const, declined }
+                : { id: proposalId, decision: 'approve' as const },
+            }),
+          },
+        }),
+        ...(browserAnswered ? { browserAnswered: true as const } : {}),
+        ...(declined ? { declined: true as const } : {}),
       };
     });
   }
 
-  /** The browser step a send's reply was read against, answered with its admitted message. False leaves every step as it is. */
-  private answerBrowserStep(reply: WebBrowserReply, messageTs: string): boolean {
+  /** What a person's send recorded on its message (WebSendRecord). Undefined for a send only stored. */
+  private sendRecord(conversation: WebChatConversation, ts: string): WebSendRecord | undefined {
+    return parsed<WebSendRecord>(
+      this.db.get(`SELECT send_json FROM web_chat_messages WHERE ${HERE} AND ts = ?`, ...here(conversation), ts)?.send_json,
+    );
+  }
+
+  /**
+   * The browser step a send's reply was read against, answered with its
+   * admitted message: only a step in the admitted turn's own thread, held by
+   * the conversation's Agent for its person. False leaves every step as it is.
+   */
+  private answerBrowserStep(
+    reply: WebBrowserReply,
+    turn: NonNullable<WebAdmittedTurn['turnJob']>['turn'],
+    conversation: WebChatConversation,
+  ): boolean {
+    const { scope } = reply;
+    if (
+      scope.workspaceId !== turn.workspaceId || scope.channelId !== turn.channelId ||
+      ![turn.threadTs, turn.sessionThreadTs].includes(scope.threadTs) ||
+      scope.agentId !== conversation.agentId || scope.actorSlackUserId !== conversation.slackUserId ||
+      (scope.actorMembershipId !== undefined && scope.actorMembershipId !== conversation.membershipId)
+    ) {
+      return false;
+    }
     try {
-      return answerBrowserActionInTransaction(this.db, { ...reply, messageTs, now: this.now() });
+      return answerBrowserActionInTransaction(this.db, { ...reply, messageTs: turn.messageTs, now: this.now() });
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Retires the change set a send's words decline: one still waiting, made in
+   * this conversation by its person. False leaves every change set as it is.
+   */
+  private declineProposal(conversation: WebChatConversation, proposalId: string, at: number): boolean {
+    try {
+      const proposal = this.db.get(
+        'SELECT actor_membership_id, approval_scope_key FROM management_change_set_proposals WHERE proposal_id = ?', proposalId,
+      );
+      const made = proposal && webProposalConversation({ kind: 'stored' }, text(proposal.approval_scope_key));
+      if (
+        !made || made.workspaceId !== conversation.workspaceId || made.channelId !== conversation.channelId ||
+        proposal.actor_membership_id !== conversation.membershipId
+      ) {
+        return false;
+      }
+      return this.db.run(
+        `UPDATE management_change_set_proposals SET status = 'stale', updated_at = ? WHERE proposal_id = ? AND status = 'pending'`,
+        at, proposalId,
+      ).changes === 1;
     } catch {
       return false;
     }
@@ -566,7 +683,13 @@ export class WebChatStoreLogic {
 
 /** The part of a canonical admission the store reads: the turn it queues. */
 export interface WebAdmittedTurn {
-  turnJob?: { turn: { workspaceId: string; channelId: string; userId: string; messageTs: string; threadTs: string } };
+  turnJob?: {
+    id?: string;
+    turn: {
+      workspaceId: string; channelId: string; userId: string; messageTs: string; threadTs: string;
+      sessionThreadTs?: string; managementApprovalProposalId?: string;
+    };
+  };
 }
 
 const SLACK_TS = /^\d{10}\.\d{6}$/;

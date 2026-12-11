@@ -11,7 +11,7 @@ import { DoSqlStateDb } from '../src/state/do-state-db.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import type { StateDb } from '../src/state/state-db.ts';
 import { retireWebConversationsOf, webConversationIsLive, webConversationIsRetired } from '../src/web-chat/retire.ts';
-import { WEB_CHAT_TRIGGER_TTL_MS, WebChatStoreLogic } from '../src/web-chat/store.ts';
+import { WEB_CHAT_TRIGGER_TTL_MS, WEB_SEND_JUDGING_MS, WebChatStoreLogic } from '../src/web-chat/store.ts';
 import type { WebChatAuthority, WebChatRequest, WebChatResponse } from '../src/web-chat/types.ts';
 import { FakeObjectStorage } from './helpers/installation-objects.ts';
 
@@ -440,8 +440,10 @@ for (const [backend, open] of backends) {
     const sent = admit(root, { send: { clientMessageId: 'm1', text: 'hello' } });
     assert.deepEqual([sent.ok && sent.kind === 'admitted' && sent.stored, rows(db, 'web_chat_messages', channelId)], [true, 1]);
     const again = admit(root, { send: { clientMessageId: 'm1', text: 'hello' } });
-    assert.deepEqual([again.ok && again.kind === 'admitted' && again.stored, rows(db, 'web_chat_messages', channelId), admitted.length], [true, 1, 2],
-      'the same message under its own ts is admitted again and stored once');
+    assert.deepEqual(
+      [again.ok && again.kind === 'admitted' && again.stored, again.ok && again.kind === 'admitted' && again.result.claimed,
+        rows(db, 'web_chat_messages', channelId), admitted.length],
+      [true, false, 1, 1], 'an admitted send is stored once and admitted once: its repeat is not handed to admission');
     assert.equal(refusal(admit('1900000000.000001', { send: { clientMessageId: 'm1', text: 'hello' }, root })), 'ts_conflict');
     assert.equal(refusal(admit(root, { send: { clientMessageId: 'm1', text: 'other words' } })), 'duplicate_message');
     assert.equal(refusal(admit('1900000000.000002', { send: { clientMessageId: 'has space', text: 'x' }, root })), 'invalid_message');
@@ -453,7 +455,7 @@ for (const [backend, open] of backends) {
     }
     assert.equal(refusal(admit('1900000000.000003', { root })), 'admitted', 'a press, a wake or a follow-up');
     assert.equal(refusal(admit('1900000000.000004', { root, userId: 'UGRACE' })), 'conversation_replaced', 'only the conversation\'s person');
-    assert.equal(admitted.length, 3);
+    assert.equal(admitted.length, 2);
 
     const read = store.authority(ADA);
     const changes: ReadonlyArray<[string, string, string]> = [
@@ -476,10 +478,64 @@ for (const [backend, open] of backends) {
     db.run('DELETE FROM config_agents');
     assert.equal(refusal(admit('1900000000.000009', { root })), 'authority_changed', 'an Agent that is gone matches nothing, not even its own reading');
     assert.equal(refusal(admit('1900000000.000009', { root, authority: undefined as never })), 'authority_changed');
-    assert.deepEqual([admitted.length, rows(db, 'web_chat_messages', channelId)], [3, 1], 'a refused admission queues and stores nothing');
+    assert.deepEqual([admitted.length, rows(db, 'web_chat_messages', channelId)], [2, 1], 'a refused admission queues and stores nothing');
 
     store.restart(TEAM, channelId);
     assert.equal(refusal(admit('1900000000.000010', { root })), 'conversation_replaced');
+  });
+
+  // Defects caught: a prepare without the rule's authority answering the conversation, or that an id was sent
+  // with other text; a repeat admitted while another call still read the send's words; and an admitted send
+  // admitted again once its claims were gone.
+  test(`${backend}: a send is held while its words are read, admitted once, and answered only under a verified authority`, () => {
+    const { store, db, clock } = harness(authorityTables(open()));
+    const { channelId } = store.open(ADA);
+    const authority = store.authority(ADA);
+    const admitted: string[] = [];
+    const send = { clientMessageId: 'm1', text: 'no, leave it' };
+    const prepare = (text: string, verified = false) => store.admitTurn(
+      { kind: 'prepare', workspaceId: TEAM, channelId, person: ADA, clientMessageId: 'm1', text, ...(verified ? { authority } : {}) },
+      () => ({ claimed: true }),
+    );
+    const first = prepare(send.text);
+    assert.ok(first.ok && first.kind === 'prepared');
+    assert.deepEqual(Object.keys(first).sort(), ['kind', 'ok', 'ts'], 'no conversation is answered before the rule');
+    const turn = { workspaceId: TEAM, channelId, userId: 'UADA', messageTs: first.ts, threadTs: first.ts };
+    const hold = (judging: string) => store.admitTurn({ kind: 'store', turn, authority, send, judging }, () => ({ claimed: true }));
+    const admit = (judging?: string) => store.admitTurn(
+      { kind: 'admit', authority, send, admission: { turnJob: { id: 'turn_m1', turn } }, ...(judging ? { judging } : {}) },
+      () => (admitted.push('m1'), { claimed: true }),
+    );
+    const record = () => JSON.parse(String(db.get('SELECT send_json FROM web_chat_messages WHERE channel_id = ?', channelId)?.send_json)) as object;
+
+    assert.deepEqual(hold('first'), { ok: true, kind: 'stored', conversation: store.open(ADA), admitted: false });
+    assert.deepEqual(record(), { judging: { by: 'first', until: clock.at + WEB_SEND_JUDGING_MS } });
+    assert.deepEqual([hold('retry'), admit('retry'), admit()].map((response) => !response.ok && response.error), ['judging', 'judging', 'judging'],
+      'a repeat neither reads the words a second time nor admits the send without that reading');
+    assert.equal(hold('first').ok, true, 'the holder may ask again');
+    assert.deepEqual([admitted, rows(db, 'web_chat_messages', channelId)], [[], 1]);
+
+    clock.at += WEB_SEND_JUDGING_MS;
+    assert.equal(hold('retry').ok, true, 'a holder that never came back loses the message to the retry');
+    assert.deepEqual([hold('first'), admit('first')].map((response) => !response.ok && response.error), ['judging', 'judging']);
+    const taken = admit('retry');
+    assert.ok(taken.ok && taken.kind === 'admitted' && taken.result.claimed && taken.stored);
+    assert.deepEqual(record(), { admitted: { at: clock.at, turnId: 'turn_m1' } });
+
+    clock.at += 7 * 24 * 60 * 60_000;
+    const stored = hold('later');
+    assert.ok(stored.ok && stored.kind === 'stored' && stored.admitted, 'its words are read no more');
+    const again = admit('later');
+    assert.ok(again.ok && again.kind === 'admitted' && !again.result.claimed && again.stored);
+    assert.deepEqual(admitted, ['m1'], 'however old its admission, a repeat is handed to no admission');
+
+    const repeat = prepare('other words');
+    assert.deepEqual(repeat, { ok: true, kind: 'prepared', ts: first.ts, rootTs: first.ts }, 'nothing is said of the text it was sent with');
+    assert.deepEqual(prepare('other words', true), { ok: false, error: 'duplicate_message' });
+    const verified = prepare(send.text, true);
+    assert.ok(verified.ok && verified.kind === 'prepared' && verified.conversation && verified.earlier?.text === send.text);
+    db.run("UPDATE identity_memberships SET role = 'member'");
+    assert.deepEqual(prepare('other words', true), { ok: false, error: 'authority_changed' }, 'nor under an authority that changed');
   });
 
   test(`${backend}: a store below the level a web turn needs starts no generation and admits nothing`, () => {
