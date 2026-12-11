@@ -17,6 +17,7 @@ import {
   RoutineStateError,
   type RoutineScheduleAction,
 } from '../src/routines/types.ts';
+import { configureAgentSlackApps } from '../src/slack/agent-apps/host.ts';
 import { SlackTransportError } from '../src/slack/transport/types.ts';
 import { createSlackWebClient } from '../src/slack/web-client.ts';
 import type {
@@ -101,6 +102,53 @@ test('managed connector receipts post once into the exact thread as the Agent pe
     unfurl_media: false,
   }]);
   assert.equal(result.deliveryRef, 'slack:D_ACK:1800000000.000200');
+});
+
+test('a receipt in a web conversation is said on that conversation\'s client with no Agent app asked to speak; a Slack DM still asks', async () => {
+  configureAgentSlackApps({
+    requestUrls: () => ({ events: 'https://cloud.test/e', interactions: 'https://cloud.test/i' }),
+    redirectUri: 'https://cloud.test/slack/agent-apps/callback',
+    allowUrl: (agentId) => `https://cloud.test/slack/agent-apps/allow/${agentId}`,
+    addUrl: (agentId) => `https://cloud.test/slack/agent-apps/add/${agentId}`,
+  });
+  try {
+    for (const [channelId, web] of [['Dweb_abcdefghijklmnop', true], ['D_ACK', false]] as const) {
+      const posts: Array<Record<string, unknown>> = [];
+      const resolved: unknown[] = [];
+      const presenceAsked: string[] = [];
+      await deliverManagementReceiptToSlack({
+        outboxId: 'receipt_setup_connector',
+        operationId: 'setup_connector',
+        destination: {
+          kind: 'thread', workspaceId: 'T_ACK', channelId, threadTs: '1800000000.000100',
+          wake: { slackUserId: 'U_ACK' } as never,
+        },
+        receipt: {
+          kind: 'connector_connected', setupOperationId: 'setup_connector', connector: 'HubSpot', toolkit: 'hubspot',
+          agentId: 'agent_sprout', agentName: 'Sprout', ownerKind: 'member', accessLane: 'read', completedAt: 1_800_000_000_000,
+        },
+        status: 'delivering', attempts: 1,
+        nextAttemptAt: 1_800_000_000_000, createdAt: 1_800_000_000_000, updatedAt: 1_800_000_000_000,
+      }, {
+        identity: { async listExternalIdentities() { return []; } },
+        agentPresence: async (agentId) => { presenceAsked.push(agentId); return undefined; },
+        resolveInstallation: async (workspaceId, _speaker, conversation) => {
+          resolved.push(conversation);
+          return {
+            workspaceId, transportMode: 'direct', sharedAppReads: false, botUserId: 'U_BOT',
+            client: {
+              chat: { async postMessage(input: Record<string, unknown>) { posts.push(input); return { ok: true, ts: '1800000000.000200' }; } },
+            } as unknown as WebClient,
+          };
+        },
+      });
+      assert.deepEqual(resolved, [channelId], 'the client is resolved for the receipt\'s conversation');
+      assert.deepEqual(presenceAsked, web ? [] : ['agent_sprout'], channelId);
+      assert.deepEqual(posts.map((post) => [post.channel, post.thread_ts, post.username]), [[channelId, '1800000000.000100', 'Sprout']]);
+    }
+  } finally {
+    configureAgentSlackApps(undefined);
+  }
 });
 
 test('a connector receipt for an MCP link is Chickpea\'s own line in the person\'s DM, naming the Agent', async () => {
