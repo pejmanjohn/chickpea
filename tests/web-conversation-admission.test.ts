@@ -4,6 +4,7 @@ import { admitSlackTurn } from '../src/channels/slack-admission.ts';
 import type { SlackAgentAskAdmission, SlackFrontDeskAdmission } from '../src/channels/slack-admission-contract.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
 import { createAgentAskCollector } from '../src/slack/agent-asks.ts';
+import { handoffCreatedAgentThread, resolveAgentRoute } from '../src/slack/agent-routing.ts';
 import { frontDeskConversation } from '../src/slack/front-desk.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
 import type { UiSurfaceRecord } from '../src/slack/ui/surface.ts';
@@ -129,8 +130,10 @@ test('a web thread another Agent holds is not taken over for the conversation\'s
   });
 });
 
-test('a web conversation whose Agent the person cannot use is not admitted', async () => {
-  await withAdmissionFixture(async ({ stores, enqueued, admission }) => {
+test('a web conversation whose Agent the person cannot use is not admitted, and no refusal is posted', async () => {
+  await withAdmissionFixture(async (fixture) => {
+    const { stores, enqueued, admission } = fixture;
+    const asked = slackOperations(fixture);
     await stores.config.createAgent({
       id: 'agent_private', name: 'private', instructions: '', enabled: true, lifecycle: 'active',
       model: 'local-stub/admission-core',
@@ -140,8 +143,35 @@ test('a web conversation whose Agent the person cannot use is not admitted', asy
     const turn = webTurn('6450.000100', 'Hello there.');
 
     assert.deepEqual(await admitSlackTurn(await admission(turn, { webAgentId: 'agent_private' })), { kind: 'not_admitted' });
+    assert.deepEqual(await admitSlackTurn(await admission(webTurn('6450.000200', 'Hello there.'), { webAgentId: 'agent_gone' })), { kind: 'not_admitted' });
+
+    const route = (ts: string, fullMember: boolean) => resolveAgentRoute({
+      turn: webTurn(ts, 'Hello there.'), surface: 'direct', actor: { channelMember: true, fullMember },
+      config: stores.config, authorizeUserAgent: async () => ({ status: 'allowed', audience: 'workspace_members' }), ...pinned,
+    });
+    assert.deepEqual(await route('6450.000300', false), { kind: 'ignore' }, 'a guest is ignored, where Slack routing denies');
+    assert.equal((await route('6450.000400', true)).kind, 'routed');
+
     assert.deepEqual(enqueued, []);
-    assert.equal(await stores.config.getAgentThreadRoute('T1', WEB_CHANNEL, '6450.000100'), undefined);
+    assert.deepEqual(asked.filter((operation) => operation.startsWith('chat.')), [], 'a web id is never a Slack channel to answer in');
+    for (const ts of ['6450.000100', '6450.000200', '6450.000300']) {
+      assert.equal(await stores.config.getAgentThreadRoute('T1', WEB_CHANNEL, ts), undefined, ts);
+    }
+  });
+});
+
+test('a thread in a web conversation is not handed to a created Agent', async () => {
+  await withAdmissionFixture(async ({ stores }) => {
+    const support = await stores.config.getAgent('agent_support');
+    const handoff = (channelId: string) => handoffCreatedAgentThread({
+      workspaceId: 'T1', channelId, threadTs: '6470.000100', welcomeMessageTs: '6470.000200',
+      agentId: 'agent_support', requesterMembershipId: support.creatorMembershipId!, surface: 'direct',
+      config: stores.config,
+    });
+
+    await assert.rejects(handoff(WEB_CHANNEL), /web conversation thread is not handed/);
+    assert.equal(await stores.config.getAgentThreadRoute('T1', WEB_CHANNEL, '6470.000100'), undefined);
+    assert.equal((await handoff('D1')).assignment.agentId, 'agent_support', 'a Slack DM thread is handed over as before');
   });
 });
 
@@ -169,6 +199,11 @@ test('a setup wake, an ask, and a takeover in a web conversation reach only the 
     const unpinned = await wake('6500.000400', 'agent_support');
     delete unpinned.webAgentId;
     assert.deepEqual(await admitSlackTurn(unpinned), { kind: 'not_admitted' }, 'a wake names no Agent for the conversation');
+
+    const elsewhere = await wake('6500.000500', 'agent_support');
+    elsewhere.turn.threadTs = '6500.000500';
+    assert.deepEqual(await admitSlackTurn(elsewhere), { kind: 'not_admitted' }, 'a wake opens no thread');
+    assert.equal(await fixture.stores.config.getAgentThreadRoute('T1', WEB_CHANNEL, '6500.000500'), undefined);
 
     const root = webTurn('6500.000100', 'Hello there.');
     const takeover: SlackFrontDeskAdmission = { kind: 'takeover', turn: root, targetAgentId: 'agent_support', outcome: 'refused' };

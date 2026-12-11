@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { compileRuntimePlanV2, parseRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { CHICKPEA_AGENT_ID } from '../src/config/agent-id.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
-import { ManagementStoreLogic, SqliteManagementStore } from '../src/management/store.ts';
+import { drainManagementReceiptOutbox, failAgentWelcomeDelivery, type AgentWelcomeWorkPort } from '../src/management/receipts.ts';
+import { ManagementStoreLogic, SqliteManagementStore, type ManagementStore } from '../src/management/store.ts';
 import type { ManagementReceiptOutboxRecord, ManagementSetupWake } from '../src/management/types.ts';
 import { TurnJobStoreLogic } from '../src/slack/turn-jobs.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
@@ -68,6 +69,28 @@ test('a stored turn that puts a web id under another Slack kind is not enqueued,
     const slack = dm({ channelType: 'mpim' });
     jobs.enqueue(job({ ...slack, messageTs: '1793440000.000200' }));
     assert.equal(jobs.listPending().some((pending) => pending.turn.channelId === 'D1'), true, 'a Slack group DM reads as before');
+  } finally {
+    db.close();
+  }
+});
+
+test('a stored turn this release cannot read holds no runner against another thread\'s turn', () => {
+  const db = openStateDb(':memory:');
+  try {
+    const jobs = new TurnJobStoreLogic(db);
+    const ready = job(dm());
+    const unreadable = job(dm({ channelId: 'D2', eventId: 'Ev2', messageTs: '1793440000.000300', threadTs: '1793440000.000300' }));
+    jobs.enqueue(ready);
+    jobs.enqueue(unreadable);
+    const stored = [
+      JSON.stringify(dm({ channelId: WEB_CHANNEL, channelType: 'channel', source: 'app_mention' })),
+      '{"workspaceId":"T1"',
+    ];
+    for (const turnJson of stored) {
+      db.run('UPDATE turn_jobs SET turn_json = ?, thread_key = NULL WHERE id = ?', turnJson, unreadable.id);
+      assert.equal(jobs.dispatchableNow(ready.id)?.id, ready.id, turnJson);
+      db.run("UPDATE turn_jobs SET executor = 'alarm' WHERE id = ?", ready.id);
+    }
   } finally {
     db.close();
   }
@@ -141,7 +164,10 @@ test('a stored receipt this release cannot read fails alone, and the receipts du
     stored('receipt_bad_2', '{"kind":"thread"');
 
     const claimed = management.claimDueOutbox(10, 25, 60_000);
-    assert.deepEqual(claimed.map(({ outboxId, status }) => [outboxId, status]), [['receipt_web_1', 'delivering']]);
+    assert.deepEqual(claimed.map(({ outboxId, status, failureCode }) => [outboxId, status, failureCode]), [
+      ['receipt_bad_1', 'failed', 'unreadable_record'],
+      ['receipt_web_1', 'delivering', undefined],
+    ], 'a failed row whose JSON still parses is handed back, for the drain to give up on');
     assert.deepEqual(
       db.all('SELECT outbox_id, status, failure_code, attempts FROM management_receipt_outbox ORDER BY outbox_id')
         .map((row) => [row.outbox_id, row.status, row.failure_code, row.attempts]),
@@ -152,6 +178,60 @@ test('a stored receipt this release cannot read fails alone, and the receipts du
       ],
     );
     assert.deepEqual(management.claimDueOutbox(120_000, 25, 180_000).map(({ outboxId }) => outboxId), ['receipt_web_1']);
+  } finally {
+    db.close();
+  }
+});
+
+test('a stored Agent welcome this release cannot read is given up on by the drain, which settles its Run', async (context) => {
+  const warn = context.mock.method(console, 'warn', () => undefined);
+  const info = context.mock.method(console, 'info', () => undefined);
+  const db = openStateDb(':memory:');
+  try {
+    const management = new ManagementStoreLogic(db);
+    const welcome = {
+      kind: 'agent_created_welcome', creationOperationId: 'operation_welcome', turnJobId: 'turn_welcome',
+      presentationRunId: 'run_welcome', agentId: 'agent_support', agentName: 'support',
+      requesterMembershipId: 'member_1', surface: 'direct', persona: { name: 'support' },
+    };
+    const stored = (outboxId: string, destinationJson: string) => db.run(
+      `INSERT INTO management_receipt_outbox (
+        outbox_id, operation_id, destination_json, receipt_json, status, attempts, next_attempt_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, 'pending', 0, 1, 1, 1)`,
+      outboxId, outboxId, destinationJson, JSON.stringify(welcome),
+    );
+    stored('welcome_bad', JSON.stringify({ ...WEB_THREAD, wake: { ...WAKE, conversationKind: 'mpim' } }));
+    stored('welcome_torn', '{"kind":"thread"');
+
+    const run = { status: 'response_ready', fencingToken: 7 };
+    const settled: unknown[] = [];
+    const work = {
+      getRun: async () => run,
+      settleRunWithoutDelivery: async (input: { runId: string; terminalDisposition: string }) => {
+        settled.push([input.runId, input.terminalDisposition]);
+        run.status = 'settled';
+      },
+    } as unknown as AgentWelcomeWorkPort;
+    let delivered = 0;
+    const result = await drainManagementReceiptOutbox({
+      management: {
+        claimDueOutbox: async (...claim: Parameters<ManagementStoreLogic['claimDueOutbox']>) => management.claimDueOutbox(...claim),
+      } as unknown as ManagementStore,
+      now: () => 10,
+      deliver: async () => { delivered += 1; return { deliveryRef: 'slack:D1:1.000001' }; },
+      onTerminalFailure: (record) => failAgentWelcomeDelivery(record, undefined, work),
+    });
+
+    assert.deepEqual(result, { delivered: 0, retried: 0, failed: 1 });
+    assert.equal(delivered, 0, 'nothing is sent for a receipt that cannot be read');
+    assert.deepEqual(settled, [['run_welcome', 'failed']], 'no Run is left waiting on the welcome');
+    const lines = warn.mock.calls.map(({ arguments: [line, detail] }) => `${String(line)} ${String(detail)}`);
+    for (const outboxId of ['welcome_bad', 'welcome_torn']) {
+      assert.equal(lines.filter((line) => line.includes(outboxId) && line.includes('unreadable_record')).length, 1, outboxId);
+    }
+    const metrics = info.mock.calls.flatMap(({ arguments: [payload] }) =>
+      (payload as { event?: string }).event === 'receipt.delivery' ? [(payload as { outcome?: string }).outcome] : []);
+    assert.deepEqual(metrics, ['failed', 'failed'], 'each is counted once');
   } finally {
     db.close();
   }

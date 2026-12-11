@@ -47,6 +47,7 @@ import {
   type StoredManagementOrigin,
   isRoutineOperation,
 } from './types.ts';
+import { emitManagementMetric } from './telemetry.ts';
 import { webConversationIsDmShaped } from '../slack/conversation-kind.ts';
 
 function actingAgentIdFromOriginKey(originKey: string): string | undefined {
@@ -1665,11 +1666,22 @@ export class ManagementStoreLogic {
           // A row this release cannot read can never deliver, and must not hold the batch behind it.
           this.db.run(
             `UPDATE management_receipt_outbox
-             SET status = 'failed', failure_code = 'unreadable_record', updated_at = ?
+             SET status = 'failed', failure_code = ?, updated_at = ?
              WHERE outbox_id = ? AND status IN ('pending', 'delivering')`,
+            UNREADABLE_OUTBOX_RECORD,
             at,
             row.outbox_id,
           );
+          const failed = unreadableOutboxFromRow(row, at);
+          if (failed) {
+            claimed.push(failed);
+          } else {
+            console.warn('[chickpea:management] receipt unreadable', JSON.stringify({
+              outboxId: row.outbox_id,
+              failureCode: UNREADABLE_OUTBOX_RECORD,
+            }));
+            emitManagementMetric('receipt.delivery', { outcome: 'failed', operationCount: 1 });
+          }
           continue;
         }
         const updated = this.db.run(
@@ -2354,11 +2366,35 @@ function outboxDestination(
   return destination;
 }
 
+const UNREADABLE_OUTBOX_RECORD = 'unreadable_record';
+
+/**
+ * A row `outboxFromRow` refused, settled as failed, when its JSON still
+ * parses: the drain gives up on it as on any receipt, which settles what
+ * waited on it. Undefined when the row cannot be handed back at all.
+ */
+function unreadableOutboxFromRow(row: ManagementOutboxRow, at: number): ManagementReceiptOutboxRecord | undefined {
+  try {
+    const record = outboxFromParsedRow(row, (destination) => destination);
+    if (![record.destination, record.receipt].every((value) => value && typeof value === 'object')) return undefined;
+    return { ...record, status: 'failed', failureCode: UNREADABLE_OUTBOX_RECORD, updatedAt: at };
+  } catch {
+    return undefined;
+  }
+}
+
 function outboxFromRow(row: ManagementOutboxRow): ManagementReceiptOutboxRecord {
+  return outboxFromParsedRow(row, outboxDestination);
+}
+
+function outboxFromParsedRow(
+  row: ManagementOutboxRow,
+  destination: typeof outboxDestination,
+): ManagementReceiptOutboxRecord {
   return {
     outboxId: row.outbox_id,
     operationId: row.operation_id,
-    destination: outboxDestination(JSON.parse(row.destination_json) as ManagementReceiptOutboxRecord['destination']),
+    destination: destination(JSON.parse(row.destination_json) as ManagementReceiptOutboxRecord['destination']),
     receipt: JSON.parse(row.receipt_json) as ManagementReceiptOutboxRecord['receipt'],
     status: row.status,
     attempts: Number(row.attempts),

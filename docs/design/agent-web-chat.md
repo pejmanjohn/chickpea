@@ -90,11 +90,21 @@ names them.
 
 These boundaries hold the rule:
 
-- **Slack ingress.** Slack never sends a web id. A Slack event, an
-  interaction, or a gateway frame whose channel is a web id is refused
-  before any handler runs. Only the web entry point admits a turn into a
-  web conversation. Message text is not checked, because a person may type
-  an id.
+- **Slack ingress.** Slack never sends a web id. A Slack delivery that
+  names a web id in one of these positions reaches no handler: an event's
+  `channel` and `item.channel`, an interaction's `channel.id` and
+  `container.channel_id`, and a gateway frame's `channelId` and the same
+  event positions in its envelope. The check covers the installation's
+  app and every Agent app. On the gateway's HTTP path such a frame is
+  answered `400 delivery_invalid`, the answer an unparsable body gets, so
+  the status does not read as a temporary fault. Only the web entry point
+  admits a turn into a web conversation. Message text is not checked,
+  because a person may type an id. A view submission names no channel, and
+  `view.private_metadata` and a gateway frame's `privateMetadata` are not
+  read at ingress. A submission finds its card through the store, and its
+  answer becomes a turn only through admission, where routing ignores it
+  unless the host named the conversation's Agent. Step 5 adds web cards
+  and fences them against a Slack submission.
 - **DM shape.** A web conversation has a DM's Slack shape, so its Slack
   kind is `im`. Admission refuses a web id under any other Slack kind. So
   do the turn job's reader and writer, and a delayed receipt's wake. A
@@ -103,7 +113,12 @@ These boundaries hold the rule:
 - **Routing.** A web conversation's turn goes to the conversation's Agent
   and to no other. "Places that switch on the kind" has the detail.
 - **The outbox.** A delayed receipt this release cannot read is settled as
-  failed, so it does not hold the receipts behind it.
+  failed with code `unreadable_record`, so it does not hold the receipts
+  behind it. When its JSON still parses, the drain gives up on it as on
+  any receipt that failed for good: it logs the failure, counts it, and
+  settles what waited on it, such as an Agent welcome's Run. When its JSON
+  does not parse, the store logs and counts it, and nothing more can be
+  read from it.
 
 A stored row for a Slack conversation decodes as it does today, and no
 stored shape gains a field.
@@ -253,9 +268,14 @@ conversation id are on its allowlist by name.
   its replies ask none (`createAgentAskCollector`,
   `src/slack/agent-asks.ts`). A setup wake and a card answer in a web
   conversation use the same pin: one that names another Agent is not
-  admitted. Without a trusted target, no turn in a web conversation is
-  admitted. A thread that another Agent holds is not taken over. The DM
-  access evaluation still runs at admission.
+  admitted. An ask or a wake continues a thread the Agent already holds
+  and opens none, as in Slack. Without a trusted target, no turn in a web
+  conversation is admitted. A thread that another Agent holds is not taken
+  over, and a created Agent's welcome hands no web thread over
+  (`handoffCreatedAgentThread`). The DM access evaluation still runs at
+  admission. A turn that is not routed is ignored and never denied. A
+  denial is answered through the Slack client, and a web id is not a Slack
+  channel.
 - **Hydration and reads of the current conversation.** Turn context for
   `web` reads the conversation from the web store directly, and so does the
   read tool when it is asked for the current conversation. Both are routed

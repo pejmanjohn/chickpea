@@ -301,7 +301,7 @@ const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/;
 const KEY_PART_PATTERN = /^[A-Za-z0-9_-]{16,256}$/;
 const OPERATION_SET = new Set<string>(GATEWAY_SLACK_OPERATIONS);
 
-class GatewayProtocolError extends Error {
+export class GatewayProtocolError extends Error {
   constructor(readonly code: string) {
     super(`Chickpea gateway protocol error (${code})`);
     this.name = 'GatewayProtocolError';

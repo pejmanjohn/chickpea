@@ -1732,10 +1732,7 @@ export class TurnJobStoreLogic {
          AND ${PENDING_ROW} AND execution_authority = 'legacy'`,
       row.thread_key,
       id,
-    ).some((other) => runnerKeyOf({
-      turn: storedTurn(other.turn_json),
-      assignment: JSON.parse(String(other.assignment_json)) as ResolvedAssignment,
-    }) === runner);
+    ).some((other) => storedRunnerKey(other.turn_json, other.assignment_json) === runner);
     return !held && this.assignRunner(id) ? job : undefined;
   }
 
@@ -3287,6 +3284,18 @@ export function runnerKeyOf(job: Pick<PendingTurnJob, 'turn' | 'assignment'>): s
     return slackAgentThreadKey(job.turn, job.assignment);
   } catch {
     return turnStopThreadKey(job.turn, job.assignment);
+  }
+}
+
+/** The runner key a stored turn row runs on, or undefined for a row this release cannot read: it holds no runner. */
+export function storedRunnerKey(turnJson: unknown, assignmentJson: unknown): string | undefined {
+  try {
+    return runnerKeyOf({
+      turn: storedTurn(turnJson),
+      assignment: JSON.parse(String(assignmentJson)) as ResolvedAssignment,
+    });
+  } catch {
+    return undefined;
   }
 }
 

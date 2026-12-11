@@ -732,6 +732,28 @@ test("an interaction is served the same way and runs with the Agent's client", a
   assert.ok(h.calls.every((call) => call.token === AGENT_BOT), "every call the click makes is the Agent's");
 }));
 
+// Defect caught: a delivery signed with an Agent app's own secret that names a web conversation reaching admission.
+test("an Agent app's delivery whose channel is a web conversation reaches no handler", async (t) => withHarness(t, async (h) => {
+  const web = 'Dweb_abcdefghijklmnop';
+  const click = (channel: string) => ({
+    type: 'block_actions', api_app_id: AGENT_APP, team: { id: TEAM }, user: { id: 'U1' }, trigger_id: 'trigger-1',
+    container: { type: 'message', channel_id: channel, message_ts: '1900000000.000050', is_ephemeral: false },
+    channel: { id: channel }, message: { ts: '1900000000.000050', thread_ts: '1900000000.000050' },
+    actions: [{ type: 'button', action_id: uiActionId('host', 'approval', 0), block_id: 'unknown', value: 'unknown', action_ts: '1900000000.000060' }],
+  });
+  assert.equal((await h.deliver('events', dmEvent({ event_id: 'EvWeb1' }, { channel: web }), { settle: true })).status, 200);
+  assert.equal((await h.deliver('events', dmEvent({ event_id: 'EvWeb2' }, {
+    type: 'reaction_added', reaction: 'eyes', item: { type: 'message', channel: web, ts: '1900000000.000050' },
+  }), { settle: true })).status, 200);
+  assert.equal((await h.deliver('interactions', click(web), { settle: true })).status, 200);
+  assert.deepEqual(h.calls, [], 'nothing was asked of Slack');
+  assert.deepEqual(await h.stores.slackState.listPendingTurns!(), []);
+  assert.equal(await h.stores.slackState.claim('evt:EvWeb1'), true, 'the message took no claim');
+
+  assert.equal((await h.deliver('events', dmEvent({ event_id: 'EvSlack1' }))).status, 200);
+  assert.equal((await pendingTurn(h.stores, () => true))?.turn.channelId, 'D1', 'a Slack DM to the app is admitted as before');
+}));
+
 test('an app_uninstalled ends only that Agent app: the bot token goes, its group comes back, the Owner is told, the installation and other Agents stand', async (t) => withHarness(t, async (h) => {
   assert.deepEqual(await agentSlackAppIngress(h.base, AGENT_APP), { agentId: 'agent_support', teamId: TEAM, signingSecret: AGENT_SECRET });
   assert.equal(await agentSlackAppIngress(h.base, 'A0UNKNOWN'), undefined);

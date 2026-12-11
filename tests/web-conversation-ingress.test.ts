@@ -5,7 +5,9 @@ import {
   slackDeliveryNamesWebConversation,
   webConversationIsDmShaped,
 } from '../src/slack/conversation-kind.ts';
-import { parseGatewayFrameText } from '../src/slack/gateway/protocol.ts';
+import { generateCredentialKeyring } from '../src/slack/credential-keyring.ts';
+import { HttpDeliveryError, sealDeliveryKey, verifyHttpDelivery, type HttpDeliveryState } from '../src/slack/gateway/http-delivery.ts';
+import { parseGatewayFrameText, type GatewayWorkspaceBinding } from '../src/slack/gateway/protocol.ts';
 import { slackConversationKind } from '../src/slack/thread-key.ts';
 import { uiActionId, uiBlockId } from '../src/slack/ui/surface.ts';
 import { isWebConversationId } from '../src/slack/web-conversation-id.ts';
@@ -125,4 +127,41 @@ test('a gateway frame whose channel is a web id is refused as a protocol error',
   for (const frame of refused) {
     assert.throws(() => parseGatewayFrameText(JSON.stringify(frame)), /protocol error \(web_conversation\)/, JSON.stringify(frame));
   }
+});
+
+test('a signed HTTP gateway delivery whose channel is a web id is refused for good, with a status no retry follows', async () => {
+  const binding: GatewayWorkspaceBinding = {
+    bindingId: 'binding1', workspaceId: 'T1', appId: 'A1', deploymentId: 'deployment1', clientId: 'client',
+    botUserId: 'UBOT', installerSlackUserId: 'U1', sessionUrl: 'wss://gateway.test/session', installedAt: 1,
+  };
+  const url = 'https://worker.account.workers.dev/slack/gateway/delivery';
+  const secret = Buffer.alloc(32, 7).toString('base64url');
+  const keyring = generateCredentialKeyring('test');
+  const active = await sealDeliveryKey(binding, keyring, { operationId: 'op1', endpointUrl: url, routeRevision: 1, keyId: 'key1', secret });
+  const state: HttpDeliveryState = {
+    version: 1, bindingId: binding.bindingId, deploymentId: binding.deploymentId, installedAt: 1, mode: 'http', revision: 1, active,
+  };
+  const key = await crypto.subtle.importKey('raw', Buffer.from(secret, 'base64url'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const verify = async (channel: string) => {
+    const body = JSON.stringify({
+      protocolVersion: 1, kind: 'gateway.delivery', bindingId: binding.bindingId, workspaceId: 'T1', appId: 'A1',
+      deploymentId: binding.deploymentId, routeRevision: 1, keyId: 'key1', issuedAt: 1000,
+      delivery: {
+        protocolVersion: 1, kind: 'event.deliver', deliveryId: 'evt:abc', bindingId: binding.bindingId, workspaceId: 'T1',
+        envelope: {
+          workspaceId: 'T1', eventId: 'Ev1', eventTime: 1,
+          event: { type: 'message', channel, channel_type: 'im', user: 'U1', text: 'Hello.', ts: '1.000001' },
+        },
+      },
+    });
+    const signature = Buffer.from(await crypto.subtle.sign(
+      'HMAC', key, new TextEncoder().encode(`chickpea-gateway-http-v1\nPOST\n${url}\n${body}`),
+    )).toString('base64url');
+    return verifyHttpDelivery({ body, signature, url, binding, state, keyring, now: 1000 });
+  };
+
+  // The state store's receiver answers an HttpDeliveryError with its status, and anything else with 503.
+  await assert.rejects(verify(WEB_CHANNEL), (error) =>
+    error instanceof HttpDeliveryError && error.status === 400 && error.code === 'delivery_invalid');
+  assert.equal((await verify('D1')).delivery?.deliveryId, 'evt:abc', 'a Slack delivery is verified as before');
 });

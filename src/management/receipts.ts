@@ -576,7 +576,34 @@ export async function drainManagementReceiptOutbox(input: {
   let delivered = 0;
   let retried = 0;
   let failed = 0;
+  const giveUp = async (record: ManagementReceiptOutboxRecord, failureCode: string): Promise<void> => {
+    try {
+      await input.onTerminalFailure?.(record, failureCode);
+    } catch (cleanupError) {
+      console.warn('[chickpea:management] terminal receipt cleanup failed', JSON.stringify({
+        outboxId: record.outboxId,
+        failureCode: receiptDeliveryFailureCode(cleanupError),
+      }));
+    }
+  };
+  const warnFailed = (record: ManagementReceiptOutboxRecord, failureCode: string, terminal: boolean): void => {
+    console.warn('[chickpea:management] receipt delivery failed', JSON.stringify({
+      outboxId: record.outboxId,
+      destination: record.destination.kind,
+      attempt: record.attempts,
+      terminal,
+      failureCode,
+    }));
+  };
   for (const record of claimed) {
+    // The claim settled a receipt this release cannot read; nothing is sent for it.
+    if (record.status === 'failed') {
+      const failureCode = record.failureCode ?? 'unreadable_record';
+      await giveUp(record, failureCode);
+      warnFailed(record, failureCode, true);
+      failed += 1;
+      continue;
+    }
     try {
       const result = await wakeInsteadOfReceipt(record, input.wake) ?? await input.deliver(record);
       const settled = await input.management.settleOutbox({
@@ -606,23 +633,8 @@ export async function drainManagementReceiptOutbox(input: {
         failureCode,
         ...(terminal ? {} : { nextAttemptAt: now() + receiptRetryDelay(record.attempts) }),
       });
-      if (terminal) {
-        try {
-          await input.onTerminalFailure?.(record, failureCode);
-        } catch (cleanupError) {
-          console.warn('[chickpea:management] terminal receipt cleanup failed', JSON.stringify({
-            outboxId: record.outboxId,
-            failureCode: receiptDeliveryFailureCode(cleanupError),
-          }));
-        }
-      }
-      console.warn('[chickpea:management] receipt delivery failed', JSON.stringify({
-        outboxId: record.outboxId,
-        destination: record.destination.kind,
-        attempt: record.attempts,
-        terminal,
-        failureCode,
-      }));
+      if (terminal) await giveUp(record, failureCode);
+      warnFailed(record, failureCode, terminal);
       if (terminal) failed += 1;
       else retried += 1;
     }

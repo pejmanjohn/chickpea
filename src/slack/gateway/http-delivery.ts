@@ -1,6 +1,6 @@
 import { readBoundedText } from '../../http/bounded-body.ts';
 import { decryptSlackSecretEnvelope, encryptSlackSecretEnvelope, type CredentialKeyring, type SlackSecretEnvelope } from '../secret-envelope.ts';
-import { parseGatewayFrameText, type GatewayInboundDelivery, type GatewayWorkspaceBinding } from './protocol.ts';
+import { GatewayProtocolError, parseGatewayFrameText, type GatewayInboundDelivery, type GatewayWorkspaceBinding } from './protocol.ts';
 
 export const GATEWAY_HTTP_SETTING = 'slack.gateway.httpDelivery.v1';
 export const GATEWAY_HTTP_PATH = '/slack/gateway/delivery';
@@ -85,7 +85,7 @@ export async function verifyHttpDelivery(input: {
     const proofBytes = new Uint8Array(await crypto.subtle.sign('HMAC',proofKey,new TextEncoder().encode(`chickpea-gateway-http-challenge-v1\n${input.url}\n${value.challengeId}`)));
     value.proof = btoa(String.fromCharCode(...proofBytes)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
   } else {
-    const delivery = parseGatewayFrameText(JSON.stringify(value.delivery));
+    const delivery = parseSlackDelivery(value.delivery);
     if ((delivery.kind !== 'event.deliver' && delivery.kind !== 'interaction.agent_selected' &&
         delivery.kind !== 'interaction.channel_agent_add' && delivery.kind !== 'interaction.ui_action' &&
         delivery.kind !== 'interaction.view_submission') ||
@@ -94,6 +94,15 @@ export async function verifyHttpDelivery(input: {
     value.delivery = delivery as GatewayInboundDelivery;
   }
   return value;
+}
+/** A frame that names a web conversation is refused for good: no retry of the same frame can be admitted. */
+function parseSlackDelivery(delivery: unknown) {
+  try {
+    return parseGatewayFrameText(JSON.stringify(delivery));
+  } catch (error) {
+    if (error instanceof GatewayProtocolError && error.code === 'web_conversation') throw new HttpDeliveryError(400, 'delivery_invalid');
+    throw error;
+  }
 }
 export function httpDeliveryReceipt(value: HttpDeliveryEnvelope, outcome: 'accepted'|'duplicate'|'verified') {
   return {protocolVersion:1, bindingId:value.bindingId, workspaceId:value.workspaceId, appId:value.appId,
