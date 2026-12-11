@@ -122,6 +122,10 @@ const LAZY_MODULES: Record<string, string> = {
   'src/connections/query-key.ts': 'a request whose key goes in its query (config/egress.ts, config/mcp-test.ts, config/profile-mcp.ts)',
   'src/management/pending-key-note.ts': 'the wake for a key saved unused (management/setup-routes.ts, slack/key-form.ts)',
   'src/management/checked-key-write.ts': 'a key written where it was checked (management/connection-credential.ts, management/setup-routes.ts)',
+  'src/web-chat/admission.ts': "a web conversation's send, a turn in one, or a task of one resumed after OAuth (web-chat/send.ts, channels/slack.ts, app.ts, cloudflare.ts)",
+  'src/web-chat/turn-fence.ts': "a web turn's admission, dispatch or repair (channels/slack-admission.ts, channels/slack-admission-commit.ts, slack/web-conversation-binding.ts, the repair drains)",
+  'src/web-chat/access.ts': "the chat rule, decided for a web turn (web-chat/turn-fence.ts)",
+  'src/web-chat/store.ts': "a web conversation's first read or write (slack/claim-store.ts, state/tag-state-stores.ts, config/state-backend.ts)",
 };
 
 /**

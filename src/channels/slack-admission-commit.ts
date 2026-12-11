@@ -13,7 +13,6 @@ import { slackSemanticActivityStatusEnabled } from '../slack/semantic-status-fla
 import { recordAcceptedSlackHumanMessage } from '../slack/public-context.ts';
 import {
   type SlackCanonicalAdmissionInput,
-  type SlackCanonicalAdmissionResult,
   type SlackStateStore,
   selectSlackPresentationOwner,
   slackSessionGenerationFromTimestamp,
@@ -108,7 +107,7 @@ export async function commitTurnAdmission(input: {
   const {
     assignment, admissionTruth, evtKey, msgKey, threadKey, surface, liveChannelConfig, slackClient, midRun,
     mayUseRunningAgent, deterministicCommand, typedByPerson, promotedDecisionKey, promotedClassifierUsage,
-    assignmentAvatarUrl, declinedProposalId, browserActionAnswered,
+    assignmentAvatarUrl, declinedProposalId,
   } = input;
   let { steering } = input;
   const state = stores.slackState;
@@ -208,7 +207,7 @@ export async function commitTurnAdmission(input: {
     for (;;) {
       let steered: TurnSteeringInterception | undefined;
       try {
-        const result = await admitCanonically(state, input.admission, {
+        const canonical: SlackCanonicalAdmissionInput = {
           evtKey,
           msgKey,
           threadKey,
@@ -267,7 +266,11 @@ export async function commitTurnAdmission(input: {
                 },
               }
             : {}),
-        });
+        };
+        // A web conversation admits through its own store method; a refusal is left on the admission.
+        const result = webTurn
+          ? await (await import('../web-chat/turn-fence.ts')).admitWebCanonically(state, input.admission.web ??= {}, canonical)
+          : await state.admitCanonical(canonical);
         if (!result.claimed) {
           if (input.admission.web?.refusal) return NOT_ADMITTED;
           if (ui) {
@@ -292,8 +295,6 @@ export async function commitTurnAdmission(input: {
           console.info('[chickpea] agent ask joined the asked Agent\'s queued turn');
           return NOT_ADMITTED;
         }
-        // A browser step answered in a web conversation is answered only now, with its admitted message.
-        await browserActionAnswered?.commit?.();
         if ('steered' in result) {
           steered = result.steered;
         } else {
@@ -353,6 +354,8 @@ export async function commitTurnAdmission(input: {
       if (settled !== 'ended') return NOT_ADMITTED;
       await releaseSteeringMessage(state, evtKey, msgKey);
       steering = undefined;
+      // The run ended, so the stop took nothing: the message counts once its own turn is admitted.
+      delete input.admission.web?.stored;
     }
   } else if (!(await claimLegacyTurn())) {
     return DUPLICATE;
@@ -423,6 +426,8 @@ export async function commitTurnAdmission(input: {
   //    the thread registered (only the claims are released, for retry).
   if (!claimsHeldByCanonicalAdmission) await state.start(threadKey);
   const answeredProposalId = turn.managementApprovalProposalId ?? declinedProposalId;
+  // In a web conversation the step is answered only when the admission's transaction answered it.
+  const browserActionAnswered = webTurn && !input.admission.web?.browserAnswered ? undefined : input.browserActionAnswered;
   if (!ui && slackClient && (answeredProposalId || browserActionAnswered)) {
     // A typed approve, decline or stop settles the card offering the same choice.
     await retireApprovalSurfacesForTypedAnswer({
@@ -553,40 +558,6 @@ export async function commitTurnAdmission(input: {
   }
   await wake;
   return admitted;
-}
-
-const WEB_AUTHORITY_ATTEMPTS = 3;
-
-/**
- * The canonical admission. Into a web conversation it goes through the web
- * conversation's own store method, which checks in the same transaction that
- * the generation is live and the authority the chat rule read is unchanged; a
- * store without the method, or one that refuses, admits nothing, and the
- * refusal is left on the admission.
- */
-async function admitCanonically(
-  state: SlackStateStore,
-  admission: SlackTurnAdmission,
-  input: SlackCanonicalAdmissionInput,
-): Promise<SlackCanonicalAdmissionResult> {
-  if (!isWebConversationId(admission.turn.channelId)) return state.admitCanonical(input);
-  const web = admission.web ??= {};
-  for (let attempt = 1; ; attempt += 1) {
-    const response = web.authority
-      ? await state.admitWebTurn?.({
-          kind: 'admit', admission: input, authority: web.authority, ...(web.send ? { send: web.send } : {}),
-        }) ?? { ok: false as const, error: 'unsupported' as const }
-      : { ok: false as const, error: 'authority_changed' as const };
-    if (response.ok && response.kind === 'admitted') {
-      if (response.stored) web.stored = true;
-      return response.result;
-    }
-    web.refusal = response.ok ? 'failed' : response.error;
-    // The membership or the Agent changed since the rule was decided: decided again, the person may still pass it.
-    if (web.refusal !== 'authority_changed' || attempt === WEB_AUTHORITY_ATTEMPTS || !(await web.authorize?.())) break;
-  }
-  console.warn(`[chickpea] web conversation admission refused (${web.refusal})`);
-  return { claimed: false };
 }
 
 /**

@@ -113,6 +113,12 @@ export interface OAuthContinuation {
   updatedAt: number;
 }
 
+/**
+ * How resuming a continuation's task ended. `refused` is final: the task's
+ * conversation admits it no longer. A failure that may pass later is thrown.
+ */
+export type OAuthResumeOutcome = 'admitted' | 'refused';
+
 export interface OAuthContinuationResult {
   continuation: OAuthContinuation;
   state: string;

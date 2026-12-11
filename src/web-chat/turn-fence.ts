@@ -1,7 +1,12 @@
 import type { SlackTurnAdmission, SlackWebAdmission } from '../channels/slack-admission-contract.ts';
+import type {
+  SlackCanonicalAdmissionInput, SlackCanonicalAdmissionResult, SlackStateStore, SlackWebTurnAdmissionRequest,
+  SlackWebTurnAdmissionResponse,
+} from '../slack/claim-store.ts';
+import type { SlackInstallationExecutionResolver, WebTurnIdentity } from '../slack/installation-execution.ts';
 import type { SlackTransport } from '../slack/transport/types.ts';
 import { type WebChatAccess, type WebChatAccessInput, decideWebChatAccess } from './access.ts';
-import type { WebChatStore } from './types.ts';
+import type { WebChatAuthority, WebChatStore, WebSendTurn } from './types.ts';
 
 /**
  * The chat rule for an admission into a web conversation: a send, a press, a
@@ -57,6 +62,8 @@ export async function authorizeWebAdmission(
 export async function authorizeWebTurn(input: {
   turn: { workspaceId: string; channelId: string; userId: string; actorMembershipId?: string };
   store: WebChatStore;
+  /** Given the authority an allowed turn was decided from. */
+  passed?: (authority: WebChatAuthority) => void;
 } & Pick<WebChatAccessInput, 'identity' | 'config' | 'slackMember' | 'placementFacts'>): Promise<WebChatAccess> {
   const { turn, store } = input;
   const target = { op: 'describe' as const, workspaceId: turn.workspaceId, channelId: turn.channelId };
@@ -79,8 +86,124 @@ export async function authorizeWebTurn(input: {
     });
     if (decision.access !== 'allowed') return decision.access;
     const unchanged = await store.execute({ ...target, authority: decision.authority });
-    return unchanged.ok ? 'allowed' : refusal(unchanged.error);
+    if (!unchanged.ok) return refusal(unchanged.error);
+    input.passed?.(decision.authority);
+    return 'allowed';
   } catch {
     return 'unavailable';
   }
+}
+
+/**
+ * A web turn's fences where it runs. `authorizeWebTurn` decides the whole
+ * chat rule, as the turn is taken up, and keeps the authority it read.
+ * `confirmWebTurn` is asked as the turn's dispatch is sent: the store still
+ * holds the generation live and reads that same authority. A turn never
+ * authorized here is not confirmed.
+ */
+export function webTurnFence(input: {
+  workspaceId: string;
+  channelId: string;
+  store: WebChatStore;
+  stores: () => Pick<WebChatAccessInput, 'identity' | 'config'>;
+  /** The installation's own Slack: the conversation's client answers for no real Channel. */
+  slack: SlackTransport;
+}) {
+  const { workspaceId, channelId, store, slack } = input;
+  let passed: WebChatAuthority | undefined;
+  return {
+    authorizeWebTurn: async (turn: WebTurnIdentity): Promise<WebChatAccess> => {
+      passed = undefined;
+      return authorizeWebTurn({
+        turn,
+        store,
+        ...input.stores(),
+        slackMember: (slackUserId) => slack.lookupMember(slackUserId),
+        placementFacts: slack,
+        passed: (authority) => { passed = authority; },
+      });
+    },
+    confirmWebTurn: async (): Promise<boolean> => passed !== undefined &&
+      (await store.execute({ op: 'describe', workspaceId, channelId, authority: passed }).catch(() => undefined))?.ok === true,
+  };
+}
+
+/**
+ * The chat rule for the person a web run answered, asked before that run's
+ * presentation is repaired. `resolve` is an executor's bound resolver; one
+ * that cannot ask refuses.
+ */
+export async function authorizeWebRepair(
+  resolve: SlackInstallationExecutionResolver,
+  root: { workspaceId: string; channelId: string; requesterUserId: string },
+): Promise<WebChatAccess> {
+  return await (await resolve(root.workspaceId, undefined, root.channelId)).authorizeWebTurn?.({
+    workspaceId: root.workspaceId, channelId: root.channelId, userId: root.requesterUserId,
+  }) ?? 'denied';
+}
+
+const WEB_AUTHORITY_ATTEMPTS = 3;
+
+/**
+ * One write of the web conversation's store. A store without the method, or
+ * one that refuses, writes nothing and leaves the refusal on `web`. When the
+ * membership or the Agent changed since the rule was decided, the rule is
+ * decided again: the person may still pass it.
+ */
+async function askWebStore(
+  state: SlackStateStore,
+  web: SlackWebAdmission,
+  request: (authority: WebChatAuthority) => SlackWebTurnAdmissionRequest,
+): Promise<Extract<SlackWebTurnAdmissionResponse, { ok: true }> | undefined> {
+  for (let attempt = 1; ; attempt += 1) {
+    const response = web.authority
+      ? await state.admitWebTurn?.(request(web.authority)) ?? { ok: false as const, error: 'unsupported' as const }
+      : { ok: false as const, error: 'authority_changed' as const };
+    if (response.ok) return response;
+    web.refusal = response.error;
+    if (web.refusal !== 'authority_changed' || attempt === WEB_AUTHORITY_ATTEMPTS || !(await web.authorize?.())) break;
+  }
+  console.warn(`[chickpea] web conversation admission refused (${web.refusal})`);
+  return undefined;
+}
+
+/**
+ * The canonical admission into a web conversation, through its own store
+ * method: one transaction checks the generation live and the authority the
+ * chat rule read unchanged, then admits.
+ */
+export async function admitWebCanonically(
+  state: SlackStateStore,
+  web: SlackWebAdmission,
+  input: SlackCanonicalAdmissionInput,
+): Promise<SlackCanonicalAdmissionResult> {
+  const response = await askWebStore(state, web, (authority) => ({
+    kind: 'admit',
+    admission: input,
+    authority,
+    ...(web.send ? { send: web.send } : {}),
+    ...(web.browserReply ? { browserReply: web.browserReply } : {}),
+  }));
+  if (response?.kind !== 'admitted') {
+    if (response) web.refusal = 'failed';
+    return { claimed: false };
+  }
+  if (response.stored) web.stored = true;
+  if (response.browserAnswered) web.browserAnswered = true;
+  return response.result;
+}
+
+/**
+ * Stores a send's message before its turn is built, so its words are read
+ * only as a message the conversation holds. True when this call stored it;
+ * false leaves any refusal on `web`.
+ */
+export async function storeWebSend(state: SlackStateStore, web: SlackWebAdmission, turn: WebSendTurn): Promise<boolean> {
+  const { send } = web;
+  if (!send) return false;
+  const { workspaceId, channelId, userId, messageTs, threadTs } = turn;
+  const response = await askWebStore(state, web, (authority) => ({
+    kind: 'store', turn: { workspaceId, channelId, userId, messageTs, threadTs }, authority, send,
+  }));
+  return response?.kind === 'stored' && response.fresh;
 }

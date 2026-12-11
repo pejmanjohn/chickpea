@@ -12,6 +12,7 @@ import { isActiveConnectionActor } from './runtime.ts';
 import type {
   OAuthContinuation,
   OAuthContinuationResult,
+  OAuthResumeOutcome,
 } from './types.ts';
 
 const DEFAULT_TTL_MS = 15 * 60_000;
@@ -253,10 +254,32 @@ export async function claimOAuthContinuationResume(input: {
   return resumed;
 }
 
+/** The task's conversation refused the resume for good: cancelled, so no repair pass asks again. */
+export async function refuseOAuthContinuationResume(input: {
+  settings: SettingsStore;
+  continuationId: string;
+  now?: () => number;
+}): Promise<void> {
+  const settingKey = key(input.continuationId);
+  const raw = await input.settings.getSetting(settingKey);
+  const continuation = raw ? parse(raw) : undefined;
+  if (raw && continuation?.status === 'authorized') {
+    await input.settings.applySettingsPatch({
+      expected: { key: settingKey, value: raw },
+      set: [{
+        key: settingKey,
+        value: JSON.stringify({ ...continuation, status: 'cancelled', updatedAt: (input.now ?? Date.now)() }),
+      }],
+    });
+  }
+  await removePendingResumeId(input.settings, input.continuationId);
+}
+
 /** Repair authorized-but-not-resumed tasks from the durable settings outbox. */
 export async function repairPendingOAuthContinuationResumes(input: {
   settings: SettingsStore;
-  onReady: (continuation: OAuthContinuation) => Promise<void>;
+  /** `refused` cancels the continuation; anything else thrown leaves it for the next pass. */
+  onReady: (continuation: OAuthContinuation) => Promise<OAuthResumeOutcome | void>;
   limit?: number;
   now?: () => number;
 }): Promise<{ resumed: number; pending: number; pruned: number }> {
@@ -292,7 +315,11 @@ export async function repairPendingOAuthContinuationResumes(input: {
         continue;
       }
       try {
-        await input.onReady(continuation);
+        if (await input.onReady(continuation) === 'refused') {
+          await refuseOAuthContinuationResume({ settings: input.settings, continuationId: continuation.id, now });
+          pruned += 1;
+          continue;
+        }
         await claimOAuthContinuationResume({
           settings: input.settings,
           continuationId: continuation.id,

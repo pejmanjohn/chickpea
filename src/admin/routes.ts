@@ -229,6 +229,7 @@ import {
   authorizeOAuthContinuationFromProvider,
   cancelOAuthContinuationFromProvider,
   claimOAuthContinuationResume,
+  refuseOAuthContinuationResume,
   createOAuthContinuation,
   inspectOAuthContinuationFromProvider,
   isOAuthContinuationActorActive,
@@ -237,7 +238,7 @@ import {
   takeOAuthContinuationForProviderState,
 } from '../connections/oauth-continuation.ts';
 import type { TypedKey } from '../connections/key-sending.ts';
-import type { OAuthContinuation } from '../connections/types.ts';
+import type { OAuthContinuation, OAuthResumeOutcome } from '../connections/types.ts';
 import {
   safeSetupDestination,
   safeSlackLoginDestination,
@@ -1109,7 +1110,7 @@ interface AdminRoutesOptions {
   onOAuthContinuationReady?: ((
     continuation: OAuthContinuation,
     env: PlatformEnv | undefined,
-  ) => Promise<void>) | undefined;
+  ) => Promise<OAuthResumeOutcome | void>) | undefined;
   openAiSubscriptionProtocol?: OpenAiSubscriptionAuthorizationProtocol | undefined;
   openAiSubscriptionNow?: (() => number) | undefined;
   openAiSubscriptionRandomBytes?: ((length: number) => Uint8Array) | undefined;
@@ -4866,14 +4867,12 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           state: continuationState,
         });
         if (options.onOAuthContinuationReady) {
-          await options.onOAuthContinuationReady(
-            continuation,
-            c.env as PlatformEnv | undefined,
-          );
-          await claimOAuthContinuationResume({
-            settings: settings(c),
-            continuationId: continuation.id,
-          });
+          const resume = { settings: settings(c), continuationId: continuation.id };
+          if (await options.onOAuthContinuationReady(continuation, c.env as PlatformEnv | undefined) === 'refused') {
+            await refuseOAuthContinuationResume(resume);
+          } else {
+            await claimOAuthContinuationResume(resume);
+          }
         }
       }
       return c.redirect(apiOAuthAdminRedirect('connected', completed.ref, returnAgentId), 303);

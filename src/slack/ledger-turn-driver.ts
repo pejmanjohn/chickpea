@@ -226,7 +226,7 @@ export function createLedgerSlackRunHandler(
           error,
           effectiveTurnSlackInstallationId(job.turn),
         );
-        recordSlackInstallationUnavailable(unavailable);
+        if (!isWebTurnRefusal(unavailable)) recordSlackInstallationUnavailable(unavailable);
         if (unavailable.retryable) {
           return {
             kind: 'requeue',

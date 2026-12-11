@@ -185,7 +185,11 @@ export class AgentPromptFailure extends Error {
   }
 }
 
-/** A web turn's input was not staged, as when an older Agent object refuses it. The turn waits with no attempt spent. */
+/**
+ * A web turn was not dispatched: an older Agent object refused its staged
+ * input, or its authorization was not confirmed as the dispatch was to be
+ * sent. The turn waits with no attempt spent.
+ */
 export class WebTurnUnstaged extends AgentPromptFailure {}
 
 /**
@@ -301,6 +305,8 @@ interface PromptSlackAgentInput {
    * naming the thread's agent object and its staging call, which activate it.
    */
   onAgentStaged?: (ms: number) => void;
+  /** A web turn's last fence, asked as its dispatch is sent, a saved envelope's too. False sends nothing. */
+  dispatchAllowed?: () => Promise<boolean>;
   /** The turn's first dispatch is about to be sent: its model starts. Must not throw. */
   onDispatchSent?: () => void;
   /**
@@ -519,6 +525,7 @@ export async function promptSlackThreadAgent(
   await input.executionPrepared;
   let receipt = input.state.dispatchReceipt;
   if (!receipt) {
+    if (input.dispatchAllowed && !(await input.dispatchAllowed())) throw new WebTurnUnstaged('agent', 503, false, true);
     let admitted: DispatchReceipt;
     try {
       input.onDispatchSent?.();

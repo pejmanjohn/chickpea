@@ -8,7 +8,7 @@ import type { AgentAppBot } from '../slack/agent-app-bots.ts';
 import type { SlackTransport } from '../slack/transport/types.ts';
 import type { NormalizedSlackTurn } from '../slack/types.ts';
 import type { SlackUiAdmission } from '../slack/ui/authorize.ts';
-import type { WebChatAuthority, WebChatSend, WebTurnRefusal } from '../web-chat/types.ts';
+import type { SlackWebAdmission } from '../web-chat/types.ts';
 
 /** The gateway's execution, unless it names an Agent app or a direct installation's own bot. */
 export interface SlackEventExecution {
@@ -28,6 +28,8 @@ export interface SlackEventExecution {
   /** A durable upstream inbox owns retry when local turn persistence fails. */
   durableIngress?: boolean;
 }
+
+export type { SlackWebAdmission };
 
 export class SlackDurableEnqueueError extends Error {
   override readonly name = 'SlackDurableEnqueueError';
@@ -126,31 +128,6 @@ export interface SlackTurnAdmission {
   web?: SlackWebAdmission;
   /** Admit the other Agents the message mentioned. The caller owns that fan-out. */
   admitCoAddressedTurns(queued?: (turnJobId: string) => Promise<boolean>): Promise<void>;
-}
-
-export interface SlackWebAdmission {
-  /** Whose live conversation the turn's channel id names, read from the web conversation store. */
-  conversation?: { agentId: string; membershipId: string };
-  /** A person's send, stored with its turn. Absent for a press, a modal submit, a setup wake and a follow-up. */
-  send?: WebChatSend;
-  /**
-   * Decides the chat rule for the turn's person now. True leaves the
-   * authority it read in `authority`; false leaves `refusal`. Admission asks
-   * before anything reads the turn's text, and again when the store finds the
-   * authority changed.
-   */
-  authorize?: () => Promise<boolean>;
-  authority?: WebChatAuthority;
-  /**
-   * Set when the admission was refused: nothing was claimed, queued or
-   * stored. `chat_unavailable`: the person does not pass the chat rule.
-   * `unavailable`: Slack or a store could not answer for it.
-   */
-  refusal?: WebTurnRefusal | 'chat_unavailable' | 'unavailable' | 'failed';
-  /** Set when the send's message is in the conversation, whether or not a turn was queued for it. */
-  stored?: true;
-  /** Set once admission ends, for a caller that reaches it through an event. */
-  outcome?: SlackTurnAdmissionOutcome;
 }
 
 /**

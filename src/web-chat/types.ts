@@ -1,3 +1,6 @@
+import type { BrowserActionScope } from '../browser/actions.ts';
+import type { SlackTurnAdmissionOutcome } from '../channels/slack-admission-contract.ts';
+
 /** One generation of a person's web conversation with an Agent. Its channel id names it everywhere else. */
 export interface WebChatConversation {
   id: string;
@@ -229,35 +232,82 @@ export interface WebChatSend {
 }
 
 /**
- * `conversation_replaced`: the generation is not live. `authority_changed`:
- * the membership or the Agent changed since access was decided.
+ * `conversation_replaced`: the generation is not live. `chat_unavailable`:
+ * the conversation is not the person's who asks. `authority_changed`: the
+ * membership or the Agent changed since access was decided.
  * `duplicate_message`: the client message id was sent before with other text.
  * `invalid_message`: the client message id is not one the store keeps.
  * `ts_conflict`: the conversation gained a message since the turn was built,
  * so the caller builds it again. `unsupported`: the store admits no web turn.
  */
 export type WebTurnRefusal =
-  | 'conversation_replaced' | 'authority_changed' | 'duplicate_message' | 'invalid_message' | 'ts_conflict' | 'unsupported';
+  | 'conversation_replaced' | 'chat_unavailable' | 'authority_changed' | 'duplicate_message' | 'invalid_message'
+  | 'ts_conflict' | 'unsupported';
+
+/** Whose turn a send is, and where its message goes. */
+export interface WebSendTurn {
+  workspaceId: string;
+  channelId: string;
+  userId: string;
+  messageTs: string;
+  threadTs: string;
+}
 
 /**
- * The two writes that admit work into a web conversation, which only web
- * conversations use: a store from before them knows neither, so it admits
+ * The browser step a send's "approve" or "stop" was read against. The
+ * admission's transaction answers that step only: one that replaced it, or
+ * that is no longer pending, is left as it is.
+ */
+export interface WebBrowserReply {
+  id: string;
+  word: 'approve' | 'stop';
+  scope: BrowserActionScope;
+}
+
+/**
+ * The writes that admit work into a web conversation, which only web
+ * conversations use: a store from before them knows none, so it admits
  * nothing. `Admission` is the canonical admission the Slack DM path builds.
  */
 export type WebTurnAdmissionRequest<Admission> =
-  /** Before a send's turn is built: the `ts` it will carry, or the message an earlier send of the same id stored. It writes nothing. */
-  | { kind: 'prepare'; workspaceId: string; channelId: string; clientMessageId: string; text: string }
+  /**
+   * Before a send's turn is built: the `ts` it will carry, or the message an
+   * earlier send of the same id stored. It writes nothing, and answers only
+   * the conversation's own person; with `authority`, only while the store
+   * still reads the same.
+   */
+  | {
+      kind: 'prepare';
+      workspaceId: string;
+      channelId: string;
+      person: { agentId: string; membershipId: string; slackUserId: string };
+      clientMessageId: string;
+      text: string;
+      authority?: WebChatAuthority;
+    }
+  /**
+   * Stores a send's message, under the checks its admission makes, and
+   * queues nothing: what reads the message's words before its turn is built
+   * reads a message the conversation holds. Its admission follows.
+   */
+  | { kind: 'store'; turn: WebSendTurn; authority: WebChatAuthority; send: WebChatSend }
   /**
    * Admits one turn while the store reads `authority` unchanged. `send` is
    * absent for a press, a modal submit, a setup wake and a follow-up.
    */
-  | { kind: 'admit'; admission: Admission; authority: WebChatAuthority; send?: WebChatSend };
+  | { kind: 'admit'; admission: Admission; authority: WebChatAuthority; send?: WebChatSend; browserReply?: WebBrowserReply };
 
 export type WebTurnAdmissionResponse<Result> =
   | { ok: false; error: WebTurnRefusal }
   | { ok: true; kind: 'prepared'; conversation: WebChatConversation; ts: string; earlier?: WebChatMessage }
-  /** `stored`: the send's message is in the conversation, by this admission or an earlier one of the same message. */
-  | { ok: true; kind: 'admitted'; conversation: WebChatConversation; result: Result; stored?: true };
+  /** `fresh`: this request stored the message; false when an earlier one had. */
+  | { ok: true; kind: 'stored'; conversation: WebChatConversation; fresh: boolean }
+  /**
+   * `stored`: the send's message is in the conversation, by this admission
+   * or an earlier one of the same message. `browserAnswered`: its browser
+   * step was answered with it.
+   */
+  | { ok: true; kind: 'admitted'; conversation: WebChatConversation; result: Result; stored?: true; browserAnswered?: true };
 
 /**
  * New chat: retires the generation, deletes its conversation and starts the
@@ -276,3 +326,36 @@ export type WebRetirementResponse =
   | { op: 'restart'; conversation?: WebChatConversation }
   /** From a store that keeps no web conversations, or from before this request. */
   | { op: 'unsupported' };
+
+/** What only an admission into a web conversation carries, and how the store answered it. */
+export interface SlackWebAdmission {
+  /** Whose live conversation the turn's channel id names, read from the web conversation store. */
+  conversation?: { agentId: string; membershipId: string };
+  /** A person's send, stored with its turn. Absent for a press, a modal submit, a setup wake and a follow-up. */
+  send?: WebChatSend;
+  /**
+   * Decides the chat rule for the turn's person now. True leaves the
+   * authority it read in `authority`; false leaves `refusal`. Admission asks
+   * before anything reads the turn's text, and again when the store finds the
+   * authority changed.
+   */
+  authorize?: () => Promise<boolean>;
+  authority?: WebChatAuthority;
+  /**
+   * Set when the admission was refused: nothing was claimed, queued or
+   * stored. `chat_unavailable`: the person does not pass the chat rule.
+   * `unavailable`: Slack or a store could not answer for it.
+   */
+  refusal?: WebTurnRefusal | 'unavailable' | 'failed';
+  /**
+   * Set when the send's message is in the conversation by its admission,
+   * whether a turn was queued for it or the running turn took it as a stop.
+   */
+  stored?: true;
+  /** The browser step the send's reply was read against, answered by the admission's transaction. */
+  browserReply?: WebBrowserReply;
+  /** Set when that transaction answered the step. */
+  browserAnswered?: true;
+  /** Set once admission ends, for a caller that reaches it through an event. */
+  outcome?: SlackTurnAdmissionOutcome;
+}

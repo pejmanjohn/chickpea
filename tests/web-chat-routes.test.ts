@@ -204,8 +204,9 @@ async function world(t: test.TestContext, options: { guests?: string[]; realAuth
   const running = { value: false };
   const stops: Json[] = [];
   const admit: WebChatSendInput['admit'] = async (message) => {
-    admitted.push(message.send.text);
-    logic.appendPersonMessage({ workspaceId: message.workspaceId, channelId: message.channelId, ...message.send });
+    const appended = logic.appendPersonMessage({ workspaceId: message.workspaceId, channelId: message.channelId, ...message.send });
+    // As the Slack channel's admission: a repeat of a send is a duplicate of the turn the first one queued.
+    if (!appended.duplicate) admitted.push(message.send.text);
     return { send: message.send, stored: true };
   };
   const slackState = new Proxy(state, {

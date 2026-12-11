@@ -32,6 +32,7 @@ import { slackAgentThreadKey } from '../src/slack/thread-key.ts';
 import type { ThreadRunnerJob, ThreadRunnerJobStore } from '../src/slack/thread-runner-jobs.ts';
 import { runnerSlackPort } from '../src/slack/thread-runner-loop.ts';
 import { threadRunnerStub } from '../src/slack/thread-runner-rpc.ts';
+import { isWebConversationId } from '../src/slack/web-conversation-id.ts';
 import { logWebTurnNotRunnable, webTurnSupport } from '../src/slack/web-conversation-support.ts';
 import { executeTurnJob, type TurnExecutionOptions, type TurnExecutionPorts } from '../src/slack/turn-executor.ts';
 import { slackTurnExecutor } from '../src/slack/turn-executor-flag.ts';
@@ -254,6 +255,7 @@ class HandoffProbe { ${[
     console: { warn() {} },
     frontDeskHandoffRunnerWake,
     webTurnSupport,
+    isWebConversationId,
     logWebTurnNotRunnable,
     threadRunnerStub,
     slackTurnExecutor: (env: Record<string, unknown>) => slackTurnExecutor(env, {}),

@@ -1,4 +1,3 @@
-import { webRepairAuthorizer } from '../src/slack/web-conversation-binding.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { mock, test } from 'node:test';
@@ -180,7 +179,6 @@ test("the Cloudflare state store repairs, and ends welcomes of, a run stored wit
       MAX_TURN_DRAIN_BATCH: 10,
       localSlackPresentationState: () => ({}),
       drainSlackPresentationRepairs: async (options: Resolving) => resolveEach(options),
-      webRepairAuthorizer,
     });
     await repairs({ presentations: { listAutoRepairableV3: () => presentations }, turnJobs }, {}, resolve);
     const expected = [['T_OWN', OWN_RUN], ['T_CHICKPEA', undefined], ['T_LEGACY', undefined]];

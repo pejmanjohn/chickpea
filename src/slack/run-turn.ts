@@ -117,6 +117,7 @@ import {
 import type { RunReviewOutcome } from '../review/record.ts';
 import { CHICKPEA_SLACK_AGENT_BINDING, readAgentHistoryBounded } from './bounded-agent-observation.ts';
 import { collectAdmittedSlackListIds } from './lists/admission.ts';
+import { isWebConversationId } from './web-conversation-id.ts';
 import { conversationThreadTs, slackAgentContinuityKey, slackAgentThreadKey, slackConversationKind, slackTurnSurface } from './thread-key.ts';
 import { slackTimestampMs } from './timestamp.ts';
 import {
@@ -2429,6 +2430,9 @@ async function runTurnAttempt(
               : {}),
             ...(options.onAgentStaged ? { onAgentStaged: options.onAgentStaged } : {}),
             ...(options.onDispatchSent ? { onDispatchSent: options.onDispatchSent } : {}),
+            ...(isWebConversationId(turn.channelId)
+              ? { dispatchAllowed: async () => await options.installationContext?.confirmWebTurn?.() === true }
+              : {}),
             ...(options.onTurnWork ? { onTurnWork: options.onTurnWork } : {}),
             ...(options.onStalledRead ? { onStalledRead: options.onStalledRead } : {}),
             // What the reply waits for starts beside its settlement record.

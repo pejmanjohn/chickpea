@@ -8,7 +8,8 @@ import { Hono } from 'hono';
 
 import { createAdminRoutes } from '../src/admin/routes.ts';
 import type { AdminAuthenticationService } from '../src/auth/types.ts';
-import { admitWebConversationMessage, pressWebConversationControl } from '../src/channels/slack.ts';
+import { pressWebConversationControl } from '../src/channels/slack.ts';
+import { admitWebConversationMessage } from '../src/web-chat/admission.ts';
 import type { AgentSnapshotStore } from '../src/config/snapshot-store.ts';
 import type { AuthControl, IdentityStore } from '../src/identity/types.ts';
 import { SqliteSlackStateStore } from '../src/slack/claim-store.ts';

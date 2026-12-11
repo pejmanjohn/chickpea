@@ -11,7 +11,7 @@ import { objectInstallationEnv } from '../src/config/installation-scope.ts';
 import { RunnerBootMarks } from '../src/observability/runtime-latency.ts';
 import type { SlackPresentationStatePort } from '../src/slack/agent-view-presentation.ts';
 import type { SlackInstallationExecutionContext, SlackRunSpeaker } from '../src/slack/installation-execution.ts';
-import { webRepairAuthorizer, withWebConversationBinding } from '../src/slack/web-conversation-binding.ts';
+import { withWebConversationBinding } from '../src/slack/web-conversation-binding.ts';
 import { drainSlackPresentationRepairs } from '../src/slack/presentation-repair.ts';
 import {
   type SlackPresentationMutation,
@@ -159,7 +159,6 @@ async function runnerRepair(storage: FakeObjectStorage, stub: object): Promise<{
       runnerPresentationState: ({ local }: { local: SlackRunPresentationStoreLogic }) => ({ state: statePort(local) }),
       cacheSlackInstallationExecutionContexts: (resolve: unknown) => resolve,
       withWebConversationBinding,
-      webRepairAuthorizer,
       withAgentAppExecution: () => async (_workspaceId: string, run?: SlackRunSpeaker) => {
         asked.push(run);
         return run?.speaker?.kind === 'own_bot' ? context(AGENT_BOT, AGENT_BOT_USER) : context(MAIN_BOT, 'UBOT');

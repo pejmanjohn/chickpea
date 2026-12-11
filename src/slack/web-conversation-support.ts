@@ -1,6 +1,6 @@
 import type { SlackInteractionProgress, SlackInteractionProgressPatch } from '../config/state-rpc.ts';
 import type { RunnerTurnJobView } from './turn-jobs.ts';
-import { isWebConversationId, WEB_CONVERSATION_ID_GLOB } from './web-conversation-id.ts';
+import { isWebConversationId, WEB_CONVERSATION_ID_GLOB, webConversationIdsIn } from './web-conversation-id.ts';
 
 /**
  * A build's web conversation level. A consumer compares its own build's level
@@ -110,6 +110,15 @@ export function runnerBeginView(
 }
 
 /**
+ * True for a hand-off a runner at `level` refuses before it imports the
+ * turn's presentation or arms any work: the thread is a web conversation's,
+ * and the runner runs nothing there.
+ */
+export function runnerRefusesHandoff(threadKey: unknown, level = BUILD_WEB_CONVERSATION_LEVEL): boolean {
+  return level < WEB_TURN_NEEDS_LEVEL && typeof threadKey === 'string' && webConversationIdsIn(threadKey).length > 0;
+}
+
+/**
  * The web conversation a proposal was made in, by its coordinates, never
  * typed text: the approver's own conversation, or the one the proposal's
  * approval scope names. Undefined for a proposal made anywhere else.
@@ -123,15 +132,6 @@ export function webProposalConversation(
   }
   const [door, workspaceId, channelId] = scopeKey?.split(':') ?? [];
   return door === 'slack' && workspaceId && isWebConversationId(channelId) ? { workspaceId, channelId } : undefined;
-}
-
-/**
- * Refuses a web conversation's proposal on a build or a store that applies
- * none. Not a ManagementError: nothing posts.
- */
-export function refuseWebProposal(reason: string): never {
-  console.warn(`[chickpea] A management approval from a web conversation was refused: ${reason}`);
-  throw new Error('This build cannot apply a change proposed in a web conversation.');
 }
 
 /** Closes a Slack interaction cleanup no build will run, so no sweep lists it again. */

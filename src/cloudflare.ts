@@ -55,7 +55,8 @@ import {
   verifySlackInstallationTurnAccess,
   type SlackInstallationExecutionResolver,
 } from './slack/installation-execution.ts';
-import { webRepairAuthorizer, withWebConversationBinding } from './slack/web-conversation-binding.ts';
+import { withWebConversationBinding } from './slack/web-conversation-binding.ts';
+import { isWebConversationId } from './slack/web-conversation-id.ts';
 import { SANDBOX_PACKAGE_REGISTRY_HOSTS } from './config/sandbox-settings.ts';
 import type {
   CredentialSettingsPatch,
@@ -3417,11 +3418,13 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     // does not ask Slack for it again before the turn's first status.
     const gatewayIdentity = carriedGatewayIdentity(slackInstallation);
     const installation = installationOwnershipOf(this.env as PlatformEnv);
-    const agentWake = this.wakeAgentAtHandoff(job, {
+    // A web turn wakes no Agent and shows no status here: its runner decides the chat rule first.
+    const web = isWebConversationId(job.turn.channelId);
+    const agentWake = web ? undefined : this.wakeAgentAtHandoff(job, {
       installation, botUserId: slackInstallation?.botUserId, inventory: stores.objectInventory,
     });
     let admissionStatus: AdmissionStatusMark | undefined;
-    if (firstHandoff) {
+    if (firstHandoff && !web) {
       this.firstHandoffs.add(job.id);
       try {
         admissionStatus = await this.showStatusAtHandoff(job, slackInstallation?.botUserId);
@@ -4000,7 +4003,7 @@ async function drainTerminalPresentationRepairs(
     state: localSlackPresentationState(stores, env),
     resolveClient: async (workspaceId, turnJobId, _owner, channelId) =>
       (await resolveInstallation(workspaceId, stores.turnJobs.ownBotRun(turnJobId), channelId)).client,
-    authorizeWebTurn: webRepairAuthorizer(resolveInstallation),
+    authorizeWebTurn: async (root) => (await import('./web-chat/turn-fence.ts')).authorizeWebRepair(resolveInstallation, root),
     onFailure: (_presentation, error) => {
       console.warn('[chickpea] Slack presentation repair failed:', sanitizeError(error));
     },
@@ -4573,6 +4576,9 @@ async function runWorkMaintenance(
     await repairPendingOAuthContinuationResumes({
       settings: getSettingsStore(platformEnv),
       onReady: async (continuation) => {
+        if (isWebConversationId(continuation.channelId)) {
+          return (await import('./web-chat/admission.ts')).resumeWebTurnAfterOAuth(continuation, platformEnv);
+        }
         if (!(await isOAuthContinuationActorActive({
           continuation,
           identity: getIdentityStore(platformEnv),
@@ -4584,6 +4590,7 @@ async function runWorkMaintenance(
           continuation.id,
         );
         if (!resumed) throw new Error('OAuth continuation task is unavailable.');
+        return 'admitted';
       },
     });
   }, async () => {

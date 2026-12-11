@@ -592,7 +592,7 @@ for (const [backend, open] of backends) {
         admission: { turnJob: { turn: { workspaceId: TEAM, channelId, userId: extra.userId ?? 'UADA', messageTs: ts, threadTs: extra.root ?? ts } } },
       }, () => (admitted.push(ts), { claimed: true }));
     const refusal = (response: ReturnType<typeof admit>) => response.ok ? 'admitted' : response.error;
-    const prepared = store.admitTurn({ kind: 'prepare', workspaceId: TEAM, channelId, clientMessageId: 'm1', text: 'hello' }, () => ({ claimed: true }));
+    const prepared = store.admitTurn({ kind: 'prepare', workspaceId: TEAM, channelId, person: ADA, clientMessageId: 'm1', text: 'hello' }, () => ({ claimed: true }));
     assert.ok(prepared.ok && prepared.kind === 'prepared' && !prepared.earlier);
     const root = prepared.ts;
     assert.equal(rows(db, 'web_chat_messages', channelId), 0, 'preparing writes nothing');
@@ -607,7 +607,7 @@ for (const [backend, open] of backends) {
     assert.equal(refusal(admit('1900000000.000002', { send: { clientMessageId: 'has space', text: 'x' }, root })), 'invalid_message');
     assert.equal(refusal(admit('1700000000.000001', { send: { clientMessageId: 'm2', text: 'early' }, root })), 'ts_conflict');
     for (const clientMessageId of ['', 'a:b', 'x'.repeat(129)]) {
-      assert.deepEqual(store.admitTurn({ kind: 'prepare', workspaceId: TEAM, channelId, clientMessageId, text: 'x' }, () => ({ claimed: true })),
+      assert.deepEqual(store.admitTurn({ kind: 'prepare', workspaceId: TEAM, channelId, person: ADA, clientMessageId, text: 'x' }, () => ({ claimed: true })),
         { ok: false, error: 'invalid_message' });
       assert.deepEqual(store.appendPersonMessage({ workspaceId: TEAM, channelId, clientMessageId, text: 'x' }), { ok: false, error: 'invalid_arguments' });
     }
@@ -652,7 +652,7 @@ for (const [backend, open] of backends) {
     assert.deepEqual(store.retirement({ op: 'restart', workspaceId: TEAM, channelId, slackUserId: 'UADA' }), { op: 'restart' });
     assert.deepEqual(store.retirement({ op: 'scan' } as never), { op: 'unsupported' });
     const admit = () => assert.fail('nothing is admitted');
-    assert.deepEqual(store.admitTurn({ kind: 'prepare', workspaceId: TEAM, channelId, clientMessageId: 'm1', text: 'x' }, admit),
+    assert.deepEqual(store.admitTurn({ kind: 'prepare', workspaceId: TEAM, channelId, person: ADA, clientMessageId: 'm1', text: 'x' }, admit),
       { ok: false, error: 'unsupported' });
     assert.deepEqual(store.admitTurn({
       kind: 'admit', authority: store.authority(ADA),

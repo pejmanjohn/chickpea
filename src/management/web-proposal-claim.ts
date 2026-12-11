@@ -1,4 +1,4 @@
-import { BUILD_WEB_CONVERSATION_LEVEL, refuseWebProposal, WEB_TURN_NEEDS_LEVEL } from '../slack/web-conversation-support.ts';
+import { BUILD_WEB_CONVERSATION_LEVEL, WEB_TURN_NEEDS_LEVEL } from '../slack/web-conversation-support.ts';
 import type { ManagementStore } from './store.ts';
 
 export interface ProposalClaims {
@@ -22,4 +22,13 @@ export function webProposalClaims(
   const claim = (input: Parameters<ProposalClaims['reclaim']>[0] | Parameters<ProposalClaims['claim']>[0]) =>
     store.claimWebChangeSetProposal!({ conversation, claim: input });
   return { claim, reclaim: claim };
+}
+
+/**
+ * Refuses a web conversation's proposal on a build or a store that applies
+ * none. Not a ManagementError: nothing posts.
+ */
+function refuseWebProposal(reason: string): never {
+  console.warn(`[chickpea] A management approval from a web conversation was refused: ${reason}`);
+  throw new Error('This build cannot apply a change proposed in a web conversation.');
 }

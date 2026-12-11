@@ -28,6 +28,7 @@ import type { PendingTurnJob } from '../../src/slack/turn-jobs.ts';
 import type { InstallationObjectRecorder } from '../../src/state/object-inventory.ts';
 import { slackAgentThreadKey } from '../../src/slack/thread-key.ts';
 import { threadRunnerStub } from '../../src/slack/thread-runner-rpc.ts';
+import { isWebConversationId } from '../../src/slack/web-conversation-id.ts';
 import { logWebTurnNotRunnable, webTurnSupport } from '../../src/slack/web-conversation-support.ts';
 import { slackTurnExecutor } from '../../src/slack/turn-executor-flag.ts';
 import type { TurnJob } from '../../src/slack/turn-job-types.ts';
@@ -76,6 +77,7 @@ const ReceiptProbe = vm.runInNewContext(
     isBoardAnswerDelivery,
     receiptRunnerWake,
     webTurnSupport,
+    isWebConversationId,
     logWebTurnNotRunnable,
     threadRunnerStub,
     slackTurnExecutor: (env: Record<string, unknown>) => slackTurnExecutor(env, {}),

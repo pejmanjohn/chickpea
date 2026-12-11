@@ -16,6 +16,7 @@ import {
 import type { GatewayInboundDelivery } from '../src/slack/gateway/protocol.ts';
 import { seedGatewayIdentity } from '../src/slack/installation-execution.ts';
 import { parseAdmissionAgentWake } from '../src/slack/admission-agent-wake.ts';
+import { runnerRefusesHandoff, WEB_CONVERSATION_UNSUPPORTED_REASON } from '../src/slack/web-conversation-support.ts';
 import { receiptRunnerWake } from '../src/slack/receipt-runner-wake.ts';
 import { parseAdmissionStatusMark } from '../src/slack/admission-activity.ts';
 import { SlackStatusRegistry } from '../src/slack/status-registry.ts';
@@ -241,6 +242,7 @@ function runnerOver(storage: FakeObjectStorage, clock: { now: number }, records:
       assertInstallationOwnership,
       seedGatewayIdentity,
       parseAdmissionAgentWake,
+      runnerRefusesHandoff, WEB_CONVERSATION_UNSUPPORTED_REASON,
       parseAdmissionStatusMark,
       ThreadRunnerJobStore,
       DoSqlStateDb,
