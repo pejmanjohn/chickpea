@@ -423,6 +423,10 @@ conversation client serves it.
   3. deletes the conversation (see "Retention");
   4. starts the next generation with a fresh channel id.
 
+  The stop is Slack's Stop: a step already under way may finish. Its
+  writes to the conversation hit the tombstone, and its other effects are
+  those of a DM turn that finished.
+
   Every request names its generation, so a stale tab cannot stop or clear
   the new conversation. The browser names it with an opaque handle, and the
   server maps that handle to the generation's channel id. The browser never
@@ -430,8 +434,11 @@ conversation client serves it.
 
 ### Fencing a retired or unauthorized conversation
 
-Retiring a generation must stop work, not only late replies. Member
-removal and Agent deletion retire every generation they touch.
+Retiring a generation stops new work and refuses late writes. Member
+removal and Agent deletion retire every generation they touch. Work
+already running is handled as in a DM: New chat stops it as Slack's Stop
+does, and member removal and Agent deletion let it end as they do in a
+DM.
 
 - **At admission.** Every admission into a web conversation reads its
   channel id in the web conversation store and checks, in its own
@@ -463,8 +470,9 @@ removal and Agent deletion retire every generation they touch.
   the same transaction that the generation is still live. The management store shares the state
   database, so this is one transaction.
 
-An approval press that races New chat therefore either applies before the
-retirement commits, or is refused. It cannot apply afterwards.
+So an approval pressed after New chat commits is refused. One claimed
+before it finishes applying, as an approval in a Slack thread the person
+has moved on from does.
 
 ## Retention
 
@@ -481,11 +489,11 @@ a channel id and a time, with no text.
 
 **Everything else is kept as for a DM**, by the retention its store already
 has. A new generation is a new thread, so the Agent does not see an earlier
-one in its context.
+one's history in its context. What it saved to memory stays, as in a DM.
 
 | Copy | Kept |
 | --- | --- |
-| Thread record and routes (`config_slack_public_context`, `src/slack/public-context.ts:121`) | As for a DM thread: at most 200 messages, gone after 30 idle days. |
+| Thread record and routes (`config_slack_public_context`, `src/slack/public-context.ts:121`) | As for a DM thread: at most 200 messages, which go after 30 idle days, and the thread's route. The person's message enters the record only with its accepted admission. |
 | Flue binding (`slack_agent_bindings`) | 30 idle days, as for a DM. |
 | Agent transcript (the thread's Flue instance) | As for a DM: until the installation's data is erased or Chickpea is uninstalled. |
 | Turn jobs, staged input, runner jobs and stops, presentation snapshots, run receipts | By their existing sweeps, as for a DM. |
