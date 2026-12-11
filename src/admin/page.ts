@@ -37,6 +37,8 @@ import { hostPageScriptTag } from './host-script.ts';
 import { ADMIN_FONTS, fontFaceCss, JOURNEY_FONTS } from '../assets/fonts.ts';
 import {
   ADMIN_UI_SCRIPT_PATH,
+  ADMIN_UI_SLACK_RENDER_SCRIPT_PATH,
+  ADMIN_UI_SLACK_RENDER_STYLESHEET_PATH,
   ADMIN_UI_STYLESHEET_PATH,
   adminUiAssetUrl,
 } from './ui-assets.ts';
@@ -215,7 +217,8 @@ export function renderAdminPage(
 <title>Chickpea · /admin</title>
 ${CHICKPEA_FAVICON_HTML}
 <style>:root{${CHICKPEA_WORDMARK_CSS}}</style>
-<link rel="stylesheet" href="${adminUiAssetUrl(ADMIN_UI_STYLESHEET_PATH, assetVersion)}">${hostPageScriptTag()}
+<link rel="stylesheet" href="${adminUiAssetUrl(ADMIN_UI_STYLESHEET_PATH, assetVersion)}">
+<link rel="stylesheet" href="${adminUiAssetUrl(ADMIN_UI_SLACK_RENDER_STYLESHEET_PATH, assetVersion)}">${hostPageScriptTag()}
 </head>
 <body>
 ${onboarding ? `<div id="app" class="frame onboarding-frame" aria-busy="true"><main class="onboarding-shell">${onboardingScene}<div class="onboarding-shell-inner"><div class="onboarding-brand-row"><div class="onboarding-brand">${CHICKPEA_MARK_HTML}${CHICKPEA_WORDMARK_HTML}</div>${targetChip ? `<span class="onboarding-environment">${escapeHtml(targetChip)}</span>` : ''}</div>${onboardingProgress}</div></main></div>` : `<div id="app" class="frame primary-admin-shell" aria-busy="true">
@@ -245,6 +248,7 @@ ${onboarding ? `<div id="app" class="frame onboarding-frame" aria-busy="true"><m
     billingOffered: options.billingOffered === true, helpImprovePrivacyUrl: options.helpImprovePrivacyUrl,
     targetChip, onboarding, firstRun: options.firstRun,
   })}</script>
+<script src="${adminUiAssetUrl(ADMIN_UI_SLACK_RENDER_SCRIPT_PATH, assetVersion)}"></script>
 <script src="${adminUiAssetUrl(ADMIN_UI_SCRIPT_PATH, assetVersion)}"></script>
 </body>
 </html>`;

@@ -14,7 +14,15 @@ export const ONBOARDING_ASSET_FILES = [
 // the Cloudflare Worker's size budget holds server code only.
 export const ADMIN_UI_SCRIPT_PATH = 'admin-ui/admin.js';
 export const ADMIN_UI_STYLESHEET_PATH = 'admin-ui/admin.css';
-export const ADMIN_UI_ASSET_PATHS = [ADMIN_UI_SCRIPT_PATH, ADMIN_UI_STYLESHEET_PATH] as const;
+/** Draws web chat messages the way Slack does. Loaded before the application script, which will call it. */
+export const ADMIN_UI_SLACK_RENDER_SCRIPT_PATH = 'admin-ui/slack-render.js';
+export const ADMIN_UI_SLACK_RENDER_STYLESHEET_PATH = 'admin-ui/slack-render.css';
+export const ADMIN_UI_ASSET_PATHS = [
+  ADMIN_UI_SCRIPT_PATH,
+  ADMIN_UI_STYLESHEET_PATH,
+  ADMIN_UI_SLACK_RENDER_SCRIPT_PATH,
+  ADMIN_UI_SLACK_RENDER_STYLESHEET_PATH,
+] as const;
 
 // Only these public files may be read through the Node HTTP adapter. Never
 // turn a request pathname into an unrestricted filesystem path.
