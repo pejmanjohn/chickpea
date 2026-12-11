@@ -47,6 +47,7 @@ import {
   type StoredManagementOrigin,
   isRoutineOperation,
 } from './types.ts';
+import { webConversationIsDmShaped } from '../slack/conversation-kind.ts';
 
 function actingAgentIdFromOriginKey(originKey: string): string | undefined {
   const marker = ':agent:';
@@ -1336,6 +1337,7 @@ export class ManagementStoreLogic {
   }
 
   private insertOutboxIfAbsent(record: ManagementReceiptOutboxRecord): boolean {
+    outboxDestination(record.destination);
     return this.db.run(
       `INSERT OR IGNORE INTO management_receipt_outbox (
         outbox_id, operation_id, destination_json, receipt_json, status,
@@ -1657,6 +1659,19 @@ export class ManagementStoreLogic {
       ) as unknown as ManagementOutboxRow[];
       const claimed: ManagementReceiptOutboxRecord[] = [];
       for (const row of rows) {
+        try {
+          outboxFromRow(row);
+        } catch {
+          // A row this release cannot read can never deliver, and must not hold the batch behind it.
+          this.db.run(
+            `UPDATE management_receipt_outbox
+             SET status = 'failed', failure_code = 'unreadable_record', updated_at = ?
+             WHERE outbox_id = ? AND status IN ('pending', 'delivering')`,
+            at,
+            row.outbox_id,
+          );
+          continue;
+        }
         const updated = this.db.run(
           `UPDATE management_receipt_outbox
            SET status = 'delivering', attempts = attempts + 1,
@@ -2325,11 +2340,25 @@ function assertPrivateChannelSetupSettlement(
   }
 }
 
+/**
+ * A wake runs as a turn in its receipt's thread, and a web conversation is a
+ * DM: a wake there under any other Slack kind is refused, never repaired.
+ */
+function outboxDestination(
+  destination: ManagementReceiptOutboxRecord['destination'],
+): ManagementReceiptOutboxRecord['destination'] {
+  if (
+    destination.kind === 'thread' && destination.wake &&
+    !webConversationIsDmShaped(destination.channelId, destination.wake.conversationKind ?? 'channel')
+  ) throw new Error('A web conversation wake is not a DM.');
+  return destination;
+}
+
 function outboxFromRow(row: ManagementOutboxRow): ManagementReceiptOutboxRecord {
   return {
     outboxId: row.outbox_id,
     operationId: row.operation_id,
-    destination: JSON.parse(row.destination_json) as ManagementReceiptOutboxRecord['destination'],
+    destination: outboxDestination(JSON.parse(row.destination_json) as ManagementReceiptOutboxRecord['destination']),
     receipt: JSON.parse(row.receipt_json) as ManagementReceiptOutboxRecord['receipt'],
     status: row.status,
     attempts: Number(row.attempts),

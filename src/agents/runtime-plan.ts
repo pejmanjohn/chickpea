@@ -35,6 +35,7 @@ import { ownerBoundSandboxKey, runtimePlanGuestSandboxKey } from '../sandbox/thr
 import { conversationThreadTs, slackAgentContinuityKey, slackConversationKey, slackTurnSurface } from '../slack/thread-key.ts';
 import { FRONT_DESK_MAX_AGENTS } from '../slack/front-desk.ts';
 import type { NormalizedSlackTurn } from '../slack/types.ts';
+import { isWebConversationId } from '../slack/web-conversation-id.ts';
 import {
   MAX_SLACK_PUBLIC_HANDOFF_CHARS,
   MAX_SLACK_PUBLIC_HANDOFF_MESSAGES,
@@ -1163,9 +1164,13 @@ export function parseRuntimePlanV2(
   const surface: RuntimePlanSurface = persistedSurface === 'app_home'
     ? 'direct_message'
     : persistedSurface;
+  const conversationChannelId = slackIdentity(conversationRecord.channelId, 'conversation.channelId');
+  if (isWebConversationId(conversationChannelId) && surface !== 'direct_message') {
+    throw new Error('Runtime plan conversation.surface must be direct_message in a web conversation.');
+  }
   const conversation: RuntimePlanConversationV2 = {
     workspaceId: slackIdentity(conversationRecord.workspaceId, 'conversation.workspaceId'),
-    channelId: slackIdentity(conversationRecord.channelId, 'conversation.channelId'),
+    channelId: conversationChannelId,
     threadTs: conversationThread(conversationRecord.threadTs, test),
     surface,
     continuityKey: opaqueAgentId(conversationRecord.continuityKey, 'conversation.continuityKey'),
