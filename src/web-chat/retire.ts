@@ -1,6 +1,6 @@
 import type { SqlParam, StateDb } from '../state/state-db.ts';
 
-/** Which live web conversations to retire: one generation, or every one of an Agent or of a member. */
+/** One generation, or every live one of an Agent or of a member. */
 export type RetiredWebConversations =
   | { workspaceId: string; channelId: string }
   | { agentId: string }
@@ -8,12 +8,9 @@ export type RetiredWebConversations =
 
 /**
  * Retires live web conversations inside the caller's transaction: New chat,
- * the Agent's deletion or the member's removal. Each channel id is
- * tombstoned, which is kept and refuses every later write, and the
- * conversation the panel showed is deleted: its messages, its modal, its
- * status line and its triggers. The row that says whose generation it was
- * stays, with no text. A database that holds no web conversations has none
- * to retire.
+ * the Agent's deletion or the member's removal. Each channel id gets a
+ * tombstone, which is kept, and the conversation is deleted: messages,
+ * modal, status line and triggers. The generation's row stays, with no text.
  */
 export function retireWebConversationsOf(db: StateDb, of: RetiredWebConversations, at: number): number {
   const [where, params]: [string, SqlParam[]] = 'channelId' in of
@@ -44,11 +41,7 @@ export function retireWebConversationsOf(db: StateDb, of: RetiredWebConversation
   }
 }
 
-/**
- * True for a retired web conversation, read in the caller's transaction: a
- * late write names its channel id and is refused. A database that holds no
- * web conversations has retired none.
- */
+/** True for a retired web conversation, whose late writes are refused. A database with no web conversations has none. */
 export function webConversationIsRetired(db: StateDb, workspaceId: string, channelId: string): boolean {
   try {
     return Boolean(db.get(
@@ -60,10 +53,7 @@ export function webConversationIsRetired(db: StateDb, workspaceId: string, chann
   }
 }
 
-/**
- * True for a live web conversation, read in the caller's transaction. A
- * database that holds no web conversations has no live one.
- */
+/** True for a live web conversation. A database with no web conversations has none. */
 export function webConversationIsLive(db: StateDb, workspaceId: string, channelId: string): boolean {
   try {
     return Boolean(db.get(

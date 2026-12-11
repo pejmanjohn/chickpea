@@ -110,37 +110,10 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
   );
   const web = isWebConversationId(turn.channelId) ? input.web : undefined;
   if (isWebConversationId(turn.channelId)) {
-    // The whole chat rule, before anything reads the turn's text. Slack is asked through the installation's own transport.
-    const conversation = web?.conversation;
+    // The whole chat rule, before anything reads the turn's text.
     if (!web || !installationTransport) return NOT_ADMITTED;
-    if (!conversation || conversation.agentId !== input.webAgentId) {
-      web.refusal = 'conversation_replaced';
-      return NOT_ADMITTED;
-    }
-    web.authorize = async () => {
-      const { decideWebChatAccess } = await import('../web-chat/access.ts');
-      const decision = await decideWebChatAccess({
-        workspaceId: turn.workspaceId,
-        agentId: conversation.agentId,
-        membershipId: conversation.membershipId,
-        slackUserId: turn.userId,
-        identity: stores.identity,
-        config: stores.config,
-        slackMember: (slackUserId) => installationTransport.lookupMember(slackUserId),
-        placementFacts: execution?.placementFacts ?? installationTransport,
-      }).catch(() => undefined);
-      if (decision?.access === 'allowed') {
-        web.authority = decision.authority;
-        delete web.refusal;
-        return true;
-      }
-      web.refusal = decision?.access === 'denied' ? 'chat_unavailable' : 'unavailable';
-      return false;
-    };
-    if (!(await web.authorize())) {
-      console.warn(`[chickpea] web conversation admission refused (${web.refusal})`);
-      return NOT_ADMITTED;
-    }
+    const { authorizeWebAdmission } = await import('../web-chat/turn-fence.ts');
+    if (!(await authorizeWebAdmission(input, web, installationTransport))) return NOT_ADMITTED;
   }
   // The turn's own calls go to its conversation; Chickpea's access check keeps the installation's placement facts.
   const { transport: runtimeTransport, client: runtimeClient } = installationTransport && installationClient

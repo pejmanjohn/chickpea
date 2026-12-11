@@ -1,5 +1,49 @@
+import type { SlackTurnAdmission, SlackWebAdmission } from '../channels/slack-admission-contract.ts';
+import type { SlackTransport } from '../slack/transport/types.ts';
 import { type WebChatAccess, type WebChatAccessInput, decideWebChatAccess } from './access.ts';
 import type { WebChatStore } from './types.ts';
+
+/**
+ * The chat rule for an admission into a web conversation: a send, a press, a
+ * modal submit, a setup wake or a follow-up. Slack is asked through the
+ * installation's own transport, since the conversation's answers for no real
+ * Channel. True leaves the authority the rule read on `web`, with the means
+ * to decide it again; false leaves the refusal.
+ */
+export async function authorizeWebAdmission(
+  admission: Pick<SlackTurnAdmission, 'turn' | 'stores' | 'execution' | 'webAgentId'>,
+  web: SlackWebAdmission,
+  installationTransport: SlackTransport,
+): Promise<boolean> {
+  const { turn, stores } = admission;
+  const { conversation } = web;
+  if (!conversation || conversation.agentId !== admission.webAgentId) {
+    web.refusal = 'conversation_replaced';
+    return false;
+  }
+  web.authorize = async () => {
+    const decision = await decideWebChatAccess({
+      workspaceId: turn.workspaceId,
+      agentId: conversation.agentId,
+      membershipId: conversation.membershipId,
+      slackUserId: turn.userId,
+      identity: stores.identity,
+      config: stores.config,
+      slackMember: (slackUserId) => installationTransport.lookupMember(slackUserId),
+      placementFacts: admission.execution?.placementFacts ?? installationTransport,
+    }).catch(() => undefined);
+    if (decision?.access === 'allowed') {
+      web.authority = decision.authority;
+      delete web.refusal;
+      return true;
+    }
+    web.refusal = decision?.access === 'denied' ? 'chat_unavailable' : 'unavailable';
+    return false;
+  };
+  if (await web.authorize()) return true;
+  console.warn(`[chickpea] web conversation admission refused (${web.refusal})`);
+  return false;
+}
 
 /**
  * Whether a web turn may still run, asked again where it is dispatched,
