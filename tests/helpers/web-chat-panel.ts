@@ -13,6 +13,8 @@ import { FakeDocument, type FakeElement } from './web-chat-dom.ts';
 export const PIPELINE = { id: 'agent_pipeline', name: 'Pipeline', avatar: '' };
 /** The waits before each automatic retry of an answer that never arrived. */
 export const BACKOFF_MS = [400, 1200, 3600];
+/** How long a notice that offers no retry stays. */
+export const NOTICE_MS = 5000;
 
 function asset(path: string): string {
   return readFileSync(new URL(`../../assets/${path}`, import.meta.url), 'utf8');
@@ -124,8 +126,9 @@ export function harness(server = new FakeChatApi(PIPELINE.id)) {
     },
     /** Runs the one poll the panel has scheduled, and returns the delay it asked for. */
     async poll() {
-      assert.equal(timers.size, 1, 'the panel keeps exactly one poll scheduled');
-      const [[id, timer]] = [...timers] as [[number, { run: () => void; ms: number }]];
+      const polls = [...timers].filter(([, timer]) => timer.ms !== NOTICE_MS);
+      assert.equal(polls.length, 1, 'the panel keeps exactly one poll scheduled');
+      const [[id, timer]] = polls as [[number, { run: () => void; ms: number }]];
       timers.delete(id);
       timer.run();
       await settle();

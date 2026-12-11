@@ -104,6 +104,22 @@ export class FakeChatApi {
     this.modal = null;
   }
 
+  /**
+   * Keeps back the answer to every request `match` picks, as a slow network does, until the
+   * returned function is called. The request reaches the routes only then.
+   */
+  hold(match: (url: string, method: string) => boolean): () => void {
+    const answer = this.fetch;
+    const waiting: Array<() => void> = [];
+    this.fetch = (url, options = {}) => (match(url, options.method ?? 'GET')
+      ? new Promise<void>((resolve) => { waiting.push(resolve); }).then(() => answer(url, options))
+      : answer(url, options));
+    return () => {
+      this.fetch = answer;
+      waiting.forEach((resolve) => resolve());
+    };
+  }
+
   calls(method: string, route: string): ChatRequest[] {
     return this.requests.filter((request) => request.method === method && request.route === route);
   }
@@ -182,7 +198,7 @@ export class FakeChatApi {
       if (sent !== undefined && sent !== text) return json({ error: 'duplicate_message' }, 409);
       if (sent === undefined) {
         this.sends.set(request.key ?? '', text);
-        this.say({ from: 'person', sender: { name: 'Sam Rivera' }, text: { type: 'plain_text', text }, names: [] });
+        this.say({ from: 'person', sender: { name: 'Sam Rivera' }, text: { type: 'plain_text', text }, names: [], clientMessageId: request.key });
         this.running = true;
       }
       return json({ conversation: this.handle, revision: this.revision, accepted: true });

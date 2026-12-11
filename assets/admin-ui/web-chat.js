@@ -14,6 +14,8 @@
   var MESSAGE_MAX_CHARS = 40000;
   // How long to wait before asking again for an answer that never arrived.
   var RETRY_MS = [400, 1200, 3600];
+  // How long a notice that offers no retry stays.
+  var NOTICE_MS = 5000;
   var FOCUSABLE = "a,button,input,select,textarea,summary";
 
   var STARTERS = [
@@ -92,7 +94,8 @@
     return post(rest, key, body).catch(function (error) {
       if (!lost(error) || attempt >= RETRY_MS.length) throw error;
       return new Promise(function (resolve) { root.setTimeout(resolve, RETRY_MS[attempt]); }).then(function () {
-        if (mine !== chat) throw error;
+        // New chat keeps the chat and changes its handle, and an action is for the conversation it was made in.
+        if (mine !== chat || body.conversation !== mine.conversation) throw error;
         return deliver(rest, key, body, attempt + 1);
       });
     });
@@ -173,7 +176,6 @@
     element.addEventListener("click", clicked);
     element.addEventListener("change", changed);
     element.addEventListener("submit", submitted);
-    element.addEventListener("keydown", keyed);
     view.input.addEventListener("input", fitInput);
     view.body.addEventListener("scroll", more);
   }
@@ -218,7 +220,7 @@
     chat = {
       agentId: agent.id, conversation: null, revision: null, phase: "loading", running: false, status: "",
       rows: [], older: null, loadingOlder: false, reading: false, again: false, timer: null,
-      olderHold: 0, pending: null, notice: null, modal: null, closed: null, out: {}
+      olderHold: 0, pending: null, unsent: null, notice: null, modal: null, closed: null, out: {}
     };
     if (view.draftFor !== agent.id) {
       view.draftFor = agent.id;
@@ -255,6 +257,7 @@
     chat.running = false;
     chat.status = "";
     chat.pending = null;
+    chat.unsent = null;
     chat.modal = null;
     closeDialogs();
     paint();
@@ -285,7 +288,7 @@
     write(view.status, "statusFor", chat.running ? draw.status(chat.status || "Thinking…") : "");
     view.stop.hidden = !chat.running;
     view.stop.disabled = !!chat.out.stop;
-    view.send.disabled = chat.phase !== "ready" || !!chat.pending;
+    view.send.disabled = !sendable();
     view.new.disabled = chat.phase !== "ready" || !(chat.rows.length || chat.running) || !!chat.out.new;
     view.notice.hidden = !chat.notice;
     if (chat.notice) {
@@ -294,10 +297,17 @@
     }
   }
 
-  // A notice with no retry stays through the reread it caused and leaves on the read after.
+  // A notice with no retry leaves by itself, or sooner with the viewer's next action.
   function notify(text, retry, kind) {
-    chat.notice = { text: text, retry: retry || null, kind: kind || "action", fresh: !retry };
+    var mine = chat;
+    var notice = mine.notice = { text: text, retry: retry || null, kind: kind || "action" };
     paint();
+    if (retry) return;
+    root.setTimeout(function () {
+      if (mine.notice !== notice) return;
+      mine.notice = null;
+      if (mine === chat) paint();
+    }, NOTICE_MS);
   }
 
   function atBottom() {
@@ -326,6 +336,22 @@
     return entry;
   }
 
+  // The viewer's own message is in the transcript, so a send of it that is still out, or that
+  // gave up waiting for its answer, has nothing left to show or to offer.
+  function landed(key) {
+    if (chat.pending && chat.pending.key === key) {
+      chat.pending = null;
+      view.pending.innerHTML = "";
+    }
+    var unsent = chat.unsent;
+    if (!unsent || unsent.key !== key) return;
+    chat.unsent = null;
+    if (chat.notice && chat.notice.retry === unsent.retry) chat.notice = null;
+    if (view.input.value !== unsent.text) return;
+    view.input.value = "";
+    fitInput();
+  }
+
   function apply(body, first) {
     var pinned = atBottom();
     if (body.conversation !== chat.conversation) {
@@ -335,7 +361,10 @@
     chat.phase = "ready";
     chat.running = body.running === true;
     chat.status = typeof body.status === "string" ? body.status : "";
-    (body.messages || []).forEach(function (message) { place(message, null); });
+    (body.messages || []).forEach(function (message) {
+      place(message, null);
+      if (message.clientMessageId) landed(message.clientMessageId);
+    });
     (body.deleted || []).forEach(function (key) {
       var entry = row(key);
       if (!entry) return;
@@ -349,9 +378,8 @@
       view.pending.innerHTML = "";
     }
     chat.modal = body.modal || null;
-    var notice = chat.notice;
-    if (notice && notice.fresh) notice.fresh = false;
-    else if (notice && (notice.kind === "read" || !notice.retry)) chat.notice = null;
+    if (chat.closed && !shut(chat.modal)) chat.closed = null;
+    if (chat.notice && chat.notice.kind === "read") chat.notice = null;
     paint();
     paintModal();
     if (pinned) toBottom();
@@ -455,9 +483,13 @@
     view.input.style.height = Math.min(view.input.scrollHeight, COMPOSER_MAX_PX) + "px";
   }
 
+  // New chat ends the conversation a message typed now would go to.
+  function sendable() { return chat.phase === "ready" && !chat.pending && !chat.out.new; }
+
   function send(text, key) {
     var mine = chat;
     mine.pending = { key: key, revision: null };
+    mine.unsent = null;
     mine.notice = null;
     view.pending.innerHTML = draw.message({ from: "person", sender: { name: "" }, text: { type: "plain_text", text: text }, names: [] }, {});
     paint();
@@ -477,14 +509,16 @@
         fitInput();
       }
       paint();
-      failed(error, "Your message wasn’t sent.", function () { resend(text, key); });
+      var retry = function () { resend(text, key); };
+      failed(error, "Your message wasn’t sent.", retry);
+      if (mine === chat) mine.unsent = { key: key, text: text, retry: retry };
     });
   }
 
   // Sends the message that failed, whatever the composer holds by now, under its first key,
   // so one the server did take is not doubled.
   function resend(text, key) {
-    if (!chat || chat.phase !== "ready" || chat.pending) return;
+    if (!chat || !sendable()) return;
     if (view.input.value === text) {
       view.input.value = "";
       fitInput();
@@ -493,7 +527,7 @@
   }
 
   function submit() {
-    if (!chat || chat.phase !== "ready" || chat.pending) return;
+    if (!chat || !sendable()) return;
     var text = view.input.value;
     if (!text.trim()) return;
     view.input.value = "";
@@ -502,17 +536,33 @@
   }
 
   // One action of the viewer's on `slot`: a message, a modal, Stop or New chat. Nothing else
-  // goes out for that slot until this settles, and `lock` is the control that shows it.
-  function act(slot, rest, body, done, lock, key) {
+  // goes out for that slot until this settles. Until then `how.lock`, the control pressed, is
+  // disabled and `how.hold`, the message or modal body around it, takes no input, so nothing
+  // the viewer could change there is left unsent. `how.failed` runs when the action did not happen.
+  function act(slot, rest, body, done, how) {
     var mine = chat;
     if (mine.out[slot]) return;
+    how = how || {};
+    var key = how.key || newKey();
+    var focused = doc.activeElement;
+    var taken = !!focused && (focused === how.lock || (!!how.hold && how.hold.contains(focused)));
+    var parked = null;
     function busy(on) {
       if (on) mine.out[slot] = true;
       else delete mine.out[slot];
-      if (lock) lock.disabled = on;
+      if (how.lock) how.lock.disabled = on;
+      if (how.hold) how.hold.inert = on;
+      if (taken) refocus(on);
       paint();
     }
-    key = key || newKey();
+    // A control that stops taking input drops the focus, and a dialog must keep it.
+    function refocus(on) {
+      var kind = topDialog();
+      var at = doc.activeElement;
+      if (on) parked = kind ? view[kind].querySelector('[data-wc="dialog-cancel"]') : null;
+      if (on && parked) parked.focus();
+      else if (!on && view.root.contains(focused) && (!at || at === doc.body || at === focused || at === parked)) focused.focus();
+    }
     mine.notice = null;
     busy(true);
     deliver(rest, key, body, 0).then(function (answer) {
@@ -522,11 +572,14 @@
     }, function (error) {
       if (mine !== chat) return;
       busy(false);
+      // The answer is for a conversation New chat has replaced since, here or in another tab.
+      if (body.conversation !== mine.conversation) return;
+      if (how.failed) how.failed();
       if (error && error.message === "stale_control") {
         notify("That changed. Here’s the latest.");
         return read();
       }
-      failed(error, "That didn’t go through.", lost(error) ? function () { act(slot, rest, body, done, lock, key); } : null);
+      failed(error, "That didn’t go through.", lost(error) ? function () { act(slot, rest, body, done, Object.assign({}, how, { key: key })); } : null);
     });
   }
 
@@ -575,7 +628,7 @@
     }, Object.keys(entered).length ? { values: entered } : {}, extra || {}), function (answer) {
       if (answer.errors) fieldErrors(answer.errors);
       else read();
-    }, control);
+    }, { lock: control, hold: target.node });
   }
 
   function pressButton(control) {
@@ -613,6 +666,14 @@
     if (chat) (view.root.contains(was.prior) ? was.prior : view.input).focus();
   }
 
+  function topDialog() { return dialogs.confirm ? "confirm" : dialogs.modal ? "modal" : null; }
+
+  // A modal that arrived while the confirmation was up opens now.
+  function closeConfirm() {
+    closeDialog("confirm");
+    if (!dialogs.modal) paintModal();
+  }
+
   function closeDialogs() {
     closeDialog("confirm");
     closeDialog("modal");
@@ -626,7 +687,10 @@
 
   // Keeps Tab inside the top dialog: Admin's page behind the backdrop is not inert.
   function trap(event, slot) {
-    var controls = Array.prototype.filter.call(slot.querySelectorAll(FOCUSABLE), function (control) { return !control.disabled && !control.hidden; });
+    var held = view.modalBody && view.modalBody.inert ? view.modalBody : null;
+    var controls = Array.prototype.filter.call(slot.querySelectorAll(FOCUSABLE), function (control) {
+      return !control.disabled && !control.hidden && !(held && held.contains(control));
+    });
     var edge = event.shiftKey ? controls[0] : controls[controls.length - 1];
     if (doc.activeElement !== edge && slot.contains(doc.activeElement)) return;
     event.preventDefault();
@@ -652,7 +716,7 @@
 
   // A modal the viewer closed or submitted, until the server stops reporting that revision of it.
   function shut(modal) {
-    return !!chat.closed && chat.closed.key === modal.key && chat.closed.revision === modal.revision;
+    return !!chat.closed && !!modal && chat.closed.key === modal.key && chat.closed.revision === modal.revision;
   }
 
   // Shows the modal the server reports open, and repaints it in place so what the viewer typed stays.
@@ -679,7 +743,11 @@
       view.modal.querySelector('[data-wc-part="dialog-ok"]').textContent = ok;
     }
     dialogs.modal.revision = modal.revision;
-    draw.repaint(view.modalBody, modalMessage(modal), {});
+    // A modal that cannot be drawn stays shut, as a message that cannot be drawn stays empty.
+    try { draw.repaint(view.modalBody, modalMessage(modal), {}); } catch (error) {
+      chat.closed = modal;
+      return closeDialog("modal");
+    }
     var firstControl = view.modalBody.querySelectorAll("[data-sk-control]")[0];
     if (!open && firstControl) firstControl.focus();
   }
@@ -693,17 +761,24 @@
       chat.closed = modal;
       closeDialog("modal");
       read();
-    }, view.modal.querySelector('[data-wc-part="dialog-ok"]'));
+    }, { lock: view.modal.querySelector('[data-wc-part="dialog-ok"]'), hold: view.modalBody });
   }
 
   // Cancel or Escape on the top dialog. Closing a modal tells the server, so it stays closed after a reload.
   function dismiss(kind) {
     var modal = chat.modal;
-    if (kind !== "modal" || !modal) return closeDialog(kind);
+    if (kind === "confirm") return closeConfirm();
+    if (!modal) return closeDialog(kind);
     if (chat.out["press:" + modal.key]) return;
     chat.closed = modal;
     closeDialog("modal");
-    act("press:" + modal.key, "/press", { conversation: chat.conversation, message: modal.key, messageRevision: modal.revision, dismiss: true }, read);
+    act("press:" + modal.key, "/press", { conversation: chat.conversation, message: modal.key, messageRevision: modal.revision, dismiss: true }, read, {
+      // The server still holds the modal open, so the viewer gets it back.
+      failed: function () {
+        chat.closed = null;
+        paintModal();
+      }
+    });
   }
 
   function fieldErrors(errors) {
@@ -751,7 +826,7 @@
       if (retry) retry();
     },
     starter: function (target) {
-      if (chat.phase === "ready" && !chat.pending) send(target.textContent, newKey());
+      if (sendable()) send(target.textContent, newKey());
     },
     "dialog-cancel": function (target) { dismiss(target.closest("[data-wc-dialog]").getAttribute("data-wc-dialog")); }
   };
@@ -781,12 +856,13 @@
     if (!form) return submit();
     var kind = form.getAttribute("data-wc-dialog");
     var onOk = dialogs[kind].onOk;
-    if (kind === "confirm") closeDialog(kind);
+    if (kind === "confirm") closeConfirm();
     onOk();
   }
 
   function keyed(event) {
-    var kind = dialogs.confirm ? "confirm" : dialogs.modal ? "modal" : null;
+    if (!chat) return;
+    var kind = topDialog();
     if (kind) {
       if (event.key === "Escape") dismiss(kind);
       else if (event.key === "Tab") trap(event, view[kind]);
@@ -805,6 +881,8 @@
       if (visible()) close();
       else open();
     });
+    // On the document, so a dialog still hears Escape and Tab when the focus has left it.
+    doc.addEventListener("keydown", keyed);
     doc.addEventListener("visibilitychange", wake);
     root.addEventListener("focus", wake);
     return { buttonHtml: buttonHtml, show: show };

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { ADMIN_UI_WEB_CHAT_STYLESHEET_PATH } from '../src/admin/ui-assets.ts';
 import { renderAdminPage } from '../src/admin/page.ts';
 import { agentMessage, FakeChatApi } from './helpers/web-chat-api.ts';
-import { BACKOFF_MS, harness, PIPELINE, settle } from './helpers/web-chat-panel.ts';
+import { BACKOFF_MS, harness, NOTICE_MS, PIPELINE, settle } from './helpers/web-chat-panel.ts';
 
 const PRIVACY = 'Only you can see this chat in Admin. It isn’t posted to Slack.';
 
@@ -192,8 +192,8 @@ test('a conversation replaced from another tab switches the panel to the live ha
   assert.equal(chat.reads().at(-1)!.query.conversation, chat.server.handle);
   assert.equal(chat.reads().at(-1)!.query.since, undefined);
   assert.match(chat.part('notice').textContent, /started over in another tab/);
-  await chat.poll();
-  assert.equal(chat.part('notice').hidden, true, 'the notice leaves with the next read');
+  await chat.after(NOTICE_MS);
+  assert.equal(chat.part('notice').hidden, true, 'the notice leaves by itself');
 });
 
 test('a press names the message, the revision its control was drawn for, the token and the choice', async () => {
@@ -249,8 +249,8 @@ test('a press on a control that changed is refused, and the panel rereads and re
   assert.equal(message!.querySelectorAll('button').length, 0);
   assert.match(chat.part('notice').textContent, /That changed/);
   assert.equal(chat.part('notice').hidden, false);
-  await chat.poll();
-  assert.equal(chat.part('notice').hidden, true, 'the notice leaves with the next read');
+  await chat.after(NOTICE_MS);
+  assert.equal(chat.part('notice').hidden, true, 'the notice leaves by itself');
 });
 
 test('a modal submit sends what was entered, and field errors show beside their fields with the modal open', async () => {
@@ -404,8 +404,15 @@ test('an older page that fails is not asked for again by scrolling, only by Try 
   server.pageSize = 2;
   for (const text of FIVE) server.say(agentMessage({ markdown: text }));
   const answer = server.fetch;
-  server.fetch = (url, options) => (url.includes('before=') ? Promise.reject(new TypeError('Failed to fetch')) : answer(url, options));
+  let refused = 0;
+  // A panel that asks again at once would ask without end, so the fourth request is left unanswered.
+  server.fetch = (url, options) => {
+    if (!url.includes('before=')) return answer(url, options);
+    refused += 1;
+    return refused > 3 ? new Promise(() => {}) : Promise.reject(new TypeError('Failed to fetch'));
+  };
   const body = await chat.openSized(600, 100);
+  assert.equal(refused, 1, 'the page that failed is not asked for again at once');
   assert.match(chat.part('notice').textContent, /Couldn’t load earlier messages\./);
   const asked = server.requests.length;
 
