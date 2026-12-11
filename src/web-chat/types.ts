@@ -171,3 +171,30 @@ export type WebTurnAdmissionResponse<Result> =
   | { ok: false; error: WebTurnRefusal }
   | { ok: true; kind: 'prepared'; conversation: WebChatConversation; ts: string; earlier?: WebChatMessage }
   | { ok: true; kind: 'admitted'; conversation: WebChatConversation; result: Result };
+
+/** One retired generation still to purge, and the Flue instances that hold its transcript. */
+export interface RetiredWebConversation {
+  workspaceId: string;
+  channelId: string;
+  /** `pending` while a turn of it may still run or a receipt is being posted. */
+  state: 'pending' | 'ready';
+  transcripts: Array<{ continuityKey: string; instanceId: string }>;
+}
+
+/**
+ * New chat, and the purge of retired generations. `restart` retires the
+ * generation and starts the next in one transaction. `purge` deletes a
+ * retired generation's rows once its work has settled and the transcripts
+ * `erased` names (by continuity key) are gone.
+ */
+export type WebRetirementRequest =
+  | { op: 'restart'; workspaceId: string; channelId: string }
+  | { op: 'scan' }
+  | { op: 'purge'; workspaceId: string; channelId: string; erased: string[] };
+
+export type WebRetirementResponse =
+  | { op: 'restart'; conversation?: WebChatConversation }
+  | { op: 'scan'; retired: RetiredWebConversation[] }
+  | { op: 'purge'; outcome: 'purged' | 'pending' }
+  /** From a store that keeps no web conversations, or from before this request. */
+  | { op: 'unsupported' };

@@ -454,7 +454,7 @@ import {
 import { resolveRunBodyRetentionDays } from './work/retention.ts';
 import { BoardError } from './board/errors.ts';
 import type { BoardExecuteRequest, BoardExecuteResponse } from './board/types.ts';
-import type { WebChatRequest, WebChatResponse } from './web-chat/types.ts';
+import type { WebChatRequest, WebChatResponse, WebRetirementRequest, WebRetirementResponse } from './web-chat/types.ts';
 import { runRoutineHeartbeat as runSharedRoutineHeartbeat } from './routines/heartbeat.ts';
 
 // The generated default captures model and tool content. Register the native
@@ -2357,6 +2357,13 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       if (request.admission.turnJob && 'admission' in admitted) await this.afterSlackAdmission(request.admission.turnJob);
     }
     return result;
+  }
+
+  async webChatRetire(request: WebRetirementRequest): Promise<StateRpcResult<WebRetirementResponse>> {
+    const loader = this.call((stores) => stores.webChat);
+    if (!loader.ok) return loader;
+    const webChat = await loader.value();
+    return this.call((stores) => webChat.retirement(request, stores.turnJobs));
   }
 
   async runtimeDrainStatus(): Promise<StateRpcResult<RuntimeDrainStatus>> {
@@ -4546,6 +4553,10 @@ async function runWorkMaintenance(
     const platformEnv = rawEnv as PlatformEnv;
     try { await purgeExpiredImageOutputs(getSettingsStore(platformEnv), scheduledTime); }
     catch { console.warn('[chickpea] Image cache maintenance did not complete'); }
+    try {
+      const { purgeRetiredWebConversations, webTranscriptEraser } = await import('./web-chat/retirement.ts');
+      await purgeRetiredWebConversations({ state: getSlackStateStore(platformEnv), erase: webTranscriptEraser(platformEnv) });
+    } catch { console.warn('[chickpea] Retired web conversations were not purged'); }
     if (isContainerLeaseSweepMinute(scheduledTime)) {
       try { await maintainWorkspaceContainerLeases(platformEnv, scheduledTime); }
       catch { console.warn('[chickpea] Coding workspace container lease cleanup did not complete'); }

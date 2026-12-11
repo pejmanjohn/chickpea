@@ -25,6 +25,9 @@ export function localSlackStateStore(input: {
 }): SlackStateStore {
   const { slack, work, turnJobs, presentations, uiSurfaces } = input;
   return {
+    endUnsettledWebTurns: async (startedBefore) => turnJobs.endUnsettledWebTurns(startedBefore),
+    retireWebChat: async (request) =>
+      input.webChat ? (await input.webChat()).retirement(request, turnJobs) : { op: 'unsupported' },
     admitWebTurn: async (request) => {
       if (!input.webChat || BUILD_WEB_CONVERSATION_LEVEL < WEB_TURN_NEEDS_LEVEL) return { ok: false, error: 'unsupported' };
       return (await input.webChat()).admitTurn(request, (admission) =>

@@ -4,9 +4,11 @@ import {
   getManagementStore,
   getRoutineStore,
   getSettingsStore,
+  getSlackStateStore,
   getWorkStore,
   type PlatformEnv,
 } from '../config/state-backend.ts';
+import { WEB_TURN_SETTLEMENT_DEADLINE_MS } from '../slack/web-conversation-support.ts';
 import { maintainWebsiteLogins } from '../browser/logins.ts';
 import { OAUTH_KEEPALIVE_INTERVAL_MS, runOAuthKeepAliveSweep } from '../connections/oauth-keepalive.ts';
 import { purgeExpiredImageOutputs } from '../images/output-store.ts';
@@ -76,6 +78,12 @@ export async function runNodeScheduledDuties(
     () => work.purgeContent(input.scheduledTime, 100),
     async () => { await board.purgeExpiredBodies(input.scheduledTime, resolveRunBodyRetentionDays()); },
     () => (dependencies.purgeImages ?? purgeExpiredImageOutputs)(settings, input.scheduledTime),
+    async () => {
+      const state = getSlackStateStore(env);
+      await state.endUnsettledWebTurns?.(input.scheduledTime - WEB_TURN_SETTLEMENT_DEADLINE_MS);
+      const { purgeRetiredWebConversations, webTranscriptEraser } = await import('../web-chat/retirement.ts');
+      await purgeRetiredWebConversations({ state, erase: webTranscriptEraser(env) });
+    },
     () => (dependencies.maintainWebsiteLogins ?? maintainWebsiteLogins)(env, settings),
     async () => {
       // Elapsed time, not the wall-clock minute: a slow tick delays Node's

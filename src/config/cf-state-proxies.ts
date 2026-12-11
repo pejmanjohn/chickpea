@@ -116,7 +116,7 @@ import { turnReads } from './turn-reads.ts';
 import { isSandboxDisconnect } from '../sandbox/reconnect.ts';
 import { type AgentAppBot, agentAppBots } from '../slack/agent-app-bots.ts';
 import { withStoreFallback } from './store-fallback.ts';
-import type { WebChatRequest, WebChatResponse, WebChatStore } from '../web-chat/types.ts';
+import type { WebChatRequest, WebChatResponse, WebRetirementRequest, WebRetirementResponse, WebChatStore } from '../web-chat/types.ts';
 import { BoardError, BoardStoreUpdatingError, type BoardErrorCode } from '../board/errors.ts';
 import type {
   AnswerBoardTaskInput,
@@ -2221,6 +2221,14 @@ export class CfSlackStateStore implements SlackStateStore {
       'webChatAdmit',
       () => stub.webChatAdmit(request),
       async () => ({ ok: true, value: { ok: false, error: 'unsupported' } }),
+    ));
+  }
+
+  async retireWebChat(request: WebRetirementRequest): Promise<WebRetirementResponse> {
+    return rpcVia(this.stub, 'webChatRetire', (stub) => withStoreFallback<StateRpcResult<WebRetirementResponse>>(
+      'webChatRetire',
+      () => stub.webChatRetire(request),
+      async () => ({ ok: true, value: { op: 'unsupported' } }),
     ));
   }
 

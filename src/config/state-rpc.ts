@@ -80,7 +80,7 @@ import type { RoutineRecoveryRpcRequest, RoutineRecoveryRpcResponse } from '../r
 import type { UsageRpcRequest, UsageRpcResponse } from '../usage/types.ts';
 import type { WorkRpcRequest, WorkRpcResponse } from '../work/types.ts';
 import type { BoardExecuteRequest, BoardExecuteResponse } from '../board/types.ts';
-import type { WebChatRequest, WebChatResponse } from '../web-chat/types.ts';
+import type { WebChatRequest, WebChatResponse, WebRetirementRequest, WebRetirementResponse } from '../web-chat/types.ts';
 import type { IdentityRpcRequest, IdentityRpcResponse } from '../identity/types.ts';
 import type { ManagementRpcRequest, ManagementRpcResponse } from '../management/types.ts';
 import type { UiSurfaceRpcRequest, UiSurfaceRpcResponse } from '../slack/ui/surface-store.ts';
@@ -788,6 +788,8 @@ export interface TagStateRpc {
   webChatExecute(request: WebChatRequest): Promise<StateRpcResult<WebChatResponse>>;
   /** Admits work into a web conversation (WebChatStoreLogic.admitTurn). A store from before it admits none. */
   webChatAdmit(request: SlackWebTurnAdmissionRequest): Promise<StateRpcResult<SlackWebTurnAdmissionResponse>>;
+  /** New chat, and the purge of retired web conversations (WebChatStoreLogic.retirement). */
+  webChatRetire(request: WebRetirementRequest): Promise<StateRpcResult<WebRetirementResponse>>;
   runtimeDrainStatus(): Promise<StateRpcResult<RuntimeDrainStatus>>;
   maintainWork(at: number): Promise<StateRpcResult<null>>;
   // -- turn relay (Cloudflare turn-horizon fix) ----------------------------

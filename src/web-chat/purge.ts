@@ -7,22 +7,9 @@ import {
 } from '../state/conversation-purge.ts';
 import type { StateDb } from '../state/state-db.ts';
 import { opaqueId } from '../work/admission.ts';
+import type { RetiredWebConversation } from './types.ts';
 
-/** The Flue instance that holds a conversation's transcript, as its binding names it. */
-export interface WebTranscriptBinding {
-  continuityKey: string;
-  instanceId: string;
-}
-
-/**
- * One retired generation still to purge. `pending` while a turn of it may
- * still run or a receipt is being posted; `ready` once only its rows and its
- * transcripts are left.
- */
-export interface RetiredWebConversation extends ConversationChannel {
-  state: 'pending' | 'ready';
-  transcripts: WebTranscriptBinding[];
-}
+type WebTranscriptBinding = RetiredWebConversation['transcripts'][number];
 
 /** What ends a retired generation's unsettled turns: TurnJobStoreLogic. */
 export interface RetiredTurnEnder {

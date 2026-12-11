@@ -13,9 +13,12 @@ import type {
   WebChatResponse,
   WebChatAuthority,
   WebChatStore,
+  WebRetirementRequest,
+  WebRetirementResponse,
   WebTurnAdmissionRequest,
   WebTurnAdmissionResponse,
 } from './types.ts';
+import { type RetiredTurnEnder, purgeRetiredWebConversation, scanRetiredWebConversations } from './purge.ts';
 
 /** The answer for a generation that is not live. */
 const WEB_CHAT_REFUSED: WebChatResponse = { ok: false, error: 'channel_not_found' };
@@ -78,6 +81,22 @@ export class WebChatStoreLogic {
       const retired = this.retireLive(workspaceId, channelId);
       return retired && this.start(retired, retired.id, retired.generation + 1);
     });
+  }
+
+  /** New chat and the purge of retired generations (WebRetirementRequest), over this database. */
+  retirement(request: WebRetirementRequest, turnJobs: RetiredTurnEnder): WebRetirementResponse {
+    switch (request.op) {
+      case 'restart': {
+        const conversation = this.restart(request.workspaceId, request.channelId);
+        return { op: 'restart', ...(conversation ? { conversation } : {}) };
+      }
+      case 'scan':
+        return { op: 'scan', retired: scanRetiredWebConversations(this.db, turnJobs, this.now()) };
+      case 'purge':
+        return { op: 'purge', outcome: purgeRetiredWebConversation(this.db, turnJobs, request, request.erased, this.now()) };
+      default:
+        return { op: 'unsupported' };
+    }
   }
 
   /** Retired channel ids whose rows are still to purge, oldest first. */

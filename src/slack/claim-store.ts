@@ -82,7 +82,9 @@ import type { UiNamespace } from './ui/surface.ts';
 import type { SlackSpeaker } from './speaker.ts';
 import type { SlackRunSpeaker } from './installation-execution.ts';
 import type { WebChatStoreLogic } from '../web-chat/store.ts';
-import type { WebTurnAdmissionRequest, WebTurnAdmissionResponse } from '../web-chat/types.ts';
+import type {
+  WebRetirementRequest, WebRetirementResponse, WebTurnAdmissionRequest, WebTurnAdmissionResponse,
+} from '../web-chat/types.ts';
 
 export {
   ACTIVE_WORK_TTL_MS,
@@ -310,6 +312,10 @@ export interface SlackStateStore extends SlackClaimStore, SlackThreadRegistry {
    * store from before it admits nothing into one.
    */
   admitWebTurn?(request: SlackWebTurnAdmissionRequest): Promise<SlackWebTurnAdmissionResponse>;
+  /** New chat, and the purge of retired web conversations (WebChatStoreLogic.retirement). */
+  retireWebChat?(request: WebRetirementRequest): Promise<WebRetirementResponse>;
+  /** Node's scheduled duty: ends web turns whose run never settled (TurnJobStoreLogic.endUnsettledWebTurns). */
+  endUnsettledWebTurns?(startedBefore: number): Promise<number>;
   /**
    * Cloudflare, the direct path: a verified delivery was received at the
    * Worker, which goes on to admit it over this store. The state store wakes
