@@ -9,7 +9,7 @@ import { generateCredentialKeyring } from '../src/slack/credential-keyring.ts';
 import { HttpDeliveryError, sealDeliveryKey, verifyHttpDelivery, type HttpDeliveryState } from '../src/slack/gateway/http-delivery.ts';
 import { parseGatewayFrameText, type GatewayWorkspaceBinding } from '../src/slack/gateway/protocol.ts';
 import { slackConversationKind } from '../src/slack/thread-key.ts';
-import { uiActionId, uiBlockId } from '../src/slack/ui/surface.ts';
+import { uiActionId, uiBlockId, uiSurfaceId, uiValue } from '../src/slack/ui/surface.ts';
 import { isWebConversationId } from '../src/slack/web-conversation-id.ts';
 import { withDirectSlackInstall } from './helpers/direct-slack-install.ts';
 
@@ -88,6 +88,52 @@ test('a signed Slack event or interaction whose channel is a web id reaches no h
     assert.deepEqual(about('UWEB1'), [], 'nothing was asked of Slack for the web deliveries');
     assert.deepEqual(calls.filter(({ raw }) => raw.includes(WEB_CHANNEL)), []);
     assert.equal(await stores.slackState.claim('evt:EvWeb2'), true, 'the reaction took no claim');
+  });
+});
+
+// Defect caught: a Slack click whose control names a web card by id finding that card and being answered from it.
+test('a Slack click that names a card in a web conversation is answered as a click that names no card', async () => {
+  await withDirectSlackInstall({}, async ({ stores, calls, deliver }) => {
+    const now = Date.now();
+    const webThread = '1800000000.000100';
+    const web = uiSurfaceId(`msg:${WEB_CHANNEL}:${webThread}`, 'host-approval:browser_step');
+    await stores.slackState.executeUiSurface!({
+      kind: 'put_surface',
+      record: {
+        id: web, namespace: 'host', workspaceId: 'T1', channelId: WEB_CHANNEL, threadTs: webThread,
+        conversationThreadTs: webThread, conversationKind: 'im', agentId: 'agent_a', turnJobId: `msg:${WEB_CHANNEL}:${webThread}`,
+        requesterUserId: 'U1',
+        spec: { kind: 'approval', approval: 'browser_step', browserActionId: 'a'.repeat(32), description: 'click "Save"', host: 'example.com' },
+        status: 'open', messageTs: '1800000000.000300', createdAt: now, updatedAt: now, expiresAt: now + 60_000,
+      },
+    });
+    const { db } = stores.slackState as unknown as { db: { get(sql: string, id: string): unknown } };
+    const row = () => ({ ...db.get('SELECT * FROM ui_surfaces WHERE id = ?', web) as object });
+    const stored = row();
+    const answered = async (surfaceId: string) => {
+      calls.length = 0;
+      const response = await deliver('interactions', {
+        type: 'block_actions', api_app_id: 'A1', team: { id: 'T1' }, user: { id: 'U1' }, channel: { id: 'D1' }, trigger_id: 'trigger1',
+        container: { type: 'message', channel_id: 'D1', message_ts: '1800000000.000300', is_ephemeral: false },
+        message: { ts: '1800000000.000300', thread_ts: '1800000000.000900' },
+        actions: [{
+          type: 'button', action_id: uiActionId('host', 'approval', 0), block_id: uiBlockId('host', surfaceId, 1),
+          value: uiValue(surfaceId, 0), action_ts: '1800000001.000100',
+        }],
+      });
+      assert.equal(response.status, 200);
+      for (let tries = 0; tries < 300 && calls.length === 0; tries += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return calls.map(({ method, raw }) => [method, raw]);
+    };
+
+    const forWebCard = await answered(web);
+    assert.deepEqual(forWebCard, await answered(uiSurfaceId('msg:D1:1.000001', 'never-stored')));
+    assert.deepEqual(forWebCard.map(([method]) => method), ['chat.postEphemeral'], 'Slack is asked nothing about the click\'s message');
+    const notice = new URLSearchParams(forWebCard[0]![1]);
+    assert.deepEqual([notice.get('channel'), notice.get('thread_ts'), notice.get('text')],
+      ['D1', null, 'This has closed. Reply in the thread instead.'], 'the notice names nothing of the web card');
+    assert.deepEqual(row(), stored, 'the web card is untouched');
   });
 });
 

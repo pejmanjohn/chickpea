@@ -112,8 +112,9 @@ test('a modal submission that names a card in a web conversation is answered as 
     assert.equal((await submit(web, withSlackInteractionAck({}, held))).status, 200);
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.deepEqual(install.calls, [], 'nothing is asked of Slack');
-    const kept = await install.stores.slackState.executeUiSurface!({ kind: 'get_surface', id: web });
-    assert.equal(kept.kind === 'surface' ? kept.surface?.status : undefined, 'open', 'the web card is untouched');
+    const { db } = install.stores.slackState as unknown as { db: { get(sql: string, id: string): unknown } };
+    assert.deepEqual({ ...db.get('SELECT status, resolution_json FROM ui_surfaces WHERE id = ?', web) as object },
+      { status: 'open', resolution_json: null }, 'the web card is untouched');
 
     const slack = await submit(await card('D1'));
     assert.deepEqual([slack.status, await slack.text()], [200, ''], 'a card in a Slack DM is answered as before');

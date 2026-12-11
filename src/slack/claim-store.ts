@@ -618,7 +618,7 @@ export class SlackStateLogic {
         return { claimed: false };
       }
       if (input.uiSurfaceClaim) {
-        const claim = uiSurfaces?.claim(input.uiSurfaceClaim, input.uiSurfaceClaim.namespace);
+        const claim = uiSurfaces?.claim(input.uiSurfaceClaim, input.uiSurfaceClaim.namespace, input.turnJob?.turn.channelId);
         if (!claim?.claimed) {
           this.release(input.evtKey);
           this.release(input.msgKey);

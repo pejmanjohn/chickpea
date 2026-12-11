@@ -101,10 +101,12 @@ These boundaries hold the rule:
   admits a turn into a web conversation. Message text is not checked,
   because a person may type an id. A view submission names no channel, and
   `view.private_metadata` and a gateway frame's `privateMetadata` are not
-  read at ingress. A submission finds its card through the store, and its
-  answer becomes a turn only through admission, where routing ignores it
-  unless the host named the conversation's Agent. Step 5 adds web cards
-  and fences them against a Slack submission.
+  read at ingress. A submission or a press finds its card through the
+  surface store, and every read of that store but one returns no card in a
+  web conversation. So a Slack press, submission, key form, or gateway
+  receipt that names a web card by id is answered as for a card that is
+  gone, and a turn in Slack cannot claim one. The one read that returns a
+  web card is `getWebSurface`, for the web press route.
 - **DM shape.** A web conversation has a DM's Slack shape, so its Slack
   kind is `im`. Admission refuses a web id under any other Slack kind. So
   do the turn job's reader and writer, and a delayed receipt's wake. A

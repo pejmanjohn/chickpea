@@ -26,7 +26,7 @@ import type { GatewayInboundDelivery, GatewayInteractionReceipt } from './gatewa
 import { wakeNodeTurnRelay } from './node-turn-relay.ts';
 import { slackInteractionAckOf } from './interaction-ack.ts';
 import { checkSlackBlocks } from './ui/block-kit-limits.ts';
-import { slackSubmissionCard, surfaceMessenger, uiSurfaceRecord, type UiSurfaceMessenger } from './ui/host-surfaces.ts';
+import { surfaceMessenger, uiSurfaceRecord, type UiSurfaceMessenger } from './ui/host-surfaces.ts';
 import type { SlackUiAction, SlackUiViewSubmission } from './ui/interaction-payload.ts';
 import {
   isKeyCard,
@@ -283,7 +283,7 @@ export async function readKeyFormSubmission(
         readKeyFacts(stores, metadata.setupOperationId, now),
       ])
     : [undefined, { facts: {} }];
-  return readKeySubmission({ submission, card: slackSubmissionCard(card), facts: live.facts, now });
+  return readKeySubmission({ submission, card, facts: live.facts, now });
 }
 
 export function keyFormReceiptNow(
@@ -303,7 +303,7 @@ export function keyFormReceiptNow(
   const metadata = parseKeyFormMetadata(delivery.privateMetadata);
   const reading = readKeySubmission({
     submission: delivery,
-    card: slackSubmissionCard(metadata ? stores.uiSurfaces.get(metadata.cardId) : undefined),
+    card: metadata ? stores.uiSurfaces.get(metadata.cardId) : undefined,
     facts: metadata ? readKeyFactsNow(stores, metadata.setupOperationId, now) : {},
     now,
   });
@@ -405,7 +405,7 @@ export async function saveKeyFromForm(context: KeyFormContext, submission: Slack
     uiSurfaceRecord(state, { kind: 'get_surface', id: metadata.cardId }),
     readKeyFacts(context.stores, metadata.setupOperationId, now),
   ]);
-  if (!isKeyCard(found) || !slackSubmissionCard(found)) return;
+  if (!isKeyCard(found)) return;
   const reading = readKeySubmission({ submission, card: found, facts: live.facts, now });
   if (!reading.ok) {
     emitKeyForm('refused', reading.refusal);

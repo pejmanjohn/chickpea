@@ -1,4 +1,5 @@
 import { schemaInstallRequired, type StateDb } from '../../state/state-db.ts';
+import { isWebConversationId } from '../web-conversation-id.ts';
 import { cardOfSlot, cardRequestButtonAt, cardSetSettled, cardSettlementsOf } from './card-set.ts';
 import type { SlackUiMessage } from './interaction-payload.ts';
 import {
@@ -177,13 +178,26 @@ export class UiSurfaceStoreLogic {
       record.updatedAt,
       record.expiresAt,
     );
-    return this.get(record.id)!;
+    return this.read(record.id, isWebConversationId(record.channelId))!;
   }
 
+  /**
+   * Slack's read, like every read and returned record here but getWebSurface:
+   * a card in a web conversation is not there, so no Slack handler acts on one.
+   */
   get(id: string): UiSurfaceRecord | undefined {
+    return this.read(id, false);
+  }
+
+  /** The web press route's read (delivery step 3): only a card in a web conversation. */
+  getWebSurface(id: string): UiSurfaceRecord | undefined {
+    return this.read(id, true);
+  }
+
+  private read(id: string, web: boolean): UiSurfaceRecord | undefined {
     if (!UI_SURFACE_ID_PATTERN.test(id)) return undefined;
     const row = this.db.get('SELECT * FROM ui_surfaces WHERE id = ?', id) as UiSurfaceRow | undefined;
-    return row ? decode(row) : undefined;
+    return row ? decode(row, web) : undefined;
   }
 
   /**
@@ -228,12 +242,15 @@ export class UiSurfaceStoreLogic {
   /**
    * First-wins resolution (for a card set, first-wins per card). Only an
    * open, unexpired surface can resolve, and the caller's namespace must
-   * match: a `ui` click never resolves a `host` record. Composes inside the
-   * caller's transaction.
+   * match: a `ui` click never resolves a `host` record. A claim takes a card
+   * in a web conversation only for a turn in one, named by `turnChannelId`.
+   * Composes inside the caller's transaction.
    */
-  claim(input: UiSurfaceClaim, namespace: UiNamespace): UiSurfaceClaimOutcome {
-    const record = namespace === 'ui' ? this.get(input.surfaceId) : undefined;
-    if (record?.namespace === 'ui' && record.spec.kind === 'cards') return this.claimCard(record, input.resolution);
+  claim(input: UiSurfaceClaim, namespace: UiNamespace, turnChannelId = ''): UiSurfaceClaimOutcome {
+    const web = isWebConversationId(turnChannelId);
+    const record = this.read(input.surfaceId, web);
+    if (!record) return { claimed: false };
+    if (namespace === 'ui' && record.namespace === 'ui' && record.spec.kind === 'cards') return this.claimCard(record, input.resolution);
     const now = this.now();
     const changed = this.db.run(
       `UPDATE ui_surfaces
@@ -246,7 +263,7 @@ export class UiSurfaceStoreLogic {
       now,
     ).changes === 1;
     if (changed) this.forgetOrigins(input.surfaceId);
-    const surface = this.get(input.surfaceId);
+    const surface = this.read(input.surfaceId, web);
     return changed && surface ? { claimed: true, surface } : { claimed: false, ...(surface ? { surface } : {}) };
   }
 
@@ -333,7 +350,7 @@ export class UiSurfaceStoreLogic {
       record.id,
       record.status,
     ).changes === 1;
-    return changed ? this.get(record.id) : undefined;
+    return changed ? this.read(record.id, isWebConversationId(record.channelId)) : undefined;
   }
 
   /** Mark a surface delivered where its message timestamp is not known (display components). */
@@ -589,8 +606,9 @@ function validateRecord(record: UiSurfaceRecord): void {
   }
 }
 
-function decode(row: UiSurfaceRow): UiSurfaceRecord | undefined {
+function decode(row: UiSurfaceRow, web = false): UiSurfaceRecord | undefined {
   try {
+    if (isWebConversationId(row.channel_id) !== web) return undefined;
     if (!STATUSES.has(row.status as UiSurfaceStatus)) return undefined;
     if (row.namespace !== 'ui' && row.namespace !== 'host') return undefined;
     const spec = JSON.parse(row.spec_json) as UiSurfaceSpec;

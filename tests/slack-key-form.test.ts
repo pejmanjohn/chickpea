@@ -291,9 +291,11 @@ test('a key form submission that names a card in a web conversation saves no key
     const card = await postCard(stores, fixture);
     await install.deliver('interactions', click(card));
     const view = JSON.parse(install.calls.find(({ method }) => method === 'views.open')!.body.get('view')!) as { private_metadata: string };
-    (stores.slackState as unknown as { db: { run(sql: string, ...values: string[]): unknown } }).db
-      .run('UPDATE ui_surfaces SET channel_id = ? WHERE id = ?', 'Dweb_abcdefghijklmnop', card.id);
-    assert.equal((await surface(stores, card.id))?.channelId, 'Dweb_abcdefghijklmnop');
+    const { db } = stores.slackState as unknown as { db: { run(sql: string, ...values: string[]): unknown; get(sql: string, id: string): unknown } };
+    db.run('UPDATE ui_surfaces SET channel_id = ? WHERE id = ?', 'Dweb_abcdefghijklmnop', card.id);
+    const row = () => ({ ...db.get('SELECT * FROM ui_surfaces WHERE id = ?', card.id) as object });
+    const stored = row();
+    assert.equal(await surface(stores, card.id), undefined, 'a Slack read finds no card');
     install.calls.length = 0;
 
     const refused = await install.deliver('interactions', submission(card, view.private_metadata, KEY));
@@ -308,7 +310,7 @@ test('a key form submission that names a card in a web conversation saves no key
     assert.equal((await stores.management.getSetup(setupOperationId!))?.status, 'pending');
     const account = (await stores.config.listConnectionAccounts('T1')).find(({ label }) => label === 'Tasks')!;
     assert.equal(await stores.settings.getSetting(connectionAccountSecretSettingKey(account.secretRefId)), undefined, 'no key is saved');
-    assert.deepEqual(await surface(stores, card.id), { ...card, channelId: 'Dweb_abcdefghijklmnop' }, 'the web card is untouched');
+    assert.deepEqual(row(), stored, 'the web card is untouched');
   });
 });
 
