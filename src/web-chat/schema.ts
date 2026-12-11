@@ -4,7 +4,7 @@ import { schemaInstallRequired, type StateDb } from '../state/state-db.ts';
  * Additive only: a new table, index, or nullable or constant-default column.
  * One statement per entry, because Durable Object SQLite rejects
  * multi-statement exec strings. A generation's channel id is its
- * conversation: every row is found by it, and the purge deletes by it.
+ * conversation: every row is found by it, and its retirement deletes by it.
  */
 export const WEB_CHAT_SCHEMA: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS web_chat_conversations (

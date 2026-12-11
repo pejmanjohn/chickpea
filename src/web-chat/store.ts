@@ -33,7 +33,7 @@ const MAX_PAGE = 1_000;
 const TS_SECONDS_WIDTH = 10;
 /** How long a trigger opens a modal. Slack allows three seconds; a web turn's hops take longer. */
 export const WEB_CHAT_TRIGGER_TTL_MS = 30_000;
-/** A conversation's rows, in every table: the purge deletes by the same two columns. */
+/** A conversation's rows, in every table: its retirement deletes by the same two columns. */
 const HERE = 'workspace_id = ? AND channel_id = ?';
 const here = ({ workspaceId, channelId }: { workspaceId: string; channelId: string }): SqlParam[] => [workspaceId, channelId];
 /** A message the conversation's readers see: neither deleted nor shown to one person only. */
