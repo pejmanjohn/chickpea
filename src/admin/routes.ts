@@ -786,7 +786,7 @@ import {
   type Permission,
 } from '../auth/permissions.ts';
 import { validateMutationProvenance } from '../auth/request-provenance.ts';
-import { isWebChatApiPath } from '../web-chat/links.ts';
+import { isWebChatApiPath, isWebChatRequest } from '../web-chat/links.ts';
 import type { WebChatRoute, WebChatRouteHost } from './web-chat-routes.ts';
 import { recoveryOnlyGate, requestAuthControl as sharedRequestAuthControl } from '../auth/request-auth-control.ts';
 import { AuthRateLimitError, AuthRateLimiter } from '../auth/rate-limit.ts';
@@ -3572,7 +3572,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     if (authService) {
       try {
         // A chat route decides who may chat, and records each request once it has (webChatRoute).
-        const chat = isWebChatApiPath(c.req.path);
+        const chat = isWebChatRequest(c.req.method, c.req.path);
         const principal = await timed('auth', () => authService.authenticateRequest(c.req.raw, { deferSuccessAudit: chat }));
         copyAuthResponseCookies(c, authService.takeResponseHeaders?.(c.req.raw));
         principalByContext.set(c, principal);
@@ -3599,7 +3599,12 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           if (principal.machine && !machinePrincipalAllowed(c)) throw new AuthorizationError();
           requirePermission(principal, permission);
           if (chat) {
-            chatAuditByContext.set(c, (outcome) => recordAuthorization(outcome, outcome === 'denied' ? 'chat_unavailable' : undefined));
+            let recorded = false;
+            chatAuditByContext.set(c, async (outcome) => {
+              if (recorded) return;
+              recorded = true;
+              await recordAuthorization(outcome, outcome === 'denied' ? 'chat_unavailable' : undefined);
+            });
           } else {
             await timed('authz', async () => {
               await enforceAgentRouteAuthority(c, principal);
@@ -3621,7 +3626,10 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(c.req.method)) {
           const origin = (await betterAuthContext(c))?.environment.baseURL ??
             (await identity(c).getOrganization())?.canonicalAdminOrigin;
-          if (!origin) throw new AuthDeniedError();
+          if (!origin) {
+            await chatAuditByContext.get(c)?.('success');
+            throw new AuthDeniedError();
+          }
           if (isHumanAuthFormMutation(c)) {
             const formFailure = authFormPostFailureReason(c, origin);
             if (formFailure) {
@@ -3641,6 +3649,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
             requireJson: c.req.method !== 'DELETE',
           });
           if (!provenance.ok) {
+            // The permission passed; a chat request its route never sees is recorded here.
+            await chatAuditByContext.get(c)?.('success');
             if (provenance.code === 'body_too_large') {
               return c.json({ error: 'request_too_large' }, 413);
             }
@@ -10794,12 +10804,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
 
   // The chat routes load with the first chat request, and decide their own policy on every one.
   const webChatRoute = (route: WebChatRoute) => async (c: Context): Promise<Response> => {
-    let audited = false;
-    const audit = async (outcome: 'success' | 'denied'): Promise<void> => {
-      if (audited) return;
-      audited = true;
-      await chatAuditByContext.get(c)?.(outcome);
-    };
+    const audit = async (outcome: 'success' | 'denied'): Promise<void> => chatAuditByContext.get(c)?.(outcome);
     try {
       const env = c.env as PlatformEnv | undefined;
       const { handleWebChatRoute } = await import('./web-chat-routes.ts');

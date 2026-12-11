@@ -73,7 +73,7 @@ interface World {
   between: { run?: () => void };
   identities: SqliteIdentityStore;
   /** A request to any Admin path. */
-  admin(as: string, method: 'GET' | 'POST', path: string): Promise<{ status: number; body: Json }>;
+  admin(as: string, method: 'GET' | 'POST', path: string, origin?: string): Promise<{ status: number; body: Json }>;
 }
 
 async function world(t: test.TestContext, options: { guests?: string[]; realAuth?: true; secret?: null } = {}): Promise<World> {
@@ -249,13 +249,13 @@ async function world(t: test.TestContext, options: { guests?: string[]; realAuth
     logic, config, audits, level, pressed, admitted, running, stops, guests, lookups, click, mine, asked, between, identities,
     ownerSlackUserId: 'U_OWNER0001',
     channel: () => logic.open(ownerPerson).channelId,
-    async admin(as, method, path) {
+    async admin(as, method, path, origin = ORIGIN) {
       const response = await app.request(`${ORIGIN}${path}`, {
         method,
-        headers: { 'x-as': as, origin: ORIGIN, 'sec-fetch-site': 'same-origin', ...(method === 'POST' ? { 'content-type': 'application/json' } : {}) },
+        headers: { 'x-as': as, origin, 'sec-fetch-site': 'same-origin', ...(method === 'POST' ? { 'content-type': 'application/json' } : {}) },
         ...(method === 'POST' ? { body: '{}' } : {}),
       });
-      return { status: response.status, body: await response.json() as Json };
+      return { status: response.status, body: await response.json().catch(() => ({})) as Json };
     },
     async request(as, route, init = {}) {
       const url = `${ORIGIN}/admin/api/agents/${init.agent ?? AGENT}/chat${route}${init.query ? `?${init.query}` : ''}`;
@@ -657,6 +657,14 @@ test('a permitted read of what changed writes no audit row; any other chat reque
   assert.deepEqual(await rows('member', '/stop', { method: 'POST', key: 'stop-1', agent: PUBLIC_AGENT, body: { conversation } }), denied);
   assert.deepEqual(await rows('token', '', poll), denied, 'a token\'s poll');
   assert.deepEqual(await rows('owner', '', { ...poll, agent: 'agent_missing' }), denied);
+
+  w.audits.length = 0;
+  assert.equal((await w.admin('owner', 'POST', `/admin/api/agents/${AGENT}/chat/stop`, 'https://elsewhere.example')).status, 403);
+  assert.deepEqual(w.audits.map(({ event, outcome }) => `${event}:${outcome}`), ['authorization:success'], 'a request from another origin, as on any Admin route');
+
+  w.audits.length = 0;
+  assert.equal((await w.admin('owner', 'GET', `/admin/api/agents/${AGENT}/chat/stop?since=1`)).status, 404);
+  assert.deepEqual(w.audits.map(({ event, outcome }) => `${event}:${outcome}`), ['authorization:success'], 'a path no chat route serves');
 
   for (let index = 1; index <= 60; index += 1) post(w, `Message ${index}`);
   assert.deepEqual(await rows('owner', '', { query: `conversation=${conversation}&since=0` }), ['authorization:success'], 'history, read by a revision');

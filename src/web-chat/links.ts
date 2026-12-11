@@ -10,3 +10,11 @@ export function webChatAdminPath(agentId: string): string {
 export function isWebChatApiPath(path: string): boolean {
   return /^\/admin\/api\/agents\/[^/]+\/chat(?:\/|$)/.test(path);
 }
+
+const CHAT_READS = /^\/admin\/api\/agents\/[^/]+\/chat(?:\/availability)?$/;
+const CHAT_ACTIONS = /^\/admin\/api\/agents\/[^/]+\/chat\/(?:messages|press|stop|new)$/;
+
+/** True for a request one of the chat routes serves: the route decides who may chat, and records the request. */
+export function isWebChatRequest(method: string, path: string): boolean {
+  return (method === 'GET' ? CHAT_READS : method === 'POST' ? CHAT_ACTIONS : undefined)?.test(path) ?? false;
+}
