@@ -436,18 +436,23 @@ generations. Each copy is handled like this:
 | Messages, modals, files | `web_chat_*` tables | Deleted. |
 | Thread record and routes | `config_slack_public_context`, thread routes (`src/slack/public-context.ts:121`) | Rows for the channel deleted. |
 | UI surfaces | `ui_surfaces` | Rows for the channel deleted. |
-| Turn jobs and staged input | `turn_jobs`, `slack_turn_inputs`, runner jobs | Rows for the thread key deleted once settled. |
+| Turn jobs and staged input | `turn_jobs`, `slack_turn_inputs`, runner jobs and stops | Rows for the thread key deleted once settled. |
+| Browser actions | Browser action records in `app_settings` | Rows for the channel deleted. |
+| Receipts owed to the chat | `management_receipt_outbox` | Rows for the channel deleted once delivered or failed. |
 | Presentation snapshots | `slack_run_presentations` in the state store and in the thread's runner (`src/slack/run-presentations.ts:2690`, `src/slack/thread-runner.ts:396`) | Rows for the thread key deleted once settled. |
 | Agent transcript | The thread's Flue instance, found through its binding by continuity key | Erased. The practice-run eraser (`src/state/test-run-instance.ts:170`) erases only practice bindings, so step 3 adds an erase for a production binding: the host erase on Cloudflare, and its rows in Flue's database on Node. Step 3 proves both. |
+| Flue binding | `slack_agent_bindings` | Deleted after the transcript erase reads it. |
 | Run bodies | Work ledger | Kept for run retention (30 days by default, `src/work/retention.ts:1`), as for a DM. The docs say so. |
 | Usage and run history | `usage_operations`, run history | No conversation text. They are kept as for a DM. |
+| Schedule provenance and drafts | `routine_request_provenance`, `routine_confirmations`, `routine_schedule_actions` | Kept with the schedule, as for a DM. |
+| Management proposals and requests | `management_change_set_proposals`, `management_requests` | Kept as the Agent's change history, as for a DM. The claim fence refuses an open proposal from a retired conversation. |
 | Help-improve copies | Hosted run review (`src/review/capture.ts:83`) | Captured exactly as a DM is, when the workspace has the setting on. Their retention is the setting's. The docs and the panel's privacy line say so. |
 
 The table is enforced in code as well as written here. Every store that
 keeps rows keyed by a conversation registers a purge for a thread key or
-channel. A test lists the state tables that have a `thread_key`,
-`channel_id`, or `conversation` column, and it fails when one has no
-registered purge.
+channel. A test lists every table of the state store and of a thread
+runner's storage. It fails when a table has neither a registered purge nor
+an exemption with its reason.
 
 The panel's line reads: "Only you can see this chat in Admin. It isn't
 posted to Slack." It does not promise that nothing is kept beyond the chat.
