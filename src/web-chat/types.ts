@@ -1,4 +1,5 @@
 import type { BrowserActionScope } from '../browser/actions.ts';
+import type { SlackTurnAdmissionOutcome } from '../channels/slack-admission-contract.ts';
 
 /** One generation of a person's web conversation with an Agent. Its channel id names it everywhere else. */
 export interface WebChatConversation {
@@ -244,3 +245,36 @@ export type WebRetirementResponse =
   | { op: 'restart'; conversation?: WebChatConversation }
   /** From a store that keeps no web conversations, or from before this request. */
   | { op: 'unsupported' };
+
+/** What only an admission into a web conversation carries, and how the store answered it. */
+export interface SlackWebAdmission {
+  /** Whose live conversation the turn's channel id names, read from the web conversation store. */
+  conversation?: { agentId: string; membershipId: string };
+  /** A person's send, stored with its turn. Absent for a press, a modal submit, a setup wake and a follow-up. */
+  send?: WebChatSend;
+  /**
+   * Decides the chat rule for the turn's person now. True leaves the
+   * authority it read in `authority`; false leaves `refusal`. Admission asks
+   * before anything reads the turn's text, and again when the store finds the
+   * authority changed.
+   */
+  authorize?: () => Promise<boolean>;
+  authority?: WebChatAuthority;
+  /**
+   * Set when the admission was refused: nothing was claimed, queued or
+   * stored. `chat_unavailable`: the person does not pass the chat rule.
+   * `unavailable`: Slack or a store could not answer for it.
+   */
+  refusal?: WebTurnRefusal | 'unavailable' | 'failed';
+  /**
+   * Set when the send's message is in the conversation by its admission,
+   * whether a turn was queued for it or the running turn took it as a stop.
+   */
+  stored?: true;
+  /** The browser step the send's reply was read against, answered by the admission's transaction. */
+  browserReply?: WebBrowserReply;
+  /** Set when that transaction answered the step. */
+  browserAnswered?: true;
+  /** Set once admission ends, for a caller that reaches it through an event. */
+  outcome?: SlackTurnAdmissionOutcome;
+}
