@@ -12,6 +12,9 @@
   var EDGE_PX = 48;
   var COMPOSER_MAX_PX = 160;
   var MESSAGE_MAX_CHARS = 40000;
+  // How long to wait before asking again for an answer that never arrived.
+  var RETRY_MS = [400, 1200, 3600];
+  var FOCUSABLE = "a,button,input,select,textarea,summary";
 
   var STARTERS = [
     "What can you do, and what can’t you?",
@@ -39,7 +42,8 @@
   var chat = null;
   var view = null;
   var expanded = false;
-  var dialog = null;
+  // The open dialogs: a modal the Agent opened, and a confirmation, which sits above it.
+  var dialogs = { modal: null, confirm: null };
 
   function esc(value) {
     return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) {
@@ -80,6 +84,21 @@
       body: JSON.stringify(body)
     });
   }
+
+  // Posts one action under one key. An answer that never arrived is asked for again under
+  // that key, so the server answers a repeat with what it answered first.
+  function deliver(rest, key, body, attempt) {
+    var mine = chat;
+    return post(rest, key, body).catch(function (error) {
+      if (!lost(error) || attempt >= RETRY_MS.length) throw error;
+      return new Promise(function (resolve) { root.setTimeout(resolve, RETRY_MS[attempt]); }).then(function () {
+        if (mine !== chat) throw error;
+        return deliver(rest, key, body, attempt + 1);
+      });
+    });
+  }
+
+  function lost(error) { return !(error && error.status); }
 
   // ── the Chat button on the Agent page ────────────────────────────────────
 
@@ -146,17 +165,17 @@
           '<button type="submit" class="wc-send" data-wc-part="send" aria-label="Send">' + icon("send") + "</button></div>" +
           '<p class="wc-privacy">' + icon("lock") + "Only you can see this chat in Admin. It isn’t posted to Slack.</p></form>" +
       "</aside>" +
-      '<div data-wc-part="dialog"></div>';
+      '<div data-wc-part="modal"></div><div data-wc-part="confirm"></div>';
     doc.body.appendChild(element);
     view = { root: element };
-    ["panel", "avatar", "title", "new", "expand", "body", "slate", "list", "pending", "status", "notice", "notice-text", "retry", "input", "stop", "send", "dialog"]
+    ["panel", "avatar", "title", "new", "expand", "body", "slate", "list", "pending", "status", "notice", "notice-text", "retry", "input", "stop", "send", "modal", "confirm"]
       .forEach(function (name) { view[name] = part(name); });
     element.addEventListener("click", clicked);
     element.addEventListener("change", changed);
     element.addEventListener("submit", submitted);
     element.addEventListener("keydown", keyed);
     view.input.addEventListener("input", fitInput);
-    view.body.addEventListener("scroll", scrolled);
+    view.body.addEventListener("scroll", more);
   }
 
   function visible() { return !!chat && !!agent; }
@@ -173,7 +192,7 @@
     view.panel.hidden = !shown;
     if (!shown) {
       // A dialog belongs to the panel, so it leaves with it. An open modal returns with the next read.
-      closeDialog();
+      closeDialogs();
       if (chat) root.clearTimeout(chat.timer);
       return;
     }
@@ -199,7 +218,7 @@
     chat = {
       agentId: agent.id, conversation: null, revision: null, phase: "loading", running: false, status: "",
       rows: [], older: null, loadingOlder: false, reading: false, again: false, timer: null,
-      pending: null, unsent: null, notice: null, modal: null, dismissed: null
+      olderHold: 0, pending: null, notice: null, modal: null, closed: null, out: {}
     };
     if (view.draftFor !== agent.id) {
       view.draftFor = agent.id;
@@ -215,7 +234,7 @@
     var within = view.root.contains(doc.activeElement);
     root.clearTimeout(chat.timer);
     chat = null;
-    closeDialog();
+    closeDialogs();
     layout();
     var toggle = doc.querySelector("[data-web-chat-toggle]");
     if (within && toggle) toggle.focus();
@@ -236,9 +255,8 @@
     chat.running = false;
     chat.status = "";
     chat.pending = null;
-    chat.unsent = null;
     chat.modal = null;
-    closeDialog();
+    closeDialogs();
     paint();
     read();
   }
@@ -266,8 +284,9 @@
     write(view.slate, "slateFor", slateHtml());
     write(view.status, "statusFor", chat.running ? draw.status(chat.status || "Thinking…") : "");
     view.stop.hidden = !chat.running;
+    view.stop.disabled = !!chat.out.stop;
     view.send.disabled = chat.phase !== "ready" || !!chat.pending;
-    view.new.disabled = chat.phase !== "ready" || !(chat.rows.length || chat.running);
+    view.new.disabled = chat.phase !== "ready" || !(chat.rows.length || chat.running) || !!chat.out.new;
     view.notice.hidden = !chat.notice;
     if (chat.notice) {
       view["notice-text"].textContent = chat.notice.text;
@@ -275,14 +294,9 @@
     }
   }
 
+  // A notice with no retry stays through the reread it caused and leaves on the read after.
   function notify(text, retry, kind) {
-    chat.notice = { text: text, retry: retry || null, kind: kind || "action" };
-    paint();
-  }
-
-  function quiet(kind) {
-    if (!chat.notice || (kind && chat.notice.kind !== kind)) return;
-    chat.notice = null;
+    chat.notice = { text: text, retry: retry || null, kind: kind || "action", fresh: !retry };
     paint();
   }
 
@@ -307,7 +321,8 @@
       if (!before) chat.rows.push(entry);
     }
     entry.revision = message.revision;
-    draw.repaint(entry.node, message, {});
+    // A message that cannot be drawn leaves its place empty and the rest of the page as it is.
+    try { draw.repaint(entry.node, message, {}); } catch (error) { entry.node.innerHTML = ""; }
     return entry;
   }
 
@@ -317,7 +332,6 @@
       clearRows();
       chat.conversation = body.conversation;
     }
-    chat.revision = body.revision;
     chat.phase = "ready";
     chat.running = body.running === true;
     chat.status = typeof body.status === "string" ? body.status : "";
@@ -328,16 +342,20 @@
       view.list.removeChild(entry.node);
       chat.rows.splice(chat.rows.indexOf(entry), 1);
     });
+    chat.revision = body.revision;
     if (first) chat.older = body.olderCursor || null;
     if (chat.pending && chat.pending.revision !== null && body.revision >= chat.pending.revision) {
       chat.pending = null;
       view.pending.innerHTML = "";
     }
     chat.modal = body.modal || null;
-    quiet("read");
+    var notice = chat.notice;
+    if (notice && notice.fresh) notice.fresh = false;
+    else if (notice && (notice.kind === "read" || !notice.retry)) chat.notice = null;
     paint();
     paintModal();
     if (pinned) toBottom();
+    more();
     if (body.agentChanged === true) host.agentChanged(chat.agentId);
   }
 
@@ -393,8 +411,10 @@
 
   function older() {
     var mine = chat;
+    if (!mine || !mine.older || mine.loadingOlder) return;
     var sent = mine.conversation;
     mine.loadingOlder = true;
+    mine.olderHold = 0;
     function current() { return mine === chat && sent === mine.conversation && visible(); }
     get({ conversation: sent, before: mine.older }).then(function (body) {
       if (!current()) return;
@@ -408,18 +428,24 @@
       mine.older = body.olderCursor || null;
       view.body.scrollTop += view.body.scrollHeight - height;
     }).catch(function (error) {
+      mine.olderHold = Date.now() + POLL_IDLE_MS;
       if (current()) failed(error, "Couldn’t load earlier messages.", older);
-    }).then(function () { mine.loadingOlder = false; });
+    }).then(function () {
+      mine.loadingOlder = false;
+      more();
+    });
   }
 
-  function scrolled() {
-    if (chat && view.body.scrollTop < EDGE_PX && chat.older && !chat.loadingOlder) older();
+  // Loads the page above while the top of the transcript is in view, which it is until the panel is full.
+  function more() {
+    if (visible() && view.body.scrollTop < EDGE_PX && Date.now() >= chat.olderHold) older();
   }
 
+  // Returning to the tab fires both a focus and a visibility event, and one read answers both.
   function wake() {
     if (!chat) return;
-    if (visible() && !doc.hidden) read();
-    else root.clearTimeout(chat.timer);
+    if (!visible() || doc.hidden) root.clearTimeout(chat.timer);
+    else if (!chat.reading) read();
   }
 
   // ── sending ──────────────────────────────────────────────────────────────
@@ -429,18 +455,15 @@
     view.input.style.height = Math.min(view.input.scrollHeight, COMPOSER_MAX_PX) + "px";
   }
 
-  function send(text) {
+  function send(text, key) {
     var mine = chat;
-    // A message that failed goes out again under its first key, so one the server did take is not doubled.
-    var key = mine.unsent && mine.unsent.text === text ? mine.unsent.key : newKey();
     mine.pending = { key: key, revision: null };
     mine.notice = null;
     view.pending.innerHTML = draw.message({ from: "person", sender: { name: "" }, text: { type: "plain_text", text: text }, names: [] }, {});
     paint();
     toBottom();
-    post("/messages", key, { conversation: mine.conversation, text: text }).then(function (body) {
+    deliver("/messages", key, { conversation: mine.conversation, text: text }, 0).then(function (body) {
       if (mine !== chat || !mine.pending || mine.pending.key !== key) return;
-      mine.unsent = null;
       mine.pending.revision = body && typeof body.revision === "number" ? body.revision : 0;
       mine.running = true;
       paint();
@@ -448,25 +471,25 @@
     }, function (error) {
       if (mine !== chat || !mine.pending || mine.pending.key !== key) return;
       mine.pending = null;
-      mine.unsent = { key: key, text: text };
       view.pending.innerHTML = "";
       if (!view.input.value) {
         view.input.value = text;
         fitInput();
       }
       paint();
-      failed(error, "Your message wasn’t sent.", function () { resend(text); });
+      failed(error, "Your message wasn’t sent.", function () { resend(text, key); });
     });
   }
 
-  // Sends the message that failed, whatever the composer holds by now.
-  function resend(text) {
+  // Sends the message that failed, whatever the composer holds by now, under its first key,
+  // so one the server did take is not doubled.
+  function resend(text, key) {
     if (!chat || chat.phase !== "ready" || chat.pending) return;
     if (view.input.value === text) {
       view.input.value = "";
       fitInput();
     }
-    send(text);
+    send(text, key);
   }
 
   function submit() {
@@ -475,21 +498,35 @@
     if (!text.trim()) return;
     view.input.value = "";
     fitInput();
-    send(text);
+    send(text, newKey());
   }
 
-  function act(rest, body, done) {
+  // One action of the viewer's on `slot`: a message, a modal, Stop or New chat. Nothing else
+  // goes out for that slot until this settles, and `lock` is the control that shows it.
+  function act(slot, rest, body, done, lock, key) {
     var mine = chat;
-    quiet();
-    return post(rest, newKey(), body).then(function (answer) {
-      if (mine === chat) done(answer || {});
+    if (mine.out[slot]) return;
+    function busy(on) {
+      if (on) mine.out[slot] = true;
+      else delete mine.out[slot];
+      if (lock) lock.disabled = on;
+      paint();
+    }
+    key = key || newKey();
+    mine.notice = null;
+    busy(true);
+    deliver(rest, key, body, 0).then(function (answer) {
+      if (mine !== chat) return;
+      busy(false);
+      done(answer || {});
     }, function (error) {
       if (mine !== chat) return;
+      busy(false);
       if (error && error.message === "stale_control") {
         notify("That changed. Here’s the latest.");
         return read();
       }
-      failed(error, "That didn’t go through.", null);
+      failed(error, "That didn’t go through.", lost(error) ? function () { act(slot, rest, body, done, lock, key); } : null);
     });
   }
 
@@ -530,53 +567,75 @@
     return null;
   }
 
-  function press(control, extra) {
-    var target = drawnIn(control);
-    if (!target) return;
+  function press(control, target, extra) {
     var entered = values(target.node);
-    return act("/press", Object.assign({
+    act("press:" + target.key, "/press", Object.assign({
       conversation: chat.conversation, message: target.key, messageRevision: target.revision,
       control: control.getAttribute("data-sk-control")
     }, Object.keys(entered).length ? { values: entered } : {}, extra || {}), function (answer) {
       if (answer.errors) fieldErrors(answer.errors);
       else read();
-    });
+    }, control);
   }
 
   function pressButton(control) {
+    var target = drawnIn(control);
+    if (!target || chat.out["press:" + target.key]) return;
     var title = control.getAttribute("data-sk-confirm-title");
-    if (title === null) return press(control);
+    if (title === null) return press(control, target);
     confirmDialog({
       title: title, text: control.getAttribute("data-sk-confirm-text") || "",
       ok: control.getAttribute("data-sk-confirm-ok") || "Confirm", cancel: control.getAttribute("data-sk-confirm-cancel") || "Cancel",
       danger: control.getAttribute("data-sk-confirm-style") === "danger"
-    }, function () { press(control); });
+    }, function () { press(control, target); });
   }
 
   // ── dialogs, in Admin's dialog ───────────────────────────────────────────
 
   function openDialog(kind, label, inner, onOk) {
     var prior = doc.activeElement;
-    dialog = { kind: kind, onOk: onOk, prior: prior && view.root.contains(prior) ? prior : view.input };
-    view.dialog.innerHTML = '<div class="modal-backdrop wc-backdrop"><form class="modal-card wc-dialog" data-wc-part="dialog-card" role="dialog" aria-modal="true" aria-label="' + esc(label) + '">' + inner + "</form></div>";
-    view.panel.inert = true;
-    var cancel = view.dialog.querySelector('[data-wc="dialog-cancel"]');
-    if (cancel) cancel.focus();
+    dialogs[kind] = { onOk: onOk, prior: prior && view.root.contains(prior) ? prior : view.input };
+    view[kind].innerHTML = '<div class="modal-backdrop wc-backdrop"><form class="modal-card wc-dialog" data-wc-dialog="' + kind + '" role="dialog" aria-modal="true" aria-label="' + esc(label) + '">' + inner + "</form></div>";
+    shield();
+    view[kind].querySelector('[data-wc="dialog-cancel"]').focus();
   }
 
-  function closeDialog() {
-    if (!dialog) return;
-    var prior = dialog.prior;
-    dialog = null;
-    view.modalBody = null;
-    view.dialog.innerHTML = "";
-    view.panel.inert = false;
-    if (chat && prior && prior.focus) prior.focus();
+  function closeDialog(kind) {
+    var was = dialogs[kind];
+    if (!was) return;
+    if (kind === "modal") {
+      closeDialog("confirm");
+      view.modalBody = null;
+    }
+    dialogs[kind] = null;
+    view[kind].innerHTML = "";
+    shield();
+    if (chat) (view.root.contains(was.prior) ? was.prior : view.input).focus();
+  }
+
+  function closeDialogs() {
+    closeDialog("confirm");
+    closeDialog("modal");
+  }
+
+  // Everything under the top dialog is out of reach of the pointer and the keyboard.
+  function shield() {
+    view.panel.inert = !!(dialogs.modal || dialogs.confirm);
+    view.modal.inert = !!dialogs.confirm;
+  }
+
+  // Keeps Tab inside the top dialog: Admin's page behind the backdrop is not inert.
+  function trap(event, slot) {
+    var controls = Array.prototype.filter.call(slot.querySelectorAll(FOCUSABLE), function (control) { return !control.disabled && !control.hidden; });
+    var edge = event.shiftKey ? controls[0] : controls[controls.length - 1];
+    if (doc.activeElement !== edge && slot.contains(doc.activeElement)) return;
+    event.preventDefault();
+    (event.shiftKey ? controls[controls.length - 1] : controls[0]).focus();
   }
 
   function footHtml(cancel, ok, danger) {
     return '<div class="modal-foot"><button type="button" class="btn btn-ghost" data-wc="dialog-cancel">' + esc(cancel) + '</button><span class="spacer"></span>' +
-      '<button type="submit" class="btn ' + (danger ? "btn-danger" : "btn-primary") + '">' + esc(ok) + "</button></div>";
+      '<button type="submit" class="btn ' + (danger ? "btn-danger" : "btn-primary") + '" data-wc-part="dialog-ok">' + esc(ok) + "</button></div>";
   }
 
   function confirmDialog(options, onOk) {
@@ -591,38 +650,60 @@
     return { from: "agent", sender: { name: "" }, blocks: modal.blocks, names: modal.names || [] };
   }
 
+  // A modal the viewer closed or submitted, until the server stops reporting that revision of it.
+  function shut(modal) {
+    return !!chat.closed && chat.closed.key === modal.key && chat.closed.revision === modal.revision;
+  }
+
   // Shows the modal the server reports open, and repaints it in place so what the viewer typed stays.
   function paintModal() {
     var modal = chat.modal;
-    if (!modal || modal.key === chat.dismissed) {
-      if (dialog && dialog.kind === "modal") closeDialog();
-      return;
-    }
-    if (dialog && dialog.kind !== "modal") return;
-    if (!dialog) {
-      var title = label(modal.title, "Form");
+    if (!modal || shut(modal) || (dialogs.modal && dialogs.modal.key !== modal.key)) closeDialog("modal");
+    if (!modal || shut(modal)) return;
+    var open = dialogs.modal;
+    var title = label(modal.title, "Form");
+    var cancel = label(modal.close, "Cancel");
+    var ok = label(modal.submit, "Submit");
+    if (!open) {
+      // A confirmation is answered first, and the modal opens with the read after.
+      if (dialogs.confirm) return;
       openDialog("modal", title,
-        '<h2 class="modal-title">' + esc(title) + '</h2><div class="wc-form"><div data-wc-part="modal-body"></div></div>' +
-        footHtml(label(modal.close, "Cancel"), label(modal.submit, "Submit"), false), submitModal);
+        '<h2 class="modal-title" data-wc-part="modal-title">' + esc(title) + '</h2><div class="wc-form"><div data-wc-part="modal-body"></div></div>' +
+        footHtml(cancel, ok, false), submitModal);
+      dialogs.modal.key = modal.key;
       view.modalBody = part("modal-body");
-      var field = view.modalBody;
-      draw.repaint(field, modalMessage(modal), {});
-      var firstControl = field.querySelectorAll("[data-sk-control]")[0];
-      if (firstControl) firstControl.focus();
-      return;
+    } else if (open.revision !== modal.revision) {
+      view.modal.querySelector("[data-wc-dialog]").setAttribute("aria-label", title);
+      part("modal-title").textContent = title;
+      view.modal.querySelector('[data-wc="dialog-cancel"]').textContent = cancel;
+      view.modal.querySelector('[data-wc-part="dialog-ok"]').textContent = ok;
     }
+    dialogs.modal.revision = modal.revision;
     draw.repaint(view.modalBody, modalMessage(modal), {});
+    var firstControl = view.modalBody.querySelectorAll("[data-sk-control]")[0];
+    if (!open && firstControl) firstControl.focus();
   }
 
   function submitModal() {
     var modal = chat.modal;
     var body = { conversation: chat.conversation, message: modal.key, messageRevision: modal.revision, values: values(view.modalBody) };
     if (modal.token) body.control = modal.token;
-    act("/press", body, function (answer) {
+    act("press:" + modal.key, "/press", body, function (answer) {
       if (answer.errors) return fieldErrors(answer.errors);
-      closeDialog();
+      chat.closed = modal;
+      closeDialog("modal");
       read();
-    });
+    }, view.modal.querySelector('[data-wc-part="dialog-ok"]'));
+  }
+
+  // Cancel or Escape on the top dialog. Closing a modal tells the server, so it stays closed after a reload.
+  function dismiss(kind) {
+    var modal = chat.modal;
+    if (kind !== "modal" || !modal) return closeDialog(kind);
+    if (chat.out["press:" + modal.key]) return;
+    chat.closed = modal;
+    closeDialog("modal");
+    act("press:" + modal.key, "/press", { conversation: chat.conversation, message: modal.key, messageRevision: modal.revision, dismiss: true }, read);
   }
 
   function fieldErrors(errors) {
@@ -659,22 +740,20 @@
         title: "Start a new chat?", text: "This clears the current chat. Changes already saved to the Agent stay.",
         ok: "New chat", cancel: "Cancel", danger: false
       }, function () {
-        act("/new", { conversation: chat.conversation }, function (answer) { restart(answer.conversation, answer.revision); });
+        act("new", "/new", { conversation: chat.conversation }, function (answer) { restart(answer.conversation, answer.revision); });
       });
     },
-    stop: function () { act("/stop", { conversation: chat.conversation }, read); },
+    stop: function () { act("stop", "/stop", { conversation: chat.conversation }, read); },
     retry: function () {
       var retry = chat.notice && chat.notice.retry;
-      quiet();
+      chat.notice = null;
+      paint();
       if (retry) retry();
     },
     starter: function (target) {
-      if (chat.phase === "ready" && !chat.pending) send(target.textContent);
+      if (chat.phase === "ready" && !chat.pending) send(target.textContent, newKey());
     },
-    "dialog-cancel": function () {
-      if (dialog && dialog.kind === "modal" && chat.modal) chat.dismissed = chat.modal.key;
-      closeDialog();
-    }
+    "dialog-cancel": function (target) { dismiss(target.closest("[data-wc-dialog]").getAttribute("data-wc-dialog")); }
   };
 
   function clicked(event) {
@@ -690,23 +769,31 @@
     var control = event.target.closest("[data-sk-control]");
     if (!control || (view.modalBody && view.modalBody.contains(control))) return;
     if (control.tagName !== "SELECT" && control.tagName !== "FIELDSET") return;
+    var target = drawnIn(control);
     var choice = picked(control);
-    press(control, { choice: many(control) ? choice : choice[0] });
+    if (target) press(control, target, { choice: many(control) ? choice : choice[0] });
   }
 
   function submitted(event) {
     event.preventDefault();
     if (!chat) return;
-    if (!dialog) return submit();
-    var onOk = dialog.onOk;
-    if (dialog.kind === "modal") return onOk();
-    closeDialog();
+    var form = event.target.closest("[data-wc-dialog]");
+    if (!form) return submit();
+    var kind = form.getAttribute("data-wc-dialog");
+    var onOk = dialogs[kind].onOk;
+    if (kind === "confirm") closeDialog(kind);
     onOk();
   }
 
   function keyed(event) {
-    if (event.key === "Escape" && dialog) return ACTIONS["dialog-cancel"]();
-    if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.target !== view.input) return;
+    var kind = dialogs.confirm ? "confirm" : dialogs.modal ? "modal" : null;
+    if (kind) {
+      if (event.key === "Escape") dismiss(kind);
+      else if (event.key === "Tab") trap(event, view[kind]);
+      return;
+    }
+    // Safari reports the Enter that commits an IME composition as not composing, with key code 229.
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229 || event.target !== view.input) return;
     event.preventDefault();
     submit();
   }

@@ -16,6 +16,8 @@ export interface FakeEvent {
   target: FakeElement;
   key?: string;
   shiftKey?: boolean;
+  keyCode?: number;
+  isComposing?: boolean;
   defaultPrevented: boolean;
   preventDefault(): void;
 }
@@ -69,7 +71,7 @@ export class FakeElement {
   hidden = false;
   disabled = false;
   inert = false;
-  scrollTop = 0;
+  private scrolled = 0;
   scrollHeight = 0;
   clientHeight = 0;
   readonly style: Record<string, string> = {};
@@ -80,6 +82,15 @@ export class FakeElement {
 
   constructor(tag: string, readonly ownerDocument: FakeDocument) {
     this.tagName = tag.toUpperCase();
+  }
+
+  get scrollTop(): number {
+    return this.scrolled;
+  }
+
+  /** Kept within what there is to scroll, as a browser keeps it. */
+  set scrollTop(value: number) {
+    this.scrolled = Math.max(0, Math.min(value, this.scrollHeight - this.clientHeight));
   }
 
   getAttribute(name: string): string | null {
@@ -200,7 +211,7 @@ export class FakeElement {
   }
 
   /** Runs the listeners for an event here, on each ancestor, then on the document, as bubbling does. */
-  dispatch(type: string, init: { key?: string; shiftKey?: boolean } = {}): FakeEvent {
+  dispatch(type: string, init: Pick<FakeEvent, 'key' | 'shiftKey' | 'keyCode' | 'isComposing'> = {}): FakeEvent {
     const event: FakeEvent = { type, target: this, ...init, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
     for (let node: FakeElement | null = this; node; node = node.parent) node.listeners.get(type)?.forEach((listener) => listener(event));
     this.ownerDocument.listeners.get(type)?.forEach((listener) => listener(event));

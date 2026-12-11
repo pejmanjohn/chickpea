@@ -2,7 +2,7 @@
  * A stand-in for the web chat routes under `/admin/api/agents/:agentId/chat`,
  * answering as their contract says: generations named by an opaque handle,
  * incremental reads by revision, deleted keys, older pages by cursor, presses
- * bound to a message revision, and the refusals. A test drives the Agent's
+ * bound to a message revision, one answer per idempotency key, and the refusals. A test drives the Agent's
  * side through `say`, `edit`, `remove`, `finish` and the public fields.
  */
 
@@ -45,6 +45,8 @@ export class FakeChatApi {
   status: string | null = null;
   modal: Record<string, unknown> | null = null;
   pageSize = 50;
+  /** How many of the next mutations are taken with the answer lost on its way back. */
+  lose = 0;
   /** What a press answers with instead of the default. */
   pressAnswer: ((body: Record<string, unknown>) => Record<string, unknown> | undefined) | undefined;
   readonly requests: ChatRequest[] = [];
@@ -56,6 +58,7 @@ export class FakeChatApi {
   private agentChangedAt = 0;
   private nextKey = 1;
   private readonly sends = new Map<string, string>();
+  private readonly answers = new Map<string, FakeResponse>();
 
   constructor(readonly agentId: string) {}
 
@@ -121,12 +124,28 @@ export class FakeChatApi {
     if (request.route === '/availability') return Promise.resolve(json({ available: this.available && !this.refusal }));
     if (this.refusal === 'network') return Promise.reject(new TypeError('Failed to fetch'));
     if (this.refusal) return Promise.resolve(json({ error: this.refusal.error }, this.refusal.status));
-    const named = request.method === 'GET' ? request.query.conversation : request.body.conversation;
-    if (named !== undefined && named !== this.handle) {
-      return Promise.resolve(json({ error: 'conversation_replaced', conversation: this.handle }, 409));
+    if (request.method === 'GET') return Promise.resolve(this.current(request.query.conversation) ?? this.read(request.query));
+    const answer = this.once(request);
+    if (this.lose > 0) {
+      this.lose -= 1;
+      return Promise.reject(new TypeError('Failed to fetch'));
     }
-    return Promise.resolve(request.method === 'GET' ? this.read(request.query) : this.mutate(request));
+    return Promise.resolve(answer);
   };
+
+  private current(named: unknown): FakeResponse | undefined {
+    if (named === undefined || named === this.handle) return undefined;
+    return json({ error: 'conversation_replaced', conversation: this.handle }, 409);
+  }
+
+  /** A repeated key gets its first answer. A send keeps its own rule, which also compares the text. */
+  private once(request: ChatRequest): FakeResponse {
+    const key = request.key ?? '';
+    if (request.route === '/messages') return this.current(request.body.conversation) ?? this.mutate(request);
+    const answer = this.answers.get(key) ?? this.current(request.body.conversation) ?? this.mutate(request);
+    this.answers.set(key, answer);
+    return answer;
+  }
 
   private shown(stored: Stored): Record<string, unknown> {
     return { ...stored.display, key: stored.key, revision: stored.revision };
@@ -169,9 +188,15 @@ export class FakeChatApi {
       return json({ conversation: this.handle, revision: this.revision, accepted: true });
     }
     if (request.route === '/press') {
+      const modal = this.modal?.key === body.message ? this.modal : undefined;
       const target = this.messages.find((message) => message.key === body.message);
-      if (target && target.revision !== body.messageRevision) return json({ error: 'stale_control' }, 409);
-      return json(this.pressAnswer?.(body) ?? { conversation: this.handle, revision: ++this.revision });
+      if ((target ?? modal) && (target ?? modal)!.revision !== body.messageRevision) return json({ error: 'stale_control' }, 409);
+      const answer = this.pressAnswer?.(body);
+      this.revision += 1;
+      // A press changes its message, so a second press drawn from the same revision is refused.
+      if (target) target.revision = this.revision;
+      if (modal && !answer?.errors && (body.dismiss === true || body.control === modal.token)) this.modal = null;
+      return json(answer ?? { conversation: this.handle, revision: this.revision });
     }
     if (request.route === '/stop') {
       this.finish();

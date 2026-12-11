@@ -1,128 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import vm from 'node:vm';
 
-import {
-  ADMIN_UI_SLACK_RENDER_SCRIPT_PATH,
-  ADMIN_UI_WEB_CHAT_SCRIPT_PATH,
-  ADMIN_UI_WEB_CHAT_STYLESHEET_PATH,
-} from '../src/admin/ui-assets.ts';
+import { ADMIN_UI_WEB_CHAT_STYLESHEET_PATH } from '../src/admin/ui-assets.ts';
 import { renderAdminPage } from '../src/admin/page.ts';
-import { agentMessage, FakeChatApi, type FakeResponse } from './helpers/web-chat-api.ts';
-import { FakeDocument, type FakeElement } from './helpers/web-chat-dom.ts';
+import { agentMessage, FakeChatApi } from './helpers/web-chat-api.ts';
+import { BACKOFF_MS, harness, PIPELINE, settle } from './helpers/web-chat-panel.ts';
 
-const PIPELINE = { id: 'agent_pipeline', name: 'Pipeline', avatar: '' };
 const PRIVACY = 'Only you can see this chat in Admin. It isn’t posted to Slack.';
-
-function asset(path: string): string {
-  return readFileSync(new URL(`../assets/${path}`, import.meta.url), 'utf8');
-}
-
-interface Panel {
-  buttonHtml(agentId: string): string;
-  show(agent: typeof PIPELINE | null): void;
-}
-
-async function settle(): Promise<void> {
-  for (let turn = 0; turn < 6; turn += 1) await new Promise<void>((resolve) => { setImmediate(resolve); });
-}
-
-/**
- * The panel's script beside the renderer, over a fake DOM and the fake chat
- * routes. `admin.render()` does what Admin's render() does to the page: it
- * replaces everything inside #app and tells the panel which Agent is showing.
- */
-function harness(server = new FakeChatApi(PIPELINE.id)) {
-  const document = new FakeDocument();
-  const app = document.createElement('div');
-  document.body.appendChild(app);
-  const timers = new Map<number, { run: () => void; ms: number }>();
-  const windowListeners: Record<string, () => void> = {};
-  const changedAgents: string[] = [];
-  let nextTimer = 1;
-  let nextClientKey = 1;
-  const sandbox = vm.createContext({
-    document,
-    URL,
-    crypto: { randomUUID: () => `client-key-${nextClientKey++}-5d2e8b10` },
-    setTimeout(run: () => void, ms: number) {
-      timers.set(nextTimer, { run, ms });
-      return nextTimer++;
-    },
-    clearTimeout(id: number) { timers.delete(id); },
-    addEventListener(type: string, listener: () => void) { windowListeners[type] = listener; },
-  });
-  vm.runInContext(asset(ADMIN_UI_SLACK_RENDER_SCRIPT_PATH), sandbox);
-  vm.runInContext(asset(ADMIN_UI_WEB_CHAT_SCRIPT_PATH), sandbox);
-
-  const admin = {
-    agent: PIPELINE as typeof PIPELINE | null,
-    renders: 0,
-    render() {
-      admin.renders += 1;
-      app.innerHTML = `<main>${admin.agent ? panel.buttonHtml(admin.agent.id) : ''}</main>`;
-      panel.show(admin.agent);
-    },
-  };
-  // Admin's api(): the parsed body, or an error carrying the route's error code and payload.
-  async function api(path: string, options?: Parameters<FakeChatApi['fetch']>[1]): Promise<unknown> {
-    const response: FakeResponse = await server.fetch(path, options);
-    const body = JSON.parse(await response.text()) as { error?: string };
-    if (response.ok) return body;
-    throw Object.assign(new Error(body.error ?? `HTTP ${response.status}`), { status: response.status, payload: body });
-  }
-  const panel = (sandbox.ChickpeaWebChat as { attach(host: unknown): Panel }).attach({
-    api,
-    render: () => admin.render(),
-    agentChanged: (agentId: string) => { changedAgents.push(agentId); },
-  });
-
-  const find = (selector: string): FakeElement => {
-    const found = document.querySelector(selector);
-    assert.ok(found, `no ${selector} in the page`);
-    return found;
-  };
-  const part = (name: string) => find(`[data-wc-part="${name}"]`);
-  return {
-    document, app, server, admin, timers, changedAgents, find, part,
-    toggle: () => document.querySelector('[data-web-chat-toggle]'),
-    /** Shows the Agent page, waits for the availability answer, and opens the panel. */
-    async open() {
-      admin.render();
-      await settle();
-      find('[data-web-chat-toggle]').dispatch('click');
-      await settle();
-    },
-    async type(text: string, key = 'Enter', shiftKey = false) {
-      part('input').value = text;
-      part('input').dispatch('input');
-      part('input').dispatch('keydown', { key, shiftKey });
-      await settle();
-    },
-    /** Runs the one poll the panel has scheduled, and returns the delay it asked for. */
-    async poll() {
-      assert.equal(timers.size, 1, 'the panel keeps exactly one poll scheduled');
-      const [[id, timer]] = [...timers] as [[number, { run: () => void; ms: number }]];
-      timers.delete(id);
-      timer.run();
-      await settle();
-      return timer.ms;
-    },
-    async focusWindow() {
-      windowListeners.focus!();
-      await settle();
-    },
-    async setHidden(hidden: boolean) {
-      document.hidden = hidden;
-      document.listeners.get('visibilitychange')!.forEach((listener) => listener({} as never));
-      await settle();
-    },
-    messages: () => part('list').children,
-    panelText: () => part('panel').textContent,
-    reads: () => server.calls('GET', ''),
-  };
-}
 
 const BUTTONS = [{
   type: 'actions',
@@ -250,6 +134,12 @@ test('the panel stops polling while the page is hidden and rereads on return and
   await chat.focusWindow();
   assert.equal(chat.reads().length, before + 3);
   assert.equal(chat.timers.size, 1);
+
+  await chat.setHidden(true);
+  chat.document.hidden = false;
+  chat.document.listeners.get('visibilitychange')!.forEach((listener) => listener({} as never));
+  await chat.focusWindow();
+  assert.equal(chat.reads().length, before + 4, 'the two events of one return make one read');
 });
 
 test('Stop shows only while a turn runs and posts the stop route for this conversation', async () => {
@@ -302,6 +192,8 @@ test('a conversation replaced from another tab switches the panel to the live ha
   assert.equal(chat.reads().at(-1)!.query.conversation, chat.server.handle);
   assert.equal(chat.reads().at(-1)!.query.since, undefined);
   assert.match(chat.part('notice').textContent, /started over in another tab/);
+  await chat.poll();
+  assert.equal(chat.part('notice').hidden, true, 'the notice leaves with the next read');
 });
 
 test('a press names the message, the revision its control was drawn for, the token and the choice', async () => {
@@ -356,6 +248,9 @@ test('a press on a control that changed is refused, and the panel rereads and re
   assert.match(message!.textContent, /Approved by Dana/);
   assert.equal(message!.querySelectorAll('button').length, 0);
   assert.match(chat.part('notice').textContent, /That changed/);
+  assert.equal(chat.part('notice').hidden, false);
+  await chat.poll();
+  assert.equal(chat.part('notice').hidden, true, 'the notice leaves with the next read');
 });
 
 test('a modal submit sends what was entered, and field errors show beside their fields with the modal open', async () => {
@@ -390,9 +285,13 @@ test('a modal submit sends what was entered, and field errors show beside their 
   assert.equal(field.value, '25:00', 'a poll keeps what was typed in the modal');
 
   field.value = '9:00 AM';
-  chat.server.modal = null;
+  dialog.dispatch('submit');
+  assert.equal(chat.find('[data-wc-part="dialog-ok"]').disabled, true, 'Submit waits for its answer');
   dialog.dispatch('submit');
   await settle();
+  assert.equal(chat.server.calls('POST', '/press').length, 2, 'a second Submit while the first is out sends nothing');
+  assert.equal(chat.document.querySelector('[role="dialog"]'), null);
+  await chat.poll();
   assert.equal(chat.document.querySelector('[role="dialog"]'), null);
 });
 
@@ -447,28 +346,80 @@ test('the draft, the focus and the scroll position survive an Admin re-render an
   chat.server.remove(settled);
   chat.server.say(agentMessage({ markdown: 'One more.' }));
   await chat.poll();
-  assert.equal(body.scrollTop, 2000, 'a reader near the bottom follows new messages');
+  assert.equal(body.scrollTop, 1400, 'a reader near the bottom follows new messages');
   assert.deepEqual(chat.messages().map((node) => node === second), [true, false], 'the deleted message is gone');
 });
 
-test('scrolling to the top loads the older page above what is shown', async () => {
+const FIVE = ['one', 'two', 'three', 'four', 'five'];
+
+function texts(chat: ReturnType<typeof harness>): string[] {
+  return chat.messages().map((node) => node.querySelectorAll('.sk-markdown')[0]!.textContent);
+}
+
+function olderReads(chat: ReturnType<typeof harness>): number {
+  return chat.reads().filter((read) => read.query.before !== undefined).length;
+}
+
+test('scrolling to the top of a full panel loads the older page above what is shown', async () => {
   const chat = harness();
   chat.server.pageSize = 2;
-  for (const text of ['one', 'two', 'three', 'four', 'five']) chat.server.say(agentMessage({ markdown: text }));
-  await chat.open();
-  const texts = () => chat.messages().map((node) => node.querySelectorAll('.sk-markdown')[0]!.textContent);
-  assert.deepEqual(texts(), ['four', 'five']);
+  for (const text of FIVE) chat.server.say(agentMessage({ markdown: text }));
+  const body = await chat.openSized(600, 400);
+  assert.deepEqual(texts(chat), ['four', 'five']);
+  assert.equal(olderReads(chat), 0, 'a full panel asks for nothing until its top is in view');
 
-  chat.part('body').dispatch('scroll');
+  body.scrollTop = 0;
+  body.dispatch('scroll');
   await settle();
-  assert.deepEqual(texts(), ['two', 'three', 'four', 'five']);
+  assert.deepEqual(texts(chat), ['two', 'three', 'four', 'five']);
   assert.equal(chat.reads().at(-1)!.query.before, '3');
-  chat.part('body').dispatch('scroll');
+  assert.equal(body.scrollTop, 800, 'the reader stays on the message they were reading');
+  body.scrollTop = 0;
+  body.dispatch('scroll');
   await settle();
-  assert.deepEqual(texts(), ['one', 'two', 'three', 'four', 'five']);
-  chat.part('body').dispatch('scroll');
+  assert.deepEqual(texts(chat), FIVE);
+  body.dispatch('scroll');
   await settle();
-  assert.equal(chat.reads().filter((read) => read.query.before !== undefined).length, 2, 'no page is left to ask for');
+  assert.equal(olderReads(chat), 2, 'no page is left to ask for');
+});
+
+test('a first page too short to scroll loads older pages until the panel fills', async () => {
+  const chat = harness();
+  chat.server.pageSize = 2;
+  for (const text of FIVE) chat.server.say(agentMessage({ markdown: text }));
+  await chat.openSized(600, 250);
+  assert.deepEqual(texts(chat), ['two', 'three', 'four', 'five'], 'two messages left room, four fill the panel');
+  assert.equal(olderReads(chat), 1);
+
+  const short = harness();
+  short.server.pageSize = 2;
+  for (const text of FIVE) short.server.say(agentMessage({ markdown: text }));
+  await short.openSized(600, 100);
+  assert.deepEqual(texts(short), FIVE, 'every page loads when all of them fit');
+});
+
+test('an older page that fails is not asked for again by scrolling, only by Try again', async () => {
+  const server = new FakeChatApi(PIPELINE.id);
+  const chat = harness(server);
+  server.pageSize = 2;
+  for (const text of FIVE) server.say(agentMessage({ markdown: text }));
+  const answer = server.fetch;
+  server.fetch = (url, options) => (url.includes('before=') ? Promise.reject(new TypeError('Failed to fetch')) : answer(url, options));
+  const body = await chat.openSized(600, 100);
+  assert.match(chat.part('notice').textContent, /Couldn’t load earlier messages\./);
+  const asked = server.requests.length;
+
+  body.dispatch('scroll');
+  body.dispatch('scroll');
+  await chat.poll();
+  assert.equal(server.requests.length, asked + 1, 'only the poll went out');
+  assert.match(chat.part('notice').textContent, /Couldn’t load earlier messages\./);
+
+  server.fetch = answer;
+  chat.part('retry').dispatch('click');
+  await settle();
+  assert.deepEqual(texts(chat), FIVE);
+  assert.equal(chat.part('notice').hidden, true);
 });
 
 test('a viewer who may no longer chat loses the panel and the button', async () => {
@@ -494,7 +445,7 @@ test('a deployment that is not ready says so, and recovers when it is', async ()
   assert.equal(chat.part('send').disabled, false);
 });
 
-test('a failed read offers a retry, and a failed send returns the draft and goes out again under the same key', async () => {
+test('a failed read offers a retry, and a send nothing answers is retried, then returns the draft and waits for Try again', async () => {
   const chat = harness();
   await chat.open();
   chat.server.refusal = 'network';
@@ -508,6 +459,10 @@ test('a failed read offers a retry, and a failed send returns the draft and goes
 
   chat.server.refusal = 'network';
   await chat.type('Post the list on Monday');
+  assert.equal(chat.part('input').value, '', 'the draft is not handed back while the send is still being tried');
+  assert.equal(chat.part('pending').children.length, 1);
+  assert.equal(chat.part('notice').hidden, true);
+  await chat.giveUp();
   assert.equal(chat.part('input').value, 'Post the list on Monday');
   assert.match(chat.part('notice').textContent, /Your message wasn’t sent\./);
   assert.equal(chat.part('pending').children.length, 0);
@@ -515,10 +470,51 @@ test('a failed read offers a retry, and a failed send returns the draft and goes
   chat.part('retry').dispatch('click');
   await settle();
   const sends = chat.server.calls('POST', '/messages');
-  assert.equal(sends.length, 2);
-  assert.equal(sends[0]!.key, sends[1]!.key);
+  assert.equal(sends.length, BACKOFF_MS.length + 2);
+  assert.equal(new Set(sends.map((send) => send.key)).size, 1, 'every try of one message carries one key');
   assert.equal(chat.part('input').value, '');
   assert.equal(chat.messages().length, 1);
+});
+
+test('a send the server took but whose answer was lost goes out again by itself, once, with nothing to fix', async () => {
+  const chat = harness();
+  await chat.open();
+  chat.server.lose = 1;
+  await chat.type('yes');
+  assert.equal(chat.part('pending').children.length, 1);
+  await chat.after(BACKOFF_MS[0]!);
+  const [first, second] = chat.server.calls('POST', '/messages');
+  assert.equal(first!.key, second!.key);
+  assert.equal(chat.messages().length, 1, 'the server took it once');
+  assert.equal(chat.part('notice').hidden, true);
+  assert.equal(chat.part('input').value, '');
+  assert.equal(chat.part('pending').children.length, 0);
+
+  chat.server.finish();
+  await chat.poll();
+  await chat.type('yes');
+  const sends = chat.server.calls('POST', '/messages');
+  assert.equal(sends.length, 3);
+  assert.notEqual(sends[2]!.key, first!.key, 'the same words sent again on purpose are a new message');
+  assert.equal(chat.messages().length, 2);
+});
+
+test('a send the server refuses is not retried, and the same text sent later is a new message', async () => {
+  const chat = harness();
+  await chat.open();
+  chat.server.refusal = { status: 500, error: 'internal_error' };
+  await chat.type('yes');
+  assert.equal(chat.server.calls('POST', '/messages').length, 1);
+  assert.match(chat.part('notice').textContent, /Your message wasn’t sent\./);
+  assert.equal(chat.part('input').value, 'yes');
+
+  chat.server.refusal = undefined;
+  chat.part('input').dispatch('keydown', { key: 'Enter' });
+  await settle();
+  const [refused, sent] = chat.server.calls('POST', '/messages');
+  assert.notEqual(refused!.key, sent!.key);
+  assert.equal(chat.messages().length, 1);
+  assert.equal(chat.part('notice').hidden, true);
 });
 
 test('Try again sends the message that failed, not the draft typed since, under its first key', async () => {
@@ -529,16 +525,249 @@ test('Try again sends the message that failed, not the draft typed since, under 
   chat.part('input').dispatch('keydown', { key: 'Enter' });
   chat.part('input').value = 'And copy Dana';
   await settle();
+  await chat.giveUp();
   assert.equal(chat.part('input').value, 'And copy Dana', 'the draft typed while the send was out is kept');
 
   chat.server.refusal = undefined;
   chat.part('retry').dispatch('click');
   await settle();
   const sends = chat.server.calls('POST', '/messages');
-  assert.deepEqual(sends.map((send) => send.body.text), ['Post the list on Monday', 'Post the list on Monday']);
-  assert.equal(sends[0]!.key, sends[1]!.key);
+  assert.deepEqual([...new Set(sends.map((send) => send.body.text))], ['Post the list on Monday']);
+  assert.equal(new Set(sends.map((send) => send.key)).size, 1);
   assert.equal(chat.part('input').value, 'And copy Dana');
   assert.match(chat.messages()[0]!.textContent, /Post the list on Monday/);
+});
+
+test('Enter that commits an IME composition does not send', async () => {
+  const chat = harness();
+  await chat.open();
+  chat.part('input').value = 'こんにちは';
+  chat.part('input').dispatch('keydown', { key: 'Enter', isComposing: true });
+  chat.part('input').dispatch('keydown', { key: 'Enter', keyCode: 229 });
+  await settle();
+  assert.equal(chat.server.calls('POST', '/messages').length, 0);
+  assert.equal(chat.part('input').value, 'こんにちは');
+  chat.part('input').dispatch('keydown', { key: 'Enter', keyCode: 13 });
+  await settle();
+  assert.equal(chat.server.calls('POST', '/messages').length, 1);
+});
+
+test('a double click presses once, and the pressed control waits for its answer', async () => {
+  const chat = harness();
+  const key = chat.server.say(agentMessage({ blocks: BUTTONS }));
+  await chat.open();
+  const approve = chat.messages()[0]!.control('0.elements.0');
+  approve.dispatch('click');
+  assert.equal(approve.disabled, true);
+  approve.dispatch('click');
+  chat.messages()[0]!.control('0.elements.1').dispatch('click');
+  assert.equal(chat.document.querySelector('[role="dialog"]'), null, 'no second press on a message whose press is out');
+  await settle();
+  const presses = chat.server.calls('POST', '/press');
+  assert.equal(presses.length, 1);
+  assert.equal(chat.part('notice').hidden, true);
+  assert.equal(chat.messages()[0]!.control('0.elements.0').disabled, false);
+
+  const repeat = (idempotencyKey: string) => chat.server.fetch(`/admin/api/agents/${PIPELINE.id}/chat/press`, {
+    method: 'POST', headers: { 'idempotency-key': idempotencyKey }, body: JSON.stringify(presses[0]!.body),
+  });
+  assert.equal((await repeat('another-click')).status, 409, 'the routes refuse a second press drawn from the same revision');
+  assert.equal((await repeat(presses[0]!.key!)).status, 200, 'and answer a repeat of the first press as they answered it');
+  assert.equal(presses[0]!.body.message, key);
+
+  await chat.type('Draft the weekly summary');
+  chat.part('stop').dispatch('click');
+  assert.equal(chat.part('stop').disabled, true);
+  chat.part('stop').dispatch('click');
+  await settle();
+  assert.equal(chat.server.calls('POST', '/stop').length, 1);
+  assert.equal(chat.part('stop').disabled, false);
+});
+
+test('a press or New chat whose answer was lost goes out again under its key and is not taken twice', async () => {
+  const chat = harness();
+  chat.server.say(agentMessage({ blocks: BUTTONS }));
+  await chat.open();
+  chat.server.lose = 1;
+  chat.messages()[0]!.control('0.elements.0').dispatch('click');
+  await settle();
+  await chat.after(BACKOFF_MS[0]!);
+  const presses = chat.server.calls('POST', '/press');
+  assert.equal(presses.length, 2);
+  assert.equal(presses[0]!.key, presses[1]!.key);
+  assert.equal(chat.part('notice').hidden, true, 'the repeat is not mistaken for a press on a changed message');
+
+  const first = chat.server.handle;
+  chat.server.lose = 1;
+  chat.part('new').dispatch('click');
+  chat.find('[role="dialog"]').dispatch('submit');
+  assert.equal(chat.part('new').disabled, true);
+  await settle();
+  await chat.after(BACKOFF_MS[0]!);
+  const starts = chat.server.calls('POST', '/new');
+  assert.deepEqual(starts.map((start) => start.body.conversation), [first, first]);
+  assert.equal(starts[0]!.key, starts[1]!.key);
+  assert.equal(chat.reads().at(-1)!.query.conversation, chat.server.handle);
+  assert.equal(chat.part('notice').hidden, true, 'no word of another tab');
+  assert.equal(chat.messages().length, 0);
+});
+
+test('a press nothing answers offers Try again, which sends that press under its first key', async () => {
+  const chat = harness();
+  chat.server.say(agentMessage({ blocks: BUTTONS }));
+  await chat.open();
+  chat.server.refusal = 'network';
+  chat.messages()[0]!.control('0.elements.0').dispatch('click');
+  await settle();
+  await chat.giveUp();
+  assert.match(chat.part('notice').textContent, /That didn’t go through\./);
+  assert.equal(chat.part('retry').hidden, false);
+  assert.equal(chat.messages()[0]!.control('0.elements.0').disabled, false);
+
+  chat.server.refusal = undefined;
+  chat.part('retry').dispatch('click');
+  await settle();
+  const presses = chat.server.calls('POST', '/press');
+  assert.equal(presses.length, BACKOFF_MS.length + 2);
+  assert.equal(new Set(presses.map((press) => press.key)).size, 1);
+  assert.equal(chat.part('notice').hidden, true);
+});
+
+const REMOVE_IN_MODAL = {
+  key: 'opaque-modal-2-5c0e94ab', revision: 4, token: 'submit', title: { type: 'plain_text', text: 'Edit schedule' },
+  blocks: [
+    { type: 'input', label: { type: 'plain_text', text: 'Time' }, element: { type: 'plain_text_input', token: '0.element' } },
+    {
+      type: 'actions',
+      elements: [{
+        type: 'button', text: { type: 'plain_text', text: 'Remove' }, style: 'danger', token: '1.elements.0',
+        confirm: {
+          title: { type: 'plain_text', text: 'Remove this schedule?' }, text: { type: 'plain_text', text: 'It stops posting.' },
+          confirm: { type: 'plain_text', text: 'Remove' }, deny: { type: 'plain_text', text: 'Keep' },
+        },
+      }],
+    },
+  ],
+  names: [],
+};
+
+test('a confirmation asked from inside a modal sits above it, and OK presses the button with the modal as it was', async () => {
+  const chat = harness();
+  await chat.open();
+  chat.server.modal = { ...REMOVE_IN_MODAL };
+  await chat.poll();
+  const modal = chat.find('[data-wc-dialog="modal"]');
+  const field = modal.control('0.element');
+  field.value = '9:00 AM';
+  const remove = modal.control('1.elements.0');
+  remove.focus();
+  remove.dispatch('click');
+
+  const confirm = chat.find('[data-wc-dialog="confirm"]');
+  assert.match(confirm.textContent, /Remove this schedule\?.*It stops posting\..*Keep.*Remove/);
+  assert.equal(chat.find('[data-wc-dialog="modal"]'), modal, 'the modal stays under the confirmation');
+  assert.equal(chat.part('modal').inert, true);
+  assert.equal(field.value, '9:00 AM');
+  assert.equal(chat.server.calls('POST', '/press').length, 0);
+
+  confirm.dispatch('keydown', { key: 'Escape' });
+  assert.equal(chat.document.querySelector('[data-wc-dialog="confirm"]'), null);
+  assert.equal(chat.find('[data-wc-dialog="modal"]'), modal, 'Escape closes the confirmation only');
+  assert.equal(chat.document.activeElement, remove);
+  assert.equal(chat.server.calls('POST', '/press').length, 0);
+
+  remove.dispatch('click');
+  chat.find('[data-wc-dialog="confirm"]').dispatch('submit');
+  await settle();
+  assert.deepEqual(chat.server.calls('POST', '/press').map((press) => press.body), [{
+    conversation: chat.server.handle, message: REMOVE_IN_MODAL.key, messageRevision: 4, control: '1.elements.0', values: { '0.element': '9:00 AM' },
+  }]);
+  assert.equal(chat.find('[data-wc-dialog="modal"]'), modal);
+  assert.equal(chat.part('modal').inert, false);
+  await chat.poll();
+  assert.equal(modal.control('0.element').value, '9:00 AM');
+});
+
+test('closing a modal tells the server, and a modal that changed shows its new title and button labels', async () => {
+  const chat = harness();
+  await chat.open();
+  chat.server.modal = { ...REMOVE_IN_MODAL, submit: { type: 'plain_text', text: 'Save' } };
+  await chat.poll();
+  const modal = chat.find('[data-wc-dialog="modal"]');
+  modal.control('0.element').value = '9:00 AM';
+
+  chat.server.modal = {
+    ...REMOVE_IN_MODAL, revision: 5, title: { type: 'plain_text', text: 'Edit Monday schedule' },
+    submit: { type: 'plain_text', text: 'Save changes' }, close: { type: 'plain_text', text: 'Discard' },
+  };
+  await chat.poll();
+  assert.equal(chat.find('[data-wc-dialog="modal"]'), modal, 'the same dialog is repainted');
+  assert.equal(chat.part('modal-title').textContent, 'Edit Monday schedule');
+  assert.equal(modal.getAttribute('aria-label'), 'Edit Monday schedule');
+  assert.equal(chat.find('[data-wc-part="dialog-ok"]').textContent, 'Save changes');
+  assert.equal(chat.find('[data-wc="dialog-cancel"]').textContent, 'Discard');
+  assert.equal(modal.control('0.element').value, '9:00 AM');
+
+  chat.find('[data-wc="dialog-cancel"]').dispatch('click');
+  assert.equal(chat.document.querySelector('[role="dialog"]'), null);
+  await settle();
+  assert.deepEqual(chat.server.calls('POST', '/press').map((press) => press.body), [{
+    conversation: chat.server.handle, message: REMOVE_IN_MODAL.key, messageRevision: 5, dismiss: true,
+  }]);
+  assert.ok(chat.server.calls('POST', '/press')[0]!.key);
+  assert.equal(chat.server.modal, null);
+  await chat.poll();
+  assert.equal(chat.document.querySelector('[role="dialog"]'), null);
+});
+
+test('Tab stays inside the open dialog, and closing it returns focus to the control that opened it', async () => {
+  const chat = harness();
+  chat.server.say(agentMessage({ markdown: 'Earlier answer.' }));
+  await chat.open();
+  chat.part('new').focus();
+  chat.part('new').dispatch('click');
+  const cancel = chat.find('[data-wc="dialog-cancel"]');
+  const ok = chat.find('[data-wc-part="dialog-ok"]');
+  assert.equal(chat.document.activeElement, cancel);
+  assert.equal(chat.part('panel').inert, true);
+
+  assert.equal(cancel.dispatch('keydown', { key: 'Tab' }).defaultPrevented, false, 'Tab moves on inside the dialog as usual');
+  ok.focus();
+  assert.equal(ok.dispatch('keydown', { key: 'Tab' }).defaultPrevented, true);
+  assert.equal(chat.document.activeElement, cancel, 'Tab from the last control wraps to the first');
+  assert.equal(cancel.dispatch('keydown', { key: 'Tab', shiftKey: true }).defaultPrevented, true);
+  assert.equal(chat.document.activeElement, ok, 'Shift+Tab from the first wraps to the last');
+
+  ok.dispatch('keydown', { key: 'Escape' });
+  assert.equal(chat.document.querySelector('[role="dialog"]'), null);
+  assert.equal(chat.document.activeElement, chat.part('new'));
+  assert.equal(chat.part('panel').inert, false);
+});
+
+test('a message the renderer cannot draw leaves the others in place, and later reads go on from there', async () => {
+  const chat = harness();
+  const render = chat.sandbox.ChickpeaSlackRender as { repaint(node: unknown, value: { markdown?: string }, options: unknown): void };
+  const repaint = render.repaint;
+  render.repaint = (node, value, options) => {
+    if (value.markdown === 'cannot be drawn') throw new Error('cannot draw');
+    repaint(node, value, options);
+  };
+  chat.server.say(agentMessage({ markdown: 'one' }));
+  await chat.open();
+  const broken = chat.server.say(agentMessage({ markdown: 'cannot be drawn' }));
+  chat.server.say(agentMessage({ markdown: 'three' }));
+  await chat.poll();
+  assert.deepEqual(chat.messages().map((node) => node.textContent.includes('one') || node.textContent.includes('three')), [true, false, true]);
+  assert.equal(chat.messages()[1]!.textContent, '');
+  assert.equal(chat.part('notice').hidden, true);
+
+  const since = Number(chat.reads().at(-1)!.query.since);
+  await chat.poll();
+  assert.equal(Number(chat.reads().at(-1)!.query.since) > since, true);
+  chat.server.edit(broken, agentMessage({ markdown: 'two' }));
+  await chat.poll();
+  assert.match(chat.messages()[1]!.textContent, /two/);
+  assert.equal(chat.messages().length, 3);
 });
 
 test('an Agent the viewer may not chat with costs Admin no second render', async () => {
