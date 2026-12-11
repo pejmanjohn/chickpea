@@ -84,7 +84,11 @@ async function evaluate(input: WebChatAccessInput): Promise<WebChatAccessDecisio
       .map(({ channelId, status, revision }) => ({ channelId, status, revision: revision ?? 0 })),
   };
   const authority = webChatAuthority(facts);
-  if (!membership || !webChatMembershipIsActive(facts) || !agent) return { access: 'denied', mayEdit: false, authority };
+  // An Agent that is off, a draft or archived answers nobody: that is a refusal, not Slack failing to answer.
+  if (!membership || !webChatMembershipIsActive(facts) || !agent || !agent.enabled ||
+      agent.lifecycle === 'draft' || agent.lifecycle === 'archived') {
+    return { access: 'denied', mayEdit: false, authority };
+  }
   const mayEdit = canEditAgent({ role: membership.role, membershipId: membership.id }, agent);
   let member: SlackMember;
   try {

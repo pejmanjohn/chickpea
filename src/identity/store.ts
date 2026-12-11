@@ -2575,7 +2575,7 @@ export class IdentityStoreLogic {
              WHERE chickpea_membership_id = ? AND status = 'active'`,
             at, at, current.id,
           );
-          // A removed member's web conversations end with the membership; their purge follows once their turns settle.
+          // A removed member's web conversations end with the membership, deleted in this transaction.
           retireWebConversationsOf(this.db, { membershipId: current.id }, at);
         }
       }

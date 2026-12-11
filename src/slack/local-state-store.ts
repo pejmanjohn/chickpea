@@ -4,7 +4,6 @@ import { deliverDueStopNotices, MAX_TURN_DRAIN_BATCH, type TurnJobStoreLogic } f
 import type { SlackRunPresentationStoreLogic } from './run-presentations.ts';
 import { defaultSlackStatusRegistry } from './status-registry.ts';
 import type { UiSurfaceStoreLogic } from './ui/surface-store.ts';
-import { BUILD_WEB_CONVERSATION_LEVEL, WEB_TURN_NEEDS_LEVEL } from './web-conversation-support.ts';
 import type { WebChatStoreLogic } from '../web-chat/store.ts';
 
 /**
@@ -20,20 +19,15 @@ export function localSlackStateStore(input: {
   turnJobs: TurnJobStoreLogic;
   presentations: SlackRunPresentationStoreLogic;
   uiSurfaces?: UiSurfaceStoreLogic;
-  /** Web conversations over the same database. Without them nothing is admitted into one. */
+  /** Web conversations over the same database, which enforce the build's level. Without them nothing is admitted into one. */
   webChat?: () => Promise<WebChatStoreLogic>;
-  /** A level only a test names. */
-  webConversationLevel?: number;
 }): SlackStateStore {
   const { slack, work, turnJobs, presentations, uiSurfaces } = input;
   return {
-    endUnsettledWebTurns: async (startedBefore) => turnJobs.endUnsettledWebTurns(startedBefore),
     retireWebChat: async (request) =>
-      input.webChat ? (await input.webChat()).retirement(request, turnJobs) : { op: 'unsupported' },
+      input.webChat ? (await input.webChat()).retirement(request) : { op: 'unsupported' },
     admitWebTurn: async (request) => {
-      if (!input.webChat || (input.webConversationLevel ?? BUILD_WEB_CONVERSATION_LEVEL) < WEB_TURN_NEEDS_LEVEL) {
-        return { ok: false, error: 'unsupported' };
-      }
+      if (!input.webChat) return { ok: false, error: 'unsupported' };
       return (await input.webChat()).admitTurn(request, (admission) =>
         slack.admitCanonicalInTransaction(admission, work, turnJobs, presentations, uiSurfaces));
     },

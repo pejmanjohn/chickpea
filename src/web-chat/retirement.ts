@@ -1,94 +1,54 @@
-import { requireInstallationScope, splitInstallationObjectName } from '../config/installation-scope.ts';
-import type { PlatformEnv } from '../config/state-backend.ts';
-import { CHICKPEA_SLACK_AGENT_BINDING } from '../slack/bounded-agent-observation.ts';
-import type { SlackStateStore } from '../slack/claim-store.ts';
-import type { ObjectHostRequest } from '../state/object-host.ts';
-import type { WebChatConversation } from './types.ts';
-
-/** Erases one Flue instance's transcript. Rejects when it could not: the conversation then stays to be purged. */
-export type WebTranscriptEraser = (instanceId: string) => Promise<void>;
-
-type RetirementStore = Pick<SlackStateStore, 'retireWebChat'>;
+import type { AppStores, PlatformEnv } from '../config/state-backend.ts';
+import { wakeNodeTurnRelay } from '../slack/node-turn-relay.ts';
+import { turnStopThreadKey } from '../slack/turn-jobs.ts';
+import type { WebChatConversation, WebChatStore } from './types.ts';
 
 /**
- * The transcript erase of this deployment: on a Cloudflare deployment serving
- * many installations, the host erase of the Agent's own instance. Undefined
- * where this build has none (a standalone Cloudflare installation, which the
- * host erase refuses, and Node): a conversation with a transcript then keeps
- * its rows and its binding until an erase exists, and is never purged around
- * its transcript.
- */
-export function webTranscriptEraser(env: PlatformEnv | undefined): WebTranscriptEraser | undefined {
-  const scope = env && requireInstallationScope(env);
-  if (!scope) return undefined;
-  return async (instanceId) => {
-    if (splitInstallationObjectName(instanceId).scope?.installationId !== scope.installationId) {
-      throw new Error('The transcript belongs to another installation.');
-    }
-    const namespace = env[CHICKPEA_SLACK_AGENT_BINDING] as
-      { idFromName(name: string): unknown; get(id: unknown): unknown } | undefined;
-    if (typeof namespace?.idFromName !== 'function' || typeof namespace.get !== 'function') {
-      throw new Error(`Durable Object binding ${CHICKPEA_SLACK_AGENT_BINDING} is unavailable.`);
-    }
-    const stub = namespace.get(namespace.idFromName(instanceId)) as {
-      chickpeaHostErase(request: ObjectHostRequest): Promise<unknown>;
-    };
-    await stub.chickpeaHostErase({ installationId: scope.installationId });
-  };
-}
-
-/**
- * Purges every retired web conversation whose work has settled: its
- * transcripts are erased first, then its bindings and its rows go in one
- * transaction. One still running, or whose transcript could not be erased,
- * is left for the next call; a repeat purges nothing twice.
- */
-export async function purgeRetiredWebConversations(input: {
-  state: RetirementStore;
-  erase: WebTranscriptEraser | undefined;
-}): Promise<{ purged: number; pending: number }> {
-  const scanned = await input.state.retireWebChat?.({ op: 'scan' });
-  if (scanned?.op !== 'scan') return { purged: 0, pending: 0 };
-  let purged = 0;
-  for (const retired of scanned.retired) {
-    if (retired.state !== 'ready') continue;
-    const erased: string[] = [];
-    for (const { continuityKey, instanceId } of retired.transcripts) {
-      try {
-        if (!input.erase) throw new Error('This deployment has no transcript erase.');
-        await input.erase(instanceId);
-        erased.push(continuityKey);
-      } catch (error) {
-        console.warn('[chickpea] A web conversation transcript was not erased:', error instanceof Error ? error.message : typeof error);
-      }
-    }
-    if (erased.length !== retired.transcripts.length) continue;
-    const result = await input.state.retireWebChat!({
-      op: 'purge', workspaceId: retired.workspaceId, channelId: retired.channelId, erased,
-    });
-    if (result.op === 'purge' && result.outcome === 'purged') purged += 1;
-  }
-  return { purged, pending: scanned.retired.length - purged };
-}
-
-/**
- * New chat: retires the generation and starts the next in one transaction,
- * then purges what has settled. Undefined when the generation named is not
- * live, so a stale tab clears nothing. A turn still running in the retired
- * generation holds its purge; the scheduled sweep finishes it.
+ * New chat. A turn still running in the conversation is asked to stop
+ * through the Stop path, as Slack's Stop button asks: best effort, and a
+ * step already under way may finish. Then the generation is retired, its
+ * conversation deleted and the next started, in one transaction. Whatever
+ * the stopped turn writes afterwards is refused by the tombstone. Undefined
+ * when the generation named is not the person's live one, so a stale tab
+ * stops and clears nothing. The caller has checked the chat rule.
  */
 export async function startNewWebChat(input: {
-  state: RetirementStore;
   workspaceId: string;
+  /** The generation the browser's handle names. */
   channelId: string;
-  erase: WebTranscriptEraser | undefined;
+  /** The signed-in person: their membership, and the Slack user it is linked to now. */
+  membershipId: string;
+  slackUserId: string;
+  stores: Pick<AppStores, 'slackState' | 'config'>;
+  webChat: WebChatStore;
+  platformEnv?: PlatformEnv;
 }): Promise<WebChatConversation | undefined> {
-  const restarted = await input.state.retireWebChat?.({
-    op: 'restart', workspaceId: input.workspaceId, channelId: input.channelId,
+  const { workspaceId, channelId, stores } = input;
+  const described = await input.webChat.execute({ op: 'describe', workspaceId, channelId });
+  if (!described.ok || described.conversation.membershipId !== input.membershipId) return undefined;
+  const { conversation } = described;
+  if (conversation.rootTs) {
+    try {
+      const installation = await stores.config.getWorkspaceInstallation(workspaceId);
+      const decision = await stores.slackState.steerTurn?.({
+        kind: 'stop',
+        threadKey: turnStopThreadKey(
+          { workspaceId, channelId, threadTs: conversation.rootTs, sessionThreadTs: 'dm' },
+          installation?.runtimeContract ? { runtimeContract: installation.runtimeContract } : {},
+        ),
+        source: 'button',
+        stopperUserId: input.slackUserId,
+        cutoffTs: (Date.now() / 1_000).toFixed(6),
+        agentId: conversation.agentId,
+      });
+      // Node's relay delivers the stop in this process; on Cloudflare the state store offered it already.
+      if (decision?.outcome === 'stopped' && decision.stop.created) void wakeNodeTurnRelay(input.platformEnv);
+    } catch {
+      console.warn('[chickpea] New chat could not ask the running web turn to stop');
+    }
+  }
+  const restarted = await stores.slackState.retireWebChat?.({
+    op: 'restart', workspaceId, channelId, slackUserId: input.slackUserId,
   });
-  if (restarted?.op !== 'restart' || !restarted.conversation) return undefined;
-  await purgeRetiredWebConversations(input).catch(() => {
-    console.warn('[chickpea] A retired web conversation was left for the next purge');
-  });
-  return restarted.conversation;
+  return restarted?.op === 'restart' ? restarted.conversation : undefined;
 }

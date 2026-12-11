@@ -384,7 +384,8 @@ import {
 } from './types.ts';
 import { ADMIN_PATH, adminSettingsLinks, adminTeamLinks } from './admin-links.ts';
 import { isWebConversationId } from '../slack/web-conversation-id.ts';
-import { claimsWebProposal } from './web-proposal-claim.ts';
+import { webProposalConversation } from '../slack/web-conversation-support.ts';
+import type { ProposalClaims } from './web-proposal-claim.ts';
 
 const MANAGEMENT_CHANGE_SET_APPLY_LEASE_MS = 30_000;
 /** try_connection's limit outside Slack, per member. */
@@ -4166,7 +4167,13 @@ export class WorkspaceManagementService {
     existing: ManagementChangeSetProposalRecord,
   ): Promise<ManagementApplyResult> {
     // A proposal made in a web conversation is claimed with its generation checked, or not at all.
-    const claims = claimsWebProposal(this.stores.management, actor.origin, existing.approvalScopeKey);
+    const conversation = webProposalConversation(actor.origin, existing.approvalScopeKey);
+    const claims: ProposalClaims = conversation
+      ? (await import('./web-proposal-claim.ts')).webProposalClaims(this.stores.management, conversation)
+      : {
+          claim: (input) => this.stores.management.claimChangeSetProposal(input),
+          reclaim: (input) => this.stores.management.reclaimChangeSetProposal(input),
+        };
     this.assertProposalBinding(actor, existing);
     if (existing.status === 'completed' && existing.result) {
       return emitOperationOutcomes(actor.origin.kind, existing.result);

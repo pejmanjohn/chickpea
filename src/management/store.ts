@@ -50,6 +50,8 @@ import {
 } from './types.ts';
 import { emitManagementMetric } from './telemetry.ts';
 import { webConversationIsDmShaped } from '../slack/conversation-kind.ts';
+import { BUILD_WEB_CONVERSATION_LEVEL, WEB_TURN_NEEDS_LEVEL, webProposalConversation } from '../slack/web-conversation-support.ts';
+import { webConversationIsLive } from '../web-chat/retire.ts';
 
 function actingAgentIdFromOriginKey(originKey: string): string | undefined {
   const marker = ':agent:';
@@ -328,7 +330,11 @@ export interface ManagementStore {
 export class ManagementStoreLogic {
   private readonly audit: AuditStoreLogic;
 
-  constructor(private readonly db: StateDb) {
+  constructor(
+    private readonly db: StateDb,
+    /** This build's, unless a test names another. */
+    private readonly webConversationLevel: number = BUILD_WEB_CONVERSATION_LEVEL,
+  ) {
     this.audit = new AuditStoreLogic(db);
     if (schemaInstallRequired(db)) this.installSchema();
   }
@@ -927,22 +933,21 @@ export class ManagementStoreLogic {
 
   /**
    * One transaction reads the generation and takes the claim, so an approval
-   * racing New chat applies before the retirement commits or not at all.
+   * racing New chat is claimed before the retirement commits or not at all.
+   * The conversation is the one the proposal's own stored scope names: a
+   * claim that names another, a retired one, or a store below the level a
+   * web turn needs, is refused as stale.
    */
   claimWebChangeSetProposal(input: ClaimWebManagementProposalInput): ManagementChangeSetProposalRecord {
     return this.db.transaction(() => {
-      const { workspaceId, channelId } = input.conversation;
-      let live: unknown;
-      try {
-        live = this.db.get(
-          'SELECT 1 AS live FROM web_chat_conversations WHERE workspace_id = ? AND channel_id = ? AND retired_at IS NULL',
-          workspaceId,
-          channelId,
-        );
-      } catch {
-        // A database that never held a web conversation holds no live one.
+      const made = webProposalConversation({ kind: 'stored' }, this.requireChangeSetProposal(input.claim.proposalId).approvalScopeKey);
+      if (
+        this.webConversationLevel < WEB_TURN_NEEDS_LEVEL || !made ||
+        made.workspaceId !== input.conversation.workspaceId || made.channelId !== input.conversation.channelId ||
+        !webConversationIsLive(this.db, made.workspaceId, made.channelId)
+      ) {
+        throw new ManagementError('proposal_stale', 'The confirmation is no longer available.');
       }
-      if (!live) throw new ManagementError('proposal_stale', 'The confirmation is no longer available.');
       return 'expectedUpdatedAt' in input.claim
         ? this.reclaimChangeSetProposal(input.claim)
         : this.claimChangeSetProposal(input.claim);

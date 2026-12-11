@@ -312,10 +312,8 @@ export interface SlackStateStore extends SlackClaimStore, SlackThreadRegistry {
    * store from before it admits nothing into one.
    */
   admitWebTurn?(request: SlackWebTurnAdmissionRequest): Promise<SlackWebTurnAdmissionResponse>;
-  /** New chat, and the purge of retired web conversations (WebChatStoreLogic.retirement). */
+  /** New chat (WebChatStoreLogic.retirement). */
   retireWebChat?(request: WebRetirementRequest): Promise<WebRetirementResponse>;
-  /** Node's scheduled duty: ends web turns whose run never settled (TurnJobStoreLogic.endUnsettledWebTurns). */
-  endUnsettledWebTurns?(startedBefore: number): Promise<number>;
   /**
    * Cloudflare, the direct path: a verified delivery was received at the
    * Worker, which goes on to admit it over this store. The state store wakes
@@ -964,8 +962,8 @@ export class SqliteSlackStateStore {
     let webChat: Promise<WebChatStoreLogic> | undefined;
     const facade: SlackStateStore = localSlackStateStore({
       slack, work, turnJobs, presentations, uiSurfaces,
-      webChat: () => webChat ??= import('../web-chat/store.ts').then(({ WebChatStoreLogic }) => new WebChatStoreLogic(this.db, now)),
-      ...(options.webConversationLevel === undefined ? {} : { webConversationLevel: options.webConversationLevel }),
+      webChat: () => webChat ??= import('../web-chat/store.ts')
+        .then(({ WebChatStoreLogic }) => new WebChatStoreLogic(this.db, now, options.webConversationLevel)),
     });
     Object.assign(this, facade);
   }

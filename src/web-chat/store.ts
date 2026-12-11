@@ -1,8 +1,10 @@
 import { mintWebConversationId } from '../slack/web-conversation-id.ts';
+import { BUILD_WEB_CONVERSATION_LEVEL, WEB_TURN_NEEDS_LEVEL } from '../slack/web-conversation-support.ts';
 import { promisify } from '../state/async-facade.ts';
 import { openStateDb, resolveStateDbPath } from '../state/node-state-db.ts';
 import type { SqlParam, StateDb } from '../state/state-db.ts';
 import { sameAuthority, webChatAuthority } from './authority.ts';
+import { retireWebConversationsOf } from './retire.ts';
 import { installWebChatSchema } from './schema.ts';
 import type {
   WebChatConversation,
@@ -18,7 +20,6 @@ import type {
   WebTurnAdmissionRequest,
   WebTurnAdmissionResponse,
 } from './types.ts';
-import { type RetiredTurnEnder, purgeRetiredWebConversation, scanRetiredWebConversations } from './purge.ts';
 
 /** The answer for a generation that is not live. */
 const WEB_CHAT_REFUSED: WebChatResponse = { ok: false, error: 'channel_not_found' };
@@ -49,11 +50,21 @@ export interface WebChatPerson {
  * Web conversations in the installation's state database. Synchronous, so a
  * Durable Object and Node run the same SQL, and each method is one
  * transaction: a `ts` is minted, and a generation checked live, in the
- * transaction that writes.
+ * transaction that writes. A store below the level a web turn needs starts
+ * no generation and admits nothing, whoever asks.
  */
 export class WebChatStoreLogic {
-  constructor(private readonly db: StateDb, private readonly now: () => number = Date.now) {
+  constructor(
+    private readonly db: StateDb,
+    private readonly now: () => number = Date.now,
+    /** This build's, unless a test names another. */
+    private readonly level: number = BUILD_WEB_CONVERSATION_LEVEL,
+  ) {
     installWebChatSchema(db);
+  }
+
+  private get supported(): boolean {
+    return this.level >= WEB_TURN_NEEDS_LEVEL;
   }
 
   /** The person's live conversation with the Agent, started when there is none. */
@@ -70,36 +81,36 @@ export class WebChatStoreLogic {
     });
   }
 
-  /** Retires a live generation and tombstones its channel id until its purge. False when it is not live. */
+  /**
+   * Retires a live generation: tombstones its channel id and deletes its
+   * conversation (retireWebConversationsOf). False when it is not live.
+   */
   retire(workspaceId: string, channelId: string): boolean {
-    return this.db.transaction(() => this.retireLive(workspaceId, channelId) !== undefined);
+    return this.db.transaction(() => retireWebConversationsOf(this.db, { workspaceId, channelId }, this.now()) > 0);
   }
 
-  /** New chat: retires the generation and starts the next, together. Undefined when it is not live. */
-  restart(workspaceId: string, channelId: string): WebChatConversation | undefined {
+  /**
+   * New chat: retires the generation and starts the next, together, for the
+   * Slack user its person is linked to now. Undefined when it is not live.
+   */
+  restart(workspaceId: string, channelId: string, slackUserId?: string): WebChatConversation | undefined {
+    if (!this.supported) return undefined;
     return this.db.transaction(() => {
-      const retired = this.retireLive(workspaceId, channelId);
-      return retired && this.start(retired, retired.id, retired.generation + 1);
+      const retired = this.live(workspaceId, channelId);
+      if (!retired) return undefined;
+      retireWebConversationsOf(this.db, { workspaceId, channelId }, this.now());
+      return this.start({ ...retired, slackUserId: slackUserId ?? retired.slackUserId }, retired.id, retired.generation + 1);
     });
   }
 
-  /** New chat and the purge of retired generations (WebRetirementRequest), over this database. */
-  retirement(request: WebRetirementRequest, turnJobs: RetiredTurnEnder): WebRetirementResponse {
-    switch (request.op) {
-      case 'restart': {
-        const conversation = this.restart(request.workspaceId, request.channelId);
-        return { op: 'restart', ...(conversation ? { conversation } : {}) };
-      }
-      case 'scan':
-        return { op: 'scan', retired: scanRetiredWebConversations(this.db, turnJobs, this.now()) };
-      case 'purge':
-        return { op: 'purge', outcome: purgeRetiredWebConversation(this.db, turnJobs, request, request.erased, this.now()) };
-      default:
-        return { op: 'unsupported' };
-    }
+  /** New chat (WebRetirementRequest), over this database. */
+  retirement(request: WebRetirementRequest): WebRetirementResponse {
+    if (request.op !== 'restart') return { op: 'unsupported' };
+    const conversation = this.restart(request.workspaceId, request.channelId, request.slackUserId);
+    return { op: 'restart', ...(conversation ? { conversation } : {}) };
   }
 
-  /** Retired channel ids whose rows are still to purge, oldest first. */
+  /** Retired channel ids, oldest first. They are kept: each refuses every later write to its conversation. */
   tombstones(workspaceId: string): string[] {
     return this.db.all(
       'SELECT channel_id FROM web_chat_tombstones WHERE workspace_id = ? ORDER BY retired_at, channel_id',
@@ -120,13 +131,9 @@ export class WebChatStoreLogic {
     return this.db.transaction(() => {
       const conversation = this.live(input.workspaceId, input.channelId);
       if (!conversation) return WEB_CHAT_REFUSED;
-      const earlier = this.db.get(
-        `SELECT * FROM web_chat_messages WHERE ${HERE} AND author = ? AND client_message_id = ?`,
-        ...here(conversation),
-        conversation.slackUserId,
-        input.clientMessageId,
-      );
-      if (earlier) return { ok: true, conversation, message: messageOf(earlier), duplicate: true };
+      if (!CLIENT_MESSAGE_ID.test(input.clientMessageId)) return fail('invalid_arguments');
+      const earlier = this.sent(conversation, input.clientMessageId);
+      if (earlier) return { ok: true, conversation, message: earlier, duplicate: true };
       return this.insert(conversation, {
         author: conversation.slackUserId,
         thread_ts: conversation.rootTs ?? null,
@@ -138,19 +145,24 @@ export class WebChatStoreLogic {
 
   /**
    * Admits work into the conversation in one transaction: the generation is
-   * checked live, and for a person's send the authority its access was
-   * decided from is checked unchanged, its `ts` is checked to follow every
-   * message, and its message is stored with the turn `admit` queues. A send
-   * that is refused, or whose turn was claimed already, stores nothing.
+   * checked live and the turn its person's, the authority the chat rule was
+   * decided from is checked unchanged, and for a person's send its `ts` is
+   * checked to follow every message and its message is stored with the turn
+   * `admit` queues. A send that is refused, or whose turn was claimed
+   * already, stores nothing. A send admitted again with the `ts` and text its
+   * message was stored under (a typed stop whose run had ended) queues its
+   * turn and stores nothing more.
    */
   admitTurn<Admission extends WebAdmittedTurn, Result extends { claimed: boolean }>(
     request: WebTurnAdmissionRequest<Admission>,
     admit: (admission: Admission) => Result,
   ): WebTurnAdmissionResponse<Result> {
+    if (!this.supported) return refuse('unsupported');
     return this.db.transaction((): WebTurnAdmissionResponse<Result> => {
       if (request.kind === 'prepare') {
         const conversation = this.live(request.workspaceId, request.channelId);
         if (!conversation) return refuse('conversation_replaced');
+        if (!CLIENT_MESSAGE_ID.test(request.clientMessageId)) return refuse('invalid_message');
         const earlier = this.sent(conversation, request.clientMessageId);
         if (earlier && earlier.text !== request.text) return refuse('duplicate_message');
         return { ok: true, kind: 'prepared', conversation, ts: earlier?.ts ?? this.mintTs(conversation), ...optional('earlier', earlier) };
@@ -158,11 +170,16 @@ export class WebChatStoreLogic {
       const turn = request.admission.turnJob?.turn;
       const conversation = turn && this.live(turn.workspaceId, turn.channelId);
       if (!conversation || turn.userId !== conversation.slackUserId) return refuse('conversation_replaced');
+      if (!request.authority || !sameAuthority(request.authority, this.authority(conversation))) return refuse('authority_changed');
       const { send } = request;
       if (!send) return { ok: true, kind: 'admitted', conversation, result: admit(request.admission) };
-      if (!sameAuthority(send.authority, this.authority(conversation))) return refuse('authority_changed');
+      if (!CLIENT_MESSAGE_ID.test(send.clientMessageId)) return refuse('invalid_message');
       const earlier = this.sent(conversation, send.clientMessageId);
-      if (earlier) return refuse(earlier.text === send.text ? 'ts_conflict' : 'duplicate_message');
+      if (earlier) {
+        if (earlier.text !== send.text) return refuse('duplicate_message');
+        if (earlier.ts !== turn.messageTs) return refuse('ts_conflict');
+        return { ok: true, kind: 'admitted', conversation, result: admit(request.admission), stored: true };
+      }
       const last = this.db.get(`SELECT MAX(ts) AS ts FROM web_chat_messages WHERE ${HERE}`, ...here(conversation))?.ts;
       if (!SLACK_TS.test(turn.messageTs) || (typeof last === 'string' && microsOf(turn.messageTs) <= microsOf(last))) {
         return refuse('ts_conflict');
@@ -176,7 +193,9 @@ export class WebChatStoreLogic {
         text: send.text,
         client_message_id: send.clientMessageId,
       }, turn.messageTs);
-      return { ok: true, kind: 'admitted', conversation: (stored as { conversation: WebChatConversation }).conversation, result };
+      return {
+        ok: true, kind: 'admitted', conversation: (stored as { conversation: WebChatConversation }).conversation, result, stored: true,
+      };
     });
   }
 
@@ -335,6 +354,7 @@ export class WebChatStoreLogic {
   }
 
   private start(person: WebChatPerson, id: string, generation: number): WebChatConversation {
+    if (!this.supported) throw new Error('This build starts no web conversation.');
     const at = this.now();
     const channelId = mintWebConversationId();
     this.db.run(
@@ -353,18 +373,6 @@ export class WebChatStoreLogic {
       channelId,
     );
     return row && conversationOf(row);
-  }
-
-  private retireLive(workspaceId: string, channelId: string): WebChatConversation | undefined {
-    const conversation = this.live(workspaceId, channelId);
-    if (!conversation) return undefined;
-    const at = this.now();
-    this.db.run(`UPDATE web_chat_conversations SET retired_at = ?, updated_at = ? WHERE ${HERE}`, at, at, workspaceId, channelId);
-    this.db.run(
-      'INSERT INTO web_chat_tombstones (workspace_id, channel_id, retired_at) VALUES (?, ?, ?)',
-      workspaceId, channelId, at,
-    );
-    return conversation;
   }
 
   /** Counts one write: the conversation's next revision, with `patch` applied to its row. */
@@ -539,6 +547,8 @@ export interface WebAdmittedTurn {
 }
 
 const SLACK_TS = /^\d{10}\.\d{6}$/;
+/** A person's client message id: the browser's Idempotency-Key, which also names the event claim. */
+const CLIENT_MESSAGE_ID = /^[A-Za-z0-9._-]{1,128}$/;
 
 function refuse(error: Extract<WebTurnAdmissionResponse<never>, { ok: false }>['error']) {
   return { ok: false as const, error };

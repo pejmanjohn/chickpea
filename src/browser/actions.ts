@@ -209,13 +209,15 @@ export async function resolveBrowserActionReply(input: {
   scope: BrowserActionScope;
   messageTs: string;
   now?: number;
+  /** Say what the reply would answer, and write nothing. */
+  peek?: boolean;
 }): Promise<{ kind: 'approved' | 'stopped'; id: string } | { kind: 'none'; reason: BrowserActionReplyMiss }> {
   const { word } = input;
   const id = await input.settings.getSetting(threadKey(input.scope));
   if (!id || !ID_PATTERN.test(id)) return { kind: 'none', reason: 'no_pending' };
   const now = input.now ?? Date.now();
   let reason: BrowserActionReplyMiss = 'no_pending';
-  const outcome = await updateRecord(input.settings, id, (record) => {
+  const answered = (record: BrowserActionRecord): BrowserActionRecord | undefined => {
     if (record.status !== 'pending') {
       reason = 'not_pending';
       return undefined;
@@ -231,7 +233,14 @@ export async function resolveBrowserActionReply(input: {
     return word === 'approve'
       ? { ...record, status: 'approved', approvedMessageTs: input.messageTs, updatedAt: now }
       : { ...record, status: 'consumed', updatedAt: now };
-  });
+  };
+  let outcome: BrowserActionRecord | undefined;
+  if (input.peek) {
+    const record = await getBrowserAction(input.settings, id);
+    outcome = record && answered(record);
+  } else {
+    outcome = await updateRecord(input.settings, id, answered);
+  }
   if (!outcome || outcome.status === 'expired') return { kind: 'none', reason };
   return { kind: word === 'approve' ? 'approved' : 'stopped', id };
 }

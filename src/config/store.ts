@@ -1,5 +1,6 @@
 import { IdentityStoreLogic } from '../identity/store.ts';
-import { retireWebConversationsOf } from '../web-chat/retire.ts';
+import { isWebConversationId } from '../slack/web-conversation-id.ts';
+import { retireWebConversationsOf, webConversationIsRetired } from '../web-chat/retire.ts';
 import { isRecord } from '../security/content-validation.ts';
 import { SettingsStoreLogic } from './settings-store.ts';
 import type { GatewayWorkspaceBinding } from '../slack/gateway/protocol.ts';
@@ -1904,6 +1905,7 @@ export class ConfigStoreLogic {
 
   putSlackPublicContext(input: SlackPublicContextEntryInput): SlackPublicContextEntry {
     const row = validatedSlackPublicContextRow(input);
+    if (this.retiredWebConversation(input)) throw new Error('channel_not_found');
     if (input.agentId) this.getAgent(input.agentId);
     const now = Date.now();
     // Only a write that names an Agent replaces an Agent's row. Slack sends an
@@ -1972,7 +1974,7 @@ export class ConfigStoreLogic {
       let added = 0;
       const roots = new Set<string>();
       for (const input of inputs) {
-        if (input.role === 'agent') continue;
+        if (input.role === 'agent' || this.retiredWebConversation(input)) continue;
         let row;
         try { row = validatedSlackPublicContextRow(input); } catch { continue; }
         added += this.db.run(
@@ -1993,6 +1995,11 @@ export class ConfigStoreLogic {
       }
       return added;
     });
+  }
+
+  /** A retired web conversation's thread record takes no late write: what it held is kept as a DM thread's is. */
+  private retiredWebConversation(input: Pick<SlackPublicContextEntryInput, 'workspaceId' | 'channelId'>): boolean {
+    return isWebConversationId(input.channelId) && webConversationIsRetired(this.db, input.workspaceId, input.channelId);
   }
 
   /** Keep the newest rows of one thread within the bound; the root row always stays. */
@@ -2866,7 +2873,7 @@ export class ConfigStoreLogic {
       this.deleteRevokedAgentConnectionBindings(agentId);
       this.deleteAgentThreadRoutes(agentId);
       this.deleteAgentSchedules(agentId);
-      // A deleted Agent's web conversations end with it; their purge follows once their turns settle.
+      // A deleted Agent's web conversations end with it, deleted in this transaction.
       retireWebConversationsOf(this.db, { agentId }, Date.now());
       const deleted = this.db.run(
         'DELETE FROM config_agents WHERE id = ? AND revision = ? AND credential_incarnation = ?',
@@ -2913,7 +2920,7 @@ export class ConfigStoreLogic {
       this.deleteRevokedAgentConnectionBindings(agentId);
       this.deleteAgentThreadRoutes(agentId);
       this.deleteAgentSchedules(agentId);
-      // A deleted Agent's web conversations end with it; their purge follows once their turns settle.
+      // A deleted Agent's web conversations end with it, deleted in this transaction.
       retireWebConversationsOf(this.db, { agentId }, Date.now());
       const deleted = this.db.run(
         'DELETE FROM config_agents WHERE id = ? AND revision = ? AND credential_incarnation = ?',

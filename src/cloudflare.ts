@@ -55,7 +55,7 @@ import {
   verifySlackInstallationTurnAccess,
   type SlackInstallationExecutionResolver,
 } from './slack/installation-execution.ts';
-import { withWebConversationBinding } from './slack/web-conversation-binding.ts';
+import { webRepairAuthorizer, withWebConversationBinding } from './slack/web-conversation-binding.ts';
 import { SANDBOX_PACKAGE_REGISTRY_HOSTS } from './config/sandbox-settings.ts';
 import type {
   CredentialSettingsPatch,
@@ -304,8 +304,6 @@ import {
   isWebTurnRefusal,
   logWebTurnNotRunnable,
   runnerBeginView,
-  WEB_TURN_NEEDS_LEVEL,
-  WEB_TURN_SETTLEMENT_DEADLINE_MS,
   webTurnSupport,
 } from './slack/web-conversation-support.ts';
 import type { TurnFoldRequest, TurnSteeringDecision } from './slack/turn-job-types.ts';
@@ -2345,12 +2343,10 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     const loader = this.call((stores) => stores.webChat);
     if (!loader.ok) return loader;
     const webChat = await loader.value();
-    const result = this.call((stores): SlackWebTurnAdmissionResponse => {
-      if (BUILD_WEB_CONVERSATION_LEVEL < WEB_TURN_NEEDS_LEVEL) return { ok: false, error: 'unsupported' };
-      return webChat.admitTurn(request, (admission) => stores.slack.admitCanonicalInTransaction(
+    const result = this.call((stores): SlackWebTurnAdmissionResponse =>
+      webChat.admitTurn(request, (admission) => stores.slack.admitCanonicalInTransaction(
         admission, stores.work, stores.turnJobs, stores.presentations, stores.uiSurfaces,
-      ));
-    });
+      )));
     if (request.kind === 'admit' && result.ok && result.value.ok && result.value.kind === 'admitted') {
       const admitted = result.value.result;
       if (admitted.claimed && 'steered' in admitted) await this.offerCreatedStop(admitted.steered);
@@ -2363,7 +2359,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     const loader = this.call((stores) => stores.webChat);
     if (!loader.ok) return loader;
     const webChat = await loader.value();
-    return this.call((stores) => webChat.retirement(request, stores.turnJobs));
+    return this.call(() => webChat.retirement(request));
   }
 
   async runtimeDrainStatus(): Promise<StateRpcResult<RuntimeDrainStatus>> {
@@ -2388,7 +2384,6 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     const result = this.call((stores) => {
       stores.work.purgeContent(at, 100);
       stores.presentations.maintain(100);
-      stores.turnJobs.endUnsettledWebTurns(at - WEB_TURN_SETTLEMENT_DEADLINE_MS);
       return stores.turnJobs.hasPending('legacy') || stores.turnJobs.hasPending('ledger');
     });
     if (!result.ok) return result;
@@ -3996,6 +3991,7 @@ async function drainTerminalPresentationRepairs(
     state: localSlackPresentationState(stores, env),
     resolveClient: async (workspaceId, turnJobId, _owner, channelId) =>
       (await resolveInstallation(workspaceId, stores.turnJobs.ownBotRun(turnJobId), channelId)).client,
+    authorizeWebTurn: webRepairAuthorizer(resolveInstallation),
     onFailure: (_presentation, error) => {
       console.warn('[chickpea] Slack presentation repair failed:', sanitizeError(error));
     },
@@ -4553,10 +4549,6 @@ async function runWorkMaintenance(
     const platformEnv = rawEnv as PlatformEnv;
     try { await purgeExpiredImageOutputs(getSettingsStore(platformEnv), scheduledTime); }
     catch { console.warn('[chickpea] Image cache maintenance did not complete'); }
-    try {
-      const { purgeRetiredWebConversations, webTranscriptEraser } = await import('./web-chat/retirement.ts');
-      await purgeRetiredWebConversations({ state: getSlackStateStore(platformEnv), erase: webTranscriptEraser(platformEnv) });
-    } catch { console.warn('[chickpea] Retired web conversations were not purged'); }
     if (isContainerLeaseSweepMinute(scheduledTime)) {
       try { await maintainWorkspaceContainerLeases(platformEnv, scheduledTime); }
       catch { console.warn('[chickpea] Coding workspace container lease cleanup did not complete'); }

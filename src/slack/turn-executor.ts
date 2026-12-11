@@ -77,6 +77,7 @@ import {
   type PendingTurnJob,
   type TurnJobStoreLogic,
 } from './turn-jobs.ts';
+import { isWebConversationId } from './web-conversation-id.ts';
 import {
   isWebTurnRefusal,
   logWebTurnNotRunnable,
@@ -278,8 +279,9 @@ export async function executeTurnJob(
     job.turn.interactionIntent = job.progress.interactionIntent;
   }
   // The judgment's Clef calls go now, beside the installation's resolution
-  // and the fold claim, instead of after them.
-  const earlyJudgment = stoppedBeforeDispatch
+  // and the fold claim, instead of after them. A web turn's text is
+  // classified only once its authorization below has passed, by its judgment.
+  const earlyJudgment = stoppedBeforeDispatch || isWebConversationId(job.turn.channelId)
     ? undefined
     : ports.startJudgment?.(job.turn, job.assignment, ports.env);
   let installationContext: SlackInstallationExecutionContext;

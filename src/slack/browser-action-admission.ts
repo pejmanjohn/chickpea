@@ -27,13 +27,18 @@ export async function admitSlackBrowserActionReply(input: {
   /** The routed Agent's handle and the base app, stripped like a stop phrase's (R2). */
   address?: SlackCommandAddress;
   now?: number;
-}): Promise<{ kind: 'approved' | 'stopped'; id: string } | undefined> {
+  /**
+   * Read the pending action and change nothing: the answer then carries
+   * `commit`, which answers the action once the reply's turn is admitted.
+   */
+  peek?: boolean;
+}): Promise<{ kind: 'approved' | 'stopped'; id: string; commit?: () => Promise<void> } | undefined> {
   const word = slackBrowserActionReply(
     stripResolvedSlackCommandAddress(input.turn.text, input.address),
   );
   if (!word) return undefined;
   const { turn } = input;
-  const answer = await resolveBrowserActionReply({
+  const reply = {
     settings: input.settings,
     word,
     scope: {
@@ -47,7 +52,8 @@ export async function admitSlackBrowserActionReply(input: {
     },
     messageTs: turn.messageTs,
     ...(input.now === undefined ? {} : { now: input.now }),
-  }).catch(() => undefined);
+  };
+  const answer = await resolveBrowserActionReply({ ...reply, ...(input.peek ? { peek: true } : {}) }).catch(() => undefined);
   console.info('[chickpea] browser_action.reply', {
     word,
     outcome: answer?.kind ?? 'error',
@@ -56,5 +62,13 @@ export async function admitSlackBrowserActionReply(input: {
   if (!answer || answer.kind === 'none') return undefined;
   if (answer.kind === 'approved') turn.approvedBrowserActionId = answer.id;
   turn.interactionIntent = { disposition: 'reply', reason: 'substantive_request' };
-  return answer;
+  if (!input.peek) return answer;
+  return {
+    ...answer,
+    commit: async () => {
+      await resolveBrowserActionReply(reply).catch(() => {
+        console.warn('[chickpea] browser_action.reply was not recorded with its admitted message');
+      });
+    },
+  };
 }

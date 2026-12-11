@@ -67,7 +67,7 @@ import {
   type SlackInstallationContextResolver,
   type SlackInstallationExecutionResolver,
 } from './installation-execution.ts';
-import { withWebConversationBinding } from './web-conversation-binding.ts';
+import { webRepairAuthorizer, withWebConversationBinding } from './web-conversation-binding.ts';
 import { withAgentAppExecution } from './agent-apps/index.ts';
 import { recordSlackInstallationUnavailable } from './installation-observability.ts';
 import {
@@ -938,6 +938,7 @@ async function drainNodeWakePassOnce(options: NodeTurnRelayDrainOptions): Promis
     env,
     shouldResolveIdentity ? runClient : undefined,
     options.webConversationLevel,
+    shouldResolveIdentity ? webRepairAuthorizer(installationFor) : undefined,
   );
   await state.maintainRunPresentations?.(100);
   if (!options.state) {
@@ -1016,6 +1017,7 @@ async function drainPresentationRepairs(
   env: PlatformEnv | undefined,
   runClient?: (workspaceId: string, turnJobId: string, channelId: string) => Promise<WebClient>,
   webConversationLevel?: number,
+  authorizeWebTurn?: ReturnType<typeof webRepairAuthorizer>,
 ): Promise<void> {
   const presentationState = slackPresentationStatePort(state, env);
   if (!state.listRunPresentationsForRepair || !presentationState) return;
@@ -1025,6 +1027,7 @@ async function drainPresentationRepairs(
     presentations,
     state: presentationState,
     webConversationLevel,
+    authorizeWebTurn,
     resolveClient: async (workspaceId, turnJobId, _owner, channelId) => {
       if (client) return client;
       if (runClient) return runClient(workspaceId, turnJobId, channelId);

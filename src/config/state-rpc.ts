@@ -788,7 +788,7 @@ export interface TagStateRpc {
   webChatExecute(request: WebChatRequest): Promise<StateRpcResult<WebChatResponse>>;
   /** Admits work into a web conversation (WebChatStoreLogic.admitTurn). A store from before it admits none. */
   webChatAdmit(request: SlackWebTurnAdmissionRequest): Promise<StateRpcResult<SlackWebTurnAdmissionResponse>>;
-  /** New chat, and the purge of retired web conversations (WebChatStoreLogic.retirement). */
+  /** New chat (WebChatStoreLogic.retirement). */
   webChatRetire(request: WebRetirementRequest): Promise<StateRpcResult<WebRetirementResponse>>;
   runtimeDrainStatus(): Promise<StateRpcResult<RuntimeDrainStatus>>;
   maintainWork(at: number): Promise<StateRpcResult<null>>;

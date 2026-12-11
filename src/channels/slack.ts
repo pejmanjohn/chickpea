@@ -3327,7 +3327,8 @@ async function processSlackEvent(
     threadRoutes.set(key, route);
     return route;
   };
-  if (!ask && installation.runtimeContract === 'chickpea-v1' && payload.event.type === 'message') {
+  // Nothing was posted in a web conversation: a person's message enters the thread record only with its accepted admission.
+  if (!ask && installation.runtimeContract === 'chickpea-v1' && payload.event.type === 'message' && !isWebConversationId(payload.event.channel)) {
     await recordAgentThreadMessage(stores.config, payload.team_id, payload.event, {
       ...(installation.botUserId ? { botUserId: installation.botUserId } : {}),
       siblingBotUserIds: tenantBots,
@@ -3367,12 +3368,13 @@ async function processSlackEvent(
         ...(siblingBotUserIds.length ? { siblingBotUserIds } : {}),
       });
   if (normalization.status !== 'runnable') return;
-  // The conversation's own Agent, read from its store: the one Agent a turn there may reach.
-  const webAgentId = await webConversationAgentId(stores, platformEnv, normalization.turn);
-  const admission = web ?? (webAgentId === undefined ? undefined : {});
+  // The conversation's own Agent and person, read from its store: the one Agent a turn there may reach.
+  const conversation = await liveWebConversation(stores, platformEnv, normalization.turn);
+  const admission = web ?? (conversation ? {} : undefined);
+  if (admission && conversation) admission.conversation = conversation;
   const outcome = await admitSlackTurn({
     turn: normalization.turn,
-    ...(webAgentId === undefined ? {} : { webAgentId }),
+    ...(conversation ? { webAgentId: conversation.agentId } : {}),
     ...(admission ? { web: admission } : {}),
     eventId: payload.event_id,
     files: slackEventFiles(payload.event),
@@ -3395,20 +3397,22 @@ async function processSlackEvent(
 }
 
 /**
- * The Agent of the web conversation a turn's channel id names, while its
- * generation is live and the turn is its person's. Undefined anywhere else,
- * and for a store that cannot say, so nothing is admitted there.
+ * The web conversation a turn's channel id names, while its generation is
+ * live and the turn is its person's. Undefined anywhere else, and for a
+ * store that cannot say, so nothing is admitted there.
  */
-async function webConversationAgentId(
+async function liveWebConversation(
   stores: AppStores,
   platformEnv: PlatformEnv | undefined,
   turn: NormalizedSlackTurn,
-): Promise<string | undefined> {
+): Promise<SlackWebAdmission['conversation']> {
   if (!isWebConversationId(turn.channelId)) return undefined;
   const described = await (stores.webChat ?? getWebChatStore(platformEnv))
     .execute({ op: 'describe', workspaceId: turn.workspaceId, channelId: turn.channelId })
     .catch(() => undefined);
-  return described?.ok && described.conversation.slackUserId === turn.userId ? described.conversation.agentId : undefined;
+  if (!described?.ok || described.conversation.slackUserId !== turn.userId) return undefined;
+  const { agentId, membershipId } = described.conversation;
+  return { agentId, membershipId };
 }
 
 /**

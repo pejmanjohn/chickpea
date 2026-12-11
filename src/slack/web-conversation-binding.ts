@@ -2,8 +2,9 @@ import type { WebClient } from '@slack/web-api';
 
 import type { WebChatAccessInput } from '../web-chat/access.ts';
 import type { WebChatStore } from '../web-chat/types.ts';
-import type { NormalizedSlackTurn } from './types.ts';
-import type { SlackInstallationContextResolver, SlackInstallationExecutionResolver } from './installation-execution.ts';
+import type {
+  SlackInstallationContextResolver, SlackInstallationExecutionResolver, WebTurnIdentity,
+} from './installation-execution.ts';
 import type { SlackTransport } from './transport/types.ts';
 import { isWebConversationId } from './web-conversation-id.ts';
 
@@ -43,7 +44,7 @@ export async function bindWebConversation<T extends { client: WebClient; botUser
     ...(authority
       ? {
           // Asked of the installation's own client: the web conversation's answers for no real Channel.
-          authorizeWebTurn: async (turn: NormalizedSlackTurn) => {
+          authorizeWebTurn: async (turn: WebTurnIdentity) => {
             const [{ authorizeWebTurn }, { createDirectSlackTransportFromWebClient }] = await Promise.all([
               import('../web-chat/turn-fence.ts'),
               import('./transport/direct.ts'),
@@ -64,6 +65,18 @@ export async function bindWebConversation<T extends { client: WebClient; botUser
 
 /** The stores the chat rule is read from before a web turn is dispatched, repaired or reattached. */
 export type WebTurnAuthority = Pick<WebChatAccessInput, 'identity' | 'config'>;
+
+/**
+ * The chat rule for the person a web run answered, asked before that run's
+ * presentation is repaired. `resolve` is an executor's bound resolver; one
+ * that cannot ask refuses.
+ */
+export function webRepairAuthorizer(resolve: SlackInstallationExecutionResolver) {
+  return async (root: { workspaceId: string; channelId: string; requesterUserId: string }) =>
+    await (await resolve(root.workspaceId, undefined, root.channelId)).authorizeWebTurn?.({
+      workspaceId: root.workspaceId, channelId: root.channelId, userId: root.requesterUserId,
+    }) ?? 'denied' as const;
+}
 
 /** A resolver that binds each execution to the conversation its caller names. */
 export function withWebConversationBinding(

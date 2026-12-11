@@ -53,11 +53,15 @@ export interface SlackInstallationExecutionContext {
   agentApps?: boolean;
   /**
    * On a context an executor resolved for a web conversation: whether a turn
-   * there may still run (authorizeWebTurn). A web turn's admission is not
-   * trusted across New chat or a member's removal.
+   * there may still run, by the whole chat rule (authorizeWebTurn). A web
+   * turn's admission is not trusted across New chat, a member's removal, or
+   * any change to what the rule reads.
    */
-  authorizeWebTurn?: (turn: NormalizedSlackTurn) => Promise<'allowed' | 'denied' | 'unavailable'>;
+  authorizeWebTurn?: (turn: WebTurnIdentity) => Promise<'allowed' | 'denied' | 'unavailable'>;
 }
+
+/** Whose turn a web turn is: what its authorization reads of it. */
+export type WebTurnIdentity = Pick<NormalizedSlackTurn, 'workspaceId' | 'channelId' | 'userId' | 'actorMembershipId'>;
 
 /** The Agent a run answers as, and the speaker its admission stored (absent on older rows). */
 export interface SlackRunSpeaker {

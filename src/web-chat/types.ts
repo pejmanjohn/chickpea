@@ -128,10 +128,10 @@ export interface WebChatStore {
 }
 
 /**
- * The local authority a person's DM access was decided from: their
- * membership's status and role, and the Agent's configuration revision with
- * its Channel grants. A send is admitted only while the store still reads the
- * same.
+ * The local authority the chat rule was decided from: the membership's status
+ * and role, whether its access is active, the Slack user linked to it, and
+ * the Agent's configuration revision with its Channel grants. Work is
+ * admitted, and a turn dispatched, only while the store still reads the same.
  */
 export interface WebChatAuthority {
   membershipId: string;
@@ -144,18 +144,18 @@ export interface WebChatAuthority {
 export interface WebChatSend {
   clientMessageId: string;
   text: string;
-  authority: WebChatAuthority;
 }
 
 /**
  * `conversation_replaced`: the generation is not live. `authority_changed`:
  * the membership or the Agent changed since access was decided.
  * `duplicate_message`: the client message id was sent before with other text.
+ * `invalid_message`: the client message id is not one the store keeps.
  * `ts_conflict`: the conversation gained a message since the turn was built,
  * so the caller builds it again. `unsupported`: the store admits no web turn.
  */
 export type WebTurnRefusal =
-  | 'conversation_replaced' | 'authority_changed' | 'duplicate_message' | 'ts_conflict' | 'unsupported';
+  | 'conversation_replaced' | 'authority_changed' | 'duplicate_message' | 'invalid_message' | 'ts_conflict' | 'unsupported';
 
 /**
  * The two writes that admit work into a web conversation, which only web
@@ -163,39 +163,34 @@ export type WebTurnRefusal =
  * nothing. `Admission` is the canonical admission the Slack DM path builds.
  */
 export type WebTurnAdmissionRequest<Admission> =
-  /** Before a send's turn is built: the `ts` it will carry, or the message an earlier send of the same id stored. */
+  /** Before a send's turn is built: the `ts` it will carry, or the message an earlier send of the same id stored. It writes nothing. */
   | { kind: 'prepare'; workspaceId: string; channelId: string; clientMessageId: string; text: string }
-  /** Admits one turn. `send` is absent for a press, a modal submit, a setup wake and a follow-up. */
-  | { kind: 'admit'; admission: Admission; send?: WebChatSend };
+  /**
+   * Admits one turn while the store reads `authority` unchanged. `send` is
+   * absent for a press, a modal submit, a setup wake and a follow-up.
+   */
+  | { kind: 'admit'; admission: Admission; authority: WebChatAuthority; send?: WebChatSend };
 
 export type WebTurnAdmissionResponse<Result> =
   | { ok: false; error: WebTurnRefusal }
   | { ok: true; kind: 'prepared'; conversation: WebChatConversation; ts: string; earlier?: WebChatMessage }
-  | { ok: true; kind: 'admitted'; conversation: WebChatConversation; result: Result };
-
-/** One retired generation still to purge, and the Flue instances that hold its transcript. */
-export interface RetiredWebConversation {
-  workspaceId: string;
-  channelId: string;
-  /** `pending` while a turn of it may still run or a receipt is being posted. */
-  state: 'pending' | 'ready';
-  transcripts: Array<{ continuityKey: string; instanceId: string }>;
-}
+  /** `stored`: the send's message is in the conversation, by this admission or an earlier one of the same message. */
+  | { ok: true; kind: 'admitted'; conversation: WebChatConversation; result: Result; stored?: true };
 
 /**
- * New chat, and the purge of retired generations. `restart` retires the
- * generation and starts the next in one transaction. `purge` deletes a
- * retired generation's rows once its work has settled and the transcripts
- * `erased` names (by continuity key) are gone.
+ * New chat: retires the generation, deletes its conversation and starts the
+ * next, in one transaction. No conversation is answered when the generation
+ * named is not live, or its person may not have one.
  */
-export type WebRetirementRequest =
-  | { op: 'restart'; workspaceId: string; channelId: string }
-  | { op: 'scan' }
-  | { op: 'purge'; workspaceId: string; channelId: string; erased: string[] };
+export type WebRetirementRequest = {
+  op: 'restart';
+  workspaceId: string;
+  channelId: string;
+  /** The Slack user the person is linked to now: the next generation is theirs. */
+  slackUserId: string;
+};
 
 export type WebRetirementResponse =
   | { op: 'restart'; conversation?: WebChatConversation }
-  | { op: 'scan'; retired: RetiredWebConversation[] }
-  | { op: 'purge'; outcome: 'purged' | 'pending' }
   /** From a store that keeps no web conversations, or from before this request. */
   | { op: 'unsupported' };

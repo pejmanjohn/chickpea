@@ -11,11 +11,8 @@ import { isWebConversationId, WEB_CONVERSATION_ID_GLOB } from './web-conversatio
  * - 1: runs a web turn to its end: the web conversation store, the
  *   authorization rerun before dispatch, and web delivery.
  *
- * Raise it in the change that completes what the new level names. Level 1
- * still waits for the transcript erase on Node and on a standalone
- * Cloudflare installation: the store methods, the authorization rerun and
- * the purge are in this build, but a build at level 1 may hold conversation
- * text, and a retired conversation is purged only after its transcript.
+ * Raise it in the change that completes what the new level names: its own
+ * change, after the routes, with the end-to-end tests and the docs.
  */
 export const BUILD_WEB_CONVERSATION_LEVEL: number = 0;
 
@@ -33,15 +30,6 @@ export const WEB_CONVERSATION_SUPPORT_RETRY_MS = 5_000;
 export const WEB_CONVERSATION_SUPPORT_WAIT_MS = 15 * 60_000;
 
 export const WEB_CONVERSATION_UNSUPPORTED_REASON = 'web_conversation_unsupported';
-
-/**
- * How long a dispatched web turn may go without its Flue run settling before
- * it is ended as not runnable. No turn runs for a day. Once its conversation
- * is retired nothing it writes is kept, so it is ended as soon as a turn's
- * own time is over.
- */
-export const WEB_TURN_SETTLEMENT_DEADLINE_MS = 24 * 60 * 60_000;
-export const RETIRED_WEB_TURN_SETTLEMENT_DEADLINE_MS = 15 * 60_000;
 
 /**
  * Why a web turn's preflight failed: its conversation was replaced, or its

@@ -47,7 +47,7 @@ import {
   verifySlackInstallationTurnAccess,
 } from './installation-execution.ts';
 import { closedInteractionCleanup, isWebTurnRefusal } from './web-conversation-support.ts';
-import { withWebConversationBinding } from './web-conversation-binding.ts';
+import { webRepairAuthorizer, withWebConversationBinding } from './web-conversation-binding.ts';
 import { resolveSlackPublicUrl } from './credentials.ts';
 import { abortSlackThreadAgent } from './flue-dispatch.ts';
 import { parseMidRunReplyRequest, type MidRunReplyOutcome, type MidRunReplyRequest } from './midrun-reply.ts';
@@ -642,6 +642,7 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
         resolveClient: async (workspaceId, turnJobId, owner, channelId) => (await resolveInstallation(
           workspaceId, owner.kind === 'agent_app' ? await rows.ownBotRun(turnJobId) : undefined, channelId,
         )).client,
+        authorizeWebTurn: webRepairAuthorizer(resolveInstallation),
         onFailure: (_presentation, error) => {
           console.warn('[chickpea] Slack presentation repair failed:', sanitizeError(error));
         },
