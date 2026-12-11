@@ -29,7 +29,7 @@ import {
 } from '../src/management/agent-pending-setup.ts';
 import { agentRoutineDeletion, SqliteRoutineStore } from '../src/routines/store.ts';
 import {
-  ADMIN, AGENT, BYSTANDER, CHANNEL, CREATOR, WORKSPACE, digestOf, recipeAgent, recipeKit, waitingSetup, type RecipeKit,
+  ADMIN, AGENT, BYSTANDER, CHANNEL, CREATOR, digestOf, recipeAgent, recipeKit, waitingSetup, type RecipeKit,
 } from './helpers/agent-recipe-setup.ts';
 import { testAdminAuthority, testAdminHeaders } from './helpers/admin-auth.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
@@ -37,8 +37,9 @@ import { createSlackOwner } from './helpers/slack-owner.ts';
 const creator = { membershipId: CREATOR };
 const ORIGIN = 'https://chickpea.example.com';
 
+/** Every routine of the workspace as `name:state`, with the ones a start staged, which have no name yet. */
 function live(kit: RecipeKit): string[] {
-  return kit.routineLogic.listRoutines(WORKSPACE)
+  return kit.allRoutines()
     .filter((routine) => routine.deletedAt === null)
     .map((routine) => `${routine.name}:${routine.state}`)
     .sort();
@@ -70,7 +71,7 @@ async function unresolvedStart(kit: RecipeKit, stopAfter = 'weekly'): Promise<vo
 test('the creator cancels a start Slack cannot confirm: its waiting routine goes, and every schedule waits again', async () => {
   const kit = await readyKit();
   await unresolvedStart(kit);
-  assert.deepEqual(live(kit), ['Weekly report:pending_authority']);
+  assert.deepEqual(live(kit), [':pending_authority']);
 
   const { pendingSetup } = await cancelAgentPendingSetupStartAsCreator(kit.dependencies, AGENT, creator);
   assert.equal(pendingSetup?.starting, false);
@@ -90,7 +91,7 @@ test('the creator cancels a start Slack cannot confirm: its waiting routine goes
 test('a schedule the start already made live stays live after a cancel', async () => {
   const kit = await readyKit();
   await unresolvedStart(kit, 'changes');
-  assert.deepEqual(live(kit), ['Change watch:pending_authority', 'Weekly report:active']);
+  assert.deepEqual(live(kit), [':pending_authority', 'Weekly report:active']);
   const { pendingSetup } = await cancelAgentPendingSetupStartAsCreator(kit.dependencies, AGENT, creator);
   assert.deepEqual(pendingSetup?.schedules.map(({ key }) => key), ['changes']);
   assert.deepEqual(live(kit), ['Weekly report:active']);
@@ -104,7 +105,7 @@ test('nobody but the creator cancels a start, through the route or the service',
       () => cancelAgentPendingSetupStartAsCreator(kit.dependencies, AGENT, { membershipId }),
       (error: unknown) => error instanceof AgentPendingSetupError && error.code === 'forbidden',
     );
-    assert.deepEqual(live(kit), ['Weekly report:pending_authority'], membershipId);
+    assert.deepEqual(live(kit), [':pending_authority'], membershipId);
   }
 
   const kit = await readyKit();
@@ -123,7 +124,7 @@ test('nobody but the creator cancels a start, through the route or the service',
   }
   const crossSite = await cancel(signedIn(CREATOR), { origin: 'https://elsewhere.example' });
   assert.equal(crossSite.status, 403);
-  assert.deepEqual(live(kit), ['Weekly report:pending_authority']);
+  assert.deepEqual(live(kit), [':pending_authority']);
 
   const cancelled = await cancel(signedIn(CREATOR));
   assert.equal(cancelled.status, 200);
@@ -171,13 +172,18 @@ test('a schedule the store refuses goes back to waiting, and the start says why'
 test('an unresolved start finished by a later press reports only what still waits', async () => {
   const kit = await readyKit();
   await unresolvedStart(kit);
-  // Its waiting routine was taken away under it: the next press releases it, then starts it again in its own start.
-  kit.routineLogic.db.run('DELETE FROM routine_pending_authority');
+  // Its waiting routine was turned off under it: the next press releases it, then starts it again in its own start.
+  const [staged] = kit.allRoutines();
+  kit.routineLogic.control({
+    routineId: staged!.id, expectedVersion: staged!.version, action: 'disable', actorId: 'user_recipe_bystander',
+    actorClass: 'member', idempotencyKey: 'control:disable:under-start',
+  });
   kit.views.delete(CHANNEL);
   const result = await startAgentPendingSetup(kit.dependencies, AGENT, creator);
   assert.deepEqual([...result.started].sort(), ['changes', 'weekly']);
   assert.equal('released' in result, false);
   assert.equal(result.pendingSetup, null);
+  assert.deepEqual(live(kit), ['Change watch:active', 'Weekly report:active']);
 });
 
 // Through Admin's own router.
