@@ -112,7 +112,7 @@ const signal: SlackManagementSignal = {
 };
 const create = {
   action: 'create' as const, name: 'Morning digest', description: '', taskText: 'Send me the digest.',
-  scheduleKind: 'in' as const, minutes: 5, timezone: 'America/Los_Angeles', outputPolicy: 'always_post' as const,
+  scheduleKind: 'in' as const, minutes: 5, timezone: 'America/Los_Angeles', outputPolicy: 'post' as const,
   requiredConnectionAccountIds: [],
 };
 
