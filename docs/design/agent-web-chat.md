@@ -459,8 +459,18 @@ keeps rows keyed by a conversation registers a purge for a thread key or
 channel. A test lists every table of the state store and of a thread
 runner's storage. It fails when a table has neither a registered purge nor
 an exemption with its reason. The same test lists every file that writes
-`app_settings` with the key families of the keys it gives, and holds each
-family to the same rule.
+`app_settings` with the key families, by prefix, of the keys it gives. It
+traces the key of each write, a settings store call or SQL, through the
+source to the text the key starts with. The trace follows constants in the
+file or imported, functions that build keys, and keys a helper is given,
+read at each call of the helper. A key belongs to the longest family listed
+for its file that it starts with. The test fails when a file gives a key
+that no listed family covers, when a file lists a family that none of its
+keys falls in, and when a listed family has neither a registered purge nor
+an exemption with its reason. A write whose key cannot be traced fails the
+test unless its site is listed with a reason. The state Durable Object's
+settings RPC methods are listed. The settings proxy calls them through a
+stub, so their keys are traced where the proxy is called.
 
 The panel's line reads: "Only you can see this chat in Admin. It isn't
 posted to Slack." It does not promise that nothing is kept beyond the chat.
