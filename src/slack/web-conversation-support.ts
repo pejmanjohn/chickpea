@@ -11,7 +11,11 @@ import { isWebConversationId, WEB_CONVERSATION_ID_GLOB } from './web-conversatio
  * - 1: runs a web turn to its end: the web conversation store, the
  *   authorization rerun before dispatch, and web delivery.
  *
- * Raise it in the change that completes what the new level names.
+ * Raise it in the change that completes what the new level names. Level 1
+ * still waits for the transcript erase on Node and on a standalone
+ * Cloudflare installation: the store methods, the authorization rerun and
+ * the purge are in this build, but a build at level 1 may hold conversation
+ * text, and a retired conversation is purged only after its transcript.
  */
 export const BUILD_WEB_CONVERSATION_LEVEL: number = 0;
 

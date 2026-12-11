@@ -388,18 +388,23 @@ conversation client serves it.
      records the local authority revisions it read: the membership's status
      and role, and the Agent's configuration revision, which covers its DM
      setting and Channel grants.
-  2. Then, in one store transaction, the server:
+  2. The store names the message's `ts`, or returns the message an earlier
+     send of the same client message id stored. The turn is built on that
+     `ts`, because its job id, thread key and Run carry it.
+  3. Then, in one store transaction, the server:
      1. checks that the generation is live;
      2. checks that those local revisions are unchanged;
-     3. mints the `ts`;
-     4. stores the person's message;
-     5. admits the turn.
+     3. checks that the `ts` still follows every message of the
+        conversation, and refuses the send to be built again when it does
+        not;
+     4. admits the turn;
+     5. stores the person's message under that `ts`.
 
   If a revision changed, the send is refused and nothing is stored. The
-  event claim is `web:<channel id>:<client message id>`, bound to a digest
-  of the message. A retry with the same id and text finds the earlier
-  admission and returns it. A retry with the same id and different text is
-  refused. A job committed before its hand-off failed is picked up by the
+  event claim is `web:<channel id>:<client message id>`. The stored
+  message's text binds the id: a retry with the same id and text finds the
+  earlier admission and returns it, and a retry with the same id and
+  different text is refused. A job committed before its hand-off failed is picked up by the
   existing reconcile, as for a Slack event. The extraction of the
   admission core from `processSlackEvent` is its own commit, with no
   behavior change for Slack.
@@ -436,7 +441,12 @@ removal and Agent deletion retire every generation they touch.
 - **On write.** Late writes from a stopping turn hit the tombstone and get
   `channel_not_found`.
 - **Purge.** It runs only after the retired generation's pending and
-  running work has settled or been cancelled.
+  running work has settled or been cancelled. A retired generation owes
+  nothing that can no longer be written: a delivered turn's cleanup is
+  closed, a settled run's presentation is no longer repaired, and a receipt
+  not yet posted is dropped. A dispatched turn whose run has not settled is
+  ended fifteen minutes after its dispatch once its generation is retired,
+  and after a day otherwise.
 
 - **At apply.** An approval applies inside the turn, after dispatch
   (`src/slack/run-turn.ts:1989-2031`), when the proposal is claimed
@@ -465,7 +475,7 @@ generations. Each copy is handled like this:
 | Sign-in continuations | `connection-oauth-continuation.*` in `app_settings`, with their provider-state pointers and resume index (`src/connections/oauth-continuation.ts:18`) | Records for the channel deleted, with their pointers and index entries. A sign-in still open then connects its account and resumes no turn. |
 | Receipts owed to the chat | `management_receipt_outbox` | Rows for the channel deleted once delivered or failed. |
 | Presentation snapshots | `slack_run_presentations` in the state store and in the thread's runner (`src/slack/run-presentations.ts:2690`, `src/slack/thread-runner.ts:396`) | Rows for the thread key deleted once settled. |
-| Agent transcript | The thread's Flue instance, found through its binding by continuity key | Erased. The practice-run eraser (`src/state/test-run-instance.ts:170`) erases only practice bindings, so step 3 adds an erase for a production binding: the host erase on Cloudflare, and its rows in Flue's database on Node. Step 3 proves both. |
+| Agent transcript | The thread's Flue instance, found through its binding by continuity key | Erased. The practice-run eraser (`src/state/test-run-instance.ts:170`) erases only practice bindings, so step 3 adds an erase for a production binding: the host erase on Cloudflare, and its rows in Flue's database on Node. Step 3 proves both. The host erase runs only on a deployment serving many installations, so a standalone Cloudflare installation needs its own. Until a target has an erase, a conversation with a transcript there is held whole, never purged around it. |
 | Flue binding | `slack_agent_bindings` | Deleted after the transcript erase reads it. |
 | Run bodies | Work ledger | Kept for run retention (30 days by default, `src/work/retention.ts:1`), as for a DM. The docs say so. |
 | Generated images and screenshots | `generated_images:v1:*` in `app_settings` (`src/images/output-store.ts:4`) | Kept until the 24-hour sweep, as for a DM. They are scoped by a one-way hash of the workspace, Agent, channel, and file thread, and a purge is given only the workspace and channel. |
@@ -580,6 +590,11 @@ restarts. The guards above cover those. A state store below the needed
 level never meets a `web` row, so the paths that would matter only inside
 such a store are not part of this design. Rolling a store back after it
 admitted `web` turns is unsupported, like any other rollback.
+
+The two store methods and the fences are in the build before the level is
+raised. The level is raised by the change that completes the transcript
+erase on every target, because a build at level 1 may hold conversation
+text, and the purge deletes a conversation only after its transcript.
 
 ## The read route and the display model
 
