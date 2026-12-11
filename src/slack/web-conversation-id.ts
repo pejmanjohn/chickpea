@@ -1,0 +1,62 @@
+/** `Dweb_` and 16 lowercase base32 characters. Slack ids are uppercase, so none can match. */
+const WEB_CONVERSATION_ID = /Dweb_[a-z2-7]{16}/;
+const MAX_DEPTH = 32;
+/** The top-level Slack arguments Chickpea passes that name a conversation or a person. */
+const CONVERSATION_FIELDS = new Set([
+  'channel', 'channel_id', 'channel_ids', 'channels',
+  'user', 'user_id', 'user_ids', 'users', 'initiator_user_id', 'recipient_user_id',
+]);
+
+/**
+ * `channel_not_found`, as Slack answers, for a web id as a conversation or
+ * person argument. `web_conversation_reference` for one elsewhere, which no
+ * caller reads as a channel problem.
+ */
+export type WebConversationRefusal = 'channel_not_found' | 'web_conversation_reference';
+
+export function isWebConversationId(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 21 && WEB_CONVERSATION_ID.test(value);
+}
+
+/**
+ * Reads every key and value as the gateway encodes them (own enumerable
+ * properties) and as the SDK's `JSON.stringify` does (`toJSON` results, boxed
+ * strings, array indices), but no binary data. Arguments too deep, cyclic, or
+ * unreadable are refused.
+ */
+export function webConversationRefusal(args: unknown): WebConversationRefusal | undefined {
+  try {
+    const fields = isObject(args) ? entriesOf(args) : [];
+    if (fields.some(([key, value]) => CONVERSATION_FIELDS.has(key) && walks(value, 0, true))) return 'channel_not_found';
+    return walks(args, 0, true) ? 'web_conversation_reference' : undefined;
+  } catch {
+    return 'web_conversation_reference';
+  }
+}
+
+/** `JSON.stringify` sends a `toJSON` result as it is. */
+function walks(value: unknown, depth: number, json: boolean): boolean {
+  if (typeof value === 'string' || value instanceof String) return WEB_CONVERSATION_ID.test(String(value));
+  if (!isObject(value)) return false;
+  if (depth >= MAX_DEPTH) return true;
+  const { toJSON } = value as { toJSON?: unknown };
+  if (json && typeof toJSON === 'function' && walks(toJSON.call(value), depth + 1, false)) return true;
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index += 1) if (walks(value[index], depth + 1, true)) return true;
+    return false;
+  }
+  return entriesOf(value).some(([key, child]) => WEB_CONVERSATION_ID.test(key) || walks(child, depth + 1, true));
+}
+
+function entriesOf(value: object): Array<[string, unknown]> {
+  if (Array.isArray(value)) return [];
+  return value instanceof URLSearchParams || value instanceof FormData ? [...value] : Object.entries(value);
+}
+
+function isObject(value: unknown): value is object {
+  return !!value && typeof value === 'object' && !isBinary(value);
+}
+
+function isBinary(value: unknown): boolean {
+  return value instanceof ArrayBuffer || ArrayBuffer.isView(value) || value instanceof Blob;
+}

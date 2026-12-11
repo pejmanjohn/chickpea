@@ -195,6 +195,7 @@ import {
 } from '../slack/private-channel-setup.ts';
 import { replaceSlackActionMessage } from '../slack/action-response-url.ts';
 import type { ChickpeaIntroductionUsable, PrivateChannelSetupIntent } from '../management/types.ts';
+import { slackDeliveryNamesWebConversation } from '../slack/conversation-kind.ts';
 import { parseCreditsAskAction, type CreditsAskAction } from '../slack/credits-ask.ts';
 import {
   addAgentToChannel,
@@ -390,7 +391,7 @@ function channelForInstallation(
   signingSecret: string,
   credentialRevision: string | null,
   key = credentialRevision ?? 'current',
-  handlers: Pick<SlackChannelOptions, 'events' | 'interactions'> = {
+  handlers: Required<Pick<SlackChannelOptions, 'events' | 'interactions'>> = {
     events: handleDirectSlackEvents(credentialRevision),
     interactions: handleDirectSlackInteractions(),
   },
@@ -403,7 +404,8 @@ function channelForInstallation(
     channel: createSlackChannel({
       signingSecret,
       bodyLimit: MAX_SLACK_INGRESS_BYTES,
-      ...handlers,
+      events: refusingWebConversations(handlers.events),
+      interactions: refusingWebConversations(handlers.interactions),
     }),
   };
   verifiedChannels.set(key, entry);
@@ -413,6 +415,20 @@ function channelForInstallation(
     verifiedChannels.delete(oldest);
   }
   return entry.channel;
+}
+
+/**
+ * Slack never names a web conversation as a delivery's channel, and only the
+ * web entry point may admit one: such a delivery reaches no handler.
+ */
+function refusingWebConversations<D extends { payload: unknown }, R>(
+  handler: (delivery: D) => R,
+): (delivery: D) => R | undefined {
+  return (delivery) => {
+    if (!slackDeliveryNamesWebConversation(delivery.payload)) return handler(delivery);
+    console.warn('[chickpea] Slack delivery dropped: its channel is a web conversation');
+    return undefined;
+  };
 }
 
 function installedChannel(): SlackChannel {
