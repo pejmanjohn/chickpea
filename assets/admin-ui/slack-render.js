@@ -873,6 +873,14 @@
     loadPreviews();
   }
 
+  // The page calls this when it shows `node` again after hiding it: each preview not yet loaded is watched again.
+  function watch(node) {
+    each(node.querySelectorAll("[data-sk-preview]"), function (image) {
+      if (!image.getAttribute("src")) watchPreview(image);
+    });
+    loadPreviews();
+  }
+
   function previews(node, kept) {
     each(node.querySelectorAll("[data-sk-preview]"), function (image) {
       var link = image.parentNode;
@@ -926,6 +934,7 @@
     message: message,
     repaint: repaint,
     forget: forget,
+    watch: watch,
     status: status,
     mrkdwn: mrkdwn,
     markdown: markdown,

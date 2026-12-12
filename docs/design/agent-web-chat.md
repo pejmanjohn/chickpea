@@ -406,7 +406,8 @@ match `^F[A-Z0-9_]+$` first.
   - One run makes batches until none is left, up to 40 batches (1,000
     files), and starts no batch after 2 seconds. A store holds at most
     10,000 files, so the largest backlog there can be is gone in ten runs
-    that complete. The guarantee is eligibility after a day and deletion
+    that reach their 40 batches; a Node run that stops at the time limit
+    deletes fewer and leaves the rest to the next. The guarantee is eligibility after a day and deletion
     in the runs that follow, not deletion at a moment: a run is skipped
     when the deployment is stopped, and on Cloudflare when the work purge
     or the presentation maintenance before it in `maintainWork` throws.

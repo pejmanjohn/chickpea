@@ -217,6 +217,8 @@
     view.panel.hidden = !shown;
     if (!shown) {
       // A dialog belongs to the panel, so it leaves with it. An open modal returns with the next read.
+      // No preview loads while the panel is hidden; the ones not yet loaded wait to be shown again.
+      draw.forget(view.list);
       closeDialogs();
       if (chat) root.clearTimeout(chat.timer);
       return;
@@ -233,6 +235,7 @@
     view.expand.setAttribute("aria-pressed", String(expanded));
     paint();
     if (!appeared) return;
+    draw.watch(view.list);
     fitInput();
     read();
   }
