@@ -23635,6 +23635,8 @@
             "admission": "#SlackCanonicalAdmissionInput",
             "authority": "#WebChatAuthority",
             "browserReply?": "#WebBrowserReply",
+            "declinedProposalId?": "string",
+            "judging?": "string",
             "kind": "\"admit\"",
             "send?": "#WebChatSend"
           }
@@ -23642,6 +23644,7 @@
         {
           "object": {
             "authority": "#WebChatAuthority",
+            "judging": "string",
             "kind": "\"store\"",
             "send": "#WebChatSend",
             "turn": "#WebSendTurn"
@@ -23670,8 +23673,17 @@
       "union": [
         {
           "object": {
+            "admitted": "boolean",
+            "conversation": "#WebChatConversation",
+            "kind": "\"stored\"",
+            "ok": "true"
+          }
+        },
+        {
+          "object": {
             "browserAnswered?": "true",
             "conversation": "#WebChatConversation",
+            "declined?": "true",
             "kind": "\"admitted\"",
             "ok": "true",
             "result": "#SlackCanonicalAdmissionResult",
@@ -23680,19 +23692,12 @@
         },
         {
           "object": {
-            "conversation": "#WebChatConversation",
+            "conversation?": "#WebChatConversation",
             "earlier?": "#WebChatMessage",
             "kind": "\"prepared\"",
             "ok": "true",
+            "rootTs?": "string",
             "ts": "string"
-          }
-        },
-        {
-          "object": {
-            "conversation": "#WebChatConversation",
-            "fresh": "boolean",
-            "kind": "\"stored\"",
-            "ok": "true"
           }
         },
         {
@@ -27274,12 +27279,26 @@
       }
     },
     "WebRetirementRequest": {
-      "object": {
-        "channelId": "string",
-        "op": "\"restart\"",
-        "slackUserId": "string",
-        "workspaceId": "string"
-      }
+      "union": [
+        {
+          "object": {
+            "channelId": "string",
+            "cutoffTs": "string",
+            "membershipId": "string",
+            "op": "\"stop\"",
+            "threadKey": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "op": "\"restart\"",
+            "slackUserId": "string",
+            "workspaceId": "string"
+          }
+        }
+      ]
     },
     "WebRetirementResponse": {
       "union": [
@@ -27287,6 +27306,45 @@
           "object": {
             "conversation?": "#WebChatConversation",
             "op": "\"restart\""
+          }
+        },
+        {
+          "object": {
+            "decision?": {
+              "union": [
+                {
+                  "object": {
+                    "agentId": "string",
+                    "outcome": "\"other_agent\""
+                  }
+                },
+                {
+                  "object": {
+                    "enqueued?": "boolean",
+                    "outcome": "\"enqueue\"",
+                    "undelivered": "boolean"
+                  }
+                },
+                {
+                  "object": {
+                    "outcome": "\"check_in\"",
+                    "run": "#TurnRunRoute"
+                  }
+                },
+                {
+                  "object": {
+                    "outcome": "\"other_speaker\""
+                  }
+                },
+                {
+                  "object": {
+                    "outcome": "\"stopped\"",
+                    "stop": "#TurnStopResult"
+                  }
+                }
+              ]
+            },
+            "op": "\"stop\""
           }
         },
         {
@@ -27312,6 +27370,7 @@
         "\"conversation_replaced\"",
         "\"duplicate_message\"",
         "\"invalid_message\"",
+        "\"judging\"",
         "\"ts_conflict\"",
         "\"unsupported\""
       ]
