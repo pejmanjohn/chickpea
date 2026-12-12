@@ -96,8 +96,12 @@ export interface Lane {
   models: Model[];
   /** The turns whose model ran, by turn job id. */
   ran: string[];
-  /** While `until` is set, the relay takes no turn up: an admitted turn stays queued. */
-  queue: { until?: Promise<void> };
+  /**
+   * While `until` is set, the relay takes no turn up: an admitted turn stays
+   * queued. `taken` runs each time the relay has authorized a turn and is
+   * about to run it.
+   */
+  queue: { until?: Promise<void>; taken?: () => Promise<void> };
   /** The Slack requests sent since `mark`, by method. */
   sentToSlack(since?: number): string[];
   wire(since?: number): WireEntry[];
@@ -313,7 +317,10 @@ export async function withLane(run: (lane: Lane) => Promise<void>): Promise<void
       return promptSlackThreadAgent({ ...input, handle });
     };
     setNodeTurnRelayWakeDefaults({
-      executeTurn: (turn, assignment, platformEnv, options) => runTurn(turn, assignment, platformEnv, { ...options, agentPrompt }),
+      executeTurn: async (turn, assignment, platformEnv, options) => {
+        await queue.taken?.();
+        return runTurn(turn, assignment, platformEnv, { ...options, agentPrompt });
+      },
       // Named, as the relay resolves no installation of its own for an executor a test supplies.
       resolveInstallation: async (workspaceId) => {
         await queue.until;

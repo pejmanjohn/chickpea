@@ -41,6 +41,7 @@ import {
 import {
   abortSlackThreadAgent,
   AgentPromptFailure,
+  WebTurnUnstaged,
   type SlackThreadAgentTarget,
 } from './flue-dispatch.ts';
 import {
@@ -82,6 +83,7 @@ import {
   logWebTurnNotRunnable,
   logWebTurnRefused,
   webTurnSupport,
+  webWaitOpen,
   WEB_CONVERSATION_SUPPORT_RETRY_MS,
 } from './web-conversation-support.ts';
 import { slackPresentationStatePort } from './presentation-state-port.ts';
@@ -832,12 +834,16 @@ function createNodeThreadDrain(
         if (activeWorkKey) await state.setActiveWork(activeWorkKey, job.id, false);
         return true;
       } catch (error) {
-        if (stopRefused) {
+        // A web turn whose authorization was not confirmed as its dispatch was to be sent, as in executeTurnJob.
+        const unstaged = error instanceof WebTurnUnstaged && webWaitOpen(job, Date.now());
+        if (stopRefused || unstaged) {
           // Nothing was dispatched: give the attempt back and wait like a held
           // row. The claims and the row stay: the stopped ending ends it.
           await recordTurnAttempt(job.id, job.attempts).catch(() => undefined);
           if (activeWorkKey) await state.setActiveWork(activeWorkKey, job.id, false);
-          if (!options.state) scheduleNodeTurnRelayRetry(env, TURN_STOP_HOLD_RETRY_MS);
+          if (!options.state) {
+            scheduleNodeTurnRelayRetry(env, unstaged ? WEB_CONVERSATION_SUPPORT_RETRY_MS : TURN_STOP_HOLD_RETRY_MS);
+          }
           return false;
         }
         if (stopEnding || stoppedBeforeDispatch) {

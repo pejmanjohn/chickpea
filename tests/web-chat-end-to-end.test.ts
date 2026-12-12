@@ -399,6 +399,35 @@ test('a member removed while their turn is queued: the turn is refused before di
   });
 });
 
+// Defect caught: on Node, a send whose final authorization check deferred its dispatch spending an attempt each time.
+test('an Agent edit saved as a queued send is dispatched defers it with no attempt spent, and the send then runs', async () => {
+  await withLane(async (lane) => {
+    const conversation = await opened(lane);
+    let taken = 0;
+    lane.queue.taken = async () => {
+      taken += 1;
+      if (taken > 1) return;
+      // A teammate saves an edit after the relay authorized the turn: its authority is stale when the dispatch is to be sent.
+      const agent = await lane.stores.config.getAgent(AGENT);
+      await lane.stores.config.updateAgent(AGENT, { instructions: 'Help the whole team.' }, agent.revision);
+    };
+    lane.models.push(() => 'Two things are on today.');
+    const sent = await lane.request('owner', '/messages', { key: 'message-1', body: { conversation, text: 'What is on today?' } });
+    assert.deepEqual([sent.status, sent.body.accepted], [200, true]);
+    await eventually('the first dispatch was deferred', () => taken === 1 &&
+      Number(lane.db.get('SELECT attempts FROM turn_jobs')?.attempts) === 0);
+    assert.deepEqual(lane.ran, [], 'nothing was submitted under the stale authority');
+    assert.deepEqual((await lane.request('owner', '/messages', { key: 'message-1', body: { conversation, text: 'What is on today?' } })).status, 200,
+      'the same send is still the admitted one');
+
+    const read = await lane.settled('owner', conversation);
+    assert.deepEqual(texts(read), ['What is on today?', 'Two things are on today.'], 'authorized afresh, the same send runs');
+    assert.deepEqual([taken, lane.ran.length], [2, 1]);
+    assert.deepEqual(lane.db.all('SELECT attempts, status FROM turn_jobs').map((row) => [Number(row.attempts), String(row.status)]), [[1, 'done']],
+      'one attempt was spent, on the dispatch that was sent');
+  });
+});
+
 test('a personal-token principal, and a person who may edit an Agent but not DM it, are refused by every route', async () => {
   await withLane(async (lane) => {
     const conversation = await opened(lane);
