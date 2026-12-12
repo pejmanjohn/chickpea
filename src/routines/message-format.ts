@@ -5,6 +5,7 @@ import type {
   RoutineRun,
 } from './types.ts';
 import { escapeSlackControlCharacters, SLACK_MENTION_BREAK } from '../slack/message-format.ts';
+import { typedInWebChat } from './provenance.ts';
 
 /** A routine that is not active has no next run, whatever instant it last projected. */
 export function routineUpcomingRunAt(
@@ -72,6 +73,9 @@ export function renderRoutineList(
   ].join('\n');
 }
 
+/** Shown in place of a request typed in a web chat, whose words stay in that chat. */
+export const WEB_CHAT_SOURCE_REQUEST = 'Asked for in a web chat in Admin. Its words stay there.';
+
 export function renderRoutineDetail(
   routine: RoutineDefinition,
   runs: readonly RoutineRun[],
@@ -91,9 +95,11 @@ export function renderRoutineDetail(
     `**Output:** ${outputPolicyLabel(routine.outputPolicy)}`,
     `**ID:** \`${routine.id}\``,
     '',
-    provenance?.requestText
-      ? `**Source request:** ${escapeSlackControlCharacters(nameUserGroups(provenance.requestText, userGroupHandles))}`
-      : '**Source request:** None kept for this revision.',
+    provenance && typedInWebChat(provenance)
+      ? `**Source request:** ${WEB_CHAT_SOURCE_REQUEST}`
+      : provenance?.requestText
+        ? `**Source request:** ${escapeSlackControlCharacters(nameUserGroups(provenance.requestText, userGroupHandles))}`
+        : '**Source request:** None kept for this revision.',
     '**Authority:** Current Channel access, connections, Agent, repositories, and credentials are resolved again for every run.',
     '',
     recent.length > 0 ? '**Recent occurrences**' : '**Recent occurrences:** None',

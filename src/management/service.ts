@@ -148,6 +148,7 @@ import {
   type AgentMemory,
   type MemoryStateStore,
 } from '../memory/types.ts';
+import { WEB_CHAT_REQUEST_EVENT_PREFIX } from '../routines/provenance.ts';
 import { RoutineService } from '../routines/service.ts';
 import {
   formatRoutineLocalDateTime,
@@ -7483,7 +7484,7 @@ export class WorkspaceManagementService {
             requestText: actor.origin.requestText,
             // A web turn's event names its conversation, and no schedule stores a web id: it keeps the event's digest.
             eventId: isWebOrigin(actor)
-              ? `web_${createHash('sha256').update(actor.origin.eventId).digest('hex').slice(0, 32)}`
+              ? `${WEB_CHAT_REQUEST_EVENT_PREFIX}${createHash('sha256').update(actor.origin.eventId).digest('hex').slice(0, 32)}`
               : actor.origin.eventId,
             messageTs: actor.origin.messageTs,
             threadTs: actor.origin.threadTs,

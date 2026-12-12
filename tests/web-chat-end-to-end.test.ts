@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { createRoutineAdminApi } from '../src/admin/routines-api.ts';
 import { AGENT_AUTHORING_GUIDE_VERSION } from '../src/management/agent-authoring/index.ts';
+import { renderRoutineDetail, WEB_CHAT_SOURCE_REQUEST } from '../src/routines/message-format.ts';
+import { typedInWebChat } from '../src/routines/provenance.ts';
 import {
   AGENT, buttons, opened, OWNER, OWNER_DM, PRIVATE_AGENT, PUBLIC_CHANNEL, said, TEAM, texts, withLane,
   type Json, type Lane,
@@ -143,6 +146,7 @@ async function proposedChannelSchedule(lane: Lane, conversation: string): Promis
   return { card, proposalId: proposed!.result.proposalId as string };
 }
 
+const PRIVATE_APPROVAL = 'Approve. Keep it from Dana until the reorg is announced.';
 const proposalStatus = (lane: Lane, proposalId: string) =>
   String(lane.db.get('SELECT status FROM management_change_set_proposals WHERE proposal_id = ?', proposalId)?.status);
 
@@ -186,6 +190,47 @@ for (const how of ['pressed in the panel', 'typed in the panel'] as const) {
     });
   });
 }
+
+// Defect caught: a schedule's history and its Slack detail quoting what its person typed in a web chat.
+test('what a person types in a web chat to approve a Channel schedule is kept for the schedule and quoted to nobody', async () => {
+  await withLane(async (lane) => {
+    const conversation = await opened(lane);
+    const { proposalId } = await proposedChannelSchedule(lane, conversation);
+    const sinceApproval = lane.slack.wireLog.length;
+    // The side call that judges a typed approval, answered as a model that reads this one as an approval.
+    lane.slack.configure({ provider: { replyText: '{"approval":"approve"}' } });
+    const typed = await lane.request('owner', '/messages', { key: 'approve-1', body: { conversation, text: PRIVATE_APPROVAL } });
+    assert.deepEqual([typed.status, typed.body.accepted], [200, true], JSON.stringify(typed.body));
+    await lane.settled('owner', conversation);
+    assert.equal(proposalStatus(lane, proposalId), 'completed');
+    const [routine] = await lane.stores.routines.listRoutines(TEAM, PUBLIC_CHANNEL);
+    assert.ok(routine);
+
+    const [kept] = lane.db.all('SELECT request_text, event_id FROM routine_request_provenance WHERE routine_id = ?', routine.id);
+    assert.equal(kept?.request_text, PRIVATE_APPROVAL, 'kept, for what the schedule\'s runs may do');
+    assert.match(String(kept?.event_id), /^web_[a-f0-9]{32}$/, 'and marked as typed in a web chat');
+    const [revision] = await lane.stores.routines.listRevisions(routine.id);
+    assert.ok(revision?.provenance && typedInWebChat(revision.provenance));
+
+    const detail = renderRoutineDetail(routine, [], revision.provenance);
+    assert.ok(detail.includes(`**Source request:** ${WEB_CHAT_SOURCE_REQUEST}`), 'the schedule\'s detail in Slack says where it was asked for');
+    // Admin's schedule history, as it answers a reader Slack says may read the Channel's schedule.
+    const admin = createRoutineAdminApi({
+      store: () => lane.stores.routines, contentAccess: () => ({ resolve: async () => 'public' }) as never,
+    });
+    const history = await (await admin.request(`/audit/scheduled_work/routines/${routine.id}`)).json() as Json;
+    assert.equal(history.projection, 'public');
+    assert.deepEqual(
+      [history.revisions[0].definition.taskText, history.revisions[0].provenance.eventId, history.revisions[0].provenance.requestText],
+      [digest.taskText, kept!.event_id, null], 'the schedule is shown, with none of the words its request was typed in',
+    );
+    for (const [where, readback] of Object.entries({
+      'the Slack detail': detail, 'Admin\'s history': history, 'a Slack request': lane.wire(sinceApproval),
+    })) {
+      assert.doesNotMatch(JSON.stringify(readback), /Dana|reorg/, where);
+    }
+  });
+});
 
 test('an Approve pressed or typed after New chat applies nothing', async () => {
   await withLane(async (lane) => {

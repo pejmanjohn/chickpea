@@ -7,10 +7,30 @@ import { isOpaqueRoutineId } from './ids.ts';
 import { ROUTINE_LIMITS } from './limits.ts';
 import {
   RoutineStateError,
+  type RoutineRequestProvenance,
   type RoutineRequestProvenanceInput,
 } from './types.ts';
 
 const SLACK_TIMESTAMP = /^\d{1,16}\.\d{1,9}$/;
+
+/**
+ * The event id a request typed in a web chat is kept under: this prefix and a
+ * digest of the web event. It is the request's mark: no Slack event id starts so.
+ */
+export const WEB_CHAT_REQUEST_EVENT_PREFIX = 'web_';
+
+export function typedInWebChat(provenance: Pick<RoutineRequestProvenance, 'eventId'>): boolean {
+  return provenance.eventId.startsWith(WEB_CHAT_REQUEST_EVENT_PREFIX);
+}
+
+/**
+ * A revision's provenance as a readback may quote it. What a person typed in
+ * a web chat is kept for what the schedule's runs may do, and its words are
+ * given to no reader: not to Slack, and not to another person in Admin.
+ */
+export function quotableProvenance(provenance: RoutineRequestProvenance | null): RoutineRequestProvenance | null {
+  return provenance && typedInWebChat(provenance) ? { ...provenance, requestText: null } : provenance;
+}
 
 export function validateRoutineRequestProvenanceInput(
   input: RoutineRequestProvenanceInput,

@@ -15,6 +15,8 @@ import {
   closeNodeStateStores, getIdentityStore, getSettingsStore, getSlackCredentialDependencies, getSlackStateStore, resolveStores,
   type AppStores,
 } from '../../src/config/state-backend.ts';
+import { configureModelAccessResolver } from '../../src/config/model-access.ts';
+import { setLocalStubPiProvider } from '../../src/config/pi-provider.ts';
 import { WORKSPACE_SLACK_INSTALLATION_ID } from '../../src/config/types.ts';
 import type { IdentityResolution } from '../../src/identity/types.ts';
 import { createLiveWorkspaceManagementService } from '../../src/management/live-service.ts';
@@ -151,6 +153,9 @@ export async function withLane(run: (lane: Lane) => Promise<void>): Promise<void
   };
   const previous = Object.keys(env).map((key) => [key, process.env[key]] as const);
   Object.assign(process.env, env);
+  // The side calls a turn's admission makes (a typed approval's judge) reach the fake backend's model.
+  setLocalStubPiProvider({ baseUrl: env.LOCAL_STUB_URL!, modelIds: ['web-chat-e2e'] });
+  configureModelAccessResolver({ resolve: async () => ({ apiKey: 'sk-test-not-a-key' }) } as never);
   closeNodeStateStores();
   const stores = resolveStores();
   const db = openStateDb(env.SLACK_STATE_DB_PATH!);
