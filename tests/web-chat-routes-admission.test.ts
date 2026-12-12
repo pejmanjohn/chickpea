@@ -8,7 +8,7 @@ import { Hono } from 'hono';
 
 import { createAdminRoutes } from '../src/admin/routes.ts';
 import type { AdminAuthenticationService } from '../src/auth/types.ts';
-import { pressWebConversationControl } from '../src/channels/slack.ts';
+import { pressWebConversationControl, submitWebConversationModal } from '../src/channels/slack.ts';
 import { admitWebConversationMessage } from '../src/web-chat/admission.ts';
 import { createBrowserAction, getBrowserAction } from '../src/browser/actions.ts';
 import { conversationThreadTs } from '../src/slack/thread-key.ts';
@@ -87,6 +87,7 @@ async function withChatLane(run: (lane: Lane) => Promise<void>, stateClockAheadM
           secret: 'the-installation-secret',
           admit: (message) => admitWebConversationMessage({ ...message, provided }),
           press: (action) => pressWebConversationControl(action, undefined, provided),
+          submit: (submission, channelId) => submitWebConversationModal(submission, channelId, undefined, provided),
         },
       }));
       try {
@@ -165,11 +166,16 @@ test('a press on a card is admitted through the Slack click handler as the perso
     assert.deepEqual(buttons.map((button: Json) => button.text.text), ['Raise it', 'Keep it', 'Something else…']);
     const pressBody = { conversation, message: card.key, messageRevision: card.revision, control: buttons[0].token };
 
-    assert.deepEqual(
-      await request('/press', { key: 'press-0', body: { ...pressBody, control: buttons[2].token } }),
-      { status: 400, body: { error: 'unsupported' } },
-      'a control that opens a modal, until web modals land',
-    );
+    const opened = await request('/press', { key: 'press-0', body: { ...pressBody, control: buttons[2].token } });
+    assert.equal(opened.status, 200, JSON.stringify(opened.body));
+    assert.equal(enqueued.length, 1, 'a control that opens a modal queues no turn');
+    const { body: { modal } } = await request('');
+    assert.equal(modal.title.text, 'Your answer', 'the web conversation client opens it: this gateway refuses any views call');
+    const dismissed = await request('/press', {
+      key: 'press-0-close', body: { conversation, message: modal.key, messageRevision: modal.revision, dismiss: true },
+    });
+    assert.equal(dismissed.status, 200, JSON.stringify(dismissed.body));
+    assert.equal((await request('')).body.modal, null);
     assert.equal(enqueued.length, 1);
 
     const pressed = await request('/press', { key: 'press-1', body: pressBody });

@@ -1,14 +1,17 @@
 /**
- * A press on a control of a message in a web conversation: the pickers a
- * read offers, the control a token names, and the Slack action the click
- * handler is given. See src/admin/web-chat-routes.ts.
+ * A press on a control of a message in a web conversation, and the submit
+ * or dismiss of its open modal: the pickers a read offers, the control a
+ * token names, and the Slack action or view submission the Slack handlers
+ * are given. See src/admin/web-chat-routes.ts.
  */
-import { type SlackUiAction, parseNormalizedUiState, isHostUiActionId } from '../slack/ui/interaction-payload.ts';
+import {
+  type SlackUiAction, type SlackUiState, type SlackUiViewSubmission, MAX_VIEW_STATE_BYTES, parseNormalizedUiState, isHostUiActionId,
+} from '../slack/ui/interaction-payload.ts';
 import { resolveControl } from '../web-chat/display-model.ts';
 import { calendarDate, clockTime, localDateTimeSeconds } from '../web-chat/local-time.ts';
-import type { WebChatMessage } from '../web-chat/types.ts';
+import type { WebChatMessage, WebChatModal } from '../web-chat/types.ts';
 import {
-  type Chat, type Refusal, type Viewer, type WebChatRouteHost,
+  type Chat, type Refusal, type Viewer, type WebChatRouteHost, type WebChatViewClosed,
   INVALID_REQUEST, READ_FACTS_TTL_MS, STALE_CONTROL, TRY_AGAIN, UNSUPPORTED, current, panel, record, refused, remember, replaced,
 } from './web-chat-viewer.ts';
 
@@ -65,10 +68,25 @@ export async function optionsDigest(options: readonly PickerOption[]): Promise<s
   return Array.from(bytes.slice(0, 8), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+/** What controls are drawn in and their tokens bound to: a message, or the open modal under its view id. */
+export type Drawn = Pick<WebChatMessage, 'ts' | 'revision' | 'blocks'>;
+
+/** The open modal as its controls are bound: its view id for a `ts`, and the revision it was last drawn at. */
+export function modalDrawn(modal: WebChatModal): Drawn & { blocks: unknown[]; view: Record<string, unknown> } {
+  const view = record(modal.view) ?? {};
+  return { ts: modal.id, revision: Number(modal.hash), blocks: Array.isArray(view.blocks) ? view.blocks : [], view };
+}
+
+/** The token of the control at `path`, bound to the revision drawn and to what its picker offers. */
+export async function controlToken(chat: Chat, drawn: Drawn, path: string, type: unknown, directory: PickerDirectory): Promise<string> {
+  const picker = pickerKind(type);
+  return chat.sealer.seal('control', [drawn.ts, drawn.revision, path, ...(picker ? [await optionsDigest(await directory(picker))] : [])]);
+}
+
 interface Control { element: Record<string, unknown>; block: Record<string, unknown>; digest: unknown }
 
 /** A control token opened for this message at its current revision, with the recorded element and block it names. */
-async function controlOf(chat: Chat, message: WebChatMessage, token: unknown): Promise<Control | Refusal> {
+async function controlOf(chat: Chat, message: Drawn, token: unknown): Promise<Control | Refusal> {
   const opened = await chat.sealer.open('control', token);
   if (!Array.isArray(opened) || opened[0] !== message.ts || typeof opened[2] !== 'string') return INVALID_REQUEST;
   if (opened[1] !== message.revision) return STALE_CONTROL;
@@ -129,6 +147,22 @@ async function entered(
   return { type, selected: selected as string[] };
 }
 
+/** What the person entered in the controls of a message or a modal, by field token, as Slack's `state.values`. */
+async function stateOf(chat: Chat, drawn: Drawn, entries: unknown, picking: Picking, maxBytes?: number): Promise<SlackUiState | Refusal> {
+  const values: Record<string, Record<string, unknown>> = {};
+  for (const [token, value] of Object.entries(record(entries) ?? {})) {
+    const field = await controlOf(chat, drawn, token);
+    if (refused(field)) return field;
+    const blockId = field.block.block_id;
+    // As Slack's state is read: only the host's own blocks.
+    if (typeof blockId !== 'string' || !blockId.startsWith('chickpea.') || typeof field.element.action_id !== 'string') continue;
+    const filled = await entered(chat, field, value, picking);
+    if (refused(filled)) return filled;
+    (values[blockId] ??= {})[field.element.action_id] = filled;
+  }
+  return parseNormalizedUiState(values, maxBytes === undefined ? {} : { maxBytes }) ?? INVALID_REQUEST;
+}
+
 /** The Slack action of the control pressed, with what the person entered beside it. */
 async function actionOf(
   chat: Chat, message: WebChatMessage, body: Record<string, unknown>, picking: Picking,
@@ -143,19 +177,8 @@ async function actionOf(
     if (refused(chosen)) return chosen;
     selected = chosen.selected ?? [];
   }
-  const values: Record<string, Record<string, unknown>> = {};
-  for (const [token, value] of Object.entries(record(body.values) ?? {})) {
-    const field = await controlOf(chat, message, token);
-    if (refused(field)) return field;
-    const blockId = field.block.block_id;
-    // As Slack's state is read: only the host's own blocks.
-    if (typeof blockId !== 'string' || !blockId.startsWith('chickpea.') || typeof field.element.action_id !== 'string') continue;
-    const filled = await entered(chat, field, value, picking);
-    if (refused(filled)) return filled;
-    (values[blockId] ??= {})[field.element.action_id] = filled;
-  }
-  const state = parseNormalizedUiState(values);
-  if (!state) return INVALID_REQUEST;
+  const state = await stateOf(chat, message, body.values, picking);
+  if (refused(state)) return state;
   return {
     workspaceId: chat.conversation.workspaceId,
     userId: chat.person.slackUserId,
@@ -181,15 +204,15 @@ async function actionOf(
 export interface Acted { answer: object; keep: boolean }
 
 /**
- * A press, as the click handler decides it. Only a press whose answer was
- * admitted keeps its answer. One that changed nothing, or whose form the
- * handler asked the person to correct in the conversation, answers without
- * keeping it. A card that was answered, closed or replaced is stale, and
- * any other refusal is the handler's, so each is decided again when pressed
- * again.
+ * A press, as the click handler decides it; one addressed to the open modal
+ * is its submit or its dismiss (pressModal). Only a press whose answer was
+ * admitted, or that opened a modal, keeps its answer. One that changed
+ * nothing, or whose form the handler asked the person to correct in the
+ * conversation, answers without keeping it. A card that was answered, closed
+ * or replaced is stale, and any other refusal is the handler's, so each is
+ * decided again when pressed again.
  */
 export async function press(host: WebChatRouteHost, viewer: Viewer, chat: Chat, body: Record<string, unknown>): Promise<Acted | Refusal> {
-  if (body.dismiss === true || body.control === undefined) return UNSUPPORTED;
   const ts = await chat.sealer.open('message', body.message);
   if (typeof ts !== 'string') return INVALID_REQUEST;
   const { workspaceId, channelId } = chat.conversation;
@@ -197,6 +220,12 @@ export async function press(host: WebChatRouteHost, viewer: Viewer, chat: Chat, 
   const found = await panel(host, named);
   if (!found.ok || found.op !== 'message') return !found.ok && found.error === 'conversation_replaced' ? replaced(host, viewer) : TRY_AGAIN;
   const { message } = found;
+  const modal = found.conversation.openModal;
+  if (!message && modal?.id === ts) return pressModal(host, viewer, chat, modal, body);
+  if (body.dismiss === true) {
+    // Only a modal is dismissed, and one that is open no longer is closed already.
+    return message || body.control !== undefined || !ts.startsWith(`${channelId}.`) ? INVALID_REQUEST : answered(host, viewer, false);
+  }
   if (!message || body.messageRevision !== message.revision) return STALE_CONTROL;
   const picking: Picking = { directory: pickerDirectory(host, chat, true), changed: false };
   let action: SlackUiAction | Refusal;
@@ -214,11 +243,10 @@ export async function press(host: WebChatRouteHost, viewer: Viewer, chat: Chat, 
     (await import('../channels/slack.ts')).pressWebConversationControl(pressing, host.env)))(action);
   switch (pressed) {
     case 'admitted':
+    case 'opened':
     case 'ignored':
-    case 'invalid': {
-      const answer = await current(host, viewer);
-      return refused(answer) ? answer : { answer, keep: pressed === 'admitted' };
-    }
+    case 'invalid':
+      return answered(host, viewer, pressed === 'admitted' || pressed === 'opened');
     case 'answered':
     case 'closed':
     case 'not_current':
@@ -230,4 +258,88 @@ export async function press(host: WebChatRouteHost, viewer: Viewer, chat: Chat, 
     case 'unavailable':
       return TRY_AGAIN;
   }
+}
+
+/** The live conversation as an action's answer names it. */
+async function answered(host: WebChatRouteHost, viewer: Viewer, keep: boolean): Promise<Acted | Refusal> {
+  const answer = await current(host, viewer);
+  return refused(answer) ? answer : { answer, keep };
+}
+
+/** A modal's field errors, by each field's token: Slack keys them by the block of the field. */
+async function fieldErrors(chat: Chat, drawn: Drawn & { blocks: unknown[] }, errors: unknown, directory: PickerDirectory): Promise<Record<string, string>> {
+  const byToken: Record<string, string> = {};
+  for (const [index, block] of drawn.blocks.entries()) {
+    const { block_id: blockId, element } = record(block) ?? {};
+    const message = typeof blockId === 'string' ? record(errors)?.[blockId] : undefined;
+    const field = record(element);
+    if (typeof message === 'string' && field) byToken[await controlToken(chat, drawn, `${index}.element`, field.type, directory)] = message;
+  }
+  return byToken;
+}
+
+/**
+ * A press addressed to the open modal. A dismiss closes it, and tells a
+ * view that asked (`notify_on_close`). A submit names the modal's own
+ * token, and what the person entered is read as a message's fields are: a
+ * choice is one the server issued, of what its picker offers now. The
+ * submission goes to Slack's view submission handler as the person's own.
+ * Field errors answer the request and the modal stays open; otherwise the
+ * modal is closed before the answer, unless the handler drew another in its
+ * place. What the person entered is handed on and kept nowhere here.
+ */
+async function pressModal(
+  host: WebChatRouteHost, viewer: Viewer, chat: Chat, modal: WebChatModal, body: Record<string, unknown>,
+): Promise<Acted | Refusal> {
+  const drawn = modalDrawn(modal);
+  if (body.messageRevision !== drawn.revision) return STALE_CONTROL;
+  const { workspaceId, channelId } = chat.conversation;
+  const here = { workspaceId, channelId };
+  const open = { ...here, viewId: modal.id, hash: modal.hash };
+  const view: WebChatViewClosed = {
+    workspaceId, userId: chat.person.slackUserId, viewId: modal.id,
+    callbackId: typeof drawn.view.callback_id === 'string' ? drawn.view.callback_id : '',
+    privateMetadata: typeof drawn.view.private_metadata === 'string' ? drawn.view.private_metadata : '',
+  };
+  const notWritten = (error: string): Refusal | Promise<Refusal> => error === 'channel_not_found' ? replaced(host, viewer)
+    : error === 'not_found' || error === 'hash_conflict' ? STALE_CONTROL : TRY_AGAIN;
+  if (body.dismiss === true) {
+    if (body.control !== undefined) return INVALID_REQUEST;
+    const closed = await host.webChat.execute({ op: 'close_modal', ...open });
+    if (!closed.ok) return notWritten(closed.error);
+    if (drawn.view.notify_on_close === true) await host.closed?.(view);
+    return answered(host, viewer, true);
+  }
+  const token = await chat.sealer.open('control', body.control);
+  if (!Array.isArray(token) || token[0] !== modal.id || token[2] !== 'submit') return INVALID_REQUEST;
+  if (token[1] !== drawn.revision) return STALE_CONTROL;
+  const picking: Picking = { directory: pickerDirectory(host, chat, true), changed: false };
+  let state: SlackUiState | Refusal;
+  try {
+    state = await stateOf(chat, drawn, body.values, picking, MAX_VIEW_STATE_BYTES);
+  } catch {
+    return TRY_AGAIN;
+  }
+  if (refused(state)) {
+    // The modal is drawn again, so the next read gives it with what its pickers offer now.
+    if (picking.changed) await host.webChat.execute({ op: 'update_modal', ...open, view: modal.view });
+    return state;
+  }
+  const trigger = await host.webChat.execute({ op: 'issue_trigger', ...here });
+  if (!trigger.ok || !trigger.triggerId) return notWritten(trigger.ok ? '' : trigger.error);
+  const submission: SlackUiViewSubmission = { ...view, state, triggerId: trigger.triggerId };
+  const submitted = await (host.submit ?? (async (submitting, conversation) =>
+    (await import('../channels/slack.ts')).submitWebConversationModal(submitting, conversation, host.env)))(submission, channelId);
+  if (submitted === 'unavailable') return TRY_AGAIN;
+  const { response_action: responseAction, errors, view: next } = submitted.responseAction ?? {};
+  if (responseAction === 'errors') {
+    return { answer: { errors: await fieldErrors(chat, drawn, errors, picking.directory) }, keep: false };
+  }
+  // A modal the handler drew again, or drew another in place of, is no longer this one, and stays.
+  await host.webChat.execute(
+    responseAction === 'update' && record(next) ? { op: 'update_modal', ...open, view: next }
+      : responseAction === 'push' && record(next) ? { op: 'push_modal', ...here, triggerId: trigger.triggerId, view: next }
+      : { op: 'close_modal', ...open },
+  );
+  return answered(host, viewer, true);
 }

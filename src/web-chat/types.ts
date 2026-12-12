@@ -105,10 +105,16 @@ export type WebChatRequest =
       cursor?: string;
       limit: number;
     })
+  /** Issues a trigger for one modal, as a press or a modal submit carries one: it is spent once, until it expires. */
+  | (Target & { op: 'issue_trigger' })
   /** Opens the modal with a trigger the store issued, which it spends. */
   | (Target & { op: 'open_modal'; triggerId: string; view: unknown })
+  /** Puts a new modal in the open one's place, with a trigger the store issued. The conversation holds one modal. */
+  | (Target & { op: 'push_modal'; triggerId: string; view: unknown })
   /** Redraws the open modal. A `hash` that is not its latest is refused, as in Slack. */
-  | (Target & { op: 'update_modal'; viewId: string; hash?: string; view: unknown });
+  | (Target & { op: 'update_modal'; viewId: string; hash?: string; view: unknown })
+  /** Closes the open modal: the one `viewId` names, and with `hash` only as it was last drawn. */
+  | (Target & { op: 'close_modal'; viewId: string; hash?: string });
 
 /**
  * `error` is the code Slack answers with: `channel_not_found` for a
@@ -124,6 +130,7 @@ export type WebChatResponse =
       messages?: WebChatMessage[];
       nextCursor?: string;
       modal?: WebChatModal;
+      triggerId?: string;
     };
 
 /** The store as the web conversation client reaches it: in process, or over the state RPC. */

@@ -3426,7 +3426,7 @@ function withWebSurfaces(stores: AppStores, channelId: string): AppStores {
       if (property === 'executeUiSurface') {
         return async (request: Parameters<typeof execute>[0]) => {
           const written = request.kind === 'bind_surface_message' || request.kind === 'open_surface' ||
-              request.kind === 'close_surface' || request.kind === 'resolve_surface';
+              request.kind === 'close_surface' || request.kind === 'resolve_surface' || request.kind === 'replace_surface_spec';
           const answer = request.kind === 'get_surface' ? undefined : await execute(written ? { channelId, ...request } : request);
           return WEB_SURFACE_REREADS.has(request.kind) && 'id' in request
             ? execute({ kind: 'get_web_surface', id: request.id })
@@ -3440,37 +3440,91 @@ function withWebSurfaces(stores: AppStores, channelId: string): AppStores {
   return { ...stores, slackState };
 }
 
+type WebConversationProvided = {
+  stores?: AppStores; gatewayClient?: GatewayDeploymentClient; enqueueTurn?: SlackEventExecution['enqueueTurn'];
+};
+
+/** The installation's click context bound to one web conversation, whose cards its stores read and write (withWebSurfaces). */
+async function webConversationUiContext(
+  workspaceId: string,
+  channelId: string,
+  platformEnv: PlatformEnv | undefined,
+  provided: WebConversationProvided | undefined,
+): Promise<SlackUiContext | undefined> {
+  const stores = provided?.stores ?? resolveStores(platformEnv);
+  const installation = await stores.config.getWorkspaceInstallation(workspaceId);
+  if (!installation || installation.runtimeContract !== 'chickpea-v1') return undefined;
+  const context = installation.transportMode === 'gateway'
+    ? await gatewaySlackUiContext(
+        { workspaceId, bindingId: installation.gatewayBindingId ?? '' },
+        platformEnv,
+        provided?.gatewayClient,
+        { stores, ...(provided?.enqueueTurn ? { enqueueTurn: provided.enqueueTurn } : {}) },
+        channelId,
+      )
+    : await directSlackUiContext(workspaceId, installation.appId ?? '', platformEnv, channelId);
+  return context && { ...context, stores: withWebSurfaces(context.stores, channelId) };
+}
+
 /**
  * A press on a control of a message in a web conversation, as the action
  * Slack's interaction route parses from `block_actions`, handed to the same
  * handler with the presser's own Slack user. The answer it admits passes the
  * web admission: the generation is checked live and the chat rule decided
- * again. It answers what the click came to (SlackUiClickOutcome);
- * `unsupported` for a control that opens a modal, until web modals land
- * (delivery step 5); `unavailable` when the workspace cannot run a turn
- * now. The caller has checked the chat rule and that the conversation is the
- * presser's live one.
+ * again. A control that opens a modal opens it as a Slack click does, with a
+ * trigger the conversation's store issues, and the web conversation client
+ * records the modal (`opened`); one that cannot open goes on to the handler,
+ * which says why. It answers what the click came to (SlackUiClickOutcome);
+ * `unavailable` when the workspace cannot run a turn now. The caller has
+ * checked the chat rule and that the conversation is the presser's live one.
  */
 export async function pressWebConversationControl(
   action: SlackUiAction,
   platformEnv?: PlatformEnv,
-  provided?: { stores?: AppStores; gatewayClient?: GatewayDeploymentClient; enqueueTurn?: SlackEventExecution['enqueueTurn'] },
-): Promise<SlackUiClickOutcome | 'unsupported'> {
-  if (!isWebConversationId(action.channelId) || opensModal(action)) return 'unsupported';
-  const stores = provided?.stores ?? resolveStores(platformEnv);
-  const installation = await stores.config.getWorkspaceInstallation(action.workspaceId);
-  if (!installation || installation.runtimeContract !== 'chickpea-v1') return 'unavailable';
-  const context = installation.transportMode === 'gateway'
-    ? await gatewaySlackUiContext(
-        { workspaceId: action.workspaceId, bindingId: installation.gatewayBindingId ?? '' },
-        platformEnv,
-        provided?.gatewayClient,
-        { stores, ...(provided?.enqueueTurn ? { enqueueTurn: provided.enqueueTurn } : {}) },
-        action.channelId,
-      )
-    : await directSlackUiContext(action.workspaceId, installation.appId ?? '', platformEnv, action.channelId);
+  provided?: WebConversationProvided,
+): Promise<SlackUiClickOutcome | 'opened' | 'unsupported'> {
+  const { workspaceId, channelId } = action;
+  if (!isWebConversationId(channelId)) return 'unsupported';
+  const context = await webConversationUiContext(workspaceId, channelId, platformEnv, provided);
   if (!context) return 'unavailable';
-  return handleSlackUiAction({ ...context, stores: withWebSurfaces(context.stores, action.channelId), action });
+  if (opensModal(action)) {
+    const issued = await (context.stores.webChat ?? getWebChatStore(platformEnv)).execute({ op: 'issue_trigger', workspaceId, channelId });
+    if (issued.ok && issued.triggerId && await openSlackUiModal({ ...action, triggerId: issued.triggerId }, context)) return 'opened';
+  }
+  return handleSlackUiAction({ ...context, action });
+}
+
+/**
+ * A modal submitted in a web conversation, as the submission Slack's
+ * interaction route parses from `view_submission`, with the person's own
+ * Slack user. It is read as Slack's request is: field errors, and a card
+ * that can no longer be answered, are the `responseAction` and the modal
+ * stays open. A valid one goes to the same handler, which admits the answer
+ * through the web admission or saves the key, before this answers. The
+ * caller has checked the chat rule and that `submission` is the open modal
+ * of the person's live conversation `channelId`.
+ */
+export async function submitWebConversationModal(
+  submission: SlackUiViewSubmission,
+  channelId: string,
+  platformEnv?: PlatformEnv,
+  provided?: WebConversationProvided,
+): Promise<{ responseAction?: Record<string, unknown> } | 'unavailable'> {
+  if (!isWebConversationId(channelId)) return 'unavailable';
+  const context = await webConversationUiContext(submission.workspaceId, channelId, platformEnv, provided);
+  if (!context) return 'unavailable';
+  const keyForm = submission.callbackId === KEY_FORM_CALLBACK_ID;
+  const cardId = keyForm
+    ? (await import('../slack/ui/key-card.ts')).parseKeyFormMetadata(submission.privateMetadata)?.cardId
+    : viewSubmissionSurfaceId(submission);
+  const card = cardId ? await readUiSurface(context.stores, cardId) : undefined;
+  // A modal answers a card of the conversation it was opened in, and no other's.
+  const reading = card && card.channelId !== channelId ? readViewSubmission(submission, undefined)
+    : keyForm ? await (await import('../slack/key-form.ts')).readKeyFormSubmission(submission, context.stores)
+    : readViewSubmission(submission, card);
+  if (!reading.ok) return { responseAction: reading.responseAction };
+  await handleSlackUiViewSubmission({ ...context, submission });
+  return {};
 }
 
 /**

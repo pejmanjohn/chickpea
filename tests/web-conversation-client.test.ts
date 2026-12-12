@@ -255,7 +255,7 @@ test('status, reactions, reads and modals are answered from the store', async ()
 
 /** Arguments that name `channel` wherever a method takes its conversation, and nothing else of note. */
 function argsFor(method: string, channel: string, ts: string): Args {
-  if (method === 'views.open') return { trigger_id: forgedTrigger(channel), view: { type: 'modal' } };
+  if (method === 'views.open' || method === 'views.push') return { trigger_id: forgedTrigger(channel), view: { type: 'modal' } };
   if (method === 'views.update') return { view_id: `${channel}.view.1`, view: { type: 'modal' } };
   if (method.startsWith('assistant.') || method.startsWith('agents.')) {
     return { channel_id: channel, thread_ts: ts, status: 'Working', title: 'Plans' };
@@ -270,7 +270,7 @@ test('every answered method refuses another conversation, a retired generation a
   const root = h.say(mine, 'hi');
   const theirRoot = h.say(theirs, 'hi');
   const client = h.bound(mine);
-  assert.equal(ANSWERED_METHODS.length, 19);
+  assert.equal(ANSWERED_METHODS.length, 20);
 
   const before = JSON.stringify(h.seen(theirs));
   for (const method of ANSWERED_METHODS) {
@@ -352,7 +352,7 @@ test('a method outside the allowlist is refused whether or not it carries a web 
   await refused(h, () => client.users.info({ user: other }), 'channel_not_found', 'a web id as a person');
   await refused(h, () => api(client, 'users.info')({ user: 'UADA', include_locale: other }), 'web_conversation_reference');
   await refused(h, () => client.conversations.history({ channel: 'C0REAL', cursor: channel }), 'web_conversation_reference');
-  await refused(h, () => client.views.push({ trigger_id: h.trigger(conversation), view: { type: 'modal' } as never }), 'web_conversation_reference');
+  await refused(h, () => client.views.push({ trigger_id: h.trigger({ channelId: other }), view: { type: 'modal' } as never }), 'web_conversation_reference');
   await refused(h, () => client.views.open({ trigger_id: `x${h.trigger(conversation)}`, view: { type: 'modal' } as never }), 'web_conversation_reference');
   await refused(h, () => client.views.open({ trigger_id: `${channel}.${other}.trigger`, view: { type: 'modal' } as never }), 'web_conversation_reference');
   assert.deepEqual(h.requests, [], 'no refused call reaches the store');
@@ -505,6 +505,19 @@ test('a trigger the store issued opens one modal once, and a stale hash does not
   const redrawn = await client.views.update({ view_id: viewId, hash: opened.view!.hash!, view: { ...view, blocks: [{ type: 'divider' }] } });
   await refused(h, () => client.views.update({ view_id: viewId, hash: opened.view!.hash!, view }), 'hash_conflict');
   assert.deepEqual(h.seen(conversation).conversation.openModal, { id: viewId, hash: redrawn.view!.hash, view: { ...view, blocks: [{ type: 'divider' }] } });
+
+  const next = { ...view, title: { type: 'plain_text' as const, text: 'Confirm' } };
+  await refused(h, () => client.views.push({ trigger_id: trigger, view: next }), 'expired_trigger_id', 'a push with a spent trigger');
+  const pushed = await client.views.push({ trigger_id: h.trigger(conversation), view: next });
+  assert.notEqual(pushed.view!.id, viewId, 'a pushed view is another view');
+  assert.deepEqual(h.seen(conversation).conversation.openModal, { id: pushed.view!.id, hash: pushed.view!.hash, view: next }, 'and takes the open modal\'s place');
+  await refused(h, () => client.views.update({ view_id: viewId, view }), 'not_found', 'the view under it is gone');
+
+  const { workspaceId, channelId } = conversation;
+  assert.deepEqual(h.logic.execute({ op: 'close_modal', workspaceId, channelId, viewId: pushed.view!.id!, hash: 'stale' }), { ok: false, error: 'hash_conflict' });
+  assert.equal(h.logic.execute({ op: 'close_modal', workspaceId, channelId, viewId: pushed.view!.id! }).ok, true);
+  assert.equal(h.seen(conversation).conversation.openModal, undefined);
+  await refused(h, () => client.views.push({ trigger_id: h.trigger(conversation), view: next }), 'not_found', 'a push with no modal open');
 });
 
 test('the transport follows the same rules', async () => {

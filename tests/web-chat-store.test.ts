@@ -396,7 +396,10 @@ for (const [backend, open] of backends) {
       { op: 'update', ts: '1.000001', text: 'missing' },
       { op: 'post', text: 'no thread', threadTs: '1.000001' },
       { op: 'update_modal', view: {}, viewId: 'Vother' },
+      { op: 'close_modal', viewId: 'Vother' },
       { op: 'open_modal', view: {}, triggerId: `${channelId}.trigger.never-issued` },
+      { op: 'push_modal', view: {}, triggerId: `${channelId}.trigger.never-issued` },
+      { op: 'issue_trigger' },
       { op: 'post', text: 'reply', threadTs: root, clientMessageId: 'retry-1' },
     ];
     for (const op of refusals) run(channelId, op);
@@ -600,6 +603,19 @@ for (const [backend, open] of backends) {
       { ok: false, error: 'hash_conflict' }, 'a hash from before the last redraw');
     assert.deepEqual(store.open(ADA).openModal, redrawn.modal, 'a refused redraw changes nothing');
     assert.equal(ok(channelId, { op: 'update_modal', view: { title: 'Key' }, viewId: opened.id }).modal!.id, opened.id, 'no hash, no check');
+
+    const pushed = ok(channelId, { op: 'push_modal', triggerId: ok(channelId, { op: 'issue_trigger' }).triggerId!, view: { title: 'Confirm' } }).modal!;
+    assert.notEqual(pushed.id, opened.id, 'a pushed view takes the open modal\'s place under its own id');
+    assert.deepEqual(store.open(ADA).openModal, pushed);
+    assert.deepEqual(run(channelId, { op: 'close_modal', viewId: opened.id }), { ok: false, error: 'not_found' }, 'the view under it is gone');
+    assert.deepEqual(run(channelId, { op: 'close_modal', viewId: pushed.id, hash: opened.hash }), { ok: false, error: 'hash_conflict' });
+    assert.deepEqual(store.open(ADA).openModal, pushed, 'a refused close closes nothing');
+    const closed = ok(channelId, { op: 'close_modal', viewId: pushed.id, hash: pushed.hash }).conversation;
+    assert.deepEqual([closed.openModal, closed.revision], [undefined, Number(pushed.hash) + 1], 'a close is a write the next read learns of');
+    assert.deepEqual(run(channelId, { op: 'push_modal', triggerId: trigger(channelId), view: {} }), { ok: false, error: 'not_found' }, 'no modal to push onto');
+    const again = ok(channelId, { op: 'open_modal', triggerId: trigger(channelId), view: { title: 'Key' } }).modal!;
+    assert.equal(Number(again.hash) > Number(pushed.hash), true, 'a modal opened again has a later revision');
+    assert.notEqual(again.id, opened.id);
 
     assert.deepEqual(ok(channelId, { op: 'set_status', status: { status: 'Reading' } }).conversation.statusLine, { status: 'Reading' });
     assert.equal(ok(channelId, { op: 'set_status', status: null }).conversation.statusLine, undefined);

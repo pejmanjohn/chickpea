@@ -440,17 +440,8 @@ export class WebChatStoreLogic {
    * generation is not live.
    */
   issueTrigger(workspaceId: string, channelId: string): string | undefined {
-    return this.db.transaction(() => {
-      if (!this.live(workspaceId, channelId)) return undefined;
-      const at = this.now();
-      const triggerId = `${channelId}.trigger.${crypto.randomUUID()}`;
-      this.db.run(`DELETE FROM web_chat_triggers WHERE ${HERE} AND expires_at <= ?`, workspaceId, channelId, at);
-      this.db.run(
-        'INSERT INTO web_chat_triggers (workspace_id, channel_id, trigger_id, expires_at) VALUES (?, ?, ?, ?)',
-        workspaceId, channelId, triggerId, at + WEB_CHAT_TRIGGER_TTL_MS,
-      );
-      return triggerId;
-    });
+    const issued = this.execute({ op: 'issue_trigger', workspaceId, channelId });
+    return issued.ok ? issued.triggerId : undefined;
   }
 
   /**
@@ -670,13 +661,29 @@ export class WebChatStoreLogic {
         }
         case 'messages':
           return this.page(conversation, request);
+        case 'issue_trigger': {
+          const at = this.now();
+          const triggerId = `${conversation.channelId}.trigger.${crypto.randomUUID()}`;
+          this.db.run(`DELETE FROM web_chat_triggers WHERE ${HERE} AND expires_at <= ?`, ...here(conversation), at);
+          this.db.run(
+            'INSERT INTO web_chat_triggers (workspace_id, channel_id, trigger_id, expires_at) VALUES (?, ?, ?, ?)',
+            ...here(conversation), triggerId, at + WEB_CHAT_TRIGGER_TTL_MS,
+          );
+          return { ok: true, conversation, triggerId };
+        }
         case 'open_modal':
           return this.spend(conversation, request.triggerId) ?? this.modal(conversation, request.view);
-        case 'update_modal': {
+        case 'push_modal':
+          return this.spend(conversation, request.triggerId) ??
+            (conversation.openModal ? this.modal(conversation, request.view) : fail('not_found'));
+        case 'update_modal':
+        case 'close_modal': {
           const open = conversation.openModal;
           if (request.viewId !== open?.id) return fail('not_found');
           if (request.hash !== undefined && request.hash !== open.hash) return fail('hash_conflict');
-          return this.modal(conversation, request.view, open.id);
+          return request.op === 'update_modal'
+            ? this.modal(conversation, request.view, open.id)
+            : { ok: true, conversation: this.bump(conversation, { open_modal_json: null }) };
         }
         default:
           return WEB_CHAT_REFUSED;
