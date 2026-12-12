@@ -19,86 +19,122 @@ async function buttonCard(w: World) {
   return { body, card, select, pressAs };
 }
 
+const BARRIER_MS = 5_000;
+
+/**
+ * Presses held at the click handler. Every wait is bounded, and whatever is
+ * still held when `run` ends is let go and waited for, so a press that
+ * reaches the handler when it should not fails the test instead of hanging it.
+ */
+async function withHeldPresses(
+  w: World,
+  pressAs: (key: string, extra?: Json) => Promise<{ status: number; body: Json }>,
+  run: (held: {
+    hold(): () => void;
+    reached(presses: number): Promise<void>;
+    press(key: string, extra?: Json): Promise<{ status: number; body: Json }>;
+  }) => Promise<void>,
+): Promise<void> {
+  const releases: Array<() => void> = [];
+  const asked: Array<Promise<unknown>> = [];
+  const bounded = <T>(answer: Promise<T>, what: string): Promise<T> => {
+    let timer!: ReturnType<typeof setTimeout>;
+    const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} within ${BARRIER_MS} ms`)), BARRIER_MS); });
+    return Promise.race([answer, late]).finally(() => clearTimeout(timer));
+  };
+  try {
+    await run({
+      hold() {
+        let release!: () => void;
+        const wait = new Promise<void>((resolve) => { release = resolve; });
+        w.click.wait = wait;
+        releases.push(release);
+        return () => {
+          if (w.click.wait === wait) delete w.click.wait;
+          release();
+        };
+      },
+      async reached(presses) {
+        const until = Date.now() + BARRIER_MS;
+        while (w.pressed.length < presses) {
+          assert.ok(Date.now() < until, `press ${presses} did not reach the handler within ${BARRIER_MS} ms`);
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+      },
+      press(key, extra) {
+        const answer = pressAs(key, extra);
+        asked.push(answer.catch(() => undefined));
+        return bounded(answer, `the press under ${key} was not answered`);
+      },
+    });
+  } finally {
+    delete w.click.wait;
+    for (const release of releases.splice(0)) release();
+    await bounded(Promise.all(asked), 'a held press did not end').catch(() => undefined);
+  }
+}
+
 test('an Idempotency-Key names one request: a repeat waits for the first answer, any other request is refused, and a refusal gives the key back', async (t) => {
   const w = await world(t);
   const { select, pressAs } = await buttonCard(w);
-  const held = () => {
-    let release!: () => void;
-    w.click.wait = new Promise((resolve) => { release = resolve; });
-    return () => {
-      delete w.click.wait;
-      release();
-    };
-  };
+  await withHeldPresses(w, pressAs, async ({ hold, reached, press }) => {
+    let release = hold();
+    const early = press('press-1');
+    await reached(1);
+    const late = press('press-1');
+    setTimeout(release, 150);
+    const [first, second] = await Promise.all([early, late]);
+    assert.equal(first!.status, 200, JSON.stringify(first));
+    assert.deepEqual(second, first, 'the second waited for the first answer');
+    assert.equal(w.pressed.length, 1, 'and pressed nothing');
 
-  const reached = async (presses: number) => {
-    while (w.pressed.length < presses) await new Promise((resolve) => setTimeout(resolve, 5));
-  };
+    const reused = { status: 409, body: { error: 'idempotency_key_reused' } };
+    assert.deepEqual(await press('press-1', { control: select.token, choice: 0 }), reused, 'another control under the key');
+    assert.deepEqual(await press('press-1', { values: {} }), reused, 'another payload under the key');
+    assert.deepEqual(await press('press-1'), first, 'the same request gets its first answer');
+    assert.equal(w.pressed.length, 1);
 
-  let release = held();
-  const early = pressAs('press-1');
-  await reached(1);
-  const late = pressAs('press-1');
-  setTimeout(release, 150);
-  const [first, second] = await Promise.all([early, late]);
-  assert.equal(first!.status, 200, JSON.stringify(first));
-  assert.deepEqual(second, first, 'the second waited for the first answer');
-  assert.equal(w.pressed.length, 1, 'and pressed nothing');
+    w.click.outcome = 'unavailable';
+    assert.deepEqual(await press('press-2'), { status: 503, body: { error: 'unavailable' } });
+    w.click.outcome = 'admitted';
+    assert.equal((await press('press-2')).status, 200, 'a refused action is decided again under its key');
+    assert.equal(w.pressed.length, 3);
 
-  const reused = { status: 409, body: { error: 'idempotency_key_reused' } };
-  assert.deepEqual(await pressAs('press-1', { control: select.token, choice: 0 }), reused, 'another control under the key');
-  assert.deepEqual(await pressAs('press-1', { values: {} }), reused, 'another payload under the key');
-  assert.deepEqual(await pressAs('press-1'), first, 'the same request gets its first answer');
-  assert.equal(w.pressed.length, 1);
-
-  w.click.outcome = 'unavailable';
-  assert.deepEqual(await pressAs('press-2'), { status: 503, body: { error: 'unavailable' } });
-  w.click.outcome = 'admitted';
-  assert.equal((await pressAs('press-2')).status, 200, 'a refused action is decided again under its key');
-  assert.equal(w.pressed.length, 3);
-
-  release = held();
-  const slow = pressAs('press-3');
-  await reached(4);
-  assert.deepEqual(await pressAs('press-3'), { status: 409, body: { error: 'request_in_progress' } }, 'a first answer that does not come');
-  release();
-  assert.equal((await slow).status, 200);
-  assert.equal(w.pressed.length, 4);
+    release = hold();
+    const slow = press('press-3');
+    await reached(4);
+    assert.deepEqual(await press('press-3'), { status: 409, body: { error: 'request_in_progress' } }, 'a first answer that does not come');
+    release();
+    assert.equal((await slow).status, 200);
+    assert.equal(w.pressed.length, 4);
+  });
 });
 
 test('a request whose reservation ran out and was taken over neither gives the key back nor answers under it', async (t) => {
   const w = await world(t);
   const { pressAs } = await buttonCard(w);
-  const held = () => {
-    let release!: () => void;
-    w.click.wait = new Promise((resolve) => { release = resolve; });
-    return release;
-  };
-  const reached = async (presses: number) => {
-    while (w.pressed.length < presses) await new Promise((resolve) => setTimeout(resolve, 5));
-  };
+  await withHeldPresses(w, pressAs, async ({ hold, reached, press }) => {
+    const releaseEarly = hold();
+    const early = press('press-1');
+    await reached(1);
+    w.clock.ahead += 60_001;
+    const releaseLate = hold();
+    const late = press('press-1');
+    await reached(2);
 
-  const releaseEarly = held();
-  const early = pressAs('press-1');
-  await reached(1);
-  w.clock.ahead += 60_001;
-  const releaseLate = held();
-  const late = pressAs('press-1');
-  await reached(2);
+    w.click.outcome = 'unavailable';
+    releaseEarly();
+    assert.equal((await early).status, 503, 'the earlier request is refused');
+    assert.deepEqual(await press('press-1'), { status: 409, body: { error: 'request_in_progress' } }, 'and the key is still the later one\'s');
+    assert.equal(w.pressed.length, 2, 'so nothing is pressed a third time');
 
-  w.click.outcome = 'unavailable';
-  releaseEarly();
-  assert.equal((await early).status, 503, 'the earlier request is refused');
-  assert.deepEqual(await pressAs('press-1'), { status: 409, body: { error: 'request_in_progress' } }, 'and the key is still the later one\'s');
-  assert.equal(w.pressed.length, 2, 'so nothing is pressed a third time');
-
-  w.click.outcome = 'admitted';
-  delete w.click.wait;
-  releaseLate();
-  const answered = await late;
-  assert.equal(answered.status, 200);
-  assert.deepEqual(await pressAs('press-1'), answered, 'the later request keeps its answer');
-  assert.equal(w.pressed.length, 2);
+    w.click.outcome = 'admitted';
+    releaseLate();
+    const answered = await late;
+    assert.equal(answered.status, 200);
+    assert.deepEqual(await press('press-1'), answered, 'the later request keeps its answer');
+    assert.equal(w.pressed.length, 2);
+  });
 });
 
 test('a press answers as the click handler decided it, and only an admitted one keeps its answer', async (t) => {
