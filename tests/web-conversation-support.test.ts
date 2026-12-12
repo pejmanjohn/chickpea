@@ -46,6 +46,7 @@ import {
   WEB_CONVERSATION_SUPPORT_RETRY_MS,
   WEB_CONVERSATION_SUPPORT_WAIT_MS,
   WEB_TURN_NEEDS_LEVEL,
+  webTurnAwaitsSupport,
 } from '../src/slack/web-conversation-support.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { opaqueId } from '../src/work/admission.ts';
@@ -59,12 +60,14 @@ const WEB_CHANNEL = 'Dweb_abcdefghijklmnop';
 const SLACK_CHANNEL = 'D1';
 const CHANNELS = [WEB_CHANNEL, SLACK_CHANNEL];
 
-/** A build that runs web turns, which a test names where this build is below it. */
+/** A build that runs web turns, as this one does. */
 const RUNS_WEB = { webConversationLevel: WEB_TURN_NEEDS_LEVEL };
+/** A build from before web turns: an object a deploy has not replaced yet. Each helper is that build unless told otherwise. */
+const BELOW = { webConversationLevel: WEB_TURN_NEEDS_LEVEL - 1 };
 const PAST_THE_WAIT = WEB_CONVERSATION_SUPPORT_WAIT_MS + 1;
 
-test('this build declares the level of a build that runs nothing in a web conversation', () => {
-  assert.equal(BUILD_WEB_CONVERSATION_LEVEL, 0, 'raised only by the change that completes web execution');
+test('this build declares the level a web turn needs', () => {
+  assert.equal(BUILD_WEB_CONVERSATION_LEVEL, 1);
   assert.equal(WEB_TURN_NEEDS_LEVEL, 1);
 });
 
@@ -102,7 +105,7 @@ function plan(channelId: string) {
 async function executed(
   channelId: string,
   patch: Partial<PendingTurnJob> = {},
-  build: { webConversationLevel?: number } = {},
+  build: { webConversationLevel?: number } = BELOW,
   /** What the bound context answers when the executor asks whether a web turn may still run; `none`: it cannot ask. */
   authorization: 'allowed' | 'denied' | 'unavailable' | 'none' = 'allowed',
 ) {
@@ -145,7 +148,7 @@ async function executed(
   return { settled, calls, retries, classified };
 }
 
-test('the turn executor leaves a web turn pending on this build, ends it once the wait is over, and runs it at the level it needs', async () => {
+test('the turn executor leaves a web turn pending below the level, ends it once the wait is over, and runs it at the level it needs', async () => {
   const reattaching = { dispatchReceipt: { submissionId: 'sub_1', acceptedAt: new Date().toISOString() } as never };
   for (const patch of [{}, reattaching]) {
     const refused = await executed(WEB_CHANNEL, patch);
@@ -189,7 +192,7 @@ function runner(
   db: ReturnType<typeof openStateDb>,
   channelId: string,
   view: Partial<RunnerTurnJobView> = {},
-  build: { webConversationLevel?: number } = {},
+  build: { webConversationLevel?: number } = BELOW,
 ) {
   const jobs = new ThreadRunnerJobStore(db);
   jobs.admit({ id: 'turn_1', threadKey: 'thread', payload: {} }, 1);
@@ -224,7 +227,7 @@ function runner(
   return { jobs, deps, events, advance: (ms: number) => { clock += ms; } };
 }
 
-test('a thread runner leaves a web turn admitted on this build, ends it once the wait is over, and runs it at the level it needs', async (t) => {
+test('a thread runner leaves a web turn admitted below the level, ends it once the wait is over, and runs it at the level it needs', async (t) => {
   const db = openStateDb(':memory:');
   t.after(() => db.close());
   const h = runner(db, WEB_CHANNEL);
@@ -246,7 +249,7 @@ test('a thread runner leaves a web turn admitted on this build, ends it once the
   assert.deepEqual(supporting.events, [`execute:${WEB_CHANNEL}`]);
 });
 
-test('a thread runner on this build still runs a Slack turn', async (t) => {
+test('a thread runner below the level still runs a Slack turn', async (t) => {
   const db = openStateDb(':memory:');
   t.after(() => db.close());
   const h = runner(db, SLACK_CHANNEL);
@@ -255,7 +258,7 @@ test('a thread runner on this build still runs a Slack turn', async (t) => {
   assert.deepEqual(h.events, [`execute:${SLACK_CHANNEL}`]);
 });
 
-test("a thread runner leaves a settled web turn's Slack interaction alone on this build, and stops owing it once the wait is over", async (t) => {
+test("a thread runner leaves a settled web turn's Slack interaction alone below the level, and stops owing it once the wait is over", async (t) => {
   const settledRunner = (channelId: string, build?: { webConversationLevel?: number }) => {
     const db = openStateDb(':memory:');
     t.after(() => db.close());
@@ -290,7 +293,7 @@ function recordingClient(calls: string[]): WebClient {
 }
 
 /** One wake of the Node relay over a single pending turn in `channelId`. */
-async function relayed(channelId: string, patch: Partial<PendingTurnJob> = {}, build: { webConversationLevel?: number } = {}) {
+async function relayed(channelId: string, patch: Partial<PendingTurnJob> = {}, build: { webConversationLevel?: number } = BELOW) {
   const calls: string[] = [];
   const record = (name: string) => async () => { calls.push(name); };
   let settled = false;
@@ -320,7 +323,7 @@ async function relayed(channelId: string, patch: Partial<PendingTurnJob> = {}, b
   return { calls, pending: !settled };
 }
 
-test('the Node relay leaves a web turn pending on this build, ends it once the wait is over, and runs it at the level it needs', async () => {
+test('the Node relay leaves a web turn pending below the level, ends it once the wait is over, and runs it at the level it needs', async () => {
   assert.deepEqual(await relayed(WEB_CHANNEL), { calls: [], pending: true },
     'no attempt is spent and the row waits for the next wake');
   assert.deepEqual(await relayed(WEB_CHANNEL, { enqueuedAt: Date.now() - PAST_THE_WAIT }),
@@ -333,7 +336,7 @@ test('the Node relay leaves a web turn pending on this build, ends it once the w
 });
 
 /** One wake of the Node relay over a delivered turn in `channelId` whose Slack reaction is still to remove. */
-async function nodeCleanup(channelId: string, patch: Partial<PendingTurnJob> = {}, build: { webConversationLevel?: number } = {}) {
+async function nodeCleanup(channelId: string, patch: Partial<PendingTurnJob> = {}, build: { webConversationLevel?: number } = BELOW) {
   const slackCalls: string[] = [];
   const recorded: unknown[] = [];
   const acknowledgment = { channelId, messageTs: '1793440000.000100', name: 'eyes', created: true, cleanup: 'pending' as const };
@@ -348,7 +351,7 @@ async function nodeCleanup(channelId: string, patch: Partial<PendingTurnJob> = {
   return { slackCalls, recorded };
 }
 
-test("the Node relay leaves a settled web turn's Slack interaction alone on this build, and closes it once the wait is over", async () => {
+test("the Node relay leaves a settled web turn's Slack interaction alone below the level, and closes it once the wait is over", async () => {
   assert.deepEqual(await nodeCleanup(WEB_CHANNEL), { slackCalls: [], recorded: [] }, 'no Slack call and no write while it waits');
   const closed = await nodeCleanup(WEB_CHANNEL, { enqueuedAt: Date.now() - PAST_THE_WAIT });
   assert.deepEqual(closed.slackCalls, []);
@@ -377,7 +380,7 @@ function owedRepair(channelId: string): SlackRunPresentationV3 {
 /** The repair drain the state store, the Node relay and a thread runner share, over one presentation. */
 async function repaired(
   channelId: string,
-  build: { webConversationLevel?: number; authorizeWebTurn?: () => Promise<'allowed' | 'denied' | 'unavailable'> } = {},
+  build: { webConversationLevel?: number; authorizeWebTurn?: () => Promise<'allowed' | 'denied' | 'unavailable'> } = BELOW,
 ) {
   const touched: string[] = [];
   const state = new Proxy({}, {
@@ -393,7 +396,7 @@ async function repaired(
   return { touched, result };
 }
 
-test("the shared presentation repair drain leaves a web conversation's presentation alone on this build", async () => {
+test("the shared presentation repair drain leaves a web conversation's presentation alone below the level", async () => {
   assert.deepEqual(await repaired(WEB_CHANNEL), { touched: [], result: { attempted: 0, retryableRemaining: 0 } },
     'no repair attempt is recorded, no client is resolved, and no retry is armed for it');
   const supporting = await repaired(WEB_CHANNEL, { ...RUNS_WEB, authorizeWebTurn: async () => 'allowed' });
@@ -440,7 +443,7 @@ test('a web presentation whose person is refused is asked again only after the r
 });
 
 /** The ledger handler over one turn per run id, recording what it wrote; a turn it takes up stops at its attempt. */
-function ledgerHandler(jobs: Record<string, PendingTurnJob>, now: () => number, build: { webConversationLevel?: number } = {}) {
+function ledgerHandler(jobs: Record<string, PendingTurnJob>, now: () => number, build: { webConversationLevel?: number } = BELOW) {
   const calls: string[] = [];
   const handler = createLedgerSlackRunHandler({
     work: {} as unknown as WorkStore,
@@ -468,7 +471,7 @@ async function ledgerHandled(job: PendingTurnJob, phase: 'execution' | 'delivery
   return { result: await handler(claim).catch(() => 'taken up' as const), calls };
 }
 
-test('the ledger handler holds a web turn on this build, settles it once the wait is over, and takes it up at the level it needs', async () => {
+test('the ledger handler holds a web turn below the level, settles it once the wait is over, and takes it up at the level it needs', async () => {
   for (const phase of ['execution', 'delivery'] as const) {
     assert.deepEqual(await ledgerHandled(ledgerJob(WEB_CHANNEL, 1_000), phase), {
       result: {
@@ -520,7 +523,7 @@ function ledgerSubmission(suffix: string, createdAt: number, ordering = suffix):
   };
 }
 
-test('a ledger drain on this build goes past a waiting web run to the Slack run behind it, and leaves the web run claimable', async (t) => {
+test('a ledger drain below the level goes past a waiting web run to the Slack run behind it, and leaves the web run claimable', async (t) => {
   const NOW = 1_940_000_000_000;
   let clock = NOW;
   const db = openStateDb(':memory:');
@@ -574,10 +577,11 @@ test('the state store hands a web turn to no runner below the level it needs, an
     assert.throws(() => begin('turn_web', level), /cannot run a turn in a web conversation/,
       'a runner from before the level declares none, which reads as 0');
   }
-  assert.throws(() => runnerBeginView(turns, 'turn_web', WEB_TURN_NEEDS_LEVEL, clock), /cannot run a turn in a web conversation/,
-    "this build's store hands a web turn to no runner, whatever level the runner declares");
+  assert.throws(() => begin('turn_web', WEB_TURN_NEEDS_LEVEL, BELOW.webConversationLevel), /cannot run a turn in a web conversation/,
+    'a store below the level hands a web turn to no runner, whatever level the runner declares');
   assert.equal(turns.runnerView('turn_web').status, 'pending', 'the row waits untouched');
-  assert.equal(begin('turn_web', WEB_TURN_NEEDS_LEVEL).job?.id, 'turn_web', 'a store and a runner at the needed level');
+  assert.equal(runnerBeginView(turns, 'turn_web', BUILD_WEB_CONVERSATION_LEVEL, clock).job?.id, 'turn_web',
+    "this build's store hands it to this build's runner");
   assert.equal(runnerBeginView(turns, 'turn_slack', undefined, clock).job?.id, 'turn_slack', 'a Slack turn is handed to any runner');
 
   clock = NOW + PAST_THE_WAIT;
@@ -618,7 +622,8 @@ test("a web turn's input stages under a version the build before web conversatio
   const staged = (runtimePlan: typeof web, build?: { webConversationLevel?: number }) => createSlackTurnInput({
     turnJobId: 'turn_1', instanceId: deriveRuntimePlanInstanceId(runtimePlan), runtimePlan, ...build,
   });
-  assert.throws(() => staged(web), /cannot run a turn in a web conversation/, 'this build stages no web turn');
+  assert.throws(() => staged(web, BELOW), /cannot run a turn in a web conversation/, 'a build below the level stages no web turn');
+  assert.equal(staged(web).schemaVersion, 2, 'this build stages one');
   const webInput = staged(web, RUNS_WEB);
   const slackInput = staged(slack);
   assert.equal(slackInput.schemaVersion, 1, 'a Slack turn stages as it always has');
@@ -640,23 +645,26 @@ test("a web turn's input stages under a version the build before web conversatio
 
   const unstaged = sqlStorage();
   assert.throws(
-    () => writeStagedTurnInput(unstaged, serializeSlackTurnInput(webInput), 1),
+    () => writeStagedTurnInput(unstaged, serializeSlackTurnInput(webInput), 1, BELOW.webConversationLevel),
     /cannot run a turn in a web conversation/,
   );
-  assert.equal(readStagedTurnInputJson(unstaged, 'turn_1'), undefined, 'nothing is staged on this build, so nothing can render');
-  assert.throws(() => parseSlackTurnInput(serializeSlackTurnInput(webInput)), /cannot run a turn in a web conversation/,
+  assert.equal(readStagedTurnInputJson(unstaged, 'turn_1'), undefined, 'nothing is staged below the level, so nothing can render');
+  assert.throws(() => parseSlackTurnInput(serializeSlackTurnInput(webInput), BELOW.webConversationLevel), /cannot run a turn in a web conversation/,
     'an input a newer build staged is not rendered either');
   const sql = sqlStorage();
   assert.equal(
-    writeStagedTurnInput(sql, serializeSlackTurnInput(webInput), 1, WEB_TURN_NEEDS_LEVEL).runtimePlan.conversation.channelId,
+    writeStagedTurnInput(sql, serializeSlackTurnInput(webInput), 1).runtimePlan.conversation.channelId,
     WEB_CHANNEL,
+    'this build stages and renders it',
   );
   assert.equal(parseSlackTurnInput(serializeSlackTurnInput(slackInput)).turnJobId, 'turn_1', 'a Slack turn stages as before');
 });
 
-test("the Slack Agent on this build takes no web conversation's plan as creation data", () => {
+test("the Slack Agent takes a web conversation's plan as creation data only at the level a web turn needs", () => {
   const accepts = (channelId: string) => v.safeParse(ChickpeaSlack.initialData!, plan(channelId)).success;
-  assert.deepEqual(CHANNELS.map(accepts), [false, true], 'a Slack plan is taken as before');
+  assert.deepEqual(CHANNELS.map(accepts), [true, true], 'this build takes both');
+  assert.deepEqual(CHANNELS.map((channelId) => webTurnAwaitsSupport(channelId, BELOW.webConversationLevel)), [true, false],
+    'by the check that refuses a web plan below the level, and a Slack plan never');
 });
 
 /** A Cloudflare installation whose state store answers the question as `answer` says. */
@@ -694,10 +702,10 @@ test("the installation's web conversation level is its own state store's", async
   assert.equal(await installationWebConversationLevel(undefined, 1), 1);
 });
 
-// Defects caught: an ended web turn whose row still names a Slack cleanup, so
+// Defect caught: an ended web turn whose row still names a Slack cleanup, so
 // a runner from before the check attempts it and the row and its claims stay
-// pinned; and a settled web turn's cleanup handed to any runner by this build.
-test("a web turn this build ends owes no Slack cleanup, and a settled one's cleanup is handed to no runner", (t) => {
+// pinned.
+test("a web turn that ends as an error owes no cleanup, and a delivered one's cleanup is handed to its runner as a Slack turn's is", (t) => {
   const db = openStateDb(':memory:');
   t.after(() => db.close());
   const turns = new TurnJobStoreLogic(db);
@@ -722,8 +730,8 @@ test("a web turn this build ends owes no Slack cleanup, and a settled one's clea
 
   owing('web_delivered', WEB_CHANNEL);
   turns.markDelivered('web_delivered');
-  assert.deepEqual(state('web_delivered'), ['done', false, undefined, 1],
-    'a cleanup a newer build recorded stays owed, and this build hands it to no runner');
+  assert.deepEqual(state('web_delivered'), ['done', true, 'web_delivered', 1],
+    'the cleanup is removed from the web conversation by the runner that ran the turn');
 
   for (const [id, end] of [['slack_error', 'markError'], ['slack_done', 'markDelivered']] as const) {
     owing(id, SLACK_CHANNEL);
@@ -887,6 +895,7 @@ test("a web run whose turn ended before its Run settled is settled on its next c
     client: {} as WebClient,
     executeTurn: (async () => {}) as LedgerSlackTurnExecutor,
     now: () => clock,
+    ...BELOW,
   });
   let settlesFail = 1;
   const driver = new DurableRunDriver({

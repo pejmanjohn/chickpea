@@ -286,7 +286,7 @@ for (const [backend, open] of backends) {
   test(`${backend}: a store below the level a web turn needs serves no chat route`, () => {
     const db = open();
     const { channelId } = new WebChatStoreLogic(db, Date.now, 1).open(ADA);
-    const store = new WebChatStoreLogic(db);
+    const store = new WebChatStoreLogic(db, Date.now, 0);
     for (const request of [
       { op: 'open', person: ADA },
       { op: 'read', workspaceId: TEAM, channelId, viewerSlackUserId: 'UADA', limit: 5 },
@@ -771,7 +771,7 @@ for (const [backend, open] of backends) {
   test(`${backend}: a store below the level a web turn needs starts no generation and admits nothing`, () => {
     const db = authorityTables(open());
     const { channelId } = new WebChatStoreLogic(db, Date.now, 1).open(ADA);
-    const store = new WebChatStoreLogic(db);
+    const store = new WebChatStoreLogic(db, Date.now, 0);
     assert.throws(() => store.open(GRACE), /starts no web conversation/);
     assert.equal(store.open(ADA).channelId, channelId, 'a conversation a later build started is still read');
     assert.equal(store.restart(TEAM, channelId), undefined);
