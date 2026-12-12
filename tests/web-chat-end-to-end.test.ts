@@ -198,7 +198,7 @@ test('what a person types in a web chat to approve a Channel schedule is kept fo
     const { proposalId } = await proposedChannelSchedule(lane, conversation);
     const sinceApproval = lane.slack.wireLog.length;
     // The side call that judges a typed approval, answered as a model that reads this one as an approval.
-    lane.slack.configure({ provider: { replyText: '{"approval":"approve"}' } });
+    lane.slack.configure({ provider: { mode: 'ok', replyText: '{"approval":"approve"}' } });
     const typed = await lane.request('owner', '/messages', { key: 'approve-1', body: { conversation, text: PRIVATE_APPROVAL } });
     assert.deepEqual([typed.status, typed.body.accepted], [200, true], JSON.stringify(typed.body));
     await lane.settled('owner', conversation);

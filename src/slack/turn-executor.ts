@@ -397,7 +397,7 @@ export async function executeTurnJob(
   // The plan this job froze, kept current as runTurn freezes it.
   let frozenPlan = job.runtimePlan;
   const deliverRecoveryFailure = async (reasonCode: string): Promise<boolean> => {
-    const recoveryText = await givenUpRecoveryText(ports.env, flueDispatch, frozenPlan);
+    const recoveryText = await givenUpRecoveryText(ports.env, flueDispatch, frozenPlan, job.turn.channelId);
     try {
       await ports.runTurn(job.turn, job.assignment, ports.env, {
         client,

@@ -84,6 +84,8 @@ export interface ModelTurn {
 /** The model for one turn: it may call tools, and returns the reply's text, with any data parts its tools wrote. */
 export type Model = (turn: ModelTurn) => Promise<string | ModelReply> | string | ModelReply;
 export interface ModelReply { text: string; data: Json }
+/** Thrown by a model whose run Flue settles as failed. Any other error is a broken read, which the relay retries. */
+export class ModelRunFailed extends Error {}
 
 export interface Lane {
   stores: AppStores;
@@ -302,8 +304,12 @@ export async function withLane(run: (lane: Lane) => Promise<void>): Promise<void
             const signal = parseSlackManagementSignal(message as never, input.runtimePlan);
             assert.ok(signal, 'the dispatch carried the turn\'s signal');
             ran.push(signal.turnJobId);
-            reply = Promise.resolve(model(modelTurn(input.runtimePlan, signal, String((message as { body?: unknown }).body ?? ''))))
-              .then((said) => typeof said === 'string' ? { text: said, data: {} } : said);
+            const turn = modelTurn(input.runtimePlan, signal, String((message as { body?: unknown }).body ?? ''));
+            reply = Promise.resolve().then(() => model(turn))
+              .then((said) => typeof said === 'string' ? { text: said, data: {} } : said, (error: unknown) => {
+                if (!(error instanceof ModelRunFailed)) throw error;
+                throw new AgentRunError({ outcome: 'failed', submissionId: receipt.submissionId });
+              });
             replies.set(receipt.submissionId, reply);
           }
           const { text, data } = await Promise.race([reply, closed]);

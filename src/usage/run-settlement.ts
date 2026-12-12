@@ -9,7 +9,7 @@ import {
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type { RoutineFailureClass } from '../routines/types.ts';
 import type { FlueDispatchReceiptV1, FlueSettlementCheckpointV1 } from '../slack/turn-job-types.ts';
-import { DURABLE_RECOVERY_FAILURE_TEXT } from '../slack/web-client-presenter.ts';
+import { recoveryFailureTextIn } from '../slack/web-client-presenter.ts';
 import type { ModelRequestFundingSource } from './model-requests.ts';
 
 export const CREDITED_BACK_TEXT = 'Usage for this reply was credited back to your plan.';
@@ -103,8 +103,9 @@ export async function givenUpRecoveryText(
   env: PlatformEnv | undefined,
   dispatch: { readonly dispatchReceipt?: FlueDispatchReceiptV1; readonly flueSettlement?: FlueSettlementCheckpointV1 },
   plan: Pick<RuntimePlanV2, 'modelCredential'> | undefined,
+  channelId: string,
 ): Promise<string> {
-  return withCreditedBack(DURABLE_RECOVERY_FAILURE_TEXT, await creditBackFailedRun(
+  return withCreditedBack(recoveryFailureTextIn(channelId), await creditBackFailedRun(
     hostedRun(env, dispatch.dispatchReceipt?.submissionId),
     givenUpReason(dispatch.flueSettlement, planFunding(plan)),
   ));

@@ -63,6 +63,7 @@ import {
   type SlackArtifactReceipt,
 } from './artifact-receipts.ts';
 import { recordedArtifactFiles, type SlackPublicDelivery } from './public-context.ts';
+import { isWebConversationId } from './web-conversation-id.ts';
 import {
   createSlackFileTransport,
   resolveFileShares,
@@ -116,12 +117,28 @@ export const SANDBOX_UNAVAILABLE_FALLBACK_NOTICE =
 export const AGENT_FAILURE_TEXT =
   'I reached the Slack thread, but the agent run failed before completion. I did not expose internal error details in Slack.';
 
+/** The same failure in a web chat, whose reply is drawn in Admin and reaches no Slack thread. */
+export const WEB_CHAT_AGENT_FAILURE_TEXT =
+  'The agent run failed before completion. I did not expose internal error details in this chat.';
+
+export function agentFailureTextIn(channelId: string): string {
+  return isWebConversationId(channelId) ? WEB_CHAT_AGENT_FAILURE_TEXT : AGENT_FAILURE_TEXT;
+}
+
 /** Appended when legacy staged files cannot be attached to the final message. */
 export const ARTIFACT_UNDELIVERED_NOTE =
   'Slack could not deliver the requested file attachment.';
 
 export const DURABLE_RECOVERY_FAILURE_TEXT =
   "I couldn't finish this request after retrying. Please try again. If it keeps happening, ask a workspace admin to check Chickpea's Slack connection.";
+
+/** The same notice in a web chat, where Slack carried nothing of the turn. */
+export const WEB_CHAT_RECOVERY_FAILURE_TEXT =
+  "I couldn't finish this request after retrying. Please try again. If it keeps happening, ask a workspace admin to check Chickpea.";
+
+export function recoveryFailureTextIn(channelId: string): string {
+  return isWebConversationId(channelId) ? WEB_CHAT_RECOVERY_FAILURE_TEXT : DURABLE_RECOVERY_FAILURE_TEXT;
+}
 
 /** Told privately to the person whose stop reached a run that had already finished (R22). */
 export const STOP_ALREADY_FINISHED_TEXT =

@@ -45,7 +45,7 @@ import {
   type SlackThreadAgentTarget,
 } from './flue-dispatch.ts';
 import {
-  DURABLE_RECOVERY_FAILURE_TEXT,
+  recoveryFailureTextIn,
   type SlackStopNoteFacts,
 } from './web-client-presenter.ts';
 import { slackAgentThreadKey } from './thread-key.ts';
@@ -647,7 +647,7 @@ function createNodeThreadDrain(
             ...(job.runId ? { runId: job.runId, runAttempt: attempt } : {}),
             turnLatency,
             ...(presentationState ? { presentationState } : {}),
-            replayText: DURABLE_RECOVERY_FAILURE_TEXT,
+            replayText: recoveryFailureTextIn(job.turn.channelId),
             replayTerminalResult: 'failure',
             onPublicMessageDelivered: (delivery) =>
               recordDeliveredSlackAgentMessage(config, job.turn, job.assignment, delivery),
@@ -682,7 +682,7 @@ function createNodeThreadDrain(
               turnId: job.id,
               channelId: job.turn.channelId,
               threadTs: job.turn.threadTs,
-              text: DURABLE_RECOVERY_FAILURE_TEXT,
+              text: recoveryFailureTextIn(job.turn.channelId),
             });
           }
           await markTurnRecoveryRequired(job.id, reasonCode);
