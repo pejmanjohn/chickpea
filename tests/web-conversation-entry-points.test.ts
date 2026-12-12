@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import ts from 'typescript';
@@ -76,8 +76,10 @@ const refusedEntry = /admits nothing into a web conversation/;
 /**
  * The stores a Slack coordinate reaches: the state store's port, and the
  * claim and turn queue logic behind it. A method that takes a channel, a
- * thread or claim key, a job, an edit or a delivery is a candidate, and must
- * be one of these: an entry behavior-tested below, or exempt for a reason.
+ * thread or claim key, a job, an edit or a delivery is a candidate, and so
+ * is one whose parameter's declared type carries such a field, however the
+ * parameter is named. Each must be one of these: an entry behavior-tested
+ * below, or exempt for a reason.
  */
 const STORES: ReadonlyArray<[file: string, declaration: string]> = [
   ['slack/claim-store.ts', 'SlackClaimStore'], ['slack/claim-store.ts', 'SlackThreadRegistry'],
@@ -85,6 +87,55 @@ const STORES: ReadonlyArray<[file: string, declaration: string]> = [
   ['slack/turn-jobs.ts', 'TurnJobStoreLogic'],
 ];
 const TAKES_COORDINATE = /\bkey\b|Key\b|[cC]hannel|[tT]hread(Key|Ts)\b|\bjob\b|\bTurnJob\b|[dD]eliver|Steering|Fold|Admission|Edit\b|Query\b|Root\b|Note\b|\brequest\b/;
+
+/** The fields of a parameter's type that name a conversation, a thread, or a claim. */
+const COORDINATE_FIELD = /^(channel|channelId|threadKey|continuityKey|claimKey|evtKey|msgKey)$/;
+const SRC = new URL('../src/', import.meta.url);
+const parsed = new Map<string, ts.SourceFile>();
+
+function sourceOf(file: string): ts.SourceFile {
+  const source = parsed.get(file) ?? ts.createSourceFile(file, readFileSync(new URL(file, SRC), 'utf8'), ts.ScriptTarget.Latest, true);
+  parsed.set(file, source);
+  return source;
+}
+
+/** The interface, type alias or class `name` means in `file`, followed through its imports and re-exports. */
+function declarationOf(name: string, file: string, seen = new Set<string>()): { node: ts.Node; file: string } | undefined {
+  if (seen.has(`${file}#${name}`) || !existsSync(new URL(file, SRC))) return undefined;
+  seen.add(`${file}#${name}`);
+  for (const node of sourceOf(file).statements) {
+    if ((ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) || ts.isClassDeclaration(node)) && node.name?.text === name) {
+      return { node, file };
+    }
+    if (!(ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) || !node.moduleSpecifier || !ts.isStringLiteral(node.moduleSpecifier) ||
+        !node.moduleSpecifier.text.startsWith('.')) {
+      continue;
+    }
+    const target = new URL(node.moduleSpecifier.text, new URL(file, SRC)).href.slice(SRC.href.length);
+    const bindings = ts.isImportDeclaration(node) ? node.importClause?.namedBindings : node.exportClause;
+    if (!bindings) {
+      const starred = ts.isExportDeclaration(node) ? declarationOf(name, target, seen) : undefined;
+      if (starred) return starred;
+    } else if (ts.isNamedImports(bindings) || ts.isNamedExports(bindings)) {
+      const element = bindings.elements.find((item) => item.name.text === name);
+      if (element) return declarationOf((element.propertyName ?? element.name).text, target, seen);
+    }
+  }
+  return undefined;
+}
+
+/** Whether a type, as declared, carries a coordinate field: in itself, or in a type it names, `depth` references down. */
+function carriesCoordinate(node: ts.Node, file: string, depth = 3, seen = new Set<ts.Node>()): boolean {
+  if (depth < 0 || seen.has(node)) return false;
+  seen.add(node);
+  if ((ts.isPropertySignature(node) || ts.isPropertyDeclaration(node)) && COORDINATE_FIELD.test(node.name.getText())) return true;
+  if (ts.isMethodSignature(node) || ts.isMethodDeclaration(node) || ts.isFunctionTypeNode(node)) return false;
+  if (ts.isTypeReferenceNode(node) || ts.isExpressionWithTypeArguments(node)) {
+    const named = declarationOf((ts.isTypeReferenceNode(node) ? node.typeName : node.expression).getText(), file);
+    if (named && carriesCoordinate(named.node, named.file, depth - 1, seen)) return true;
+  }
+  return ts.forEachChild(node, (child) => carriesCoordinate(child, file, depth, seen)) ?? false;
+}
 
 /** The candidates that refuse a web conversation, by the entry that proves it. */
 const CHECKED: Readonly<Record<string, string>> = {
@@ -141,6 +192,18 @@ const EXEMPT: ReadonlyArray<{ reason: string; methods: readonly string[] }> = [
   {
     reason: 'interactive surfaces: the surface store checks a web conversation\'s generation live in its own writes',
     methods: ['SlackStateStore.executeUiSurface'],
+  },
+  {
+    reason: 'the executor of a turn already admitted writes that turn\'s own row, named by its id: no row is made, and the dispatch that follows asks the web fence',
+    methods: [
+      'SlackStateStore.freezeRuntimePlan', 'TurnJobStoreLogic.freezeRuntimePlan',
+      'SlackStateStore.prepareFlueDispatch', 'TurnJobStoreLogic.prepareFlueDispatch',
+      'SlackStateStore.recordSlackInteractionProgress', 'TurnJobStoreLogic.recordSlackInteractionProgress',
+    ],
+  },
+  {
+    reason: 'the Flue instance a thread\'s admitted turns ran in, kept by continuity key: it holds no turn, queues nothing, and a turn reads it only after web admission and its fences',
+    methods: ['SlackStateStore.pinAgentBinding', 'TurnJobStoreLogic.pinAgentBinding'],
   },
 ];
 
@@ -269,7 +332,7 @@ test('every shared Slack entry point refuses a web conversation and leaves it as
 
 test('every store method that takes a Slack coordinate refuses a web conversation, or is exempt for a stated reason', () => {
   const candidates = STORES.flatMap(([file, declaration]) => {
-    const source = ts.createSourceFile(file, readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
+    const source = sourceOf(file);
     const store = source.statements.find((node): node is ts.InterfaceDeclaration | ts.ClassDeclaration =>
       (ts.isInterfaceDeclaration(node) || ts.isClassDeclaration(node)) && node.name?.text === declaration);
     assert.ok(store, declaration);
@@ -278,10 +341,13 @@ test('every store method that takes a Slack coordinate refuses a web conversatio
       .filter((member) => !ts.getCombinedModifierFlags(member as ts.Declaration) ||
         !(ts.getCombinedModifierFlags(member as ts.Declaration) & ts.ModifierFlags.Private))
       .filter((member) => /^resume/.test(member.name.getText(source)) ||
-        member.parameters.some((parameter) => TAKES_COORDINATE.test(parameter.getText(source))))
+        member.parameters.some((parameter) => TAKES_COORDINATE.test(parameter.getText(source)) ||
+          (parameter.type !== undefined && carriesCoordinate(parameter.type, file))))
       .map((member) => `${declaration}.${member.name.getText(source)}`);
   });
   assert.ok(candidates.length > 40, 'the stores were read');
+  // Its parameter is `input: SlackAgentBinding`: only the type says it takes a continuity key.
+  assert.ok(candidates.includes('TurnJobStoreLogic.pinAgentBinding'), 'a coordinate inside a parameter\'s type is found');
   const exempt = new Map(EXEMPT.flatMap(({ reason, methods }) => methods.map((method) => [method, reason] as const)));
   const entries = new Set(ENTRY_POINTS.map(({ entry }) => entry));
   for (const candidate of candidates) {

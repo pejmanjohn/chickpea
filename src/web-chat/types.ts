@@ -282,12 +282,21 @@ export interface WebBrowserReply {
  * A send, as its message records it. `stored`: the conversation holds its
  * words and no turn. While a call reads those words against a waiting change
  * it holds the message (`judging`), so a repeat can neither admit the send
- * without that reading nor read it a second time. `admitted`: the send's one
+ * without that reading nor read it a second time, and a call whose hold
+ * another replaced never admits what it read. `admitted`: the send's one
  * admission, with what its words answered then: the browser step, and the
  * change set approved or declined. An admitted send is never admitted again.
  */
 export type WebSendRecord =
-  | { judging: { by: string; until: number } }
+  | {
+      judging: {
+        by: string;
+        until: number;
+        /** What the message's first reading was against. Its later readings and its admission answer nothing else. */
+        proposalId?: string;
+        browserStepId?: string;
+      };
+    }
   | {
       admitted: {
         at: number;
@@ -324,9 +333,14 @@ export type WebTurnAdmissionRequest<Admission> =
    * Stores a send's message, under the checks its admission makes, and
    * queues nothing: what reads the message's words before its turn is built
    * reads a message the conversation holds. The caller `judging` holds the
-   * message while it reads them, and its admission follows.
+   * message while it reads them, and its admission follows. `proposalId` is
+   * the change set they are read against, and `browserStepId` the browser
+   * step: the message keeps the ones its first reading named.
    */
-  | { kind: 'store'; turn: WebSendTurn; authority: WebChatAuthority; send: WebChatSend; judging: string }
+  | {
+      kind: 'store'; turn: WebSendTurn; authority: WebChatAuthority; send: WebChatSend; judging: string;
+      proposalId: string; browserStepId?: string;
+    }
   /**
    * Admits one turn while the store reads `authority` unchanged. `send` is
    * absent for a press, a modal submit, a setup wake and a follow-up. A
@@ -347,8 +361,12 @@ export type WebTurnAdmissionRequest<Admission> =
 export type WebTurnAdmissionResponse<Result> =
   | { ok: false; error: WebTurnRefusal }
   | { ok: true; kind: 'prepared'; ts: string; rootTs?: string; conversation?: WebChatConversation; earlier?: WebChatMessage }
-  /** `admitted`: the send was admitted before, so its words are read no more. */
-  | { ok: true; kind: 'stored'; conversation: WebChatConversation; admitted: boolean }
+  /**
+   * `admitted`: the send was admitted before, so its words are read no more.
+   * `answers`: they may be read against the change set named. False for a
+   * message first read against another, or whose change set waits no longer.
+   */
+  | { ok: true; kind: 'stored'; conversation: WebChatConversation; admitted: boolean; answers: boolean }
   /**
    * `stored`: the send's message is in the conversation, by this admission
    * or an earlier one of the same message. `browserAnswered`: its browser
@@ -443,7 +461,11 @@ export interface SlackWebAdmission {
   declined?: true;
   /** Names this admission where it holds the send's message while its words are read. */
   judging?: string;
-  /** The conversation as the admitting transaction read it, under the authority the rule passed on. */
+  /**
+   * The conversation as the admitting transaction read it, under the authority
+   * the rule passed on. Set only when this admission took the turn: a repeat
+   * of a send admitted before leaves it unset.
+   */
   admitted?: WebChatConversation;
   /** Set once admission ends, for a caller that reaches it through an event. */
   outcome?: SlackTurnAdmissionOutcome;

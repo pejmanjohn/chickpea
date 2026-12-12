@@ -441,19 +441,28 @@ conversation client serves it.
   committed before its hand-off failed is picked up by the existing
   reconcile, as for a Slack event. A send this request admitted answers the
   conversation as its admitting transaction read it when the read-back
-  fails, never one read before the rule.
+  fails, never one read before the rule. A repeat of a send admitted
+  before has no such reading: when its read-back fails or reports a changed
+  authority, it is answered `unavailable`, with nothing of the conversation.
 
   **A send is admitted once.** The stored message records its send, in
   three states:
   - *stored*: the conversation holds the words and no turn. Only a send
-    whose words a model must read before its turn is built is ever left
-    here, and a send whose admission failed after that. Its retry admits it.
+    whose words are read against a waiting change set before its turn is
+    built is ever left here, and a send whose admission failed after that. Its retry admits it.
   - *held for judging*: one request reads the words against a waiting
     change set. It holds the message for 30 seconds, longer than the
     reading takes. A retry in that time is answered `unavailable` and may
     ask again: it cannot admit the send without that reading, and cannot
     read it a second time. A holder that never returns loses the message
-    to the next retry.
+    to the next retry. A request whose hold another request replaced is
+    never admitted with what it read, even after the newer hold lapses.
+    The hold names the change set the words were first read against. A
+    later reading or admission of the same message answers only that
+    change set, and only while it still waits. If it is gone, or another
+    waits in its place, the words are read by no judge and the send is
+    admitted as ordinary conversation: it approves and declines nothing,
+    and answers no browser step asked for since.
   - *admitted*: written by the transaction of step 3, with the turn's id
     and what the words answered. It is final. A repeat of an admitted send
     is handed to no admission, whatever became of its Slack claims, which
@@ -480,12 +489,16 @@ conversation client serves it.
   A typed answer to a waiting change set in other words than the exact
   approval is judged by a model. For a web send the store first stores the
   message, under the checks of step 3 and with no turn, and holds it for
-  the request that reads it. The judge's answer writes nothing. A decline is
+  the request that reads it. The exact approval words are stored and held
+  the same way before they approve, so a send whose admission failed keeps
+  its `ts` and the change set it approved. The judge's answer writes nothing. A decline is
   written by the transaction of step 3, after it checked the generation
   live and the authority unchanged: it retires the change set only while it
   still waits, and only one made in this conversation by its person. A
   decline whose send is refused, because New chat committed or the person
-  lost access while the judge read, retires nothing. The admission queues
+  lost access while the judge read, retires nothing. A change set proposed
+  by a turn that began after the message is never the one its words
+  answer, in a Slack conversation too. The admission queues
   the turn for the stored message. A send refused at the store, or a repeat
   of an admitted one, reaches no judge.
 
@@ -512,8 +525,9 @@ conversation client serves it.
   answered as a repeat before the queue is swept, so it never queues a row
   in place of one that ended. `tests/web-conversation-entry-points.test.ts`
   reads the state store, the claim store and the turn queue, and fails for
-  a method that takes a channel, a key, a job, an edit or a delivery unless
-  it is tested to refuse a web conversation or listed with the reason it
+  a method that takes a channel, a key, a job, an edit or a delivery, or
+  whose parameter's declared type carries a channel, thread key, continuity
+  key or claim key field, unless it is tested to refuse a web conversation or listed with the reason it
   may take one.
 - **Stop.** The same stop record and delivery as Slack's Stop button,
   decided by the web conversation store's own stop: one transaction checks
@@ -521,7 +535,9 @@ conversation client serves it.
   generation's own. The stop takes the turns the thread holds in that
   transaction and none admitted later: its cutoff is one microsecond after
   the last of them, read from the queue and from no clock. Generic steering
-  takes no web thread.
+  takes no web thread. The stop reads the legacy turn queue, so a web
+  conversation is never placed on the ledger canary, even when the
+  deployment names its id.
 - **New chat.** The server stops a running turn through that stop,
   then, in one transaction:
   1. retires the generation;

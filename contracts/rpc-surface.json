@@ -23659,8 +23659,10 @@
         {
           "object": {
             "authority": "#WebChatAuthority",
+            "browserStepId?": "string",
             "judging": "string",
             "kind": "\"store\"",
+            "proposalId": "string",
             "send": "#WebChatSend",
             "turn": "#WebSendTurn"
           }
@@ -23689,6 +23691,7 @@
         {
           "object": {
             "admitted": "boolean",
+            "answers": "boolean",
             "conversation": "#WebChatConversation",
             "kind": "\"stored\"",
             "ok": "true"
