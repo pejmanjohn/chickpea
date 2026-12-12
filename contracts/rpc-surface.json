@@ -25653,6 +25653,16 @@
         {
           "object": {
             "channelId?": "string",
+            "expected": "#UiSurfaceSpec",
+            "id": "string",
+            "kind": "\"replace_surface_spec\"",
+            "settled?": "true",
+            "spec": "#UiSurfaceSpec"
+          }
+        },
+        {
+          "object": {
+            "channelId?": "string",
             "id": "string",
             "kind": "\"bind_surface_message\"",
             "message?": "#SlackUiMessage",
@@ -25715,15 +25725,6 @@
               }
             },
             "scope": "#UiSurfaceScope"
-          }
-        },
-        {
-          "object": {
-            "expected": "#UiSurfaceSpec",
-            "id": "string",
-            "kind": "\"replace_surface_spec\"",
-            "settled?": "true",
-            "spec": "#UiSurfaceSpec"
           }
         },
         {
@@ -27365,9 +27366,25 @@
           "object": {
             "channelId": "string",
             "hash?": "string",
+            "op": "\"close_modal\"",
+            "viewId": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "hash?": "string",
             "op": "\"update_modal\"",
             "view": "unknown",
             "viewId": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "op": "\"issue_trigger\"",
             "workspaceId": "string"
           }
         },
@@ -27383,6 +27400,15 @@
           "object": {
             "channelId": "string",
             "op": "\"open_modal\"",
+            "triggerId": "string",
+            "view": "unknown",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "op": "\"push_modal\"",
             "triggerId": "string",
             "view": "unknown",
             "workspaceId": "string"
@@ -27409,7 +27435,8 @@
             },
             "modal?": "#WebChatModal",
             "nextCursor?": "string",
-            "ok": "true"
+            "ok": "true",
+            "triggerId?": "string"
           }
         },
         {
