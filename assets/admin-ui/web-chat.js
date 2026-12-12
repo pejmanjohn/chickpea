@@ -205,6 +205,7 @@
       var file = view.file.files[0];
       view.file.value = "";
       if (!chat || !sendable() || !file) return;
+      clearAttachment();
       if (!file.size || file.size > 8 * 1024 * 1024) return notify("Choose a nonempty file up to 8 MB.");
       chat.attachment = { file: file };
       paint();
@@ -577,6 +578,15 @@
   // New chat ends the conversation a message typed now would go to.
   function sendable() { return chat.phase === "ready" && !chat.pending && !chat.out.new; }
 
+  function clearAttachment() {
+    chat.attachment = null;
+    if (chat.unsent && chat.unsent.attachment) {
+      chat.unsent = null;
+      chat.notice = null;
+    }
+    paint();
+  }
+
   async function deliverMessage(mine, key, body, attachment) {
     if (attachment) {
       if (!attachment.token) {
@@ -624,12 +634,14 @@
         fitInput();
       }
       paint();
-      if (attachment) mine.attachment = attachment;
+      if (attachment && error.message === "invalid_message") attachment.token = null;
+      if (attachment && view.input.value === text) mine.attachment = attachment;
       var retry = function () { resend(text, key, attachment); };
-      failed(error, error.message === "files_full" ? "This chat is full. Start a new chat to attach a file."
+      if (attachment && mine.attachment !== attachment) retry = null;
+      failed(error, error.message === "files_full"  ? "This chat is full. Start a new chat to attach a file."
         : error.message === "store_files_full" ? "File storage is full. Try again later."
         : "Your message wasn’t sent.", retry);
-      if (mine === chat) mine.unsent = { key: key, text: text, retry: retry, attachment: attachment };
+      if (retry && mine === chat) mine.unsent = { key: key, text: text, retry: retry, attachment: attachment };
       if (lost(error)) recheck();
     });
   }
@@ -945,7 +957,7 @@
       });
     },
     attach: function () { view.file.click(); },
-    remove: function () { chat.attachment = null; chat.notice = null; paint(); view.input.focus(); },
+    remove: function () { clearAttachment(); view.input.focus(); },
     stop: function () { act("stop", "/stop", { conversation: chat.conversation }, read); },
     retry: function () {
       var retry = chat.notice && chat.notice.retry;

@@ -260,16 +260,26 @@ async function download(c: Context, host: WebChatRouteHost, viewer: Viewer): Pro
   });
 }
 
-async function upload(host: WebChatRouteHost, viewer: Viewer, body: Record<string, unknown>): Promise<object | Refusal> {
+async function upload(c: Context, host: WebChatRouteHost, viewer: Viewer, body: Record<string, unknown>): Promise<object | Refusal> {
+  const key = readIdempotencyKey(c);
+  if (!key) return INVALID_REQUEST;
   const { conversation, name, chunks } = body;
   if (typeof conversation !== 'string' || typeof name !== 'string' || !name.isWellFormed() ||
       /[/\\]/.test(name) || !Array.isArray(chunks) || chunks.length > WEB_CHAT_FILE_MAX_BYTES / WEB_CHAT_FILE_CHUNK_BYTES ||
       !chunks.every((chunk) => typeof chunk === 'string' && chunk.length <= 4 * Math.ceil(WEB_CHAT_FILE_CHUNK_BYTES / 3))) return INVALID_REQUEST;
   const chat = await chatOf(host, viewer, conversation);
   if (refused(chat)) return chat;
-  const { workspaceId, channelId, slackUserId } = chat.conversation;
-  const staged = await host.webChat.execute({ op: 'upload', workspaceId, channelId, viewerSlackUserId: slackUserId, name, chunks });
+  const { workspaceId, channelId } = chat.conversation;
+  // Digest a chunk at a time so a full upload never needs a second large JSON string.
+  const digests: string[] = [];
+  for (const chunk of chunks) digests.push(await webChatDigest(chat.secret, chunk));
+  const uploadId = (await webChatDigest(chat.secret, JSON.stringify(['upload', channelId, key, name, digests]))).slice(0, 32);
+  const staged = await host.webChat.execute({
+    op: 'upload', workspaceId, channelId, viewerSlackUserId: viewer.person.slackUserId,
+    authority: viewer.authority, uploadId, name, chunks,
+  });
   if (!staged.ok) {
+    if (staged.error === 'authority_changed') return TRY_AGAIN;
     if (staged.error === 'channel_not_found') return replaced(host, viewer);
     return { status: 400, error: staged.error };
   }
@@ -445,7 +455,7 @@ export async function handleWebChatRoute(c: Context, host: WebChatRouteHost, rou
       answer = refused(read) ? read : read.body;
     } else {
       const body = record(await readJson(c));
-      answer = route === 'upload' ? await upload(host, viewer, body ?? {})
+      answer = route === 'upload' ? await upload(c, host, viewer, body ?? {})
         : route === 'messages' ? await send(c, host, viewer, body ?? {})
         : body ? await once(c, host, viewer, route, body)
         : INVALID_REQUEST;

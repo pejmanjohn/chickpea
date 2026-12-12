@@ -10,7 +10,7 @@ export function webAttachmentClient(store: WebChatStore, workspaceId: string, ch
   return {
     async readAttachment(fileId, maxBytes, signal, accept = DEFAULT_ATTACHMENT_ACCEPT) {
       signal?.throwIfAborted();
-      if (!fileId.startsWith(channelId + '.file.')) throw new AttachmentReadError('file_not_found');
+      if (!fileId.startsWith(channelId + '.upload.')) throw new AttachmentReadError('file_not_found');
       const live = await store.execute({ op: 'describe', workspaceId, channelId });
       if (!live.ok || live.conversation.agentId !== agentId) throw new AttachmentReadError('file_not_found');
       const read = await store.panel?.({

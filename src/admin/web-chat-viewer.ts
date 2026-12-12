@@ -18,7 +18,7 @@ import { WEB_TURN_NEEDS_LEVEL } from '../slack/web-conversation-support.ts';
 import { decideWebChatAccess } from '../web-chat/access.ts';
 import { type WebChatSealer, webChatHandle, webChatSealer } from '../web-chat/handles.ts';
 import type { WebChatSendInput } from '../web-chat/send.ts';
-import type { WebChatConversation, WebChatPanelRequest, WebChatPanelResponse, WebChatPerson, WebChatStore } from '../web-chat/types.ts';
+import type { WebChatAuthority, WebChatConversation, WebChatPanelRequest, WebChatPanelResponse, WebChatPerson, WebChatStore } from '../web-chat/types.ts';
 
 export type WebChatRoute = 'availability' | 'read' | 'file' | 'upload' | 'messages' | 'press' | 'stop' | 'new';
 
@@ -123,6 +123,7 @@ function rememberedFacts(facts: PrivateAgentPlacementFacts, scope: string): Priv
 }
 
 export interface Viewer {
+  authority: WebChatAuthority;
   agent: CustomAgentConfig;
   person: WebChatPerson;
   /** The name the person's own messages are drawn under. */
@@ -180,7 +181,7 @@ export async function viewerOf(host: WebChatRouteHost, agentId: string, reading:
   }
   const person = { workspaceId, agentId: agent.id, membershipId: principal.membershipId, slackUserId: user.slackUserId };
   let timezone: string | undefined;
-  const { access } = await decideWebChatAccess({
+  const { access, authority } = await decideWebChatAccess({
     ...person,
     identity: stores.identity,
     config: stores.config,
@@ -195,7 +196,7 @@ export async function viewerOf(host: WebChatRouteHost, agentId: string, reading:
   });
   if (access !== 'allowed') return access === 'denied' ? CHAT_UNAVAILABLE : TRY_AGAIN;
   return {
-    agent, person, name: user.displayName ?? '', timezone, transport, secret,
+    agent, person, authority, name: user.displayName ?? '', timezone, transport, secret,
     agentAvatarUrl: host.agentAvatar(agent),
     agentAvatarServed: sameOriginAgentAvatarUrl(agent, host.origin, agentAvatarInstallation(host.env)),
   };

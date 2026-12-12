@@ -1267,6 +1267,27 @@ long:
 - `docs/runbooks/slack-reading.md`
 - `TELEMETRY.md`
 
+## Files from the person
+
+T4 data handling with T3 storage and authorization checks. A person picks
+one file per send in the composer. The browser sends bounded bytes to an
+authenticated chat route scoped to the current generation. Use the existing
+file staging transaction, type sniffing, charges, expiry and retirement.
+Return only a sealed generation-bound upload reference. Bind the send key
+to the text and file identity, and link the staged file to the person's
+message in the admission transaction. Refuse a missing, expired, already
+shared or foreign file. A retry of an accepted send reuses that message.
+Clear the selection on close or generation change.
+
+Only the store-issued reference enters DM admission. Resolve it from the
+live conversation's shared files through a local attachment client, with
+the same analysis limits, normalization and untrusted-content handling as
+Slack. Never fall back to Slack or its gateway. The panel uses existing
+download tokens and safe previews. The visible copy retires with the chat.
+As in DMs, model input and working records may include derived content.
+Test byte limits, retries, retirement, wrong viewers, reads by the Agent,
+and absence of Slack file traffic.
+
 ## Delivery
 
 Each step lands on its own and is verified before the next. Steps 2 and 3
@@ -1368,24 +1389,3 @@ change no behavior until the routes turn on.
    - A reload keeps the thread, and New chat clears it.
    - A person who may edit the Agent but may not DM it sees no Chat
      button, and the routes refuse them.
-
-## Files from the person
-
-T4 data handling with T3 storage and authorization checks. A person picks
-one file per send in the composer. The browser sends bounded bytes to an
-authenticated chat route scoped to the current generation. Use the existing
-file staging transaction, type sniffing, charges, expiry and retirement.
-Return only a sealed generation-bound upload reference. Bind the send key
-to the text and file identity, and link the staged file to the person's
-message in the admission transaction. Refuse a missing, expired, already
-shared or foreign file. A retry of an accepted send reuses that message.
-Clear the selection on close or generation change.
-
-Only the store-issued reference enters DM admission. Resolve it from the
-live conversation's shared files through a local attachment client, with
-the same analysis limits, normalization and untrusted-content handling as
-Slack. Never fall back to Slack or its gateway. The panel uses existing
-download tokens and safe previews. The visible copy retires with the chat.
-As in DMs, model input and working records may include derived content.
-Test byte limits, retries, retirement, wrong viewers, reads by the Agent,
-and absence of Slack file traffic.

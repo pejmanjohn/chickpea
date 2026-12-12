@@ -33,7 +33,7 @@ export interface WebChatReaction {
   users: string[];
 }
 
-/** A file the Agent attached, as the message that shares it names it. Its bytes stay in `web_chat_files`. */
+/** A file the person or Agent attached, as the message that shares it names it. Its bytes stay in `web_chat_files`. */
 export interface WebChatFileRef {
   /** Never sent to a browser, which holds a sealed download token instead. */
   id: string;
@@ -118,7 +118,7 @@ export type WebChatRequest =
    * every conversation's files together would hold more than
    * WEB_CHAT_STORE_FILES_MAX_BYTES (src/web-chat/file-chunks.ts).
    */
-  | (Target & { op: 'upload'; viewerSlackUserId: string; name: string; chunks: string[] })
+  | (Target & { op: 'upload'; authority: WebChatAuthority; uploadId: string; viewerSlackUserId: string; name: string; chunks: string[] })
   | (Target & { op: 'stage_file'; name: string; chunks: string[] })
   | (BotWrite & { op: 'update'; ts: string; text?: string; blocks?: unknown[] })
   | (BotWrite & { op: 'delete'; ts: string })

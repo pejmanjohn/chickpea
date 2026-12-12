@@ -972,3 +972,40 @@ test('a selected file can be removed or sent on its own, and only the upload tok
   });
   assert.equal(chat.part('selected').hidden, true);
 });
+
+test('replacing a failed upload drops the retry for the previous file', async () => {
+  const chat = harness();
+  await chat.open();
+  const file = chat.part('file');
+  Object.assign(file, { files: [new File(['one'], 'first.txt')] });
+  file.dispatch('change');
+  chat.server.busyOnce = '/upload';
+  await chat.type('Read this.');
+  await settle();
+  assert.match(chat.part('selected').textContent, /first.txt/);
+  Object.assign(file, { files: [new File(['two'], 'second.txt')] });
+  file.dispatch('change');
+  assert.equal(chat.part('notice').hidden, true);
+  await chat.type('Read this.');
+  await settle();
+  assert.deepEqual(chat.server.calls('POST', '/upload').map(({ body }) => body.name), ['first.txt', 'second.txt']);
+});
+
+test('a failed upload never attaches itself to a new draft typed during the send', async () => {
+  const chat = harness();
+  await chat.open();
+  const file = chat.part('file');
+  Object.assign(file, { files: [new File(['one'], 'first.txt')] });
+  file.dispatch('change');
+  const release = chat.server.hold((url) => url.endsWith('/upload'));
+  chat.server.busyOnce = '/upload';
+  await chat.type('Read this.');
+  chat.part('input').value = 'A separate question.';
+  release();
+  await settle();
+  assert.equal(chat.part('selected').hidden, true);
+  await chat.type('A separate question.');
+  assert.deepEqual(chat.server.calls('POST', '/messages')[0]?.body, {
+    conversation: chat.server.handle, text: 'A separate question.',
+  });
+});

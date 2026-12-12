@@ -41,7 +41,7 @@ Chickpea's normal transcript, memory, and run retention inside your deployment a
 
 A web chat is a DM with an Agent, drawn in Admin. Its messages travel between the browser and your deployment, and from there to the model provider you chose, as a DM's do. On Cloudflare they can also go to Cloudflare Workers AI, as [Message classification on Cloudflare](#message-classification-on-cloudflare) describes. They do not go to Slack or to the gateway. A turn in a web chat still makes the Slack reads a DM turn makes, such as who the person is and which Channels the Agent is in, and on the shared app those reads go through the gateway like any other. They carry Slack ids. They never carry the web chat's messages or its id.
 
-You can attach one file per message. Chickpea reads it as it would a DM attachment. The model provider may receive file content, and the Agent’s working records can include the analysis. Slack and the shared gateway receive no file bytes.
+You can attach one file per message. Chickpea reads it as it would a DM attachment. The model provider may receive file content, and the Agent’s working records can include the analysis. Slack and the shared gateway receive no file bytes. For Office documents, export a PDF first. Web chat cannot use Slack’s document conversion.
 
 A web chat turn posts none of the chat's messages to Slack. Two things it causes can still be sent there. One is what the person asks for that lives in Slack, such as a schedule that posts in their Slack DM. The other is a usage or credit notice that Chickpea sends to the workspace's Owners in Slack when the turn's usage calls for one. Neither quotes the chat.
 

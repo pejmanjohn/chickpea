@@ -9,7 +9,7 @@ import { WEB_CHAT_STAGED_TTL_MS } from './file-sweep.ts';
 import type { WebChatConversation, WebChatFileRef, WebChatResponse, WebChatStoredFile } from './types.ts';
 
 /**
- * The files an Agent attaches in a web chat, as the web conversation store
+ * The files a person or Agent attaches in a web chat, as the web conversation store
  * keeps them. Their bytes are conversation content, kept in the
  * installation's state store with the messages that share them and deleted
  * with them. See docs/design/agent-web-chat.md, "Files".
@@ -84,7 +84,7 @@ function remove(db: StateDb, where: string, ...params: SqlParam[]): void {
  * them in a conversation that stages nothing more.
  */
 function stageWebChatFile(
-  db: StateDb, conversation: Here, file: { name: unknown; chunks: unknown }, at: number,
+  db: StateDb, conversation: Here, file: { name: unknown; chunks: unknown; uploadId?: string }, at: number,
 ): WebChatFileRef | WebChatFileRefusal {
   const { workspaceId, channelId } = conversation;
   const name = typeof file.name === 'string' ? file.name.trim() : '';
@@ -101,14 +101,21 @@ function stageWebChatFile(
   }
   if (size === 0) return 'invalid_arguments';
   const charge = webChatFileCharge(size);
-  remove(db, `${HERE} AND message_ts IS NULL AND created_at < ?`, workspaceId, channelId, at - WEB_CHAT_STAGED_TTL_MS);
+  remove(db, `${HERE} AND message_ts IS NULL AND created_at <= ?`, workspaceId, channelId, at - WEB_CHAT_STAGED_TTL_MS);
+  // The host binds the retry id to the generation, send key, name and
+  // bytes. A lost response must not charge this upload again.
+  const id = file.uploadId ? `${channelId}.upload.${file.uploadId}` : mintFileId(channelId);
+  if (file.uploadId) {
+    const row = db.get(`SELECT * FROM web_chat_files WHERE ${HERE} AND file_id = ?`, workspaceId, channelId, id);
+    if (row) return refOf(row);
+  }
   const held = Number(db.get(`SELECT ${CHARGED} WHERE ${HERE}`, workspaceId, channelId)?.charged);
   if (held + charge > WEB_CHAT_FILES_MAX_BYTES) return 'files_full';
   const stored = db.get(`SELECT ${CHARGED}`);
   if (Number(stored?.files) >= WEB_CHAT_STORE_MAX_FILES || Number(stored?.charged) + charge > WEB_CHAT_STORE_FILES_MAX_BYTES) {
     return 'store_files_full';
   }
-  const ref: WebChatFileRef = { id: mintFileId(channelId), name, type: typeOf(name, base64ToBytes(chunks[0] as string).subarray(0, 4_096)), size };
+  const ref: WebChatFileRef = { id, name, type: typeOf(name, base64ToBytes(chunks[0] as string).subarray(0, 4_096)), size };
   db.run(
     'INSERT INTO web_chat_files (workspace_id, channel_id, file_id, name, type, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
     workspaceId, channelId, ref.id, ref.name, ref.type, ref.size, at,
@@ -124,7 +131,7 @@ function stageWebChatFile(
 
 /** `stage_file` as the store answers it. */
 export function keepWebChatFile(
-  db: StateDb, conversation: WebChatConversation, file: { name: unknown; chunks: unknown }, at: number,
+  db: StateDb, conversation: WebChatConversation, file: { name: unknown; chunks: unknown; uploadId?: string }, at: number,
 ): WebChatResponse {
   const kept = stageWebChatFile(db, conversation, file, at);
   return typeof kept === 'string' ? { ok: false, error: kept } : { ok: true, conversation, file: kept };

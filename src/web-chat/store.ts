@@ -649,7 +649,8 @@ export class WebChatStoreLogic {
             };
           });
         case 'upload':
-          if (request.viewerSlackUserId !== conversation.slackUserId) return WEB_CHAT_REFUSED;
+          if (request.viewerSlackUserId !== conversation.slackUserId || !/^[0-9a-f]{32}$/.test(request.uploadId)) return WEB_CHAT_REFUSED;
+          if (!request.authority || !sameAuthority(request.authority, this.authority(conversation))) return fail('authority_changed');
           return keepWebChatFile(this.db, conversation, request, this.now());
         case 'stage_file':
           return keepWebChatFile(this.db, conversation, request, this.now());

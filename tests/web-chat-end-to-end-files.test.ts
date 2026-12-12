@@ -195,6 +195,8 @@ test('a person shares a file with the Agent once, only in the current web chat',
     const staged = await lane.request('owner', '/upload', { key: 'upload-1', body });
     assert.equal(staged.status, 200, JSON.stringify(staged.body));
     const { upload } = staged.body;
+    assert.deepEqual((await lane.request('owner', '/upload', { key: 'upload-1', body })).body, staged.body);
+    assert.equal(count(lane, 'web_chat_files'), 1);
     assert.match(upload, /^[a-f0-9]+$/);
     assert.equal((await lane.file('owner', upload)).status, 404);
     const send = { key: 'share-1', body: { conversation, text: 'Read this file.', upload } };
@@ -220,7 +222,7 @@ test('a person shares a file with the Agent once, only in the current web chat',
     assert.equal((await lane.request('owner', '/messages', { ...send, key: 'another' })).status, 400);
     assert.equal((await lane.request('owner', '/new', { key: 'reset', body: { conversation } })).status, 200);
     assert.equal(count(lane, 'web_chat_files'), 0);
-    assert.doesNotMatch(JSON.stringify(lane.wire()), /figures\.csv|Acme|\.file\./);
+    assert.doesNotMatch(JSON.stringify(lane.wire()), /figures\.csv|Acme|\.upload\./);
     assert.deepEqual(lane.sentToSlack().filter((method) => SLACK_FILE_CALL.test(method)), []);
   });
 });

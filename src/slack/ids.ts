@@ -11,7 +11,7 @@
 
 // Local thread inventories also carry web uploads. Slack wire validators use SLACK_FILE_ID alone.
 export function isThreadFileId(id: string): boolean {
-  return SLACK_FILE_ID.test(id) || /^Dweb_[a-z2-7]{16}\.file\.[a-z2-7]{26}$/.test(id);
+  return SLACK_FILE_ID.test(id) || /^Dweb_[a-z2-7]{16}\.upload\.[0-9a-f]{32}$/.test(id);
 }
 
 /** A Slack file id: `F` then the uppercase alphanumeric body. */
