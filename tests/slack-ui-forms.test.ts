@@ -439,3 +439,19 @@ test('direct view_submission payloads normalize to the gateway shape', () => {
   assert.equal(parseSlackUiViewSubmission({ type: 'view_submission', team: { id: 'T1' }, user: { id: 'U1' },
     view: { id: 'V1', callback_id: 'someone_else', private_metadata: '' } }), undefined);
 });
+
+test('a form or question card in a web chat says to reply in the chat; in Slack it still says the thread', () => {
+  const web = { channelId: 'Dweb_abcdefghijklmnop', conversationKind: 'im' as const };
+  const texts = (record: UiSurfaceRecord) => {
+    const drawn = renderUiSurface(record);
+    return [drawn.text, JSON.stringify(drawn.blocks)].join('\n');
+  };
+  const dated = surface({ kind: 'question', question: { question: 'When?', pick: 'date', answerFrom: 'requester' } } as UiSurfaceRecord['spec'], web);
+  const listed = surface({ kind: 'question', question: { question: 'Which?', options: [{ label: 'A' }, { label: 'B' }], answerFrom: 'requester' } } as UiSurfaceRecord['spec'], web);
+  for (const record of [form(INLINE, web), dated, listed]) {
+    const drawn = texts(record);
+    assert.match(drawn, /or reply in this chat/);
+    assert.doesNotMatch(drawn, /this thread/);
+  }
+  assert.match(texts(form(INLINE)), /or reply in this thread/);
+});
