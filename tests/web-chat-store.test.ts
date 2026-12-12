@@ -28,8 +28,9 @@ const backends: ReadonlyArray<[string, () => StateDb]> = [
 
 type Op = WebChatRequest extends infer R ? R extends unknown ? Omit<R, 'workspaceId' | 'channelId' | 'botUserId'> : never : never;
 
+/** A store at this build's own level, on either backend. */
 function harness(db: StateDb, clock = { at: 1_800_000_000_000 }) {
-  const store = new WebChatStoreLogic(db, () => clock.at, 1);
+  const store = new WebChatStoreLogic(db, () => clock.at);
   const run = (channelId: string, op: Op, botUserId = BOT) =>
     store.execute({ workspaceId: TEAM, channelId, botUserId, ...op } as WebChatRequest);
   const ok = (channelId: string, op: Op, botUserId = BOT) => {

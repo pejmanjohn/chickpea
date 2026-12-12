@@ -363,10 +363,14 @@ match `^F[A-Z0-9_]+$` first.
   - An Agent app's place check skips `conversations.open` for `web`
     (`src/slack/agent-apps/place.ts:78`).
 - **Validators.** A narrow web-or-Slack channel pattern replaces the strict
-  Slack pattern only in these places:
-  - the current-conversation read
-  - artifact receipts
-  - the stop event
+  Slack pattern in one place, the current-conversation read. Two other
+  validators a web id could be handed stay strict, because the web path
+  uses neither:
+  - A Slack artifact receipt names where a Slack file is shared. A web turn
+    stages no Slack file, and a web file has its own receipt (see
+    **Files**). A receipt that names a web conversation fails closed.
+  - Slack's `agent_session_stopped` event. A web Stop is the web
+    conversation store's own operation.
 
   The shared `SLACK_CHANNEL_ID` (`src/slack/ui/text.ts:55`) stays strict.
 
