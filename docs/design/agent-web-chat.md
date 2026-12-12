@@ -476,21 +476,44 @@ Slack form uses (`saveSlackFormKey`). The key is kept only where that
 save keeps it. It is not in `web_chat_messages`, the modal's record, a
 display model, a log line, an audit row, or any response:
 
-- A key submit is fenced on the conversation. Before the key is checked,
-  and again before it is written, the handler asks whether the generation
-  is live and its person passes the whole chat rule
-  (`authorizeWebTurn`). After New chat, or once the rule refuses, the key
-  is sent nowhere and saved nowhere.
+- A key submit is fenced on the conversation. The handler asks whether the
+  generation is live and its person passes the whole chat rule
+  (`authorizeWebTurn`) at each of these points:
+  - before anything else;
+  - before each request that carries the key to the service: an API
+    check and each redirect it follows, the second request a replacement's
+    check sends, and an MCP check's initialize, listing, account probe and
+    redirects;
+  - before the connection's row is written, and before the key is.
+
+  One refusal ends the submit. Nothing more is sent or written, and the
+  refusal is not a finding about the key: no reason reaches the card or
+  the Agent (`KeyNoLongerTakenError`, `src/management/slack-key-save.ts`).
+  The key is written by the settings store and the chat rule reads Slack,
+  the identity store and the conversation, so no one transaction holds
+  both. The write is the next thing done after the last answer, and New
+  chat that lands between that answer and the write does not stop it.
 - What the service answers is never copied. A check that sends a key a
   person just typed, here, in Slack's form, on the setup page or in Admin,
-  builds its reason from the status code and Chickpea's own sentences
-  (`typedKey`, `src/connections/connection-check.ts`). It reads no scope
-  from the challenge and no text from the body, since a service can echo
-  the key in either. A sign-in's check still names the scope.
+  gets its reason from one function (`typedKeyReason`,
+  `src/connections/connection-reason.ts`). That function takes the HTTP
+  status, the connection's own host and address, and Chickpea's reading of
+  the failure. It has no input for the service's text, so the reason, the
+  Agent's wake and the setup page's error hold no scope, no `Retry-After`
+  and no body text. A 429 says to wait a minute. An MCP status comes from
+  the transport's error or the HTTP answer, never from an error's message.
+  A sign-in's check still names the scope and reads the wait.
 - An MCP server's tools and account name are stored only without the key.
-  A title or description that holds the credential in any form the request
-  carried is dropped, and so is a tool whose name or input schema holds it
-  (`src/connections/reflected-credential.ts`).
+  Each field is kept only when it holds none of the credential the request
+  carried (`src/connections/reflected-credential.ts`). The comparison
+  ignores case and reads the field as sent, percent-decoded up to three
+  times, with JSON escapes undone, and inside any base64, base64url or hex
+  run. Text it cannot read that far is dropped. A tool whose name or input
+  schema holds the credential is dropped whole. Discovery applies this to
+  each tool as the server sent it, before a title or description is
+  shortened. A conversation's own later listing is read the same way
+  before it is stored or its new names are logged
+  (`src/management/mcp-listing-record.ts`).
 - The modal's record is the view, which has no value in its key field.
   After a field error the read gives that same view, so nothing typed
   comes back from the server.
@@ -1143,6 +1166,15 @@ change no behavior until the routes turn on.
      and saves nothing once New chat or the chat rule ends it
    - a service that echoes a short key in its 403 challenge, for a new
      connection and for a replacement
+   - a service that sends a numeric key back as its 429's `Retry-After`
+   - a key whose check is redirected, or in flight, when New chat or the
+     chat rule ends it
+
+   `tests/typed-key-boundaries.test.ts` refuses the submit at each point
+   the conversation is asked, for an API key, a replacement and an MCP
+   key. `tests/reflected-credential.test.ts` and
+   `tests/mcp-listing-record.test.ts` cover the encodings an MCP server
+   can send a key back in, at setup and at a later listing.
    - a card that is closed, answered or gone, refused in the chat's words
 6. **Live check on a QA lane.** The definition of done:
    - A person who may DM and edit an Agent opens it in Admin, presses Chat,
