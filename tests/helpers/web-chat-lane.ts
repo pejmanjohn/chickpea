@@ -240,11 +240,12 @@ export async function withLane(run: (lane: Lane) => Promise<void>): Promise<void
         transport: createSlackFileTransport(await runSlackClient(undefined, plan, turnSpeakerSource(signal.turnJobId))),
         artifact: { kind: 'file', filename, bytes },
         destination: {
-          workspaceId: plan.conversation.workspaceId, channelId: plan.conversation.channelId, threadTs: plan.conversation.threadTs,
+          workspaceId: plan.conversation.workspaceId, agentId: plan.agentId,
+          channelId: plan.artifactDestination.channelId, threadTs: plan.conversation.threadTs,
         },
-        accumulator: createArtifactReceiptAccumulator(),
+        accumulator: createArtifactReceiptAccumulator(() => undefined),
         writeReceipts: () => undefined,
-      } as never) as Promise<Json>,
+      }),
     });
     const agentPrompt: typeof promptSlackThreadAgent = (input) => {
       let message: unknown;
