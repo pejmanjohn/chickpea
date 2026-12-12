@@ -408,7 +408,7 @@ async function deliverDurableRecoveryFailure(
   dispatch: Pick<SlackFlueDispatchState, 'dispatchReceipt' | 'flueSettlement'>,
   plan: RuntimePlanV2 | undefined,
 ): Promise<RunDriverHandlerResult> {
-  const recoveryText = await givenUpRecoveryText(options.platformEnv, dispatch, plan);
+  const recoveryText = await givenUpRecoveryText(options.platformEnv, dispatch, plan, job.turn.channelId);
   try {
     await (options.executeTurn ?? runTurn)(job.turn, job.assignment, options.platformEnv, {
       client,

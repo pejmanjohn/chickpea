@@ -576,12 +576,12 @@ async function postKeyCard(input: Omit<KeyCardDelivery, 'state' | 'management'> 
   const check = checkSlackBlocks(rendered.blocks, { text: rendered.text });
   if (!check.ok) {
     console.error('[chickpea] Add key card failed the Block Kit check', { issues: check.issues.slice(0, 5) });
-    await uiSurfaceRecord(input.state, { kind: 'close_surface', id: stored.id, status: 'failed' });
+    await uiSurfaceRecord(input.state, { kind: 'close_surface', id: stored.id, status: 'failed', channelId: stored.channelId });
     return;
   }
   const messageTs = await input.messenger.post(rendered).catch(() => undefined);
   if (!messageTs) return;
-  await uiSurfaceRecord(input.state, { kind: 'bind_surface_message', id: stored.id, messageTs });
+  await uiSurfaceRecord(input.state, { kind: 'bind_surface_message', id: stored.id, messageTs, channelId: stored.channelId });
   emitKeyForm('posted');
 }
 

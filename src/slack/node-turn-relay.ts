@@ -41,10 +41,11 @@ import {
 import {
   abortSlackThreadAgent,
   AgentPromptFailure,
+  WebTurnUnstaged,
   type SlackThreadAgentTarget,
 } from './flue-dispatch.ts';
 import {
-  DURABLE_RECOVERY_FAILURE_TEXT,
+  recoveryFailureTextIn,
   type SlackStopNoteFacts,
 } from './web-client-presenter.ts';
 import { slackAgentThreadKey } from './thread-key.ts';
@@ -82,6 +83,7 @@ import {
   logWebTurnNotRunnable,
   logWebTurnRefused,
   webTurnSupport,
+  webWaitOpen,
   WEB_CONVERSATION_SUPPORT_RETRY_MS,
 } from './web-conversation-support.ts';
 import { slackPresentationStatePort } from './presentation-state-port.ts';
@@ -122,7 +124,13 @@ let stopPassRequested = false;
 const stopAborts = new StopAbortFence();
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let reconcileTimer: ReturnType<typeof setInterval> | undefined;
-let autoWakeSuspended = false;
+// A test's stand-ins for the wakes that name none: admission's own, a stop's, and the retry timer's.
+let wakeDefaults: Omit<NodeTurnRelayDrainOptions, 'env'> | undefined;
+
+/** Focused seam for running admitted turns end to end in one process. */
+export function setNodeTurnRelayWakeDefaults(defaults: Omit<NodeTurnRelayDrainOptions, 'env'> | undefined): void {
+  wakeDefaults = defaults;
+}
 /**
  * Admits the asks a delivered Agent reply made. The Slack channel module
  * registers it at startup: it imports this relay, so the relay cannot import
@@ -230,10 +238,7 @@ export async function wakeNodeTurnRelay(
 ): Promise<void> {
   if (isCloudflareTarget()) return;
   if (shuttingDown) return;
-  // A test may suspend the admission-triggered wake to drive execution itself.
-  // The durable turn is already admitted; it stays pending until the next drain.
-  if (autoWakeSuspended) return;
-  const options: NodeTurnRelayDrainOptions = { ...overrides, ...(env ? { env } : {}) };
+  const options: NodeTurnRelayDrainOptions = { ...wakeDefaults, ...overrides, ...(env ? { env } : {}) };
   const stops = requestNodeStopPass(options);
   const loops = await startNodeThreadLoops(options);
   await Promise.all([stops, ...loops, requestNodeWakePass(options)]);
@@ -642,7 +647,7 @@ function createNodeThreadDrain(
             ...(job.runId ? { runId: job.runId, runAttempt: attempt } : {}),
             turnLatency,
             ...(presentationState ? { presentationState } : {}),
-            replayText: DURABLE_RECOVERY_FAILURE_TEXT,
+            replayText: recoveryFailureTextIn(job.turn.channelId),
             replayTerminalResult: 'failure',
             onPublicMessageDelivered: (delivery) =>
               recordDeliveredSlackAgentMessage(config, job.turn, job.assignment, delivery),
@@ -677,7 +682,7 @@ function createNodeThreadDrain(
               turnId: job.id,
               channelId: job.turn.channelId,
               threadTs: job.turn.threadTs,
-              text: DURABLE_RECOVERY_FAILURE_TEXT,
+              text: recoveryFailureTextIn(job.turn.channelId),
             });
           }
           await markTurnRecoveryRequired(job.id, reasonCode);
@@ -829,12 +834,16 @@ function createNodeThreadDrain(
         if (activeWorkKey) await state.setActiveWork(activeWorkKey, job.id, false);
         return true;
       } catch (error) {
-        if (stopRefused) {
+        // A web turn whose authorization was not confirmed as its dispatch was to be sent, as in executeTurnJob.
+        const unstaged = error instanceof WebTurnUnstaged && webWaitOpen(job, Date.now());
+        if (stopRefused || unstaged) {
           // Nothing was dispatched: give the attempt back and wait like a held
           // row. The claims and the row stay: the stopped ending ends it.
           await recordTurnAttempt(job.id, job.attempts).catch(() => undefined);
           if (activeWorkKey) await state.setActiveWork(activeWorkKey, job.id, false);
-          if (!options.state) scheduleNodeTurnRelayRetry(env, TURN_STOP_HOLD_RETRY_MS);
+          if (!options.state) {
+            scheduleNodeTurnRelayRetry(env, unstaged ? WEB_CONVERSATION_SUPPORT_RETRY_MS : TURN_STOP_HOLD_RETRY_MS);
+          }
           return false;
         }
         if (stopEnding || stoppedBeforeDispatch) {

@@ -198,12 +198,12 @@ export async function deliverHostApprovalSurfaces(input: HostApprovalTurn & {
     if (!check.ok) {
       // The typed path still works; never post a card Slack would reject.
       console.error('[chickpea] host approval card failed the Block Kit check', { issues: check.issues.slice(0, 5) });
-      await uiSurfaceRecord(state, { kind: 'close_surface', id: stored.id, status: 'failed' });
+      await uiSurfaceRecord(state, { kind: 'close_surface', id: stored.id, status: 'failed', channelId: stored.channelId });
       continue;
     }
     const messageTs = await input.messenger.post(rendered).catch(() => undefined);
     if (messageTs) {
-      await uiSurfaceRecord(state, { kind: 'bind_surface_message', id: stored.id, messageTs });
+      await uiSurfaceRecord(state, { kind: 'bind_surface_message', id: stored.id, messageTs, channelId: stored.channelId });
     }
   }
 }
@@ -255,11 +255,11 @@ export async function deliverAgentChoiceSurface(input: {
   const check = checkSlackBlocks(rendered.blocks, { text: rendered.text });
   if (!check.ok) {
     console.error('[chickpea] Agent choice card failed the Block Kit check', { issues: check.issues.slice(0, 5) });
-    await uiSurfaceRecord(state, { kind: 'close_surface', id: stored.id, status: 'failed' });
+    await uiSurfaceRecord(state, { kind: 'close_surface', id: stored.id, status: 'failed', channelId: stored.channelId });
     return;
   }
   const messageTs = await input.messenger.post(rendered).catch(() => undefined);
-  if (messageTs) await uiSurfaceRecord(state, { kind: 'bind_surface_message', id: stored.id, messageTs });
+  if (messageTs) await uiSurfaceRecord(state, { kind: 'bind_surface_message', id: stored.id, messageTs, channelId: stored.channelId });
 }
 
 /**
@@ -278,6 +278,7 @@ export async function closeAgentChoiceSurface(
     kind: 'close_surface',
     id: agentChoiceSurfaceId(channelId, messageTs),
     status: 'expired',
+    channelId,
   });
   return closed?.status === 'expired' ? closed : undefined;
 }
@@ -310,6 +311,7 @@ export async function retireApprovalSurfacesForTypedAnswer(input: {
       kind: 'resolve_surface',
       id: surface.id,
       resolution: { ...input.resolution, typed: true },
+      channelId: input.scope.channelId,
     });
     await redrawUiSurface(input.messenger, resolved);
   }
@@ -346,7 +348,8 @@ export async function deliverInteractiveSurfaces(input: {
     kinds: ['question', 'form', 'actions'],
   });
   // The supersede spares this turn's own surfaces, so they are read beside it.
-  const listing = state.executeUiSurface({ kind: 'list_turn_surfaces', turnJobId: input.turnJobId });
+  const { channelId } = input.turn;
+  const listing = state.executeUiSurface({ kind: 'list_turn_surfaces', turnJobId: input.turnJobId, channelId });
   listing.catch(() => undefined);
   const superseded = await superseding;
   if (superseded.kind === 'surfaces') {
@@ -357,8 +360,8 @@ export async function deliverInteractiveSurfaces(input: {
   for (const surface of own.surfaces) {
     if (surface.namespace !== 'ui' || surface.status !== 'pending_delivery' || surface.messageTs ||
         isDisplaySurface(surface.spec)) continue;
-    if (surface.threadTs !== input.turn.threadTs || surface.channelId !== input.turn.channelId) {
-      await uiSurfaceRecord(state, { kind: 'close_surface', id: surface.id, status: 'failed' });
+    if (surface.threadTs !== input.turn.threadTs || surface.channelId !== channelId) {
+      await uiSurfaceRecord(state, { kind: 'close_surface', id: surface.id, status: 'failed', channelId });
       continue;
     }
     const restated = surface.spec.kind === 'question' &&
@@ -368,22 +371,22 @@ export async function deliverInteractiveSurfaces(input: {
     if (!check.ok) {
       // The answer already stands on its own; never post a card Slack would reject.
       console.error('[chickpea] interactive card failed the Block Kit check', { issues: check.issues.slice(0, 5) });
-      await uiSurfaceRecord(state, { kind: 'close_surface', id: surface.id, status: 'failed' });
+      await uiSurfaceRecord(state, { kind: 'close_surface', id: surface.id, status: 'failed', channelId });
       continue;
     }
     const messageTs = await input.messenger.post(rendered).catch(() => undefined);
-    if (messageTs) await uiSurfaceRecord(state, { kind: 'bind_surface_message', id: surface.id, messageTs });
+    if (messageTs) await uiSurfaceRecord(state, { kind: 'bind_surface_message', id: surface.id, messageTs, channelId });
   }
 }
 
 /** Surfaces a turn recorded but will not deliver (its answer was replaced). */
-export async function abandonTurnSurfaces(state: SlackStateStore, turnJobId: string): Promise<void> {
+export async function abandonTurnSurfaces(state: SlackStateStore, turnJobId: string, channelId: string): Promise<void> {
   if (!state.executeUiSurface) return;
-  const own = await state.executeUiSurface({ kind: 'list_turn_surfaces', turnJobId });
+  const own = await state.executeUiSurface({ kind: 'list_turn_surfaces', turnJobId, channelId });
   if (own.kind !== 'surfaces') return;
   for (const surface of own.surfaces) {
     if (surface.namespace === 'ui' && surface.status === 'pending_delivery') {
-      await state.executeUiSurface({ kind: 'close_surface', id: surface.id, status: 'failed' });
+      await state.executeUiSurface({ kind: 'close_surface', id: surface.id, status: 'failed', channelId });
     }
   }
 }
@@ -433,13 +436,14 @@ export async function prepareDisplaySurfaces(input: {
       });
     }
   }
-  const listed = await state.executeUiSurface({ kind: 'list_turn_surfaces', turnJobId: input.turnJobId });
+  const { channelId } = input.turn;
+  const listed = await state.executeUiSurface({ kind: 'list_turn_surfaces', turnJobId: input.turnJobId, channelId });
   const surfaces = (listed.kind === 'surfaces' ? listed.surfaces : []).filter((surface) => isDisplaySurface(surface.spec));
   const extras = input.fresh
     ? surfaces.filter((surface) => !ids.has(surface.id) && surface.status === 'pending_delivery')
     : [];
   for (const surface of extras) {
-    await state.executeUiSurface({ kind: 'close_surface', id: surface.id, status: 'failed' });
+    await state.executeUiSurface({ kind: 'close_surface', id: surface.id, status: 'failed', channelId });
   }
   return surfaces.filter((surface) =>
     !extras.includes(surface) && (surface.status === 'pending_delivery' || surface.status === 'open'));
@@ -480,7 +484,7 @@ export async function markDisplaySurfacesDelivered(
   if (!state.executeUiSurface) return;
   for (const record of records) {
     if (record.status === 'pending_delivery') {
-      await state.executeUiSurface({ kind: 'open_surface', id: record.id });
+      await state.executeUiSurface({ kind: 'open_surface', id: record.id, channelId: record.channelId });
     }
   }
 }

@@ -45,7 +45,6 @@ async function withChatLane(run: (lane: Lane) => Promise<void>, stateClockAheadM
       const stateNow = () => Date.now() + stateClockAheadMs;
       const logic = new WebChatStoreLogic(db, stateNow, 1);
       stores.webChat = promisify(logic, { close: () => db.close() });
-      // This build's level is still 0: the store is asked as a build that runs web turns.
       const state = new SqliteSlackStateStore(stateDbPath, stateNow, { webConversationLevel: 1 });
       stores.slackState = state;
       const owner = await stores.identity.resolveSlackIdentity('T1', 'U1');

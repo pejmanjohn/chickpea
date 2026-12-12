@@ -13,6 +13,7 @@ import {
 } from './api-support.ts';
 import { RoutineService } from '../routines/service.ts';
 import { routineOperatorLimits } from '../routines/limits.ts';
+import { quotableProvenance } from '../routines/provenance.ts';
 import { routineUpcomingRunAt } from '../routines/message-format.ts';
 import {
   requireRoutineScheduling,
@@ -357,7 +358,7 @@ function readableRoutineRevision(
     definitionHash: revision.definitionHash,
     actorId: revision.actorId,
     actorClass: revision.actorClass,
-    provenance: revision.provenance,
+    provenance: quotableProvenance(revision.provenance),
     createdAt: revision.createdAt,
   };
 }

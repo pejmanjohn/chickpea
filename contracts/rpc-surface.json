@@ -25652,6 +25652,51 @@
         },
         {
           "object": {
+            "channelId?": "string",
+            "id": "string",
+            "kind": "\"bind_surface_message\"",
+            "message?": "#SlackUiMessage",
+            "messageTs": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId?": "string",
+            "id": "string",
+            "kind": "\"close_surface\"",
+            "status": {
+              "union": [
+                "\"expired\"",
+                "\"failed\"",
+                "\"superseded\""
+              ]
+            }
+          }
+        },
+        {
+          "object": {
+            "channelId?": "string",
+            "id": "string",
+            "kind": "\"open_surface\""
+          }
+        },
+        {
+          "object": {
+            "channelId?": "string",
+            "id": "string",
+            "kind": "\"resolve_surface\"",
+            "resolution": "#UiSurfaceResolution"
+          }
+        },
+        {
+          "object": {
+            "channelId?": "string",
+            "kind": "\"list_turn_surfaces\"",
+            "turnJobId": "string"
+          }
+        },
+        {
+          "object": {
             "exceptTurnJobId": "string",
             "kind": "\"supersede_surfaces\"",
             "kinds": {
@@ -25684,30 +25729,9 @@
         {
           "object": {
             "id": "string",
-            "kind": "\"bind_surface_message\"",
-            "message?": "#SlackUiMessage",
-            "messageTs": "string"
-          }
-        },
-        {
-          "object": {
-            "id": "string",
             "kind": "\"claim_surface\"",
             "namespace": "#UiNamespace",
             "resolution": "#UiSurfaceResolution"
-          }
-        },
-        {
-          "object": {
-            "id": "string",
-            "kind": "\"close_surface\"",
-            "status": {
-              "union": [
-                "\"expired\"",
-                "\"failed\"",
-                "\"superseded\""
-              ]
-            }
           }
         },
         {
@@ -25720,19 +25744,6 @@
           "object": {
             "id": "string",
             "kind": "\"get_web_surface\""
-          }
-        },
-        {
-          "object": {
-            "id": "string",
-            "kind": "\"open_surface\""
-          }
-        },
-        {
-          "object": {
-            "id": "string",
-            "kind": "\"resolve_surface\"",
-            "resolution": "#UiSurfaceResolution"
           }
         },
         {
@@ -25762,12 +25773,6 @@
             "limit?": "number",
             "pressedBy?": "string",
             "scope": "#CardSetScope"
-          }
-        },
-        {
-          "object": {
-            "kind": "\"list_turn_surfaces\"",
-            "turnJobId": "string"
           }
         },
         {

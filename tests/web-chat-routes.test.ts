@@ -384,7 +384,8 @@ test('a permitted read of what changed writes no audit row; any other chat reque
     return w.audits.map(({ event, outcome, reasonCode }) => [event, outcome, ...(reasonCode ? [reasonCode] : [])].join(':'));
   };
   const empty = { query: `conversation=${conversation}&since=0` };
-  assert.deepEqual(await rows('owner', '', empty), ['authorization:success'], 'a read from revision 0');
+  assert.deepEqual(await rows('owner', '', empty), [], 'the poll of a conversation that holds nothing yet');
+  assert.deepEqual(await rows('owner', '', { query: 'since=0' }), ['authorization:success'], 'revision 0 from a request that names no generation');
   const hello = post(w, 'Hello');
   assert.deepEqual(await rows('owner', '', empty), ['authorization:success'], 'the whole of a short conversation, read from revision 0');
   const poll = { query: `conversation=${conversation}&since=1` };
@@ -433,7 +434,9 @@ test('the Admin gate holds the sign-in\'s own audit row for a chat request, and 
     return [status, ...w.audits.map(({ event, outcome }) => `${event}:${outcome}`)];
   };
   const read = [200, 'authentication:success', 'authorization:success'];
-  assert.deepEqual(await rows('owner', `conversation=${conversation}&since=${revision}`), read, 'a conversation that holds nothing yet');
+  assert.equal(revision, 0);
+  assert.deepEqual(await rows('owner', `conversation=${conversation}&since=0`), [200], 'the poll of a conversation that holds nothing yet');
+  assert.deepEqual(await rows('owner', 'since=0'), read, 'revision 0 with no handle is no poll');
   assert.deepEqual(await rows('owner', `conversation=${conversation}`), read);
   assert.deepEqual(await rows('member', `conversation=${conversation}&since=${revision}`), [403, 'authentication:success', 'authorization:denied']);
   assert.deepEqual(await rows('nobody', `since=${revision}`), [401, 'authentication:denied']);

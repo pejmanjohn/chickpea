@@ -58,6 +58,7 @@ import { SLACK_LISTS_INSTRUCTION, SLACK_LISTS_NO_REFERENCE_CONTEXT } from '../sr
 import { slackPresentationIntentCapability } from '../src/slack/presentation-intent.ts';
 import { SLACK_READING_INSTRUCTION } from '../src/slack/reading/tools.ts';
 import { READ_ONLY_TOOLS } from '../src/routines/side-effects.ts';
+import { WEB_CHAT_FILES_INSTRUCTION } from '../src/sandbox/artifact-tool.ts';
 import { useDeploymentKeyring } from './helpers/deployment-keyring.ts';
 import { installStubMcpServer, type StubMcpServer } from './helpers/stub-mcp-server.ts';
 import {
@@ -204,9 +205,14 @@ function runTestTurn(plan: RuntimePlanV2, message: string, replies?: Reply[], me
   }, replies);
 }
 
-/** The Slack agent's capability seam on the same parts, for the member's DM. */
-async function runSlackTurn(lane: TestRunLane): Promise<Context> {
-  const plan = compileAgentRunPlan(await renderableParts(lane), { turn: lane.turn, instructions: 'Answer.', memoryEpoch: 1 });
+/** The Slack agent's capability seam on the same parts, for the member's DM, or for a DM-shaped conversation `inChannel` names. */
+async function runSlackTurn(lane: TestRunLane, inChannel = lane.turn.channelId, patch: Partial<RuntimePlanV2> = {}): Promise<Context> {
+  const compiled = compileAgentRunPlan(await renderableParts(lane), { turn: lane.turn, instructions: 'Answer.', memoryEpoch: 1 });
+  const plan: RuntimePlanV2 = {
+    ...compiled, ...patch,
+    conversation: { ...compiled.conversation, channelId: inChannel },
+    artifactDestination: { ...compiled.artifactDestination, channelId: inChannel },
+  };
   function SlackProbe({ id }: AgentProps) {
     const delivery = useDelivery();
     useChickpeaSlackRuntimeCapabilities(
@@ -220,7 +226,7 @@ async function runSlackTurn(lane: TestRunLane): Promise<Context> {
     message: {
       kind: 'signal', type: 'slack.message', tagName: 'slack_message', body: `${ASK}\n${ENVELOPE}`,
       attributes: {
-        workspaceId: turn.workspaceId, channelId: turn.channelId, threadTs: turn.threadTs, slackUserId: turn.userId,
+        workspaceId: turn.workspaceId, channelId: inChannel, threadTs: turn.threadTs, slackUserId: turn.userId,
         eventId: 'Ev_mounts', messageTs: turn.messageTs, turnJobId: 'turn_mounts', conversationKind: 'im',
         requesterText: ASK,
       },
@@ -278,6 +284,23 @@ test('every tool the Slack agent mounts is classified, and a test run shares eac
       }
     }
     assert.deepEqual([...mounted.keys()].filter((name) => !IN_TEST_RUN.has(name)), [], 'a test run mounts no tool of its own');
+  });
+});
+
+// Defect caught: a web chat's Agent generating an image, or staging a file, that the conversation then refuses.
+test('a turn in a web chat mounts no file or image tool, and is told it cannot attach a file there', async () => {
+  const FILE_TOOLS = ['post_artifact', 'complete_file_delivery', 'generate_image', 'recover_image'];
+  const withImages: Partial<RuntimePlanV2> = { imageCapability: { role: 'image', filled: true, acceptsImageInput: true } };
+  await withTestRunLane(async (lane) => {
+    const dm = await runSlackTurn(lane, lane.turn.channelId, withImages);
+    assert.deepEqual(FILE_TOOLS.filter((name) => !namesOf(dm).includes(name)), [], 'a Slack DM mounts each');
+    assert.ok(!systemOf(dm).includes(WEB_CHAT_FILES_INSTRUCTION));
+
+    const web = await runSlackTurn(lane, 'Dweb_abcdefghijklmnop', withImages);
+    assert.deepEqual(namesOf(web).filter((name) => FILE_TOOLS.includes(name)), []);
+    assert.deepEqual(namesOf(dm).filter((name) => !FILE_TOOLS.includes(name)), namesOf(web), 'and every other tool, in the same order');
+    assert.ok(systemOf(web).includes(WEB_CHAT_FILES_INSTRUCTION));
+    assert.doesNotMatch(systemOf(web), /attaches it to your final reply/, 'with none of the file tools\' own guidance');
   });
 });
 

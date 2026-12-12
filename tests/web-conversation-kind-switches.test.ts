@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import * as v from 'valibot';
+
 import { scheduleToolOperation, type SlackManagementSignal } from '../src/management/slack-tools.ts';
+import { parseSlackArtifactReceipts, SlackArtifactReceiptSchema } from '../src/slack/artifact-receipts.ts';
 import { SlackReadError } from '../src/slack/reading/errors.ts';
 import { resolveSlackReadTarget } from '../src/slack/reading/links.ts';
 import { SlackReadingService } from '../src/slack/reading/service.ts';
 import { hydrateTurnSlackContext } from '../src/slack/turn-context-reads.ts';
 import { TurnJobStoreLogic } from '../src/slack/turn-jobs.ts';
+import { parseSlackAgentSessionStopped } from '../src/slack/types.ts';
 import { readCardSetMessage } from '../src/slack/ui/card-set-message.ts';
 import { hydrateSlackContextViaWebClient } from '../src/slack/web-client-context.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
@@ -144,6 +148,47 @@ test('a web conversation id names a read target only as the conversation the tur
   }
   assert.throws(() => resolveSlackReadTarget({ link: `https://acme.slack.com/archives/${WEB}` }, WEB), SlackReadError);
   assert.deepEqual(resolveSlackReadTarget({ channel: 'C123' }, WEB), { channelId: 'C123' });
+});
+
+// Defect caught: either validator widened for a web id, so a Slack file could be
+// shared into a web conversation, or a Slack delivery could stop a web turn.
+test('a Slack artifact receipt and Slack\'s stop event name no web conversation: the web path uses neither', () => {
+  const receipt = (channelId: string) => ({
+    schemaVersion: 2, fileId: 'F0REPORT001', permalink: 'https://acme.slack.com/files/U1/F0REPORT001/report.txt',
+    filename: 'report.txt', kind: 'file', byteLength: 6, stagedAt: 1, completedAt: 2,
+    destination: { workspaceId: 'T1', agentId: 'agent_support', channelId, threadTs: '5000.000100' },
+  });
+  assert.equal(v.safeParse(SlackArtifactReceiptSchema, receipt('D1')).success, true, 'a Slack DM\'s receipt reads as before');
+  for (const channelId of [WEB, OTHER_WEB]) {
+    assert.equal(v.safeParse(SlackArtifactReceiptSchema, receipt(channelId)).success, false, channelId);
+    assert.throws(() => parseSlackArtifactReceipts([{ schemaVersion: 1, receipts: [receipt(channelId)] }]), /receipts are invalid/,
+      'a reply that carries one fails closed, so no Slack file is shared into a web conversation');
+  }
+
+  const stopped = (channel: string) => parseSlackAgentSessionStopped({
+    type: 'agent_session_stopped', user: 'U1', channel, thread_ts: '5000.000100', event_ts: '5000.000300',
+  });
+  assert.deepEqual(stopped('D1'), { userId: 'U1', channelId: 'D1', threadTs: '5000.000100', eventTs: '5000.000300' });
+  assert.equal(stopped(WEB), undefined, 'a web turn is stopped by its conversation\'s own store, never by a Slack event');
+
+  const db = openStateDb(':memory:');
+  try {
+    const turns = new TurnJobStoreLogic(db);
+    const turn = dmTurn('5000.000100', 'Run something long.', { channelId: WEB });
+    turns.enqueueInTransaction({
+      id: 'turn_web', evtKey: 'evt:web', msgKey: 'msg:web', turn,
+      assignment: { workspaceId: 'T1', channelId: WEB, agentId: 'agent_support', agent: { id: 'agent_support' } } as never,
+    });
+    const decision = turns.stopWebTurnInTransaction({
+      kind: 'stop', threadKey: `T1:${WEB}:5000.000100`, source: 'button', stopperUserId: 'U1',
+    });
+    assert.equal(decision.outcome, 'stopped', 'which takes the web thread key the Slack stop refuses');
+    assert.throws(() => turns.steer({
+      kind: 'stop', threadKey: `T1:${WEB}:5000.000100`, source: 'button', stopperUserId: 'U1', cutoffTs: '5000.000300',
+    }), /admits nothing into a web conversation/);
+  } finally {
+    db.close();
+  }
 });
 
 const signal: SlackManagementSignal = {

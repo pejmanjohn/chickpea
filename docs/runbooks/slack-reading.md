@@ -22,6 +22,10 @@ instruction or a permission. Messages from apps and bots never start a turn;
 another Chickpea Agent reaches an Agent only by asking it (see
 [Agent conversations](agent-conversations.md)).
 
+In a web chat with an Agent in Admin, that context is the web chat itself,
+read from the deployment's own store. Slack holds no copy of it, and reading
+it spends none of the workspace's Slack read budget.
+
 ## What an Agent can read on request
 
 | Tool | Reads |
@@ -37,6 +41,11 @@ An Agent can read:
   Connect channel;
 - another channel only when the Agent has been added to it, the requester is a
   member, and the Chickpea app is in the channel.
+
+From a web chat an Agent reads Slack as it does from a DM with the same
+person: another channel when the Agent has been added to it, the person is a
+member, and the Chickpea app is in it, and a person's profile. A web chat
+holds no files yet, so `read_slack_file` has nothing to read there.
 
 It cannot read other DMs or group DMs, or, from a Slack Connect channel, any
 other channel or anyone's profile. @Chickpea reads only the conversation it was asked in. A
@@ -117,12 +126,22 @@ Chickpea shares that budget across every Agent and turn in a workspace:
 ## Stored data
 
 The thread record keeps the Slack-visible messages of threads an Agent is part
-of: at most 200 per thread, deleted after 30 days without activity, with Slack
-edits and deletions applied. Shared files are kept by Slack file id, name,
+of: at most 200 per thread, with Slack edits and deletions applied. A thread
+with no activity for 30 days is no longer read, and is deleted by the next
+cleanup, which runs when the record is next read or written. Shared files are kept by Slack file id, name,
 type, and size, never contents, so a later turn can still use an image or read
 a file shared earlier.
-Nothing is kept for threads or channels no Agent is in. See
-[Shared Slack gateway data handling](../shared-gateway-data-handling.md).
+Nothing is kept for threads or channels no Agent is in.
+
+A web chat is kept in two places. The thread record keeps its messages under
+the same limits as a Slack thread's: 200 messages, and 30 days without
+activity. The conversation the panel shows is kept until the person presses
+New chat, their membership is removed, or the Agent is deleted, and each of
+those deletes it. The Agent's other working records of the chat are kept as
+they are for a Slack DM, including its transcript, run history, usage, cards,
+proposed changes, and the request a schedule was made from. See
+[Shared Slack gateway data handling](../shared-gateway-data-handling.md#web-chat-in-admin)
+for the list.
 
 Rolling back to a release from before Slack reading keeps the record, but that
 code reads an app's row as a person's. See

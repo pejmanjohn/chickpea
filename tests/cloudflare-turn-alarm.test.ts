@@ -1398,7 +1398,7 @@ test('the state store tells a runner its serving version without touching storag
   assert.deepEqual([knows.ok, knows.value], [true, true], 'Admin turns the Agent-apps setting on only when the store says it knows it');
   assert.equal(storeCalls, 0, 'no storage read');
   const level = await probe.threadRunnerTurn({ kind: 'webConversationLevel' });
-  assert.deepEqual([level.ok, level.value], [true, 0], 'this build runs nothing in a web conversation, and its store says so');
+  assert.deepEqual([level.ok, level.value], [true, 1], 'this build runs web turns, and its store says so');
   assert.equal(storeCalls, 0, 'no storage read');
 });
 
@@ -1429,10 +1429,12 @@ test("the state store's begin hands a web turn to no runner below the level it n
   const turns = new TurnJobStoreLogic(db, () => clock);
   turns.enqueueInTransaction(webJob('turn_web'));
   turns.enqueue(threadJob('turn_slack'));
-  const apply = storeFunction<(stores: object, op: object, env: object) => { view: { status: string; job?: { id: string } } }>(
-    'applyThreadRunnerTurnOp',
-    { runnerBeginView, Date: { now: () => clock }, runnerPrefetchedSettings: () => [], Object },
-  );
+  type Apply = (stores: object, op: object, env: object) => { view: { status: string; job?: { id: string } } };
+  const storeAt = (level?: number) => storeFunction<Apply>('applyThreadRunnerTurnOp', {
+    runnerBeginView: (...args: Parameters<typeof runnerBeginView>) => runnerBeginView(args[0], args[1], args[2], args[3], level),
+    Date: { now: () => clock }, runnerPrefetchedSettings: () => [], Object,
+  });
+  const apply = storeAt();
   const stores = {
     turnJobs: turns,
     config: { getWorkspaceInstallation: () => undefined },
@@ -1443,10 +1445,12 @@ test("the state store's begin hands a web turn to no runner below the level it n
     apply(stores, { kind: 'begin', id, ...(webConversationLevel === undefined ? {} : { webConversationLevel }) }, {});
   try {
     assert.throws(() => begin('turn_web'), /cannot run a turn in a web conversation/, 'a runner from before the level');
-    assert.throws(() => begin('turn_web', BUILD_WEB_CONVERSATION_LEVEL), /cannot run a turn in a web conversation/,
-      "this build's own runner");
-    assert.throws(() => begin('turn_web', WEB_TURN_NEEDS_LEVEL), /cannot run a turn in a web conversation/,
-      'a runner at the needed level, which a store below it hands nothing to');
+    assert.throws(
+      () => storeAt(WEB_TURN_NEEDS_LEVEL - 1)(stores, { kind: 'begin', id: 'turn_web', webConversationLevel: WEB_TURN_NEEDS_LEVEL }, {}),
+      /cannot run a turn in a web conversation/,
+      'a runner at the needed level, which a store below it hands nothing to',
+    );
+    assert.equal(begin('turn_web', BUILD_WEB_CONVERSATION_LEVEL).view.job?.id, 'turn_web', "this build's own runner");
     assert.equal(begin('turn_slack').view.job?.id, 'turn_slack', 'a Slack turn is handed to any runner');
     clock += WEB_CONVERSATION_SUPPORT_WAIT_MS;
     assert.deepEqual([begin('turn_web').view.status, begin('turn_web').view.job], ['error', undefined],
@@ -1456,7 +1460,7 @@ test("the state store's begin hands a web turn to no runner below the level it n
   }
 });
 
-test("the state store's interaction cleanup drain leaves a settled web turn alone on this build, and closes it once the wait is over", async () => {
+test("the state store's interaction cleanup drain leaves a settled web turn alone below the level it needs, and closes it once the wait is over", async () => {
   const db = openStateDb(':memory:');
   let clock = Date.now();
   const turns = new TurnJobStoreLogic(db, () => clock);
@@ -1464,7 +1468,8 @@ test("the state store's interaction cleanup drain leaves a settled web turn alon
   const drain = storeFunction<(stores: object, resolve: () => Promise<never>) => Promise<void>>(
     'drainSlackInteractionCleanups',
     {
-      webTurnSupport, closedInteractionCleanup, isWebTurnRefusal, MAX_TURN_DRAIN_BATCH: 8, Set, Date: { now: () => clock },
+      webTurnSupport: (job: Parameters<typeof webTurnSupport>[0], now: number) => webTurnSupport(job, now, WEB_TURN_NEEDS_LEVEL - 1),
+      closedInteractionCleanup, isWebTurnRefusal, MAX_TURN_DRAIN_BATCH: 8, Set, Date: { now: () => clock },
       effectiveTurnSlackInstallationId: (turn: { workspaceId: string }) => turn.workspaceId,
       turnJobRunSpeaker: () => undefined,
       sanitizeError: () => 'stopped',

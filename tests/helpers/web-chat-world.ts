@@ -46,8 +46,8 @@ export interface World extends AdmissionFixture {
 /**
  * An installation whose stores share one database file, as they do in
  * service, with a live web conversation for the Agent's creator. The stores
- * are asked as a build that runs web turns: this build's own level is raised
- * by its own change.
+ * are asked as a build at `level`, which runs web turns unless a test names
+ * a build below it.
  */
 export async function withWorld(run: (world: World) => Promise<void>, level = 1): Promise<void> {
   const directory = mkdtempSync(join(tmpdir(), 'chickpea-web-executor-'));

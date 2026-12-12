@@ -477,8 +477,8 @@ test('a proposal made in a web conversation is claimed only while its generation
     }), stale, 'a claim that names another live conversation than the proposal\'s own');
     assert.throws(() => management.claimWebChangeSetProposal({ conversation, claim: claimOf('proposal_slack') }), stale,
       'a proposal stored for a Slack DM is no web proposal');
-    assert.throws(() => new ManagementStoreLogic(db).claimWebChangeSetProposal({ conversation, claim: claimOf('proposal_before') }), stale,
-      'this build\'s store claims none');
+    assert.throws(() => new ManagementStoreLogic(db, 0).claimWebChangeSetProposal({ conversation, claim: claimOf('proposal_before') }), stale,
+      'a store below the level claims none');
 
     // Claimed before New chat: it is applying, and goes on to apply.
     assert.equal(management.claimWebChangeSetProposal({ conversation, claim: claimOf('proposal_before') }).status, 'applying');
@@ -495,7 +495,7 @@ test('a proposal made in a web conversation is claimed only while its generation
     await webProposalClaims(store, conversation, 1).claim(claimOf('proposal_after'));
     await webProposalClaims(store, conversation, 1).reclaim({ ...claimOf('proposal_after'), expectedUpdatedAt: 1 });
     assert.deepEqual(asked, [JSON.stringify(conversation), JSON.stringify(conversation)]);
-    assert.throws(() => webProposalClaims(store, conversation), /cannot apply a change proposed in a web conversation/, 'this build applies none');
+    assert.throws(() => webProposalClaims(store, conversation, 0), /cannot apply a change proposed in a web conversation/, 'a build below the level applies none');
     assert.throws(() => webProposalClaims({}, conversation, 1), /cannot apply a change proposed in a web conversation/);
     assert.equal(asked.length, 2, 'a refused proposal is never claimed');
   });
@@ -514,7 +514,7 @@ test('a store that admits no web turn, or is from before the methods, admits not
       'New chat starts no generation there',
     );
     assert.equal((await world.stores.webChat!.execute({ op: 'describe', workspaceId: 'T1', channelId: world.channelId })).ok, true);
-    assert.throws(() => new WebChatStoreLogic(world.db).open({ workspaceId: 'T1', agentId: 'agent_x', membershipId: 'm', slackUserId: 'U' }),
+    assert.throws(() => new WebChatStoreLogic(world.db, Date.now, 0).open({ workspaceId: 'T1', agentId: 'agent_x', membershipId: 'm', slackUserId: 'U' }),
       /starts no web conversation/);
   }, 0);
 

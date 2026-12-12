@@ -149,10 +149,11 @@ function statusText(line: unknown): string | null {
 /**
  * A read. `incremental` for the panel's poll: one that named the live
  * generation by its handle, which only an earlier read gives, and a revision
- * that read could have seen, and got what changed since. Any other read may
- * be the conversation's history. A revision with more than a page of changes
- * after it gets the latest page instead, as a first read does, with `resync`
- * set.
+ * that read could have seen, and got what changed since. Revision 0 is one
+ * only while the conversation is still at it and so holds nothing. Any other
+ * read may be the conversation's history. A revision with more than a page
+ * of changes after it gets the latest page instead, as a first read does,
+ * with `resync` set.
  */
 async function readChat(c: Context, host: WebChatRouteHost, viewer: Viewer): Promise<{ body: object; incremental: boolean } | Refusal> {
   const named = c.req.query('conversation');
@@ -177,7 +178,8 @@ async function readChat(c: Context, host: WebChatRouteHost, viewer: Viewer): Pro
   const names = await namesFor(chat, live.map((message) => storedOf(chat, message)));
   const directory = pickerDirectory(host, chat, false);
   return {
-    incremental: named !== undefined && !read.resync && since !== undefined && since > 0 && since <= read.conversation.revision,
+    incremental: named !== undefined && !read.resync && since !== undefined && since <= read.conversation.revision &&
+      (since > 0 || read.conversation.revision === 0),
     body: {
       conversation: chat.handle,
       revision: read.conversation.revision,

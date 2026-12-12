@@ -181,7 +181,7 @@ import {
   renderSlackSelfMention,
 } from './web-client-context.ts';
 import {
-  AGENT_FAILURE_TEXT,
+  agentFailureTextIn,
   SANDBOX_UNAVAILABLE_FALLBACK_NOTICE,
   WebClientPresenter,
   type SlackDeliveryObserver,
@@ -1935,7 +1935,7 @@ async function runTurnAttempt(
       // status cleared, and a terminal delivery outcome.
       logMemoryLeaseFailure('before_run', assignment.agentId, preparedMemory.quarantined === true);
       await statusTurn.prepareFinal();
-      await presenter.deliverFinal(failureFinalText(turn, AGENT_FAILURE_TEXT), 'plain_text', 'error');
+      await presenter.deliverFinal(failureFinalText(turn, agentFailureTextIn(turn.channelId)), 'plain_text', 'error');
       await finishStatus('failure');
       await finishDelivery('failed');
       await contextReadSettled;
@@ -2591,7 +2591,7 @@ async function runTurnAttempt(
               ...(publicUrl ? { publicUrl } : {}),
             })
           : undefined;
-        const failureText = withCreditedBack(agentFailureText(err), await creditBackFailedRun(
+        const failureText = withCreditedBack(agentFailureText(err, agentFailureTextIn(turn.channelId)), await creditBackFailedRun(
           hostedRun(platformEnv, options.flueDispatch?.dispatchReceipt?.submissionId),
           creditBackReason(
             slackFailureKind(err, options.flueDispatch?.flueSettlement),
@@ -2702,6 +2702,7 @@ async function runTurnAttempt(
       await abandonTurnSurfaces(
         options.appStores?.slackState ?? getSlackStateStore(platformEnv),
         options.turnId ?? `msg:${turn.channelId}:${turn.messageTs}`,
+        turn.channelId,
       ).catch(() => undefined);
       await workLifecycle?.settleWithoutDelivery({ terminalDisposition: 'no_op' });
       await agentViewPresentation?.recordTerminalDeliveryReceipt('acknowledged');
@@ -2766,7 +2767,7 @@ async function runTurnAttempt(
     if (preparedMemory?.ownerBound && !leaseValid && !recoveredText) {
       logMemoryLeaseFailure('after_run', assignment.agentId, preparedMemory.quarantined === true);
       await statusTurn.prepareFinal();
-      await presenter.deliverFinal(failureFinalText(turn, AGENT_FAILURE_TEXT), 'plain_text', 'error');
+      await presenter.deliverFinal(failureFinalText(turn, agentFailureTextIn(turn.channelId)), 'plain_text', 'error');
       await finishStatus('failure');
       await finishDelivery('failed');
       return;
@@ -2837,7 +2838,7 @@ async function runTurnAttempt(
             messenger: surfaceMessenger,
             answerText: text,
           })
-        : abandonTurnSurfaces(surfaceState, surfaceTurnJobId)
+        : abandonTurnSurfaces(surfaceState, surfaceTurnJobId, turn.channelId)
       ).catch(() => {
         console.warn('[chickpea] Slack reply buttons were not posted');
       });
@@ -3441,7 +3442,7 @@ export async function deliverAgentFailureFinal(
       ? { onPublicDelivery: onPublicMessageDelivered }
       : {}),
   });
-  await presenter.deliverFinal(failureFinalText(turn, AGENT_FAILURE_TEXT), 'plain_text');
+  await presenter.deliverFinal(failureFinalText(turn, agentFailureTextIn(turn.channelId)), 'plain_text');
 }
 
 /** A setup's wake that fails before it replies still tells the person the setup finished. */

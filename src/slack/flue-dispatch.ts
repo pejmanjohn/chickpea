@@ -239,8 +239,9 @@ export class AgentReplyReadInterrupted extends AgentPromptFailure {
   }
 }
 
-export function agentFailureText(error: unknown): string {
-  if (!(error instanceof AgentPromptFailure)) return AGENT_FAILURE_TEXT;
+/** `generic`: the text for a failure with no words of its own, as the turn's conversation words it. */
+export function agentFailureText(error: unknown, generic = AGENT_FAILURE_TEXT): string {
+  if (!(error instanceof AgentPromptFailure)) return generic;
   if (error.kind === 'provider') return PROVIDER_FAILURE_TEXT;
   if (error.kind === 'invalid-output') return 'The model returned an unusable response. I have not retried the request. Check the connected service before retrying any write, because its outcome is not confirmed by this response.';
   if (error.kind === 'openai-subscription-reconnect') return OPENAI_SUBSCRIPTION_RECONNECT_TEXT;
@@ -248,7 +249,7 @@ export function agentFailureText(error: unknown): string {
   if (error.kind === 'openai-subscription-policy') return OPENAI_SUBSCRIPTION_POLICY_TEXT;
   if (error.kind === 'credits-exhausted') return fundingRefusalText(error.outOfUsage ?? { kind: 'credits_exhausted' });
   if (error.dailyLimit) return fundingRefusalText(error.dailyLimit);
-  return AGENT_FAILURE_TEXT;
+  return generic;
 }
 
 export interface SlackFlueDispatchState {

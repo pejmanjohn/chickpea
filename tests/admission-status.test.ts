@@ -475,10 +475,11 @@ test('no re-admission overtakes a first hand-off that waits for its status', asy
   });
 });
 
-// Defects caught: a web turn on this build waking its Agent object, resolving
-// a Slack client for its status (a cold direct installation then calls
-// auth.test), reaching a runner, or staying a hand-off past its wait.
-test("a web turn's hand-off on this build wakes nothing, shows nothing and reaches no runner, and ends once its wait is over", async (t) => {
+// Defects caught: a web turn on a build below the level it needs waking its
+// Agent object, resolving a Slack client for its status (a cold direct
+// installation then calls auth.test), reaching a runner, or staying a
+// hand-off past its wait.
+test("a web turn's hand-off below the level it needs wakes nothing, shows nothing and reaches no runner, and ends once its wait is over", async (t) => {
   await withLane(async (lane) => {
     withWorkspaceModel(lane);
     const admitted = await admittedTurn(lane, message({ channel: 'D1', ts: '6100.000100', text: 'hello' }));
@@ -501,8 +502,8 @@ test("a web turn's hand-off on this build wakes nothing, shows nothing and reach
         'a Slack turn wakes its Agent, shows its status and is handed over as before');
     } finally { slack.h.close(); }
 
-    // At the level that runs web turns: the runner decides the chat rule before any Agent wakes or any status shows.
-    const supported = await handOver('Dweb_abcdefghijklmnop', handoffProbe({ webTurnSupport: () => 'supported' }));
+    // On this build, which runs web turns: the runner decides the chat rule before any Agent wakes or any status shows.
+    const supported = await handOver('Dweb_abcdefghijklmnop');
     try {
       assert.equal(supported.dispatched, 1);
       assert.deepEqual([supported.h.sent, supported.h.clientsResolved()], [['runner.admit'], 0],
@@ -510,7 +511,8 @@ test("a web turn's hand-off on this build wakes nothing, shows nothing and reach
     } finally { supported.h.close(); }
 
     t.mock.method(console, 'warn', () => undefined);
-    const web = await handOver('Dweb_abcdefghijklmnop');
+    const below = handoffProbe({ webTurnSupport: (job: Parameters<typeof webTurnSupport>[0], now: number) => webTurnSupport(job, now, 0) });
+    const web = await handOver('Dweb_abcdefghijklmnop', below);
     try {
       const row = () => web.h.turnJobs.runnerView(web.job.id);
       assert.equal(web.dispatched, 0);

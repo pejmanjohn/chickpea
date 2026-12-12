@@ -11,10 +11,12 @@ import { isWebConversationId, WEB_CONVERSATION_ID_GLOB, webConversationIdsIn } f
  * - 1: runs a web turn to its end: the web conversation store, the
  *   authorization rerun before dispatch, and web delivery.
  *
- * Raise it in the change that completes what the new level names: its own
- * change, after the routes, with the end-to-end tests and the docs.
+ * This build is at 1, so Admin's chat routes serve wherever the
+ * installation's state store reports 1. Raise it again only in the change
+ * that completes what a new level names: its own change, with end-to-end
+ * tests and the docs.
  */
-export const BUILD_WEB_CONVERSATION_LEVEL: number = 0;
+export const BUILD_WEB_CONVERSATION_LEVEL: number = 1;
 
 /** The level a build needs to run, repair, or reattach a turn in a web conversation. */
 export const WEB_TURN_NEEDS_LEVEL = 1;

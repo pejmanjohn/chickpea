@@ -54,7 +54,8 @@ test('a web turn creates, lists, edits, pauses, resumes, runs and disables the p
       const messageTs = `1787874272.000${100 + sequence}`;
       return {
         agentId: agent.id, workspaceId: TEAM, channelId, conversationKind: 'im', threadTs: '1787874271.095969',
-        slackUserId: owner.binding.slackUserId, eventId: `Ev_${sequence}`, messageTs,
+        // A web turn's event is its send's claim, which names the conversation.
+        slackUserId: owner.binding.slackUserId, eventId: channelId === WEB ? `web:${WEB}:message.${sequence}` : `Ev_${sequence}`, messageTs,
         turnJobId: `msg:${channelId}:${messageTs}`, requesterText,
       };
     };
@@ -122,7 +123,9 @@ test('a web turn creates, lists, edits, pauses, resumes, runs and disables the p
 
     const db = openStateDb(statePath);
     try {
-      for (const table of ['routines', 'routine_revisions', 'routine_runs', 'config_agent_schedule_references']) {
+      assert.equal(db.all('SELECT * FROM routine_request_provenance WHERE routine_id = ?', fromWeb.id).length > 0, true,
+        'the request a web turn made is kept with its schedule');
+      for (const table of ['routines', 'routine_revisions', 'routine_request_provenance', 'routine_runs', 'config_agent_schedule_references']) {
         assert.doesNotMatch(JSON.stringify(db.all(`SELECT * FROM ${table}`)), /Dweb_/, table);
       }
 

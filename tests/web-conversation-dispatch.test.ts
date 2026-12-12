@@ -179,11 +179,12 @@ test('a refused web turn is logged as a web refusal, never as an installation to
 // and arming its alarm before its `begin` was refused.
 test('a runner below the level a web turn needs refuses its hand-off before it imports or arms anything', () => {
   const threadKey = `T1:${WEB_CHANNEL}:1793440000.000100:owner-i1`;
-  assert.equal(runnerRefusesHandoff(threadKey), true, 'this build');
-  assert.equal(runnerRefusesHandoff(`${threadKey}:guest-agent_1`), true);
-  assert.equal(runnerRefusesHandoff(threadKey, WEB_TURN_NEEDS_LEVEL), false);
+  const below = WEB_TURN_NEEDS_LEVEL - 1;
+  assert.equal(runnerRefusesHandoff(threadKey, below), true);
+  assert.equal(runnerRefusesHandoff(`${threadKey}:guest-agent_1`, below), true);
+  assert.equal(runnerRefusesHandoff(threadKey), false, 'this build takes it');
   for (const slack of ['T1:D1:1793440000.000100:owner-i1', 'T1:C1:1.0', undefined, 42]) {
-    assert.equal(runnerRefusesHandoff(slack), false, String(slack));
+    assert.equal(runnerRefusesHandoff(slack, below), false, String(slack));
   }
   const runner = readFileSync(new URL('../src/slack/thread-runner.ts', import.meta.url), 'utf8');
   const admit = runner.slice(runner.indexOf('  async admit(job: ThreadRunnerJob)'), runner.indexOf('  async stop(notice: TurnStopNotice)'));
@@ -194,14 +195,12 @@ test('a runner below the level a web turn needs refuses its hand-off before it i
   }
 });
 
-// Defect caught: the stop outbox calling a runner, or Flue, for a web turn
-// this build never submitted, one whose envelope was prepared and held back
-// by its fence included.
-test('a stop owed to a web turn this build never submitted goes to no runner; a submitted or ambiguous run is still stopped', () => {
-  let clock = NOW;
+// A build below the level submitted no web turn, so it owed such a turn no
+// stop (listDueStopNotices). This build submits them.
+test('a stop owed to a web turn goes to its runner as a Slack turn\'s does, whatever the turn had reached', () => {
   const db = openStateDb(':memory:');
   try {
-    const turns = new TurnJobStoreLogic(db, () => clock);
+    const turns = new TurnJobStoreLogic(db, () => NOW);
     const stopped = (id: string, channelId: string, reached: 'queued' | 'prepared' | 'ambiguous' | 'accepted') => {
       const queued = job(id, channelId);
       turns.enqueueInTransaction(queued);
@@ -224,18 +223,8 @@ test('a stop owed to a web turn this build never submitted goes to no runner; a 
     stopped('web_accepted', 'Dweb_bcdefghijklmnopq', 'accepted');
     stopped('slack_waiting', 'D1', 'queued');
     stopped('slack_prepared', 'D2', 'prepared');
-    assert.deepEqual(turns.listDueStopNotices(clock).map(({ turnJobId }) => turnJobId).sort(),
-      ['slack_prepared', 'slack_waiting', 'web_accepted', 'web_ambiguous'],
-      'an envelope alone is a web turn prepared and never sent');
-    const again = turns.nextStopNoticeDueAt()!;
-    assert.ok(again >= clock, 'the web turns\' notices stay owed');
-    clock += 60_000;
-    const due = turns.listDueStopNotices(clock).map(({ turnJobId }) => turnJobId);
-    assert.deepEqual(due.filter((id) => id === 'web_waiting' || id === 'web_prepared'), [], 'however long they wait');
-    turns.markError('web_waiting');
-    turns.markError('web_prepared');
-    assert.deepEqual(turns.listDueStopNotices(clock + 60_000).map(({ turnJobId }) => turnJobId)
-      .filter((id) => id === 'web_waiting' || id === 'web_prepared'), [], 'and end with their turns');
+    assert.deepEqual(turns.listDueStopNotices(NOW).map(({ turnJobId }) => turnJobId).sort(),
+      ['slack_prepared', 'slack_waiting', 'web_accepted', 'web_ambiguous', 'web_prepared', 'web_waiting']);
   } finally {
     db.close();
   }

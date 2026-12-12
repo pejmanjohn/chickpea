@@ -28,8 +28,9 @@ const backends: ReadonlyArray<[string, () => StateDb]> = [
 
 type Op = WebChatRequest extends infer R ? R extends unknown ? Omit<R, 'workspaceId' | 'channelId' | 'botUserId'> : never : never;
 
+/** A store at this build's own level, on either backend. */
 function harness(db: StateDb, clock = { at: 1_800_000_000_000 }) {
-  const store = new WebChatStoreLogic(db, () => clock.at, 1);
+  const store = new WebChatStoreLogic(db, () => clock.at);
   const run = (channelId: string, op: Op, botUserId = BOT) =>
     store.execute({ workspaceId: TEAM, channelId, botUserId, ...op } as WebChatRequest);
   const ok = (channelId: string, op: Op, botUserId = BOT) => {
@@ -298,7 +299,7 @@ for (const [backend, open] of backends) {
   test(`${backend}: a store below the level a web turn needs serves no chat route`, () => {
     const db = open();
     const { channelId } = new WebChatStoreLogic(db, Date.now, 1).open(ADA);
-    const store = new WebChatStoreLogic(db);
+    const store = new WebChatStoreLogic(db, Date.now, 0);
     for (const request of [
       { op: 'open', person: ADA },
       { op: 'read', workspaceId: TEAM, channelId, viewerSlackUserId: 'UADA', limit: 5 },
@@ -856,7 +857,7 @@ for (const [backend, open] of backends) {
   test(`${backend}: a store below the level a web turn needs starts no generation and admits nothing`, () => {
     const db = authorityTables(open());
     const { channelId } = new WebChatStoreLogic(db, Date.now, 1).open(ADA);
-    const store = new WebChatStoreLogic(db);
+    const store = new WebChatStoreLogic(db, Date.now, 0);
     assert.throws(() => store.open(GRACE), /starts no web conversation/);
     assert.equal(store.open(ADA).channelId, channelId, 'a conversation a later build started is still read');
     assert.equal(store.restart(TEAM, channelId), undefined);
