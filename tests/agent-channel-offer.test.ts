@@ -337,7 +337,7 @@ test('the Add button for an Agent not in Slack yet says what happens in a privat
 test('a clicker who is not in the Channel is refused before anything is published', async () => {
   const notices: string[] = [];
   let published = 0;
-  await addAgentToChannel({
+  const refusal = await addAgentToChannel({
     workspaceId: 'T1', userId: 'U1', channelId: 'C1', threadTs: null, agentId: LEGAL.id, requestId: '5001.000100',
   }, {
     claim: async () => true,
@@ -360,6 +360,7 @@ test('a clicker who is not in the Channel is refused before anything is publishe
   });
   assert.equal(published, 0);
   assert.deepEqual(notices, ['That Agent is not available here.']);
+  assert.equal(refusal, 'unavailable', 'and the click is answered as refused');
 });
 
 // Defects caught: an Agent not in Slack yet refused from Slack, so the Channel was lost; one kept with nothing said, or

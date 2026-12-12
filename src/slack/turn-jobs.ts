@@ -97,7 +97,7 @@ import {
   isEditTurnJobId,
   type MessageVersionRow,
 } from './edits.ts';
-import { turnRequestTs } from './thread-context.ts';
+import { slackTimestampUnits, turnRequestTs } from './thread-context.ts';
 import { isRequesterTextSource, type RequesterTextSource } from './requester-text-source.ts';
 
 /**
@@ -721,11 +721,15 @@ export class TurnJobStoreLogic {
    * A stop asked of a web conversation's running turn by its own store,
    * inside the transaction that found the generation live and the stop its
    * person's (WebChatStoreLogic.retirement). Nothing else steers a web thread
-   * from outside its admission.
+   * from outside its admission. The stop's cutoff is read here, one
+   * microsecond after the last turn the thread holds: it takes the turns the
+   * thread holds now and none admitted later, whatever clock the caller keeps.
    */
-  stopWebTurnInTransaction(request: Extract<TurnSteeringRequest, { kind: 'stop' }>): TurnSteeringDecision {
-    validateSteeringRequest(request);
-    return this.decideSteering(request);
+  stopWebTurnInTransaction(request: Omit<Extract<TurnSteeringRequest, { kind: 'stop' }>, 'cutoffTs'>): TurnSteeringDecision {
+    const stop = (micros: bigint) => ({ ...request, cutoffTs: `${micros / 1_000_000n}.${String(micros % 1_000_000n).padStart(6, '0')}` });
+    validateSteeringRequest(stop(0n));
+    const held = this.threadRows(request.threadKey).map((row) => (row.messageTs && slackTimestampUnits(row.messageTs)) || 0n);
+    return this.decideSteering(stop(held.reduce((last, ts) => ts > last ? ts : last, 0n) + 1n));
   }
 
   /**

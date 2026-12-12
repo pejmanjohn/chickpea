@@ -168,7 +168,10 @@ export function localGatewayAppStores(stores: TagStateStores): AppStores {
 
 /** This state store's own web conversations, as the port the web conversation client writes through. */
 export function localWebChatStore(stores: Pick<TagStateStores, 'webChat'>): WebChatStore {
-  return { execute: async (request) => (await stores.webChat()).execute(request) };
+  return {
+    execute: async (request) => (await stores.webChat()).execute(request),
+    panel: async (request) => (await stores.webChat()).panel(request),
+  };
 }
 
 function webChatLoader(db: StateDb): () => Promise<WebChatStoreLogic> {

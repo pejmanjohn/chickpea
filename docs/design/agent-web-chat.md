@@ -532,9 +532,12 @@ conversation client serves it.
 - **Stop.** The same stop record and delivery as Slack's Stop button,
   decided by the web conversation store's own stop: one transaction checks
   the generation live, the stop its person's, and the thread that
-  generation's own. Generic steering takes no web thread. The stop reads
-  the legacy turn queue, so a web conversation is never placed on the
-  ledger canary, even when the deployment names its id.
+  generation's own. The stop takes the turns the thread holds in that
+  transaction and none admitted later: its cutoff is one microsecond after
+  the last of them, read from the queue and from no clock. Generic steering
+  takes no web thread. The stop reads the legacy turn queue, so a web
+  conversation is never placed on the ledger canary, even when the
+  deployment names its id.
 - **New chat.** The server stops a running turn through that stop,
   then, in one transaction:
   1. retires the generation;
@@ -665,9 +668,11 @@ SQLite store.
 
 - `web_chat_conversations`: id, generation, workspace, Agent, membership,
   Slack user, channel id, root `ts`, revision, open modal, status line,
-  times, retired time. There is a unique live row per (workspace,
-  membership, Agent). The channel id is unique across generations, and it
-  is how every other record finds its conversation.
+  times, retired time, and the Agent's configuration revision a read last
+  saw with the conversation revision at which it changed. There is a
+  unique live row per (workspace, membership, Agent). The channel id is
+  unique across generations, and it is how every other record finds its
+  conversation.
 - `web_chat_messages`: conversation, `ts`, revision, author, ephemeral
   recipient, sender name and avatar, `text`, `blocks`, stream chunks,
   reactions, file references, the client message id (unique per
@@ -675,6 +680,15 @@ SQLite store.
 - `web_chat_files`: conversation, file id, name, type, size, and bytes in
   bounded chunks.
 - `web_chat_tombstones`: retired channel ids, kept.
+- `web_chat_answers`: the first answer a press, Stop, or New chat got, by
+  person, Agent, and Idempotency-Key, with the action, a digest of the
+  request the key was first used for, the request that holds the key
+  while it is served and when it took the key over, and the id of the turn
+  a Stop stopped. Each answer is a handle and a revision, with no text. A
+  row is read for a day at most, from the key's first reservation. Rows past
+  their day are deleted by the next press, Stop, or New chat in the
+  installation, and an Agent's deletion or a member's removal deletes
+  theirs.
 
 Every write bumps the conversation's revision. The store itself enforces
 the build's level: below the level a web turn needs it starts no
@@ -756,30 +770,86 @@ and the docs.
 
 `GET .../chat?since=<revision>` returns what changed since that revision,
 plus the generation and the new revision. The first read returns the
-latest page, with a cursor for older pages.
+latest page, with a cursor for older pages. When more than a page changed
+since the revision, the read returns the latest page as a first read
+does, the keys of what was deleted, and `resync: true`. A resync names
+1,000 deleted messages at most; the panel replaces what it holds with the
+page, so a key past the 1,000 is dropped with the rest.
 
 The route projects stored payloads into a display model. The browser never
 receives `action_id`, `block_id`, `value`, `private_metadata`, or any
 Slack, surface, or proposal id.
 
+- **Handles, keys, and tokens.** The handle of a generation is a keyed
+  digest of its channel id under the installation's secret
+  (`CHICKPEA_AUTH_SECRET`). A message key, a page cursor, and a control
+  token are sealed under a key derived from that secret and the channel
+  id. Neither leaves the server. One issued in another conversation, to
+  another person, or for another Agent does not open, and a channel id
+  that got out makes none. A web conversation id in a message's text or
+  in the status line is sent to the browser as "this chat".
 - **Controls** carry opaque tokens.
 - **Pickers.** A select, user picker, or Channel picker gets its options
   from the server, limited to what the person may choose. A submitted
-  choice must be one the server issued. The current Slack path checks only
-  an id's shape (`src/slack/ui/render-form.ts:353`, `:376`), and that is not
-  enough without Slack's own picker.
+  choice must be one the server issued. A press reads the options again
+  from Slack and the stores, with nothing reused: when they differ from
+  what the card was drawn with, the press is stale and the card counts as
+  changed, so the next read gives it again with the options of that
+  moment. The current Slack path checks only an id's shape
+  (`src/slack/ui/render-form.ts:353`, `:376`), and that is not enough
+  without Slack's own picker.
+- **Dates and times.** A date field sends `YYYY-MM-DD`, a time field
+  `HH:MM`, and a date and time field `YYYY-MM-DDTHH:MM`, as the browser's
+  inputs give them. The server reads a date and time in the timezone of
+  the person's Slack profile, or UTC when the profile has none, and hands
+  the form reader epoch seconds, as Slack's picker does.
 - **Modal field errors** are keyed by opaque field tokens, not by block id.
 - **Mentions** resolve to names on the server, with the viewer's own
-  Channel visibility. Names are cached on the message for a short time and
-  checked again after it. An id the viewer may not see renders as
-  `@someone` or `#private-channel`.
+  Channel visibility. Names are kept in memory for a minute and asked of
+  Slack again after it, and so is a name Slack could not give. One
+  response asks Slack for 50 names at most, and for the workspace's
+  groups in one listing. An id the viewer may not see, or one past the
+  50, renders as `@someone` or `#private-channel`.
 - **Deletions.** A change set reports deleted messages as well as changed
   ones.
 
 The browser polls about once a second while a turn runs. While the panel
 is visible and idle it rereads every 15 seconds and on focus. Repaired
 replies and work started from another tab therefore appear without a
-send. The poll is exempt from the per-request success audit row. Admin has no streaming responses today, and
+send. A chat request is audited once the chat rule has decided it: a
+refusal by the rule writes `authorization:denied`, on a poll too, and any
+other request writes its success rows, except the poll: a permitted read
+that names the live generation by its handle, which only an earlier read
+gives, and a revision above 0 that the conversation has reached, and that
+got what changed since. Every other read writes them: a page of history,
+a read from revision 0, a revision with no handle, and a revision the
+conversation has not reached. A request for a chat route by `HEAD` is
+decided and audited as its `GET`, and under an Agent's chat path no
+method tells an Agent that is missing from one the person may not see. A
+read
+reuses Slack's record of the person and of the Agent's Channels for up to
+30 seconds, so the poll does not call Slack once a second. Membership,
+edit access, and the Agent are read from the stores on every request, and
+every send, press, Stop, and New chat asks Slack again, for the chat rule
+and for a picker's options.
+
+A press, Stop, or New chat is taken once per Idempotency-Key. The key is
+reserved for the request, by its route, handle, and payload, before
+anything is done. A repeat of the same request waits for the first answer
+and gets it; the key with any other request, on any of the three routes,
+is refused. Only the request that holds a reservation gives the key back
+or keeps an answer under it: one whose reservation ran out after a minute
+and was taken over by a repeat does neither. A press keeps its
+answer only when the click handler admitted it, so a refused press is
+decided again when it is retried. A Stop that names a generation that is
+not live is refused before anything is bound, and keeps nothing under its
+key. The state store binds a Stop's reservation to the turn it stopped,
+in the transaction that stops it, and under a key already bound it stops
+nothing: a repeat never reaches a later turn. The route gives the stop no
+time. A takeover of the key renews the minute it is held for, never the
+day it is kept. Its
+answer is the handle and revision it read before stopping, so nothing read
+afterwards can lose it. Admin has no streaming responses today, and
 it serves Admin requests one at a time behind one state store
 (`assets/admin-ui/admin.js:18053`), so a held connection could stall other
 Admin calls.

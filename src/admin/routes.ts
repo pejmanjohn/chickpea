@@ -505,6 +505,7 @@ import {
   getSlackCredentialDependencies,
   getSlackCredentialResolutionDependencies,
   getSlackStateStore,
+  getWebChatStore,
   getUsageStore,
   getWorkStore,
   isCloudflareTarget,
@@ -767,6 +768,7 @@ import { hostedLoginFence, type HostedSessionRead } from '../auth/hosted-login.t
 import {
   resolveBetterAuthEnvironment,
   resolveBetterAuthBootstrapEnvironment,
+  stableAuthSecret,
   type BetterAuthEnvironment,
 } from '../auth/better-auth-environment.ts';
 import { SlackAdmissionService } from '../auth/slack-admission.ts';
@@ -784,6 +786,8 @@ import {
   type Permission,
 } from '../auth/permissions.ts';
 import { validateMutationProvenance } from '../auth/request-provenance.ts';
+import { isWebChatApiPath, isWebChatRequest } from '../web-chat/links.ts';
+import type { WebChatRoute, WebChatRouteHost } from './web-chat-routes.ts';
 import { recoveryOnlyGate, requestAuthControl as sharedRequestAuthControl } from '../auth/request-auth-control.ts';
 import { AuthRateLimitError, AuthRateLimiter } from '../auth/rate-limit.ts';
 import { requestAuthSourceKey } from '../auth/source-key.ts';
@@ -1129,6 +1133,8 @@ interface AdminRoutesOptions {
   slackInstallRandomBytes?: ((length: number) => Uint8Array) | undefined;
   /** Agent-facing Slack capability seam. Production resolves the direct app token. */
   slackTransport?: SlackTransport | ((workspaceId: string) => Promise<SlackTransport>) | undefined;
+  /** Web chat seams for route tests: the store, the secret and level of the installation, and the Slack-side admissions. */
+  webChat?: Partial<Pick<WebChatRouteHost, 'webChat' | 'secret' | 'level' | 'admit' | 'press'>> | undefined;
 }
 
 const MAX_SLACK_INSTALLATION_ADMIN_BODY_BYTES = 64 * 1_024;
@@ -1917,6 +1923,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   const app = new Hono();
   app.route('/', createPublicAssetRoutes());
   const principalByContext = new WeakMap<object, AuthPrincipal>();
+  const chatAuditByContext = new WeakMap<object, (outcome: 'success' | 'denied') => Promise<void>>();
   const betterAuthByContext = new WeakMap<object, Promise<BetterAuthContext | undefined>>();
   const managedProvidersByContext = new WeakMap<object, ManagedConnectionProviderRegistry>();
   type ResolvedManagedProviderContext = {
@@ -3478,7 +3485,11 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   });
   const adminMutationBodyLimit = actualBodyLimit({
     maxSize: MAX_ADMIN_MUTATION_BODY_BYTES,
-    onError: (c) => c.json({ error: 'request_too_large' }, 413),
+    onError: async (c) => {
+      // A chat request refused here never reaches the route that records it.
+      await chatAuditByContext.get(c)?.('success');
+      return c.json({ error: 'request_too_large' }, 413);
+    },
   });
   const skillUploadBodyLimit = actualBodyLimit({
     maxSize: MAX_SKILL_UPLOAD_BODY_BYTES,
@@ -3564,39 +3575,52 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     }
     if (authService) {
       try {
-        const principal = await timed('auth', () => authService.authenticateRequest(c.req.raw));
+        // A chat route decides who may chat, and records each request once it has (webChatRoute).
+        const chat = isWebChatRequest(c.req.method, c.req.path);
+        const principal = await timed('auth', () => authService.authenticateRequest(c.req.raw, { deferSuccessAudit: chat }));
         copyAuthResponseCookies(c, authService.takeResponseHeaders?.(c.req.raw));
         principalByContext.set(c, principal);
         setRequestPrincipal(c.req.raw, principal);
         const permission = permissionForAdminRequest(c, principal);
-        try {
-          if (principal.machine && !machinePrincipalAllowed(c)) throw new AuthorizationError();
-          requirePermission(principal, permission);
-          await timed('authz', async () => {
-            await enforceAgentRouteAuthority(c, principal);
-            await enforceAgentMemoryAuthority(c, principal);
-          });
-          await backgroundTask(c, () => identity(c).recordAuthAudit({
-            event: 'authorization',
-            outcome: 'success',
-            action: permission,
-            correlationId: principal.correlationId,
-            authenticatorKind: principal.authenticatorKind,
-            userId: principal.userId,
-            membershipId: principal.membershipId,
-          }));
-        } catch (error) {
-          if (error instanceof AuthorizationError) {
+        const authenticated = authService.takeSuccessAudit?.(c.req.raw);
+        const recordAuthorization = async (outcome: 'success' | 'denied', reasonCode?: string): Promise<void> => {
+          const write = async () => {
+            await authenticated?.();
             await identity(c).recordAuthAudit({
               event: 'authorization',
-              outcome: 'denied',
+              outcome,
               action: permission,
               correlationId: principal.correlationId,
               authenticatorKind: principal.authenticatorKind,
               userId: principal.userId,
               membershipId: principal.membershipId,
-              reasonCode: 'permission_denied',
+              ...(reasonCode ? { reasonCode } : {}),
             });
+          };
+          await (outcome === 'success' ? backgroundTask(c, write) : write());
+        };
+        try {
+          if (principal.machine && !machinePrincipalAllowed(c)) throw new AuthorizationError();
+          requirePermission(principal, permission);
+          if (chat) {
+            let recorded = false;
+            chatAuditByContext.set(c, async (outcome) => {
+              if (recorded) return;
+              recorded = true;
+              await recordAuthorization(outcome, outcome === 'denied' ? 'chat_unavailable' : undefined);
+            });
+          } else {
+            await timed('authz', async () => {
+              // Under an Agent's chat path the Agent is the chat policy's to look for, so one that is missing and one
+              // that is hidden answer alike whatever the method: here, no route.
+              if (!isWebChatApiPath(c.req.path)) await enforceAgentRouteAuthority(c, principal);
+              await enforceAgentMemoryAuthority(c, principal);
+            });
+            await recordAuthorization('success');
+          }
+        } catch (error) {
+          if (error instanceof AuthorizationError) {
+            await recordAuthorization('denied', 'permission_denied');
             // A page lands somewhere this person may open, never on JSON.
             if (isAdminPageGet(c) && !principal.machine) {
               authResponseHeaders(c);
@@ -3608,7 +3632,10 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(c.req.method)) {
           const origin = (await betterAuthContext(c))?.environment.baseURL ??
             (await identity(c).getOrganization())?.canonicalAdminOrigin;
-          if (!origin) throw new AuthDeniedError();
+          if (!origin) {
+            await chatAuditByContext.get(c)?.('success');
+            throw new AuthDeniedError();
+          }
           if (isHumanAuthFormMutation(c)) {
             const formFailure = authFormPostFailureReason(c, origin);
             if (formFailure) {
@@ -3628,6 +3655,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
             requireJson: c.req.method !== 'DELETE',
           });
           if (!provenance.ok) {
+            // The permission passed; a chat request its route never sees is recorded here.
+            await chatAuditByContext.get(c)?.('success');
             if (provenance.code === 'body_too_large') {
               return c.json({ error: 'request_too_large' }, 413);
             }
@@ -3643,7 +3672,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           return c.json({ error: 'not_found' }, 404);
         }
         if (error instanceof AuthorizationError) {
-          return c.json({ error: 'forbidden' }, 403);
+          // A chat route answers whoever may not chat one way, whichever rule refused them.
+          return c.json({ error: isWebChatApiPath(c.req.path) ? 'chat_unavailable' : 'forbidden' }, 403);
         }
         if (error instanceof AuthUnavailableError) {
           return c.json({ error: 'authentication_unavailable' }, 503);
@@ -10777,6 +10807,37 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       return internalError(c, err);
     }
   });
+
+  // The chat routes load with the first chat request, and decide their own policy on every one.
+  const webChatRoute = (route: WebChatRoute) => async (c: Context): Promise<Response> => {
+    const audit = async (outcome: 'success' | 'denied'): Promise<void> => chatAuditByContext.get(c)?.(outcome);
+    try {
+      const env = c.env as PlatformEnv | undefined;
+      const { handleWebChatRoute } = await import('./web-chat-routes.ts');
+      const origin = agentAvatarOrigin(c);
+      return await handleWebChatRoute(c, {
+        principal: principalByContext.get(c),
+        env,
+        stores: { config: store(c), identity: identity(c), slackState: slackState(c) },
+        transport: (workspaceId) => agentSlackTransport(c, workspaceId),
+        placementFacts: (agent, transport) => agentDmPlacementFacts(env, agent, transport),
+        origin: origin.publicOrigin,
+        agentAvatar: (agent) => agentAvatarUrlForPresentation(agent, origin.publicOrigin, origin.installationId),
+        secret: options.authSecret ?? stableAuthSecret(env),
+        audit,
+        ...options.webChat,
+        webChat: options.webChat?.webChat ?? getWebChatStore(env),
+      }, route, c.req.param('id')!);
+    } catch (error) {
+      await audit('success');
+      return internalError(c, error);
+    }
+  };
+  app.get('/admin/api/agents/:id/chat/availability', webChatRoute('availability'));
+  app.get('/admin/api/agents/:id/chat', webChatRoute('read'));
+  for (const route of ['messages', 'press', 'stop', 'new'] as const) {
+    app.post(`/admin/api/agents/:id/chat/${route}`, webChatRoute(route));
+  }
 
   app.get('/admin/api/agents/:id/memory', async (c) => {
     try {

@@ -217,6 +217,7 @@ import { CHICKPEA_INTRODUCTION_MAX_AGENTS, type SetupWakeRequest } from '../mana
 import {
   uiRefusalText,
   type SlackUiAdmission,
+  type SlackUiClickOutcome,
   type UiRefusal,
 } from '../slack/ui/authorize.ts';
 import {
@@ -2321,29 +2322,31 @@ async function sendUiNotice(
  * surface, passes the same admission gate as a typed message from the
  * clicker, claims the surface first-wins together with its TurnJob, and then
  * redraws the card from stored state. Refusals are private to the clicker and
- * never consume the control.
+ * never consume the control. It answers what the click came to.
  */
-async function handleSlackUiAction(input: SlackUiContext & { action: SlackUiAction }): Promise<void> {
+async function handleSlackUiAction(input: SlackUiContext & { action: SlackUiAction }): Promise<SlackUiClickOutcome> {
   const { action, stores, client } = input;
   const addClick = parseAgentChannelAddClick(action);
-  if (addClick) return addRequestedAgentToChannel({ ...input, request: addClick });
+  if (addClick) return await addRequestedAgentToChannel({ ...input, request: addClick }) ?? 'ignored';
   if (isKeyFormAction(action.actionId)) {
     const keyForm = await import('../slack/key-form.ts');
-    return keyForm.explainKeyCardClick(keyForm.keyFormContextOf(input), action);
+    await keyForm.explainKeyCardClick(keyForm.keyFormContextOf(input), action);
+    return 'ignored';
   }
   // A Work Board question's Answer button: host code answers it, never an Agent's turn.
   if (isBoardAnswerAction(action.actionId)) {
-    return (await import('../slack/board-ask-modal.ts')).explainBoardAnswerClick(input, action);
+    await (await import('../slack/board-ask-modal.ts')).explainBoardAnswerClick(input, action);
+    return 'ignored';
   }
   const control = parseUiControl(action);
   // Link buttons also send block_actions, and so does choosing a value in a
   // form's field (in a message or a modal); only Submit answers a form.
-  if (!control || control.kind === 'link' || control.kind === 'field') return;
-  if (!stores.slackState.executeUiSurface) return;
+  if (!control || control.kind === 'link' || control.kind === 'field') return 'ignored';
+  if (!stores.slackState.executeUiSurface) return 'unavailable';
   const state = stores.slackState as UiSurfaceState;
   // A card set settles card by card: a click is answered for its own card.
   const card = control.kind === 'cards' && control.valueIndex !== undefined ? cardOfSlot(control.valueIndex) : undefined;
-  const refuse = async (refusal: UiRefusal, surface?: UiSurfaceRecord) => {
+  const refuse = async (refusal: UiRefusal, surface?: UiSurfaceRecord): Promise<UiRefusal> => {
     emitUiInteraction('refused', refusal);
     await sendUiNotice(client, {
       channelId: action.channelId,
@@ -2351,6 +2354,7 @@ async function handleSlackUiAction(input: SlackUiContext & { action: SlackUiActi
       text: uiRefusalText(refusal, surface, card),
       ...(surface?.threadTs ? { threadTs: surface.threadTs } : {}),
     });
+    return refusal;
   };
   emitUiInteraction('received');
 
@@ -2376,7 +2380,8 @@ async function handleSlackUiAction(input: SlackUiContext & { action: SlackUiActi
     }) ?? surface;
   }
   if (surface.spec.kind === 'agent_choice') {
-    return handleAgentChoiceClick({ ...input, surface, spec: surface.spec, choice: control.valueIndex, redraw });
+    await handleAgentChoiceClick({ ...input, surface, spec: surface.spec, choice: control.valueIndex, redraw });
+    return 'ignored';
   }
   if (surface.status === 'resolved' || (card !== undefined && cardSettlementsOf(surface)[card])) {
     await redraw(surface);
@@ -2405,19 +2410,20 @@ async function handleSlackUiAction(input: SlackUiContext & { action: SlackUiActi
     const read = readFormSubmission(surface, spec.form, action.state);
     if (!read.ok) {
       emitUiInteraction('refused', 'unavailable');
-      return sendUiNotice(client, {
+      await sendUiNotice(client, {
         channelId: action.channelId,
         userId: action.userId,
         text: formErrorsText(surface, spec.form, read.errors),
         threadTs: surface.threadTs,
       });
+      return 'invalid';
     }
     answer = { choice: 0, values: encodeFormValues(read.values) };
   } else {
     // Ticking a checkbox or choosing in a picker before Submit also sends
     // block_actions; only a complete answer goes on, and nothing is consumed.
     answer = interactiveAnswer(surface, control, action);
-    if (!answer) return;
+    if (!answer) return 'ignored';
   }
   // A picked bot user would also read as an @mention of the app.
   if (input.botUserId && answerPicksUser(surface, answer, input.botUserId)) return refuse('unavailable', surface);
@@ -2441,7 +2447,7 @@ async function handleSlackUiAction(input: SlackUiContext & { action: SlackUiActi
       }
     }
     await redraw(current);
-    return;
+    return 'admitted';
   }
   if (outcome === 'not_current') {
     await redraw(await uiSurfaceRecord(state, { kind: 'close_surface', id: surface.id, status: 'expired' }));
@@ -2729,11 +2735,11 @@ async function addRequestedAgentToChannel(
     /** A person's Slack Add of the Agent's own bot: once it grants the Agent, Chickpea's bot joins a public Channel too. */
     chickpeaJoins?: true;
   },
-): Promise<void> {
+): Promise<Awaited<ReturnType<typeof addAgentToChannel>>> {
   const { request, stores, transport, botUserId, platformEnv } = input;
   const installationBot = input.execution?.agentApp ? input.execution.installationBot : transport;
-  if (!botUserId) return;
-  await addAgentToChannel(request, {
+  if (!botUserId) return 'unavailable';
+  return addAgentToChannel(request, {
     claim: (key) => stores.slackState.claim(key),
     resolveActor: () => resolveAgentRoutingActor({
       workspaceId: request.workspaceId,
@@ -3401,6 +3407,67 @@ export async function processSlackEvent(
     }),
   });
   if (web) web.outcome = outcome;
+}
+
+/** The single-surface requests whose answer is read again as the web press route reads a card. */
+const WEB_SURFACE_REREADS: ReadonlySet<string> = new Set(['get_surface', 'bind_surface_message', 'close_surface', 'settle_surface']);
+
+/**
+ * The stores a press in a web conversation is handled with: every read of the
+ * surface store hides a web card from Slack's handlers, so this press reads
+ * its card by the one read that returns it.
+ */
+function withWebSurfaces(stores: AppStores): AppStores {
+  const execute = stores.slackState.executeUiSurface?.bind(stores.slackState);
+  if (!execute) return stores;
+  const slackState = new Proxy(stores.slackState, {
+    get(target, property) {
+      if (property === 'executeUiSurface') {
+        return async (request: Parameters<typeof execute>[0]) => {
+          const answer = request.kind === 'get_surface' ? undefined : await execute(request);
+          return WEB_SURFACE_REREADS.has(request.kind) && 'id' in request
+            ? execute({ kind: 'get_web_surface', id: request.id })
+            : answer!;
+        };
+      }
+      const value = Reflect.get(target, property, target) as unknown;
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return { ...stores, slackState };
+}
+
+/**
+ * A press on a control of a message in a web conversation, as the action
+ * Slack's interaction route parses from `block_actions`, handed to the same
+ * handler with the presser's own Slack user. The answer it admits passes the
+ * web admission: the generation is checked live and the chat rule decided
+ * again. It answers what the click came to (SlackUiClickOutcome);
+ * `unsupported` for a control that opens a modal, until web modals land
+ * (delivery step 5); `unavailable` when the workspace cannot run a turn
+ * now. The caller has checked the chat rule and that the conversation is the
+ * presser's live one.
+ */
+export async function pressWebConversationControl(
+  action: SlackUiAction,
+  platformEnv?: PlatformEnv,
+  provided?: { stores?: AppStores; gatewayClient?: GatewayDeploymentClient; enqueueTurn?: SlackEventExecution['enqueueTurn'] },
+): Promise<SlackUiClickOutcome | 'unsupported'> {
+  if (!isWebConversationId(action.channelId) || opensModal(action)) return 'unsupported';
+  const stores = provided?.stores ?? resolveStores(platformEnv);
+  const installation = await stores.config.getWorkspaceInstallation(action.workspaceId);
+  if (!installation || installation.runtimeContract !== 'chickpea-v1') return 'unavailable';
+  const context = installation.transportMode === 'gateway'
+    ? await gatewaySlackUiContext(
+        { workspaceId: action.workspaceId, bindingId: installation.gatewayBindingId ?? '' },
+        platformEnv,
+        provided?.gatewayClient,
+        { stores, ...(provided?.enqueueTurn ? { enqueueTurn: provided.enqueueTurn } : {}) },
+        action.channelId,
+      )
+    : await directSlackUiContext(action.workspaceId, installation.appId ?? '', platformEnv, action.channelId);
+  if (!context) return 'unavailable';
+  return handleSlackUiAction({ ...context, stores: withWebSurfaces(context.stores), action });
 }
 
 /**

@@ -63,6 +63,8 @@ export interface UiSurfaceClaim {
 export type UiSurfaceRpcRequest =
   | { kind: 'put_surface'; record: UiSurfaceRecord }
   | { kind: 'get_surface'; id: string }
+  /** The web press route's read: only a card in a web conversation. */
+  | { kind: 'get_web_surface'; id: string }
   /** With `message`, a card set also keeps it as its answer copy (replay-safe: the same copy again). */
   | { kind: 'bind_surface_message'; id: string; messageTs: string; message?: SlackUiMessage }
   | { kind: 'close_surface'; id: string; status: 'superseded' | 'expired' | 'failed' }
@@ -525,6 +527,8 @@ export class UiSurfaceStoreLogic {
         return { kind: 'surface', surface: this.put(request.record) };
       case 'get_surface':
         return { kind: 'surface', surface: this.get(request.id) ?? null };
+      case 'get_web_surface':
+        return { kind: 'surface', surface: this.getWebSurface(request.id) ?? null };
       case 'bind_surface_message':
         return { kind: 'surface', surface: this.bindMessage(request.id, request.messageTs, request.message) ?? null };
       case 'close_surface':

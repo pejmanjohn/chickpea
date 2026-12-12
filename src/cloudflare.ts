@@ -453,7 +453,9 @@ import {
 import { resolveRunBodyRetentionDays } from './work/retention.ts';
 import { BoardError } from './board/errors.ts';
 import type { BoardExecuteRequest, BoardExecuteResponse } from './board/types.ts';
-import type { WebChatRequest, WebChatResponse, WebRetirementRequest, WebRetirementResponse } from './web-chat/types.ts';
+import type {
+  WebChatPanelRequest, WebChatPanelResponse, WebChatRequest, WebChatResponse, WebRetirementRequest, WebRetirementResponse,
+} from './web-chat/types.ts';
 import { runRoutineHeartbeat as runSharedRoutineHeartbeat } from './routines/heartbeat.ts';
 
 // The generated default captures model and tool content. Register the native
@@ -2363,6 +2365,13 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     const result = this.call((stores) => webChat.retirement(request, (stop) => stores.turnJobs.stopWebTurnInTransaction(stop)));
     if (result.ok && result.value.op === 'stop' && result.value.decision) await this.offerCreatedStop(result.value.decision);
     return result;
+  }
+
+  async webChatPanel(request: WebChatPanelRequest): Promise<StateRpcResult<WebChatPanelResponse>> {
+    const loader = this.call((stores) => stores.webChat);
+    if (!loader.ok) return loader;
+    const webChat = await loader.value();
+    return this.call(() => webChat.panel(request));
   }
 
   async runtimeDrainStatus(): Promise<StateRpcResult<RuntimeDrainStatus>> {

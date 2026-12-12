@@ -213,7 +213,7 @@ test('a stop owed to a web turn this build never submitted goes to no runner; a 
       // Web admission keeps each conversation's own stop; this store's raw form decides it here.
       const decision = turns.stopWebTurnInTransaction({
         kind: 'stop', threadKey: `T1:${channelId}:1793440000.000100`, source: 'typed',
-        stopperUserId: 'U1', cutoffTs: '1793440000.000900',
+        stopperUserId: 'U1',
       });
       assert.equal(decision.outcome, 'stopped', id);
       if (reached === 'ambiguous') turns.markRecoveryRequired(id, 'flue_dispatch_payload_conflict');

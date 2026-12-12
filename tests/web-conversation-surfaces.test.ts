@@ -51,6 +51,7 @@ const otherSpec: UiSurfaceRecord['spec'] = { kind: 'approval', approval: 'worksp
 const REQUESTS = {
   put_surface: (card) => ({ kind: 'put_surface', record: card }),
   get_surface: (card) => ({ kind: 'get_surface', id: card.id }),
+  get_web_surface: (card) => ({ kind: 'get_web_surface', id: card.id }),
   bind_surface_message: (card) => ({ kind: 'bind_surface_message', id: card.id, messageTs: MESSAGE }),
   close_surface: (card) => ({ kind: 'close_surface', id: card.id, status: 'expired' }),
   resolve_surface: (card) => ({ kind: 'resolve_surface', id: card.id, resolution: answer }),
@@ -88,8 +89,8 @@ const METHODS: Record<string, StoreCall> = {
     `execute ${kind}`, (store, card) => store.execute(request(card)),
   ])),
 };
-/** `put` hands back only the record its caller wrote; `getWebSurface` is the web press route's read. */
-const NOT_SLACK_READS = ['constructor', 'put', 'getWebSurface', 'execute', 'execute put_surface'];
+/** `put` hands back only the record its caller wrote; `getWebSurface` is the web press route's read, by method or by request. */
+const NOT_SLACK_READS = ['constructor', 'put', 'getWebSurface', 'execute', 'execute put_surface', 'execute get_web_surface'];
 /** What TypeScript keeps private, and a card set's outcome, which this form card does not take. */
 const PRIVATE = ['read', 'isAnswerCopy', 'claimCard', 'writeCardSettlements', 'purge', 'forgetOrigins'];
 const NO_ANSWER_FOR_A_FORM = ['setCardOutcome', 'execute set_card_outcome'];
@@ -121,6 +122,8 @@ test('no read of the surface store but the web press route\'s returns a card in 
 
   assert.deepEqual(seeded(web).getWebSurface(web.id), web, 'the web press route reads the web card');
   assert.equal(seeded(slack).getWebSurface(slack.id), undefined, 'and no card in a Slack conversation');
+  assert.deepEqual(recordsIn(seeded(web).execute(REQUESTS.get_web_surface(web))), [web], 'the same read by request');
+  assert.deepEqual(recordsIn(seeded(slack).execute(REQUESTS.get_web_surface(slack))), [], 'which reads no Slack card either');
   assert.deepEqual(seeded(web).put(web), web, 'a write still hands back the web card it wrote');
 
   const claims = (card: UiSurfaceRecord, turnChannelId: string) => {

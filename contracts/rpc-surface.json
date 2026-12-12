@@ -4136,6 +4136,21 @@
           },
           "fallback": true
         },
+        "webChatPanel": {
+          "params": [
+            {
+              "name": "request",
+              "type": "#WebChatPanelRequest"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "#WebChatPanelResponse"
+            ]
+          },
+          "fallback": true
+        },
         "webChatRetire": {
           "params": [
             {
@@ -25704,6 +25719,12 @@
         {
           "object": {
             "id": "string",
+            "kind": "\"get_web_surface\""
+          }
+        },
+        {
+          "object": {
+            "id": "string",
             "kind": "\"open_surface\""
           }
         },
@@ -27040,6 +27061,13 @@
         }
       }
     },
+    "WebChatAction": {
+      "union": [
+        "\"new\"",
+        "\"press\"",
+        "\"stop\""
+      ]
+    },
     "WebChatAuthority": {
       "object": {
         "agent": "string",
@@ -27109,6 +27137,118 @@
         "hash": "string",
         "id": "string",
         "view": "unknown"
+      }
+    },
+    "WebChatPanelRequest": {
+      "union": [
+        {
+          "object": {
+            "action": "#WebChatAction",
+            "answer?": "string",
+            "fingerprint": "string",
+            "key": "string",
+            "op": "\"answer\"",
+            "owner": "string",
+            "person": "#WebChatPerson",
+            "release?": "true"
+          }
+        },
+        {
+          "object": {
+            "before?": "string",
+            "channelId": "string",
+            "limit": "number",
+            "op": "\"read\"",
+            "since?": "number",
+            "viewerSlackUserId": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "op": "\"message\"",
+            "touch?": "true",
+            "ts": "string",
+            "viewerSlackUserId": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "op": "\"open\"",
+            "person": "#WebChatPerson"
+          }
+        }
+      ]
+    },
+    "WebChatPanelResponse": {
+      "union": [
+        {
+          "object": {
+            "agentChanged": "boolean",
+            "conversation": "#WebChatConversation",
+            "messages": {
+              "array": "#WebChatMessage"
+            },
+            "ok": "true",
+            "older?": "string",
+            "op": "\"read\"",
+            "resync?": "true",
+            "running?": "boolean"
+          }
+        },
+        {
+          "object": {
+            "answer?": "string",
+            "ok": "true",
+            "op": "\"answer\"",
+            "state": {
+              "union": [
+                "\"answered\"",
+                "\"mismatch\"",
+                "\"pending\"",
+                "\"reserved\""
+              ]
+            },
+            "target?": "string"
+          }
+        },
+        {
+          "object": {
+            "conversation": "#WebChatConversation",
+            "message?": "#WebChatMessage",
+            "ok": "true",
+            "op": "\"message\""
+          }
+        },
+        {
+          "object": {
+            "conversation": "#WebChatConversation",
+            "ok": "true",
+            "op": "\"open\""
+          }
+        },
+        {
+          "object": {
+            "error": {
+              "union": [
+                "\"conversation_replaced\"",
+                "\"unavailable\"",
+                "\"unsupported\""
+              ]
+            },
+            "ok": "false"
+          }
+        }
+      ]
+    },
+    "WebChatPerson": {
+      "object": {
+        "agentId": "string",
+        "membershipId": "string",
+        "slackUserId": "string",
+        "workspaceId": "string"
       }
     },
     "WebChatReaction": {
@@ -27286,9 +27426,9 @@
         {
           "object": {
             "channelId": "string",
-            "cutoffTs": "string",
             "membershipId": "string",
             "op": "\"stop\"",
+            "reservation?": "#WebStopReservation",
             "threadKey": "string",
             "workspaceId": "string"
           }
@@ -27347,7 +27487,8 @@
                 }
               ]
             },
-            "op": "\"stop\""
+            "op": "\"stop\"",
+            "target?": "string"
           }
         },
         {
@@ -27364,6 +27505,13 @@
         "threadTs": "string",
         "userId": "string",
         "workspaceId": "string"
+      }
+    },
+    "WebStopReservation": {
+      "object": {
+        "fingerprint": "string",
+        "key": "string",
+        "owner": "string"
       }
     },
     "WebTurnRefusal": {

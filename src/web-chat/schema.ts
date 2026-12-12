@@ -65,11 +65,32 @@ export const WEB_CHAT_SCHEMA: readonly string[] = [
     expires_at INTEGER NOT NULL,
     PRIMARY KEY (workspace_id, channel_id, trigger_id)
   )`,
+  // The first answer a person's press, Stop or New chat got under its Idempotency-Key, empty while the
+  // request that reserved the key runs. It holds no message text.
+  `CREATE TABLE IF NOT EXISTS web_chat_answers (
+    workspace_id TEXT NOT NULL,
+    membership_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    answer_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (workspace_id, membership_id, agent_id, action, idempotency_key)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_web_chat_answers_created ON web_chat_answers(created_at)`,
 ];
+
+/** The Agent's configuration revision a read last saw, and the conversation revision at which it was seen to change. */
+const CONVERSATION_COLUMNS = ['agent_revision', 'agent_changed_revision'] as const;
 
 export function installWebChatSchema(db: StateDb): void {
   if (!schemaInstallRequired(db)) return;
   for (const statement of WEB_CHAT_SCHEMA) db.exec(statement);
+  for (const column of CONVERSATION_COLUMNS) addColumnIfMissing(db, 'web_chat_conversations', column, 'INTEGER');
+  // A digest of the request the key was first used for, the request that holds its reservation, and what its action is bound to.
+  for (const column of ['fingerprint', 'owner', 'target']) addColumnIfMissing(db, 'web_chat_answers', column, 'TEXT');
+  // When a request took the reservation over. `created_at` stays the key's first reservation, which its day runs from.
+  addColumnIfMissing(db, 'web_chat_answers', 'leased_at', 'INTEGER');
   // A person's send, as its message records it (WebSendRecord). It holds ids, never text.
   addColumnIfMissing(db, 'web_chat_messages', 'send_json', 'TEXT');
 }

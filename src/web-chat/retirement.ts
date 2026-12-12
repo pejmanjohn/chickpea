@@ -1,7 +1,7 @@
 import type { AppStores, PlatformEnv } from '../config/state-backend.ts';
 import { wakeNodeTurnRelay } from '../slack/node-turn-relay.ts';
 import { turnStopThreadKey } from '../slack/turn-jobs.ts';
-import type { WebChatConversation, WebChatStore } from './types.ts';
+import type { WebChatConversation, WebChatStore, WebStopReservation } from './types.ts';
 
 /**
  * Asks the turn running in the conversation to stop, as Slack's Stop button
@@ -9,15 +9,23 @@ import type { WebChatConversation, WebChatStore } from './types.ts';
  * store decides it, through the web conversation's own stop, only while the
  * generation is live and its person's. A conversation with no message has
  * no turn. The caller has checked the chat rule.
+ *
+ * The store picks the turn in its own transaction, by what the thread holds
+ * and by no clock. With `reservation`, a Stop request's hold on its
+ * Idempotency-Key, the store binds the key to the turn it stopped, there and
+ * then, and answers what the key is bound to: under a key already bound it
+ * stops nothing, so a repeat never stops a later turn. Undefined when the
+ * store bound nothing: the generation is not live, or the hold was lost.
  */
 export async function stopWebChatTurn(input: {
   conversation: Pick<WebChatConversation, 'workspaceId' | 'channelId' | 'membershipId' | 'rootTs'>;
+  reservation?: WebStopReservation;
   stores: Pick<AppStores, 'slackState' | 'config'>;
   platformEnv?: PlatformEnv;
-}): Promise<void> {
-  const { stores } = input;
+}): Promise<string | undefined> {
+  const { stores, reservation } = input;
   const { workspaceId, channelId, membershipId, rootTs } = input.conversation;
-  if (!rootTs) return;
+  if (!rootTs && !reservation) return undefined;
   const installation = await stores.config.getWorkspaceInstallation(workspaceId);
   const stopped = await stores.slackState.retireWebChat?.({
     op: 'stop',
@@ -25,14 +33,15 @@ export async function stopWebChatTurn(input: {
     channelId,
     membershipId,
     threadKey: turnStopThreadKey(
-      { workspaceId, channelId, threadTs: rootTs, sessionThreadTs: 'dm' },
+      { workspaceId, channelId, threadTs: rootTs ?? 'dm', sessionThreadTs: 'dm' },
       installation?.runtimeContract ? { runtimeContract: installation.runtimeContract } : {},
     ),
-    cutoffTs: (Date.now() / 1_000).toFixed(6),
+    ...(reservation ? { reservation } : {}),
   });
   const decision = stopped?.op === 'stop' ? stopped.decision : undefined;
   // Node's relay delivers the stop in this process; on Cloudflare the state store offered it already.
   if (decision?.outcome === 'stopped' && decision.stop.created) void wakeNodeTurnRelay(input.platformEnv);
+  return stopped?.op === 'stop' ? stopped.target : undefined;
 }
 
 /**

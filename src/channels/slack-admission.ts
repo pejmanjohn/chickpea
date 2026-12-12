@@ -311,6 +311,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
           assignment,
           actorMembershipId: admittedActorMembershipId,
           stores,
+          ...(web ? { web } : {}),
         })
       : 'unavailable';
     if (refusal) {

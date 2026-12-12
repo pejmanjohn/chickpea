@@ -129,7 +129,99 @@ export type WebChatResponse =
 /** The store as the web conversation client reaches it: in process, or over the state RPC. */
 export interface WebChatStore {
   execute(request: WebChatRequest): Promise<WebChatResponse>;
+  /** What Admin's chat routes ask. Absent from a store built before them, which then serves no route. */
+  panel?(request: WebChatPanelRequest): Promise<WebChatPanelResponse>;
 }
+
+/** The person a conversation belongs to, and the Agent it is with. */
+export interface WebChatPerson {
+  workspaceId: string;
+  agentId: string;
+  membershipId: string;
+  slackUserId: string;
+}
+
+/** The actions of a person the routes answer once per Idempotency-Key. A send is answered by its client message id. */
+export type WebChatAction = 'press' | 'stop' | 'new';
+
+/**
+ * What Admin's chat routes ask of the store. The caller has decided the chat
+ * rule; the store names the person's own conversation and nobody else's.
+ */
+export type WebChatPanelRequest =
+  /** The person's live conversation with the Agent, started when there is none. */
+  | { op: 'open'; person: WebChatPerson }
+  /**
+   * What the viewer sees, oldest first. With `since`: the messages written
+   * after that revision, deleted ones too, when at most `limit` were.
+   * Otherwise a page of at most `limit`: the latest, or the one before the
+   * message at `before`. A `since` with more changes than `limit` gets the
+   * latest page and what was deleted, marked `resync`.
+   */
+  | {
+      op: 'read';
+      workspaceId: string;
+      channelId: string;
+      viewerSlackUserId: string;
+      since?: number;
+      before?: string;
+      limit: number;
+    }
+  /** One message as the viewer sees it: an ephemeral one sent to them too. With `touch`, counted as changed first. */
+  | { op: 'message'; workspaceId: string; channelId: string; viewerSlackUserId: string; ts: string; touch?: true }
+  /**
+   * An action's Idempotency-Key, bound to the fingerprint of its request,
+   * whichever action it is, and held by `owner`: the one request that
+   * reserved it. Alone, it reserves the key, or takes over a reservation
+   * that ran out or was handed back. With `answer`, the owner's reservation
+   * keeps the action's answer. With `release`, the owner's reservation is
+   * dropped. A Stop binds its reservation to a target, the turn it stopped
+   * (WebRetirementRequest `stop`): a reservation that has one outlives its
+   * owner, is handed back on `release`, and gives the same target to the
+   * request that takes it over. A takeover renews the hold, never the day
+   * the key is kept, which runs from its first reservation.
+   */
+  | {
+      op: 'answer';
+      person: WebChatPerson;
+      action: WebChatAction;
+      key: string;
+      fingerprint: string;
+      owner: string;
+      answer?: string;
+      release?: true;
+    };
+
+/**
+ * `unsupported`: the store starts no web conversation, or is from before
+ * these requests. `unavailable`: it could not be reached. `conversation_replaced`:
+ * the generation named is not live.
+ */
+export type WebChatPanelResponse =
+  | { ok: false; error: 'unsupported' | 'unavailable' | 'conversation_replaced' }
+  | { ok: true; op: 'open'; conversation: WebChatConversation }
+  | {
+      ok: true;
+      op: 'read';
+      conversation: WebChatConversation;
+      messages: WebChatMessage[];
+      /** The oldest message of a page that has older ones before it. */
+      older?: string;
+      /** The Agent's configuration changed after revision `since`. */
+      agentChanged: boolean;
+      /** A turn in the conversation has not ended, read with the messages: a turn's last reply is never read after it. */
+      running?: boolean;
+      /** More changed after `since` than a page holds: `messages` is the latest page, and what was deleted. */
+      resync?: true;
+    }
+  | { ok: true; op: 'message'; conversation: WebChatConversation; message?: WebChatMessage }
+  /**
+   * `reserved`: the key is this request's to act under, on `target` when its
+   * reservation has one. `pending`: another request with the same
+   * fingerprint holds it and has not answered. `answered`: its first answer.
+   * `mismatch`: the key was used for another request.
+   */
+  | { ok: true; op: 'answer'; state: 'reserved' | 'pending' | 'answered' | 'mismatch'; answer?: string; target?: string };
 
 /**
  * The local authority the chat rule was decided from: the membership's role,
@@ -302,17 +394,35 @@ export type WebRetirementRequest =
    * Asks the turn running in the conversation to stop, as its person: the
    * one stop a web thread takes from outside its admission. The store
    * decides it only for the live generation of `membershipId`, and only in
-   * that generation's own thread.
+   * that generation's own thread. It takes the turns the thread holds when
+   * the store decides it, by no clock. With `reservation`, the Stop request's
+   * hold on its Idempotency-Key (WebChatPanelRequest `answer`), the store
+   * stops once for the key: it binds the reservation to the turn it stopped
+   * in the same transaction, and under a reservation already bound, or one
+   * the request no longer holds, it stops nothing.
    */
-  | { op: 'stop'; workspaceId: string; channelId: string; membershipId: string; threadKey: string; cutoffTs: string };
+  | {
+      op: 'stop';
+      workspaceId: string;
+      channelId: string;
+      membershipId: string;
+      threadKey: string;
+      reservation?: WebStopReservation;
+    };
+
+export type WebStopReservation = Pick<Extract<WebChatPanelRequest, { op: 'answer' }>, 'key' | 'fingerprint' | 'owner'>;
 
 /** The stop the store decides for a web conversation's person (WebRetirementRequest `stop`). */
-export type WebTurnStop = (request: Extract<TurnSteeringRequest, { kind: 'stop' }>) => TurnSteeringDecision;
+export type WebTurnStop = (request: Omit<Extract<TurnSteeringRequest, { kind: 'stop' }>, 'cutoffTs'>) => TurnSteeringDecision;
 
 export type WebRetirementResponse =
   | { op: 'restart'; conversation?: WebChatConversation }
-  /** No decision when the generation is not the person's live one, or holds no thread. */
-  | { op: 'stop'; decision?: TurnSteeringDecision }
+  /**
+   * No decision when the generation is not the person's live one, holds no
+   * thread, or was stopped under the reservation before. `target`: what the
+   * reservation is bound to, the stopped turn's id or WEB_STOP_NO_TURN.
+   */
+  | { op: 'stop'; decision?: TurnSteeringDecision; target?: string }
   /** From a store that keeps no web conversations, or from before this request. */
   | { op: 'unsupported' };
 

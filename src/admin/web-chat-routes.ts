@@ -1,0 +1,363 @@
+/**
+ * Admin's web chat routes under `/admin/api/agents/:agentId/chat`. Every
+ * request is decided by the chat policy first (src/admin/web-chat-viewer.ts):
+ * a signed-in person in a browser, who may edit the Agent and may DM it, on
+ * an installation whose state store runs web turns. The browser names a
+ * generation by an opaque handle and a message or control by a sealed name
+ * (src/web-chat/handles.ts), and receives the display model, never a stored
+ * payload. See docs/design/agent-web-chat.md.
+ */
+import type { Context } from 'hono';
+
+import { withoutWebConversationIds } from '../slack/web-conversation-id.ts';
+import {
+  type DisplayNameLookup, type StoredSlackMessage, displayMessage, mentionedIds,
+} from '../web-chat/display-model.ts';
+import { webChatHandle } from '../web-chat/handles.ts';
+import { startNewWebChat, stopWebChatTurn } from '../web-chat/retirement.ts';
+import { sendWebChatMessage } from '../web-chat/send.ts';
+import type { WebChatAction, WebChatMessage, WebStopReservation } from '../web-chat/types.ts';
+import { readIdempotencyKey, readJson } from './api-support.ts';
+import { type Acted, type PickerDirectory, optionsDigest, pickerDirectory, pickerKind, press } from './web-chat-press.ts';
+import {
+  type Chat, type Refusal, type Viewer, type WebChatRoute, type WebChatRouteHost,
+  CHAT_NOT_READY, CHAT_UNAVAILABLE, INVALID_REQUEST, TRY_AGAIN, chatOf, panel, record, refused, remember, replaced, viewerOf,
+} from './web-chat-viewer.ts';
+
+export type { WebChatPress, WebChatRoute, WebChatRouteHost } from './web-chat-viewer.ts';
+
+const PAGE_SIZE = 50;
+const MAX_TEXT_CHARS = 40_000;
+/** How long a name Slack gave, or could not give, is reused. */
+const NAME_TTL_MS = 60_000;
+/** The names one response asks Slack for at most. A mention past them is drawn without its name. */
+const MAX_NAMES = 50;
+/** What a web conversation id reads as in anything the browser is sent. */
+const CONVERSATION_ID_SHOWN = 'this chat';
+/** How long a request waits for another with its Idempotency-Key to answer, and how often it looks. */
+const PENDING_WAIT_MS = 2_000;
+const PENDING_LOOK_MS = 100;
+
+/**
+ * Names as this viewer may see them. Slack is asked once a minute at most
+ * for each, and for the workspace's groups together; a name Slack does not
+ * give is not asked for again within the minute.
+ */
+async function namesFor(chat: Chat, messages: readonly StoredSlackMessage[]): Promise<DisplayNameLookup> {
+  const { transport, person } = chat;
+  const lookups: Record<'user' | 'channel' | 'group', (id: string) => Promise<string | undefined>> = {
+    user: async (id) => {
+      const member = await transport.lookupMember(id);
+      return member.displayName || member.realName || member.name;
+    },
+    channel: async (id) => {
+      const channel = await transport.lookupChannel(id);
+      return !channel.private || await transport.channelHasMember(id, person.slackUserId) ? channel.name : undefined;
+    },
+    group: async (id) => (await remember(
+      `${person.workspaceId}:groups`, NAME_TTL_MS, () => transport.listUserGroups({ includeDisabled: true }),
+    )).find((group) => group.id === id)?.handle,
+  };
+  const mentioned = [...new Set(messages.flatMap((message) =>
+    Object.entries(mentionedIds(message)).flatMap(([kind, ids]) => ids.map((id) => `${kind}:${id}`))))].slice(0, MAX_NAMES);
+  const found = new Map<string, string | undefined>();
+  await Promise.all(mentioned.map(async (mention) => {
+    const kind = mention.slice(0, mention.indexOf(':')) as keyof typeof lookups;
+    const lookup = () => lookups[kind](mention.slice(kind.length + 1)).catch(() => undefined);
+    // A Channel's name depends on who asks; a person's does not, and the groups are remembered together.
+    const key = `${person.workspaceId}:name:${kind === 'channel' ? person.slackUserId : ''}:${mention}`;
+    found.set(mention, await (kind === 'group' ? lookup() : remember(key, NAME_TTL_MS, lookup)));
+  }));
+  return {
+    user: (id) => found.get(`user:${id}`),
+    channel: (id) => found.get(`channel:${id}`),
+    group: (id) => found.get(`group:${id}`),
+  };
+}
+
+function storedOf(chat: Chat, message: WebChatMessage): StoredSlackMessage {
+  const own = message.author === chat.conversation.slackUserId;
+  const avatar = message.senderAvatar ?? (own ? undefined : chat.agentAvatarUrl);
+  return {
+    from: own ? 'person' : 'agent',
+    ts: message.ts,
+    text: message.text,
+    ...(message.mrkdwn === false ? { mrkdwn: false } : {}),
+    ...(message.blocks ? { blocks: message.blocks } : {}),
+    ...(message.stream ? { chunks: message.stream.chunks, streaming: message.stream.state === 'streaming' } : {}),
+    username: own ? chat.name : message.senderName ?? chat.agent.name,
+    ...(avatar ? { icon_url: avatar } : {}),
+    reactions: message.reactions.map(({ name }) => name),
+  };
+}
+
+/**
+ * Seals each control's token, and takes any web conversation id out of the
+ * text beside it: the id is a server-side name, whoever wrote it.
+ */
+async function finish(node: unknown, seal: (path: string, type: unknown) => Promise<string>): Promise<void> {
+  if (Array.isArray(node)) {
+    for (const [index, entry] of node.entries()) {
+      if (typeof entry === 'string') node[index] = withoutWebConversationIds(entry, CONVERSATION_ID_SHOWN);
+      else await finish(entry, seal);
+    }
+    return;
+  }
+  const fields = record(node);
+  if (!fields) return;
+  for (const [key, value] of Object.entries(fields)) {
+    if (typeof value !== 'string') await finish(value, seal);
+    else fields[key] = key === 'token' ? await seal(value, fields.type) : withoutWebConversationIds(value, CONVERSATION_ID_SHOWN);
+  }
+}
+
+/** One message as the browser may see it, with its key, its revision and its controls' tokens. */
+async function shown(
+  host: WebChatRouteHost, chat: Chat, message: WebChatMessage, names: DisplayNameLookup, directory: PickerDirectory,
+): Promise<object> {
+  const drawn = JSON.stringify(message.blocks ?? []);
+  const pickers = {
+    user: drawn.includes('users_select"') ? await directory('user') : [],
+    channel: drawn.includes('conversations_select"') ? await directory('channel') : [],
+  };
+  const display = displayMessage(storedOf(chat, message), {
+    names,
+    selfOrigin: host.origin,
+    pickerOptions: (kind) => pickers[kind].map(({ label }) => label),
+  });
+  await finish(display, async (path, type) => {
+    const picker = pickerKind(type);
+    return chat.sealer.seal('control', [message.ts, message.revision, path, ...(picker ? [await optionsDigest(pickers[picker])] : [])]);
+  });
+  const own = message.author === chat.conversation.slackUserId;
+  return {
+    ...display,
+    key: await chat.sealer.seal('message', message.ts),
+    revision: message.revision,
+    ...(own && message.clientMessageId ? { clientMessageId: message.clientMessageId } : {}),
+  };
+}
+
+/** The working status as Slack's assistant thread shows it. An Agent Session's state is not a line to read. */
+function statusText(line: unknown): string | null {
+  const { method, status } = record(line) ?? {};
+  return method === 'assistant.threads.setStatus' && typeof status === 'string' && status
+    ? withoutWebConversationIds(status, CONVERSATION_ID_SHOWN)
+    : null;
+}
+
+/**
+ * A read. `incremental` for the panel's poll: one that named the live
+ * generation by its handle, which only an earlier read gives, and a revision
+ * that read could have seen, and got what changed since. Any other read may
+ * be the conversation's history. A revision with more than a page of changes
+ * after it gets the latest page instead, as a first read does, with `resync`
+ * set.
+ */
+async function readChat(c: Context, host: WebChatRouteHost, viewer: Viewer): Promise<{ body: object; incremental: boolean } | Refusal> {
+  const named = c.req.query('conversation');
+  const chat = await chatOf(host, viewer, named);
+  if (refused(chat)) return chat;
+  const sinceText = c.req.query('since');
+  const since = sinceText === undefined ? undefined : Number(sinceText);
+  if (since !== undefined && (!Number.isSafeInteger(since) || since < 0)) return INVALID_REQUEST;
+  const cursor = c.req.query('before');
+  const before = cursor === undefined ? undefined : await chat.sealer.open('cursor', cursor);
+  if (cursor !== undefined && typeof before !== 'string') return INVALID_REQUEST;
+  const { workspaceId, channelId } = chat.conversation;
+  const { slackUserId } = chat.person;
+  const read = await panel(host, {
+    op: 'read', workspaceId, channelId, viewerSlackUserId: slackUserId, limit: PAGE_SIZE,
+    ...(since === undefined ? {} : { since }),
+    ...(typeof before === 'string' ? { before } : {}),
+  });
+  if (!read.ok || read.op !== 'read') return !read.ok && read.error === 'conversation_replaced' ? replaced(host, viewer) : TRY_AGAIN;
+  const running = read.running === true;
+  const live = read.messages.filter((message) => message.deletedAt === undefined);
+  const names = await namesFor(chat, live.map((message) => storedOf(chat, message)));
+  const directory = pickerDirectory(host, chat, false);
+  return {
+    incremental: named !== undefined && !read.resync && since !== undefined && since > 0 && since <= read.conversation.revision,
+    body: {
+      conversation: chat.handle,
+      revision: read.conversation.revision,
+      running,
+      status: running ? statusText(read.conversation.statusLine) : null,
+      messages: await Promise.all(live.map((message) => shown(host, chat, message, names, directory))),
+      deleted: await Promise.all(read.messages.filter((message) => message.deletedAt !== undefined)
+        .map((message) => chat.sealer.seal('message', message.ts))),
+      olderCursor: read.older === undefined ? null : await chat.sealer.seal('cursor', read.older),
+      modal: null,
+      agentChanged: read.agentChanged,
+      ...(read.resync ? { resync: true } : {}),
+    },
+  };
+}
+
+async function send(c: Context, host: WebChatRouteHost, viewer: Viewer, body: Record<string, unknown>): Promise<object | Refusal> {
+  if (typeof body.conversation !== 'string') return INVALID_REQUEST;
+  const clientMessageId = c.req.header('idempotency-key')?.trim();
+  const { text } = body;
+  if (!clientMessageId || typeof text !== 'string' || text.trim() === '' || text.length > MAX_TEXT_CHARS) {
+    return { status: 400, error: 'invalid_message' };
+  }
+  const chat = await chatOf(host, viewer, body.conversation);
+  if (refused(chat)) return chat;
+  const sent = await sendWebChatMessage({
+    ...chat.person,
+    channelId: chat.conversation.channelId,
+    clientMessageId,
+    text,
+    stores: host.stores,
+    ...(host.env ? { platformEnv: host.env } : {}),
+    ...(host.admit ? { admit: host.admit } : {}),
+  });
+  switch (sent.outcome) {
+    case 'accepted':
+      return { conversation: chat.handle, revision: sent.conversation.revision, accepted: true };
+    case 'conversation_replaced':
+      return replaced(host, viewer);
+    case 'chat_unavailable':
+      return CHAT_UNAVAILABLE;
+    case 'chat_not_ready':
+      return CHAT_NOT_READY;
+    case 'duplicate_message':
+      return { status: 409, error: 'duplicate_message' };
+    case 'invalid_message':
+      return { status: 400, error: 'invalid_message' };
+    case 'not_admitted':
+    case 'unavailable':
+      return TRY_AGAIN;
+  }
+}
+
+/**
+ * `reservation` is the request's hold on its key, which the state store
+ * binds a Stop to as it stops. `stopped` is what an earlier Stop under the
+ * key was bound to: a repeat of it stops nothing.
+ */
+async function act(
+  host: WebChatRouteHost, viewer: Viewer, chat: Chat, action: WebChatAction, body: Record<string, unknown>,
+  reservation: WebStopReservation, stopped: string | undefined,
+): Promise<Acted | Refusal> {
+  const { stores } = host;
+  const platformEnv = host.env ? { platformEnv: host.env } : {};
+  if (action === 'press') return press(host, viewer, chat, body);
+  if (action === 'stop') {
+    const bound = stopped ??
+      await stopWebChatTurn({ conversation: chat.conversation, reservation, stores, ...platformEnv }).catch(() => undefined);
+    return bound ? { answer: { conversation: chat.handle, revision: chat.conversation.revision }, keep: true } : TRY_AGAIN;
+  }
+  const next = await startNewWebChat({
+    workspaceId: chat.person.workspaceId,
+    channelId: chat.conversation.channelId,
+    membershipId: chat.person.membershipId,
+    slackUserId: chat.person.slackUserId,
+    stores,
+    webChat: host.webChat,
+    ...platformEnv,
+  });
+  return next
+    ? { answer: { conversation: await webChatHandle(viewer.secret, next.channelId), revision: next.revision }, keep: true }
+    : replaced(host, viewer);
+}
+
+/** A request as its Idempotency-Key is bound to it: the route and the body, whatever order its fields came in. */
+async function fingerprintOf(action: WebChatAction, body: Record<string, unknown>): Promise<string> {
+  const canonical = (value: unknown): unknown => Array.isArray(value)
+    ? value.map(canonical)
+    : record(value)
+      ? Object.fromEntries(Object.entries(value as object).sort(([left], [right]) => left < right ? -1 : 1).map(([key, entry]) => [key, canonical(entry)]))
+      : value;
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([action, canonical(body)]))));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * A press, Stop or New chat, taken once per Idempotency-Key. The key is
+ * reserved for this request, by its route, handle and payload, before
+ * anything is done, and only the request that holds the reservation gives it
+ * back or keeps an answer under it. A repeat of the same request gets the
+ * first answer, whatever generation is live by then, and waits for it while
+ * the first is still being served. The key with any other request, on any
+ * of the three routes, is refused. An action that was refused took nothing:
+ * it gives the key back and is decided again: a Stop that named a
+ * generation that is not live keeps nothing under its key. The state store
+ * binds a Stop's reservation to the turn it stopped, as it stops it, and a
+ * repeat of the Stop stops nothing more.
+ */
+async function once(
+  c: Context, host: WebChatRouteHost, viewer: Viewer, action: WebChatAction, body: Record<string, unknown>,
+): Promise<object | Refusal> {
+  const key = readIdempotencyKey(c);
+  if (!key) return { status: 400, error: 'idempotency_key_required' };
+  if (typeof body.conversation !== 'string') return INVALID_REQUEST;
+  const kept = {
+    op: 'answer' as const, person: viewer.person, action, key, fingerprint: await fingerprintOf(action, body), owner: crypto.randomUUID(),
+  };
+  const waitUntil = Date.now() + PENDING_WAIT_MS;
+  let stopped: string | undefined;
+  for (;;) {
+    const first = await panel(host, kept);
+    if (!first.ok || first.op !== 'answer') return !first.ok && first.error === 'unsupported' ? CHAT_NOT_READY : TRY_AGAIN;
+    if (first.state === 'answered') return JSON.parse(first.answer!) as object;
+    if (first.state === 'mismatch') return { status: 409, error: 'idempotency_key_reused' };
+    if (first.state === 'reserved') {
+      stopped = first.target;
+      break;
+    }
+    if (Date.now() >= waitUntil) return { status: 409, error: 'request_in_progress' };
+    await new Promise((resolve) => setTimeout(resolve, PENDING_LOOK_MS));
+  }
+  const release = () => panel(host, { ...kept, release: true }).catch(() => undefined);
+  let acted: Acted | Refusal;
+  try {
+    const chat = await chatOf(host, viewer, body.conversation);
+    acted = refused(chat) ? chat : await act(host, viewer, chat, action, body, kept, stopped);
+  } catch (error) {
+    await release();
+    throw error;
+  }
+  if (refused(acted) || !acted.keep) {
+    await release();
+    return refused(acted) ? acted : acted.answer;
+  }
+  // The action is taken whether or not its answer could be kept.
+  const stored = await panel(host, { ...kept, answer: JSON.stringify(acted.answer) }).catch(() => undefined);
+  return stored?.ok && stored.op === 'answer' && stored.answer !== undefined ? JSON.parse(stored.answer) as object : acted.answer;
+}
+
+/**
+ * One chat request. The Chat button's check answers a missing Agent, one the
+ * person may not chat with and an installation that is not ready alike. Every
+ * request is recorded as it was decided: refused by the chat rule, or
+ * permitted, except the panel's poll (readChat), which it makes about once a
+ * second.
+ */
+export async function handleWebChatRoute(c: Context, host: WebChatRouteHost, route: WebChatRoute, agentId: string): Promise<Response> {
+  c.header('Cache-Control', 'no-store');
+  if (route === 'availability') {
+    const viewer = await viewerOf(host, agentId, true).catch(() => TRY_AGAIN);
+    await host.audit?.(viewer === CHAT_UNAVAILABLE ? 'denied' : 'success');
+    return c.json({ available: !refused(viewer) });
+  }
+  const viewer = await viewerOf(host, agentId, route === 'read');
+  if (viewer === CHAT_UNAVAILABLE) await host.audit?.('denied');
+  else if (refused(viewer) || route !== 'read') await host.audit?.('success');
+  let answer: object | Refusal = viewer;
+  if (!refused(viewer)) {
+    if (route === 'read') {
+      const read = await readChat(c, host, viewer);
+      if (refused(read) || !read.incremental) await host.audit?.('success');
+      answer = refused(read) ? read : read.body;
+    } else {
+      const body = record(await readJson(c));
+      answer = route === 'messages' ? await send(c, host, viewer, body ?? {})
+        : body ? await once(c, host, viewer, route, body)
+        : INVALID_REQUEST;
+    }
+  }
+  if (!refused(answer)) return c.json(answer);
+  const { status, ...body } = answer;
+  return c.json(body, status);
+}

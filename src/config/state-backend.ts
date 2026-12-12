@@ -317,12 +317,13 @@ export function getWebChatStore(env?: PlatformEnv): WebChatStore {
   }
   cachedWebChatStore = nodeCached(cachedWebChatStore, (path) => {
     let opened: SqliteWebChatStore | undefined;
+    const open = async () => {
+      const { SqliteWebChatStore } = await import('../web-chat/store.ts');
+      return opened ??= new SqliteWebChatStore(path);
+    };
     return {
-      execute: async (request) => {
-        const { SqliteWebChatStore } = await import('../web-chat/store.ts');
-        opened ??= new SqliteWebChatStore(path);
-        return opened.execute(request);
-      },
+      execute: async (request) => (await open()).execute(request),
+      panel: async (request) => (await open()).panel!(request),
       close: () => opened?.close(),
     };
   });

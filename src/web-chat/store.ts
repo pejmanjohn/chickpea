@@ -11,6 +11,9 @@ import type {
   WebChatConversation,
   WebChatMessage,
   WebChatModal,
+  WebChatPanelRequest,
+  WebChatPanelResponse,
+  WebChatPerson,
   WebChatReaction,
   WebChatRequest,
   WebChatResponse,
@@ -45,12 +48,19 @@ const here = ({ workspaceId, channelId }: { workspaceId: string; channelId: stri
 /** A message the conversation's readers see: neither deleted nor shown to one person only. */
 const visible = (alias = '') => `${alias}deleted_at IS NULL AND ${alias}ephemeral_recipient IS NULL`;
 
-export interface WebChatPerson {
-  workspaceId: string;
-  agentId: string;
-  membershipId: string;
-  slackUserId: string;
-}
+export type { WebChatPerson };
+
+/** How long the first answer to a press, Stop or New chat is kept for a repeat of its key. */
+export const WEB_CHAT_ANSWER_TTL_MS = 24 * 60 * 60_000;
+/** How long a key stays with the request that reserved it and has not answered: longer than any action runs. */
+export const WEB_CHAT_RESERVATION_TTL_MS = 60_000;
+/** What a Stop's reservation is bound to when the conversation had no turn to stop. */
+export const WEB_STOP_NO_TURN = 'none';
+const ANSWER_KEYED = 'workspace_id = ? AND membership_id = ? AND agent_id = ? AND idempotency_key = ?';
+/** The key's reservation while `owner` holds it unanswered. */
+const ANSWER_HELD = `${ANSWER_KEYED} AND owner = ? AND fingerprint = ? AND answer_json = ''`;
+/** The deleted messages a resync names at most. */
+const MAX_RESYNC_DELETED = 1_000;
 
 /**
  * Web conversations in the installation's state database. Synchronous, so a
@@ -118,18 +128,23 @@ export class WebChatStoreLogic {
     if (request.op !== 'stop' || !this.supported || !stop) return { op: 'unsupported' };
     return this.db.transaction((): WebRetirementResponse => {
       const live = this.live(request.workspaceId, request.channelId);
-      const thread = `${request.workspaceId}:${request.channelId}:`;
-      if (!live?.rootTs || live.membershipId !== request.membershipId ||
-          ![`${thread}${live.rootTs}`, `${thread}dm`].includes(request.threadKey)) {
-        return { op: 'stop' };
+      if (!live || live.membershipId !== request.membershipId) return { op: 'stop' };
+      const { reservation } = request;
+      const held = reservation &&
+        [live.workspaceId, live.membershipId, live.agentId, reservation.key, reservation.owner, reservation.fingerprint];
+      if (held) {
+        const row = this.db.get(`SELECT target FROM web_chat_answers WHERE ${ANSWER_HELD}`, ...held);
+        if (typeof row?.target === 'string') return { op: 'stop', target: row.target };
+        if (!row) return { op: 'stop' };
       }
-      return {
-        op: 'stop',
-        decision: stop({
-          kind: 'stop', threadKey: request.threadKey, source: 'button', stopperUserId: live.slackUserId,
-          cutoffTs: request.cutoffTs, agentId: live.agentId,
-        }),
-      };
+      const thread = `${request.workspaceId}:${request.channelId}:`;
+      const decision = live.rootTs && [`${thread}${live.rootTs}`, `${thread}dm`].includes(request.threadKey)
+        ? stop({ kind: 'stop', threadKey: request.threadKey, source: 'button', stopperUserId: live.slackUserId, agentId: live.agentId })
+        : undefined;
+      if (!held) return { op: 'stop', ...optional('decision', decision) };
+      const target = decision?.outcome === 'stopped' ? decision.stop.headId : WEB_STOP_NO_TURN;
+      this.db.run(`UPDATE web_chat_answers SET target = ? WHERE ${ANSWER_HELD}`, target, ...held);
+      return { op: 'stop', ...optional('decision', decision), target };
     });
   }
 
@@ -210,7 +225,12 @@ export class WebChatStoreLogic {
       if (!conversation || turn.userId !== conversation.slackUserId) return refuse('conversation_replaced');
       if (!request.authority || !sameAuthority(request.authority, this.authority(conversation))) return refuse('authority_changed');
       const { send } = request;
-      if (!send) return { ok: true, kind: 'admitted', conversation, result: admit((request as { admission: Admission }).admission) };
+      if (!send) {
+        const result = admit((request as { admission: Admission }).admission);
+        const answered = result.claimed && request.kind === 'admit' && request.browserReply !== undefined &&
+          this.answerBrowserStep(request.browserReply, turn, conversation);
+        return { ok: true, kind: 'admitted', conversation, result, ...(answered ? { browserAnswered: true as const } : {}) };
+      }
       if (!CLIENT_MESSAGE_ID.test(send.clientMessageId)) return refuse('invalid_message');
       const earlier = this.sent(conversation, send.clientMessageId);
       if (earlier) {
@@ -454,6 +474,149 @@ export class WebChatStoreLogic {
         input.viewerSlackUserId,
       ).map(messageOf);
       return { ok: true, conversation, messages };
+    });
+  }
+
+  /** What Admin's chat routes ask (WebChatPanelRequest). A store that starts no web conversation serves none. */
+  panel(request: WebChatPanelRequest): WebChatPanelResponse {
+    if (!this.supported) return { ok: false, error: 'unsupported' };
+    if (request.op === 'open') return { ok: true, op: 'open', conversation: this.open(request.person) };
+    if (request.op === 'answer') return this.answer(request);
+    return this.db.transaction((): WebChatPanelResponse => {
+      const live = this.live(request.workspaceId, request.channelId);
+      if (!live) return { ok: false, error: 'conversation_replaced' };
+      const seen = `${HERE} AND (ephemeral_recipient IS NULL OR ephemeral_recipient = ?)`;
+      if (request.op === 'message') {
+        const row = this.db.get(
+          `SELECT * FROM web_chat_messages WHERE ${seen} AND deleted_at IS NULL AND ts = ?`,
+          ...here(live), request.viewerSlackUserId, request.ts,
+        );
+        if (!row) return { ok: true, op: 'message', conversation: live };
+        if (!request.touch) return { ok: true, op: 'message', conversation: live, message: messageOf(row) };
+        const conversation = this.bump(live);
+        this.db.run(
+          `UPDATE web_chat_messages SET revision = ? WHERE ${HERE} AND ts = ?`, conversation.revision, ...here(live), request.ts,
+        );
+        return { ok: true, op: 'message', conversation, message: { ...messageOf(row), revision: conversation.revision } };
+      }
+      const { conversation, changedAt } = this.noteAgent(live);
+      const viewer = [...here(conversation), request.viewerSlackUserId];
+      const agentChanged = request.since !== undefined && changedAt > request.since;
+      const running = this.running(conversation);
+      const limit = Math.min(Math.max(Math.trunc(request.limit) || 1, 1), MAX_PAGE);
+      let deleted: WebChatMessage[] = [];
+      if (request.since !== undefined) {
+        const changed = this.db.all(
+          `SELECT * FROM web_chat_messages WHERE ${seen} AND revision > ? ORDER BY ts LIMIT ?`, ...viewer, request.since, limit + 1,
+        );
+        if (changed.length <= limit) return { ok: true, op: 'read', conversation, messages: changed.map(messageOf), agentChanged, running };
+        deleted = this.db.all(
+          `SELECT * FROM web_chat_messages WHERE ${seen} AND revision > ? AND deleted_at IS NOT NULL ORDER BY ts DESC LIMIT ?`,
+          ...viewer, request.since, MAX_RESYNC_DELETED,
+        ).map(messageOf);
+      }
+      const before = request.since === undefined ? request.before : undefined;
+      const rows = this.db.all(
+        `SELECT * FROM web_chat_messages WHERE ${seen} AND deleted_at IS NULL${before === undefined ? '' : ' AND ts < ?'}
+         ORDER BY ts DESC LIMIT ?`,
+        ...viewer, ...(before === undefined ? [] : [before]), limit + 1,
+      );
+      const messages = rows.slice(0, limit).map(messageOf).reverse();
+      return {
+        ok: true, op: 'read', conversation, messages: [...deleted, ...messages], agentChanged, running,
+        ...(rows.length > limit ? { older: messages[0]!.ts } : {}),
+        ...(request.since === undefined ? {} : { resync: true as const }),
+      };
+    });
+  }
+
+  /**
+   * Whether the conversation holds a turn that has not ended, as the turn
+   * queue of the same database keeps it. The queue's own listing of a DM's
+   * running threads takes no web conversation.
+   */
+  private running(conversation: WebChatConversation): boolean {
+    const thread = `${conversation.workspaceId}:${conversation.channelId}`;
+    try {
+      return this.db.get(
+        `SELECT 1 FROM turn_jobs WHERE thread_key >= ? AND thread_key < ? AND delivered = 0 AND status != 'recovery_required'
+           AND execution_authority = 'legacy' LIMIT 1`,
+        `${thread}:`, `${thread};`,
+      ) !== undefined;
+    } catch {
+      // A database with no turn queue runs no turn.
+      return false;
+    }
+  }
+
+  /**
+   * The conversation, with the revision at which its Agent's configuration
+   * was last seen to change. A change counts as a write, so a reader that
+   * asks for what followed its revision learns of it once.
+   */
+  private noteAgent(conversation: WebChatConversation): { conversation: WebChatConversation; changedAt: number } {
+    const row = this.db.get(
+      `SELECT agent_revision AS seen, agent_changed_revision AS changed_at FROM web_chat_conversations WHERE ${HERE}`,
+      ...here(conversation),
+    );
+    const changedAt = Number(row?.changed_at ?? 0);
+    let now: unknown;
+    try {
+      now = this.db.get('SELECT revision FROM config_agents WHERE id = ?', conversation.agentId)?.revision;
+    } catch {
+      // A database with no Agents has none to change.
+    }
+    if (typeof now !== 'number' || now === row?.seen) return { conversation, changedAt };
+    if (row?.seen === null || row?.seen === undefined) {
+      this.db.run(`UPDATE web_chat_conversations SET agent_revision = ? WHERE ${HERE}`, now, ...here(conversation));
+      return { conversation, changedAt };
+    }
+    const next = this.bump(conversation, { agent_revision: now, agent_changed_revision: conversation.revision + 1 });
+    return { conversation: next, changedAt: next.revision };
+  }
+
+  /**
+   * The key's reservation and first answer (WebChatPanelRequest). Answers
+   * past their day and reservations that ran out are dropped first, so
+   * neither is read again. A reservation with a target is kept its day, for
+   * whichever request takes it over. The day runs from the key's first
+   * reservation: a takeover renews the hold alone, and an answer nothing.
+   */
+  private answer(request: Extract<WebChatPanelRequest, { op: 'answer' }>): WebChatPanelResponse {
+    const { person, fingerprint, owner } = request;
+    const key = [person.workspaceId, person.membershipId, person.agentId, request.key];
+    const keyed = ANSWER_KEYED;
+    const mine = ANSWER_HELD;
+    return this.db.transaction((): WebChatPanelResponse => {
+      const at = this.now();
+      this.db.run(
+        `DELETE FROM web_chat_answers WHERE created_at < ? OR (answer_json = '' AND target IS NULL AND created_at < ?)`,
+        at - WEB_CHAT_ANSWER_TTL_MS, at - WEB_CHAT_RESERVATION_TTL_MS,
+      );
+      const settling = request.release || request.answer !== undefined;
+      if (request.release) {
+        this.db.run(`DELETE FROM web_chat_answers WHERE ${mine} AND target IS NULL`, ...key, owner, fingerprint);
+        this.db.run(`UPDATE web_chat_answers SET owner = NULL WHERE ${mine}`, ...key, owner, fingerprint);
+      } else if (request.answer !== undefined) {
+        this.db.run(`UPDATE web_chat_answers SET answer_json = ? WHERE ${mine}`, request.answer, ...key, owner, fingerprint);
+      }
+      const row = this.db.get(`SELECT fingerprint, answer_json, owner, target, COALESCE(leased_at, created_at) AS leased_at FROM web_chat_answers WHERE ${keyed}`, ...key);
+      if (!row) {
+        if (settling) return { ok: true, op: 'answer', state: 'reserved' };
+        this.db.run(
+          `INSERT INTO web_chat_answers
+             (workspace_id, membership_id, agent_id, action, idempotency_key, fingerprint, owner, answer_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, '', ?)`,
+          person.workspaceId, person.membershipId, person.agentId, request.action, request.key, fingerprint, owner, at,
+        );
+        return { ok: true, op: 'answer', state: 'reserved' };
+      }
+      if (row.fingerprint !== fingerprint) return { ok: true, op: 'answer', state: 'mismatch' };
+      if (row.answer_json !== '') return { ok: true, op: 'answer', state: 'answered', answer: String(row.answer_json) };
+      const held = typeof row.owner === 'string' && Number(row.leased_at) >= at - WEB_CHAT_RESERVATION_TTL_MS;
+      if (settling || held) return { ok: true, op: 'answer', state: 'pending' };
+      this.db.run(`UPDATE web_chat_answers SET owner = ?, leased_at = ? WHERE ${keyed}`, owner, at, ...key);
+      return { ok: true, op: 'answer', state: 'reserved', ...(typeof row.target === 'string' ? { target: row.target } : {}) };
     });
   }
 
