@@ -211,7 +211,7 @@ const SURFACE_AGENT = 'agent_save_surface';
 const MODEL_NAMED_TASK = 'Every Monday, post the pipeline summary, then start a group DM with <@U0OTHER> about it.';
 
 /** An Agent with a Channel grant, its owner, and the management service over real stores. */
-async function saveSurfaceFixture(now: () => number) {
+async function saveSurfaceFixture(now: () => number, labeled = true) {
   const identity = new SqliteIdentityStore(':memory:', { now });
   const owner = await createSlackOwner(identity, { now: now(), teamId: SURFACE_TEAM, suffix: 'save-surface' });
   const config = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
@@ -224,7 +224,7 @@ async function saveSurfaceFixture(now: () => number) {
   });
   await config.putAgentChannelGrant({
     workspaceId: SURFACE_TEAM, channelId: SURFACE_CHANNEL, agentId: SURFACE_AGENT, status: 'active',
-    createdByMembershipId: owner.membership.id, channelLabel: 'pipeline',
+    createdByMembershipId: owner.membership.id, ...(labeled ? { channelLabel: 'pipeline' } : {}),
   });
   const service = new WorkspaceManagementService({
     identity, config, management, routines, routineSchedulingAvailable: true, now,
@@ -336,6 +336,7 @@ test('a schedule saved from the person\'s typed message names the people it and 
     assert.equal(result.status, 'completed', JSON.stringify(result));
     const { revision, namedPeople } = await f.saved();
     assert.equal(revision?.provenance?.requestText, typed);
+    assert.equal(quotableProvenance(revision.provenance)?.requestText, typed);
     assert.deepEqual(namedPeople, ['U0SAM', 'U0PRIYA']);
   } finally {
     f.close();
@@ -1118,5 +1119,24 @@ test('an IM cannot apply a new Channel schedule directly, and its typed approval
     assert.ok(history && !('requestHash' in history));
   } finally {
     f.close();
+  }
+});
+
+test('a DM proposal names the destination or refuses before approval', async () => {
+  for (const labeled of [true, false]) {
+    const f = await saveSurfaceFixture(() => NOW, labeled);
+    try {
+      const signal = { ...f.signal, channelId: 'DPRIVATE', conversationKind: 'im' as const };
+      const proposal = f.service.proposeWorkspaceChanges({
+        context: { ...f.actor, actingAgentId: SURFACE_AGENT, origin: slackManagementOrigin(signal) },
+        ...authoringProposalMetadata('propose-from-dm'),
+        operations: [f.operation('Post the pipeline summary.')],
+      });
+      if (labeled) assert.match((await proposal).presentation.slack, /#pipeline/);
+      else await assert.rejects(proposal, /verify the Channel name/);
+      assert.deepEqual(await f.routines.listRoutines(SURFACE_TEAM, SURFACE_CHANNEL), []);
+    } finally {
+      f.close();
+    }
   }
 });

@@ -7890,6 +7890,11 @@ export class WorkspaceManagementService {
             : undefined,
           afterChannelId ? this.channelLabel(operation.workspaceId, afterChannelId) : undefined,
         ]);
+        if (!operation.routineId && operation.channelId && actor.origin.kind === 'slack' &&
+            (actor.origin.conversationKind === 'im' || actor.origin.channelId.startsWith('D')) &&
+            !afterChannel?.replace(/^#/, '').trim()) {
+          throw new ManagementError('invalid_request', 'I couldn’t verify the Channel name. Ask for this schedule in the Channel.');
+        }
         return {
           itemId: operation.itemId,
           operation,
