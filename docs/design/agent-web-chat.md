@@ -354,9 +354,31 @@ match `^F[A-Z0-9_]+$` first.
     fails. At the ceiling staging refuses as `store_files_full`, which the
     tool reports as `workspace_files_full`, and the Agent is told to say
     that files cannot be attached in a web chat for now. It is not told
-    that this chat is full. Other writes go on. The sum reads each file's
-    row and never its bytes. Longer term the bytes belong in object
-    storage; that is accepted for step 5a.
+    that this chat is full. Other writes go on. Longer term the bytes
+    belong in object storage; that is accepted for step 5a.
+  - Both sums charge a file more than its bytes (`webChatFileCharge`):
+    4 KiB for the file, which covers its row, its index entries and its
+    name in the message that shares it, and 8 KiB for each chunk, which
+    covers the chunk's row, its key and a last page partly filled. A
+    one-byte file is charged 12,289 bytes, so a conversation holds at most
+    5,460 of them and an 8 MB file is charged 1.6% more than its size. In
+    an isolated check 500 one-byte files grew a Node store by about 426
+    bytes each, so the charge is well above what a small file costs.
+  - A state store keeps at most 10,000 files, however small
+    (`WEB_CHAT_STORE_MAX_FILES`), and refuses the next as
+    `store_files_full`. The count bounds what a stage reads: one
+    conversation's sizes by a range of the index
+    `idx_web_chat_files_usage` (conversation, size), and every file's
+    count and sizes from that index alone, at most 10,000 entries of about
+    50 bytes. It reads no file row and no bytes. A running total was not
+    used: five writes delete files (staging's own drop, a message's
+    deletion, retirement, the sweep, and a conversation's purge), and a
+    total any of them missed
+    would be wrong for good, where a sum over the rows cannot drift.
+  - The store takes a file's chunks only as `webChatFileChunks` cuts
+    them: every chunk full but the last. A file's chunk rows therefore
+    follow from its size, at most 16, which is what the charge and the
+    sweep's bound assume.
   - The store reads a file's type from its first bytes, never from the
     name the Agent chose.
   - The reply carries a web file receipt with the file's opaque id, name,
@@ -371,16 +393,25 @@ match `^F[A-Z0-9_]+$` first.
     a staged file before then. A file goes with one message: a later
     message that names an already shared file shares nothing, so deleting
     the first cannot leave a chip with no file behind it.
-  - A file no message came to share is dropped once it is a day old: a
-    failed turn's, a discarded receipt's, the first copy from a turn
-    replayed after a disconnect. A sweep does it
-    (`src/web-chat/file-sweep.ts`), at most 25 files a run, oldest first,
-    each with its bytes, in one transaction, over a partial index on
-    unshared files. It runs every scheduled minute: on Cloudflare inside
-    the state Durable Object's `maintainWork`, and on Node among the
-    scheduled duties, so a conversation that never stages again loses its
-    orphans too. Staging also drops the conversation's own before it
+  - A file no message came to share becomes eligible for deletion once it
+    is a day old: a failed turn's, a discarded receipt's, the first copy
+    from a turn replayed after a disconnect. A sweep deletes it
+    (`src/web-chat/file-sweep.ts`) in batches of at most 25 files, oldest
+    first, each batch with its bytes in one transaction, over a partial
+    index on unshared files. It runs every scheduled minute: on Cloudflare
+    inside the state Durable Object's `maintainWork`, and on Node among
+    the scheduled duties, so a conversation that never stages again loses
+    its orphans too. Staging also drops the conversation's own before it
     counts them. A shared file is never swept.
+  - One run makes batches until none is left, up to 40 batches (1,000
+    files), and starts no batch after 2 seconds. A store holds at most
+    10,000 files, so the largest backlog there can be is gone in ten runs
+    that complete. The guarantee is eligibility after a day and deletion
+    in the runs that follow, not deletion at a moment: a run is skipped
+    when the deployment is stopped, and on Cloudflare when the work purge
+    or the presentation maintenance before it in `maintainWork` throws.
+    The clock of a Durable Object does not advance during synchronous
+    work, so there the batch count is the bound that applies.
   - A browser recording arrives as a stream with a declared length. The
     transport refuses a declared length over 8 MB unread, reads into one
     buffer of the declared length, cancels the stream at the first byte
@@ -751,7 +782,8 @@ SQLite store.
   state store binds text and numbers. A message's `files_json` names the
   files it shares, with no bytes. Staging a file bumps no revision: nothing
   a reader sees changes until its message is posted. A partial index on
-  `created_at` covers the files no message shares yet, for the sweep.
+  `created_at` covers the files no message shares yet, for the sweep, and
+  an index on conversation and size answers a stage's two sums.
 - `web_chat_tombstones`: retired channel ids, kept.
 - `web_chat_answers`: the first answer a press, Stop, or New chat got, by
   person, Agent, and Idempotency-Key, with the action, a digest of the
@@ -921,6 +953,12 @@ rendition, which would need an image decoder in the Worker:
   it already has. A preview is read once for a page however often its
   message is redrawn, and `no-store` stays, so no file bytes rest in the
   browser's cache after New chat.
+- Closing the panel, New chat, and another Agent empty the transcript and
+  give up its previews (`ChickpeaSlackRender.forget`): each is unwatched
+  and taken from the queue, and a load under way is stopped. A redraw
+  that drops a preview and a deleted message do the same for theirs. A
+  load that finishes after Close therefore starts no other, and a
+  reopened panel watches only the previews it drew.
 - Each request is audited as before. With the above that is one record for
   each download and one for each preview a person scrolls into view, per
   page load, and none for a redraw.
