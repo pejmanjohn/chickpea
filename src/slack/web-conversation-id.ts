@@ -56,6 +56,17 @@ export function withoutWebConversationIds(text: string, replacement: string): st
 }
 
 /**
+ * `text` as a reader outside the conversation may be sent it: a link that
+ * names a web conversation opens nothing, so it reads as `replacement`, as
+ * each id left does. The punctuation that ends a sentence stays.
+ */
+export function withoutWebConversationLinks(text: string, replacement: string): string {
+  const id = WEB_CONVERSATION_ID.source;
+  const link = new RegExp(`<https?://[^\\s<>]*${id}[^<>]*>|https?://[^\\s<>|)]*${id}(?:[^\\s<>|)]*[^\\s<>|).,;:!?])?`, 'g');
+  return withoutWebConversationIds(text.replace(link, replacement), replacement);
+}
+
+/**
  * Reads every key and value as the gateway encodes them (own enumerable
  * properties) and as the SDK's `JSON.stringify` does (`toJSON` results, boxed
  * strings, array indices), but no binary data. Arguments too deep, cyclic, or
