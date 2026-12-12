@@ -2327,10 +2327,7 @@ async function sendUiNotice(
 async function handleSlackUiAction(input: SlackUiContext & { action: SlackUiAction }): Promise<SlackUiClickOutcome> {
   const { action, stores, client } = input;
   const addClick = parseAgentChannelAddClick(action);
-  if (addClick) {
-    await addRequestedAgentToChannel({ ...input, request: addClick });
-    return 'ignored';
-  }
+  if (addClick) return await addRequestedAgentToChannel({ ...input, request: addClick }) ?? 'ignored';
   if (isKeyFormAction(action.actionId)) {
     const keyForm = await import('../slack/key-form.ts');
     await keyForm.explainKeyCardClick(keyForm.keyFormContextOf(input), action);
@@ -2738,11 +2735,11 @@ async function addRequestedAgentToChannel(
     /** A person's Slack Add of the Agent's own bot: once it grants the Agent, Chickpea's bot joins a public Channel too. */
     chickpeaJoins?: true;
   },
-): Promise<void> {
+): Promise<Awaited<ReturnType<typeof addAgentToChannel>>> {
   const { request, stores, transport, botUserId, platformEnv } = input;
   const installationBot = input.execution?.agentApp ? input.execution.installationBot : transport;
-  if (!botUserId) return;
-  await addAgentToChannel(request, {
+  if (!botUserId) return 'unavailable';
+  return addAgentToChannel(request, {
     claim: (key) => stores.slackState.claim(key),
     resolveActor: () => resolveAgentRoutingActor({
       workspaceId: request.workspaceId,

@@ -193,7 +193,8 @@ const EXEMPT: ReadonlyArray<{ reason: string; tables: readonly string[] }> = [
   },
   {
     reason: "The first answer a person's press, Stop or New chat got in web chat, by person, Agent and Idempotency-Key: " +
-      'an opaque handle and a revision, no channel id or text; dropped after a day.',
+      'an opaque handle and a revision, no channel id or text. A row past its day is deleted by the next press, Stop or ' +
+      'New chat in the installation, and with its person or Agent.',
     tables: ['web_chat_answers'],
   },
 ];

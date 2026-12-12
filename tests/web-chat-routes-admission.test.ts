@@ -14,6 +14,7 @@ import { createBrowserAction, getBrowserAction } from '../src/browser/actions.ts
 import { conversationThreadTs } from '../src/slack/thread-key.ts';
 import type { AgentSnapshotStore } from '../src/config/snapshot-store.ts';
 import type { AuthControl, IdentityStore } from '../src/identity/types.ts';
+import { AGENT_CHANNEL_ADD_ACTION } from '../src/slack/agent-channel-offer.ts';
 import { SqliteSlackStateStore } from '../src/slack/claim-store.ts';
 import { createGatewaySlackTransport } from '../src/slack/transport/gateway.ts';
 import { renderUiSurface } from '../src/slack/ui/render.ts';
@@ -299,5 +300,28 @@ test('a Stop repeated after its turn ended stops no turn sent after it', async (
 
     assert.equal((await request('/stop', { key: 'stop-2', body: { conversation } })).status, 200);
     assert.deepEqual(stopped(), [true], 'a Stop pressed now stops it');
+  });
+});
+
+test('a press the Channel-add handler refuses is a refusal, not an answer', async () => {
+  await withChatLane(async ({ request, enqueued, logic }) => {
+    const { body: { conversation } } = await request('');
+    await request('/messages', { key: 'message-1', body: { conversation, text: 'Hello' } });
+    const { channelId, messageTs: rootTs } = enqueued[0]!.turn;
+    const posted = logic.execute({
+      op: 'post', workspaceId: 'T1', channelId, botUserId: 'UBOT', threadTs: rootTs, senderName: 'support', text: 'Add it?',
+      blocks: [{
+        type: 'actions', block_id: AGENT_CHANNEL_ADD_ACTION,
+        elements: [{ type: 'button', action_id: AGENT_CHANNEL_ADD_ACTION, value: 'agent_missing', text: { type: 'plain_text', text: 'Add' } }],
+      }],
+    });
+    assert.ok(posted.ok);
+    const { body: drawn } = await request('');
+    const card = drawn.messages[1];
+    const [button] = card.blocks[0].elements;
+    const pressed = await request('/press', {
+      key: 'press-1', body: { conversation, message: card.key, messageRevision: card.revision, control: button.token },
+    });
+    assert.deepEqual(pressed, { status: 503, body: { error: 'unavailable' } });
   });
 });

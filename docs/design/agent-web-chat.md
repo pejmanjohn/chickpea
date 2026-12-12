@@ -610,10 +610,13 @@ SQLite store.
   bounded chunks.
 - `web_chat_tombstones`: retired channel ids, kept.
 - `web_chat_answers`: the first answer a press, Stop, or New chat got, by
-  person, Agent, action, and Idempotency-Key, with a digest of the request
-  the key was first used for. Each answer is a handle and a revision, with
-  no text. A row is read for a day at most, and an Agent's deletion or a
-  member's removal deletes theirs.
+  person, Agent, and Idempotency-Key, with the action, a digest of the
+  request the key was first used for, the request that holds the key
+  while it is served, and the cutoff of a Stop. Each answer is a handle
+  and a revision, with no text. A row is read for a day at most. Rows past
+  their day are deleted by the next press, Stop, or New chat in the
+  installation, and an Agent's deletion or a member's removal deletes
+  theirs.
 
 Every write bumps the conversation's revision. The store itself enforces
 the build's level: below the level a web turn needs it starts no
@@ -694,7 +697,9 @@ and the docs.
 plus the generation and the new revision. The first read returns the
 latest page, with a cursor for older pages. When more than a page changed
 since the revision, the read returns the latest page as a first read
-does, the keys of what was deleted, and `resync: true`.
+does, the keys of what was deleted, and `resync: true`. A resync names
+1,000 deleted messages at most; the panel replaces what it holds with the
+page, so a key past the 1,000 is dropped with the rest.
 
 The route projects stored payloads into a display model. The browser never
 receives `action_id`, `block_id`, `value`, `private_metadata`, or any
@@ -740,7 +745,11 @@ send. A chat request is audited once the chat rule has decided it: a
 refusal by the rule writes `authorization:denied`, on a poll too, and any
 other request writes its success rows, except a permitted read that got
 what changed since a revision, which is the poll. A read that got a page
-of history writes them. A read
+of history writes them, and so does a read from revision 0 of a
+conversation that holds anything. A request for a chat route by `HEAD` is
+decided and audited as its `GET`, and under an Agent's chat path no
+method tells an Agent that is missing from one the person may not see. A
+read
 reuses Slack's record of the person and of the Agent's Channels for up to
 30 seconds, so the poll does not call Slack once a second. Membership,
 edit access, and the Agent are read from the stores on every request, and
@@ -750,9 +759,16 @@ and for a picker's options.
 A press, Stop, or New chat is taken once per Idempotency-Key. The key is
 reserved for the request, by its route, handle, and payload, before
 anything is done. A repeat of the same request waits for the first answer
-and gets it; the key with any other request is refused. A press keeps its
+and gets it; the key with any other request, on any of the three routes,
+is refused. Only the request that holds a reservation gives the key back
+or keeps an answer under it: one whose reservation ran out after a minute
+and was taken over by a repeat does neither. A press keeps its
 answer only when the click handler admitted it, so a refused press is
-decided again when it is retried. Admin has no streaming responses today, and
+decided again when it is retried. A Stop's reservation records the cutoff
+it was pressed at, and every repeat of the key stops by that cutoff, so it
+reaches the turns sent before the first press and no later one. Its
+answer is the handle and revision it read before stopping, so nothing read
+afterwards can lose it. Admin has no streaming responses today, and
 it serves Admin requests one at a time behind one state store
 (`assets/admin-ui/admin.js:18053`), so a held connection could stall other
 Admin calls.

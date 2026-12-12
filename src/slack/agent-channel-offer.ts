@@ -131,25 +131,33 @@ export interface AgentChannelAddDependencies {
   client: EphemeralClient;
 }
 
-/** A request to add an Agent to a Channel: Admin's authority check, then Admin's publish. */
+/**
+ * A request to add an Agent to a Channel: Admin's authority check, then
+ * Admin's publish. It answers the refusal the person was told, and nothing
+ * for an Agent that was added or a request answered before.
+ */
 export async function addAgentToChannel(
   request: AgentChannelAddRequest,
   deps: AgentChannelAddDependencies,
-): Promise<void> {
+): Promise<'unavailable' | 'wrong_user' | undefined> {
   const key = ['agent-channel-add', request.workspaceId, request.channelId, request.agentId, request.userId, request.requestId];
-  if (!await deps.claim(key.join(':'))) return;
+  if (!await deps.claim(key.join(':'))) return undefined;
   const [actor, agent] = await Promise.all([deps.resolveActor(), deps.getAgent(request.agentId)]);
   const handle = addableAgentHandle(agent);
   // Not in Slack yet: it has no handle, and the Channel waits for it.
   const waiting = agent?.kind === 'user' && agent.slackPresence?.errorCode === AWAITING_OWN_APP;
   const named = handle ? `@${handle}` : agent?.name;
   let text: string;
+  let refusal: 'unavailable' | 'wrong_user' | undefined;
   if (!agent || !named || (!handle && !waiting) || !actor.routing.fullMember || !actor.routing.channelMember) {
     text = 'That Agent is not available here.';
+    refusal = 'unavailable';
   } else if (!actor.principal || !canEditAgent(actor.principal, agent)) {
     text = `${askOwnersToAdd(await namedOwners(deps.identity, request.workspaceId))} to add ${named} to this channel.`;
+    refusal = 'wrong_user';
   } else if (!agent.enabled) {
     text = agentOffMessage(agent);
+    refusal = 'unavailable';
   } else {
     try {
       const placed = await deps.publish(agent, actor.principal);
@@ -162,6 +170,7 @@ export async function addAgentToChannel(
       const url = await deps.adminUrl().catch(() => undefined);
       text = `I couldn’t add ${named} to this channel. Open Chickpea to add it there.` +
         (url && !/[<>|]/.test(url) ? ` <${url}|Open Chickpea>` : '');
+      refusal = 'unavailable';
     }
   }
   await deps.client.chat.postEphemeral({
@@ -170,6 +179,7 @@ export async function addAgentToChannel(
     text,
     ...(request.threadTs ? { thread_ts: request.threadTs } : {}),
   });
+  return refusal;
 }
 
 export function addableAgentHandle(agent: CustomAgentConfig | undefined): string | undefined {
