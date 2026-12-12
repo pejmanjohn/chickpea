@@ -5,7 +5,7 @@ import type {
   RoutineRun,
 } from './types.ts';
 import { escapeSlackControlCharacters, SLACK_MENTION_BREAK } from '../slack/message-format.ts';
-import { typedInWebChat } from './provenance.ts';
+import { quotableProvenance, typedInWebChat } from './provenance.ts';
 
 /** A routine that is not active has no next run, whatever instant it last projected. */
 export function routineUpcomingRunAt(
@@ -97,7 +97,9 @@ export function renderRoutineDetail(
     '',
     provenance && typedInWebChat(provenance)
       ? `**Source request:** ${WEB_CHAT_SOURCE_REQUEST}`
-      : provenance?.requestText
+      : provenance?.requestText && !quotableProvenance(provenance)?.requestText
+        ? '**Source request:** Private.'
+        : provenance?.requestText
         ? `**Source request:** ${escapeSlackControlCharacters(nameUserGroups(provenance.requestText, userGroupHandles))}`
         : '**Source request:** None kept for this revision.',
     '**Authority:** Current Channel access, connections, Agent, repositories, and credentials are resolved again for every run.',

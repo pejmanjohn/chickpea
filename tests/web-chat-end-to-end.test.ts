@@ -141,6 +141,7 @@ async function proposedChannelSchedule(lane: Lane, conversation: string): Promis
   });
   const read = await said(lane, conversation, 'Post the morning digest in #general every day at 9.');
   assert.equal(proposed?.result?.status, 'pending', JSON.stringify(proposed));
+  assert.match(proposed!.result.presentation.slack, /#general/);
   const card = (read.messages as Json[]).at(-1)!;
   assert.deepEqual(buttons(card).map((button) => button.text.text), ['Approve', 'Cancel']);
   assert.deepEqual(await lane.stores.routines.listRoutines(TEAM, PUBLIC_CHANNEL), [], 'nothing is scheduled before the approval');

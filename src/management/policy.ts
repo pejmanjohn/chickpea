@@ -109,6 +109,7 @@ const POSTURE = {
   compound_agent_change: REVIEWED_IN_SLACK,
   skill_change: REVIEWED_IN_SLACK,
   base_agent_creation: IMMEDIATE,
+  channel_schedule_from_dm: REVIEWED_IN_SLACK,
   safe_reversible_schedule_change: IMMEDIATE,
   explicit_reversible_change: IMMEDIATE,
   source_channel_for_created_agent: IMMEDIATE,
@@ -186,6 +187,12 @@ function managementPolicyReason(
       return { allowed: true, reason: 'instruction_link_expansion' };
     }
     return { allowed: true, reason: 'base_agent_creation' };
+  }
+  // The schedule tool binds its destination. The general apply tool must
+  // also wait for approval before a private request creates a Channel post.
+  if (operation.kind === 'save_routine' && !operation.routineId && operation.channelId &&
+      actor.origin.kind === 'slack' && (actor.origin.conversationKind === 'im' || actor.origin.channelId.startsWith('D'))) {
+    return { allowed: true, reason: 'channel_schedule_from_dm' };
   }
   if (operation.kind === 'save_routine' || operation.kind === 'run_routine') {
     return { allowed: true, reason: 'safe_reversible_schedule_change' };
