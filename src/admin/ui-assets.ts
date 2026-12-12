@@ -9,6 +9,8 @@ export {
   ADMIN_UI_SLACK_RENDER_SCRIPT_PATH,
   ADMIN_UI_SLACK_RENDER_STYLESHEET_PATH,
   ADMIN_UI_STYLESHEET_PATH,
+  ADMIN_UI_WEB_CHAT_SCRIPT_PATH,
+  ADMIN_UI_WEB_CHAT_STYLESHEET_PATH,
 } from '../assets/public-assets.ts';
 
 export function adminUiAssetUrl(path: string, version: string): string {
