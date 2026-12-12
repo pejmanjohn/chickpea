@@ -820,10 +820,13 @@ send. A chat request is audited once the chat rule has decided it: a
 refusal by the rule writes `authorization:denied`, on a poll too, and any
 other request writes its success rows, except the poll: a permitted read
 that names the live generation by its handle, which only an earlier read
-gives, and a revision above 0 that the conversation has reached, and that
-got what changed since. Every other read writes them: a page of history,
-a read from revision 0, a revision with no handle, and a revision the
-conversation has not reached. A request for a chat route by `HEAD` is
+gives, and a revision the conversation has reached, and that got what
+changed since. Revision 0 is a poll only while the conversation is still
+at revision 0: it holds nothing then, and the panel polls it every 15
+seconds after New chat. Every other read writes them: a page of history,
+a read from revision 0 of a conversation that holds anything, a revision
+with no handle, and a revision the conversation has not reached. A
+request for a chat route by `HEAD` is
 decided and audited as its `GET`, and under an Agent's chat path no
 method tells an Agent that is missing from one the person may not see. A
 read
