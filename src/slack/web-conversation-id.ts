@@ -21,6 +21,11 @@ export function isWebConversationId(value: unknown): value is string {
   return typeof value === 'string' && value.length === 21 && WEB_CONVERSATION_ID.test(value);
 }
 
+/** Where a person is told to reply instead: a web conversation is one chat, with no thread to name. */
+export function replyPlace(channelId: unknown): 'chat' | 'thread' {
+  return isWebConversationId(channelId) ? 'chat' : 'thread';
+}
+
 /**
  * Web work enters only through web admission: a shared Slack entry point
  * handed a web conversation refuses it.

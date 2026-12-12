@@ -6,6 +6,7 @@ import { openStateDb, resolveStateDbPath } from '../state/node-state-db.ts';
 import type { SqlParam, StateDb } from '../state/state-db.ts';
 import { sameAuthority, webChatAuthority } from './authority.ts';
 import { retireWebConversationsOf } from './retire.ts';
+import { conversationOf, messageOf, optional, parsed, text } from './rows.ts';
 import { installWebChatSchema } from './schema.ts';
 import type {
   WebChatConversation,
@@ -14,7 +15,6 @@ import type {
   WebChatPanelRequest,
   WebChatPanelResponse,
   WebChatPerson,
-  WebChatReaction,
   WebChatRequest,
   WebChatResponse,
   WebBrowserReply,
@@ -440,17 +440,8 @@ export class WebChatStoreLogic {
    * generation is not live.
    */
   issueTrigger(workspaceId: string, channelId: string): string | undefined {
-    return this.db.transaction(() => {
-      if (!this.live(workspaceId, channelId)) return undefined;
-      const at = this.now();
-      const triggerId = `${channelId}.trigger.${crypto.randomUUID()}`;
-      this.db.run(`DELETE FROM web_chat_triggers WHERE ${HERE} AND expires_at <= ?`, workspaceId, channelId, at);
-      this.db.run(
-        'INSERT INTO web_chat_triggers (workspace_id, channel_id, trigger_id, expires_at) VALUES (?, ?, ?, ?)',
-        workspaceId, channelId, triggerId, at + WEB_CHAT_TRIGGER_TTL_MS,
-      );
-      return triggerId;
-    });
+    const issued = this.execute({ op: 'issue_trigger', workspaceId, channelId });
+    return issued.ok ? issued.triggerId : undefined;
   }
 
   /**
@@ -670,13 +661,33 @@ export class WebChatStoreLogic {
         }
         case 'messages':
           return this.page(conversation, request);
+        case 'issue_trigger':
+          return { ok: true, conversation, triggerId: this.trigger(conversation) };
         case 'open_modal':
           return this.spend(conversation, request.triggerId) ?? this.modal(conversation, request.view);
-        case 'update_modal': {
+        case 'push_modal': {
           const open = conversation.openModal;
-          if (request.viewId !== open?.id) return fail('not_found');
+          return this.spend(conversation, request.triggerId) ??
+            (open && (request.claim === undefined || request.claim === open.claim?.id) ? this.modal(conversation, request.view) : fail('not_found'));
+        }
+        case 'update_modal':
+        case 'close_modal':
+        case 'claim_modal':
+        case 'release_modal': {
+          const open = conversation.openModal;
+          const claim = 'claim' in request ? request.claim : undefined;
+          if (request.viewId !== open?.id || (claim !== undefined && claim !== open.claim?.id)) return fail('not_found');
+          if (request.op === 'release_modal') return this.hold(conversation, open, undefined);
           if (request.hash !== undefined && request.hash !== open.hash) return fail('hash_conflict');
-          return this.modal(conversation, request.view, open.id);
+          const held = claim === undefined && open.claim !== undefined && open.claim.until > this.now();
+          if (held && request.op !== 'update_modal') return fail('modal_claimed');
+          if (request.op === 'claim_modal') {
+            const taken = { id: crypto.randomUUID(), until: this.now() + WEB_CHAT_RESERVATION_TTL_MS };
+            return { ...this.hold(conversation, open, taken), triggerId: this.trigger(conversation) };
+          }
+          return request.op === 'update_modal'
+            ? this.modal(conversation, request.view, open.id)
+            : { ok: true, conversation: this.bump(conversation, { open_modal_json: null }) };
         }
         default:
           return WEB_CHAT_REFUSED;
@@ -847,6 +858,25 @@ export class WebChatStoreLogic {
     };
   }
 
+  /** A trigger for one modal, kept until it is spent or expires. */
+  private trigger(conversation: WebChatConversation): string {
+    const at = this.now();
+    const triggerId = `${conversation.channelId}.trigger.${crypto.randomUUID()}`;
+    this.db.run(`DELETE FROM web_chat_triggers WHERE ${HERE} AND expires_at <= ?`, ...here(conversation), at);
+    this.db.run(
+      'INSERT INTO web_chat_triggers (workspace_id, channel_id, trigger_id, expires_at) VALUES (?, ?, ?, ?)',
+      ...here(conversation), triggerId, at + WEB_CHAT_TRIGGER_TTL_MS,
+    );
+    return triggerId;
+  }
+
+  /** Sets or ends the open modal's claim. No reader sees a claim, so the revision stays. */
+  private hold(conversation: WebChatConversation, { claim: _held, ...open }: WebChatModal, claim: WebChatModal['claim']): WebChatResponse & { ok: true } {
+    const modal: WebChatModal = { ...open, ...(claim ? { claim } : {}) };
+    this.db.run(`UPDATE web_chat_conversations SET open_modal_json = ? WHERE ${HERE}`, JSON.stringify(modal), ...here(conversation));
+    return { ok: true, conversation: { ...conversation, openModal: modal }, modal };
+  }
+
   /** Spends a trigger: undefined once, and Slack's refusal for one spent, expired, or never issued. */
   private spend(conversation: WebChatConversation, triggerId: string): Failure | undefined {
     const params = [...here(conversation), triggerId];
@@ -920,58 +950,4 @@ function microsOf(ts: string): number {
 
 function jsonOrNull(value: unknown): string | null {
   return value === null || value === undefined ? null : JSON.stringify(value);
-}
-
-function parsed<T>(value: unknown): T | undefined {
-  return typeof value === 'string' ? JSON.parse(value) as T : undefined;
-}
-
-function text(value: unknown): string | undefined {
-  return typeof value === 'string' ? value : undefined;
-}
-
-function optional<K extends string, V>(key: K, value: V | undefined | null): { [P in K]?: V } {
-  return (value === undefined || value === null ? {} : { [key]: value }) as { [P in K]?: V };
-}
-
-function conversationOf(row: Row): WebChatConversation {
-  return {
-    id: String(row.id),
-    generation: Number(row.generation),
-    workspaceId: String(row.workspace_id),
-    agentId: String(row.agent_id),
-    membershipId: String(row.membership_id),
-    slackUserId: String(row.slack_user_id),
-    channelId: String(row.channel_id),
-    revision: Number(row.revision),
-    createdAt: Number(row.created_at),
-    updatedAt: Number(row.updated_at),
-    ...optional('rootTs', text(row.root_ts)),
-    ...optional('openModal', parsed<WebChatModal>(row.open_modal_json)),
-    ...optional('statusLine', parsed<unknown>(row.status_line_json)),
-    ...optional('retiredAt', row.retired_at === null ? undefined : Number(row.retired_at)),
-  };
-}
-
-function messageOf(row: Row): WebChatMessage {
-  const chunks = parsed<unknown[]>(row.stream_chunks_json);
-  return {
-    ts: String(row.ts),
-    revision: Number(row.revision),
-    author: String(row.author),
-    text: String(row.text),
-    reactions: parsed<WebChatReaction[]>(row.reactions_json) ?? [],
-    createdAt: Number(row.created_at),
-    updatedAt: Number(row.updated_at),
-    ...(row.mrkdwn === 0 ? { mrkdwn: false as const } : {}),
-    ...optional('threadTs', text(row.thread_ts)),
-    ...optional('ephemeralRecipient', text(row.ephemeral_recipient)),
-    ...optional('senderName', text(row.sender_name)),
-    ...optional('senderAvatar', text(row.sender_avatar)),
-    ...optional('blocks', parsed<unknown[]>(row.blocks_json)),
-    ...optional('stream', chunks && { state: row.stream_state === 'stopped' ? 'stopped' as const : 'streaming' as const, chunks }),
-    ...optional('clientMessageId', text(row.client_message_id)),
-    ...optional('deletedAt', row.deleted_at === null || row.deleted_at === undefined ? undefined : Number(row.deleted_at)),
-    ...(Number(row.reply_count) > 0 ? { replyCount: Number(row.reply_count), latestReply: String(row.latest_reply) } : {}),
-  };
 }

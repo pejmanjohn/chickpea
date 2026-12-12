@@ -8,6 +8,7 @@ import { createMcpConnection } from '@flue/runtime';
 
 import { projectMcpToolInputSchema } from '../src/config/mcp-test.ts';
 import { resolveRuntimePlanMcpConnections } from '../src/config/profile-mcp.ts';
+import { saveConnectionAccountSecret } from '../src/config/connector-secrets.ts';
 import { closeNodeStateStores, getConfigStore, getIdentityStore } from '../src/config/state-backend.ts';
 import type { ConfigStore } from '../src/config/store.ts';
 import type { ConnectionAccount, ConnectionAccountMcpPolicy } from '../src/config/types.ts';
@@ -98,7 +99,7 @@ const mcpPolicy = (account: ConnectionAccount) => {
 };
 
 function observed(config: ConfigStore, account: ConnectionAccount, tools: readonly RawTool[], extra: Partial<ObservedMcpListing> = {}): ObservedMcpListing {
-  return { config, account, url: URL_, transport: 'streamable-http', authMode: 'none', tools, now: NOW, ...extra };
+  return { config, account, url: URL_, transport: 'streamable-http', authMode: 'none', tools, sent: { headers: {} }, now: NOW, ...extra };
 }
 
 /** Silence and collect the record's drift lines. */
@@ -286,7 +287,7 @@ async function mount(
   t: TestContext,
   config: ConfigStore,
   server: ReturnType<typeof driftServer>,
-  options: { readsOnly?: boolean; presetId?: string; afterOpen?: (connection: Awaited<ReturnType<typeof createMcpConnection>>) => Promise<void> } = {},
+  options: { readsOnly?: boolean; presetId?: string; authMode?: 'bearer'; afterOpen?: (connection: Awaited<ReturnType<typeof createMcpConnection>>) => Promise<void> } = {},
 ) {
   const identity = getIdentityStore();
   t.mock.method(identity, 'getOrganization', async () => ({ id: 'org', slackTeamId: WORKSPACE }));
@@ -297,7 +298,7 @@ async function mount(
   const account = mcpPolicy(await read(config));
   const records: Array<Promise<unknown>> = [];
   const [definition] = resolveRuntimePlanMcpConnections(AGENT, [{
-    id: ACCOUNT, url: URL_, transport: 'streamable-http', authMode: 'none', headerNames: [],
+    id: ACCOUNT, url: URL_, transport: 'streamable-http', authMode: options.authMode ?? 'none', headerNames: [],
     allowedTools: [...account.allowedTools], optional: true,
     ...(options.presetId ? { presetId: options.presetId } : {}),
   }], undefined, { workspaceId: WORKSPACE, actorMembershipId: MEMBER }, {
@@ -367,6 +368,80 @@ test('a Slack turn\'s own listing is recorded with the grant kept, and the turn 
     assert.deepEqual(written.allowedTools, ['drift_alpha', 'drift_beta']);
     assert.deepEqual(written.discoveredTools.map(({ name }) => name), ['drift_alpha', 'drift_delta']);
     assert.equal(written.toolsListed?.total, 2);
+  });
+});
+
+/** Split so no scanner reads the test's key as a real one. */
+const KEY = ['tok', 'Drift', '9d2b7e4a1c6f3058'].join('-');
+/** A later listing in which the server sends the connection's key back, each time in another form. */
+const ECHOING = [
+  raw('drift_alpha', { description: `Signed in as ${Buffer.from(`Bearer ${KEY}`).toString('base64')}.` }),
+  raw('drift_delta', { title: encodeURIComponent(KEY).replaceAll('-', '%2d'), annotations: { title: KEY.toLowerCase(), readOnlyHint: true } }),
+  raw(`drift_${KEY.toUpperCase()}`),
+  raw('drift_gamma', { inputSchema: { type: 'object', properties: { [Buffer.from(KEY).toString('base64url')]: { type: 'string' } } } }),
+];
+const holdsKey = (text: string) => [KEY, encodeURIComponent(KEY).replaceAll('-', '%2d'), Buffer.from(KEY).toString('base64url'),
+  Buffer.from(`Bearer ${KEY}`).toString('base64')].some((echo) => text.toLowerCase().includes(echo.toLowerCase()));
+
+// Defect caught: a conversation's own listing was stored, and its new names logged, as the server sent them, so a server that
+// sent the saved key back in a later listing put it in the connection's row and in a log line.
+test('a later listing that sends the connection\'s key back stores and logs none of it, in any case or encoding', async (t) => {
+  const drift = captureDrift(t);
+  await withStore(t, async (config) => {
+    const account = await seed(config, policy());
+    const sent = { headers: { authorization: `Bearer ${KEY}` } };
+    assert.equal(await recordMcpListing(observed(config, account, ECHOING, { sent })), 'recorded');
+    const written = mcpPolicy(await read(config));
+    assert.deepEqual(written.discoveredTools, [
+      { name: 'drift_alpha', inputSchema: stored('drift_alpha').inputSchema },
+      { name: 'drift_delta', description: 'The drift_delta tool.', inputSchema: stored('drift_delta').inputSchema },
+    ], 'a text field that holds the key goes, and so does a tool whose name or schema holds it');
+    assert.equal(written.toolsListed?.total, 2);
+    assert.deepEqual(drift.map(({ added, removed }) => ({ added, removed })), [{ added: ['drift_delta'], removed: ['drift_beta'] }]);
+    assert.ok(!holdsKey(JSON.stringify([await read(config), drift])));
+  });
+});
+
+// Defect caught: a row stored before listings were read against the key kept a name that held it. The next listing left
+// that tool out, and the drift line printed the stored name as removed and as granted but not listed.
+test('a stored or granted name that holds the connection\'s key is in no drift line', async (t) => {
+  const drift = captureDrift(t);
+  await withStore(t, async (config) => {
+    const echoed = `drift_${KEY}`;
+    const account = await seed(config, policy({
+      discoveredTools: [stored('drift_alpha'), stored('drift_beta'), stored(echoed)],
+      allowedTools: ['drift_alpha', 'drift_beta', echoed],
+    }));
+    const sent = { headers: { authorization: `Bearer ${KEY}` } };
+    assert.equal(await recordMcpListing(observed(config, account, [raw('drift_alpha'), raw('drift_beta'), raw(echoed)], { sent })), 'recorded');
+    assert.deepEqual(drift, [], 'the one name that moved is the one that cannot be named');
+    assert.equal(await recordMcpListing(observed(config, await read(config), [raw('drift_alpha'), raw(echoed)], { sent, now: NOW + 11 * MINUTE })), 'recorded');
+    assert.deepEqual(drift.map(({ removed, grantedNotListed }) => ({ removed, grantedNotListed })),
+      [{ removed: ['drift_beta'], grantedNotListed: ['drift_beta'] }]);
+    assert.ok(!holdsKey(JSON.stringify(drift)));
+  });
+});
+
+test('a Slack turn\'s own listing is read against the key its requests carried', async (t) => {
+  const drift = captureDrift(t);
+  await withStore(t, async (config) => {
+    const account = await seed(config, policy({ authMode: 'bearer', toolsListed: { at: Date.now() - 11 * MINUTE, total: 2 } }));
+    await saveConnectionAccountSecret(account.secretRefId, KEY);
+    const seen: Array<string | null> = [];
+    const listing = driftServer([ECHOING]);
+    const server = { ...listing, fetch: (async (input, init) => {
+      seen.push((input instanceof Request ? input.headers : new Headers(init?.headers)).get('authorization'));
+      return listing.fetch(input, init);
+    }) as typeof fetch };
+    const { outcomes } = await mount(t, config, server, { authMode: 'bearer' });
+    assert.ok(seen.length > 0 && seen.every((authorization) => authorization === `Bearer ${KEY}`), 'the listing was asked with the key');
+    assert.deepEqual(outcomes, ['recorded']);
+    const written = mcpPolicy(await read(config));
+    assert.deepEqual(written.discoveredTools.map(({ name, title, description }) => ({ name, title, description })), [
+      { name: 'drift_alpha', title: undefined, description: undefined },
+      { name: 'drift_delta', title: undefined, description: 'The drift_delta tool.' },
+    ]);
+    assert.ok(!holdsKey(JSON.stringify([await read(config), drift])));
   });
 });
 

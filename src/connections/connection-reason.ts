@@ -3,7 +3,6 @@ import {
   mcpDiscoveryEvidence,
   mcpProtocolTooNew,
   mcpTransportStatus,
-  type McpHttpAnswer,
 } from '../config/mcp-errors.ts';
 import { McpOAuthError } from '../config/mcp-oauth.ts';
 import { ConnectionKeyShapeUnsupportedError } from './errors.ts';
@@ -122,6 +121,64 @@ export interface McpReasonContext {
   host?: string;
   /** Whether the check sent a key or token. */
   sentCredential?: boolean;
+  /** The check sent a key a person just typed: its reason is typedKeyReason's, with none of the server's words. */
+  typedKey?: boolean;
+}
+
+/**
+ * What a check of a key a person just typed observed. It has no field for a
+ * service's text: a status is the HTTP answer's own number, the host and the
+ * address are the connection's, and the rest is Chickpea's reading of the
+ * failure.
+ */
+export interface TypedKeyFinding {
+  noun: 'service' | 'server';
+  host?: string;
+  /** Where an API check sent its request, as the connection gives it. */
+  address?: string;
+  /** The status of the HTTP answer or of the transport's error, never read out of a message. */
+  status?: number;
+  sentCredential?: boolean;
+  /** A 401 whose Bearer challenge points to OAuth. */
+  oauthChallenge?: boolean;
+  stage?: 'connect' | 'list';
+  failure?: McpFailure | 'mcp_protocol_too_new';
+}
+
+/**
+ * The reason for a failed check of a key a person just typed, for every door
+ * that takes one. A service can echo the key in any header or message it
+ * sends, so the reason, its next step and its evidence are built from the
+ * finding alone: no scope, no Retry-After and no excerpt.
+ */
+export function typedKeyReason(seen: TypedKeyFinding): ConnectionReason {
+  const { host } = seen;
+  const status = seen.status !== undefined && Number.isInteger(seen.status) && seen.status >= 100 && seen.status <= 599
+    ? seen.status : undefined;
+  const evidence: ConnectionReasonEvidence = { ...(status === undefined ? {} : { status }), ...(host ? { host } : {}) };
+  const who = names(host, seen.noun);
+  if (seen.failure === 'mcp_protocol_too_new') return protocolTooNew(who, evidence);
+  if (status !== undefined) {
+    return seen.noun === 'service'
+      ? apiAnswerReason({ status, ...(host ? { host } : {}), ...(seen.address ? { url: seen.address } : {}) })
+      : mcpStatusReason(who, evidence, { oauth: seen.oauthChallenge === true }, seen.sentCredential ?? true, seen.stage);
+  }
+  return unansweredReason(who, evidence, seen.failure ?? 'unclassified', seen.sentCredential);
+}
+
+/** What a typed key's MCP check observed in the error discovery threw. */
+function typedMcpFinding(error: unknown, context: McpReasonContext): TypedKeyFinding {
+  const seen = mcpDiscoveryEvidence(error);
+  const status = mcpTransportStatus(error) ?? (postedStatus(error) === undefined ? undefined : seen?.answer?.status);
+  return {
+    noun: 'server',
+    ...(context.host ? { host: context.host } : {}),
+    ...(status === undefined ? {} : { status }),
+    ...(context.sentCredential === undefined ? {} : { sentCredential: context.sentCredential }),
+    oauthChallenge: status === 401 && seen?.answer?.status === 401 && oauthChallenge(seen.answer.wwwAuthenticate),
+    ...(seen?.stage ? { stage: seen.stage } : {}),
+    failure: mcpProtocolTooNew(error) ? 'mcp_protocol_too_new' : mcpFailureOf(error, seen?.stage),
+  };
 }
 
 /**
@@ -140,20 +197,67 @@ export function mcpFailureReason(error: unknown, context: McpReasonContext = {})
       nextStep: 'Send the person a link to sign in to this connection again.',
     };
   }
+  if (context.typedKey) return typedKeyReason(typedMcpFinding(error, context));
   const seen = mcpDiscoveryEvidence(error);
-  const status = httpStatusOf(error);
+  const status = mcpTransportStatus(error) ?? postedStatus(error);
   if (mcpProtocolTooNew(error)) return protocolTooNew(server, status === undefined ? evidence : { ...evidence, status });
   if (status !== undefined) {
     const answer = seen?.answer?.status === status ? seen.answer : undefined;
-    return mcpStatusReason(server, { ...evidence, status }, answer, context.sentCredential ?? true, seen?.stage);
+    return mcpStatusReason(server, { ...evidence, status }, {
+      oauth: oauthChallenge(answer?.wwwAuthenticate),
+      ...(answer?.wwwAuthenticate ? { challenge: answer.wwwAuthenticate } : {}),
+      ...(answer?.retryAfter ? { retryAfter: answer.retryAfter } : {}),
+    }, context.sentCredential ?? true, seen?.stage);
   }
+  return unansweredReason(server, evidence, mcpFailureOf(error, seen?.stage), context.sentCredential);
+}
+
+/** How an MCP check that got no status failed, as Chickpea reads the error: one of its own names, never the error's text. */
+type McpFailure =
+  | 'blocked_url'
+  | 'redirected'
+  | 'unauthorized'
+  | 'unreachable'
+  | 'tool_name_collision'
+  | 'discovery_failed'
+  | 'not_mcp'
+  | 'unclassified';
+
+function mcpFailureOf(error: unknown, stage: 'connect' | 'list' | undefined): McpFailure {
   switch (classifyMcpError(error)) {
     case 'blocked_url':
-      return blockedUrl(server, evidence, /redirect/i.test(error instanceof Error ? error.message : ''));
+      return /redirect/i.test(error instanceof Error ? error.message : '') ? 'redirected' : 'blocked_url';
     case 'unauthorized':
-      return keyRejected(server, evidence, context.sentCredential === false ? 'none' : 'key');
+      return 'unauthorized';
     case 'timeout':
     case 'network':
+      return 'unreachable';
+    case 'tool_name_collision':
+      return 'tool_name_collision';
+    case 'discovery_failed':
+      return 'discovery_failed';
+    case 'mcp_connection_failed':
+      break;
+  }
+  if (stage === 'list') return 'discovery_failed';
+  if (answeredButNotMcp(error)) return 'not_mcp';
+  return /\b(?:dns|getaddrinfo|enotfound|eai_again|econnrefused|econnreset|certificate|tls|ssl)\b/i.test(errorText(error))
+    ? 'unreachable' : 'unclassified';
+}
+
+function unansweredReason(
+  server: Names,
+  evidence: ConnectionReasonEvidence,
+  failure: McpFailure,
+  sentCredential: boolean | undefined,
+): ConnectionReason {
+  switch (failure) {
+    case 'blocked_url':
+    case 'redirected':
+      return blockedUrl(server, evidence, failure === 'redirected');
+    case 'unauthorized':
+      return keyRejected(server, evidence, sentCredential === false ? 'none' : 'key');
+    case 'unreachable':
       return unreachable(server, evidence);
     case 'tool_name_collision':
       return {
@@ -164,35 +268,39 @@ export function mcpFailureReason(error: unknown, context: McpReasonContext = {})
       };
     case 'discovery_failed':
       return discoveryFailed(server, evidence);
-    case 'mcp_connection_failed':
-      break;
+    case 'not_mcp':
+      return notMcp(server, evidence);
+    case 'unclassified':
+      return {
+        code: 'inconclusive',
+        summary: `Chickpea couldn't connect to ${server.object}.`,
+        evidence,
+        nextStep: 'The connection failed for a reason Chickpea could not classify. Check the server URL, transport and auth against the service\'s docs.',
+      };
   }
-  if (seen?.stage === 'list') return discoveryFailed(server, evidence);
-  if (answeredButNotMcp(error)) return notMcp(server, evidence);
-  if (/\b(?:dns|getaddrinfo|enotfound|eai_again|econnrefused|econnreset|certificate|tls|ssl)\b/i.test(errorText(error))) {
-    return unreachable(server, evidence);
-  }
-  return {
-    code: 'inconclusive',
-    summary: `Chickpea couldn't connect to ${server.object}.`,
-    evidence,
-    nextStep: 'The connection failed for a reason Chickpea could not classify. Check the server URL, transport and auth against the service\'s docs.',
-  };
+}
+
+/** What an answer's reason headers say, as the reason may use them. A typed key's check gives `oauth` alone. */
+interface AnswerWords {
+  oauth: boolean;
+  /** The WWW-Authenticate header, read for the scope a 403 names. */
+  challenge?: string;
+  retryAfter?: string;
 }
 
 function mcpStatusReason(
   server: Names,
   evidence: ConnectionReasonEvidence,
-  answer: McpHttpAnswer | undefined,
+  words: AnswerWords,
   sentCredential: boolean,
   stage: 'connect' | 'list' | undefined,
 ): ConnectionReason {
   const status = evidence.status!;
   if (status === 401) {
-    if (oauthChallenge(answer?.wwwAuthenticate)) return needsSignIn(server, evidence, sentCredential);
+    if (words.oauth) return needsSignIn(server, evidence, sentCredential);
     return keyRejected(server, evidence, sentCredential ? 'key' : 'none');
   }
-  if (status === 403) return notPermitted(server, withScope(evidence, answer?.wwwAuthenticate));
+  if (status === 403) return notPermitted(server, withScope(evidence, words.challenge));
   if (status === 404) {
     return {
       code: 'path_not_found',
@@ -201,7 +309,7 @@ function mcpStatusReason(
       nextStep: `${server.subject} answered 404. Find the server's MCP URL in the service's docs and correct the connection; the key was not checked.`,
     };
   }
-  if (status === 429) return rateLimited(server, evidence, answer?.retryAfter);
+  if (status === 429) return rateLimited(server, evidence, words.retryAfter);
   if (status >= 500) return serverError(server, evidence);
   if (status === 405 || status === 406 || status === 415) return notMcp(server, evidence);
   if (stage === 'list') return discoveryFailed(server, evidence);
@@ -347,14 +455,27 @@ function discoveryFailed(names: Names, evidence: ConnectionReasonEvidence): Conn
 }
 
 /**
- * The HTTP status an MCP transport error carries: the Streamable HTTP and SSE
- * errors' `code`, or the SSE transport's failed POST, which names it only in
- * its message. A JSON-RPC error's code is never one (mcpTransportStatus).
+ * A listing whose every tool was left out because it held the key the check
+ * sent, most often a key that is a common word the tools use too. Nothing of
+ * the listing is in it.
  */
-function httpStatusOf(error: unknown): number | undefined {
-  const status = mcpTransportStatus(error);
-  if (status !== undefined) return status;
-  const posted = /Error POSTing to endpoint \(HTTP (\d{3})\):/.exec(error instanceof Error ? error.message : '')?.[1];
+export function mcpListingUncheckedReason(host: string | undefined): ConnectionReason {
+  return {
+    code: 'discovery_failed',
+    summary: `Chickpea connected to ${names(host, 'server').object}, but couldn't check its list of tools.`,
+    evidence: host ? { host } : {},
+    nextStep: 'The server connected and listed tools, but every one repeated the key Chickpea sent, so none could be kept. Tell the person the connection has no tools yet, and that a longer key from the service, or a server that does not send the key back, will fix it.',
+  };
+}
+
+/**
+ * The HTTP status of the SSE transport's failed POST, which its error names
+ * only in the opening of its message. A JSON-RPC error's message is the
+ * server's own, so it gives none.
+ */
+function postedStatus(error: unknown): number | undefined {
+  if (!(error instanceof Error) || error.name === 'McpError') return undefined;
+  const posted = /^Error POSTing to endpoint \(HTTP (\d{3})\):/.exec(error.message)?.[1];
   return posted === undefined ? undefined : Number(posted);
 }
 

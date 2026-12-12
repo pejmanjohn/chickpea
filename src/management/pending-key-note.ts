@@ -37,9 +37,11 @@ export function pendingKeyWakeNote(input: {
   host: string;
   reason: ConnectionReason;
   door: KeyDoor;
+  /** The form was in a web conversation, not in Slack. */
+  web?: boolean;
 }): string {
   const { person, connector, host, reason, door } = input;
-  const where = door === 'form' ? 'with Chickpea\'s Add key form in Slack' : 'on its setup page';
+  const where = door === 'form' ? `with Chickpea's Add key form${input.web ? '' : ' in Slack'}` : 'on its setup page';
   const got = reason.evidence.status === undefined ? '' : ` and got HTTP ${reason.evidence.status}`;
   return [
     `Chickpea note, not typed by ${person}: ${person} gave a key for ${connector} ${where}. Chickpea checked it with one request to ${host}${got}: ${reason.summary} Chickpea saved the key, but it is not in use until a check of it works.`,

@@ -7,7 +7,7 @@ import type test from 'node:test';
 import { Hono } from 'hono';
 
 import { createAdminRoutes } from '../../src/admin/routes.ts';
-import type { WebChatPress } from '../../src/admin/web-chat-routes.ts';
+import type { WebChatPress, WebChatSubmit, WebChatViewClosed } from '../../src/admin/web-chat-routes.ts';
 import { AuthDeniedError, AuthService } from '../../src/auth/service.ts';
 import type { AdminAuthenticationService, AuthPrincipal } from '../../src/auth/types.ts';
 import type { AgentSnapshotStore } from '../../src/config/snapshot-store.ts';
@@ -19,12 +19,12 @@ import { SqliteManagementStore } from '../../src/management/store.ts';
 import { agentRoutineDeletion } from '../../src/routines/store.ts';
 import { SqliteSlackStateStore } from '../../src/slack/claim-store.ts';
 import type { SlackChannel, SlackMember, SlackTransport } from '../../src/slack/transport/types.ts';
-import type { SlackUiAction } from '../../src/slack/ui/interaction-payload.ts';
+import type { SlackUiAction, SlackUiViewSubmission } from '../../src/slack/ui/interaction-payload.ts';
 import { promisify } from '../../src/state/async-facade.ts';
 import { openStateDb } from '../../src/state/node-state-db.ts';
 import { WebChatStoreLogic } from '../../src/web-chat/store.ts';
 import type { WebChatSendInput } from '../../src/web-chat/send.ts';
-import type { WebChatStore } from '../../src/web-chat/types.ts';
+import type { WebChatResponse, WebChatStore } from '../../src/web-chat/types.ts';
 import { slackMember } from './slack-members.ts';
 import { createSlackOwner } from './slack-owner.ts';
 
@@ -44,10 +44,14 @@ export type Json = Record<string, any>;
 export interface World {
   request(as: string, route: string, init?: { method?: 'POST' | 'HEAD'; key?: string; body?: Json; query?: string; agent?: string }): Promise<{ status: number; body: Json }>;
   logic: WebChatStoreLogic;
+  /** The state database the chat store keeps its rows in. */
+  db: ReturnType<typeof openStateDb>;
   /** How far ahead of the clock the chat store runs. */
   clock: { ahead: number };
   /** Fails, once: the chat store's next request for which `panel` answers true, and the next stop after the state store took it. */
   failing: { panel?: (request: Json) => boolean; stop?: true };
+  /** Runs before each request the routes make of the chat store, which waits for it and answers what it returns, if anything. */
+  executing: { before?: (request: Json) => void | WebChatResponse | Promise<void | WebChatResponse> };
   config: SqliteConfigStore;
   audits: RecordIdentityAuthAuditInput[];
   /** The Owner's live conversation with the Agent, as the store names it. */
@@ -65,6 +69,16 @@ export interface World {
   lookups: string[];
   /** What the click handler makes of the next press, and a promise it waits for first. */
   click: { outcome: Awaited<ReturnType<WebChatPress>>; wait?: Promise<void> };
+  /**
+   * What the view submission handler makes of the next modal submit, what it does first, and every
+   * submission and closure it heard.
+   */
+  modal: {
+    answer: Awaited<ReturnType<WebChatSubmit>>;
+    handle?: (submission: SlackUiViewSubmission) => void | Promise<void>;
+    submitted: SlackUiViewSubmission[];
+    closed: WebChatViewClosed[];
+  };
   /** The private Channels the Owner is in, as Slack lists them now. */
   mine: Set<string>;
   /** What the routes asked of Slack and the stores besides: Channel lookups, group listings, membership listings. */
@@ -88,6 +102,7 @@ export async function world(t: test.TestContext, options: { guests?: string[]; r
   const db = openStateDb(path);
   const clock = { ahead: 0 };
   const failing: World['failing'] = {};
+  const executing: World['executing'] = {};
   const logic = new WebChatStoreLogic(db, () => Date.now() + clock.ahead, 1);
   const webChat: WebChatStore = promisify(logic, { close: () => undefined });
   t.after(() => {
@@ -164,6 +179,7 @@ export async function world(t: test.TestContext, options: { guests?: string[]; r
   const mine = new Set<string>();
   const asked: World['asked'] = { channels: [], groups: 0, memberships: 0 };
   const click: World['click'] = { outcome: 'admitted' };
+  const modal: World['modal'] = { answer: {}, submitted: [], closed: [] };
   const channels: Record<string, SlackChannel> = {
     C_PUBLIC001: { id: 'C_PUBLIC001', name: 'general', private: false, member: true, archived: false },
     C_SECRET001: { id: 'C_SECRET001', name: 'layoffs', private: true, member: true, archived: false },
@@ -229,7 +245,9 @@ export async function world(t: test.TestContext, options: { guests?: string[]; r
     knownProviders: new Set(['openai']),
     webChat: {
       webChat: {
-        execute: (request) => webChat.execute(request),
+        execute: async (request) => {
+          return await executing.before?.(request) ?? webChat.execute(request);
+        },
         panel: async (request) => {
           if (failing.panel?.(request)) {
             delete failing.panel;
@@ -247,12 +265,18 @@ export async function world(t: test.TestContext, options: { guests?: string[]; r
         await click.wait;
         return click.outcome;
       },
+      submit: async (submission) => {
+        modal.submitted.push(submission);
+        await modal.handle?.(submission);
+        return modal.answer;
+      },
+      closed: async (view) => void modal.closed.push(view),
     },
   }));
 
   const ownerPerson = { workspaceId: TEAM, agentId: AGENT, membershipId: owner.membership.id, slackUserId: 'U_OWNER0001' };
   return {
-    logic, clock, failing, config, audits, level, pressed, admitted, running, stops, guests, lookups, click, mine, asked, identities,
+    logic, db, clock, failing, executing, config, audits, level, pressed, admitted, running, stops, guests, lookups, click, modal, mine, asked, identities,
     ownerSlackUserId: 'U_OWNER0001',
     channel: () => logic.open(ownerPerson).channelId,
     async admin(as, method, path, origin = ORIGIN) {

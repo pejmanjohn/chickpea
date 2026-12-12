@@ -29,6 +29,11 @@ function bytesOf(token: string): Uint8Array<ArrayBuffer> | undefined {
   return Uint8Array.from(token.match(/../g)!, (pair) => Number.parseInt(pair, 16));
 }
 
+/** A keyed digest of a request, which says whether two are the same and nothing of what either holds. */
+export async function webChatDigest(secret: string, request: string): Promise<string> {
+  return hex(await mac(secret, `web-chat-request:${request}`));
+}
+
 /** The handle the browser names a generation by. */
 export async function webChatHandle(secret: string, channelId: string): Promise<string> {
   return hex((await mac(secret, `web-chat-handle:${channelId}`)).slice(0, 18));

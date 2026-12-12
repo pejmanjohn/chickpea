@@ -91,7 +91,7 @@ export type UiSurfaceRpcRequest =
   /** Every surface in one Agent's thread, any status, newest first; with `pressedBy`, only those a press under that TurnJob id settled. */
   | { kind: 'list_thread_surfaces'; scope: CardSetScope; limit?: number; pressedBy?: string }
   | { kind: 'open_surface'; id: string; channelId?: string }
-  | { kind: 'replace_surface_spec'; id: string; expected: UiSurfaceSpec; spec: UiSurfaceSpec; settled?: true }
+  | { kind: 'replace_surface_spec'; id: string; expected: UiSurfaceSpec; spec: UiSurfaceSpec; settled?: true; channelId?: string }
   /** The surface a card set ref ("1a2b3c4d") names in one Agent's conversation. */
   | { kind: 'find_card_set'; scope: CardSetScope; ref: string }
   /** Sets (or replaces) one card's outcome: the set when it took it, else null. */
@@ -520,7 +520,8 @@ export class UiSurfaceStoreLogic {
     return this.get(id);
   }
 
-  replaceSpec(id: string, expected: UiSurfaceSpec, spec: UiSurfaceSpec, settled: boolean): UiSurfaceRecord | undefined {
+  replaceSpec(id: string, expected: UiSurfaceSpec, spec: UiSurfaceSpec, settled: boolean, channelId = ''): UiSurfaceRecord | undefined {
+    if (!this.writes(id, channelId)) return undefined;
     const next = JSON.stringify(spec);
     if (new TextEncoder().encode(next).byteLength > UI_SURFACE_MAX_SPEC_BYTES) {
       throw new Error('UI surface spec exceeds 16 KiB.');
@@ -535,7 +536,7 @@ export class UiSurfaceStoreLogic {
       id,
       JSON.stringify(expected),
     ).changes === 1;
-    return changed ? this.get(id) : undefined;
+    return changed ? this.readIn(id, channelId) : undefined;
   }
 
   /** One RPC entry point, so a remote state owner exposes a single method. */
@@ -580,7 +581,7 @@ export class UiSurfaceStoreLogic {
       case 'replace_surface_spec':
         return {
           kind: 'surface',
-          surface: this.replaceSpec(request.id, request.expected, request.spec, request.settled === true) ?? null,
+          surface: this.replaceSpec(request.id, request.expected, request.spec, request.settled === true, request.channelId) ?? null,
         };
       case 'find_card_set':
         return { kind: 'surface', surface: this.findCardSet(request.scope, request.ref) ?? null };

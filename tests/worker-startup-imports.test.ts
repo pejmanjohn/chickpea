@@ -52,6 +52,7 @@ const LAZY_MODULES: Record<string, string> = {
   'src/slack/key-form.ts': 'an Add key card, click or form (channels/slack.ts, cloudflare.ts, slack/run-turn.ts)',
   'src/slack/board-ask-modal.ts': "a Work Board question's Answer click or form (channels/slack.ts, cloudflare.ts, slack/gateway/node-runtime.ts)",
   'src/connections/connection-reason.ts': "a failed connection check (connections/connection-check.ts) or a key setup page (management/setup-routes.ts)",
+  'src/connections/reflected-credential.ts': "an MCP listing or account probe read against the credential it was sent (config/mcp-test.ts, config/mcp-identity.ts, management/mcp-listing.ts)",
   'src/connections/inspect.ts': "inspect_connection's first call, or connect_service's check of a custom MCP server (management/service.ts, live-service.ts, mcp-v5/connections.ts)",
   'src/connections/openapi-digest.ts': "the first OpenAPI document inspect_connection reads (connections/inspect.ts)",
   'src/slack/canvases/service.ts': 'a canvas tool call (slack/canvases/tools.ts)',
