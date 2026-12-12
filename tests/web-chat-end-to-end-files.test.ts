@@ -33,7 +33,7 @@ test('a file and an image the Agent attaches in web chat are kept, shown with th
     assert.match(JSON.stringify(reply.blocks), /Sprout \| local-stub\/web-chat-e2e/, 'with the footer a Slack DM reply carries');
     const [report, chart] = reply.files as Json[];
     assert.deepEqual(
-      [report, chart].map(({ token: _token, ...file }) => file),
+      (reply.files as Json[]).map(({ token: _token, ...file }) => file),
       [
         { name: 'pipeline report.csv', type: 'text/plain', size: CSV.byteLength },
         { name: 'chart.png', type: 'image/png', size: PNG.byteLength, image: true },
@@ -88,7 +88,7 @@ test('a file is served only to its conversation\'s person, in the live generatio
     for (const token of [forged, 'ab'.repeat(40), '0']) {
       assert.equal((await lane.file('owner', token)).status, 404, `a token no read gave: ${token.slice(0, 8)}`);
     }
-    const [{ file_id: fileId }] = lane.db.all('SELECT file_id FROM web_chat_files ORDER BY created_at, file_id') as Json[];
+    const fileId = String(lane.db.get('SELECT file_id FROM web_chat_files ORDER BY created_at, file_id')!.file_id);
     assert.equal((await lane.admin('owner', `/admin/api/agents/${AGENT}/chat/files/${encodeURIComponent(fileId)}`)).status, 404,
       'the file\'s own id opens nothing');
 
