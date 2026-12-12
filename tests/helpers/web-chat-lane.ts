@@ -112,8 +112,8 @@ export interface Lane {
     route: string,
     init?: { key?: string; body?: Json; query?: string; agent?: string },
   ): Promise<{ status: number; body: Json }>;
-  /** A read of any other Admin route. */
-  admin(as: 'owner' | 'member' | 'token', path: string): Promise<{ status: number; body: Json }>;
+  /** A read of any other Admin route, or a write to one when `write` names its method. */
+  admin(as: 'owner' | 'member' | 'token', path: string, write?: { method: string; body: Json }): Promise<{ status: number; body: Json }>;
   /** Reads the conversation until no turn is running, as the panel polls; the last read. */
   settled(as: 'owner' | 'member', conversation: string): Promise<Json>;
   /** A Slack event delivered to the installation, as its events route admits it. */
@@ -352,8 +352,11 @@ export async function withLane(run: (lane: Lane) => Promise<void>): Promise<void
     };
     await run({
       stores, db, slack, owner, member, models, ran, queue, request,
-      async admin(as, path) {
-        const response = await admin.request(`${ORIGIN}${path}`, { headers: { 'x-as': as, origin: ORIGIN, 'sec-fetch-site': 'same-origin' } });
+      async admin(as, path, write) {
+        const response = await admin.request(`${ORIGIN}${path}`, {
+          headers: { 'x-as': as, origin: ORIGIN, 'sec-fetch-site': 'same-origin', ...(write ? { 'content-type': 'application/json' } : {}) },
+          ...(write ? { method: write.method, body: JSON.stringify(write.body) } : {}),
+        });
         return { status: response.status, body: await response.json().catch(() => ({})) as Json };
       },
       wire: (since = 0) => slack.wireLog.slice(since).filter(({ kind }) => kind === 'slack'),

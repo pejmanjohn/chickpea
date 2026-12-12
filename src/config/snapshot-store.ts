@@ -9,6 +9,7 @@ import {
   type AgentSnapshotRootReference,
 } from './types.ts';
 import { THREAD_TTL_MS } from '../slack/claim-store.ts';
+import { namesWebConversation } from '../slack/web-conversation-id.ts';
 import { openStateDb, resolveStateDbPath } from '../state/node-state-db.ts';
 import { promisify } from '../state/async-facade.ts';
 import { schemaInstallRequired, type StateDb } from '../state/state-db.ts';
@@ -44,6 +45,12 @@ export interface AgentSnapshotStore {
   putIfAbsent(threadKey: string, snapshot: AgentSnapshot): Promise<AgentSnapshot>;
   /** Replace the active snapshot after an authorized Agent handoff. */
   replace(threadKey: string, snapshot: AgentSnapshot): Promise<AgentSnapshot>;
+  /**
+   * The Slack threads that still hold the Agent frozen, which its deletion
+   * waits for: Slack can deliver a reply into one until it expires. A web
+   * conversation's thread is not one. The Agent's deletion ends it in the
+   * same transaction, and a retired one admits nothing.
+   */
   listLiveRootsByAgent(agentId: string): Promise<AgentSnapshotRootReference[]>;
   /** Node backend only (closes the SQLite handle); absent on RPC proxies. */
   close?(): void;
@@ -170,6 +177,7 @@ export class SnapshotStoreLogic {
          ORDER BY last_activity_at DESC, thread_key`,
         agentId,
       )
+      .filter((row) => !namesWebConversation(row.thread_key))
       .map((row) => {
         const root = row as unknown as SnapshotRootRow;
         return {

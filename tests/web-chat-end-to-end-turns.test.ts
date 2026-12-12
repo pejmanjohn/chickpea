@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { WEB_CHAT_AGENT_FAILURE_TEXT, WEB_CHAT_RECOVERY_FAILURE_TEXT } from '../src/slack/web-client-presenter.ts';
-import { AGENT, ModelRunFailed, opened, said, texts, withLane, type Json } from './helpers/web-chat-lane.ts';
+import { AGENT, ModelRunFailed, opened, PUBLIC_CHANNEL, said, TEAM, texts, withLane, type Json } from './helpers/web-chat-lane.ts';
 
 // Defect caught: Stop reaching no running turn, or a stopped turn leaving the thread's next turn stopped too.
 test('Stop ends the running turn as stopped, and the next message in the conversation runs', async () => {
@@ -66,5 +66,37 @@ test('an Agent whose avatar the gateway publishes is drawn with it, loaded from 
     const [, reply] = read.messages as Json[];
     assert.equal(reply!.sender.avatar, 'https://chickpea.example/assets/agents/agent_sprout/avatar/2');
     assert.doesNotMatch(JSON.stringify(read), /cdn\.gateway\.example/);
+  });
+});
+
+// Defect caught: an Agent that had chatted in Admin could not be deleted, and the refusal named its web conversations.
+test('an Agent is deleted after a web chat and a New chat, and Admin\'s Agent reads name no web conversation', async () => {
+  await withLane(async (lane) => {
+    const conversation = await opened(lane);
+    lane.models.push(() => 'Two things are on today.');
+    await said(lane, conversation, 'What is on today?');
+    const next = await lane.request('owner', '/new', { key: 'new-1', body: { conversation } });
+    assert.equal(next.status, 200, JSON.stringify(next.body));
+    lane.models.push(() => 'Three things are on tomorrow.');
+    await said(lane, next.body.conversation, 'And tomorrow?');
+    const held = lane.db.all('SELECT thread_key FROM agent_snapshots WHERE agent_id = ?', AGENT).map((row) => String(row.thread_key));
+    assert.equal(held.filter((key) => /:Dweb_/.test(key)).length, 2, 'the retired conversation and the live one each froze the Agent');
+
+    await lane.stores.config.deleteAgentChannelGrant(TEAM, PUBLIC_CHANNEL, AGENT);
+    const list = await lane.admin('owner', '/admin/api/agents');
+    const one = await lane.admin('owner', `/admin/api/agents/${AGENT}`);
+    assert.deepEqual([list.status, one.status], [200, 200]);
+    const listed = (list.body.agents as Json[]).find(({ id }) => id === AGENT)!;
+    assert.deepEqual(listed.deletion, { blocked: false, references: listed.deletion.references, liveSnapshotRoots: [] });
+    assert.doesNotMatch(JSON.stringify([list.body, one.body]), /Dweb_/);
+
+    const deleted = await lane.admin('owner', `/admin/api/agents/${AGENT}`, {
+      method: 'DELETE', body: { expectedRevision: listed.revision, credentialConfigurationBinding: listed.credentialConfigurationBinding },
+    });
+    assert.deepEqual([deleted.status, deleted.body], [204, {}]);
+    assert.equal((await lane.admin('owner', `/admin/api/agents/${AGENT}`)).status, 404);
+    assert.deepEqual(lane.db.all('SELECT retired_at FROM web_chat_conversations WHERE agent_id = ?', AGENT).map((row) => row.retired_at !== null),
+      [true, true], 'its web conversations end with it');
+    assert.equal(Number(lane.db.get('SELECT COUNT(*) AS n FROM web_chat_messages')!.n), 0);
   });
 });

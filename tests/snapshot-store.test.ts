@@ -146,3 +146,23 @@ test('a thread snapshot freezes the effort with its model', async () => {
     store.close();
   }
 });
+
+// Defect caught: an Agent that had chatted in Admin refused deletion for 30 days, with its web conversation's id in the refusal.
+test('a Slack thread holds the Agent it froze, in a Channel or a DM, and a web conversation\'s thread does not', async () => {
+  const store = new SqliteAgentSnapshotStore(':memory:', () => 200);
+  try {
+    const attribution: AgentModelAttribution = { source: 'workspace_default', providerId: 'openai', workspaceDefaultRevision: 4 };
+    const snapshot = snapshotFromEffectiveConfig(config('openai/gpt-5.6', attribution), 100);
+    for (const threadKey of [
+      'T_SNAPSHOT:C_SNAPSHOT:1.000100', 'T_SNAPSHOT:D_SNAPSHOT:1.000200',
+      'T_SNAPSHOT:Dweb_abcdefghijklmnop:1.000300', 'T_SNAPSHOT:Dweb_qrstuvwxyz234567:1.000400',
+    ]) {
+      await store.putIfAbsent(threadKey, snapshot);
+    }
+    assert.deepEqual((await store.listLiveRootsByAgent('agent_support')).map(({ threadKey }) => threadKey).sort(),
+      ['T_SNAPSHOT:C_SNAPSHOT:1.000100', 'T_SNAPSHOT:D_SNAPSHOT:1.000200']);
+    assert.ok(await store.get('T_SNAPSHOT:Dweb_abcdefghijklmnop:1.000300'), 'a web conversation\'s turn still reads its snapshot');
+  } finally {
+    store.close();
+  }
+});
