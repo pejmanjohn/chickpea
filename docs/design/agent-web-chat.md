@@ -570,7 +570,13 @@ display model, a log line, an audit row, or any response:
     check and each redirect it follows, the second request a replacement's
     check sends, and an MCP check's initialize, listing, account probe and
     redirects;
-  - before the connection's row is written, and before the key is.
+  - once more, last, before the connection's row and the key are written.
+
+  Nothing is asked between those two writes. A replacement writes the row
+  first, with its account name and tool list, then the key; a refusal
+  comes before both, and a key write that then fails puts the row back as
+  it was (`saveConnectionCredential`,
+  `src/management/connection-credential.ts`).
 
   One refusal ends the submit. Nothing more is sent or written, and the
   refusal is not a finding about the key: no reason reaches the card or
@@ -595,11 +601,15 @@ display model, a log line, an audit row, or any response:
   ignores case and reads the field as sent, percent-decoded up to three
   times, with JSON escapes undone, and inside any base64, base64url or hex
   run. Text it cannot read that far is dropped. A tool whose name or input
-  schema holds the credential is dropped whole. Discovery applies this to
-  each tool as the server sent it, before a title or description is
-  shortened. A conversation's own later listing is read the same way
-  before it is stored or its new names are logged
-  (`src/management/mcp-listing-record.ts`).
+  schema holds the credential is dropped whole. In a schema, a JSON Schema
+  keyword and a type name under `type` are not read as the server's
+  words, so a key such as `OBJECT` keeps an ordinary tool. Discovery
+  applies this to each tool as the server sent it, before a title or
+  description is shortened. When no tool is left, setup saves no empty
+  tool list: it reports that the list could not be checked. A
+  conversation's own later listing is read the same way before it is
+  stored, and its drift line names no listed, stored or granted tool that
+  holds the credential (`src/management/mcp-listing-record.ts`).
 - The modal's record is the view, which has no value in its key field.
   After a field error the read gives that same view, so nothing typed
   comes back from the server.
@@ -1340,8 +1350,9 @@ change no behavior until the routes turn on.
      chat rule ends it
 
    `tests/typed-key-boundaries.test.ts` refuses the submit at each point
-   the conversation is asked, for an API key, a replacement and an MCP
-   key. `tests/reflected-credential.test.ts` and
+   the conversation is asked, for an API key, a held key, a replacement,
+   an MCP key and an MCP replacement, and finds the connection, its
+   account name, tool list and key as they were. `tests/reflected-credential.test.ts` and
    `tests/mcp-listing-record.test.ts` cover the encodings an MCP server
    can send a key back in, at setup and at a later listing.
    - a card that is closed, answered or gone, refused in the chat's words

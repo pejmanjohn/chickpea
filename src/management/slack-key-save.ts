@@ -54,7 +54,7 @@ export async function saveSlackFormKey(input: {
   /**
    * Whether the place the form was submitted still takes its key, asked
    * first, before each request that carries the key to the service, and
-   * before each write of it. A web conversation answers false once New chat
+   * before its writes. A web conversation answers false once New chat
    * replaced it or its person no longer passes the chat rule. One refusal
    * ends the submission: nothing more is sent or written.
    */

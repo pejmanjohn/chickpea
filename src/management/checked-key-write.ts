@@ -39,12 +39,50 @@ export async function saveKeyWhereChecked(
   retired: () => Promise<boolean | undefined>,
   taken?: () => Promise<boolean>,
 ): Promise<void> {
+  await admitKeyWrite(account, credential, retired, taken);
+  await writeKey(stores, account, credential, retired);
+}
+
+/**
+ * Everything that can refuse a key before any write of it: its shape, where
+ * the account sends it, then `taken`, the last ask. A caller that writes the
+ * account beside the key admits first, so a refusal leaves both as they were.
+ */
+export async function admitKeyWrite(
+  account: Pick<ConnectionAccount, 'id' | 'revision' | 'policy'>,
+  credential: TypedKey,
+  retired: () => Promise<boolean | undefined>,
+  taken?: () => Promise<boolean>,
+): Promise<void> {
   if (account.policy.kind !== 'managed' &&
       (!sendableByThisBuild(account.policy) || !keySlotValues(account.policy, credential))) {
     throw new ConnectionKeyShapeUnsupportedError();
   }
   if (await retired() !== false) throw new ConnectionDestinationChangedError(account);
   if (taken && !await taken()) throw new KeyNoLongerTakenError();
+}
+
+/**
+ * The slot write of a key admitKeyWrite admitted before its account was
+ * written. The destination is read again, since that write came between; the
+ * place the key was typed is not asked again.
+ */
+export async function writeAdmittedKey(
+  stores: Pick<ConnectionCredentialStores, 'settings' | 'platformEnv'>,
+  account: Pick<ConnectionAccount, 'id' | 'revision' | 'secretRefId'>,
+  credential: TypedKey,
+  retired: () => Promise<boolean | undefined>,
+): Promise<void> {
+  if (await retired() !== false) throw new ConnectionDestinationChangedError(account);
+  await writeKey(stores, account, credential, retired);
+}
+
+async function writeKey(
+  stores: Pick<ConnectionCredentialStores, 'settings' | 'platformEnv'>,
+  account: Pick<ConnectionAccount, 'id' | 'revision' | 'secretRefId'>,
+  credential: TypedKey,
+  retired: () => Promise<boolean | undefined>,
+): Promise<void> {
   await saveConnectionAccountSecret(account, credential, stores.platformEnv, stores.settings);
   if (await retired() === true) {
     await tombstoneConnectionAccountSecret(account.secretRefId, stores.platformEnv, stores.settings);

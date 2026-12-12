@@ -72,7 +72,7 @@ test('a field that holds the credential in any case or encoding a reader can und
       total: 3,
       matches: [{ name: 'whoami', title: `For ${echo}` }, { name: `echo_${echo}` }],
     }, sent);
-    assert.deepEqual(kept, { tools: [{ name: 'whoami', inputSchema: schema() }], total: 1, matches: [{ name: 'whoami' }] }, how);
+    assert.deepEqual(kept, { tools: [{ name: 'whoami', inputSchema: schema() }], total: 1, matches: [{ name: 'whoami' }], withheld: 2 }, how);
     assert.deepEqual(await identityWithoutCredential({ workspaceName: 'Tasks Inc', accountName: `bot+${echo}@tasks.example` }, sent),
       { workspaceName: 'Tasks Inc' }, how);
   }
@@ -82,6 +82,25 @@ test('a field that holds the credential in any case or encoding a reader can und
 
   const numeric = (await credentialScreen({ headers: { 'x-api-key': '58213' } }))!;
   assert.ok(numeric.holds({ retryAfterSeconds: 58213 }), 'a numeric key sent back as a number');
+});
+
+// Defect caught: the bearer key OBJECT was read into `{ type: 'object' }`, so every tool with an ordinary schema was left out.
+test('a key that is a JSON Schema word is not read into the schema\'s own keywords and type names', async () => {
+  const word = (await credentialScreen({ headers: { authorization: 'Bearer OBJECT' } }))!;
+  const query = (extra: object = {}) => ({ type: 'object', properties: { query: { type: ['string', 'null'], ...extra } }, required: ['query'] });
+  assert.ok(!word.schemaHolds(query()));
+  assert.ok(!(await credentialScreen({ headers: { 'x-api-key': 'properties' } }))!.schemaHolds(query()));
+  assert.ok(word.holds(query()), 'outside a schema the same words are the server\'s');
+  assert.ok(word.schemaHolds(query({ description: 'Called with OBJECT.' })), 'the key in a description');
+  assert.ok(word.schemaHolds(query({ default: 'object' })), 'the key as a value other than a type');
+  assert.ok(word.schemaHolds(query({ type: 'object:OBJECT' })), 'the key in a type that is no type name');
+  assert.ok(word.schemaHolds({ type: 'object', properties: { object: { type: 'string' } } }), 'the key as a property name');
+  const listing = await discoverMcpTools(
+    { id: 'tasks', url: 'https://mcp.tasks.example/mcp', transport: 'streamable-http', headers: { authorization: 'Bearer OBJECT' } },
+    undefined,
+    () => server([{ name: 'list_tasks', description: 'Lists tasks.', inputSchema: query() }, { name: 'object_tasks', inputSchema: query() }]),
+  );
+  assert.deepEqual([listing.tools.map(({ name }) => name), listing.total, listing.withheld], [['list_tasks'], 1, 1]);
 });
 
 test('a listing and an account that hold nothing of the credential are kept as the server sent them', async () => {

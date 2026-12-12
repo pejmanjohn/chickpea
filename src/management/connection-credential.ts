@@ -4,7 +4,6 @@ import type { SettingsStore } from '../config/settings-store.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type { ConfigStore } from '../config/store.ts';
 import type { AgentConnectionBinding, ConnectionAccount, ConnectionAccountPolicy } from '../config/types.ts';
-import { KeyNoLongerTakenError } from '../connections/errors.ts';
 import type { TypedKey } from '../connections/key-sending.ts';
 import { resumeSchedulesForReadyAccount } from '../connections/store.ts';
 import type { ProductTelemetryCapture } from '../telemetry/client.ts';
@@ -63,6 +62,9 @@ export async function markConnectionAccountReady(
  *
  * A ready account's working key is replaced only once the fenced account
  * write lands, so a write that lost a race leaves the old key in the slot.
+ * Every refusal comes before that write (admitKeyWrite), and the account goes
+ * back as it was when the key's own write then fails, so a replacement never
+ * leaves a new identity or tool list beside the old key.
  */
 export async function saveConnectionCredential(
   stores: ConnectionCredentialStores,
@@ -72,16 +74,21 @@ export async function saveConnectionCredential(
     changes?: Partial<Pick<ConnectionAccount, 'policy' | 'identity'>>;
     surface: ConnectionReadySurface;
     retired: () => Promise<boolean | undefined>;
-    /** Asked before each write: false once the place the key was typed stopped taking it (checked-key-write.ts). */
+    /** Asked last before the writes: false once the place the key was typed stopped taking it (checked-key-write.ts). */
     taken?: (() => Promise<boolean>) | undefined;
   },
 ): Promise<ConnectionAccount> {
   const { secretRefId } = entry.account;
-  const { saveKeyWhereChecked } = await import('./checked-key-write.ts');
+  const { admitKeyWrite, saveKeyWhereChecked, writeAdmittedKey } = await import('./checked-key-write.ts');
   if (entry.account.lifecycle === 'ready') {
-    if (options.taken && !await options.taken()) throw new KeyNoLongerTakenError();
+    await admitKeyWrite(entry.account, credential, options.retired, options.taken);
     const ready = await markConnectionAccountReady(stores, entry, options.changes ?? {}, options.surface);
-    await saveKeyWhereChecked(stores, entry.account, credential, options.retired, options.taken);
+    try {
+      await writeAdmittedKey(stores, entry.account, credential, options.retired);
+    } catch (error) {
+      await stores.config.putConnectionAccount(entry.account, ready.revision).catch(() => undefined);
+      throw error;
+    }
     return ready;
   }
   await saveKeyWhereChecked(stores, entry.account, credential, options.retired, options.taken);
