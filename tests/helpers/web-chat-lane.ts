@@ -107,6 +107,8 @@ export interface Lane {
    * about to run it.
    */
   queue: { until?: Promise<void>; taken?: () => Promise<void> };
+  /** `before` runs once a modal's submit holds its modal and before its handler hears it, which waits for it. */
+  submitting: { before?: () => Promise<void> };
   /** The Slack requests sent since `mark`, by method. */
   sentToSlack(since?: number): string[];
   wire(since?: number): WireEntry[];
@@ -175,6 +177,7 @@ export async function withLane(run: (lane: Lane) => Promise<void>): Promise<void
   const models: Model[] = [];
   const ran: string[] = [];
   const queue: Lane['queue'] = {};
+  const submitting: Lane['submitting'] = {};
   /** The submissions asked to stop, and the one each instance is running. */
   const aborted = new Set<string>();
   const running = new Map<string, string>();
@@ -248,7 +251,15 @@ export async function withLane(run: (lane: Lane) => Promise<void>): Promise<void
       },
     };
     const admin = new Hono();
-    admin.route('/', createAdminRoutes({ authService }));
+    admin.route('/', createAdminRoutes({
+      authService,
+      webChat: {
+        submit: async (submission, channelId) => {
+          await submitting.before?.();
+          return (await import('../../src/channels/slack.ts')).submitWebConversationModal(submission, channelId);
+        },
+      },
+    }));
 
     const modelTurn = (plan: RuntimePlanV2, signal: SlackManagementSignal, said: string): ModelTurn => {
       let receipts: SlackArtifactReceipts = { schemaVersion: 1, receipts: [] };
@@ -363,7 +374,7 @@ export async function withLane(run: (lane: Lane) => Promise<void>): Promise<void
       return { status: response.status, body: await response.json().catch(() => ({})) as Json };
     };
     await run({
-      stores, db, slack, owner, member, models, ran, queue, request,
+      stores, db, slack, owner, member, models, ran, queue, submitting, request,
       async file(as, token, init = {}) {
         const response = await admin.request(`${ORIGIN}/admin/api/agents/${init.agent ?? AGENT}/chat/files/${token}`, {
           method: init.method ?? 'GET', headers: { 'x-as': as, 'sec-fetch-site': 'same-origin' },
@@ -433,3 +444,32 @@ export const texts = (read: Json): string[] =>
 
 export const buttons = (message: Json): Json[] =>
   (message.blocks as Json[] ?? []).flatMap((block) => block.elements ?? []).filter((element: Json) => element.type === 'button');
+
+/** The inputs of a drawn modal, in order. */
+export const fields = (modal: Json): Json[] => (modal.blocks as Json[]).filter((block) => block.type === 'input');
+export const read = async (lane: Lane, conversation: string): Promise<Json> =>
+  (await lane.request('owner', '', { query: `conversation=${conversation}` })).body;
+export const press = (lane: Lane, key: string, body: Json) => lane.request('owner', '/press', { key, body });
+
+/**
+ * Every row of every table of the installation's database, as text: the
+ * conversation, the cards, turn jobs and run text, the setup and its
+ * receipt, the audit rows, and the settings a connection's key is kept in.
+ */
+export function everyRow(lane: Lane): string {
+  return lane.db.all("SELECT name FROM sqlite_master WHERE type = 'table'")
+    .map(({ name }) => `${String(name)}: ${JSON.stringify(lane.db.all(`SELECT * FROM "${String(name)}"`))}`)
+    .join('\n');
+}
+
+export async function capturingLogs<T>(run: () => Promise<T>): Promise<{ result: T; logs: string }> {
+  const lines: unknown[][] = [];
+  const methods = ['log', 'info', 'warn', 'error', 'debug'] as const;
+  const previous = methods.map((method) => console[method]);
+  for (const method of methods) console[method] = (...args: unknown[]) => { lines.push(args); };
+  try {
+    return { result: await run(), logs: JSON.stringify(lines) };
+  } finally {
+    methods.forEach((method, index) => { console[method] = previous[index]!; });
+  }
+}

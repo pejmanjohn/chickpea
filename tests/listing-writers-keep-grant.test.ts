@@ -117,7 +117,7 @@ test('a conversation\'s own listing keeps a granted tool past the 64th', async (
   const { f, account, stored } = await fixture(t, 'record', {});
   const record = await recordMcpListing({
     config: f.config, account, url: URL_, transport: 'streamable-http', authMode: 'none',
-    tools: NAMES.map((name) => ({ name, inputSchema: { type: 'object' } })), now: Date.now(),
+    tools: NAMES.map((name) => ({ name, inputSchema: { type: 'object' } })), sent: { headers: {} }, now: Date.now(),
   });
   assert.equal(record, 'recorded');
   const after = (await stored()).policy;

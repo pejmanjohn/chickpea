@@ -5,7 +5,7 @@
  */
 import { saveConnectionAccountSecret, tombstoneConnectionAccountSecret } from '../config/connector-secrets.ts';
 import { ConnectionAccountRevisionConflictError } from '../config/errors.ts';
-import { ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
+import { ConnectionKeyShapeUnsupportedError, KeyNoLongerTakenError } from '../connections/errors.ts';
 import { keySlotValues } from '../connections/key-parts.ts';
 import { sendableByThisBuild, type TypedKey } from '../connections/key-sending.ts';
 import type { AgentConnectionBinding, ConnectionAccount } from '../config/types.ts';
@@ -29,19 +29,22 @@ export class ConnectionDestinationChangedError extends ConnectionAccountRevision
  * after the write here, so a late key never stays where it wasn't checked.
  * The key goes in the slot family the account's policy names, a part in each
  * of its slots; a key for a shape this build doesn't send, or one that doesn't
- * fill its slots, is never written.
+ * fill its slots, is never written. `taken`, when the key was typed somewhere
+ * that can stop taking it, is asked last: the write is the next thing done.
  */
 export async function saveKeyWhereChecked(
   stores: Pick<ConnectionCredentialStores, 'settings' | 'platformEnv'>,
   account: Pick<ConnectionAccount, 'id' | 'revision' | 'secretRefId' | 'policy'>,
   credential: TypedKey,
   retired: () => Promise<boolean | undefined>,
+  taken?: () => Promise<boolean>,
 ): Promise<void> {
   if (account.policy.kind !== 'managed' &&
       (!sendableByThisBuild(account.policy) || !keySlotValues(account.policy, credential))) {
     throw new ConnectionKeyShapeUnsupportedError();
   }
   if (await retired() !== false) throw new ConnectionDestinationChangedError(account);
+  if (taken && !await taken()) throw new KeyNoLongerTakenError();
   await saveConnectionAccountSecret(account, credential, stores.platformEnv, stores.settings);
   if (await retired() === true) {
     await tombstoneConnectionAccountSecret(account.secretRefId, stores.platformEnv, stores.settings);

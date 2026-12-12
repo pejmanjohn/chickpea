@@ -134,7 +134,7 @@ async function page(binding: WebConversationBinding, args: Args, threadTs?: stri
   };
 }
 
-async function modal(binding: WebConversationBinding, view: unknown, request: Args & { op: 'open_modal' | 'update_modal' }): Promise<Args> {
+async function modal(binding: WebConversationBinding, view: unknown, request: Args & { op: 'open_modal' | 'push_modal' | 'update_modal' }): Promise<Args> {
   const { modal: opened } = await stored(binding, { ...request, view });
   return { ok: true, view: { ...(view as object), id: opened!.id, hash: opened!.hash } };
 }
@@ -248,6 +248,10 @@ const ANSWERED = new Map<string, Answer>(Object.entries({
   'views.open': {
     names: issuer('trigger_id'),
     answer: (binding, args) => modal(binding, args.view, { op: 'open_modal', triggerId: String(args.trigger_id) }),
+  },
+  'views.push': {
+    names: issuer('trigger_id'),
+    answer: (binding, args) => modal(binding, args.view, { op: 'push_modal', triggerId: String(args.trigger_id) }),
   },
   'views.update': {
     names: issuer('view_id'),

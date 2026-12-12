@@ -1,5 +1,6 @@
 import { basicFieldsProblem, type BasicFields, type KeyField } from '../../connections/key-sending.ts';
 import type { SavedKeyCheck } from '../../management/setup-wake.ts';
+import { isWebConversationId, replyPlace } from '../web-conversation-id.ts';
 import type { SlackUiState } from './interaction-payload.ts';
 import {
   KEY_FORM_CALLBACK_ID,
@@ -377,7 +378,7 @@ export function keyRefusalNotice(card: UiSurfaceRecord & { spec: KeyCardSpec }, 
     case 'done':
       return 'This key was already added.';
     case 'unavailable':
-      return 'This button isn\'t available right now. Reply in the thread instead.';
+      return `This button isn't available right now. Reply in the ${replyPlace(card.channelId)} instead.`;
   }
 }
 
@@ -453,7 +454,8 @@ export function keyModalView(input: {
   const name = agent(card.spec);
   const mcp = row.kind === 'mcp_credentials';
   const sentTo = target.destinations.map((destination) => `\`${escapeMrkdwn(clampDisplay(destination, 200))}\``);
-  const unseen = `Only you can see this while you type. It won't be posted in Slack, and ${clampDisplay(card.spec.agentName, 80)} uses it without ever seeing it.`;
+  const kept = isWebConversationId(card.channelId) ? 'It isn\'t kept in this chat' : 'It won\'t be posted in Slack';
+  const unseen = `Only you can see this while you type. ${kept}, and ${clampDisplay(card.spec.agentName, 80)} uses it without ever seeing it.`;
   const inputs = target.basic ? basicInputs(card.id, target.basic, unseen)
     : target.parts ? keyPartInputs(card.id, target.parts, unseen) : [{
     type: 'input',
@@ -571,8 +573,12 @@ export function readKeySubmission(input: {
   card: UiSurfaceRecord | undefined;
   facts: KeySetupFacts;
   now: number;
+  /** The form was submitted in a web conversation, for a reading with no card to say so. */
+  web?: boolean;
 }): KeySubmissionReading {
   const metadata = parseKeyFormMetadata(input.submission.privateMetadata);
+  const web = input.web ?? isWebConversationId(input.card?.channelId);
+  const tooLong = web ? 'too long to add here' : 'too long for Slack';
   const fail = (
     refusal: KeyRowRefusal | 'invalid',
     message: string,
@@ -589,7 +595,7 @@ export function readKeySubmission(input: {
   });
   const card = input.card;
   if (!metadata || !isKeyCard(card) || card.id !== metadata.cardId) {
-    return fail('unavailable', 'This is no longer available. Reply in the thread instead.');
+    return fail('unavailable', `This is no longer available. Reply in the ${web ? 'chat' : 'thread'} instead.`);
   }
   const available = keyRowAvailability({
     card,
@@ -631,7 +637,7 @@ export function readKeySubmission(input: {
       const value = typeof typed === 'string' ? typed.trim() : '';
       if (!value) return fail('invalid', `Paste the ${clampDisplay(part, 120)}.`, row, field);
       if (/[\u0000-\u001f\u007f]/.test(value)) return fail('invalid', 'Paste the value on one line.', row, field);
-      if (value.length > MAX_KEY_LENGTH) return fail('invalid', `This is too long for Slack. Ask ${name} for a setup link instead.`, row, field);
+      if (value.length > MAX_KEY_LENGTH) return fail('invalid', `This is ${tooLong}. Ask ${name} for a setup link instead.`, row, field);
       values.push(value);
     }
     return { ok: true, key: { values, layout: metadata.layout }, row, target };
@@ -647,9 +653,9 @@ export function readKeySubmission(input: {
     };
     const problem = basicFieldsProblem(basic);
     if (problem) return fail('invalid', problem.message, row, problem.field === 'password' ? keyPasswordBlockId : keyFieldBlockId);
-    const tooLong = basic.username.length > MAX_KEY_LENGTH ? keyFieldBlockId
+    const long = basic.username.length > MAX_KEY_LENGTH ? keyFieldBlockId
       : basic.password.length > MAX_KEY_LENGTH ? keyPasswordBlockId : undefined;
-    if (tooLong) return fail('invalid', `This is too long for Slack. Ask ${name} for a setup link instead.`, row, tooLong);
+    if (long) return fail('invalid', `This is ${tooLong}. Ask ${name} for a setup link instead.`, row, long);
     return { ok: true, key: basic, row, target };
   }
   const value = input.submission.state[keyFieldBlockId(metadata.cardId)]?.[KEY_FIELD_ACTION_ID]?.value;
@@ -657,7 +663,7 @@ export function readKeySubmission(input: {
   if (!key) return fail('invalid', 'Paste the key.', row);
   if (/\s/.test(key)) return fail('invalid', 'Paste only the key. It can\'t contain spaces or line breaks.', row);
   if (key.length > MAX_KEY_LENGTH) {
-    return fail('invalid', `This key is too long for Slack. Ask ${name} for a setup link instead.`, row);
+    return fail('invalid', `This key is ${tooLong}. Ask ${name} for a setup link instead.`, row);
   }
   return { ok: true, key, row, target };
 }

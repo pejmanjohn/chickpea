@@ -1135,7 +1135,7 @@ interface AdminRoutesOptions {
   /** Agent-facing Slack capability seam. Production resolves the direct app token. */
   slackTransport?: SlackTransport | ((workspaceId: string) => Promise<SlackTransport>) | undefined;
   /** Web chat seams for route tests: the store, the secret and level of the installation, and the Slack-side admissions. */
-  webChat?: Partial<Pick<WebChatRouteHost, 'webChat' | 'secret' | 'level' | 'admit' | 'press'>> | undefined;
+  webChat?: Partial<Pick<WebChatRouteHost, 'webChat' | 'secret' | 'level' | 'admit' | 'press' | 'submit' | 'closed'>> | undefined;
 }
 
 const MAX_SLACK_INSTALLATION_ADMIN_BODY_BYTES = 64 * 1_024;

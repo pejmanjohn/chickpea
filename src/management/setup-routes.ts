@@ -199,6 +199,7 @@ import {
   type TypedKey,
 } from '../connections/key-sending.ts';
 import { keyPartsLayout } from '../connections/key-parts.ts';
+import { KeyNoLongerTakenError } from '../connections/errors.ts';
 import { projectEffectiveMcpConnections } from '../connections/runtime.ts';
 import {
   ConnectionAccountService,
@@ -216,6 +217,7 @@ import {
   sameOriginAgentAvatarUrl,
 } from '../slack/agent-presence/avatar-assets.ts';
 import { resolveSlackInstallationExecutionContext } from '../slack/installation-execution.ts';
+import { isWebConversationId } from '../slack/web-conversation-id.ts';
 import { slackPresentationStatePort } from '../slack/presentation-state-port.ts';
 import {
   connectionSetupBindingHolds,
@@ -1502,6 +1504,13 @@ export interface SetupDependencies {
   platformEnv?: PlatformEnv;
   productTelemetry?: ProductTelemetryCapture;
   tokenFetch?: typeof fetch;
+  /**
+   * For a key typed somewhere that can stop taking it. `taken` is asked
+   * before each request that carries the key and before each write of it,
+   * and answers false from its first refusal on; `lost` says whether it has
+   * refused, without asking.
+   */
+  keyFence?: { taken: () => Promise<boolean>; lost: () => boolean };
 }
 
 function setupDependencies(c: Context, options: ManagementSetupRoutesOptions): SetupDependencies {
@@ -2814,12 +2823,13 @@ export async function completeFormAction(
       connection: policy,
       credential,
       ...(path === undefined ? {} : { path }),
-      authorize: async () => (await currentSetupConnection(setup, dependencies)
-        .catch(() => undefined))?.account.revision === entry.account.revision,
+      authorize: async () => (await dependencies.keyFence?.taken() ?? true) &&
+        (await currentSetupConnection(setup, dependencies).catch(() => undefined))?.account.revision === entry.account.revision,
     };
-    const check = kept
-      ? await checkReplacementKey(target, options.connectionCheck)
-      : await checkConnection(target, options.connectionCheck);
+    const typed = { ...options.connectionCheck, typedKey: true };
+    const check = kept ? await checkReplacementKey(target, typed) : await checkConnection(target, typed);
+    // A check the fence stopped says nothing of the key or the service.
+    if (dependencies.keyFence?.lost()) throw new KeyNoLongerTakenError();
     const host = policy.allowedHosts[0]!;
     if (kept && check.kind !== 'ok') {
       throw check.kind === 'key_rejected'
@@ -2865,6 +2875,7 @@ export async function completeFormAction(
     if (!server) throw new Error('target_changed');
     const keyRequest = mcpKeyRequest(policy.authMode, await resolveConnectionAccountMcpSecrets(server, async () => credential));
     const authorizeRequest = async () => {
+      if (dependencies.keyFence && !await dependencies.keyFence.taken()) throw new KeyNoLongerTakenError();
       if ((await currentSetupConnection(setup, dependencies)).account.revision !== account.revision) {
         throw new Error('target_changed');
       }
@@ -2879,6 +2890,7 @@ export async function completeFormAction(
     };
     const check = await checkMcpListing(discoveryInput, {
       ...options.connectionCheck,
+      typedKey: true,
       ...(options.discoverMcp ? { discoverMcp: options.discoverMcp } : {}),
     });
     await authorizeRequest();
@@ -2889,10 +2901,11 @@ export async function completeFormAction(
       throw check.kind === 'key_rejected' ? new SetupKeyRejectedError(host, check.reason, kept) : new SetupCheckFailedError(check.reason, kept);
     }
     if (check.kind !== 'ok') return holdSetupKey(setup, dependencies, entry, credential, check.reason, {}, host);
-    const identity = await (options.identifyMcp ?? discoverMcpConnectionIdentity)({
+    const { identityWithoutCredential } = await import('../connections/reflected-credential.ts');
+    const identity = await identityWithoutCredential(await (options.identifyMcp ?? discoverMcpConnectionIdentity)({
       ...discoveryInput,
       ...(policy.presetId ? { presetId: policy.presetId } : {}),
-    }).catch(() => undefined);
+    }).catch(() => undefined), discoveryInput);
     await saveSetupKey(setup, dependencies, entry, credential, {
       ok: true,
       changes: {
@@ -3068,6 +3081,7 @@ async function setupWakeFor(
       completion,
       connectorTools: setup.action !== 'api_credential' && setup.action !== 'api_oauth',
       toolsNotFound: await setupToolsNotFound(setup, dependencies),
+      ...(isWebConversationId(setup.origin.channelId) ? { web: true } : {}),
     }),
   };
 }
@@ -3306,6 +3320,7 @@ async function saveSetupKey(
     return await saveTypedKey(dependencies, entry, credential, check, {
       surface: setup.origin.kind,
       retired: () => setupCredentialWasRetired(setup, dependencies),
+      taken: dependencies.keyFence?.taken,
       now: Date.now(),
     });
   } catch (error) {

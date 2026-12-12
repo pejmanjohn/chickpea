@@ -65,7 +65,7 @@ const REQUESTS = {
   list_message_surfaces: (card) => ({ kind: 'list_message_surfaces', workspaceId: card.workspaceId, channelId: card.channelId, messageTs: MESSAGE }),
   list_thread_surfaces: (card, channelId) => ({ kind: 'list_thread_surfaces', scope: scopeOf(card, channelId) }),
   open_surface: (card, channelId) => ({ kind: 'open_surface', id: card.id, channelId }),
-  replace_surface_spec: (card) => ({ kind: 'replace_surface_spec', id: card.id, expected: card.spec, spec: otherSpec }),
+  replace_surface_spec: (card, channelId) => ({ kind: 'replace_surface_spec', id: card.id, expected: card.spec, spec: otherSpec, channelId }),
   find_card_set: (card, channelId) => ({ kind: 'find_card_set', scope: scopeOf(card, channelId), ref: card.id.slice(0, 8) }),
   set_card_outcome: (card, channelId) => ({ kind: 'set_card_outcome', id: card.id, scope: scopeOf(card, channelId), card: 0, outcome: { status: 'done' } as never }),
 } satisfies { [Kind in UiSurfaceRpcRequest['kind']]: (card: UiSurfaceRecord, channelId: string) => Extract<UiSurfaceRpcRequest, { kind: Kind }> };
@@ -86,7 +86,7 @@ const METHODS: Record<string, StoreCall> = {
   supersede: (store, card, channelId) => store.supersede(scopeOf(card, channelId), { exceptTurnJobId: 'another', kinds: ['form'] }),
   resolve: (store, card, channelId) => store.resolve(card.id, answer, channelId),
   settle: (store, card) => store.settle(card.id, answer),
-  replaceSpec: (store, card) => store.replaceSpec(card.id, card.spec, otherSpec, false),
+  replaceSpec: (store, card, channelId) => store.replaceSpec(card.id, card.spec, otherSpec, false, channelId),
   ...Object.fromEntries(Object.entries(REQUESTS).map(([kind, request]): [string, StoreCall] => [
     `execute ${kind}`, (store, card, channelId) => store.execute(request(card, channelId)),
   ])),
@@ -98,9 +98,10 @@ const PRIVATE = ['read', 'readIn', 'writes', 'isAnswerCopy', 'claimCard', 'write
 const NO_ANSWER_FOR_A_FORM = ['setCardOutcome', 'execute set_card_outcome'];
 /** The calls that take the conversation their caller acts in: a scope, or a channel beside an id or a turn. */
 const NAMES_ITS_CONVERSATION = [
-  'findCardSet', 'listOpen', 'listForTurn', 'listForThread', 'bindMessage', 'open', 'close', 'supersede', 'resolve',
+  'findCardSet', 'listOpen', 'listForTurn', 'listForThread', 'bindMessage', 'open', 'close', 'supersede', 'resolve', 'replaceSpec',
   'execute find_card_set', 'execute list_open_surfaces', 'execute list_turn_surfaces', 'execute list_thread_surfaces',
   'execute bind_surface_message', 'execute open_surface', 'execute close_surface', 'execute supersede_surfaces', 'execute resolve_surface',
+  'execute replace_surface_spec',
 ];
 
 // Defect caught: a Slack handler finding a card in a web conversation through the store and acting on it in Slack;
@@ -165,7 +166,7 @@ test('a write by id from outside a web card\'s conversation changes nothing', ()
     namespace: 'host', status: 'pending_delivery',
     spec: { kind: 'agent_choice', requesterUserId: 'U1', options: [{ agentId: 'agent_a', name: 'A' }], origin },
   });
-  const writes = ['bind_surface_message', 'open_surface', 'close_surface', 'resolve_surface'] as const;
+  const writes = ['bind_surface_message', 'open_surface', 'close_surface', 'resolve_surface', 'replace_surface_spec'] as const;
   const outside: Record<string, string | undefined> = {
     'no channel': undefined, 'a Slack channel': 'D1', 'another web conversation': OTHER_WEB_CHANNEL,
   };

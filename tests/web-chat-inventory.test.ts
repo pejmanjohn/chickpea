@@ -24,7 +24,7 @@ const NOT_SLACK_MESSAGES: Record<string, string> = {
   'slack/agent-apps/service.ts': 'Agent app lifecycle events',
 };
 
-const MODAL = 'a modal\'s view. Web chat draws modals in delivery step 5';
+const MODAL = 'a modal\'s view, which the projection reads as a modal (displayModal), not as a message';
 const SIGNAL = 'a signal to the model';
 const MODEL_INPUT = 'a part of the model\'s input';
 const ICON = 'an uploaded icon\'s media type';

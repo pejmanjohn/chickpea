@@ -9,6 +9,7 @@ import { mapMcpListing, type ListedMcpTool } from '../config/mcp-test.ts';
 import { sameMcpServerUrl } from '../config/mcp-url.ts';
 import type { ConfigStore } from '../config/store.ts';
 import type { ConnectionAccount, ConnectionAccountMcpPolicy, McpConnectionToolInfo } from '../config/types.ts';
+import { credentialScreen, toolWithoutCredential, type SentCredential } from '../connections/reflected-credential.ts';
 import { recordConnectionAccountListing } from '../connections/store.ts';
 import { isRecord } from '../security/content-validation.ts';
 import { withListing } from './mcp-listing.ts';
@@ -30,6 +31,8 @@ export interface ObservedMcpListing {
   authMode: ConnectionAccountMcpPolicy['authMode'];
   /** Every tool the server listed, across all its pages, as the server sent them. */
   tools: readonly Record<string, unknown>[];
+  /** What the listing's requests carried the connection's credential in. */
+  sent: SentCredential;
   now: number;
 }
 
@@ -49,6 +52,9 @@ export type McpListingRecord = 'recorded' | 'unchanged' | 'skipped';
  * old, and any listing once the record is a day old, so a title or
  * description change waits for the daily refresh.
  *
+ * Nothing of the credential the listing was asked with is stored or logged:
+ * each tool is read against it as the server sent it (reflected-credential.ts).
+ *
  * A granted tool keeps its stored read hint when the server now calls it
  * read-only: practice runs call tools marked as reads, and only a person's
  * listing may make a granted tool one.
@@ -62,7 +68,9 @@ export async function recordMcpListing(observed: ObservedMcpListing): Promise<Mc
       policy.authMode !== observed.authMode) {
     return 'skipped';
   }
-  const mapped = mapMcpListing(observed.tools.flatMap(listedMcpTool), {
+  const screen = await credentialScreen({ ...observed.sent, url: observed.url });
+  const listed = observed.tools.flatMap(listedMcpTool).flatMap((tool) => toolWithoutCredential(tool, screen) ?? []);
+  const mapped = mapMcpListing(listed, {
     url: observed.url, grantedTools: policy.allowedTools,
   });
   if (mapped.tools.length === 0) return 'skipped';

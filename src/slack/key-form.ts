@@ -20,8 +20,10 @@ import { setupWakeAgent, type SavedKeyCheck } from '../management/setup-wake.ts'
 import type { ManagementSetupRecord } from '../management/types.ts';
 import type { SlackStateStore } from './claim-store.ts';
 import { conversationThreadTs, slackConversationKind } from './thread-key.ts';
+import { isWebConversationId } from './web-conversation-id.ts';
 import type { NormalizedSlackTurn } from './types.ts';
 import type { GatewayDeploymentClient } from './gateway/client.ts';
+import type { SlackInstallationExecutionContext } from './installation-execution.ts';
 import type { GatewayInboundDelivery, GatewayInteractionReceipt } from './gateway/protocol.ts';
 import { wakeNodeTurnRelay } from './node-turn-relay.ts';
 import { slackInteractionAckOf } from './interaction-ack.ts';
@@ -73,6 +75,8 @@ export interface KeyFormContext {
   wake?: (request: SetupWakeRequest) => Promise<unknown>;
   deliverSetupReceipt?: () => void;
   checkOptions?: ConnectionCheckOptions;
+  /** On a form submitted in a web conversation: whether its person may still act there, by the whole chat rule. */
+  authorizeWebTurn?: SlackInstallationExecutionContext['authorizeWebTurn'];
 }
 
 interface KeyFormDelivery {
@@ -81,6 +85,7 @@ interface KeyFormDelivery {
   client: Pick<WebClient, 'chat'>;
   gateway?: GatewayDeploymentClient;
   execution?: Pick<SlackEventExecution, 'enqueueTurn'>;
+  authorizeWebTurn?: SlackInstallationExecutionContext['authorizeWebTurn'];
 }
 
 export function keyFormContextOf(delivery: KeyFormDelivery): KeyFormContext {
@@ -100,6 +105,7 @@ export function keyFormContextOf(delivery: KeyFormDelivery): KeyFormContext {
       ...(delivery.execution?.enqueueTurn ? { enqueueTurn: delivery.execution.enqueueTurn } : {}),
     }),
     ...(isCloudflareTarget() ? {} : { deliverSetupReceipt: () => void wakeNodeTurnRelay(platformEnv) }),
+    ...(delivery.authorizeWebTurn ? { authorizeWebTurn: delivery.authorizeWebTurn } : {}),
   };
 }
 
@@ -274,6 +280,8 @@ export async function readKeyFormSubmission(
   submission: SlackUiViewSubmission,
   stores: Pick<AppStores, 'slackState' | 'management' | 'config'>,
   now = Date.now(),
+  /** The form was submitted in a web conversation, which a reading that finds no card still words its refusal for. */
+  web?: true,
 ): Promise<KeySubmissionReading> {
   const state = surfaceState(stores);
   const metadata = parseKeyFormMetadata(submission.privateMetadata);
@@ -283,7 +291,7 @@ export async function readKeyFormSubmission(
         readKeyFacts(stores, metadata.setupOperationId, now),
       ])
     : [undefined, { facts: {} }];
-  return readKeySubmission({ submission, card, facts: live.facts, now });
+  return readKeySubmission({ submission, card, facts: live.facts, now, ...(web ? { web } : {}) });
 }
 
 export function keyFormReceiptNow(
@@ -432,6 +440,11 @@ export async function saveKeyFromForm(context: KeyFormContext, submission: Slack
       stores: context.stores,
       ...(context.platformEnv ? { platformEnv: context.platformEnv } : {}),
       ...(context.checkOptions ? { options: { connectionCheck: context.checkOptions } } : {}),
+      ...(isWebConversationId(found.channelId) ? {
+        stillTaken: async () => await context.authorizeWebTurn?.({
+          workspaceId: found.workspaceId, channelId: found.channelId, userId: submission.userId,
+        }) === 'allowed',
+      } : {}),
     });
   } catch {
     outcome = { kind: 'not_saved' };
@@ -471,6 +484,7 @@ async function wakeOnUnsavedKey(
   if (!context.wake || !setup || !agent || setup.origin.kind !== 'slack') return;
   const person = await context.stores.identity.getUser(setup.actorUserId).catch(() => undefined);
   const host = keyHost(row);
+  const web = isWebConversationId(setup.origin.channelId);
   await context.wake({
     setupOperationId: `${setup.setupOperationId}.${finding.kind}`,
     workspaceId: setup.origin.workspaceId,
@@ -482,9 +496,9 @@ async function wakeOnUnsavedKey(
       ...(setup.origin.conversationKind ? { conversationKind: setup.origin.conversationKind } : {}),
       note: finding.kind === 'pending'
         ? (await import('../management/pending-key-note.ts')).pendingKeyWakeNote({
-          person: person?.displayName ?? 'The person', connector: row.label, host, reason: finding.reason, door: 'form',
+          person: person?.displayName ?? 'The person', connector: row.label, host, reason: finding.reason, door: 'form', web,
         })
-        : setupKeyUnsavedNote({ person: person?.displayName ?? 'The person', connector: row.label, host, finding }),
+        : setupKeyUnsavedNote({ person: person?.displayName ?? 'The person', connector: row.label, host, finding, web }),
     },
     notice: keyUnsavedNotice(row, finding.kind, 'kept' in finding && finding.kept, finding.reason.summary),
   }).catch(() => {
@@ -586,9 +600,9 @@ async function postKeyCard(input: Omit<KeyCardDelivery, 'state' | 'management'> 
 }
 
 /** The Agent's wake note: what Chickpea's check found, the reason's next step, and what this form allows. */
-function setupKeyUnsavedNote(input: { person: string; connector: string; host: string; finding: UnsavedFinding }): string {
+function setupKeyUnsavedNote(input: { person: string; connector: string; host: string; finding: UnsavedFinding; web: boolean }): string {
   const { person, connector, host, finding: { reason, kept } } = input;
-  const gave = `Chickpea note, not typed by ${person}: ${person} gave a key for ${connector} with Chickpea's Add key form in Slack`;
+  const gave = `Chickpea note, not typed by ${person}: ${person} gave a key for ${connector} with Chickpea's Add key form${input.web ? '' : ' in Slack'}`;
   const got = reason.evidence.status === undefined ? '' : ` and got HTTP ${reason.evidence.status}`;
   const nextStep = `Next step: ${reason.nextStep}`;
   const unsaved = kept ? 'nothing was saved: the connection keeps its current key' : 'nothing was saved';

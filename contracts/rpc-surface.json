@@ -25766,6 +25766,16 @@
         {
           "object": {
             "channelId?": "string",
+            "expected": "#UiSurfaceSpec",
+            "id": "string",
+            "kind": "\"replace_surface_spec\"",
+            "settled?": "true",
+            "spec": "#UiSurfaceSpec"
+          }
+        },
+        {
+          "object": {
+            "channelId?": "string",
             "id": "string",
             "kind": "\"bind_surface_message\"",
             "message?": "#SlackUiMessage",
@@ -25828,15 +25838,6 @@
               }
             },
             "scope": "#UiSurfaceScope"
-          }
-        },
-        {
-          "object": {
-            "expected": "#UiSurfaceSpec",
-            "id": "string",
-            "kind": "\"replace_surface_spec\"",
-            "settled?": "true",
-            "spec": "#UiSurfaceSpec"
           }
         },
         {
@@ -27263,6 +27264,12 @@
     },
     "WebChatModal": {
       "object": {
+        "claim?": {
+          "object": {
+            "id": "string",
+            "until": "number"
+          }
+        },
         "hash": "string",
         "id": "string",
         "view": "unknown"
@@ -27506,6 +27513,46 @@
         {
           "object": {
             "channelId": "string",
+            "claim": "string",
+            "op": "\"release_modal\"",
+            "viewId": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "claim?": "string",
+            "hash?": "string",
+            "op": "\"close_modal\"",
+            "viewId": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "claim?": "string",
+            "hash?": "string",
+            "op": "\"update_modal\"",
+            "view": "unknown",
+            "viewId": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "claim?": "string",
+            "op": "\"push_modal\"",
+            "triggerId": "string",
+            "view": "unknown",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
             "cursor?": "string",
             "inclusive?": "boolean",
             "latest?": "string",
@@ -27519,10 +27566,16 @@
         {
           "object": {
             "channelId": "string",
-            "hash?": "string",
-            "op": "\"update_modal\"",
-            "view": "unknown",
+            "hash": "string",
+            "op": "\"claim_modal\"",
             "viewId": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "op": "\"issue_trigger\"",
             "workspaceId": "string"
           }
         },
@@ -27565,7 +27618,8 @@
             },
             "modal?": "#WebChatModal",
             "nextCursor?": "string",
-            "ok": "true"
+            "ok": "true",
+            "triggerId?": "string"
           }
         },
         {

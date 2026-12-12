@@ -17,6 +17,7 @@ import {
   type McpHttpAnswer,
 } from './mcp-errors.ts';
 import type { KeyQueryParam } from '../connections/key-sending.ts';
+import type { CredentialScreen } from '../connections/reflected-credential.ts';
 import { secretForms } from '../connections/response.ts';
 import { MAX_MCP_TOOL_MATCHES, MAX_MCP_TOOLS } from './mcp-limits.ts';
 import { mcpClientSdk } from './mcp-sdk.ts';
@@ -159,9 +160,10 @@ export async function discoverMcpTools(
   // Discovery needs the protocol metadata that Flue's executable tool adapter
   // intentionally omits. Keep invocation on Flue, but discover with the SDK.
   if (!connect) return discoverProtocolTools(input, createGuardedFetch);
+  const reflected = await import('../connections/reflected-credential.ts');
   const connection = await connectMcp(input, connect);
   try {
-    return mapTools(input, connection.tools, isMetaAdsMcpConnection({ url: input.url }));
+    return mapTools(input, connection.tools, isMetaAdsMcpConnection({ url: input.url }), await reflected.credentialScreen(input), reflected.toolWithoutCredential);
   } finally {
     await connection.close().catch(() => undefined);
   }
@@ -217,6 +219,9 @@ async function discoverProtocolTools(
       (error) => controller.abort(error),
     );
     stage = 'list';
+    // Each tool is read against the credential as the server sent it, before anything is counted, matched or shortened.
+    const { credentialScreen, toolWithoutCredential } = await import('../connections/reflected-credential.ts');
+    const screen = await credentialScreen({ ...input, url: validated.url });
     const listed: ListedMcpTool[] = [];
     const cursors = new Set<string>();
     const metaAds = isMetaAdsMcpConnection({ url: validated.url });
@@ -251,7 +256,9 @@ async function discoverProtocolTools(
           throw new Error('Meta Ads MCP discovery exceeded the raw tool limit.');
         }
         if (!metaAds) omitted += page.tools.filter(({ name }) => name.length > NAME_MAX).length;
-        for (const tool of page.tools) {
+        for (const raw of page.tools) {
+          const tool = toolWithoutCredential(raw, screen);
+          if (!tool) continue;
           // Meta's duplicate check reads every reviewed name; a generic server keeps only the tools it can store.
           if (metaAds) listed.push(tool);
           if (!usableListedTool(tool, metaAds)) continue;
@@ -481,12 +488,21 @@ function refuseDuplicateReviewedTools(names: readonly string[]): void {
 }
 
 /** A connector's adapted tools, which it read to the end: a search matches names only, since Flue keeps no title. */
-function mapTools(input: McpConnectInput, tools: ToolDefinition[], metaAds = false): McpDiscoveryResult {
+function mapTools(
+  input: McpConnectInput,
+  tools: ToolDefinition[],
+  metaAds: boolean,
+  screen: CredentialScreen | undefined,
+  toolWithoutCredential: typeof import('../connections/reflected-credential.ts').toolWithoutCredential,
+): McpDiscoveryResult {
   const { id } = input;
   if (metaAds && tools.length > MAX_META_DISCOVERY_RAW_TOOLS) {
     throw new Error('Meta Ads MCP discovery exceeded the raw tool limit.');
   }
-  const named = tools.map((raw) => ({ name: stripPrefix(id, raw.name), raw }));
+  const named = tools.flatMap((raw) => {
+    const tool = toolWithoutCredential({ name: stripPrefix(id, raw.name), description: raw.description }, screen);
+    return tool ? [{ name: tool.name, raw: { ...raw, description: tool.description ?? '' } }] : [];
+  });
   if (metaAds) refuseDuplicateReviewedTools(named.map(({ name }) => name));
   const usable = named.filter(({ name }) => usableListedTool({ name }, metaAds));
   const kept = metaAds ? usable : keptGrantedFirst(usable, [...input.grantedTools ?? [], ...input.findTools ?? []]);
