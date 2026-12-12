@@ -20,7 +20,7 @@ const TAGS: Record<string, string[]> = {
   div: ['role', 'data-sk-drawn'], span: ['aria-hidden'], p: [], br: [], hr: [], h3: [], strong: [], em: [], s: [], code: [], pre: [], blockquote: [],
   ul: [], ol: ['start'], li: [], table: [], thead: [], tbody: [], tr: [], caption: [], th: ['scope', 'colspan'], td: [],
   figure: [], figcaption: [], progress: ['max', 'value'], time: ['datetime'], details: ['open'], summary: [],
-  a: ['href', 'target', 'rel', 'download'], img: ['src', 'alt'], label: [],
+  a: ['href', 'target', 'rel', 'download'], img: ['src', 'alt', 'data-sk-preview'], label: [],
   button: ['type', 'disabled', 'aria-label', 'data-sk-control', 'data-sk-same', 'data-sk-confirm-title', 'data-sk-confirm-text',
     'data-sk-confirm-ok', 'data-sk-confirm-cancel', 'data-sk-confirm-style'],
   select: ['multiple', 'aria-label', 'data-sk-control', 'data-sk-same'], option: ['value', 'disabled', 'hidden', 'selected', 'data-sk-choice'],
@@ -31,7 +31,8 @@ const TAGS: Record<string, string[]> = {
 const VALUES: Record<string, RegExp> = {
   class: /^sk-[a-z0-9_-]+( sk-[a-z0-9_-]+)*$/,
   href: /^(https?:\/\/|mailto:|\/admin\/api\/agents\/agent_pipeline\/chat\/files\/[0-9a-f]{16,}$)/,
-  src: /^(https?:\/\/|\/admin\/api\/agents\/agent_pipeline\/chat\/files\/[0-9a-f]{16,}$)/,
+  src: /^https?:\/\//,
+  'data-sk-preview': /^$/,
   target: /^_blank$/,
   rel: /^noopener noreferrer$/,
   type: /^(button|checkbox|text|number|email|url|date|time|datetime-local)$/,
@@ -228,8 +229,14 @@ test('a message\'s files draw as Slack\'s chips, with a preview for an image, an
     [`${FILES}${TOKEN}cd`, 'chart.png', 'chart.png', '3.2 MB'],
     [`${FILES}${TOKEN}ef`, 'empty.txt', 'empty.txt', '512 B'],
   ]);
-  assert.deepEqual([...html.matchAll(/<img src="([^"]+)" alt="([^"]+)">/g)].map(([, src, alt]) => [src, alt]), [[`${FILES}${TOKEN}cd`, 'chart.png']],
-    'only the file marked as an image is previewed');
+  assert.deepEqual(
+    [...html.matchAll(/<a class="sk-file-preview" href="([^"]+)" download="[^"]+"><img data-sk-preview alt="([^"]+)"><\/a>/g)].map(([, href, alt]) => [href, alt]),
+    [[`${FILES}${TOKEN}cd`, 'chart.png']], 'only the file marked as an image is previewed, and its image is drawn with no address to load yet',
+  );
+  const sizes = (bytes: number[]) => [...render.message({ ...message, files: bytes.map((size) => ({ ...message.files[0], size })) }, { ...RENDER_OPTIONS, files: FILES })
+    .matchAll(/<span class="sk-file-size">([^<]+)</g)].map(([, size]) => size);
+  assert.deepEqual(sizes([0, 1, 1023, 1024, 1_048_063, 1_048_064, 1_048_575, 1_048_576, 8 * 1_048_576]),
+    ['0 B', '1 B', '1023 B', '1 KB', '1023 KB', '1 MB', '1 MB', '1 MB', '8 MB'], 'a size never reads as 1024 KB');
   assert.ok(html.indexOf('sk-files') > html.indexOf('Attached.'), 'under the reply\'s text');
 
   assert.doesNotMatch(render.message(message, RENDER_OPTIONS), /sk-file/, 'a page that names no download path draws no file');
@@ -251,7 +258,8 @@ test('the allowlist scan itself refuses what it must', () => {
     '<img src="https://example.com/x.png" onerror="alert(1)">',
     '<a href="javascript:alert(1)">x</a>',
     '<a href="/admin/logout">x</a>',
-    '<img src="/admin/api/agents/agent_pipeline/chat/files/../../../../logout" alt="">',
+    '<img src="/admin/api/agents/agent_pipeline/chat/files/abababababababab" alt="">',
+    '<img data-sk-preview="x" alt="">',
     '<a href=https://example.com>x</a>',
     '<div class="sk-text" style="x">',
     '<div class="admin">',

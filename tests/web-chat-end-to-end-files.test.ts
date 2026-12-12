@@ -161,3 +161,24 @@ test('a file over the limit, and a file in a conversation that is full, are refu
     assert.deepEqual((read.messages.at(-1).files as Json[]).map(({ name }) => name), ['tiny.txt'], 'with the one file that fit');
   });
 });
+
+// Defect caught: a download saved under a name its chip did not show, or one that carries the conversation's id.
+test('a file downloads under the name its chip shows, which is the name as written without the conversation\'s id', async () => {
+  await withLane(async (lane) => {
+    const conversation = await opened(lane);
+    let channelId = '';
+    lane.models.push(async (turn) => {
+      ({ channelId } = turn.plan.conversation);
+      const staged = await turn.stageFile(`notes <@U0GRACE001> ${channelId}.txt`, CSV);
+      assert.equal(staged.attached, true, JSON.stringify(staged));
+      return { text: 'The notes are attached.', data: turn.staged() };
+    });
+    const read = await said(lane, conversation, 'Send me the notes.');
+
+    const [notes] = read.messages.at(-1).files as Json[];
+    assert.match(channelId, /^Dweb_/);
+    assert.equal(notes!.name, 'notes <@U0GRACE001> this chat.txt');
+    const disposition = (await lane.file('owner', notes!.token)).headers.get('content-disposition') ?? '';
+    assert.equal(disposition, `attachment; filename="${notes!.name}"; filename*=UTF-8''${encodeURIComponent(notes!.name)}`);
+  });
+});

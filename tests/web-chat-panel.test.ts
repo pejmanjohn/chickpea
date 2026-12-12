@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { ADMIN_UI_WEB_CHAT_STYLESHEET_PATH } from '../src/admin/ui-assets.ts';
 import { renderAdminPage } from '../src/admin/page.ts';
 import { agentMessage, FakeChatApi } from './helpers/web-chat-api.ts';
+import type { FakeElement } from './helpers/web-chat-dom.ts';
 import { BACKOFF_MS, harness, NOTICE_MS, PIPELINE, settle } from './helpers/web-chat-panel.ts';
 
 const PRIVACY = 'Only you can see this chat in Admin. It isn’t posted to Slack.';
@@ -854,6 +855,11 @@ test('the panel leaves when Admin shows another Agent and waits while Admin show
 test('nothing internal reaches the panel: no handle, message key, client key, Agent id or revision', async () => {
   const chat = harness();
   const key = chat.server.say(agentMessage({ blocks: BUTTONS }));
+  const token = 'c0ffee'.repeat(8);
+  chat.server.say(agentMessage({
+    text: { type: 'plain_text', text: 'Attached.' },
+    files: [{ name: 'report.csv', type: 'text/plain', size: 2048, token }, { name: 'chart.png', type: 'image/png', size: 4096, token: `${token}aa`, image: true }],
+  }));
   await chat.open();
   await chat.type('Add a Monday schedule');
   chat.server.status = 'Checking HubSpot…';
@@ -865,7 +871,16 @@ test('nothing internal reaches the panel: no handle, message key, client key, Ag
   chat.server.refusal = 'network';
   await chat.poll();
 
+  // A file's link is an address in the open Agent's own chat, as the page's own address is. The id shows nowhere else.
+  const links = chat.document.body.querySelectorAll('.sk-file-chip,.sk-file-preview');
+  const addressed = [...links.map((link) => [link, 'href'] as const), ...links.flatMap((link) => link.querySelectorAll('img')).map((image) => [image, 'src'] as const)];
+  assert.equal(addressed.length, 4, 'two chips, one preview and its image');
+  for (const [node, attribute] of addressed) {
+    assert.match(node.getAttribute(attribute) ?? '', new RegExp(`^/admin/api/agents/${PIPELINE.id}/chat/files/${token}(aa)?$`));
+    node.removeAttribute(attribute);
+  }
   const html = chat.document.body.outerHTML;
+  assert.match(html, /report\.csv.*chart\.png/s);
   assert.match(html, /Checking HubSpot/);
   assert.match(html, /New schedule/);
   for (const secret of [chat.server.handle, key, 'opaque-', 'client-key', PIPELINE.id]) {
@@ -892,7 +907,46 @@ test('a reply\'s files are drawn with a download from the open Agent\'s own chat
     [`${address}${token}aa`, 'chart.png', 'chart.png4 KBDownload'],
   ]);
   assert.deepEqual(message!.querySelectorAll('img').map((image) => [image.getAttribute('src'), image.getAttribute('alt')]),
-    [[`${address}${token}aa`, 'chart.png']], 'the image is previewed from the same route');
+    [[`${address}${token}aa`, 'chart.png']], 'the image is previewed from its own link\'s address');
   assert.equal(message!.textContent.includes(token), false, 'no token is shown');
   assert.equal(chat.server.requests.some(({ route }) => route.startsWith('/files')), false, 'the browser loads a file itself, when it is shown or pressed');
+});
+
+// Defect caught: every image of a chat read whole as the panel opens, all at once, and again each time its message is redrawn.
+test('an image preview loads once it is in view, two at a time, and a redraw keeps the image it loaded', async () => {
+  const chat = harness();
+  const watched: FakeElement[] = [];
+  let seen!: (entries: Array<{ target: FakeElement; isIntersecting: boolean }>) => void;
+  chat.sandbox.IntersectionObserver = class {
+    constructor(callback: typeof seen) { seen = callback; }
+    observe(image: FakeElement) { watched.push(image); }
+    unobserve(image: FakeElement) { watched.splice(watched.indexOf(image), 1); }
+  };
+  const files = ['a1', 'b2', 'c3', 'd4'].map((end) => ({ name: `${end}.png`, type: 'image/png', size: 4096, token: `${'c0ffee'.repeat(8)}${end}`, image: true }));
+  const message = { text: { type: 'plain_text', text: 'Four charts.' }, files };
+  const key = chat.server.say(agentMessage(message));
+  await chat.open();
+
+  const images = () => chat.messages()[0]!.querySelectorAll('img');
+  const loaded = () => images().map((image) => image.getAttribute('src')?.slice(-2) ?? null);
+  const finish = (image: FakeElement, how: 'onload' | 'onerror' = 'onload') => (image as unknown as Record<string, () => void>)[how]!();
+  assert.deepEqual([loaded(), watched.length], [[null, null, null, null], 4], 'nothing loads before it is seen');
+  seen(images().map((target) => ({ target, isIntersecting: false })));
+  assert.deepEqual(loaded(), [null, null, null, null]);
+  seen(images().slice(0, 3).map((target) => ({ target, isIntersecting: true })));
+  assert.deepEqual([loaded(), watched.length], [['a1', 'b2', null, null], 1], 'two load together, and the third waits its turn');
+  finish(images()[1]!, 'onerror');
+  assert.deepEqual(loaded(), ['a1', 'b2', 'c3', null], 'a preview that failed frees its place too');
+
+  const before = images();
+  chat.server.edit(key, agentMessage({ ...message, reactions: ['eyes'] }));
+  await chat.poll();
+  assert.match(chat.messages()[0]!.textContent, /Four charts\./);
+  assert.equal(chat.messages()[0]!.querySelectorAll('.sk-reaction').length, 1, 'the message was redrawn');
+  assert.deepEqual(images().map((image, index) => image === before[index]), [true, true, true, true], 'with the images it already had');
+  assert.deepEqual([loaded(), watched.length], [['a1', 'b2', 'c3', null], 1], 'so nothing is read again, and the unseen one is still only watched');
+  finish(images()[0]!);
+  finish(images()[2]!);
+  seen([{ target: images()[3]!, isIntersecting: true }]);
+  assert.deepEqual(loaded(), ['a1', 'b2', 'c3', 'd4']);
 });

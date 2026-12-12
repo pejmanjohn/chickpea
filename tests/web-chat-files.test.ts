@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
 import * as v from 'valibot';
 
 import { createArtifactReceiptAccumulator, parseSlackArtifactReceipts, selectDeliverableArtifacts, SlackArtifactReceiptSchema,
   type SlackArtifactReceipt, type SlackArtifactReceipts } from '../src/slack/artifact-receipts.ts';
+import type { PlatformEnv } from '../src/config/state-backend.ts';
+import { runNodeScheduledDuties } from '../src/routines/node-duties.ts';
+import { buildArtifactToolsInstruction, WEB_CHAT_FILES_INSTRUCTION } from '../src/sandbox/artifact-tool.ts';
 import { stageArtifactWithReceipt } from '../src/slack/artifact-staging.ts';
+import { FILE_DELIVERY_DATA_NAME, resolveFileDeliveryText } from '../src/slack/file-delivery-completion.ts';
+import { resultFromAgentReply } from '../src/slack/flue-dispatch.ts';
+import { formatSlackFileSummary, slackFileSummaries } from '../src/slack/message-text.ts';
 import type { SlackFileTransport } from '../src/slack/file-transport.ts';
 import { renderSlackReplyPart } from '../src/slack/reply-continuations.ts';
 import { webConversationRefusal } from '../src/slack/web-conversation-id.ts';
@@ -13,14 +20,17 @@ import { createWebConversationClient } from '../src/slack/web-conversation-clien
 import { createWebFileTransport } from '../src/slack/web-file-transport.ts';
 import { DoSqlStateDb } from '../src/state/do-state-db.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
+import { buildTagStateStores } from '../src/state/tag-state-stores.ts';
 import type { StateDb } from '../src/state/state-db.ts';
 import { displayMessage } from '../src/web-chat/display-model.ts';
 import {
-  WEB_CHAT_FILE_CHUNK_BYTES, WEB_CHAT_FILE_MAX_BYTES, WEB_CHAT_FILES_MAX_BYTES, webChatFileBytes, webChatFileChunks,
+  WEB_CHAT_FILE_CHUNK_BYTES, WEB_CHAT_FILE_MAX_BYTES, WEB_CHAT_FILES_MAX_BYTES, WEB_CHAT_STORE_FILES_MAX_BYTES, webChatFileBytes, webChatFileChunks,
 } from '../src/web-chat/file-chunks.ts';
+import { sweepUnsharedWebChatFiles, WEB_CHAT_STAGED_TTL_MS } from '../src/web-chat/file-sweep.ts';
 import { webChatSealer } from '../src/web-chat/handles.ts';
 import { isWebChatRequest } from '../src/web-chat/links.ts';
 import { retireWebConversationsOf } from '../src/web-chat/retire.ts';
+import { WEB_CHAT_SCHEMA } from '../src/web-chat/schema.ts';
 import { WebChatStoreLogic } from '../src/web-chat/store.ts';
 import type { WebChatFileRef, WebChatStore } from '../src/web-chat/types.ts';
 import { FakeObjectStorage } from './helpers/installation-objects.ts';
@@ -83,7 +93,9 @@ for (const [backend, open] of backends) {
     assert.deepEqual(message.files, [file], 'the message names the file once, and an id the conversation does not hold is left out');
     const stored = read(channelId, file.id);
     assert.ok(stored && 'chunks' in stored);
-    assert.deepEqual([...webChatFileBytes(stored.chunks)], [...bytes]);
+    assert.deepEqual([...webChatFileBytes(stored.chunks, stored.size)!], [...bytes]);
+    assert.deepEqual([webChatFileBytes(stored.chunks, stored.size - 1), webChatFileBytes(stored.chunks, stored.size + 1)], [undefined, undefined],
+      'chunks that are not the recorded size decode to nothing, so a download is one buffer of that size');
     assert.deepEqual(logic.execute({ op: 'message', workspaceId: TEAM, channelId, ts: message.ts }),
       { ok: true, conversation: logic.open(ADA), message }, 'and the stored message keeps its files');
   });
@@ -141,6 +153,7 @@ for (const [backend, open] of backends) {
     post(channelId, 'Only you.', [whisper!.id], { ephemeralRecipient: ADA.slackUserId });
     post(other, 'Theirs.', [theirs!.id, first!.id]);
     assert.deepEqual(reply.files, [first], 'another conversation\'s file is not this one\'s to share');
+    assert.equal('files' in post(channelId, 'One, again.', [first!.id]), false, 'a file goes with one message: a later one naming it shares nothing');
     assert.equal(read(channelId, theirs!.id), undefined);
     assert.equal(read(other, first!.id, GRACE.slackUserId), undefined);
     assert.ok(read(channelId, whisper!.id), 'an ephemeral message\'s file is its recipient\'s');
@@ -165,7 +178,100 @@ for (const [backend, open] of backends) {
     db.transaction(() => retireWebConversationsOf(db, { agentId: GRACE.agentId }, 1));
     assert.deepEqual([rows('web_chat_files'), rows('web_chat_file_chunks')], [0, 0], 'member removal and Agent deletion delete them too');
   });
+
+  // Defect caught: many conversations' files filling the state store that every other record shares.
+  test(`${backend}: every conversation's files together stop at the store's ceiling, and other writes go on`, () => {
+    const { logic, stage, kept, post, db } = harness(open());
+    const ada = logic.open(ADA).channelId;
+    const grace = logic.open(GRACE).channelId;
+    const first = kept(ada, 'ada.txt', new TextEncoder().encode('ada'));
+    post(ada, 'Ada\'s.', [first.id]);
+    db.run('UPDATE web_chat_files SET size = ? WHERE file_id = ?', WEB_CHAT_STORE_FILES_MAX_BYTES - 6, first.id);
+
+    assert.deepEqual(stage(grace, 'seven.txt', new TextEncoder().encode('1234567')), { ok: false, error: 'store_files_full' },
+      'another conversation, itself nearly empty, is refused by the total and not as a full chat');
+    assert.equal(db.all('SELECT 1 FROM web_chat_files').length, 1, 'and nothing of the refused file is kept');
+    assert.equal(stage(grace, 'six.txt', new TextEncoder().encode('123456')).ok, true, 'a file that fits under the ceiling is kept');
+    assert.equal(logic.execute({ op: 'post', workspaceId: TEAM, channelId: grace, botUserId: BOT, text: 'Still here.' }).ok, true,
+      'a message is still stored');
+    assert.ok(logic.open({ ...ADA, membershipId: 'mem_linus', slackUserId: 'ULINUS' }).channelId, 'and a conversation still starts');
+
+    assert.deepEqual(stage(grace, 'one.txt', new TextEncoder().encode('1')), { ok: false, error: 'store_files_full' });
+    logic.restart(TEAM, ada);
+    assert.equal(stage(grace, 'one.txt', new TextEncoder().encode('1')).ok, true, 'New chat in a conversation with files frees room for all');
+  });
+
+  // Defect caught: a failed turn's file kept for good in a conversation that never stages again.
+  test(`${backend}: the sweep drops a file no message shared within a day from an idle conversation, and nothing else`, () => {
+    const { logic, kept, post, rows, clock, db } = harness(open());
+    const { channelId } = logic.open(ADA);
+    const idle = logic.open(GRACE).channelId;
+    const shared = kept(channelId, 'shared.txt', new TextEncoder().encode('shared'));
+    post(channelId, 'Shared.', [shared.id]);
+    kept(idle, 'orphan-1.txt', new Uint8Array(WEB_CHAT_FILE_CHUNK_BYTES + 1));
+    clock.at += 1;
+    kept(idle, 'orphan-2.txt', new TextEncoder().encode('orphan'));
+    assert.match(String(db.get(`SELECT sql FROM sqlite_master WHERE name = 'idx_web_chat_files_unshared'`)?.sql), /created_at.*WHERE message_ts IS NULL/s);
+
+    clock.at += WEB_CHAT_STAGED_TTL_MS;
+    assert.equal(logic.sweepFiles(clock.at - 1), 0, 'a file a day old to the millisecond stays');
+    clock.at += 60_000;
+    kept(channelId, 'recent.txt', new TextEncoder().encode('recent'));
+    assert.equal(sweepUnsharedWebChatFiles(db, clock.at, 1), 1, 'a sweep is bounded, and takes the oldest first');
+    assert.deepEqual(db.all('SELECT name FROM web_chat_files ORDER BY name').map((row) => row.name), ['orphan-2.txt', 'recent.txt', 'shared.txt']);
+    assert.equal(rows('web_chat_file_chunks'), 3, 'its bytes went with it');
+    assert.equal(logic.sweepFiles(clock.at), 1);
+    assert.equal(logic.sweepFiles(clock.at), 0);
+    assert.deepEqual(db.all('SELECT name FROM web_chat_files ORDER BY name').map((row) => row.name), ['recent.txt', 'shared.txt'],
+      'the shared file and the recent one stay, however old the shared one grows');
+    assert.equal(rows('web_chat_file_chunks'), 2);
+  });
 }
+
+// Defect caught: an upgraded Node store, whose files tables are made only when a chat first opens, half-retiring a conversation.
+test('a database from before files retires an Agent\'s conversations whole, and its sweep finds nothing', () => {
+  const db = openStateDb(':memory:');
+  for (const statement of WEB_CHAT_SCHEMA.filter((sql) => !sql.includes('web_chat_file'))) db.exec(statement);
+  db.run(`INSERT INTO web_chat_conversations (workspace_id, channel_id, id, generation, agent_id, membership_id, slack_user_id, created_at, updated_at)
+          VALUES ('T1', 'Dweb_abcdefghijklmnop', 'c1', 1, 'agent_planner', 'mem_ada', 'UADA', 1, 1)`);
+  db.run(`INSERT INTO web_chat_messages (workspace_id, channel_id, ts, revision, author, text, created_at, updated_at)
+          VALUES ('T1', 'Dweb_abcdefghijklmnop', '1.000001', 1, 'UADA', 'hello', 1, 1)`);
+  db.run(`INSERT INTO web_chat_answers (workspace_id, membership_id, agent_id, action, idempotency_key, answer_json, created_at)
+          VALUES ('T1', 'mem_ada', 'agent_planner', 'new', 'k1', '{}', 1)`);
+  const count = (table: string, where = '1 = 1') => Number(db.get(`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`)!.n);
+
+  assert.equal(sweepUnsharedWebChatFiles(db, 1_800_000_000_000), 0);
+  assert.equal(db.transaction(() => retireWebConversationsOf(db, { agentId: 'agent_planner' }, 5)), 1);
+  assert.deepEqual(
+    [count('web_chat_conversations', 'retired_at IS NULL'), count('web_chat_tombstones'), count('web_chat_messages'), count('web_chat_answers')],
+    [0, 1, 0, 0], 'the conversation is retired, its messages deleted and its answers cleared',
+  );
+});
+
+// Defect caught: the periodic sweep wired to neither runtime, so only a later stage ever dropped an orphan.
+test('the state store\'s maintenance and Node\'s scheduled duties both run the sweep', async () => {
+  const db = openStateDb(':memory:');
+  const stores = buildTagStateStores(db, {} as PlatformEnv, { gatewayLeaseOwner: 'web-chat-files-test' });
+  const logic = await stores.webChat();
+  const { channelId } = logic.open(ADA);
+  const staged = () => logic.execute({ op: 'stage_file', workspaceId: TEAM, channelId, name: 'orphan.txt', chunks: webChatFileChunks(PNG) });
+  assert.equal(staged().ok, true);
+  assert.equal(stores.sweepWebChatFiles(Date.now() + WEB_CHAT_STAGED_TTL_MS + 1), 1);
+  const worker = await readFile(new URL('../src/cloudflare.ts', import.meta.url), 'utf8');
+  const maintainWork = worker.slice(worker.indexOf('async maintainWork(at: number)')).split('\n  }\n')[0]!;
+  assert.equal(maintainWork.includes('stores.sweepWebChatFiles(at);'), true, 'the state Durable Object sweeps in maintainWork, each scheduled minute');
+
+  const swept: number[] = [];
+  const idle = async () => undefined as never;
+  await runNodeScheduledDuties({ scheduledTime: 1_000, owner: 'node:test' }, {
+    routines: { nextScheduleActionDueAt: async () => undefined } as never, management: {} as never, settings: {} as never, config: {} as never,
+    board: { purgeExpiredBodies: idle } as never, work: { purgeContent: idle } as never,
+    reconcileReceipts: async () => 0, runHeartbeat: idle, purgeImages: async () => undefined, maintainWebsiteLogins: idle,
+    keepAliveSchedule: {}, keepCredentialsAlive: idle,
+    webChat: { execute: idle, sweepFiles: async (at) => swept.push(at) },
+  });
+  assert.deepEqual(swept, [1_000]);
+});
 
 // Defect caught: a store from before files answering a file request with no file, read as a file that was kept.
 test('the web file transport reads a store that kept no file as a refusal, and refuses an oversized stream unread', async () => {
@@ -182,6 +288,63 @@ test('the web file transport reads a store that kept no file as a refusal, and r
     { refused: 'file_too_large' }, 'an oversized stream is refused before it is read');
   const streamed = await transport.keep({ filename: 'clip.png', bytes: { stream: new Response(PNG).body!, byteLength: PNG.byteLength } });
   assert.deepEqual('refused' in streamed ? streamed : [streamed.type, streamed.size], ['image/png', PNG.byteLength]);
+});
+
+// Defect caught: a recording longer than its declared length buffered whole, past the cap, before anything refused it.
+test('a streamed file is read to its declared length and no further, and one that is not that length is never staged', async () => {
+  const { logic, store, rows } = harness(openStateDb(':memory:'));
+  const { channelId } = logic.open(ADA);
+  const transport = createWebFileTransport({ workspaceId: TEAM, channelId, store });
+  let pulled = 0;
+  let cancelled = false;
+  const endless = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulled += 1;
+      controller.enqueue(new Uint8Array(1024));
+    },
+    cancel() { cancelled = true; },
+  }, { highWaterMark: 0 });
+  assert.deepEqual(await transport.keep({ filename: 'long.mp4', bytes: { stream: endless, byteLength: 4096 } }), { refused: 'length_mismatch' });
+  assert.deepEqual([pulled, cancelled], [5, true], 'the read stops at the first chunk past the declared length');
+  assert.deepEqual(await transport.keep({ filename: 'short.mp4', bytes: { stream: new Response(PNG).body!, byteLength: PNG.byteLength + 1 } }),
+    { refused: 'length_mismatch' });
+  assert.equal(rows('web_chat_files'), 0);
+
+  const web = { workspaceId: TEAM, agentId: 'agent_planner', channelId };
+  assert.deepEqual(
+    await stageArtifactWithReceipt({
+      transport, destination: web, artifact: { kind: 'file', filename: 'short.mp4', bytes: { stream: new Response(PNG).body!, byteLength: PNG.byteLength + 1 } },
+      accumulator: createArtifactReceiptAccumulator(() => undefined), writeReceipts: () => undefined,
+    }),
+    { attached: false, reason: 'unavailable', detail: 'private_stage_failed' },
+  );
+});
+
+// Defect caught: a web chat's Agent told its files are unavailable "through this Slack connection", or that New chat frees a full store.
+test('what a web chat\'s Agent is told about a file it could not attach names the chat, and a Slack turn\'s words are as they were', async () => {
+  const { logic, store, db, kept } = harness(openStateDb(':memory:'));
+  const { channelId } = logic.open(ADA);
+  const held = kept(channelId, 'held.txt', PNG);
+  db.run('UPDATE web_chat_files SET size = ? WHERE file_id = ?', WEB_CHAT_STORE_FILES_MAX_BYTES, held.id);
+  db.run('UPDATE web_chat_files SET channel_id = ? WHERE file_id = ?', 'Dweb_bbbbbbbbbbbbbbbb', held.id);
+  const full = staging({ workspaceId: TEAM, agentId: 'agent_planner', channelId });
+  assert.deepEqual(await full.stage(createWebFileTransport({ workspaceId: TEAM, channelId, store })),
+    { attached: false, reason: 'unavailable', detail: 'workspace_files_full' });
+  assert.match(WEB_CHAT_FILES_INSTRUCTION, /detail is workspace_files_full, .*cannot be attached in a web chat for now/);
+
+  for (const options of [{ imageTool: true, canEdit: true }, { imageTool: false, canEdit: false }]) {
+    const slack = buildArtifactToolsInstruction(options);
+    const web = buildArtifactToolsInstruction({ ...options, webChat: true });
+    assert.match(slack, /temporarily unavailable through this Slack connection and include the content in the reply/);
+    assert.equal(web, slack.replace('through this Slack connection', 'in this chat'));
+    assert.doesNotMatch(web, /Slack connection/);
+  }
+  const unchecked = [{ unresolved: true, files: [] }];
+  assert.match(resolveFileDeliveryText('Done.', unchecked), /The sandbox paths are not accessible from Slack\.$/);
+  assert.match(resolveFileDeliveryText('Done.', unchecked, true), /The sandbox paths are not accessible from this chat\.$/);
+  const reply = { submissionId: 's1', text: 'Done.', data: { [FILE_DELIVERY_DATA_NAME]: unchecked } } as unknown as Parameters<typeof resultFromAgentReply>[0];
+  assert.match(resultFromAgentReply(reply, null).text, /not accessible from Slack\.$/);
+  assert.match(resultFromAgentReply(reply, null, undefined, true).text, /not accessible from this chat\.$/, 'a web turn\'s reply is reduced with the web wording');
 });
 
 function staging(destination: SlackArtifactReceipt['destination']) {
@@ -296,6 +459,10 @@ test('a reply\'s closing names its web files to the web conversation client, and
   const posted = await client.chat.postMessage({ channel: channelId, ...web } as never);
   const message = logic.execute({ op: 'message', workspaceId: TEAM, channelId, ts: String(posted.ts) });
   assert.deepEqual(message.ok && message.message?.files, [file]);
+  const history = await client.conversations.history({ channel: channelId });
+  assert.deepEqual((history.messages as Array<{ ts?: string; files?: unknown }>).find(({ ts }) => ts === posted.ts)?.files,
+    [{ name: 'chart.png', mimetype: 'image/png', size: PNG.byteLength }], 'a later turn\'s history names the reply\'s files, with no id');
+  assert.deepEqual(slackFileSummaries([{ name: 'chart.png', mimetype: 'image/png', size: PNG.byteLength }]).map(formatSlackFileSummary), ['chart.png (image/png, 12 B)']);
   await assert.rejects(client.files.getUploadURLExternal({ filename: 'chart.png', length: 12 }), /channel_not_found/, 'the client still takes no file call');
   assert.deepEqual(sent, []);
 });

@@ -544,7 +544,7 @@ test('a store that admits no web turn, or is from before the methods, admits not
   }
 });
 
-test('no scheduled duty reads or writes a web conversation', async () => {
+test('no scheduled duty reads or writes a web conversation, but for the sweep of files no message shared', async () => {
   await withWorld(async (world) => {
     assert.equal((await world.send('m1', 'Hello there.')).outcome, 'accepted');
     world.db.run('UPDATE turn_jobs SET dispatch_started_at = 1 WHERE thread_key LIKE ?', `T1:${world.channelId}:%`);
@@ -552,6 +552,8 @@ test('no scheduled duty reads or writes a web conversation', async () => {
     world.logic.retire('T1', retired.channelId);
     const snapshot = () => JSON.stringify(['web_chat_conversations', 'web_chat_messages', 'web_chat_tombstones', 'web_chat_triggers', 'turn_jobs']
       .map((table) => world.db.all(`SELECT * FROM ${table} ORDER BY 1, 2, 3`)));
+    const staged = world.logic.execute({ op: 'stage_file', workspaceId: 'T1', channelId: world.channelId, name: 'orphan.txt', chunks: ['AA=='] });
+    assert.equal(staged.ok, true, JSON.stringify(staged));
     const before = snapshot();
     const state = world.stores.slackState;
     const touched: string[] = [];
@@ -570,8 +572,13 @@ test('no scheduled duty reads or writes a web conversation', async () => {
       maintainWebsiteLogins: async () => undefined as never,
       keepAliveSchedule: {},
       keepCredentialsAlive: async () => ({}) as never,
+      webChat: {
+        execute: async () => { touched.push('execute'); throw new Error('execute was called'); },
+        sweepFiles: async (at) => world.logic.sweepFiles(at),
+      },
     });
     assert.deepEqual(touched, []);
+    assert.deepEqual(world.db.all('SELECT 1 FROM web_chat_files UNION ALL SELECT 1 FROM web_chat_file_chunks'), [], 'the day-old unshared file went');
     assert.equal(snapshot(), before, 'a dispatched turn that never settled and a tombstone are both left as they are');
   });
 });

@@ -295,12 +295,15 @@ test('a turn in a web chat mounts the file and image tools a Slack DM mounts, an
     const dm = await runSlackTurn(lane, lane.turn.channelId, withImages);
     assert.deepEqual(FILE_TOOLS.filter((name) => !namesOf(dm).includes(name)), [], 'a Slack DM mounts each');
     assert.ok(!systemOf(dm).includes(WEB_CHAT_FILES_INSTRUCTION));
+    assert.match(systemOf(dm), /temporarily unavailable through this Slack connection/, 'a Slack DM is told what it was');
 
     const web = await runSlackTurn(lane, 'Dweb_abcdefghijklmnop', withImages);
     assert.deepEqual(namesOf(web), namesOf(dm), 'every tool of the DM, in the same order');
     assert.ok(systemOf(web).includes(WEB_CHAT_FILES_INSTRUCTION));
     assert.match(systemOf(web), /attaches it to your final reply/, 'beside the file tools\' own guidance');
     assert.doesNotMatch(WEB_CHAT_FILES_INSTRUCTION, /cannot attach/);
+    assert.match(systemOf(web), /file attachments are temporarily unavailable in this chat/);
+    assert.doesNotMatch(systemOf(web), /through this Slack connection/, 'a web chat\'s files fail in the chat, not in a Slack connection');
   });
 });
 
