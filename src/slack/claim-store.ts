@@ -81,7 +81,7 @@ import {
 import type { UiNamespace } from './ui/surface.ts';
 import type { SlackSpeaker } from './speaker.ts';
 import type { SlackRunSpeaker } from './installation-execution.ts';
-import { refuseWebConversation } from './web-conversation-id.ts';
+import { refuseWebConversation, refuseWebCoordinates } from './web-conversation-id.ts';
 import type { WebChatStoreLogic } from '../web-chat/store.ts';
 import type {
   WebRetirementRequest, WebRetirementResponse, WebTurnAdmissionRequest, WebTurnAdmissionResponse,
@@ -628,7 +628,11 @@ export class SlackStateLogic {
     presentations?: SlackRunPresentationStoreLogic,
     uiSurfaces?: UiSurfaceStoreLogic,
   ): SlackCanonicalAdmissionResult {
-    refuseWebConversation(input.turnJob?.turn?.channelId ?? input.presentation?.root?.channelId, 'The Slack admission');
+    refuseWebCoordinates(
+      'The Slack admission', input.turnJob?.turn?.channelId, input.turnJob?.assignment?.channelId,
+      input.presentation?.root?.channelId, input.threadKey, input.steering?.threadKey, input.midRun?.threadKey,
+      input.evtKey, input.msgKey,
+    );
     return this.db.transaction(() => this.admitCanonicalInTransaction(input, work, turnJobs, presentations, uiSurfaces));
   }
 

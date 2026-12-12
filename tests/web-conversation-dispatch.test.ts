@@ -195,35 +195,47 @@ test('a runner below the level a web turn needs refuses its hand-off before it i
 });
 
 // Defect caught: the stop outbox calling a runner, or Flue, for a web turn
-// this build never dispatched.
-test('a stop owed to a web turn this build never dispatched goes to no runner; a dispatched run is still stopped', () => {
+// this build never submitted, one whose envelope was prepared and held back
+// by its fence included.
+test('a stop owed to a web turn this build never submitted goes to no runner; a submitted or ambiguous run is still stopped', () => {
   let clock = NOW;
   const db = openStateDb(':memory:');
   try {
     const turns = new TurnJobStoreLogic(db, () => clock);
-    const stopped = (id: string, channelId: string, dispatched: boolean) => {
+    const stopped = (id: string, channelId: string, reached: 'queued' | 'prepared' | 'ambiguous' | 'accepted') => {
       const queued = job(id, channelId);
       turns.enqueueInTransaction(queued);
-      if (dispatched) {
+      if (reached !== 'queued') {
         turns.freezeRuntimePlan(id, compileRuntimePlanV2({ turn: queued.turn, assignment: queued.assignment, instructions: 'Help.', memoryEpoch: 1 }));
         turns.prepareFlueDispatch(id, 'hello', { generation: id });
       }
-      const decision = turns.steer({
+      if (reached === 'accepted') turns.recordFlueReceipt(id, { submissionId: `sub_${id}`, acceptedAt: new Date(NOW).toISOString(), uid: `inst_${'A'.repeat(26)}` });
+      // Web admission keeps each conversation's own stop; this store's raw form decides it here.
+      const decision = turns.stopWebTurnInTransaction({
         kind: 'stop', threadKey: `T1:${channelId}:1793440000.000100`, source: 'typed',
         stopperUserId: 'U1', cutoffTs: '1793440000.000900',
       });
       assert.equal(decision.outcome, 'stopped', id);
+      if (reached === 'ambiguous') turns.markRecoveryRequired(id, 'flue_dispatch_payload_conflict');
     };
-    stopped('web_waiting', WEB_CHANNEL, false);
-    stopped('web_dispatched', 'Dweb_bcdefghijklmnopq', true);
-    stopped('slack_waiting', 'D1', false);
-    assert.deepEqual(turns.listDueStopNotices(clock).map(({ turnJobId }) => turnJobId).sort(), ['slack_waiting', 'web_dispatched']);
+    stopped('web_waiting', WEB_CHANNEL, 'queued');
+    stopped('web_prepared', 'Dweb_cdefghijklmnopqr', 'prepared');
+    stopped('web_ambiguous', 'Dweb_defghijklmnopqrs', 'ambiguous');
+    stopped('web_accepted', 'Dweb_bcdefghijklmnopq', 'accepted');
+    stopped('slack_waiting', 'D1', 'queued');
+    stopped('slack_prepared', 'D2', 'prepared');
+    assert.deepEqual(turns.listDueStopNotices(clock).map(({ turnJobId }) => turnJobId).sort(),
+      ['slack_prepared', 'slack_waiting', 'web_accepted', 'web_ambiguous'],
+      'an envelope alone is a web turn prepared and never sent');
     const again = turns.nextStopNoticeDueAt()!;
-    assert.ok(again >= clock, 'the web turn\'s notice stays owed');
+    assert.ok(again >= clock, 'the web turns\' notices stay owed');
     clock += 60_000;
-    assert.equal(turns.listDueStopNotices(clock).some(({ turnJobId }) => turnJobId === 'web_waiting'), false, 'however long it waits');
+    const due = turns.listDueStopNotices(clock).map(({ turnJobId }) => turnJobId);
+    assert.deepEqual(due.filter((id) => id === 'web_waiting' || id === 'web_prepared'), [], 'however long they wait');
     turns.markError('web_waiting');
-    assert.equal(turns.listDueStopNotices(clock + 60_000).some(({ turnJobId }) => turnJobId === 'web_waiting'), false, 'and ends with its turn');
+    turns.markError('web_prepared');
+    assert.deepEqual(turns.listDueStopNotices(clock + 60_000).map(({ turnJobId }) => turnJobId)
+      .filter((id) => id === 'web_waiting' || id === 'web_prepared'), [], 'and end with their turns');
   } finally {
     db.close();
   }
