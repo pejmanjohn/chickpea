@@ -874,3 +874,25 @@ test('nothing internal reaches the panel: no handle, message key, client key, Ag
   assert.doesNotMatch(html, /\b[0-9a-f]{8}-[0-9a-f]{4}-|\b[A-Z][A-Z0-9]{8,}\b|\b[a-z]+_[a-z0-9_]*[0-9a-f]{6,}\b/, 'an id-like value is in the page');
   assert.doesNotMatch(html, /revision|receipt|trace|idempotency|generation|\bconversation\b/i);
 });
+
+// Defect caught: the panel drawing a reply's files with no address to load them from, or from another Agent's chat.
+test('a reply\'s files are drawn with a download from the open Agent\'s own chat, and show no token', async () => {
+  const chat = harness();
+  const token = 'c0ffee'.repeat(8);
+  chat.server.say(agentMessage({
+    text: { type: 'plain_text', text: 'The report and its chart are attached.' },
+    files: [{ name: 'report.csv', type: 'text/plain', size: 2048, token }, { name: 'chart.png', type: 'image/png', size: 4096, token: `${token}aa`, image: true }],
+  }));
+  await chat.open();
+
+  const [message] = chat.messages();
+  const address = `/admin/api/agents/${PIPELINE.id}/chat/files/`;
+  assert.deepEqual(message!.querySelectorAll('.sk-file-chip').map((chip) => [chip.getAttribute('href'), chip.getAttribute('download'), chip.textContent]), [
+    [`${address}${token}`, 'report.csv', 'report.csv2 KBDownload'],
+    [`${address}${token}aa`, 'chart.png', 'chart.png4 KBDownload'],
+  ]);
+  assert.deepEqual(message!.querySelectorAll('img').map((image) => [image.getAttribute('src'), image.getAttribute('alt')]),
+    [[`${address}${token}aa`, 'chart.png']], 'the image is previewed from the same route');
+  assert.equal(message!.textContent.includes(token), false, 'no token is shown');
+  assert.equal(chat.server.requests.some(({ route }) => route.startsWith('/files')), false, 'the browser loads a file itself, when it is shown or pressed');
+});

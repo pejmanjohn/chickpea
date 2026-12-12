@@ -20,7 +20,7 @@ const TAGS: Record<string, string[]> = {
   div: ['role', 'data-sk-drawn'], span: ['aria-hidden'], p: [], br: [], hr: [], h3: [], strong: [], em: [], s: [], code: [], pre: [], blockquote: [],
   ul: [], ol: ['start'], li: [], table: [], thead: [], tbody: [], tr: [], caption: [], th: ['scope', 'colspan'], td: [],
   figure: [], figcaption: [], progress: ['max', 'value'], time: ['datetime'], details: ['open'], summary: [],
-  a: ['href', 'target', 'rel'], img: ['src', 'alt'], label: [],
+  a: ['href', 'target', 'rel', 'download'], img: ['src', 'alt'], label: [],
   button: ['type', 'disabled', 'aria-label', 'data-sk-control', 'data-sk-same', 'data-sk-confirm-title', 'data-sk-confirm-text',
     'data-sk-confirm-ok', 'data-sk-confirm-cancel', 'data-sk-confirm-style'],
   select: ['multiple', 'aria-label', 'data-sk-control', 'data-sk-same'], option: ['value', 'disabled', 'hidden', 'selected', 'data-sk-choice'],
@@ -30,8 +30,8 @@ const TAGS: Record<string, string[]> = {
 };
 const VALUES: Record<string, RegExp> = {
   class: /^sk-[a-z0-9_-]+( sk-[a-z0-9_-]+)*$/,
-  href: /^(https?:\/\/|mailto:)/,
-  src: /^https?:\/\//,
+  href: /^(https?:\/\/|mailto:|\/admin\/api\/agents\/agent_pipeline\/chat\/files\/[0-9a-f]{16,}$)/,
+  src: /^(https?:\/\/|\/admin\/api\/agents\/agent_pipeline\/chat\/files\/[0-9a-f]{16,}$)/,
   target: /^_blank$/,
   rel: /^noopener noreferrer$/,
   type: /^(button|checkbox|text|number|email|url|date|time|datetime-local)$/,
@@ -206,11 +206,52 @@ test('hostile text in any field of a display message renders as text: no tag or 
   }
 });
 
+const FILES = '/admin/api/agents/agent_pipeline/chat/files/';
+const TOKEN = 'ab12'.repeat(12);
+
+// Defect caught: a file drawn with no way to download it, an image never previewed, or a file field breaking out of its attribute.
+test('a message\'s files draw as Slack\'s chips, with a preview for an image, and only from the page\'s own download path', () => {
+  const message = {
+    from: 'agent', sender: { name: 'Pipeline' }, names: [], text: { type: 'plain_text', text: 'Attached.' },
+    files: [
+      { name: 'pipeline report.csv', type: 'text/plain', size: 2_300, token: TOKEN },
+      { name: 'chart.png', type: 'image/png', size: 3_355_443, token: `${TOKEN}cd`, image: true },
+      { name: 'empty.txt', type: 'text/plain', size: 512, token: `${TOKEN}ef` },
+    ],
+  };
+  const html = render.message(message, { ...RENDER_OPTIONS, files: FILES });
+  assertAllowlisted(html, 'files');
+  const chips = [...html.matchAll(/<a class="sk-file-chip" href="([^"]+)" download="([^"]+)"><span class="sk-file-name">([^<]+)<\/span><span class="sk-file-size">([^<]+)<\/span><span class="sk-file-get">Download<\/span><\/a>/g)]
+    .map(([, href, download, name, size]) => [href, download, name, size]);
+  assert.deepEqual(chips, [
+    [`${FILES}${TOKEN}`, 'pipeline report.csv', 'pipeline report.csv', '2 KB'],
+    [`${FILES}${TOKEN}cd`, 'chart.png', 'chart.png', '3.2 MB'],
+    [`${FILES}${TOKEN}ef`, 'empty.txt', 'empty.txt', '512 B'],
+  ]);
+  assert.deepEqual([...html.matchAll(/<img src="([^"]+)" alt="([^"]+)">/g)].map(([, src, alt]) => [src, alt]), [[`${FILES}${TOKEN}cd`, 'chart.png']],
+    'only the file marked as an image is previewed');
+  assert.ok(html.indexOf('sk-files') > html.indexOf('Attached.'), 'under the reply\'s text');
+
+  assert.doesNotMatch(render.message(message, RENDER_OPTIONS), /sk-file/, 'a page that names no download path draws no file');
+  for (const token of ['', 'AB12', '../../../admin/logout', `${TOKEN}"`, 'javascript:alert(1)', 7, null]) {
+    assert.doesNotMatch(render.message({ ...message, files: [{ ...message.files[1], token }] }, { ...RENDER_OPTIONS, files: FILES }), /sk-file/,
+      `a token the read route does not make: ${JSON.stringify(token)}`);
+  }
+  for (const payload of PAYLOADS) {
+    const hostile = { ...message, files: [{ name: payload, type: payload, size: payload, token: TOKEN, image: true }, payload, null, { token: payload, image: payload }] };
+    const drawn = render.message(hostile, { ...RENDER_OPTIONS, files: FILES });
+    assertAllowlisted(drawn, `a file named ${JSON.stringify(payload)}`);
+    assert.match(drawn, /sk-file-chip/);
+  }
+});
+
 test('the allowlist scan itself refuses what it must', () => {
   for (const html of [
     '<script>alert(1)</script>',
     '<img src="https://example.com/x.png" onerror="alert(1)">',
     '<a href="javascript:alert(1)">x</a>',
+    '<a href="/admin/logout">x</a>',
+    '<img src="/admin/api/agents/agent_pipeline/chat/files/../../../../logout" alt="">',
     '<a href=https://example.com>x</a>',
     '<div class="sk-text" style="x">',
     '<div class="admin">',
