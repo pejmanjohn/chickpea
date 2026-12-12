@@ -410,6 +410,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
         management: stores.management,
         ...(routedReads?.proposal ? { proposal: routedReads.proposal } : {}),
         latestAgentTurnMessageTs: async (query) => await state.latestAgentTurnMessageTs?.(query),
+        ...(web ? { declineAtAdmission: true } : {}),
         judge: async (reply) => {
           // A web send's words are judged only as a message its conversation holds, stored under the chat rule.
           if (web && !(await (await import('../web-chat/turn-fence.ts')).storeWebSend(state, web, turn))) return 'other';
@@ -417,7 +418,8 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
           const judgment = await classifySlackManagementApproval({ ...reply, requestedModel }, {
             env: platformEnv,
             settings: stores.settings,
-            once: () => state.claim(`approval:${msgKey}`),
+            // A web send's message is held for its one reader by the store.
+            ...(web ? {} : { once: () => state.claim(`approval:${msgKey}`) }),
           });
           await recordInteractionClassifierUsage({
             turn,
@@ -452,6 +454,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
     turn.managementProposalPending = true;
   }
   const declinedProposalId = typedApproval?.kind === 'decline' ? typedApproval.proposalId : undefined;
+  if (web && declinedProposalId) web.declinedProposalId = declinedProposalId;
 
   // A person handed the thread to another Agent while the chain was out: the
   // answer is already in the thread for that Agent, and nobody is owed it.

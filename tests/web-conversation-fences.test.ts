@@ -29,9 +29,9 @@ async function intercepting<T>(
   }
 }
 
-function browserStep(world: World, threadTs: string) {
+function browserStep(world: World, threadTs: string, scope: { agentId?: string } = {}) {
   return createBrowserAction(world.stores.settings, {
-    workspaceId: 'T1', channelId: world.channelId, threadTs, agentId: 'agent_support',
+    workspaceId: 'T1', channelId: world.channelId, threadTs, agentId: scope.agentId ?? 'agent_support',
     actorSlackUserId: 'U1', actorMembershipId: world.membershipId,
     loginId: `wl_${'a'.repeat(32)}`, host: 'billing.example.com', url: 'https://billing.example.com/plan',
     title: 'Plan', ref: 'e3', role: 'button', name: 'Confirm change', occurrence: 0, action: 'click',
@@ -66,6 +66,7 @@ test('a repeated send is decided by the chat rule first, and only the conversati
     assert.equal((await world.send('m1', 'Hello there.')).outcome, 'accepted');
     world.slack.user = { is_restricted: true };
     assert.equal((await world.send('m1', 'Hello there.')).outcome, 'chat_unavailable', 'a guest now: the repeat answers nothing');
+    assert.equal((await world.send('m1', 'Other words.')).outcome, 'chat_unavailable', 'nor that the id was sent with other text');
     world.slack.user = {};
     const again = await world.send('m1', 'Hello there.');
     assert.deepEqual([again.outcome, 'duplicate' in again && again.duplicate], ['accepted', true]);
@@ -139,6 +140,16 @@ async function pendingProposal(world: World, proposedMessageTs: string, rootTs: 
   return 'proposal_1';
 }
 
+/** What the send's message records now (WebSendRecord), by the name of its state. */
+function sendState(world: World, clientMessageId: string): string {
+  const row = world.db.get('SELECT send_json FROM web_chat_messages WHERE channel_id = ? AND client_message_id = ?', world.channelId, clientMessageId);
+  if (!row) return 'absent';
+  return row.send_json === null ? 'stored' : Object.keys(JSON.parse(String(row.send_json)) as object).join();
+}
+
+const proposalStatus = (world: World) =>
+  String(world.db.get("SELECT status FROM management_change_set_proposals WHERE proposal_id = 'proposal_1'")?.status);
+
 // Defect caught: a send's words given to the approval judge, and its change
 // set declined, before the store had admitted the message.
 test('a typed answer to a waiting change set is judged only once its message is stored under the chat rule', async () => {
@@ -146,33 +157,211 @@ test('a typed answer to a waiting change set is judged only once its message is 
     assert.equal((await world.send('m1', 'Rename the Agent.')).outcome, 'accepted');
     const { messageTs, threadTs } = world.enqueued[0]!.turn;
     await pendingProposal(world, messageTs, threadTs);
-    const judged = () => world.claims().filter((key) => key.startsWith('approval:'));
-    const proposal = () => String(world.db.get("SELECT status FROM management_change_set_proposals WHERE proposal_id = 'proposal_1'")?.status);
 
     // New chat wins while the send is prepared: its words reach no judge.
     const other = await withFreshWorldSend(world, 'm2', 'no, leave it as it is');
     assert.equal(other, 'conversation_replaced');
-    assert.deepEqual([judged(), proposal(), world.messages().length], [[], 'pending', 0]);
+    assert.deepEqual([proposalStatus(world), world.messages().length], ['pending', 0]);
   });
 
   await withWorld(async (world) => {
     assert.equal((await world.send('m1', 'Rename the Agent.')).outcome, 'accepted');
     const { messageTs, threadTs } = world.enqueued[0]!.turn;
     await pendingProposal(world, messageTs, threadTs);
-    const judged = () => world.claims().filter((key) => key.startsWith('approval:'));
     const order: string[] = [];
-    const sent = await intercepting(world, 'store', () => { order.push(`store:${judged().length}`); },
-      () => intercepting(world, 'admit', () => { order.push(`admit:${judged().length}`); },
+    const sent = await intercepting(world, 'store', () => { order.push(`store:${sendState(world, 'm2')}`); },
+      () => intercepting(world, 'admit', () => { order.push(`admit:${sendState(world, 'm2')}`); },
         () => world.send('m2', 'yes, go ahead with that')));
     assert.equal(sent.outcome, 'accepted');
-    assert.deepEqual(order, ['store:0', 'admit:1'], 'stored first, judged once, then its turn admitted');
-    assert.deepEqual(judged(), [`approval:msg:${world.channelId}:${world.messages().at(-1)!.ts}`], 'judged as the stored message');
+    assert.deepEqual(order, ['store:absent', 'admit:judging'], 'stored and held first, judged, then its turn admitted');
+    assert.equal(sendState(world, 'm2'), 'admitted');
     assert.equal(world.messages().length, 2);
     assert.equal(world.enqueued.length, 2);
 
-    // A repeat of the send is not judged again.
+    // A repeat of the send is a repeat: its message stays admitted and nothing more is queued.
     const again = await world.send('m2', 'yes, go ahead with that');
-    assert.deepEqual([again.outcome, judged().length], ['accepted', 1]);
+    assert.deepEqual([again.outcome, 'duplicate' in again && again.duplicate, sendState(world, 'm2'), world.enqueued.length], ['accepted', true, 'admitted', 2]);
+  });
+});
+
+// Defect caught: a retry of a send finding its message stored while the
+// first call still read its words, taking them for judged, and queueing the
+// turn as ordinary conversation ahead of the first call's answer.
+test('a retry while a send\'s words are being read is turned away, and the first call\'s reading is the one admitted', async () => {
+  await withWorld(async (world) => {
+    assert.equal((await world.send('m1', 'Rename the Agent.')).outcome, 'accepted');
+    const { messageTs, threadTs } = world.enqueued[0]!.turn;
+    await pendingProposal(world, messageTs, threadTs);
+    let retry: Awaited<ReturnType<World['send']>> | undefined;
+    const retried: number[] = [];
+    const sent = await intercepting(world, 'admit', async (_request, nth) => {
+      if (nth !== 1) return;
+      retry = await world.send('m2', 'yes, go ahead with that');
+      retried.push(world.enqueued.length, world.count('turn_jobs'));
+    }, () => world.send('m2', 'yes, go ahead with that'));
+    assert.deepEqual([retry?.outcome, retried], ['unavailable', [1, 1]], 'the retry queues nothing and may ask again');
+    assert.deepEqual([sent.outcome, 'duplicate' in sent], ['accepted', false], 'the first call admits its own turn');
+    assert.deepEqual([world.enqueued.length, world.messages().length, sendState(world, 'm2')], [2, 2, 'admitted']);
+    const later = await world.send('m2', 'yes, go ahead with that');
+    assert.deepEqual([later.outcome, 'duplicate' in later && later.duplicate, world.enqueued.length], ['accepted', true, 2]);
+  });
+});
+
+/** The admission a send hands the store, which is not shown it: the send is left stored and unadmitted. */
+async function unadmitted(world: World, clientMessageId: string, text: string) {
+  const state = world.stores.slackState;
+  const admit = state.admitWebTurn!.bind(state);
+  let request: Extract<SlackWebTurnAdmissionRequest, { kind: 'admit' }> | undefined;
+  state.admitWebTurn = async (asked) => {
+    if (asked.kind !== 'admit') return admit(asked);
+    request = asked;
+    return { ok: false, error: 'conversation_replaced' };
+  };
+  try {
+    assert.equal((await world.send(clientMessageId, text)).outcome, 'conversation_replaced');
+  } finally {
+    state.admitWebTurn = admit;
+  }
+  assert.ok(request);
+  return { request, admit };
+}
+
+// Defects caught: a decline that retired the change set before the send was
+// admitted, so New chat or a lost access could not stop it, and one applied
+// again by a repeat of the same message.
+test('a decline is written only by the transaction that admits its send, once, for the conversation\'s own change set', async () => {
+  const declining = async (world: World) => {
+    assert.equal((await world.send('m1', 'Rename the Agent.')).outcome, 'accepted');
+    const { messageTs, threadTs } = world.enqueued[0]!.turn;
+    await pendingProposal(world, messageTs, threadTs);
+    const { request, admit } = await unadmitted(world, 'm2', 'no, leave it as it is');
+    return { admit, request: { ...request, declinedProposalId: 'proposal_1' } };
+  };
+  const refusal = (response: Awaited<ReturnType<Awaited<ReturnType<typeof declining>>['admit']>>) => response.ok ? undefined : response.error;
+
+  await withWorld(async (world) => {
+    const { admit, request } = await declining(world);
+    world.logic.restart('T1', world.channelId, 'U1');
+    assert.deepEqual([refusal(await admit(request)), proposalStatus(world)], ['conversation_replaced', 'pending'], 'after New chat');
+  });
+
+  await withWorld(async (world) => {
+    const { admit, request } = await declining(world);
+    world.db.run("UPDATE identity_memberships SET role = 'member' WHERE membership_id = ?", world.membershipId);
+    assert.deepEqual([refusal(await admit(request)), proposalStatus(world)], ['authority_changed', 'pending'], 'after the person\'s access changed');
+    world.slack.user = { is_restricted: true };
+    assert.equal((await world.send('m2', 'no, leave it as it is')).outcome, 'chat_unavailable');
+    assert.deepEqual([proposalStatus(world), sendState(world, 'm2')], ['pending', 'judging'], 'and the send itself, decided again, declines nothing');
+  });
+
+  await withWorld(async (world) => {
+    const { admit, request } = await declining(world);
+    world.db.run("UPDATE management_change_set_proposals SET approval_scope_key = 'slack:T1:Dweb_zzzzzzzzzzzzzzzz:dm:agent:agent_support'");
+    const elsewhere = await admit(request);
+    assert.ok(elsewhere.ok && elsewhere.kind === 'admitted' && elsewhere.result.claimed && !elsewhere.declined);
+    assert.equal(proposalStatus(world), 'pending', 'a change set made in another conversation is not this send\'s to decline');
+  });
+
+  await withWorld(async (world) => {
+    const { admit, request } = await declining(world);
+    const admitted = await admit(request);
+    assert.ok(admitted.ok && admitted.kind === 'admitted' && admitted.result.claimed && admitted.declined);
+    assert.equal(proposalStatus(world), 'stale');
+
+    // Its claims expire and another change set waits: a repeat of the message declines nothing more.
+    world.db.run('DELETE FROM slack_claims');
+    world.db.run("UPDATE management_change_set_proposals SET status = 'pending'");
+    const again = await admit(request);
+    assert.ok(again.ok && again.kind === 'admitted' && !again.result.claimed && !again.declined);
+    assert.deepEqual([proposalStatus(world), world.count('turn_jobs')], ['pending', 2]);
+  });
+});
+
+// Defect caught: the store answering whatever step a reply's own scope named,
+// in another thread or held by another Agent, for a turn admitted here.
+test('the store answers a browser step only in the admitted turn\'s own thread, held by the conversation\'s Agent', async () => {
+  await withWorld(async (world) => {
+    const { settings } = world.stores;
+    assert.equal((await world.send('m1', 'Open the billing page.')).outcome, 'accepted');
+    const threadTs = world.enqueued[0]!.turn.threadTs;
+    const own = await browserStep(world, threadTs);
+    const elsewhere = [
+      { step: await browserStep(world, '1900000000.999999'), scope: { threadTs: '1900000000.999999' } },
+      { step: await browserStep(world, threadTs, { agentId: 'agent_other' }), scope: { agentId: 'agent_other' } },
+    ];
+    const { request, admit } = await unadmitted(world, 'm2', 'stop');
+    assert.equal(request.browserReply?.id, own.id);
+    for (const [index, { step, scope }] of elsewhere.entries()) {
+      world.db.run('DELETE FROM slack_claims WHERE key LIKE ?', `%${request.admission.turnJob!.turn.messageTs}%`);
+      world.db.run("UPDATE web_chat_messages SET send_json = NULL WHERE client_message_id = 'm2'");
+      const answered = await admit({ ...request, browserReply: { id: step.id, word: 'stop', scope: { ...request.browserReply!.scope, ...scope } } });
+      assert.ok(answered.ok && answered.kind === 'admitted' && !answered.browserAnswered, `${index}: ${JSON.stringify(scope)}`);
+      assert.equal((await getBrowserAction(settings, step.id))?.status, 'pending');
+    }
+    assert.equal((await getBrowserAction(settings, own.id))?.status, 'pending');
+  });
+});
+
+// Defect caught: a send admitted by this call answered with the conversation
+// read before the chat rule, when it could not be read back.
+test('a send admitted by this call answers the conversation its admission read', async () => {
+  await withWorld(async (world) => {
+    assert.equal((await world.send('m1', 'Hello there.')).outcome, 'accepted');
+    const state = world.stores.slackState;
+    const admit = state.admitWebTurn!.bind(state);
+    state.admitWebTurn = async (request) => {
+      if (request.kind === 'prepare' && request.authority) throw new Error('Network connection lost.');
+      const response = await admit(request);
+      assert.ok(request.kind !== 'prepare' || !response.ok || response.kind !== 'prepared' || !response.conversation,
+        'nothing of the conversation is read before the rule');
+      return response;
+    };
+    const before = world.logic.open({ workspaceId: 'T1', agentId: 'agent_support', membershipId: world.membershipId, slackUserId: 'U1' });
+    const sent = await world.send('m2', 'And the budget?').finally(() => { state.admitWebTurn = admit; });
+    assert.deepEqual(
+      [sent.outcome, 'conversation' in sent && sent.conversation.revision, world.messages().length],
+      ['accepted', before.revision + 1, 2], 'the revision that stored its message, not the one before it',
+    );
+  });
+});
+
+// Defect caught: a completed send admitted again once its claims had
+// expired, so its "stop" spent a browser step asked for later, or stopped a
+// later run.
+test('a completed stop sent again after its claims expire does nothing', async () => {
+  await withWorld(async (world) => {
+    const { settings } = world.stores;
+    assert.equal((await world.send('m1', 'Open the billing page.')).outcome, 'accepted');
+    const threadTs = world.enqueued[0]!.turn.threadTs;
+    const first = await browserStep(world, threadTs);
+    assert.equal((await world.send('m2', 'stop')).outcome, 'accepted');
+    assert.equal((await getBrowserAction(settings, first.id))?.status, 'consumed');
+
+    world.db.run('DELETE FROM slack_claims');
+    const later = await browserStep(world, threadTs);
+    const before = [world.enqueued.length, world.count('turn_jobs'), world.messages().length];
+    const again = await world.send('m2', 'stop');
+    assert.deepEqual([again.outcome, 'duplicate' in again && again.duplicate], ['accepted', true]);
+    assert.equal((await getBrowserAction(settings, later.id))?.status, 'pending', 'the step asked for since is not the old message\'s to answer');
+    assert.deepEqual([world.enqueued.length, world.count('turn_jobs'), world.messages().length], before);
+  });
+
+  await withWorld(async (world) => {
+    const running = () => world.db.run('UPDATE turn_jobs SET dispatch_started_at = ? WHERE thread_key LIKE ? AND delivered = 0', Date.now(), `T1:${world.channelId}:%`);
+    assert.equal((await world.send('m1', 'Write the long report.')).outcome, 'accepted');
+    running();
+    assert.equal((await world.send('m2', 'stop')).outcome, 'accepted');
+    world.db.run('UPDATE turn_jobs SET delivered = 1');
+    world.db.run('DELETE FROM slack_claims');
+    assert.equal((await world.send('m3', 'Write the short one instead.')).outcome, 'accepted');
+    running();
+    const again = await world.send('m2', 'stop');
+    assert.deepEqual([again.outcome, 'duplicate' in again && again.duplicate], ['accepted', true]);
+    assert.deepEqual(
+      world.db.all('SELECT stop_json FROM turn_jobs WHERE delivered = 0').map((row) => row.stop_json), [null],
+      'the run started since is not stopped, and the old stop is no turn of its own',
+    );
+    assert.equal(world.enqueued.length, 2);
   });
 });
 

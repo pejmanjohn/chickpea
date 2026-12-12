@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { CHICKPEA_AGENT_ID } from '../src/config/agent-id.ts';
@@ -208,8 +209,9 @@ async function setup(suffix: string) {
     )).approval;
     return { judge, calls };
   };
-  const typed = (message: NormalizedSlackTurn, judge: ReturnType<typeof model>['judge']) =>
+  const typed = (message: NormalizedSlackTurn, judge: ReturnType<typeof model>['judge'], declineAtAdmission = false) =>
     resolveTypedSlackManagementApproval({
+      ...(declineAtAdmission ? { declineAtAdmission } : {}),
       turn: message,
       assignment,
       actorMembershipId: message.actorMembershipId!,
@@ -382,6 +384,23 @@ test('text inside the proposed instructions never reaches the judge', async () =
       assert.equal(calls[0]?.message.includes(content), false, `the judge's input holds no change content: ${content}`);
     }
     assert.equal(await pendingStatus(proposalId), 'pending');
+  } finally {
+    f.close();
+  }
+});
+
+// Defect caught: a web send's decline retiring the change set before its
+// admission had checked the conversation's generation and the person's access.
+test('a decline left to the admission is reported and retires nothing here', async () => {
+  const { f, turn, proposeArchive, model, typed, pendingStatus } = await setup('typed-decline-at-admission');
+  try {
+    const proposalId = await proposeArchive();
+    assert.deepEqual(await typed(turn('no, leave it'), model('{"approval":"decline"}').judge, true),
+      { kind: 'decline', proposalId });
+    assert.equal(await pendingStatus(proposalId), 'pending', 'the admitting transaction retires it, or nothing does');
+    const admission = readFileSync(new URL('../src/channels/slack-admission.ts', import.meta.url), 'utf8');
+    assert.match(admission, /\.\.\.\(web \? \{ declineAtAdmission: true \} : \{\}\),/, 'every web send declines at its admission');
+    assert.match(admission, /if \(web && declinedProposalId\) web\.declinedProposalId = declinedProposalId;/);
   } finally {
     f.close();
   }

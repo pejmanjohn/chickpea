@@ -11,19 +11,21 @@ type Provided = Parameters<typeof admitSetupWake>[2];
 
 /**
  * The web conversation a turn's channel id names, while its generation is
- * live and the turn is its person's. Undefined anywhere else, and for a
- * store that cannot say, so nothing is admitted there.
+ * live and the turn is its person's. Undefined anywhere else. `unavailable`
+ * for a store that could not say: nothing is admitted, and nothing is
+ * concluded about the generation.
  */
 export async function liveWebConversation(
   stores: AppStores,
   platformEnv: PlatformEnv | undefined,
   turn: NormalizedSlackTurn,
-): Promise<SlackWebAdmission['conversation']> {
+): Promise<SlackWebAdmission['conversation'] | 'unavailable'> {
   if (!isWebConversationId(turn.channelId)) return undefined;
   const described = await (stores.webChat ?? getWebChatStore(platformEnv))
     .execute({ op: 'describe', workspaceId: turn.workspaceId, channelId: turn.channelId })
     .catch(() => undefined);
-  if (!described?.ok || described.conversation.slackUserId !== turn.userId) return undefined;
+  if (!described?.ok) return described?.error === 'channel_not_found' ? undefined : 'unavailable';
+  if (described.conversation.slackUserId !== turn.userId) return undefined;
   const { agentId, membershipId } = described.conversation;
   return { agentId, membershipId };
 }
@@ -77,7 +79,8 @@ export async function admitWebConversationMessage(input: {
  * authorization: one turn in the conversation's thread, as that person, for
  * the Agent the task ran as. It is admitted like every web turn, so the chat
  * rule is decided now and the store admits it only into the live generation
- * of that person and Agent. `refused` is final. A store, Slack or
+ * of that person and Agent, for a continuation the task itself asked for in
+ * that generation's thread. `refused` is final. A store, Slack or
  * installation that cannot answer now throws, and the caller asks again.
  */
 export async function resumeWebTurnAfterOAuth(
@@ -93,13 +96,20 @@ export async function resumeWebTurnAfterOAuth(
     throw new Error('The web conversation store did not answer.');
   }
   const { conversation } = described;
-  if (conversation.membershipId !== continuation.actorMembershipId || conversation.agentId !== continuation.agentId) return 'refused';
+  // The task that asked, in this conversation's own thread: coordinates a browser supplied resume nothing here.
+  if (
+    !continuation.taskVerified || conversation.membershipId !== continuation.actorMembershipId ||
+    conversation.agentId !== continuation.agentId || !conversation.rootTs ||
+    ![conversation.rootTs, 'dm'].includes(continuation.threadTs)
+  ) {
+    return 'refused';
+  }
   const host = await hostAddressedExecution(workspaceId, stores, platformEnv, provided);
   if (!host) throw new Error('The workspace cannot run a turn now.');
   const id = oauthResumeTurnJobId(continuation.id);
   const now = Date.now();
   const messageTs = `${Math.floor(now / 1000)}.${String((now % 1000) * 1000).padStart(6, '0')}`;
-  const threadTs = conversation.rootTs ?? continuation.threadTs;
+  const threadTs = conversation.rootTs;
   const turn: NormalizedSlackTurn = {
     workspaceId,
     channelId,

@@ -2362,7 +2362,9 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     const loader = this.call((stores) => stores.webChat);
     if (!loader.ok) return loader;
     const webChat = await loader.value();
-    return this.call(() => webChat.retirement(request));
+    const result = this.call((stores) => webChat.retirement(request, (stop) => stores.turnJobs.stopWebTurnInTransaction(stop)));
+    if (result.ok && result.value.op === 'stop' && result.value.decision) await this.offerCreatedStop(result.value.decision);
+    return result;
   }
 
   async webChatPanel(request: WebChatPanelRequest): Promise<StateRpcResult<WebChatPanelResponse>> {

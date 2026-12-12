@@ -37,6 +37,8 @@ export async function createOAuthContinuation(input: {
   taskId: string;
   providerId: string;
   accountId: string;
+  /** The running task asks, with its own coordinates (OAuthContinuation.taskVerified). */
+  taskVerified?: boolean;
   now?: () => number;
   randomId?: () => string;
   ttlMs?: number;
@@ -55,6 +57,7 @@ export async function createOAuthContinuation(input: {
     taskId: input.taskId,
     providerId: input.providerId,
     accountId: input.accountId,
+    ...(input.taskVerified ? { taskVerified: true as const } : {}),
     stateHash: sha256HexNode(capability),
     status: 'pending',
     createdAt: now,

@@ -3377,6 +3377,11 @@ export async function processSlackEvent(
   const conversation = isWebConversationId(normalization.turn.channelId)
     ? await (await import('../web-chat/admission.ts')).liveWebConversation(stores, platformEnv, normalization.turn)
     : undefined;
+  // Its store could not say: nothing is admitted, and the generation is not taken for replaced.
+  if (conversation === 'unavailable') {
+    if (web) web.refusal = 'unavailable';
+    return;
+  }
   // Only an ask or a press arrives without the web entry point's admission.
   const admission = web ?? (conversation && (ask || ui) ? {} : undefined);
   if (admission && conversation) admission.conversation = conversation;

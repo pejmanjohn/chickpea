@@ -89,4 +89,6 @@ export function installWebChatSchema(db: StateDb): void {
   for (const column of CONVERSATION_COLUMNS) addColumnIfMissing(db, 'web_chat_conversations', column, 'INTEGER');
   // A digest of the request the key was first used for, the request that holds its reservation, and what its action is bound to.
   for (const column of ['fingerprint', 'owner', 'target']) addColumnIfMissing(db, 'web_chat_answers', column, 'TEXT');
+  // A person's send, as its message records it (WebSendRecord). It holds ids, never text.
+  addColumnIfMissing(db, 'web_chat_messages', 'send_json', 'TEXT');
 }

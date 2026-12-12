@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-import type { AgentInstanceHandle } from '@flue/runtime';
+import { AgentInstanceExistsError, type AgentInstanceHandle } from '@flue/runtime';
 
 import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { CHICKPEA_AGENT_ID } from '../src/config/agent-id.ts';
@@ -94,6 +94,47 @@ test('nothing is dispatched for a web turn whose authorization is not confirmed 
     'every web turn is dispatched with the fence, and one whose context has none is refused');
 });
 
+// Defect caught: Flue refusing the create-only dispatch, and the keyed send
+// after the instance was reconciled starting the turn with no fence asked.
+test('the send after an existing instance is reconciled asks the fence again, and a refusal gives the attempt back', async () => {
+  const events: string[] = [];
+  const reconciled = { ...ENVELOPE, uid: 'inst_existing' } as FlueDispatchEnvelopeV1;
+  const state: SlackFlueDispatchState = {
+    prepare: async () => ENVELOPE,
+    reconcileExistingInstance: async (uid) => { events.push(`reconcile:${uid}`); return reconciled; },
+    recordReceipt: async (receipt) => { events.push('receipt'); return receipt; },
+    recordSettlement: async (settlement) => settlement,
+    markRecoveryRequired: async (reason) => { events.push(`recovery:${reason}`); },
+  };
+  let sends = 0;
+  const handle = {
+    id: ENVELOPE.instanceId,
+    dispatch: async () => {
+      sends += 1;
+      if (sends === 1) throw new AgentInstanceExistsError({ id: ENVELOPE.instanceId, uid: 'inst_existing' });
+      events.push('dispatch');
+      return { submissionId: 'sub_1', acceptedAt: new Date(NOW).toISOString(), uid: 'inst_existing' };
+    },
+    read: async () => ({ text: 'done', data: {}, submissionId: 'sub_1', uid: 'inst_existing', metadata: {} }),
+    abort: async () => {},
+  } as unknown as AgentInstanceHandle;
+  let asked = 0;
+  const prompt = (allowed: () => boolean) => promptSlackThreadAgent({
+    message: 'hello', state, turnId: 'turn_1', conversationKey: 'T1:D:1.0', requestedModel: 'local-stub/x', handle,
+    now: () => NOW,
+    dispatchAllowed: async () => { asked += 1; events.push('asked'); return allowed(); },
+  });
+  const refused = await prompt(() => asked === 1).then(() => undefined, (error: unknown) => error);
+  assert.ok(refused instanceof WebTurnUnstaged && refused.retryable, 'the turn waits, and its retry asks again');
+  assert.deepEqual(events, ['asked', 'reconcile:inst_existing', 'asked'], 'nothing is sent, and no recovery is asked for');
+  assert.equal(state.dispatchEnvelope, reconciled, 'the retry sends the reconciled envelope');
+
+  events.length = 0;
+  sends = 1;
+  await prompt(() => true);
+  assert.deepEqual(events.slice(0, 3), ['asked', 'dispatch', 'receipt']);
+});
+
 // Defect caught: a person pressing New chat, or losing access, logged as an
 // installation an operator must repair.
 test('a refused web turn is logged as a web refusal, never as an installation to repair', async (t) => {
@@ -154,35 +195,47 @@ test('a runner below the level a web turn needs refuses its hand-off before it i
 });
 
 // Defect caught: the stop outbox calling a runner, or Flue, for a web turn
-// this build never dispatched.
-test('a stop owed to a web turn this build never dispatched goes to no runner; a dispatched run is still stopped', () => {
+// this build never submitted, one whose envelope was prepared and held back
+// by its fence included.
+test('a stop owed to a web turn this build never submitted goes to no runner; a submitted or ambiguous run is still stopped', () => {
   let clock = NOW;
   const db = openStateDb(':memory:');
   try {
     const turns = new TurnJobStoreLogic(db, () => clock);
-    const stopped = (id: string, channelId: string, dispatched: boolean) => {
+    const stopped = (id: string, channelId: string, reached: 'queued' | 'prepared' | 'ambiguous' | 'accepted') => {
       const queued = job(id, channelId);
       turns.enqueueInTransaction(queued);
-      if (dispatched) {
+      if (reached !== 'queued') {
         turns.freezeRuntimePlan(id, compileRuntimePlanV2({ turn: queued.turn, assignment: queued.assignment, instructions: 'Help.', memoryEpoch: 1 }));
         turns.prepareFlueDispatch(id, 'hello', { generation: id });
       }
-      const decision = turns.steer({
+      if (reached === 'accepted') turns.recordFlueReceipt(id, { submissionId: `sub_${id}`, acceptedAt: new Date(NOW).toISOString(), uid: `inst_${'A'.repeat(26)}` });
+      // Web admission keeps each conversation's own stop; this store's raw form decides it here.
+      const decision = turns.stopWebTurnInTransaction({
         kind: 'stop', threadKey: `T1:${channelId}:1793440000.000100`, source: 'typed',
         stopperUserId: 'U1', cutoffTs: '1793440000.000900',
       });
       assert.equal(decision.outcome, 'stopped', id);
+      if (reached === 'ambiguous') turns.markRecoveryRequired(id, 'flue_dispatch_payload_conflict');
     };
-    stopped('web_waiting', WEB_CHANNEL, false);
-    stopped('web_dispatched', 'Dweb_bcdefghijklmnopq', true);
-    stopped('slack_waiting', 'D1', false);
-    assert.deepEqual(turns.listDueStopNotices(clock).map(({ turnJobId }) => turnJobId).sort(), ['slack_waiting', 'web_dispatched']);
+    stopped('web_waiting', WEB_CHANNEL, 'queued');
+    stopped('web_prepared', 'Dweb_cdefghijklmnopqr', 'prepared');
+    stopped('web_ambiguous', 'Dweb_defghijklmnopqrs', 'ambiguous');
+    stopped('web_accepted', 'Dweb_bcdefghijklmnopq', 'accepted');
+    stopped('slack_waiting', 'D1', 'queued');
+    stopped('slack_prepared', 'D2', 'prepared');
+    assert.deepEqual(turns.listDueStopNotices(clock).map(({ turnJobId }) => turnJobId).sort(),
+      ['slack_prepared', 'slack_waiting', 'web_accepted', 'web_ambiguous'],
+      'an envelope alone is a web turn prepared and never sent');
     const again = turns.nextStopNoticeDueAt()!;
-    assert.ok(again >= clock, 'the web turn\'s notice stays owed');
+    assert.ok(again >= clock, 'the web turns\' notices stay owed');
     clock += 60_000;
-    assert.equal(turns.listDueStopNotices(clock).some(({ turnJobId }) => turnJobId === 'web_waiting'), false, 'however long it waits');
+    const due = turns.listDueStopNotices(clock).map(({ turnJobId }) => turnJobId);
+    assert.deepEqual(due.filter((id) => id === 'web_waiting' || id === 'web_prepared'), [], 'however long they wait');
     turns.markError('web_waiting');
-    assert.equal(turns.listDueStopNotices(clock + 60_000).some(({ turnJobId }) => turnJobId === 'web_waiting'), false, 'and ends with its turn');
+    turns.markError('web_prepared');
+    assert.deepEqual(turns.listDueStopNotices(clock + 60_000).map(({ turnJobId }) => turnJobId)
+      .filter((id) => id === 'web_waiting' || id === 'web_prepared'), [], 'and end with their turns');
   } finally {
     db.close();
   }

@@ -217,6 +217,7 @@ export async function startPersonalConnectionAuthorization(input: {
     taskId: input.taskId,
     providerId: option.providerId,
     accountId: account.id,
+    taskVerified: true,
   });
   await linkOAuthProviderState({
     settings: dependencies.settings,

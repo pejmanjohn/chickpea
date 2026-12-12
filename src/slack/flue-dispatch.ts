@@ -525,26 +525,34 @@ export async function promptSlackThreadAgent(
   await input.executionPrepared;
   let receipt = input.state.dispatchReceipt;
   if (!receipt) {
-    if (input.dispatchAllowed && !(await input.dispatchAllowed())) throw new WebTurnUnstaged('agent', 503, false, true);
+    // Every submission of the turn to Flue: a web turn's fence is asked as each one is sent.
+    let sent = false;
+    const submit = async (request: Parameters<typeof handle.dispatch>[0]): Promise<DispatchReceipt> => {
+      if (input.dispatchAllowed && !(await input.dispatchAllowed())) throw new WebTurnUnstaged('agent', 503, false, true);
+      if (!sent) input.onDispatchSent?.();
+      sent = true;
+      return await handle.dispatch(request);
+    };
     let admitted: DispatchReceipt;
     try {
-      input.onDispatchSent?.();
-      admitted = await handle.dispatch({
+      admitted = await submit({
         message: envelope.message,
         ...(envelope.initialData ? { initialData: envelope.initialData } : {}),
         idempotencyKey: envelope.idempotencyKey,
       });
     } catch (error) {
+      if (error instanceof WebTurnUnstaged) throw error;
       if (error instanceof AgentInstanceExistsError && error.uid) {
         try {
           envelope = await input.state.reconcileExistingInstance(error.uid);
           input.state.dispatchEnvelope = envelope;
           handle = input.handle ?? slackThreadAgentHandle(agent!, envelope);
-          admitted = await handle.dispatch({
+          admitted = await submit({
             message: envelope.message,
             idempotencyKey: envelope.idempotencyKey,
           });
         } catch (reconciliationError) {
+          if (reconciliationError instanceof WebTurnUnstaged) throw reconciliationError;
           const reason = dispatchReconciliationReason(reconciliationError);
           if (reason) await input.state.markRecoveryRequired(reason);
           if (reconciliationError instanceof SubmissionConflictError ||

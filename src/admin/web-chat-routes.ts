@@ -14,7 +14,7 @@ import {
   type DisplayNameLookup, type StoredSlackMessage, displayMessage, mentionedIds,
 } from '../web-chat/display-model.ts';
 import { webChatHandle } from '../web-chat/handles.ts';
-import { startNewWebChat, stopWebChatTurn, webChatStopCutoff } from '../web-chat/retirement.ts';
+import { startNewWebChat, stopWebChatTurn } from '../web-chat/retirement.ts';
 import { sendWebChatMessage } from '../web-chat/send.ts';
 import type { WebChatAction, WebChatMessage } from '../web-chat/types.ts';
 import { readIdempotencyKey, readJson } from './api-support.ts';
@@ -239,9 +239,7 @@ async function act(
   if (action === 'press') return press(host, viewer, chat, body);
   if (action === 'stop') {
     if (!cutoffTs) return TRY_AGAIN;
-    const stopped = await stopWebChatTurn({
-      conversation: chat.conversation, slackUserId: chat.person.slackUserId, cutoffTs, stores, ...platformEnv,
-    }).then(() => true, () => false);
+    const stopped = await stopWebChatTurn({ conversation: chat.conversation, stores, ...platformEnv }).then(() => true, () => false);
     return stopped ? { answer: { conversation: chat.handle, revision: chat.conversation.revision }, keep: true } : TRY_AGAIN;
   }
   const next = await startNewWebChat({
@@ -292,7 +290,7 @@ async function once(
   const waitUntil = Date.now() + PENDING_WAIT_MS;
   let cutoffTs: string | undefined;
   for (;;) {
-    const first = await panel(host, action === 'stop' ? { ...kept, target: webChatStopCutoff() } : kept);
+    const first = await panel(host, action === 'stop' ? { ...kept, target: (Date.now() / 1_000).toFixed(6) } : kept);
     if (!first.ok || first.op !== 'answer') return !first.ok && first.error === 'unsupported' ? CHAT_NOT_READY : TRY_AGAIN;
     if (first.state === 'answered') return JSON.parse(first.answer!) as object;
     if (first.state === 'mismatch') return { status: 409, error: 'idempotency_key_reused' };

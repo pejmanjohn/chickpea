@@ -107,7 +107,7 @@ export async function commitTurnAdmission(input: {
   const {
     assignment, admissionTruth, evtKey, msgKey, threadKey, surface, liveChannelConfig, slackClient, midRun,
     mayUseRunningAgent, deterministicCommand, typedByPerson, promotedDecisionKey, promotedClassifierUsage,
-    assignmentAvatarUrl, declinedProposalId,
+    assignmentAvatarUrl,
   } = input;
   let { steering } = input;
   const state = stores.slackState;
@@ -425,8 +425,9 @@ export async function commitTurnAdmission(input: {
   //    session-created-before-provider-call semantics. A failed turn leaves
   //    the thread registered (only the claims are released, for retry).
   if (!claimsHeldByCanonicalAdmission) await state.start(threadKey);
+  // In a web conversation a step is answered, and a change set declined, only by the admission's transaction.
+  const declinedProposalId = webTurn && !input.admission.web?.declined ? undefined : input.declinedProposalId;
   const answeredProposalId = turn.managementApprovalProposalId ?? declinedProposalId;
-  // In a web conversation the step is answered only when the admission's transaction answered it.
   const browserActionAnswered = webTurn && !input.admission.web?.browserAnswered ? undefined : input.browserActionAnswered;
   if (!ui && slackClient && (answeredProposalId || browserActionAnswered)) {
     // A typed approve, decline or stop settles the card offering the same choice.

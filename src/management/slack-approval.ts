@@ -172,6 +172,11 @@ export async function resolveTypedSlackManagementApproval(input: {
   proposal?: ReturnType<typeof resolveHostSlackManagementProposal>;
   latestAgentTurnMessageTs: (query: SlackLatestAgentTurnQuery) => Promise<string | undefined>;
   judge: (reply: { text: string; change: string }) => Promise<SlackManagementApproval>;
+  /**
+   * A web conversation's send: a decline is reported and the set left
+   * waiting, for the transaction that admits the send to retire.
+   */
+  declineAtAdmission?: boolean;
 }): Promise<TypedSlackManagementApproval | undefined> {
   const { turn } = input;
   if (turn.agentAsk || turn.uiResponse || turn.setupWake || isLaterCoAddressedTurn(turn) ||
@@ -185,6 +190,7 @@ export async function resolveTypedSlackManagementApproval(input: {
   const approval = await input.judge({ text: turn.text, change: approvalChangeSummary(proposal) });
   if (approval === 'approve') return { kind: 'approve', proposalId: proposal.proposalId };
   if (approval !== 'decline' || proposal.status !== 'pending') return undefined;
+  if (input.declineAtAdmission) return { kind: 'decline', proposalId: proposal.proposalId };
   // Only a set that still waits is retired: one a confirmation claimed while the judge read is left to finish.
   const retired = await input.management.markChangeSetProposalStale(proposal.proposalId, Date.now(), { from: 'pending' });
   return retired.status === 'stale' ? { kind: 'decline', proposalId: proposal.proposalId } : undefined;

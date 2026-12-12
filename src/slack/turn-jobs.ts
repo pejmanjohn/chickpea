@@ -63,7 +63,7 @@ import type { SlackInteractionIntent } from './interaction-intent.ts';
 import type { SlackRunSpeaker } from './installation-execution.ts';
 import type { SlackSpeaker } from './speaker.ts';
 import { webConversationIsDmShaped } from './conversation-kind.ts';
-import { isWebConversationId, refuseWebConversation, WEB_CONVERSATION_ID_GLOB } from './web-conversation-id.ts';
+import { isWebConversationId, namesWebConversation, refuseWebCoordinates, WEB_CONVERSATION_ID_GLOB } from './web-conversation-id.ts';
 import { webTurnAwaitsSupport } from './web-conversation-support.ts';
 import { conversationThreadTs, slackAgentThreadKey, slackConversationKind } from './thread-key.ts';
 import { runtimePlanGuestSandboxKey } from '../sandbox/thread-key.ts';
@@ -579,8 +579,9 @@ export class TurnJobStoreLogic {
    * A web turn is queued by its own admission; here only its repeat is taken.
    */
   enqueue(job: TurnJob): boolean {
-    if (isWebConversationId(job.turn?.channelId) && !this.db.get('SELECT 1 FROM turn_jobs WHERE id = ?', job.id)) {
-      refuseWebConversation(job.turn.channelId, 'The turn queue');
+    if (namesWebConversation(...jobCoordinates(job))) {
+      if (this.db.get('SELECT 1 FROM turn_jobs WHERE id = ?', job.id)) return false;
+      refuseWebCoordinates('The turn queue', ...jobCoordinates(job));
     }
     this.purgeExpired();
     return this.insert(job);
@@ -710,10 +711,21 @@ export class TurnJobStoreLogic {
    * first message can never be queued behind it as an ordinary turn.
    */
   steer(request: TurnSteeringRequest, enqueue?: TurnJob): TurnSteeringDecision {
-    refuseWebConversation(enqueue?.turn?.channelId, 'A steered message');
+    refuseWebCoordinates('Steering', request?.threadKey, ...(enqueue ? jobCoordinates(enqueue) : []));
     validateSteeringRequest(request, enqueue);
     if (enqueue) this.purgeExpired();
     return this.db.transaction(() => this.decideSteering(request, enqueue));
+  }
+
+  /**
+   * A stop asked of a web conversation's running turn by its own store,
+   * inside the transaction that found the generation live and the stop its
+   * person's (WebChatStoreLogic.retirement). Nothing else steers a web thread
+   * from outside its admission.
+   */
+  stopWebTurnInTransaction(request: Extract<TurnSteeringRequest, { kind: 'stop' }>): TurnSteeringDecision {
+    validateSteeringRequest(request);
+    return this.decideSteering(request);
   }
 
   /**
@@ -736,6 +748,7 @@ export class TurnJobStoreLogic {
     input: { workspaceId: string; channelId: string; requesterUserId: string },
     limit = 2,
   ): string[] {
+    refuseWebCoordinates('A top-level DM', input?.channelId);
     for (const part of [input.workspaceId, input.channelId]) {
       validateBoundedString(part, 'DM coordinate', 128);
       if (part.includes(':')) throw new Error('Flue DM coordinate is invalid.');
@@ -1553,8 +1566,11 @@ export class TurnJobStoreLogic {
         this.acknowledgeStopNotice(job.id);
         continue;
       }
-      // A web turn this build never dispatched has no run to stop; a dispatched one is still stopped.
-      if (webTurnAwaitsSupport(job.turn.channelId) && !job.dispatchEnvelope && !job.dispatchReceipt) {
+      // A build that runs no web turn submitted none: an envelope alone was prepared and never sent, so there
+      // is no run to stop. A receipt or a settlement is a run Flue took, and an envelope whose turn needs
+      // recovery may have been sent: those are still stopped.
+      if (webTurnAwaitsSupport(job.turn.channelId) && !job.dispatchReceipt && !job.flueSettlement &&
+          !(job.dispatchEnvelope && job.recoveryReason)) {
         this.deferStopNotice(job.id, now);
         continue;
       }
@@ -3341,6 +3357,11 @@ function compareSlackTs(left: string, right: string): number {
   const width = Math.max(leftFraction.length, rightFraction.length);
   const fraction = BigInt(leftFraction.padEnd(width, '0')) - BigInt(rightFraction.padEnd(width, '0'));
   return fraction === 0n ? 0 : fraction < 0n ? -1 : 1;
+}
+
+/** Every coordinate of a job that can name its conversation: its turn's and its assignment's channel, and its thread key. */
+function jobCoordinates(job: TurnJob): unknown[] {
+  return [job?.turn?.channelId, job?.assignment?.channelId, job?.turn && job.assignment && stopThreadKeyOf(job.turn, job.assignment)];
 }
 
 function validateSteeringRequest(request: TurnSteeringRequest, enqueue?: TurnJob): void {
