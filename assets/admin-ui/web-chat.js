@@ -38,6 +38,9 @@
   var host = null;
   // Agent id to whether this viewer may chat with it, from the availability route.
   var available = {};
+  // Agent id to when its availability was last asked, and how many times.
+  var checkedAt = {};
+  var asking = {};
   // The Agent whose page Admin shows, or null on every other page.
   var agent = null;
   // The open chat. It stays while Admin shows another page and ends when Admin shows another Agent.
@@ -128,11 +131,14 @@
   }
 
   function check(agentId) {
+    checkedAt[agentId] = Date.now();
+    // Only the latest question about an Agent is answered, so an earlier one cannot undo it.
+    var asked = asking[agentId] = (asking[agentId] || 0) + 1;
     host.api(path(agentId, "/availability"), { cache: "no-store" }).then(function (body) {
-      settle(agentId, !!body && body.available === true);
+      if (asking[agentId] === asked) settle(agentId, !!body && body.available === true);
     }, function () {
       // A check that failed says nothing new, so a chat an earlier answer allowed stays.
-      if (available[agentId] !== true) settle(agentId, false);
+      if (asking[agentId] === asked && available[agentId] !== true) settle(agentId, false);
     });
   }
 
@@ -143,12 +149,15 @@
     root.history.replaceState(root.history.state, "", place.pathname + (search === "?" ? "" : search) + (place.hash || ""));
   }
 
-  // Admin calls this after each render with the Agent its page shows.
+  // Admin calls this after each render with the Agent its page shows. The panel asks whether the
+  // viewer may chat when an Agent arrives, when its saved record changes (Archive, Restore, a DM
+  // setting), and, for an Agent it said no to, at most every idle poll.
   function show(next) {
     var arrived = !!next && (!agent || agent.id !== next.id);
+    var changed = !arrived && !!next && !!agent && agent.saved !== next.saved;
     agent = next || null;
     if (agent && chat && chat.agentId !== agent.id) close();
-    if (arrived) check(agent.id);
+    if (arrived || changed || (agent && available[agent.id] !== true && Date.now() - (checkedAt[agent.id] || 0) >= POLL_IDLE_MS)) check(agent.id);
     layout();
   }
 
@@ -234,7 +243,7 @@
     chat = {
       agentId: agent.id, conversation: null, revision: null, phase: "loading", running: false, status: "",
       rows: [], older: null, loadingOlder: false, reading: false, again: false, timer: null,
-      olderHold: 0, pending: null, unsent: null, notice: null, modal: null, closed: null, out: {}
+      olderHold: 0, pending: null, unsent: null, notice: null, modal: null, closed: null, out: {}, waiting: {}
     };
     if (view.draftFor !== agent.id) {
       view.draftFor = agent.id;
@@ -258,6 +267,7 @@
 
   function clearRows() {
     chat.rows = [];
+    chat.waiting = {};
     view.list.innerHTML = "";
     view.pending.innerHTML = "";
   }
@@ -348,6 +358,7 @@
       if (!before) chat.rows.push(entry);
     }
     entry.revision = message.revision;
+    entry.at = message.at;
     // A message that cannot be drawn leaves its place empty and the rest of the page as it is.
     try { draw.repaint(entry.node, message, {}); } catch (error) { entry.node.innerHTML = ""; }
     return entry;
@@ -369,22 +380,53 @@
     fitInput();
   }
 
+  // A message a read reports for the first time goes where its time puts it. One that may sit
+  // above every loaded message, while older pages are still unloaded, waits for its page, and
+  // that page draws this copy if it is newer than the page's own.
+  function arrive(message) {
+    var rows = chat.rows;
+    if (row(message.key) || typeof message.at !== "number") return place(message, null);
+    var first = rows.length ? rows[0].at : null, last = rows.length ? rows[rows.length - 1].at : null;
+    if (chat.older && typeof first === "number" &&
+        (message.at < first || (message.at === first && message.at < last))) {
+      chat.waiting[message.key] = message;
+      return null;
+    }
+    for (var i = 0; i < rows.length; i++) {
+      if (typeof rows[i].at !== "number" || rows[i].at <= message.at) continue;
+      var entry = place(message, rows[i].node);
+      rows.splice(i, 0, entry);
+      return entry;
+    }
+    return place(message, null);
+  }
+
   function apply(body, first) {
     var pinned = atBottom();
     if (body.conversation !== chat.conversation) {
       clearRows();
       chat.conversation = body.conversation;
     }
+    // Too much changed for one read: the server sends the latest page, and it replaces what is held.
+    if (body.resync === true && !first) {
+      chat.rows = [];
+      chat.waiting = {};
+      view.list.innerHTML = "";
+      first = true;
+    }
     chat.phase = "ready";
     chat.running = body.running === true;
     chat.status = typeof body.status === "string" ? body.status : "";
     (body.messages || []).forEach(function (message) {
-      place(message, null);
+      arrive(message);
       if (message.clientMessageId) landed(message.clientMessageId);
     });
     (body.deleted || []).forEach(function (key) {
       var entry = row(key);
-      if (!entry) return;
+      if (!entry) {
+        chat.waiting[key] = false;
+        return;
+      }
       view.list.removeChild(entry.node);
       chat.rows.splice(chat.rows.indexOf(entry), 1);
     });
@@ -472,6 +514,10 @@
       var anchor = mine.rows.length ? mine.rows[0].node : null;
       var added = [];
       (body.messages || []).forEach(function (message) {
+        var later = mine.waiting[message.key];
+        if (later === false) return;
+        if (later && later.revision > message.revision) message = later;
+        delete mine.waiting[message.key];
         if (!row(message.key)) added.push(place(message, anchor));
       });
       if (anchor) mine.rows = added.concat(mine.rows);
@@ -597,6 +643,8 @@
       busy(false);
       // The answer is for a conversation New chat has replaced since, here or in another tab.
       if (body.conversation !== mine.conversation) return;
+      // The same action is still being answered, from a retry or another tab.
+      if (error && error.message === "request_in_progress") return read();
       if (how.failed) how.failed(error);
       if (error && error.message === "stale_control") {
         notify("That changed. Here’s the latest.");

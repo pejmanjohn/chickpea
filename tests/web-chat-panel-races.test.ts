@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import vm from 'node:vm';
 
 import { agentMessage } from './helpers/web-chat-api.ts';
 import { BACKOFF_MS, harness, NOTICE_MS, settle } from './helpers/web-chat-panel.ts';
@@ -364,4 +365,161 @@ test('an Agent page reached with ?chat=open opens its chat once the viewer may c
   await settle();
   assert.equal(refused.document.querySelector('[data-wc-part="panel"]')?.hidden ?? true, true);
   assert.deepEqual(refused.addresses, []);
+});
+
+test('a message a read reports for the first time goes where its time puts it, or waits for its older page', async () => {
+  const chat = harness();
+  chat.server.pageSize = 2;
+  const minute = (n: number) => Date.UTC(2026, 11, 10, 22, n);
+  const keys = ['one', 'two', 'three', 'four'].map((text, n) => chat.server.say(agentMessage({ markdown: text, at: minute(n * 2) })));
+  await chat.openSized(600, 400);
+  const shown = () => chat.messages().map((message) => message.textContent.replace(/^.*? [AP]M/, '').trim());
+  assert.deepEqual(shown(), ['three', 'four']);
+
+  chat.server.edit(keys[0]!, agentMessage({ markdown: 'one, redrawn', at: minute(0) }));
+  await chat.poll();
+  assert.deepEqual(shown(), ['three', 'four'], 'a message above the loaded pages waits for its page');
+
+  chat.server.say(agentMessage({ markdown: 'three and a half', at: minute(5) }));
+  await chat.poll();
+  assert.deepEqual(shown(), ['three', 'three and a half', 'four']);
+
+  chat.part('body').scrollTop = 0;
+  chat.part('body').dispatch('scroll');
+  await settle();
+  assert.deepEqual(shown(), ['one, redrawn', 'two', 'three', 'three and a half', 'four'], 'its page draws it once, in order');
+});
+
+test('an older page answered before a redraw or a deletion does not undo it', async () => {
+  const chat = harness();
+  chat.server.pageSize = 2;
+  const minute = (n: number) => Date.UTC(2026, 11, 10, 22, n);
+  const keys = ['one', 'two', 'three', 'four'].map((text, n) => chat.server.say(agentMessage({ markdown: text, at: minute(n * 2) })));
+  await chat.openSized(600, 400);
+  const shown = () => chat.messages().map((message) => message.textContent.replace(/^.*? [AP]M/, '').trim());
+
+  const answer = chat.server.fetch.bind(chat.server);
+  let deliver: () => void = () => {};
+  chat.server.fetch = (url, options) => {
+    if (!url.includes('before=')) return answer(url, options);
+    const stale = answer(url, options);
+    return new Promise((resolve) => { deliver = () => resolve(stale); });
+  };
+  chat.part('body').scrollTop = 0;
+  chat.part('body').dispatch('scroll');
+  await settle();
+  chat.server.edit(keys[1]!, agentMessage({ markdown: 'two, redrawn', at: minute(2) }));
+  chat.server.remove(keys[0]!);
+  await chat.poll();
+  deliver();
+  await settle();
+  assert.deepEqual(shown(), ['two, redrawn', 'three', 'four']);
+});
+
+test('a redrawn message sharing its millisecond with the oldest loaded one waits for its page', async () => {
+  const chat = harness();
+  chat.server.pageSize = 2;
+  const same = Date.UTC(2026, 11, 10, 22, 4);
+  const keys = [['one', same - 60_000], ['two', same], ['three', same], ['four', same + 60_000]]
+    .map(([text, at]) => chat.server.say(agentMessage({ markdown: text, at })));
+  await chat.openSized(600, 400);
+  const shown = () => chat.messages().map((message) => message.textContent.replace(/^.*? [AP]M/, '').trim());
+  assert.deepEqual(shown(), ['three', 'four']);
+
+  chat.server.edit(keys[1]!, agentMessage({ markdown: 'two, redrawn', at: same }));
+  await chat.poll();
+  assert.deepEqual(shown(), ['three', 'four']);
+  chat.part('body').scrollTop = 0;
+  chat.part('body').dispatch('scroll');
+  await settle();
+  assert.deepEqual(shown(), ['one', 'two, redrawn', 'three', 'four']);
+});
+
+test('a read that says too much changed replaces what the panel holds with the latest page', async () => {
+  const chat = harness();
+  chat.server.pageSize = 2;
+  chat.server.deltaLimit = 1;
+  const minute = (n: number) => Date.UTC(2026, 11, 10, 22, n);
+  const keys = ['one', 'two', 'three'].map((text, n) => chat.server.say(agentMessage({ markdown: text, at: minute(n) })));
+  await chat.openSized(600, 400);
+  const shown = () => chat.messages().map((message) => message.textContent.replace(/^.*? [AP]M/, '').trim());
+  assert.deepEqual(shown(), ['two', 'three']);
+
+  chat.server.edit(keys[0]!, agentMessage({ markdown: 'one, redrawn', at: minute(0) }));
+  chat.server.edit(keys[2]!, agentMessage({ markdown: 'three, redrawn', at: minute(2) }));
+  chat.server.say(agentMessage({ markdown: 'four', at: minute(3) }));
+  await chat.poll();
+  assert.deepEqual(shown(), ['three, redrawn', 'four']);
+
+  chat.part('body').scrollTop = 0;
+  chat.part('body').dispatch('scroll');
+  await settle();
+  assert.deepEqual(shown(), ['one, redrawn', 'two', 'three, redrawn', 'four']);
+});
+
+test('a press the routes are still answering for the same key rereads instead of failing', async () => {
+  const chat = harness();
+  chat.server.say(agentMessage({ blocks: CONTROLS }));
+  await chat.open();
+  chat.server.busyOnce = '/press';
+  const reads = chat.reads().length;
+  chat.messages()[0]!.control('0.elements.0').dispatch('click');
+  await settle();
+  assert.equal(chat.part('notice').hidden, true);
+  assert.ok(chat.reads().length > reads, 'it reads the latest');
+});
+
+test('an Agent the viewer could not chat with is asked about again on a later render, not on every one', async () => {
+  const chat = harness();
+  chat.server.available = false;
+  chat.admin.render();
+  await settle();
+  assert.equal(chat.toggle(), null);
+  chat.server.available = true;
+  chat.admin.render();
+  await settle();
+  assert.equal(chat.toggle(), null, 'a render right after the answer does not ask again');
+  assert.equal(chat.server.calls('GET', '/availability').length, 1);
+
+  vm.runInContext('Date.now = ((now) => () => now() + 15000)(Date.now)', chat.sandbox);
+  chat.admin.render();
+  await settle();
+  assert.ok(chat.toggle(), 'the button comes back once the Agent may be chatted with');
+  assert.equal(chat.server.calls('GET', '/availability').length, 2);
+});
+
+test('the Chat button follows the Agent\'s saved record: archived it goes, restored it comes back, without waiting', async () => {
+  const chat = harness();
+  chat.admin.render();
+  await settle();
+  assert.ok(chat.toggle());
+
+  chat.server.available = false;
+  chat.admin.agent = { ...chat.admin.agent!, saved: '{"lifecycle":"archived"}' } as typeof chat.admin.agent;
+  chat.admin.render();
+  await settle();
+  assert.equal(chat.toggle(), null, 'archived');
+
+  chat.server.available = true;
+  chat.admin.agent = { ...chat.admin.agent!, saved: '{"lifecycle":"active"}' } as typeof chat.admin.agent;
+  chat.admin.render();
+  await settle();
+  assert.ok(chat.toggle(), 'restored, before any idle poll');
+  assert.equal(chat.server.calls('GET', '/availability').length, 3);
+});
+
+test('an earlier availability answer that arrives late does not undo a later one', async () => {
+  const chat = harness();
+  chat.admin.render();
+  await settle();
+  assert.ok(chat.toggle());
+  const held = chat.server.hold((url) => url.endsWith('/availability'));
+  chat.server.available = false;
+  chat.admin.agent = { ...chat.admin.agent!, saved: 'archiving' } as typeof chat.admin.agent;
+  chat.admin.render();
+  chat.admin.agent = { ...chat.admin.agent!, saved: 'archived' } as typeof chat.admin.agent;
+  chat.admin.render();
+  held();
+  await settle();
+  assert.equal(chat.toggle(), null);
 });

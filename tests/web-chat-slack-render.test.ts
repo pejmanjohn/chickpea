@@ -36,7 +36,7 @@ const VALUES: Record<string, RegExp> = {
   rel: /^noopener noreferrer$/,
   type: /^(button|checkbox|text|number|email|url|date|time|datetime-local)$/,
   role: /^status$/,
-  'data-sk-control': /^\d+(\.[a-z_]+|\.\d+)*$/,
+  'data-sk-control': /^(?:\d+(\.[a-z_]+|\.\d+)*|[0-9a-f]{16,1024})$/,
   'data-sk-drawn': /^[a-z0-9]+\.[a-z0-9]+$/,
   'data-sk-same': /^[a-z0-9]+\.[a-z0-9]+$/,
   'data-sk-choice': /^[a-z0-9]+\.[a-z0-9]+$/,
@@ -527,4 +527,21 @@ test('a repaint restores a large selection reading each choice a fixed number of
   }
   assert.equal(node.control('0.element').options.filter((option) => option.selected).length, names.length);
   assert.ok(choiceReads <= 3 * names.length, `a repaint read ${choiceReads} choices for ${names.length} options: once to keep and once to restore each, not once per pair`);
+});
+
+test('a control carries the sealed token the chat routes send, and refuses one unsafe in an attribute', () => {
+  const sealed = '9f3b1c7e0a5d42e8b6c1f0a7d3e9b2c4a1f6e8d0b3c5a7e9';
+  const card = (token: string) => render.message({
+    from: 'agent', names: [],
+    blocks: [{ type: 'actions', elements: [{ type: 'button', token, text: { type: 'plain_text', text: 'Approve' }, style: 'primary' }] }],
+  }, RENDER_OPTIONS);
+  const drawn = card(sealed);
+  assert.match(drawn, new RegExp(`data-sk-control="${sealed}"`));
+  assert.doesNotMatch(drawn, / disabled>/);
+  assert.match(card('0.elements.0'), /data-sk-control="0\.elements\.0"/);
+  for (const unsafe of ['a"b', 'a b', '<x>', '', '__proto__', 'constructor', 'ABCDEF0123456789AB', 'abc123', 'f'.repeat(1025)]) {
+    const refused = card(unsafe);
+    assert.doesNotMatch(refused, /data-sk-control/, JSON.stringify(unsafe));
+    assert.match(refused, / disabled>/);
+  }
 });

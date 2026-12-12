@@ -18097,10 +18097,13 @@
     : null;
 
   // The saved Agent whose page is showing, for the chat panel.
+  // `saved` changes whenever the Agent's saved record does, such as after Archive, Restore or a DM
+  // setting lands, so the panel asks again whether the viewer may chat with it.
   function webChatAgent() {
     var draft = state.view === "profiles" && state.profileScreen === "edit" ? state.profileDraft : null;
+    var saved = draft && draft.id ? agentById(draft.id) : null;
     return draft && draft.id && draft.canEdit !== false
-      ? { id: draft.id, name: draft.name || "Agent", avatar: agentAvatarUrlForAdmin(draft) }
+      ? { id: draft.id, name: draft.name || "Agent", avatar: agentAvatarUrlForAdmin(draft), saved: saved ? JSON.stringify(saved) : "" }
       : null;
   }
 
