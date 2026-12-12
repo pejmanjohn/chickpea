@@ -410,11 +410,13 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
         ...(routedReads?.proposal ? { proposal: routedReads.proposal } : {}),
         latestAgentTurnMessageTs: async (query) => await state.latestAgentTurnMessageTs?.(query),
         ...(web ? { declineAtAdmission: true } : {}),
+        // A web send's words answer a change set only as a message its conversation holds, stored under the chat rule.
+        ...(web ? {
+          bind: async (proposalId: string) => (await import('../web-chat/turn-fence.ts')).storeWebSend(state, web, turn, proposalId),
+        } : {}),
         judge: async (reply) => {
-          // A web send's words are judged only as a message its conversation holds, stored under the chat rule.
-          if (web && !(await (await import('../web-chat/turn-fence.ts')).storeWebSend(state, web, turn, reply.proposalId))) return 'other';
           const requestedModel = assignment.model ?? null;
-          const judgment = await classifySlackManagementApproval({ text: reply.text, change: reply.change, requestedModel }, {
+          const judgment = await classifySlackManagementApproval({ ...reply, requestedModel }, {
             env: platformEnv,
             settings: stores.settings,
             // A web send's message is held for its one reader by the store.
