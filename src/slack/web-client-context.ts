@@ -28,6 +28,7 @@ import {
 import {
   emitSlackRead,
   isSlackRateLimitError,
+  slackReadGateFor,
   slackRetryAfterMs,
   UNGATED_SLACK_READS,
   type SlackReadGate,
@@ -126,7 +127,7 @@ export async function hydrateSlackContextViaWebClient(
   options: HydrateSlackContextOptions = {},
 ): Promise<SlackTurnContext> {
   const maxMessages = options.maxMessages ?? DEFAULT_MAX_MESSAGES;
-  const gate = options.readGate ?? UNGATED_SLACK_READS;
+  const gate = slackReadGateFor(turn.channelId, options.readGate ?? UNGATED_SLACK_READS);
   const self = options.self ?? {};
   const followUps = options.followUps ?? [];
 

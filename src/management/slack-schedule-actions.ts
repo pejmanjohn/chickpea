@@ -33,6 +33,7 @@ import {
   type ManagementRequestRecord,
 } from './types.ts';
 import type { SlackManagementSignal } from './slack-tools.ts';
+import { isWebConversationId } from '../slack/web-conversation-id.ts';
 
 const ACTION_LEASE_MS = 30_000;
 const ACTION_MAX_ATTEMPTS = 3;
@@ -75,7 +76,7 @@ export async function invokeSlackScheduleAction(input: {
 }): Promise<SlackScheduleActionOutcome> {
   const now = input.dependencies.now ?? Date.now;
   const operation = validateStandaloneScheduleOperation(input.signal, input.operation);
-  const bound = await bindScheduleOperationToRequester(input.signal, operation, input.dependencies.routines);
+  const bound = await bindScheduleOperationToRequester(input.signal, input.context.membershipId, operation, input.dependencies.routines);
   const [validated] = validateManagementOperations([bound]) as [SlackScheduleManagementOperation];
   const digest = managementOperationDigest([validated]);
   const actionId = scheduleActionId(input.signal.turnJobId, digest);
@@ -175,6 +176,7 @@ async function proposeScheduleAction(
 /** Interpret language in the model; bind scope and defaults here before durable admission. */
 async function bindScheduleOperationToRequester(
   signal: SlackManagementSignal,
+  actorMembershipId: string,
   operation: SlackScheduleToolOperation,
   routines: Pick<RoutineStore, 'getRoutine' | 'listRevisions'>,
 ): Promise<SlackScheduleManagementOperation> {
@@ -187,8 +189,12 @@ async function bindScheduleOperationToRequester(
       throw new ManagementError('invalid_request', 'The scheduled work was not found.');
     }
     previous = await routines.getRoutine(operation.routineId);
+    // A web conversation holds no schedule: its turn reaches only the person's own DM schedules.
+    const web = isWebConversationId(signal.channelId);
     if (!previous || previous.deletedAt !== null || previous.workspaceId !== signal.workspaceId ||
-        previous.channelId !== signal.channelId ||
+        (web
+          ? previous.destination.kind !== 'direct_thread' || previous.destination.ownerMembershipId !== actorMembershipId
+          : previous.channelId !== signal.channelId) ||
         (signal.conversationKind === 'im') !== (previous.destination.kind === 'direct_thread')) {
       throw new ManagementError('invalid_request', 'The scheduled work was not found.');
     }
@@ -439,7 +445,12 @@ function validateStandaloneScheduleOperation(
         (signal.agentId !== CHICKPEA_AGENT_ID && operation.agentId !== signal.agentId)) {
       throw new ManagementError('forbidden', 'The addressed user Agent must own this schedule.');
     }
-    if (direct) {
+    if (direct && isWebConversationId(signal.channelId)) {
+      const place = operation.routineId === undefined ? 'initiator_dm' : undefined;
+      if (operation.channelId !== undefined || operation.destination?.kind !== place) {
+        throw new ManagementError('invalid_request', 'A schedule made here must post in your Slack DM.');
+      }
+    } else if (direct) {
       if (operation.channelId !== undefined || operation.destination?.kind !== 'current_dm_thread') {
         throw new ManagementError('invalid_request', 'A DM schedule must use the current DM thread.');
       }

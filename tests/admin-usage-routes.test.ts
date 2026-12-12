@@ -988,3 +988,86 @@ test('a private run\'s activity row names nobody, and only an Owner\'s own sessi
   const adminReport = await (await adminSession.get('/admin/api/usage/report?period=this_billing_period')).json() as UsageReport;
   assert.deepEqual([adminReport.people, adminReport.total.text], [null, '$1.80']);
 });
+
+test('a web chat run reads as Web chat everywhere in Usage, links the chat only for its own person, and sends the browser no conversation id', async () => {
+  const usage = new SqliteUsageStore(':memory:');
+  const asked: SlackMessage[] = [];
+  const WEB = 'Dweb_abcdefghijklmnop';
+  const turn = (ts: string) => `msg:${WEB}:${ts}`;
+  try {
+    for (const [ts, startedAt] of [['1793425408.462389', 1_000], ['1793425409.000100', 1_000], ['1793425410.000100', 900]] as const) {
+      await usage.admitOperation(slackUsageRow({
+        operationId: turn(ts), startedAt, channelId: WEB, channelLabel: null, conversationKind: 'direct_message',
+        slackMessageTs: ts, slackThreadTs: '1793425300.000001', requesterMembershipId: 'membership_maya',
+      }));
+    }
+    await usage.recordTerminal({
+      operationId: turn('1793425408.462389'), executionId: `exec:${turn('1793425408.462389')}:1`, status: 'completed',
+      finishedAt: 2_000, observedAt: 2_000, providerRoute: 'openai', requestedProvider: 'openai', requestedModel: 'gpt-5.6-sol',
+      returnedProvider: 'openai', returnedModel: 'gpt-5.6-sol', credentialRefId: null, credentialVersion: null,
+      usageCompleteness: 'complete', inputTokens: 10, outputTokens: 5, totalTokens: 15, usageUnknownReason: null,
+      estimateCompleteness: 'not_priced', estimateAmountMicros: null, estimateCurrency: null, priceVersionId: null,
+      priceUnknownReason: 'price_unknown',
+    });
+    await usage.admitOperation(slackUsageRow({
+      operationId: 'op_dm', startedAt: 800, channelId: 'D0SLACK', channelLabel: null, conversationKind: 'direct_message',
+    }));
+    let viewer: string | undefined = 'membership_maya';
+    const app = createUsageAdminApi({
+      store: () => usage,
+      agentNames: async () => new Map(),
+      personNames: async () => new Map(),
+      viewerMembershipId: () => viewer,
+      slackPermalink: async (_c, message) => {
+        asked.push(message);
+        return undefined;
+      },
+    });
+    const read = async (path: string) => {
+      const response = await app.request(path);
+      const text = await response.text();
+      assert.doesNotMatch(text, /Dweb_|slack\.com/, path);
+      return JSON.parse(text) as Record<string, any>;
+    };
+    const seen: string[] = [];
+    let cursor = '';
+    do {
+      const page = await read(`/usage/operations?from=1&to=3000&limit=1${cursor && `&cursor=${encodeURIComponent(cursor)}`}`);
+      seen.push(page.items[0].operation.operationId);
+      cursor = page.nextCursor ?? '';
+    } while (cursor);
+    assert.equal(seen.length, 4, 'a cursor after a web row still finds the next page');
+    assert.equal(new Set(seen).size, 4);
+    assert.deepEqual(seen.map((id) => /^web_[\w-]{22}$/.test(id)), [true, true, true, false]);
+
+    const page = await read('/usage/operations?from=1&to=3000&limit=20');
+    const { operation, measurements } = page.items.find((item: Record<string, any>) => item.measurements.length);
+    assert.equal(operation.slackMessagePath, null);
+    assert.equal(operation.webChat, true);
+    assert.equal(operation.webChatPath, '/admin/agents/agent_default?chat=open');
+    assert.equal(operation.channelId, null);
+    assert.equal(operation.sourceId, operation.operationId);
+    assert.equal(measurements[0].operationId, operation.operationId);
+    assert.match(measurements[0].executionId, /^web_/);
+    assert.equal(page.items.at(-1).operation.webChat, undefined, 'a Slack DM row is unchanged');
+    assert.equal(page.items.at(-1).operation.operationId, 'op_dm');
+
+    for (viewer of ['membership_other', undefined]) {
+      const other = (await read('/usage/operations?from=1&to=3000&limit=20')).items[0].operation;
+      assert.deepEqual([other.webChat, other.webChatPath], [true, null], 'named Web chat, with no link to another person\'s chat');
+    }
+
+    const groups = (await read('/usage/summary?from=1&to=3000&groupBy=channel')).groups as Array<Record<string, unknown>>;
+    assert.deepEqual(
+      groups.map(({ key, operationCount }) => [key, operationCount]).sort(),
+      [['direct_message', 1], ['web_chat', 3]],
+    );
+    const filtered = await read('/usage/operations?from=1&to=3000&limit=20&channel=web_chat');
+    assert.equal(filtered.items.length, 3);
+
+    assert.equal((await app.request(`/usage/operations/${encodeURIComponent(turn('1793425408.462389'))}/slack-message`)).status, 404);
+    assert.deepEqual(asked, []);
+  } finally {
+    usage.close();
+  }
+});

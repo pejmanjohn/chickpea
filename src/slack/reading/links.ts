@@ -1,4 +1,5 @@
 import { SLACK_CHANNEL_ID } from '../ui/text.ts';
+import { isWebConversationId } from '../web-conversation-id.ts';
 import { SlackReadError } from './errors.ts';
 
 /** A Slack conversation, optionally one message in it, named by id or link. */
@@ -64,12 +65,16 @@ export function parseSlackLink(raw: string): SlackReadTarget {
   throw new SlackReadError('invalid_link');
 }
 
-/** A target from either a link or explicit ids; exactly one form. */
+/**
+ * A target from either a link or explicit ids; exactly one form. A web
+ * conversation's id names a conversation only as `currentChannelId`, the one
+ * the turn runs in.
+ */
 export function resolveSlackReadTarget(input: {
   link?: string | undefined;
   channel?: string | undefined;
   ts?: string | undefined;
-}): SlackReadTarget {
+}, currentChannelId?: string): SlackReadTarget {
   if (input.link !== undefined) {
     if (input.channel !== undefined || input.ts !== undefined) {
       throw new SlackReadError('invalid_target', 'Pass either a Slack link or a channel id, not both.');
@@ -80,7 +85,7 @@ export function resolveSlackReadTarget(input: {
     throw new SlackReadError('invalid_target', 'Pass a Slack link or a channel id.');
   }
   return {
-    channelId: conversationId(channelFromMention(input.channel)),
+    channelId: conversationId(channelFromMention(input.channel), currentChannelId),
     ...(input.ts !== undefined ? { ts: messageTs(input.ts) } : {}),
   };
 }
@@ -96,8 +101,8 @@ function channelFromMention(value: string): string {
   return /^<#([^|>]+)(\|[^>]*)?>$/.exec(trimmed)?.[1] ?? trimmed;
 }
 
-function conversationId(value: string): string {
-  if (!SLACK_CHANNEL_ID.test(value)) {
+function conversationId(value: string, currentChannelId: string | undefined): string {
+  if (!SLACK_CHANNEL_ID.test(value) && !(value === currentChannelId && isWebConversationId(value))) {
     throw new SlackReadError('invalid_target', 'That is not a Slack conversation id. Channel ids start with C or G.');
   }
   return value;

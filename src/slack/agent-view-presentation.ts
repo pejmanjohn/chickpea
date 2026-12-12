@@ -56,6 +56,7 @@ import { slackClientMessageId } from './transport/message-id.ts';
 import { isGatewaySlackWebClient, setAgentSessionStatus } from './gateway/web-client.ts';
 import {
   createSlackReadGate,
+  slackReadGateFor,
   isSlackRateLimitError,
   slackRetryAfterMs,
   type SlackReadGate,
@@ -2941,11 +2942,11 @@ export class SlackAgentViewPresentation {
     // shared app's budget has none left, the receipt stays unknown and the
     // caller tries again later, exactly as after a failed read.
     const shared = this.options.state.sharedSlackReads;
-    const gate = this.options.readGate ?? createSlackReadGate({
+    const gate = slackReadGateFor(presentation.root.channelId, this.options.readGate ?? createSlackReadGate({
       state: shared,
       workspaceId: presentation.root.workspaceId,
       gated: shared !== undefined || isGatewaySlackWebClient(this.options.client),
-    });
+    }));
     if (!(await gate.reserve('conversations.replies')).ok) return undefined;
     try {
       const response = await this.options.client.conversations.replies({

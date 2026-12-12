@@ -31,6 +31,7 @@ import {
   createManagementAdapterFixture,
   type ManagementAdapterFixture,
 } from './helpers/management-adapter-fixture.ts';
+import { slackMember } from './helpers/slack-members.ts';
 
 const AGENT = 'agent_research';
 /** Better Auth is on: the live sources read the deployment's secret only then. */
@@ -150,6 +151,7 @@ async function world(t: TestContext, suffix: string, share: Shared = shared(), i
     };
     return {
       runHistory: async () => sources,
+      slackMember: async (id) => slackMember(id, fixture!.owner.user.slackTeamId!),
       slackFacts: async ({ agent }) => ({
         async lookupChannel(channelId: string) {
           share.reads.push(`slack:${channelId}`);
@@ -1731,4 +1733,48 @@ test('twenty-five steps at their bounds fit the result beside a full reply and a
   assert.equal(detail.steps.length, 25, 'the steps stay whole; the words are cut first');
   assert.equal(detail.moreSteps, 1_000);
   assert.ok(getAgentRunOutput.safeParse(detail).success);
+});
+
+test('a web chat run shows its own person Web chat and a link to the Agent\'s page, never a Slack link, and nobody else its words', async (t) => {
+  const w = await world(t, 'web-chat');
+  await sharedAgent(w, 'all_workspace_members');
+  const WEB = 'Dweb_abcdefghijklmnop';
+  const mine = await w.run({ conversation: 'direct_message', channelId: WEB, requester: 'owner', ask: 'What changed in the Q3 plan?', reply: 'Three things changed.' });
+
+  const page = await list(w);
+  assert.equal(page.runs.length, 1);
+  const [row] = page.runs as Array<Record<string, unknown>>;
+  assert.deepEqual(row!.where, { kind: 'web_chat' });
+  assert.equal(row!.slackUrl, undefined);
+  assert.match(String(row!.adminUrl), /\/admin\/agents\/[^/?]+\?chat=open$/);
+  assert.equal(row!.ask, 'What changed in the Q3 plan?');
+  const listed = await w.call('list_agent_runs', { agentId: AGENT });
+  assert.match(JSON.stringify(listed.content), /Web chat/);
+  assert.doesNotMatch(JSON.stringify(listed), /slack\.com\/archives|Dweb_/);
+
+  const openedResult = await w.call('get_agent_run', { runId: row!.runId });
+  assert.match(openedResult.content[0]!.text, /in Web chat: .*quoted in ask and reply; what it showed in the chat is in components/);
+  const opened = structured(openedResult) as Record<string, any>;
+  assert.equal(opened.ask.text, 'What changed in the Q3 plan?');
+  assert.equal(opened.reply.text, 'Three things changed.');
+  assert.equal(opened.slackUrl, undefined);
+  assert.match(opened.adminUrl, /\?chat=open$/);
+
+  const theirs = await list(w, {}, 'member');
+  assert.deepEqual(theirs.runs, [], 'another person\'s web chat is hidden as their DM is');
+  assert.equal(code(await w.member('get_agent_run', { runId: row!.runId })), 'not_found');
+
+  // The person may no longer DM the Agent: the run stays, its words do not.
+  await w.f.config.updateAgent(AGENT, { enabled: false });
+  const after = await list(w);
+  assert.equal(after.runs.length, 1);
+  assert.equal((after.runs[0] as Record<string, unknown>).ask, undefined);
+  const withheldResult = await w.call('get_agent_run', { runId: row!.runId });
+  assert.match(withheldResult.content[0]!.text, /Its words are not quoted; what it changed is in steps\./);
+  assert.doesNotMatch(withheldResult.content[0]!.text, /Slack|ask and reply/);
+  const withheld = structured(withheldResult) as Record<string, any>;
+  assert.equal(withheld.ask, undefined);
+  assert.equal(withheld.reply.text, undefined);
+  assert.deepEqual(withheld.where, { kind: 'web_chat' });
+  assert.ok(mine.operationId);
 });

@@ -67,7 +67,7 @@ export function createSlackReadingTools(resolve: () => Promise<SlackReadingServi
         limit,
       }),
       run: ({ data, signal }) => execute((service) => service.readThread({
-        target: resolveSlackReadTarget(data),
+        target: resolveSlackReadTarget(data, service.currentChannelId),
         ...(data.cursor ? { cursor: data.cursor } : {}),
         ...(data.limit ? { limit: data.limit } : {}),
         ...(signal ? { signal } : {}),
@@ -85,7 +85,7 @@ export function createSlackReadingTools(resolve: () => Promise<SlackReadingServi
         limit,
       }),
       run: ({ data, signal }) => execute((service) => service.readChannel({
-        target: resolveSlackReadTarget(data),
+        target: resolveSlackReadTarget(data, service.currentChannelId),
         ...(data.oldest ? { oldest: data.oldest } : {}),
         ...(data.latest ? { latest: data.latest } : {}),
         ...(data.cursor ? { cursor: data.cursor } : {}),

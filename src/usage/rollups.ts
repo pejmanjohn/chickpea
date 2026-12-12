@@ -1,3 +1,4 @@
+import { isWebConversationId, WEB_CONVERSATION_ID_GLOB } from '../slack/web-conversation-id.ts';
 import type { SqlParam } from '../state/state-db.ts';
 import type {
   NormalizedUsageQuery,
@@ -10,10 +11,19 @@ interface UsageWhereClause {
   params: SqlParam[];
 }
 
+const WEB_CHAT = `o.channel_id GLOB '${WEB_CONVERSATION_ID_GLOB}'`;
+/** A run in a web chat groups and filters as Web chat, the name its activity row carries; a Slack DM as Direct message. */
+const CHANNEL_GROUP = `CASE WHEN ${WEB_CHAT} THEN 'web_chat' WHEN o.conversation_kind = 'direct_message' THEN 'direct_message' ELSE COALESCE(o.channel_id, 'unknown') END`;
+
+/** The channel key `CHANNEL_GROUP` files a run under. */
+export function usageChannelKey(channelId: string, direct: boolean): string {
+  return isWebConversationId(channelId) ? 'web_chat' : direct ? 'direct_message' : channelId;
+}
+
 const FILTER_COLUMNS = {
   workspace: 'o.workspace_id',
   agent: "COALESCE(o.profile_id, 'unknown')",
-  channel: "CASE WHEN o.conversation_kind = 'direct_message' THEN 'direct_message' ELSE COALESCE(o.channel_id, 'unknown') END",
+  channel: CHANNEL_GROUP,
   workKind: 'o.operation_kind',
   routine: "COALESCE(o.routine_id, 'not_routine')",
   provider: "COALESCE(m.returned_provider, m.provider_route, o.requested_provider, 'unknown')",
@@ -73,8 +83,8 @@ export function usageGroupExpressions(groupBy: UsageGroupBy): {
       };
     case 'channel':
       return {
-        key: "CASE WHEN o.conversation_kind = 'direct_message' THEN 'direct_message' ELSE COALESCE(o.channel_id, 'unknown') END",
-        label: "CASE WHEN MAX(o.conversation_kind = 'direct_message') = 1 THEN 'Direct message' ELSE COALESCE(MAX(NULLIF(o.channel_label, o.channel_id)), MAX(o.channel_id), 'Unknown channel') END",
+        key: CHANNEL_GROUP,
+        label: `CASE WHEN MAX(${WEB_CHAT}) = 1 THEN 'Web chat' WHEN MAX(o.conversation_kind = 'direct_message') = 1 THEN 'Direct message' ELSE COALESCE(MAX(NULLIF(o.channel_label, o.channel_id)), MAX(o.channel_id), 'Unknown channel') END`,
       };
     case 'work_kind':
       return { key: 'o.operation_kind', label: 'MAX(o.operation_kind)' };

@@ -63,6 +63,7 @@ import type { SlackInteractionIntent } from './interaction-intent.ts';
 import type { SlackRunSpeaker } from './installation-execution.ts';
 import type { SlackSpeaker } from './speaker.ts';
 import { webConversationIsDmShaped } from './conversation-kind.ts';
+import { isWebConversationId } from './web-conversation-id.ts';
 import { UNSUPPORTED_CHANNEL_GLOB, webTurnAwaitsSupport } from './web-conversation-support.ts';
 import { conversationThreadTs, slackAgentThreadKey, slackConversationKind } from './thread-key.ts';
 import { runtimePlanGuestSandboxKey } from '../sandbox/thread-key.ts';
@@ -650,6 +651,8 @@ export class TurnJobStoreLogic {
     dmShapedWebTurn(job.turn);
     const enqueuedAt = this.now();
     const threadKey = stopThreadKeyOf(job.turn, job.assignment);
+    // A web conversation's purge finds its turns by thread key, so a row without one would outlive it.
+    if (!threadKey && isWebConversationId(job.turn.channelId)) throw new Error('A web conversation turn needs a thread key.');
     const messageTs = validSlackTs(job.turn.messageTs) ? job.turn.messageTs : null;
     const executionAuthority = job.executionAuthority ?? 'legacy';
     const receipt = executionAuthority === 'legacy' ? midRunReceiptOf(job) : undefined;

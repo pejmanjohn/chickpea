@@ -274,9 +274,10 @@ export type ManagementOperation =
       /** Required for Channel work. Direct work resolves only from trusted Slack origin, or the signed-in MCP caller. */
       channelId?: string;
       /**
-       * `initiator_dm`: a new thread in the MCP caller's own DM with Chickpea.
-       * Only 5.0 `save_schedule` builds it; the Slack door's operation
-       * schema never accepts it.
+       * `initiator_dm`: a new thread in the caller's own Slack DM. 5.0
+       * `save_schedule` builds it for an MCP caller, and the schedule tool
+       * for a turn in a web conversation, which no schedule can post in; the
+       * Slack door's operation schema never accepts it.
        */
       destination?: { kind: 'current_dm_thread' | 'current_channel_thread' | 'initiator_dm' };
       routineId?: string;

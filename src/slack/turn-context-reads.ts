@@ -2,7 +2,7 @@ import type { WebClient } from '@slack/web-api';
 
 import type { SlackStateStore } from './claim-store.ts';
 import { seedSlackThreadRecord } from './public-context.ts';
-import { createSlackReadGate } from './read-budget.ts';
+import { createSlackReadGate, slackReadGateFor } from './read-budget.ts';
 import { currentMessageOnlyContext, type SlackTurnContext } from './thread-context.ts';
 import type { FoldedMessage } from './follow-ups.ts';
 import type { NormalizedSlackTurn } from './types.ts';
@@ -53,7 +53,10 @@ export async function hydrateTurnSlackContext(input: {
   followUps?: readonly FoldedMessage[];
 }): Promise<SlackTurnContext> {
   const { client, turn } = input;
-  const gated = input.sharedAppReads;
+  const readGate = slackReadGateFor(turn.channelId, createSlackReadGate({
+    state: input.state, workspaceId: turn.workspaceId, gated: input.sharedAppReads,
+  }));
+  const { gated } = readGate;
   const threadRecord = turn.contextMode === 'thread' && input.record
     ? await listThreadRecord(input.record, turn)
     : undefined;
@@ -63,7 +66,6 @@ export async function hydrateTurnSlackContext(input: {
   if (gated && input.pacedReads === false && !holdsRoot) {
     return withRecord(currentMessageOnlyContext(turn, [`slack_context.${turn.contextMode}:not_read`]));
   }
-  const readGate = createSlackReadGate({ state: input.state, workspaceId: turn.workspaceId, gated });
   const context = await hydrateSlackContextViaWebClient(client, turn, {
     readGate,
     self: {

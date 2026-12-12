@@ -383,6 +383,7 @@ import {
   isRoutineOperation,
 } from './types.ts';
 import { ADMIN_PATH, adminSettingsLinks, adminTeamLinks } from './admin-links.ts';
+import { isWebConversationId } from '../slack/web-conversation-id.ts';
 import { refuseWebProposal } from '../slack/web-conversation-support.ts';
 
 const MANAGEMENT_CHANGE_SET_APPLY_LEASE_MS = 30_000;
@@ -3254,7 +3255,8 @@ export class WorkspaceManagementService {
       throw new ManagementError('invalid_request', 'Routine management is unavailable.');
     }
     const directOrigin = slackDirectOrigin(actor);
-    const inspectedChannelId = directOrigin ? directOrigin.channelId : input.channelId;
+    // A web conversation holds no schedule, so the channel a web turn names filters nothing.
+    const inspectedChannelId = directOrigin ? directOrigin.channelId : isWebOrigin(actor) ? undefined : input.channelId;
     if (directOrigin && input.channelId && input.channelId !== directOrigin.channelId) {
       return { routines: [] };
     }
@@ -3268,7 +3270,7 @@ export class WorkspaceManagementService {
           ? { routine, reference }
           : undefined;
       }
-      if (directOrigin) return undefined;
+      if (directOrigin || isWebOrigin(actor)) return undefined;
       if (actor.role !== 'member' && !isUserAgentScoped(actor)) return { routine, reference };
       const agent = await optionalAgent(this.stores.config, reference.agentId);
       return agent && this.actorCanEditAgent(actor, agent) &&
@@ -4764,6 +4766,8 @@ export class WorkspaceManagementService {
     slackChannel(channelId: string): Promise<SlackChannel | undefined>;
     /** A workspace member's display name by Slack user id; undefined for anyone not a member here. */
     memberName(slackUserId: string): Promise<string | undefined>;
+    /** Whether the caller may chat with the Agent in Admin now (the web chat rule). Never true when Slack cannot say. */
+    mayChat(agentId: string): Promise<boolean>;
   } | undefined> {
     await this.requireLiveActor(context);
     const sources = await this.stores.runHistory?.();
@@ -4777,6 +4781,20 @@ export class WorkspaceManagementService {
         if (!user?.slackTeamId) return undefined;
         const found = await this.stores.identity.resolveSlackIdentity(user.slackTeamId, slackUserId).catch(() => undefined);
         return found?.user.displayName?.trim() || undefined;
+      },
+      mayChat: async (agentId) => {
+        if (!user?.slackTeamId || !user.slackUserId) return false;
+        const { resolveWebChatAccess } = await import('../web-chat/access.ts');
+        return await resolveWebChatAccess({
+          workspaceId: user.slackTeamId,
+          agentId,
+          membershipId: context.membershipId,
+          slackUserId: user.slackUserId,
+          identity: this.stores.identity,
+          slackMember: this.stores.slackMember ?? (async () => { throw new Error('Slack is not connected.'); }),
+          config: this.stores.config,
+          placementFacts: await this.slackFactsFor(user.slackTeamId),
+        }) === 'allowed';
       },
     };
   }
@@ -6905,7 +6923,7 @@ export class WorkspaceManagementService {
     existing: RoutineDefinition | undefined,
   ): Promise<string> {
     if (operation.kind === 'save_routine' && operation.destination?.kind === 'initiator_dm') {
-      if (actor.origin.kind !== 'mcp' || operation.channelId !== undefined || operation.routineId !== undefined) {
+      if (!reachesDmSchedulesByOwner(actor) || operation.channelId !== undefined || operation.routineId !== undefined) {
         throw new ManagementError('invalid_request', 'The private DM destination is unavailable.');
       }
       return this.initiatorDirectMessage(actor, operation.workspaceId);
@@ -6930,7 +6948,7 @@ export class WorkspaceManagementService {
     if (directOrigin && operation.workspaceId === directOrigin.workspaceId) {
       return directOrigin.channelId;
     }
-    if (actor.origin.kind === 'mcp' && existing) return existing.channelId;
+    if (reachesDmSchedulesByOwner(actor) && existing) return existing.channelId;
     throw new ManagementError('invalid_request', 'The routine destination is required.');
   }
 
@@ -7081,6 +7099,7 @@ export class WorkspaceManagementService {
       return false;
     }
     if (actor.origin.kind === 'mcp') return true;
+    if (isWebOrigin(actor)) return !isUserAgentScoped(actor) || reference.agentId === actor.actingAgentId;
     const origin = slackDirectOrigin(actor);
     return Boolean(
       origin &&
@@ -9921,12 +9940,22 @@ function isUserAgentScoped(actor: LiveManagementActor): actor is LiveManagementA
   return Boolean(actor.actingAgentId && actor.actingAgentId !== CHICKPEA_AGENT_ID);
 }
 
+/** A Slack DM the actor is in. A web conversation is no place a schedule can post, so it is none. */
 function slackDirectOrigin(
   actor: LiveManagementActor,
 ): Extract<ManagementOrigin, { kind: 'slack' }> | undefined {
-  return actor.origin.kind === 'slack' && actor.origin.conversationKind === 'im'
+  return actor.origin.kind === 'slack' && actor.origin.conversationKind === 'im' && !isWebOrigin(actor)
     ? actor.origin
     : undefined;
+}
+
+function isWebOrigin(actor: LiveManagementActor): boolean {
+  return actor.origin.kind === 'slack' && isWebConversationId(actor.origin.channelId);
+}
+
+/** An actor with no Slack conversation of its own: its DM schedules post in the person's real DM. */
+function reachesDmSchedulesByOwner(actor: LiveManagementActor): boolean {
+  return actor.origin.kind === 'mcp' || isWebOrigin(actor);
 }
 
 function operationAgentScopeTarget(
