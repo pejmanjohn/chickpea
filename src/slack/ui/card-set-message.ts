@@ -140,7 +140,7 @@ export async function redrawCardSet(input: {
   const { surface } = input;
   const keep = async (message: SlackUiMessage) => {
     try {
-      await input.state.executeUiSurface?.({ kind: 'bind_surface_message', id: surface.id, messageTs: message.ts, message });
+      await input.state.executeUiSurface?.({ kind: 'bind_surface_message', id: surface.id, messageTs: message.ts, message, channelId: surface.channelId });
     } catch {
       console.warn('[chickpea] card set answer copy not kept');
     }

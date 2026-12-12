@@ -177,12 +177,9 @@ for (const how of ['pressed in the panel', 'typed in the panel'] as const) {
       assert.equal(proposalStatus(lane, proposalId), 'completed');
       const [routine] = await lane.stores.routines.listRoutines(TEAM, PUBLIC_CHANNEL);
       assert.deepEqual([routine?.name, routine?.state, routine?.destination.kind], ['Morning digest', 'active', 'channel']);
-      if (how === 'pressed in the panel') {
-        const redrawn = (read.messages as Json[]).find((message) => message.key === card.key)!;
-        assert.ok(redrawn.revision > card.revision, 'the card is redrawn as answered');
-        assert.deepEqual(buttons(redrawn), [], 'and offers no control');
-      }
-      // A typed approval retires no card in a web conversation, where the surface store lists none. Its buttons answer nothing.
+      const redrawn = (read.messages as Json[]).find((message) => message.key === card.key)!;
+      assert.ok(redrawn.revision > card.revision, 'the card is redrawn as answered, as Slack redraws it');
+      assert.deepEqual(buttons(redrawn), [], 'and offers no control');
       assert.deepEqual(await lane.request('owner', '/press', { key: 'press-2', body: approve }), { status: 409, body: { error: 'stale_control' } });
       assert.equal((await lane.stores.routines.listRoutines(TEAM, PUBLIC_CHANNEL)).length, 1, 'applied once');
       assert.deepEqual(slackWrites(lane), [], 'the approval and its receipt stay in the conversation');

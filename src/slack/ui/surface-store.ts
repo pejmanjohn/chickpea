@@ -60,15 +60,21 @@ export interface UiSurfaceClaim {
   resolution: UiSurfaceResolution;
 }
 
+/**
+ * `channelId` on a request by id or by turn is the conversation its caller is
+ * acting in: with a web conversation's, the answer is that conversation's
+ * card and never a Slack one; without it, or from a state store that does
+ * not know the field, a card in a web conversation is not there.
+ */
 export type UiSurfaceRpcRequest =
   | { kind: 'put_surface'; record: UiSurfaceRecord }
   | { kind: 'get_surface'; id: string }
   /** The web press route's read: only a card in a web conversation. */
   | { kind: 'get_web_surface'; id: string }
   /** With `message`, a card set also keeps it as its answer copy (replay-safe: the same copy again). */
-  | { kind: 'bind_surface_message'; id: string; messageTs: string; message?: SlackUiMessage }
-  | { kind: 'close_surface'; id: string; status: 'superseded' | 'expired' | 'failed' }
-  | { kind: 'resolve_surface'; id: string; resolution: UiSurfaceResolution }
+  | { kind: 'bind_surface_message'; id: string; messageTs: string; message?: SlackUiMessage; channelId?: string }
+  | { kind: 'close_surface'; id: string; status: 'superseded' | 'expired' | 'failed'; channelId?: string }
+  | { kind: 'resolve_surface'; id: string; resolution: UiSurfaceResolution; channelId?: string }
   /** First-wins, outside admission: the surface when this call resolved it, else null. */
   | { kind: 'claim_surface'; id: string; namespace: UiNamespace; resolution: UiSurfaceResolution }
   | { kind: 'settle_surface'; id: string; resolution: UiSurfaceResolution }
@@ -79,12 +85,12 @@ export type UiSurfaceRpcRequest =
       kinds: UiSurfaceSpec['kind'][];
     }
   | { kind: 'list_open_surfaces'; scope: UiSurfaceScope; limit?: number }
-  | { kind: 'list_turn_surfaces'; turnJobId: string }
+  | { kind: 'list_turn_surfaces'; turnJobId: string; channelId?: string }
   /** Every surface bound to one Slack message: what the run that posted it left there. */
   | { kind: 'list_message_surfaces'; workspaceId: string; channelId: string; messageTs: string }
   /** Every surface in one Agent's thread, any status, newest first; with `pressedBy`, only those a press under that TurnJob id settled. */
   | { kind: 'list_thread_surfaces'; scope: CardSetScope; limit?: number; pressedBy?: string }
-  | { kind: 'open_surface'; id: string }
+  | { kind: 'open_surface'; id: string; channelId?: string }
   | { kind: 'replace_surface_spec'; id: string; expected: UiSurfaceSpec; spec: UiSurfaceSpec; settled?: true }
   /** The surface a card set ref ("1a2b3c4d") names in one Agent's conversation. */
   | { kind: 'find_card_set'; scope: CardSetScope; ref: string }
@@ -184,8 +190,10 @@ export class UiSurfaceStoreLogic {
   }
 
   /**
-   * Slack's read, like every read and returned record here but getWebSurface:
-   * a card in a web conversation is not there, so no Slack handler acts on one.
+   * Slack's read. A card in a web conversation is not there, so no Slack
+   * handler acts on one: it is returned only by getWebSurface, by a read whose
+   * scope names its conversation, and by a call that names the web
+   * conversation its caller is acting in (`channelId`).
    */
   get(id: string): UiSurfaceRecord | undefined {
     return this.read(id, false);
@@ -202,13 +210,20 @@ export class UiSurfaceStoreLogic {
     return row ? decode(row, web) : undefined;
   }
 
+  /** A read by id for a caller acting in `channelId`: a web conversation's caller gets only that conversation's card. */
+  private readIn(id: string, channelId: string): UiSurfaceRecord | undefined {
+    const web = isWebConversationId(channelId);
+    const record = this.read(id, web);
+    return web && record?.channelId !== channelId ? undefined : record;
+  }
+
   /**
    * Record where the surface was posted; the first binding wins. A card set
    * given its answer message keeps it as its copy, replacing any earlier one.
    * Only the blocks around the set are ever drawn from a copy, and those are
    * the same in every copy, so an older copy stored late redraws the same.
    */
-  bindMessage(id: string, messageTs: string, message?: SlackUiMessage): UiSurfaceRecord | undefined {
+  bindMessage(id: string, messageTs: string, message?: SlackUiMessage, channelId = ''): UiSurfaceRecord | undefined {
     if (!/^\d{1,16}\.\d{1,16}$/.test(messageTs)) throw new Error('Slack message timestamp is invalid.');
     this.db.run(
       `UPDATE ui_surfaces
@@ -220,7 +235,7 @@ export class UiSurfaceStoreLogic {
       this.now(),
       id,
     );
-    const record = this.get(id);
+    const record = this.readIn(id, channelId);
     if (!record || !message || !this.isAnswerCopy(record, message)) return record;
     this.db.run(
       'UPDATE ui_surfaces SET resolution_json = ?, updated_at = ? WHERE id = ?',
@@ -228,7 +243,7 @@ export class UiSurfaceStoreLogic {
       this.now(),
       id,
     );
-    return this.get(id);
+    return this.readIn(id, channelId);
   }
 
   /** The bound message of an open, unexpired card set, carrying the set, within the cap. */
@@ -310,7 +325,7 @@ export class UiSurfaceStoreLogic {
       scope.agentId,
       ref,
     ) as UiSurfaceRow | undefined;
-    return row ? decode(row) : undefined;
+    return row ? decode(row, isWebConversationId(scope.channelId)) : undefined;
   }
 
   /**
@@ -319,7 +334,7 @@ export class UiSurfaceStoreLogic {
    * not posted yet, closed, or expired takes none.
    */
   setCardOutcome(input: { id: string; scope: CardSetScope; card: number; outcome: CardOutcome }): UiSurfaceRecord | undefined {
-    const record = this.get(input.id);
+    const record = this.read(input.id, isWebConversationId(input.scope.channelId));
     const spec = record?.spec;
     if (!record || spec?.kind !== 'cards' || record.namespace !== 'ui' ||
         record.workspaceId !== input.scope.workspaceId || record.channelId !== input.scope.channelId ||
@@ -356,17 +371,17 @@ export class UiSurfaceStoreLogic {
   }
 
   /** Mark a surface delivered where its message timestamp is not known (display components). */
-  open(id: string): UiSurfaceRecord | undefined {
+  open(id: string, channelId = ''): UiSurfaceRecord | undefined {
     this.db.run(
       `UPDATE ui_surfaces SET status = 'open', updated_at = ? WHERE id = ? AND status = 'pending_delivery'`,
       this.now(),
       id,
     );
-    return this.get(id);
+    return this.readIn(id, channelId);
   }
 
   /** Close an open surface without an answer (expired, superseded, or failed). */
-  close(id: string, status: Extract<UiSurfaceStatus, 'superseded' | 'expired' | 'failed'>): UiSurfaceRecord | undefined {
+  close(id: string, status: Extract<UiSurfaceStatus, 'superseded' | 'expired' | 'failed'>, channelId = ''): UiSurfaceRecord | undefined {
     this.db.run(
       `UPDATE ui_surfaces SET status = ?, updated_at = ?
        WHERE id = ? AND status IN ('open', 'pending_delivery')`,
@@ -375,7 +390,7 @@ export class UiSurfaceStoreLogic {
       id,
     );
     this.forgetOrigins(id);
-    return this.get(id);
+    return this.readIn(id, channelId);
   }
 
   /**
@@ -390,7 +405,7 @@ export class UiSurfaceStoreLogic {
     const closed: UiSurfaceRecord[] = [];
     for (const record of this.listOpen(scope, 20)) {
       if (record.turnJobId === options.exceptTurnJobId || !options.kinds.includes(record.spec.kind)) continue;
-      const next = this.close(record.id, 'superseded');
+      const next = this.close(record.id, 'superseded', scope.channelId);
       if (next?.status === 'superseded') closed.push(next);
     }
     return closed;
@@ -415,22 +430,16 @@ export class UiSurfaceStoreLogic {
       scope.threadTs ?? null,
       Math.max(1, Math.min(50, limit)),
     ) as unknown as UiSurfaceRow[];
-    return rows.flatMap((row) => {
-      const record = decode(row);
-      return record ? [record] : [];
-    });
+    return decodeAll(rows, scope.channelId);
   }
 
   /** Every surface one turn created, oldest first. */
-  listForTurn(turnJobId: string): UiSurfaceRecord[] {
+  listForTurn(turnJobId: string, channelId = ''): UiSurfaceRecord[] {
     const rows = this.db.all(
       'SELECT * FROM ui_surfaces WHERE turn_job_id = ? ORDER BY created_at, id LIMIT 10',
       turnJobId,
     ) as unknown as UiSurfaceRow[];
-    return rows.flatMap((row) => {
-      const record = decode(row);
-      return record ? [record] : [];
-    });
+    return decodeAll(rows, channelId);
   }
 
   /** The surfaces one Slack message carries, oldest first: a reply's display components, or an interactive card posted as its own message. */
@@ -441,10 +450,7 @@ export class UiSurfaceStoreLogic {
       channelId,
       messageTs,
     ) as unknown as UiSurfaceRow[];
-    return rows.flatMap((row) => {
-      const record = decode(row);
-      return record ? [record] : [];
-    });
+    return decodeAll(rows, '');
   }
 
   /**
@@ -467,14 +473,11 @@ export class UiSurfaceStoreLogic {
       ...(pressedBy === undefined ? [] : [`%${JSON.stringify({ turnJobId: pressedBy }).slice(1, -1).replace(/[!%_]/g, '!$&')}%`]),
       Math.max(1, Math.min(50, limit)),
     ) as unknown as UiSurfaceRow[];
-    return rows.flatMap((row) => {
-      const record = decode(row);
-      return record ? [record] : [];
-    });
+    return decodeAll(rows, scope.channelId);
   }
 
   /** Resolve an open surface outside admission (a typed answer retired it). */
-  resolve(id: string, resolution: UiSurfaceResolution): UiSurfaceRecord | undefined {
+  resolve(id: string, resolution: UiSurfaceResolution, channelId = ''): UiSurfaceRecord | undefined {
     const now = this.now();
     this.db.run(
       `UPDATE ui_surfaces SET status = 'resolved', resolution_json = ?, updated_at = ?
@@ -484,7 +487,7 @@ export class UiSurfaceStoreLogic {
       id,
     );
     this.forgetOrigins(id);
-    return this.get(id);
+    return this.readIn(id, channelId);
   }
 
   /**
@@ -530,11 +533,11 @@ export class UiSurfaceStoreLogic {
       case 'get_web_surface':
         return { kind: 'surface', surface: this.getWebSurface(request.id) ?? null };
       case 'bind_surface_message':
-        return { kind: 'surface', surface: this.bindMessage(request.id, request.messageTs, request.message) ?? null };
+        return { kind: 'surface', surface: this.bindMessage(request.id, request.messageTs, request.message, request.channelId) ?? null };
       case 'close_surface':
-        return { kind: 'surface', surface: this.close(request.id, request.status) ?? null };
+        return { kind: 'surface', surface: this.close(request.id, request.status, request.channelId) ?? null };
       case 'resolve_surface':
-        return { kind: 'surface', surface: this.resolve(request.id, request.resolution) ?? null };
+        return { kind: 'surface', surface: this.resolve(request.id, request.resolution, request.channelId) ?? null };
       case 'claim_surface': {
         const claimed = this.claim({ surfaceId: request.id, resolution: request.resolution }, request.namespace);
         return { kind: 'surface', surface: claimed.claimed ? claimed.surface : null };
@@ -552,9 +555,9 @@ export class UiSurfaceStoreLogic {
       case 'list_open_surfaces':
         return { kind: 'surfaces', surfaces: this.listOpen(request.scope, request.limit) };
       case 'open_surface':
-        return { kind: 'surface', surface: this.open(request.id) ?? null };
+        return { kind: 'surface', surface: this.open(request.id, request.channelId) ?? null };
       case 'list_turn_surfaces':
-        return { kind: 'surfaces', surfaces: this.listForTurn(request.turnJobId) };
+        return { kind: 'surfaces', surfaces: this.listForTurn(request.turnJobId, request.channelId) };
       case 'list_message_surfaces':
         return { kind: 'surfaces', surfaces: this.listForMessage(request.workspaceId, request.channelId, request.messageTs) };
       case 'list_thread_surfaces':
@@ -608,6 +611,12 @@ function validateRecord(record: UiSurfaceRecord): void {
   if (new TextEncoder().encode(JSON.stringify(record.spec)).byteLength > UI_SURFACE_MAX_SPEC_BYTES) {
     throw new Error('UI surface spec exceeds 16 KiB.');
   }
+}
+
+/** The rows a caller acting in `channelId` is given: that web conversation's cards, or for any other caller Slack's. */
+function decodeAll(rows: readonly UiSurfaceRow[], channelId: string): UiSurfaceRecord[] {
+  const web = isWebConversationId(channelId);
+  return rows.flatMap((row) => web && row.channel_id !== channelId ? [] : decode(row, web) ?? []);
 }
 
 function decode(row: UiSurfaceRow, web = false): UiSurfaceRecord | undefined {

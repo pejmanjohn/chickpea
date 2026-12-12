@@ -2702,6 +2702,7 @@ async function runTurnAttempt(
       await abandonTurnSurfaces(
         options.appStores?.slackState ?? getSlackStateStore(platformEnv),
         options.turnId ?? `msg:${turn.channelId}:${turn.messageTs}`,
+        turn.channelId,
       ).catch(() => undefined);
       await workLifecycle?.settleWithoutDelivery({ terminalDisposition: 'no_op' });
       await agentViewPresentation?.recordTerminalDeliveryReceipt('acknowledged');
@@ -2837,7 +2838,7 @@ async function runTurnAttempt(
             messenger: surfaceMessenger,
             answerText: text,
           })
-        : abandonTurnSurfaces(surfaceState, surfaceTurnJobId)
+        : abandonTurnSurfaces(surfaceState, surfaceTurnJobId, turn.channelId)
       ).catch(() => {
         console.warn('[chickpea] Slack reply buttons were not posted');
       });

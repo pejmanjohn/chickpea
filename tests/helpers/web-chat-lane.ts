@@ -12,7 +12,8 @@ import type { RuntimePlanV2 } from '../../src/agents/runtime-plan.ts';
 import { AuthDeniedError } from '../../src/auth/service.ts';
 import type { AdminAuthenticationService, AuthPrincipal } from '../../src/auth/types.ts';
 import {
-  closeNodeStateStores, getIdentityStore, getSettingsStore, getSlackCredentialDependencies, resolveStores, type AppStores,
+  closeNodeStateStores, getIdentityStore, getSettingsStore, getSlackCredentialDependencies, getSlackStateStore, resolveStores,
+  type AppStores,
 } from '../../src/config/state-backend.ts';
 import { WORKSPACE_SLACK_INSTALLATION_ID } from '../../src/config/types.ts';
 import type { IdentityResolution } from '../../src/identity/types.ts';
@@ -30,8 +31,11 @@ import { createSlackFileTransport } from '../../src/slack/file-transport.ts';
 import { promptSlackThreadAgent } from '../../src/slack/flue-dispatch.ts';
 import { promoteSlackCredentialBundle, stageSlackCredentialBundle } from '../../src/slack/installation-credentials.ts';
 import { resolveSlackInstallationExecutionContext } from '../../src/slack/installation-execution.ts';
+import { redrawCardSetAsAgent } from '../../src/slack/ui/agent-card-redraw.ts';
+import { createUpdateCardTool } from '../../src/slack/ui/card-outcome-tool.ts';
+import { createAskUserTool, createOfferActionsTool, createRequestFormTool, interactiveSurfaceScope } from '../../src/slack/ui/interactive-tools.ts';
 import { setNodeTurnRelayWakeDefaults, startNodeTurnRelay, stopNodeTurnRelay } from '../../src/slack/node-turn-relay.ts';
-import { turnSpeakerSource } from '../../src/slack/run-principal.ts';
+import { messagePrincipal, turnSpeakerSource } from '../../src/slack/run-principal.ts';
 import { runTurn } from '../../src/slack/run-turn.ts';
 import { REQUIRED_SLACK_BOT_SCOPES } from '../../src/slack/scopes.ts';
 import { openStateDb, type NodeStateDb } from '../../src/state/node-state-db.ts';
@@ -61,6 +65,8 @@ export type Json = Record<string, any>;
 export interface ModelTurn {
   plan: RuntimePlanV2;
   signal: SlackManagementSignal;
+  /** What the turn was sent: the person's message, or a press as the host words it. */
+  said: string;
   /** A workspace management tool, as the Agent's tool of that name runs it on Node. */
   manage(name: string, args: Json): Promise<Json>;
   /** `manage_scheduled_work`. */
@@ -69,10 +75,13 @@ export interface ModelTurn {
   slack(): Promise<WebClient>;
   /** `post_artifact`'s staging of one file for the turn's conversation. */
   stageFile(filename: string, bytes: Uint8Array): Promise<Json>;
+  /** `ask_user`, `offer_actions`, `request_form` or `update_card`, mounted as the Agent's render mounts it for this turn. */
+  card(name: 'ask_user' | 'offer_actions' | 'request_form' | 'update_card', data: Json): Promise<string>;
 }
 
-/** The model for one turn: it may call tools, and returns the reply's text. */
-export type Model = (turn: ModelTurn) => Promise<string> | string;
+/** The model for one turn: it may call tools, and returns the reply's text, with any data parts its tools wrote. */
+export type Model = (turn: ModelTurn) => Promise<string | ModelReply> | string | ModelReply;
+export interface ModelReply { text: string; data: Json }
 
 export interface Lane {
   stores: AppStores;
@@ -148,8 +157,10 @@ export async function withLane(run: (lane: Lane) => Promise<void>): Promise<void
   const models: Model[] = [];
   const ran: string[] = [];
   const queue: Lane['queue'] = {};
+  /** The submissions asked to stop, and the one each instance is running. */
   const aborted = new Set<string>();
-  const replies = new Map<string, Promise<{ text: string }>>();
+  const running = new Map<string, string>();
+  const replies = new Map<string, Promise<ModelReply>>();
   let dispatched = 0;
   // Ends every model still thinking when the lane closes, so a failed test leaves no turn running.
   let close!: () => void;
@@ -221,9 +232,10 @@ export async function withLane(run: (lane: Lane) => Promise<void>): Promise<void
     const admin = new Hono();
     admin.route('/', createAdminRoutes({ authService }));
 
-    const modelTurn = (plan: RuntimePlanV2, signal: SlackManagementSignal): ModelTurn => ({
+    const modelTurn = (plan: RuntimePlanV2, signal: SlackManagementSignal, said: string): ModelTurn => ({
       plan,
       signal,
+      said,
       manage: async (name, args) => {
         const identity = getIdentityStore();
         const settings = getSettingsStore();
@@ -246,6 +258,19 @@ export async function withLane(run: (lane: Lane) => Promise<void>): Promise<void
         accumulator: createArtifactReceiptAccumulator(() => undefined),
         writeReceipts: () => undefined,
       }),
+      card: async (name, data) => {
+        const scope = interactiveSurfaceScope(signal, plan.agentId);
+        assert.ok(scope, 'the turn\'s conversation takes cards');
+        const sink = { store: async () => getSlackStateStore(), scope };
+        const tool = name === 'ask_user' ? createAskUserTool(sink)
+          : name === 'offer_actions' ? createOfferActionsTool(sink)
+          : name === 'request_form' ? createRequestFormTool(sink)
+          : createUpdateCardTool({
+              ...sink,
+              redraw: (surface) => redrawCardSetAsAgent(undefined, messagePrincipal(signal), surface),
+            });
+        return (await tool.run({ data: data as never })).output;
+      },
     });
     const agentPrompt: typeof promptSlackThreadAgent = (input) => {
       let message: unknown;
@@ -254,7 +279,10 @@ export async function withLane(run: (lane: Lane) => Promise<void>): Promise<void
         dispatch: async (request: { message: unknown }) => {
           message = request.message;
           dispatched += 1;
-          return { submissionId: `sub_${dispatched}`, acceptedAt: new Date().toISOString(), uid: instanceUid(dispatched) };
+          running.set(input.state.dispatchEnvelope!.instanceId, `sub_${dispatched}`);
+          // A thread's later turns continue the incarnation its first dispatch created.
+          const uid = input.state.dispatchEnvelope!.uid ?? instanceUid(dispatched);
+          return { submissionId: `sub_${dispatched}`, acceptedAt: new Date().toISOString(), uid };
         },
         read: async (receipt: { submissionId: string; uid: string }) => {
           let reply = replies.get(receipt.submissionId);
@@ -265,14 +293,15 @@ export async function withLane(run: (lane: Lane) => Promise<void>): Promise<void
             const signal = parseSlackManagementSignal(message as never, input.runtimePlan);
             assert.ok(signal, 'the dispatch carried the turn\'s signal');
             ran.push(signal.turnJobId);
-            reply = Promise.resolve(model(modelTurn(input.runtimePlan, signal))).then((text) => ({ text }));
+            reply = Promise.resolve(model(modelTurn(input.runtimePlan, signal, String((message as { body?: unknown }).body ?? ''))))
+              .then((said) => typeof said === 'string' ? { text: said, data: {} } : said);
             replies.set(receipt.submissionId, reply);
           }
-          const { text } = await Promise.race([reply, closed]);
-          if (aborted.has(input.state.dispatchEnvelope!.instanceId)) {
+          const { text, data } = await Promise.race([reply, closed]);
+          if (aborted.has(receipt.submissionId)) {
             throw new AgentRunError({ outcome: 'aborted', submissionId: receipt.submissionId });
           }
-          return { text, data: {}, submissionId: receipt.submissionId, uid: receipt.uid, metadata: {} };
+          return { text, data, submissionId: receipt.submissionId, uid: receipt.uid, metadata: {} };
         },
         abort: async () => undefined,
       } as unknown as AgentInstanceHandle;
@@ -285,7 +314,7 @@ export async function withLane(run: (lane: Lane) => Promise<void>): Promise<void
         await queue.until;
         return resolveSlackInstallationExecutionContext(workspaceId);
       },
-      abortAgent: async (target) => void aborted.add(target.instanceId),
+      abortAgent: async (target) => void aborted.add(running.get(target.instanceId) ?? ''),
     });
     setNodeRoutineSchedulerAvailable(true);
     startNodeTurnRelay();
