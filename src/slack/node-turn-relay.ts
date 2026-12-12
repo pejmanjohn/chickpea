@@ -122,7 +122,13 @@ let stopPassRequested = false;
 const stopAborts = new StopAbortFence();
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let reconcileTimer: ReturnType<typeof setInterval> | undefined;
-let autoWakeSuspended = false;
+// A test's stand-ins for the wakes that name none: admission's own, a stop's, and the retry timer's.
+let wakeDefaults: Omit<NodeTurnRelayDrainOptions, 'env'> | undefined;
+
+/** Focused seam for running admitted turns end to end in one process. */
+export function setNodeTurnRelayWakeDefaults(defaults: Omit<NodeTurnRelayDrainOptions, 'env'> | undefined): void {
+  wakeDefaults = defaults;
+}
 /**
  * Admits the asks a delivered Agent reply made. The Slack channel module
  * registers it at startup: it imports this relay, so the relay cannot import
@@ -230,10 +236,7 @@ export async function wakeNodeTurnRelay(
 ): Promise<void> {
   if (isCloudflareTarget()) return;
   if (shuttingDown) return;
-  // A test may suspend the admission-triggered wake to drive execution itself.
-  // The durable turn is already admitted; it stays pending until the next drain.
-  if (autoWakeSuspended) return;
-  const options: NodeTurnRelayDrainOptions = { ...overrides, ...(env ? { env } : {}) };
+  const options: NodeTurnRelayDrainOptions = { ...wakeDefaults, ...overrides, ...(env ? { env } : {}) };
   const stops = requestNodeStopPass(options);
   const loops = await startNodeThreadLoops(options);
   await Promise.all([stops, ...loops, requestNodeWakePass(options)]);

@@ -1,0 +1,366 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { AgentRunError, type AgentInstanceHandle } from '@flue/runtime';
+import type { WebClient } from '@slack/web-api';
+import { Hono } from 'hono';
+
+import { createAdminRoutes } from '../../src/admin/routes.ts';
+import type { RuntimePlanV2 } from '../../src/agents/runtime-plan.ts';
+import { AuthDeniedError } from '../../src/auth/service.ts';
+import type { AdminAuthenticationService, AuthPrincipal } from '../../src/auth/types.ts';
+import {
+  closeNodeStateStores, getIdentityStore, getSettingsStore, getSlackCredentialDependencies, resolveStores, type AppStores,
+} from '../../src/config/state-backend.ts';
+import { WORKSPACE_SLACK_INSTALLATION_ID } from '../../src/config/types.ts';
+import type { IdentityResolution } from '../../src/identity/types.ts';
+import { createLiveWorkspaceManagementService } from '../../src/management/live-service.ts';
+import {
+  invokeLiveSlackScheduleAction, invokeSlackWorkspaceManagementTool, parseSlackManagementSignal, scheduleToolOperation,
+  turnSlackFiles, type SlackManagementSignal,
+} from '../../src/management/slack-tools.ts';
+import { setNodeRoutineSchedulerAvailable } from '../../src/routines/runtime-state.ts';
+import { runSlackClient } from '../../src/slack/agent-apps/files.ts';
+import { stageArtifactWithReceipt } from '../../src/slack/artifact-staging.ts';
+import { createArtifactReceiptAccumulator } from '../../src/slack/artifact-receipts.ts';
+import { resolveSlackPublicUrl } from '../../src/slack/credentials.ts';
+import { createSlackFileTransport } from '../../src/slack/file-transport.ts';
+import { promptSlackThreadAgent } from '../../src/slack/flue-dispatch.ts';
+import { promoteSlackCredentialBundle, stageSlackCredentialBundle } from '../../src/slack/installation-credentials.ts';
+import { resolveSlackInstallationExecutionContext } from '../../src/slack/installation-execution.ts';
+import { setNodeTurnRelayWakeDefaults, startNodeTurnRelay, stopNodeTurnRelay } from '../../src/slack/node-turn-relay.ts';
+import { turnSpeakerSource } from '../../src/slack/run-principal.ts';
+import { runTurn } from '../../src/slack/run-turn.ts';
+import { REQUIRED_SLACK_BOT_SCOPES } from '../../src/slack/scopes.ts';
+import { openStateDb, type NodeStateDb } from '../../src/state/node-state-db.ts';
+import { FakeSlackBackend, type WireEntry } from '../parity/fake-slack.ts';
+import { createSlackOwner } from './slack-owner.ts';
+
+export const TEAM = 'T0WEBCHAT1';
+export const OWNER = 'U0OWNER001';
+export const MEMBER = 'U0MEMBER01';
+export const BOT = 'U0CHICKPEA';
+/** The Owner's real Slack DM with the installation's bot. */
+export const OWNER_DM = 'D0OWNER001';
+export const PUBLIC_CHANNEL = 'C0GENERAL1';
+/** In a public Channel, so every full member may DM it, and every member may edit it. */
+export const AGENT = 'agent_sprout';
+/** In no Channel: only the Owner, who created it, may DM it. Every member may edit it. */
+export const PRIVATE_AGENT = 'agent_private';
+const ORIGIN = 'https://chickpea.example';
+const ENV = {
+  TAG_DB_PATH: ':memory:', CHICKPEA_AUTH_DB_PATH: ':memory:', CHICKPEA_DISABLE_TELEMETRY: 'true',
+  CHICKPEA_AUTH_SECRET: 'c'.repeat(64),
+};
+
+export type Json = Record<string, any>;
+
+/** What the Agent's tools are given for one turn: the plan the turn froze and the signal its dispatch carried. */
+export interface ModelTurn {
+  plan: RuntimePlanV2;
+  signal: SlackManagementSignal;
+  /** A workspace management tool, as the Agent's tool of that name runs it on Node. */
+  manage(name: string, args: Json): Promise<Json>;
+  /** `manage_scheduled_work`. */
+  schedule(data: Json): Promise<Json>;
+  /** The Slack client the Agent's tools act in the turn's conversation with. */
+  slack(): Promise<WebClient>;
+  /** `post_artifact`'s staging of one file for the turn's conversation. */
+  stageFile(filename: string, bytes: Uint8Array): Promise<Json>;
+}
+
+/** The model for one turn: it may call tools, and returns the reply's text. */
+export type Model = (turn: ModelTurn) => Promise<string> | string;
+
+export interface Lane {
+  stores: AppStores;
+  /** The state database every store of the installation shares. */
+  db: NodeStateDb;
+  slack: FakeSlackBackend;
+  owner: IdentityResolution;
+  member: IdentityResolution;
+  /** One model per turn dispatched, in order. A turn with none left fails. */
+  models: Model[];
+  /** The turns whose model ran, by turn job id. */
+  ran: string[];
+  /** While `until` is set, the relay takes no turn up: an admitted turn stays queued. */
+  queue: { until?: Promise<void> };
+  /** The Slack requests sent since `mark`, by method. */
+  sentToSlack(since?: number): string[];
+  wire(since?: number): WireEntry[];
+  request(
+    as: 'owner' | 'member' | 'token',
+    route: string,
+    init?: { key?: string; body?: Json; query?: string; agent?: string },
+  ): Promise<{ status: number; body: Json }>;
+  /** A read of any other Admin route. */
+  admin(as: 'owner' | 'member' | 'token', path: string): Promise<{ status: number; body: Json }>;
+  /** Reads the conversation until no turn is running, as the panel polls; the last read. */
+  settled(as: 'owner' | 'member', conversation: string): Promise<Json>;
+  /** A Slack event delivered to the installation, as its events route admits it. */
+  slackEvent(event: Json): Promise<void>;
+}
+
+const ULID = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+function instanceUid(n: number): string {
+  let value = '';
+  for (let index = 0, rest = n; index < 26; index += 1, rest = Math.floor(rest / 32)) value = ULID[rest % 32] + value;
+  return `inst_${value}`;
+}
+
+/**
+ * One Node installation, whole: Admin's routes, the Slack channel's
+ * admission, the Node turn relay and `runTurn`, over the stores a Node
+ * process opens and a direct Slack installation whose Slack is the offline
+ * harness's fake backend. Nothing names a web conversation level: the
+ * build's own decides. Only the model is a stand-in. Each turn is dispatched
+ * to a Flue handle whose reply a test writes, with the tools the Agent would
+ * call running as they do on Node.
+ */
+export async function withLane(run: (lane: Lane) => Promise<void>): Promise<void> {
+  const directory = mkdtempSync(join(tmpdir(), 'chickpea-web-chat-e2e-'));
+  const slack = new FakeSlackBackend({
+    slack: {
+      identity: { appId: 'A0WEBCHAT1', botUserId: BOT, teamId: TEAM },
+      workspaceUsers: [{ id: OWNER, teamId: TEAM }, { id: MEMBER, teamId: TEAM }],
+      channels: [{ id: PUBLIC_CHANNEL, name: 'general', isMember: true }],
+      channelMembers: { [PUBLIC_CHANNEL]: [OWNER, MEMBER, BOT] },
+      directMessages: { [OWNER]: OWNER_DM },
+      historyMessages: [],
+      repliesPages: [{ messages: [] }],
+    },
+  });
+  const listener = await slack.listen();
+  const env: Record<string, string> = {
+    ...ENV,
+    SLACK_STATE_DB_PATH: join(directory, 'state.db'),
+    CHICKPEA_CREDENTIAL_KEYRING_PATH: join(directory, 'keyring.json'),
+    SLACK_API_URL: `${listener.url}/api/`,
+    LOCAL_STUB_URL: `${listener.url}/v1`,
+  };
+  const previous = Object.keys(env).map((key) => [key, process.env[key]] as const);
+  Object.assign(process.env, env);
+  closeNodeStateStores();
+  const stores = resolveStores();
+  const db = openStateDb(env.SLACK_STATE_DB_PATH!);
+  const models: Model[] = [];
+  const ran: string[] = [];
+  const queue: Lane['queue'] = {};
+  const aborted = new Set<string>();
+  const replies = new Map<string, Promise<{ text: string }>>();
+  let dispatched = 0;
+  // Ends every model still thinking when the lane closes, so a failed test leaves no turn running.
+  let close!: () => void;
+  const closed = new Promise<never>((_resolve, reject) => { close = () => reject(new Error('The lane closed.')); });
+  closed.catch(() => undefined);
+  try {
+    const owner = await createSlackOwner(stores.identity, { teamId: TEAM, userId: OWNER, suffix: 'web-chat-e2e' });
+    const provisioned = await stores.identity.provisionSlackMember({ slackTeamId: TEAM, slackUserId: MEMBER });
+    assert.ok('resolution' in provisioned && provisioned.resolution);
+    const member = provisioned.resolution;
+    const control = await stores.identity.getAuthControl();
+    assert.ok(control);
+    await stores.identity.updateAuthControl({ expectedRevision: control.revision, canonicalAdminOrigin: ORIGIN });
+    await stores.identity.updateOrganizationAuth({
+      organizationId: owner.membership.organizationId, authMode: 'slack_active', canonicalAdminOrigin: ORIGIN,
+    });
+
+    const credentials = getSlackCredentialDependencies();
+    const secrets = { clientId: 'offline.client', clientSecret: 'offline-client-secret', signingSecret: 'offline-signing-secret' };
+    const app = await stageSlackCredentialBundle(credentials, {
+      identityId: WORKSPACE_SLACK_INSTALLATION_ID, identityClass: 'workspace_installation', purpose: 'app_credentials',
+      expectedActiveRevision: null, appId: 'A0WEBCHAT1', secrets,
+    });
+    await promoteSlackCredentialBundle(credentials, {
+      identityId: WORKSPACE_SLACK_INSTALLATION_ID, candidateRevision: app.revision, expectedActiveRevision: null,
+    });
+    const connected = await stageSlackCredentialBundle(credentials, {
+      identityId: WORKSPACE_SLACK_INSTALLATION_ID, identityClass: 'workspace_installation', purpose: 'connected_credentials',
+      expectedActiveRevision: app.revision, appId: 'A0WEBCHAT1', teamId: TEAM, botUserId: BOT,
+      grantedScopes: [...REQUIRED_SLACK_BOT_SCOPES], validatedAt: Date.now(),
+      secrets: { ...secrets, botToken: 'xoxb-offline-bot-token' },
+    });
+    await promoteSlackCredentialBundle(credentials, {
+      identityId: WORKSPACE_SLACK_INSTALLATION_ID, candidateRevision: connected.revision, expectedActiveRevision: app.revision,
+    });
+    const installation = await stores.config.ensureWorkspaceInstallation({
+      workspaceId: TEAM, transportMode: 'direct', teamId: TEAM, appId: 'A0WEBCHAT1', botUserId: BOT,
+    });
+    await stores.config.updateWorkspaceInstallation(TEAM, { runtimeContract: 'chickpea-v1', health: 'healthy' }, installation.revision);
+
+    const agent = {
+      instructions: 'Help the team.', enabled: true, creatorMembershipId: owner.membership.id, lifecycle: 'active' as const,
+      configurationGeneration: 1, model: 'local-stub/web-chat-e2e', editPolicy: 'all_workspace_members' as const,
+      skills: [], mcpServers: [], apiConnections: [], repositories: [],
+    };
+    await stores.config.createAgent({ ...agent, id: AGENT, name: 'Sprout' });
+    await stores.config.createAgent({ ...agent, id: PRIVATE_AGENT, name: 'Private' });
+    await stores.config.putAgentChannelGrant({
+      workspaceId: TEAM, channelId: PUBLIC_CHANNEL, agentId: AGENT, status: 'active', createdByMembershipId: owner.membership.id,
+    });
+
+    const principal = (resolution: IdentityResolution, extra: Partial<AuthPrincipal> = {}): AuthPrincipal => ({
+      userId: resolution.user.id, membershipId: resolution.membership.id, organizationId: resolution.membership.organizationId,
+      role: resolution.membership.role, authenticatorKind: 'better_auth', credentialId: 'session', correlationId: 'request', machine: false,
+      ...extra,
+    });
+    const principals: Record<string, AuthPrincipal> = {
+      owner: principal(owner),
+      member: principal(member),
+      token: principal(owner, { authenticatorKind: 'personal_token', machine: true }),
+    };
+    const authService: AdminAuthenticationService = {
+      async authenticateRequest(request) {
+        const named = principals[request.headers.get('x-as') ?? ''];
+        if (!named) throw new AuthDeniedError();
+        return named;
+      },
+    };
+    const admin = new Hono();
+    admin.route('/', createAdminRoutes({ authService }));
+
+    const modelTurn = (plan: RuntimePlanV2, signal: SlackManagementSignal): ModelTurn => ({
+      plan,
+      signal,
+      manage: async (name, args) => {
+        const identity = getIdentityStore();
+        const settings = getSettingsStore();
+        const service = createLiveWorkspaceManagementService(undefined, {
+          identity, settings, slackFiles: turnSlackFiles(undefined, signal),
+          overrides: { setupBaseUrl: () => resolveSlackPublicUrl(undefined, settings) },
+        });
+        return await invokeSlackWorkspaceManagementTool({ signal, identity, service, name: name as never, args: args as never }) as Json;
+      },
+      schedule: async (data) =>
+        await invokeLiveSlackScheduleAction(signal, async () => undefined, scheduleToolOperation(signal, data as never)) as Json,
+      slack: () => runSlackClient(undefined, plan, turnSpeakerSource(signal.turnJobId)),
+      stageFile: async (filename, bytes) => stageArtifactWithReceipt({
+        transport: createSlackFileTransport(await runSlackClient(undefined, plan, turnSpeakerSource(signal.turnJobId))),
+        artifact: { kind: 'file', filename, bytes },
+        destination: {
+          workspaceId: plan.conversation.workspaceId, channelId: plan.conversation.channelId, threadTs: plan.conversation.threadTs,
+        },
+        accumulator: createArtifactReceiptAccumulator(),
+        writeReceipts: () => undefined,
+      } as never) as Promise<Json>,
+    });
+    const agentPrompt: typeof promptSlackThreadAgent = (input) => {
+      let message: unknown;
+      const handle = {
+        id: 'web-chat-e2e',
+        dispatch: async (request: { message: unknown }) => {
+          message = request.message;
+          dispatched += 1;
+          return { submissionId: `sub_${dispatched}`, acceptedAt: new Date().toISOString(), uid: instanceUid(dispatched) };
+        },
+        read: async (receipt: { submissionId: string; uid: string }) => {
+          let reply = replies.get(receipt.submissionId);
+          if (!reply) {
+            const model = models.shift();
+            assert.ok(model, 'a model remains for every turn dispatched');
+            assert.ok(input.runtimePlan, 'the turn froze a plan');
+            const signal = parseSlackManagementSignal(message as never, input.runtimePlan);
+            assert.ok(signal, 'the dispatch carried the turn\'s signal');
+            ran.push(signal.turnJobId);
+            reply = Promise.resolve(model(modelTurn(input.runtimePlan, signal))).then((text) => ({ text }));
+            replies.set(receipt.submissionId, reply);
+          }
+          const { text } = await Promise.race([reply, closed]);
+          if (aborted.has(input.state.dispatchEnvelope!.instanceId)) {
+            throw new AgentRunError({ outcome: 'aborted', submissionId: receipt.submissionId });
+          }
+          return { text, data: {}, submissionId: receipt.submissionId, uid: receipt.uid, metadata: {} };
+        },
+        abort: async () => undefined,
+      } as unknown as AgentInstanceHandle;
+      return promptSlackThreadAgent({ ...input, handle });
+    };
+    setNodeTurnRelayWakeDefaults({
+      executeTurn: (turn, assignment, platformEnv, options) => runTurn(turn, assignment, platformEnv, { ...options, agentPrompt }),
+      // Named, as the relay resolves no installation of its own for an executor a test supplies.
+      resolveInstallation: async (workspaceId) => {
+        await queue.until;
+        return resolveSlackInstallationExecutionContext(workspaceId);
+      },
+      abortAgent: async (target) => void aborted.add(target.instanceId),
+    });
+    setNodeRoutineSchedulerAvailable(true);
+    startNodeTurnRelay();
+
+    const request: Lane['request'] = async (as, route, init = {}) => {
+      const url = `${ORIGIN}/admin/api/agents/${init.agent ?? AGENT}/chat${route}${init.query ? `?${init.query}` : ''}`;
+      const response = await admin.request(url, {
+        method: init.body ? 'POST' : 'GET',
+        headers: {
+          'x-as': as, origin: ORIGIN, 'sec-fetch-site': 'same-origin',
+          ...(init.body ? { 'content-type': 'application/json' } : {}),
+          ...(init.key ? { 'idempotency-key': init.key } : {}),
+        },
+        ...(init.body ? { body: JSON.stringify(init.body) } : {}),
+      });
+      return { status: response.status, body: await response.json().catch(() => ({})) as Json };
+    };
+    await run({
+      stores, db, slack, owner, member, models, ran, queue, request,
+      async admin(as, path) {
+        const response = await admin.request(`${ORIGIN}${path}`, { headers: { 'x-as': as, origin: ORIGIN, 'sec-fetch-site': 'same-origin' } });
+        return { status: response.status, body: await response.json().catch(() => ({})) as Json };
+      },
+      wire: (since = 0) => slack.wireLog.slice(since).filter(({ kind }) => kind === 'slack'),
+      sentToSlack: (since = 0) => slack.wireLog.slice(since).filter(({ kind }) => kind === 'slack').map(({ method }) => method),
+      async settled(as, conversation) {
+        const deadline = Date.now() + 15_000;
+        for (;;) {
+          const read = await request(as, '', { query: `conversation=${conversation}` });
+          assert.equal(read.status, 200, JSON.stringify(read.body));
+          if (!read.body.running) return read.body;
+          assert.ok(Date.now() < deadline, 'the turn ended');
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      },
+      async slackEvent(event) {
+        const { processSlackEvent } = await import('../../src/channels/slack.ts');
+        await processSlackEvent({
+          token: '', team_id: TEAM, api_app_id: 'A0WEBCHAT1', event_id: `Ev${String(event.ts).replace('.', '')}`,
+          event_time: Math.floor(Number(event.ts)), type: 'event_callback', event,
+        } as never, undefined);
+      },
+    });
+  } finally {
+    close();
+    await stopNodeTurnRelay();
+    setNodeTurnRelayWakeDefaults(undefined);
+    setNodeRoutineSchedulerAvailable(false);
+    db.close();
+    closeNodeStateStores();
+    await listener.close();
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+/** The person's live conversation with the Agent, as a panel that just opened holds it. */
+export async function opened(lane: Lane, as: 'owner' | 'member' = 'owner', agent?: string): Promise<string> {
+  const read = await lane.request(as, '', agent ? { agent } : {});
+  assert.equal(read.status, 200, JSON.stringify(read.body));
+  return read.body.conversation as string;
+}
+
+/** One message sent from the panel, read once its turn has ended. */
+let sends = 0;
+export async function said(lane: Lane, conversation: string, text: string, key = `message-${sends += 1}`): Promise<Json> {
+  const sent = await lane.request('owner', '/messages', { key, body: { conversation, text } });
+  assert.deepEqual([sent.status, sent.body.accepted], [200, true], JSON.stringify(sent.body));
+  return lane.settled('owner', conversation);
+}
+
+export const texts = (read: Json): string[] =>
+  (read.messages as Json[]).map((message) => String(message.markdown ?? message.text?.text ?? ''));
+
+export const buttons = (message: Json): Json[] =>
+  (message.blocks as Json[] ?? []).flatMap((block) => block.elements ?? []).filter((element: Json) => element.type === 'button');

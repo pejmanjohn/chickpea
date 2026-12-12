@@ -552,8 +552,9 @@ export async function commitTurnAdmission(input: {
   });
   // A host-addressed turn is admitted from inside another turn's admission
   // or run: waiting for the relay here could hold the next Agent's admission
-  // until earlier turns finish.
-  if (execution?.durableIngress || ask) {
+  // until earlier turns finish. A web turn's request answers once the turn is
+  // queued, so the panel can show it running and offer Stop.
+  if (execution?.durableIngress || ask || webTurn) {
     void wake;
     return admitted;
   }
