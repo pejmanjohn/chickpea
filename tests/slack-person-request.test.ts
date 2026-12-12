@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 
 import { createDemoStarterAgent } from '../src/config/seed.ts';
@@ -127,7 +128,7 @@ test('an Agent\'s words cannot save, change, or run scheduled work through apply
     assert.ok(routineId);
     const provenance = (await f.routines.listRevisions(routineId))[0]?.provenance;
     assert.equal(provenance?.requestText, 'Every Monday at 9am UTC, post the open invoices here.');
-    assert.equal(provenance?.eventId, 'Ev_PERSON');
+    assert.equal(provenance?.eventId, `channel_${createHash('sha256').update('Ev_PERSON').digest('hex').slice(0, 32)}`);
 
     const routine = (await f.routines.getRoutine(routineId))!;
     proposal(await tool(asked, 'apply_workspace_changes', {
@@ -269,7 +270,7 @@ test('manage_scheduled_work on an Agent\'s ask proposes the work, and the person
     assert.ok(routineId);
     const provenance = (await f.routines.listRevisions(routineId))[0]?.provenance;
     assert.equal(provenance?.requestText, 'approve');
-    assert.equal(provenance?.eventId, 'Ev_APPROVE');
+    assert.equal(provenance?.eventId, `channel_${createHash('sha256').update('Ev_APPROVE').digest('hex').slice(0, 32)}`);
     assert.equal(provenance?.authoritySource, 'current_request');
   } finally {
     f.close();

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { SqliteConfigStore } from '../src/config/store.ts';
 import { SqliteIdentityStore } from '../src/identity/store.ts';
@@ -57,7 +58,7 @@ test('Channel creation separates request thread from saved delivery and edits pr
       { kind: 'channel', channelId: signal.channelId });
     const firstProvenance = (await routines.listRevisions(first.routineId))[0]?.provenance;
     assert.equal(firstProvenance?.requestText, signal.requesterText);
-    assert.equal(firstProvenance?.eventId, signal.eventId);
+    assert.equal(firstProvenance?.eventId, `channel_${createHash('sha256').update(signal.eventId).digest('hex').slice(0, 32)}`);
     assert.equal(firstProvenance?.messageTs, signal.messageTs);
     assert.equal(firstProvenance?.authoritySource, 'current_request');
 
@@ -190,7 +191,7 @@ test('a schedule is saved with the person\'s request as its source, and an ask c
     assert.ok(routineId);
     const person = (await routines.listRevisions(routineId))[0]?.provenance;
     assert.equal(person?.requestText, words);
-    assert.equal(person?.eventId, 'Ev_PERSON');
+    assert.equal(person?.eventId, `channel_${createHash('sha256').update('Ev_PERSON').digest('hex').slice(0, 32)}`);
 
     const asked = await save({
       eventId: 'Ev_ASK', messageTs: '1787874273.000100', text: words,
