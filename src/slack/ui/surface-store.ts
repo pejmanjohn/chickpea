@@ -334,7 +334,7 @@ export class UiSurfaceStoreLogic {
    * not posted yet, closed, or expired takes none.
    */
   setCardOutcome(input: { id: string; scope: CardSetScope; card: number; outcome: CardOutcome }): UiSurfaceRecord | undefined {
-    const record = this.read(input.id, isWebConversationId(input.scope.channelId));
+    const record = this.readIn(input.id, input.scope.channelId);
     const spec = record?.spec;
     if (!record || spec?.kind !== 'cards' || record.namespace !== 'ui' ||
         record.workspaceId !== input.scope.workspaceId || record.channelId !== input.scope.channelId ||
