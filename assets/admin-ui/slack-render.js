@@ -460,10 +460,12 @@
 
   function attr(name, value) { return value ? " " + name + '="' + value + '"' : ""; }
 
-  // A control token is a path into the message's blocks (ControlToken in the display model).
+  // A control token is a path into the message's blocks in the display model, or the sealed
+  // lowercase hex the chat routes send in its place. Nothing else, so no token is a name an
+  // object already has.
   function token(element) {
     var value = str(element.token);
-    return /^\d+(?:\.(?:[a-z_]+|\d+))*$/.test(value) ? value : "";
+    return /^(?:\d+(?:\.(?:[a-z_]+|\d+))*|[0-9a-f]{16,1024})$/.test(value) ? value : "";
   }
 
   // Names everything the display model says about a control, with its options in no order,

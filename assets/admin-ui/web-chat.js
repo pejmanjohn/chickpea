@@ -38,6 +38,8 @@
   var host = null;
   // Agent id to whether this viewer may chat with it, from the availability route.
   var available = {};
+  // Agent id to when its availability was last asked.
+  var checkedAt = {};
   // The Agent whose page Admin shows, or null on every other page.
   var agent = null;
   // The open chat. It stays while Admin shows another page and ends when Admin shows another Agent.
@@ -128,6 +130,7 @@
   }
 
   function check(agentId) {
+    checkedAt[agentId] = Date.now();
     host.api(path(agentId, "/availability"), { cache: "no-store" }).then(function (body) {
       settle(agentId, !!body && body.available === true);
     }, function () {
@@ -143,12 +146,14 @@
     root.history.replaceState(root.history.state, "", place.pathname + (search === "?" ? "" : search) + (place.hash || ""));
   }
 
-  // Admin calls this after each render with the Agent its page shows.
+  // Admin calls this after each render with the Agent its page shows. An Agent the viewer may not
+  // chat with yet is asked about again at most every idle poll, so a change on the page (an Agent
+  // restored, DMs allowed) brings the button back without a reload.
   function show(next) {
     var arrived = !!next && (!agent || agent.id !== next.id);
     agent = next || null;
     if (agent && chat && chat.agentId !== agent.id) close();
-    if (arrived) check(agent.id);
+    if (arrived || (agent && available[agent.id] !== true && Date.now() - (checkedAt[agent.id] || 0) >= POLL_IDLE_MS)) check(agent.id);
     layout();
   }
 

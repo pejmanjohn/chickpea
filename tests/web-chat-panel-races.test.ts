@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import vm from 'node:vm';
 
 import { agentMessage } from './helpers/web-chat-api.ts';
 import { BACKOFF_MS, harness, NOTICE_MS, settle } from './helpers/web-chat-panel.ts';
@@ -466,4 +467,23 @@ test('a press the routes are still answering for the same key rereads instead of
   await settle();
   assert.equal(chat.part('notice').hidden, true);
   assert.ok(chat.reads().length > reads, 'it reads the latest');
+});
+
+test('an Agent the viewer could not chat with is asked about again on a later render, not on every one', async () => {
+  const chat = harness();
+  chat.server.available = false;
+  chat.admin.render();
+  await settle();
+  assert.equal(chat.toggle(), null);
+  chat.server.available = true;
+  chat.admin.render();
+  await settle();
+  assert.equal(chat.toggle(), null, 'a render right after the answer does not ask again');
+  assert.equal(chat.server.calls('GET', '/availability').length, 1);
+
+  vm.runInContext('Date.now = ((now) => () => now() + 15000)(Date.now)', chat.sandbox);
+  chat.admin.render();
+  await settle();
+  assert.ok(chat.toggle(), 'the button comes back once the Agent may be chatted with');
+  assert.equal(chat.server.calls('GET', '/availability').length, 2);
 });
