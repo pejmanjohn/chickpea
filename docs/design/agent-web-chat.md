@@ -73,7 +73,7 @@ working records are not erased per conversation, so the erase went.
 | The thread lives in Slack. Chickpea's thread record keeps at most 200 messages and goes after 30 idle days (`src/config/store.ts:198`). | Chickpea keeps the conversation the panel shows until New chat, member removal, or Agent deletion. The Agent's working records are kept as a DM's are. | The maintainer's call. A demo is prepared ahead and must survive a reload. No Slack copy exists to fall back on. |
 | A schedule that delivers "here" posts in the DM thread. | It posts in a new thread in the person's Slack DM with the Agent. The thread is made when the schedule is created. | A schedule runs when no browser is open. This reuses the path that schedules made through MCP already take (`src/management/service.ts:6900`, `:6940`, `:6959`). |
 | Mentioning another Agent hands the thread over, and an Agent can ask a teammate in the open. | Neither happens. The Agent names who to ask. | A web conversation has one Agent and no audience. |
-| The Agent attaches files to its reply. | Files appear in the panel and download from Admin. Until delivery step 5 lands, the Agent says it cannot attach a file here. | File bytes never go to Slack for a web conversation. |
+| The Agent attaches files to its reply. | Files appear in the panel and download from Admin. Until delivery step 5 lands, no file or image tool is mounted, and the Agent is told to say it cannot attach a file here. | File bytes never go to Slack for a web conversation. |
 | Slack's Stop button in the Agent view. | A Stop button under the composer while a turn runs. | Same control, drawn in the browser. |
 
 ## Conversation kind
@@ -109,11 +109,11 @@ These boundaries hold the rule:
   because a person may type an id. A view submission names no channel, and
   `view.private_metadata` and a gateway frame's `privateMetadata` are not
   read at ingress. A submission or a press finds its card through the
-  surface store, and every read of that store but one returns no card in a
-  web conversation. So a Slack press, submission, key form, or gateway
-  receipt that names a web card by id is answered as for a card that is
-  gone, and a turn in Slack cannot claim one. The one read that returns a
-  web card is `getWebSurface`, for the web press route.
+  surface store, which returns a web conversation's card only to a caller
+  acting in that conversation: a scope, a channel named beside an id or a
+  turn, or `getWebSurface` for the web press route. No Slack handler holds
+  a web channel, so a Slack press, submission, key form, or gateway receipt
+  naming a web card is answered as for a card that is gone, and claims none.
 - **DM shape.** A web conversation has a DM's Slack shape, so its Slack
   kind is `im`. Admission refuses a web id under any other Slack kind. So
   do the turn job's reader and writer, and a delayed receipt's wake. A
@@ -326,8 +326,8 @@ match `^F[A-Z0-9_]+$` first.
   `:6995`, `:7068`). A web turn then lists and changes the person's own
   DM schedules, as a signed-in MCP caller does. No schedule ever stores a
   web id, so routine runtime, recovery, and validation need no branch: the
-  request kept with a schedule is filed under a digest of the turn's
-  event. A schedule that posts to a Channel is unchanged.
+  request kept with a schedule is filed under a digest of the turn's event,
+  which marks it as typed in a web chat, and no readback quotes its words.
 - **Files.** For `web`, artifact staging uses a web file transport in place
   of `stagePrivate`'s Slack upload (`src/slack/artifact-staging.ts:89`).
   - The bytes go to Chickpea's state storage, owned by the conversation and
@@ -648,9 +648,9 @@ one's history in its context. What it saved to memory stays, as in a DM.
 | Turn jobs, staged input, runner jobs and stops, presentation snapshots, run receipts | By their existing sweeps, as for a DM. |
 | UI surfaces, Agent snapshots, browser actions, sign-in continuations, receipts owed | As for a DM, and the tombstone does not fence them: a running turn that finishes after New chat can still write a surface or a browser action record for the retired id. Such a record follows DM retention and holds no panel content, because the panel reads only `web_chat_*`. Its controls resolve against the live generation, so none acts on a retired one. |
 | Run bodies | Work ledger, 30 days by default (`src/work/retention.ts:1`). |
-| Generated images, browser recording handles, sandbox session counts | As for a DM. |
+| Browser screenshots and recording handles, sandbox session counts | As for a DM. No image is generated in a web chat until step 5. |
 | Usage and run history | As for a DM. Run history quotes a web chat run only to its own person while they pass the chat rule, from any generation, as a DM's earlier threads are quoted. |
-| Schedule provenance and drafts, management proposals and requests | Kept with the schedule, or as the Agent's change history. The claim fence refuses an open proposal from a retired conversation. |
+| Schedule provenance and drafts, management proposals and requests | Kept with the schedule, or as the Agent's change history. The typed request kept with a schedule is quoted in no readback: not in Slack, and not in Admin's schedule history, which shows none of a DM schedule's request either (`src/routines/provenance.ts`). The claim fence refuses an open proposal from a retired conversation. |
 | Help-improve copies (`src/review/capture.ts:83`) | Captured as a DM is when the workspace has the setting on. Their retention is the setting's. |
 
 The purge registry (`src/state/conversation-purge.ts`) is not used by web
@@ -969,12 +969,12 @@ change no behavior until the routes turn on.
    - Every web turn row is written with a thread key.
    - The docs.
 
-   Proven headless in `tests/web-chat-end-to-end.test.ts`, on a direct
+   Proven headless in `tests/web-chat-end-to-end*.test.ts`, on a direct
    Node installation with the offline harness's fake Slack and a stand-in
    model that calls the Agent's tools (a gateway installation through
    admission, in `tests/web-chat-routes-admission.test.ts`):
-   - a turn, and a Slack DM turn beside it
-   - a self-edit
+   - a turn, a Slack DM turn beside it, and a self-edit
+   - a question pressed, a card updated, Stop, and a failed turn
    - a proposal approval, pressed and typed, and a refused presser
    - a retried send, and a retry with changed text
    - New chat during a turn, and an approval after New chat

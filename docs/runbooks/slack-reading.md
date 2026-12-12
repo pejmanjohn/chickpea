@@ -126,8 +126,9 @@ Chickpea shares that budget across every Agent and turn in a workspace:
 ## Stored data
 
 The thread record keeps the Slack-visible messages of threads an Agent is part
-of: at most 200 per thread, deleted after 30 days without activity, with Slack
-edits and deletions applied. Shared files are kept by Slack file id, name,
+of: at most 200 per thread, with Slack edits and deletions applied. A thread
+with no activity for 30 days is no longer read, and is deleted by the next
+cleanup, which runs when the record is next read or written. Shared files are kept by Slack file id, name,
 type, and size, never contents, so a later turn can still use an image or read
 a file shared earlier.
 Nothing is kept for threads or channels no Agent is in.
@@ -136,9 +137,11 @@ A web chat is kept in two places. The thread record keeps its messages under
 the same limits as a Slack thread's: 200 messages, and 30 days without
 activity. The conversation the panel shows is kept until the person presses
 New chat, their membership is removed, or the Agent is deleted, and each of
-those deletes it. The Agent's transcript, run history, and usage for the chat
-are kept as they are for a Slack DM. See
-[Shared Slack gateway data handling](../shared-gateway-data-handling.md).
+those deletes it. The Agent's other working records of the chat are kept as
+they are for a Slack DM, including its transcript, run history, usage, cards,
+proposed changes, and the request a schedule was made from. See
+[Shared Slack gateway data handling](../shared-gateway-data-handling.md#web-chat-in-admin)
+for the list.
 
 Rolling back to a release from before Slack reading keeps the record, but that
 code reads an app's row as a person's. See

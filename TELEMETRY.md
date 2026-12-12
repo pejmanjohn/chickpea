@@ -32,7 +32,7 @@ This table is exhaustive. Chickpea has no browser autocapture, session recording
 | `run_completed` | `workspace_key`; `agent_key`; `agent_origin` (`seeded` or `user_created`); `trigger_kind` (`interactive` or `scheduled`); `outcome` (`succeeded`, `no_op`, `failed`, or `stopped`) | A customer-visible interactive delivery or a scheduled-run settlement reached a terminal state. It does not include output, duration, token use, model, failure class, or error text. |
 | `installation_active` | `workspace_count`; `user_agent_count`; `ready_connection_count`; `enabled_schedule_count` | A coarse installation snapshot appended to at most one meaningful event per UTC day. Every count is reduced to `0`, `1`, `2_4`, or `5_plus` before delivery. |
 
-A turn in a web chat with an Agent in Admin is an interactive run: it sends the same `run_completed` event a Slack DM turn sends, and a schedule made there sends `schedule_created` as one made in Slack does. No event or property says that a run or a schedule came from a web chat.
+A turn in a web chat with an Agent in Admin is an interactive run: it sends the same `run_completed` event a Slack DM turn sends, and a schedule made there sends `schedule_created` as one made in Slack does. No event or property says that a run or a schedule came from a web chat: an Agent created or a connection made ready from one reports `surface: slack`, as from a Slack DM.
 
 Unknown event names and properties are discarded by a closed runtime allowlist. Arbitrary enum values are reduced to a documented safe fallback rather than forwarded. Adding or changing an event or property requires an allowlist change, contract tests, and an update to this file in the same reviewed change.
 
