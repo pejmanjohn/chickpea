@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { SqliteSlackStateStore } from '../src/slack/claim-store.ts';
 import { admitSlackTurn } from '../src/channels/slack-admission.ts';
 import type { SlackAgentAskAdmission, SlackFrontDeskAdmission } from '../src/channels/slack-admission-contract.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
@@ -35,20 +39,35 @@ function slackOperations({ gateway }: AdmissionFixture): string[] {
 }
 
 async function withWebConversation(run: (fixture: AdmissionFixture) => Promise<void>): Promise<void> {
-  await withAdmissionFixture(async (fixture) => {
-    const db = openStateDb(':memory:');
-    const logic = new WebChatStoreLogic(db);
-    fixture.stores.webChat = promisify(logic, { close: () => db.close() });
-    const support = await fixture.stores.config.getAgent('agent_support');
-    WEB_CHANNEL = logic.open({
-      workspaceId: 'T1', agentId: 'agent_support', membershipId: support.creatorMembershipId!, slackUserId: 'U1',
-    }).channelId;
-    try {
-      await run(fixture);
-    } finally {
-      db.close();
-    }
-  });
+  const directory = mkdtempSync(join(tmpdir(), 'chickpea-web-admission-'));
+  const stateDbPath = join(directory, 'state.db');
+  try {
+    await withAdmissionFixture(async (fixture) => {
+      const db = openStateDb(stateDbPath);
+      const logic = new WebChatStoreLogic(db, Date.now, 1);
+      fixture.stores.webChat = promisify(logic, { close: () => db.close() });
+      // This build's level is still 0: the store is asked as a build that runs web turns.
+      const state = new SqliteSlackStateStore(stateDbPath, Date.now, { webConversationLevel: 1 });
+      fixture.stores.slackState = state;
+      const support = await fixture.stores.config.getAgent('agent_support');
+      const membershipId = support.creatorMembershipId!;
+      WEB_CHANNEL = logic.open({ workspaceId: 'T1', agentId: 'agent_support', membershipId, slackUserId: 'U1' }).channelId;
+      // As the Slack channel builds it: a turn pinned to an Agent carries the conversation's person, read from the store.
+      const { admission } = fixture;
+      fixture.admission = (turn, overrides) => admission(turn, {
+        ...(overrides?.webAgentId ? { web: { conversation: { agentId: overrides.webAgentId, membershipId } } } : {}),
+        ...overrides,
+      });
+      try {
+        await run(fixture);
+      } finally {
+        state.close();
+        db.close();
+      }
+    }, { stateDbPath });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
 
 async function addBilling({ stores }: AdmissionFixture): Promise<void> {

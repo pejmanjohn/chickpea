@@ -63,8 +63,8 @@ import type { SlackInteractionIntent } from './interaction-intent.ts';
 import type { SlackRunSpeaker } from './installation-execution.ts';
 import type { SlackSpeaker } from './speaker.ts';
 import { webConversationIsDmShaped } from './conversation-kind.ts';
-import { isWebConversationId } from './web-conversation-id.ts';
-import { UNSUPPORTED_CHANNEL_GLOB, webTurnAwaitsSupport } from './web-conversation-support.ts';
+import { isWebConversationId, namesWebConversation, refuseWebCoordinates, WEB_CONVERSATION_ID_GLOB } from './web-conversation-id.ts';
+import { webTurnAwaitsSupport } from './web-conversation-support.ts';
 import { conversationThreadTs, slackAgentThreadKey, slackConversationKind } from './thread-key.ts';
 import { runtimePlanGuestSandboxKey } from '../sandbox/thread-key.ts';
 import {
@@ -190,6 +190,10 @@ function holdsFold(record: TurnFoldMemberRecordV1 | undefined): boolean {
 }
 
 /** The turn row an OAuth continuation resumes as (idempotent per continuation). */
+/** What the Agent reads once a person finished the authorization its task waited on. */
+export const OAUTH_RESUME_TEXT =
+  'Personal connection authorization is complete. Continue the interrupted request now without repeating any action already completed.';
+
 export function oauthResumeTurnJobId(continuationId: string): string {
   return `oauthresume:${continuationId}`;
 }
@@ -572,8 +576,13 @@ export class TurnJobStoreLogic {
    * Persist a job write-once by id. Returns true when newly enqueued, false
    * when the id already existed (a duplicate enqueue — ignored). The caller
    * arms the alarm regardless: re-arming for an already-queued job is harmless.
+   * A web turn is queued by its own admission; here only its repeat is taken.
    */
   enqueue(job: TurnJob): boolean {
+    if (namesWebConversation(...jobCoordinates(job))) {
+      if (this.db.get('SELECT 1 FROM turn_jobs WHERE id = ?', job.id)) return false;
+      refuseWebCoordinates('The turn queue', ...jobCoordinates(job));
+    }
     this.purgeExpired();
     return this.insert(job);
   }
@@ -702,9 +711,21 @@ export class TurnJobStoreLogic {
    * first message can never be queued behind it as an ordinary turn.
    */
   steer(request: TurnSteeringRequest, enqueue?: TurnJob): TurnSteeringDecision {
+    refuseWebCoordinates('Steering', request?.threadKey, ...(enqueue ? jobCoordinates(enqueue) : []));
     validateSteeringRequest(request, enqueue);
     if (enqueue) this.purgeExpired();
     return this.db.transaction(() => this.decideSteering(request, enqueue));
+  }
+
+  /**
+   * A stop asked of a web conversation's running turn by its own store,
+   * inside the transaction that found the generation live and the stop its
+   * person's (WebChatStoreLogic.retirement). Nothing else steers a web thread
+   * from outside its admission.
+   */
+  stopWebTurnInTransaction(request: Extract<TurnSteeringRequest, { kind: 'stop' }>): TurnSteeringDecision {
+    validateSteeringRequest(request);
+    return this.decideSteering(request);
   }
 
   /**
@@ -727,6 +748,7 @@ export class TurnJobStoreLogic {
     input: { workspaceId: string; channelId: string; requesterUserId: string },
     limit = 2,
   ): string[] {
+    refuseWebCoordinates('A top-level DM', input?.channelId);
     for (const part of [input.workspaceId, input.channelId]) {
       validateBoundedString(part, 'DM coordinate', 128);
       if (part.includes(':')) throw new Error('Flue DM coordinate is invalid.');
@@ -1544,6 +1566,14 @@ export class TurnJobStoreLogic {
         this.acknowledgeStopNotice(job.id);
         continue;
       }
+      // A build that runs no web turn submitted none: an envelope alone was prepared and never sent, so there
+      // is no run to stop. A receipt or a settlement is a run Flue took, and an envelope whose turn needs
+      // recovery may have been sent: those are still stopped.
+      if (webTurnAwaitsSupport(job.turn.channelId) && !job.dispatchReceipt && !job.flueSettlement &&
+          !(job.dispatchEnvelope && job.recoveryReason)) {
+        this.deferStopNotice(job.id, now);
+        continue;
+      }
       const uid = job.dispatchReceipt?.uid ?? job.dispatchEnvelope?.uid ?? undefined;
       const guestSandboxKey = job.runtimePlan ? runtimePlanGuestSandboxKey(job.runtimePlan) : undefined;
       notices.push({
@@ -1602,21 +1632,23 @@ export class TurnJobStoreLogic {
    * Continue an OAuth-suspended Slack task as a fresh delivery into the same
    * Agent conversation. The original row may already be terminal (it posted
    * the authorization link); the continuation id makes callback replay
-   * idempotent while the new plan resolves the newly-ready account live.
+   * idempotent while the new plan resolves the newly-ready account live. A
+   * web conversation's task is resumed by web admission, never here.
    */
   resumeAfterOAuth(originalTaskId: string, continuationId: string): boolean {
     const id = oauthResumeTurnJobId(continuationId);
+    const row = this.db.get(
+      `SELECT ${TURN_JOB_SELECT_COLUMNS} FROM turn_jobs WHERE id = ? LIMIT 1`,
+      originalTaskId,
+    ) as unknown as TurnJobRow | undefined;
+    const original = row && this.decodeWithoutRunRecords(row);
+    if (isWebConversationId(original?.turn.channelId)) return false;
     const existing = this.db.get(
       'SELECT id FROM turn_jobs WHERE id = ? LIMIT 1',
       id,
     ) as { id: string } | undefined;
     if (existing) return true;
-    const row = this.db.get(
-      `SELECT ${TURN_JOB_SELECT_COLUMNS} FROM turn_jobs WHERE id = ? LIMIT 1`,
-      originalTaskId,
-    ) as unknown as TurnJobRow | undefined;
-    if (!row) return false;
-    const original = this.decodeWithoutRunRecords(row);
+    if (!original) return false;
     return this.enqueue({
       id,
       evtKey: `evt:${id}`,
@@ -1624,7 +1656,7 @@ export class TurnJobStoreLogic {
       turn: {
         ...original.turn,
         eventId: id,
-        text: 'Personal connection authorization is complete. Continue the interrupted request now without repeating any action already completed.',
+        text: OAUTH_RESUME_TEXT,
       },
       assignment: original.assignment,
       executionAuthority: 'legacy',
@@ -2973,12 +3005,12 @@ export class TurnJobStoreLogic {
 
   /** Tombstone a job that exhausted its attempts (terminal failure). */
   markError(id: string): void {
-    // A web turn this build ends owes Slack no cleanup.
+    // A web turn ended here owes Slack no cleanup: its conversation is Chickpea's own.
     this.db.run(
       `UPDATE turn_jobs SET progress_json = REPLACE(progress_json, '"cleanup":"pending"', '"cleanup":"done"')
        WHERE id = ? AND json_extract(turn_json, '$.channelId') GLOB ?`,
       id,
-      UNSUPPORTED_CHANNEL_GLOB,
+      WEB_CONVERSATION_ID_GLOB,
     );
     this.recordTerminalStatus(id, 'error');
     this.db.run("UPDATE turn_jobs SET delivered = 1, status = 'error' WHERE id = ?", id);
@@ -3325,6 +3357,11 @@ function compareSlackTs(left: string, right: string): number {
   const width = Math.max(leftFraction.length, rightFraction.length);
   const fraction = BigInt(leftFraction.padEnd(width, '0')) - BigInt(rightFraction.padEnd(width, '0'));
   return fraction === 0n ? 0 : fraction < 0n ? -1 : 1;
+}
+
+/** Every coordinate of a job that can name its conversation: its turn's and its assignment's channel, and its thread key. */
+function jobCoordinates(job: TurnJob): unknown[] {
+  return [job?.turn?.channelId, job?.assignment?.channelId, job?.turn && job.assignment && stopThreadKeyOf(job.turn, job.assignment)];
 }
 
 function validateSteeringRequest(request: TurnSteeringRequest, enqueue?: TurnJob): void {

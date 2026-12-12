@@ -36,10 +36,13 @@ import {
   StopAbortFence,
 } from '../src/slack/runner-stops.ts';
 import type { TurnSteeringRequest, TurnStopNotice } from '../src/slack/turn-job-types.ts';
+import { isWebConversationId } from '../src/slack/web-conversation-id.ts';
 import {
   BUILD_WEB_CONVERSATION_LEVEL,
   closedInteractionCleanup,
+  isWebTurnRefusal,
   logWebTurnNotRunnable,
+  logWebTurnRefused,
   runnerBeginView,
   webTurnSupport,
   webWaitOpen,
@@ -63,6 +66,7 @@ import { givenUpRecoveryText } from '../src/usage/run-settlement.ts';
 const stopGlobals = {
   isTurnJobStopRefusal, TURN_STOP_HOLD_RETRY_MS, turnJobGate, removeEndedReceipts,
   webTurnSupport, WEB_CONVERSATION_SUPPORT_RETRY_MS, logWebTurnNotRunnable, webWaitOpen, WebTurnUnstaged,
+  isWebTurnRefusal, logWebTurnRefused, isWebConversationId,
 };
 
 // Execute the production RPC methods and alarm helper, not a copy of their
@@ -497,6 +501,7 @@ async function alarmHarness(initial: AlarmJob[], hooks: {
     sandboxTurnReaders: () => () => [],
     installationOwnershipOf,
     webTurnSupport,
+    isWebConversationId,
     logWebTurnNotRunnable,
     threadRunnerStub: (_env: unknown, threadKey: string) => ({
       async admit(admission: RunnerAdmission) {
@@ -965,6 +970,7 @@ test('an OAuth continuation already handed to a thread runner is admitted there 
     turnJobRunSpeaker,
     carriedGatewayIdentity: () => undefined,
     webTurnSupport,
+    isWebConversationId,
     logWebTurnNotRunnable,
     threadRunnerStub: (_env: unknown, threadKey: string) => ({
       async admit(job: { id: string }) {
@@ -1040,6 +1046,7 @@ function admissionHarness(runner: { refuse?: boolean } = {}) {
     turnJobRunSpeaker,
     carriedGatewayIdentity: () => undefined,
     webTurnSupport,
+    isWebConversationId,
     logWebTurnNotRunnable,
     threadRunnerStub: (_env: unknown, threadKey: string) => ({
       async admit(job: { id: string }) {
@@ -1420,7 +1427,7 @@ test("the state store's begin hands a web turn to no runner below the level it n
   const db = openStateDb(':memory:');
   let clock = Date.now();
   const turns = new TurnJobStoreLogic(db, () => clock);
-  turns.enqueue(webJob('turn_web'));
+  turns.enqueueInTransaction(webJob('turn_web'));
   turns.enqueue(threadJob('turn_slack'));
   const apply = storeFunction<(stores: object, op: object, env: object) => { view: { status: string; job?: { id: string } } }>(
     'applyThreadRunnerTurnOp',
@@ -1457,7 +1464,7 @@ test("the state store's interaction cleanup drain leaves a settled web turn alon
   const drain = storeFunction<(stores: object, resolve: () => Promise<never>) => Promise<void>>(
     'drainSlackInteractionCleanups',
     {
-      webTurnSupport, closedInteractionCleanup, MAX_TURN_DRAIN_BATCH: 8, Set, Date: { now: () => clock },
+      webTurnSupport, closedInteractionCleanup, isWebTurnRefusal, MAX_TURN_DRAIN_BATCH: 8, Set, Date: { now: () => clock },
       effectiveTurnSlackInstallationId: (turn: { workspaceId: string }) => turn.workspaceId,
       turnJobRunSpeaker: () => undefined,
       sanitizeError: () => 'stopped',
@@ -1466,7 +1473,7 @@ test("the state store's interaction cleanup drain leaves a settled web turn alon
   );
   const resolveInstallation = async (): Promise<never> => { resolved.push('resolved'); throw new Error('stop here'); };
   const pendingCleanup = (job: TurnJob) => {
-    turns.enqueue(job);
+    turns.enqueueInTransaction(job);
     turns.recordSlackInteractionProgress(job.id, {
       acknowledgment: { channelId: job.turn.channelId, messageTs: job.turn.messageTs, name: 'eyes', created: true, cleanup: 'pending' },
     });

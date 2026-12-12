@@ -7,6 +7,7 @@ import {
 } from './command-address.ts';
 import { slackBrowserActionReply } from './interaction-intent.ts';
 import { conversationThreadTs } from './thread-key.ts';
+import type { WebBrowserReply } from '../web-chat/types.ts';
 import type { NormalizedSlackTurn } from './types.ts';
 
 /**
@@ -27,26 +28,34 @@ export async function admitSlackBrowserActionReply(input: {
   /** The routed Agent's handle and the base app, stripped like a stop phrase's (R2). */
   address?: SlackCommandAddress;
   now?: number;
-}): Promise<{ kind: 'approved' | 'stopped'; id: string } | undefined> {
+  /**
+   * Read the pending action and change nothing: the answer then carries the
+   * `reply` a web conversation's admission answers the action with, in the
+   * transaction that admits the reply's turn.
+   */
+  peek?: boolean;
+}): Promise<{ kind: 'approved' | 'stopped'; id: string; reply?: WebBrowserReply } | undefined> {
   const word = slackBrowserActionReply(
     stripResolvedSlackCommandAddress(input.turn.text, input.address),
   );
   if (!word) return undefined;
   const { turn } = input;
+  const scope = {
+    workspaceId: turn.workspaceId,
+    channelId: turn.channelId,
+    // The same thread coordinate the Agent's Slack signal carries.
+    threadTs: conversationThreadTs(turn, input.assignment.runtimeContract),
+    agentId: input.assignment.agent.id,
+    actorSlackUserId: turn.userId,
+    ...(input.actorMembershipId ? { actorMembershipId: input.actorMembershipId } : {}),
+  };
   const answer = await resolveBrowserActionReply({
     settings: input.settings,
     word,
-    scope: {
-      workspaceId: turn.workspaceId,
-      channelId: turn.channelId,
-      // The same thread coordinate the Agent's Slack signal carries.
-      threadTs: conversationThreadTs(turn, input.assignment.runtimeContract),
-      agentId: input.assignment.agent.id,
-      actorSlackUserId: turn.userId,
-      ...(input.actorMembershipId ? { actorMembershipId: input.actorMembershipId } : {}),
-    },
+    scope,
     messageTs: turn.messageTs,
     ...(input.now === undefined ? {} : { now: input.now }),
+    ...(input.peek ? { peek: true } : {}),
   }).catch(() => undefined);
   console.info('[chickpea] browser_action.reply', {
     word,
@@ -56,5 +65,5 @@ export async function admitSlackBrowserActionReply(input: {
   if (!answer || answer.kind === 'none') return undefined;
   if (answer.kind === 'approved') turn.approvedBrowserActionId = answer.id;
   turn.interactionIntent = { disposition: 'reply', reason: 'substantive_request' };
-  return answer;
+  return input.peek ? { ...answer, reply: { id: answer.id, word, scope } } : answer;
 }

@@ -39,6 +39,7 @@ import { SlackRunPresentationStoreLogic } from '../src/slack/run-presentations.t
 import type { CredentialKeyring } from '../src/slack/secret-envelope.ts';
 import type { ThreadRunnerJob } from '../src/slack/thread-runner-jobs.ts';
 import { threadRunnerStub } from '../src/slack/thread-runner-rpc.ts';
+import { isWebConversationId } from '../src/slack/web-conversation-id.ts';
 import { logWebTurnNotRunnable, webTurnSupport } from '../src/slack/web-conversation-support.ts';
 import { slackTurnExecutor } from '../src/slack/turn-executor-flag.ts';
 import type { TurnJob } from '../src/slack/turn-job-types.ts';
@@ -100,6 +101,7 @@ class ReceiptProbe { ${[
     console: { warn() {} },
     receiptRunnerWake,
     webTurnSupport,
+    isWebConversationId,
     logWebTurnNotRunnable,
     threadRunnerStub,
     slackTurnExecutor: (env: Record<string, unknown>) => slackTurnExecutor(env, {}),

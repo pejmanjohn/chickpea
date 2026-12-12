@@ -46,6 +46,9 @@ import {
   turnJobRunSpeaker,
   verifySlackInstallationTurnAccess,
 } from './installation-execution.ts';
+import {
+  closedInteractionCleanup, isWebTurnRefusal, runnerRefusesHandoff, WEB_CONVERSATION_UNSUPPORTED_REASON,
+} from './web-conversation-support.ts';
 import { withWebConversationBinding } from './web-conversation-binding.ts';
 import { resolveSlackPublicUrl } from './credentials.ts';
 import { abortSlackThreadAgent } from './flue-dispatch.ts';
@@ -243,6 +246,7 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
       console.warn('[chickpea] thread runner refused a turn of another installation');
       return { admitted: false, refused: 'installation_mismatch' };
     }
+    if (runnerRefusesHandoff(job?.threadKey)) return { admitted: false, refused: WEB_CONVERSATION_UNSUPPORTED_REASON };
     const payload = (job?.payload ?? {}) as ThreadRunnerJobPayload;
     // Only after the ownership check: this installation's identity, checked
     // again against the runner's own reads when the turn resolves it.
@@ -527,7 +531,7 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
           env,
         },
       });
-    }), env), () => getWebChatStore(env));
+    }), env), () => getWebChatStore(env), () => ({ identity: getIdentityStore(env), config: getConfigStore(env) }));
     const config = {
       // Thread context for a delivered message; the answer is already out,
       // so a store that cannot be reached only loses this context entry.
@@ -606,7 +610,13 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
         const installation = await resolveInstallation(
           effectiveTurnSlackInstallationId(job.turn), turnJobRunSpeaker(job), job.turn.channelId,
         );
-        await verifySlackInstallationTurnAccess(installation, job.turn);
+        try {
+          await verifySlackInstallationTurnAccess(installation, job.turn);
+        } catch (error) {
+          if (!isWebTurnRefusal(error)) throw error;
+          await rows.recordSlackInteractionProgress(job.id, closedInteractionCleanup(progress));
+          return;
+        }
         await repairSlackInteractionProgress(
           job.turn,
           job.assignment,
@@ -635,6 +645,7 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
         resolveClient: async (workspaceId, turnJobId, owner, channelId) => (await resolveInstallation(
           workspaceId, owner.kind === 'agent_app' ? await rows.ownBotRun(turnJobId) : undefined, channelId,
         )).client,
+        authorizeWebTurn: async (root) => (await import('../web-chat/turn-fence.ts')).authorizeWebRepair(resolveInstallation, root),
         onFailure: (_presentation, error) => {
           console.warn('[chickpea] Slack presentation repair failed:', sanitizeError(error));
         },

@@ -56,7 +56,7 @@ async function askedIn(t: { after(fn: () => void): void }, bound: boolean) {
   const db = openStateDb(':memory:');
   const settings = new SqliteSettingsStore(':memory:');
   t.after(() => { db.close(); settings.close(); });
-  const logic = new WebChatStoreLogic(db, () => 1_800_000_000_000);
+  const logic = new WebChatStoreLogic(db, () => 1_800_000_000_000, 1);
   const { channelId } = logic.open({ workspaceId: WORKSPACE, agentId: 'agent_scout', membershipId: 'mem_req', slackUserId: REQUESTER });
   const chickpea = slack();
   const workspace = { client: chickpea.client, botUserId: 'U0BOT' };

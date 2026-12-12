@@ -1,5 +1,6 @@
 import type { WebClient } from '@slack/web-api';
 
+import type { WebChatAccessInput } from '../web-chat/access.ts';
 import type { WebChatStore } from '../web-chat/types.ts';
 import type { SlackInstallationContextResolver, SlackInstallationExecutionResolver } from './installation-execution.ts';
 import type { SlackTransport } from './transport/types.ts';
@@ -20,6 +21,7 @@ export async function bindWebConversation<T extends { client: WebClient; botUser
   workspaceId: string,
   channelId: string | null | undefined,
   store: () => WebChatStore,
+  authority?: () => WebTurnAuthority,
 ): Promise<T> {
   if (!isWebConversationId(channelId)) return execution;
   const { botUserId } = execution;
@@ -33,18 +35,32 @@ export async function bindWebConversation<T extends { client: WebClient; botUser
     store: store(),
     slack: execution.client,
   });
+  const fence = authority && (await import('../web-chat/turn-fence.ts')).webTurnFence({
+    workspaceId,
+    channelId,
+    store: store(),
+    stores: authority,
+    slack: bound.transport ??
+      (await import('./transport/direct.ts')).createDirectSlackTransportFromWebClient(execution.client),
+  });
   return {
     ...bound,
     client,
     ...(bound.transport ? { transport: createWebConversationTransport(client, bound.transport.mode) } : {}),
+    ...fence,
   } as T;
 }
+
+/** The stores the chat rule is read from before a web turn is dispatched, repaired or reattached. */
+export type WebTurnAuthority = Pick<WebChatAccessInput, 'identity' | 'config'>;
 
 /** A resolver that binds each execution to the conversation its caller names. */
 export function withWebConversationBinding(
   resolve: SlackInstallationContextResolver,
   store: () => WebChatStore,
+  /** An executor names them, so a context it resolves for a web turn can authorize that turn again. */
+  authority?: () => WebTurnAuthority,
 ): SlackInstallationExecutionResolver {
   return async (workspaceId, run, channelId) =>
-    bindWebConversation(await resolve(workspaceId, run), workspaceId, channelId, store);
+    bindWebConversation(await resolve(workspaceId, run), workspaceId, channelId, store, authority);
 }

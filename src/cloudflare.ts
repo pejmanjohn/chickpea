@@ -56,6 +56,7 @@ import {
   type SlackInstallationExecutionResolver,
 } from './slack/installation-execution.ts';
 import { withWebConversationBinding } from './slack/web-conversation-binding.ts';
+import { isWebConversationId } from './slack/web-conversation-id.ts';
 import { SANDBOX_PACKAGE_REGISTRY_HOSTS } from './config/sandbox-settings.ts';
 import type {
   CredentialSettingsPatch,
@@ -211,6 +212,8 @@ import {
 } from './sandbox/warm-window.ts';
 import type {
   SlackCanonicalAdmissionInput,
+  SlackWebTurnAdmissionRequest,
+  SlackWebTurnAdmissionResponse,
   SlackDeliveryNote,
   SlackDirectDelivery,
   SlackDirectDeliveryResult,
@@ -299,6 +302,7 @@ import {
 import {
   BUILD_WEB_CONVERSATION_LEVEL,
   closedInteractionCleanup,
+  isWebTurnRefusal,
   logWebTurnNotRunnable,
   runnerBeginView,
   webTurnSupport,
@@ -390,6 +394,8 @@ import {
   type InstallationIdentity,
 } from './identity/installation-binding.ts';
 import type { IdentityStore } from './identity/types.ts';
+import type { ConfigStore } from './config/store.ts';
+import { promiseBackedStatePort } from './config/local-state-port.ts';
 import type { IdentityRpcRequest, IdentityRpcResponse } from './identity/types.ts';
 import type { ManagementStore } from './management/store.ts';
 import { createLiveWorkspaceManagementService } from './management/live-service.ts';
@@ -447,7 +453,7 @@ import {
 import { resolveRunBodyRetentionDays } from './work/retention.ts';
 import { BoardError } from './board/errors.ts';
 import type { BoardExecuteRequest, BoardExecuteResponse } from './board/types.ts';
-import type { WebChatRequest, WebChatResponse } from './web-chat/types.ts';
+import type { WebChatRequest, WebChatResponse, WebRetirementRequest, WebRetirementResponse } from './web-chat/types.ts';
 import { runRoutineHeartbeat as runSharedRoutineHeartbeat } from './routines/heartbeat.ts';
 
 // The generated default captures model and tool content. Register the native
@@ -2334,6 +2340,31 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return this.call(() => webChat.execute(request));
   }
 
+  async webChatAdmit(request: SlackWebTurnAdmissionRequest): Promise<StateRpcResult<SlackWebTurnAdmissionResponse>> {
+    const loader = this.call((stores) => stores.webChat);
+    if (!loader.ok) return loader;
+    const webChat = await loader.value();
+    const result = this.call((stores): SlackWebTurnAdmissionResponse =>
+      webChat.admitTurn(request, (admission) => stores.slack.admitCanonicalInTransaction(
+        admission, stores.work, stores.turnJobs, stores.presentations, stores.uiSurfaces,
+      )));
+    if (request.kind === 'admit' && result.ok && result.value.ok && result.value.kind === 'admitted') {
+      const admitted = result.value.result;
+      if (admitted.claimed && 'steered' in admitted) await this.offerCreatedStop(admitted.steered);
+      if (request.admission.turnJob && 'admission' in admitted) await this.afterSlackAdmission(request.admission.turnJob);
+    }
+    return result;
+  }
+
+  async webChatRetire(request: WebRetirementRequest): Promise<StateRpcResult<WebRetirementResponse>> {
+    const loader = this.call((stores) => stores.webChat);
+    if (!loader.ok) return loader;
+    const webChat = await loader.value();
+    const result = this.call((stores) => webChat.retirement(request, (stop) => stores.turnJobs.stopWebTurnInTransaction(stop)));
+    if (result.ok && result.value.op === 'stop' && result.value.decision) await this.offerCreatedStop(result.value.decision);
+    return result;
+  }
+
   async runtimeDrainStatus(): Promise<StateRpcResult<RuntimeDrainStatus>> {
     return this.call((stores) => {
       const categories = {
@@ -2773,6 +2804,15 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
         if (result.claimed && 'steered' in result) await this.offerCreatedStop(result.steered);
         if (input.turnJob && 'admission' in result) admitted(input.turnJob);
         return result;
+      },
+      admitWebTurn: async (request) => {
+        const response = await local.admitWebTurn!(request);
+        if (request.kind === 'admit' && response.ok && response.kind === 'admitted') {
+          const { result } = response;
+          if (result.claimed && 'steered' in result) await this.offerCreatedStop(result.steered);
+          if (request.admission.turnJob && 'admission' in result) admitted(request.admission.turnJob);
+        }
+        return response;
       },
       steerTurn: async (request, enqueue) => {
         const decision = await local.steerTurn!(request, enqueue);
@@ -3371,11 +3411,13 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     // does not ask Slack for it again before the turn's first status.
     const gatewayIdentity = carriedGatewayIdentity(slackInstallation);
     const installation = installationOwnershipOf(this.env as PlatformEnv);
-    const agentWake = this.wakeAgentAtHandoff(job, {
+    // A web turn wakes no Agent and shows no status here: its runner decides the chat rule first.
+    const web = isWebConversationId(job.turn.channelId);
+    const agentWake = web ? undefined : this.wakeAgentAtHandoff(job, {
       installation, botUserId: slackInstallation?.botUserId, inventory: stores.objectInventory,
     });
     let admissionStatus: AdmissionStatusMark | undefined;
-    if (firstHandoff) {
+    if (firstHandoff && !web) {
       this.firstHandoffs.add(job.id);
       try {
         admissionStatus = await this.showStatusAtHandoff(job, slackInstallation?.botUserId);
@@ -3626,7 +3668,10 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
             },
           },
         ),
-    ), this.env as PlatformEnv), () => localWebChatStore(stores));
+    ), this.env as PlatformEnv), () => localWebChatStore(stores), () => ({
+      identity: promiseBackedStatePort(stores.identity) as unknown as IdentityStore,
+      config: promiseBackedStatePort(stores.config) as unknown as ConfigStore,
+    }));
   }
 
   /**
@@ -3927,6 +3972,10 @@ async function drainSlackInteractionCleanups(
         },
       );
     } catch (error) {
+      if (isWebTurnRefusal(error)) {
+        stores.turnJobs.recordSlackInteractionProgress(job.id, closedInteractionCleanup(progress));
+        continue;
+      }
       console.warn('[chickpea] Slack interaction cleanup retry failed:', sanitizeError(error));
     }
   }
@@ -3947,6 +3996,7 @@ async function drainTerminalPresentationRepairs(
     state: localSlackPresentationState(stores, env),
     resolveClient: async (workspaceId, turnJobId, _owner, channelId) =>
       (await resolveInstallation(workspaceId, stores.turnJobs.ownBotRun(turnJobId), channelId)).client,
+    authorizeWebTurn: async (root) => (await import('./web-chat/turn-fence.ts')).authorizeWebRepair(resolveInstallation, root),
     onFailure: (_presentation, error) => {
       console.warn('[chickpea] Slack presentation repair failed:', sanitizeError(error));
     },
@@ -4519,6 +4569,9 @@ async function runWorkMaintenance(
     await repairPendingOAuthContinuationResumes({
       settings: getSettingsStore(platformEnv),
       onReady: async (continuation) => {
+        if (isWebConversationId(continuation.channelId)) {
+          return (await import('./web-chat/admission.ts')).resumeWebTurnAfterOAuth(continuation, platformEnv);
+        }
         if (!(await isOAuthContinuationActorActive({
           continuation,
           identity: getIdentityStore(platformEnv),
@@ -4530,6 +4583,7 @@ async function runWorkMaintenance(
           continuation.id,
         );
         if (!resumed) throw new Error('OAuth continuation task is unavailable.');
+        return 'admitted';
       },
     });
   }, async () => {

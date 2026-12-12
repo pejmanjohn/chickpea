@@ -21,10 +21,15 @@ export interface AdmissionFixture {
   admission(turn: NormalizedSlackTurn, overrides?: Partial<SlackTurnAdmission>): Promise<SlackTurnAdmission>;
 }
 
-export async function withAdmissionFixture(run: (fixture: AdmissionFixture) => Promise<void>): Promise<void> {
+export async function withAdmissionFixture(
+  run: (fixture: AdmissionFixture) => Promise<void>,
+  /** A state database file, so every store reads one database as an installation's stores do. */
+  options: { stateDbPath?: string } = {},
+): Promise<void> {
   const envKeys = ['TAG_DB_PATH', 'SLACK_STATE_DB_PATH', 'CHICKPEA_AUTH_DB_PATH'] as const;
   const previousEnv = envKeys.map((key) => process.env[key]);
   for (const key of envKeys) process.env[key] = ':memory:';
+  if (options.stateDbPath) process.env.SLACK_STATE_DB_PATH = options.stateDbPath;
   const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   closeNodeStateStores();
   const stores = resolveStores();

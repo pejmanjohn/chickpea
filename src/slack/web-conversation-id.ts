@@ -21,6 +21,24 @@ export function isWebConversationId(value: unknown): value is string {
   return typeof value === 'string' && value.length === 21 && WEB_CONVERSATION_ID.test(value);
 }
 
+/**
+ * Web work enters only through web admission: a shared Slack entry point
+ * handed a web conversation refuses it.
+ */
+export function refuseWebConversation(channelId: unknown, entry: string): void {
+  if (isWebConversationId(channelId)) throw new Error(`${entry} admits nothing into a web conversation.`);
+}
+
+/** True when a coordinate is a web conversation's id or a key built from one (a thread key, a claim key). */
+export function namesWebConversation(...coordinates: unknown[]): boolean {
+  return coordinates.some((coordinate) => typeof coordinate === 'string' && WEB_CONVERSATION_ID.test(coordinate));
+}
+
+/** `refuseWebConversation` for an entry point handed several coordinates: any one naming a web conversation refuses. */
+export function refuseWebCoordinates(entry: string, ...coordinates: unknown[]): void {
+  if (namesWebConversation(...coordinates)) throw new Error(`${entry} admits nothing into a web conversation.`);
+}
+
 /** A fresh id for one generation of a web conversation: 80 random bits. */
 export function mintWebConversationId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));

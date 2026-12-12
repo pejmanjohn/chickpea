@@ -52,12 +52,12 @@ test('a stored turn that puts a web id under another Slack kind is not enqueued,
       dm({ channelId: WEB_CHANNEL, channelType: 'channel', source: 'app_mention' }),
       kindless,
     ];
-    for (const turn of notDm) assert.throws(() => jobs.enqueue(job(turn)), /web conversation turn is not a DM/);
+    for (const turn of notDm) assert.throws(() => jobs.enqueueInTransaction(job(turn)), /web conversation turn is not a DM/);
     assert.deepEqual(jobs.listPending(), []);
 
     const turn = dm({ channelId: WEB_CHANNEL });
     const { id } = job(turn);
-    jobs.enqueue(job(turn));
+    jobs.enqueueInTransaction(job(turn));
     jobs.freezeRuntimePlan(id, plan(turn));
     assert.deepEqual(jobs.listPending().map((pending) => pending.turn.channelId), [WEB_CHANNEL]);
     for (const stored of notDm) {

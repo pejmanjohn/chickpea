@@ -23,7 +23,14 @@ This revision makes four changes to the first draft:
   is the web destination. No record carries a copy.
 - The web client refuses everything outside an allowlist.
 - It checks authorization and support again where work is consumed.
-- It registers a purge for every conversation-keyed store.
+- It deletes the conversation under a tombstone, and keeps the Agent's
+  working records as a DM's are kept (see "Retention").
+
+An earlier revision erased every copy of the text, including the Agent's
+transcript, once the retired generation's work settled. Its reviews kept
+finding races between that erase and work still in flight, and Node and
+standalone Cloudflare had no erase for a production transcript. A DM's
+working records are not erased per conversation, so the erase went.
 
 ## The rules
 
@@ -63,7 +70,7 @@ This revision makes four changes to the first draft:
 | In a Slack DM | In web chat | Why |
 | --- | --- | --- |
 | Anyone who may DM the Agent. | Only people who may also open the Agent in Admin. | Admin hides an Agent's page from people who cannot edit it. Widening that is a separate product change. |
-| The thread lives in Slack. Chickpea's thread record keeps at most 200 messages and goes after 30 idle days (`src/config/store.ts:198`). | Chickpea keeps the conversation until New chat, member removal, or Agent deletion. | The maintainer's call. A demo is prepared ahead and must survive a reload. No Slack copy exists to fall back on. |
+| The thread lives in Slack. Chickpea's thread record keeps at most 200 messages and goes after 30 idle days (`src/config/store.ts:198`). | Chickpea keeps the conversation the panel shows until New chat, member removal, or Agent deletion. The Agent's working records are kept as a DM's are. | The maintainer's call. A demo is prepared ahead and must survive a reload. No Slack copy exists to fall back on. |
 | A schedule that delivers "here" posts in the DM thread. | It posts in a new thread in the person's Slack DM with the Agent. The thread is made when the schedule is created. | A schedule runs when no browser is open. This reuses the path that schedules made through MCP already take (`src/management/service.ts:6900`, `:6940`, `:6959`). |
 | Mentioning another Agent hands the thread over, and an Agent can ask a teammate in the open. | Neither happens. The Agent names who to ask. | A web conversation has one Agent and no audience. |
 | The Agent attaches files to its reply. | Files appear in the panel and download from Admin. Until delivery step 5 lands, the Agent says it cannot attach a file here. | File bytes never go to Slack for a web conversation. |
@@ -386,33 +393,158 @@ conversation client serves it.
 
 ### Sends, Stop, and New chat
 
-- **Send.** The browser sends a client message id with each send.
-  1. The DM access evaluation runs first, outside any transaction, because
-     it awaits Slack facts about Channel placement. Those facts have the
-     same freshness they have when a Slack DM is admitted. The evaluation
-     records the local authority revisions it read: the membership's status
-     and role, and the Agent's configuration revision, which covers its DM
-     setting and Channel grants.
-  2. Then, in one store transaction, the server:
+- **Send.** The browser sends a client message id with each send. The store
+  keeps an id of at most 128 letters, digits, dots, dashes and underscores,
+  and refuses any other.
+  1. The store names the message's `ts`, which is the earlier message's
+     when a send of the same client message id stored one. This step writes
+     nothing, and answers only the conversation's own person: the request
+     names the signed-in membership, the Agent and the linked Slack user,
+     and any other caller gets one refusal whatever the id or its text.
+     It answers the `ts` and the thread's root, nothing else: the
+     conversation, and whether the id was sent before with other text, are
+     answered only to a request that carries the authority step 2 read,
+     while the store still reads the same.
+     The turn is built on that `ts`, because its job id, thread key and Run
+     carry it.
+  2. The chat rule (rule 2) is decided before anything reads the message's
+     text. It runs outside any transaction, because it awaits Slack's record
+     of the person and Slack facts about Channel placement. Those facts have
+     the same freshness they have when a Slack DM is admitted. The decision
+     records the local authority it read: the membership's role, whether
+     it is active (its status, its access overlay, and its link to the Slack
+     user who chats), and the Agent's configuration revision, which covers
+     its DM setting, with its Channel grants.
+  3. Then, in one store transaction, the server:
      1. checks that the generation is live;
-     2. checks that those local revisions are unchanged;
-     3. mints the `ts`;
-     4. stores the person's message;
-     5. admits the turn.
+     2. checks that the authority is unchanged;
+     3. checks that the `ts` still follows every message of the
+        conversation, and refuses the send to be built again when it does
+        not;
+     4. admits the turn;
+     5. stores the person's message under that `ts`;
+     6. records the send on the message: that it was admitted, the turn
+        queued for it, and what its words answered (see "A send is admitted
+        once").
 
-  If a revision changed, the send is refused and nothing is stored. The
-  event claim is `web:<channel id>:<client message id>`, bound to a digest
-  of the message. A retry with the same id and text finds the earlier
-  admission and returns it. A retry with the same id and different text is
-  refused. A job committed before its hand-off failed is picked up by the
-  existing reconcile, as for a Slack event. The extraction of the
-  admission core from `processSlackEvent` is its own commit, with no
-  behavior change for Slack.
-- **Stop.** The same stop path as Slack's Stop button.
-- **New chat.** In one transaction, the server:
+  If the authority changed, the rule is decided again and the admission is
+  tried again, at most three times. An edit of the Agent during a send
+  therefore refuses nothing. The send is refused as unavailable only when
+  the person no longer passes the rule, and nothing is stored. The
+  event claim is `web:<channel id>:<client message id>`. The stored
+  message's text binds the id: a retry with the same id and different text
+  is refused. A retry with the same id and text takes the whole path again,
+  so the chat rule is decided before anything of the conversation is
+  answered. It finds the send recorded as admitted and is reported as a
+  duplicate, read back under the authority the rule just passed on. A send
+  that stored its message and queued no turn is finished by its retry. A job
+  committed before its hand-off failed is picked up by the existing
+  reconcile, as for a Slack event. A send this request admitted answers the
+  conversation as its admitting transaction read it when the read-back
+  fails, never one read before the rule. A repeat of a send admitted
+  before has no such reading: when its read-back fails or reports a changed
+  authority, it is answered `unavailable`, with nothing of the conversation.
+
+  **A send is admitted once.** The stored message records its send, in
+  three states:
+  - *stored*: the conversation holds the words and no turn. Only a send
+    whose words are read against a waiting change set before its turn is
+    built is ever left here, and a send whose admission failed after that. Its retry admits it.
+  - *held for judging*: one request reads the words against a waiting
+    change set. It holds the message for 30 seconds, longer than the
+    reading takes. A retry in that time is answered `unavailable` and may
+    ask again: it cannot admit the send without that reading, and cannot
+    read it a second time. A holder that never returns loses the message
+    to the next retry. A request whose hold another request replaced is
+    never admitted with what it read, even after the newer hold lapses.
+    The hold names the change set the words were first read against. A
+    later reading or admission of the same message answers only that
+    change set, and only while it still waits. If it is gone, or another
+    waits in its place, the words are read by no judge and the send is
+    admitted as ordinary conversation: it approves and declines nothing,
+    and answers no browser step asked for since.
+  - *admitted*: written by the transaction of step 3, with the turn's id
+    and what the words answered. It is final. A repeat of an admitted send
+    is handed to no admission, whatever became of its Slack claims, which
+    expire after two hours. So a "stop" sent again later spends no browser
+    step asked for since and stops no later run, and an "approve" sent
+    again approves nothing.
+
+  A typed stop that the running turn takes is stored and reported as
+  accepted. If that turn had already ended, the same message is admitted
+  again under its own `ts` and queued as an ordinary turn, and the send is
+  accepted only once that admission succeeds. A stop or check-in phrase as
+  the conversation's first message steers nothing: it is admitted and stored
+  as an ordinary message.
+
+  The person's message enters the thread record only after this admission.
+  A typed "approve" or "stop" that answers a browser step is read before the
+  admission, and the admission's transaction answers the step with the
+  message: only the step that was read, while the thread still points at it
+  and it is still pending. A step that replaced it is left as it is. The
+  store answers a step only when its scope is the admitted turn's own: the
+  turn's workspace, conversation and thread, the conversation's Agent, and
+  its person.
+
+  A typed answer to a waiting change set in other words than the exact
+  approval is judged by a model. For a web send the store first stores the
+  message, under the checks of step 3 and with no turn, and holds it for
+  the request that reads it. The exact approval words are stored and held
+  the same way before they approve, so a send whose admission failed keeps
+  its `ts` and the change set it approved. The judge's answer writes nothing. A decline is
+  written by the transaction of step 3, after it checked the generation
+  live and the authority unchanged: it retires the change set only while it
+  still waits, and only one made in this conversation by its person. A
+  decline whose send is refused, because New chat committed or the person
+  lost access while the judge read, retires nothing. A change set proposed
+  by a turn that began after the message is never the one its words
+  answer, in a Slack conversation too. The admission queues
+  the turn for the stored message. A send refused at the store, or a repeat
+  of an admitted one, reaches no judge.
+
+  A press, a modal submit, a setup wake, a follow-up turn and a task
+  resumed after a connection's authorization decide the same rule first and
+  are admitted by the same store method, which compares their authority the
+  same way. A resumed task is one turn in the conversation's thread, as the
+  conversation's person, for the Agent the task ran as. It is admitted,
+  refused for good (the continuation is cancelled), or left for the next
+  pass when Slack or a store cannot answer. A store that fails on any read
+  of the generation, the admission's own included, is "cannot answer",
+  never a generation that was replaced. A continuation records that the
+  running task itself asked for the authorization. One built from
+  coordinates a browser supplied names no task Chickpea saw, and is refused
+  for good, as is one for a thread that is not the conversation's.
+
+  **Web work enters only through web admission.** Every shared Slack entry
+  point that can admit, resume, claim or steer work refuses a web
+  conversation: the top-level DM steering branch and its thread listing,
+  the Slack admission, the turn queue, steering, an edit, the Slack resume
+  after authorization, and the generic proposal claim. Each refuses on any
+  coordinate it is handed, not the first: a channel id, or a thread key or
+  claim key built from one. A repeat of a row web admission queued is
+  answered as a repeat before the queue is swept, so it never queues a row
+  in place of one that ended. `tests/web-conversation-entry-points.test.ts`
+  reads the state store, the claim store and the turn queue, and fails for
+  a method that takes a channel, a key, a job, an edit or a delivery, or
+  whose parameter's declared type carries a channel, thread key, continuity
+  key or claim key field, unless it is tested to refuse a web conversation or listed with the reason it
+  may take one.
+- **Stop.** The same stop record and delivery as Slack's Stop button,
+  decided by the web conversation store's own stop: one transaction checks
+  the generation live, the stop its person's, and the thread that
+  generation's own. Generic steering takes no web thread. The stop reads
+  the legacy turn queue, so a web conversation is never placed on the
+  ledger canary, even when the deployment names its id.
+- **New chat.** The server stops a running turn through that stop,
+  then, in one transaction:
   1. retires the generation;
   2. tombstones its channel id;
-  3. starts the next generation with a fresh channel id.
+  3. deletes the conversation (see "Retention");
+  4. starts the next generation with a fresh channel id.
+
+  The stop is Slack's Stop: a step already under way may finish. Its
+  writes to the conversation hit the tombstone, and its other effects are
+  those of a DM turn that finished.
 
   Every request names its generation, so a stale tab cannot stop or clear
   the new conversation. The browser names it with an opaque handle, and the
@@ -421,8 +553,11 @@ conversation client serves it.
 
 ### Fencing a retired or unauthorized conversation
 
-Retiring a generation must stop work, not only late replies. Member
-removal and Agent deletion retire every generation they touch.
+Retiring a generation stops new work and refuses late writes. Member
+removal and Agent deletion retire every generation they touch. Work
+already running is handled as in a DM: New chat stops it as Slack's Stop
+does, and member removal and Agent deletion let it end as they do in a
+DM.
 
 - **At admission.** Every admission into a web conversation reads its
   channel id in the web conversation store and checks, in its own
@@ -433,71 +568,89 @@ removal and Agent deletion retire every generation they touch.
   - a setup wake
   - a follow-up turn
 - **Before dispatch.** For a `web` turn, the executor reruns a cheap
-  authorization before it dispatches, repairs, or reattaches a turn. It
-  reads the turn's channel id in the web conversation store, and checks
-  the live generation, the active membership, and the DM access
-  evaluation. Today the direct-turn preflight trusts admission
-  (`src/slack/installation-execution.ts:217`). A `web` turn does not.
+  authorization before it dispatches, repairs, or reattaches a turn, and
+  before any of the turn's text leaves for classification. It reads the
+  turn's channel id in the web conversation store, and checks the live
+  generation and the whole chat rule (rule 2): the member facts Slack
+  admission checks, edit access, and DM access. Sends and every other
+  admission use the same rule. The store then checks, with the generation,
+  that the authority the rule read is unchanged; when it changed, the turn
+  is asked again. The turn must also be the conversation's person's own.
+  Today the direct-turn preflight trusts admission
+  (`src/slack/installation-execution.ts:217`). A `web` turn does not. A web
+  run's presentation is repaired only after the same check passes; a refused
+  one records a repair attempt, so it is asked again only after the repair's
+  backoff.
+- **As the dispatch is sent.** The preflight keeps the authority its rule
+  read. Every submission of the turn to Flue goes through one function,
+  which asks the store, immediately before it sends, that the generation is
+  live and reads that same authority: the first dispatch, a retry with a
+  saved envelope, and the keyed send that follows when Flue reports the
+  instance exists and the envelope is reconciled. When it does not, nothing
+  is sent: the turn waits with no attempt spent, and its next attempt decides
+  the rule again. The state store wakes no Agent object and shows no status
+  for a web turn at hand-off, so neither precedes the rule. One await is
+  left between this check and Flue accepting the dispatch; a change that
+  lands inside it is treated as a step already under way.
 - **On write.** Late writes from a stopping turn hit the tombstone and get
-  `channel_not_found`.
-- **Purge.** It runs only after the retired generation's pending and
-  running work has settled or been cancelled.
+  `channel_not_found`. A late copy for the thread record is refused the
+  same way.
+- **Deletion.** The conversation is deleted in the transaction that
+  retires it. Nothing waits for the retired generation's work to settle,
+  so no deadline is needed. A stopped or late turn's writes to the
+  conversation hit the tombstone.
 
 - **At apply.** An approval applies inside the turn, after dispatch
   (`src/slack/run-turn.ts:1989-2031`), when the proposal is claimed
   (`src/management/service.ts:4243`). For a proposal made in a web
-  conversation, the claim reads the proposal's channel id and checks in
-  the same transaction that the generation is still live. The management store shares the state
-  database, so this is one transaction.
+  conversation, the claim reads the channel id from the proposal's own
+  stored scope and checks in the same transaction that the generation is
+  still live. A claim that names any other conversation is refused. The
+  management store shares the state database, so this is one transaction.
 
-An approval press that races New chat therefore either applies before the
-retirement commits, or is refused. It cannot apply afterwards.
+So an approval pressed after New chat commits is refused. One claimed
+before it finishes applying, as an approval in a Slack thread the person
+has moved on from does.
 
-## Retention: every copy of the text
+## Retention
 
-New chat, member removal, and Agent deletion purge the conversation's
-generations. Each copy is handled like this:
+A web chat is a DM, so it keeps what a DM keeps. It adds one thing a DM
+keeps in Slack: the conversation the panel shows.
 
-| Copy | Store | On purge |
-| --- | --- | --- |
-| Messages, modals, files | `web_chat_*` tables | Deleted. |
-| Thread record and routes | `config_slack_public_context`, thread routes (`src/slack/public-context.ts:121`) | Rows for the channel deleted. |
-| UI surfaces | `ui_surfaces` | Rows for the channel deleted. |
-| Agent snapshots | `agent_snapshots`, the Agent's instructions and model frozen at a thread's first turn | Rows for the thread key deleted. |
-| Turn jobs and staged input | `turn_jobs`, `slack_turn_inputs`, runner jobs and stops | Rows for the thread key deleted once settled. |
-| Run receipts | Slack write ledgers and receipts of the conversation's turns in `app_settings` (`src/slack/run-receipt-keys.ts:6`) | Deleted with their turn jobs, once settled. |
-| Browser actions | Browser action records in `app_settings`, with their thread pointers and index (`src/browser/actions.ts:30`) | Records for the channel deleted, with their pointers and index entries. |
-| Sign-in continuations | `connection-oauth-continuation.*` in `app_settings`, with their provider-state pointers and resume index (`src/connections/oauth-continuation.ts:18`) | Records for the channel deleted, with their pointers and index entries. A sign-in still open then connects its account and resumes no turn. |
-| Receipts owed to the chat | `management_receipt_outbox` | Rows for the channel deleted once delivered or failed. |
-| Presentation snapshots | `slack_run_presentations` in the state store and in the thread's runner (`src/slack/run-presentations.ts:2690`, `src/slack/thread-runner.ts:396`) | Rows for the thread key deleted once settled. |
-| Agent transcript | The thread's Flue instance, found through its binding by continuity key | Erased. The practice-run eraser (`src/state/test-run-instance.ts:170`) erases only practice bindings, so step 3 adds an erase for a production binding: the host erase on Cloudflare, and its rows in Flue's database on Node. Step 3 proves both. |
-| Flue binding | `slack_agent_bindings` | Deleted after the transcript erase reads it. |
-| Run bodies | Work ledger | Kept for run retention (30 days by default, `src/work/retention.ts:1`), as for a DM. The docs say so. |
-| Generated images and screenshots | `generated_images:v1:*` in `app_settings` (`src/images/output-store.ts:4`) | Kept until the 24-hour sweep, as for a DM. They are scoped by a one-way hash of the workspace, Agent, channel, and file thread, and a purge is given only the workspace and channel. |
-| Browser recording handles | `browser_recordings:v1:index` in `app_settings` (`src/connections/file-handles.ts:32`) | Kept as for a DM. A handle holds the provider's session id, a file name made from the time, and a size, under the same hash. It expires after 24 hours. |
-| Sandbox session counts | `sandbox.monthlySessions.*` in `app_settings` (`src/sandbox/session-cap.ts:5`) | Kept as for a DM. A month's count keeps its last 1,000 reservation ids, which are turn ids: a channel id and a timestamp, no text. |
-| Usage and run history | `usage_operations`, run history | No conversation text. They are kept as for a DM. |
-| Schedule provenance and drafts | `routine_request_provenance`, `routine_confirmations`, `routine_schedule_actions` | Kept with the schedule, as for a DM. |
-| Management proposals and requests | `management_change_set_proposals`, `management_requests` | Kept as the Agent's change history, as for a DM. The claim fence refuses an open proposal from a retired conversation. |
-| Help-improve copies | Hosted run review (`src/review/capture.ts:83`) | Captured exactly as a DM is, when the workspace has the setting on. Their retention is the setting's. The docs and the panel's privacy line say so. |
+**The conversation** is the `web_chat_*` rows: messages, the open modal,
+the status line, modal triggers, and files. The generation's own row stays
+with no content: it says whose generation it was.
+It is deleted when the person presses New chat, when their membership is
+removed, and when the Agent is deleted, in the transaction that retires the
+generation and tombstones its channel id. A turn still running at New chat
+is stopped first. A write it makes afterwards hits the tombstone and is
+refused, so the conversation cannot come back. Tombstones are kept. Each is
+a channel id and a time, with no text.
 
-The table is enforced in code as well as written here. Every store that
-keeps rows keyed by a conversation registers a purge for a thread key or
-channel. A test lists every table of the state store and of a thread
-runner's storage. It fails when a table has neither a registered purge nor
-an exemption with its reason. The same test lists every file that writes
-`app_settings` with the key families, by prefix, of the keys it gives. It
-traces the key of each write, a settings store call or SQL, through the
-source to the text the key starts with. The trace follows constants in the
-file or imported, functions that build keys, and keys a helper is given,
-read at each call of the helper. A key belongs to the longest family listed
-for its file that it starts with. The test fails when a file gives a key
-that no listed family covers, when a file lists a family that none of its
-keys falls in, and when a listed family has neither a registered purge nor
-an exemption with its reason. A write whose key cannot be traced fails the
-test unless its site is listed with a reason. The state Durable Object's
-settings RPC methods are listed. The settings proxy calls them through a
-stub, so their keys are traced where the proxy is called.
+Three stores consult the tombstone, each in the transaction of its own
+write: the web conversation store (every read and write of `web_chat_*`),
+the thread record (`config_slack_public_context`), and the claim of a
+proposal made in the conversation. No other store does.
+
+**Everything else is kept as for a DM**, by the retention its store already
+has. A new generation is a new thread, so the Agent does not see an earlier
+one's history in its context. What it saved to memory stays, as in a DM.
+
+| Copy | Kept |
+| --- | --- |
+| Thread record and routes (`config_slack_public_context`, `src/slack/public-context.ts:121`) | As for a DM thread: at most 200 messages, which go after 30 idle days, and the thread's route. The person's message enters the record only with its accepted admission. |
+| Flue binding (`slack_agent_bindings`) | 30 idle days, as for a DM. |
+| Agent transcript (the thread's Flue instance) | As for a DM: until the installation's data is erased or Chickpea is uninstalled. |
+| Turn jobs, staged input, runner jobs and stops, presentation snapshots, run receipts | By their existing sweeps, as for a DM. |
+| UI surfaces, Agent snapshots, browser actions, sign-in continuations, receipts owed | As for a DM, and the tombstone does not fence them: a running turn that finishes after New chat can still write a surface or a browser action record for the retired id. Such a record follows DM retention and holds no panel content, because the panel reads only `web_chat_*`. Its controls resolve against the live generation, so none acts on a retired one. |
+| Run bodies | Work ledger, 30 days by default (`src/work/retention.ts:1`). |
+| Generated images, browser recording handles, sandbox session counts | As for a DM. |
+| Usage and run history | As for a DM. Run history quotes a web chat run only to its own person while they pass the chat rule, from any generation, as a DM's earlier threads are quoted. |
+| Schedule provenance and drafts, management proposals and requests | Kept with the schedule, or as the Agent's change history. The claim fence refuses an open proposal from a retired conversation. |
+| Help-improve copies (`src/review/capture.ts:83`) | Captured as a DM is when the workspace has the setting on. Their retention is the setting's. |
+
+The purge registry (`src/state/conversation-purge.ts`) is not used by web
+chat.
 
 The panel's line reads: "Only you can see this chat in Admin. It isn't
 posted to Slack." It does not promise that nothing is kept beyond the chat.
@@ -521,9 +674,11 @@ SQLite store.
   conversation), and times.
 - `web_chat_files`: conversation, file id, name, type, size, and bytes in
   bounded chunks.
-- `web_chat_tombstones`: retired channel ids until their turns settle.
+- `web_chat_tombstones`: retired channel ids, kept.
 
-Every write bumps the conversation's revision. New store methods ship
+Every write bumps the conversation's revision. The store itself enforces
+the build's level: below the level a web turn needs it starts no
+generation, admits nothing, and claims no web proposal. New store methods ship
 behind `withStoreFallback`. The web conversation client's fallback is
 always a refusal and never a Slack call.
 
@@ -549,7 +704,14 @@ state store hands the turn to no runner, whatever level the runner declares.
 It wakes no Agent object and shows no status for it. It resolves no Slack
 client for the turn's repair, cleanup, or failed receipt. It applies no
 proposal whose origin is a web conversation, and refuses before it claims
-the proposal.
+the proposal. A runner below the level refuses a web turn's hand-off before
+it imports the turn's presentation or arms any work. A stop owed to a web
+turn the build never submitted goes to no runner and no Flue object; the
+notice stays owed until the turn ends. A prepared envelope with no receipt
+is such a turn: the envelope is saved before the dispatch, and this build
+sends none. A web run that Flue accepted (a receipt or a settlement), or
+one whose submission is in doubt (an envelope on a turn that needs
+recovery), is still stopped, because a stop only ever ends work.
 
 A refused turn waits and retries like any turn whose object is unavailable,
 for 15 minutes from its admission. The wait spends no attempt. That includes
@@ -570,8 +732,8 @@ use store methods that only web conversations use:
 A store from before these methods rejects the call as unknown. Nothing is
 admitted and nothing is applied. The proposal claim checks the
 conversation's live generation in the same transaction, as "Fencing a
-retired or unauthorized conversation" requires. Step 3 adds both methods in
-the change that raises the build's level to 1.
+retired or unauthorized conversation" requires. Step 3 adds both methods
+before the change that raises the build's level to 1.
 
 The chat routes also stay off until the installation's state store reports
 the needed level. That keeps the panel from offering what cannot run yet.
@@ -585,6 +747,10 @@ restarts. The guards above cover those. A state store below the needed
 level never meets a `web` row, so the paths that would matter only inside
 such a store are not part of this design. Rolling a store back after it
 admitted `web` turns is unsupported, like any other rollback.
+
+The two store methods and the fences are in the build before the level is
+raised. The level is raised by its own change, with the end-to-end tests
+and the docs.
 
 ## The read route and the display model
 
@@ -712,7 +878,7 @@ change no behavior until the routes turn on.
      for Slack.
    - The execution-time support check on runners and Flue instances.
    - The purge registry and its inventory test of tables and `app_settings`
-     key families.
+     key families. Web chat no longer uses it (see "Retention").
    - The spike repeated in gateway mode and on workerd, with the Flue agent
      running and the guard failing closed.
 3. **The web conversation core (T3).**
@@ -721,17 +887,13 @@ change no behavior until the routes turn on.
    - The kind switches: routing, hydration and current reads, schedules,
      links and run history, receipts and the outbox, and validators.
    - The routes with the chat policy, the send transaction, generations,
-     fencing, and purge.
+     fencing, and deletion of the conversation.
    - Web-only store methods for web admission and for the apply of a web
      approval. An older store rejects them as unknown. The proposal claim
      checks the generation in the same transaction.
-   - The build's web conversation level raised to 1, in the same change.
-   - Every web turn row is written with a thread key. The purge finds turn
-     rows by thread key, and a row written without one, as when its
-     coordinates are unusable (`src/slack/turn-jobs.ts:3245`), outlives it.
-   - A dispatched web turn whose Flue run never settles has a deadline or
-     an operator path that settles it. Until then it holds the purge
-     (`src/state/conversation-purge.ts:221`).
+   - The build's web conversation level raised to 1, in its own change
+     after the methods and fences, with the end-to-end tests and the docs.
+   - Every web turn row is written with a thread key.
    - The docs.
 
    Proven headless through the offline harness on direct and gateway

@@ -5,6 +5,7 @@ import { resolveModelCredentialAttribution } from '../config/model-credential-re
 import { liveChannelConfigurationEnabled } from '../config/live-channel-config.ts';
 import { getOrCreateSnapshot } from '../config/snapshot-store.ts';
 import { webConversationIsDmShaped } from '../slack/conversation-kind.ts';
+import { isWebConversationId } from '../slack/web-conversation-id.ts';
 import { bindWebConversation } from '../slack/web-conversation-binding.ts';
 import { getWebChatStore } from '../config/state-backend.ts';
 import { frontDeskTakeoverKey } from '../slack/front-desk.ts';
@@ -107,6 +108,13 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
   const installationClient = execution?.client ?? (
     credentials.botToken ? createSlackWebClient(credentials.botToken) : undefined
   );
+  const web = isWebConversationId(turn.channelId) ? input.web : undefined;
+  if (isWebConversationId(turn.channelId)) {
+    // The whole chat rule, before anything reads the turn's text.
+    if (!web || !installationTransport) return NOT_ADMITTED;
+    const { authorizeWebAdmission } = await import('../web-chat/turn-fence.ts');
+    if (!(await authorizeWebAdmission(input, web, installationTransport))) return NOT_ADMITTED;
+  }
   // The turn's own calls go to its conversation; Chickpea's access check keeps the installation's placement facts.
   const { transport: runtimeTransport, client: runtimeClient } = installationTransport && installationClient
     ? await bindWebConversation(
@@ -324,8 +332,11 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
         settings: stores.settings,
         actorMembershipId: admittedActorMembershipId,
         address: commandAddress,
+        // In a web conversation the admission's own transaction answers the step.
+        ...(web ? { peek: true } : {}),
       })
     : undefined;
+  if (web && browserActionAnswered?.reply) web.browserReply = browserActionAnswered.reply;
 
   // A stop phrase or check-in typed alone is decided at admission, outside
   // the thread's queue, so it reaches a running (even a stuck) run without a
@@ -342,7 +353,8 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
   const steeringCommand = steeringPhrase && !browserActionAnswered && !candidateTurn && !routedHandoff && slackClient
     ? steeringPhrase
     : undefined;
-  if (steeringCommand && slackClient && slackConversationKind(turn) === 'im' &&
+  // A web conversation is one thread: its first message steers there, inside its own admission.
+  if (steeringCommand && slackClient && !web && slackConversationKind(turn) === 'im' &&
       turn.messageTs === turn.threadTs) {
     await steerTopLevelDirectMessage({
       command: steeringCommand,
@@ -397,12 +409,18 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
         management: stores.management,
         ...(routedReads?.proposal ? { proposal: routedReads.proposal } : {}),
         latestAgentTurnMessageTs: async (query) => await state.latestAgentTurnMessageTs?.(query),
+        ...(web ? { declineAtAdmission: true } : {}),
+        // A web send's words answer a change set only as a message its conversation holds, stored under the chat rule.
+        ...(web ? {
+          bind: async (proposalId: string) => (await import('../web-chat/turn-fence.ts')).storeWebSend(state, web, turn, proposalId),
+        } : {}),
         judge: async (reply) => {
           const requestedModel = assignment.model ?? null;
           const judgment = await classifySlackManagementApproval({ ...reply, requestedModel }, {
             env: platformEnv,
             settings: stores.settings,
-            once: () => state.claim(`approval:${msgKey}`),
+            // A web send's message is held for its one reader by the store.
+            ...(web ? {} : { once: () => state.claim(`approval:${msgKey}`) }),
           });
           await recordInteractionClassifierUsage({
             turn,
@@ -425,6 +443,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
         return undefined;
       })
     : undefined;
+  if (web?.refusal) return NOT_ADMITTED;
   if (typedApproval?.kind === 'approve') {
     turn.managementApprovalProposalId = typedApproval.proposalId;
     turn.interactionIntent = { disposition: 'reply', reason: 'substantive_request' };
@@ -436,6 +455,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
     turn.managementProposalPending = true;
   }
   const declinedProposalId = typedApproval?.kind === 'decline' ? typedApproval.proposalId : undefined;
+  if (web && declinedProposalId) web.declinedProposalId = declinedProposalId;
 
   // A person handed the thread to another Agent while the chain was out: the
   // answer is already in the thread for that Agent, and nobody is owed it.

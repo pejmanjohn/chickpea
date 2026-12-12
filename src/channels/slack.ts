@@ -198,6 +198,7 @@ import { replaceSlackActionMessage } from '../slack/action-response-url.ts';
 import type { ChickpeaIntroductionUsable, PrivateChannelSetupIntent } from '../management/types.ts';
 import { slackDeliveryNamesWebConversation } from '../slack/conversation-kind.ts';
 import { bindWebConversation } from '../slack/web-conversation-binding.ts';
+import { isWebConversationId } from '../slack/web-conversation-id.ts';
 import { parseCreditsAskAction, type CreditsAskAction } from '../slack/credits-ask.ts';
 import {
   addAgentToChannel,
@@ -273,6 +274,7 @@ import {
   type SlackEventExecution,
   SlackDurableEnqueueError,
   type SlackHostAddressedAdmission,
+  type SlackWebAdmission,
   type SlackAgentAskAdmission,
   type SlackFrontDeskAdmission,
   type FrontDeskAdmissionOutcome,
@@ -1697,7 +1699,7 @@ const AGENT_ASK_ADMISSION_ATTEMPTS = 3;
  * a turn now: no healthy chickpea-v1 installation, or a gateway binding that
  * no longer matches it.
  */
-async function hostAddressedExecution(
+export async function hostAddressedExecution(
   workspaceId: string,
   stores: AppStores,
   platformEnv: PlatformEnv | undefined,
@@ -3263,7 +3265,7 @@ async function steerWithSlackEdit(input: {
   await wake;
 }
 
-async function processSlackEvent(
+export async function processSlackEvent(
   payload: SlackEventFixture,
   platformEnv: PlatformEnv | undefined,
   execution?: SlackEventExecution,
@@ -3275,6 +3277,7 @@ async function processSlackEvent(
     /** A store's own ports with no bot (processDirectSlackEvent): the record follows the event, nothing more. */
     recordOnly?: Pick<SlackEventExecution, 'stores' | 'enqueueTurn'> & { client?: SlackUiClient };
   },
+  web?: SlackWebAdmission,
 ): Promise<void> {
   // A click is admitted like a message; every early return below is a refusal
   // (its outcome starts at `unavailable`, a takeover's at `refused`).
@@ -3323,7 +3326,8 @@ async function processSlackEvent(
     threadRoutes.set(key, route);
     return route;
   };
-  if (!ask && installation.runtimeContract === 'chickpea-v1' && payload.event.type === 'message') {
+  // Nothing was posted in a web conversation: a person's message enters the thread record only with its accepted admission.
+  if (!ask && installation.runtimeContract === 'chickpea-v1' && payload.event.type === 'message' && !isWebConversationId(payload.event.channel)) {
     await recordAgentThreadMessage(stores.config, payload.team_id, payload.event, {
       ...(installation.botUserId ? { botUserId: installation.botUserId } : {}),
       siblingBotUserIds: tenantBots,
@@ -3363,8 +3367,22 @@ async function processSlackEvent(
         ...(siblingBotUserIds.length ? { siblingBotUserIds } : {}),
       });
   if (normalization.status !== 'runnable') return;
-  await admitSlackTurn({
+  // The conversation's own Agent and person, read from its store: the one Agent a turn there may reach.
+  const conversation = isWebConversationId(normalization.turn.channelId)
+    ? await (await import('../web-chat/admission.ts')).liveWebConversation(stores, platformEnv, normalization.turn)
+    : undefined;
+  // Its store could not say: nothing is admitted, and the generation is not taken for replaced.
+  if (conversation === 'unavailable') {
+    if (web) web.refusal = 'unavailable';
+    return;
+  }
+  // Only an ask or a press arrives without the web entry point's admission.
+  const admission = web ?? (conversation && (ask || ui) ? {} : undefined);
+  if (admission && conversation) admission.conversation = conversation;
+  const outcome = await admitSlackTurn({
     turn: normalization.turn,
+    ...(conversation ? { webAgentId: conversation.agentId } : {}),
+    ...(admission ? { web: admission } : {}),
     eventId: payload.event_id,
     files: slackEventFiles(payload.event),
     installation,
@@ -3382,6 +3400,7 @@ async function processSlackEvent(
       payload, turn: normalization.turn, platformEnv, execution, ...(queued ? { queued } : {}),
     }),
   });
+  if (web) web.outcome = outcome;
 }
 
 /**

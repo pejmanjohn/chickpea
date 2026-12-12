@@ -12,6 +12,7 @@ import {
   type SlackRunPresentationV3,
 } from './run-presentations.ts';
 import { slackClientMessageId } from './transport/message-id.ts';
+import { isWebConversationId } from './web-conversation-id.ts';
 import { webTurnAwaitsSupport } from './web-conversation-support.ts';
 import { WebClientPresenter } from './web-client-presenter.ts';
 
@@ -27,6 +28,12 @@ interface SlackPresentationRepairDrainOptions {
   onFailure?(presentation: SlackRunPresentationV3, error: unknown): void;
   /** A level only a test names. */
   webConversationLevel?: number | undefined;
+  /**
+   * Whether the person a web run answered still passes the chat rule in its
+   * live conversation (authorizeWebRepair). A web run is repaired only when
+   * this allows it; without it none is.
+   */
+  authorizeWebTurn?: ((root: SlackRunPresentationV3['root']) => Promise<'allowed' | 'denied' | 'unavailable'>) | undefined;
 }
 
 const SLACK_PRESENTATION_REPAIR_MIN_BACKOFF_MS = 30_000;
@@ -241,10 +248,16 @@ export async function drainSlackPresentationRepairs(
       nextRetryAt = earlier(nextRetryAt, presentation.repair.nextRetryAt);
       continue;
     }
-    attempted += 1;
     const scheduledRetryAt = now + presentationRepairBackoffMs(
       (presentation.repair?.attempts ?? 0) + 1,
     );
+    if (isWebConversationId(presentation.root.channelId)) {
+      const access = await options.authorizeWebTurn?.(presentation.root).catch(() => 'unavailable' as const) ?? 'denied';
+      // Refused, not closed: the attempt is recorded, so the rule is asked again only after the repair's backoff.
+      if (access === 'denied') await recordRepairAttempt(presentation, options.state, scheduledRetryAt).catch(() => undefined);
+      if (access !== 'allowed') continue;
+    }
+    attempted += 1;
     try {
       const scheduled = await recordRepairAttempt(
         presentation,

@@ -26,6 +26,10 @@ async function world(t: test.TestContext) {
   });
   const asked: string[] = [];
   const access = (overrides: { membershipId?: string; slackUserId?: string; member?: Partial<SlackMember> | 'fails' } = {}) => {
+    const channel = async (id: string) => {
+      if (id !== 'C_PUBLIC') throw new Error('unused');
+      return { id, private: false, member: true, archived: false };
+    };
     const input = {
       workspaceId: TEAM, agentId: AGENT,
       membershipId: overrides.membershipId ?? owner.membership.id,
@@ -36,11 +40,11 @@ async function world(t: test.TestContext) {
         if (overrides.member === 'fails') throw new Error('Slack did not answer.');
         return slackMember(id, TEAM, overrides.member);
       },
-      placementFacts: { lookupChannel: async () => { throw new Error('unused'); }, listMemberChannels: async () => [] } as never,
+      placementFacts: { lookupChannel: channel, listMemberChannels: async () => [] } as never,
     };
     return Promise.all([resolveWebChatDmAccess(input), resolveWebChatAccess(input)]);
   };
-  return { identity, owner, other, access, asked };
+  return { identity, config, owner, other, access, asked };
 }
 
 test('the chat rule admits the person a Slack DM would: a linked, active, full workspace member', async (t) => {
@@ -81,4 +85,17 @@ test('a membership and a Slack user that are not the same person may not chat', 
     assert.deepEqual(await w.access(pair), ['denied', 'denied'], JSON.stringify(pair));
   }
   assert.deepEqual(w.asked, []);
+});
+
+test('a person who may DM the Agent but not edit it may not chat', async (t) => {
+  const w = await world(t);
+  assert.ok('resolution' in w.other && w.other.resolution);
+  const member = { membershipId: w.other.resolution.membership.id, slackUserId: 'U_OTHER' };
+  assert.deepEqual(await w.access(member), ['denied', 'denied'], 'an Agent in no Channel answers its creator');
+  // In a public Channel the Agent answers every full member in a DM; editing it is still its creator's and the Admins'.
+  await w.config.putAgentChannelGrant({
+    workspaceId: TEAM, channelId: 'C_PUBLIC', agentId: AGENT, status: 'active', createdByMembershipId: w.owner.membership.id,
+  });
+  assert.deepEqual(await w.access(member), ['allowed', 'denied']);
+  assert.deepEqual(await w.access(), ['allowed', 'allowed']);
 });

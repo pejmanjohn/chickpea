@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { CHICKPEA_AGENT_ID } from '../src/config/agent-id.ts';
@@ -208,8 +209,9 @@ async function setup(suffix: string) {
     )).approval;
     return { judge, calls };
   };
-  const typed = (message: NormalizedSlackTurn, judge: ReturnType<typeof model>['judge']) =>
+  const typed = (message: NormalizedSlackTurn, judge: ReturnType<typeof model>['judge'], declineAtAdmission = false) =>
     resolveTypedSlackManagementApproval({
+      ...(declineAtAdmission ? { declineAtAdmission } : {}),
       turn: message,
       assignment,
       actorMembershipId: message.actorMembershipId!,
@@ -387,6 +389,23 @@ test('text inside the proposed instructions never reaches the judge', async () =
   }
 });
 
+// Defect caught: a web send's decline retiring the change set before its
+// admission had checked the conversation's generation and the person's access.
+test('a decline left to the admission is reported and retires nothing here', async () => {
+  const { f, turn, proposeArchive, model, typed, pendingStatus } = await setup('typed-decline-at-admission');
+  try {
+    const proposalId = await proposeArchive();
+    assert.deepEqual(await typed(turn('no, leave it'), model('{"approval":"decline"}').judge, true),
+      { kind: 'decline', proposalId });
+    assert.equal(await pendingStatus(proposalId), 'pending', 'the admitting transaction retires it, or nothing does');
+    const admission = readFileSync(new URL('../src/channels/slack-admission.ts', import.meta.url), 'utf8');
+    assert.match(admission, /\.\.\.\(web \? \{ declineAtAdmission: true \} : \{\}\),/, 'every web send declines at its admission');
+    assert.match(admission, /if \(web && declinedProposalId\) web\.declinedProposalId = declinedProposalId;/);
+  } finally {
+    f.close();
+  }
+});
+
 test('"no, leave it" retires the waiting change, so a later "approve" finds nothing', async () => {
   const { f, turn, proposeArchive, model, typed, deskAgent, pendingStatus } = await setup('typed-decline');
   try {
@@ -503,6 +522,27 @@ test('with no change set waiting, a typed "yes" is never judged', async () => {
     const { judge, calls } = model('{"approval":"approve"}');
     assert.equal(await typed(turn('yes'), judge), undefined);
     assert.equal(calls.length, 0);
+  } finally {
+    f.close();
+  }
+});
+
+// Defect caught: a message older than the turn that proposed a change set
+// read as its answer, so a reply delivered or recovered late approved or
+// declined a change proposed since.
+test('a message from before the turn that proposed a change set never answers it', async () => {
+  const { f, turn, proposeArchive, model, typed, pendingStatus } = await setup('typed-older');
+  try {
+    const older = turn('yes, go ahead');
+    const exact = turn('approve');
+    const proposalId = await proposeArchive();
+    for (const answer of ['{"approval":"approve"}', '{"approval":"decline"}']) {
+      const { judge, calls } = model(answer);
+      assert.deepEqual([await typed(older, judge), await typed(exact, judge), await typed(older, judge, true)], [undefined, undefined, undefined]);
+      assert.equal(calls.length, 0, 'its words reach no judge');
+    }
+    assert.equal(await pendingStatus(proposalId), 'pending');
+    assert.deepEqual(await typed(turn('yes, go ahead'), model('{"approval":"approve"}').judge), { kind: 'approve', proposalId });
   } finally {
     f.close();
   }

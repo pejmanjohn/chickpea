@@ -19,7 +19,8 @@ import {
   isOAuthContinuationActorActive,
   repairPendingOAuthContinuationResumes,
 } from './connections/oauth-continuation.ts';
-import type { OAuthContinuation } from './connections/types.ts';
+import type { OAuthContinuation, OAuthResumeOutcome } from './connections/types.ts';
+import { isWebConversationId } from './slack/web-conversation-id.ts';
 import { BETTER_AUTH_PUBLIC_PATHS, MCP_OAUTH_PATHS } from './auth/public-auth-paths.ts';
 import { lazyRoutes } from './http/lazy-routes.ts';
 import { AGENT_RECIPE_PATHS, agentRecipeHandoffOf } from './management/agent-recipe-handoff.ts';
@@ -265,7 +266,10 @@ startNodeGatewaySession();
 async function resumeOAuthContinuation(
   continuation: OAuthContinuation,
   env?: PlatformEnv,
-): Promise<void> {
+): Promise<OAuthResumeOutcome> {
+  if (isWebConversationId(continuation.channelId)) {
+    return (await import('./web-chat/admission.ts')).resumeWebTurnAfterOAuth(continuation, env);
+  }
   if (!(await isOAuthContinuationActorActive({
     continuation,
     identity: getIdentityStore(env),
@@ -278,6 +282,7 @@ async function resumeOAuthContinuation(
   );
   if (!resumed) throw new Error('The interrupted Slack task is no longer available.');
   await wakeNodeTurnRelay(env);
+  return 'admitted';
 }
 
 async function repairOAuthResumes(env?: PlatformEnv): Promise<void> {

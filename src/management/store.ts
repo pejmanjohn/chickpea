@@ -39,6 +39,7 @@ import {
   type PutManagementSetupInput,
   type PutPrivateChannelSetupIntentInput,
   type PutManagementChangeSetProposalInput,
+  type ClaimWebManagementProposalInput,
   type ReclaimManagementChangeSetProposalInput,
   type RevokeManagementSetupInput,
   type ReserveManagementRequestInput,
@@ -49,6 +50,15 @@ import {
 } from './types.ts';
 import { emitManagementMetric } from './telemetry.ts';
 import { webConversationIsDmShaped } from '../slack/conversation-kind.ts';
+import { BUILD_WEB_CONVERSATION_LEVEL, WEB_TURN_NEEDS_LEVEL, webProposalConversation } from '../slack/web-conversation-support.ts';
+import { webConversationIsLive } from '../web-chat/retire.ts';
+
+/** Web work enters only through web admission: the generic claim takes no proposal made in a web conversation. */
+function refuseWebProposalClaim(proposal: ManagementChangeSetProposalRecord): void {
+  if (webProposalConversation({ kind: 'stored' }, proposal.approvalScopeKey)) {
+    throw new ManagementError('proposal_stale', 'The confirmation is no longer available.');
+  }
+}
 
 function actingAgentIdFromOriginKey(originKey: string): string | undefined {
   const marker = ':agent:';
@@ -240,6 +250,14 @@ export interface ManagementStore {
   reclaimChangeSetProposal(
     input: ReclaimManagementChangeSetProposalInput,
   ): Promise<ManagementChangeSetProposalRecord>;
+  /**
+   * The claim of a proposal made in a web conversation, which is refused as
+   * stale once the conversation's generation is retired. Absent from a store
+   * built before web conversations, which then applies none.
+   */
+  claimWebChangeSetProposal?(
+    input: ClaimWebManagementProposalInput,
+  ): Promise<ManagementChangeSetProposalRecord>;
   saveChangeSetProposalProgress(
     proposalId: string,
     result: ManagementApplyResult,
@@ -319,7 +337,11 @@ export interface ManagementStore {
 export class ManagementStoreLogic {
   private readonly audit: AuditStoreLogic;
 
-  constructor(private readonly db: StateDb) {
+  constructor(
+    private readonly db: StateDb,
+    /** This build's, unless a test names another. */
+    private readonly webConversationLevel: number = BUILD_WEB_CONVERSATION_LEVEL,
+  ) {
     this.audit = new AuditStoreLogic(db);
     if (schemaInstallRequired(db)) this.installSchema();
   }
@@ -396,6 +418,11 @@ export class ManagementStoreLogic {
         return {
           kind: 'change_set_proposal',
           proposal: this.reclaimChangeSetProposal(request.input),
+        };
+      case 'claim_web_change_set_proposal':
+        return {
+          kind: 'change_set_proposal',
+          proposal: this.claimWebChangeSetProposal(request.input),
         };
       case 'save_change_set_proposal_progress':
         return {
@@ -892,8 +919,10 @@ export class ManagementStoreLogic {
     return row ? changeSetProposalFromRow(row) : undefined;
   }
 
-  claimChangeSetProposal(input: ClaimManagementProposalInput): ManagementChangeSetProposalRecord {
+  /** `web`: the claim comes from claimWebChangeSetProposal, the only one a web conversation's proposal takes. */
+  claimChangeSetProposal(input: ClaimManagementProposalInput, web = false): ManagementChangeSetProposalRecord {
     const proposal = this.requireChangeSetProposal(input.proposalId);
+    if (!web) refuseWebProposalClaim(proposal);
     assertProposalClaimBinding(proposal, input);
     if (proposal.status === 'completed') return proposal;
     if (proposal.status === 'applying') {
@@ -911,10 +940,35 @@ export class ManagementStoreLogic {
     return this.requireChangeSetProposal(input.proposalId);
   }
 
+  /**
+   * One transaction reads the generation and takes the claim, so an approval
+   * racing New chat is claimed before the retirement commits or not at all.
+   * The conversation is the one the proposal's own stored scope names: a
+   * claim that names another, a retired one, or a store below the level a
+   * web turn needs, is refused as stale.
+   */
+  claimWebChangeSetProposal(input: ClaimWebManagementProposalInput): ManagementChangeSetProposalRecord {
+    return this.db.transaction(() => {
+      const made = webProposalConversation({ kind: 'stored' }, this.requireChangeSetProposal(input.claim.proposalId).approvalScopeKey);
+      if (
+        this.webConversationLevel < WEB_TURN_NEEDS_LEVEL || !made ||
+        made.workspaceId !== input.conversation.workspaceId || made.channelId !== input.conversation.channelId ||
+        !webConversationIsLive(this.db, made.workspaceId, made.channelId)
+      ) {
+        throw new ManagementError('proposal_stale', 'The confirmation is no longer available.');
+      }
+      return 'expectedUpdatedAt' in input.claim
+        ? this.reclaimChangeSetProposal(input.claim, true)
+        : this.claimChangeSetProposal(input.claim, true);
+    });
+  }
+
   reclaimChangeSetProposal(
     input: ReclaimManagementChangeSetProposalInput,
+    web = false,
   ): ManagementChangeSetProposalRecord {
     const proposal = this.requireChangeSetProposal(input.proposalId);
+    if (!web) refuseWebProposalClaim(proposal);
     assertProposalClaimBinding(proposal, input);
     if (proposal.status === 'completed') return proposal;
     if (proposal.status !== 'applying' || proposal.updatedAt !== input.expectedUpdatedAt) {

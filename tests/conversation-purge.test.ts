@@ -473,7 +473,7 @@ async function seedStateStore(db: StateDb, stores: TagStateStores, conversation:
     agentId: AGENT_ID, turnJobId: jobId, requesterUserId: 'U_PERSON', spec: { kind: 'cards', cards: CARDS },
     status: 'open', createdAt: NOW, updatedAt: NOW, expiresAt: NOW + 86_400_000,
   });
-  stores.turnJobs.enqueue(turnJob(conversation, threadTs, jobId));
+  stores.turnJobs.enqueueInTransaction(turnJob(conversation, threadTs, jobId));
   stores.turnJobs.markDelivered(jobId);
   db.run('INSERT INTO slack_turn_inputs (turn_job_id, input_json, staged_at) VALUES (?, ?, ?)', jobId, '{}', NOW);
   const receiptKeys = RUN_RECEIPT_KEY_PREFIXES.map((prefix) => `${prefix}${jobId}`);
@@ -671,7 +671,7 @@ const HELD = turnJob(TARGET, HELD_TS, 'job_held');
 
 /** A held turn whose Flue dispatch started: its envelope is written, so Flue may have admitted the run. */
 function dispatchHeld(stores: TagStateStores): void {
-  stores.turnJobs.enqueue(HELD);
+  stores.turnJobs.enqueueInTransaction(HELD);
   stores.turnJobs.freezeRuntimePlan(HELD.id, compileRuntimePlanV2({
     turn: HELD.turn, assignment: HELD.assignment, instructions: 'Plan the week.', memoryEpoch: 1,
   }));
@@ -694,14 +694,14 @@ const STATE_STORE_HOLDS: ReadonlyArray<Hold<{ db: StateDb; stores: TagStateStore
   {
     work: 'an undelivered turn',
     tables: TURN_TABLES,
-    hold: ({ stores }) => stores.turnJobs.enqueue(HELD),
+    hold: ({ stores }) => stores.turnJobs.enqueueInTransaction(HELD),
     settle: ({ stores }) => stores.turnJobs.markDelivered(HELD.id),
   },
   {
     work: "a delivered turn still owing its 👀's removal",
     tables: TURN_TABLES,
     hold: ({ stores }) => {
-      stores.turnJobs.enqueue({ ...HELD, midRunReceipt: { channelId: TARGET.channelId, messageTs: HELD_TS, name: 'eyes' } });
+      stores.turnJobs.enqueueInTransaction({ ...HELD, midRunReceipt: { channelId: TARGET.channelId, messageTs: HELD_TS, name: 'eyes' } });
       stores.turnJobs.markDelivered(HELD.id);
     },
     settle: ({ stores }) => stores.turnJobs.recordSlackInteractionProgress(HELD.id, {
@@ -765,7 +765,7 @@ for (const [backend, open] of backends) {
   test(`${backend}: a turn parked for redrive before its dispatch started does not hold the purge`, (t) => {
     t.mock.method(console, 'error', () => {});
     const { db, stores } = standaloneStateStore(open());
-    stores.turnJobs.enqueue(HELD);
+    stores.turnJobs.enqueueInTransaction(HELD);
     stores.turnJobs.markRecoveryRequired(HELD.id, 'operator_reconciliation_required');
     assert.deepEqual(purgeSettledConversation(db, STATE_STORE_CONVERSATION_PURGES, TARGET), { outcome: 'purged', rows: 1 });
   });
@@ -773,7 +773,7 @@ for (const [backend, open] of backends) {
   test(`${backend}: another conversation's work does not hold the purge`, async () => {
     const { db, stores } = standaloneStateStore(open());
     const probes = await seedStateStore(db, stores, TARGET, 0);
-    stores.turnJobs.enqueue(turnJob(NEIGHBORS[2]!, HELD_TS, 'job_neighbor'));
+    stores.turnJobs.enqueueInTransaction(turnJob(NEIGHBORS[2]!, HELD_TS, 'job_neighbor'));
     stores.management.putOutbox(welcome(NEIGHBORS[2]!, HELD_TS, 'outbox_neighbor', false));
     assert.equal(purgeSettledConversation(db, STATE_STORE_CONVERSATION_PURGES, TARGET).outcome, 'purged');
     assert.deepEqual(present(db, probes), []);

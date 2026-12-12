@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { retireWebConversationsOf } from '../web-chat/retire.ts';
 import { AuditStoreLogic } from '../audit/store.ts';
 import { safeSetupDestination, safeSlackOidcDestination } from '../auth/setup-handoff.ts';
 import { WORKSPACE_SLACK_INSTALLATION_ID } from '../config/types.ts';
@@ -2574,6 +2575,8 @@ export class IdentityStoreLogic {
              WHERE chickpea_membership_id = ? AND status = 'active'`,
             at, at, current.id,
           );
+          // A removed member's web conversations end with the membership, deleted in this transaction.
+          retireWebConversationsOf(this.db, { membershipId: current.id }, at);
         }
       }
       if (systemDeactivation && status === 'suspended') {

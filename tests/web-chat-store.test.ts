@@ -7,12 +7,12 @@ import { test } from 'node:test';
 import { closeNodeStateStores, getWebChatStore, resolveStores } from '../src/config/state-backend.ts';
 
 import { isWebConversationId } from '../src/slack/web-conversation-id.ts';
-import { purgeSettledConversation, STATE_STORE_CONVERSATION_PURGES } from '../src/state/conversation-purge.ts';
 import { DoSqlStateDb } from '../src/state/do-state-db.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import type { StateDb } from '../src/state/state-db.ts';
-import { WEB_CHAT_TRIGGER_TTL_MS, WebChatStoreLogic } from '../src/web-chat/store.ts';
-import type { WebChatRequest, WebChatResponse } from '../src/web-chat/types.ts';
+import { retireWebConversationsOf, webConversationIsLive, webConversationIsRetired } from '../src/web-chat/retire.ts';
+import { WEB_CHAT_TRIGGER_TTL_MS, WEB_SEND_JUDGING_MS, WebChatStoreLogic } from '../src/web-chat/store.ts';
+import type { WebChatAuthority, WebChatRequest, WebChatResponse } from '../src/web-chat/types.ts';
 import { FakeObjectStorage } from './helpers/installation-objects.ts';
 
 const TEAM = 'T1';
@@ -29,7 +29,7 @@ const backends: ReadonlyArray<[string, () => StateDb]> = [
 type Op = WebChatRequest extends infer R ? R extends unknown ? Omit<R, 'workspaceId' | 'channelId' | 'botUserId'> : never : never;
 
 function harness(db: StateDb, clock = { at: 1_800_000_000_000 }) {
-  const store = new WebChatStoreLogic(db, () => clock.at);
+  const store = new WebChatStoreLogic(db, () => clock.at, 1);
   const run = (channelId: string, op: Op, botUserId = BOT) =>
     store.execute({ workspaceId: TEAM, channelId, botUserId, ...op } as WebChatRequest);
   const ok = (channelId: string, op: Op, botUserId = BOT) => {
@@ -44,7 +44,34 @@ function harness(db: StateDb, clock = { at: 1_800_000_000_000 }) {
   return { store, run, ok, say, trigger, clock, db };
 }
 
-const WEB_TABLES = ['web_chat_conversations', 'web_chat_messages', 'web_chat_tombstones', 'web_chat_triggers'];
+/** The rows the chat rule's authority is read from, as the identity and config stores keep them in the same database. */
+function authorityTables(db: StateDb): StateDb {
+  for (const statement of [
+    'CREATE TABLE identity_memberships (membership_id TEXT PRIMARY KEY, organization_id TEXT, role TEXT, status TEXT)',
+    'CREATE TABLE identity_membership_access_overlays (membership_id TEXT PRIMARY KEY, organization_id TEXT, access_status TEXT)',
+    'CREATE TABLE identity_slack_bindings (slack_team_id TEXT, slack_user_id TEXT, membership_id TEXT)',
+    'CREATE TABLE config_agents (id TEXT PRIMARY KEY, revision INTEGER)',
+    'CREATE TABLE config_agent_channel_grants (workspace_id TEXT, agent_id TEXT, channel_id TEXT, status TEXT, revision INTEGER)',
+    "INSERT INTO identity_memberships VALUES ('mem_ada', 'org', 'owner', 'active')",
+    "INSERT INTO identity_membership_access_overlays VALUES ('mem_ada', 'org', 'active')",
+    "INSERT INTO identity_slack_bindings VALUES ('T1', 'UADA', 'mem_ada')",
+    "INSERT INTO config_agents VALUES ('agent_planner', 3)",
+    "INSERT INTO config_agent_channel_grants VALUES ('T1', 'agent_planner', 'C1', 'active', 1)",
+  ]) db.exec(statement);
+  return db;
+}
+
+/** Change sets waiting in a web conversation, as the management store keeps them in the same database. */
+function changeSets(db: StateDb, channelId: string, ...proposalIds: string[]) {
+  db.exec('CREATE TABLE management_change_set_proposals (proposal_id TEXT PRIMARY KEY, actor_membership_id TEXT, approval_scope_key TEXT, status TEXT, updated_at INTEGER)');
+  for (const id of proposalIds) {
+    db.run("INSERT INTO management_change_set_proposals VALUES (?, 'mem_ada', ?, 'pending', 1)", id, `slack:${TEAM}:${channelId}:dm:agent:agent_planner`);
+  }
+  return {
+    set: (id: string, status: string) => { db.run('UPDATE management_change_set_proposals SET status = ? WHERE proposal_id = ?', status, id); },
+    status: (id: string) => db.get('SELECT status FROM management_change_set_proposals WHERE proposal_id = ?', id)?.status,
+  };
+}
 
 function rows(db: StateDb, table: string, channelId: string): number {
   return Number(db.get(`SELECT COUNT(*) AS n FROM ${table} WHERE channel_id = ?`, channelId)!.n);
@@ -348,31 +375,271 @@ for (const [backend, open] of backends) {
     assert.equal(store.open(ADA).statusLine, undefined);
   });
 
-  test(`${backend}: the purge deletes only the purged conversation's rows`, () => {
+  test(`${backend}: retiring a generation deletes its conversation in the caller's transaction and keeps its tombstone`, () => {
     const { store, ok, say, trigger, db } = harness(open());
     const kept = store.open(GRACE);
     const first = store.open(ADA);
-    for (const { channelId } of [kept, first]) {
+    const other = store.open({ ...ADA, agentId: 'agent_other' });
+    for (const { channelId } of [kept, first, other]) {
       const root = say(channelId, 'hello').message!.ts;
       ok(channelId, { op: 'post', text: 'hi', threadTs: root });
+      ok(channelId, { op: 'set_status', status: { status: 'Thinking' } });
+      ok(channelId, { op: 'open_modal', triggerId: trigger(channelId), view: { type: 'modal', blocks: [] } });
       trigger(channelId);
     }
-    const next = store.restart(TEAM, first.channelId)!;
-    say(next.channelId, 'again');
-    const web = STATE_STORE_CONVERSATION_PURGES.filter(({ tables }) => tables.some((table) => table.startsWith('web_chat_')));
-    assert.deepEqual(web.flatMap(({ tables }) => tables).sort(), WEB_TABLES);
+    const content = (channelId: string) => [
+      rows(db, 'web_chat_messages', channelId), rows(db, 'web_chat_triggers', channelId), rows(db, 'web_chat_tombstones', channelId),
+      ...Object.values(db.get(
+        'SELECT retired_at IS NOT NULL AS retired, open_modal_json IS NOT NULL AS modal, status_line_json IS NOT NULL AS status FROM web_chat_conversations WHERE channel_id = ?',
+        channelId,
+      )!).map(Number),
+    ];
+    const LIVE = [2, 1, 0, 0, 1, 1];
+    const RETIRED = [0, 0, 1, 1, 0, 0];
 
-    assert.deepEqual(purgeSettledConversation(db, web, { workspaceId: 'T2', channelId: first.channelId }), { outcome: 'purged', rows: 0 });
-    assert.deepEqual(purgeSettledConversation(db, web, { workspaceId: TEAM, channelId: first.channelId }), { outcome: 'purged', rows: 5 });
-    assert.deepEqual(purgeSettledConversation(db, web, { workspaceId: TEAM, channelId: first.channelId }), { outcome: 'purged', rows: 0 });
-    for (const table of WEB_TABLES) assert.equal(rows(db, table, first.channelId), 0, table);
-    assert.equal(rows(db, 'web_chat_triggers', kept.channelId), 1, 'another conversation keeps its trigger');
-    assert.deepEqual(store.tombstones(TEAM), []);
+    assert.throws(() => db.transaction(() => {
+      assert.equal(retireWebConversationsOf(db, { membershipId: ADA.membershipId }, 5), 2);
+      assert.deepEqual(content(first.channelId), RETIRED);
+      throw new Error('the removal failed');
+    }), /the removal failed/);
+    assert.deepEqual([first, other, kept].map(({ channelId }) => content(channelId)), [LIVE, LIVE, LIVE], 'rolled back with its caller');
+
+    const next = store.restart(TEAM, first.channelId, 'UADA2')!;
+    assert.deepEqual({ generation: next.generation, slackUserId: next.slackUserId }, { generation: 2, slackUserId: 'UADA2' },
+      'the next generation is the Slack user the person is linked to now');
+    assert.deepEqual([first, other, kept].map(({ channelId }) => content(channelId)), [RETIRED, LIVE, LIVE]);
+    say(next.channelId, 'again');
+    assert.equal(db.transaction(() => retireWebConversationsOf(db, { agentId: 'agent_other' }, 6)), 1);
+    assert.equal(db.transaction(() => retireWebConversationsOf(db, { agentId: 'agent_other' }, 7)), 0, 'a retired generation is not retired again');
+    assert.deepEqual([other, kept].map(({ channelId }) => content(channelId)), [RETIRED, LIVE]);
+    assert.equal(db.transaction(() => retireWebConversationsOf(db, { membershipId: ADA.membershipId }, 8)), 1);
+    assert.deepEqual([next, kept].map(({ channelId }) => content(channelId)), [RETIRED, LIVE]);
+    assert.deepEqual(store.tombstones(TEAM).sort(), [first.channelId, other.channelId, next.channelId].sort(), 'tombstones are kept');
     assert.deepEqual(
-      [kept, next].map(({ channelId }) => [rows(db, 'web_chat_conversations', channelId), rows(db, 'web_chat_messages', channelId)]),
-      [[1, 2], [1, 1]],
+      [first, other, next].map(({ channelId }) => [webConversationIsRetired(db, TEAM, channelId), webConversationIsLive(db, TEAM, channelId)]),
+      [[true, false], [true, false], [true, false]],
     );
-    assert.equal(store.open(ADA).channelId, next.channelId);
+    assert.deepEqual([webConversationIsRetired(db, TEAM, kept.channelId), webConversationIsLive(db, TEAM, kept.channelId)], [false, true]);
+    assert.deepEqual([webConversationIsRetired(db, 'T2', first.channelId), webConversationIsLive(db, 'T2', kept.channelId)], [false, false]);
+  });
+
+  test(`${backend}: a database that holds no web conversations retires none and has no live or retired one`, () => {
+    const db = open();
+    assert.equal(retireWebConversationsOf(db, { agentId: 'agent_planner' }, 1), 0);
+    assert.deepEqual([webConversationIsRetired(db, TEAM, 'Dweb_aaaaaaaaaaaaaaaa'), webConversationIsLive(db, TEAM, 'Dweb_aaaaaaaaaaaaaaaa')], [false, false]);
+  });
+
+  test(`${backend}: admission compares the authority the chat rule read, for a send and for any other turn`, () => {
+    const { store, db } = harness(authorityTables(open()));
+    const { channelId } = store.open(ADA);
+    const admitted: string[] = [];
+    const admit = (
+      ts: string,
+      extra: { send?: { clientMessageId: string; text: string }; authority?: WebChatAuthority; root?: string; userId?: string } = {},
+    ) =>
+      store.admitTurn({
+        kind: 'admit',
+        authority: extra.authority ?? store.authority(ADA),
+        ...(extra.send ? { send: extra.send } : {}),
+        admission: { turnJob: { turn: { workspaceId: TEAM, channelId, userId: extra.userId ?? 'UADA', messageTs: ts, threadTs: extra.root ?? ts } } },
+      }, () => (admitted.push(ts), { claimed: true }));
+    const refusal = (response: ReturnType<typeof admit>) => response.ok ? 'admitted' : response.error;
+    const prepared = store.admitTurn({ kind: 'prepare', workspaceId: TEAM, channelId, person: ADA, clientMessageId: 'm1', text: 'hello' }, () => ({ claimed: true }));
+    assert.ok(prepared.ok && prepared.kind === 'prepared' && !prepared.earlier);
+    const root = prepared.ts;
+    assert.equal(rows(db, 'web_chat_messages', channelId), 0, 'preparing writes nothing');
+
+    const sent = admit(root, { send: { clientMessageId: 'm1', text: 'hello' } });
+    assert.deepEqual([sent.ok && sent.kind === 'admitted' && sent.stored, rows(db, 'web_chat_messages', channelId)], [true, 1]);
+    const again = admit(root, { send: { clientMessageId: 'm1', text: 'hello' } });
+    assert.deepEqual(
+      [again.ok && again.kind === 'admitted' && again.stored, again.ok && again.kind === 'admitted' && again.result.claimed,
+        rows(db, 'web_chat_messages', channelId), admitted.length],
+      [true, false, 1, 1], 'an admitted send is stored once and admitted once: its repeat is not handed to admission');
+    assert.equal(refusal(admit('1900000000.000001', { send: { clientMessageId: 'm1', text: 'hello' }, root })), 'ts_conflict');
+    assert.equal(refusal(admit(root, { send: { clientMessageId: 'm1', text: 'other words' } })), 'duplicate_message');
+    assert.equal(refusal(admit('1900000000.000002', { send: { clientMessageId: 'has space', text: 'x' }, root })), 'invalid_message');
+    assert.equal(refusal(admit('1700000000.000001', { send: { clientMessageId: 'm2', text: 'early' }, root })), 'ts_conflict');
+    for (const clientMessageId of ['', 'a:b', 'x'.repeat(129)]) {
+      assert.deepEqual(store.admitTurn({ kind: 'prepare', workspaceId: TEAM, channelId, person: ADA, clientMessageId, text: 'x' }, () => ({ claimed: true })),
+        { ok: false, error: 'invalid_message' });
+      assert.deepEqual(store.appendPersonMessage({ workspaceId: TEAM, channelId, clientMessageId, text: 'x' }), { ok: false, error: 'invalid_arguments' });
+    }
+    assert.equal(refusal(admit('1900000000.000003', { root })), 'admitted', 'a press, a wake or a follow-up');
+    assert.equal(refusal(admit('1900000000.000004', { root, userId: 'UGRACE' })), 'conversation_replaced', 'only the conversation\'s person');
+    assert.equal(admitted.length, 2);
+
+    const read = store.authority(ADA);
+    const changes: ReadonlyArray<[string, string, string]> = [
+      ['a demotion', "UPDATE identity_memberships SET role = 'member'", "UPDATE identity_memberships SET role = 'owner'"],
+      ['a removal', "UPDATE identity_memberships SET status = 'removed'", "UPDATE identity_memberships SET status = 'active'"],
+      ['a suspension', "UPDATE identity_membership_access_overlays SET access_status = 'suspended'", "UPDATE identity_membership_access_overlays SET access_status = 'active'"],
+      ['a changed Slack link', "UPDATE identity_slack_bindings SET membership_id = 'mem_other'", "UPDATE identity_slack_bindings SET membership_id = 'mem_ada'"],
+      ['an Agent edit', 'UPDATE config_agents SET revision = revision + 1', 'UPDATE config_agents SET revision = revision - 1'],
+      ['a Channel grant', "UPDATE config_agent_channel_grants SET status = 'removed'", "UPDATE config_agent_channel_grants SET status = 'active'"],
+    ];
+    for (const [label, change, undo] of changes) {
+      db.run(change);
+      for (const send of [undefined, { clientMessageId: 'm9', text: 'late' }]) {
+        assert.equal(refusal(admit('1900000000.000009', { authority: read, root, ...(send ? { send } : {}) })), 'authority_changed', label);
+      }
+      assert.deepEqual(store.execute({ op: 'describe', workspaceId: TEAM, channelId, authority: read }), { ok: false, error: 'authority_changed' }, label);
+      db.run(undo);
+      assert.equal(store.execute({ op: 'describe', workspaceId: TEAM, channelId, authority: read }).ok, true, label);
+    }
+    db.run('DELETE FROM config_agents');
+    assert.equal(refusal(admit('1900000000.000009', { root })), 'authority_changed', 'an Agent that is gone matches nothing, not even its own reading');
+    assert.equal(refusal(admit('1900000000.000009', { root, authority: undefined as never })), 'authority_changed');
+    assert.deepEqual([admitted.length, rows(db, 'web_chat_messages', channelId)], [2, 1], 'a refused admission queues and stores nothing');
+
+    store.restart(TEAM, channelId);
+    assert.equal(refusal(admit('1900000000.000010', { root })), 'conversation_replaced');
+  });
+
+  // Defects caught: a prepare without the rule's authority answering the conversation, or that an id was sent
+  // with other text; a repeat admitted while another call still read the send's words; and an admitted send
+  // admitted again once its claims were gone.
+  test(`${backend}: a send is held while its words are read, admitted once, and answered only under a verified authority`, () => {
+    const { store, db, clock } = harness(authorityTables(open()));
+    const { channelId } = store.open(ADA);
+    const authority = store.authority(ADA);
+    const admitted: string[] = [];
+    const send = { clientMessageId: 'm1', text: 'no, leave it' };
+    const prepare = (text: string, verified = false) => store.admitTurn(
+      { kind: 'prepare', workspaceId: TEAM, channelId, person: ADA, clientMessageId: 'm1', text, ...(verified ? { authority } : {}) },
+      () => ({ claimed: true }),
+    );
+    const first = prepare(send.text);
+    assert.ok(first.ok && first.kind === 'prepared');
+    assert.deepEqual(Object.keys(first).sort(), ['kind', 'ok', 'ts'], 'no conversation is answered before the rule');
+    const turn = { workspaceId: TEAM, channelId, userId: 'UADA', messageTs: first.ts, threadTs: first.ts };
+    changeSets(db, channelId, 'set_a');
+    const hold = (judging: string) =>
+      store.admitTurn({ kind: 'store', turn, authority, send, judging, proposalId: 'set_a' }, () => ({ claimed: true }));
+    const admit = (judging?: string) => store.admitTurn(
+      { kind: 'admit', authority, send, admission: { turnJob: { id: 'turn_m1', turn } }, ...(judging ? { judging } : {}) },
+      () => (admitted.push('m1'), { claimed: true }),
+    );
+    const record = () => JSON.parse(String(db.get('SELECT send_json FROM web_chat_messages WHERE channel_id = ?', channelId)?.send_json)) as object;
+
+    assert.deepEqual(hold('first'), { ok: true, kind: 'stored', conversation: store.open(ADA), admitted: false, answers: true });
+    assert.deepEqual(record(), { judging: { by: 'first', until: clock.at + WEB_SEND_JUDGING_MS, proposalId: 'set_a' } });
+    assert.deepEqual([hold('retry'), admit('retry'), admit()].map((response) => !response.ok && response.error), ['judging', 'judging', 'judging'],
+      'a repeat neither reads the words a second time nor admits the send without that reading');
+    assert.equal(hold('first').ok, true, 'the holder may ask again');
+    assert.deepEqual([admitted, rows(db, 'web_chat_messages', channelId)], [[], 1]);
+
+    clock.at += WEB_SEND_JUDGING_MS;
+    assert.equal(hold('retry').ok, true, 'a holder that never came back loses the message to the retry');
+    assert.deepEqual([hold('first'), admit('first')].map((response) => !response.ok && response.error), ['judging', 'judging']);
+
+    // The retry's hold lapses too: what the first call judged under its replaced hold is still not admitted.
+    clock.at += WEB_SEND_JUDGING_MS;
+    const superseded = admit('first');
+    assert.deepEqual([!superseded.ok && superseded.error, admitted], ['judging', []], 'a superseded judge never commits');
+    assert.equal(hold('third').ok, true, 'a fresh retry takes the lapsed hold');
+    const replaced = admit('retry');
+    assert.equal(!replaced.ok && replaced.error, 'judging', 'and supersedes the call before it');
+    clock.at += WEB_SEND_JUDGING_MS;
+    assert.equal(hold('retry').ok, true);
+    const taken = admit('retry');
+    assert.ok(taken.ok && taken.kind === 'admitted' && taken.result.claimed && taken.stored);
+    assert.deepEqual(record(), { admitted: { at: clock.at, turnId: 'turn_m1' } });
+
+    clock.at += 7 * 24 * 60 * 60_000;
+    const stored = hold('later');
+    assert.ok(stored.ok && stored.kind === 'stored' && stored.admitted, 'its words are read no more');
+    const again = admit('later');
+    assert.ok(again.ok && again.kind === 'admitted' && !again.result.claimed && again.stored);
+    assert.deepEqual(admitted, ['m1'], 'however old its admission, a repeat is handed to no admission');
+
+    const repeat = prepare('other words');
+    assert.deepEqual(repeat, { ok: true, kind: 'prepared', ts: first.ts, rootTs: first.ts }, 'nothing is said of the text it was sent with');
+    assert.deepEqual(prepare('other words', true), { ok: false, error: 'duplicate_message' });
+    const verified = prepare(send.text, true);
+    assert.ok(verified.ok && verified.kind === 'prepared' && verified.conversation && verified.earlier?.text === send.text);
+    db.run("UPDATE identity_memberships SET role = 'member'");
+    assert.deepEqual(prepare('other words', true), { ok: false, error: 'authority_changed' }, 'nor under an authority that changed');
+  });
+
+  // Defect caught: a send left stored when its admission failed, recovered after its hold lapsed, read against
+  // whatever change set waited by then, and approving or declining one its words were never an answer to.
+  test(`${backend}: a recovered send answers only the change set its first reading named, while that set waits`, () => {
+    const { store, db, clock } = harness(authorityTables(open()));
+    const { channelId } = store.open(ADA);
+    const authority = store.authority(ADA);
+    const sets = changeSets(db, channelId, 'set_a', 'set_b');
+    let root: string | undefined;
+    /** A send stored and held by a first call that read it against set_a, whose admission never came, recovered after the hold lapsed. */
+    const recovered = (clientMessageId: string) => {
+      const send = { clientMessageId, text: 'no, leave it' };
+      const prepared = store.admitTurn({ kind: 'prepare', workspaceId: TEAM, channelId, person: ADA, clientMessageId, text: send.text }, () => ({ claimed: true }));
+      assert.ok(prepared.ok && prepared.kind === 'prepared');
+      root ??= prepared.ts;
+      const turn = { workspaceId: TEAM, channelId, userId: 'UADA', messageTs: prepared.ts, threadTs: root };
+      const hold = (judging: string, proposalId: string) => {
+        const held = store.admitTurn({ kind: 'store', turn, authority, send, judging, proposalId }, () => ({ claimed: true }));
+        assert.ok(held.ok && held.kind === 'stored');
+        return held.answers;
+      };
+      assert.equal(hold('first', 'set_a'), true);
+      clock.at += WEB_SEND_JUDGING_MS;
+      const admit = (answer: { approve?: string; decline?: string }) => store.admitTurn({
+        kind: 'admit', authority, send, judging: 'retry',
+        admission: { turnJob: { id: `turn_${clientMessageId}`, turn: { ...turn, ...(answer.approve ? { managementApprovalProposalId: answer.approve } : {}) } } },
+        ...(answer.decline ? { declinedProposalId: answer.decline } : {}),
+      }, () => ({ claimed: true }));
+      const named = () => (JSON.parse(String(
+        db.get('SELECT send_json FROM web_chat_messages WHERE channel_id = ? AND client_message_id = ?', channelId, clientMessageId)?.send_json,
+      )) as { judging?: { proposalId?: string }; admitted?: { proposal?: object } });
+      return { hold, admit, named };
+    };
+
+    // The set it was read against still waits: the retry reads it against that set, and its decline retires it.
+    const same = recovered('m1');
+    assert.equal(same.hold('retry', 'set_a'), true);
+    const applied = same.admit({ decline: 'set_a' });
+    assert.ok(applied.ok && applied.kind === 'admitted' && applied.declined);
+    assert.deepEqual([sets.status('set_a'), sets.status('set_b')], ['stale', 'pending']);
+    sets.set('set_a', 'pending');
+
+    // Another set waits by then: the words are not read against it, and no admission of them answers it.
+    const newer = recovered('m2');
+    assert.equal(newer.hold('retry', 'set_b'), false, 'read as conversation');
+    assert.equal(newer.named().judging?.proposalId, 'set_a', 'the message keeps what its first reading named');
+    const approval = newer.admit({ approve: 'set_b' });
+    assert.equal(!approval.ok && approval.error, 'judging', 'an approval of another set admits nothing');
+    const conversation = newer.admit({ decline: 'set_b' });
+    assert.ok(conversation.ok && conversation.kind === 'admitted' && conversation.result.claimed && !conversation.declined);
+    assert.deepEqual([sets.status('set_a'), sets.status('set_b')], ['pending', 'pending']);
+    assert.deepEqual(newer.named().admitted?.proposal, { id: 'set_b', decision: 'decline', declined: false });
+
+    // Its own set no longer waits: the words are read as conversation.
+    const gone = recovered('m3');
+    sets.set('set_a', 'applying');
+    assert.equal(gone.hold('retry', 'set_a'), false);
+    const ordinary = gone.admit({});
+    assert.ok(ordinary.ok && ordinary.kind === 'admitted' && ordinary.result.claimed && !ordinary.declined);
+    assert.deepEqual([sets.status('set_a'), sets.status('set_b')], ['applying', 'pending']);
+  });
+
+  test(`${backend}: a store below the level a web turn needs starts no generation and admits nothing`, () => {
+    const db = authorityTables(open());
+    const { channelId } = new WebChatStoreLogic(db, Date.now, 1).open(ADA);
+    const store = new WebChatStoreLogic(db);
+    assert.throws(() => store.open(GRACE), /starts no web conversation/);
+    assert.equal(store.open(ADA).channelId, channelId, 'a conversation a later build started is still read');
+    assert.equal(store.restart(TEAM, channelId), undefined);
+    assert.deepEqual(store.retirement({ op: 'restart', workspaceId: TEAM, channelId, slackUserId: 'UADA' }), { op: 'restart' });
+    assert.deepEqual(store.retirement({ op: 'scan' } as never), { op: 'unsupported' });
+    const admit = () => assert.fail('nothing is admitted');
+    assert.deepEqual(store.admitTurn({ kind: 'prepare', workspaceId: TEAM, channelId, person: ADA, clientMessageId: 'm1', text: 'x' }, admit),
+      { ok: false, error: 'unsupported' });
+    assert.deepEqual(store.admitTurn({
+      kind: 'admit', authority: store.authority(ADA),
+      admission: { turnJob: { turn: { workspaceId: TEAM, channelId, userId: 'UADA', messageTs: '1900000000.000001', threadTs: '1900000000.000001' } } },
+    }, admit), { ok: false, error: 'unsupported' });
+    assert.equal(store.execute({ op: 'describe', workspaceId: TEAM, channelId }).ok, true);
   });
 }
 
@@ -412,7 +679,7 @@ test("Node's store port reads and writes the state database the other stores use
   process.env.SLACK_STATE_DB_PATH = join(dir, 'state.db');
   try {
     const db = openStateDb(process.env.SLACK_STATE_DB_PATH);
-    const { channelId } = new WebChatStoreLogic(db).open(ADA);
+    const { channelId } = new WebChatStoreLogic(db, Date.now, 1).open(ADA);
     db.close();
     const store = getWebChatStore();
     assert.equal(resolveStores().webChat, store);

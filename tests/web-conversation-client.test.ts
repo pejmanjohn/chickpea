@@ -69,7 +69,7 @@ function forgedTrigger(channelId: string): string {
 
 function harness() {
   const clock = { at: 1_800_000_000_000 };
-  const logic = new WebChatStoreLogic(openStateDb(':memory:'), () => clock.at);
+  const logic = new WebChatStoreLogic(openStateDb(':memory:'), () => clock.at, 1);
   const requests: string[] = [];
   const store: WebChatStore = {
     execute: async (request) => {
@@ -81,7 +81,7 @@ function harness() {
   const bound = (conversation: Pick<WebChatConversation, 'channelId'>, botUserId = BOT, real = slack.client) =>
     createWebConversationClient({ workspaceId: TEAM, channelId: conversation.channelId, botUserId, store, slack: real });
   const say = (conversation: WebChatConversation, text: string) =>
-    (logic.appendPersonMessage({ workspaceId: TEAM, channelId: conversation.channelId, clientMessageId: text, text }) as
+    (logic.appendPersonMessage({ workspaceId: TEAM, channelId: conversation.channelId, clientMessageId: text.replace(/[^A-Za-z0-9._-]/g, '_'), text }) as
       Extract<WebChatResponse, { ok: true }>).message!.ts;
   const seen = (conversation: WebChatConversation, viewerSlackUserId = conversation.slackUserId) =>
     (logic.read({ workspaceId: TEAM, channelId: conversation.channelId, viewerSlackUserId }) as Extract<WebChatResponse, { ok: true }>);
@@ -576,7 +576,7 @@ test('a state store that lacks the method refuses, one that fails or is unreacha
     'the transport reads an unreachable store as worth another try');
   assert.equal(isRetryableDependencyFailure(new SlackTransportError('chat.postMessage', 'channel_not_found')), false);
 
-  const logic = new WebChatStoreLogic(openStateDb(':memory:'));
+  const logic = new WebChatStoreLogic(openStateDb(':memory:'), Date.now, 1);
   const { channelId } = logic.open(ADA);
   const answering = new CfWebChatStore({
     webChatExecute: async (sent: Parameters<TagStateRpc['webChatExecute']>[0]) => ({ ok: true, value: logic.execute(sent) }),

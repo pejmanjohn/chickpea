@@ -78,7 +78,9 @@ import {
 } from './turn-jobs.ts';
 import {
   closedInteractionCleanup,
+  isWebTurnRefusal,
   logWebTurnNotRunnable,
+  logWebTurnRefused,
   webTurnSupport,
   WEB_CONVERSATION_SUPPORT_RETRY_MS,
 } from './web-conversation-support.ts';
@@ -446,6 +448,7 @@ function createNodeTurnRelayContext(options: NodeTurnRelayDrainOptions) {
   const installationFor = withWebConversationBinding(
     cacheSlackInstallationExecutionContexts(resolveInstallation),
     () => getWebChatStore(env),
+    () => ({ identity: getIdentityStore(env), config: getConfigStore(env) }),
   );
   return {
     env,
@@ -552,7 +555,7 @@ function createNodeThreadDrain(
             error,
             effectiveTurnSlackInstallationId(job.turn),
           );
-          recordSlackInstallationUnavailable(unavailable);
+          if (!isWebTurnRefusal(unavailable)) recordSlackInstallationUnavailable(unavailable);
           if (unavailable.retryable) {
             if (!options.state) {
               scheduleNodeTurnRelayRetry(env, unavailable.retryAfterMs);
@@ -562,11 +565,18 @@ function createNodeThreadDrain(
             );
             return false;
           }
-          await markTurnRecoveryRequired(job.id, 'slack_installation_unavailable');
+          const refusedWebTurn = isWebTurnRefusal(unavailable);
+          if (refusedWebTurn) {
+            if (markTurnError) await markTurnError(job.id);
+            else await markTurnDelivered(job.id);
+            logWebTurnRefused();
+          } else {
+            await markTurnRecoveryRequired(job.id, 'slack_installation_unavailable');
+          }
           if (job.turn.interactionIntent?.disposition === 'work') {
             await state.setActiveWork(slackAgentThreadKey(job.turn, job.assignment), job.id, false);
           }
-          return false;
+          return refusedWebTurn;
         }
       }
       const attempt = job.attempts + 1;
@@ -928,6 +938,9 @@ async function drainNodeWakePassOnce(options: NodeTurnRelayDrainOptions): Promis
     env,
     shouldResolveIdentity ? runClient : undefined,
     options.webConversationLevel,
+    shouldResolveIdentity
+      ? async (root) => (await import('../web-chat/turn-fence.ts')).authorizeWebRepair(installationFor, root)
+      : undefined,
   );
   await state.maintainRunPresentations?.(100);
   if (!options.state) {
@@ -1006,6 +1019,7 @@ async function drainPresentationRepairs(
   env: PlatformEnv | undefined,
   runClient?: (workspaceId: string, turnJobId: string, channelId: string) => Promise<WebClient>,
   webConversationLevel?: number,
+  authorizeWebTurn?: Parameters<typeof drainSlackPresentationRepairs>[0]['authorizeWebTurn'],
 ): Promise<void> {
   const presentationState = slackPresentationStatePort(state, env);
   if (!state.listRunPresentationsForRepair || !presentationState) return;
@@ -1015,6 +1029,7 @@ async function drainPresentationRepairs(
     presentations,
     state: presentationState,
     webConversationLevel,
+    authorizeWebTurn,
     resolveClient: async (workspaceId, turnJobId, _owner, channelId) => {
       if (client) return client;
       if (runClient) return runClient(workspaceId, turnJobId, channelId);
@@ -1060,6 +1075,10 @@ async function drainSlackInteractionCleanups(
         (patch) => state.recordSlackInteractionProgress?.(job.id, patch),
       );
     } catch (error) {
+      if (isWebTurnRefusal(error)) {
+        await state.recordSlackInteractionProgress(job.id, closedInteractionCleanup(job.progress.slackInteraction));
+        continue;
+      }
       console.warn('[chickpea] Slack interaction cleanup retry failed:', sanitizeError(error));
     }
   }

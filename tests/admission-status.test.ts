@@ -30,6 +30,7 @@ import {
 import { slackAgentThreadKey } from '../src/slack/thread-key.ts';
 import type { ThreadRunnerJob } from '../src/slack/thread-runner-jobs.ts';
 import { threadRunnerStub, type ThreadRunnerJobPayload } from '../src/slack/thread-runner-rpc.ts';
+import { isWebConversationId } from '../src/slack/web-conversation-id.ts';
 import { logWebTurnNotRunnable, webTurnSupport, WEB_CONVERSATION_SUPPORT_WAIT_MS } from '../src/slack/web-conversation-support.ts';
 import { slackTurnExecutor } from '../src/slack/turn-executor-flag.ts';
 import type { TurnJob } from '../src/slack/turn-job-types.ts';
@@ -69,7 +70,14 @@ const moduleStatement = (name: string) => {
   assert.ok(statement, `production ${name} exists`);
   return statement.getText(cloudflare);
 };
-const HandoffProbe = vm.runInNewContext(
+type HandoffProbeClass = new () => {
+  admitSlackTurn(input: { turnJob: TurnJob }): Promise<{ ok: boolean }>;
+  dispatchToRunners(stores: unknown, newTurns: boolean, readmitHandoffs?: boolean): Promise<number>;
+  admitToRunner(job: PendingTurnJob, firstHandoff?: boolean): Promise<boolean>;
+};
+
+/** The hand-off methods over their production collaborators, or `collaborators` in their place. */
+const handoffProbe = (collaborators: Record<string, unknown> = {}) => vm.runInNewContext(
   ts.transpileModule(
     `${['RELAY_BATCH_WINDOW_MS', 'KEEP_WARM_WINDOW_MS', 'KEEP_WARM_TICK_MS', 'localSlackPresentationState'].map(moduleStatement).join('\n')}
 class HandoffProbe { ${[
@@ -102,12 +110,11 @@ class HandoffProbe { ${[
     admissionStatusPresentation,
     showAdmissionStatus,
     localSlackPresentationStatePort,
+    isWebConversationId,
+    ...collaborators,
   },
-) as new () => {
-  admitSlackTurn(input: { turnJob: TurnJob }): Promise<{ ok: boolean }>;
-  dispatchToRunners(stores: unknown, newTurns: boolean, readmitHandoffs?: boolean): Promise<number>;
-  admitToRunner(job: PendingTurnJob, firstHandoff?: boolean): Promise<boolean>;
-};
+) as HandoffProbeClass;
+const HandoffProbe = handoffProbe();
 
 /** A value made in the probe's context, as plain data. */
 function plain<T>(value: T): T {
@@ -127,7 +134,7 @@ function handoffStore(
   config: ConfigStoreLogic,
   answer: SlackAnswer = 'ok',
   onStatus?: () => void,
-  options: { startAt?: number; agentWakes?: boolean } = {},
+  options: { startAt?: number; agentWakes?: boolean; Probe?: HandoffProbeClass } = {},
 ) {
   const db = openStateDb(':memory:');
   let clock = options.startAt ?? 1_000;
@@ -187,7 +194,7 @@ function handoffStore(
         }
       : {}),
   };
-  const probe = Object.assign(new HandoffProbe(), {
+  const probe = Object.assign(new (options.Probe ?? HandoffProbe)(), {
     stores,
     env,
     firstHandoffs: new Set<string>(),
@@ -476,15 +483,15 @@ test("a web turn's hand-off on this build wakes nothing, shows nothing and reach
     withWorkspaceModel(lane);
     const admitted = await admittedTurn(lane, message({ channel: 'D1', ts: '6100.000100', text: 'hello' }));
     const NOW = Date.now();
-    const handOver = async (channelId: string) => {
-      const h = handoffStore(lane.config, 'ok', undefined, { startAt: NOW, agentWakes: true });
+    const handOver = async (channelId: string, Probe?: HandoffProbeClass) => {
+      const h = handoffStore(lane.config, 'ok', undefined, { startAt: NOW, agentWakes: true, ...(Probe ? { Probe } : {}) });
       const job: TurnJob = {
         ...admitted.job,
         turn: { ...admitted.job.turn, channelId },
         assignment: { ...admitted.job.assignment, channelId },
       };
       h.presentations.putSnapshot({ ...admitted.presentation, root: { ...admitted.presentation.root, channelId } });
-      h.turnJobs.enqueue(job);
+      h.turnJobs.enqueueInTransaction(job);
       return { h, job, dispatched: await h.probe.dispatchToRunners(h.stores, true) };
     };
     const slack = await handOver('D1');
@@ -493,6 +500,14 @@ test("a web turn's hand-off on this build wakes nothing, shows nothing and reach
       assert.deepEqual(slack.h.sent, ['agent.wake', 'assistant.threads.setStatus', 'runner.admit'],
         'a Slack turn wakes its Agent, shows its status and is handed over as before');
     } finally { slack.h.close(); }
+
+    // At the level that runs web turns: the runner decides the chat rule before any Agent wakes or any status shows.
+    const supported = await handOver('Dweb_abcdefghijklmnop', handoffProbe({ webTurnSupport: () => 'supported' }));
+    try {
+      assert.equal(supported.dispatched, 1);
+      assert.deepEqual([supported.h.sent, supported.h.clientsResolved()], [['runner.admit'], 0],
+        'handed over with no Agent wake and no status');
+    } finally { supported.h.close(); }
 
     t.mock.method(console, 'warn', () => undefined);
     const web = await handOver('Dweb_abcdefghijklmnop');

@@ -1,10 +1,11 @@
+import { addColumnIfMissing } from '../state/schema-links.ts';
 import { schemaInstallRequired, type StateDb } from '../state/state-db.ts';
 
 /**
  * Additive only: a new table, index, or nullable or constant-default column.
  * One statement per entry, because Durable Object SQLite rejects
  * multi-statement exec strings. A generation's channel id is its
- * conversation: every row is found by it, and the purge deletes by it.
+ * conversation: every row is found by it, and its retirement deletes by it.
  */
 export const WEB_CHAT_SCHEMA: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS web_chat_conversations (
@@ -69,4 +70,6 @@ export const WEB_CHAT_SCHEMA: readonly string[] = [
 export function installWebChatSchema(db: StateDb): void {
   if (!schemaInstallRequired(db)) return;
   for (const statement of WEB_CHAT_SCHEMA) db.exec(statement);
+  // A person's send, as its message records it (WebSendRecord). It holds ids, never text.
+  addColumnIfMissing(db, 'web_chat_messages', 'send_json', 'TEXT');
 }

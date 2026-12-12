@@ -35,6 +35,19 @@ test('the scoped selector defaults legacy and matches only an exact workspace/ch
   }).authority, 'legacy');
 });
 
+// Defect caught: a deployment naming a web conversation's id as a canary
+// channel, whose turns then ran on the ledger where the conversation's Stop
+// does not look.
+test('a web conversation is never placed on the ledger canary, even when the deployment names its id', () => {
+  const channelId = 'Dweb_abcdefghijklmnop';
+  const input = {
+    workspaceId: 'T_acme', assignment: assignment(), egressPolicy: DEFAULT_EGRESS_POLICY,
+    env: { [LEDGER_CANARY_CHANNELS_KEY]: `T_acme/${channelId},T_acme/D_canary` },
+  };
+  assert.equal(selectSlackExecutionAuthority({ ...input, channelId }).authority, 'legacy');
+  assert.equal(selectSlackExecutionAuthority({ ...input, channelId: 'D_canary' }).authority, 'ledger');
+});
+
 test('tool-capable profiles stay on legacy until paired action receipts are enforced', () => {
   const selected = { [LEDGER_CANARY_CHANNELS_KEY]: 'T_acme/C_canary' };
   const base = {

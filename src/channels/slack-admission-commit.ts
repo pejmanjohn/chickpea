@@ -7,10 +7,12 @@ import { classifySlackInteraction } from '../slack/interaction-intent.ts';
 import { type SlackAdmissionTruth, prepareSlackShadowAdmission } from '../slack/work-admission.ts';
 import { createSlackWebClient, sanitizeError } from '../slack/run-turn.ts';
 import { slackConversationKind } from '../slack/thread-key.ts';
+import { isWebConversationId } from '../slack/web-conversation-id.ts';
 import { wakeNodeTurnRelay } from '../slack/node-turn-relay.ts';
 import { slackSemanticActivityStatusEnabled } from '../slack/semantic-status-flag.ts';
 import { recordAcceptedSlackHumanMessage } from '../slack/public-context.ts';
 import {
+  type SlackCanonicalAdmissionInput,
   type SlackStateStore,
   selectSlackPresentationOwner,
   slackSessionGenerationFromTimestamp,
@@ -105,7 +107,7 @@ export async function commitTurnAdmission(input: {
   const {
     assignment, admissionTruth, evtKey, msgKey, threadKey, surface, liveChannelConfig, slackClient, midRun,
     mayUseRunningAgent, deterministicCommand, typedByPerson, promotedDecisionKey, promotedClassifierUsage,
-    assignmentAvatarUrl, declinedProposalId, browserActionAnswered,
+    assignmentAvatarUrl,
   } = input;
   let { steering } = input;
   const state = stores.slackState;
@@ -135,6 +137,9 @@ export async function commitTurnAdmission(input: {
   modelReadyForCanonicalAdmission = Boolean(turn.managementApprovalProposalId) ||
     Boolean(assignment.model && assignment.modelAttribution);
 
+  // A web conversation admits through its own store method, which the legacy claim path never reaches.
+  const webTurn = isWebConversationId(turn.channelId);
+  if (webTurn && !(admissionTruth.eligible && modelReadyForCanonicalAdmission)) return NOT_ADMITTED;
   // A click resolves its surface inside canonical admission, atomically with
   // its TurnJob; it never takes the legacy claim path that could not.
   if (ui && !(admissionTruth.eligible && modelReadyForCanonicalAdmission)) return NOT_ADMITTED;
@@ -202,7 +207,7 @@ export async function commitTurnAdmission(input: {
     for (;;) {
       let steered: TurnSteeringInterception | undefined;
       try {
-        const result = await state.admitCanonical({
+        const canonical: SlackCanonicalAdmissionInput = {
           evtKey,
           msgKey,
           threadKey,
@@ -261,8 +266,13 @@ export async function commitTurnAdmission(input: {
                 },
               }
             : {}),
-        });
+        };
+        // A web conversation admits through its own store method; a refusal is left on the admission.
+        const result = webTurn
+          ? await (await import('../web-chat/turn-fence.ts')).admitWebCanonically(state, input.admission.web ??= {}, canonical)
+          : await state.admitCanonical(canonical);
         if (!result.claimed) {
+          if (input.admission.web?.refusal) return NOT_ADMITTED;
           if (ui) {
             ui.outcome = 'answered';
           } else if (ask?.kind === 'takeover') {
@@ -294,6 +304,12 @@ export async function commitTurnAdmission(input: {
           if (result.midRunReceipt) midRunReceipt = midRun?.receipt;
         }
       } catch (err) {
+        if (webTurn) {
+          // A web turn has no legacy lane: the transaction rolled back, and the caller may send again.
+          console.error('[chickpea] web conversation admission failed:', sanitizeError(err));
+          (input.admission.web ??= {}).refusal = 'failed';
+          return NOT_ADMITTED;
+        }
         if (admission.run.executionAuthority === 'ledger') {
           // A selected canary must never fall back across authority lanes. The
           // transaction rolled its claims back, so Slack may safely redeliver.
@@ -338,6 +354,8 @@ export async function commitTurnAdmission(input: {
       if (settled !== 'ended') return NOT_ADMITTED;
       await releaseSteeringMessage(state, evtKey, msgKey);
       steering = undefined;
+      // The run ended, so the stop took nothing: the message counts once its own turn is admitted.
+      delete input.admission.web?.stored;
     }
   } else if (!(await claimLegacyTurn())) {
     return DUPLICATE;
@@ -407,7 +425,10 @@ export async function commitTurnAdmission(input: {
   //    session-created-before-provider-call semantics. A failed turn leaves
   //    the thread registered (only the claims are released, for retry).
   if (!claimsHeldByCanonicalAdmission) await state.start(threadKey);
+  // In a web conversation a step is answered, and a change set declined, only by the admission's transaction.
+  const declinedProposalId = webTurn && !input.admission.web?.declined ? undefined : input.declinedProposalId;
   const answeredProposalId = turn.managementApprovalProposalId ?? declinedProposalId;
+  const browserActionAnswered = webTurn && !input.admission.web?.browserAnswered ? undefined : input.browserActionAnswered;
   if (!ui && slackClient && (answeredProposalId || browserActionAnswered)) {
     // A typed approve, decline or stop settles the card offering the same choice.
     await retireApprovalSurfacesForTypedAnswer({

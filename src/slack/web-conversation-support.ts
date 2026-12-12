@@ -1,6 +1,6 @@
 import type { SlackInteractionProgress, SlackInteractionProgressPatch } from '../config/state-rpc.ts';
 import type { RunnerTurnJobView } from './turn-jobs.ts';
-import { isWebConversationId, WEB_CONVERSATION_ID_GLOB } from './web-conversation-id.ts';
+import { isWebConversationId, WEB_CONVERSATION_ID_GLOB, webConversationIdsIn } from './web-conversation-id.ts';
 
 /**
  * A build's web conversation level. A consumer compares its own build's level
@@ -11,7 +11,8 @@ import { isWebConversationId, WEB_CONVERSATION_ID_GLOB } from './web-conversatio
  * - 1: runs a web turn to its end: the web conversation store, the
  *   authorization rerun before dispatch, and web delivery.
  *
- * Raise it in the change that completes what the new level names.
+ * Raise it in the change that completes what the new level names: its own
+ * change, after the routes, with the end-to-end tests and the docs.
  */
 export const BUILD_WEB_CONVERSATION_LEVEL: number = 0;
 
@@ -29,6 +30,24 @@ export const WEB_CONVERSATION_SUPPORT_RETRY_MS = 5_000;
 export const WEB_CONVERSATION_SUPPORT_WAIT_MS = 15 * 60_000;
 
 export const WEB_CONVERSATION_UNSUPPORTED_REASON = 'web_conversation_unsupported';
+
+/**
+ * Why a web turn's preflight failed: its conversation was replaced, or its
+ * person may no longer chat with its Agent. Final unless the preflight says
+ * it may be asked again.
+ */
+export const WEB_TURN_REFUSED_REASON = 'web_conversation_refused';
+
+/** True for the preflight's final refusal of a web turn, whichever module raised it. */
+export function isWebTurnRefusal(error: unknown): boolean {
+  const { reasonCode, retryable } = (error ?? {}) as { reasonCode?: unknown; retryable?: unknown };
+  return reasonCode === WEB_TURN_REFUSED_REASON && retryable === false;
+}
+
+/** The operator's line for a web turn refused where it would have run. It makes no Slack call. */
+export function logWebTurnRefused(): void {
+  console.warn('[chickpea] A web conversation turn ended as not runnable: its conversation was replaced, or its person may no longer chat with its Agent');
+}
 
 /** True for a conversation a build at `level` runs nothing in. */
 export function webTurnAwaitsSupport(channelId: string, level = BUILD_WEB_CONVERSATION_LEVEL): boolean {
@@ -90,13 +109,29 @@ export function runnerBeginView(
   return turnJobs.runnerView(id);
 }
 
-/** Refuses a web conversation's proposal by its coordinates, never typed text. Not a ManagementError: nothing posts. */
-export function refuseWebProposal(origin: { kind: string; channelId?: string }, scopeKey: string | undefined): void {
-  if (BUILD_WEB_CONVERSATION_LEVEL >= WEB_TURN_NEEDS_LEVEL) return;
-  const scopeChannel = scopeKey?.startsWith('slack:') ? scopeKey.split(':')[2] : undefined;
-  if (!(origin.kind === 'slack' && isWebConversationId(origin.channelId)) && !isWebConversationId(scopeChannel)) return;
-  console.warn('[chickpea] A management approval from a web conversation was refused: this build applies none');
-  throw new Error('This build cannot apply a change proposed in a web conversation.');
+/**
+ * True for a hand-off a runner at `level` refuses before it imports the
+ * turn's presentation or arms any work: the thread is a web conversation's,
+ * and the runner runs nothing there.
+ */
+export function runnerRefusesHandoff(threadKey: unknown, level = BUILD_WEB_CONVERSATION_LEVEL): boolean {
+  return level < WEB_TURN_NEEDS_LEVEL && typeof threadKey === 'string' && webConversationIdsIn(threadKey).length > 0;
+}
+
+/**
+ * The web conversation a proposal was made in, by its coordinates, never
+ * typed text: the approver's own conversation, or the one the proposal's
+ * approval scope names. Undefined for a proposal made anywhere else.
+ */
+export function webProposalConversation(
+  origin: { kind: string; workspaceId?: string; channelId?: string },
+  scopeKey: string | undefined,
+): { workspaceId: string; channelId: string } | undefined {
+  if (origin.kind === 'slack' && origin.workspaceId && isWebConversationId(origin.channelId)) {
+    return { workspaceId: origin.workspaceId, channelId: origin.channelId };
+  }
+  const [door, workspaceId, channelId] = scopeKey?.split(':') ?? [];
+  return door === 'slack' && workspaceId && isWebConversationId(channelId) ? { workspaceId, channelId } : undefined;
 }
 
 /** Closes a Slack interaction cleanup no build will run, so no sweep lists it again. */

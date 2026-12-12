@@ -8,6 +8,7 @@ import type { AgentAppBot } from '../slack/agent-app-bots.ts';
 import type { SlackTransport } from '../slack/transport/types.ts';
 import type { NormalizedSlackTurn } from '../slack/types.ts';
 import type { SlackUiAdmission } from '../slack/ui/authorize.ts';
+import type { SlackWebAdmission } from '../web-chat/types.ts';
 
 /** The gateway's execution, unless it names an Agent app or a direct installation's own bot. */
 export interface SlackEventExecution {
@@ -27,6 +28,8 @@ export interface SlackEventExecution {
   /** A durable upstream inbox owns retry when local turn persistence fails. */
   durableIngress?: boolean;
 }
+
+export type { SlackWebAdmission };
 
 export class SlackDurableEnqueueError extends Error {
   override readonly name = 'SlackDurableEnqueueError';
@@ -121,6 +124,8 @@ export interface SlackTurnAdmission {
    * Without it no turn in a web conversation is admitted.
    */
   webAgentId?: string;
+  /** What only an admission into a web conversation carries, and how the store answered it. */
+  web?: SlackWebAdmission;
   /** Admit the other Agents the message mentioned. The caller owns that fan-out. */
   admitCoAddressedTurns(queued?: (turnJobId: string) => Promise<boolean>): Promise<void>;
 }

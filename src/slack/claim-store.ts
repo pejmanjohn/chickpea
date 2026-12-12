@@ -81,6 +81,11 @@ import {
 import type { UiNamespace } from './ui/surface.ts';
 import type { SlackSpeaker } from './speaker.ts';
 import type { SlackRunSpeaker } from './installation-execution.ts';
+import { refuseWebConversation, refuseWebCoordinates } from './web-conversation-id.ts';
+import type { WebChatStoreLogic } from '../web-chat/store.ts';
+import type {
+  WebRetirementRequest, WebRetirementResponse, WebTurnAdmissionRequest, WebTurnAdmissionResponse,
+} from '../web-chat/types.ts';
 
 export {
   ACTIVE_WORK_TTL_MS,
@@ -295,9 +300,21 @@ export interface SlackFrontDeskHandoffNote {
   decidedAt: number;
 }
 
+export type SlackWebTurnAdmissionRequest = WebTurnAdmissionRequest<SlackCanonicalAdmissionInput>;
+export type SlackWebTurnAdmissionResponse = WebTurnAdmissionResponse<SlackCanonicalAdmissionResult>;
+
 /** The combined claims + thread-registry surface the Slack channel consumes. */
 export interface SlackStateStore extends SlackClaimStore, SlackThreadRegistry {
   admitCanonical(input: SlackCanonicalAdmissionInput): Promise<SlackCanonicalAdmissionResult>;
+  /**
+   * Admits work into a web conversation (WebChatStoreLogic.admitTurn): the
+   * canonical admission, in a transaction that first checks the
+   * conversation's generation is live. Only web conversations use it, so a
+   * store from before it admits nothing into one.
+   */
+  admitWebTurn?(request: SlackWebTurnAdmissionRequest): Promise<SlackWebTurnAdmissionResponse>;
+  /** New chat (WebChatStoreLogic.retirement). */
+  retireWebChat?(request: WebRetirementRequest): Promise<WebRetirementResponse>;
   /**
    * Cloudflare, the direct path: a verified delivery was received at the
    * Worker, which goes on to admit it over this store. The state store wakes
@@ -611,7 +628,23 @@ export class SlackStateLogic {
     presentations?: SlackRunPresentationStoreLogic,
     uiSurfaces?: UiSurfaceStoreLogic,
   ): SlackCanonicalAdmissionResult {
-    return this.db.transaction(() => {
+    refuseWebCoordinates(
+      'The Slack admission', input.turnJob?.turn?.channelId, input.turnJob?.assignment?.channelId,
+      input.presentation?.root?.channelId, input.threadKey, input.steering?.threadKey, input.midRun?.threadKey,
+      input.evtKey, input.msgKey,
+    );
+    return this.db.transaction(() => this.admitCanonicalInTransaction(input, work, turnJobs, presentations, uiSurfaces));
+  }
+
+  /** The same admission inside the caller's open transaction, which a web conversation's admission holds. */
+  admitCanonicalInTransaction(
+    input: SlackCanonicalAdmissionInput,
+    work: WorkStoreLogic,
+    turnJobs?: TurnJobStoreLogic,
+    presentations?: SlackRunPresentationStoreLogic,
+    uiSurfaces?: UiSurfaceStoreLogic,
+  ): SlackCanonicalAdmissionResult {
+    {
       if (!this.claim(input.evtKey)) return { claimed: false };
       if (!this.claim(input.msgKey)) {
         this.release(input.evtKey);
@@ -694,7 +727,7 @@ export class SlackStateLogic {
         });
       }
       return { claimed: true, admission, ...(receiptWritten ? { midRunReceipt: true as const } : {}) };
-    });
+    }
   }
 
   /**
@@ -711,6 +744,7 @@ export class SlackStateLogic {
     turnJobs: TurnJobStoreLogic,
     presentations: SlackRunPresentationStoreLogic,
   ): SlackEditAdmission {
+    refuseWebConversation(edit.channelId, 'A Slack edit');
     return this.db.transaction((): SlackEditAdmission => {
       const id = editTurnJobId(edit.channelId, edit.messageTs, edit.editedTs);
       const refused = (reason: SlackEditRefusal): SlackEditAdmission => {
@@ -922,7 +956,7 @@ export class SqliteSlackStateStore {
   private readonly gatewayInbox: SqliteGatewayInboxStore;
   private readonly turnJobRows: TurnJobStoreLogic;
 
-  constructor(path: string, now: () => number = Date.now) {
+  constructor(path: string, now: () => number = Date.now, options: { webConversationLevel?: number } = {}) {
     this.db = openStateDb(path);
     const slack = new SlackStateLogic(this.db, now);
     const turnJobs = new TurnJobStoreLogic(this.db, now);
@@ -931,8 +965,12 @@ export class SqliteSlackStateStore {
     const uiSurfaces = new UiSurfaceStoreLogic(this.db, now);
     const work = new WorkStoreLogic(this.db, { now });
     this.gatewayInbox = new SqliteGatewayInboxStore(this.db);
+    // Web conversations over this connection, so their admission is one transaction with the turn's.
+    let webChat: Promise<WebChatStoreLogic> | undefined;
     const facade: SlackStateStore = localSlackStateStore({
       slack, work, turnJobs, presentations, uiSurfaces,
+      webChat: () => webChat ??= import('../web-chat/store.ts')
+        .then(({ WebChatStoreLogic }) => new WebChatStoreLogic(this.db, now, options.webConversationLevel)),
     });
     Object.assign(this, facade);
   }

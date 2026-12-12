@@ -116,7 +116,7 @@ import { turnReads } from './turn-reads.ts';
 import { isSandboxDisconnect } from '../sandbox/reconnect.ts';
 import { type AgentAppBot, agentAppBots } from '../slack/agent-app-bots.ts';
 import { withStoreFallback } from './store-fallback.ts';
-import type { WebChatRequest, WebChatResponse, WebChatStore } from '../web-chat/types.ts';
+import type { WebChatRequest, WebChatResponse, WebRetirementRequest, WebRetirementResponse, WebChatStore } from '../web-chat/types.ts';
 import { BoardError, BoardStoreUpdatingError, type BoardErrorCode } from '../board/errors.ts';
 import type {
   AnswerBoardTaskInput,
@@ -206,6 +206,8 @@ import type {
 } from '../identity/types.ts';
 import type {
   SlackCanonicalAdmissionInput,
+  SlackWebTurnAdmissionRequest,
+  SlackWebTurnAdmissionResponse,
   SlackDeliveryNote,
   SlackDirectDelivery,
   SlackDirectDeliveryAdmission,
@@ -1338,6 +1340,17 @@ export class CfManagementStore implements ManagementStore {
     return response.proposal;
   }
 
+  async claimWebChangeSetProposal(
+    input: Parameters<NonNullable<ManagementStore['claimWebChangeSetProposal']>>[0],
+  ) {
+    const response = await this.execute({ kind: 'claim_web_change_set_proposal', input });
+    // A store from before the request answers nothing for it: the proposal stays unclaimed.
+    if (response?.kind !== 'change_set_proposal' || !response.proposal) {
+      throw unexpectedManagementResponse();
+    }
+    return response.proposal;
+  }
+
   async reclaimChangeSetProposal(
     input: Parameters<ManagementStore['reclaimChangeSetProposal']>[0],
   ) {
@@ -2200,6 +2213,23 @@ export class CfSlackStateStore implements SlackStateStore {
 
   async admitCanonical(input: SlackCanonicalAdmissionInput) {
     return rpcVia(this.stub,'admitSlackTurn', (stub) => stub.admitSlackTurn(input));
+  }
+
+  /** A store that lacks the method, or cannot be reached, admits nothing into a web conversation. */
+  async admitWebTurn(request: SlackWebTurnAdmissionRequest): Promise<SlackWebTurnAdmissionResponse> {
+    return rpcVia(this.stub, 'webChatAdmit', (stub) => withStoreFallback<StateRpcResult<SlackWebTurnAdmissionResponse>>(
+      'webChatAdmit',
+      () => stub.webChatAdmit(request),
+      async () => ({ ok: true, value: { ok: false, error: 'unsupported' } }),
+    ));
+  }
+
+  async retireWebChat(request: WebRetirementRequest): Promise<WebRetirementResponse> {
+    return rpcVia(this.stub, 'webChatRetire', (stub) => withStoreFallback<StateRpcResult<WebRetirementResponse>>(
+      'webChatRetire',
+      () => stub.webChatRetire(request),
+      async () => ({ ok: true, value: { op: 'unsupported' } }),
+    ));
   }
 
   async noteDelivery(note: SlackDeliveryNote) {

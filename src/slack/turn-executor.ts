@@ -77,8 +77,11 @@ import {
   type PendingTurnJob,
   type TurnJobStoreLogic,
 } from './turn-jobs.ts';
+import { isWebConversationId } from './web-conversation-id.ts';
 import {
+  isWebTurnRefusal,
   logWebTurnNotRunnable,
+  logWebTurnRefused,
   webTurnSupport,
   webWaitOpen,
   WEB_CONVERSATION_SUPPORT_RETRY_MS,
@@ -276,8 +279,9 @@ export async function executeTurnJob(
     job.turn.interactionIntent = job.progress.interactionIntent;
   }
   // The judgment's Clef calls go now, beside the installation's resolution
-  // and the fold claim, instead of after them.
-  const earlyJudgment = stoppedBeforeDispatch
+  // and the fold claim, instead of after them. A web turn's text is
+  // classified only once its authorization below has passed, by its judgment.
+  const earlyJudgment = stoppedBeforeDispatch || isWebConversationId(job.turn.channelId)
     ? undefined
     : ports.startJudgment?.(job.turn, job.assignment, ports.env);
   let installationContext: SlackInstallationExecutionContext;
@@ -293,7 +297,8 @@ export async function executeTurnJob(
       error,
       effectiveTurnSlackInstallationId(job.turn),
     );
-    recordSlackInstallationUnavailable(unavailable);
+    // A refused web turn is its person's or its conversation's change, not an installation to repair.
+    if (!isWebTurnRefusal(unavailable)) recordSlackInstallationUnavailable(unavailable);
     if (unavailable.retryable) {
       // Bounded like every other hint: an hour-long Retry-After must not park
       // the whole drain's re-arm.
@@ -303,7 +308,13 @@ export async function executeTurnJob(
       );
       return false;
     }
-    await ports.turnJobs.markRecoveryRequired(job.id, 'slack_installation_unavailable');
+    const refusedWebTurn = isWebTurnRefusal(unavailable);
+    if (refusedWebTurn) {
+      await ports.turnJobs.markError(job.id);
+      logWebTurnRefused();
+    } else {
+      await ports.turnJobs.markRecoveryRequired(job.id, 'slack_installation_unavailable');
+    }
     if (job.turn.interactionIntent?.disposition === 'work') {
       await ports.slack.setActiveWork(
         slackAgentThreadKey(job.turn, job.assignment),
@@ -311,7 +322,7 @@ export async function executeTurnJob(
         false,
       );
     }
-    return false;
+    return refusedWebTurn;
   }
   const client = installationContext.client;
   const attempt = job.attempts + 1;
