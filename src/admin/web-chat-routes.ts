@@ -13,7 +13,7 @@ import { withoutWebConversationIds } from '../slack/web-conversation-id.ts';
 import {
   type DisplayNameLookup, type StoredSlackMessage, INLINE_IMAGE_TYPES, displayMessage, displayModal, mentionedIds,
 } from '../web-chat/display-model.ts';
-import { webChatFileBytes } from '../web-chat/file-chunks.ts';
+import { WEB_CHAT_FILE_CHUNK_BYTES, WEB_CHAT_FILE_MAX_BYTES, webChatFileBytes } from '../web-chat/file-chunks.ts';
 import { webChatDigest, webChatHandle } from '../web-chat/handles.ts';
 import { startNewWebChat, stopWebChatTurn } from '../web-chat/retirement.ts';
 import { sendWebChatMessage } from '../web-chat/send.ts';
@@ -260,16 +260,36 @@ async function download(c: Context, host: WebChatRouteHost, viewer: Viewer): Pro
   });
 }
 
+async function upload(host: WebChatRouteHost, viewer: Viewer, body: Record<string, unknown>): Promise<object | Refusal> {
+  const { conversation, name, chunks } = body;
+  if (typeof conversation !== 'string' || typeof name !== 'string' || !name.isWellFormed() ||
+      /[/\\]/.test(name) || !Array.isArray(chunks) || chunks.length > WEB_CHAT_FILE_MAX_BYTES / WEB_CHAT_FILE_CHUNK_BYTES ||
+      !chunks.every((chunk) => typeof chunk === 'string' && chunk.length <= 4 * Math.ceil(WEB_CHAT_FILE_CHUNK_BYTES / 3))) return INVALID_REQUEST;
+  const chat = await chatOf(host, viewer, conversation);
+  if (refused(chat)) return chat;
+  const { workspaceId, channelId, slackUserId } = chat.conversation;
+  const staged = await host.webChat.execute({ op: 'upload', workspaceId, channelId, viewerSlackUserId: slackUserId, name, chunks });
+  if (!staged.ok) {
+    if (staged.error === 'channel_not_found') return replaced(host, viewer);
+    return { status: 400, error: staged.error };
+  }
+  if (!staged.file) return TRY_AGAIN;
+  return { upload: await chat.sealer.seal('upload', staged.file.id) };
+}
+
 async function send(c: Context, host: WebChatRouteHost, viewer: Viewer, body: Record<string, unknown>): Promise<object | Refusal> {
   if (typeof body.conversation !== 'string') return INVALID_REQUEST;
   const clientMessageId = c.req.header('idempotency-key')?.trim();
   const { text } = body;
-  if (!clientMessageId || typeof text !== 'string' || text.trim() === '' || text.length > MAX_TEXT_CHARS) {
+  if (!clientMessageId || typeof text !== 'string' || (text.trim() === '' && body.upload === undefined) || text.length > MAX_TEXT_CHARS) {
     return { status: 400, error: 'invalid_message' };
   }
   const chat = await chatOf(host, viewer, body.conversation);
   if (refused(chat)) return chat;
+  const fileId = await chat.sealer.open('upload', body.upload);
+  if (body.upload !== undefined && typeof fileId !== 'string') return INVALID_REQUEST;
   const sent = await sendWebChatMessage({
+    ...(typeof fileId === 'string' ? { fileId } : {}),
     ...chat.person,
     channelId: chat.conversation.channelId,
     clientMessageId,
@@ -425,7 +445,8 @@ export async function handleWebChatRoute(c: Context, host: WebChatRouteHost, rou
       answer = refused(read) ? read : read.body;
     } else {
       const body = record(await readJson(c));
-      answer = route === 'messages' ? await send(c, host, viewer, body ?? {})
+      answer = route === 'upload' ? await upload(host, viewer, body ?? {})
+        : route === 'messages' ? await send(c, host, viewer, body ?? {})
         : body ? await once(c, host, viewer, route, body)
         : INVALID_REQUEST;
     }

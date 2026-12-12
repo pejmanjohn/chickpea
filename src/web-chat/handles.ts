@@ -41,7 +41,7 @@ export async function webChatHandle(secret: string, channelId: string): Promise<
 }
 
 /** What a sealed name is for. One kind never opens as another. */
-export type WebChatNameKind = 'message' | 'cursor' | 'control' | 'file';
+export type WebChatNameKind = 'message' | 'cursor' | 'control' | 'file' | 'upload';
 
 export interface WebChatSealer {
   /** The same value seals to the same name, so a message keeps its key from one read to the next. */

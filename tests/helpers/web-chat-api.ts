@@ -165,6 +165,7 @@ export class FakeChatApi {
   /** A repeated key gets its first answer. A send keeps its own rule, which also compares the text. */
   private once(request: ChatRequest): FakeResponse {
     const key = request.key ?? '';
+    if (request.route === '/upload') return json({ upload: 'sealed-upload' });
     if (request.route === '/messages') return this.current(request.body.conversation) ?? this.mutate(request);
     const answer = this.answers.get(key) ?? this.current(request.body.conversation) ?? this.mutate(request);
     this.answers.set(key, answer);

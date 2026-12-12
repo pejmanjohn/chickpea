@@ -20,7 +20,7 @@ import { type WebChatSealer, webChatHandle, webChatSealer } from '../web-chat/ha
 import type { WebChatSendInput } from '../web-chat/send.ts';
 import type { WebChatConversation, WebChatPanelRequest, WebChatPanelResponse, WebChatPerson, WebChatStore } from '../web-chat/types.ts';
 
-export type WebChatRoute = 'availability' | 'read' | 'file' | 'messages' | 'press' | 'stop' | 'new';
+export type WebChatRoute = 'availability' | 'read' | 'file' | 'upload' | 'messages' | 'press' | 'stop' | 'new';
 
 /** What a press came to in the Slack click handler; `opened` for one that opened a modal, `unsupported` for a control web chat does not answer. */
 export type WebChatPress = (action: SlackUiAction) => Promise<SlackUiClickOutcome | 'opened' | 'unsupported'>;

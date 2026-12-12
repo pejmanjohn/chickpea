@@ -5,7 +5,7 @@ import {
   getConfigStore, getSettingsStore, getSlackCredentialResolutionDependencies, getWebChatStore, type PlatformEnv,
 } from '../../config/state-backend.ts';
 import { bindWebConversation } from '../web-conversation-binding.ts';
-import { AttachmentReadError, createSlackAttachmentClient, readDirectSlackAttachment } from '../attachment-client.ts';
+import { createSlackAttachmentClient, readDirectSlackAttachment } from '../attachment-client.ts';
 import { createSlackFileTransport, type SlackFileTransport } from '../file-transport.ts';
 import type { GatewayAttachmentClient } from '../gateway/client.ts';
 import { resolveSlackInstallationExecutionContext } from '../installation-execution.ts';
@@ -39,8 +39,7 @@ async function runOwnBot(
  * is in, is visible to that bot alone, so a run whose admission chose it reads
  * with its token, and fails as its run does when that app can no longer
  * answer. Every other run reads through the installation, as before. A web
- * conversation holds no Slack file, so its run is answered `file_not_found`
- * before any bot is chosen.
+ * conversation reads its own shared files locally before any bot is chosen.
  */
 export function runAttachmentClient(
   env: PlatformEnv | undefined,
@@ -52,7 +51,11 @@ export function runAttachmentClient(
   const { installation = createSlackAttachmentClient(env), speakerOf } = options;
   return {
     async readAttachment(fileId, maxBytes, signal, accept) {
-      if (isWebConversationId(channelId)) throw new AttachmentReadError('file_not_found');
+      if (isWebConversationId(channelId)) {
+        const { webAttachmentClient } = await import('../../web-chat/attachment.ts');
+        return webAttachmentClient(getWebChatStore(env), workspaceId, channelId, agentId)
+          .readAttachment(fileId, maxBytes, signal, accept);
+      }
       const bot = await runOwnBot(env, { workspaceId, agentId }, run, speakerOf);
       if (!bot) return installation.readAttachment(fileId, maxBytes, signal, accept);
       return readDirectSlackAttachment({

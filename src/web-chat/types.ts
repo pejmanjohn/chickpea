@@ -118,6 +118,7 @@ export type WebChatRequest =
    * every conversation's files together would hold more than
    * WEB_CHAT_STORE_FILES_MAX_BYTES (src/web-chat/file-chunks.ts).
    */
+  | (Target & { op: 'upload'; viewerSlackUserId: string; name: string; chunks: string[] })
   | (Target & { op: 'stage_file'; name: string; chunks: string[] })
   | (BotWrite & { op: 'update'; ts: string; text?: string; blocks?: unknown[] })
   | (BotWrite & { op: 'delete'; ts: string })
@@ -298,6 +299,7 @@ export interface WebChatAuthority {
 
 /** A person's message, stored in the transaction that admits its turn. */
 export interface WebChatSend {
+  fileId?: string;
   clientMessageId: string;
   text: string;
 }
@@ -381,6 +383,7 @@ export type WebTurnAdmissionRequest<Admission> =
    */
   | {
       kind: 'prepare';
+      fileId?: string;
       workspaceId: string;
       channelId: string;
       person: { agentId: string; membershipId: string; slackUserId: string };

@@ -73,7 +73,7 @@ working records are not erased per conversation, so the erase went.
 | The thread lives in Slack. Chickpea's thread record keeps at most 200 messages and goes after 30 idle days (`src/config/store.ts:198`). | Chickpea keeps the conversation the panel shows until New chat, member removal, or Agent deletion. The Agent's working records are kept as a DM's are. | The maintainer's call. A demo is prepared ahead and must survive a reload. No Slack copy exists to fall back on. |
 | A schedule that delivers "here" posts in the DM thread. | It posts in a new thread in the person's Slack DM with the Agent. The thread is made when the schedule is created. | A schedule runs when no browser is open. This reuses the path that schedules made through MCP already take (`src/management/service.ts:6900`, `:6940`, `:6959`). |
 | Mentioning another Agent hands the thread over, and an Agent can ask a teammate in the open. | Neither happens. The Agent names who to ask. | A web conversation has one Agent and no audience. |
-| The Agent attaches files to its reply, and Slack keeps them. | Files appear under the reply in the panel and download from Admin. Chickpea keeps them with the conversation: at most 8 MB a file and 64 MB a conversation. | File bytes never go to Slack for a web conversation. |
+| People and Agents attach files, and Slack keeps them. | Files appear under the message in the panel and download from Admin. Chickpea keeps them with the conversation: at most 8 MB a file and 64 MB a conversation. | File bytes never go to Slack for a web conversation. |
 | Slack's Stop button in the Agent view. | A Stop button under the composer while a turn runs. | Same control, drawn in the browser. |
 | A modal can push a second view over the first, and closing it shows the first again. | The conversation holds one modal. A pushed view takes the place of the one under it. | The panel draws one dialog, and no modal Chickpea opens pushes a view. |
 | A submitted form or key form closes at once, and the card shows the check while it runs. | The form stays open, with its button busy, until the answer is admitted or the key is saved and checked. Then it closes. | A modal submit answers inline, so field errors and the result come from one request. |
@@ -1242,7 +1242,7 @@ Tests:
   - The transcript is drawn like Slack. A reply's files sit under it as
     Slack's file chips: the name, the size, and a download, with a preview
     for an image.
-  - The composer has Stop while a turn runs.
+  - The composer lets a person attach a file and shows Stop while a turn runs.
   - One line reads: "Only you can see this chat in Admin. It isn't posted
     to Slack."
 - **After a turn that changed the Agent.** The page rereads the Agent, and

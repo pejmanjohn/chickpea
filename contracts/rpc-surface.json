@@ -23785,6 +23785,7 @@
             "authority?": "#WebChatAuthority",
             "channelId": "string",
             "clientMessageId": "string",
+            "fileId?": "string",
             "kind": "\"prepare\"",
             "person": {
               "object": {
@@ -27513,6 +27514,18 @@
         {
           "object": {
             "channelId": "string",
+            "chunks": {
+              "array": "string"
+            },
+            "name": "string",
+            "op": "\"upload\"",
+            "viewerSlackUserId": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
             "claim": "string",
             "op": "\"release_modal\"",
             "viewId": "string",
@@ -27633,6 +27646,7 @@
     "WebChatSend": {
       "object": {
         "clientMessageId": "string",
+        "fileId?": "string",
         "text": "string"
       }
     },

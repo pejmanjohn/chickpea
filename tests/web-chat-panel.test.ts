@@ -950,3 +950,25 @@ test('an image preview loads once it is in view, two at a time, and a redraw kee
   seen([{ target: images()[3]!, isIntersecting: true }]);
   assert.deepEqual(loaded(), ['a1', 'b2', 'c3', 'd4']);
 });
+
+test('a selected file can be removed or sent on its own, and only the upload token enters the message', async () => {
+  const chat = harness();
+  await chat.open();
+  const file = chat.part('file');
+  Object.assign(file, { files: [new File(['one'], 'amount.txt')] });
+  file.dispatch('change');
+  assert.match(chat.part('selected').textContent, /amount.txt/);
+  chat.part('selected').dispatch('click');
+  assert.equal(chat.part('selected').hidden, true);
+  assert.equal(chat.server.calls('POST', '/upload').length, 0);
+  file.dispatch('change');
+  await chat.type('');
+  await settle();
+  assert.deepEqual(chat.server.calls('POST', '/upload')[0]?.body, {
+    conversation: chat.server.handle, name: 'amount.txt', chunks: ['b25l'],
+  });
+  assert.deepEqual(chat.server.calls('POST', '/messages')[0]?.body, {
+    conversation: chat.server.handle, text: '', upload: 'sealed-upload',
+  });
+  assert.equal(chat.part('selected').hidden, true);
+});

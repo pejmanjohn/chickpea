@@ -138,3 +138,16 @@ html[data-web-chat="expanded"] .wc-composer { margin: 0 auto; max-width: 776px; 
 .wc-form { margin-top: 10px; }
 .wc-form .sk-msg { padding: 0; }
 .wc-form :is(.sk-avatar, .sk-head) { display: none; }
+.wc-selected {
+  background: var(--well);
+  border: 0;
+  border-radius: 8px;
+  color: var(--text);
+  cursor: pointer;
+  margin-bottom: 6px;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 6px 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
