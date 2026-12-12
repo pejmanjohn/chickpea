@@ -401,6 +401,10 @@ conversation client serves it.
      nothing, and answers only the conversation's own person: the request
      names the signed-in membership, the Agent and the linked Slack user,
      and any other caller gets one refusal whatever the id or its text.
+     It answers the `ts` and the thread's root, nothing else: the
+     conversation, and whether the id was sent before with other text, are
+     answered only to a request that carries the authority step 2 read,
+     while the store still reads the same.
      The turn is built on that `ts`, because its job id, thread key and Run
      carry it.
   2. The chat rule (rule 2) is decided before anything reads the message's
@@ -418,7 +422,10 @@ conversation client serves it.
         conversation, and refuses the send to be built again when it does
         not;
      4. admits the turn;
-     5. stores the person's message under that `ts`.
+     5. stores the person's message under that `ts`;
+     6. records the send on the message: that it was admitted, the turn
+        queued for it, and what its words answered (see "A send is admitted
+        once").
 
   If the authority changed, the rule is decided again and the admission is
   tried again, at most three times. An edit of the Agent during a send
@@ -428,11 +435,31 @@ conversation client serves it.
   message's text binds the id: a retry with the same id and different text
   is refused. A retry with the same id and text takes the whole path again,
   so the chat rule is decided before anything of the conversation is
-  answered. It finds the first send's claims held and is reported as a
+  answered. It finds the send recorded as admitted and is reported as a
   duplicate, read back under the authority the rule just passed on. A send
   that stored its message and queued no turn is finished by its retry. A job
   committed before its hand-off failed is picked up by the existing
-  reconcile, as for a Slack event.
+  reconcile, as for a Slack event. A send this request admitted answers the
+  conversation as its admitting transaction read it when the read-back
+  fails, never one read before the rule.
+
+  **A send is admitted once.** The stored message records its send, in
+  three states:
+  - *stored*: the conversation holds the words and no turn. Only a send
+    whose words a model must read before its turn is built is ever left
+    here, and a send whose admission failed after that. Its retry admits it.
+  - *held for judging*: one request reads the words against a waiting
+    change set. It holds the message for 30 seconds, longer than the
+    reading takes. A retry in that time is answered `unavailable` and may
+    ask again: it cannot admit the send without that reading, and cannot
+    read it a second time. A holder that never returns loses the message
+    to the next retry.
+  - *admitted*: written by the transaction of step 3, with the turn's id
+    and what the words answered. It is final. A repeat of an admitted send
+    is handed to no admission, whatever became of its Slack claims, which
+    expire after two hours. So a "stop" sent again later spends no browser
+    step asked for since and stops no later run, and an "approve" sent
+    again approves nothing.
 
   A typed stop that the running turn takes is stored and reported as
   accepted. If that turn had already ended, the same message is admitted
@@ -445,14 +472,22 @@ conversation client serves it.
   A typed "approve" or "stop" that answers a browser step is read before the
   admission, and the admission's transaction answers the step with the
   message: only the step that was read, while the thread still points at it
-  and it is still pending. A step that replaced it is left as it is.
+  and it is still pending. A step that replaced it is left as it is. The
+  store answers a step only when its scope is the admitted turn's own: the
+  turn's workspace, conversation and thread, the conversation's Agent, and
+  its person.
 
   A typed answer to a waiting change set in other words than the exact
   approval is judged by a model. For a web send the store first stores the
-  message, under the checks of step 3 and with no turn, and only a message
-  this stored is judged. A decline then retires the change set only while
-  it still waits. The admission follows and queues the turn for the stored
-  message. A send refused there, or a repeat of one, reaches no judge.
+  message, under the checks of step 3 and with no turn, and holds it for
+  the request that reads it. The judge's answer writes nothing. A decline is
+  written by the transaction of step 3, after it checked the generation
+  live and the authority unchanged: it retires the change set only while it
+  still waits, and only one made in this conversation by its person. A
+  decline whose send is refused, because New chat committed or the person
+  lost access while the judge read, retires nothing. The admission queues
+  the turn for the stored message. A send refused at the store, or a repeat
+  of an admitted one, reaches no judge.
 
   A press, a modal submit, a setup wake, a follow-up turn and a task
   resumed after a connection's authorization decide the same rule first and
@@ -460,16 +495,31 @@ conversation client serves it.
   same way. A resumed task is one turn in the conversation's thread, as the
   conversation's person, for the Agent the task ran as. It is admitted,
   refused for good (the continuation is cancelled), or left for the next
-  pass when Slack or a store cannot answer.
+  pass when Slack or a store cannot answer. A store that fails on any read
+  of the generation, the admission's own included, is "cannot answer",
+  never a generation that was replaced. A continuation records that the
+  running task itself asked for the authorization. One built from
+  coordinates a browser supplied names no task Chickpea saw, and is refused
+  for good, as is one for a thread that is not the conversation's.
 
   **Web work enters only through web admission.** Every shared Slack entry
-  point that can admit, resume, claim or steer work refuses a web channel
-  id: the top-level DM steering branch, the Slack admission, the turn queue,
-  a steered enqueue, an edit, the Slack resume after authorization, and the
-  generic proposal claim. `tests/web-conversation-entry-points.test.ts`
-  lists them and fails when one admits a web id.
-- **Stop.** The same stop path as Slack's Stop button.
-- **New chat.** The server stops a running turn through the Stop path,
+  point that can admit, resume, claim or steer work refuses a web
+  conversation: the top-level DM steering branch and its thread listing,
+  the Slack admission, the turn queue, steering, an edit, the Slack resume
+  after authorization, and the generic proposal claim. Each refuses on any
+  coordinate it is handed, not the first: a channel id, or a thread key or
+  claim key built from one. A repeat of a row web admission queued is
+  answered as a repeat before the queue is swept, so it never queues a row
+  in place of one that ended. `tests/web-conversation-entry-points.test.ts`
+  reads the state store, the claim store and the turn queue, and fails for
+  a method that takes a channel, a key, a job, an edit or a delivery unless
+  it is tested to refuse a web conversation or listed with the reason it
+  may take one.
+- **Stop.** The same stop record and delivery as Slack's Stop button,
+  decided by the web conversation store's own stop: one transaction checks
+  the generation live, the stop its person's, and the thread that
+  generation's own. Generic steering takes no web thread.
+- **New chat.** The server stops a running turn through that stop,
   then, in one transaction:
   1. retires the generation;
   2. tombstones its channel id;
@@ -516,9 +566,11 @@ DM.
   one records a repair attempt, so it is asked again only after the repair's
   backoff.
 - **As the dispatch is sent.** The preflight keeps the authority its rule
-  read. Immediately before the turn's first dispatch is sent to Flue, a
-  retry with a saved envelope included, the store is asked again that the
-  generation is live and reads that same authority. When it does not, nothing
+  read. Every submission of the turn to Flue goes through one function,
+  which asks the store, immediately before it sends, that the generation is
+  live and reads that same authority: the first dispatch, a retry with a
+  saved envelope, and the keyed send that follows when Flue reports the
+  instance exists and the envelope is reconciled. When it does not, nothing
   is sent: the turn waits with no attempt spent, and its next attempt decides
   the rule again. The state store wakes no Agent object and shows no status
   for a web turn at hand-off, so neither precedes the rule. One await is
@@ -638,9 +690,12 @@ client for the turn's repair, cleanup, or failed receipt. It applies no
 proposal whose origin is a web conversation, and refuses before it claims
 the proposal. A runner below the level refuses a web turn's hand-off before
 it imports the turn's presentation or arms any work. A stop owed to a web
-turn the build never dispatched goes to no runner and no Flue object; the
-notice stays owed until the turn ends. A web run that was dispatched is
-still stopped, because a stop only ever ends work.
+turn the build never submitted goes to no runner and no Flue object; the
+notice stays owed until the turn ends. A prepared envelope with no receipt
+is such a turn: the envelope is saved before the dispatch, and this build
+sends none. A web run that Flue accepted (a receipt or a settlement), or
+one whose submission is in doubt (an envelope on a turn that needs
+recovery), is still stopped, because a stop only ever ends work.
 
 A refused turn waits and retries like any turn whose object is unavailable,
 for 15 minutes from its admission. The wait spends no attempt. That includes
