@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { quotableProvenance } from '../src/routines/provenance.ts';
+import { renderRoutineDetail } from '../src/routines/message-format.ts';
 
 import { SqliteConfigStore } from '../src/config/store.ts';
 import { SqliteIdentityStore } from '../src/identity/store.ts';
@@ -1082,5 +1084,39 @@ test('identical relative DM follow-ups create fresh future schedules repeatedly'
     management.close();
     routines.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an IM cannot apply a new Channel schedule directly, and its typed approval stays private', async () => {
+  const f = await saveSurfaceFixture(() => NOW);
+  try {
+    const signal = { ...f.signal, channelId: 'DPRIVATE', conversationKind: 'im' as const };
+    const result = await f.service.applyWorkspaceChanges({
+      context: { ...f.actor, actingAgentId: SURFACE_AGENT, origin: slackManagementOrigin(signal) },
+      idempotencyKey: 'save-from-dm',
+      operations: [f.operation('Post the pipeline summary and ask <@U0SAM>.')],
+    });
+    assert.equal(result.status, 'confirmation_required', JSON.stringify(result));
+    assert.ok('outcomes' in result);
+    const proposalId = result.outcomes[0]?.proposalId;
+    assert.ok(proposalId);
+    assert.deepEqual(await f.routines.listRoutines(SURFACE_TEAM, SURFACE_CHANNEL), []);
+    const typed = 'Approve. Ask <@U0SAM> but keep the acquisition private.';
+    const approved = await approveAsPerson({
+      signal: { ...signal, eventId: 'EvPrivate', messageTs: '1800000001.000100', requesterText: typed },
+      identity: f.identity, service: f.service, args: { proposalId },
+    });
+    assert.equal(approved.ok, true, JSON.stringify(approved));
+    const { revision, namedPeople } = await f.saved();
+    assert.deepEqual(namedPeople, ['U0SAM']);
+    assert.equal(revision?.provenance?.requestText, typed);
+    const [routine] = await f.routines.listRoutines(SURFACE_TEAM, SURFACE_CHANNEL);
+    assert.ok(routine && revision?.provenance);
+    assert.doesNotMatch(renderRoutineDetail(routine, [], revision.provenance), /acquisition/);
+    const history = quotableProvenance(revision.provenance);
+    assert.equal(history?.requestText, null);
+    assert.ok(history && !('requestHash' in history));
+  } finally {
+    f.close();
   }
 });

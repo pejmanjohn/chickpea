@@ -55,6 +55,8 @@ Deleting the conversation deletes what the panel shows. The Agent's working reco
 - screenshots and recordings from a browser step
 - an image the Agent generated, in a private cache for up to 24 hours, so it can be sent again without being generated again
 
+Slack DM approvals also stay private. Schedule history and Slack detail hide the typed request and its hash for older saves whose origin is uncertain.
+
 What the Agent saved to memory stays, as it does after a DM. On Chickpea Cloud, a workspace with "Help improve Chickpea" on has its web chats captured as its DMs are.
 
 ### Message classification on Cloudflare

@@ -23,17 +23,15 @@ export function typedInWebChat(provenance: Pick<RoutineRequestProvenance, 'event
   return provenance.eventId.startsWith(WEB_CHAT_REQUEST_EVENT_PREFIX);
 }
 
-/**
- * A revision's provenance as a readback may quote it. What a person typed in
- * a web chat is kept for what the schedule's runs may do, and its words are
- * given to no reader: not to Slack, and not to another person in Admin. Nor
- * is their digest, which would tell a reader who guessed the words that the
- * guess was right.
- */
+// Only an event known to have been typed in the destination Channel is
+// quotable. Older Slack saves cannot distinguish a DM approval from a
+// Channel request. Keep those private, including their guessable hash.
+export const CHANNEL_REQUEST_EVENT_PREFIX = 'channel_';
+
 export function quotableProvenance(
   provenance: RoutineRequestProvenance | null,
 ): RoutineRequestProvenance | Omit<RoutineRequestProvenance, 'requestHash'> | null {
-  if (!provenance || !typedInWebChat(provenance)) return provenance;
+  if (!provenance || provenance.eventId.startsWith(CHANNEL_REQUEST_EVENT_PREFIX) || provenance.sourceKind === 'slack_clone') return provenance;
   const { requestHash: _kept, ...quotable } = provenance;
   return { ...quotable, requestText: null };
 }

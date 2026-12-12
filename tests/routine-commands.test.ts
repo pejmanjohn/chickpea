@@ -656,7 +656,7 @@ test('a saved request reads a user-group mention as the group\'s name', async ()
       provenance: {
         sourceKind: 'slack_request',
         requestText: '<!subteam^S0SUPPORT>  every weekday post the digest and ask <!subteam^S0OPS|@ops> or <!subteam^S0GONE>',
-        eventId: 'Ev_source',
+        eventId: 'channel_0123456789abcdef0123456789abcdef',
         messageTs: '1785000000.000100',
         threadTs: '1785000000.000100',
         authoritySource: 'current_request',

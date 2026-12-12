@@ -1363,8 +1363,7 @@ change no behavior until the routes turn on.
      Undo.
    - Asked to change itself and to post to a Channel on a schedule, it
      proposes. Approving applies both. Asked only for a Channel schedule, it
-     answers as it does in a Slack DM: it tells the person to ask in that
-     Channel, and makes no schedule.
+     proposes that schedule alone, as it does in a Slack DM.
    - A reload keeps the thread, and New chat clears it.
    - A person who may edit the Agent but may not DM it sees no Chat
      button, and the routes refuse them.
@@ -1380,8 +1379,8 @@ The direct scheduling tool retains its current-conversation checks, including
 the owner check on a web edit. No destination override enters its ledger.
 A schedule for "here" keeps its existing behavior.
 
-Keep the typed request for run authority. Mark private Slack origins at save
-as web origins already are, using the trusted origin independently of the
+Keep the typed request for run authority. Mark requests safe to quote only when typed
+in the destination Channel, using the trusted origin independently of the
 destination. Both Slack detail and Admin revision history must withhold the
 words and their hash. Older records lack a reliable origin, so treat
 ambiguous requests as private. Test typed approval, button approval,

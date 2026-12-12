@@ -54,7 +54,7 @@ async function seededRoutine(
     reservations: [{ windowStart: NOW + 3_600_000, count: 1 }],
     provenance: {
       sourceKind: 'slack_request', requestText: `Every weekday, ${definition().taskText}`,
-      eventId: 'Ev_admin_seed', messageTs: '1785000000.000100', threadTs: '1785000000.000100',
+      eventId: 'channel_0123456789abcdef0123456789abcdef', messageTs: '1785000000.000100', threadTs: '1785000000.000100',
       authoritySource: 'current_request',
     },
     sourceVisibility,
