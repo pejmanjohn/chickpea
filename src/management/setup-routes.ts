@@ -164,6 +164,7 @@ import {
 import {
   apiAnswerReason,
   mcpFailureReason,
+  mcpListingUncheckedReason,
   retryWait,
   signInLastsText,
   type ConnectionReason,
@@ -1506,7 +1507,7 @@ export interface SetupDependencies {
   tokenFetch?: typeof fetch;
   /**
    * For a key typed somewhere that can stop taking it. `taken` is asked
-   * before each request that carries the key and before each write of it,
+   * before each request that carries the key and before its writes,
    * and answers false from its first refusal on; `lost` says whether it has
    * refused, without asking.
    */
@@ -2901,6 +2902,11 @@ export async function completeFormAction(
       throw check.kind === 'key_rejected' ? new SetupKeyRejectedError(host, check.reason, kept) : new SetupCheckFailedError(check.reason, kept);
     }
     if (check.kind !== 'ok') return holdSetupKey(setup, dependencies, entry, credential, check.reason, {}, host);
+    if (check.listing.tools.length === 0 && check.listing.withheld) {
+      const unchecked = mcpListingUncheckedReason(host);
+      if (account.lifecycle === 'ready') throw new SetupCheckFailedError(unchecked, kept);
+      return holdSetupKey(setup, dependencies, entry, credential, unchecked, {}, host);
+    }
     const { identityWithoutCredential } = await import('../connections/reflected-credential.ts');
     const identity = await identityWithoutCredential(await (options.identifyMcp ?? discoverMcpConnectionIdentity)({
       ...discoveryInput,

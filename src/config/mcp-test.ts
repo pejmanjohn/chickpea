@@ -86,6 +86,8 @@ export interface McpDiscoveryResult {
   more?: true;
   /** With `toolSearch`: the usable tools it matched in the pages read, at most MAX_MCP_TOOL_MATCHES. */
   matches?: McpToolMatch[];
+  /** The tools left out because they held the credential the listing was asked with (reflected-credential.ts). */
+  withheld?: number;
 }
 
 /** A tool a search matched, with the hints its server listed; nothing about it is stored. */
@@ -234,6 +236,7 @@ async function discoverProtocolTools(
     let usable = 0;
     let rawToolCount = 0;
     let omitted = 0;
+    let withheld = 0;
     let pageCount = 0;
     let cursor: string | undefined;
     // Past MAX_MCP_TOOLS a generic listing reads on only for a named tool it lacks, or a search.
@@ -258,7 +261,10 @@ async function discoverProtocolTools(
         if (!metaAds) omitted += page.tools.filter(({ name }) => name.length > NAME_MAX).length;
         for (const raw of page.tools) {
           const tool = toolWithoutCredential(raw, screen);
-          if (!tool) continue;
+          if (!tool) {
+            withheld += 1;
+            continue;
+          }
           // Meta's duplicate check reads every reviewed name; a generic server keeps only the tools it can store.
           if (metaAds) listed.push(tool);
           if (!usableListedTool(tool, metaAds)) continue;
@@ -295,6 +301,7 @@ async function discoverProtocolTools(
       ...(metaAds ? {} : { total: usable }),
       ...(cursor ? { more: true as const } : {}),
       ...(words ? { matches } : {}),
+      ...(withheld > 0 ? { withheld } : {}),
     };
   } catch (error) {
     noteMcpDiscoveryEvidence(error, { stage, ...(failedAnswer ? { answer: failedAnswer } : {}) });

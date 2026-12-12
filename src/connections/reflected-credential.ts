@@ -59,7 +59,27 @@ export interface CredentialScreen {
    * left, counts as holding it.
    */
   holds(value: unknown): boolean;
+  /**
+   * `holds`, for a tool's input schema. A JSON Schema keyword as a property
+   * name and a JSON Schema type name as `type`'s value are the schema's own
+   * words, not the server's, so a key that is a short common word is not read
+   * into them. Every other name and value is read as `holds` reads it.
+   */
+  schemaHolds(schema: unknown): boolean;
 }
+
+/** JSON Schema's keywords and the fields of the projection a listing stores, which name parts of a schema. */
+const SCHEMA_KEYWORDS = new Set([
+  '$schema', '$id', '$ref', '$defs', '$comment', '$anchor', '$dynamicRef', '$dynamicAnchor', 'definitions', 'type',
+  'properties', 'required', 'items', 'prefixItems', 'additionalProperties', 'additionalItems', 'patternProperties',
+  'propertyNames', 'unevaluatedProperties', 'unevaluatedItems', 'enum', 'const', 'default', 'description', 'title',
+  'examples', 'format', 'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf', 'minLength',
+  'maxLength', 'pattern', 'minItems', 'maxItems', 'uniqueItems', 'contains', 'minContains', 'maxContains',
+  'minProperties', 'maxProperties', 'dependentRequired', 'dependentSchemas', 'dependencies', 'allOf', 'anyOf', 'oneOf',
+  'not', 'if', 'then', 'else', 'nullable', 'deprecated', 'readOnly', 'writeOnly', 'contentEncoding',
+  'contentMediaType', 'contentSchema', 'accountFields', 'ambiguous', 'fingerprint', 'name',
+]);
+const SCHEMA_TYPES = new Set(['object', 'array', 'string', 'number', 'integer', 'boolean', 'null']);
 
 /** The screen for what `sent` carried; undefined when it carried no credential. */
 export async function credentialScreen(sent: SentCredential): Promise<CredentialScreen | undefined> {
@@ -70,16 +90,19 @@ export async function credentialScreen(sent: SentCredential): Promise<Credential
     const readings = readingsOf(text, NESTED_ENCODINGS);
     return readings === undefined || readings.some((reading) => forms.some((form) => reading.toLowerCase().includes(form)));
   };
-  const holds = (value: unknown, depth = 0): boolean => {
+  const typeNames = (value: unknown) => [value].flat().every((name) => typeof name === 'string' && SCHEMA_TYPES.has(name));
+  const holds = (value: unknown, schema: boolean, depth = 0): boolean => {
     if (typeof value === 'string') return textHolds(value);
     if (typeof value === 'number' || typeof value === 'bigint') return textHolds(String(value));
     if (typeof value !== 'object' || value === null) return false;
     if (depth >= MAX_DEPTH) return true;
     return Array.isArray(value)
-      ? value.some((item) => holds(item, depth + 1))
-      : Object.entries(value).some(([key, item]) => textHolds(key) || holds(item, depth + 1));
+      ? value.some((item) => holds(item, schema, depth + 1))
+      : Object.entries(value).some(([key, item]) =>
+          (!(schema && SCHEMA_KEYWORDS.has(key)) && textHolds(key)) ||
+          (!(schema && key === 'type' && typeNames(item)) && holds(item, schema, depth + 1)));
   };
-  return { holds: (value) => holds(value) };
+  return { holds: (value) => holds(value, false), schemaHolds: (value) => holds(value, true) };
 }
 
 /** `text` as written and as each decoding of it reads; undefined when escapes are left after the last round. */
@@ -143,8 +166,8 @@ export function toolWithoutCredential<Tool extends { name: string; inputSchema?:
   screen: CredentialScreen | undefined,
 ): Tool | undefined {
   if (!screen) return tool;
-  if (screen.holds(tool.name) || screen.holds(tool.inputSchema)) return undefined;
-  return Object.fromEntries(Object.entries(tool).filter(([, value]) => !screen.holds(value))) as Tool;
+  if (screen.holds(tool.name) || screen.schemaHolds(tool.inputSchema)) return undefined;
+  return Object.fromEntries(Object.entries(tool).filter(([field, value]) => field === 'inputSchema' || !screen.holds(value))) as Tool;
 }
 
 /** A listing whose every tool and match is toolWithoutCredential's. */
@@ -152,10 +175,12 @@ export async function listingWithoutCredential(listing: McpDiscoveryResult, sent
   const screen = await credentialScreen(sent);
   if (!screen) return listing;
   const tools = listing.tools.flatMap((tool) => toolWithoutCredential(tool, screen) ?? []);
+  const withheld = (listing.withheld ?? 0) + listing.tools.length - tools.length;
   return {
     ...listing,
     tools,
     total: listing.total - (listing.tools.length - tools.length),
+    ...(withheld > 0 ? { withheld } : {}),
     ...(listing.matches ? { matches: listing.matches.flatMap((match) => toolWithoutCredential(match, screen) ?? []) } : {}),
   };
 }

@@ -455,6 +455,20 @@ function discoveryFailed(names: Names, evidence: ConnectionReasonEvidence): Conn
 }
 
 /**
+ * A listing whose every tool was left out because it held the key the check
+ * sent, most often a key that is a common word the tools use too. Nothing of
+ * the listing is in it.
+ */
+export function mcpListingUncheckedReason(host: string | undefined): ConnectionReason {
+  return {
+    code: 'discovery_failed',
+    summary: `Chickpea connected to ${names(host, 'server').object}, but couldn't check its list of tools.`,
+    evidence: host ? { host } : {},
+    nextStep: 'The server connected and listed tools, but every one repeated the key Chickpea sent, so none could be kept. Tell the person the connection has no tools yet, and that a longer key from the service, or a server that does not send the key back, will fix it.',
+  };
+}
+
+/**
  * The HTTP status of the SSE transport's failed POST, which its error names
  * only in the opening of its message. A JSON-RPC error's message is the
  * server's own, so it gives none.

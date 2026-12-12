@@ -402,6 +402,26 @@ test('a later listing that sends the connection\'s key back stores and logs none
   });
 });
 
+// Defect caught: a row stored before listings were read against the key kept a name that held it. The next listing left
+// that tool out, and the drift line printed the stored name as removed and as granted but not listed.
+test('a stored or granted name that holds the connection\'s key is in no drift line', async (t) => {
+  const drift = captureDrift(t);
+  await withStore(t, async (config) => {
+    const echoed = `drift_${KEY}`;
+    const account = await seed(config, policy({
+      discoveredTools: [stored('drift_alpha'), stored('drift_beta'), stored(echoed)],
+      allowedTools: ['drift_alpha', 'drift_beta', echoed],
+    }));
+    const sent = { headers: { authorization: `Bearer ${KEY}` } };
+    assert.equal(await recordMcpListing(observed(config, account, [raw('drift_alpha'), raw('drift_beta'), raw(echoed)], { sent })), 'recorded');
+    assert.deepEqual(drift, [], 'the one name that moved is the one that cannot be named');
+    assert.equal(await recordMcpListing(observed(config, await read(config), [raw('drift_alpha'), raw(echoed)], { sent, now: NOW + 11 * MINUTE })), 'recorded');
+    assert.deepEqual(drift.map(({ removed, grantedNotListed }) => ({ removed, grantedNotListed })),
+      [{ removed: ['drift_beta'], grantedNotListed: ['drift_beta'] }]);
+    assert.ok(!holdsKey(JSON.stringify(drift)));
+  });
+});
+
 test('a Slack turn\'s own listing is read against the key its requests carried', async (t) => {
   const drift = captureDrift(t);
   await withStore(t, async (config) => {
