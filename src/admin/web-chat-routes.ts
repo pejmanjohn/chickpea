@@ -123,6 +123,9 @@ async function shown(
   const display = displayMessage(storedOf(chat, message), {
     names,
     selfOrigin: host.origin,
+    ...(chat.agentAvatarUrl && chat.agentAvatarServed
+      ? { agentAvatar: { published: chat.agentAvatarUrl, served: chat.agentAvatarServed } }
+      : {}),
     pickerOptions: (kind) => pickers[kind].map(({ label }) => label),
   });
   await finish(display, async (path, type) => {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { WEB_CHAT_AGENT_FAILURE_TEXT, WEB_CHAT_RECOVERY_FAILURE_TEXT } from '../src/slack/web-client-presenter.ts';
-import { ModelRunFailed, opened, said, texts, withLane } from './helpers/web-chat-lane.ts';
+import { AGENT, ModelRunFailed, opened, said, texts, withLane, type Json } from './helpers/web-chat-lane.ts';
 
 // Defect caught: Stop reaching no running turn, or a stopped turn leaving the thread's next turn stopped too.
 test('Stop ends the running turn as stopped, and the next message in the conversation runs', async () => {
@@ -49,5 +49,22 @@ test('a turn that fails in web chat says so without naming Slack, when its run f
     const givenUp = await said(lane, conversation, 'And tomorrow?');
     assert.deepEqual(texts(givenUp).slice(2), ['And tomorrow?', WEB_CHAT_RECOVERY_FAILURE_TEXT]);
     assert.doesNotMatch(JSON.stringify(givenUp), /Slack|read broke/);
+  });
+});
+
+// Defect caught: an Agent in a Channel drawn as a letter tile in its web chat, as its avatar's URL was the gateway's.
+test('an Agent whose avatar the gateway publishes is drawn with it, loaded from Admin\'s own origin', async () => {
+  await withLane(async (lane) => {
+    const agent = await lane.stores.config.getAgent(AGENT);
+    const published = 'https://cdn.gateway.example/avatars/binding_1/agent_sprout/rev_2.png';
+    await lane.stores.config.updateAgent(AGENT, {
+      slackPresence: { ...agent.slackPresence!, avatar: { kind: 'uploaded', revision: 2, url: published } },
+    }, agent.revision);
+    const conversation = await opened(lane);
+    lane.models.push(() => 'Two things are on today.');
+    const read = await said(lane, conversation, 'What is on today?');
+    const [, reply] = read.messages as Json[];
+    assert.equal(reply!.sender.avatar, 'https://chickpea.example/assets/agents/agent_sprout/avatar/2');
+    assert.doesNotMatch(JSON.stringify(read), /cdn\.gateway\.example/);
   });
 });

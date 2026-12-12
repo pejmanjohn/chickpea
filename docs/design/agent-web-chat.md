@@ -894,7 +894,9 @@ not, so it would cost fidelity, and it would add a browser dependency.
   Links pass `new URL` with `http:`, `https:`, or `mailto:` only. Every
   attribute is escaped for its context. Raw HTML in markdown is text.
   Avatars and card images outside Admin's `img-src` render as a link or a
-  placeholder.
+  placeholder. An Agent in a Channel on a gateway installation carries the
+  avatar URL the gateway publishes for Slack. The panel shows that Agent's
+  avatar from Admin's own avatar route, which serves the same revision.
 - **Fidelity.** The message row, block spacing, button styles, context
   text, code, quotes, tables, the status line, and the task timeline follow
   Slack's client, inside the Chickpea panel.
