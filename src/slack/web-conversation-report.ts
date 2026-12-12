@@ -11,7 +11,9 @@ import { BUILD_WEB_CONVERSATION_LEVEL } from './web-conversation-support.ts';
  * thread runner declares its own level as it takes a turn up, and an Agent
  * object checks its own as it stages one. A store from before the question
  * refuses it as an unknown operation, and one that cannot be asked or answers
- * anything but a level counts as 0. Node is one process and one build.
+ * anything but a level counts as 0. The routes' own build may be the older
+ * one, whose guards refuse what a newer store would take, so the answer is
+ * never above this build's level. Node is one process and one build.
  */
 export async function installationWebConversationLevel(
   env: PlatformEnv | undefined,
@@ -20,7 +22,7 @@ export async function installationWebConversationLevel(
   if (!env?.TAG_STATE) return buildLevel;
   try {
     const answer = await tagStateStub(env).threadRunnerTurn({ kind: 'webConversationLevel' });
-    return answer.ok && Number.isSafeInteger(answer.value) && answer.value > 0 ? answer.value : 0;
+    return answer.ok && Number.isSafeInteger(answer.value) && answer.value > 0 ? Math.min(buildLevel, answer.value) : 0;
   } catch {
     return 0;
   }

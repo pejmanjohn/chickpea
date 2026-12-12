@@ -687,6 +687,9 @@ function deployed(answer: (kind: string) => unknown) {
 test("the installation's web conversation level is its own state store's", async () => {
   const supporting = deployed(() => ({ ok: true, value: 1 }));
   assert.equal(await installationWebConversationLevel(supporting.env), 1);
+  // Defect caught: a Worker below the level serving the chat routes beside a state store a deploy already replaced.
+  assert.equal(await installationWebConversationLevel(deployed(() => ({ ok: true, value: 1 })).env, 0), 0, 'never above the routes\' own build');
+  assert.equal(await installationWebConversationLevel(deployed(() => ({ ok: true, value: 2 })).env, 1), 1);
   assert.ok(supporting.asked.length === 1 && supporting.asked[0]!.includes('inst_a') &&
     supporting.asked[0]!.endsWith(' webConversationLevel'), supporting.asked.join(', '));
 
