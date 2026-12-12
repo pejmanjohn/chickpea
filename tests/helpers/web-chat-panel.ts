@@ -48,6 +48,7 @@ export function harness(server = new FakeChatApi(PIPELINE.id), search = '') {
   const sandbox = vm.createContext({
     document,
     URL,
+    btoa,
     crypto: { randomUUID: () => `client-key-${nextClientKey++}-5d2e8b10` },
     setTimeout(run: () => void, ms: number) {
       timers.set(nextTimer, { run, ms });

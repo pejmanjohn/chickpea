@@ -1150,6 +1150,7 @@ const MANAGED_AUTHORIZATION_BROWSER_COOKIE = '__Secure-chickpea_managed_authoriz
 const MAX_ADMIN_MUTATION_BODY_BYTES = 1024 * 1024;
 const SKILL_UPLOAD_PATH = '/admin/api/skills/upload';
 // Base64 of the 8 MiB upload bound plus JSON framing.
+const isLargeUpload = (path: string) => path === SKILL_UPLOAD_PATH || /^\/admin\/api\/agents\/[^/]+\/chat\/upload$/.test(path);
 const MAX_SKILL_UPLOAD_BODY_BYTES = 12 * 1024 * 1024;
 
 
@@ -3652,7 +3653,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           }
           const provenance = validateMutationProvenance(c.req.raw, principal, {
             canonicalOrigin: origin,
-            maxBodyBytes: c.req.path === SKILL_UPLOAD_PATH ? MAX_SKILL_UPLOAD_BODY_BYTES : MAX_ADMIN_MUTATION_BODY_BYTES,
+            maxBodyBytes: isLargeUpload(c.req.path) ? MAX_SKILL_UPLOAD_BODY_BYTES : MAX_ADMIN_MUTATION_BODY_BYTES,
             requireJson: c.req.method !== 'DELETE',
           });
           if (!provenance.ok) {
@@ -5054,7 +5055,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       c.req.path === '/admin/api/slack-connection' ||
       c.req.path.startsWith('/admin/api/slack-connection/');
     if (slackInstallationMutation) return slackInstallationAdminBodyLimit(c, next);
-    return c.req.path === SKILL_UPLOAD_PATH
+    return isLargeUpload(c.req.path)
       ? skillUploadBodyLimit(c, next)
       : adminMutationBodyLimit(c, next);
   });
@@ -10837,7 +10838,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   app.get('/admin/api/agents/:id/chat/availability', webChatRoute('availability'));
   app.get('/admin/api/agents/:id/chat', webChatRoute('read'));
   app.get('/admin/api/agents/:id/chat/files/:token', webChatRoute('file'));
-  for (const route of ['messages', 'press', 'stop', 'new'] as const) {
+  for (const route of ['upload', 'messages', 'press', 'stop', 'new'] as const) {
     app.post(`/admin/api/agents/:id/chat/${route}`, webChatRoute(route));
   }
 

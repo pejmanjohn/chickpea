@@ -23785,6 +23785,7 @@
             "authority?": "#WebChatAuthority",
             "channelId": "string",
             "clientMessageId": "string",
+            "fileId?": "string",
             "kind": "\"prepare\"",
             "person": {
               "object": {
@@ -27416,6 +27417,20 @@
       "union": [
         {
           "object": {
+            "authority": "#WebChatAuthority",
+            "channelId": "string",
+            "chunks": {
+              "array": "string"
+            },
+            "name": "string",
+            "op": "\"upload\"",
+            "uploadId": "string",
+            "viewerSlackUserId": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
             "authority?": "#WebChatAuthority",
             "channelId": "string",
             "op": "\"describe\"",
@@ -27633,6 +27648,7 @@
     "WebChatSend": {
       "object": {
         "clientMessageId": "string",
+        "fileId?": "string",
         "text": "string"
       }
     },

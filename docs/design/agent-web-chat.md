@@ -73,7 +73,7 @@ working records are not erased per conversation, so the erase went.
 | The thread lives in Slack. Chickpea's thread record keeps at most 200 messages and goes after 30 idle days (`src/config/store.ts:198`). | Chickpea keeps the conversation the panel shows until New chat, member removal, or Agent deletion. The Agent's working records are kept as a DM's are. | The maintainer's call. A demo is prepared ahead and must survive a reload. No Slack copy exists to fall back on. |
 | A schedule that delivers "here" posts in the DM thread. | It posts in a new thread in the person's Slack DM with the Agent. The thread is made when the schedule is created. | A schedule runs when no browser is open. This reuses the path that schedules made through MCP already take (`src/management/service.ts:6900`, `:6940`, `:6959`). |
 | Mentioning another Agent hands the thread over, and an Agent can ask a teammate in the open. | Neither happens. The Agent names who to ask. | A web conversation has one Agent and no audience. |
-| The Agent attaches files to its reply, and Slack keeps them. | Files appear under the reply in the panel and download from Admin. Chickpea keeps them with the conversation: at most 8 MB a file and 64 MB a conversation. | File bytes never go to Slack for a web conversation. |
+| People and Agents attach files, and Slack keeps them. | Files appear under the message in the panel and download from Admin. Chickpea keeps them with the conversation: at most 8 MB a file and 64 MB a conversation. | File bytes never go to Slack for a web conversation. |
 | Slack's Stop button in the Agent view. | A Stop button under the composer while a turn runs. | Same control, drawn in the browser. |
 | A modal can push a second view over the first, and closing it shows the first again. | The conversation holds one modal. A pushed view takes the place of the one under it. | The panel draws one dialog, and no modal Chickpea opens pushes a view. |
 | A submitted form or key form closes at once, and the card shows the check while it runs. | The form stays open, with its button busy, until the answer is admitted or the key is saved and checked. Then it closes. | A modal submit answers inline, so field errors and the result come from one request. |
@@ -1242,7 +1242,7 @@ Tests:
   - The transcript is drawn like Slack. A reply's files sit under it as
     Slack's file chips: the name, the size, and a download, with a preview
     for an image.
-  - The composer has Stop while a turn runs.
+  - The composer lets a person attach a file and shows Stop while a turn runs.
   - One line reads: "Only you can see this chat in Admin. It isn't posted
     to Slack."
 - **After a turn that changed the Agent.** The page rereads the Agent, and
@@ -1266,6 +1266,27 @@ long:
 - `docs/shared-gateway-data-handling.md`
 - `docs/runbooks/slack-reading.md`
 - `TELEMETRY.md`
+
+## Files from the person
+
+T4 data handling with T3 storage and authorization checks. A person picks
+one file per send in the composer. The browser sends bounded bytes to an
+authenticated chat route scoped to the current generation. Use the existing
+file staging transaction, type sniffing, charges, expiry and retirement.
+Return only a sealed generation-bound upload reference. Bind the send key
+to the text and file identity, and link the staged file to the person's
+message in the admission transaction. Refuse a missing, expired, already
+shared or foreign file. A retry of an accepted send reuses that message.
+Clear the selection on close or generation change.
+
+Only the store-issued reference enters DM admission. Resolve it from the
+live conversation's shared files through a local attachment client, with
+the same analysis limits, normalization and untrusted-content handling as
+Slack. Never fall back to Slack or its gateway. The panel uses existing
+download tokens and safe previews. The visible copy retires with the chat.
+As in DMs, model input and working records may include derived content.
+Test byte limits, retries, retirement, wrong viewers, reads by the Agent,
+and absence of Slack file traffic.
 
 ## Delivery
 

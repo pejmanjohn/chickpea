@@ -28,6 +28,7 @@ export type WebChatSendOutcome =
     };
 
 export interface WebChatSendInput {
+  fileId?: string;
   workspaceId: string;
   /** The generation the browser's handle names. */
   channelId: string;
@@ -70,9 +71,10 @@ const SEND_ATTEMPTS = 3;
  */
 export async function sendWebChatMessage(input: WebChatSendInput): Promise<WebChatSendOutcome> {
   const { stores, workspaceId, channelId, clientMessageId, text, agentId, membershipId, slackUserId } = input;
+  const file = input.fileId ? { fileId: input.fileId } : {};
   const prepare = async (authority?: WebChatAuthority) =>
     await stores.slackState.admitWebTurn?.({
-      kind: 'prepare', workspaceId, channelId, person: { agentId, membershipId, slackUserId }, clientMessageId, text,
+      kind: 'prepare', ...file, workspaceId, channelId, person: { agentId, membershipId, slackUserId }, clientMessageId, text,
       ...(authority ? { authority } : {}),
     }) ?? { ok: false as const, error: 'unsupported' as const };
   try {
@@ -87,7 +89,7 @@ export async function sendWebChatMessage(input: WebChatSendInput): Promise<WebCh
         slackUserId,
         messageTs: prepared.ts,
         threadTs: prepared.rootTs ?? prepared.ts,
-        send: { clientMessageId, text },
+        send: { clientMessageId, text, ...file },
         ...(input.platformEnv ? { platformEnv: input.platformEnv } : {}),
       });
       if (!web) return { outcome: 'unavailable' };

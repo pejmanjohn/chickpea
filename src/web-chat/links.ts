@@ -12,7 +12,7 @@ export function isWebChatApiPath(path: string): boolean {
 }
 
 const CHAT_READS = /^\/admin\/api\/agents\/[^/]+\/chat(?:\/availability|\/files\/[0-9a-f]+)?$/;
-const CHAT_ACTIONS = /^\/admin\/api\/agents\/[^/]+\/chat\/(?:messages|press|stop|new)$/;
+const CHAT_ACTIONS = /^\/admin\/api\/agents\/[^/]+\/chat\/(?:upload|messages|press|stop|new)$/;
 
 /**
  * True for a request one of the chat routes serves: the route decides who

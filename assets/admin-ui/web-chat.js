@@ -185,7 +185,9 @@
           "</div></div>" +
         '<div class="wc-notice" data-wc-part="notice" role="status" hidden><span data-wc-part="notice-text"></span>' +
           '<button type="button" class="btn btn-soft btn-sm" data-wc="retry" data-wc-part="retry">Try again</button></div>' +
-        '<form class="wc-composer"><div class="wc-box">' +
+        '<form class="wc-composer"><button type="button" class="wc-selected" data-wc="remove" data-wc-part="selected" hidden></button><div class="wc-box">' +
+          '<input type="file" data-wc-part="file" hidden>' +
+          '<button type="button" class="btn btn-soft btn-sm" data-wc="attach" data-wc-part="attach" aria-label="Attach a file" title="Attach a file">+</button>' +
           '<textarea class="wc-input" data-wc-part="input" rows="1" maxlength="' + MESSAGE_MAX_CHARS + '"></textarea>' +
           '<button type="button" class="btn btn-soft btn-sm" data-wc="stop" data-wc-part="stop" hidden>' + icon("stop") + "Stop</button>" +
           '<button type="submit" class="wc-send" data-wc-part="send" aria-label="Send">' + icon("send") + "</button></div>" +
@@ -194,11 +196,21 @@
       '<div data-wc-part="modal"></div><div data-wc-part="confirm"></div>';
     doc.body.appendChild(element);
     view = { root: element };
-    ["panel", "avatar", "title", "new", "expand", "body", "slate", "list", "pending", "status", "notice", "notice-text", "retry", "input", "stop", "send", "modal", "confirm"]
+    ["panel", "avatar", "title", "new", "expand", "body", "slate", "list", "pending", "status", "notice", "notice-text", "retry", "file", "selected", "attach", "input", "stop", "send", "modal", "confirm"]
       .forEach(function (name) { view[name] = part(name); });
     element.addEventListener("click", clicked);
     element.addEventListener("change", changed);
     element.addEventListener("submit", submitted);
+    view.file.addEventListener("change", function () {
+      var file = view.file.files[0];
+      view.file.value = "";
+      if (!chat || !sendable() || !file) return;
+      clearAttachment();
+      if (!file.size || file.size > 8 * 1024 * 1024) return notify("Choose a nonempty file up to 8 MB.");
+      chat.attachment = { file: file };
+      paint();
+      view.input.focus();
+    });
     view.input.addEventListener("input", fitInput);
     view.body.addEventListener("scroll", more);
   }
@@ -283,6 +295,7 @@
     var at = doc.activeElement;
     var refocus = !at || at === doc.body || view.root.contains(at);
     clearRows();
+    chat.attachment = null;
     chat.conversation = conversation;
     chat.revision = typeof revision === "number" ? revision : null;
     chat.older = null;
@@ -321,7 +334,9 @@
     write(view.status, "statusFor", chat.running ? draw.status(chat.status || "Thinking…") : "");
     view.stop.hidden = !chat.running;
     view.stop.disabled = !!chat.out.stop;
-    view.send.disabled = !sendable();
+    view.send.disabled = view.attach.disabled = !sendable();
+    view.selected.hidden = !chat.attachment;
+    view.selected.textContent = chat.attachment ? "Remove " + chat.attachment.file.name + " ×" : "";
     view.new.disabled = chat.phase !== "ready" || !(chat.rows.length || chat.running) || !!chat.out.new;
     view.notice.hidden = !chat.notice;
     if (chat.notice) {
@@ -380,6 +395,7 @@
     var unsent = chat.unsent;
     if (!unsent || unsent.key !== key) return;
     chat.unsent = null;
+    if (chat.attachment === unsent.attachment) chat.attachment = null;
     if (chat.notice && chat.notice.retry === unsent.retry) chat.notice = null;
     if (view.input.value !== unsent.text) return;
     view.input.value = "";
@@ -562,7 +578,40 @@
   // New chat ends the conversation a message typed now would go to.
   function sendable() { return chat.phase === "ready" && !chat.pending && !chat.out.new; }
 
-  function send(text, key) {
+  function clearAttachment() {
+    chat.attachment = null;
+    if (chat.unsent && chat.unsent.attachment) {
+      chat.unsent = null;
+      chat.notice = null;
+    }
+    paint();
+  }
+
+  async function deliverMessage(mine, key, body, attachment) {
+    if (attachment) {
+      if (!attachment.token) {
+        var file = attachment.file;
+        var chunks = [];
+        for (var i = 0; i < file.size; i += 524288) {
+          var bytes = new Uint8Array(await file.slice(i, i + 524288).arrayBuffer());
+          var binary = "";
+          for (var j = 0; j < bytes.length; j += 8192) {
+            binary += String.fromCharCode.apply(null, bytes.subarray(j, j + 8192));
+          }
+          chunks.push(root.btoa(binary));
+        }
+        if (chat !== mine || mine.conversation !== body.conversation) return;
+        var staged = await post("/upload", key, { conversation: body.conversation, name: file.name, chunks: chunks });
+        if (!staged || !staged.upload) throw new Error("upload_failed");
+        attachment.token = staged.upload;
+      }
+      if (chat !== mine || mine.conversation !== body.conversation) return;
+      body.upload = attachment.token;
+    }
+    return deliver("/messages", key, body, 0);
+  }
+
+  function send(text, key, attachment) {
     var mine = chat;
     mine.pending = { key: key, revision: null };
     mine.unsent = null;
@@ -570,7 +619,7 @@
     view.pending.innerHTML = draw.message({ from: "person", sender: { name: "" }, text: { type: "plain_text", text: text }, names: [] }, {});
     paint();
     toBottom();
-    deliver("/messages", key, { conversation: mine.conversation, text: text }, 0).then(function (body) {
+    deliverMessage(mine, key, { conversation: mine.conversation, text: text }, attachment).then(function (body) {
       if (mine !== chat || !mine.pending || mine.pending.key !== key) return;
       mine.pending.revision = body && typeof body.revision === "number" ? body.revision : 0;
       mine.running = true;
@@ -585,31 +634,40 @@
         fitInput();
       }
       paint();
-      var retry = function () { resend(text, key); };
-      failed(error, "Your message wasn’t sent.", retry);
-      if (mine === chat) mine.unsent = { key: key, text: text, retry: retry };
+      if (attachment && error.message === "invalid_message") attachment.token = null;
+      if (attachment && view.input.value === text) mine.attachment = attachment;
+      var retry = function () { resend(text, key, attachment); };
+      if (attachment && mine.attachment !== attachment) retry = null;
+      failed(error, error.message === "files_full"  ? "This chat is full. Start a new chat to attach a file."
+        : error.message === "store_files_full" ? "File storage is full. Try again later."
+        : "Your message wasn’t sent.", retry);
+      if (retry && mine === chat) mine.unsent = { key: key, text: text, retry: retry, attachment: attachment };
       if (lost(error)) recheck();
     });
   }
 
   // Sends the message that failed, whatever the composer holds by now, under its first key,
   // so one the server did take is not doubled.
-  function resend(text, key) {
+  function resend(text, key, attachment) {
     if (!chat || !sendable()) return;
     if (view.input.value === text) {
       view.input.value = "";
       fitInput();
     }
-    send(text, key);
+    if (chat.attachment === attachment) chat.attachment = null;
+    send(text, key, attachment);
   }
 
   function submit() {
     if (!chat || !sendable()) return;
     var text = view.input.value;
-    if (!text.trim()) return;
+    var attachment = chat.attachment;
+    if (!text.trim() && !attachment) return;
+    if (chat.unsent && chat.unsent.text === text && chat.unsent.attachment === attachment) return chat.unsent.retry();
+    chat.attachment = null;
     view.input.value = "";
     fitInput();
-    send(text, newKey());
+    send(text, newKey(), attachment);
   }
 
   // One action of the viewer's on `slot`: a message, a modal, Stop or New chat. Nothing else
@@ -898,6 +956,8 @@
         act("new", "/new", { conversation: chat.conversation }, function (answer) { restart(answer.conversation, answer.revision); });
       });
     },
+    attach: function () { view.file.click(); },
+    remove: function () { clearAttachment(); view.input.focus(); },
     stop: function () { act("stop", "/stop", { conversation: chat.conversation }, read); },
     retry: function () {
       var retry = chat.notice && chat.notice.retry;

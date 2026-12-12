@@ -3,7 +3,7 @@ import { compareSlackTs, DEFAULT_MAX_MESSAGES, type SlackWebApiMessage } from '.
 import {
   isSlackFilePermalink, type CompletedSlackArtifactReceipt, type SlackArtifactReceipt,
 } from './artifact-receipts.ts';
-import { SLACK_FILE_ID, SLACK_TS } from './ids.ts';
+import { isThreadFileId, SLACK_FILE_ID, SLACK_TS } from './ids.ts';
 import { MAX_SLACK_ATTACHMENT_BYTES } from './attachment-normalization.ts';
 import { IMAGE_MIME_TYPES } from '../files/magic.ts';
 import { MAX_ARTIFACT_BYTES } from '../sandbox/artifact-tool.ts';
@@ -298,7 +298,7 @@ export function createThreadImageReader(input: {
     usedBytes: () => used,
     async read(record) {
       if (!IMAGE_MIME_TYPES.has(record.mimeType)) return unavailable('unsupported_type');
-      if (!SLACK_FILE_ID.test(record.fileId)) return unavailable('not_found');
+      if (!isThreadFileId(record.fileId)) return unavailable('not_found');
       const remaining = totalLimitBytes - used;
       if (remaining <= 0) return unavailable('too_large');
       // Slack's declared size refuses an oversized input before any fetch.
@@ -386,7 +386,7 @@ function fileRecord(
 ): ThreadImageRecord | undefined {
   if (typeof file !== 'object' || file === null || Array.isArray(file)) return undefined;
   const candidate = file as { id?: unknown; name?: unknown; mimetype?: unknown; size?: unknown; permalink?: unknown };
-  const fileId = typeof candidate.id === 'string' && SLACK_FILE_ID.test(candidate.id)
+  const fileId = typeof candidate.id === 'string' && isThreadFileId(candidate.id)
     ? candidate.id
     : undefined;
   if (!fileId) return undefined;
@@ -549,7 +549,7 @@ function wireRecord(value: unknown): ThreadImageWireRecord | undefined {
   const messageTs = candidate.messageTs;
   const byteLength = candidate.byteLength;
   if (candidate.permalink !== undefined && !isSlackFilePermalink(candidate.permalink, String(fileId))) return undefined;
-  if (typeof fileId !== 'string' || !SLACK_FILE_ID.test(fileId)) return undefined;
+  if (typeof fileId !== 'string' || !isThreadFileId(fileId)) return undefined;
   if (typeof mimeType !== 'string' || !IMAGE_MIME_TYPES.has(mimeType)) return undefined;
   if (origin !== 'person' && origin !== 'agent') return undefined;
   if (typeof messageTs !== 'string' || !SLACK_TS.test(messageTs)) return undefined;

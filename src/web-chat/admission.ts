@@ -67,6 +67,7 @@ export async function admitWebConversationMessage(input: {
       ...(input.threadTs === input.messageTs ? {} : { thread_ts: input.threadTs }),
       user: input.slackUserId,
       text: send.text,
+      ...(send.fileId ? { files: [{ id: send.fileId }] } : {}),
     },
   };
   const execution = host.execution && provided?.enqueueTurn ? { ...host.execution, enqueueTurn: provided.enqueueTurn } : host.execution;

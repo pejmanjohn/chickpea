@@ -5,7 +5,7 @@ import { promisify } from '../state/async-facade.ts';
 import { openStateDb, resolveStateDbPath } from '../state/node-state-db.ts';
 import type { SqlParam, StateDb } from '../state/state-db.ts';
 import { sameAuthority, webChatAuthority } from './authority.ts';
-import { drainUnsharedWebChatFiles } from './file-sweep.ts';
+import { drainUnsharedWebChatFiles, WEB_CHAT_STAGED_TTL_MS } from './file-sweep.ts';
 import { deleteWebChatMessageFiles, keepWebChatFile, readWebChatFile, shareWebChatFiles } from './files.ts';
 import { retireWebConversationsOf } from './retire.ts';
 import { conversationOf, messageOf, optional, parsed, text } from './rows.ts';
@@ -221,7 +221,7 @@ export class WebChatStoreLogic {
         const coordinates = { ts: earlier?.ts ?? this.mintTs(conversation), ...optional('rootTs', conversation.rootTs) };
         // Whether the id was sent before, with what text, and the conversation itself: only under an authority the store still reads.
         if (!request.authority) return { ok: true, kind: 'prepared', ...coordinates };
-        if (earlier && earlier.text !== request.text) return refuse('duplicate_message');
+        if (earlier && (earlier.text !== request.text || earlier.files?.[0]?.id !== request.fileId)) return refuse('duplicate_message');
         return { ok: true, kind: 'prepared', ...coordinates, conversation, ...optional('earlier', earlier) };
       }
       const turn = request.kind === 'store' ? request.turn : request.admission.turnJob?.turn;
@@ -238,7 +238,7 @@ export class WebChatStoreLogic {
       if (!CLIENT_MESSAGE_ID.test(send.clientMessageId)) return refuse('invalid_message');
       const earlier = this.sent(conversation, send.clientMessageId);
       if (earlier) {
-        if (earlier.text !== send.text) return refuse('duplicate_message');
+        if (earlier.text !== send.text || earlier.files?.[0]?.id !== send.fileId) return refuse('duplicate_message');
         if (earlier.ts !== turn.messageTs) return refuse('ts_conflict');
       } else {
         const last = this.db.get(`SELECT MAX(ts) AS ts FROM web_chat_messages WHERE ${HERE}`, ...here(conversation))?.ts;
@@ -248,6 +248,10 @@ export class WebChatStoreLogic {
         if (turn.threadTs !== (conversation.rootTs ?? turn.messageTs)) return refuse('ts_conflict');
       }
       const at = this.now();
+      if (!earlier && send.fileId && !this.db.get(
+        `SELECT 1 AS ready FROM web_chat_files WHERE ${HERE} AND file_id = ? AND message_ts IS NULL AND created_at > ?`,
+        ...here(conversation), send.fileId, at - WEB_CHAT_STAGED_TTL_MS,
+      )) return refuse('invalid_message');
       const record = earlier && this.sendRecord(conversation, earlier.ts);
       const admitted = record !== undefined && 'admitted' in record;
       const judged = record && 'judging' in record ? record.judging : undefined;
@@ -261,7 +265,9 @@ export class WebChatStoreLogic {
       const write = (next: WebSendRecord | undefined): WebChatConversation => {
         const json = next ? JSON.stringify(next) : null;
         if (!earlier) {
+          const files = send.fileId ? shareWebChatFiles(this.db, conversation, [send.fileId], turn.messageTs) : [];
           return (this.insert(conversation, {
+            ...(files.length ? { files_json: JSON.stringify(files) } : {}),
             author: conversation.slackUserId,
             thread_ts: conversation.rootTs ?? null,
             text: send.text,
@@ -642,6 +648,10 @@ export class WebChatStoreLogic {
               sender_name: null, sender_avatar: null, files_json: null, deleted_at: this.now(),
             };
           });
+        case 'upload':
+          if (request.viewerSlackUserId !== conversation.slackUserId || !/^[0-9a-f]{32}$/.test(request.uploadId)) return WEB_CHAT_REFUSED;
+          if (!request.authority || !sameAuthority(request.authority, this.authority(conversation))) return fail('authority_changed');
+          return keepWebChatFile(this.db, conversation, request, this.now());
         case 'stage_file':
           return keepWebChatFile(this.db, conversation, request, this.now());
         case 'append_stream':

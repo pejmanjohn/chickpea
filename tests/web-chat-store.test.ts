@@ -777,6 +777,10 @@ for (const [backend, open] of backends) {
         assert.equal(refusal(admit('1900000000.000009', { authority: read, root, ...(send ? { send } : {}) })), 'authority_changed', label);
       }
       assert.deepEqual(store.execute({ op: 'describe', workspaceId: TEAM, channelId, authority: read }), { ok: false, error: 'authority_changed' }, label);
+      assert.deepEqual(store.execute({
+        op: 'upload', workspaceId: TEAM, channelId, authority: read, viewerSlackUserId: ADA.slackUserId,
+        name: 'note.txt', chunks: ['QQ=='], uploadId: 'a'.repeat(32),
+      }), { ok: false, error: 'authority_changed' }, label);
       db.run(undo);
       assert.equal(store.execute({ op: 'describe', workspaceId: TEAM, channelId, authority: read }).ok, true, label);
     }

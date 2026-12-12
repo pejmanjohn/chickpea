@@ -1,6 +1,6 @@
 import type { SlackPublicContextEntry, SlackPublicContextFileRef } from '../config/types.ts';
 import { IMAGE_MIME_TYPES, readableFileKind } from '../files/magic.ts';
-import { SLACK_FILE_ID, SLACK_TS } from './ids.ts';
+import { isThreadFileId, SLACK_TS } from './ids.ts';
 import { formatBytes, manifestFileLabel, safeFilename } from './message-text.ts';
 import { compareSlackTs, type SlackWebApiMessage } from './thread-context.ts';
 
@@ -38,7 +38,7 @@ export interface ThreadFileRecord extends SlackPublicContextFileRef {
 export function slackFileRef(file: unknown): SlackPublicContextFileRef | undefined {
   if (!file || typeof file !== 'object' || Array.isArray(file)) return undefined;
   const { id, name, title, mimetype, size, mode, is_external: isExternal } = file as Record<string, unknown>;
-  if (typeof id !== 'string' || !SLACK_FILE_ID.test(id)) return undefined;
+  if (typeof id !== 'string' || !isThreadFileId(id)) return undefined;
   if (mode === 'tombstone' || mode === 'hidden_by_limit' || mode === 'external' || isExternal === true) return undefined;
   const mimeType = typeof mimetype === 'string' ? mimetype.toLowerCase().split(';')[0]!.trim() : '';
   if (IMAGE_MIME_TYPES.has(mimeType)) return undefined;
@@ -102,5 +102,5 @@ export function parseThreadFileIds(value: unknown): string[] | undefined {
   if (typeof value !== 'string') return undefined;
   const fileIds = value.split(',');
   if (fileIds.length > MAX_THREAD_FILES || new Set(fileIds).size !== fileIds.length) return undefined;
-  return fileIds.every((fileId) => SLACK_FILE_ID.test(fileId)) ? fileIds : undefined;
+  return fileIds.every((fileId) => isThreadFileId(fileId)) ? fileIds : undefined;
 }

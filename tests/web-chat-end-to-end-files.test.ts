@@ -1,7 +1,9 @@
+import { runAttachmentClient } from '../src/slack/agent-apps/files.ts';
+import { normalizeSlackAttachments } from '../src/slack/attachment-normalization.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { WEB_CHAT_FILE_MAX_BYTES, WEB_CHAT_FILES_MAX_BYTES } from '../src/web-chat/file-chunks.ts';
+import { webChatFileChunks, WEB_CHAT_FILE_MAX_BYTES, WEB_CHAT_FILES_MAX_BYTES } from '../src/web-chat/file-chunks.ts';
 import { webChatFileCharge } from '../src/web-chat/files.ts';
 import { AGENT, opened, PRIVATE_AGENT, said, withLane, type Json, type Lane, type ModelTurn } from './helpers/web-chat-lane.ts';
 
@@ -183,5 +185,64 @@ test('a file downloads under the name its chip shows, which is the name as writt
     assert.equal(notes!.name, 'notes <@U0GRACE001> this chat.txt');
     const disposition = (await lane.file('owner', notes!.token)).headers.get('content-disposition') ?? '';
     assert.equal(disposition, `attachment; filename="${notes!.name}"; filename*=UTF-8''${encodeURIComponent(notes!.name)}`);
+  });
+});
+
+test('a person shares a file with the Agent once, only in the current web chat', async () => {
+  await withLane(async (lane) => {
+    const conversation = await opened(lane);
+    const body = { conversation, name: 'figures.csv', chunks: webChatFileChunks(CSV) };
+    const staged = await lane.request('owner', '/upload', { key: 'upload-1', body });
+    assert.equal(staged.status, 200, JSON.stringify(staged.body));
+    const { upload } = staged.body;
+    assert.deepEqual((await lane.request('owner', '/upload', { key: 'upload-1', body })).body, staged.body);
+    assert.equal(count(lane, 'web_chat_files'), 1);
+    assert.match(upload, /^[a-f0-9]+$/);
+    assert.equal((await lane.file('owner', upload)).status, 404);
+    const send = { key: 'share-1', body: { conversation, text: 'Read this file.', upload } };
+    const other = await opened(lane, 'member');
+    assert.equal((await lane.request('member', '/messages', { ...send, body: { ...send.body, conversation: other } })).status, 400);
+    let content = '';
+    lane.models.push(async ({ plan, signal }) => {
+      const result = await normalizeSlackAttachments({
+        fileIds: signal.attachmentFileIds ?? [], gateway: runAttachmentClient(undefined, plan, undefined),
+      });
+      const file = result.attachments[0];
+      content = file?.kind === 'text' ? file.text : JSON.stringify(result.failures);
+      return 'I read your file.';
+    });
+    assert.equal((await lane.request('owner', '/messages', send)).status, 200);
+    const read = await lane.settled('owner', conversation);
+    assert.match(content, /Acme,1200/);
+    const file = read.messages[0].files[0];
+    assert.equal(file.name, body.name);
+    assert.deepEqual([...(await lane.file('owner', file.token)).bytes], [...CSV]);
+    assert.equal((await lane.request('owner', '/messages', send)).status, 200);
+    assert.equal((await lane.request('owner', '/messages', { ...send, body: { conversation, text: send.body.text } })).status, 409);
+    assert.equal((await lane.request('owner', '/messages', { ...send, key: 'another' })).status, 400);
+    assert.equal((await lane.request('owner', '/new', { key: 'reset', body: { conversation } })).status, 200);
+    assert.equal(count(lane, 'web_chat_files'), 0);
+    assert.doesNotMatch(JSON.stringify(lane.wire()), /figures\.csv|Acme|\.upload\./);
+    assert.deepEqual(lane.sentToSlack().filter((method) => SLACK_FILE_CALL.test(method)), []);
+  });
+});
+
+test('a staged upload expires before the sweep and a full-sized file fits only the upload route', async () => {
+  await withLane(async (lane) => {
+    const conversation = await opened(lane);
+    const body = { conversation, name: 'large.txt', chunks: webChatFileChunks(new Uint8Array(WEB_CHAT_FILE_MAX_BYTES).fill(65)) };
+    const request = { key: 'large-upload', body };
+    assert.equal((await lane.request('owner', '/messages', request)).status, 413);
+    const staged = await lane.request('owner', '/upload', request);
+    assert.equal(staged.status, 200, JSON.stringify(staged.body));
+    assert.equal((await lane.request('owner', '/upload', {
+      key: 'oversize', body: { ...body, chunks: [...body.chunks, 'QQ=='] },
+    })).status, 400);
+    lane.db.run('UPDATE web_chat_files SET created_at = 0');
+    const response = await lane.request('owner', '/messages', {
+      key: 'expired', body: { conversation, text: '', upload: staged.body.upload },
+    });
+    assert.equal(response.status, 400);
+    assert.equal(count(lane, 'web_chat_messages'), 0);
   });
 });
