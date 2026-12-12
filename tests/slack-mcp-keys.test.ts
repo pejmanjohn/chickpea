@@ -340,7 +340,9 @@ test('the Replace key form on an MCP server that refuses the new key says why an
     assert.ok(outcome.kind === 'rejected');
     assert.equal(outcome.kept, true);
     assert.equal(outcome.reason.code, 'not_permitted');
-    assert.match(outcome.reason.summary, /missing a permission: tools:read/);
+    assert.equal(outcome.reason.summary, `${new URL(TARGET_ORIGIN).host} refused this key's request. The key may be missing a permission.`,
+      'a typed key\'s reason names no scope the server sent');
+    assert.doesNotMatch(JSON.stringify(outcome.reason), /tools:read/);
     assert.equal((await account(f)).key, GAUNTLET.key, 'the current key stays');
     assert.equal((await account(f)).lifecycle, 'ready');
   });

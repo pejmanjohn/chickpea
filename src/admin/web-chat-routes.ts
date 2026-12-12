@@ -11,20 +11,20 @@ import type { Context } from 'hono';
 
 import { withoutWebConversationIds } from '../slack/web-conversation-id.ts';
 import {
-  type DisplayNameLookup, type StoredSlackMessage, displayMessage, mentionedIds,
+  type DisplayNameLookup, type StoredSlackMessage, displayMessage, displayModal, mentionedIds,
 } from '../web-chat/display-model.ts';
-import { webChatHandle } from '../web-chat/handles.ts';
+import { webChatDigest, webChatHandle } from '../web-chat/handles.ts';
 import { startNewWebChat, stopWebChatTurn } from '../web-chat/retirement.ts';
 import { sendWebChatMessage } from '../web-chat/send.ts';
 import type { WebChatAction, WebChatMessage, WebStopReservation } from '../web-chat/types.ts';
 import { readIdempotencyKey, readJson } from './api-support.ts';
-import { type Acted, type PickerDirectory, optionsDigest, pickerDirectory, pickerKind, press } from './web-chat-press.ts';
+import { type Acted, type PickerDirectory, controlToken, modalDrawn, pickerDirectory, press } from './web-chat-press.ts';
 import {
   type Chat, type Refusal, type Viewer, type WebChatRoute, type WebChatRouteHost,
   CHAT_NOT_READY, CHAT_UNAVAILABLE, INVALID_REQUEST, TRY_AGAIN, chatOf, panel, record, refused, remember, replaced, viewerOf,
 } from './web-chat-viewer.ts';
 
-export type { WebChatPress, WebChatRoute, WebChatRouteHost } from './web-chat-viewer.ts';
+export type { WebChatPress, WebChatRoute, WebChatRouteHost, WebChatSubmit, WebChatViewClosed } from './web-chat-viewer.ts';
 
 const PAGE_SIZE = 50;
 const MAX_TEXT_CHARS = 40_000;
@@ -111,27 +111,29 @@ async function finish(node: unknown, seal: (path: string, type: unknown) => Prom
   }
 }
 
-/** One message as the browser may see it, with its key, its revision and its controls' tokens. */
-async function shown(
-  host: WebChatRouteHost, chat: Chat, message: WebChatMessage, names: DisplayNameLookup, directory: PickerDirectory,
-): Promise<object> {
-  const drawn = JSON.stringify(message.blocks ?? []);
+/** What the pickers drawn in `blocks` offer this viewer, as the display model labels them. */
+async function pickerLabels(blocks: unknown, directory: PickerDirectory): Promise<(kind: 'user' | 'channel') => string[]> {
+  const drawn = JSON.stringify(blocks ?? []);
   const pickers = {
     user: drawn.includes('users_select"') ? await directory('user') : [],
     channel: drawn.includes('conversations_select"') ? await directory('channel') : [],
   };
+  return (kind) => pickers[kind].map(({ label }) => label);
+}
+
+/** One message as the browser may see it, with its key, its revision and its controls' tokens. */
+async function shown(
+  host: WebChatRouteHost, chat: Chat, message: WebChatMessage, names: DisplayNameLookup, directory: PickerDirectory,
+): Promise<object> {
   const display = displayMessage(storedOf(chat, message), {
     names,
     selfOrigin: host.origin,
     ...(chat.agentAvatarUrl && chat.agentAvatarServed
       ? { agentAvatar: { published: chat.agentAvatarUrl, served: chat.agentAvatarServed } }
       : {}),
-    pickerOptions: (kind) => pickers[kind].map(({ label }) => label),
+    pickerOptions: await pickerLabels(message.blocks, directory),
   });
-  await finish(display, async (path, type) => {
-    const picker = pickerKind(type);
-    return chat.sealer.seal('control', [message.ts, message.revision, path, ...(picker ? [await optionsDigest(pickers[picker])] : [])]);
-  });
+  await finish(display, (path, type) => controlToken(chat, message, path, type, directory));
   const own = message.author === chat.conversation.slackUserId;
   return {
     ...display,
@@ -139,6 +141,20 @@ async function shown(
     revision: message.revision,
     ...(own && message.clientMessageId ? { clientMessageId: message.clientMessageId } : {}),
   };
+}
+
+/**
+ * The open modal as the browser may see it. Its key and revision address a
+ * submit or a dismiss as a message's address a press, `token` is its submit
+ * control, and each field's token names what is entered in it. A view drawn
+ * again, or opened again, has a new revision.
+ */
+async function shownModal(
+  chat: Chat, modal: ReturnType<typeof modalDrawn>, names: DisplayNameLookup, directory: PickerDirectory,
+): Promise<object> {
+  const display = { ...displayModal(modal.view, { names, pickerOptions: await pickerLabels(modal.blocks, directory) }), token: 'submit' };
+  await finish(display, (path, type) => controlToken(chat, modal, path, type, directory));
+  return { ...display, key: await chat.sealer.seal('message', modal.ts), revision: modal.revision };
 }
 
 /** The working status as Slack's assistant thread shows it. An Agent Session's state is not a line to read. */
@@ -178,7 +194,10 @@ async function readChat(c: Context, host: WebChatRouteHost, viewer: Viewer): Pro
   if (!read.ok || read.op !== 'read') return !read.ok && read.error === 'conversation_replaced' ? replaced(host, viewer) : TRY_AGAIN;
   const running = read.running === true;
   const live = read.messages.filter((message) => message.deletedAt === undefined);
-  const names = await namesFor(chat, live.map((message) => storedOf(chat, message)));
+  const modal = read.conversation.openModal && modalDrawn(read.conversation.openModal);
+  const names = await namesFor(chat, [
+    ...live.map((message) => storedOf(chat, message)), ...(modal ? [{ from: 'agent' as const, blocks: modal.blocks }] : []),
+  ]);
   const directory = pickerDirectory(host, chat, false);
   return {
     incremental: named !== undefined && !read.resync && since !== undefined && since <= read.conversation.revision &&
@@ -192,7 +211,7 @@ async function readChat(c: Context, host: WebChatRouteHost, viewer: Viewer): Pro
       deleted: await Promise.all(read.messages.filter((message) => message.deletedAt !== undefined)
         .map((message) => chat.sealer.seal('message', message.ts))),
       olderCursor: read.older === undefined ? null : await chat.sealer.seal('cursor', read.older),
-      modal: null,
+      modal: modal ? await shownModal(chat, modal, names, directory) : null,
       agentChanged: read.agentChanged,
       ...(read.resync ? { resync: true } : {}),
     },
@@ -267,15 +286,18 @@ async function act(
     : replaced(host, viewer);
 }
 
-/** A request as its Idempotency-Key is bound to it: the route and the body, whatever order its fields came in. */
-async function fingerprintOf(action: WebChatAction, body: Record<string, unknown>): Promise<string> {
+/**
+ * A request as its Idempotency-Key is bound to it: the route and the body,
+ * whatever order its fields came in, as a digest keyed by the installation's
+ * secret. A body can hold a key typed into a modal, and the digest is stored.
+ */
+async function fingerprintOf(secret: string, action: WebChatAction, body: Record<string, unknown>): Promise<string> {
   const canonical = (value: unknown): unknown => Array.isArray(value)
     ? value.map(canonical)
     : record(value)
       ? Object.fromEntries(Object.entries(value as object).sort(([left], [right]) => left < right ? -1 : 1).map(([key, entry]) => [key, canonical(entry)]))
       : value;
-  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([action, canonical(body)]))));
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return webChatDigest(secret, JSON.stringify([action, canonical(body)]));
 }
 
 /**
@@ -298,7 +320,7 @@ async function once(
   if (!key) return { status: 400, error: 'idempotency_key_required' };
   if (typeof body.conversation !== 'string') return INVALID_REQUEST;
   const kept = {
-    op: 'answer' as const, person: viewer.person, action, key, fingerprint: await fingerprintOf(action, body), owner: crypto.randomUUID(),
+    op: 'answer' as const, person: viewer.person, action, key, fingerprint: await fingerprintOf(viewer.secret, action, body), owner: crypto.randomUUID(),
   };
   const waitUntil = Date.now() + PENDING_WAIT_MS;
   let stopped: string | undefined;

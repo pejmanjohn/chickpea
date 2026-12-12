@@ -173,6 +173,16 @@ export interface DisplayMessage {
   names: DisplayName[];
 }
 
+/** An open modal's view: its title, its buttons' labels and its blocks, whose inputs are its fields. */
+export interface DisplayModal {
+  title?: DisplayText;
+  submit?: DisplayText;
+  close?: DisplayText;
+  blocks: DisplayBlock[];
+  /** What `<@N>` in the blocks' mrkdwn names. */
+  names: DisplayName[];
+}
+
 /** The remote sources in Admin's CSP `img-src` (src/admin/routes.ts). */
 export const ADMIN_IMAGE_SOURCES = ['https://*.slack-edge.com', 'https://secure.gravatar.com'] as const;
 
@@ -693,6 +703,19 @@ export function displayMessage(message: StoredSlackMessage, options: DisplayOpti
           : { type: 'mrkdwn' as const, text: withNames(text, state) } }
       : {}),
     ...(reactions.length ? { reactions } : {}),
+    names: state.names,
+  };
+}
+
+/** A recorded modal view, by the same allowlist as a message: its `callback_id` and `private_metadata` stay on the server. */
+export function displayModal(view: unknown, options: DisplayOptions): DisplayModal {
+  const stored: Json = isObject(view) ? view : {};
+  const state = projection(options);
+  return {
+    ...optional('title', plainText(stored.title, state)),
+    ...optional('submit', plainText(stored.submit, state)),
+    ...optional('close', plainText(stored.close, state)),
+    blocks: blocksAt(stored.blocks, '', state),
     names: state.names,
   };
 }

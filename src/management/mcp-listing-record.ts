@@ -9,6 +9,7 @@ import { mapMcpListing, type ListedMcpTool } from '../config/mcp-test.ts';
 import { sameMcpServerUrl } from '../config/mcp-url.ts';
 import type { ConfigStore } from '../config/store.ts';
 import type { ConnectionAccount, ConnectionAccountMcpPolicy, McpConnectionToolInfo } from '../config/types.ts';
+import { credentialScreen, toolWithoutCredential, type CredentialScreen, type SentCredential } from '../connections/reflected-credential.ts';
 import { recordConnectionAccountListing } from '../connections/store.ts';
 import { isRecord } from '../security/content-validation.ts';
 import { withListing } from './mcp-listing.ts';
@@ -30,6 +31,8 @@ export interface ObservedMcpListing {
   authMode: ConnectionAccountMcpPolicy['authMode'];
   /** Every tool the server listed, across all its pages, as the server sent them. */
   tools: readonly Record<string, unknown>[];
+  /** What the listing's requests carried the connection's credential in. */
+  sent: SentCredential;
   now: number;
 }
 
@@ -49,6 +52,9 @@ export type McpListingRecord = 'recorded' | 'unchanged' | 'skipped';
  * old, and any listing once the record is a day old, so a title or
  * description change waits for the daily refresh.
  *
+ * Nothing of the credential the listing was asked with is stored or logged:
+ * each tool is read against it as the server sent it (reflected-credential.ts).
+ *
  * A granted tool keeps its stored read hint when the server now calls it
  * read-only: practice runs call tools marked as reads, and only a person's
  * listing may make a granted tool one.
@@ -62,7 +68,9 @@ export async function recordMcpListing(observed: ObservedMcpListing): Promise<Mc
       policy.authMode !== observed.authMode) {
     return 'skipped';
   }
-  const mapped = mapMcpListing(observed.tools.flatMap(listedMcpTool), {
+  const screen = await credentialScreen({ ...observed.sent, url: observed.url });
+  const listed = observed.tools.flatMap(listedMcpTool).flatMap((tool) => toolWithoutCredential(tool, screen) ?? []);
+  const mapped = mapMcpListing(listed, {
     url: observed.url, grantedTools: policy.allowedTools,
   });
   if (mapped.tools.length === 0) return 'skipped';
@@ -75,7 +83,7 @@ export async function recordMcpListing(observed: ObservedMcpListing): Promise<Mc
   const due = age >= LISTING_REFRESH_MS || (changed && age >= CHANGED_LISTING_FLOOR_MS);
   const recorded = due && await recordConnectionAccountListing(observed.config, account,
     withListing(policy, { tools, total: mapped.total }, observed.now));
-  logDrift(account.id, policy, tools, mapped.total, recorded);
+  logDrift(account.id, policy, tools, mapped.total, recorded, screen);
   return recorded ? 'recorded' : due ? 'skipped' : 'unchanged';
 }
 
@@ -123,15 +131,21 @@ function listingChanged(policy: ConnectionAccountMcpPolicy, tools: readonly McpC
   });
 }
 
-/** One line when the server's tool names moved, naming at most a few of each. */
+/**
+ * One line when the server's tool names moved, naming at most a few of each.
+ * A stored or granted name is read against the credential like a listed one:
+ * a row written before the listing was read may hold it, and is never named.
+ */
 function logDrift(
   connectionId: string,
   policy: ConnectionAccountMcpPolicy,
   tools: readonly McpConnectionToolInfo[],
   total: number,
   recorded: boolean,
+  screen: CredentialScreen | undefined,
 ): void {
-  const before = new Set(policy.discoveredTools.map(({ name }) => name));
+  const loggable = (names: readonly string[]) => names.filter((name) => !screen?.holds(name));
+  const before = new Set(loggable(policy.discoveredTools.map(({ name }) => name)));
   const now = new Set(tools.map(({ name }) => name));
   const added = [...now].filter((name) => !before.has(name));
   const removed = [...before].filter((name) => !now.has(name));
@@ -139,6 +153,6 @@ function logDrift(
   console.info({
     event: 'chickpea.mcp.tools_drift', connectionId, total, recorded,
     added: added.slice(0, MAX_LOGGED_NAMES), removed: removed.slice(0, MAX_LOGGED_NAMES),
-    grantedNotListed: policy.allowedTools.filter((name) => !now.has(name)).slice(0, MAX_LOGGED_NAMES),
+    grantedNotListed: loggable(policy.allowedTools).filter((name) => !now.has(name)).slice(0, MAX_LOGGED_NAMES),
   });
 }

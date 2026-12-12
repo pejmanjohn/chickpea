@@ -7,7 +7,7 @@ import type { ConnectionReason } from '../connections/connection-reason.ts';
 import { ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
 import { keySendingOf, sendableByThisBuild, type TypedKey } from '../connections/key-sending.ts';
 import { McpBlockedUrlError } from '../config/mcp-errors.ts';
-import { saveKeyWhereChecked } from './checked-key-write.ts';
+import { admitKeyWrite, writeAdmittedKey } from './checked-key-write.ts';
 import {
   saveConnectionCredential,
   type ConnectionCredentialStores,
@@ -57,6 +57,8 @@ export async function saveTypedKey(
   options: {
     surface: ConnectionReadySurface;
     retired: () => Promise<boolean | undefined>;
+    /** Asked last before the writes: false once the place the key was typed stopped taking it. */
+    taken?: (() => Promise<boolean>) | undefined;
     now: number;
   },
 ): Promise<TypedKeySave> {
@@ -71,16 +73,18 @@ export async function saveTypedKey(
         ...(check.changes ? { changes: check.changes } : {}),
         surface: options.surface,
         retired: options.retired,
+        taken: options.taken,
       }),
     };
   }
   if (entry.account.lifecycle === 'ready') return { kind: 'kept', reason: check.reason };
   const { account } = entry;
   const policy = { ...check.changes?.policy ?? account.policy, pendingKey: pendingConnectionKey(check.reason, options.now) };
+  await admitKeyWrite(account, saved, options.retired, options.taken);
   // The account first: a writer that lost the race to it never reaches the slot, and one that won leaves its key there.
   const pending = await stores.config.putConnectionAccount({ ...account, policy }, account.revision);
   try {
-    await saveKeyWhereChecked(stores, account, saved, options.retired);
+    await writeAdmittedKey(stores, account, saved, options.retired);
   } catch (error) {
     // The key was not saved, so the account stops saying it was. An edit since then owns the account, and its write stays.
     await stores.config.putConnectionAccount(account, pending.revision).catch(() => undefined);

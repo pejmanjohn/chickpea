@@ -271,8 +271,9 @@ test('a press is refused for a control the person did not see: a stale revision,
   assert.deepEqual(await pressAs({ values: { [select.token]: 5 } }), invalid, 'a value not issued beside the press');
   assert.deepEqual(await pressAs({ values: { forged: 'x' } }), invalid, 'a forged field token');
   assert.deepEqual(await pressAs({ messageRevision: card.revision - 1 }), stale);
-  assert.deepEqual(await pressAs({ dismiss: true, control: undefined }), { status: 400, body: { error: 'unsupported' } }, 'a modal dismiss, until modals land');
-  assert.deepEqual(await pressAs({ control: undefined }), { status: 400, body: { error: 'unsupported' } });
+  assert.deepEqual(await pressAs({ dismiss: true, control: undefined }), invalid, 'a message is not dismissed');
+  assert.deepEqual(await pressAs({ dismiss: true }), invalid, 'a dismiss names no control');
+  assert.deepEqual(await pressAs({ control: undefined }), invalid, 'a press names its control');
 
   // The same Agent's conversation of another person: the member may chat with the public Agent once they may edit it.
   await w.config.updateAgent(PUBLIC_AGENT, { editPolicy: 'all_workspace_members' }, (await w.config.getAgent(PUBLIC_AGENT)).revision);

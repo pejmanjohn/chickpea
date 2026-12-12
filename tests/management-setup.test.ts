@@ -2044,7 +2044,8 @@ test('a key the setup page checks where the API answers 404 is saved, never call
 });
 
 // G0 and U1b: a 429 or 5xx saved the key as working, and get_setup_status read done with no reason.
-test('a key checked while the API limits requests is saved unused and says how long to wait; a server error is told apart', async () => {
+// A typed key's check reads no Retry-After, which a service can send the key back in: the page's wait is Chickpea's own.
+test('a key checked while the API limits requests is saved unused and says to wait; a server error is told apart', async () => {
   const f = await claimedTasksSetup('setup-key-rate-limited');
   try {
     const limited = await withConnectionNetwork(
@@ -2052,7 +2053,7 @@ test('a key checked while the API limits requests is saved unused and says how l
       async () => postSetupForm(f.app, f.setupId, 'complete', f.cookie, { credential: 'sk-busy' }),
     );
     assert.equal(limited.status, 422);
-    assert.match(setupErrorLine(await limited.text()), new RegExp(`^${SAVED_NOT_IN_USE} .*Wait about 2 minutes, then try again\\.$`));
+    assert.match(setupErrorLine(await limited.text()), new RegExp(`^${SAVED_NOT_IN_USE} .*Wait a minute, then try again\\.$`));
     assert.equal(await storedSecret(f.settings, f.tasks), 'sk-busy');
     assert.equal((await currentAccount(f.config, f.tasks)).lifecycle, 'pending');
     assert.equal(await pendingKeyCode(f.config, f.tasks), 'rate_limited');
@@ -2968,11 +2969,12 @@ test('an MCP server that wants a sign-in says so on the key page, stores why, an
 test('an MCP key check that fails for any other reason shows its own sentence and stores its code', async () => {
   const cases: Array<[() => Response, string, string]> = [
     [() => Response.json({ error: 'Too Many Requests' }, { status: 429, headers: { 'retry-after': '30' } }), 'rate_limited',
-      'mcp.tracker.example is limiting requests right now, so Chickpea couldn\'t finish its check. Wait about 30 seconds, then try again.'],
+      'mcp.tracker.example is limiting requests right now, so Chickpea couldn\'t finish its check. Wait a minute, then try again.'],
     [() => Response.json({ error: 'insufficient_scope' }, {
       status: 403, headers: { 'www-authenticate': 'Bearer error="insufficient_scope", scope="tools:read"' },
     }), 'not_permitted',
-    'mcp.tracker.example refused this key\'s request because the key is missing a permission: tools:read. Give the key the access this connection needs, or create one that has it, then try again.'],
+    // A typed key's reason reads no scope from the server: a challenge can echo the key there.
+    'mcp.tracker.example refused this key\'s request. The key may be missing a permission. Give the key the access this connection needs, or create one that has it, then try again.'],
     [() => new Response('Not Found', { status: 404 }), 'path_not_found',
       'mcp.tracker.example has no MCP server at this address. Ask the Agent or coding agent that sent this link to check the address.'],
     [() => new Response('<html>Tracker</html>', { headers: { 'content-type': 'text/html' } }), 'not_mcp',

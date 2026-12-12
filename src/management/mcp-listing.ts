@@ -32,17 +32,19 @@ export type CheckedMcpListing =
 
 /**
  * checkConnection's MCP check, for a writer: the same requests and failures,
- * with the whole listing where checkConnection keeps only the tools.
+ * with the whole listing where checkConnection keeps only the tools. The
+ * listing holds nothing of the credential the check sent (reflected-credential.ts).
  */
 export async function checkMcpListing(
   server: McpConnectInput,
   options: ConnectionCheckOptions = {},
 ): Promise<CheckedMcpListing> {
   const discover = options.discoverMcp ?? discoverMcpTools;
+  const { listingWithoutCredential } = await import('../connections/reflected-credential.ts');
   const listed: { discovery?: McpDiscoveryResult } = {};
   const check = await checkConnection({ kind: 'mcp', server }, {
     ...options,
-    discoverMcp: async (input) => (listed.discovery = await discover(input)),
+    discoverMcp: async (input) => (listed.discovery = await listingWithoutCredential(await discover(input), input)),
   });
   if (check.kind !== 'ok') return check;
   if (!listed.discovery) throw new Error('An MCP check passed without listing tools.');

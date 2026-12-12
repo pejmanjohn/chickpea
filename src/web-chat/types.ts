@@ -24,6 +24,8 @@ export interface WebChatModal {
   id: string;
   hash: string;
   view: unknown;
+  /** The submit that holds the modal, until `until`: no other submit and no dismiss takes it meanwhile. */
+  claim?: { id: string; until: number };
 }
 
 export interface WebChatReaction {
@@ -105,10 +107,27 @@ export type WebChatRequest =
       cursor?: string;
       limit: number;
     })
+  /** Issues a trigger for one modal, as a press or a modal submit carries one: it is spent once, until it expires. */
+  | (Target & { op: 'issue_trigger' })
   /** Opens the modal with a trigger the store issued, which it spends. */
   | (Target & { op: 'open_modal'; triggerId: string; view: unknown })
+  /** Puts a new modal in the open one's place, with a trigger the store issued. The conversation holds one modal. */
+  | (Target & { op: 'push_modal'; triggerId: string; view: unknown; claim?: string })
   /** Redraws the open modal. A `hash` that is not its latest is refused, as in Slack. */
-  | (Target & { op: 'update_modal'; viewId: string; hash?: string; view: unknown });
+  | (Target & { op: 'update_modal'; viewId: string; hash?: string; view: unknown; claim?: string })
+  /** Closes the open modal: the one `viewId` names, and with `hash` only as it was last drawn. */
+  | (Target & { op: 'close_modal'; viewId: string; hash?: string; claim?: string })
+  /**
+   * Holds the open modal, as it was last drawn, for one submit, and issues
+   * that submit's trigger. Refused as `modal_claimed` while another submit
+   * holds it. The holder settles the modal by naming its `claim` in an
+   * update, a push or a close, which then touch no other modal; a close that
+   * names none is refused while the claim lasts. A redraw that names none
+   * ends the claim, as a new modal does.
+   */
+  | (Target & { op: 'claim_modal'; viewId: string; hash: string })
+  /** Ends a claim that settled nothing: the modal stays open for the next submit or dismiss. */
+  | (Target & { op: 'release_modal'; viewId: string; claim: string });
 
 /**
  * `error` is the code Slack answers with: `channel_not_found` for a
@@ -124,6 +143,7 @@ export type WebChatResponse =
       messages?: WebChatMessage[];
       nextCursor?: string;
       modal?: WebChatModal;
+      triggerId?: string;
     };
 
 /** The store as the web conversation client reaches it: in process, or over the state RPC. */

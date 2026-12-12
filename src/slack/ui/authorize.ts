@@ -6,6 +6,7 @@ import { resolveHostSlackManagementApproval } from '../../management/slack-appro
 import type { ManagementStore } from '../../management/store.ts';
 import type { WebBrowserReply } from '../../web-chat/types.ts';
 import { conversationThreadTs } from '../thread-key.ts';
+import { replyPlace } from '../web-conversation-id.ts';
 import type { NormalizedSlackTurn } from '../types.ts';
 import { cardSettlementsOf } from './card-set.ts';
 import { approvalChoice } from './render.ts';
@@ -116,10 +117,11 @@ export async function authorizeUiResponse(input: {
  * A card set's click is answered for its own card.
  */
 export function uiRefusalText(refusal: UiRefusal, surface?: UiSurfaceRecord, card?: number): string {
+  const place = replyPlace(surface?.channelId);
   switch (refusal) {
     case 'wrong_user':
       return surface
-        ? `Only <@${surface.requesterUserId}> can answer this. You can reply in the thread.`
+        ? `Only <@${surface.requesterUserId}> can answer this. You can reply in the ${place}.`
         : 'This isn\'t yours to answer. You can reply in the thread.';
     case 'answered': {
       if (surface?.spec.kind === 'cards' && card !== undefined) {
@@ -133,10 +135,10 @@ export function uiRefusalText(refusal: UiRefusal, surface?: UiSurfaceRecord, car
         : `This was already ${verb}.`;
     }
     case 'not_current':
-      return 'This is no longer current. Reply in the thread if you still need it.';
+      return `This is no longer current. Reply in the ${place} if you still need it.`;
     case 'closed':
-      return 'This has closed. Reply in the thread instead.';
+      return `This has closed. Reply in the ${place} instead.`;
     case 'unavailable':
-      return 'This button isn\'t available right now. Reply in the thread instead.';
+      return `This button isn't available right now. Reply in the ${place} instead.`;
   }
 }

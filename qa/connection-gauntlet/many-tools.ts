@@ -51,7 +51,7 @@ export async function manyTools(door: Door, scenario: McpScenario, { f }: DoorCo
   }
   await recordMcpListing({
     config: f.config, account: after, url, transport: scenario.transport, authMode: after.policy.authMode,
-    tools: observed[0] ?? [], now: (after.policy.toolsListed?.at ?? Date.now()) + LATER,
+    tools: observed[0] ?? [], sent: { headers: {} }, now: (after.policy.toolsListed?.at ?? Date.now()) + LATER,
   });
   const recorded = await stored(f, name);
   const total = recorded?.policy.kind === 'mcp' ? recorded.policy.toolsListed?.total : undefined;

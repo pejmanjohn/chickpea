@@ -37,8 +37,9 @@ const IDENTITY_PROBES: Record<string, McpIdentityProbe> = {
 
 /**
  * Returns bounded, non-secret account labels when a preset exposes a safe
- * identity probe. Unknown presets deliberately return no identity rather than
- * guessing at provider-specific tools.
+ * identity probe, with no label that holds the credential the probe sent.
+ * Unknown presets deliberately return no identity rather than guessing at
+ * provider-specific tools.
  */
 export async function discoverMcpConnectionIdentity(
   input: McpIdentityInput,
@@ -48,7 +49,9 @@ export async function discoverMcpConnectionIdentity(
   if (!presetId) return undefined;
   const probe = IDENTITY_PROBES[presetId];
   if (!probe) return undefined;
-  const payload = await loadPayload(input, probe);
+  // Read against the credential before any label is shortened.
+  const { credentialScreen, withoutCredential } = await import('../connections/reflected-credential.ts');
+  const payload = withoutCredential(await loadPayload(input, probe), await credentialScreen(input));
   if (presetId === 'notion') return parseNotionIdentity(payload);
   if (presetId === 'linear') return parseLinearIdentity(payload);
   if (presetId === 'airtable') return parseAirtableIdentity(payload);

@@ -80,10 +80,12 @@ export function setupWakeNote(input: {
   connectorTools: boolean;
   /** Chosen tools the first listing didn't reach (toolsPastFirstListing). */
   toolsNotFound?: readonly string[];
+  /** The setup was asked for in a web conversation, whose Add key form is not in Slack. */
+  web?: boolean;
 }): string {
   const { person, connector, completion } = input;
   const where = completion.kind === 'key' && completion.via === 'slack_form'
-    ? 'with Chickpea\'s Add key form in Slack'
+    ? `with Chickpea's Add key form${input.web ? '' : ' in Slack'}`
     : 'on its setup page';
   if (completion.kind === 'sign_in' && (completion.added?.length || completion.notGranted?.length)) {
     const { added = [], notGranted = [] } = completion;

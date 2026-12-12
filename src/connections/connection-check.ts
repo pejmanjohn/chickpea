@@ -84,6 +84,12 @@ export interface ConnectionCheckOptions {
   cloudflare?: boolean;
   timeoutMs?: number;
   discoverMcp?: (input: McpConnectInput) => Promise<McpDiscoveryResult>;
+  /**
+   * The check sends a key a person just typed. Its reason is typedKeyReason's,
+   * built from the answer's status and Chickpea's own words: a service can
+   * echo the key in anything it sends, so none of it is read.
+   */
+  typedKey?: boolean;
 }
 
 /**
@@ -93,6 +99,9 @@ export interface ConnectionCheckOptions {
 export function checkSendsNothing(connection: { allowedMethods: readonly string[] }): boolean {
   return !connection.allowedMethods.some((method) => ['GET', 'HEAD'].includes(method.toUpperCase()));
 }
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const MAX_CHECK_REDIRECTS = 5;
 
 /** Why a check failed is worked out only when one fails, so Worker startup never loads it. */
 const reasons = () => import('./connection-reason.ts');
@@ -344,7 +353,15 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
   }
   let result: Awaited<ReturnType<typeof fetch>>;
   try {
-    result = await fetch(requested, { method, headers: { accept: 'application/json' }, followRedirects: true });
+    // A fenced check follows each redirect itself, so its fence is asked again before the key goes to the next address.
+    const send = (address: string) =>
+      fetch(address, { method, headers: { accept: 'application/json' }, followRedirects: !target.authorize });
+    result = await send(requested);
+    for (let hop = 0, at = requested; target.authorize && REDIRECT_STATUSES.has(result.status) && result.headers.location; hop += 1) {
+      if (hop === MAX_CHECK_REDIRECTS) throw Object.assign(new Error('The check was redirected too many times.'), { name: 'TooManyRedirectsError' });
+      at = new URL(result.headers.location, at).href;
+      result = await send(at);
+    }
   } catch (error) {
     const { apiNotCheckedReason, apiUnreachableReason } = await reasons();
     return connectionFetchFailureReason(error) === 'failed'
@@ -364,33 +381,38 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
   const kind = statusKind(result.status);
   if (kind === 'ok') return { kind, url, status: result.status, ...sent };
   const clean = placement.query?.length ? (await import('./query-key.ts')).queryKeyCleaner(placement.query) : undefined;
-  const excerpt = responseExcerpt(result.body, result.headers['content-type'], secrets, clean);
+  const excerpt = options.typedKey ? undefined : responseExcerpt(result.body, result.headers['content-type'], secrets, clean);
   // A challenge that echoes the key never reaches the reason, which reads its scope.
   const challenge = result.headers['www-authenticate'];
   const echoed = challenge !== undefined && secrets.some((secret) => secret.length >= 8 && challenge.includes(secret));
+  const { apiAnswerReason, typedKeyReason } = await reasons();
   return {
     kind,
     url,
     status: result.status,
     detail: excerpt ?? FAILURE_DETAIL[kind],
-    reason: (await reasons()).apiAnswerReason({
-      status: result.status,
-      url,
-      headers: echoed ? { ...result.headers, 'www-authenticate': '' } : result.headers,
-      ...(host ? { host } : {}),
-      ...(excerpt ? { excerpt } : {}),
-    }),
+    reason: options.typedKey
+      ? typedKeyReason({ noun: 'service', status: result.status, address: url, ...(host ? { host } : {}) })
+      : apiAnswerReason({
+          status: result.status,
+          url,
+          headers: echoed ? { ...result.headers, 'www-authenticate': '' } : result.headers,
+          ...(host ? { host } : {}),
+          ...(excerpt ? { excerpt } : {}),
+        }),
     ...sent,
   };
 }
 
 async function checkMcp(target: McpCheckTarget, options: ConnectionCheckOptions): Promise<CheckedMcpConnection> {
   try {
-    const { tools } = await (options.discoverMcp ?? discoverMcpTools)(target.server);
-    return { kind: 'ok', tools };
+    const listing = await (options.discoverMcp ?? discoverMcpTools)(target.server);
+    const { listingWithoutCredential } = await import('./reflected-credential.ts');
+    return { kind: 'ok', tools: (await listingWithoutCredential(listing, target.server)).tools };
   } catch (error) {
     return mcpCheckFailure(error, {
       sentCredential: Object.keys(target.server.headers).length > 0 || !!target.server.query?.length || !!target.server.serverUrl,
+      ...(options.typedKey ? { typedKey: true } : {}),
       ...hostOf(target.server.url),
     });
   }

@@ -12,7 +12,7 @@ import type { PrivateAgentPlacementFacts } from '../slack/agent-access.ts';
 import { agentAvatarInstallation, sameOriginAgentAvatarUrl } from '../slack/agent-presence/avatar-assets.ts';
 import type { SlackTransport } from '../slack/transport/types.ts';
 import type { SlackUiClickOutcome } from '../slack/ui/authorize.ts';
-import type { SlackUiAction } from '../slack/ui/interaction-payload.ts';
+import type { SlackUiAction, SlackUiViewSubmission } from '../slack/ui/interaction-payload.ts';
 import { installationWebConversationLevel } from '../slack/web-conversation-report.ts';
 import { WEB_TURN_NEEDS_LEVEL } from '../slack/web-conversation-support.ts';
 import { decideWebChatAccess } from '../web-chat/access.ts';
@@ -22,8 +22,19 @@ import type { WebChatConversation, WebChatPanelRequest, WebChatPanelResponse, We
 
 export type WebChatRoute = 'availability' | 'read' | 'messages' | 'press' | 'stop' | 'new';
 
-/** What a press came to in the Slack click handler; `unsupported` for a control web chat does not answer yet. */
-export type WebChatPress = (action: SlackUiAction) => Promise<SlackUiClickOutcome | 'unsupported'>;
+/** What a press came to in the Slack click handler; `opened` for one that opened a modal, `unsupported` for a control web chat does not answer. */
+export type WebChatPress = (action: SlackUiAction) => Promise<SlackUiClickOutcome | 'opened' | 'unsupported'>;
+
+/**
+ * What a submitted modal came to in Slack's view submission handler: the
+ * `response_action` Slack would be answered with, when there is one.
+ */
+export type WebChatSubmit = (
+  submission: SlackUiViewSubmission, channelId: string,
+) => Promise<{ responseAction?: Record<string, unknown> } | 'unavailable'>;
+
+/** A modal its person closed, as Slack's `view_closed` names it. */
+export type WebChatViewClosed = Pick<SlackUiViewSubmission, 'workspaceId' | 'userId' | 'viewId' | 'callbackId' | 'privateMetadata'>;
 
 /** What the route layer hands a chat request: the signed-in principal and the installation's stores and Slack facts. */
 export interface WebChatRouteHost {
@@ -44,6 +55,13 @@ export interface WebChatRouteHost {
   audit?(outcome: 'success' | 'denied'): Promise<void>;
   admit?: WebChatSendInput['admit'];
   press?: WebChatPress;
+  submit?: WebChatSubmit;
+  /**
+   * Hears a closed modal whose view asked to (`notify_on_close`). No host
+   * modal asks, and Slack's interactions route handles no `view_closed`
+   * either, so an installation wires none.
+   */
+  closed?(view: WebChatViewClosed): Promise<void>;
 }
 
 export type Refusal = { status: 400 | 403 | 409 | 503; error: string; conversation?: string };

@@ -268,7 +268,7 @@ export function parseSlackUiBlockAction(payload: unknown): SlackUiAction | undef
   };
 }
 
-const MAX_VIEW_STATE_BYTES = 64 * 1024;
+export const MAX_VIEW_STATE_BYTES = 64 * 1024;
 
 /** Parse a verified direct `view_submission` for a host modal. */
 export function parseSlackUiViewSubmission(payload: unknown): SlackUiViewSubmission | undefined {
