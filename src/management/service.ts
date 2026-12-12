@@ -7481,7 +7481,10 @@ export class WorkspaceManagementService {
           actor.origin.eventId && actor.origin.messageTs
         ? { sourceRequest: {
             requestText: actor.origin.requestText,
-            eventId: actor.origin.eventId,
+            // A web turn's event names its conversation, and no schedule stores a web id: it keeps the event's digest.
+            eventId: isWebOrigin(actor)
+              ? `web_${createHash('sha256').update(actor.origin.eventId).digest('hex').slice(0, 32)}`
+              : actor.origin.eventId,
             messageTs: actor.origin.messageTs,
             threadTs: actor.origin.threadTs,
           } }
