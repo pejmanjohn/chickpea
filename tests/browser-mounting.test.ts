@@ -62,9 +62,12 @@ test('the hook path mounts the browser tools only for a frozen capability and a 
   // The render owns the session: no session, no browser tools.
   assert.deepEqual(names({ provider: 'browserbase' }), ['post_artifact']);
   assert.deepEqual(names(undefined, browserSession), ['post_artifact']);
-  // A web chat's reply carries no file: only the browser mounts there.
+  // A web chat mounts what a DM mounts: its files are kept by the conversation's own store.
   const webChat = { ...plan({ provider: 'browserbase' }), conversation: { ...PLAN.conversation, channelId: 'Dweb_abcdefghijklmnop' } };
-  assert.deepEqual(createRuntimePlanArtifactTools(webChat, accumulator, write, { browserSession }).map((tool) => tool.name), BROWSER_TOOL_NAMES);
+  assert.deepEqual(
+    createRuntimePlanArtifactTools(webChat, accumulator, write, { browserSession }).map((tool) => tool.name),
+    ['post_artifact', ...BROWSER_TOOL_NAMES],
+  );
 });
 
 test('the browser skill mounts with its tools and stays last', () => {
