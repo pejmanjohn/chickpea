@@ -300,12 +300,12 @@ test('a web conversation\'s stop is decided by its own store, for its live gener
     const { threadTs } = world.enqueued[0]!.turn;
     const stop = {
       op: 'stop' as const, workspaceId: 'T1', channelId: world.channelId, membershipId: world.membershipId,
-      threadKey: `T1:${world.channelId}:${threadTs}`, cutoffTs: (Date.now() / 1_000 + 60).toFixed(6),
+      threadKey: `T1:${world.channelId}:${threadTs}`,
     };
     const stopped = () => db.all('SELECT stop_json FROM turn_jobs WHERE stop_json IS NOT NULL').length;
 
     await assert.rejects(state.steerTurn!({
-      kind: 'stop', threadKey: stop.threadKey, source: 'button', stopperUserId: 'U1', cutoffTs: stop.cutoffTs,
+      kind: 'stop', threadKey: stop.threadKey, source: 'button', stopperUserId: 'U1', cutoffTs: '1900000000.000000',
     }), /admits nothing into a web conversation/, 'the generic entry takes no web thread');
     for (const [label, request] of Object.entries({
       'another member': { ...stop, membershipId: 'membership_of_someone_else' },
@@ -334,7 +334,7 @@ test('a web conversation\'s stop is decided by its own store, for its live gener
   await withWorld(async (world) => {
     assert.deepEqual(await world.stores.slackState.retireWebChat!({
       op: 'stop', workspaceId: 'T1', channelId: world.channelId, membershipId: world.membershipId,
-      threadKey: `T1:${world.channelId}:dm`, cutoffTs: '1900000000.000000',
+      threadKey: `T1:${world.channelId}:dm`,
     }), { op: 'unsupported' }, 'a store below the level stops nothing');
   }, 0);
 });

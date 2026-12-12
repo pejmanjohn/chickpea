@@ -35,17 +35,18 @@ interface Lane extends AdmissionFixture {
 }
 
 /** Admin's chat routes over a gateway installation's own stores, with the Slack channel's real admission and press handler. */
-async function withChatLane(run: (lane: Lane) => Promise<void>): Promise<void> {
+async function withChatLane(run: (lane: Lane) => Promise<void>, stateClockAheadMs = 0): Promise<void> {
   const directory = mkdtempSync(join(tmpdir(), 'chickpea-web-chat-lane-'));
   const stateDbPath = join(directory, 'state.db');
   try {
     await withAdmissionFixture(async (fixture) => {
       const { stores, gateway, enqueued } = fixture;
       const db = openStateDb(stateDbPath);
-      const logic = new WebChatStoreLogic(db, Date.now, 1);
+      const stateNow = () => Date.now() + stateClockAheadMs;
+      const logic = new WebChatStoreLogic(db, stateNow, 1);
       stores.webChat = promisify(logic, { close: () => db.close() });
       // This build's level is still 0: the store is asked as a build that runs web turns.
-      const state = new SqliteSlackStateStore(stateDbPath, Date.now, { webConversationLevel: 1 });
+      const state = new SqliteSlackStateStore(stateDbPath, stateNow, { webConversationLevel: 1 });
       stores.slackState = state;
       const owner = await stores.identity.resolveSlackIdentity('T1', 'U1');
       assert.ok(owner);
@@ -276,32 +277,35 @@ test('a press on a browser step\'s card answers that step alone, with its turn: 
   });
 });
 
-test('a Stop repeated after its turn ended stops no turn sent after it', async () => {
-  await withChatLane(async ({ request, stores, db }) => {
-    const { body: { conversation } } = await request('');
-    const send = (key: string) => request('/messages', { key, body: { conversation, text: 'Run something long' } });
-    const stopped = () => db.all('SELECT stop_json FROM turn_jobs').map((row) => row.stop_json !== null);
-    assert.equal((await send('message-1')).status, 200);
+for (const [skew, aheadMs] of [['2 s behind', -2_000], ['2 s ahead of', 2_000]] as const) {
+  test(`a Stop repeated after its turn ended stops no turn sent after it, with the state store's clock ${skew} the route's`, async () => {
+    await withChatLane(async ({ request, stores, db }) => {
+      const { body: { conversation } } = await request('');
+      const send = (key: string) => request('/messages', { key, body: { conversation, text: 'Run something long' } });
+      const stopped = () => db.all('SELECT stop_json FROM turn_jobs').map((row) => row.stop_json !== null);
+      assert.equal((await send('message-1')).status, 200);
 
-    const steer = stores.slackState.steerTurn!.bind(stores.slackState);
-    stores.slackState.steerTurn = async (asked) => {
-      stores.slackState.steerTurn = steer;
-      await steer(asked);
-      throw new Error('The turn store did not answer.');
-    };
-    assert.equal((await request('/stop', { key: 'stop-1', body: { conversation } })).status, 503);
-    assert.deepEqual(stopped(), [true], 'the first turn was stopped, and the answer lost');
+      const retire = stores.slackState.retireWebChat!.bind(stores.slackState);
+      stores.slackState.retireWebChat = async (asked) => {
+        stores.slackState.retireWebChat = retire;
+        await retire(asked);
+        throw new Error('The state store did not answer.');
+      };
+      assert.equal((await request('/stop', { key: 'stop-1', body: { conversation } })).status, 503);
+      assert.deepEqual(stopped(), [true], 'the first turn was stopped, and the answer lost');
 
-    db.run('DELETE FROM turn_jobs');
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    assert.equal((await send('message-2')).status, 200);
-    assert.equal((await request('/stop', { key: 'stop-1', body: { conversation } })).status, 200, 'the repeat is answered');
-    assert.deepEqual(stopped(), [false], 'and leaves the second turn running');
+      db.run('DELETE FROM turn_jobs');
+      assert.equal((await send('message-2')).status, 200);
+      assert.equal((await request('/stop', { key: 'stop-1', body: { conversation } })).status, 200, 'the repeat is answered');
+      assert.deepEqual(stopped(), [false], 'and leaves the second turn running');
 
-    assert.equal((await request('/stop', { key: 'stop-2', body: { conversation } })).status, 200);
-    assert.deepEqual(stopped(), [true], 'a Stop pressed now stops it');
+      assert.equal((await request('/stop', { key: 'stop-2', body: { conversation } })).status, 200);
+      assert.deepEqual(stopped(), [true], 'a Stop pressed now stops it');
+      assert.equal((await send('message-3')).status, 200);
+      assert.deepEqual(stopped(), [true, false], 'and holds back no turn sent after it');
+    }, aheadMs);
   });
-});
+}
 
 test('a press the Channel-add handler refuses is a refusal, not an answer', async () => {
   await withChatLane(async ({ request, enqueued, logic }) => {

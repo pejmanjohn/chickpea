@@ -175,9 +175,11 @@ export type WebChatPanelRequest =
    * reserved it. Alone, it reserves the key, or takes over a reservation
    * that ran out or was handed back. With `answer`, the owner's reservation
    * keeps the action's answer. With `release`, the owner's reservation is
-   * dropped. `target` is what the action is bound to, such as the cutoff of
-   * a Stop: a reservation that has one outlives its owner, is handed back
-   * on `release`, and gives the same target to the request that takes it over.
+   * dropped. A Stop binds its reservation to a target, the turn it stopped
+   * (WebRetirementRequest `stop`): a reservation that has one outlives its
+   * owner, is handed back on `release`, and gives the same target to the
+   * request that takes it over. A takeover renews the hold, never the day
+   * the key is kept, which runs from its first reservation.
    */
   | {
       op: 'answer';
@@ -186,7 +188,6 @@ export type WebChatPanelRequest =
       key: string;
       fingerprint: string;
       owner: string;
-      target?: string;
       answer?: string;
       release?: true;
     };
@@ -208,6 +209,8 @@ export type WebChatPanelResponse =
       older?: string;
       /** The Agent's configuration changed after revision `since`. */
       agentChanged: boolean;
+      /** A turn in the conversation has not ended, read with the messages: a turn's last reply is never read after it. */
+      running?: boolean;
       /** More changed after `since` than a page holds: `messages` is the latest page, and what was deleted. */
       resync?: true;
     }
@@ -373,17 +376,35 @@ export type WebRetirementRequest =
    * Asks the turn running in the conversation to stop, as its person: the
    * one stop a web thread takes from outside its admission. The store
    * decides it only for the live generation of `membershipId`, and only in
-   * that generation's own thread.
+   * that generation's own thread. It takes the turns the thread holds when
+   * the store decides it, by no clock. With `reservation`, the Stop request's
+   * hold on its Idempotency-Key (WebChatPanelRequest `answer`), the store
+   * stops once for the key: it binds the reservation to the turn it stopped
+   * in the same transaction, and under a reservation already bound, or one
+   * the request no longer holds, it stops nothing.
    */
-  | { op: 'stop'; workspaceId: string; channelId: string; membershipId: string; threadKey: string; cutoffTs: string };
+  | {
+      op: 'stop';
+      workspaceId: string;
+      channelId: string;
+      membershipId: string;
+      threadKey: string;
+      reservation?: WebStopReservation;
+    };
+
+export type WebStopReservation = Pick<Extract<WebChatPanelRequest, { op: 'answer' }>, 'key' | 'fingerprint' | 'owner'>;
 
 /** The stop the store decides for a web conversation's person (WebRetirementRequest `stop`). */
-export type WebTurnStop = (request: Extract<TurnSteeringRequest, { kind: 'stop' }>) => TurnSteeringDecision;
+export type WebTurnStop = (request: Omit<Extract<TurnSteeringRequest, { kind: 'stop' }>, 'cutoffTs'>) => TurnSteeringDecision;
 
 export type WebRetirementResponse =
   | { op: 'restart'; conversation?: WebChatConversation }
-  /** No decision when the generation is not the person's live one, or holds no thread. */
-  | { op: 'stop'; decision?: TurnSteeringDecision }
+  /**
+   * No decision when the generation is not the person's live one, holds no
+   * thread, or was stopped under the reservation before. `target`: what the
+   * reservation is bound to, the stopped turn's id or WEB_STOP_NO_TURN.
+   */
+  | { op: 'stop'; decision?: TurnSteeringDecision; target?: string }
   /** From a store that keeps no web conversations, or from before this request. */
   | { op: 'unsupported' };
 

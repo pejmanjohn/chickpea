@@ -296,18 +296,22 @@ test('a press is refused for a control the person did not see: a stale revision,
 test('Stop asks the running turn of this generation to stop, and a stale tab stops nothing', async (t) => {
   const w = await world(t);
   const { body: { conversation } } = await w.request('owner', '');
-  await w.request('owner', '/messages', { method: 'POST', key: 'message-1', body: { conversation, text: 'Run something long' } });
   const stop = (key: string, named: string) => w.request('owner', '/stop', { method: 'POST', key, body: { conversation: named } });
+  assert.deepEqual(await stop('stop-0', conversation), { status: 200, body: { conversation, revision: 0 } }, 'a conversation with no message has no turn');
+  w.stops.length = 0;
+  await w.request('owner', '/messages', { method: 'POST', key: 'message-1', body: { conversation, text: 'Run something long' } });
 
   assert.deepEqual(await stop('stop-1', conversation), { status: 200, body: { conversation, revision: 1 } });
-  const [{ cutoffTs, threadKey, ...asked }] = w.stops as [Json];
-  assert.deepEqual(asked, { kind: 'stop', source: 'button', stopperUserId: w.ownerSlackUserId, agentId: AGENT });
+  const [{ threadKey, reservation, membershipId, ...asked }] = w.stops as [Json];
+  assert.deepEqual(asked, { op: 'stop', workspaceId: TEAM, channelId: w.channel() }, 'the route names the conversation, and no time');
   assert.ok(threadKey.startsWith(`${TEAM}:${w.channel()}:`), 'the stop names this generation\'s thread');
-  assert.match(cutoffTs, /^\d{10}\.\d{6}$/);
+  assert.equal(typeof membershipId, 'string');
+  assert.equal(reservation.key, 'stop-1', 'and the reservation the state store binds to what it stops');
 
   assert.deepEqual(await stop('stop-1', conversation), { status: 200, body: { conversation, revision: 1 } }, 'a repeat of the key');
   assert.deepEqual(await stop('stop-2', 'another-handle'), { status: 409, body: { error: 'conversation_replaced', conversation } });
   assert.equal(w.stops.length, 1, 'neither asks again');
+  assert.equal((await stop('stop-2', conversation)).status, 200, 'a Stop that named another generation kept nothing under its key');
   assert.deepEqual(await w.request('owner', '/stop', { method: 'POST', body: { conversation } }), { status: 400, body: { error: 'idempotency_key_required' } });
 
   const reused = { status: 409, body: { error: 'idempotency_key_reused' } };
@@ -320,33 +324,27 @@ test('Stop asks the running turn of this generation to stop, and a stale tab sto
   assert.deepEqual(await stop('new-1', conversation), reused, 'nor New chat\'s key Stop\'s');
 });
 
-test('a Stop repeated under its key stops by the first one\'s cutoff, whether its answer or the stop itself was lost', async (t) => {
+test('a Stop repeated under its key stops nothing more, whether its answer or the state store\'s reply was lost', async (t) => {
   const w = await world(t);
   const { body: { conversation } } = await w.request('owner', '');
   await w.request('owner', '/messages', { method: 'POST', key: 'message-1', body: { conversation, text: 'Run something long' } });
   const stop = (key: string) => w.request('owner', '/stop', { method: 'POST', key, body: { conversation } });
-  const later = () => new Promise((resolve) => setTimeout(resolve, 5));
   const answer = { status: 200, body: { conversation, revision: 1 } };
 
   w.failing.panel = (request) => request.op === 'answer' && request.answer !== undefined;
   assert.deepEqual(await stop('stop-1'), answer, 'the turn was asked to stop, though the answer could not be kept');
-  await later();
   assert.deepEqual(await stop('stop-1'), { status: 409, body: { error: 'request_in_progress' } }, 'the key is not given back');
   w.clock.ahead += 60_001;
   assert.deepEqual(await stop('stop-1'), answer);
   assert.deepEqual(await stop('stop-1'), answer, 'now kept');
-  assert.equal(w.stops.length, 2);
-  assert.equal(w.stops[1]!.cutoffTs, w.stops[0]!.cutoffTs, 'the repeat names the first cutoff');
+  assert.equal(w.stops.length, 1, 'the repeat asks the state store to stop nothing');
 
-  w.failing.steer = true;
-  assert.equal((await stop('stop-2')).status, 503, 'a stop the turn store did not answer');
-  await later();
-  assert.deepEqual(await stop('stop-2'), answer, 'is asked again under its key');
-  await later();
+  w.failing.stop = true;
+  assert.equal((await stop('stop-2')).status, 503, 'a stop the state store took and did not answer');
+  assert.deepEqual(await stop('stop-2'), answer, 'is answered under its key');
+  assert.equal(w.stops.length, 2, 'by what the state store bound it to, with no second stop');
   assert.deepEqual(await stop('stop-3'), answer);
-  const [lost, again, another] = w.stops.slice(2).map(({ cutoffTs }) => cutoffTs);
-  assert.equal(again, lost, 'by the cutoff it was first pressed with');
-  assert.ok(Number(another) > Number(lost), 'and another Stop has its own');
+  assert.equal(w.stops.length, 3, 'another Stop is its own');
 });
 
 test('New chat replaces the generation: the old handle learns the new one, and a repeated key gets its first answer', async (t) => {
@@ -386,13 +384,18 @@ test('a permitted read of what changed writes no audit row; any other chat reque
     return w.audits.map(({ event, outcome, reasonCode }) => [event, outcome, ...(reasonCode ? [reasonCode] : [])].join(':'));
   };
   const empty = { query: `conversation=${conversation}&since=0` };
-  assert.deepEqual(await rows('owner', '', empty), [], 'a poll of a conversation that holds nothing yet');
-  post(w, 'Hello');
+  assert.deepEqual(await rows('owner', '', empty), ['authorization:success'], 'a read from revision 0');
+  const hello = post(w, 'Hello');
   assert.deepEqual(await rows('owner', '', empty), ['authorization:success'], 'the whole of a short conversation, read from revision 0');
   const poll = { query: `conversation=${conversation}&since=1` };
   const denied = ['authorization:denied:chat_unavailable'];
 
   assert.deepEqual(await rows('owner', '', poll), []);
+  assert.deepEqual(await rows('owner', '', { query: 'since=1' }), ['authorization:success'], 'a revision from a request that names no generation');
+  assert.deepEqual(await rows('owner', '', { query: `conversation=${conversation}&since=2` }), ['authorization:success'], 'a revision the conversation has not reached');
+  assert.ok(w.logic.execute({ op: 'update', workspaceId: TEAM, channelId: w.channel(), botUserId: BOT, ts: hello, text: 'Hello again' }).ok);
+  assert.deepEqual(await rows('owner', '', { query: 'since=1' }), ['authorization:success'], 'the whole conversation, changed since the revision');
+  assert.deepEqual(await rows('owner', '', poll), [], 'what changed, for the panel that holds the handle');
   assert.deepEqual(await rows('owner', '', { query: `conversation=${conversation}` }), ['authorization:success'], 'the first read');
   assert.deepEqual(await rows('owner', '', { query: `conversation=${conversation}&before=forged` }), ['authorization:success'], 'a page of history');
   assert.deepEqual(await rows('owner', '/availability'), ['authorization:success']);
@@ -429,14 +432,16 @@ test('the Admin gate holds the sign-in\'s own audit row for a chat request, and 
     const { status } = await w.request(as, '', { query });
     return [status, ...w.audits.map(({ event, outcome }) => `${event}:${outcome}`)];
   };
-  assert.deepEqual(await rows('owner', `conversation=${conversation}&since=${revision}`), [200]);
-  assert.deepEqual(await rows('owner', `conversation=${conversation}`), [200, 'authentication:success', 'authorization:success']);
+  const read = [200, 'authentication:success', 'authorization:success'];
+  assert.deepEqual(await rows('owner', `conversation=${conversation}&since=${revision}`), read, 'a conversation that holds nothing yet');
+  assert.deepEqual(await rows('owner', `conversation=${conversation}`), read);
   assert.deepEqual(await rows('member', `conversation=${conversation}&since=${revision}`), [403, 'authentication:success', 'authorization:denied']);
   assert.deepEqual(await rows('nobody', `since=${revision}`), [401, 'authentication:denied']);
 
   post(w, 'Hello');
-  assert.deepEqual(await rows('owner', `conversation=${conversation}&since=0`), [200, 'authentication:success', 'authorization:success'], 'history from revision 0');
+  assert.deepEqual(await rows('owner', `conversation=${conversation}&since=0`), read, 'history from revision 0');
   assert.deepEqual(await rows('owner', `conversation=${conversation}&since=1`), [200]);
+  assert.deepEqual(await rows('owner', 'since=1'), read, 'a revision with no handle is no poll');
 
   const availability = async (as: string) => {
     w.audits.length = 0;

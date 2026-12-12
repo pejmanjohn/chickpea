@@ -46,8 +46,8 @@ export interface World {
   logic: WebChatStoreLogic;
   /** How far ahead of the clock the chat store runs. */
   clock: { ahead: number };
-  /** Fails, once: the chat store's next request for which `panel` answers true, and the next stop after the turn store took it. */
-  failing: { panel?: (request: Json) => boolean; steer?: true };
+  /** Fails, once: the chat store's next request for which `panel` answers true, and the next stop after the state store took it. */
+  failing: { panel?: (request: Json) => boolean; stop?: true };
   config: SqliteConfigStore;
   audits: RecordIdentityAuthAuditInput[];
   /** The Owner's live conversation with the Agent, as the store names it. */
@@ -56,8 +56,9 @@ export interface World {
   level: { value: number };
   pressed: SlackUiAction[];
   admitted: string[];
+  /** Whether a read finds a turn running: this world's sends queue none. */
   running: { value: boolean };
-  /** Every stop asked of the turn store. */
+  /** Every stop asked of the state store. */
   stops: Json[];
   guests: Set<string>;
   /** Every Slack user whose record the routes asked Slack for. */
@@ -68,8 +69,6 @@ export interface World {
   mine: Set<string>;
   /** What the routes asked of Slack and the stores besides: Channel lookups, group listings, membership listings. */
   asked: { channels: string[]; groups: number; memberships: number };
-  /** Runs once, after the first of a read's two store reads (its messages, its running turn) returns. */
-  between: { run?: () => void };
   identities: SqliteIdentityStore;
   /** A request to any Admin path. */
   admin(as: string, method: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, origin?: string): Promise<{ status: number; body: Json }>;
@@ -165,13 +164,6 @@ export async function world(t: test.TestContext, options: { guests?: string[]; r
   const mine = new Set<string>();
   const asked: World['asked'] = { channels: [], groups: 0, memberships: 0 };
   const click: World['click'] = { outcome: 'admitted' };
-  const between: World['between'] = {};
-  const afterFirst = <T>(answer: T): T => {
-    const { run } = between;
-    delete between.run;
-    run?.();
-    return answer;
-  };
   const channels: Record<string, SlackChannel> = {
     C_PUBLIC001: { id: 'C_PUBLIC001', name: 'general', private: false, member: true, archived: false },
     C_SECRET001: { id: 'C_SECRET001', name: 'layoffs', private: true, member: true, archived: false },
@@ -207,21 +199,22 @@ export async function world(t: test.TestContext, options: { guests?: string[]; r
   const admit: WebChatSendInput['admit'] = async (message) => {
     const appended = logic.appendPersonMessage({ workspaceId: message.workspaceId, channelId: message.channelId, ...message.send });
     // As the Slack channel's admission: a repeat of a send is a duplicate of the turn the first one queued.
+    if (!appended.ok) return { send: message.send, refusal: 'conversation_replaced' };
+    if (appended.duplicate && appended.message?.text !== message.send.text) return { send: message.send, refusal: 'duplicate_message' };
     if (!appended.duplicate) admitted.push(message.send.text);
-    return { send: message.send, stored: true };
+    return { send: message.send, stored: true, admitted: appended.conversation };
   };
   const slackState = new Proxy(state, {
     get(target, property) {
-      if (property === 'runningDirectThreads') return async () => afterFirst(running.value ? ['thread'] : []);
-      if (property === 'steerTurn') {
-        return async (request: Json) => {
-          stops.push(request);
-          const decision = await target.steerTurn!(request as Parameters<NonNullable<typeof target.steerTurn>>[0]);
-          if (failing.steer) {
-            delete failing.steer;
-            throw new Error('The turn store did not answer.');
+      if (property === 'retireWebChat') {
+        return async (request: Parameters<NonNullable<typeof target.retireWebChat>>[0]) => {
+          if (request.op === 'stop') stops.push(request);
+          const retired = await target.retireWebChat!(request);
+          if (request.op === 'stop' && failing.stop) {
+            delete failing.stop;
+            throw new Error('The state store did not answer.');
           }
-          return decision;
+          return retired;
         };
       }
       const value = Reflect.get(target, property, target) as unknown;
@@ -242,7 +235,8 @@ export async function world(t: test.TestContext, options: { guests?: string[]; r
             delete failing.panel;
             throw new Error('The chat store could not be reached.');
           }
-          return request.op === 'read' ? afterFirst(await webChat.panel!(request)) : webChat.panel!(request);
+          const answer = await webChat.panel!(request);
+          return answer.ok && answer.op === 'read' ? { ...answer, running: running.value } : answer;
         },
       },
       level: async () => level.value,
@@ -258,7 +252,7 @@ export async function world(t: test.TestContext, options: { guests?: string[]; r
 
   const ownerPerson = { workspaceId: TEAM, agentId: AGENT, membershipId: owner.membership.id, slackUserId: 'U_OWNER0001' };
   return {
-    logic, clock, failing, config, audits, level, pressed, admitted, running, stops, guests, lookups, click, mine, asked, between, identities,
+    logic, clock, failing, config, audits, level, pressed, admitted, running, stops, guests, lookups, click, mine, asked, identities,
     ownerSlackUserId: 'U_OWNER0001',
     channel: () => logic.open(ownerPerson).channelId,
     async admin(as, method, path, origin = ORIGIN) {

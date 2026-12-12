@@ -300,19 +300,6 @@ test('names that fill what the routes remember of Slack push out the oldest of t
   assert.deepEqual(w.lookups.filter((id) => id === w.ownerSlackUserId), [w.ownerSlackUserId], 'the viewer\'s own record is still remembered');
 });
 
-test('a turn that ends while a read is served costs one more poll, never its last reply', async (t) => {
-  const w = await world(t);
-  const { body: start } = await w.request('owner', '');
-  w.running.value = true;
-  w.between.run = () => {
-    post(w, 'The last reply');
-    w.running.value = false;
-  };
-  const { body } = await w.request('owner', '', { query: `conversation=${start.conversation}&since=${start.revision}` });
-  assert.deepEqual([body.running, body.messages.map((message: Json) => message.text.text)], [true, ['The last reply']]);
-  assert.equal((await w.request('owner', '', { query: `conversation=${start.conversation}&since=${body.revision}` })).body.running, false);
-});
-
 test('no web conversation id reaches the browser, whoever wrote it, and a name is made under the installation\'s secret', async (t) => {
   const w = await world(t);
   const channelId = w.channel();

@@ -518,7 +518,10 @@ conversation client serves it.
 - **Stop.** The same stop record and delivery as Slack's Stop button,
   decided by the web conversation store's own stop: one transaction checks
   the generation live, the stop its person's, and the thread that
-  generation's own. Generic steering takes no web thread.
+  generation's own. The stop takes the turns the thread holds in that
+  transaction and none admitted later: its cutoff is one microsecond after
+  the last of them, read from the queue and from no clock. Generic steering
+  takes no web thread.
 - **New chat.** The server stops a running turn through that stop,
   then, in one transaction:
   1. retires the generation;
@@ -664,8 +667,9 @@ SQLite store.
 - `web_chat_answers`: the first answer a press, Stop, or New chat got, by
   person, Agent, and Idempotency-Key, with the action, a digest of the
   request the key was first used for, the request that holds the key
-  while it is served, and the cutoff of a Stop. Each answer is a handle
-  and a revision, with no text. A row is read for a day at most. Rows past
+  while it is served and when it took the key over, and the id of the turn
+  a Stop stopped. Each answer is a handle and a revision, with no text. A
+  row is read for a day at most, from the key's first reservation. Rows past
   their day are deleted by the next press, Stop, or New chat in the
   installation, and an Agent's deletion or a member's removal deletes
   theirs.
@@ -798,10 +802,12 @@ is visible and idle it rereads every 15 seconds and on focus. Repaired
 replies and work started from another tab therefore appear without a
 send. A chat request is audited once the chat rule has decided it: a
 refusal by the rule writes `authorization:denied`, on a poll too, and any
-other request writes its success rows, except a permitted read that got
-what changed since a revision, which is the poll. A read that got a page
-of history writes them, and so does a read from revision 0 of a
-conversation that holds anything. A request for a chat route by `HEAD` is
+other request writes its success rows, except the poll: a permitted read
+that names the live generation by its handle, which only an earlier read
+gives, and a revision above 0 that the conversation has reached, and that
+got what changed since. Every other read writes them: a page of history,
+a read from revision 0, a revision with no handle, and a revision the
+conversation has not reached. A request for a chat route by `HEAD` is
 decided and audited as its `GET`, and under an Agent's chat path no
 method tells an Agent that is missing from one the person may not see. A
 read
@@ -819,9 +825,13 @@ is refused. Only the request that holds a reservation gives the key back
 or keeps an answer under it: one whose reservation ran out after a minute
 and was taken over by a repeat does neither. A press keeps its
 answer only when the click handler admitted it, so a refused press is
-decided again when it is retried. A Stop's reservation records the cutoff
-it was pressed at, and every repeat of the key stops by that cutoff, so it
-reaches the turns sent before the first press and no later one. Its
+decided again when it is retried. A Stop that names a generation that is
+not live is refused before anything is bound, and keeps nothing under its
+key. The state store binds a Stop's reservation to the turn it stopped,
+in the transaction that stops it, and under a key already bound it stops
+nothing: a repeat never reaches a later turn. The route gives the stop no
+time. A takeover of the key renews the minute it is held for, never the
+day it is kept. Its
 answer is the handle and revision it read before stopping, so nothing read
 afterwards can lose it. Admin has no streaming responses today, and
 it serves Admin requests one at a time behind one state store

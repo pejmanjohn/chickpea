@@ -12,7 +12,7 @@ import { openStateDb } from '../src/state/node-state-db.ts';
 import type { StateDb } from '../src/state/state-db.ts';
 import { retireWebConversationsOf, webConversationIsLive, webConversationIsRetired } from '../src/web-chat/retire.ts';
 import { WEB_CHAT_TRIGGER_TTL_MS, WEB_SEND_JUDGING_MS, WebChatStoreLogic } from '../src/web-chat/store.ts';
-import type { WebChatAuthority, WebChatRequest, WebChatResponse } from '../src/web-chat/types.ts';
+import type { WebChatAuthority, WebChatRequest, WebChatResponse, WebRetirementResponse, WebTurnStop } from '../src/web-chat/types.ts';
 import { FakeObjectStorage } from './helpers/installation-objects.ts';
 
 const TEAM = 'T1';
@@ -211,27 +211,52 @@ for (const [backend, open] of backends) {
     assert.deepEqual(state('early', { answer: '{"by":"early"}' }), { state: 'answered', answer: '{"by":"late"}' });
   });
 
-  test(`${backend}: a reservation with a target keeps it through a release and through running out`, () => {
-    const { store, clock } = harness(open());
+  test(`${backend}: a Stop binds its reservation to the turn it stopped, once, and the key is kept a day from its first reservation`, () => {
+    const { store, clock, ok } = harness(open());
+    const { channelId } = store.open(ADA);
+    ok(channelId, { op: 'post', text: 'A long answer' });
     const state = (owner: string, extra: object = {}) => {
       const { ok: _ok, op: _op, ...rest } = store.panel({
-        op: 'answer', person: ADA, action: 'stop', key: 'k1', fingerprint: 'f1', owner, target: `cutoff-${owner}`, ...extra,
+        op: 'answer', person: ADA, action: 'stop', key: 'k1', fingerprint: 'f1', owner, ...extra,
       }) as { ok: true; op: 'answer' };
       return rest;
     };
-    assert.deepEqual(state('first'), { state: 'reserved', target: 'cutoff-first' });
-    assert.deepEqual(state('second'), { state: 'pending' });
+    const asked: string[] = [];
+    const stop = (owner: string, key = 'k1') => {
+      const { decision: _decision, ...rest } = store.retirement({
+        op: 'stop', workspaceId: TEAM, channelId, membershipId: ADA.membershipId, threadKey: `${TEAM}:${channelId}:dm`,
+        reservation: { key, fingerprint: 'f1', owner },
+      }, () => {
+        asked.push(owner);
+        return { outcome: 'stopped', stop: { headId: `turn-${asked.length}`, created: true } } as ReturnType<WebTurnStop>;
+      }) as Extract<WebRetirementResponse, { op: 'stop' }>;
+      return rest;
+    };
+    assert.deepEqual(state('first'), { state: 'reserved' });
+    assert.deepEqual(stop('second'), { op: 'stop' }, 'a request that does not hold the key stops nothing');
+    assert.deepEqual(stop('first'), { op: 'stop', target: 'turn-1' });
+    assert.deepEqual(stop('first'), { op: 'stop', target: 'turn-1' }, 'asked again, it stops nothing more');
     state('first', { release: true });
-    assert.deepEqual(state('second'), { state: 'reserved', target: 'cutoff-first' }, 'handed back, with what the first was bound to');
+    assert.deepEqual(state('second'), { state: 'reserved', target: 'turn-1' }, 'handed back, with what the first was bound to');
+    assert.deepEqual(stop('second'), { op: 'stop', target: 'turn-1' }, 'and a repeat stops no other turn');
+    assert.deepEqual(asked, ['first']);
     assert.deepEqual(state('third'), { state: 'pending' });
-    clock.at += 60_001;
-    assert.deepEqual(state('third'), { state: 'reserved', target: 'cutoff-first' }, 'run out, the same');
-    assert.deepEqual(state('second', { release: true }), { state: 'pending' }, 'the request it was taken from hands nothing back');
-    assert.deepEqual(state('fourth'), { state: 'pending' });
-    assert.deepEqual(state('third', { answer: '{}' }), { state: 'answered', answer: '{}' });
 
-    clock.at += 24 * 60 * 60_000 + 1;
-    assert.deepEqual(state('fifth'), { state: 'reserved', target: 'cutoff-fifth' }, 'forgotten after its day');
+    clock.at += 24 * 60 * 60_000 - 1_000;
+    assert.deepEqual(state('third'), { state: 'reserved', target: 'turn-1' }, 'run out, the same');
+    assert.deepEqual(state('second', { release: true }), { state: 'pending' }, 'the request it was taken from hands nothing back');
+    assert.deepEqual(state('third', { answer: '{}' }), { state: 'answered', answer: '{}' });
+    clock.at += 1_001;
+    assert.deepEqual(state('fourth', { fingerprint: 'f2' }), { state: 'reserved' }, 'forgotten a day after its first reservation, whoever held it since');
+
+    assert.deepEqual(state('fifth', { key: 'k2' }), { state: 'reserved' });
+    const none = store.retirement({
+      op: 'stop', workspaceId: TEAM, channelId, membershipId: ADA.membershipId, threadKey: `${TEAM}:${channelId}:dm`,
+      reservation: { key: 'k2', fingerprint: 'f1', owner: 'fifth' },
+    }, () => ({ outcome: 'enqueue', undelivered: false }));
+    assert.deepEqual(none, { op: 'stop', decision: { outcome: 'enqueue', undelivered: false }, target: 'none' }, 'a thread with no turn binds the key to none');
+    assert.deepEqual(stop('fifth', 'k2'), { op: 'stop', target: 'none' });
+    assert.deepEqual(asked, ['first'], 'so its repeat stops no turn that starts later');
   });
 
   test(`${backend}: an Agent's deletion and a member's removal drop their first answers; New chat keeps its own`, () => {

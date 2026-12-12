@@ -16,7 +16,7 @@ import {
 import { webChatHandle } from '../web-chat/handles.ts';
 import { startNewWebChat, stopWebChatTurn } from '../web-chat/retirement.ts';
 import { sendWebChatMessage } from '../web-chat/send.ts';
-import type { WebChatAction, WebChatMessage } from '../web-chat/types.ts';
+import type { WebChatAction, WebChatMessage, WebStopReservation } from '../web-chat/types.ts';
 import { readIdempotencyKey, readJson } from './api-support.ts';
 import { type Acted, type PickerDirectory, optionsDigest, pickerDirectory, pickerKind, press } from './web-chat-press.ts';
 import {
@@ -147,14 +147,16 @@ function statusText(line: unknown): string | null {
 }
 
 /**
- * A read. `incremental` for one that named a revision and got what changed
- * since: the panel's poll. A read from revision 0 of a conversation that
- * holds anything is its history, as a first read is. A revision with more
- * than a page of changes after it gets the latest page instead, as a first
- * read does, with `resync` set.
+ * A read. `incremental` for the panel's poll: one that named the live
+ * generation by its handle, which only an earlier read gives, and a revision
+ * that read could have seen, and got what changed since. Any other read may
+ * be the conversation's history. A revision with more than a page of changes
+ * after it gets the latest page instead, as a first read does, with `resync`
+ * set.
  */
 async function readChat(c: Context, host: WebChatRouteHost, viewer: Viewer): Promise<{ body: object; incremental: boolean } | Refusal> {
-  const chat = await chatOf(host, viewer, c.req.query('conversation'));
+  const named = c.req.query('conversation');
+  const chat = await chatOf(host, viewer, named);
   if (refused(chat)) return chat;
   const sinceText = c.req.query('since');
   const since = sinceText === undefined ? undefined : Number(sinceText);
@@ -164,19 +166,18 @@ async function readChat(c: Context, host: WebChatRouteHost, viewer: Viewer): Pro
   if (cursor !== undefined && typeof before !== 'string') return INVALID_REQUEST;
   const { workspaceId, channelId } = chat.conversation;
   const { slackUserId } = chat.person;
-  // Asked before the messages: a turn that ends in between costs one more poll, never its last reply.
-  const running = (await host.stores.slackState.runningDirectThreads?.({ workspaceId, channelId, requesterUserId: slackUserId }) ?? []).length > 0;
   const read = await panel(host, {
     op: 'read', workspaceId, channelId, viewerSlackUserId: slackUserId, limit: PAGE_SIZE,
     ...(since === undefined ? {} : { since }),
     ...(typeof before === 'string' ? { before } : {}),
   });
   if (!read.ok || read.op !== 'read') return !read.ok && read.error === 'conversation_replaced' ? replaced(host, viewer) : TRY_AGAIN;
+  const running = read.running === true;
   const live = read.messages.filter((message) => message.deletedAt === undefined);
   const names = await namesFor(chat, live.map((message) => storedOf(chat, message)));
   const directory = pickerDirectory(host, chat, false);
   return {
-    incremental: since !== undefined && !read.resync && (since > 0 || read.conversation.revision === 0),
+    incremental: named !== undefined && !read.resync && since !== undefined && since > 0 && since <= read.conversation.revision,
     body: {
       conversation: chat.handle,
       revision: read.conversation.revision,
@@ -230,17 +231,22 @@ async function send(c: Context, host: WebChatRouteHost, viewer: Viewer, body: Re
   }
 }
 
-/** `cutoffTs` for a Stop: the cutoff its key was reserved with, so a repeat stops what the first did and no later turn. */
+/**
+ * `reservation` is the request's hold on its key, which the state store
+ * binds a Stop to as it stops. `stopped` is what an earlier Stop under the
+ * key was bound to: a repeat of it stops nothing.
+ */
 async function act(
-  host: WebChatRouteHost, viewer: Viewer, chat: Chat, action: WebChatAction, body: Record<string, unknown>, cutoffTs: string | undefined,
+  host: WebChatRouteHost, viewer: Viewer, chat: Chat, action: WebChatAction, body: Record<string, unknown>,
+  reservation: WebStopReservation, stopped: string | undefined,
 ): Promise<Acted | Refusal> {
   const { stores } = host;
   const platformEnv = host.env ? { platformEnv: host.env } : {};
   if (action === 'press') return press(host, viewer, chat, body);
   if (action === 'stop') {
-    if (!cutoffTs) return TRY_AGAIN;
-    const stopped = await stopWebChatTurn({ conversation: chat.conversation, stores, ...platformEnv }).then(() => true, () => false);
-    return stopped ? { answer: { conversation: chat.handle, revision: chat.conversation.revision }, keep: true } : TRY_AGAIN;
+    const bound = stopped ??
+      await stopWebChatTurn({ conversation: chat.conversation, reservation, stores, ...platformEnv }).catch(() => undefined);
+    return bound ? { answer: { conversation: chat.handle, revision: chat.conversation.revision }, keep: true } : TRY_AGAIN;
   }
   const next = await startNewWebChat({
     workspaceId: chat.person.workspaceId,
@@ -275,8 +281,10 @@ async function fingerprintOf(action: WebChatAction, body: Record<string, unknown
  * first answer, whatever generation is live by then, and waits for it while
  * the first is still being served. The key with any other request, on any
  * of the three routes, is refused. An action that was refused took nothing:
- * it gives the key back and is decided again. A Stop is reserved with its
- * cutoff, which every repeat of it stops by.
+ * it gives the key back and is decided again: a Stop that named a
+ * generation that is not live keeps nothing under its key. The state store
+ * binds a Stop's reservation to the turn it stopped, as it stops it, and a
+ * repeat of the Stop stops nothing more.
  */
 async function once(
   c: Context, host: WebChatRouteHost, viewer: Viewer, action: WebChatAction, body: Record<string, unknown>,
@@ -288,14 +296,14 @@ async function once(
     op: 'answer' as const, person: viewer.person, action, key, fingerprint: await fingerprintOf(action, body), owner: crypto.randomUUID(),
   };
   const waitUntil = Date.now() + PENDING_WAIT_MS;
-  let cutoffTs: string | undefined;
+  let stopped: string | undefined;
   for (;;) {
-    const first = await panel(host, action === 'stop' ? { ...kept, target: (Date.now() / 1_000).toFixed(6) } : kept);
+    const first = await panel(host, kept);
     if (!first.ok || first.op !== 'answer') return !first.ok && first.error === 'unsupported' ? CHAT_NOT_READY : TRY_AGAIN;
     if (first.state === 'answered') return JSON.parse(first.answer!) as object;
     if (first.state === 'mismatch') return { status: 409, error: 'idempotency_key_reused' };
     if (first.state === 'reserved') {
-      cutoffTs = first.target;
+      stopped = first.target;
       break;
     }
     if (Date.now() >= waitUntil) return { status: 409, error: 'request_in_progress' };
@@ -305,7 +313,7 @@ async function once(
   let acted: Acted | Refusal;
   try {
     const chat = await chatOf(host, viewer, body.conversation);
-    acted = refused(chat) ? chat : await act(host, viewer, chat, action, body, cutoffTs);
+    acted = refused(chat) ? chat : await act(host, viewer, chat, action, body, kept, stopped);
   } catch (error) {
     await release();
     throw error;
@@ -323,8 +331,8 @@ async function once(
  * One chat request. The Chat button's check answers a missing Agent, one the
  * person may not chat with and an installation that is not ready alike. Every
  * request is recorded as it was decided: refused by the chat rule, or
- * permitted, except a permitted read of what changed since a revision, which
- * the panel makes about once a second.
+ * permitted, except the panel's poll (readChat), which it makes about once a
+ * second.
  */
 export async function handleWebChatRoute(c: Context, host: WebChatRouteHost, route: WebChatRoute, agentId: string): Promise<Response> {
   c.header('Cache-Control', 'no-store');

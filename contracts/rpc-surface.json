@@ -27147,8 +27147,7 @@
             "op": "\"answer\"",
             "owner": "string",
             "person": "#WebChatPerson",
-            "release?": "true",
-            "target?": "string"
+            "release?": "true"
           }
         },
         {
@@ -27192,7 +27191,8 @@
             "ok": "true",
             "older?": "string",
             "op": "\"read\"",
-            "resync?": "true"
+            "resync?": "true",
+            "running?": "boolean"
           }
         },
         {
@@ -27423,9 +27423,9 @@
         {
           "object": {
             "channelId": "string",
-            "cutoffTs": "string",
             "membershipId": "string",
             "op": "\"stop\"",
+            "reservation?": "#WebStopReservation",
             "threadKey": "string",
             "workspaceId": "string"
           }
@@ -27484,7 +27484,8 @@
                 }
               ]
             },
-            "op": "\"stop\""
+            "op": "\"stop\"",
+            "target?": "string"
           }
         },
         {
@@ -27501,6 +27502,13 @@
         "threadTs": "string",
         "userId": "string",
         "workspaceId": "string"
+      }
+    },
+    "WebStopReservation": {
+      "object": {
+        "fingerprint": "string",
+        "key": "string",
+        "owner": "string"
       }
     },
     "WebTurnRefusal": {
