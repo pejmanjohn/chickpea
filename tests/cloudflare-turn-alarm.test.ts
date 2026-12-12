@@ -194,6 +194,7 @@ function fixture(initialAlarm: number | null, result?: Result, env: object = RUN
       },
       work: { purgeContent() {} },
       presentations: { maintain() {} },
+      sweepWebChatFiles: () => 0,
       slack: { admitCanonical: () => ({ claimed: true, admission: {} }) },
     });
     persisted = true;
