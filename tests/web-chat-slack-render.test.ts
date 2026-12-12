@@ -222,6 +222,11 @@ test('a message\'s files draw as Slack\'s chips, with a preview for an image, an
   };
   const html = render.message(message, { ...RENDER_OPTIONS, files: FILES });
   assertAllowlisted(html, 'files');
+  for (const text of [message.text, undefined]) {
+    const person = render.message({ ...message, from: 'person', text }, { ...RENDER_OPTIONS, files: FILES });
+    assertAllowlisted(person, 'person files');
+    assert.ok(person.includes(`href="${FILES}${TOKEN}" download="pipeline report.csv"`));
+  }
   const chips = [...html.matchAll(/<a class="sk-file-chip" href="([^"]+)" download="([^"]+)"><span class="sk-file-name">([^<]+)<\/span><span class="sk-file-size">([^<]+)<\/span><span class="sk-file-get">Download<\/span><\/a>/g)]
     .map(([, href, download, name, size]) => [href, download, name, size]);
   assert.deepEqual(chips, [

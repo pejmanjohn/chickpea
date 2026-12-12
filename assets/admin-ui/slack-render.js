@@ -727,7 +727,8 @@
     var sender = message.sender && typeof message.sender === "object" ? message.sender : {};
     var name = str(sender.name);
     if (message.from === "person") {
-      return (name ? '<span class="sk-sr">' + esc(name) + "</span>" : "") + '<div class="sk-bubble">' + content(message, ctx) + "</div>";
+      return (name ? '<span class="sk-sr">' + esc(name) + "</span>" : "") + '<div class="sk-bubble">' +
+        content(message, ctx) + files(message.files, ctx.opts) + "</div>";
     }
     var avatar = imageSrc(sender.avatar);
     var at = typeof message.at === "number" && Math.abs(message.at) < 8.64e15 ? message.at : null;
