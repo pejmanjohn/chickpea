@@ -14,7 +14,10 @@ export function isWebChatApiPath(path: string): boolean {
 const CHAT_READS = /^\/admin\/api\/agents\/[^/]+\/chat(?:\/availability)?$/;
 const CHAT_ACTIONS = /^\/admin\/api\/agents\/[^/]+\/chat\/(?:messages|press|stop|new)$/;
 
-/** True for a request one of the chat routes serves: the route decides who may chat, and records the request. */
+/**
+ * True for a request one of the chat routes serves: the route decides who
+ * may chat, and records the request. A HEAD is served by the GET route.
+ */
 export function isWebChatRequest(method: string, path: string): boolean {
-  return (method === 'GET' ? CHAT_READS : method === 'POST' ? CHAT_ACTIONS : undefined)?.test(path) ?? false;
+  return (method === 'GET' || method === 'HEAD' ? CHAT_READS : method === 'POST' ? CHAT_ACTIONS : undefined)?.test(path) ?? false;
 }

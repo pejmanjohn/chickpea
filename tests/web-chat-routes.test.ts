@@ -29,6 +29,18 @@ test('an Agent that does not exist answers as one the person may not chat with; 
   assert.deepEqual(missing, hidden);
   for (const answer of missing) assert.deepEqual([answer.status, answer.body], [403, { error: 'chat_unavailable' }], answer.route || '/');
 
+  for (const route of ['', '/availability']) {
+    const head = (agent: string) => w.request('member', route, { method: 'HEAD', agent });
+    assert.deepEqual(await head('agent_missing'), await head(PUBLIC_AGENT), `HEAD ${route || '/'}`);
+    assert.equal((await head('agent_missing')).status, route ? 200 : 403, `HEAD ${route || '/'} answers as GET does`);
+  }
+  for (const method of ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'] as const) {
+    for (const route of ['', '/availability', '/stop', '/other']) {
+      const asked = (agent: string) => w.admin('member', method, `/admin/api/agents/${agent}/chat${route}`);
+      assert.deepEqual(await asked('agent_missing'), await asked(PUBLIC_AGENT), `${method} ${route || '/'}`);
+    }
+  }
+
   assert.deepEqual(await w.admin('member', 'GET', '/admin/api/agents/agent_missing/memory'), { status: 404, body: { error: 'not_found' } });
   assert.deepEqual(await w.admin('member', 'POST', `/admin/api/agents/${PUBLIC_AGENT}/memory`), { status: 403, body: { error: 'forbidden' } });
 });
@@ -297,6 +309,44 @@ test('Stop asks the running turn of this generation to stop, and a stale tab sto
   assert.deepEqual(await stop('stop-2', 'another-handle'), { status: 409, body: { error: 'conversation_replaced', conversation } });
   assert.equal(w.stops.length, 1, 'neither asks again');
   assert.deepEqual(await w.request('owner', '/stop', { method: 'POST', body: { conversation } }), { status: 400, body: { error: 'idempotency_key_required' } });
+
+  const reused = { status: 409, body: { error: 'idempotency_key_reused' } };
+  assert.deepEqual(await w.request('owner', '/new', { method: 'POST', key: 'stop-1', body: { conversation } }), reused, 'Stop\'s key is not New chat\'s');
+  assert.deepEqual(
+    await w.request('owner', '/press', { method: 'POST', key: 'stop-1', body: { conversation, message: 'x', messageRevision: 1, control: 'y' } }), reused,
+  );
+  assert.deepEqual(w.logic.tombstones(TEAM), [], 'and the generation stays');
+  assert.equal((await w.request('owner', '/new', { method: 'POST', key: 'new-1', body: { conversation } })).status, 200);
+  assert.deepEqual(await stop('new-1', conversation), reused, 'nor New chat\'s key Stop\'s');
+});
+
+test('a Stop repeated under its key stops by the first one\'s cutoff, whether its answer or the stop itself was lost', async (t) => {
+  const w = await world(t);
+  const { body: { conversation } } = await w.request('owner', '');
+  await w.request('owner', '/messages', { method: 'POST', key: 'message-1', body: { conversation, text: 'Run something long' } });
+  const stop = (key: string) => w.request('owner', '/stop', { method: 'POST', key, body: { conversation } });
+  const later = () => new Promise((resolve) => setTimeout(resolve, 5));
+  const answer = { status: 200, body: { conversation, revision: 1 } };
+
+  w.failing.panel = (request) => request.op === 'answer' && request.answer !== undefined;
+  assert.deepEqual(await stop('stop-1'), answer, 'the turn was asked to stop, though the answer could not be kept');
+  await later();
+  assert.deepEqual(await stop('stop-1'), { status: 409, body: { error: 'request_in_progress' } }, 'the key is not given back');
+  w.clock.ahead += 60_001;
+  assert.deepEqual(await stop('stop-1'), answer);
+  assert.deepEqual(await stop('stop-1'), answer, 'now kept');
+  assert.equal(w.stops.length, 2);
+  assert.equal(w.stops[1]!.cutoffTs, w.stops[0]!.cutoffTs, 'the repeat names the first cutoff');
+
+  w.failing.steer = true;
+  assert.equal((await stop('stop-2')).status, 503, 'a stop the turn store did not answer');
+  await later();
+  assert.deepEqual(await stop('stop-2'), answer, 'is asked again under its key');
+  await later();
+  assert.deepEqual(await stop('stop-3'), answer);
+  const [lost, again, another] = w.stops.slice(2).map(({ cutoffTs }) => cutoffTs);
+  assert.equal(again, lost, 'by the cutoff it was first pressed with');
+  assert.ok(Number(another) > Number(lost), 'and another Stop has its own');
 });
 
 test('New chat replaces the generation: the old handle learns the new one, and a repeated key gets its first answer', async (t) => {
@@ -329,19 +379,25 @@ test('New chat replaces the generation: the old handle learns the new one, and a
 
 test('a permitted read of what changed writes no audit row; any other chat request writes how it was decided', async (t) => {
   const w = await world(t);
-  const { body: { conversation, revision } } = await w.request('owner', '');
+  const { body: { conversation } } = await w.request('owner', '');
   const rows = async (as: string, route: string, init: Parameters<World['request']>[2] = {}) => {
     w.audits.length = 0;
     await w.request(as, route, init);
     return w.audits.map(({ event, outcome, reasonCode }) => [event, outcome, ...(reasonCode ? [reasonCode] : [])].join(':'));
   };
-  const poll = { query: `conversation=${conversation}&since=${revision}` };
+  const empty = { query: `conversation=${conversation}&since=0` };
+  assert.deepEqual(await rows('owner', '', empty), [], 'a poll of a conversation that holds nothing yet');
+  post(w, 'Hello');
+  assert.deepEqual(await rows('owner', '', empty), ['authorization:success'], 'the whole of a short conversation, read from revision 0');
+  const poll = { query: `conversation=${conversation}&since=1` };
   const denied = ['authorization:denied:chat_unavailable'];
 
   assert.deepEqual(await rows('owner', '', poll), []);
   assert.deepEqual(await rows('owner', '', { query: `conversation=${conversation}` }), ['authorization:success'], 'the first read');
   assert.deepEqual(await rows('owner', '', { query: `conversation=${conversation}&before=forged` }), ['authorization:success'], 'a page of history');
   assert.deepEqual(await rows('owner', '/availability'), ['authorization:success']);
+  assert.deepEqual(await rows('member', '/availability'), denied, 'a Chat button the chat rule hides');
+  assert.deepEqual(await rows('owner', '/availability', { agent: 'agent_missing' }), denied);
   assert.deepEqual(await rows('owner', '/stop', { method: 'POST', key: 'stop-1', body: { conversation } }), ['authorization:success']);
 
   assert.deepEqual(await rows('member', '', poll), denied, 'a poll the chat rule refuses');
@@ -377,6 +433,26 @@ test('the Admin gate holds the sign-in\'s own audit row for a chat request, and 
   assert.deepEqual(await rows('owner', `conversation=${conversation}`), [200, 'authentication:success', 'authorization:success']);
   assert.deepEqual(await rows('member', `conversation=${conversation}&since=${revision}`), [403, 'authentication:success', 'authorization:denied']);
   assert.deepEqual(await rows('nobody', `since=${revision}`), [401, 'authentication:denied']);
+
+  post(w, 'Hello');
+  assert.deepEqual(await rows('owner', `conversation=${conversation}&since=0`), [200, 'authentication:success', 'authorization:success'], 'history from revision 0');
+  assert.deepEqual(await rows('owner', `conversation=${conversation}&since=1`), [200]);
+
+  const availability = async (as: string) => {
+    w.audits.length = 0;
+    const { body } = await w.request(as, '/availability');
+    return [body.available, ...w.audits.map(({ event, outcome }) => `${event}:${outcome}`)];
+  };
+  assert.deepEqual(await availability('owner'), [true, 'authentication:success', 'authorization:success']);
+  assert.deepEqual(await availability('member'), [false, 'authentication:success', 'authorization:denied'], 'refused by the chat rule, once');
+
+  w.audits.length = 0;
+  const large = await w.request('owner', '/stop', { method: 'POST', key: 'stop-large', body: { conversation, padding: 'x'.repeat(1024 * 1024) } });
+  assert.deepEqual(large, { status: 413, body: { error: 'request_too_large' } });
+  assert.deepEqual(
+    w.audits.map(({ event, outcome }) => `${event}:${outcome}`), ['authentication:success', 'authorization:success'],
+    'a body found too large as it was read',
+  );
 
   w.audits.length = 0;
   await w.admin('owner', 'GET', `/admin/api/agents/${AGENT}/memory?since=1`);

@@ -87,6 +87,6 @@ export function installWebChatSchema(db: StateDb): void {
   if (!schemaInstallRequired(db)) return;
   for (const statement of WEB_CHAT_SCHEMA) db.exec(statement);
   for (const column of CONVERSATION_COLUMNS) addColumnIfMissing(db, 'web_chat_conversations', column, 'INTEGER');
-  // A digest of the request the key was first used for.
-  addColumnIfMissing(db, 'web_chat_answers', 'fingerprint', 'TEXT');
+  // A digest of the request the key was first used for, the request that holds its reservation, and what its action is bound to.
+  for (const column of ['fingerprint', 'owner', 'target']) addColumnIfMissing(db, 'web_chat_answers', column, 'TEXT');
 }

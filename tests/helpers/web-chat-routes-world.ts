@@ -42,8 +42,12 @@ const ROUTES = ['', '/messages', '/press', '/stop', '/new'] as const;
 export type Json = Record<string, any>;
 
 export interface World {
-  request(as: string, route: string, init?: { method?: 'POST'; key?: string; body?: Json; query?: string; agent?: string }): Promise<{ status: number; body: Json }>;
+  request(as: string, route: string, init?: { method?: 'POST' | 'HEAD'; key?: string; body?: Json; query?: string; agent?: string }): Promise<{ status: number; body: Json }>;
   logic: WebChatStoreLogic;
+  /** How far ahead of the clock the chat store runs. */
+  clock: { ahead: number };
+  /** Fails, once: the chat store's next request for which `panel` answers true, and the next stop after the turn store took it. */
+  failing: { panel?: (request: Json) => boolean; steer?: true };
   config: SqliteConfigStore;
   audits: RecordIdentityAuthAuditInput[];
   /** The Owner's live conversation with the Agent, as the store names it. */
@@ -68,7 +72,7 @@ export interface World {
   between: { run?: () => void };
   identities: SqliteIdentityStore;
   /** A request to any Admin path. */
-  admin(as: string, method: 'GET' | 'POST', path: string, origin?: string): Promise<{ status: number; body: Json }>;
+  admin(as: string, method: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, origin?: string): Promise<{ status: number; body: Json }>;
 }
 
 export async function world(t: test.TestContext, options: { guests?: string[]; realAuth?: true; secret?: null } = {}): Promise<World> {
@@ -83,7 +87,9 @@ export async function world(t: test.TestContext, options: { guests?: string[]; r
   const settings = new SqliteSettingsStore(':memory:');
   const management = new SqliteManagementStore(':memory:');
   const db = openStateDb(path);
-  const logic = new WebChatStoreLogic(db, Date.now, 1);
+  const clock = { ahead: 0 };
+  const failing: World['failing'] = {};
+  const logic = new WebChatStoreLogic(db, () => Date.now() + clock.ahead, 1);
   const webChat: WebChatStore = promisify(logic, { close: () => undefined });
   t.after(() => {
     for (const store of [config, identities, state, settings, management, db]) store.close();
@@ -210,7 +216,12 @@ export async function world(t: test.TestContext, options: { guests?: string[]; r
       if (property === 'steerTurn') {
         return async (request: Json) => {
           stops.push(request);
-          return target.steerTurn!(request as Parameters<NonNullable<typeof target.steerTurn>>[0]);
+          const decision = await target.steerTurn!(request as Parameters<NonNullable<typeof target.steerTurn>>[0]);
+          if (failing.steer) {
+            delete failing.steer;
+            throw new Error('The turn store did not answer.');
+          }
+          return decision;
         };
       }
       const value = Reflect.get(target, property, target) as unknown;
@@ -226,7 +237,13 @@ export async function world(t: test.TestContext, options: { guests?: string[]; r
     webChat: {
       webChat: {
         execute: (request) => webChat.execute(request),
-        panel: async (request) => request.op === 'read' ? afterFirst(await webChat.panel!(request)) : webChat.panel!(request),
+        panel: async (request) => {
+          if (failing.panel?.(request)) {
+            delete failing.panel;
+            throw new Error('The chat store could not be reached.');
+          }
+          return request.op === 'read' ? afterFirst(await webChat.panel!(request)) : webChat.panel!(request);
+        },
       },
       level: async () => level.value,
       admit,
@@ -241,14 +258,15 @@ export async function world(t: test.TestContext, options: { guests?: string[]; r
 
   const ownerPerson = { workspaceId: TEAM, agentId: AGENT, membershipId: owner.membership.id, slackUserId: 'U_OWNER0001' };
   return {
-    logic, config, audits, level, pressed, admitted, running, stops, guests, lookups, click, mine, asked, between, identities,
+    logic, clock, failing, config, audits, level, pressed, admitted, running, stops, guests, lookups, click, mine, asked, between, identities,
     ownerSlackUserId: 'U_OWNER0001',
     channel: () => logic.open(ownerPerson).channelId,
     async admin(as, method, path, origin = ORIGIN) {
+      const body = method !== 'GET' && method !== 'HEAD';
       const response = await app.request(`${ORIGIN}${path}`, {
         method,
-        headers: { 'x-as': as, origin, 'sec-fetch-site': 'same-origin', ...(method === 'POST' ? { 'content-type': 'application/json' } : {}) },
-        ...(method === 'POST' ? { body: '{}' } : {}),
+        headers: { 'x-as': as, origin, 'sec-fetch-site': 'same-origin', ...(body ? { 'content-type': 'application/json' } : {}) },
+        ...(body ? { body: '{}' } : {}),
       });
       return { status: response.status, body: await response.json().catch(() => ({})) as Json };
     },
@@ -258,12 +276,12 @@ export async function world(t: test.TestContext, options: { guests?: string[]; r
         method: init.method ?? 'GET',
         headers: {
           'x-as': as, origin: ORIGIN, 'sec-fetch-site': 'same-origin',
-          ...(init.method ? { 'content-type': 'application/json' } : {}),
+          ...(init.method === 'POST' ? { 'content-type': 'application/json' } : {}),
           ...(init.key ? { 'idempotency-key': init.key } : {}),
         },
-        ...(init.method ? { body: JSON.stringify(init.body ?? {}) } : {}),
+        ...(init.method === 'POST' ? { body: JSON.stringify(init.body ?? {}) } : {}),
       });
-      return { status: response.status, body: await response.json() as Json };
+      return { status: response.status, body: await response.json().catch(() => ({})) as Json };
     },
   };
 }

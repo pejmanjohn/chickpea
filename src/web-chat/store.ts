@@ -48,7 +48,7 @@ export type { WebChatPerson };
 
 /** How long the first answer to a press, Stop or New chat is kept for a repeat of its key. */
 export const WEB_CHAT_ANSWER_TTL_MS = 24 * 60 * 60_000;
-/** How long a key stays reserved for a request that has not answered: longer than any action runs. */
+/** How long a key stays with the request that reserved it and has not answered: longer than any action runs. */
 export const WEB_CHAT_RESERVATION_TTL_MS = 60_000;
 /** The deleted messages a resync names at most. */
 const MAX_RESYNC_DELETED = 1_000;
@@ -402,39 +402,46 @@ export class WebChatStoreLogic {
 
   /**
    * The key's reservation and first answer (WebChatPanelRequest). Answers
-   * past their day and reservations that never answered are dropped first,
-   * so neither is read again.
+   * past their day and reservations that ran out are dropped first, so
+   * neither is read again. A reservation with a target is kept its day, for
+   * whichever request takes it over.
    */
   private answer(request: Extract<WebChatPanelRequest, { op: 'answer' }>): WebChatPanelResponse {
-    const { person, fingerprint } = request;
-    const key = [person.workspaceId, person.membershipId, person.agentId, request.action, request.key];
-    const keyed = 'workspace_id = ? AND membership_id = ? AND agent_id = ? AND action = ? AND idempotency_key = ?';
-    const mine = `${keyed} AND fingerprint = ? AND answer_json = ''`;
+    const { person, fingerprint, owner } = request;
+    const key = [person.workspaceId, person.membershipId, person.agentId, request.key];
+    const keyed = 'workspace_id = ? AND membership_id = ? AND agent_id = ? AND idempotency_key = ?';
+    const mine = `${keyed} AND owner = ? AND fingerprint = ? AND answer_json = ''`;
     return this.db.transaction((): WebChatPanelResponse => {
       const at = this.now();
       this.db.run(
-        `DELETE FROM web_chat_answers WHERE created_at < ? OR (answer_json = '' AND created_at < ?)`,
+        `DELETE FROM web_chat_answers WHERE created_at < ? OR (answer_json = '' AND target IS NULL AND created_at < ?)`,
         at - WEB_CHAT_ANSWER_TTL_MS, at - WEB_CHAT_RESERVATION_TTL_MS,
       );
-      if (request.release) this.db.run(`DELETE FROM web_chat_answers WHERE ${mine}`, ...key, fingerprint);
-      else if (request.answer !== undefined) {
-        this.db.run(`UPDATE web_chat_answers SET answer_json = ?, created_at = ? WHERE ${mine}`, request.answer, at, ...key, fingerprint);
+      const settling = request.release || request.answer !== undefined;
+      if (request.release) {
+        this.db.run(`DELETE FROM web_chat_answers WHERE ${mine} AND target IS NULL`, ...key, owner, fingerprint);
+        this.db.run(`UPDATE web_chat_answers SET owner = NULL WHERE ${mine}`, ...key, owner, fingerprint);
+      } else if (request.answer !== undefined) {
+        this.db.run(`UPDATE web_chat_answers SET answer_json = ?, created_at = ? WHERE ${mine}`, request.answer, at, ...key, owner, fingerprint);
       }
-      const row = this.db.get(`SELECT fingerprint, answer_json FROM web_chat_answers WHERE ${keyed}`, ...key);
+      const row = this.db.get(`SELECT fingerprint, answer_json, owner, target, created_at FROM web_chat_answers WHERE ${keyed}`, ...key);
       if (!row) {
-        if (request.release || request.answer !== undefined) return { ok: true, op: 'answer', state: 'reserved' };
+        if (settling) return { ok: true, op: 'answer', state: 'reserved' };
         this.db.run(
           `INSERT INTO web_chat_answers
-             (workspace_id, membership_id, agent_id, action, idempotency_key, fingerprint, answer_json, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, '', ?)`,
-          ...key, fingerprint, at,
+             (workspace_id, membership_id, agent_id, action, idempotency_key, fingerprint, owner, target, answer_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?)`,
+          person.workspaceId, person.membershipId, person.agentId, request.action, request.key,
+          fingerprint, owner, request.target ?? null, at,
         );
-        return { ok: true, op: 'answer', state: 'reserved' };
+        return { ok: true, op: 'answer', state: 'reserved', ...optional('target', request.target) };
       }
       if (row.fingerprint !== fingerprint) return { ok: true, op: 'answer', state: 'mismatch' };
-      return row.answer_json === ''
-        ? { ok: true, op: 'answer', state: 'pending' }
-        : { ok: true, op: 'answer', state: 'answered', answer: String(row.answer_json) };
+      if (row.answer_json !== '') return { ok: true, op: 'answer', state: 'answered', answer: String(row.answer_json) };
+      const held = typeof row.owner === 'string' && Number(row.created_at) >= at - WEB_CHAT_RESERVATION_TTL_MS;
+      if (settling || held) return { ok: true, op: 'answer', state: 'pending' };
+      this.db.run(`UPDATE web_chat_answers SET owner = ?, created_at = ? WHERE ${keyed}`, owner, at, ...key);
+      return { ok: true, op: 'answer', state: 'reserved', ...(typeof row.target === 'string' ? { target: row.target } : {}) };
     });
   }
 

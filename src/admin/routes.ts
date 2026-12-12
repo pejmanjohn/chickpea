@@ -3485,7 +3485,11 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   });
   const adminMutationBodyLimit = actualBodyLimit({
     maxSize: MAX_ADMIN_MUTATION_BODY_BYTES,
-    onError: (c) => c.json({ error: 'request_too_large' }, 413),
+    onError: async (c) => {
+      // A chat request refused here never reaches the route that records it.
+      await chatAuditByContext.get(c)?.('success');
+      return c.json({ error: 'request_too_large' }, 413);
+    },
   });
   const skillUploadBodyLimit = actualBodyLimit({
     maxSize: MAX_SKILL_UPLOAD_BODY_BYTES,
@@ -3607,7 +3611,9 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
             });
           } else {
             await timed('authz', async () => {
-              await enforceAgentRouteAuthority(c, principal);
+              // Under an Agent's chat path the Agent is the chat policy's to look for, so one that is missing and one
+              // that is hidden answer alike whatever the method: here, no route.
+              if (!isWebChatApiPath(c.req.path)) await enforceAgentRouteAuthority(c, principal);
               await enforceAgentMemoryAuthority(c, principal);
             });
             await recordAuthorization('success');

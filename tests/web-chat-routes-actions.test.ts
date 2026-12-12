@@ -66,6 +66,41 @@ test('an Idempotency-Key names one request: a repeat waits for the first answer,
   assert.equal(w.pressed.length, 4);
 });
 
+test('a request whose reservation ran out and was taken over neither gives the key back nor answers under it', async (t) => {
+  const w = await world(t);
+  const { pressAs } = await buttonCard(w);
+  const held = () => {
+    let release!: () => void;
+    w.click.wait = new Promise((resolve) => { release = resolve; });
+    return release;
+  };
+  const reached = async (presses: number) => {
+    while (w.pressed.length < presses) await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+
+  const releaseEarly = held();
+  const early = pressAs('press-1');
+  await reached(1);
+  w.clock.ahead += 60_001;
+  const releaseLate = held();
+  const late = pressAs('press-1');
+  await reached(2);
+
+  w.click.outcome = 'unavailable';
+  releaseEarly();
+  assert.equal((await early).status, 503, 'the earlier request is refused');
+  assert.deepEqual(await pressAs('press-1'), { status: 409, body: { error: 'request_in_progress' } }, 'and the key is still the later one\'s');
+  assert.equal(w.pressed.length, 2, 'so nothing is pressed a third time');
+
+  w.click.outcome = 'admitted';
+  delete w.click.wait;
+  releaseLate();
+  const answered = await late;
+  assert.equal(answered.status, 200);
+  assert.deepEqual(await pressAs('press-1'), answered, 'the later request keeps its answer');
+  assert.equal(w.pressed.length, 2);
+});
+
 test('a press answers as the click handler decided it, and only an admitted one keeps its answer', async (t) => {
   const w = await world(t);
   const { body, pressAs } = await buttonCard(w);

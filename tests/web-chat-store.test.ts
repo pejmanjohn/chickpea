@@ -157,28 +157,31 @@ for (const [backend, open] of backends) {
     assert.equal(message('UADA', { ts: gone.ts }).message, undefined, 'a deleted message is none');
   });
 
-  test(`${backend}: a key is reserved for one request, answers only that request again, and is forgotten after its day`, () => {
+  test(`${backend}: a key is reserved for one request on any action, answers only that request again, and is forgotten after its day`, () => {
     const { store, clock } = harness(open());
     const answer = (extra: object = {}) => store.panel({
-      op: 'answer', person: ADA, action: 'press', key: 'k1', fingerprint: 'f1', ...extra,
+      op: 'answer', person: ADA, action: 'press', key: 'k1', fingerprint: 'f1', owner: 'first', ...extra,
     } as Parameters<typeof store.panel>[0]);
     const state = (extra: object = {}) => {
       const { ok: _ok, op: _op, ...rest } = answer(extra) as { ok: true; op: 'answer' };
       return rest;
     };
     assert.deepEqual(state(), { state: 'reserved' });
-    assert.deepEqual(state(), { state: 'pending' }, 'a second request with the key waits for the first');
+    assert.deepEqual(state({ owner: 'second' }), { state: 'pending' }, 'a second request with the key waits for the first');
     assert.deepEqual(state({ fingerprint: 'f2' }), { state: 'mismatch' }, 'the key names one request');
     assert.deepEqual(state({ fingerprint: 'f2', answer: '{"revision":9}' }), { state: 'mismatch' }, 'another request keeps no answer under it');
-    for (const other of [{ key: 'k2' }, { action: 'stop' }, { person: GRACE }, { person: { ...ADA, agentId: 'agent_other' } }]) {
+    for (const action of ['stop', 'new']) {
+      assert.deepEqual(state({ action, fingerprint: `f-${action}`, owner: 'other' }), { state: 'mismatch' }, `the key is not ${action}'s too`);
+    }
+    for (const other of [{ key: 'k2' }, { person: GRACE }, { person: { ...ADA, agentId: 'agent_other' } }]) {
       assert.deepEqual(state(other), { state: 'reserved' }, JSON.stringify(other));
     }
 
     assert.deepEqual(state({ release: true }), { state: 'reserved' }, 'a refused action gives its key back');
-    assert.deepEqual(state(), { state: 'reserved' }, 'and the next request decides again');
-    assert.deepEqual(state({ answer: '{"revision":1}' }), { state: 'answered', answer: '{"revision":1}' });
-    assert.deepEqual(state({ answer: '{"revision":2}' }), { state: 'answered', answer: '{"revision":1}' }, 'the first answer stays');
-    assert.deepEqual(state({ release: true }), { state: 'answered', answer: '{"revision":1}' }, 'an answer is not released');
+    assert.deepEqual(state({ owner: 'second' }), { state: 'reserved' }, 'and the next request decides again');
+    assert.deepEqual(state({ owner: 'second', answer: '{"revision":1}' }), { state: 'answered', answer: '{"revision":1}' });
+    assert.deepEqual(state({ owner: 'second', answer: '{"revision":2}' }), { state: 'answered', answer: '{"revision":1}' }, 'the first answer stays');
+    assert.deepEqual(state({ owner: 'second', release: true }), { state: 'answered', answer: '{"revision":1}' }, 'an answer is not released');
     assert.deepEqual(state({ fingerprint: 'f2' }), { state: 'mismatch' });
 
     clock.at += 24 * 60 * 60_000 + 1;
@@ -189,11 +192,53 @@ for (const [backend, open] of backends) {
     assert.deepEqual(state({ key: 'k9' }), { state: 'reserved' }, 'a reservation that never answered is given up');
   });
 
+  test(`${backend}: only the request that holds a reservation gives it back or answers under it`, () => {
+    const { store, clock } = harness(open());
+    const state = (owner: string, extra: object = {}) => {
+      const { ok: _ok, op: _op, ...rest } = store.panel({
+        op: 'answer', person: ADA, action: 'press', key: 'k1', fingerprint: 'f1', owner, ...extra,
+      }) as { ok: true; op: 'answer' };
+      return rest;
+    };
+    assert.deepEqual(state('early'), { state: 'reserved' });
+    clock.at += 60_001;
+    assert.deepEqual(state('late'), { state: 'reserved' }, 'a reservation that ran out goes to the next identical request');
+
+    assert.deepEqual(state('early', { release: true }), { state: 'pending' }, 'the earlier request releases nothing');
+    assert.deepEqual(state('third'), { state: 'pending' }, 'so the key is still held');
+    assert.deepEqual(state('early', { answer: '{"by":"early"}' }), { state: 'pending' }, 'and it answers nothing');
+    assert.deepEqual(state('late', { answer: '{"by":"late"}' }), { state: 'answered', answer: '{"by":"late"}' });
+    assert.deepEqual(state('early', { answer: '{"by":"early"}' }), { state: 'answered', answer: '{"by":"late"}' });
+  });
+
+  test(`${backend}: a reservation with a target keeps it through a release and through running out`, () => {
+    const { store, clock } = harness(open());
+    const state = (owner: string, extra: object = {}) => {
+      const { ok: _ok, op: _op, ...rest } = store.panel({
+        op: 'answer', person: ADA, action: 'stop', key: 'k1', fingerprint: 'f1', owner, target: `cutoff-${owner}`, ...extra,
+      }) as { ok: true; op: 'answer' };
+      return rest;
+    };
+    assert.deepEqual(state('first'), { state: 'reserved', target: 'cutoff-first' });
+    assert.deepEqual(state('second'), { state: 'pending' });
+    state('first', { release: true });
+    assert.deepEqual(state('second'), { state: 'reserved', target: 'cutoff-first' }, 'handed back, with what the first was bound to');
+    assert.deepEqual(state('third'), { state: 'pending' });
+    clock.at += 60_001;
+    assert.deepEqual(state('third'), { state: 'reserved', target: 'cutoff-first' }, 'run out, the same');
+    assert.deepEqual(state('second', { release: true }), { state: 'pending' }, 'the request it was taken from hands nothing back');
+    assert.deepEqual(state('fourth'), { state: 'pending' });
+    assert.deepEqual(state('third', { answer: '{}' }), { state: 'answered', answer: '{}' });
+
+    clock.at += 24 * 60 * 60_000 + 1;
+    assert.deepEqual(state('fifth'), { state: 'reserved', target: 'cutoff-fifth' }, 'forgotten after its day');
+  });
+
   test(`${backend}: an Agent's deletion and a member's removal drop their first answers; New chat keeps its own`, () => {
     const db = open();
     const { store } = harness(db);
     const keep = (person: typeof ADA, key: string) => {
-      const request = { op: 'answer' as const, person, action: 'new' as const, key, fingerprint: 'f' };
+      const request = { op: 'answer' as const, person, action: 'new' as const, key, fingerprint: 'f', owner: 'request' };
       store.panel(request);
       store.panel({ ...request, answer: '{}' });
     };
@@ -220,7 +265,7 @@ for (const [backend, open] of backends) {
     for (const request of [
       { op: 'open', person: ADA },
       { op: 'read', workspaceId: TEAM, channelId, viewerSlackUserId: 'UADA', limit: 5 },
-      { op: 'answer', person: ADA, action: 'new', key: 'k1', fingerprint: 'f1' },
+      { op: 'answer', person: ADA, action: 'new', key: 'k1', fingerprint: 'f1', owner: 'request' },
     ] as const) {
       assert.deepEqual(store.panel(request), { ok: false, error: 'unsupported' }, request.op);
     }

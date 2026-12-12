@@ -14,14 +14,14 @@ import {
   type DisplayNameLookup, type StoredSlackMessage, displayMessage, mentionedIds,
 } from '../web-chat/display-model.ts';
 import { webChatHandle } from '../web-chat/handles.ts';
-import { startNewWebChat, stopWebChatTurn } from '../web-chat/retirement.ts';
+import { startNewWebChat, stopWebChatTurn, webChatStopCutoff } from '../web-chat/retirement.ts';
 import { sendWebChatMessage } from '../web-chat/send.ts';
 import type { WebChatAction, WebChatMessage } from '../web-chat/types.ts';
 import { readIdempotencyKey, readJson } from './api-support.ts';
 import { type Acted, type PickerDirectory, optionsDigest, pickerDirectory, pickerKind, press } from './web-chat-press.ts';
 import {
   type Chat, type Refusal, type Viewer, type WebChatRoute, type WebChatRouteHost,
-  CHAT_NOT_READY, CHAT_UNAVAILABLE, INVALID_REQUEST, TRY_AGAIN, chatOf, current, panel, record, refused, remember, replaced, viewerOf,
+  CHAT_NOT_READY, CHAT_UNAVAILABLE, INVALID_REQUEST, TRY_AGAIN, chatOf, panel, record, refused, remember, replaced, viewerOf,
 } from './web-chat-viewer.ts';
 
 export type { WebChatPress, WebChatRoute, WebChatRouteHost } from './web-chat-viewer.ts';
@@ -148,9 +148,10 @@ function statusText(line: unknown): string | null {
 
 /**
  * A read. `incremental` for one that named a revision and got what changed
- * since: the panel's poll. A revision with more than a page of changes
- * after it gets the latest page instead, as a first read does, with
- * `resync` set.
+ * since: the panel's poll. A read from revision 0 of a conversation that
+ * holds anything is its history, as a first read is. A revision with more
+ * than a page of changes after it gets the latest page instead, as a first
+ * read does, with `resync` set.
  */
 async function readChat(c: Context, host: WebChatRouteHost, viewer: Viewer): Promise<{ body: object; incremental: boolean } | Refusal> {
   const chat = await chatOf(host, viewer, c.req.query('conversation'));
@@ -175,7 +176,7 @@ async function readChat(c: Context, host: WebChatRouteHost, viewer: Viewer): Pro
   const names = await namesFor(chat, live.map((message) => storedOf(chat, message)));
   const directory = pickerDirectory(host, chat, false);
   return {
-    incremental: since !== undefined && !read.resync,
+    incremental: since !== undefined && !read.resync && (since > 0 || read.conversation.revision === 0),
     body: {
       conversation: chat.handle,
       revision: read.conversation.revision,
@@ -229,31 +230,32 @@ async function send(c: Context, host: WebChatRouteHost, viewer: Viewer, body: Re
   }
 }
 
+/** `cutoffTs` for a Stop: the cutoff its key was reserved with, so a repeat stops what the first did and no later turn. */
 async function act(
-  host: WebChatRouteHost, viewer: Viewer, chat: Chat, action: WebChatAction, body: Record<string, unknown>,
+  host: WebChatRouteHost, viewer: Viewer, chat: Chat, action: WebChatAction, body: Record<string, unknown>, cutoffTs: string | undefined,
 ): Promise<Acted | Refusal> {
   const { stores } = host;
   const platformEnv = host.env ? { platformEnv: host.env } : {};
   if (action === 'press') return press(host, viewer, chat, body);
-  let answer: object | Refusal;
   if (action === 'stop') {
+    if (!cutoffTs) return TRY_AGAIN;
     const stopped = await stopWebChatTurn({
-      conversation: chat.conversation, slackUserId: chat.person.slackUserId, stores, ...platformEnv,
+      conversation: chat.conversation, slackUserId: chat.person.slackUserId, cutoffTs, stores, ...platformEnv,
     }).then(() => true, () => false);
-    answer = stopped ? await current(host, viewer) : TRY_AGAIN;
-  } else {
-    const next = await startNewWebChat({
-      workspaceId: chat.person.workspaceId,
-      channelId: chat.conversation.channelId,
-      membershipId: chat.person.membershipId,
-      slackUserId: chat.person.slackUserId,
-      stores,
-      webChat: host.webChat,
-      ...platformEnv,
-    });
-    answer = next ? { conversation: await webChatHandle(viewer.secret, next.channelId), revision: next.revision } : await replaced(host, viewer);
+    return stopped ? { answer: { conversation: chat.handle, revision: chat.conversation.revision }, keep: true } : TRY_AGAIN;
   }
-  return refused(answer) ? answer : { answer, keep: true };
+  const next = await startNewWebChat({
+    workspaceId: chat.person.workspaceId,
+    channelId: chat.conversation.channelId,
+    membershipId: chat.person.membershipId,
+    slackUserId: chat.person.slackUserId,
+    stores,
+    webChat: host.webChat,
+    ...platformEnv,
+  });
+  return next
+    ? { answer: { conversation: await webChatHandle(viewer.secret, next.channelId), revision: next.revision }, keep: true }
+    : replaced(host, viewer);
 }
 
 /** A request as its Idempotency-Key is bound to it: the route and the body, whatever order its fields came in. */
@@ -270,10 +272,13 @@ async function fingerprintOf(action: WebChatAction, body: Record<string, unknown
 /**
  * A press, Stop or New chat, taken once per Idempotency-Key. The key is
  * reserved for this request, by its route, handle and payload, before
- * anything is done. A repeat of the same request gets the first answer,
- * whatever generation is live by then, and waits for it while the first is
- * still being served. The key with any other request is refused. An action
- * that was refused took nothing: it gives the key back and is decided again.
+ * anything is done, and only the request that holds the reservation gives it
+ * back or keeps an answer under it. A repeat of the same request gets the
+ * first answer, whatever generation is live by then, and waits for it while
+ * the first is still being served. The key with any other request, on any
+ * of the three routes, is refused. An action that was refused took nothing:
+ * it gives the key back and is decided again. A Stop is reserved with its
+ * cutoff, which every repeat of it stops by.
  */
 async function once(
   c: Context, host: WebChatRouteHost, viewer: Viewer, action: WebChatAction, body: Record<string, unknown>,
@@ -281,31 +286,39 @@ async function once(
   const key = readIdempotencyKey(c);
   if (!key) return { status: 400, error: 'idempotency_key_required' };
   if (typeof body.conversation !== 'string') return INVALID_REQUEST;
-  const kept = { op: 'answer' as const, person: viewer.person, action, key, fingerprint: await fingerprintOf(action, body) };
+  const kept = {
+    op: 'answer' as const, person: viewer.person, action, key, fingerprint: await fingerprintOf(action, body), owner: crypto.randomUUID(),
+  };
   const waitUntil = Date.now() + PENDING_WAIT_MS;
+  let cutoffTs: string | undefined;
   for (;;) {
-    const first = await panel(host, kept);
+    const first = await panel(host, action === 'stop' ? { ...kept, target: webChatStopCutoff() } : kept);
     if (!first.ok || first.op !== 'answer') return !first.ok && first.error === 'unsupported' ? CHAT_NOT_READY : TRY_AGAIN;
     if (first.state === 'answered') return JSON.parse(first.answer!) as object;
     if (first.state === 'mismatch') return { status: 409, error: 'idempotency_key_reused' };
-    if (first.state === 'reserved') break;
+    if (first.state === 'reserved') {
+      cutoffTs = first.target;
+      break;
+    }
     if (Date.now() >= waitUntil) return { status: 409, error: 'request_in_progress' };
     await new Promise((resolve) => setTimeout(resolve, PENDING_LOOK_MS));
   }
+  const release = () => panel(host, { ...kept, release: true }).catch(() => undefined);
   let acted: Acted | Refusal;
   try {
     const chat = await chatOf(host, viewer, body.conversation);
-    acted = refused(chat) ? chat : await act(host, viewer, chat, action, body);
+    acted = refused(chat) ? chat : await act(host, viewer, chat, action, body, cutoffTs);
   } catch (error) {
-    await panel(host, { ...kept, release: true }).catch(() => undefined);
+    await release();
     throw error;
   }
   if (refused(acted) || !acted.keep) {
-    await panel(host, { ...kept, release: true });
+    await release();
     return refused(acted) ? acted : acted.answer;
   }
-  const stored = await panel(host, { ...kept, answer: JSON.stringify(acted.answer) });
-  return stored.ok && stored.op === 'answer' && stored.answer !== undefined ? JSON.parse(stored.answer) as object : acted.answer;
+  // The action is taken whether or not its answer could be kept.
+  const stored = await panel(host, { ...kept, answer: JSON.stringify(acted.answer) }).catch(() => undefined);
+  return stored?.ok && stored.op === 'answer' && stored.answer !== undefined ? JSON.parse(stored.answer) as object : acted.answer;
 }
 
 /**
@@ -319,7 +332,7 @@ export async function handleWebChatRoute(c: Context, host: WebChatRouteHost, rou
   c.header('Cache-Control', 'no-store');
   if (route === 'availability') {
     const viewer = await viewerOf(host, agentId, true).catch(() => TRY_AGAIN);
-    await host.audit?.('success');
+    await host.audit?.(viewer === CHAT_UNAVAILABLE ? 'denied' : 'success');
     return c.json({ available: !refused(viewer) });
   }
   const viewer = await viewerOf(host, agentId, route === 'read');

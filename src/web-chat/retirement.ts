@@ -3,6 +3,9 @@ import { wakeNodeTurnRelay } from '../slack/node-turn-relay.ts';
 import { turnStopThreadKey } from '../slack/turn-jobs.ts';
 import type { WebChatConversation, WebChatStore } from './types.ts';
 
+/** The cutoff of a Stop pressed now: it stops what was sent before it, and nothing sent after. */
+export const webChatStopCutoff = (): string => (Date.now() / 1_000).toFixed(6);
+
 /**
  * Asks the turn running in the conversation to stop, as Slack's Stop button
  * asks: best effort, and a step already under way may finish. A conversation
@@ -13,6 +16,8 @@ export async function stopWebChatTurn(input: {
   conversation: Pick<WebChatConversation, 'workspaceId' | 'channelId' | 'agentId' | 'rootTs'>;
   /** The Slack user the person is linked to now. */
   slackUserId: string;
+  /** The cutoff of the Stop this repeats; now, for a first one. */
+  cutoffTs?: string;
   stores: Pick<AppStores, 'slackState' | 'config'>;
   platformEnv?: PlatformEnv;
 }): Promise<void> {
@@ -28,7 +33,7 @@ export async function stopWebChatTurn(input: {
     ),
     source: 'button',
     stopperUserId: input.slackUserId,
-    cutoffTs: (Date.now() / 1_000).toFixed(6),
+    cutoffTs: input.cutoffTs ?? webChatStopCutoff(),
     agentId: conversation.agentId,
   });
   // Node's relay delivers the stop in this process; on Cloudflare the state store offered it already.

@@ -169,9 +169,14 @@ export type WebChatPanelRequest =
   /** One message as the viewer sees it: an ephemeral one sent to them too. With `touch`, counted as changed first. */
   | { op: 'message'; workspaceId: string; channelId: string; viewerSlackUserId: string; ts: string; touch?: true }
   /**
-   * An action's Idempotency-Key, bound to the fingerprint of its request.
-   * Alone, it reserves the key. With `answer`, the reservation keeps the
-   * action's answer. With `release`, a reservation that kept none is dropped.
+   * An action's Idempotency-Key, bound to the fingerprint of its request,
+   * whichever action it is, and held by `owner`: the one request that
+   * reserved it. Alone, it reserves the key, or takes over a reservation
+   * that ran out or was handed back. With `answer`, the owner's reservation
+   * keeps the action's answer. With `release`, the owner's reservation is
+   * dropped. `target` is what the action is bound to, such as the cutoff of
+   * a Stop: a reservation that has one outlives its owner, is handed back
+   * on `release`, and gives the same target to the request that takes it over.
    */
   | {
       op: 'answer';
@@ -179,6 +184,8 @@ export type WebChatPanelRequest =
       action: WebChatAction;
       key: string;
       fingerprint: string;
+      owner: string;
+      target?: string;
       answer?: string;
       release?: true;
     };
@@ -205,11 +212,12 @@ export type WebChatPanelResponse =
     }
   | { ok: true; op: 'message'; conversation: WebChatConversation; message?: WebChatMessage }
   /**
-   * `reserved`: the key is this request's to act under. `pending`: a request
-   * with the same fingerprint holds it and has not answered. `answered`: its
-   * first answer. `mismatch`: the key was used for another request.
+   * `reserved`: the key is this request's to act under, on `target` when its
+   * reservation has one. `pending`: another request with the same
+   * fingerprint holds it and has not answered. `answered`: its first answer.
+   * `mismatch`: the key was used for another request.
    */
-  | { ok: true; op: 'answer'; state: 'reserved' | 'pending' | 'answered' | 'mismatch'; answer?: string };
+  | { ok: true; op: 'answer'; state: 'reserved' | 'pending' | 'answered' | 'mismatch'; answer?: string; target?: string };
 
 /**
  * The local authority the chat rule was decided from: the membership's role,

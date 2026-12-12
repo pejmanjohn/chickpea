@@ -28,6 +28,8 @@ type Json = Record<string, any>;
 
 interface Lane extends AdmissionFixture {
   logic: WebChatStoreLogic;
+  /** The state database the turn store and the chat store share. */
+  db: ReturnType<typeof openStateDb>;
   request(route: string, init?: { key?: string; body?: Json; query?: string }): Promise<{ status: number; body: Json }>;
 }
 
@@ -90,6 +92,7 @@ async function withChatLane(run: (lane: Lane) => Promise<void>): Promise<void> {
         await run({
           ...fixture,
           logic,
+          db,
           async request(route, init = {}) {
             const response = await app.request(`${ORIGIN}/admin/api/agents/agent_support/chat${route}${init.query ? `?${init.query}` : ''}`, {
               method: init.body ? 'POST' : 'GET',
@@ -269,5 +272,32 @@ test('a press on a browser step\'s card answers that step alone, with its turn: 
     assert.deepEqual(await statuses(), ['pending', 'pending', 'approved']);
     assert.equal(enqueued.length, 2);
     assert.equal(enqueued[1]!.turn.approvedBrowserActionId, live);
+  });
+});
+
+test('a Stop repeated after its turn ended stops no turn sent after it', async () => {
+  await withChatLane(async ({ request, stores, db }) => {
+    const { body: { conversation } } = await request('');
+    const send = (key: string) => request('/messages', { key, body: { conversation, text: 'Run something long' } });
+    const stopped = () => db.all('SELECT stop_json FROM turn_jobs').map((row) => row.stop_json !== null);
+    assert.equal((await send('message-1')).status, 200);
+
+    const steer = stores.slackState.steerTurn!.bind(stores.slackState);
+    stores.slackState.steerTurn = async (asked) => {
+      stores.slackState.steerTurn = steer;
+      await steer(asked);
+      throw new Error('The turn store did not answer.');
+    };
+    assert.equal((await request('/stop', { key: 'stop-1', body: { conversation } })).status, 503);
+    assert.deepEqual(stopped(), [true], 'the first turn was stopped, and the answer lost');
+
+    db.run('DELETE FROM turn_jobs');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal((await send('message-2')).status, 200);
+    assert.equal((await request('/stop', { key: 'stop-1', body: { conversation } })).status, 200, 'the repeat is answered');
+    assert.deepEqual(stopped(), [false], 'and leaves the second turn running');
+
+    assert.equal((await request('/stop', { key: 'stop-2', body: { conversation } })).status, 200);
+    assert.deepEqual(stopped(), [true], 'a Stop pressed now stops it');
   });
 });
