@@ -787,6 +787,7 @@ import {
 } from '../auth/permissions.ts';
 import { validateMutationProvenance } from '../auth/request-provenance.ts';
 import { isWebChatApiPath, isWebChatRequest } from '../web-chat/links.ts';
+import { isWebThreadKey } from '../slack/web-conversation-id.ts';
 import type { WebChatRoute, WebChatRouteHost } from './web-chat-routes.ts';
 import { recoveryOnlyGate, requestAuthControl as sharedRequestAuthControl } from '../auth/request-auth-control.ts';
 import { AuthRateLimitError, AuthRateLimiter } from '../auth/rate-limit.ts';
@@ -15193,10 +15194,18 @@ async function agentAdminProjection(
   };
 }
 
+/**
+ * A web chat's thread that still holds the Agent frozen, as Admin is told of
+ * it: by kind. Its channel id and thread key name nothing a person can open,
+ * so neither is sent, and it has no Channel page to link to.
+ */
+const WEB_CHAT_ROOT = { kind: 'web_chat' };
+
 function projectLiveSnapshotRoots(
   roots: Awaited<ReturnType<AgentSnapshotStore['listLiveRootsByAgent']>>,
 ): Array<object> {
   return roots.map((root) => {
+    if (isWebThreadKey(root.threadKey)) return WEB_CHAT_ROOT;
     const { workspaceId, channelId, threadTs } = parseSlackThreadKey(root.threadKey);
     return {
       threadKey: root.threadKey,

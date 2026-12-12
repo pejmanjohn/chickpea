@@ -577,6 +577,28 @@ test('management will not delete an Agent a recent Slack thread still uses', () 
     assert.equal((await f.config.getAgent(agent.id)).id, agent.id, 'the Agent is still there');
   }, { agentLiveThreadCount: async () => 1 }));
 
+// Defect caught: an Agent held by a web chat refused as "used in a Slack thread", which it was not.
+test('management names a web chat, not a Slack thread, when a recent web chat still uses the Agent', async () => {
+  for (const [threads, webChats, warning] of [
+    [2, 2, 'Ops was used in a web chat in the last 30 days, so it cannot be deleted yet. Keep it archived, then delete it once its web chats have been quiet for 30 days.'],
+    [3, 1, 'Ops was used in a Slack thread and a web chat in the last 30 days, so it cannot be deleted yet. Keep it archived, then delete it once its threads and web chats have been quiet for 30 days.'],
+    [1, 0, 'Ops was used in a Slack thread in the last 30 days, so it cannot be deleted yet. Keep it archived, then delete it once its threads have been quiet for 30 days.'],
+  ] as const) {
+    await withFixture(`write-rules-delete-web-${webChats}`, async (f) => {
+      const agent = await seedAgent(f);
+      const pending = await apply(f, 'delete-ops', [{
+        itemId: 'delete',
+        kind: 'delete_agent',
+        agentId: agent.id,
+        expectedRevision: agent.revision,
+      }]);
+      assert.equal(pending.outcomes[0]?.disposition, 'failed', JSON.stringify(pending.outcomes));
+      assert.equal(pending.outcomes[0]?.warning, warning);
+      assert.equal((await f.config.getAgent(agent.id)).id, agent.id, 'the Agent is still there');
+    }, { agentLiveThreadCount: async () => threads, agentLiveWebChatCount: async () => webChats });
+  }
+});
+
 test('a Member adds a personal connection and cannot change a team one, as in Admin', () =>
   withFixture('write-rules-member', async (f) => {
     const seeded = await seedAgent(f);

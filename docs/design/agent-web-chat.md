@@ -563,6 +563,14 @@ already running is handled as in a DM: New chat stops it as Slack's Stop
 does, and member removal and Agent deletion let it end as they do in a
 DM.
 
+An Agent's deletion treats a web chat's thread as it treats a Slack DM
+thread. The thread holds the Agent while the configuration it froze has
+been idle for under 30 days, in every generation, live or retired, and the
+deletion is refused until then. Nothing is stopped and no web chat is
+ended to let a deletion through. Admin's refusal, the Agent reads, and the
+management delete name such a thread as a web chat, with no conversation
+id, no thread key, and no link.
+
 - **At admission.** Every admission into a web conversation reads its
   channel id in the web conversation store and checks, in its own
   transaction, that the generation is live:
@@ -889,7 +897,9 @@ not, so it would cost fidelity, and it would add a browser dependency.
   Links pass `new URL` with `http:`, `https:`, or `mailto:` only. Every
   attribute is escaped for its context. Raw HTML in markdown is text.
   Avatars and card images outside Admin's `img-src` render as a link or a
-  placeholder.
+  placeholder. An Agent in a Channel on a gateway installation carries the
+  avatar URL the gateway publishes for Slack. The panel shows that Agent's
+  avatar from Admin's own avatar route, which serves the same revision.
 - **Fidelity.** The message row, block spacing, button styles, context
   text, code, quotes, tables, the status line, and the task timeline follow
   Slack's client, inside the Chickpea panel.
@@ -992,8 +1002,10 @@ change no behavior until the routes turn on.
      and asks a question. The answer appears as Slack would show it.
    - Asked to change itself, the Agent changes, and the page shows it, with
      Undo.
-   - Asked to post to a Channel on a schedule, it proposes. Approving adds
-     the schedule.
+   - Asked to change itself and to post to a Channel on a schedule, it
+     proposes. Approving applies both. Asked only for a Channel schedule, it
+     answers as it does in a Slack DM: it tells the person to ask in that
+     Channel, and makes no schedule.
    - A reload keeps the thread, and New chat clears it.
    - A person who may edit the Agent but may not DM it sees no Chat
      button, and the routes refuse them.

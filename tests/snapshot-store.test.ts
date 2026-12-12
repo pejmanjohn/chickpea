@@ -1,3 +1,4 @@
+import { THREAD_TTL_MS } from '../src/slack/claim-store.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -142,6 +143,28 @@ test('a thread snapshot freezes the effort with its model', async () => {
     assert.notEqual(high.snapshotHash, standard.snapshotHash);
     // A persisted snapshot keeps serving its frozen effort.
     assert.equal((await store.get('T_SNAPSHOT:D_SNAPSHOT:effort'))?.effort, 'high');
+  } finally {
+    store.close();
+  }
+});
+
+// Defect caught: a web conversation's thread held its Agent by a rule of its own, shorter or longer than a Slack DM's.
+test('a thread holds the Agent it froze for the thread lifetime, in a Channel, a DM or a web conversation alike', async () => {
+  let now = 200;
+  const store = new SqliteAgentSnapshotStore(':memory:', () => now);
+  try {
+    const attribution: AgentModelAttribution = { source: 'workspace_default', providerId: 'openai', workspaceDefaultRevision: 4 };
+    const keys = [
+      'T_SNAPSHOT:C_SNAPSHOT:1.000100', 'T_SNAPSHOT:D_SNAPSHOT:1.000200',
+      'T_SNAPSHOT:Dweb_abcdefghijklmnop:1.000300', 'T_SNAPSHOT:Dweb_qrstuvwxyz234567:1.000400',
+    ];
+    for (const threadKey of keys) await store.putIfAbsent(threadKey, snapshotFromEffectiveConfig(config('openai/gpt-5.6', attribution), 100));
+    const held = async () => (await store.listLiveRootsByAgent('agent_support')).map(({ threadKey }) => threadKey).sort();
+    assert.deepEqual(await held(), keys);
+    now = 100 + THREAD_TTL_MS;
+    assert.deepEqual(await held(), keys, 'on the last day of the thread lifetime');
+    now += 1;
+    assert.deepEqual(await held(), [], 'and none after it, a web conversation\'s with the rest');
   } finally {
     store.close();
   }

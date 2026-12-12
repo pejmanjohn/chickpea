@@ -396,6 +396,13 @@ export const WORKSPACE_CONNECTION_INSPECTIONS = { looks: 30, windowMs: 10 * 60_0
 const SETUP_TTL_MS = 24 * 60 * 60_000;
 const NO_MODEL_CATALOG: ManagementWorkspaceSnapshot['modelCatalog'] = { chat: [], image: [] };
 const THREAD_TTL_DAYS = THREAD_TTL_MS / 86_400_000;
+/** Why a recently used Agent is not deleted yet, naming where it was used: Slack threads, web chats, or both. */
+const usedRecently = (agentName: string, threads: number, webChats: number): string => {
+  const [where, quiet] = webChats === 0
+    ? ['a Slack thread', 'threads']
+    : webChats >= threads ? ['a web chat', 'web chats'] : ['a Slack thread and a web chat', 'threads and web chats'];
+  return `${agentName} was used in ${where} in the last ${THREAD_TTL_DAYS} days, so it cannot be deleted yet. Keep it archived, then delete it once its ${quiet} have been quiet for ${THREAD_TTL_DAYS} days.`;
+};
 const LAST_OWNER_REQUIRED = 'At least one active Owner is required. Make someone else an Owner first.';
 const META_ADS_CATALOG_SETUP_MESSAGE =
   'Add Meta Ads from the Agent’s Connections tab so you can select ad accounts and tools.';
@@ -707,6 +714,8 @@ export interface WorkspaceManagementServiceInput {
   connectionAccounts?: ConnectionAccountService;
   /** Threads whose frozen runtime still names the Agent; Admin refuses to delete it while any remain. */
   agentLiveThreadCount?: (agentId: string) => Promise<number>;
+  /** How many of those threads are web chats, so the refusal names a web chat and not a Slack thread. */
+  agentLiveWebChatCount?: (agentId: string) => Promise<number>;
   /** Admin's hosted repository-grant mapping (platformRepositoryGrants). */
   repositoryGrants?: (
     grants: RepositoryGrant[],
@@ -5685,10 +5694,9 @@ export class WorkspaceManagementService {
   /** Admin's delete preconditions: the Agent has left Slack and no recent thread still uses it. */
   private async assertAgentDeletable(agent: CustomAgentConfig): Promise<void> {
     assertAgentLeftSlack(agent, await this.stores.config.getAgentReferences(agent.id));
-    if ((await this.stores.agentLiveThreadCount?.(agent.id) ?? 0) > 0) {
-      throw new AgentWriteRuleError(
-        `${agent.name} was used in a Slack thread in the last ${THREAD_TTL_DAYS} days, so it cannot be deleted yet. Keep it archived, then delete it once its threads have been quiet for ${THREAD_TTL_DAYS} days.`,
-      );
+    const threads = await this.stores.agentLiveThreadCount?.(agent.id) ?? 0;
+    if (threads > 0) {
+      throw new AgentWriteRuleError(usedRecently(agent.name, threads, await this.stores.agentLiveWebChatCount?.(agent.id) ?? 0));
     }
   }
 

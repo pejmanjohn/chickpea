@@ -341,7 +341,7 @@ async function world(t: TestContext, suffix: string, share: Shared = shared(), i
     };
     const execute = share.slackState.executeUiSurface!;
     await execute({ kind: 'put_surface', record });
-    const bound = await execute({ kind: 'bind_surface_message', id: record.id, messageTs: input.messageTs });
+    const bound = await execute({ kind: 'bind_surface_message', id: record.id, messageTs: input.messageTs, channelId: input.channelId });
     return bound.kind === 'surface' ? bound.surface! : record;
   };
   return { f, share, call: caller('owner'), member: caller('member'), run, surface, workspaceId };
@@ -1733,6 +1733,76 @@ test('twenty-five steps at their bounds fit the result beside a full reply and a
   assert.equal(detail.steps.length, 25, 'the steps stay whole; the words are cut first');
   assert.equal(detail.moreSteps, 1_000);
   assert.ok(getAgentRunOutput.safeParse(detail).success);
+});
+
+// Defect caught: a web chat's words quoted with its conversation id, or with a Slack link built from it that opens nothing.
+test('a web chat run\'s quoted words name the chat, never its id or a link into it; a Slack run\'s words are quoted as written', async (t) => {
+  const w = await world(t, 'web-chat-words');
+  await sharedAgent(w, 'all_workspace_members');
+  const WEB = 'Dweb_abcdefghijklmnop';
+  const ask = `Is ${WEB} the same as https://slack.com/archives/${WEB}/p1793440000000100 again?`;
+  const reply = `See <https://slack.com/archives/${WEB}/p1793440000000100?thread_ts=1793440000.000100&cid=${WEB}|the thread> or https://chickpea.example/admin/channels/T1/${WEB}.`;
+  await w.run({ conversation: 'direct_message', channelId: WEB, requester: 'owner', ask, reply });
+
+  const [row] = (await list(w)).runs as Array<Record<string, unknown>>;
+  assert.equal(row!.ask, 'Is this chat the same as this chat again?');
+  const listed = await w.call('list_agent_runs', { agentId: AGENT });
+  const openedResult = await w.call('get_agent_run', { runId: row!.runId });
+  const opened = structured(openedResult) as Record<string, any>;
+  assert.equal(opened.ask.text, 'Is this chat the same as this chat again?');
+  assert.equal(opened.reply.text, 'See this chat or this chat.');
+  assert.doesNotMatch(JSON.stringify([listed, openedResult]), /Dweb_|slack\.com\/archives|admin\/channels/);
+
+  const slack = await world(t, 'web-chat-words-slack');
+  await sharedAgent(slack, 'all_workspace_members');
+  await slack.run({ conversation: 'direct_message', channelId: 'D_OWNER', requester: 'owner', ask, reply });
+  const [written] = (await list(slack)).runs as Array<Record<string, unknown>>;
+  assert.equal(written!.ask, ask);
+  assert.equal((structured(await slack.call('get_agent_run', { runId: written!.runId })) as Record<string, any>).reply.text, reply);
+});
+
+// Defect caught: a press in a web chat quoted the card's title, the button and the chosen answer as stored, with the conversation id and a dead link.
+test('a press in a web chat names the chat in its title, button and answer, never its id or a link into it', async (t) => {
+  const w = await world(t, 'web-chat-press');
+  await sharedAgent(w, 'all_workspace_members');
+  const WEB = 'Dweb_abcdefghijklmnop';
+  const LINK = `https://slack.com/archives/${WEB}/p1793440000000100`;
+  const owner = w.f.owner.user.slackUserId!;
+  const began = Date.now() - 10 * MINUTE;
+  let presses = 0;
+  // A press in a web chat is recorded by the turn it admits; here its record is written as that turn leaves it.
+  const press = async (spec: UiSurfaceSpec, choice: number, values?: string[]) => {
+    presses += 1;
+    const first = await w.run({
+      conversation: 'direct_message', channelId: WEB, requester: 'owner', ask: 'What should change?', reply: 'Two things.',
+      startedAt: began + presses * MINUTE,
+    });
+    const second = (suffix: string) => `${first.messageTs.split('.')[0]}.${suffix}`;
+    const surface = await w.surface({ turnJobId: first.operationId, channelId: WEB, threadTs: first.messageTs, messageTs: second('800001'), spec });
+    const operationId = `msg:${WEB}:${second('900002')}`;
+    const startedAt = first.startedAt + 10_000;
+    const resolved = await w.share.slackState.executeUiSurface!({
+      kind: 'resolve_surface', id: surface.id, channelId: WEB,
+      resolution: { byUserId: owner, at: startedAt, choice, turnJobId: operationId, ...(values ? { values } : {}) },
+    });
+    assert.equal(resolved.kind === 'surface' && resolved.surface?.status, 'resolved');
+    await w.run({
+      conversation: 'direct_message', channelId: WEB, requester: 'owner', operationId, messageTs: second('900002'), threadTs: first.messageTs,
+      startedAt, ask: `Pressed in ${WEB}.`, askAuthor: owner, reply: 'Done.',
+    });
+    const { runs } = await list(w) as { runs: Array<Record<string, any>> };
+    const result = await w.call('get_agent_run', { runId: runs[0]!.runId });
+    return { result, detail: structured(result) as Record<string, any> };
+  };
+
+  const button = await press({ kind: 'actions', actions: { actions: [{ label: `Open ${LINK}` }, { label: 'Dismiss' }] } }, 0);
+  assert.deepEqual([button.detail.startedBy.kind, button.detail.startedBy.button], ['press', 'Open this chat']);
+  const question = await press({
+    kind: 'question',
+    question: { question: `Keep ${WEB}?`, answerFrom: 'requester', options: [{ label: `Keep ${LINK}` }, { label: 'Start over' }] },
+  }, 0, ['0']);
+  assert.deepEqual([question.detail.startedBy.title, question.detail.startedBy.answer], ['Keep this chat?', 'Keep this chat']);
+  assert.doesNotMatch(JSON.stringify([button.result, question.result]), /Dweb_|slack\.com\/archives|admin\/channels/);
 });
 
 test('a web chat run shows its own person Web chat and a link to the Agent\'s page, never a Slack link, and nobody else its words', async (t) => {

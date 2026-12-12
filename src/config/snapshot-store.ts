@@ -44,6 +44,11 @@ export interface AgentSnapshotStore {
   putIfAbsent(threadKey: string, snapshot: AgentSnapshot): Promise<AgentSnapshot>;
   /** Replace the active snapshot after an authorized Agent handoff. */
   replace(threadKey: string, snapshot: AgentSnapshot): Promise<AgentSnapshot>;
+  /**
+   * The threads the Agent's deletion waits for: every one that froze the
+   * Agent and was active inside the thread lifetime. A web conversation's
+   * thread is one by the same rule as a Slack DM's, in every generation.
+   */
   listLiveRootsByAgent(agentId: string): Promise<AgentSnapshotRootReference[]>;
   /** Node backend only (closes the SQLite handle); absent on RPC proxies. */
   close?(): void;

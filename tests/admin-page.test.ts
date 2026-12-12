@@ -621,6 +621,8 @@ function runAdminPageHarness(
       error: string;
       message?: string;
       suggestions?: string[];
+      /** What a refused deletion says still holds the Agent. */
+      roots?: readonly object[];
     };
     agentArchiveConflicts?: number;
     slackGatewayRefreshResult?: { authorizationUrl: string };
@@ -2723,6 +2725,7 @@ function runAdminPageHarness(
               error: agentWriteError.error,
               ...(agentWriteError.message ? { message: agentWriteError.message } : {}),
               ...(agentWriteError.suggestions ? { suggestions: agentWriteError.suggestions } : {}),
+              ...(agentWriteError.roots ? { roots: agentWriteError.roots } : {}),
             },
             agentWriteError.status,
           ),
@@ -4457,6 +4460,35 @@ test('Agent deletion shows the server\'s reason for a refusal it has no text of 
   await flushAsync();
   assert.match(harness.app.innerHTML, /uses a website login you can(?:'|&#39;|&#x27;)t remove\. Ask an Owner or Admin/);
   assert.doesNotMatch(harness.app.innerHTML, /website_login_not_removable/);
+});
+
+// Defect caught: an Agent held only by a web chat told the person to wait for Slack threads it did not have.
+test('Agent deletion refused for a web chat says so, and refused for Slack threads reads as it did', async () => {
+  const agent = { ...releaseAgent, id: 'agent_chatting', name: 'Chatting' };
+  const SLACK = { threadKey: 'T_DESIGN:C1:1.0', workspaceId: 'T_DESIGN', channelId: 'C1', threadTs: '1.0' };
+  const WEB_CHAT = { kind: 'web_chat' };
+  for (const [roots, live] of [
+    [[WEB_CHAT, WEB_CHAT], 'web chats'],
+    [[SLACK, WEB_CHAT], 'Slack threads and web chats'],
+    [[SLACK], 'Slack threads'],
+    [undefined, 'Slack threads'],
+  ] as const) {
+    const harness = runAdminPageHarness({
+      agents: [agent],
+      agentWriteError: { status: 409, error: 'agent_live_snapshot_roots', ...(roots ? { roots } : {}) },
+    });
+    await flushAsync();
+    const click = harness.listeners.click;
+    assert.ok(click);
+    click({ target: actionTarget({ 'data-action': 'open-profiles' }) });
+    click({ target: actionTarget({ 'data-action': 'edit-profile', 'data-agent': agent.id }) });
+    click({ target: actionTarget({ 'data-action': 'delete-profile' }) });
+    await flushAsync();
+    assert.ok(
+      harness.app.innerHTML.includes(`This Agent still has live ${live}. Wait for those conversations to expire before deleting it.`),
+      `held by ${live}`,
+    );
+  }
 });
 
 test('New profile opens a blank create screen and validation gates save', async () => {

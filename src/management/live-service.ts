@@ -23,6 +23,7 @@ import {
 } from '../config/state-backend.ts';
 import { agentAppPresenceHooks, agentDmPlacementFacts } from '../slack/agent-apps/index.ts';
 import type { ConfigStore } from '../config/store.ts';
+import { isWebThreadKey } from '../slack/web-conversation-id.ts';
 import {
   deleteProviderApiKey,
   describeProviderKeySources,
@@ -521,6 +522,8 @@ export function createLiveWorkspaceManagementService(
     },
     agentLiveThreadCount: async (agentId) =>
       (await getAgentSnapshotStore(env).listLiveRootsByAgent(agentId)).length,
+    agentLiveWebChatCount: async (agentId) =>
+      (await getAgentSnapshotStore(env).listLiveRootsByAgent(agentId)).filter(({ threadKey }) => isWebThreadKey(threadKey)).length,
     withBetterAuthAccessRevoker: async (use) => withBetterAuthAccessRevoker(
       { control: await identity.getAuthControl(), platformEnv: env },
       use,

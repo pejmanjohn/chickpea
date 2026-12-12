@@ -34,6 +34,11 @@ export function namesWebConversation(...coordinates: unknown[]): boolean {
   return coordinates.some((coordinate) => typeof coordinate === 'string' && WEB_CONVERSATION_ID.test(coordinate));
 }
 
+/** True for the key of a web conversation's thread (`workspace:channel:ts`), by the channel id it names. */
+export function isWebThreadKey(threadKey: string): boolean {
+  return isWebConversationId(threadKey.split(':')[1]);
+}
+
 /** `refuseWebConversation` for an entry point handed several coordinates: any one naming a web conversation refuses. */
 export function refuseWebCoordinates(entry: string, ...coordinates: unknown[]): void {
   if (namesWebConversation(...coordinates)) throw new Error(`${entry} admits nothing into a web conversation.`);
@@ -53,6 +58,34 @@ export function webConversationIdsIn(value: string): string[] {
 /** `text` as a browser may be sent it: a web conversation id is a server-side name, so each reads as `replacement`. */
 export function withoutWebConversationIds(text: string, replacement: string): string {
   return text.replace(new RegExp(WEB_CONVERSATION_ID, 'g'), replacement);
+}
+
+/**
+ * `text` as a reader outside the conversation may be sent it: a link or word
+ * that names a web conversation, as written or percent-encoded, opens nothing,
+ * so it reads as `replacement`, as each id left does. The punctuation that
+ * ends a sentence stays.
+ */
+export function withoutWebConversationLinks(text: string, replacement: string): string {
+  const names = (word: string) => WEB_CONVERSATION_ID.test(decoded(word));
+  const scrubbed = text
+    .replace(/<https?:\/\/[^<>]*>/gi, (link) => names(link) ? replacement : link)
+    .replace(/https?:\/\/[^\s<>|)]*[^\s<>|).,;:!?]|[^\s<>|]*%[0-9a-f]{2}[^\s<>|]*[^\s<>|).,;:!?]/gi,
+      (word) => names(word) ? replacement : word);
+  return withoutWebConversationIds(scrubbed, replacement);
+}
+
+/** `value` with its percent-encoding undone, as many times as it was applied (at most a few), or as it is. */
+function decoded(value: string): string {
+  let current = value;
+  for (let pass = 0; pass < 4 && /%[0-9a-f]{2}/i.test(current); pass += 1) {
+    try {
+      current = decodeURIComponent(current);
+    } catch {
+      current = current.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+    }
+  }
+  return current;
 }
 
 /**

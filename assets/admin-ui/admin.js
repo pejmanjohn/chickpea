@@ -23306,6 +23306,14 @@
     }).finally(function () { finishProfilePresenceMutation(mutation); });
   }
 
+  // Where an Agent is still live, from the roots that hold up its deletion: a web chat is named as one.
+  function liveRootsText(roots) {
+    var list = Array.isArray(roots) ? roots : [];
+    var webChats = list.filter(function (root) { return root && root.kind === "web_chat"; }).length;
+    if (!webChats) return "Slack threads";
+    return webChats === list.length ? "web chats" : "Slack threads and web chats";
+  }
+
   function deleteProfileErrorText(error) {
     if (error && error.payload && error.payload.error === "agent_revision_conflict") {
       return "This Agent changed in another session. Reload it before deleting.";
@@ -23314,7 +23322,7 @@
       return "This Agent still has a Channel grant or is the workspace Default Agent. Remove every reference before deleting it.";
     }
     if (error && error.payload && error.payload.error === "agent_live_snapshot_roots") {
-      return "This Agent still has live Slack threads. Wait for those conversations to expire before deleting it.";
+      return "This Agent still has live " + liveRootsText(error.payload.roots) + ". Wait for those conversations to expire before deleting it.";
     }
     return (error && (error.serverMessage || error.message)) || "Could not delete the Agent.";
   }

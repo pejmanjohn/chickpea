@@ -36,6 +36,11 @@ export interface DisplayOptions {
   names: DisplayNameLookup;
   /** Admin's own origin. A sender's avatar may load from the paths in SELF_AVATAR_PATHS there, and nothing else may. */
   selfOrigin?: string;
+  /**
+   * The Agent's avatar where the Slack gateway publishes it for Slack, which is the URL its messages carry
+   * once it is in a Channel, and the same image at Admin's own origin, which is the one the browser loads.
+   */
+  agentAvatar?: { published: string; served: string };
   /** The people or Channels the viewer may choose in a picker, as labels in a stable order. */
   pickerOptions?(kind: 'user' | 'channel'): readonly string[];
 }
@@ -673,7 +678,10 @@ export function displayMessage(message: StoredSlackMessage, options: DisplayOpti
     from: stored.from === 'person' ? 'person' : 'agent',
     sender: {
       name: label(stored.username, state) ?? '',
-      ...optional('avatar', adminAvatarUrl(stored.icon_url, options.selfOrigin)),
+      ...optional('avatar', adminAvatarUrl(
+        options.agentAvatar && stored.icon_url === options.agentAvatar.published ? options.agentAvatar.served : stored.icon_url,
+        options.selfOrigin,
+      )),
     },
     ...(ts && Number.isFinite(at) ? { at } : {}),
     ...(stored.streaming === true ? { streaming: true as const } : {}),

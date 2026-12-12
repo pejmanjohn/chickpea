@@ -9,6 +9,7 @@ import { UnknownAgentError } from '../config/errors.ts';
 import type { AppStores, PlatformEnv } from '../config/state-backend.ts';
 import type { CustomAgentConfig } from '../config/types.ts';
 import type { PrivateAgentPlacementFacts } from '../slack/agent-access.ts';
+import { agentAvatarInstallation, sameOriginAgentAvatarUrl } from '../slack/agent-presence/avatar-assets.ts';
 import type { SlackTransport } from '../slack/transport/types.ts';
 import type { SlackUiClickOutcome } from '../slack/ui/authorize.ts';
 import type { SlackUiAction } from '../slack/ui/interaction-payload.ts';
@@ -111,6 +112,8 @@ export interface Viewer {
   /** The timezone of the person's Slack profile, which a date and time they enter is read in. */
   timezone: string | undefined;
   agentAvatarUrl: string | undefined;
+  /** The same avatar at Admin's own origin, when `agentAvatarUrl` is on another host. */
+  agentAvatarServed: string | undefined;
   transport: SlackTransport;
   secret: string;
 }
@@ -173,7 +176,11 @@ export async function viewerOf(host: WebChatRouteHost, agentId: string, reading:
     placementFacts: reading ? rememberedFacts(placementFacts, `${workspaceId}:${agent.id}:placement`) : placementFacts,
   });
   if (access !== 'allowed') return access === 'denied' ? CHAT_UNAVAILABLE : TRY_AGAIN;
-  return { agent, person, name: user.displayName ?? '', timezone, agentAvatarUrl: host.agentAvatar(agent), transport, secret };
+  return {
+    agent, person, name: user.displayName ?? '', timezone, transport, secret,
+    agentAvatarUrl: host.agentAvatar(agent),
+    agentAvatarServed: sameOriginAgentAvatarUrl(agent, host.origin, agentAvatarInstallation(host.env)),
+  };
 }
 
 export async function panel(host: WebChatRouteHost, request: WebChatPanelRequest): Promise<WebChatPanelResponse> {

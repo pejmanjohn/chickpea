@@ -5,7 +5,7 @@ import { routineOccurrenceRunKey } from '../../routines/schedule-signal.ts';
 import { redactCredentialLikeContent } from '../../security/content-validation.ts';
 import { parseSlackLink, type SlackReadTarget } from '../../slack/reading/links.ts';
 import { slackTimestampMs } from '../../slack/timestamp.ts';
-import { isWebConversationId } from '../../slack/web-conversation-id.ts';
+import { isWebConversationId, withoutWebConversationLinks } from '../../slack/web-conversation-id.ts';
 import type { SlackChannel } from '../../slack/transport/types.ts';
 import { UI_SURFACE_TTL_MS, type UiSurfaceRecord } from '../../slack/ui/surface.ts';
 import type { UsageOperation, UsageOperationDetail, UsageRunHistoryScope } from '../../usage/types.ts';
@@ -527,7 +527,7 @@ async function askPreviews(
     }
     const ask = askRow(await rows, run, caller.slackUserId);
     if (!ask) return undefined;
-    const { text, truncated } = cut(redactCredentialLikeContent(ask.text), CUT.preview);
+    const { text, truncated } = cut(redactCredentialLikeContent(wordsOf(run, ask.text)), CUT.preview);
     return truncated ? `${text}…` : text;
   }));
 }
@@ -758,14 +758,14 @@ async function pressOf(found: Access, run: UsageOperation, reader: ComponentRead
     workspaceId: coordinates.workspaceId, channelId: coordinates.channelId, threadTs: coordinates.rootTs, agentId: run.agentId!,
   }, run.operationId).catch((): UiSurfaceRecord[] => []);
   const pressed = surfaces.find((surface) => isRunComponent(surface) && pressOn(surface, run.operationId));
-  return pressed ? pressStartedBy(pressed, run.operationId, reader) : undefined;
+  return pressed ? pressStartedBy(surfaceOf(run, pressed), run.operationId, reader) : undefined;
 }
 
 /** What the run left in Slack; after about 37 days the records are gone, and a run that left nothing lists none. */
 async function componentsOf(found: Access, run: UsageOperation, reader: ComponentReader, now: number): Promise<Components> {
   if (run.startedAt < now - COMPONENTS_KEPT_MS) return NOT_KEPT;
   const surfaces = await found.history.sources.turnSurfaces(turnJobOf(run)).catch((): UiSurfaceRecord[] => []);
-  return { label: SLACK_QUOTE_LABEL, items: await runComponents(surfaces, reader) };
+  return { label: SLACK_QUOTE_LABEL, items: await runComponents(surfaces.map((surface) => surfaceOf(run, surface)), reader) };
 }
 
 /**
@@ -813,20 +813,20 @@ async function conversationOf(
   pressText?: string,
 ): Promise<{ ask: Quoted; reply: Quoted }> {
   const coordinates = threadOf(run);
-  if (!coordinates) return { ask: pressText ? quoted(pressText, CUT.ask) : NOT_KEPT, reply: NOT_KEPT };
+  if (!coordinates) return { ask: pressText ? quoted(run, pressText, CUT.ask) : NOT_KEPT, reply: NOT_KEPT };
   const rows = await found.history.sources.threadRecord(coordinates.workspaceId, coordinates.channelId, coordinates.rootTs)
     .catch((): SlackPublicContextEntry[] => []);
   if (pressText !== undefined) {
     // The press's row is the host's text at the press's own time, which no other run of this message shares.
     const pressed = rows.find(({ role, messageTs }) => role === 'human' && slackTimestampMs(messageTs) === run.startedAt);
-    return { ask: quoted(pressText, CUT.ask), reply: pressed ? replyAfter(rows, pressed, run) : NOT_KEPT };
+    return { ask: quoted(run, pressText, CUT.ask), reply: pressed ? replyAfter(rows, pressed, run) : NOT_KEPT };
   }
   const mine = run.requesterMembershipId === caller.membershipId;
   const ask = askRow(rows, run, mine ? caller.slackUserId : undefined, !mine);
   if (!ask) return { ask: NOT_KEPT, reply: NOT_KEPT };
   const reply = replyAfter(rows, ask, run);
   const shared = 'text' in reply && await askShared(found.history.sources, caller, run);
-  return { ask: quoted(ask.text, CUT.ask), reply: shared ? NOT_KEPT : reply };
+  return { ask: quoted(run, ask.text, CUT.ask), reply: shared ? NOT_KEPT : reply };
 }
 
 /** This Agent's rows after the ask, up to the next person's. */
@@ -835,7 +835,7 @@ function replyAfter(rows: readonly SlackPublicContextEntry[], ask: SlackPublicCo
   const end = after.findIndex(({ role }) => role === 'human');
   const replies = (end < 0 ? after : after.slice(0, end))
     .filter(({ role, agentId }) => role === 'agent' && agentId === run.agentId);
-  return replies.length > 0 ? quoted(replies.map(({ text }) => text).join('\n\n'), CUT.reply) : NOT_KEPT;
+  return replies.length > 0 ? quoted(run, replies.map(({ text }) => text).join('\n\n'), CUT.reply) : NOT_KEPT;
 }
 
 /**
@@ -971,9 +971,34 @@ export function slackUrl(channelId: string | null, messageTs: string | null, thr
 
 // Text and size.
 
-/** Slack text, keys taken out, cut by code point so no character is split. */
-function quoted(text: string, most: number): Quoted {
-  const { text: kept, truncated } = cut(redactCredentialLikeContent(text), most);
+/** What a web chat's own id reads as where its words are quoted, as its panel shows it. */
+const WEB_CHAT_SHOWN = 'this chat';
+
+/** A run's words. In a web chat's, its id and any link that names it name the chat instead: neither opens anything. */
+function wordsOf(run: UsageOperation, text: string): string {
+  return isWebConversationId(run.channelId) ? withoutWebConversationLinks(text, WEB_CHAT_SHOWN) : text;
+}
+
+/**
+ * A run's component as its titles, labels and options are quoted: in a web
+ * chat's, every word of its spec is read as `wordsOf` reads it, before any of
+ * it is cut. The press it records (resolution, settlements) is left as stored.
+ */
+function surfaceOf(run: UsageOperation, surface: UiSurfaceRecord): UiSurfaceRecord {
+  if (!isWebConversationId(run.channelId)) return surface;
+  const read = (value: unknown): unknown => typeof value === 'string'
+    ? wordsOf(run, value)
+    : Array.isArray(value)
+      ? value.map(read)
+      : value && typeof value === 'object'
+        ? Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, read(entry)]))
+        : value;
+  return { ...surface, spec: read(surface.spec) as UiSurfaceRecord['spec'] };
+}
+
+/** A run's words, keys taken out, cut by code point so no character is split. */
+function quoted(run: UsageOperation, text: string, most: number): Quoted {
+  const { text: kept, truncated } = cut(redactCredentialLikeContent(wordsOf(run, text)), most);
   return { label: SLACK_QUOTE_LABEL, text: kept, ...(truncated ? { truncated: true as const } : {}) };
 }
 

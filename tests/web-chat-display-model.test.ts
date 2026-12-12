@@ -320,6 +320,32 @@ test('an avatar loads from Admin\'s own origin only at the paths that serve avat
   assert.equal(displayMessage(agent({ icon_url: 'https://images.example.net/avatar.png' }), DISPLAY_OPTIONS).sender.avatar, undefined);
 });
 
+// Defect caught: an Agent in a Channel drawn as a letter tile, as its messages carry the avatar URL the gateway publishes for Slack.
+test('an Agent\'s gateway-published avatar is shown from Admin\'s own avatar route, and no other host\'s image is', () => {
+  const published = 'https://cdn.gateway.example/avatars/binding_1/agent_pipeline/rev_3.png';
+  const served = `${SELF_ORIGIN}/assets/i/installation_1/agents/agent_pipeline/avatar/3`;
+  const shown = (icon_url: string, agentAvatar = { published, served }) =>
+    displayMessage(agent({ icon_url }), { ...DISPLAY_OPTIONS, agentAvatar }).sender.avatar;
+  for (const [what, icon, avatar] of [
+    ['the Agent\'s published avatar', published, served],
+    ['an avatar from the default pool', `${SELF_ORIGIN}/chickpea-avatars/agent-defaults/teal.png`, `${SELF_ORIGIN}/chickpea-avatars/agent-defaults/teal.png`],
+    ['an uploaded avatar on Admin\'s origin', `${SELF_ORIGIN}/assets/agents/agent_pipeline/avatar/3`, `${SELF_ORIGIN}/assets/agents/agent_pipeline/avatar/3`],
+    ['an uploaded avatar that names its installation', served, served],
+    ['a person\'s Slack avatar', 'https://avatars.slack-edge.com/a.png', 'https://avatars.slack-edge.com/a.png'],
+    ['another Agent\'s avatar on the gateway\'s host', 'https://cdn.gateway.example/avatars/binding_1/agent_other/rev_3.png', undefined],
+    ['an earlier revision on the gateway\'s host', 'https://cdn.gateway.example/avatars/binding_1/agent_pipeline/rev_2.png', undefined],
+    ['the published URL with a query', `${published}?size=512`, undefined],
+    ['a hostile URL', 'https://evil.example/avatars/binding_1/agent_pipeline/rev_3.png', undefined],
+    ['a script URL', 'javascript:alert(1)', undefined],
+  ] as const) {
+    assert.equal(shown(icon), avatar, what);
+  }
+  assert.equal(displayMessage(agent({ icon_url: published }), DISPLAY_OPTIONS).sender.avatar, undefined, 'with no Agent avatar named, it is left out');
+  assert.equal(shown(published, { published, served: `${SELF_ORIGIN}/admin/api/session/sign-out` }), undefined,
+    'and it is shown only from a path that serves avatars');
+  assert.equal(shown(published, { published, served: 'https://evil.example/avatar.png' }), undefined);
+});
+
 test('the image sources the projection allows are the ones in Admin\'s Content-Security-Policy', () => {
   const routes = readFileSync(new URL('../src/admin/routes.ts', import.meta.url), 'utf8');
   const sources = [...routes.matchAll(/img-src ([^;]+);/g)].map((match) => match[1]!.split(' '));
