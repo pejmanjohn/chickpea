@@ -61,14 +61,31 @@ export function withoutWebConversationIds(text: string, replacement: string): st
 }
 
 /**
- * `text` as a reader outside the conversation may be sent it: a link that
- * names a web conversation opens nothing, so it reads as `replacement`, as
- * each id left does. The punctuation that ends a sentence stays.
+ * `text` as a reader outside the conversation may be sent it: a link or word
+ * that names a web conversation, as written or percent-encoded, opens nothing,
+ * so it reads as `replacement`, as each id left does. The punctuation that
+ * ends a sentence stays.
  */
 export function withoutWebConversationLinks(text: string, replacement: string): string {
-  const id = WEB_CONVERSATION_ID.source;
-  const link = new RegExp(`<https?://[^\\s<>]*${id}[^<>]*>|https?://[^\\s<>|)]*${id}(?:[^\\s<>|)]*[^\\s<>|).,;:!?])?`, 'g');
-  return withoutWebConversationIds(text.replace(link, replacement), replacement);
+  const names = (word: string) => WEB_CONVERSATION_ID.test(decoded(word));
+  const scrubbed = text
+    .replace(/<https?:\/\/[^<>]*>/gi, (link) => names(link) ? replacement : link)
+    .replace(/https?:\/\/[^\s<>|)]*[^\s<>|).,;:!?]|[^\s<>|]*%[0-9a-f]{2}[^\s<>|]*[^\s<>|).,;:!?]/gi,
+      (word) => names(word) ? replacement : word);
+  return withoutWebConversationIds(scrubbed, replacement);
+}
+
+/** `value` with its percent-encoding undone, as many times as it was applied (at most a few), or as it is. */
+function decoded(value: string): string {
+  let current = value;
+  for (let pass = 0; pass < 4 && /%[0-9a-f]{2}/i.test(current); pass += 1) {
+    try {
+      current = decodeURIComponent(current);
+    } catch {
+      current = current.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+    }
+  }
+  return current;
 }
 
 /**
