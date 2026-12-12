@@ -72,6 +72,7 @@ working records are not erased per conversation, so the erase went.
 | Anyone who may DM the Agent. | Only people who may also open the Agent in Admin. | Admin hides an Agent's page from people who cannot edit it. Widening that is a separate product change. |
 | The thread lives in Slack. Chickpea's thread record keeps at most 200 messages and goes after 30 idle days (`src/config/store.ts:198`). | Chickpea keeps the conversation the panel shows until New chat, member removal, or Agent deletion. The Agent's working records are kept as a DM's are. | The maintainer's call. A demo is prepared ahead and must survive a reload. No Slack copy exists to fall back on. |
 | A schedule that delivers "here" posts in the DM thread. | It posts in a new thread in the person's Slack DM with the Agent. The thread is made when the schedule is created. | A schedule runs when no browser is open. This reuses the path that schedules made through MCP already take (`src/management/service.ts:6900`, `:6940`, `:6959`). |
+| Asked for a schedule that posts in a Channel, the Agent's schedule tool reaches only the DM, so it says to ask in that Channel. A Channel schedule is made from a DM only as part of a proposal. | The schedule tool takes the Channel the person names and proposes the schedule. The person approves it in the panel. | The panel is where a person sets an Agent up, and it has no Channel to go and ask in. The proposal and its approval are the ones a DM uses. |
 | Mentioning another Agent hands the thread over, and an Agent can ask a teammate in the open. | Neither happens. The Agent names who to ask. | A web conversation has one Agent and no audience. |
 | The Agent attaches files to its reply. | Files appear in the panel and download from Admin. Until delivery step 5 lands, no file or image tool is mounted, and the Agent is told to say it cannot attach a file here. | File bytes never go to Slack for a web conversation. |
 | Slack's Stop button in the Agent view. | A Stop button under the composer while a turn runs. | Same control, drawn in the browser. |
@@ -324,7 +325,11 @@ match `^F[A-Z0-9_]+$` first.
   the Agent (`initiator_dm`). The existing save and compensation path then
   opens the DM and starts the thread (`src/management/service.ts:6959`,
   `:6995`, `:7068`). A web turn then lists and changes the person's own
-  DM schedules, as a signed-in MCP caller does. No schedule ever stores a
+  DM schedules, as a signed-in MCP caller does. When the person names a
+  Slack Channel for a new schedule, the schedule tool passes that Channel
+  and the host proposes the schedule instead of saving it
+  (`src/management/slack-schedule-actions.ts`). The person approves it in
+  the panel, as they approve any proposal. No schedule ever stores a
   web id, so routine runtime, recovery, and validation need no branch: the
   request kept with a schedule is filed under a digest of the turn's event,
   which marks it as typed in a web chat, and no readback quotes its words.

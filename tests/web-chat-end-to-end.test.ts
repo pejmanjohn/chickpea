@@ -147,9 +147,80 @@ async function proposedChannelSchedule(lane: Lane, conversation: string): Promis
   return { card, proposalId: proposed!.result.proposalId as string };
 }
 
-const PRIVATE_APPROVAL = 'Approve. Keep it from Dana until the reorg is announced.';
 const proposalStatus = (lane: Lane, proposalId: string) =>
   String(lane.db.get('SELECT status FROM management_change_set_proposals WHERE proposal_id = ?', proposalId)?.status);
+
+// Defect caught: a web chat answering a request for a Channel schedule with "ask in that Channel", as its schedule tool reached only the DM.
+test('asked only for a schedule that posts in a Channel, the schedule tool proposes it, and Approve adds it to the Channel', async () => {
+  await withLane(async (lane) => {
+    const conversation = await opened(lane);
+    let outcome: Json | undefined;
+    lane.models.push(async (turn) => {
+      outcome = await turn.schedule({ action: 'create', channelId: PUBLIC_CHANNEL, ...digest, scheduleKind: 'cron', cronExpression: '0 9 * * 1-5' });
+      return 'Here is the schedule I would add. Approve it to turn it on.';
+    });
+    const read = await said(lane, conversation, 'Post the morning digest in #general every weekday at 9.');
+
+    assert.equal(outcome?.outcome, 'confirmation_required', JSON.stringify(outcome));
+    const card = (read.messages as Json[]).at(-1)!;
+    assert.deepEqual(buttons(card).map((button) => button.text.text), ['Approve', 'Cancel']);
+    const scheduled = async () => Promise.all([PUBLIC_CHANNEL, OWNER_DM].map(async (place) =>
+      (await lane.stores.routines.listRoutines(TEAM, place)).map(({ name, state, destination }) => [name, state, destination.kind])));
+    assert.deepEqual(await scheduled(), [[], []], 'nothing is scheduled before the approval, in the Channel or the DM');
+
+    lane.models.push(() => 'The digest is scheduled.');
+    const pressed = await lane.request('owner', '/press', {
+      key: 'press-1', body: { conversation, message: card.key, messageRevision: card.revision, control: buttons(card)[0]!.token },
+    });
+    assert.equal(pressed.status, 200, JSON.stringify(pressed.body));
+    await lane.settled('owner', conversation);
+    assert.equal(proposalStatus(lane, outcome!.proposalId), 'completed');
+    assert.deepEqual(await scheduled(), [[['Morning digest', 'active', 'channel']], []], 'the schedule posts in the Channel');
+    assert.deepEqual(slackWrites(lane), [], 'and the request, the card and the approval stay in the conversation');
+  });
+});
+
+test('the same request in a Slack DM is proposed and approved as before, and its schedule tool still reaches only the DM', async () => {
+  await withLane(async (lane) => {
+    await lane.stores.config.putWorkspaceModelDefault({
+      workspaceId: TEAM, modelId: 'local-stub/web-chat-e2e', provenance: 'admin_selected',
+      lastChangedByMembershipId: lane.owner.membership.id,
+    }, (await lane.stores.config.getWorkspaceModelDefault(TEAM))?.revision ?? 0);
+    const channelSchedule = { ownerAgentId: AGENT, ...digest, scheduleKind: 'cron', cronExpression: '0 9 * * 1-5' };
+    let refused: unknown;
+    let proposed: Json | undefined;
+    lane.models.push(async (turn) => {
+      refused = await turn.schedule({ action: 'create', channelId: PUBLIC_CHANNEL, ...channelSchedule }).catch((error: Error) => error.message);
+      proposed = await turn.manage('propose_workspace_changes', {
+        idempotencyKey: 'dm-channel-schedule', guideVersion: AGENT_AUTHORING_GUIDE_VERSION, authoringReason: 'agent_edit',
+        operations: [{
+          itemId: 'schedule', kind: 'save_routine', agentId: AGENT, workspaceId: TEAM, channelId: PUBLIC_CHANNEL,
+          ...digest, schedule: { kind: 'cron', expression: '0 9 * * 1-5' },
+        }],
+      });
+      return 'Here is the schedule I would add. Approve it to turn it on.';
+    });
+    const asked = '1797000000.000100';
+    await lane.slackEvent({
+      type: 'message', channel: OWNER_DM, channel_type: 'im', user: OWNER, text: 'Post the morning digest in #general every weekday at 9.', ts: asked,
+    });
+    assert.match(String(refused), /only in the conversation it is asked in/);
+    assert.equal(proposed?.result?.status, 'pending', JSON.stringify(proposed));
+    assert.deepEqual(await lane.stores.routines.listRoutines(TEAM, OWNER_DM), [], 'the tool put no schedule in the DM');
+    assert.deepEqual(await lane.stores.routines.listRoutines(TEAM, PUBLIC_CHANNEL), []);
+    const card = lane.wire().filter(({ method, body }) => method === 'chat.postMessage' && /Approve/.test(JSON.stringify(body.blocks ?? '')));
+    assert.deepEqual(card.map(({ body }) => body.channel), [OWNER_DM], 'the Approve card is posted in the DM');
+
+    await lane.slackEvent({
+      type: 'message', channel: OWNER_DM, channel_type: 'im', user: OWNER, text: 'approve', ts: '1797000001.000100', thread_ts: asked,
+    });
+    assert.equal(proposalStatus(lane, proposed!.result.proposalId), 'completed');
+    const [routine] = await lane.stores.routines.listRoutines(TEAM, PUBLIC_CHANNEL);
+    assert.deepEqual([routine?.name, routine?.state, routine?.destination.kind], ['Morning digest', 'active', 'channel']);
+  });
+});
+
+const PRIVATE_APPROVAL = 'Approve. Keep it from Dana until the reorg is announced.';
 
 for (const how of ['pressed in the panel', 'typed in the panel'] as const) {
   test(`asked to post to a Channel on a schedule, the Agent proposes, and Approve ${how} applies it`, async () => {

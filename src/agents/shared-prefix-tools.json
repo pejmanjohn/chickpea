@@ -360,7 +360,7 @@
   },
   {
    "name": "manage_scheduled_work",
-   "description": "Create, edit, pause, resume, disable, or run scheduled work in the current Slack Channel or one-to-one DM. Use for any clear future or recurring request, including phrasing such as “check again in 5 minutes,” without asking for approval. Channel delivery defaults to a new channel message, even when requested in a thread. Set delivery to thread only when the requester explicitly asks for future results in this thread, not merely for the creation acknowledgement here. Existing schedules retain their saved destination. Do not use this tool to delete scheduled work; deleting a routine uses the existing proposal and explicit-confirmation flow. The host derives the destination and addressed Agent from trusted Slack context.",
+   "description": "Create, edit, pause, resume, disable, or run scheduled work in the current Slack Channel or one-to-one DM. Use for any clear future or recurring request, including phrasing such as “check again in 5 minutes,” without asking for approval. Channel delivery defaults to a new channel message, even when requested in a thread. Set delivery to thread only when the requester explicitly asks for future results in this thread, not merely for the creation acknowledgement here. Existing schedules retain their saved destination. Do not use this tool to delete scheduled work; deleting a routine uses the existing proposal and explicit-confirmation flow. The host derives the destination and addressed Agent from trusted Slack context. A web chat in Chickpea Admin is the one exception: there a new schedule posts in a new thread of the requester's Slack DM, or, when they name a Slack Channel for the results, in that Channel, passed as channelId, once the person approves it.",
    "eager_input_streaming": true,
    "input_schema": {
     "type": "object",
@@ -438,6 +438,10 @@
        "thread"
       ],
       "type": "string"
+     },
+     "channelId": {
+      "type": "string",
+      "description": "Only for a create in a web chat in Chickpea Admin, when the requester names a Slack Channel for the results: that Channel's ID, from inspect_workspace or discover_slack_channels. The host proposes the schedule and the person approves it in the chat. Omit it everywhere else."
      }
     },
     "required": [
