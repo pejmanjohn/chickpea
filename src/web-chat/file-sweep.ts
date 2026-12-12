@@ -11,12 +11,32 @@ import type { StateDb } from '../state/state-db.ts';
 
 /** How long a staged file waits for its message. A turn ends long before. */
 export const WEB_CHAT_STAGED_TTL_MS = 24 * 60 * 60_000;
-/** The files one sweep deletes at most: 16 chunk rows each at the largest. */
+/** The files one batch deletes at most: 16 chunk rows each at the largest. */
 export const WEB_CHAT_SWEEP_FILES = 25;
+/** The batches one maintenance run makes at most: 1,000 files, a tenth of the most a store holds. */
+export const WEB_CHAT_SWEEP_BATCHES = 40;
+/** How long one maintenance run goes on starting batches. */
+export const WEB_CHAT_SWEEP_BUDGET_MS = 2_000;
 
 /**
- * Deletes the oldest unshared files staged more than a day before `at`,
- * with their bytes, in one transaction, and answers how many went. A shared
+ * One maintenance run's sweep: batches, each its own transaction, until none
+ * is left to delete, the run's batches are made, or its time is up. A backlog
+ * it leaves waits for the next run. Answers how many files went.
+ */
+export function drainUnsharedWebChatFiles(db: StateDb, at: number, now: () => number = Date.now): number {
+  const until = now() + WEB_CHAT_SWEEP_BUDGET_MS;
+  let swept = 0;
+  for (let batch = 0; batch < WEB_CHAT_SWEEP_BATCHES; batch += 1) {
+    const went = sweepUnsharedWebChatFiles(db, at);
+    swept += went;
+    if (went < WEB_CHAT_SWEEP_FILES || now() >= until) break;
+  }
+  return swept;
+}
+
+/**
+ * One batch: deletes the oldest unshared files staged more than a day before
+ * `at`, with their bytes, in one transaction, and answers how many went. A shared
  * file and a recent one stay. A database with no web chat tables has none.
  */
 export function sweepUnsharedWebChatFiles(db: StateDb, at: number, limit = WEB_CHAT_SWEEP_FILES): number {

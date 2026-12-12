@@ -856,13 +856,33 @@
     previewsWatched.observe(image);
   }
 
+  // Gives up a preview that has not loaded: unwatched, out of the queue, and a load under way stopped.
+  function forgetPreview(image) {
+    if (previewsWatched) previewsWatched.unobserve(image);
+    var at = previewsWaiting.indexOf(image);
+    if (at >= 0) previewsWaiting.splice(at, 1);
+    if (!image.onload) return;
+    image.onload = image.onerror = null;
+    image.removeAttribute("src");
+    previewsLoading -= 1;
+  }
+
+  // The page calls this before it discards or hides `node`, so no preview under it starts or stays watched.
+  function forget(node) {
+    each(node.querySelectorAll("[data-sk-preview]"), forgetPreview);
+    loadPreviews();
+  }
+
   function previews(node, kept) {
     each(node.querySelectorAll("[data-sk-preview]"), function (image) {
       var link = image.parentNode;
-      var earlier = kept[link.getAttribute("href")];
-      if (earlier) link.replaceChild(earlier, image);
-      else watchPreview(image);
+      var href = link.getAttribute("href");
+      if (!own(kept, href)) return watchPreview(image);
+      link.replaceChild(kept[href], image);
+      delete kept[href];
     });
+    for (var href in kept) if (own(kept, href)) forgetPreview(kept[href]);
+    loadPreviews();
   }
 
   function release(node, kept) {
@@ -905,6 +925,7 @@
     TYPES: TYPES,
     message: message,
     repaint: repaint,
+    forget: forget,
     status: status,
     mrkdwn: mrkdwn,
     markdown: markdown,

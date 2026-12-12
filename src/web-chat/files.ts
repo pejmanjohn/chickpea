@@ -15,13 +15,35 @@ import type { WebChatConversation, WebChatFileRef, WebChatResponse, WebChatStore
  * with them. See docs/design/agent-web-chat.md, "Files".
  */
 
+/** The files one state store keeps at most, however small, which bounds the rows a stage counts. */
+export const WEB_CHAT_STORE_MAX_FILES = 10_000;
+/**
+ * What a file is charged beyond its bytes, in both sums: its row, its index
+ * entries and its name in the message that shares it, and for each chunk
+ * its row, its key and a last page partly filled.
+ */
+export const WEB_CHAT_FILE_OVERHEAD_BYTES = 4 * 1024;
+export const WEB_CHAT_CHUNK_OVERHEAD_BYTES = 8 * 1024;
+
+/** What a file of `size` bytes counts for against the conversation's limit and the store's. */
+export function webChatFileCharge(size: number): number {
+  return size + WEB_CHAT_FILE_OVERHEAD_BYTES + Math.ceil(size / WEB_CHAT_FILE_CHUNK_BYTES) * WEB_CHAT_CHUNK_OVERHEAD_BYTES;
+}
+
 const NAME_LIMIT = 256;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const HERE = 'workspace_id = ? AND channel_id = ?';
+/** `webChatFileCharge` over stored rows. A file's chunks are all full but its last, so its size gives their number. */
+const CHARGED = `COUNT(*) AS files, COALESCE(SUM(size + ${WEB_CHAT_FILE_OVERHEAD_BYTES}
+  + ((size + ${WEB_CHAT_FILE_CHUNK_BYTES - 1}) / ${WEB_CHAT_FILE_CHUNK_BYTES}) * ${WEB_CHAT_CHUNK_OVERHEAD_BYTES}), 0) AS charged
+  FROM web_chat_files`;
 
 type Here = { workspaceId: string; channelId: string };
-/** `files_full` is the conversation's own limit, which New chat frees. `store_files_full` is every conversation's together. */
+/**
+ * `files_full` is the conversation's own limit, which New chat frees.
+ * `store_files_full` is every conversation's together, in bytes or in files.
+ */
 export type WebChatFileRefusal = 'invalid_arguments' | 'file_too_large' | 'files_full' | 'store_files_full';
 
 function decodedSize(chunk: string): number {
@@ -69,18 +91,23 @@ function stageWebChatFile(
   const chunks = Array.isArray(file.chunks) ? file.chunks as unknown[] : [];
   if (!name || name.length > NAME_LIMIT || CONTROL_CHARACTERS.test(name)) return 'invalid_arguments';
   let size = 0;
-  for (const chunk of chunks) {
+  for (const [seq, chunk] of chunks.entries()) {
     if (typeof chunk !== 'string' || chunk === '' || !BASE64.test(chunk)) return 'invalid_arguments';
-    if (decodedSize(chunk) > WEB_CHAT_FILE_CHUNK_BYTES) return 'invalid_arguments';
-    size += decodedSize(chunk);
+    const bytes = decodedSize(chunk);
+    // Every chunk but the last is full, as webChatFileChunks cuts them, so a file's rows follow from its size.
+    if (bytes > WEB_CHAT_FILE_CHUNK_BYTES || (seq < chunks.length - 1 && bytes < WEB_CHAT_FILE_CHUNK_BYTES)) return 'invalid_arguments';
+    size += bytes;
     if (size > WEB_CHAT_FILE_MAX_BYTES) return 'file_too_large';
   }
   if (size === 0) return 'invalid_arguments';
+  const charge = webChatFileCharge(size);
   remove(db, `${HERE} AND message_ts IS NULL AND created_at < ?`, workspaceId, channelId, at - WEB_CHAT_STAGED_TTL_MS);
-  const held = Number(db.get(`SELECT COALESCE(SUM(size), 0) AS held FROM web_chat_files WHERE ${HERE}`, workspaceId, channelId)?.held);
-  if (held + size > WEB_CHAT_FILES_MAX_BYTES) return 'files_full';
-  const stored = Number(db.get('SELECT COALESCE(SUM(size), 0) AS stored FROM web_chat_files')?.stored);
-  if (stored + size > WEB_CHAT_STORE_FILES_MAX_BYTES) return 'store_files_full';
+  const held = Number(db.get(`SELECT ${CHARGED} WHERE ${HERE}`, workspaceId, channelId)?.charged);
+  if (held + charge > WEB_CHAT_FILES_MAX_BYTES) return 'files_full';
+  const stored = db.get(`SELECT ${CHARGED}`);
+  if (Number(stored?.files) >= WEB_CHAT_STORE_MAX_FILES || Number(stored?.charged) + charge > WEB_CHAT_STORE_FILES_MAX_BYTES) {
+    return 'store_files_full';
+  }
   const ref: WebChatFileRef = { id: mintFileId(channelId), name, type: typeOf(name, base64ToBytes(chunks[0] as string).subarray(0, 4_096)), size };
   db.run(
     'INSERT INTO web_chat_files (workspace_id, channel_id, file_id, name, type, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',

@@ -5,7 +5,7 @@ import { promisify } from '../state/async-facade.ts';
 import { openStateDb, resolveStateDbPath } from '../state/node-state-db.ts';
 import type { SqlParam, StateDb } from '../state/state-db.ts';
 import { sameAuthority, webChatAuthority } from './authority.ts';
-import { sweepUnsharedWebChatFiles } from './file-sweep.ts';
+import { drainUnsharedWebChatFiles } from './file-sweep.ts';
 import { deleteWebChatMessageFiles, keepWebChatFile, readWebChatFile, shareWebChatFiles } from './files.ts';
 import { retireWebConversationsOf } from './retire.ts';
 import { installWebChatSchema } from './schema.ts';
@@ -86,7 +86,7 @@ export class WebChatStoreLogic {
     return this.level >= WEB_TURN_NEEDS_LEVEL;
   }
 
-  sweepFiles(at: number): number { return sweepUnsharedWebChatFiles(this.db, at); }
+  sweepFiles(at: number): number { return drainUnsharedWebChatFiles(this.db, at); }
 
   /** The person's live conversation with the Agent, started when there is none. */
   open(person: WebChatPerson): WebChatConversation {

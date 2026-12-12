@@ -31,7 +31,7 @@ import type { TurnJob } from '../slack/turn-job-types.ts';
 import { TurnJobStoreLogic } from '../slack/turn-jobs.ts';
 import { UiSurfaceStoreLogic } from '../slack/ui/surface-store.ts';
 import { UsageStoreLogic } from '../usage/store.ts';
-import { sweepUnsharedWebChatFiles } from '../web-chat/file-sweep.ts';
+import { drainUnsharedWebChatFiles } from '../web-chat/file-sweep.ts';
 import { installWebChatSchema } from '../web-chat/schema.ts';
 import type { WebChatStoreLogic } from '../web-chat/store.ts';
 import type { WebChatStore } from '../web-chat/types.ts';
@@ -131,7 +131,7 @@ export function buildTagStateStores(
     management: new ManagementStoreLogic(db),
     board: boardLoader(db),
     webChat: webChatLoader(db),
-    sweepWebChatFiles: (at) => sweepUnsharedWebChatFiles(db, at),
+    sweepWebChatFiles: (at) => drainUnsharedWebChatFiles(db, at),
     ...(options.afterBoardWrite ? { afterBoardWrite: options.afterBoardWrite } : {}),
     connectionSecretCustody: connectionSecretCustody(env),
   } as Omit<TagStateStores, 'work' | 'testRuns'>;

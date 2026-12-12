@@ -258,6 +258,7 @@
     if (!chat) return;
     var within = view.root.contains(doc.activeElement);
     root.clearTimeout(chat.timer);
+    clearRows();
     chat = null;
     closeDialogs();
     layout();
@@ -265,9 +266,11 @@
     if (within && toggle) toggle.focus();
   }
 
+  // The rows leave the page with their previews, so none loads for a chat that is closed or replaced.
   function clearRows() {
     chat.rows = [];
     chat.waiting = {};
+    draw.forget(view.list);
     view.list.innerHTML = "";
     view.pending.innerHTML = "";
   }
@@ -411,6 +414,7 @@
     if (body.resync === true && !first) {
       chat.rows = [];
       chat.waiting = {};
+      draw.forget(view.list);
       view.list.innerHTML = "";
       first = true;
     }
@@ -427,6 +431,7 @@
         chat.waiting[key] = false;
         return;
       }
+      draw.forget(entry.node);
       view.list.removeChild(entry.node);
       chat.rows.splice(chat.rows.indexOf(entry), 1);
     });
