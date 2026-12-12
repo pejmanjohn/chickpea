@@ -51,7 +51,14 @@ export interface ThreadRunnerTurnOps {
    * URL, the thread's session generation), so a runner starts a turn with
    * one round trip.
    */
-  begin: [{ id: string }, RunnerTurnBegin];
+  begin: [{
+    id: string;
+    /**
+     * The runner's web conversation level (runnerBeginView). None reads as 0,
+     * and a store from before the field ignores it.
+     */
+    webConversationLevel?: number;
+  }, RunnerTurnBegin];
   /**
    * The Worker version the state store serves (null: unknown). Reads no
    * storage; a running turn's runner asks every few seconds to learn that a
@@ -64,6 +71,8 @@ export interface ThreadRunnerTurnOps {
    * unknown, so Admin holds turning the mode on until the store restarts.
    */
   knowsAgentAppsMode: [object, true];
+  /** This store's web conversation level. An older store refuses the kind, which reads as 0. */
+  webConversationLevel: [object, number];
   recordAttempt: [{ id: string; attempts: number }, null];
   recordPullRequest: [{ id: string; pullRequest: TurnPullRequestProgress }, TurnProgress | null];
   freezeRuntimePlan: [{ id: string; candidate: RuntimePlanV2 }, FrozenRuntimePlanDecision];

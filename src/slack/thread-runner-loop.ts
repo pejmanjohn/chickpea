@@ -37,6 +37,7 @@ import {
   type PendingTurnJob,
   type RunnerTurnJobView,
 } from './turn-jobs.ts';
+import { holdWebCleanup, holdWebTurn } from './thread-runner-web-turns.ts';
 
 /**
  * The turn execution loop of one SlackThreadRunner alarm, free of
@@ -127,6 +128,8 @@ export interface ThreadRunnerLoopDeps {
   repair?(): Promise<{ nextRetryAt?: number }>;
   /** Retry a settled turn's Slack interaction cleanup (its acknowledgment reaction). */
   repairInteraction?(job: PendingTurnJob): Promise<void>;
+  /** A level only a test names. */
+  webConversationLevel?: number;
   /** Clear a settled turn's active-work flag in the state store. */
   clearActiveWork(threadKey: string, jobId: string): Promise<void>;
   /** Keep a wake armed no later than `at` (the backstop while a job runs). */
@@ -452,6 +455,8 @@ async function runOne(
     deps.jobs.settle(local.id, 'admitted', now(), now() + TURN_STOP_HOLD_RETRY_MS);
     return false;
   }
+  const web = holdWebTurn(deps.jobs, local.id, view.job, now(), deps.webConversationLevel);
+  if (web !== 'supported') return web === 'abandoned';
   if (supersededBy(deps, start.servingVersion, generation, now)) return false;
   deps.jobs.markRunning(local.id);
   let retryAfterMs: number | undefined;
@@ -615,6 +620,7 @@ async function followUps(deps: ThreadRunnerLoopDeps, now: () => number): Promise
       deps.jobs.scheduleCleanup(job.id, undefined, 0);
       continue;
     }
+    if (holdWebCleanup(deps.jobs, job, view.job, now(), deps.webConversationLevel)) continue;
     if (job.cleanupAttempts >= THREAD_RUNNER_CLEANUP_ATTEMPTS) {
       console.warn('[chickpea] thread runner gave up a Slack interaction cleanup');
       deps.jobs.scheduleCleanup(job.id, undefined, job.cleanupAttempts);

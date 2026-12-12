@@ -1,0 +1,45 @@
+/** Strict: an input this release cannot read fails the turn rather than guessing. */
+export function parseSlackTurnInput(value: unknown): SlackTurnInput {
+  const parsed = typeof value === 'string' ? JSON.parse(value) as unknown : value;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Slack turn input must be an object.');
+  }
+  const record = exactRecord(parsed, 'Slack turn input', [
+    'schemaVersion', 'turnJobId', 'instanceId', 'runtimePlan', 'memoryBlock',
+    'submissionId', 'observation', 'turnEnvelope',
+  ]);
+  if (record.schemaVersion !== SLACK_TURN_INPUT_SCHEMA_VERSION) {
+    throw new Error('Slack turn input schemaVersion is unsupported.');
+  }
+  const turnJobId = validTurnJobId(record.turnJobId);
+  if (!isRuntimePlanInstanceId(record.instanceId)) {
+    throw new Error('Slack turn input instanceId is invalid.');
+  }
+  const runtimePlan = parseRuntimePlanV2(record.runtimePlan);
+  if (runtimePlan.conversation.surface === 'test') throw new Error('A Slack turn cannot run a test run plan.');
+  if (!runtimePlanInstanceIdMatches(runtimePlan, record.instanceId)) {
+    throw new Error('Slack turn input plan belongs to another instance.');
+  }
+  let memoryBlock: string | undefined;
+  if (record.memoryBlock !== undefined) {
+    if (typeof record.memoryBlock !== 'string' || record.memoryBlock.length === 0 ||
+        new TextEncoder().encode(record.memoryBlock).byteLength > MAX_MEMORY_BLOCK_BYTES) {
+      throw new Error('Slack turn input memoryBlock is invalid.');
+    }
+    memoryBlock = record.memoryBlock;
+  }
+  const submissionId = record.submissionId === undefined
+    ? undefined
+    : boundedString(record.submissionId, 'submissionId', MAX_TURN_JOB_ID_CHARS);
+  const observation = record.observation === undefined ? undefined : parseStagedObservation(record.observation);
+  const turnEnvelope = record.turnEnvelope === undefined ? undefined : parseTurnEnvelope(record.turnEnvelope);
+  return {
+    turnJobId,
+    instanceId: record.instanceId,
+    runtimePlan,
+    ...(memoryBlock ? { memoryBlock } : {}),
+    ...(submissionId ? { submissionId } : {}),
+    ...(observation ? { observation } : {}),
+    ...(turnEnvelope ? { turnEnvelope } : {}),
+  };
+}

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import type { WebClient } from '@slack/web-api';
 import { createGatewaySlackWebClient } from '../src/slack/gateway/web-client.ts';
-import { completeAgentWelcomeDelivery } from '../src/management/receipts.ts';
+import { completeAgentWelcomeDelivery, failAgentWelcomeDelivery } from '../src/management/receipts.ts';
 import type { ManagementReceiptOutboxRecord } from '../src/management/types.ts';
 
 import type { SlackPresentationStatePort } from '../src/slack/agent-view-presentation.ts';
@@ -905,6 +905,66 @@ test("an Agent not in Slack yet: its welcome settles its creation turn's present
     assert.equal(settled.repairRequired, false);
     assert.equal(settled.activityProjection.state, 'cleared');
     assert.equal(contexts.length, 1, 'the welcome is the Agent’s public context in that thread');
+  } finally {
+    db.close();
+  }
+});
+
+/** A V3 presentation whose deferred terminal post is still owed, rooted in `channelId`. */
+function owedDeferredTerminal(store: SlackRunPresentationStoreLogic, runId: string, channelId: string): SlackRunPresentationV3 {
+  const created = createV3(store, runId, { ...root(runId.toUpperCase()), channelId }, 100);
+  return advance(store, created, { kind: 'record_terminal_delivery_intent', operationId: `terminal_${runId}_1`, result: 'answer' });
+}
+
+/** An Agent welcome the outbox gave up on, whose turn's presentation is `runId`'s. */
+function failedWelcome(runId: string, channelId: string): ManagementReceiptOutboxRecord {
+  return {
+    receipt: { kind: 'agent_created_welcome', presentationRunId: runId },
+    destination: { kind: 'thread', workspaceId: 'T1', channelId, threadTs: '1788000000.000100' },
+  } as unknown as ManagementReceiptOutboxRecord;
+}
+
+// Defects caught: a failed welcome receipt in a web conversation resolving a
+// Slack client for its terminal repair, and a page of web presentations
+// taking the listing's limit so the Slack repair behind them is never listed.
+test("a failed welcome in a web conversation closes its presentation with no Slack client, and web rows hide no Slack repair", async () => {
+  const db = openStateDb(':memory:');
+  try {
+    const store = new SlackRunPresentationStoreLogic(db, () => BASE_NOW);
+    const resolved: string[] = [];
+    const presentation = {
+      state: statePort(store),
+      resolveClient: async (_workspaceId: string, turnJobId: string): Promise<WebClient> => {
+        resolved.push(turnJobId);
+        throw new Error('installation unavailable');
+      },
+    };
+    const web = ['run_a_web_1', 'run_a_web_2', 'run_a_web_3'];
+    for (const [index, runId] of web.entries()) {
+      owedDeferredTerminal(store, runId, `Dweb_abcdefghijklmno${'pqr'[index]}`);
+      await failAgentWelcomeDelivery(failedWelcome(runId, `Dweb_abcdefghijklmno${'pqr'[index]}`), presentation);
+      const closed = store.get(runId);
+      assert.ok(closed?.schemaVersion === 3 && closed.terminalDelivery.state === 'abandoned' && closed.repairRequired,
+        'the abandonment is recorded in state alone');
+    }
+    assert.deepEqual(resolved, [], 'no Slack client is resolved for a web conversation');
+
+    owedDeferredTerminal(store, 'run_z_slack', 'D_SLACK_WELCOME');
+    await assert.rejects(
+      () => failAgentWelcomeDelivery(failedWelcome('run_z_slack', 'D_SLACK_WELCOME'), presentation),
+      /installation unavailable/,
+    );
+    assert.deepEqual(resolved, ['turn_run_z_slack'], 'a Slack welcome resolves its client and repairs as before');
+
+    assert.deepEqual(store.listAutoRepairableV3(web.length).map(({ runId }) => runId), ['run_z_slack'],
+      'a full page of older web rows is left out before the limit, so the Slack repair is listed');
+    const drained = await drainSlackPresentationRepairs({
+      presentations: store.listAutoRepairableV3(web.length),
+      state: statePort(store),
+      resolveClient: presentation.resolveClient,
+      now: () => BASE_NOW,
+    });
+    assert.ok(drained.attempted === 1 && drained.nextRetryAt !== undefined, 'and it is attempted and keeps a wake');
   } finally {
     db.close();
   }

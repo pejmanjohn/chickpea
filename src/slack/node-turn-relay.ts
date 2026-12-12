@@ -76,6 +76,12 @@ import {
   TURN_STOP_HOLD_RETRY_MS,
   turnJobGate,
 } from './turn-jobs.ts';
+import {
+  closedInteractionCleanup,
+  logWebTurnNotRunnable,
+  webTurnSupport,
+  WEB_CONVERSATION_SUPPORT_RETRY_MS,
+} from './web-conversation-support.ts';
 import { slackPresentationStatePort } from './presentation-state-port.ts';
 import { recordDeliveredSlackAgentMessage } from './public-context.ts';
 import { createAgentAskCollector, type SlackAgentAskRequest } from './agent-asks.ts';
@@ -415,6 +421,8 @@ interface NodeTurnRelayDrainOptions {
   productTelemetry?: ProductTelemetryCapture;
   /** Focused seam: the in-process Flue abort of a stopped run. */
   abortAgent?: (target: SlackThreadAgentTarget) => Promise<void>;
+  /** A level only a test names. */
+  webConversationLevel?: number;
 }
 
 function createNodeTurnRelayContext(options: NodeTurnRelayDrainOptions) {
@@ -516,6 +524,17 @@ function createNodeThreadDrain(
       if (gate === 'hold') {
         if (!options.state) scheduleNodeTurnRelayRetry(env, TURN_STOP_HOLD_RETRY_MS);
         return false;
+      }
+      const webSupport = webTurnSupport(job, Date.now(), options.webConversationLevel);
+      if (webSupport === 'awaited') {
+        if (!options.state) scheduleNodeTurnRelayRetry(env, WEB_CONVERSATION_SUPPORT_RETRY_MS);
+        return false;
+      }
+      if (webSupport === 'abandoned') {
+        if (markTurnError) await markTurnError(job.id);
+        else await markTurnDelivered(job.id);
+        logWebTurnNotRunnable();
+        return true;
       }
       const stoppedBeforeDispatch = gate === 'stopped_before_dispatch';
       if (!job.turn.interactionIntent && job.progress.interactionIntent) {
@@ -890,6 +909,7 @@ async function drainNodeWakePassOnce(options: NodeTurnRelayDrainOptions): Promis
     ...(shouldResolveIdentity ? { resolveInstallation: installationFor, verifyInstallationAccess } : {}),
     ...(env ? { env } : {}),
     ...(productTelemetry ? { productTelemetry } : {}),
+    webConversationLevel: options.webConversationLevel,
   });
   await drainSlackInteractionCleanups(
     state,
@@ -897,6 +917,7 @@ async function drainNodeWakePassOnce(options: NodeTurnRelayDrainOptions): Promis
     env,
     shouldResolveIdentity ? installationFor : undefined,
     verifyInstallationAccess,
+    options.webConversationLevel,
   );
   // A run stored with its Agent app's own bot is edited by that bot; every other run by the installation's.
   const runClient = async (workspaceId: string, turnJobId: string, channelId: string) =>
@@ -906,6 +927,7 @@ async function drainNodeWakePassOnce(options: NodeTurnRelayDrainOptions): Promis
     options.client,
     env,
     shouldResolveIdentity ? runClient : undefined,
+    options.webConversationLevel,
   );
   await state.maintainRunPresentations?.(100);
   if (!options.state) {
@@ -983,6 +1005,7 @@ async function drainPresentationRepairs(
   client: WebClient | undefined,
   env: PlatformEnv | undefined,
   runClient?: (workspaceId: string, turnJobId: string, channelId: string) => Promise<WebClient>,
+  webConversationLevel?: number,
 ): Promise<void> {
   const presentationState = slackPresentationStatePort(state, env);
   if (!state.listRunPresentationsForRepair || !presentationState) return;
@@ -991,6 +1014,7 @@ async function drainPresentationRepairs(
   await drainSlackPresentationRepairs({
     presentations,
     state: presentationState,
+    webConversationLevel,
     resolveClient: async (workspaceId, turnJobId, _owner, channelId) => {
       if (client) return client;
       if (runClient) return runClient(workspaceId, turnJobId, channelId);
@@ -1008,6 +1032,7 @@ async function drainSlackInteractionCleanups(
   env: PlatformEnv | undefined,
   resolveInstallation?: SlackInstallationExecutionResolver,
   verifyInstallationAccess: SlackInstallationAccessVerifier = verifySlackInstallationTurnAccess,
+  webConversationLevel?: number,
 ): Promise<void> {
   if (!state.listPendingSlackInteractionCleanups || !state.recordSlackInteractionProgress) {
     return;
@@ -1016,6 +1041,11 @@ async function drainSlackInteractionCleanups(
   if (jobs.length === 0) return;
   for (const job of jobs) {
     if (!job.progress.slackInteraction) continue;
+    const support = webTurnSupport(job, Date.now(), webConversationLevel);
+    if (support === 'abandoned') {
+      await state.recordSlackInteractionProgress(job.id, closedInteractionCleanup(job.progress.slackInteraction));
+    }
+    if (support !== 'supported') continue;
     try {
       const installationContext = client || !resolveInstallation
         ? undefined
@@ -1044,6 +1074,7 @@ async function drainLedgerRuns(input: {
   verifyInstallationAccess?: SlackInstallationAccessVerifier;
   env?: PlatformEnv;
   productTelemetry?: ProductTelemetryCapture;
+  webConversationLevel?: number | undefined;
 }): Promise<void> {
   const { state, work } = input;
   if (
@@ -1109,6 +1140,7 @@ async function drainLedgerRuns(input: {
         : {}),
       ...(input.env ? { platformEnv: input.env } : {}),
       ...(input.productTelemetry ? { productTelemetry: input.productTelemetry } : {}),
+      webConversationLevel: input.webConversationLevel,
     }),
   });
   await driver.drain();

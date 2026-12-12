@@ -19,13 +19,24 @@ interface RunDriverStore {
 
 export type RunDriverHandlerResult =
   | { kind: 'completed' }
-  | { kind: 'requeue'; reasonCode: string; retryAfterMs?: number }
+  | {
+      kind: 'requeue';
+      reasonCode: string;
+      retryAfterMs?: number;
+      /** Keeps the lease until the drain ends, so the drain goes on to the Runs behind this one. */
+      heldForDrain?: true;
+    }
   | { kind: 'recovery_required'; reasonCode: string }
   | {
       kind: 'settled';
       reasonCode: string;
       terminalDisposition: Extract<RunDisposition, 'skipped' | 'cancelled' | 'superseded'>;
     };
+
+interface HeldClaim {
+  claim: InteractiveRunClaim;
+  reasonCode: string;
+}
 
 interface DurableRunDriverOptions {
   ownerId: string;
@@ -90,6 +101,35 @@ export class DurableRunDriver {
   }
 
   async drain(): Promise<RunDriverDrainResult> {
+    const held: HeldClaim[] = [];
+    try {
+      return await this.drainClaims(held);
+    } finally {
+      for (const { claim, reasonCode } of held) {
+        // A lease that ran out during a long drain is requeued by its expiry.
+        await this.release(claim, 'requeue', reasonCode).catch(() => undefined);
+      }
+    }
+  }
+
+  private async release(
+    claim: InteractiveRunClaim,
+    outcome: ReleaseRunLeaseInput['outcome'],
+    reasonCode: string,
+    terminalDisposition?: ReleaseRunLeaseInput['terminalDisposition'],
+  ): Promise<void> {
+    await this.store.releaseRunLease({
+      runId: claim.run.id,
+      ownerId: claim.leaseOwner,
+      fencingToken: claim.fencingToken,
+      outcome,
+      ...(terminalDisposition ? { terminalDisposition } : {}),
+      reasonCode,
+      releasedAt: this.now(),
+    });
+  }
+
+  private async drainClaims(held: HeldClaim[]): Promise<RunDriverDrainResult> {
     const result: RunDriverDrainResult = {
       claimed: 0,
       completed: 0,
@@ -97,11 +137,12 @@ export class DurableRunDriver {
       recoveryRequired: 0,
     };
     let stopAfterBatch = false;
-    while (result.claimed < this.options.maxClaims) {
+    // A held claim ran nothing, so it takes none of the drain's budget.
+    while (result.claimed - held.length < this.options.maxClaims) {
       const batch: InteractiveRunClaim[] = [];
       const capacity = Math.min(
         this.options.concurrency,
-        this.options.maxClaims - result.claimed,
+        this.options.maxClaims - (result.claimed - held.length),
       );
       for (let index = 0; index < capacity; index += 1) {
         const claim = await this.store.claimNextInteractiveRun({
@@ -131,14 +172,6 @@ export class DurableRunDriver {
           return;
         }
         if (outcome.kind === 'requeue') {
-          await this.store.releaseRunLease({
-            runId: claim.run.id,
-            ownerId: claim.leaseOwner,
-            fencingToken: claim.fencingToken,
-            outcome: 'requeue',
-            reasonCode: outcome.reasonCode,
-            releasedAt: this.now(),
-          });
           result.requeued += 1;
           if (outcome.retryAfterMs !== undefined) {
             result.retryAfterMs = Math.max(
@@ -146,30 +179,20 @@ export class DurableRunDriver {
               outcome.retryAfterMs,
             );
           }
+          if (outcome.heldForDrain) {
+            held.push({ claim, reasonCode: outcome.reasonCode });
+            return;
+          }
+          await this.release(claim, 'requeue', outcome.reasonCode);
           stopAfterBatch = true;
           return;
         }
         if (outcome.kind === 'settled') {
-          await this.store.releaseRunLease({
-            runId: claim.run.id,
-            ownerId: claim.leaseOwner,
-            fencingToken: claim.fencingToken,
-            outcome: 'settled',
-            terminalDisposition: outcome.terminalDisposition,
-            reasonCode: outcome.reasonCode,
-            releasedAt: this.now(),
-          });
+          await this.release(claim, 'settled', outcome.reasonCode, outcome.terminalDisposition);
           result.completed += 1;
           return;
         }
-        await this.store.releaseRunLease({
-          runId: claim.run.id,
-          ownerId: claim.leaseOwner,
-          fencingToken: claim.fencingToken,
-          outcome: 'recovery_required',
-          reasonCode: outcome.reasonCode,
-          releasedAt: this.now(),
-        });
+        await this.release(claim, 'recovery_required', outcome.reasonCode);
         result.recoveryRequired += 1;
       }));
       if (stopAfterBatch) break;

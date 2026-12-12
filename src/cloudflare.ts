@@ -296,6 +296,13 @@ import {
   oauthResumeTurnJobId,
   type PendingTurnJob,
 } from './slack/turn-jobs.ts';
+import {
+  BUILD_WEB_CONVERSATION_LEVEL,
+  closedInteractionCleanup,
+  logWebTurnNotRunnable,
+  runnerBeginView,
+  webTurnSupport,
+} from './slack/web-conversation-support.ts';
 import type { TurnFoldRequest, TurnSteeringDecision } from './slack/turn-job-types.ts';
 import { DoSqlStateDb } from './state/do-state-db.ts';
 import {
@@ -2918,6 +2925,9 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       return { ok: true, value: (servingVersion ?? null) as ThreadRunnerTurnResult<K> };
     }
     if (op.kind === 'knowsAgentAppsMode') return { ok: true, value: true as ThreadRunnerTurnResult<K> };
+    if (op.kind === 'webConversationLevel') {
+      return { ok: true, value: BUILD_WEB_CONVERSATION_LEVEL as ThreadRunnerTurnResult<K> };
+    }
     const result = this.call((stores) =>
       applyThreadRunnerTurnOp(stores, op as ThreadRunnerTurnOp, this.env as PlatformEnv) as ThreadRunnerTurnResult<K>);
     // A turn's end renews the hold from it, as the runner's and the Agent
@@ -3349,6 +3359,13 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     const threadKey = slackAgentThreadKey(job.turn, job.assignment);
     const runner = threadRunnerStub(this.env as PlatformEnv, threadKey);
     if (!stores || !runner) return false;
+    // No wake, status, or admission for a web turn below the level it needs.
+    const support = webTurnSupport(job, Date.now());
+    if (support === 'abandoned') {
+      stores.turnJobs.markError(job.id);
+      logWebTurnNotRunnable();
+    }
+    if (support !== 'supported') return false;
     const slackInstallation = stores.config.getWorkspaceInstallation(effectiveTurnSlackInstallationId(job.turn));
     // The bot identity this store verified within the window, so the runner
     // does not ask Slack for it again before the turn's first status.
@@ -3819,7 +3836,7 @@ function applyThreadRunnerTurnOp(
     case 'view':
       return turnJobs.runnerView(op.id);
     case 'begin': {
-      const view = turnJobs.runnerView(op.id);
+      const view = runnerBeginView(turnJobs, op.id, op.webConversationLevel, Date.now());
       const installation = view.job
         ? stores.config.getWorkspaceInstallation(view.job.turn.workspaceId)
         : undefined;
@@ -3892,6 +3909,9 @@ async function drainSlackInteractionCleanups(
     if (excludeTurnJobIds.has(job.id)) continue;
     const progress = job.progress.slackInteraction;
     if (!progress) continue;
+    const support = webTurnSupport(job, Date.now());
+    if (support === 'abandoned') stores.turnJobs.recordSlackInteractionProgress(job.id, closedInteractionCleanup(progress));
+    if (support !== 'supported') continue;
     try {
       const installationContext = await resolveInstallation(
         effectiveTurnSlackInstallationId(job.turn), turnJobRunSpeaker(job), job.turn.channelId,

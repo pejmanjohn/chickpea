@@ -63,6 +63,7 @@ import type { SlackInteractionIntent } from './interaction-intent.ts';
 import type { SlackRunSpeaker } from './installation-execution.ts';
 import type { SlackSpeaker } from './speaker.ts';
 import { webConversationIsDmShaped } from './conversation-kind.ts';
+import { UNSUPPORTED_CHANNEL_GLOB, webTurnAwaitsSupport } from './web-conversation-support.ts';
 import { conversationThreadTs, slackAgentThreadKey, slackConversationKind } from './thread-key.ts';
 import { runtimePlanGuestSandboxKey } from '../sandbox/thread-key.ts';
 import {
@@ -1869,13 +1870,13 @@ export class TurnJobStoreLogic {
     const executor = rowExecutor(row);
     if (row.status === 'recovery_required') return { status: 'recovery_required', executor };
     if (Number(row.delivered) === 1) {
+      // The runner retries a delivered turn's cleanup from the decoded row.
+      const job = row.progress_json.includes('"cleanup":"pending"') ? this.decodeWithoutRunRecords(row) : undefined;
       return {
         status: row.status === 'error' ? 'error' : 'done',
         executor,
-        // The runner retries a delivered turn's cleanup from the decoded row.
-        ...(row.progress_json.includes('"cleanup":"pending"')
-          ? { cleanupPending: true, job: this.decodeWithoutRunRecords(row) }
-          : {}),
+        // A web turn names no cleanup below the level it needs, so no runner attempts one.
+        ...(job && !webTurnAwaitsSupport(job.turn.channelId) ? { cleanupPending: true, job } : {}),
       };
     }
     const unreadable: string[] = [];
@@ -1927,6 +1928,12 @@ export class TurnJobStoreLogic {
       runId,
     ) as unknown as TurnJobRow | undefined;
     return row ? this.decodeRow(row) : undefined;
+  }
+
+  /** The conversation of a ledger run's ended turn. */
+  endedTurnChannelByRunId(runId: string): string | undefined {
+    const row = this.db.get('SELECT turn_json FROM turn_jobs WHERE run_id = ? AND delivered = 1 LIMIT 1', runId);
+    return row ? storedTurn(row.turn_json).channelId : undefined;
   }
 
   /**
@@ -2963,6 +2970,13 @@ export class TurnJobStoreLogic {
 
   /** Tombstone a job that exhausted its attempts (terminal failure). */
   markError(id: string): void {
+    // A web turn this build ends owes Slack no cleanup.
+    this.db.run(
+      `UPDATE turn_jobs SET progress_json = REPLACE(progress_json, '"cleanup":"pending"', '"cleanup":"done"')
+       WHERE id = ? AND json_extract(turn_json, '$.channelId') GLOB ?`,
+      id,
+      UNSUPPORTED_CHANNEL_GLOB,
+    );
     this.recordTerminalStatus(id, 'error');
     this.db.run("UPDATE turn_jobs SET delivered = 1, status = 'error' WHERE id = ?", id);
     this.releaseStop(id);

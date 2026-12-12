@@ -12,6 +12,7 @@ import {
   type SlackRunPresentationV3,
 } from './run-presentations.ts';
 import { slackClientMessageId } from './transport/message-id.ts';
+import { webTurnAwaitsSupport } from './web-conversation-support.ts';
 import { WebClientPresenter } from './web-client-presenter.ts';
 
 interface SlackPresentationRepairDrainOptions {
@@ -24,6 +25,8 @@ interface SlackPresentationRepairDrainOptions {
   resolveClient(workspaceId: string, turnJobId: string, owner: SlackPresentationOwner, channelId: string): Promise<WebClient>;
   now?: () => number;
   onFailure?(presentation: SlackRunPresentationV3, error: unknown): void;
+  /** A level only a test names. */
+  webConversationLevel?: number | undefined;
 }
 
 const SLACK_PRESENTATION_REPAIR_MIN_BACKOFF_MS = 30_000;
@@ -131,6 +134,8 @@ export async function abandonDeferredTerminalSlackDelivery(input: {
 }): Promise<SlackRunPresentationV3 | undefined> {
   const abandoned = await recordDeferredTerminalAbandonment(input.runId, input.state);
   if (!abandoned) return undefined;
+  // A web conversation has no Slack lifecycle to close, so no client is resolved.
+  if (webTurnAwaitsSupport(abandoned.root.channelId)) return abandoned;
   const client = await input.resolveClient(abandoned.root.workspaceId, abandoned.turnJobId, abandoned.root.channelId);
   return repairTerminalSlackPresentation(abandoned, input.state, client);
 }
@@ -228,6 +233,8 @@ export async function drainSlackPresentationRepairs(
   let nextRetryAt: number | undefined;
   for (const presentation of options.presentations) {
     if (!hasRetryableTerminalRepair(presentation)) continue;
+    // Not counted as owed either: a build that can repair it lists it again.
+    if (webTurnAwaitsSupport(presentation.root.channelId, options.webConversationLevel)) continue;
     if (presentation.repair?.nextRetryAt !== undefined &&
         presentation.repair.nextRetryAt > now) {
       retryableRemaining += 1;

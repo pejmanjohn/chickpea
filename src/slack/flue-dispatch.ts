@@ -1,4 +1,5 @@
 import type { RuntimePlanFrontDeskV1 } from '../agents/runtime-plan.ts';
+import { isWebConversationId } from './web-conversation-id.ts';
 import { SLACK_FRONT_DESK_HANDOFF_DATA_NAME, decideFrontDesk, type FrontDeskHandoff } from './front-desk.ts';
 import { parseFrontDeskHandoff } from './front-desk-tool.ts';
 import { SLACK_MEMORY_UPDATE_DATA_NAME, parseSlackMemoryUpdate, type SlackMemoryUpdate } from './memory-update-terminal.ts';
@@ -184,6 +185,9 @@ export class AgentPromptFailure extends Error {
   }
 }
 
+/** A web turn's input was not staged, as when an older Agent object refuses it. The turn waits with no attempt spent. */
+export class WebTurnUnstaged extends AgentPromptFailure {}
+
 /**
  * The run's Flue settlement is `aborted`, live or replayed: a stop's durable
  * abort took effect (KTD2). Nothing is retried. The turn ends with the
@@ -366,6 +370,8 @@ interface PromptSlackAgentInput {
   onConversationChunk?: (chunk: ConversationStreamChunk, submissionId: string) => void;
   /** Focused contract seam; production uses the real Flue handle. */
   handle?: ReturnType<typeof init>;
+  /** A level only a test names. */
+  webConversationLevel?: number;
   /**
    * Focused seam. On Cloudflare the adapter always observes the reply with
    * bounded reads (see ./bounded-agent-observation.ts); Node uses Flue's
@@ -396,6 +402,7 @@ async function stageTurnInputForDispatch(
     submissionId: await slackTurnSubmissionId(envelope.instanceId, envelope.idempotencyKey),
     observation,
     turnEnvelope,
+    webConversationLevel: input.webConversationLevel,
   });
   const now = input.now ?? Date.now;
   const startedAt = now();
@@ -413,7 +420,8 @@ async function stageTurnInputForDispatch(
     if (!isCloudflareTarget()) await preloadManagedConnectionDetails(runtimePlan.managedConnections);
   } catch (error) {
     // Nothing was admitted: the turn retries like any failed dispatch.
-    throw new AgentPromptFailure('agent', 503, false, true, error);
+    const Failure = isWebConversationId(runtimePlan.conversation.channelId) ? WebTurnUnstaged : AgentPromptFailure;
+    throw new Failure('agent', 503, false, true, error);
   }
   input.onAgentStaged?.(now() - startedAt);
 }

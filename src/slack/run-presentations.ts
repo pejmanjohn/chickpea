@@ -13,6 +13,7 @@ import { hasCredentialLikeContent } from '../security/content-validation.ts';
 import { SlackArtifactReceiptSchema } from './artifact-receipts.ts';
 import type { SlackReplyClosing } from './reply-continuations.ts';
 import * as v from 'valibot';
+import { UNSUPPORTED_CHANNEL_GLOB } from './web-conversation-support.ts';
 
 export const SLACK_PRESENTATION_RETENTION_MS = 30 * 24 * 60 * 60 * 1_000;
 export const SLACK_PRESENTATION_FINALIZED_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
@@ -1343,7 +1344,8 @@ export class SlackRunPresentationStoreLogic {
    * Rows whose acknowledged V3 terminal can be repaired without replaying it.
    * `skipRunnerOwned` (the shared state store, whose database also holds
    * `turn_jobs`) leaves rows of turns a thread runner executes to that runner,
-   * which repairs its own authoritative copy.
+   * which repairs its own authoritative copy. Rows of a conversation this
+   * build runs nothing in are left out before the limit.
    */
   listAutoRepairableV3(
     limit = 50,
@@ -1354,6 +1356,7 @@ export class SlackRunPresentationStoreLogic {
       `SELECT ${PRESENTATION_COLUMNS} FROM slack_run_presentations
        WHERE repair_required = 1
          AND json_extract(presentation_json, '$.schemaVersion') = 3
+         AND channel_id NOT GLOB ?
          ${options.skipRunnerOwned ? `AND NOT EXISTS (
            SELECT 1 FROM turn_jobs
            WHERE turn_jobs.id = json_extract(presentation_json, '$.turnJobId')
@@ -1387,6 +1390,7 @@ export class SlackRunPresentationStoreLogic {
            )
          )
        ORDER BY updated_at ASC, run_id ASC LIMIT ?`,
+      UNSUPPORTED_CHANNEL_GLOB,
       boundedLimit,
     ) as PresentationRow[]).map(decodePresentation).filter(
       (presentation): presentation is SlackRunPresentationV3 => presentation.schemaVersion === 3,

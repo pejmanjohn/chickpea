@@ -14,6 +14,9 @@ const CONVERSATION_FIELDS = new Set([
  */
 export type WebConversationRefusal = 'channel_not_found' | 'web_conversation_reference';
 
+/** The same ids as a SQLite GLOB pattern. */
+export const WEB_CONVERSATION_ID_GLOB = `Dweb_${'[a-z2-7]'.repeat(16)}`;
+
 export function isWebConversationId(value: unknown): value is string {
   return typeof value === 'string' && value.length === 21 && WEB_CONVERSATION_ID.test(value);
 }
