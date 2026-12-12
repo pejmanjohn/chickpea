@@ -325,10 +325,9 @@ match `^F[A-Z0-9_]+$` first.
   opens the DM and starts the thread (`src/management/service.ts:6959`,
   `:6995`, `:7068`). A web turn then lists and changes the person's own
   DM schedules, as a signed-in MCP caller does. No schedule ever stores a
-  web id, so routine runtime, recovery, and validation need no branch. The
-  request a schedule keeps with it is filed under a digest of the turn's
-  event, because a web turn's event names its conversation. A schedule
-  that posts to a Channel is unchanged.
+  web id, so routine runtime, recovery, and validation need no branch: the
+  request kept with a schedule is filed under a digest of the turn's
+  event. A schedule that posts to a Channel is unchanged.
 - **Files.** For `web`, artifact staging uses a web file transport in place
   of `stagePrivate`'s Slack upload (`src/slack/artifact-staging.ts:89`).
   - The bytes go to Chickpea's state storage, owned by the conversation and
@@ -365,14 +364,10 @@ match `^F[A-Z0-9_]+$` first.
   - An Agent app's place check skips `conversations.open` for `web`
     (`src/slack/agent-apps/place.ts:78`).
 - **Validators.** A narrow web-or-Slack channel pattern replaces the strict
-  Slack pattern in one place, the current-conversation read. Two other
-  validators a web id could be handed stay strict, because the web path
-  uses neither:
-  - A Slack artifact receipt names where a Slack file is shared. A web turn
-    stages no Slack file, and a web file has its own receipt (see
-    **Files**). A receipt that names a web conversation fails closed.
-  - Slack's `agent_session_stopped` event. A web Stop is the web
-    conversation store's own operation.
+  Slack pattern in one place, the current-conversation read. A Slack
+  artifact receipt and Slack's `agent_session_stopped` event stay strict:
+  a web turn stages no Slack file, and a web Stop is the web conversation
+  store's own operation.
 
   The shared `SLACK_CHANNEL_ID` (`src/slack/ui/text.ts:55`) stays strict.
 
@@ -827,10 +822,9 @@ refusal by the rule writes `authorization:denied`, on a poll too, and any
 other request writes its success rows, except the poll: a permitted read
 that names the live generation by its handle, which only an earlier read
 gives, and a revision the conversation has reached, and that got what
-changed since. Revision 0 is a poll only while the conversation is still
-at revision 0: it holds nothing then, and the panel polls it every 15
-seconds after New chat. Every other read writes them: a page of history,
-a read from revision 0 of a conversation that holds anything, a revision
+changed since. Revision 0 counts only while the conversation is still at
+it, when it holds nothing. Every other read writes them: a page of
+history, revision 0 of a conversation that holds anything, a revision
 with no handle, and a revision the conversation has not reached. A
 request for a chat route by `HEAD` is
 decided and audited as its `GET`, and under an Agent's chat path no
@@ -975,17 +969,13 @@ change no behavior until the routes turn on.
    - Every web turn row is written with a thread key.
    - The docs.
 
-   Proven headless in `tests/web-chat-end-to-end.test.ts`: Admin's
-   routes, admission, the Node turn relay and `runTurn`, on a direct
-   installation whose Slack is the offline harness's fake backend. The
-   model is a stand-in that calls the Agent's tools. A gateway
-   installation is proven through the routes and admission
-   (`tests/web-chat-routes-admission.test.ts`), and the store on Durable
-   Object SQLite (`tests/web-chat-store.test.ts`). The cases:
-   - a turn
+   Proven headless in `tests/web-chat-end-to-end.test.ts`, on a direct
+   Node installation with the offline harness's fake Slack and a stand-in
+   model that calls the Agent's tools (a gateway installation through
+   admission, in `tests/web-chat-routes-admission.test.ts`):
+   - a turn, and a Slack DM turn beside it
    - a self-edit
-   - a proposal approval, pressed and typed
-   - a refused presser
+   - a proposal approval, pressed and typed, and a refused presser
    - a retried send, and a retry with changed text
    - New chat during a turn, and an approval after New chat
    - member removal during a queued turn
@@ -993,7 +983,6 @@ change no behavior until the routes turn on.
    - a schedule that posts in the person's Slack DM
    - a turn whose tool tries a Slack write or file upload, refused with no
      request sent
-   - a Slack DM turn
 4. **The Admin panel and the Slack renderer (T2).** Golden fixtures, the
    XSS corpus, and the streaming tests.
 5. **Files and modals (T2).** The web file transport and download route,
