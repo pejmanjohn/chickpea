@@ -198,12 +198,12 @@ export async function deliverHostApprovalSurfaces(input: HostApprovalTurn & {
     if (!check.ok) {
       // The typed path still works; never post a card Slack would reject.
       console.error('[chickpea] host approval card failed the Block Kit check', { issues: check.issues.slice(0, 5) });
-      await uiSurfaceRecord(state, { kind: 'close_surface', id: stored.id, status: 'failed' });
+      await uiSurfaceRecord(state, { kind: 'close_surface', id: stored.id, status: 'failed', channelId: stored.channelId });
       continue;
     }
     const messageTs = await input.messenger.post(rendered).catch(() => undefined);
     if (messageTs) {
-      await uiSurfaceRecord(state, { kind: 'bind_surface_message', id: stored.id, messageTs });
+      await uiSurfaceRecord(state, { kind: 'bind_surface_message', id: stored.id, messageTs, channelId: stored.channelId });
     }
   }
 }
@@ -255,11 +255,11 @@ export async function deliverAgentChoiceSurface(input: {
   const check = checkSlackBlocks(rendered.blocks, { text: rendered.text });
   if (!check.ok) {
     console.error('[chickpea] Agent choice card failed the Block Kit check', { issues: check.issues.slice(0, 5) });
-    await uiSurfaceRecord(state, { kind: 'close_surface', id: stored.id, status: 'failed' });
+    await uiSurfaceRecord(state, { kind: 'close_surface', id: stored.id, status: 'failed', channelId: stored.channelId });
     return;
   }
   const messageTs = await input.messenger.post(rendered).catch(() => undefined);
-  if (messageTs) await uiSurfaceRecord(state, { kind: 'bind_surface_message', id: stored.id, messageTs });
+  if (messageTs) await uiSurfaceRecord(state, { kind: 'bind_surface_message', id: stored.id, messageTs, channelId: stored.channelId });
 }
 
 /**
@@ -278,6 +278,7 @@ export async function closeAgentChoiceSurface(
     kind: 'close_surface',
     id: agentChoiceSurfaceId(channelId, messageTs),
     status: 'expired',
+    channelId,
   });
   return closed?.status === 'expired' ? closed : undefined;
 }

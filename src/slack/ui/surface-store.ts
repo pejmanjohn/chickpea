@@ -218,6 +218,17 @@ export class UiSurfaceStoreLogic {
   }
 
   /**
+   * Whether a caller acting in `channelId` may change the card: a web
+   * conversation's caller only that conversation's card, and any other caller
+   * only a card in Slack. Each write by id asks before it changes anything.
+   */
+  private writes(id: string, channelId: string): boolean {
+    const row = this.db.get('SELECT channel_id FROM ui_surfaces WHERE id = ?', id) as { channel_id: string } | undefined;
+    if (!row) return false;
+    return isWebConversationId(channelId) ? row.channel_id === channelId : !isWebConversationId(row.channel_id);
+  }
+
+  /**
    * Record where the surface was posted; the first binding wins. A card set
    * given its answer message keeps it as its copy, replacing any earlier one.
    * Only the blocks around the set are ever drawn from a copy, and those are
@@ -225,6 +236,7 @@ export class UiSurfaceStoreLogic {
    */
   bindMessage(id: string, messageTs: string, message?: SlackUiMessage, channelId = ''): UiSurfaceRecord | undefined {
     if (!/^\d{1,16}\.\d{1,16}$/.test(messageTs)) throw new Error('Slack message timestamp is invalid.');
+    if (!this.writes(id, channelId)) return undefined;
     this.db.run(
       `UPDATE ui_surfaces
        SET message_ts = COALESCE(message_ts, ?),
@@ -372,6 +384,7 @@ export class UiSurfaceStoreLogic {
 
   /** Mark a surface delivered where its message timestamp is not known (display components). */
   open(id: string, channelId = ''): UiSurfaceRecord | undefined {
+    if (!this.writes(id, channelId)) return undefined;
     this.db.run(
       `UPDATE ui_surfaces SET status = 'open', updated_at = ? WHERE id = ? AND status = 'pending_delivery'`,
       this.now(),
@@ -382,6 +395,7 @@ export class UiSurfaceStoreLogic {
 
   /** Close an open surface without an answer (expired, superseded, or failed). */
   close(id: string, status: Extract<UiSurfaceStatus, 'superseded' | 'expired' | 'failed'>, channelId = ''): UiSurfaceRecord | undefined {
+    if (!this.writes(id, channelId)) return undefined;
     this.db.run(
       `UPDATE ui_surfaces SET status = ?, updated_at = ?
        WHERE id = ? AND status IN ('open', 'pending_delivery')`,
@@ -478,6 +492,7 @@ export class UiSurfaceStoreLogic {
 
   /** Resolve an open surface outside admission (a typed answer retired it). */
   resolve(id: string, resolution: UiSurfaceResolution, channelId = ''): UiSurfaceRecord | undefined {
+    if (!this.writes(id, channelId)) return undefined;
     const now = this.now();
     this.db.run(
       `UPDATE ui_surfaces SET status = 'resolved', resolution_json = ?, updated_at = ?

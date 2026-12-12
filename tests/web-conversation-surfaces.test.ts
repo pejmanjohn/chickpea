@@ -94,7 +94,7 @@ const METHODS: Record<string, StoreCall> = {
 /** `put` hands back only the record its caller wrote; `getWebSurface` is the web press route's read, by method or by request. */
 const NOT_SLACK_READS = ['constructor', 'put', 'getWebSurface', 'execute', 'execute put_surface', 'execute get_web_surface'];
 /** What TypeScript keeps private, and a card set's outcome, which this form card does not take. */
-const PRIVATE = ['read', 'readIn', 'isAnswerCopy', 'claimCard', 'writeCardSettlements', 'purge', 'forgetOrigins'];
+const PRIVATE = ['read', 'readIn', 'writes', 'isAnswerCopy', 'claimCard', 'writeCardSettlements', 'purge', 'forgetOrigins'];
 const NO_ANSWER_FOR_A_FORM = ['setCardOutcome', 'execute set_card_outcome'];
 /** The calls that take the conversation their caller acts in: a scope, or a channel beside an id or a turn. */
 const NAMES_ITS_CONVERSATION = [
@@ -155,6 +155,38 @@ test('a card in a web conversation is returned only to a caller acting in that c
   assert.deepEqual(claims(slack, WEB_CHANNEL), [false, undefined, 'open'], 'and no card in Slack');
   // An id is a hash, so a Slack card's write that lands on a web card's id is a fault: it must not read the web card.
   assert.equal(seeded(web).put({ ...slack, id: web.id }), undefined);
+});
+
+// Defect caught: a write by id changing a web card, and dropping the message it holds, for a caller outside its
+// conversation, which was then only refused the record.
+test('a write by id from outside a web card\'s conversation changes nothing', () => {
+  const origin = { userId: 'U1', messageTs: '1.000001', text: 'Check order 4821 on the portal.' };
+  const { messageTs: _unposted, ...victim } = formCard(WEB_CHANNEL, {
+    namespace: 'host', status: 'pending_delivery',
+    spec: { kind: 'agent_choice', requesterUserId: 'U1', options: [{ agentId: 'agent_a', name: 'A' }], origin },
+  });
+  const writes = ['bind_surface_message', 'open_surface', 'close_surface', 'resolve_surface'] as const;
+  const outside: Record<string, string | undefined> = {
+    'no channel': undefined, 'a Slack channel': 'D1', 'another web conversation': OTHER_WEB_CHANNEL,
+  };
+  for (const kind of writes) {
+    let now = NOW;
+    const db = openStateDb(':memory:');
+    const store = new UiSurfaceStoreLogic(db, () => now);
+    store.put(victim);
+    // Past its day, so a close or resolve that reached the cleanup would drop the message the card holds.
+    now = victim.expiresAt + 1;
+    const row = () => db.get('SELECT * FROM ui_surfaces WHERE id = ?', victim.id);
+    const before = row();
+    for (const [from, channelId] of Object.entries(outside)) {
+      const { channelId: _named, ...unnamed } = REQUESTS[kind](victim, '');
+      const request = (channelId === undefined ? unnamed : { ...unnamed, channelId }) as UiSurfaceRpcRequest;
+      assert.deepEqual(store.execute(request), { kind: 'surface', surface: null }, `${kind} from ${from} is refused`);
+      assert.deepEqual(row(), before, `${kind} from ${from} leaves the card as it was`);
+    }
+    assert.deepEqual(recordsIn(store.execute(REQUESTS[kind](victim, WEB_CHANNEL))).map(({ id }) => id), [victim.id]);
+    assert.notDeepEqual(row(), before, `${kind} from the card's own conversation is applied`);
+  }
 });
 
 function submission(card: UiSurfaceRecord, experience: string): GatewayInboundDelivery {

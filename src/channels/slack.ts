@@ -3415,16 +3415,19 @@ const WEB_SURFACE_REREADS: ReadonlySet<string> = new Set(['get_surface', 'bind_s
 /**
  * The stores a press in a web conversation is handled with: every read of the
  * surface store hides a web card from Slack's handlers, so this press reads
- * its card by the one read that returns it.
+ * its card by the one read that returns it, and its writes name the
+ * conversation it was pressed in.
  */
-function withWebSurfaces(stores: AppStores): AppStores {
+function withWebSurfaces(stores: AppStores, channelId: string): AppStores {
   const execute = stores.slackState.executeUiSurface?.bind(stores.slackState);
   if (!execute) return stores;
   const slackState = new Proxy(stores.slackState, {
     get(target, property) {
       if (property === 'executeUiSurface') {
         return async (request: Parameters<typeof execute>[0]) => {
-          const answer = request.kind === 'get_surface' ? undefined : await execute(request);
+          const written = request.kind === 'bind_surface_message' || request.kind === 'open_surface' ||
+              request.kind === 'close_surface' || request.kind === 'resolve_surface';
+          const answer = request.kind === 'get_surface' ? undefined : await execute(written ? { channelId, ...request } : request);
           return WEB_SURFACE_REREADS.has(request.kind) && 'id' in request
             ? execute({ kind: 'get_web_surface', id: request.id })
             : answer!;
@@ -3467,7 +3470,7 @@ export async function pressWebConversationControl(
       )
     : await directSlackUiContext(action.workspaceId, installation.appId ?? '', platformEnv, action.channelId);
   if (!context) return 'unavailable';
-  return handleSlackUiAction({ ...context, stores: withWebSurfaces(context.stores), action });
+  return handleSlackUiAction({ ...context, stores: withWebSurfaces(context.stores, action.channelId), action });
 }
 
 /**
