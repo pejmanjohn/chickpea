@@ -31,6 +31,7 @@ import type { TurnJob } from '../slack/turn-job-types.ts';
 import { TurnJobStoreLogic } from '../slack/turn-jobs.ts';
 import { UiSurfaceStoreLogic } from '../slack/ui/surface-store.ts';
 import { UsageStoreLogic } from '../usage/store.ts';
+import { sweepUnsharedWebChatFiles } from '../web-chat/file-sweep.ts';
 import { installWebChatSchema } from '../web-chat/schema.ts';
 import type { WebChatStoreLogic } from '../web-chat/store.ts';
 import type { WebChatStore } from '../web-chat/types.ts';
@@ -71,6 +72,8 @@ export interface TagStateStores {
   management: ManagementStoreLogic;
   /** Web conversations (src/web-chat), loaded on first use; their tables install with the other stores'. */
   webChat: () => Promise<WebChatStoreLogic>;
+  /** Drops web chat files no message shared within a day (src/web-chat/file-sweep.ts), and answers how many. */
+  sweepWebChatFiles: (at: number) => number;
   /** Test runs, over the management table and the usage store (management/test-runs.ts). */
   testRuns: TestRunStoreLogic;
   /** How this state store's own settings ports keep connection secrets: under its installation's env. */
@@ -128,6 +131,7 @@ export function buildTagStateStores(
     management: new ManagementStoreLogic(db),
     board: boardLoader(db),
     webChat: webChatLoader(db),
+    sweepWebChatFiles: (at) => sweepUnsharedWebChatFiles(db, at),
     ...(options.afterBoardWrite ? { afterBoardWrite: options.afterBoardWrite } : {}),
     connectionSecretCustody: connectionSecretCustody(env),
   } as Omit<TagStateStores, 'work' | 'testRuns'>;

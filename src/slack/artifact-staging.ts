@@ -108,7 +108,8 @@ async function stageWebFile(
       reportStagingFailure('private_stage_failed');
       return { attached: false, reason: 'too-large', maxBytes: transport.maxBytes };
     }
-    return stagingUnavailable(kept.refused === 'files_full' ? 'chat_files_full' : 'private_stage_failed');
+    return stagingUnavailable(kept.refused === 'files_full' ? 'chat_files_full'
+      : kept.refused === 'store_files_full' ? 'workspace_files_full' : 'private_stage_failed');
   }
   const receipt = v.safeParse(SlackArtifactReceiptSchema, {
     schemaVersion: 3,

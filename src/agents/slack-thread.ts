@@ -1601,6 +1601,7 @@ export function useRuntimePlanAgent(
       useInstruction(buildArtifactToolsInstruction({
         imageTool: plan.imageCapability?.filled === true,
         canEdit: plan.imageCapability?.acceptsImageInput === true,
+        webChat,
       }));
       // Without an image model the upload tool still takes a conversation image by its handle.
       if (plan.imageCapability?.filled !== true && runtimePlanAllowsConnectionFileUpload(plan)) {

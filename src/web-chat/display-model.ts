@@ -159,7 +159,9 @@ export interface DisplayTask {
 }
 
 /**
- * A file the message shares. `token` is the file's id here; the read route
+ * A file the message shares. `name` is the name as written, as Slack shows
+ * a file's, so the download carries the name the chip shows. `token` is the
+ * file's id here; the read route
  * seals it into the download token the browser holds. `image` marks a type
  * the panel may show inline (INLINE_IMAGE_TYPES).
  */
@@ -697,7 +699,7 @@ export function displayMessage(message: StoredSlackMessage, options: DisplayOpti
     if (!isObject(file) || typeof file.id !== 'string' || finite(file.size) === undefined) return [];
     const type = /^[a-z]+\/[a-z0-9.+-]{1,100}$/.test(string(file.type) ?? '') ? String(file.type) : 'application/octet-stream';
     return [{
-      name: label(file.name, state) ?? '', type, size: Number(file.size), token: file.id,
+      name: string(file.name) ?? '', type, size: Number(file.size), token: file.id,
       ...(INLINE_IMAGE_TYPES.includes(type) ? { image: true as const } : {}),
     }];
   });

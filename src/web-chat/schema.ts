@@ -90,6 +90,8 @@ export const WEB_CHAT_SCHEMA: readonly string[] = [
     created_at INTEGER NOT NULL,
     PRIMARY KEY (workspace_id, channel_id, file_id)
   )`,
+  // The files no message shares yet, oldest first, for the sweep that drops them after a day (file-sweep.ts).
+  `CREATE INDEX IF NOT EXISTS idx_web_chat_files_unshared ON web_chat_files(created_at) WHERE message_ts IS NULL`,
   // A file's bytes, in order, base64, each row at most WEB_CHAT_FILE_CHUNK_BYTES of them (src/web-chat/file-chunks.ts).
   `CREATE TABLE IF NOT EXISTS web_chat_file_chunks (
     workspace_id TEXT NOT NULL,

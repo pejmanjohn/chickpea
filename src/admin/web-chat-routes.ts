@@ -226,9 +226,11 @@ async function download(c: Context, host: WebChatRouteHost, viewer: Viewer): Pro
   if (!read.ok) return read.error === 'conversation_replaced' ? FILE_NOT_FOUND : TRY_AGAIN;
   if (read.op !== 'file' || !read.file) return FILE_NOT_FOUND;
   const { file } = read;
-  const bytes = webChatFileBytes(file.chunks);
-  const ascii = file.name.replace(/[^\x20-\x7e]|["\\]/g, '_');
-  const encoded = encodeURIComponent(file.name).replace(/['()*]/g, (mark) => `%${mark.charCodeAt(0).toString(16).toUpperCase()}`);
+  const bytes = webChatFileBytes(file.chunks, file.size);
+  if (!bytes) return FILE_NOT_FOUND;
+  const name = withoutWebConversationIds(file.name, CONVERSATION_ID_SHOWN);
+  const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, '_');
+  const encoded = encodeURIComponent(name).replace(/['()*]/g, (mark) => `%${mark.charCodeAt(0).toString(16).toUpperCase()}`);
   return c.body(bytes, 200, {
     'Content-Type': INLINE_IMAGE_TYPES.includes(file.type) ? file.type : 'application/octet-stream',
     'Content-Length': String(bytes.byteLength),

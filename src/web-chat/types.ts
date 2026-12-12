@@ -111,8 +111,10 @@ export type WebChatRequest =
    * Keeps a file for the message that will share it: nobody reads it until
    * then. `chunks` are its bytes in order, base64, each within
    * WEB_CHAT_FILE_CHUNK_BYTES. Refused as `file_too_large` over
-   * WEB_CHAT_FILE_MAX_BYTES, and as `files_full` when the conversation would
-   * hold more than WEB_CHAT_FILES_MAX_BYTES (src/web-chat/file-chunks.ts).
+   * WEB_CHAT_FILE_MAX_BYTES, as `files_full` when the conversation would
+   * hold more than WEB_CHAT_FILES_MAX_BYTES, and as `store_files_full` when
+   * every conversation's files together would hold more than
+   * WEB_CHAT_STORE_FILES_MAX_BYTES (src/web-chat/file-chunks.ts).
    */
   | (Target & { op: 'stage_file'; name: string; chunks: string[] })
   | (BotWrite & { op: 'update'; ts: string; text?: string; blocks?: unknown[] })
@@ -159,6 +161,12 @@ export interface WebChatStore {
   execute(request: WebChatRequest): Promise<WebChatResponse>;
   /** What Admin's chat routes ask. Absent from a store built before them, which then serves no route. */
   panel?(request: WebChatPanelRequest): Promise<WebChatPanelResponse>;
+  /**
+   * Node's periodic sweep of files no message shared within a day
+   * (file-sweep.ts). Absent on Cloudflare, where the state Durable Object
+   * sweeps its own database.
+   */
+  sweepFiles?(at: number): Promise<number>;
 }
 
 /** The person a conversation belongs to, and the Agent it is with. */

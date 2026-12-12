@@ -692,13 +692,14 @@
 
   function fileSize(bytes) {
     if (bytes < 1024) return bytes + " B";
-    if (bytes < 1048576) return Math.max(1, Math.round(bytes / 1024)) + " KB";
-    return (Math.round(bytes / 104857.6) / 10) + " MB";
+    var kb = Math.round(bytes / 1024);
+    return kb < 1024 ? Math.max(1, kb) + " KB" : (Math.round(bytes / 104857.6) / 10) + " MB";
   }
 
   // The files a message shares, as Slack draws them under it: an image as a preview, and each
   // file as a chip with its name, its size and a download. `opts.files` is the page's own
   // download path; a token is the only part of the address the display model supplies.
+  // A preview is drawn with no address of its own: it loads from its link's (previews).
   function files(values, opts) {
     var base = str(opts.files);
     var html = arr(values).map(function (file) {
@@ -708,7 +709,7 @@
       var name = esc(str(file.name) || "File");
       var size = typeof file.size === "number" && file.size >= 0 && isFinite(file.size) ? fileSize(file.size) : "";
       return '<div class="sk-file">' +
-        (file.image === true ? '<a class="sk-file-preview" href="' + url + '" download="' + name + '"><img src="' + url + '" alt="' + name + '"></a>' : "") +
+        (file.image === true ? '<a class="sk-file-preview" href="' + url + '" download="' + name + '"><img data-sk-preview alt="' + name + '"></a>' : "") +
         '<a class="sk-file-chip" href="' + url + '" download="' + name + '"><span class="sk-file-name">' + name + "</span>" +
         (size ? '<span class="sk-file-size">' + size + "</span>" : "") + '<span class="sk-file-get">Download</span></a></div>';
     }).join("");
@@ -801,7 +802,8 @@
   var FOCUSABLE = "a,button,input,select,textarea,summary";
 
   function capture(node) {
-    var kept = { controls: {}, open: [], focus: null };
+    var kept = { controls: {}, open: [], focus: null, previews: {} };
+    each(node.querySelectorAll("[data-sk-preview]"), function (image) { kept.previews[image.parentNode.getAttribute("href")] = image; });
     each(node.querySelectorAll("[data-sk-control]"), function (control) {
       var state = edited(control);
       if (state) kept.controls[control.getAttribute("data-sk-control")] = state;
@@ -816,7 +818,55 @@
     return kept;
   }
 
+  // An image preview reads its whole file, so it loads only once it is near the view, and at
+  // most PREVIEWS_AT_ONCE load together. A redraw keeps the node of a preview it still shows,
+  // so a file is read once for the page however often its message is redrawn.
+  var PREVIEWS_AT_ONCE = 2;
+  var previewsLoading = 0;
+  var previewsWaiting = [];
+  var previewsWatched = null;
+
+  function loadPreviews() {
+    while (previewsLoading < PREVIEWS_AT_ONCE && previewsWaiting.length) {
+      var image = previewsWaiting.shift();
+      if (image.isConnected === false) continue;
+      previewsLoading += 1;
+      image.onload = image.onerror = function () {
+        this.onload = this.onerror = null;
+        previewsLoading -= 1;
+        loadPreviews();
+      };
+      image.setAttribute("src", image.parentNode.getAttribute("href"));
+    }
+  }
+
+  function watchPreview(image) {
+    if (typeof root.IntersectionObserver !== "function") {
+      previewsWaiting.push(image);
+      return loadPreviews();
+    }
+    previewsWatched = previewsWatched || new root.IntersectionObserver(function (entries) {
+      each(entries, function (entry) {
+        if (!entry.isIntersecting) return;
+        previewsWatched.unobserve(entry.target);
+        previewsWaiting.push(entry.target);
+      });
+      loadPreviews();
+    }, { rootMargin: "200px" });
+    previewsWatched.observe(image);
+  }
+
+  function previews(node, kept) {
+    each(node.querySelectorAll("[data-sk-preview]"), function (image) {
+      var link = image.parentNode;
+      var earlier = kept[link.getAttribute("href")];
+      if (earlier) link.replaceChild(earlier, image);
+      else watchPreview(image);
+    });
+  }
+
   function release(node, kept) {
+    previews(node, kept.previews);
     each(node.querySelectorAll("[data-sk-control]"), function (control) {
       var name = control.getAttribute("data-sk-control");
       if (own(kept.controls, name)) restore(control, kept.controls[name]);

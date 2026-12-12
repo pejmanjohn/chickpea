@@ -5,7 +5,8 @@ import { promisify } from '../state/async-facade.ts';
 import { openStateDb, resolveStateDbPath } from '../state/node-state-db.ts';
 import type { SqlParam, StateDb } from '../state/state-db.ts';
 import { sameAuthority, webChatAuthority } from './authority.ts';
-import { deleteWebChatMessageFiles, readWebChatFile, shareWebChatFiles, stageWebChatFile } from './files.ts';
+import { sweepUnsharedWebChatFiles } from './file-sweep.ts';
+import { deleteWebChatMessageFiles, keepWebChatFile, readWebChatFile, shareWebChatFiles } from './files.ts';
 import { retireWebConversationsOf } from './retire.ts';
 import { installWebChatSchema } from './schema.ts';
 import type {
@@ -84,6 +85,8 @@ export class WebChatStoreLogic {
   private get supported(): boolean {
     return this.level >= WEB_TURN_NEEDS_LEVEL;
   }
+
+  sweepFiles(at: number): number { return sweepUnsharedWebChatFiles(this.db, at); }
 
   /** The person's live conversation with the Agent, started when there is none. */
   open(person: WebChatPerson): WebChatConversation {
@@ -489,8 +492,7 @@ export class WebChatStoreLogic {
       if (!live) return { ok: false, error: 'conversation_replaced' };
       const seen = `${HERE} AND (ephemeral_recipient IS NULL OR ephemeral_recipient = ?)`;
       if (request.op === 'file') {
-        const file = readWebChatFile(this.db, live, request.fileId, request.viewerSlackUserId);
-        return { ok: true, op: 'file', conversation: live, ...optional('file', file) };
+        return { ok: true, op: 'file', conversation: live, ...optional('file', readWebChatFile(this.db, live, request.fileId, request.viewerSlackUserId)) };
       }
       if (request.op === 'message') {
         const row = this.db.get(
@@ -650,10 +652,8 @@ export class WebChatStoreLogic {
               sender_name: null, sender_avatar: null, files_json: null, deleted_at: this.now(),
             };
           });
-        case 'stage_file': {
-          const file = stageWebChatFile(this.db, conversation, request, this.now());
-          return typeof file === 'string' ? fail(file) : { ok: true, conversation, file };
-        }
+        case 'stage_file':
+          return keepWebChatFile(this.db, conversation, request, this.now());
         case 'append_stream':
           return this.change(conversation, request, 'cant_update_message', (message) => {
             if (message.stream?.state !== 'streaming') return 'message_not_in_streaming_state';

@@ -25,8 +25,16 @@ export function retireWebConversationsOf(db: StateDb, of: RetiredWebConversation
       at,
       ...params,
     );
-    for (const table of ['web_chat_messages', 'web_chat_triggers', 'web_chat_files', 'web_chat_file_chunks']) {
+    for (const table of ['web_chat_messages', 'web_chat_triggers']) {
       db.run(`DELETE FROM ${table} WHERE (workspace_id, channel_id) IN (${retiring})`, ...params);
+    }
+    // A store from before files has neither table and no file, and still retires the conversation.
+    for (const table of ['web_chat_files', 'web_chat_file_chunks']) {
+      try {
+        db.run(`DELETE FROM ${table} WHERE (workspace_id, channel_id) IN (${retiring})`, ...params);
+      } catch (error) {
+        if (!missingTable(error)) throw error;
+      }
     }
     const retired = db.run(
       `UPDATE web_chat_conversations

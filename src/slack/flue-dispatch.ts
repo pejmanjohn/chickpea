@@ -721,6 +721,7 @@ export async function promptSlackThreadAgent(
       { ...reply, text: terminalText.resolve(reply.text) },
       input.requestedModel,
       input.runtimePlan?.frontDesk,
+      isWebConversationId(input.runtimePlan?.conversation.channelId),
     );
   } catch (error) {
     const failureKind = error instanceof AgentPromptFailure && error.kind === 'invalid-output'
@@ -1272,6 +1273,7 @@ export function resultFromAgentReply(
   reply: AgentReply,
   requestedModel: string | null,
   frontDesk?: RuntimePlanFrontDeskV1,
+  webChat = false,
 ): AgentDispatchResult {
   // A hand-off ends the run without model text: its reply is the host's line,
   // and nothing the model drafted is posted with it.
@@ -1304,6 +1306,7 @@ export function resultFromAgentReply(
   const text = resolveFileDeliveryText(
     reply.text.trim() ? reply.text : question ?? (artifacts.length > 0 ? 'Requested files' : reply.text),
     reply.data?.[FILE_DELIVERY_DATA_NAME],
+    webChat,
   );
   if (!text && artifacts.length === 0) throw new Error('agent prompt returned no result text');
   // Reject only extreme single-punctuation degeneration, not code, JSON,

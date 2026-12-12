@@ -3,8 +3,10 @@ import { base64ToBytes } from '../security/base64url.ts';
 import type { SqlParam, StateDb } from '../state/state-db.ts';
 import {
   WEB_CHAT_FILE_CHUNK_BYTES, WEB_CHAT_FILE_MAX_BYTES, WEB_CHAT_FILES_MAX_BYTES, WEB_CHAT_MESSAGE_MAX_FILES,
+  WEB_CHAT_STORE_FILES_MAX_BYTES,
 } from './file-chunks.ts';
-import type { WebChatFileRef, WebChatStoredFile } from './types.ts';
+import { WEB_CHAT_STAGED_TTL_MS } from './file-sweep.ts';
+import type { WebChatConversation, WebChatFileRef, WebChatResponse, WebChatStoredFile } from './types.ts';
 
 /**
  * The files an Agent attaches in a web chat, as the web conversation store
@@ -13,15 +15,14 @@ import type { WebChatFileRef, WebChatStoredFile } from './types.ts';
  * with them. See docs/design/agent-web-chat.md, "Files".
  */
 
-/** How long a staged file waits for its message. A turn ends long before; one that failed leaves it to this. */
-const STAGED_TTL_MS = 24 * 60 * 60_000;
 const NAME_LIMIT = 256;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const HERE = 'workspace_id = ? AND channel_id = ?';
 
 type Here = { workspaceId: string; channelId: string };
-export type WebChatFileRefusal = 'invalid_arguments' | 'file_too_large' | 'files_full';
+/** `files_full` is the conversation's own limit, which New chat frees. `store_files_full` is every conversation's together. */
+export type WebChatFileRefusal = 'invalid_arguments' | 'file_too_large' | 'files_full' | 'store_files_full';
 
 function decodedSize(chunk: string): number {
   return chunk.length / 4 * 3 - (chunk.endsWith('==') ? 2 : chunk.endsWith('=') ? 1 : 0);
@@ -55,11 +56,12 @@ function remove(db: StateDb, where: string, ...params: SqlParam[]): void {
 
 /**
  * Keeps one file in a live conversation, inside the caller's transaction,
- * which has checked the generation live. A file no message came to share
- * within a day is dropped first, so a failed turn's file does not fill the
- * conversation for good.
+ * which has checked the generation live. The conversation's own files no
+ * message came to share within a day are dropped first, so a failed turn's
+ * file does not count against it; the periodic sweep (file-sweep.ts) drops
+ * them in a conversation that stages nothing more.
  */
-export function stageWebChatFile(
+function stageWebChatFile(
   db: StateDb, conversation: Here, file: { name: unknown; chunks: unknown }, at: number,
 ): WebChatFileRef | WebChatFileRefusal {
   const { workspaceId, channelId } = conversation;
@@ -74,9 +76,11 @@ export function stageWebChatFile(
     if (size > WEB_CHAT_FILE_MAX_BYTES) return 'file_too_large';
   }
   if (size === 0) return 'invalid_arguments';
-  remove(db, `${HERE} AND message_ts IS NULL AND created_at < ?`, workspaceId, channelId, at - STAGED_TTL_MS);
+  remove(db, `${HERE} AND message_ts IS NULL AND created_at < ?`, workspaceId, channelId, at - WEB_CHAT_STAGED_TTL_MS);
   const held = Number(db.get(`SELECT COALESCE(SUM(size), 0) AS held FROM web_chat_files WHERE ${HERE}`, workspaceId, channelId)?.held);
   if (held + size > WEB_CHAT_FILES_MAX_BYTES) return 'files_full';
+  const stored = Number(db.get('SELECT COALESCE(SUM(size), 0) AS stored FROM web_chat_files')?.stored);
+  if (stored + size > WEB_CHAT_STORE_FILES_MAX_BYTES) return 'store_files_full';
   const ref: WebChatFileRef = { id: mintFileId(channelId), name, type: typeOf(name, base64ToBytes(chunks[0] as string).subarray(0, 4_096)), size };
   db.run(
     'INSERT INTO web_chat_files (workspace_id, channel_id, file_id, name, type, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
@@ -91,18 +95,28 @@ export function stageWebChatFile(
   return ref;
 }
 
+/** `stage_file` as the store answers it. */
+export function keepWebChatFile(
+  db: StateDb, conversation: WebChatConversation, file: { name: unknown; chunks: unknown }, at: number,
+): WebChatResponse {
+  const kept = stageWebChatFile(db, conversation, file, at);
+  return typeof kept === 'string' ? { ok: false, error: kept } : { ok: true, conversation, file: kept };
+}
+
 /**
- * The conversation's files among `fileIds`, now shared by the message at
- * `ts`. An id the conversation does not hold is left out: the reply is
- * delivered either way, as a Slack reply is when a file link is dead.
+ * The conversation's files among `fileIds` that no message shares yet, now
+ * shared by the message at `ts`. An id the conversation does not hold, or
+ * that an earlier message shares, is left out: a file goes with one
+ * message, and the reply is delivered either way, as a Slack reply is when
+ * a file link is dead.
  */
 export function shareWebChatFiles(db: StateDb, conversation: Here, fileIds: readonly unknown[], ts: string): WebChatFileRef[] {
   const { workspaceId, channelId } = conversation;
   const ids = [...new Set(fileIds.filter((id): id is string => typeof id === 'string'))].slice(0, WEB_CHAT_MESSAGE_MAX_FILES);
   return ids.flatMap((id) => {
-    const row = db.get(`SELECT * FROM web_chat_files WHERE ${HERE} AND file_id = ?`, workspaceId, channelId, id);
+    const row = db.get(`SELECT * FROM web_chat_files WHERE ${HERE} AND file_id = ? AND message_ts IS NULL`, workspaceId, channelId, id);
     if (!row) return [];
-    db.run(`UPDATE web_chat_files SET message_ts = ? WHERE ${HERE} AND file_id = ? AND message_ts IS NULL`, ts, workspaceId, channelId, id);
+    db.run(`UPDATE web_chat_files SET message_ts = ? WHERE ${HERE} AND file_id = ?`, ts, workspaceId, channelId, id);
     return [refOf(row)];
   });
 }
