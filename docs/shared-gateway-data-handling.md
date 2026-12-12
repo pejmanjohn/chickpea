@@ -39,7 +39,7 @@ Chickpea's normal transcript, memory, and run retention inside your deployment a
 
 ### Web chat in Admin
 
-A web chat is a DM with an Agent, drawn in Admin. Its messages travel between the browser and your deployment only. A turn in a web chat still makes the Slack reads a DM turn makes, such as who the person is and which Channels the Agent is in, and on the shared app those reads go through the gateway like any other. They carry Slack ids. They never carry the web chat's messages or its id, and a web chat turn writes nothing to Slack unless the person asks for something that lives there, such as a schedule that posts in their Slack DM.
+A web chat is a DM with an Agent, drawn in Admin. Its messages travel between the browser and your deployment, and from there to the model provider you chose, as a DM's do. They do not go to Slack or to the gateway. A turn in a web chat still makes the Slack reads a DM turn makes, such as who the person is and which Channels the Agent is in, and on the shared app those reads go through the gateway like any other. They carry Slack ids. They never carry the web chat's messages or its id, and a web chat turn writes nothing to Slack unless the person asks for something that lives there, such as a schedule that posts in their Slack DM.
 
 Deleting the conversation deletes what the panel shows. The Agent's working records of the chat are kept as they are for a Slack DM: the thread record above, the Agent's transcript, run history, and usage. What the Agent saved to memory stays, as it does after a DM. On Chickpea Cloud, a workspace with "Help improve Chickpea" on has its web chats captured as its DMs are.
 
