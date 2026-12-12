@@ -27140,8 +27140,10 @@
             "fingerprint": "string",
             "key": "string",
             "op": "\"answer\"",
+            "owner": "string",
             "person": "#WebChatPerson",
-            "release?": "true"
+            "release?": "true",
+            "target?": "string"
           }
         },
         {
@@ -27200,7 +27202,8 @@
                 "\"pending\"",
                 "\"reserved\""
               ]
-            }
+            },
+            "target?": "string"
           }
         },
         {
