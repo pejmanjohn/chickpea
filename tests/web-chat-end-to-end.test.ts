@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { createRoutineAdminApi } from '../src/admin/routines-api.ts';
 import { AGENT_AUTHORING_GUIDE_VERSION } from '../src/management/agent-authoring/index.ts';
 import { renderRoutineDetail, WEB_CHAT_SOURCE_REQUEST } from '../src/routines/message-format.ts';
+import { hashRoutineValue } from '../src/routines/ids.ts';
 import { typedInWebChat } from '../src/routines/provenance.ts';
 import {
   AGENT, buttons, opened, OWNER, OWNER_DM, PRIVATE_AGENT, PUBLIC_CHANNEL, said, TEAM, texts, withLane,
@@ -206,7 +207,7 @@ test('what a person types in a web chat to approve a Channel schedule is kept fo
     const [routine] = await lane.stores.routines.listRoutines(TEAM, PUBLIC_CHANNEL);
     assert.ok(routine);
 
-    const [kept] = lane.db.all('SELECT request_text, event_id FROM routine_request_provenance WHERE routine_id = ?', routine.id);
+    const [kept] = lane.db.all('SELECT request_text, request_hash, event_id FROM routine_request_provenance WHERE routine_id = ?', routine.id);
     assert.equal(kept?.request_text, PRIVATE_APPROVAL, 'kept, for what the schedule\'s runs may do');
     assert.match(String(kept?.event_id), /^web_[a-f0-9]{32}$/, 'and marked as typed in a web chat');
     const [revision] = await lane.stores.routines.listRevisions(routine.id);
@@ -224,6 +225,9 @@ test('what a person types in a web chat to approve a Channel schedule is kept fo
       [history.revisions[0].definition.taskText, history.revisions[0].provenance.eventId, history.revisions[0].provenance.requestText],
       [digest.taskText, kept!.event_id, null], 'the schedule is shown, with none of the words its request was typed in',
     );
+    assert.equal(kept?.request_hash, hashRoutineValue(PRIVATE_APPROVAL), 'the store keeps the words\' digest');
+    assert.equal('requestHash' in history.revisions[0].provenance, false, 'and Admin gives no reader a digest to test a guess against');
+    assert.equal(JSON.stringify(history).includes(String(kept?.request_hash)), false);
     for (const [where, readback] of Object.entries({
       'the Slack detail': detail, 'Admin\'s history': history, 'a Slack request': lane.wire(sinceApproval),
     })) {

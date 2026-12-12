@@ -26,10 +26,16 @@ export function typedInWebChat(provenance: Pick<RoutineRequestProvenance, 'event
 /**
  * A revision's provenance as a readback may quote it. What a person typed in
  * a web chat is kept for what the schedule's runs may do, and its words are
- * given to no reader: not to Slack, and not to another person in Admin.
+ * given to no reader: not to Slack, and not to another person in Admin. Nor
+ * is their digest, which would tell a reader who guessed the words that the
+ * guess was right.
  */
-export function quotableProvenance(provenance: RoutineRequestProvenance | null): RoutineRequestProvenance | null {
-  return provenance && typedInWebChat(provenance) ? { ...provenance, requestText: null } : provenance;
+export function quotableProvenance(
+  provenance: RoutineRequestProvenance | null,
+): RoutineRequestProvenance | Omit<RoutineRequestProvenance, 'requestHash'> | null {
+  if (!provenance || !typedInWebChat(provenance)) return provenance;
+  const { requestHash: _kept, ...quotable } = provenance;
+  return { ...quotable, requestText: null };
 }
 
 export function validateRoutineRequestProvenanceInput(
