@@ -29,9 +29,9 @@ async function intercepting<T>(
   }
 }
 
-function browserStep(world: World, threadTs: string) {
+function browserStep(world: World, threadTs: string, scope: { agentId?: string } = {}) {
   return createBrowserAction(world.stores.settings, {
-    workspaceId: 'T1', channelId: world.channelId, threadTs, agentId: 'agent_support',
+    workspaceId: 'T1', channelId: world.channelId, threadTs, agentId: scope.agentId ?? 'agent_support',
     actorSlackUserId: 'U1', actorMembershipId: world.membershipId,
     loginId: `wl_${'a'.repeat(32)}`, host: 'billing.example.com', url: 'https://billing.example.com/plan',
     title: 'Plan', ref: 'e3', role: 'button', name: 'Confirm change', occurrence: 0, action: 'click',
@@ -273,6 +273,54 @@ test('a decline is written only by the transaction that admits its send, once, f
     const again = await admit(request);
     assert.ok(again.ok && again.kind === 'admitted' && !again.result.claimed && !again.declined);
     assert.deepEqual([proposalStatus(world), world.count('turn_jobs')], ['pending', 2]);
+  });
+});
+
+// Defect caught: the store answering whatever step a reply's own scope named,
+// in another thread or held by another Agent, for a turn admitted here.
+test('the store answers a browser step only in the admitted turn\'s own thread, held by the conversation\'s Agent', async () => {
+  await withWorld(async (world) => {
+    const { settings } = world.stores;
+    assert.equal((await world.send('m1', 'Open the billing page.')).outcome, 'accepted');
+    const threadTs = world.enqueued[0]!.turn.threadTs;
+    const own = await browserStep(world, threadTs);
+    const elsewhere = [
+      { step: await browserStep(world, '1900000000.999999'), scope: { threadTs: '1900000000.999999' } },
+      { step: await browserStep(world, threadTs, { agentId: 'agent_other' }), scope: { agentId: 'agent_other' } },
+    ];
+    const { request, admit } = await unadmitted(world, 'm2', 'stop');
+    assert.equal(request.browserReply?.id, own.id);
+    for (const [index, { step, scope }] of elsewhere.entries()) {
+      world.db.run('DELETE FROM slack_claims WHERE key LIKE ?', `%${request.admission.turnJob!.turn.messageTs}%`);
+      world.db.run("UPDATE web_chat_messages SET send_json = NULL WHERE client_message_id = 'm2'");
+      const answered = await admit({ ...request, browserReply: { id: step.id, word: 'stop', scope: { ...request.browserReply!.scope, ...scope } } });
+      assert.ok(answered.ok && answered.kind === 'admitted' && !answered.browserAnswered, `${index}: ${JSON.stringify(scope)}`);
+      assert.equal((await getBrowserAction(settings, step.id))?.status, 'pending');
+    }
+    assert.equal((await getBrowserAction(settings, own.id))?.status, 'pending');
+  });
+});
+
+// Defect caught: a send admitted by this call answered with the conversation
+// read before the chat rule, when it could not be read back.
+test('a send admitted by this call answers the conversation its admission read', async () => {
+  await withWorld(async (world) => {
+    assert.equal((await world.send('m1', 'Hello there.')).outcome, 'accepted');
+    const state = world.stores.slackState;
+    const admit = state.admitWebTurn!.bind(state);
+    state.admitWebTurn = async (request) => {
+      if (request.kind === 'prepare' && request.authority) throw new Error('Network connection lost.');
+      const response = await admit(request);
+      assert.ok(request.kind !== 'prepare' || !response.ok || response.kind !== 'prepared' || !response.conversation,
+        'nothing of the conversation is read before the rule');
+      return response;
+    };
+    const before = world.logic.open({ workspaceId: 'T1', agentId: 'agent_support', membershipId: world.membershipId, slackUserId: 'U1' });
+    const sent = await world.send('m2', 'And the budget?').finally(() => { state.admitWebTurn = admit; });
+    assert.deepEqual(
+      [sent.outcome, 'conversation' in sent && sent.conversation.revision, world.messages().length],
+      ['accepted', before.revision + 1, 2], 'the revision that stored its message, not the one before it',
+    );
   });
 });
 

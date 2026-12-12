@@ -288,6 +288,75 @@ test('New chat with a queued turn: the turn is refused at dispatch and the conve
   });
 });
 
+// Defects caught: New chat's stop sent through the generic steering entry,
+// which took any thread key with no check that the generation was live or
+// the stop its person's, and a store that could not say read as "not yours".
+test('a web conversation\'s stop is decided by its own store, for its live generation\'s person and thread only', async () => {
+  await withWorld(async (world) => {
+    const { stores, db } = world;
+    const state = stores.slackState;
+    assert.equal((await world.send('m1', 'Write the long report.')).outcome, 'accepted');
+    db.run('UPDATE turn_jobs SET dispatch_started_at = ? WHERE thread_key LIKE ?', Date.now(), `T1:${world.channelId}:%`);
+    const { threadTs } = world.enqueued[0]!.turn;
+    const stop = {
+      op: 'stop' as const, workspaceId: 'T1', channelId: world.channelId, membershipId: world.membershipId,
+      threadKey: `T1:${world.channelId}:${threadTs}`, cutoffTs: (Date.now() / 1_000 + 60).toFixed(6),
+    };
+    const stopped = () => db.all('SELECT stop_json FROM turn_jobs WHERE stop_json IS NOT NULL').length;
+
+    await assert.rejects(state.steerTurn!({
+      kind: 'stop', threadKey: stop.threadKey, source: 'button', stopperUserId: 'U1', cutoffTs: stop.cutoffTs,
+    }), /admits nothing into a web conversation/, 'the generic entry takes no web thread');
+    for (const [label, request] of Object.entries({
+      'another member': { ...stop, membershipId: 'membership_of_someone_else' },
+      'another conversation\'s thread': { ...stop, threadKey: `T1:Dweb_zzzzzzzzzzzzzzzz:${threadTs}` },
+      'a Slack thread': { ...stop, threadKey: `T1:D1:${threadTs}` },
+      'another thread of the conversation': { ...stop, threadKey: `T1:${world.channelId}:1900000000.999999` },
+    })) {
+      assert.deepEqual(await state.retireWebChat!(request), { op: 'stop' }, label);
+    }
+    assert.equal(stopped(), 0);
+
+    const taken = await state.retireWebChat!(stop);
+    assert.ok(taken.op === 'stop' && taken.decision?.outcome === 'stopped' && taken.decision.stop.created);
+    const [head] = db.all('SELECT stop_json FROM turn_jobs WHERE stop_json IS NOT NULL');
+    assert.match(String(head?.stop_json), /"source":"button".*"stopperUserId":"U1"|"stopperUserId":"U1".*"source":"button"/);
+
+    world.logic.restart('T1', world.channelId, 'U1');
+    assert.deepEqual(await state.retireWebChat!(stop), { op: 'stop' }, 'a retired generation');
+
+    // A store that cannot say is not a generation that is gone: New chat is asked again, and clears nothing meanwhile.
+    const webChat = { execute: async () => ({ ok: false as const, error: 'service_unavailable' }) };
+    await assert.rejects(startNewWebChat({
+      workspaceId: 'T1', channelId: world.channelId, membershipId: world.membershipId, slackUserId: 'U1', stores, webChat,
+    }), /did not answer/);
+  });
+  await withWorld(async (world) => {
+    assert.deepEqual(await world.stores.slackState.retireWebChat!({
+      op: 'stop', workspaceId: 'T1', channelId: world.channelId, membershipId: world.membershipId,
+      threadKey: `T1:${world.channelId}:dm`, cutoffTs: '1900000000.000000',
+    }), { op: 'unsupported' }, 'a store below the level stops nothing');
+  }, 0);
+});
+
+// Defect caught: a store that failed while the admission read the generation
+// taken for a generation that was replaced, which a caller reads as final.
+test('a store that cannot say whose conversation it is leaves a send unavailable, never replaced', async () => {
+  await withWorld(async (world) => {
+    const store = world.stores.webChat!;
+    const execute = store.execute.bind(store);
+    for (const failure of [async () => ({ ok: false as const, error: 'service_unavailable' }), async () => { throw new Error('Network connection lost.'); }]) {
+      store.execute = async (request) => request.op === 'describe' ? failure() : execute(request);
+      assert.equal((await world.send('m1', 'Hello there.')).outcome, 'unavailable');
+    }
+    store.execute = execute;
+    assert.deepEqual([world.messages().length, world.enqueued.length], [0, 0]);
+    assert.equal((await world.send('m1', 'Hello there.')).outcome, 'accepted', 'the same id is sent again');
+    world.logic.retire('T1', world.channelId);
+    assert.equal((await world.send('m2', 'Still there?')).outcome, 'conversation_replaced', 'a generation that is gone is said to be');
+  });
+});
+
 test('New chat with a running turn: Stop is asked, the conversation is deleted, late writes are refused, and the DM\'s records stay', async () => {
   await withWorld(async (world) => {
     const { stores, db } = world;

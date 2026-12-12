@@ -106,6 +106,12 @@ export interface OAuthContinuation {
   taskId: string;
   providerId: string;
   accountId: string;
+  /**
+   * Set when the running task itself asked for the authorization, so the
+   * conversation, thread and task named are its own. Absent for coordinates
+   * a browser supplied, which name no task Chickpea saw.
+   */
+  taskVerified?: true;
   stateHash: string;
   status: OAuthContinuationStatus;
   createdAt: number;
