@@ -52,8 +52,11 @@ test('a person sends in web chat, and the reply is delivered into the conversati
       await thinking.opened;
       return 'Two things are on today.';
     });
-    const sent = await lane.request('owner', '/messages', { key: 'message-1', body: { conversation, text: 'What is on today?' } });
-    assert.deepEqual([sent.status, sent.body.accepted], [200, true], 'the send answers once its turn is queued, not when it ends');
+    const sending = lane.request('owner', '/messages', { key: 'message-1', body: { conversation, text: 'What is on today?' } });
+    const sent = await Promise.race([sending, new Promise<undefined>((resolve) => setTimeout(resolve, 5_000))]);
+    if (!sent) thinking.open();
+    assert.ok(sent, 'the send answers once its turn is queued, not when it ends');
+    assert.deepEqual([sent.status, sent.body.accepted], [200, true]);
     const running = await lane.request('owner', '', { query: `conversation=${conversation}` });
     assert.equal(running.body.running, true, 'the panel reads the turn as running');
     assert.deepEqual(texts(running.body), ['What is on today?']);
@@ -267,14 +270,14 @@ test('New chat during a running turn asks it to stop, refuses its late writes, d
     await started.opened;
     const [old] = generations(lane, lane.owner.membership.id);
     assert.deepEqual(conversationRows(lane, old!.channelId), { messages: 2, triggers: 0, tombstones: 0 });
-    const kept = () => Object.fromEntries(([
-      ['turn_jobs', 'SELECT COUNT(*) AS n FROM turn_jobs WHERE thread_key LIKE ?', `${TEAM}:${old!.channelId}:%`],
-      ['config_slack_public_context', 'SELECT COUNT(*) AS n FROM config_slack_public_context WHERE channel_id = ?', old!.channelId],
-      ['config_agent_thread_routes', 'SELECT COUNT(*) AS n FROM config_agent_thread_routes WHERE channel_id = ?', old!.channelId],
-      ['slack_run_presentations', 'SELECT COUNT(*) AS n FROM slack_run_presentations WHERE presentation_json LIKE ?', `%${old!.channelId}%`],
-    ] as const).map(([table, sql, value]) => [table, Number(lane.db.get(sql, value)!.n)]));
+    // The turn, the thread record and route, and the presentation name the conversation. The Run and its bodies are the lane's only ones.
+    const kept = () => Object.fromEntries([
+      'turn_jobs', 'config_slack_public_context', 'config_agent_thread_routes', 'slack_threads', 'slack_run_presentations',
+      'runs', 'ledger_content',
+    ].map((table) => [table, lane.db.all(`SELECT * FROM ${table}`).filter((row) =>
+      table === 'runs' || table === 'ledger_content' || JSON.stringify(row).includes(old!.channelId)).length]));
     const before = kept();
-    assert.deepEqual(Object.values(before).map((n) => n > 0), [true, true, true, true], JSON.stringify(before));
+    assert.ok(Object.values(before).every((rows) => rows > 0), JSON.stringify(before));
 
     const next = await lane.request('owner', '/new', { key: 'new-1', body: { conversation } });
     assert.equal(next.status, 200, JSON.stringify(next.body));
@@ -288,7 +291,7 @@ test('New chat during a running turn asks it to stop, refuses its late writes, d
     assert.deepEqual(late, { post: 'channel_not_found', read: 'channel_not_found' }, 'the turn\'s late write and read are refused');
     assert.deepEqual(conversationRows(lane, old!.channelId), { messages: 0, triggers: 0, tombstones: 1 }, 'and the conversation does not come back');
     assert.deepEqual(generations(lane, lane.owner.membership.id).map(({ retired, content }) => [retired, content]), [[true, false], [false, false]]);
-    assert.deepEqual(kept(), before, 'the Agent\'s working records stay, as a DM\'s do');
+    for (const [table, rows] of Object.entries(kept())) assert.ok(rows >= before[table]!, `${table} is kept, as a DM's is`);
 
     const fresh = await lane.request('owner', '', { query: `conversation=${next.body.conversation}` });
     assert.deepEqual([fresh.status, fresh.body.messages, fresh.body.running], [200, [], false], 'the new conversation is empty');

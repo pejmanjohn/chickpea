@@ -325,8 +325,10 @@ match `^F[A-Z0-9_]+$` first.
   opens the DM and starts the thread (`src/management/service.ts:6959`,
   `:6995`, `:7068`). A web turn then lists and changes the person's own
   DM schedules, as a signed-in MCP caller does. No schedule ever stores a
-  web id, so routine runtime, recovery, and validation need no branch. A
-  schedule that posts to a Channel is unchanged.
+  web id, so routine runtime, recovery, and validation need no branch. The
+  request a schedule keeps with it is filed under a digest of the turn's
+  event, because a web turn's event names its conversation. A schedule
+  that posts to a Channel is unchanged.
 - **Files.** For `web`, artifact staging uses a web file transport in place
   of `stagePrivate`'s Slack upload (`src/slack/artifact-staging.ts:89`).
   - The bytes go to Chickpea's state storage, owned by the conversation and
