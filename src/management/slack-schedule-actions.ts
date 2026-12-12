@@ -81,7 +81,7 @@ export async function invokeSlackScheduleAction(input: {
   const digest = managementOperationDigest([validated]);
   const actionId = scheduleActionId(input.signal.turnJobId, digest);
   const publicIdempotencyKey = `schedule-action:${actionId}`;
-  if (startedWithoutPerson({ origin: slackManagementOrigin(input.signal) }) || webChatNamesChannel(input.signal, validated)) {
+  if (startedWithoutPerson({ origin: slackManagementOrigin(input.signal) })) {
     return proposeScheduleAction(input, validated, publicIdempotencyKey);
   }
   const storageIdempotencyKey = managementStorageIdempotencyKey(
@@ -152,8 +152,7 @@ export async function invokeSlackScheduleAction(input: {
 /**
  * Another Agent's ask or a note from Chickpea started this turn, so no message of the person's asked
  * for this work: it becomes a proposal the person approves, and nothing
- * enters the schedule-action ledger. So does a schedule a web chat makes for
- * a Slack Channel, which a DM reaches only through a proposal.
+ * enters the schedule-action ledger.
  */
 async function proposeScheduleAction(
   input: Parameters<typeof invokeSlackScheduleAction>[0],
@@ -430,13 +429,6 @@ async function reconcileReceipts(
   });
 }
 
-/** A new schedule a web chat's person asked to post in a Slack Channel they named. */
-function webChatNamesChannel(signal: SlackManagementSignal, operation: SlackScheduleToolOperation): boolean {
-  return isWebConversationId(signal.channelId) && operation.kind === 'save_routine' &&
-    operation.routineId === undefined && operation.destination === undefined &&
-    operation.channelId !== undefined && !isWebConversationId(operation.channelId);
-}
-
 function validateStandaloneScheduleOperation(
   signal: SlackManagementSignal,
   operation: SlackScheduleToolOperation,
@@ -455,9 +447,8 @@ function validateStandaloneScheduleOperation(
     }
     if (direct && isWebConversationId(signal.channelId)) {
       const place = operation.routineId === undefined ? 'initiator_dm' : undefined;
-      if (!webChatNamesChannel(signal, operation) &&
-          (operation.channelId !== undefined || operation.destination?.kind !== place)) {
-        throw new ManagementError('invalid_request', 'A schedule made here must post in your Slack DM or a Slack Channel.');
+      if (operation.channelId !== undefined || operation.destination?.kind !== place) {
+        throw new ManagementError('invalid_request', 'A schedule made here must post in your Slack DM.');
       }
     } else if (direct) {
       if (operation.channelId !== undefined || operation.destination?.kind !== 'current_dm_thread') {

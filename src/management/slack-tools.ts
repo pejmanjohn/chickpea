@@ -123,7 +123,6 @@ export const scheduleActionInputSchema = v.object({
   timezone: v.optional(v.pipe(v.string(), v.description('UTC or an IANA timezone only when the requester specifies it. Otherwise omit: the host preserves an existing schedule timezone or uses the verified Slack profile. Relative delays do not need a timezone.'))),
   outputPolicy: v.optional(v.picklist(['post', 'post_on_change'])),
   delivery: v.optional(v.picklist(['channel', 'thread'])),
-  channelId: v.optional(v.pipe(v.string(), v.description('Only for a create in a web chat in Chickpea Admin, when the requester names a Slack Channel for the results: that Channel\'s ID, from inspect_workspace or discover_slack_channels. The host proposes the schedule and the person approves it in the chat. Omit it everywhere else.'))),
 });
 
 type SlackScheduleToolArguments = v.InferOutput<typeof scheduleActionInputSchema>;
@@ -659,9 +658,7 @@ const CONNECTION_TRIES_SPENT: WorkspaceManagementToolResult = {
 };
 
 /** Shared with the bounded synthetic contract evaluation; the live tool uses the same values. */
-const SCHEDULE_ELSEWHERE_MESSAGE = 'This tool schedules work only in the conversation it is asked in. To post in another Channel, the requester asks there.';
-
-export const scheduleActionDescription = 'Create, edit, pause, resume, disable, or run scheduled work in the current Slack Channel or one-to-one DM. Use for any clear future or recurring request, including phrasing such as “check again in 5 minutes,” without asking for approval. Channel delivery defaults to a new channel message, even when requested in a thread. Set delivery to thread only when the requester explicitly asks for future results in this thread, not merely for the creation acknowledgement here. Existing schedules retain their saved destination. Do not use this tool to delete scheduled work; deleting a routine uses the existing proposal and explicit-confirmation flow. The host derives the destination and addressed Agent from trusted Slack context. A web chat in Chickpea Admin is the one exception: there a new schedule posts in a new thread of the requester\'s Slack DM, or, when they name a Slack Channel for the results, in that Channel, passed as channelId, once the person approves it.';
+export const scheduleActionDescription = 'Create, edit, pause, resume, disable, or run scheduled work in the current Slack Channel or one-to-one DM. Use for any clear future or recurring request, including phrasing such as “check again in 5 minutes,” without asking for approval. Channel delivery defaults to a new channel message, even when requested in a thread. Set delivery to thread only when the requester explicitly asks for future results in this thread, not merely for the creation acknowledgement here. Existing schedules retain their saved destination. Do not use this tool to delete scheduled work; deleting a routine uses the existing proposal and explicit-confirmation flow. The host derives the destination and addressed Agent from trusted Slack context.';
 
 /** Management guidance that reads the same for every acting Agent. */
 export const SLACK_MANAGEMENT_GUIDANCE = [
@@ -769,7 +766,7 @@ export function useWorkspaceManagementSlackTools(
         invokeLiveSlackScheduleAction(signal, resolvePlatformEnv, operation));
       throwCorrectableScheduleRefusal(result);
       creationCoordinator.recordScheduleFollowOn(result);
-      return JSON.stringify(scheduleActionToolResult(result, startedWithoutPerson({ origin: slackManagementOrigin(signal) })));
+      return JSON.stringify(scheduleActionToolResult(result));
     },
   });
 
@@ -1482,10 +1479,6 @@ export function scheduleToolOperation(
       action: data.action,
     };
   }
-  if (data.channelId !== undefined && data.channelId !== signal.channelId &&
-      !(data.action === 'create' && isWebConversationId(signal.channelId))) {
-    throw new ManagementError('invalid_request', SCHEDULE_ELSEWHERE_MESSAGE);
-  }
   if (data.action === 'create' && (!data.name || !data.taskText || !data.scheduleKind)) {
     throw new ManagementError('invalid_request', 'Name, task text, and schedule kind are required.');
   }
@@ -1520,8 +1513,7 @@ export function scheduleToolOperation(
     ...(signal.conversationKind === 'im'
       ? isWebConversationId(signal.channelId)
         // "Here" in a web conversation is a new thread in the person's Slack DM; an edit keeps its schedule's place.
-        ? data.action !== 'create' ? {}
-          : data.channelId !== undefined ? { channelId: data.channelId } : { destination: { kind: 'initiator_dm' as const } }
+        ? data.action === 'create' ? { destination: { kind: 'initiator_dm' as const } } : {}
         : { destination: { kind: 'current_dm_thread' as const } }
       : {
           channelId: signal.channelId,
@@ -1574,7 +1566,7 @@ export function throwCorrectableScheduleRefusal(result: SlackScheduleActionOutco
   }
 }
 
-export function scheduleActionToolResult(result: SlackScheduleActionOutcome, askTurn = true): Record<string, unknown> {
+export function scheduleActionToolResult(result: SlackScheduleActionOutcome): Record<string, unknown> {
   if (result.outcome === 'applied') {
     const nonActiveSafeState = result.safeState && result.safeState !== 'active'
       ? result.safeState
@@ -1612,7 +1604,7 @@ export function scheduleActionToolResult(result: SlackScheduleActionOutcome, ask
       outcome: 'confirmation_required',
       proposalId: result.proposalId,
       presentation: { slack: result.preview },
-      instruction: askTurn ? PERSON_APPROVAL_INSTRUCTION : CHANGE_SET_APPROVAL_INSTRUCTION,
+      instruction: PERSON_APPROVAL_INSTRUCTION,
     };
   }
   return {

@@ -216,18 +216,6 @@ test('a schedule made in a web conversation posts in the person\'s Slack DM, and
   assert.deepEqual('destination' in dm && dm.destination, { kind: 'current_dm_thread' }, 'a Slack DM is unchanged');
 });
 
-test('only a new schedule made in a web conversation names a Channel; a Slack turn\'s schedule stays where it is asked', () => {
-  const named = scheduleToolOperation(signal, { ...create, channelId: 'C1' });
-  assert.deepEqual(['channelId' in named && named.channelId, 'destination' in named], ['C1', false]);
-  const elsewhere = /only in the conversation it is asked in/;
-  assert.throws(() => scheduleToolOperation(signal, { ...create, action: 'edit', routineId: 'routine_1', expectedVersion: 2, channelId: 'C1' }), elsewhere);
-  assert.throws(() => scheduleToolOperation({ ...signal, channelId: 'D1' }, { ...create, channelId: 'C1' }), elsewhere);
-  const channel = { ...signal, channelId: 'C1', conversationKind: 'channel' as const };
-  assert.throws(() => scheduleToolOperation(channel, { ...create, channelId: 'C2' }), elsewhere);
-  assert.deepEqual(scheduleToolOperation(channel, { ...create, channelId: 'C1' }), scheduleToolOperation(channel, create),
-    'a Slack Channel\'s own id changes nothing');
-});
-
 test('a web turn row is refused without a thread key; a Slack row is written as before', () => {
   const db = openStateDb(':memory:');
   try {
