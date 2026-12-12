@@ -4,7 +4,6 @@ import {
   AgentExistsError,
   AgentStillAssignedError,
   AgentStillReferencedError,
-  AgentWebChatAtWorkError,
   ChannelRevisionConflictError,
   ConnectionAccountAlreadyBoundError,
   ConnectionAccountRevisionConflictError,
@@ -595,8 +594,6 @@ function unwrap<T>(result: StateRpcResult<T>): T {
         details?.agentId ?? 'unknown',
         details?.references ?? '',
       );
-    case 'agent_web_chat_at_work':
-      throw new AgentWebChatAtWorkError(details?.agentId ?? 'unknown');
     case 'channel_revision_conflict':
       throw new ChannelRevisionConflictError(
         details?.workspaceId ?? 'unknown',

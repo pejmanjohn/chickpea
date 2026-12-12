@@ -1,6 +1,6 @@
 import { IdentityStoreLogic } from '../identity/store.ts';
 import { isWebConversationId } from '../slack/web-conversation-id.ts';
-import { retireWebConversationsOf, webConversationIsRetired, webConversationsAtWork } from '../web-chat/retire.ts';
+import { retireWebConversationsOf, webConversationIsRetired } from '../web-chat/retire.ts';
 import { isRecord } from '../security/content-validation.ts';
 import { SettingsStoreLogic } from './settings-store.ts';
 import type { GatewayWorkspaceBinding } from '../slack/gateway/protocol.ts';
@@ -11,7 +11,6 @@ import {
   AgentRevisionConflictError,
   AgentExistsError,
   AgentStillReferencedError,
-  AgentWebChatAtWorkError,
   ChannelRevisionConflictError,
   ConnectionAccountAlreadyBoundError,
   ConnectionAccountRevisionConflictError,
@@ -2874,7 +2873,8 @@ export class ConfigStoreLogic {
       this.deleteRevokedAgentConnectionBindings(agentId);
       this.deleteAgentThreadRoutes(agentId);
       this.deleteAgentSchedules(agentId);
-      this.retireAgentWebConversations(agentId);
+      // A deleted Agent's web conversations end with it, deleted in this transaction.
+      retireWebConversationsOf(this.db, { agentId }, Date.now());
       const deleted = this.db.run(
         'DELETE FROM config_agents WHERE id = ? AND revision = ? AND credential_incarnation = ?',
         agentId,
@@ -2920,7 +2920,8 @@ export class ConfigStoreLogic {
       this.deleteRevokedAgentConnectionBindings(agentId);
       this.deleteAgentThreadRoutes(agentId);
       this.deleteAgentSchedules(agentId);
-      this.retireAgentWebConversations(agentId);
+      // A deleted Agent's web conversations end with it, deleted in this transaction.
+      retireWebConversationsOf(this.db, { agentId }, Date.now());
       const deleted = this.db.run(
         'DELETE FROM config_agents WHERE id = ? AND revision = ? AND credential_incarnation = ?',
         agentId,
@@ -3072,16 +3073,6 @@ export class ConfigStoreLogic {
       agentId,
       channelGrants: [...channels.values()],
     };
-  }
-
-  /**
-   * A deleted Agent's web conversations end with it, deleted in this
-   * transaction. One with a turn that has not ended refuses the deletion
-   * here, where no turn can be admitted in between.
-   */
-  private retireAgentWebConversations(agentId: string): void {
-    if (webConversationsAtWork(this.db, agentId).length > 0) throw new AgentWebChatAtWorkError(agentId);
-    retireWebConversationsOf(this.db, { agentId }, Date.now());
   }
 
   private requireAgentHasNoBlockingReferences(agentId: string): void {

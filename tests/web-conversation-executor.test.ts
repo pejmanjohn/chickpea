@@ -3,7 +3,6 @@ import { test } from 'node:test';
 
 import { createBrowserAction, getBrowserAction } from '../src/browser/actions.ts';
 import { CfSlackStateStore } from '../src/config/cf-state-proxies.ts';
-import { AgentWebChatAtWorkError } from '../src/config/errors.ts';
 import type { TagStateRpc, TurnJob } from '../src/config/state-rpc.ts';
 import { ManagementStoreLogic } from '../src/management/store.ts';
 import { ManagementError } from '../src/management/types.ts';
@@ -428,10 +427,6 @@ test('removing a member and deleting an Agent delete the conversation in the sam
       db.run('DELETE FROM web_chat_messages WHERE channel_id = ?', someone.channelId);
       throw new Error('rolled back');
     }), /rolled back/);
-    await assert.rejects(stores.config.deleteAgent('agent_support'), AgentWebChatAtWorkError, 'the turn it has queued holds its deletion up');
-    assert.deepEqual([logic.tombstones('T1'), world.count('web_chat_messages')], [[], 1], 'and nothing was retired');
-    // A turn held for recovery holds nothing up: retried after the deletion, it is refused below.
-    db.run("UPDATE turn_jobs SET status = 'recovery_required'");
     await stores.config.deleteAgent('agent_support');
     assert.deepEqual(logic.tombstones('T1'), [world.channelId]);
     assert.equal(world.count('web_chat_messages'), 0);

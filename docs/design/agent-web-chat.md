@@ -72,7 +72,6 @@ working records are not erased per conversation, so the erase went.
 | Anyone who may DM the Agent. | Only people who may also open the Agent in Admin. | Admin hides an Agent's page from people who cannot edit it. Widening that is a separate product change. |
 | The thread lives in Slack. Chickpea's thread record keeps at most 200 messages and goes after 30 idle days (`src/config/store.ts:198`). | Chickpea keeps the conversation the panel shows until New chat, member removal, or Agent deletion. The Agent's working records are kept as a DM's are. | The maintainer's call. A demo is prepared ahead and must survive a reload. No Slack copy exists to fall back on. |
 | A schedule that delivers "here" posts in the DM thread. | It posts in a new thread in the person's Slack DM with the Agent. The thread is made when the schedule is created. | A schedule runs when no browser is open. This reuses the path that schedules made through MCP already take (`src/management/service.ts:6900`, `:6940`, `:6959`). |
-| An Agent that answered in a DM thread in the last 30 days cannot be deleted until the thread expires. | A web chat holds up the Agent's deletion only while a reply in it has not ended. The refused deletion asks that reply to stop, so the same deletion a moment later goes through. An idle web chat holds nothing up: deleting the Agent ends it. | Chickpea cannot close a Slack thread, so it keeps the Agent while a reply there could still be answered. It closes a web conversation itself, in the deletion's transaction, and a retired one admits nothing. A reply still running would go on calling a model for an Agent that no longer exists, so the deletion waits for it. |
 | Mentioning another Agent hands the thread over, and an Agent can ask a teammate in the open. | Neither happens. The Agent names who to ask. | A web conversation has one Agent and no audience. |
 | The Agent attaches files to its reply. | Files appear in the panel and download from Admin. Until delivery step 5 lands, no file or image tool is mounted, and the Agent is told to say it cannot attach a file here. | File bytes never go to Slack for a web conversation. |
 | Slack's Stop button in the Agent view. | A Stop button under the composer while a turn runs. | Same control, drawn in the browser. |
@@ -560,20 +559,17 @@ conversation client serves it.
 
 Retiring a generation stops new work and refuses late writes. Member
 removal and Agent deletion retire every generation they touch. Work
-already running differs by cause:
+already running is handled as in a DM: New chat stops it as Slack's Stop
+does, and member removal and Agent deletion let it end as they do in a
+DM.
 
-- New chat stops it as Slack's Stop does.
-- Member removal lets it end as it does in a DM.
-- Agent deletion waits for it. While a turn in one of the Agent's web
-  conversations is queued, dispatched, or running, the deletion is refused,
-  in Admin and through management alike, and the refusal asks that turn to
-  stop through the web conversation's own stop. The transaction that
-  deletes the Agent makes the same check, and a turn's admission is a
-  transaction in the same store, so no turn is admitted between the check
-  and the retirement. The refusal names a web chat, with no channel id and
-  no link. A turn held for recovery does not hold the deletion up. If it
-  is retried after the Agent is gone, the check before dispatch finds the
-  generation retired and it ends without reaching a model.
+An Agent's deletion treats a web chat's thread as it treats a Slack DM
+thread. The thread holds the Agent while the configuration it froze has
+been idle for under 30 days, in every generation, live or retired, and the
+deletion is refused until then. Nothing is stopped and no web chat is
+ended to let a deletion through. Admin's refusal, the Agent reads, and the
+management delete name such a thread as a web chat, with no conversation
+id, no thread key, and no link.
 
 - **At admission.** Every admission into a web conversation reads its
   channel id in the web conversation store and checks, in its own
@@ -612,10 +608,9 @@ already running differs by cause:
   `channel_not_found`. A late copy for the thread record is refused the
   same way.
 - **Deletion.** The conversation is deleted in the transaction that
-  retires it. After New chat or a member's removal, nothing waits for the
-  retired generation's work to settle, so no deadline is needed. A stopped
-  or late turn's writes to the conversation hit the tombstone. An Agent's
-  deletion retires only conversations with no unfinished turn.
+  retires it. Nothing waits for the retired generation's work to settle,
+  so no deadline is needed. A stopped or late turn's writes to the
+  conversation hit the tombstone.
 
 - **At apply.** An approval applies inside the turn, after dispatch
   (`src/slack/run-turn.ts:1989-2031`), when the proposal is claimed
@@ -641,9 +636,7 @@ It is deleted when the person presses New chat, when their membership is
 removed, and when the Agent is deleted, in the transaction that retires the
 generation and tombstones its channel id. A turn still running at New chat
 is stopped first. A write it makes afterwards hits the tombstone and is
-refused, so the conversation cannot come back. An Agent is not deleted
-while a turn in its web chat has not ended (see "Fencing a retired or
-unauthorized conversation"), so no turn runs past its Agent. Tombstones are kept. Each is
+refused, so the conversation cannot come back. Tombstones are kept. Each is
 a channel id and a time, with no text.
 
 Three stores consult the tombstone, each in the transaction of its own
@@ -661,8 +654,7 @@ one's history in its context. What it saved to memory stays, as in a DM.
 | Flue binding (`slack_agent_bindings`) | 30 idle days, as for a DM. |
 | Agent transcript (the thread's Flue instance) | As for a DM: until the installation's data is erased or Chickpea is uninstalled. |
 | Turn jobs, staged input, runner jobs and stops, presentation snapshots, run receipts | By their existing sweeps, as for a DM. |
-| Agent snapshots (`agent_snapshots`) | The Agent's configuration as a web thread froze it, instructions included. Kept as for a DM, 30 idle days, through New chat and member removal. The Agent's deletion deletes them for every generation of its web chats, in its own transaction: nothing reads them once the tombstones are written. The thread record and the Agent transcript of those chats are not deleted with the Agent. They are kept as the rows above say. |
-| UI surfaces, browser actions, sign-in continuations, receipts owed | As for a DM, and the tombstone does not fence them: a running turn that finishes after New chat can still write a surface or a browser action record for the retired id. Such a record follows DM retention and holds no panel content, because the panel reads only `web_chat_*`. Its controls resolve against the live generation, so none acts on a retired one. |
+| UI surfaces, Agent snapshots, browser actions, sign-in continuations, receipts owed | As for a DM, and the tombstone does not fence them: a running turn that finishes after New chat can still write a surface or a browser action record for the retired id. Such a record follows DM retention and holds no panel content, because the panel reads only `web_chat_*`. Its controls resolve against the live generation, so none acts on a retired one. |
 | Run bodies | Work ledger, 30 days by default (`src/work/retention.ts:1`). |
 | Browser screenshots and recording handles, sandbox session counts | As for a DM. No image is generated in a web chat until step 5. |
 | Usage and run history | As for a DM. Run history quotes a web chat run only to its own person while they pass the chat rule, from any generation, as a DM's earlier threads are quoted. |

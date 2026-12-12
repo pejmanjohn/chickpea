@@ -6,13 +6,11 @@ import { test } from 'node:test';
 
 import { closeNodeStateStores, getWebChatStore, resolveStores } from '../src/config/state-backend.ts';
 
-import { SnapshotStoreLogic } from '../src/config/snapshot-store.ts';
-import { TurnJobStoreLogic } from '../src/slack/turn-jobs.ts';
 import { isWebConversationId } from '../src/slack/web-conversation-id.ts';
 import { DoSqlStateDb } from '../src/state/do-state-db.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import type { StateDb } from '../src/state/state-db.ts';
-import { retireWebConversationsOf, webConversationIsLive, webConversationIsRetired, webConversationsAtWork } from '../src/web-chat/retire.ts';
+import { retireWebConversationsOf, webConversationIsLive, webConversationIsRetired } from '../src/web-chat/retire.ts';
 import { WEB_CHAT_TRIGGER_TTL_MS, WEB_SEND_JUDGING_MS, WebChatStoreLogic } from '../src/web-chat/store.ts';
 import type { WebChatAuthority, WebChatRequest, WebChatResponse, WebRetirementResponse, WebTurnStop } from '../src/web-chat/types.ts';
 import { FakeObjectStorage } from './helpers/installation-objects.ts';
@@ -654,49 +652,6 @@ for (const [backend, open] of backends) {
     );
     assert.deepEqual([webConversationIsRetired(db, TEAM, kept.channelId), webConversationIsLive(db, TEAM, kept.channelId)], [false, true]);
     assert.deepEqual([webConversationIsRetired(db, 'T2', first.channelId), webConversationIsLive(db, 'T2', kept.channelId)], [false, false]);
-  });
-
-  // Defects caught: an Agent deleted while its web turn still ran, and a deleted Agent's frozen configuration kept in its web threads' snapshots.
-  test(`${backend}: a web conversation holds up its Agent's deletion only while a turn in it has not ended, and the deletion takes what its threads froze`, () => {
-    const db = open();
-    const { store, say } = harness(db);
-    const snapshots = new SnapshotStoreLogic(db, () => 10);
-    new TurnJobStoreLogic(db);
-    const threadOf = (channelId: string) => `${TEAM}:${channelId}:${say(channelId, 'hello').message!.ts}`;
-    const earlier = store.open(ADA);
-    const retired = threadOf(earlier.channelId);
-    const live = threadOf(store.restart(TEAM, earlier.channelId)!.channelId);
-    const others = threadOf(store.open({ ...ADA, agentId: 'agent_other' }).channelId);
-    const SLACK = `${TEAM}:C1:1.000100`;
-    const freeze = (threadKey: string, agentId: string) => db.run(
-      "INSERT INTO agent_snapshots (thread_key, snapshot_json, snapshot_hash, created_at, schema_version, agent_id, last_activity_at) VALUES (?, '{}', 'h', 10, 3, ?, 10)",
-      threadKey, agentId,
-    );
-    for (const key of [retired, live, SLACK]) freeze(key, ADA.agentId);
-    freeze(others, 'agent_other');
-    const turn = (id: string, threadKey: string) => db.run(
-      "INSERT INTO turn_jobs (id, evt_key, msg_key, turn_json, assignment_json, enqueued_at, thread_key) VALUES (?, ?, ?, '{}', '{}', 1, ?)",
-      id, id, id, threadKey,
-    );
-    const waiting = () => snapshots.listLiveRootsByAgent(ADA.agentId).map(({ threadKey }) => threadKey);
-
-    turn('retired', retired);
-    turn('others', others);
-    assert.deepEqual(waiting(), [SLACK], 'an idle conversation, a retired one and another Agent\'s hold nothing up');
-    turn('queued', live);
-    assert.deepEqual(waiting(), [SLACK, live], 'a turn queued in the live conversation does');
-    db.run("UPDATE turn_jobs SET dispatch_started_at = 2, attempts = 1 WHERE id = 'queued'");
-    assert.deepEqual(webConversationsAtWork(db, ADA.agentId).map(({ threadKey }) => threadKey), [live], 'and so does one dispatched or running');
-    db.run("UPDATE turn_jobs SET status = 'recovery_required' WHERE id = 'queued'");
-    assert.deepEqual(waiting(), [SLACK], 'a turn held for recovery is not at work');
-    db.run("UPDATE turn_jobs SET status = 'done', delivered = 1 WHERE id = 'queued'");
-    assert.deepEqual(waiting(), [SLACK], 'nor is one that ended');
-
-    assert.equal(db.transaction(() => retireWebConversationsOf(db, { membershipId: ADA.membershipId }, 5)), 2);
-    assert.equal(db.all('SELECT thread_key FROM agent_snapshots').length, 4, 'a member\'s removal deletes no frozen Agent');
-    db.transaction(() => retireWebConversationsOf(db, { agentId: ADA.agentId }, 6));
-    assert.deepEqual(db.all('SELECT thread_key FROM agent_snapshots ORDER BY thread_key').map((row) => row.thread_key), [SLACK, others].sort(),
-      'the deleted Agent\'s web threads keep no copy of it, in either generation; a Slack thread\'s and another Agent\'s stay');
   });
 
   test(`${backend}: a database that holds no web conversations retires none and has no live or retired one`, () => {
