@@ -1,14 +1,16 @@
 /**
  * The chat panel when two things overlap: a second input while a press is out,
  * a modal the viewer closed and the server still reports, an answer that
- * crosses New chat, and a send whose answer never came back.
+ * crosses New chat, a send whose answer never came back, and a preview still
+ * loading or waiting when its chat is closed or replaced.
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
 import { agentMessage } from './helpers/web-chat-api.ts';
-import { BACKOFF_MS, harness, NOTICE_MS, settle } from './helpers/web-chat-panel.ts';
+import type { FakeElement } from './helpers/web-chat-dom.ts';
+import { BACKOFF_MS, harness, NOTICE_MS, PIPELINE, settle } from './helpers/web-chat-panel.ts';
 
 const day = (text: string) => ({ text: { type: 'plain_text', text } });
 
@@ -522,4 +524,105 @@ test('an earlier availability answer that arrives late does not undo a later one
   held();
   await settle();
   assert.equal(chat.toggle(), null);
+});
+
+// Defect caught: a closed or replaced chat still reading files: a queued preview started by a load that finished after
+// Close, or an unseen one left watched and started by the next panel's scroll.
+test('closing the panel, New chat, another Agent, a redraw and a deletion give up the previews they discard', async () => {
+  const chat = harness();
+  const watched: FakeElement[] = [];
+  let seen!: (entries: Array<{ target: FakeElement; isIntersecting: boolean }>) => void;
+  chat.sandbox.IntersectionObserver = class {
+    constructor(callback: typeof seen) { seen = callback; }
+    observe(image: FakeElement) { watched.push(image); }
+    unobserve(image: FakeElement) { if (watched.includes(image)) watched.splice(watched.indexOf(image), 1); }
+  };
+  const charts = (ends: string[]) => ({
+    text: { type: 'plain_text', text: 'Charts.' },
+    files: ends.map((end) => ({ name: `${end}.png`, type: 'image/png', size: 4096, token: `${'c0ffee'.repeat(8)}${end}`, image: true })),
+  });
+  const images = () => chat.messages().flatMap((message) => message.querySelectorAll('img'));
+  const loading = (all: FakeElement[]) => all.map((image) => image.getAttribute('src')?.slice(-2) ?? null);
+  const handler = (image: FakeElement) => (image as unknown as { onload: (() => void) | null }).onload;
+  // As a browser's observer does, this one reports only the targets it still watches.
+  const inView = (all: FakeElement[]) => seen(all.filter((target) => watched.includes(target)).map((target) => ({ target, isIntersecting: true })));
+
+  const key = chat.server.say(agentMessage(charts(['a1', 'b2', 'c3', 'd4'])));
+  const other = chat.server.say(agentMessage(charts(['e5'])));
+  await chat.open();
+  const first = images();
+  inView(first.slice(0, 3));
+  assert.deepEqual([loading(first), watched.length], [['a1', 'b2', null, null, null], 2]);
+
+  chat.server.edit(key, agentMessage(charts(['a1', 'd4'])));
+  chat.server.remove(other);
+  await chat.poll();
+  assert.deepEqual([loading(first), watched.map((image) => first.indexOf(image))], [['a1', null, null, null, null], [3]],
+    'the redraw stopped the load it dropped and gave its place to none it dropped, and the deleted message\'s preview is not watched');
+
+  const done = handler(first[0]!)!;
+  chat.find('[data-wc="close"]').dispatch('click');
+  done.call(first[0]);
+  inView(first);
+  assert.deepEqual([loading(first), watched.length, images().length], [[null, null, null, null, null], 0, 0], 'no preview starts after Close');
+
+  await chat.open();
+  const reopened = images();
+  assert.deepEqual([watched.map((image) => reopened.indexOf(image)), reopened.some((image) => first.includes(image))], [[0, 1], false],
+    'a reopened panel watches only its own previews');
+  inView(reopened);
+  assert.deepEqual(loading(reopened), ['a1', 'd4']);
+
+  chat.part('new').dispatch('click');
+  chat.find('[role="dialog"]').dispatch('submit');
+  await settle();
+  assert.deepEqual([loading(reopened), watched.length], [[null, null], 0], 'New chat gives up the loads of the chat it replaced');
+
+  chat.server.say(agentMessage(charts(['f6'])));
+  await chat.poll();
+  const last = images();
+  assert.equal(watched.length, 1);
+  chat.admin.agent = { id: 'agent_other', name: 'Other', avatar: '' };
+  chat.admin.render();
+  inView(last);
+  assert.deepEqual([loading(last), watched.length], [[null], 0], 'and so does showing another Agent');
+});
+
+// Defect caught: leaving the Agent's page hid the panel but left its previews loading and queued.
+test('leaving the Agent page stops the panel\'s previews, and coming back loads the ones not yet loaded', async () => {
+  const chat = harness();
+  const watched: FakeElement[] = [];
+  let seen!: (entries: Array<{ target: FakeElement; isIntersecting: boolean }>) => void;
+  chat.sandbox.IntersectionObserver = class {
+    constructor(callback: typeof seen) { seen = callback; }
+    observe(image: FakeElement) { if (!watched.includes(image)) watched.push(image); }
+    unobserve(image: FakeElement) { if (watched.includes(image)) watched.splice(watched.indexOf(image), 1); }
+  };
+  const files = ['a1', 'b2', 'c3'].map((end) => ({ name: `${end}.png`, type: 'image/png', size: 4096, token: `${'c0ffee'.repeat(8)}${end}`, image: true }));
+  chat.server.say(agentMessage({ text: { type: 'plain_text', text: 'Charts.' }, files }));
+  await chat.open();
+  const images = chat.messages().flatMap((message) => message.querySelectorAll('img'));
+  const loading = () => images.map((image) => image.getAttribute('src')?.slice(-2) ?? null);
+  const inView = () => seen(images.filter((target) => watched.includes(target)).map((target) => ({ target, isIntersecting: true })));
+  inView();
+  assert.deepEqual(loading(), ['a1', 'b2', null]);
+  const done = (images[0] as unknown as { onload: (() => void) | null }).onload!;
+  done.call(images[0]);
+  assert.deepEqual(loading(), ['a1', 'b2', 'c3']);
+
+  chat.server.say(agentMessage({ text: { type: 'plain_text', text: 'More.' }, files: [{ ...files[0]!, name: 'd4.png', token: `${'c0ffee'.repeat(8)}d4` }] }));
+  await chat.poll();
+  const more = chat.messages().at(-1)!.querySelectorAll('img')[0]!;
+  chat.admin.agent = null;
+  chat.admin.render();
+  assert.equal(chat.part('panel').hidden, true);
+  assert.equal(watched.includes(more), false, 'a hidden panel watches nothing');
+  assert.equal(images[1]!.getAttribute('src'), null, 'a load under way is stopped');
+
+  chat.admin.agent = PIPELINE;
+  chat.admin.render();
+  await settle();
+  assert.equal(chat.part('panel').hidden, false);
+  assert.ok(watched.includes(more) && watched.includes(images[1]!), 'shown again, the previews not yet loaded are watched again');
+  assert.equal(images[0]!.getAttribute('src')?.slice(-2), 'a1', 'a loaded preview is kept, not read again');
 });

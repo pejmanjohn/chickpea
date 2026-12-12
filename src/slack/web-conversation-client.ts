@@ -74,6 +74,8 @@ function slackMessage(message: WebChatMessage): Args {
     ...(message.threadTs || message.replyCount ? { thread_ts: message.threadTs ?? message.ts } : {}),
     ...(message.replyCount ? { reply_count: message.replyCount, latest_reply: message.latestReply } : {}),
     ...(message.blocks ? { blocks: message.blocks } : {}),
+    // Names, types and sizes, as a DM's history gives a reply's files. No id: a web chat's file is no Slack file.
+    ...(message.files?.length ? { files: message.files.map(({ name, type, size }) => ({ name, mimetype: type, size })) } : {}),
     ...(message.senderName ? { username: message.senderName } : {}),
     ...(message.clientMessageId ? { client_msg_id: message.clientMessageId } : {}),
     ...(message.reactions.length > 0
@@ -90,6 +92,7 @@ function post(binding: WebConversationBinding, args: Args, extra: Args = {}): Pr
     text: str(args.text) ?? str(args.markdown_text) ?? '',
     ...(args.mrkdwn === false ? { mrkdwn: false } : {}),
     ...(Array.isArray(args.blocks) ? { blocks: args.blocks } : {}),
+    ...(Array.isArray(args.web_files) ? { fileIds: args.web_files } : {}),
     senderName: str(args.username),
     senderAvatar: str(args.icon_url) ?? str(args.icon_emoji),
     ...extra,

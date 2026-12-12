@@ -37,7 +37,7 @@ import {
   slackReplyParts,
 } from './reply-continuations.ts';
 import type {
-  CompletedSlackArtifactReceipt,
+  DeliverableArtifactReceipt,
   SlackArtifactReceipt,
 } from './artifact-receipts.ts';
 import {
@@ -1448,7 +1448,7 @@ export class SlackAgentViewPresentation {
   async planContinuations(
     parts: readonly string[],
     table?: RenderedSlackReplyExtras,
-    files: readonly CompletedSlackArtifactReceipt[] = [],
+    files: readonly DeliverableArtifactReceipt[] = [],
     split?: SlackReplySplit,
     replace = false,
   ): Promise<boolean> {
@@ -3333,14 +3333,14 @@ function lastBoundaryAt(text: string, floor: number): number {
 type ContinuationDelivered = (
   messageTs: string,
   text: string,
-  files?: readonly CompletedSlackArtifactReceipt[],
+  files?: readonly DeliverableArtifactReceipt[],
 ) => Promise<void>;
 
 /** The files a follow-up carries: only the last part closes the reply. */
 function closingFiles(
-  plan: { parts: readonly unknown[]; closing: { files?: readonly CompletedSlackArtifactReceipt[] } },
+  plan: { parts: readonly unknown[]; closing: { files?: readonly DeliverableArtifactReceipt[] } },
   index: number,
-): readonly CompletedSlackArtifactReceipt[] | undefined {
+): readonly DeliverableArtifactReceipt[] | undefined {
   return index === plan.parts.length - 1 ? plan.closing.files : undefined;
 }
 
@@ -3348,7 +3348,7 @@ async function notifyContinuation(
   onDelivered: ContinuationDelivered | undefined,
   messageTs: string,
   text: string,
-  files: readonly CompletedSlackArtifactReceipt[] | undefined,
+  files: readonly DeliverableArtifactReceipt[] | undefined,
 ): Promise<void> {
   try {
     await onDelivered?.(messageTs, text, files);

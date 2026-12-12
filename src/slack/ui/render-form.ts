@@ -1,4 +1,5 @@
 import { escapeSlackControlCharacters } from '../message-format.ts';
+import { replyPlace } from '../web-conversation-id.ts';
 import type { SlackUiState } from './interaction-payload.ts';
 import type { FormFieldSpec, RequestFormSpec } from './presentation-tools.ts';
 import {
@@ -169,11 +170,11 @@ function whoAnswers(record: UiSurfaceRecord, form: RequestFormSpec): Block {
   const who = form.answerFrom === 'thread'
     ? 'Anyone in this thread can fill this in'
     : `Only <@${record.requesterUserId}> can fill this in`;
-  return { type: 'context', elements: [mrkdwn(`${who} · or reply in this thread`)] };
+  return { type: 'context', elements: [mrkdwn(`${who} · or reply in this ${replyPlace(record.channelId)}`)] };
 }
 
-function fallback(form: RequestFormSpec): string {
-  return `${escapeMrkdwn(form.title)}: ${form.fields.map((field) => escapeMrkdwn(field.label)).join(', ')}. Use the form below, or reply in this thread.`;
+function fallback(record: UiSurfaceRecord, form: RequestFormSpec): string {
+  return `${escapeMrkdwn(form.title)}: ${form.fields.map((field) => escapeMrkdwn(field.label)).join(', ')}. Use the form below, or reply in this ${replyPlace(record.channelId)}.`;
 }
 
 /** The message card: inline inputs with Submit, or a Fill in button for the modal. */
@@ -206,7 +207,7 @@ export function renderForm(record: UiSurfaceRecord, form: RequestFormSpec): Rend
   }
   if (formLayout(form) === 'inline') {
     return {
-      text: fallback(form),
+      text: fallback(record, form),
       blocks: [
         header(record, form),
         ...inputBlocks(record, form),
@@ -223,7 +224,7 @@ export function renderForm(record: UiSurfaceRecord, form: RequestFormSpec): Rend
     };
   }
   return {
-    text: fallback(form),
+    text: fallback(record, form),
     blocks: [
       header(record, form),
       {

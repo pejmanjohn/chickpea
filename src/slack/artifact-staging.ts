@@ -8,8 +8,10 @@ import {
   createArtifactReceiptAccumulator,
   isCompletedSlackArtifactReceipt,
   isSlackFilePermalink,
+  isWebFileReceipt,
   SlackArtifactReceiptSchema,
   type CompletedSlackArtifactReceipt,
+  type DeliverableArtifactReceipt,
   type SlackArtifactReceipt,
   type SlackArtifactReceipts,
 } from './artifact-receipts.ts';
@@ -18,6 +20,8 @@ import { MAX_GATEWAY_ARTIFACT_BYTES } from './gateway/protocol.ts';
 import { SlackTransportError } from './transport/types.ts';
 import { isMissingFilesScopeError } from './web-client-presenter.ts';
 import { slackThreadImageConversationKey, type ThreadImageRecord } from './thread-images.ts';
+import { isWebConversationId } from './web-conversation-id.ts';
+import { isWebFileTransport, type WebFileTransport } from './web-file-transport.ts';
 
 const FILENAME_LIMIT = 256;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
@@ -69,17 +73,67 @@ export function reuseImageWithReceipt(input: {
  * Stage one model-chosen file for the frozen destination and record the
  * host-owned receipt. The model receives only a bounded outcome; the file id
  * and destination live in the receipt data part that final delivery reads.
+ * A web conversation's file is kept by its own store, through the web file
+ * transport and no other, and its receipt is a web file receipt.
  */
-export async function stageArtifactWithReceipt(input: {
-  transport: SlackFileTransport;
+export async function stageArtifactWithReceipt(input: StageInput): Promise<SlackArtifactStageOutcome> {
+  const { filename, title } = validateArtifactPresentation(input.artifact);
+  const { transport } = input;
+  if (isWebFileTransport(transport) || isWebConversationId(input.destination.channelId)) {
+    return isWebFileTransport(transport) && isWebConversationId(input.destination.channelId)
+      ? stageWebFile(input, transport, filename, title)
+      : stagingUnavailable('transport_unsupported');
+  }
+  return stageSlackFile({ ...input, transport }, filename, title);
+}
+
+interface StageInput {
+  transport: SlackFileTransport | WebFileTransport;
   artifact: SlackArtifactStageInput;
   destination: SlackArtifactReceipt['destination'];
   accumulator: ReturnType<typeof createArtifactReceiptAccumulator>;
   writeReceipts: (receipts: SlackArtifactReceipts) => void;
   now?: () => number;
-  onReceipt?: (receipt: CompletedSlackArtifactReceipt) => void;
-}): Promise<SlackArtifactStageOutcome> {
-  const { filename, title } = validateArtifactPresentation(input.artifact);
+  onReceipt?: (receipt: DeliverableArtifactReceipt) => void;
+}
+
+async function stageWebFile(
+  input: StageInput, transport: WebFileTransport, filename: string, title: string | undefined,
+): Promise<SlackArtifactStageOutcome> {
+  const now = input.now ?? Date.now;
+  const stagedAt = now();
+  const kept = await transport.keep({ filename, bytes: input.artifact.bytes }).catch(() => ({ refused: 'failed' }));
+  if ('refused' in kept) {
+    if (kept.refused === 'file_too_large') {
+      reportStagingFailure('private_stage_failed');
+      return { attached: false, reason: 'too-large', maxBytes: transport.maxBytes };
+    }
+    return stagingUnavailable(kept.refused === 'files_full' ? 'chat_files_full'
+      : kept.refused === 'store_files_full' ? 'workspace_files_full' : 'private_stage_failed');
+  }
+  const receipt = v.safeParse(SlackArtifactReceiptSchema, {
+    schemaVersion: 3,
+    fileId: kept.id,
+    mimeType: kept.type,
+    filename,
+    ...(title ? { title } : {}),
+    kind: input.artifact.kind,
+    byteLength: kept.size,
+    stagedAt,
+    completedAt: now(),
+    destination: { ...input.destination },
+  });
+  if (!receipt.success || !isWebFileReceipt(receipt.output) || kept.size !== input.artifact.bytes.byteLength) {
+    return stagingUnavailable('private_receipt_invalid');
+  }
+  input.writeReceipts({ schemaVersion: 1, receipts: input.accumulator.add(receipt.output) });
+  input.onReceipt?.(receipt.output);
+  return { attached: true, byteLength: receipt.output.byteLength };
+}
+
+async function stageSlackFile(
+  input: StageInput & { transport: SlackFileTransport }, filename: string, title: string | undefined,
+): Promise<SlackArtifactStageOutcome> {
   if (!input.transport.stagePrivate) return stagingUnavailable('transport_unsupported');
   const now = input.now ?? Date.now;
   const stagedAt = now();

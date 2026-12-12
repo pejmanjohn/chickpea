@@ -10,6 +10,10 @@ import { SLACK_FILE_ID, SLACK_TS } from './ids.ts';
  * Legacy receipts remain readable for persisted work. Neither carries bytes
  * or upload URLs. The frozen destination controls where final delivery may
  * share the file in the Agent's message.
+ *
+ * A web conversation's file never reaches Slack. Its receipt is a web file
+ * receipt: the opaque id of a file the conversation's own store keeps, with
+ * its name, type and size, and no Slack file id or permalink.
  */
 
 export const SLACK_ARTIFACT_RECEIPTS_DATA_NAME = 'slackArtifactReceipts';
@@ -45,13 +49,20 @@ export function isSlackFilePermalink(value: unknown, fileId: string): value is s
  */
 export const SLACK_ARTIFACT_RECEIPT_KINDS = ['file', 'chart', 'image'] as const;
 
-const receiptFields = {
-  fileId: v.pipe(v.string(), v.regex(SLACK_FILE_ID)),
+/** A file a web conversation keeps: its conversation's channel id, then the store's own random name. */
+const WEB_FILE_ID = /^(Dweb_[a-z2-7]{16})\.file\.[a-z2-7]{26}$/;
+
+const sharedFields = {
   filename: v.pipe(v.string(), v.minLength(1), v.maxLength(MAX_FILENAME_CHARS)),
   title: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(MAX_TITLE_CHARS))),
   kind: v.picklist(SLACK_ARTIFACT_RECEIPT_KINDS),
   byteLength: v.pipe(v.number(), v.integer(), v.minValue(1)),
   stagedAt: v.pipe(v.number(), v.integer(), v.minValue(0)),
+};
+
+const receiptFields = {
+  ...sharedFields,
+  fileId: v.pipe(v.string(), v.regex(SLACK_FILE_ID)),
   destination: v.strictObject({
     workspaceId: v.pipe(v.string(), v.regex(SLACK_ID)),
     agentId: v.pipe(v.string(), v.regex(AGENT_ID)),
@@ -68,13 +79,41 @@ export const SlackArtifactReceiptSchema = v.pipe(v.variant('schemaVersion', [
     permalink: v.pipe(v.string(), v.minLength(1), v.maxLength(MAX_PERMALINK_CHARS)),
     completedAt: v.pipe(v.number(), v.integer(), v.minValue(0)),
   }),
-]), v.check((receipt) => receipt.schemaVersion === 1 || isSlackFilePermalink(receipt.permalink, receipt.fileId)));
+  // The web file receipt. Its destination is the conversation that keeps the file.
+  v.strictObject({
+    schemaVersion: v.literal(3),
+    ...sharedFields,
+    fileId: v.pipe(v.string(), v.regex(WEB_FILE_ID)),
+    mimeType: v.pipe(v.string(), v.minLength(1), v.maxLength(128)),
+    completedAt: v.pipe(v.number(), v.integer(), v.minValue(0)),
+    destination: v.strictObject({
+      workspaceId: v.pipe(v.string(), v.regex(SLACK_ID)),
+      agentId: v.pipe(v.string(), v.regex(AGENT_ID)),
+      channelId: v.pipe(v.string(), v.regex(/^Dweb_[a-z2-7]{16}$/)),
+      threadTs: v.optional(v.pipe(v.string(), v.regex(SLACK_TS))),
+    }),
+  }),
+]), v.check((receipt) => receipt.schemaVersion === 1 || (receipt.schemaVersion === 3
+  ? WEB_FILE_ID.exec(receipt.fileId)?.[1] === receipt.destination.channelId
+  : isSlackFilePermalink(receipt.permalink, receipt.fileId))));
 
+/** One staged file of a reply: a Slack artifact receipt, or in a web conversation a web file receipt. */
 export type SlackArtifactReceipt = v.InferOutput<typeof SlackArtifactReceiptSchema>;
 export type CompletedSlackArtifactReceipt = Extract<SlackArtifactReceipt, { schemaVersion: 2 }>;
+export type WebFileReceipt = Extract<SlackArtifactReceipt, { schemaVersion: 3 }>;
+/** A file the final reply shares: a completed Slack upload, or a file its web conversation keeps. */
+export type DeliverableArtifactReceipt = CompletedSlackArtifactReceipt | WebFileReceipt;
 
 export function isCompletedSlackArtifactReceipt(receipt: SlackArtifactReceipt): receipt is CompletedSlackArtifactReceipt {
   return receipt.schemaVersion === 2;
+}
+
+export function isWebFileReceipt(receipt: SlackArtifactReceipt): receipt is WebFileReceipt {
+  return receipt.schemaVersion === 3;
+}
+
+export function isDeliverableArtifactReceipt(receipt: SlackArtifactReceipt): receipt is DeliverableArtifactReceipt {
+  return receipt.schemaVersion !== 1;
 }
 
 /** The one data part value: the full list staged so far, rewritten on every stage. */

@@ -11,8 +11,9 @@ import type { Context } from 'hono';
 
 import { withoutWebConversationIds } from '../slack/web-conversation-id.ts';
 import {
-  type DisplayNameLookup, type StoredSlackMessage, displayMessage, displayModal, mentionedIds,
+  type DisplayNameLookup, type StoredSlackMessage, INLINE_IMAGE_TYPES, displayMessage, displayModal, mentionedIds,
 } from '../web-chat/display-model.ts';
+import { webChatFileBytes } from '../web-chat/file-chunks.ts';
 import { webChatDigest, webChatHandle } from '../web-chat/handles.ts';
 import { startNewWebChat, stopWebChatTurn } from '../web-chat/retirement.ts';
 import { sendWebChatMessage } from '../web-chat/send.ts';
@@ -88,6 +89,7 @@ function storedOf(chat: Chat, message: WebChatMessage): StoredSlackMessage {
     username: own ? chat.name : message.senderName ?? chat.agent.name,
     ...(avatar ? { icon_url: avatar } : {}),
     reactions: message.reactions.map(({ name }) => name),
+    ...(message.files ? { files: message.files } : {}),
   };
 }
 
@@ -125,7 +127,7 @@ async function pickerLabels(blocks: unknown, directory: PickerDirectory): Promis
 async function shown(
   host: WebChatRouteHost, chat: Chat, message: WebChatMessage, names: DisplayNameLookup, directory: PickerDirectory,
 ): Promise<object> {
-  const display = displayMessage(storedOf(chat, message), {
+  const { files, ...display } = displayMessage(storedOf(chat, message), {
     names,
     selfOrigin: host.origin,
     ...(chat.agentAvatarUrl && chat.agentAvatarServed
@@ -137,6 +139,12 @@ async function shown(
   const own = message.author === chat.conversation.slackUserId;
   return {
     ...display,
+    // A file's token opens only in this generation, which is this viewer's own.
+    ...(files ? {
+      files: await Promise.all(files.map(async (file) => ({
+        ...file, name: withoutWebConversationIds(file.name, CONVERSATION_ID_SHOWN), token: await chat.sealer.seal('file', file.token),
+      }))),
+    } : {}),
     key: await chat.sealer.seal('message', message.ts),
     revision: message.revision,
     ...(own && message.clientMessageId ? { clientMessageId: message.clientMessageId } : {}),
@@ -216,6 +224,40 @@ async function readChat(c: Context, host: WebChatRouteHost, viewer: Viewer): Pro
       ...(read.resync ? { resync: true } : {}),
     },
   };
+}
+
+const FILE_NOT_FOUND: Refusal = { status: 404, error: 'file_not_found' };
+
+/**
+ * One file of the viewer's live conversation, by the token a read gave. A
+ * token made in another conversation or an earlier generation does not open,
+ * and a file no message the viewer sees shares is not found. The bytes are
+ * always a download and never a document: only an image the panel may show
+ * is served under its own type, and nothing is sniffed, scripted or cached.
+ */
+async function download(c: Context, host: WebChatRouteHost, viewer: Viewer): Promise<Response | Refusal> {
+  const chat = await chatOf(host, viewer);
+  if (refused(chat)) return chat;
+  const fileId = await chat.sealer.open('file', c.req.param('token'));
+  if (typeof fileId !== 'string') return FILE_NOT_FOUND;
+  const { workspaceId, channelId } = chat.conversation;
+  const read = await panel(host, { op: 'file', workspaceId, channelId, viewerSlackUserId: chat.person.slackUserId, fileId });
+  if (!read.ok) return read.error === 'conversation_replaced' ? FILE_NOT_FOUND : TRY_AGAIN;
+  if (read.op !== 'file' || !read.file) return FILE_NOT_FOUND;
+  const { file } = read;
+  const bytes = webChatFileBytes(file.chunks, file.size);
+  if (!bytes) return FILE_NOT_FOUND;
+  const name = withoutWebConversationIds(file.name, CONVERSATION_ID_SHOWN);
+  const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, '_');
+  const encoded = encodeURIComponent(name).replace(/['()*]/g, (mark) => `%${mark.charCodeAt(0).toString(16).toUpperCase()}`);
+  return c.body(bytes, 200, {
+    'Content-Type': INLINE_IMAGE_TYPES.includes(file.type) ? file.type : 'application/octet-stream',
+    'Content-Length': String(bytes.byteLength),
+    'Content-Disposition': `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`,
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': 'sandbox',
+    'Cache-Control': 'private, no-store',
+  });
 }
 
 async function send(c: Context, host: WebChatRouteHost, viewer: Viewer, body: Record<string, unknown>): Promise<object | Refusal> {
@@ -368,12 +410,16 @@ export async function handleWebChatRoute(c: Context, host: WebChatRouteHost, rou
     await host.audit?.(viewer === CHAT_UNAVAILABLE ? 'denied' : 'success');
     return c.json({ available: !refused(viewer) });
   }
-  const viewer = await viewerOf(host, agentId, route === 'read');
+  const viewer = await viewerOf(host, agentId, route === 'read' || route === 'file');
   if (viewer === CHAT_UNAVAILABLE) await host.audit?.('denied');
   else if (refused(viewer) || route !== 'read') await host.audit?.('success');
   let answer: object | Refusal = viewer;
   if (!refused(viewer)) {
-    if (route === 'read') {
+    if (route === 'file') {
+      const served = await download(c, host, viewer);
+      if (served instanceof Response) return served;
+      answer = served;
+    } else if (route === 'read') {
       const read = await readChat(c, host, viewer);
       if (refused(read) || !read.incremental) await host.audit?.('success');
       answer = refused(read) ? read : read.body;

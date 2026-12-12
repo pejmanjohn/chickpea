@@ -201,6 +201,11 @@ export class FakeElement {
     return child;
   }
 
+  replaceChild(next: FakeElement, old: FakeElement): FakeElement {
+    this.insertBefore(next, old);
+    return this.removeChild(old);
+  }
+
   get nextSibling(): FakeElement | null {
     const siblings = this.parent?.children ?? [];
     return siblings[siblings.indexOf(this) + 1] ?? null;

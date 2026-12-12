@@ -1,4 +1,5 @@
 import { escapeSlackControlCharacters } from '../message-format.ts';
+import { replyPlace } from '../web-conversation-id.ts';
 import type { SlackUiAction } from './interaction-payload.ts';
 import type { AskUserSpec, OfferActionsSpec } from './presentation-tools.ts';
 import { cardOfSlot, cardRequestButtonAt } from './card-set.ts';
@@ -106,7 +107,7 @@ function whoAnswers(record: UiSurfaceRecord, question: AskUserSpec): Block {
   const who = question.answerFrom === 'thread'
     ? 'Anyone in this thread can answer'
     : `Only <@${record.requesterUserId}> can answer`;
-  return { type: 'context', elements: [mrkdwn(`${who} · or reply in this thread`)] };
+  return { type: 'context', elements: [mrkdwn(`${who} · or reply in this ${replyPlace(record.channelId)}`)] };
 }
 
 /** Opens a one-field modal for an answer the options don't cover. */
@@ -142,7 +143,7 @@ function optionObject(record: UiSurfaceRecord, index: number, option: { label: s
   };
 }
 
-function questionFallback(question: AskUserSpec): string {
+function questionFallback(record: UiSurfaceRecord, question: AskUserSpec): string {
   const options = question.options ?? [];
   if (options.length) {
     const listed = options.map((option, index) => `${index + 1}. ${escapeMrkdwn(option.label)}`).join(' ');
@@ -150,7 +151,7 @@ function questionFallback(question: AskUserSpec): string {
     return `${escapeMrkdwn(question.question)} ${listed}. ${how}, or use the buttons.`;
   }
   const what = question.pick === 'person' ? 'a person' : question.pick === 'channel' ? 'a channel' : 'a date';
-  return `${escapeMrkdwn(question.question)} Pick ${what} below, or reply in this thread.`;
+  return `${escapeMrkdwn(question.question)} Pick ${what} below, or reply in this ${replyPlace(record.channelId)}.`;
 }
 
 function renderOpenQuestion(record: UiSurfaceRecord, question: AskUserSpec, withHeader: boolean): RenderedInteractive {
@@ -261,7 +262,7 @@ function renderOpenQuestion(record: UiSurfaceRecord, question: AskUserSpec, with
     blocks.push({ type: 'actions', block_id: uiBlockId('ui', record.id, OTHER_BLOCK), elements: [otherButton(record)] });
   }
   blocks.push(whoAnswers(record, question));
-  return { text: questionFallback(question), blocks };
+  return { text: questionFallback(record, question), blocks };
 }
 
 /** Display text for a resolved answer, from the stored spec and values only. */

@@ -518,8 +518,19 @@ async function seedStateStore(db: StateDb, stores: TagStateStores, conversation:
     'INSERT INTO web_chat_triggers (workspace_id, channel_id, trigger_id, expires_at) VALUES (?, ?, ?, ?)',
     workspaceId, channelId, `${channelId}.trigger.${n}`, NOW,
   );
+  db.run(
+    `INSERT INTO web_chat_files (workspace_id, channel_id, file_id, name, type, size, message_ts, created_at)
+     VALUES (?, ?, ?, 'plan.csv', 'text/plain', 4, ?, ?)`,
+    workspaceId, channelId, `${channelId}.file.${n}`, threadTs, NOW,
+  );
+  db.run(
+    'INSERT INTO web_chat_file_chunks (workspace_id, channel_id, file_id, seq, bytes) VALUES (?, ?, ?, 0, ?)',
+    workspaceId, channelId, `${channelId}.file.${n}`, 'cGxhbg==',
+  );
   return [
-    ...['web_chat_conversations', 'web_chat_messages', 'web_chat_tombstones', 'web_chat_triggers'].map((table) => (
+    ...[
+      'web_chat_conversations', 'web_chat_messages', 'web_chat_tombstones', 'web_chat_triggers', 'web_chat_files', 'web_chat_file_chunks',
+    ].map((table) => (
       { table, where: 'workspace_id = ? AND channel_id = ?', params: [workspaceId, channelId] }
     )),
     ...snapshotKeys.map((key) => ({ table: 'agent_snapshots', where: 'thread_key = ?', params: [key] })),

@@ -1,5 +1,5 @@
 /** The rows of a web conversation and of its messages, as the store reads them. */
-import type { WebChatConversation, WebChatMessage, WebChatModal, WebChatReaction } from './types.ts';
+import type { WebChatConversation, WebChatFileRef, WebChatMessage, WebChatModal, WebChatReaction } from './types.ts';
 
 type Row = Record<string, unknown>;
 
@@ -50,6 +50,7 @@ export function messageOf(row: Row): WebChatMessage {
     ...optional('senderName', text(row.sender_name)),
     ...optional('senderAvatar', text(row.sender_avatar)),
     ...optional('blocks', parsed<unknown[]>(row.blocks_json)),
+    ...optional('files', parsed<WebChatFileRef[]>(row.files_json)),
     ...optional('stream', chunks && { state: row.stream_state === 'stopped' ? 'stopped' as const : 'streaming' as const, chunks }),
     ...optional('clientMessageId', text(row.client_message_id)),
     ...optional('deletedAt', row.deleted_at === null || row.deleted_at === undefined ? undefined : Number(row.deleted_at)),

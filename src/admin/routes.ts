@@ -10836,6 +10836,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   };
   app.get('/admin/api/agents/:id/chat/availability', webChatRoute('availability'));
   app.get('/admin/api/agents/:id/chat', webChatRoute('read'));
+  app.get('/admin/api/agents/:id/chat/files/:token', webChatRoute('file'));
   for (const route of ['messages', 'press', 'stop', 'new'] as const) {
     app.post(`/admin/api/agents/:id/chat/${route}`, webChatRoute(route));
   }
