@@ -3555,7 +3555,7 @@ function validateReplyClosing(closing: SlackReplyClosing): void {
     if (!Array.isArray(closing.files) || closing.files.length < 1 ||
         closing.files.length > MAX_SLACK_CLOSING_FILES ||
         !closing.files.every((file) =>
-          v.is(SlackArtifactReceiptSchema, file) && file.schemaVersion === 2)) {
+          v.is(SlackArtifactReceiptSchema, file) && file.schemaVersion !== 1)) {
       throw stateError('invalid_input', 'Continuation files must be completed receipts.');
     }
   }

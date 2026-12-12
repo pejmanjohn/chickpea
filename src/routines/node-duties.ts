@@ -4,6 +4,7 @@ import {
   getManagementStore,
   getRoutineStore,
   getSettingsStore,
+  getWebChatStore,
   getWorkStore,
   type PlatformEnv,
 } from '../config/state-backend.ts';
@@ -38,6 +39,7 @@ interface NodeScheduledDutyDependencies {
   work?: ReturnType<typeof getWorkStore>;
   board?: ReturnType<typeof getBoardStore>;
   config?: ReturnType<typeof getConfigStore>;
+  webChat?: ReturnType<typeof getWebChatStore>;
 }
 
 const nodeKeepAliveSchedule: { lastStartedAt?: number } = {};
@@ -77,6 +79,7 @@ export async function runNodeScheduledDuties(
     async () => { await board.purgeExpiredBodies(input.scheduledTime, resolveRunBodyRetentionDays()); },
     () => (dependencies.purgeImages ?? purgeExpiredImageOutputs)(settings, input.scheduledTime),
     () => (dependencies.maintainWebsiteLogins ?? maintainWebsiteLogins)(env, settings),
+    async () => { await (dependencies.webChat ?? getWebChatStore(env)).sweepFiles?.(input.scheduledTime); },
     async () => {
       // Elapsed time, not the wall-clock minute: a slow tick delays Node's
       // next scheduled run to an arbitrary minute, which would skip a sweep.

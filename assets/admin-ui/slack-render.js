@@ -690,6 +690,32 @@
     return html ? '<div class="sk-reactions">' + html + "</div>" : "";
   }
 
+  function fileSize(bytes) {
+    if (bytes < 1024) return bytes + " B";
+    var kb = Math.round(bytes / 1024);
+    return kb < 1024 ? Math.max(1, kb) + " KB" : (Math.round(bytes / 104857.6) / 10) + " MB";
+  }
+
+  // The files a message shares, as Slack draws them under it: an image as a preview, and each
+  // file as a chip with its name, its size and a download. `opts.files` is the page's own
+  // download path; a token is the only part of the address the display model supplies.
+  // A preview is drawn with no address of its own: it loads from its link's (previews).
+  function files(values, opts) {
+    var base = str(opts.files);
+    var html = arr(values).map(function (file) {
+      var token = file && typeof file === "object" ? str(file.token) : "";
+      if (!base || !/^[0-9a-f]{16,4096}$/.test(token)) return "";
+      var url = esc(base + token);
+      var name = esc(str(file.name) || "File");
+      var size = typeof file.size === "number" && file.size >= 0 && isFinite(file.size) ? fileSize(file.size) : "";
+      return '<div class="sk-file">' +
+        (file.image === true ? '<a class="sk-file-preview" href="' + url + '" download="' + name + '"><img data-sk-preview alt="' + name + '"></a>' : "") +
+        '<a class="sk-file-chip" href="' + url + '" download="' + name + '"><span class="sk-file-name">' + name + "</span>" +
+        (size ? '<span class="sk-file-size">' + size + "</span>" : "") + '<span class="sk-file-get">Download</span></a></div>';
+    }).join("");
+    return html ? '<div class="sk-files">' + html + "</div>" : "";
+  }
+
   function content(message, ctx) {
     return tasks(message.tasks, ctx) +
       (str(message.markdown) ? '<div class="sk-markdown">' + markdown(message.markdown, ctx.names, ctx.opts) + "</div>" : "") +
@@ -715,7 +741,7 @@
       (avatar ? '<img src="' + esc(avatar) + '" alt="">' : '<span class="sk-avatar-blank" aria-hidden="true">' + esc(name.charAt(0)) + "</span>") +
       '</div><div class="sk-main"><div class="sk-head"><span class="sk-name">' + esc(name) + '</span><span class="sk-app">APP</span>' + time + "</div>" +
       '<div class="sk-body' + (message.streaming === true ? " sk-streaming" : "") + '">' + content(message, ctx) + "</div>" +
-      reactions(message.reactions) + "</div>";
+      files(message.files, ctx.opts) + reactions(message.reactions) + "</div>";
   }
 
   function className(message) { return "sk-msg " + (message.from === "person" ? "sk-msg-person" : "sk-msg-agent"); }
@@ -776,7 +802,8 @@
   var FOCUSABLE = "a,button,input,select,textarea,summary";
 
   function capture(node) {
-    var kept = { controls: {}, open: [], focus: null };
+    var kept = { controls: {}, open: [], focus: null, previews: {} };
+    each(node.querySelectorAll("[data-sk-preview]"), function (image) { kept.previews[image.parentNode.getAttribute("href")] = image; });
     each(node.querySelectorAll("[data-sk-control]"), function (control) {
       var state = edited(control);
       if (state) kept.controls[control.getAttribute("data-sk-control")] = state;
@@ -791,7 +818,83 @@
     return kept;
   }
 
+  // An image preview reads its whole file, so it loads only once it is near the view, and at
+  // most PREVIEWS_AT_ONCE load together. A redraw keeps the node of a preview it still shows,
+  // so a file is read once for the page however often its message is redrawn.
+  var PREVIEWS_AT_ONCE = 2;
+  var previewsLoading = 0;
+  var previewsWaiting = [];
+  var previewsWatched = null;
+
+  function loadPreviews() {
+    while (previewsLoading < PREVIEWS_AT_ONCE && previewsWaiting.length) {
+      var image = previewsWaiting.shift();
+      if (image.isConnected === false) continue;
+      previewsLoading += 1;
+      image.onload = image.onerror = function () {
+        this.onload = this.onerror = null;
+        previewsLoading -= 1;
+        loadPreviews();
+      };
+      image.setAttribute("src", image.parentNode.getAttribute("href"));
+    }
+  }
+
+  function watchPreview(image) {
+    if (typeof root.IntersectionObserver !== "function") {
+      previewsWaiting.push(image);
+      return loadPreviews();
+    }
+    previewsWatched = previewsWatched || new root.IntersectionObserver(function (entries) {
+      each(entries, function (entry) {
+        if (!entry.isIntersecting) return;
+        previewsWatched.unobserve(entry.target);
+        previewsWaiting.push(entry.target);
+      });
+      loadPreviews();
+    }, { rootMargin: "200px" });
+    previewsWatched.observe(image);
+  }
+
+  // Gives up a preview that has not loaded: unwatched, out of the queue, and a load under way stopped.
+  function forgetPreview(image) {
+    if (previewsWatched) previewsWatched.unobserve(image);
+    var at = previewsWaiting.indexOf(image);
+    if (at >= 0) previewsWaiting.splice(at, 1);
+    if (!image.onload) return;
+    image.onload = image.onerror = null;
+    image.removeAttribute("src");
+    previewsLoading -= 1;
+  }
+
+  // The page calls this before it discards or hides `node`, so no preview under it starts or stays watched.
+  function forget(node) {
+    each(node.querySelectorAll("[data-sk-preview]"), forgetPreview);
+    loadPreviews();
+  }
+
+  // The page calls this when it shows `node` again after hiding it: each preview not yet loaded is watched again.
+  function watch(node) {
+    each(node.querySelectorAll("[data-sk-preview]"), function (image) {
+      if (!image.getAttribute("src")) watchPreview(image);
+    });
+    loadPreviews();
+  }
+
+  function previews(node, kept) {
+    each(node.querySelectorAll("[data-sk-preview]"), function (image) {
+      var link = image.parentNode;
+      var href = link.getAttribute("href");
+      if (!own(kept, href)) return watchPreview(image);
+      link.replaceChild(kept[href], image);
+      delete kept[href];
+    });
+    for (var href in kept) if (own(kept, href)) forgetPreview(kept[href]);
+    loadPreviews();
+  }
+
   function release(node, kept) {
+    previews(node, kept.previews);
     each(node.querySelectorAll("[data-sk-control]"), function (control) {
       var name = control.getAttribute("data-sk-control");
       if (own(kept.controls, name)) restore(control, kept.controls[name]);
@@ -830,6 +933,8 @@
     TYPES: TYPES,
     message: message,
     repaint: repaint,
+    forget: forget,
+    watch: watch,
     status: status,
     mrkdwn: mrkdwn,
     markdown: markdown,

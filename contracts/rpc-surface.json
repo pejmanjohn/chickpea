@@ -8658,6 +8658,64 @@
         "owner": "string"
       }
     },
+    "DeliverableArtifactReceipt": {
+      "union": [
+        {
+          "object": {
+            "byteLength": "number",
+            "completedAt": "number",
+            "destination": {
+              "object": {
+                "agentId": "string",
+                "channelId": "string",
+                "threadTs?": "string",
+                "workspaceId": "string"
+              }
+            },
+            "fileId": "string",
+            "filename": "string",
+            "kind": {
+              "union": [
+                "\"chart\"",
+                "\"file\"",
+                "\"image\""
+              ]
+            },
+            "mimeType": "string",
+            "schemaVersion": "3",
+            "stagedAt": "number",
+            "title?": "string"
+          }
+        },
+        {
+          "object": {
+            "byteLength": "number",
+            "completedAt": "number",
+            "destination": {
+              "object": {
+                "agentId": "string",
+                "channelId": "string",
+                "threadTs?": "string",
+                "workspaceId": "string"
+              }
+            },
+            "fileId": "string",
+            "filename": "string",
+            "kind": {
+              "union": [
+                "\"chart\"",
+                "\"file\"",
+                "\"image\""
+              ]
+            },
+            "permalink": "string",
+            "schemaVersion": "2",
+            "stagedAt": "number",
+            "title?": "string"
+          }
+        }
+      ]
+    },
     "DisplaySurfaceSpec": {
       "union": [
         {
@@ -9053,6 +9111,33 @@
                 "artifacts?": {
                   "array": {
                     "union": [
+                      {
+                        "object": {
+                          "byteLength": "number",
+                          "completedAt": "number",
+                          "destination": {
+                            "object": {
+                              "agentId": "string",
+                              "channelId": "string",
+                              "threadTs?": "string",
+                              "workspaceId": "string"
+                            }
+                          },
+                          "fileId": "string",
+                          "filename": "string",
+                          "kind": {
+                            "union": [
+                              "\"chart\"",
+                              "\"file\"",
+                              "\"image\""
+                            ]
+                          },
+                          "mimeType": "string",
+                          "schemaVersion": "3",
+                          "stagedAt": "number",
+                          "title?": "string"
+                        }
+                      },
                       {
                         "object": {
                           "byteLength": "number",
@@ -15099,6 +15184,33 @@
                                   "\"image\""
                                 ]
                               },
+                              "mimeType": "string",
+                              "schemaVersion": "3",
+                              "stagedAt": "number",
+                              "title?": "string"
+                            }
+                          },
+                          {
+                            "object": {
+                              "byteLength": "number",
+                              "completedAt": "number",
+                              "destination": {
+                                "object": {
+                                  "agentId": "string",
+                                  "channelId": "string",
+                                  "threadTs?": "string",
+                                  "workspaceId": "string"
+                                }
+                              },
+                              "fileId": "string",
+                              "filename": "string",
+                              "kind": {
+                                "union": [
+                                  "\"chart\"",
+                                  "\"file\"",
+                                  "\"image\""
+                                ]
+                              },
                               "permalink": "string",
                               "schemaVersion": "2",
                               "stagedAt": "number",
@@ -16974,6 +17086,33 @@
         "artifacts?": {
           "array": {
             "union": [
+              {
+                "object": {
+                  "byteLength": "number",
+                  "completedAt": "number",
+                  "destination": {
+                    "object": {
+                      "agentId": "string",
+                      "channelId": "string",
+                      "threadTs?": "string",
+                      "workspaceId": "string"
+                    }
+                  },
+                  "fileId": "string",
+                  "filename": "string",
+                  "kind": {
+                    "union": [
+                      "\"chart\"",
+                      "\"file\"",
+                      "\"image\""
+                    ]
+                  },
+                  "mimeType": "string",
+                  "schemaVersion": "3",
+                  "stagedAt": "number",
+                  "title?": "string"
+                }
+              },
               {
                 "object": {
                   "byteLength": "number",
@@ -22910,33 +23049,7 @@
       "object": {
         "components?": "#RenderedSlackComponents",
         "files?": {
-          "array": {
-            "object": {
-              "byteLength": "number",
-              "completedAt": "number",
-              "destination": {
-                "object": {
-                  "agentId": "string",
-                  "channelId": "string",
-                  "threadTs?": "string",
-                  "workspaceId": "string"
-                }
-              },
-              "fileId": "string",
-              "filename": "string",
-              "kind": {
-                "union": [
-                  "\"chart\"",
-                  "\"file\"",
-                  "\"image\""
-                ]
-              },
-              "permalink": "string",
-              "schemaVersion": "2",
-              "stagedAt": "number",
-              "title?": "string"
-            }
-          }
+          "array": "#DeliverableArtifactReceipt"
         },
         "footer": "#SlackReplyFooter",
         "table?": {
@@ -27100,6 +27213,14 @@
         "workspaceId": "string"
       }
     },
+    "WebChatFileRef": {
+      "object": {
+        "id": "string",
+        "name": "string",
+        "size": "number",
+        "type": "string"
+      }
+    },
     "WebChatMessage": {
       "object": {
         "author": "string",
@@ -27110,6 +27231,9 @@
         "createdAt": "number",
         "deletedAt?": "number",
         "ephemeralRecipient?": "string",
+        "files?": {
+          "array": "#WebChatFileRef"
+        },
         "latestReply?": "string",
         "mrkdwn?": "false",
         "reactions": {
@@ -27179,6 +27303,15 @@
         {
           "object": {
             "channelId": "string",
+            "fileId": "string",
+            "op": "\"file\"",
+            "viewerSlackUserId": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
             "op": "\"message\"",
             "touch?": "true",
             "ts": "string",
@@ -27224,6 +27357,14 @@
               ]
             },
             "target?": "string"
+          }
+        },
+        {
+          "object": {
+            "conversation": "#WebChatConversation",
+            "file?": "#WebChatStoredFile",
+            "ok": "true",
+            "op": "\"file\""
           }
         },
         {
@@ -27290,6 +27431,9 @@
             "channelId": "string",
             "clientMessageId?": "string",
             "ephemeralRecipient?": "string",
+            "fileIds?": {
+              "array": "string"
+            },
             "mrkdwn?": "false",
             "op": "\"post\"",
             "senderAvatar?": "string",
@@ -27352,6 +27496,17 @@
             "channelId": "string",
             "op": "\"delete\"",
             "ts": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "chunks": {
+              "array": "string"
+            },
+            "name": "string",
+            "op": "\"stage_file\"",
             "workspaceId": "string"
           }
         },
@@ -27456,6 +27611,7 @@
         {
           "object": {
             "conversation": "#WebChatConversation",
+            "file?": "#WebChatFileRef",
             "message?": "#WebChatMessage",
             "messages?": {
               "array": "#WebChatMessage"
@@ -27478,6 +27634,17 @@
       "object": {
         "clientMessageId": "string",
         "text": "string"
+      }
+    },
+    "WebChatStoredFile": {
+      "object": {
+        "chunks": {
+          "array": "string"
+        },
+        "id": "string",
+        "name": "string",
+        "size": "number",
+        "type": "string"
       }
     },
     "WebRetirementRequest": {

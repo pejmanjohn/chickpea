@@ -217,6 +217,8 @@
     view.panel.hidden = !shown;
     if (!shown) {
       // A dialog belongs to the panel, so it leaves with it. An open modal returns with the next read.
+      // No preview loads while the panel is hidden; the ones not yet loaded wait to be shown again.
+      draw.forget(view.list);
       closeDialogs();
       if (chat) root.clearTimeout(chat.timer);
       return;
@@ -233,6 +235,7 @@
     view.expand.setAttribute("aria-pressed", String(expanded));
     paint();
     if (!appeared) return;
+    draw.watch(view.list);
     fitInput();
     read();
   }
@@ -258,6 +261,7 @@
     if (!chat) return;
     var within = view.root.contains(doc.activeElement);
     root.clearTimeout(chat.timer);
+    clearRows();
     chat = null;
     closeDialogs();
     layout();
@@ -265,9 +269,11 @@
     if (within && toggle) toggle.focus();
   }
 
+  // The rows leave the page with their previews, so none loads for a chat that is closed or replaced.
   function clearRows() {
     chat.rows = [];
     chat.waiting = {};
+    draw.forget(view.list);
     view.list.innerHTML = "";
     view.pending.innerHTML = "";
   }
@@ -360,7 +366,7 @@
     entry.revision = message.revision;
     entry.at = message.at;
     // A message that cannot be drawn leaves its place empty and the rest of the page as it is.
-    try { draw.repaint(entry.node, message, {}); } catch (error) { entry.node.innerHTML = ""; }
+    try { draw.repaint(entry.node, message, { files: path(chat.agentId, "/files/") }); } catch (error) { entry.node.innerHTML = ""; }
     return entry;
   }
 
@@ -411,6 +417,7 @@
     if (body.resync === true && !first) {
       chat.rows = [];
       chat.waiting = {};
+      draw.forget(view.list);
       view.list.innerHTML = "";
       first = true;
     }
@@ -427,6 +434,7 @@
         chat.waiting[key] = false;
         return;
       }
+      draw.forget(entry.node);
       view.list.removeChild(entry.node);
       chat.rows.splice(chat.rows.indexOf(entry), 1);
     });

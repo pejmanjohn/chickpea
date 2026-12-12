@@ -287,7 +287,7 @@ test('a schedule made from web chat posts in a new thread of the person\'s real 
   });
 });
 
-test('a tool\'s Slack write or file upload in a web turn is refused, with no request sent', async () => {
+test('a tool\'s Slack write or file upload in a web turn is refused, with no request sent, and a file it attaches stays out of Slack', async () => {
   await withLane(async (lane) => {
     const conversation = await opened(lane);
     const refused: Record<string, string> = {};
@@ -310,14 +310,14 @@ test('a tool\'s Slack write or file upload in a web turn is refused, with no req
         files: [{ id: 'F0REPORT01' }], channel_id: channelId, thread_ts: threadTs,
       }));
       staged = await turn.stageFile('report.txt', new TextEncoder().encode('report'));
-      return 'I cannot attach a file here.';
+      return 'I could not post to #general.';
     });
     const read = await said(lane, conversation, 'Send the report to #general and attach it here.');
 
-    assert.deepEqual(texts(read).at(-1), 'I cannot attach a file here.', 'the turn still answers');
+    assert.deepEqual(texts(read).at(-1), 'I could not post to #general.', 'the turn still answers');
     assert.deepEqual(Object.keys(refused).length, 8);
     for (const [name, answer] of Object.entries(refused)) assert.equal(answer, 'channel_not_found', name);
-    assert.equal(staged?.attached, false, JSON.stringify(staged));
+    assert.equal(staged?.attached, true, 'the file is kept by the conversation\'s own store');
     assert.deepEqual(slackWrites(lane), [], 'no write and no file call left for Slack');
   });
 });

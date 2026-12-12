@@ -303,7 +303,7 @@ export function useFileDeliveryCompletion(plan: RuntimePlanV2, discard: (fileIds
 }
 
 /** Failed delivery replaces unverified success prose rather than adding a contradictory footnote. */
-export function resolveFileDeliveryText(text: string, data: unknown): string {
+export function resolveFileDeliveryText(text: string, data: unknown, webChat = false): string {
   if (data === undefined) return text;
   const latest = Array.isArray(data) ? data.at(-1) : undefined;
   const result = v.safeParse(FileDeliveryResultSchema, latest);
@@ -312,7 +312,7 @@ export function resolveFileDeliveryText(text: string, data: unknown): string {
   const failures = files.filter((file) => !file.attached);
   if (!unresolved && failures.length === 0) return text;
   const lines = files.some((file) => file.attached) ? ['I attached the files I could deliver.'] : [];
-  if (unresolved) lines.push("I couldn't finish checking the requested files for delivery. The sandbox paths are not accessible from Slack.");
+  if (unresolved) lines.push(`I couldn't finish checking the requested files for delivery. The sandbox paths are not accessible from ${webChat ? 'this chat' : 'Slack'}.`);
   let inlineBudget = 6_000;
   for (const file of failures) {
     const name = file.filename.replace(/[\r\n`<>]/g, '-').slice(0, 256);

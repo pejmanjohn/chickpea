@@ -73,7 +73,7 @@ working records are not erased per conversation, so the erase went.
 | The thread lives in Slack. Chickpea's thread record keeps at most 200 messages and goes after 30 idle days (`src/config/store.ts:198`). | Chickpea keeps the conversation the panel shows until New chat, member removal, or Agent deletion. The Agent's working records are kept as a DM's are. | The maintainer's call. A demo is prepared ahead and must survive a reload. No Slack copy exists to fall back on. |
 | A schedule that delivers "here" posts in the DM thread. | It posts in a new thread in the person's Slack DM with the Agent. The thread is made when the schedule is created. | A schedule runs when no browser is open. This reuses the path that schedules made through MCP already take (`src/management/service.ts:6900`, `:6940`, `:6959`). |
 | Mentioning another Agent hands the thread over, and an Agent can ask a teammate in the open. | Neither happens. The Agent names who to ask. | A web conversation has one Agent and no audience. |
-| The Agent attaches files to its reply. | Files appear in the panel and download from Admin. Until delivery step 5 lands, no file or image tool is mounted, and the Agent is told to say it cannot attach a file here. | File bytes never go to Slack for a web conversation. |
+| The Agent attaches files to its reply, and Slack keeps them. | Files appear under the reply in the panel and download from Admin. Chickpea keeps them with the conversation: at most 8 MB a file and 64 MB a conversation. | File bytes never go to Slack for a web conversation. |
 | Slack's Stop button in the Agent view. | A Stop button under the composer while a turn runs. | Same control, drawn in the browser. |
 | A modal can push a second view over the first, and closing it shows the first again. | The conversation holds one modal. A pushed view takes the place of the one under it. | The panel draws one dialog, and no modal Chickpea opens pushes a view. |
 | A submitted form or key form closes at once, and the card shows the check while it runs. | The form stays open, with its button busy, until the answer is admitted or the key is saved and checked. Then it closes. | A modal submit answers inline, so field errors and the result come from one request. |
@@ -235,7 +235,9 @@ them, exactly as they do for a DM turn.
 The web conversation client answers like Slack for its own conversation:
 
 - `chat.postMessage`, `chat.update`, `chat.delete`, `chat.postEphemeral`,
-  `chat.startStream`, `chat.appendStream`, `chat.stopStream`
+  `chat.startStream`, `chat.appendStream`, `chat.stopStream`. A
+  `chat.postMessage` may name the conversation's own staged files in
+  `web_files`, which only this client reads (see "Files" below).
 - `assistant.threads.setStatus`, `assistant.threads.setTitle`,
   `agents.sessions.setStatus`
 - `reactions.add`, `reactions.remove`, `reactions.get`
@@ -296,8 +298,11 @@ id-free calls through.
 
 Two paths that could post with no web id are closed explicitly:
 
-- **File staging.** For a `web` destination it refuses until the web file
-  transport is bound, in delivery step 5.
+- **File staging.** For a `web` destination it stages only through the web
+  file transport, which holds no Slack client and writes to the web
+  conversation store. Handed a Slack transport for a `web` destination, or
+  the web transport for a Slack one, it refuses. The web conversation
+  client still refuses every `files.*` call.
 - **Response URLs.** A web press never carries a Slack `response_url`, so
   the response-URL helper (`src/slack/action-response-url.ts:27`) has
   nothing to post to.
@@ -347,17 +352,98 @@ match `^F[A-Z0-9_]+$` first.
   web id, so routine runtime, recovery, and validation need no branch: the
   request kept with a schedule is filed under a digest of the turn's event,
   which marks it as typed in a web chat, and no readback quotes its words.
-- **Files.** For `web`, artifact staging uses a web file transport in place
-  of `stagePrivate`'s Slack upload (`src/slack/artifact-staging.ts:89`).
-  - The bytes go to Chickpea's state storage, owned by the conversation and
-    capped in size.
-  - The reply carries a web file receipt with an opaque file token, name,
+- **Files.** A web plan mounts the file and image tools a DM plan mounts:
+  `post_artifact`, `complete_file_delivery`, `generate_image`,
+  `recover_image`, and the browser step's screenshot and recording
+  attachments. For `web`, artifact staging uses a web file transport in
+  place of `stagePrivate`'s Slack upload (`src/slack/artifact-staging.ts`,
+  `src/slack/web-file-transport.ts`).
+  - The bytes go to the web conversation store (`web_chat_files`), in the
+    transaction that checks the generation live. A file is at most 8 MB,
+    and a conversation's files 64 MB together. Over either, staging
+    refuses, and the tool's result tells the Agent which limit it met.
+  - Every conversation's files together are at most 1 GiB in one state
+    store, summed in the same transaction (`WEB_CHAT_STORE_FILES_MAX_BYTES`).
+    The bytes live in the installation's one state store beside
+    configuration, identity, and turn jobs, and a SQLite Durable Object
+    holds 10 GB. Base64 costs a third more than the counted size, so the
+    ceiling is about 1.4 GB on disk and leaves over 8 GB to everything
+    else. The one conversation limit alone would not: about 150 full
+    conversations reach 10 GB, and then every write in the installation
+    fails. At the ceiling staging refuses as `store_files_full`, which the
+    tool reports as `workspace_files_full`, and the Agent is told to say
+    that files cannot be attached in a web chat for now. It is not told
+    that this chat is full. Other writes go on. Longer term the bytes
+    belong in object storage; that is accepted for step 5a.
+  - Both sums charge a file more than its bytes (`webChatFileCharge`):
+    4 KiB for the file, which covers its row, its index entries and its
+    name in the message that shares it, and 8 KiB for each chunk, which
+    covers the chunk's row, its key and a last page partly filled. A
+    one-byte file is charged 12,289 bytes, so a conversation holds at most
+    5,460 of them and an 8 MB file is charged 1.6% more than its size. In
+    an isolated check 500 one-byte files grew a Node store by about 426
+    bytes each, so the charge is well above what a small file costs.
+  - A state store keeps at most 10,000 files, however small
+    (`WEB_CHAT_STORE_MAX_FILES`), and refuses the next as
+    `store_files_full`. The count bounds what a stage reads: one
+    conversation's sizes by a range of the index
+    `idx_web_chat_files_usage` (conversation, size), and every file's
+    count and sizes from that index alone, at most 10,000 entries of about
+    50 bytes. It reads no file row and no bytes. A running total was not
+    used: five writes delete files (staging's own drop, a message's
+    deletion, retirement, the sweep, and a conversation's purge), and a
+    total any of them missed
+    would be wrong for good, where a sum over the rows cannot drift.
+  - The store takes a file's chunks only as `webChatFileChunks` cuts
+    them: every chunk full but the last. A file's chunk rows therefore
+    follow from its size, at most 16, which is what the charge and the
+    sweep's bound assume.
+  - The store reads a file's type from its first bytes, never from the
+    name the Agent chose.
+  - The reply carries a web file receipt with the file's opaque id, name,
     type, and size. It does not use the Slack artifact receipt, which
     requires a Slack file id and permalink
-    (`src/slack/artifact-receipts.ts:48`).
+    (`src/slack/artifact-receipts.ts`). A file's id starts with its
+    conversation's channel id, so the wire guard refuses any Slack request
+    that carries one.
+  - A reply with files is posted fresh, as a DM reply with files is. Its
+    final message names the files in `web_files`, and the store shares
+    them with that message in the transaction that stores it. Nobody reads
+    a staged file before then. A file goes with one message: a later
+    message that names an already shared file shares nothing, so deleting
+    the first cannot leave a chip with no file behind it.
+  - A file no message came to share becomes eligible for deletion once it
+    is a day old: a failed turn's, a discarded receipt's, the first copy
+    from a turn replayed after a disconnect. A sweep deletes it
+    (`src/web-chat/file-sweep.ts`) in batches of at most 25 files, oldest
+    first, each batch with its bytes in one transaction, over a partial
+    index on unshared files. It runs every scheduled minute: on Cloudflare
+    inside the state Durable Object's `maintainWork`, and on Node among
+    the scheduled duties, so a conversation that never stages again loses
+    its orphans too. Staging also drops the conversation's own before it
+    counts them. A shared file is never swept.
+  - One run makes batches until none is left, up to 40 batches (1,000
+    files), and starts no batch after 2 seconds. A store holds at most
+    10,000 files, so the largest backlog there can be is gone in ten runs
+    that reach their 40 batches; a Node run that stops at the time limit
+    deletes fewer and leaves the rest to the next. The guarantee is eligibility after a day and deletion
+    in the runs that follow, not deletion at a moment: a run is skipped
+    when the deployment is stopped, and on Cloudflare when the work purge
+    or the presentation maintenance before it in `maintainWork` throws.
+    The clock of a Durable Object does not advance during synchronous
+    work, so there the batch count is the bound that applies.
+  - A browser recording arrives as a stream with a declared length. The
+    transport refuses a declared length over 8 MB unread, reads into one
+    buffer of the declared length, cancels the stream at the first byte
+    past it, and refuses a stream that ends short. Nothing is staged in
+    either case.
   - The download route serves it with `Content-Disposition: attachment`,
     `X-Content-Type-Options: nosniff`, and `Content-Security-Policy:
-    sandbox`.
+    sandbox` (see "The read route and the display model").
+  - The thread record and the image inventory name Slack files only, so a
+    later turn cannot pass a web chat's earlier file back to a tool by an
+    `img:N` handle. It can still resend a generated image by its
+    `savedImage` handle, as in a DM.
 - **Links and run history.** Usage rows carry the channel id, which gives
   the kind. Run history and
   usage show "Web chat" and link to the Agent's page with the chat open.
@@ -783,7 +869,12 @@ removed, and when the Agent is deleted, in the transaction that retires the
 generation and tombstones its channel id. A turn still running at New chat
 is stopped first. A write it makes afterwards hits the tombstone and is
 refused, so the conversation cannot come back. Tombstones are kept. Each is
-a channel id and a time, with no text.
+a channel id and a time, with no text. On Node the files tables are made
+when the web chat store first opens, and the config and identity stores
+retire conversations on the same database without opening it. So
+retirement deletes from the two files tables in a step of its own: a
+database that has neither has no file, and still retires the conversation
+and clears its first answers.
 
 Three stores consult the tombstone, each in the transaction of its own
 write: the web conversation store (every read and write of `web_chat_*`),
@@ -802,7 +893,7 @@ one's history in its context. What it saved to memory stays, as in a DM.
 | Turn jobs, staged input, runner jobs and stops, presentation snapshots, run receipts | By their existing sweeps, as for a DM. |
 | UI surfaces, Agent snapshots, browser actions, sign-in continuations, receipts owed | As for a DM, and the tombstone does not fence them: a running turn that finishes after New chat can still write a surface or a browser action record for the retired id. Such a record follows DM retention and holds no panel content, because the panel reads only `web_chat_*`. Its controls resolve against the live generation, so none acts on a retired one. |
 | Run bodies | Work ledger, 30 days by default (`src/work/retention.ts:1`). |
-| Browser screenshots and recording handles, sandbox session counts | As for a DM. No image is generated in a web chat until step 5. |
+| Browser screenshots and recording handles, generated images kept for `recover_image`, sandbox session counts | As for a DM. The files a reply shares are part of the conversation, above. |
 | Usage and run history | As for a DM. Run history quotes a web chat run only to its own person while they pass the chat rule, from any generation, as a DM's earlier threads are quoted. |
 | Schedule provenance and drafts, management proposals and requests | Kept with the schedule, or as the Agent's change history. The typed request kept with a schedule is quoted in no readback: not in Slack, and not in Admin's schedule history, which shows none of a DM schedule's request either (`src/routines/provenance.ts`). The claim fence refuses an open proposal from a retired conversation. |
 | Help-improve copies (`src/review/capture.ts:83`) | Captured as a DM is when the workspace has the setting on. Their retention is the setting's. |
@@ -832,8 +923,14 @@ SQLite store.
   recipient, sender name and avatar, `text`, `blocks`, stream chunks,
   reactions, file references, the client message id (unique per
   conversation), and times.
-- `web_chat_files`: conversation, file id, name, type, size, and bytes in
-  bounded chunks.
+- `web_chat_files`: conversation, file id, name, type, size, the `ts` of
+  the message that shares it, and a time. `web_chat_file_chunks` holds its
+  bytes in order, as base64 text in chunks of at most 512 KiB, because a
+  state store binds text and numbers. A message's `files_json` names the
+  files it shares, with no bytes. Staging a file bumps no revision: nothing
+  a reader sees changes until its message is posted. A partial index on
+  `created_at` covers the files no message shares yet, for the sweep, and
+  an index on conversation and size answers a stage's two sums.
 - `web_chat_triggers`: the modal triggers issued and not yet spent, each
   with its expiry.
 - `web_chat_tombstones`: retired channel ids, kept.
@@ -902,7 +999,9 @@ use store methods that only web conversations use:
 - the apply of an approval made in a web conversation
 
 A store from before these methods rejects the call as unknown. Nothing is
-admitted and nothing is applied. The proposal claim checks the
+admitted and nothing is applied. A store from before files answers a request
+to keep one as it answers any request it does not know, with a refusal, so
+the tool reports that the file was not attached and no reply names it. The proposal claim checks the
 conversation's live generation in the same transaction, as "Fencing a
 retired or unauthorized conversation" requires. Step 3 adds both methods
 before the change that raises the build's level to 1.
@@ -977,6 +1076,67 @@ Slack, surface, or proposal id.
   50, renders as `@someone` or `#private-channel`.
 - **Deletions.** A change set reports deleted messages as well as changed
   ones.
+- **Files.** A message lists the files it shares: name, type, size, and a
+  download token. The token is the file's id sealed like a control token,
+  so it opens only in the generation it was issued in, which is the
+  viewer's own. An image of type PNG, JPEG, GIF, or WebP is marked for an
+  inline preview. Nothing else is, SVG included.
+
+`GET .../chat/files/<token>` serves one file. It is decided by the whole
+chat policy, like every chat route, and audited. It then opens the token
+against the viewer's live generation and asks the store for the file, which
+answers only for a file that a message the viewer sees shares. A token from
+another person, another conversation, or a retired generation, a forged
+token, and the file's own id all answer 404. Every response carries
+`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`,
+`Content-Security-Policy: sandbox`, and `Cache-Control: private, no-store`.
+The `Content-Type` is the image's own for the four inline types and
+`application/octet-stream` for everything else, so nothing renders as a
+document at Admin's origin. The download's name is the name the chip
+shows: the name as written, as Slack shows a file's, with the
+conversation's id taken out. The stored chunks are decoded into one buffer
+of the file's recorded size, and chunks that are not that size answer 404.
+
+The panel's preview is an `<img>` that loads from this route and no other,
+and the smallest design that bounds it was chosen over a thumbnail
+rendition, which would need an image decoder in the Worker:
+
+- The image is drawn with no address. It takes its link's address once it
+  is within 200 px of the view, so opening a long chat reads only what is
+  on screen.
+- At most two previews load at a time in a page, so one viewer has at most
+  two file reads in flight.
+- A redraw of the message, for a reaction or an edit, keeps the image node
+  it already has. A preview is read once for a page however often its
+  message is redrawn, and `no-store` stays, so no file bytes rest in the
+  browser's cache after New chat.
+- Closing the panel, New chat, and another Agent empty the transcript and
+  give up its previews (`ChickpeaSlackRender.forget`): each is unwatched
+  and taken from the queue, and a load under way is stopped. A redraw
+  that drops a preview and a deleted message do the same for theirs. A
+  load that finishes after Close therefore starts no other, and a
+  reopened panel watches only the previews it drew.
+- Each request is audited as before. With the above that is one record for
+  each download and one for each preview a person scrolls into view, per
+  page load, and none for a redraw.
+
+Accepted for step 5a:
+
+- **Slack-side revocation.** A download reuses Slack's record of the person
+  and of the Agent's Channels for up to 30 seconds, exactly as the read
+  that shows the transcript does (below). A person Slack deactivated, or
+  who lost a qualifying Channel, can for those seconds download a file of a
+  conversation whose text the same reuse still shows them. Membership,
+  edit access, the Agent, and the live generation are read on every
+  download. Asking Slack afresh for each file would call Slack once for
+  every preview on a page.
+- **Decoded size.** The 8 MB limit bounds a preview's bytes, not its
+  pixels. The browser decodes it, off the server.
+- **`HEAD`.** A `HEAD` is decided, audited, and read as its `GET`. The
+  panel sends none.
+- **A receipt the tool rejects.** When staging keeps a file and then
+  cannot write its receipt, the file waits for the sweep, as a failed
+  turn's does.
 
 The browser polls about once a second while a turn runs. While the panel
 is visible and idle it rereads every 15 seconds and on focus. Repaired
@@ -1079,14 +1239,22 @@ Tests:
   screen sharing.
 - **The panel.**
   - The header shows the Agent and has New chat, expand, and close.
-  - The transcript is drawn like Slack.
+  - The transcript is drawn like Slack. A reply's files sit under it as
+    Slack's file chips: the name, the size, and a download, with a preview
+    for an image.
   - The composer has Stop while a turn runs.
   - One line reads: "Only you can see this chat in Admin. It isn't posted
     to Slack."
 - **After a turn that changed the Agent.** The page rereads the Agent, and
   the tray moves to the changed tab. An unsaved draft is never overwritten.
 - **Nothing internal.** The panel shows no internal ids, receipts, traces,
-  or run records (`AGENTS.md`, "Product UI requires product intent").
+  or run records (`AGENTS.md`, "Product UI requires product intent"). One
+  address is the exception, and it is not shown: a file's link and its
+  preview load from `/admin/api/agents/<agent id>/chat/files/<token>`. The
+  route keeps the Agent id because the chat policy is decided for that
+  Agent before any token is opened, and the id is already the page's own
+  address. The panel test strips only those `href` and `src` values and
+  finds the id nowhere else.
 
 ## Docs this changes
 
@@ -1151,8 +1319,9 @@ change no behavior until the routes turn on.
      request sent
 4. **The Admin panel and the Slack renderer (T2).** Golden fixtures, the
    XSS corpus, and the streaming tests.
-5. **Files and modals (T2).** The web file transport and download route,
-   modal forms, and the key card.
+5. **Files and modals.** The web file transport, `web_chat_files`, and the
+   download route (T3: stored bytes and a route at an auth boundary). Modal
+   forms and the key card.
 
    Modals and the key card are T3, because a key is typed through a new
    path. Proven headless in `tests/web-chat-routes-modals.test.ts`,

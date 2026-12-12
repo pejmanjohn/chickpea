@@ -11,7 +11,7 @@ export function isWebChatApiPath(path: string): boolean {
   return /^\/admin\/api\/agents\/[^/]+\/chat(?:\/|$)/.test(path);
 }
 
-const CHAT_READS = /^\/admin\/api\/agents\/[^/]+\/chat(?:\/availability)?$/;
+const CHAT_READS = /^\/admin\/api\/agents\/[^/]+\/chat(?:\/availability|\/files\/[0-9a-f]+)?$/;
 const CHAT_ACTIONS = /^\/admin\/api\/agents\/[^/]+\/chat\/(?:messages|press|stop|new)$/;
 
 /**

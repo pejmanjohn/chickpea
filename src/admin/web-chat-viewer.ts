@@ -20,7 +20,7 @@ import { type WebChatSealer, webChatHandle, webChatSealer } from '../web-chat/ha
 import type { WebChatSendInput } from '../web-chat/send.ts';
 import type { WebChatConversation, WebChatPanelRequest, WebChatPanelResponse, WebChatPerson, WebChatStore } from '../web-chat/types.ts';
 
-export type WebChatRoute = 'availability' | 'read' | 'messages' | 'press' | 'stop' | 'new';
+export type WebChatRoute = 'availability' | 'read' | 'file' | 'messages' | 'press' | 'stop' | 'new';
 
 /** What a press came to in the Slack click handler; `opened` for one that opened a modal, `unsupported` for a control web chat does not answer. */
 export type WebChatPress = (action: SlackUiAction) => Promise<SlackUiClickOutcome | 'opened' | 'unsupported'>;
@@ -64,7 +64,7 @@ export interface WebChatRouteHost {
   closed?(view: WebChatViewClosed): Promise<void>;
 }
 
-export type Refusal = { status: 400 | 403 | 409 | 503; error: string; conversation?: string };
+export type Refusal = { status: 400 | 403 | 404 | 409 | 503; error: string; conversation?: string };
 
 export const CHAT_UNAVAILABLE: Refusal = { status: 403, error: 'chat_unavailable' };
 export const CHAT_NOT_READY: Refusal = { status: 503, error: 'chat_not_ready' };

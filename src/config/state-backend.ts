@@ -324,6 +324,7 @@ export function getWebChatStore(env?: PlatformEnv): WebChatStore {
     return {
       execute: async (request) => (await open()).execute(request),
       panel: async (request) => (await open()).panel!(request),
+      sweepFiles: async (at) => (await open()).sweepFiles!(at),
       close: () => opened?.close(),
     };
   });

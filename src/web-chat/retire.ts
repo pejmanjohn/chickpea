@@ -10,7 +10,7 @@ export type RetiredWebConversations =
  * Retires live web conversations inside the caller's transaction: New chat,
  * the Agent's deletion or the member's removal. Each channel id gets a
  * tombstone, which is kept, and the conversation is deleted: messages,
- * modal, status line and triggers. The generation's row stays, with no text.
+ * files, modal, status line and triggers. The generation's row stays, with no text.
  * The Agent's or the member's first answers (web_chat_answers) go too.
  */
 export function retireWebConversationsOf(db: StateDb, of: RetiredWebConversations, at: number): number {
@@ -27,6 +27,14 @@ export function retireWebConversationsOf(db: StateDb, of: RetiredWebConversation
     );
     for (const table of ['web_chat_messages', 'web_chat_triggers']) {
       db.run(`DELETE FROM ${table} WHERE (workspace_id, channel_id) IN (${retiring})`, ...params);
+    }
+    // A store from before files has neither table and no file, and still retires the conversation.
+    for (const table of ['web_chat_files', 'web_chat_file_chunks']) {
+      try {
+        db.run(`DELETE FROM ${table} WHERE (workspace_id, channel_id) IN (${retiring})`, ...params);
+      } catch (error) {
+        if (!missingTable(error)) throw error;
+      }
     }
     const retired = db.run(
       `UPDATE web_chat_conversations

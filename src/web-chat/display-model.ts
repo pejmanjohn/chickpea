@@ -23,6 +23,8 @@ export interface StoredSlackMessage {
   username?: string;
   icon_url?: string;
   reactions?: readonly string[];
+  /** The files the message shares, as the store names them: `id`, `name`, `type` and `size`. */
+  files?: readonly unknown[];
 }
 
 /** Names as the viewer may see them. An id the viewer may not see returns `undefined`. */
@@ -156,6 +158,24 @@ export interface DisplayTask {
   details?: string;
 }
 
+/**
+ * A file the message shares. `name` is the name as written, as Slack shows
+ * a file's, so the download carries the name the chip shows. `token` is the
+ * file's id here; the read route
+ * seals it into the download token the browser holds. `image` marks a type
+ * the panel may show inline (INLINE_IMAGE_TYPES).
+ */
+export interface DisplayFile {
+  name: string;
+  type: string;
+  size: number;
+  token: string;
+  image?: true;
+}
+
+/** The only types the panel shows inline, and the only ones the download route serves under their own type. */
+export const INLINE_IMAGE_TYPES: readonly string[] = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+
 export interface DisplayMessage {
   from: 'agent' | 'person';
   sender: { name: string; avatar?: string };
@@ -169,6 +189,7 @@ export interface DisplayMessage {
   /** The message text, present only when nothing else draws. */
   text?: DisplayText;
   reactions?: string[];
+  files?: DisplayFile[];
   /** What `<@N>` in this message's mrkdwn and markdown names: N indexes this list. */
   names: DisplayName[];
 }
@@ -684,6 +705,14 @@ export function displayMessage(message: StoredSlackMessage, options: DisplayOpti
   const ts = string(stored.ts);
   const at = Math.floor(Number(ts) * 1000);
   const reactions = list(stored.reactions).map(string).filter(present).filter((name) => REACTION.test(name));
+  const files = list(stored.files).flatMap((file): DisplayFile[] => {
+    if (!isObject(file) || typeof file.id !== 'string' || finite(file.size) === undefined) return [];
+    const type = /^[a-z]+\/[a-z0-9.+-]{1,100}$/.test(string(file.type) ?? '') ? String(file.type) : 'application/octet-stream';
+    return [{
+      name: string(file.name) ?? '', type, size: Number(file.size), token: file.id,
+      ...(INLINE_IMAGE_TYPES.includes(type) ? { image: true as const } : {}),
+    }];
+  });
   return {
     from: stored.from === 'person' ? 'person' : 'agent',
     sender: {
@@ -703,6 +732,7 @@ export function displayMessage(message: StoredSlackMessage, options: DisplayOpti
           : { type: 'mrkdwn' as const, text: withNames(text, state) } }
       : {}),
     ...(reactions.length ? { reactions } : {}),
+    ...(files.length ? { files } : {}),
     names: state.names,
   };
 }

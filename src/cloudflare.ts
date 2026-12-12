@@ -2396,6 +2396,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     const result = this.call((stores) => {
       stores.work.purgeContent(at, 100);
       stores.presentations.maintain(100);
+      stores.sweepWebChatFiles(at);
       return stores.turnJobs.hasPending('legacy') || stores.turnJobs.hasPending('ledger');
     });
     if (!result.ok) return result;
