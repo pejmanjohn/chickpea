@@ -31,6 +31,21 @@ export interface WebChatReaction {
   users: string[];
 }
 
+/** A file the Agent attached, as the message that shares it names it. Its bytes stay in `web_chat_files`. */
+export interface WebChatFileRef {
+  /** Never sent to a browser, which holds a sealed download token instead. */
+  id: string;
+  name: string;
+  /** A media type the store read from the bytes: an image's own, or a general one. */
+  type: string;
+  size: number;
+}
+
+/** A stored file as its download reads it: the bytes in order, base64, in the chunks they are kept in. */
+export interface WebChatStoredFile extends WebChatFileRef {
+  chunks: string[];
+}
+
 export interface WebChatMessage {
   ts: string;
   threadTs?: string;
@@ -47,6 +62,7 @@ export interface WebChatMessage {
   blocks?: unknown[];
   stream?: { state: 'streaming' | 'stopped'; chunks: unknown[] };
   reactions: WebChatReaction[];
+  files?: WebChatFileRef[];
   /** The id its author sent it with. Each author's ids are their own, so the bot's never meet the person's. */
   clientMessageId?: string;
   createdAt: number;
@@ -88,7 +104,17 @@ export type WebChatRequest =
       ephemeralRecipient?: string;
       /** Opens the message as a stream holding these first chunks. */
       stream?: unknown[];
+      /** Staged files the message shares. One the conversation does not hold is left out. */
+      fileIds?: string[];
     })
+  /**
+   * Keeps a file for the message that will share it: nobody reads it until
+   * then. `chunks` are its bytes in order, base64, each within
+   * WEB_CHAT_FILE_CHUNK_BYTES. Refused as `file_too_large` over
+   * WEB_CHAT_FILE_MAX_BYTES, and as `files_full` when the conversation would
+   * hold more than WEB_CHAT_FILES_MAX_BYTES (src/web-chat/files.ts).
+   */
+  | (Target & { op: 'stage_file'; name: string; chunks: string[] })
   | (BotWrite & { op: 'update'; ts: string; text?: string; blocks?: unknown[] })
   | (BotWrite & { op: 'delete'; ts: string })
   | (BotWrite & { op: 'append_stream'; ts: string; text: string; chunks: unknown[]; stop?: { blocks?: unknown[] } })
@@ -124,6 +150,8 @@ export type WebChatResponse =
       messages?: WebChatMessage[];
       nextCursor?: string;
       modal?: WebChatModal;
+      /** The file a `stage_file` kept. */
+      file?: WebChatFileRef;
     };
 
 /** The store as the web conversation client reaches it: in process, or over the state RPC. */
@@ -169,6 +197,8 @@ export type WebChatPanelRequest =
     }
   /** One message as the viewer sees it: an ephemeral one sent to them too. With `touch`, counted as changed first. */
   | { op: 'message'; workspaceId: string; channelId: string; viewerSlackUserId: string; ts: string; touch?: true }
+  /** One file with its bytes, when a message the viewer sees shares it. */
+  | { op: 'file'; workspaceId: string; channelId: string; viewerSlackUserId: string; fileId: string }
   /**
    * An action's Idempotency-Key, bound to the fingerprint of its request,
    * whichever action it is, and held by `owner`: the one request that
@@ -215,6 +245,7 @@ export type WebChatPanelResponse =
       resync?: true;
     }
   | { ok: true; op: 'message'; conversation: WebChatConversation; message?: WebChatMessage }
+  | { ok: true; op: 'file'; conversation: WebChatConversation; file?: WebChatStoredFile }
   /**
    * `reserved`: the key is this request's to act under, on `target` when its
    * reservation has one. `pending`: another request with the same

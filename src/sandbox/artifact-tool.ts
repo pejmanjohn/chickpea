@@ -156,7 +156,9 @@ export type SlackArtifactStagingDetail =
   | 'transport_unsupported'
   | 'private_receipt_invalid'
   | 'private_stage_failed'
-  | 'source_unavailable';
+  | 'source_unavailable'
+  /** A web chat's files have reached what one conversation keeps. */
+  | 'chat_files_full';
 
 export interface ArtifactDestinationBinding {
   channel: string;
@@ -210,9 +212,9 @@ const WORKSPACE_ARTIFACT_INPUT = v.object({
   workspace: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(64))),
 });
 
-/** What a web chat's Agent is told in place of the file and image tools, until a web chat's files land. */
+/** What a web chat's Agent is told about the files it attaches there, beside the file tools' own guidance. */
 export const WEB_CHAT_FILES_INSTRUCTION =
-  'This conversation is a web chat in Chickpea Admin, where a reply cannot carry a file or an image. post_artifact, complete_file_delivery, generate_image and recover_image are not mounted here, so no file delivery step applies. When someone asks for a file or an image, say plainly that you cannot attach one in this chat, then give what you can as text in your reply, or suggest they ask you in a Slack DM.';
+  'This conversation is a web chat in Chickpea Admin. A file or image you attach appears with your reply in the chat, where the person can download it; it is kept with this chat and is not posted to Slack. A file here can be at most 8 MB. If a tool reports attached: false with reason unavailable and detail chat_files_full, this chat has reached the storage its files may use: say so, and say that New chat clears the chat and its files.';
 
 /** post_artifact's coding-workspace guidance, mounted only when the turn has a coding workspace. */
 export const POST_ARTIFACT_WORKSPACE_INSTRUCTION =

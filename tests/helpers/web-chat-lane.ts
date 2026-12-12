@@ -25,11 +25,12 @@ import {
   turnSlackFiles, type SlackManagementSignal,
 } from '../../src/management/slack-tools.ts';
 import { setNodeRoutineSchedulerAvailable } from '../../src/routines/runtime-state.ts';
-import { runSlackClient } from '../../src/slack/agent-apps/files.ts';
+import { runFileTransport, runSlackClient } from '../../src/slack/agent-apps/files.ts';
 import { stageArtifactWithReceipt } from '../../src/slack/artifact-staging.ts';
-import { createArtifactReceiptAccumulator } from '../../src/slack/artifact-receipts.ts';
+import {
+  createArtifactReceiptAccumulator, SLACK_ARTIFACT_RECEIPTS_DATA_NAME, type SlackArtifactReceipts,
+} from '../../src/slack/artifact-receipts.ts';
 import { resolveSlackPublicUrl } from '../../src/slack/credentials.ts';
-import { createSlackFileTransport } from '../../src/slack/file-transport.ts';
 import { promptSlackThreadAgent } from '../../src/slack/flue-dispatch.ts';
 import { promoteSlackCredentialBundle, stageSlackCredentialBundle } from '../../src/slack/installation-credentials.ts';
 import { resolveSlackInstallationExecutionContext } from '../../src/slack/installation-execution.ts';
@@ -75,8 +76,10 @@ export interface ModelTurn {
   schedule(data: Json): Promise<Json>;
   /** The Slack client the Agent's tools act in the turn's conversation with. */
   slack(): Promise<WebClient>;
-  /** `post_artifact`'s staging of one file for the turn's conversation. */
-  stageFile(filename: string, bytes: Uint8Array): Promise<Json>;
+  /** The staging of one file for the turn's conversation, as `post_artifact` or `generate_image` stages it. */
+  stageFile(filename: string, bytes: Uint8Array, kind?: 'file' | 'image'): Promise<Json>;
+  /** The reply's data part for the files the turn staged, as the Agent's render writes it. */
+  staged(): Json;
   /** `ask_user`, `offer_actions`, `request_form` or `update_card`, mounted as the Agent's render mounts it for this turn. */
   card(name: 'ask_user' | 'offer_actions' | 'request_form' | 'update_card', data: Json): Promise<string>;
 }
@@ -112,6 +115,10 @@ export interface Lane {
     route: string,
     init?: { key?: string; body?: Json; query?: string; agent?: string },
   ): Promise<{ status: number; body: Json }>;
+  /** A download by the token a read gave a file, with the response's headers and bytes. */
+  file(as: 'owner' | 'member' | 'token', token: string, init?: { agent?: string; method?: 'HEAD' }): Promise<{
+    status: number; headers: Headers; bytes: Uint8Array;
+  }>;
   /** A read of any other Admin route, or a write to one when `write` names its method. */
   admin(as: 'owner' | 'member' | 'token', path: string, write?: { method: string; body: Json }): Promise<{ status: number; body: Json }>;
   /** Reads the conversation until no turn is running, as the panel polls; the last read. */
@@ -243,7 +250,10 @@ export async function withLane(run: (lane: Lane) => Promise<void>): Promise<void
     const admin = new Hono();
     admin.route('/', createAdminRoutes({ authService }));
 
-    const modelTurn = (plan: RuntimePlanV2, signal: SlackManagementSignal, said: string): ModelTurn => ({
+    const modelTurn = (plan: RuntimePlanV2, signal: SlackManagementSignal, said: string): ModelTurn => {
+      let receipts: SlackArtifactReceipts = { schemaVersion: 1, receipts: [] };
+      const accumulator = createArtifactReceiptAccumulator((update) => { receipts = update(receipts); });
+      return {
       plan,
       signal,
       said,
@@ -259,16 +269,17 @@ export async function withLane(run: (lane: Lane) => Promise<void>): Promise<void
       schedule: async (data) =>
         await invokeLiveSlackScheduleAction(signal, async () => undefined, scheduleToolOperation(signal, data as never)) as Json,
       slack: () => runSlackClient(undefined, plan, turnSpeakerSource(signal.turnJobId)),
-      stageFile: async (filename, bytes) => stageArtifactWithReceipt({
-        transport: createSlackFileTransport(await runSlackClient(undefined, plan, turnSpeakerSource(signal.turnJobId))),
-        artifact: { kind: 'file', filename, bytes },
+      stageFile: async (filename, bytes, kind = 'file') => stageArtifactWithReceipt({
+        transport: await runFileTransport(undefined, plan, turnSpeakerSource(signal.turnJobId)),
+        artifact: { kind, filename, bytes },
         destination: {
-          workspaceId: plan.conversation.workspaceId, agentId: plan.agentId,
-          channelId: plan.artifactDestination.channelId, threadTs: plan.conversation.threadTs,
+          workspaceId: plan.conversation.workspaceId, agentId: plan.agentId, channelId: plan.artifactDestination.channelId,
+          ...(plan.artifactDestination.threadTs ? { threadTs: plan.artifactDestination.threadTs } : {}),
         },
-        accumulator: createArtifactReceiptAccumulator(() => undefined),
+        accumulator,
         writeReceipts: () => undefined,
       }),
+      staged: () => ({ [SLACK_ARTIFACT_RECEIPTS_DATA_NAME]: [receipts] }),
       card: async (name, data) => {
         const scope = interactiveSurfaceScope(signal, plan.agentId);
         assert.ok(scope, 'the turn\'s conversation takes cards');
@@ -282,7 +293,8 @@ export async function withLane(run: (lane: Lane) => Promise<void>): Promise<void
             });
         return (await tool.run({ data: data as never })).output;
       },
-    });
+      };
+    };
     const agentPrompt: typeof promptSlackThreadAgent = (input) => {
       let message: unknown;
       const handle = {
@@ -352,6 +364,12 @@ export async function withLane(run: (lane: Lane) => Promise<void>): Promise<void
     };
     await run({
       stores, db, slack, owner, member, models, ran, queue, request,
+      async file(as, token, init = {}) {
+        const response = await admin.request(`${ORIGIN}/admin/api/agents/${init.agent ?? AGENT}/chat/files/${token}`, {
+          method: init.method ?? 'GET', headers: { 'x-as': as, 'sec-fetch-site': 'same-origin' },
+        });
+        return { status: response.status, headers: response.headers, bytes: new Uint8Array(await response.arrayBuffer()) };
+      },
       async admin(as, path, write) {
         const response = await admin.request(`${ORIGIN}${path}`, {
           headers: { 'x-as': as, origin: ORIGIN, 'sec-fetch-site': 'same-origin', ...(write ? { 'content-type': 'application/json' } : {}) },

@@ -7,7 +7,7 @@ import type {
   RecentSlackPublicContextInput,
 } from '../config/types.ts';
 import { MAX_SLACK_PUBLIC_HANDOFF_MESSAGES } from '../config/types.ts';
-import type { CompletedSlackArtifactReceipt } from './artifact-receipts.ts';
+import { isCompletedSlackArtifactReceipt, type DeliverableArtifactReceipt } from './artifact-receipts.ts';
 import { SLACK_FILE_ID } from './ids.ts';
 import type { NormalizedSlackTurn, SlackMessageEvent } from './types.ts';
 import type { FoldedMessage } from './follow-ups.ts';
@@ -69,10 +69,11 @@ export function recordedSlackFiles(files: unknown): SlackRecordedFiles {
 }
 
 export function recordedArtifactFiles(
-  receipts: readonly CompletedSlackArtifactReceipt[] | undefined,
+  receipts: readonly DeliverableArtifactReceipt[] | undefined,
 ): SlackRecordedFiles {
   const recorded: SlackRecordedFiles = { images: [], fileRefs: [] };
-  for (const receipt of receipts ?? []) {
+  // The thread record names Slack files. A web conversation's file is named by its own store's message.
+  for (const receipt of (receipts ?? []).filter(isCompletedSlackArtifactReceipt)) {
     const image = artifactImageRef(receipt);
     if (image) recorded.images.push(image);
     else if (SLACK_FILE_ID.test(receipt.fileId)) {

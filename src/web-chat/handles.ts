@@ -1,6 +1,7 @@
 /**
  * The opaque names the browser holds for a web conversation: the handle of a
- * generation, and the keys, cursors and control tokens issued inside it.
+ * generation, and the keys, cursors, control tokens and file tokens issued
+ * inside it.
  * Each is made under the installation's own secret and the generation's
  * channel id, neither of which leaves the server: the handle is a keyed
  * digest, and the others are sealed under a key derived from both. So a
@@ -35,7 +36,7 @@ export async function webChatHandle(secret: string, channelId: string): Promise<
 }
 
 /** What a sealed name is for. One kind never opens as another. */
-export type WebChatNameKind = 'message' | 'cursor' | 'control';
+export type WebChatNameKind = 'message' | 'cursor' | 'control' | 'file';
 
 export interface WebChatSealer {
   /** The same value seals to the same name, so a message keeps its key from one read to the next. */

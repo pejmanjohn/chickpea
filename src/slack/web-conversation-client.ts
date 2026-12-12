@@ -90,6 +90,7 @@ function post(binding: WebConversationBinding, args: Args, extra: Args = {}): Pr
     text: str(args.text) ?? str(args.markdown_text) ?? '',
     ...(args.mrkdwn === false ? { mrkdwn: false } : {}),
     ...(Array.isArray(args.blocks) ? { blocks: args.blocks } : {}),
+    ...(Array.isArray(args.web_files) ? { fileIds: args.web_files } : {}),
     senderName: str(args.username),
     senderAvatar: str(args.icon_url) ?? str(args.icon_emoji),
     ...extra,

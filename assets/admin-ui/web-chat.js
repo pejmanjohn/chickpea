@@ -360,7 +360,7 @@
     entry.revision = message.revision;
     entry.at = message.at;
     // A message that cannot be drawn leaves its place empty and the rest of the page as it is.
-    try { draw.repaint(entry.node, message, {}); } catch (error) { entry.node.innerHTML = ""; }
+    try { draw.repaint(entry.node, message, { files: path(chat.agentId, "/files/") }); } catch (error) { entry.node.innerHTML = ""; }
     return entry;
   }
 

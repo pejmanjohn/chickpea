@@ -5,10 +5,12 @@ import { promisify } from '../state/async-facade.ts';
 import { openStateDb, resolveStateDbPath } from '../state/node-state-db.ts';
 import type { SqlParam, StateDb } from '../state/state-db.ts';
 import { sameAuthority, webChatAuthority } from './authority.ts';
+import { deleteWebChatMessageFiles, readWebChatFile, shareWebChatFiles, stageWebChatFile } from './files.ts';
 import { retireWebConversationsOf } from './retire.ts';
 import { installWebChatSchema } from './schema.ts';
 import type {
   WebChatConversation,
+  WebChatFileRef,
   WebChatMessage,
   WebChatModal,
   WebChatPanelRequest,
@@ -486,6 +488,10 @@ export class WebChatStoreLogic {
       const live = this.live(request.workspaceId, request.channelId);
       if (!live) return { ok: false, error: 'conversation_replaced' };
       const seen = `${HERE} AND (ephemeral_recipient IS NULL OR ephemeral_recipient = ?)`;
+      if (request.op === 'file') {
+        const file = readWebChatFile(this.db, live, request.fileId, request.viewerSlackUserId);
+        return { ok: true, op: 'file', conversation: live, ...optional('file', file) };
+      }
       if (request.op === 'message') {
         const row = this.db.get(
           `SELECT * FROM web_chat_messages WHERE ${seen} AND deleted_at IS NULL AND ts = ?`,
@@ -637,10 +643,17 @@ export class WebChatStoreLogic {
             ...(request.blocks === undefined ? {} : { blocks_json: JSON.stringify(request.blocks) }),
           }));
         case 'delete':
-          return this.change(conversation, request, 'cant_delete_message', () => ({
-            text: '', blocks_json: null, stream_chunks_json: null, stream_state: null, reactions_json: null,
-            sender_name: null, sender_avatar: null, deleted_at: this.now(),
-          }));
+          return this.change(conversation, request, 'cant_delete_message', () => {
+            deleteWebChatMessageFiles(this.db, conversation, request.ts);
+            return {
+              text: '', blocks_json: null, stream_chunks_json: null, stream_state: null, reactions_json: null,
+              sender_name: null, sender_avatar: null, files_json: null, deleted_at: this.now(),
+            };
+          });
+        case 'stage_file': {
+          const file = stageWebChatFile(this.db, conversation, request, this.now());
+          return typeof file === 'string' ? fail(file) : { ok: true, conversation, file };
+        }
         case 'append_stream':
           return this.change(conversation, request, 'cant_update_message', (message) => {
             if (message.stream?.state !== 'streaming') return 'message_not_in_streaming_state';
@@ -772,7 +785,10 @@ export class WebChatStoreLogic {
     }
     const parent = request.threadTs === undefined ? undefined : this.shown(conversation, request.threadTs);
     if (request.threadTs !== undefined && !parent) return fail('thread_not_found');
+    const ts = this.mintTs(conversation);
+    const files = request.fileIds ? shareWebChatFiles(this.db, conversation, request.fileIds, ts) : [];
     return this.insert(conversation, {
+      ...(files.length > 0 ? { files_json: JSON.stringify(files) } : {}),
       author: request.botUserId,
       thread_ts: parent ? parent.threadTs ?? parent.ts : null,
       text: request.text,
@@ -783,7 +799,7 @@ export class WebChatStoreLogic {
       ephemeral_recipient: request.ephemeralRecipient ?? null,
       client_message_id: request.clientMessageId ?? null,
       ...(request.stream ? { stream_chunks_json: JSON.stringify(request.stream), stream_state: 'streaming' } : {}),
-    });
+    }, ts);
   }
 
   /** Rewrites one visible message, or answers the error code `patch` returns. `notOwn` refuses another author's message. */
@@ -969,6 +985,7 @@ function messageOf(row: Row): WebChatMessage {
     ...optional('senderName', text(row.sender_name)),
     ...optional('senderAvatar', text(row.sender_avatar)),
     ...optional('blocks', parsed<unknown[]>(row.blocks_json)),
+    ...optional('files', parsed<WebChatFileRef[]>(row.files_json)),
     ...optional('stream', chunks && { state: row.stream_state === 'stopped' ? 'stopped' as const : 'streaming' as const, chunks }),
     ...optional('clientMessageId', text(row.client_message_id)),
     ...optional('deletedAt', row.deleted_at === null || row.deleted_at === undefined ? undefined : Number(row.deleted_at)),

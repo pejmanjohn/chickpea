@@ -78,6 +78,27 @@ export const WEB_CHAT_SCHEMA: readonly string[] = [
     PRIMARY KEY (workspace_id, membership_id, agent_id, action, idempotency_key)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_web_chat_answers_created ON web_chat_answers(created_at)`,
+  // A file the Agent attached. `message_ts` is the message that shares it, null until that message is posted.
+  `CREATE TABLE IF NOT EXISTS web_chat_files (
+    workspace_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    file_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    message_ts TEXT,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (workspace_id, channel_id, file_id)
+  )`,
+  // A file's bytes, in order, each row at most WEB_CHAT_FILE_CHUNK_BYTES (src/web-chat/files.ts).
+  `CREATE TABLE IF NOT EXISTS web_chat_file_chunks (
+    workspace_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    file_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    bytes BLOB NOT NULL,
+    PRIMARY KEY (workspace_id, channel_id, file_id, seq)
+  )`,
 ];
 
 /** The Agent's configuration revision a read last saw, and the conversation revision at which it was seen to change. */
@@ -93,4 +114,6 @@ export function installWebChatSchema(db: StateDb): void {
   addColumnIfMissing(db, 'web_chat_answers', 'leased_at', 'INTEGER');
   // A person's send, as its message records it (WebSendRecord). It holds ids, never text.
   addColumnIfMissing(db, 'web_chat_messages', 'send_json', 'TEXT');
+  // The files a message shares (WebChatFileRef): ids, names, types and sizes, never bytes.
+  addColumnIfMissing(db, 'web_chat_messages', 'files_json', 'TEXT');
 }

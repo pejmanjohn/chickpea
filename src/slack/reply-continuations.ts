@@ -1,4 +1,4 @@
-import type { CompletedSlackArtifactReceipt } from './artifact-receipts.ts';
+import { isCompletedSlackArtifactReceipt, isWebFileReceipt, type DeliverableArtifactReceipt } from './artifact-receipts.ts';
 import {
   appendSlackReplyFooter,
   renderSlackArtifactMessage,
@@ -42,7 +42,7 @@ export interface SlackReplyClosing {
   table?: Pick<RenderedSlackTablePresentation, 'block' | 'fallbackText'>;
   /** Added by the Block Kit display components; earlier builds never write it. */
   components?: RenderedSlackComponents;
-  files?: readonly CompletedSlackArtifactReceipt[];
+  files?: readonly DeliverableArtifactReceipt[];
 }
 
 /** The closing's native blocks and fallback text, table first. */
@@ -66,6 +66,12 @@ function closingExtras(
 export type RenderedSlackReplyPart = RenderedSlackMessage & {
   unfurl_links?: true;
   unfurl_media?: true;
+  /**
+   * The ids of the files a web conversation's reply shares, which its own
+   * store keeps. Only the web conversation client takes them: each id names
+   * its web conversation, so the wire guard refuses a Slack request with one.
+   */
+  web_files?: string[];
 };
 
 /**
@@ -109,7 +115,9 @@ export function slackReplyClosingExtras(
 
 /**
  * Render one message of a reply. Earlier messages hold answer text only; the
- * closing message adds the table, file links, and the one footer.
+ * closing message adds the table, file links, and the one footer. A web
+ * conversation's files have no link: the message names them, and the panel
+ * draws each under the reply.
  */
 export function renderSlackReplyPart(
   text: string,
@@ -121,17 +129,22 @@ export function renderSlackReplyPart(
   const content = renderSlackMessage(text, format, live);
   if (!closing) return content;
   const extras = closingExtras(closing.table, closing.components);
-  if (closing.files?.length) {
+  const uploads = closing.files?.filter(isCompletedSlackArtifactReceipt) ?? [];
+  if (uploads.length) {
     return {
       ...renderSlackArtifactMessage(
-        text, format, closing.footer, closing.files, extras.fallbackText || undefined, live,
+        text, format, closing.footer, uploads, extras.fallbackText || undefined, live,
       ),
       unfurl_links: true,
       unfurl_media: true,
     };
   }
-  return appendSlackReplyFooter(
-    extras.blocks.length ? appendSlackTableToRenderedMessage(content, text, extras) : content,
-    closing.footer,
-  );
+  const webFiles = closing.files?.filter(isWebFileReceipt).map((file) => file.fileId) ?? [];
+  return {
+    ...appendSlackReplyFooter(
+      extras.blocks.length ? appendSlackTableToRenderedMessage(content, text, extras) : content,
+      closing.footer,
+    ),
+    ...(webFiles.length > 0 ? { web_files: webFiles } : {}),
+  };
 }

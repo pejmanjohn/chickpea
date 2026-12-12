@@ -690,6 +690,31 @@
     return html ? '<div class="sk-reactions">' + html + "</div>" : "";
   }
 
+  function fileSize(bytes) {
+    if (bytes < 1024) return bytes + " B";
+    if (bytes < 1048576) return Math.max(1, Math.round(bytes / 1024)) + " KB";
+    return (Math.round(bytes / 104857.6) / 10) + " MB";
+  }
+
+  // The files a message shares, as Slack draws them under it: an image as a preview, and each
+  // file as a chip with its name, its size and a download. `opts.files` is the page's own
+  // download path; a token is the only part of the address the display model supplies.
+  function files(values, opts) {
+    var base = str(opts.files);
+    var html = arr(values).map(function (file) {
+      var token = file && typeof file === "object" ? str(file.token) : "";
+      if (!base || !/^[0-9a-f]{16,4096}$/.test(token)) return "";
+      var url = esc(base + token);
+      var name = esc(str(file.name) || "File");
+      var size = typeof file.size === "number" && file.size >= 0 && isFinite(file.size) ? fileSize(file.size) : "";
+      return '<div class="sk-file">' +
+        (file.image === true ? '<a class="sk-file-preview" href="' + url + '" download="' + name + '"><img src="' + url + '" alt="' + name + '"></a>' : "") +
+        '<a class="sk-file-chip" href="' + url + '" download="' + name + '"><span class="sk-file-name">' + name + "</span>" +
+        (size ? '<span class="sk-file-size">' + size + "</span>" : "") + '<span class="sk-file-get">Download</span></a></div>';
+    }).join("");
+    return html ? '<div class="sk-files">' + html + "</div>" : "";
+  }
+
   function content(message, ctx) {
     return tasks(message.tasks, ctx) +
       (str(message.markdown) ? '<div class="sk-markdown">' + markdown(message.markdown, ctx.names, ctx.opts) + "</div>" : "") +
@@ -715,7 +740,7 @@
       (avatar ? '<img src="' + esc(avatar) + '" alt="">' : '<span class="sk-avatar-blank" aria-hidden="true">' + esc(name.charAt(0)) + "</span>") +
       '</div><div class="sk-main"><div class="sk-head"><span class="sk-name">' + esc(name) + '</span><span class="sk-app">APP</span>' + time + "</div>" +
       '<div class="sk-body' + (message.streaming === true ? " sk-streaming" : "") + '">' + content(message, ctx) + "</div>" +
-      reactions(message.reactions) + "</div>";
+      files(message.files, ctx.opts) + reactions(message.reactions) + "</div>";
   }
 
   function className(message) { return "sk-msg " + (message.from === "person" ? "sk-msg-person" : "sk-msg-agent"); }

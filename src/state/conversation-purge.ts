@@ -314,6 +314,8 @@ export const STATE_STORE_CONVERSATION_PURGES: readonly ConversationPurge[] = [
   channelRows('web_chat_conversations'),
   channelRows('web_chat_tombstones'),
   channelRows('web_chat_triggers'),
+  channelRows('web_chat_files'),
+  channelRows('web_chat_file_chunks'),
 ];
 
 /** The same for a thread runner's own storage. */

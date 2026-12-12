@@ -57,9 +57,9 @@ import { SlackTransportError } from './transport/types.ts';
 import { slackPlatformErrorCode } from './errors.ts';
 import { MAX_GATEWAY_ARTIFACT_BYTES } from './gateway/protocol.ts';
 import {
-  isCompletedSlackArtifactReceipt,
+  isDeliverableArtifactReceipt,
   selectDeliverableArtifacts,
-  type CompletedSlackArtifactReceipt,
+  type DeliverableArtifactReceipt,
   type SlackArtifactReceipt,
 } from './artifact-receipts.ts';
 import { recordedArtifactFiles, type SlackPublicDelivery } from './public-context.ts';
@@ -883,7 +883,7 @@ export class WebClientPresenter {
       fallbackOperationId = result.operationId;
     }
 
-    const completedFiles = files.filter(isCompletedSlackArtifactReceipt);
+    const completedFiles = files.filter(isDeliverableArtifactReceipt);
     if (completedFiles.length < files.length) {
       displayText = `${ARTIFACT_UNDELIVERED_NOTE}\n\n${displayText}`;
     }
@@ -1151,7 +1151,7 @@ export class WebClientPresenter {
   private async notifyPublicDelivery(
     messageTs: string,
     text: string,
-    files?: readonly CompletedSlackArtifactReceipt[],
+    files?: readonly DeliverableArtifactReceipt[],
   ): Promise<void> {
     try {
       const { images, fileRefs } = recordedArtifactFiles(files);

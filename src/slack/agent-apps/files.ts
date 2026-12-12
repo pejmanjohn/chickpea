@@ -6,11 +6,13 @@ import {
 } from '../../config/state-backend.ts';
 import { bindWebConversation } from '../web-conversation-binding.ts';
 import { AttachmentReadError, createSlackAttachmentClient, readDirectSlackAttachment } from '../attachment-client.ts';
+import { createSlackFileTransport, type SlackFileTransport } from '../file-transport.ts';
 import type { GatewayAttachmentClient } from '../gateway/client.ts';
 import { resolveSlackInstallationExecutionContext } from '../installation-execution.ts';
 import { runSpeaker, type SlackRunSpeakerSource } from '../run-principal.ts';
 import type { SlackSpeaker } from '../speaker.ts';
 import { isWebConversationId } from '../web-conversation-id.ts';
+import { createWebFileTransport, type WebFileTransport } from '../web-file-transport.ts';
 import { speakerOwnBot } from './place.ts';
 
 type RunPlan = Pick<RuntimePlanV2, 'agentId'> & { conversation: Pick<RuntimePlanV2['conversation'], 'workspaceId'> };
@@ -80,4 +82,22 @@ export async function runSlackClient(
   const bot = await runOwnBot(env, { workspaceId: installation.workspaceId, agentId: plan.agentId }, run);
   const { workspaceId, channelId } = plan.conversation;
   return (await bindWebConversation(bot ?? installation, workspaceId, channelId, () => getWebChatStore(env))).client;
+}
+
+/**
+ * Where a run's files go. A web conversation's go to its own store, through
+ * a transport that holds no Slack client. Any other run's go to Slack with
+ * `client`, the client the run already resolved, or the one runSlackClient
+ * resolves.
+ */
+export async function runFileTransport(
+  env: PlatformEnv | undefined,
+  plan: RunPlan & { conversation: { channelId?: string }; artifactDestination: { channelId: string } },
+  run: SlackRunSpeakerSource | undefined,
+  client: () => Promise<WebClient> = () => runSlackClient(env, plan, run),
+): Promise<SlackFileTransport | WebFileTransport> {
+  const { channelId } = plan.artifactDestination;
+  return isWebConversationId(channelId)
+    ? createWebFileTransport({ workspaceId: plan.conversation.workspaceId, channelId, store: getWebChatStore(env) })
+    : createSlackFileTransport(await client());
 }
