@@ -66,6 +66,7 @@ test('a repeated send is decided by the chat rule first, and only the conversati
     assert.equal((await world.send('m1', 'Hello there.')).outcome, 'accepted');
     world.slack.user = { is_restricted: true };
     assert.equal((await world.send('m1', 'Hello there.')).outcome, 'chat_unavailable', 'a guest now: the repeat answers nothing');
+    assert.equal((await world.send('m1', 'Other words.')).outcome, 'chat_unavailable', 'nor that the id was sent with other text');
     world.slack.user = {};
     const again = await world.send('m1', 'Hello there.');
     assert.deepEqual([again.outcome, 'duplicate' in again && again.duplicate], ['accepted', true]);
