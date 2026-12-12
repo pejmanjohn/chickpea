@@ -183,26 +183,20 @@ test('an archive the model proposed in a person\'s turn applies only on the pers
   }
 });
 
-// Defect caught: a build that runs nothing in a web conversation claiming and
-// applying a proposal made in one, or answering the refusal as a Slack message.
-test('this build applies no change that a web conversation proposed, and refuses before it claims the proposal', async (t) => {
+// Defect caught: a proposal made in a web conversation claimed as a Slack
+// thread's is, with no check that its conversation is still the live one.
+// A build below the level refuses before any claim (webProposalClaims).
+test('a change a web conversation proposed applies only while that conversation is live: with none, nothing is claimed', async () => {
   const { f, chickpea, desk, turn, signal, tool, hostApproves } = await setup('approval-web', undefined, 'Dweb_abcdefghijklmnop');
-  const warned = t.mock.method(console, 'warn', () => undefined);
   try {
     const proposalId = heldProposalId(await tool(signal(CHICKPEA_AGENT_ID, turn('Archive Desk.')), 'apply_workspace_changes', {
       idempotencyKey: 'archive-desk-web',
       operations: [{ itemId: 'archive', kind: 'archive_agent', agentId: desk.id, expectedRevision: desk.revision }],
     }));
-    const before = warned.mock.callCount();
-    await assert.rejects(
-      hostApproves(chickpea, turn('approve'), proposalId),
-      (error: unknown) => !(error instanceof ManagementError) && /cannot apply a change proposed in a web conversation/.test(String(error)),
-      'the refusal is no management answer, so the approval host posts nothing for it',
-    );
+    const approval = await hostApproves(chickpea, turn('approve'), proposalId);
+    assert.ok(approval.kind === 'message' && /no longer current/.test(approval.text), JSON.stringify(approval));
     assert.equal((await f.config.getAgent(desk.id)).lifecycle, 'active', 'nothing was applied');
     assert.equal((await f.management.getChangeSetProposal(proposalId))?.status, 'pending', 'and the proposal was never claimed');
-    assert.equal(warned.mock.callCount() - before, 1);
-    assert.match(String(warned.mock.calls.at(-1)?.arguments[0]), /approval from a web conversation was refused/, 'the operator is told');
   } finally {
     f.close();
   }
