@@ -758,14 +758,14 @@ async function pressOf(found: Access, run: UsageOperation, reader: ComponentRead
     workspaceId: coordinates.workspaceId, channelId: coordinates.channelId, threadTs: coordinates.rootTs, agentId: run.agentId!,
   }, run.operationId).catch((): UiSurfaceRecord[] => []);
   const pressed = surfaces.find((surface) => isRunComponent(surface) && pressOn(surface, run.operationId));
-  return pressed ? pressStartedBy(pressed, run.operationId, reader) : undefined;
+  return pressed ? pressStartedBy(surfaceOf(run, pressed), run.operationId, reader) : undefined;
 }
 
 /** What the run left in Slack; after about 37 days the records are gone, and a run that left nothing lists none. */
 async function componentsOf(found: Access, run: UsageOperation, reader: ComponentReader, now: number): Promise<Components> {
   if (run.startedAt < now - COMPONENTS_KEPT_MS) return NOT_KEPT;
   const surfaces = await found.history.sources.turnSurfaces(turnJobOf(run)).catch((): UiSurfaceRecord[] => []);
-  return { label: SLACK_QUOTE_LABEL, items: await runComponents(surfaces, reader) };
+  return { label: SLACK_QUOTE_LABEL, items: await runComponents(surfaces.map((surface) => surfaceOf(run, surface)), reader) };
 }
 
 /**
@@ -977,6 +977,23 @@ const WEB_CHAT_SHOWN = 'this chat';
 /** A run's words. In a web chat's, its id and any link that names it name the chat instead: neither opens anything. */
 function wordsOf(run: UsageOperation, text: string): string {
   return isWebConversationId(run.channelId) ? withoutWebConversationLinks(text, WEB_CHAT_SHOWN) : text;
+}
+
+/**
+ * A run's component as its titles, labels and options are quoted: in a web
+ * chat's, every word of its spec is read as `wordsOf` reads it, before any of
+ * it is cut. The press it records (resolution, settlements) is left as stored.
+ */
+function surfaceOf(run: UsageOperation, surface: UiSurfaceRecord): UiSurfaceRecord {
+  if (!isWebConversationId(run.channelId)) return surface;
+  const read = (value: unknown): unknown => typeof value === 'string'
+    ? wordsOf(run, value)
+    : Array.isArray(value)
+      ? value.map(read)
+      : value && typeof value === 'object'
+        ? Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, read(entry)]))
+        : value;
+  return { ...surface, spec: read(surface.spec) as UiSurfaceRecord['spec'] };
 }
 
 /** A run's words, keys taken out, cut by code point so no character is split. */
