@@ -1368,3 +1368,21 @@ change no behavior until the routes turn on.
    - A reload keeps the thread, and New chat clears it.
    - A person who may edit the Agent but may not DM it sees no Chat
      button, and the routes refuse them.
+
+## Channel schedules from private conversations
+
+T4 privacy work with a T3 authority boundary. A new schedule for a named
+Channel from a one-to-one Slack DM or web chat uses the existing
+`propose_workspace_changes` path with one `save_routine`. The proposal
+shows the destination and work before approval. Apply checks the requester,
+conversation, acting Agent and Channel authority as for a compound proposal.
+The direct scheduling tool retains its current-conversation checks, including
+the owner check on a web edit. No destination override enters its ledger.
+A schedule for "here" keeps its existing behavior.
+
+Keep the typed request for run authority. Mark private Slack origins at save
+as web origins already are, using the trusted origin independently of the
+destination. Both Slack detail and Admin revision history must withhold the
+words and their hash. Older records lack a reliable origin, so treat
+ambiguous requests as private. Test typed approval, button approval,
+ordinary Channel requests, unauthorized destinations and old records.
