@@ -4,41 +4,12 @@ import { test } from 'node:test';
 import { connectionAccountSecretSettingKey } from '../src/config/connector-secrets.ts';
 import { ConnectionAccountService } from '../src/connections/store.ts';
 import { KEY_SETUP_TOOL_DATA_NAME } from '../src/slack/ui/surface.ts';
-import { AGENT, TEAM, buttons, opened, said, texts, withLane, type Json, type Lane } from './helpers/web-chat-lane.ts';
+import { AGENT, TEAM, buttons, capturingLogs, everyRow, fields, opened, press, read, said, texts, withLane, type Json } from './helpers/web-chat-lane.ts';
 
 const SLACK_WRITE = /^(chat|files|reactions|assistant|agents|views|pins|canvases)\./;
 /** Split so no scanner reads the test's key as a real one. */
 const KEY = ['sk', 'webchat', '4c1e9a7d2b6f8053'].join('-');
 const KEY_HOST = 'api.tasks.invalid';
-
-/** The inputs of a drawn modal, in order. */
-const fields = (modal: Json): Json[] => (modal.blocks as Json[]).filter((block) => block.type === 'input');
-const read = async (lane: Lane, conversation: string): Promise<Json> =>
-  (await lane.request('owner', '', { query: `conversation=${conversation}` })).body;
-const press = (lane: Lane, key: string, body: Json) => lane.request('owner', '/press', { key, body });
-
-/**
- * Every row of every table of the installation's database, as text: the
- * conversation, the cards, turn jobs and run text, the setup and its
- * receipt, the audit rows, and the settings a connection's key is kept in.
- */
-function everyRow(lane: Lane): string {
-  return lane.db.all("SELECT name FROM sqlite_master WHERE type = 'table'")
-    .map(({ name }) => `${String(name)}: ${JSON.stringify(lane.db.all(`SELECT * FROM "${String(name)}"`))}`)
-    .join('\n');
-}
-
-async function capturingLogs<T>(run: () => Promise<T>): Promise<{ result: T; logs: string }> {
-  const lines: unknown[][] = [];
-  const methods = ['log', 'info', 'warn', 'error', 'debug'] as const;
-  const previous = methods.map((method) => console[method]);
-  for (const method of methods) console[method] = (...args: unknown[]) => { lines.push(args); };
-  try {
-    return { result: await run(), logs: JSON.stringify(lines) };
-  } finally {
-    methods.forEach((method, index) => { console[method] = previous[index]!; });
-  }
-}
 
 // Defect caught: a form too long for a card, whose Fill in button did nothing in a web chat.
 test('the Agent\'s form opens a modal in web chat, field errors keep it open, and the submitted form continues the turn', async () => {
@@ -232,6 +203,7 @@ test('the key card saves a key typed in web chat, and no stored row, response, l
         assert.deepEqual([modal.title.text, modal.submit.text], ['Add API key', 'Save key']);
         const [field] = fields(modal);
         assert.deepEqual([field!.label.text, field!.element.type, field!.element.initial], ['API key', 'plain_text_input', undefined]);
+        assert.equal(field!.hint.text, 'Only you can see this while you type. It isn\'t kept in this chat, and Sprout uses it without ever seeing it.');
         const submit = { conversation, message: modal.key, messageRevision: modal.revision, control: modal.token };
 
         const spaced = await heard(press(lane, 'key-1', { ...submit, values: { [field!.element.token]: `${KEY} extra` } }));

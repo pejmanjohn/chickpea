@@ -11,7 +11,7 @@ import { DoSqlStateDb } from '../src/state/do-state-db.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import type { StateDb } from '../src/state/state-db.ts';
 import { retireWebConversationsOf, webConversationIsLive, webConversationIsRetired } from '../src/web-chat/retire.ts';
-import { WEB_CHAT_TRIGGER_TTL_MS, WEB_SEND_JUDGING_MS, WebChatStoreLogic } from '../src/web-chat/store.ts';
+import { WEB_CHAT_RESERVATION_TTL_MS, WEB_CHAT_TRIGGER_TTL_MS, WEB_SEND_JUDGING_MS, WebChatStoreLogic } from '../src/web-chat/store.ts';
 import type { WebChatAuthority, WebChatRequest, WebChatResponse, WebRetirementResponse, WebTurnStop } from '../src/web-chat/types.ts';
 import { FakeObjectStorage } from './helpers/installation-objects.ts';
 
@@ -403,7 +403,10 @@ for (const [backend, open] of backends) {
       { op: 'post', text: 'reply', threadTs: root, clientMessageId: 'retry-1' },
     ];
     for (const op of refusals) run(channelId, op);
-    assert.equal(revision(), settled);
+    const { id: viewId, hash } = store.open(ADA).openModal!;
+    const claim = ok(channelId, { op: 'claim_modal', viewId, hash }).modal!.claim!.id;
+    ok(channelId, { op: 'release_modal', viewId, claim });
+    assert.equal(revision(), settled, 'a claim and its release are no write a reader sees');
   });
 
   test(`${backend}: a bot changes only its own messages, and a delete is reported to readers`, () => {
@@ -620,6 +623,49 @@ for (const [backend, open] of backends) {
     assert.deepEqual(ok(channelId, { op: 'set_status', status: { status: 'Reading' } }).conversation.statusLine, { status: 'Reading' });
     assert.equal(ok(channelId, { op: 'set_status', status: null }).conversation.statusLine, undefined);
     assert.equal(store.open(ADA).statusLine, undefined);
+  });
+
+  // Defect caught: a submit that read the modal open reached its handler after a dismiss or another submit had taken it.
+  test(`${backend}: one submit claims the open modal as drawn, and only its claim settles it`, () => {
+    const { store, run, ok, trigger, clock } = harness(open());
+    const { channelId } = store.open(ADA);
+    const view = { title: 'Key' };
+    const opened = ok(channelId, { op: 'open_modal', triggerId: trigger(channelId), view }).modal!;
+    const at = { viewId: opened.id, hash: opened.hash };
+    const claimed = { ok: false, error: 'modal_claimed' };
+    const gone = { ok: false, error: 'not_found' };
+
+    assert.deepEqual(run(channelId, { op: 'claim_modal', viewId: opened.id, hash: '0' }), { ok: false, error: 'hash_conflict' }, 'not as it was drawn');
+    assert.deepEqual(run(channelId, { op: 'claim_modal', viewId: 'Vother', hash: opened.hash }), gone);
+    const first = ok(channelId, { op: 'claim_modal', ...at });
+    const claim = first.modal!.claim!.id;
+    assert.ok(first.triggerId?.startsWith(`${channelId}.trigger.`), 'the claim carries the submit\'s trigger');
+    assert.deepEqual(run(channelId, { op: 'claim_modal', ...at }), claimed, 'a second submit');
+    assert.deepEqual(run(channelId, { op: 'close_modal', ...at }), claimed, 'a dismiss');
+    assert.deepEqual(run(channelId, { op: 'close_modal', ...at, claim: 'another' }), gone, 'a claim that is not the holder\'s');
+    assert.deepEqual(run(channelId, { op: 'push_modal', triggerId: trigger(channelId), view, claim: 'another' }), gone);
+    assert.deepEqual(store.open(ADA).openModal, { ...opened, claim: first.modal!.claim }, 'every refusal leaves the modal held');
+
+    ok(channelId, { op: 'release_modal', viewId: opened.id, claim });
+    assert.deepEqual(store.open(ADA).openModal, opened, 'a released modal is as it was opened');
+    assert.deepEqual(run(channelId, { op: 'close_modal', ...at, claim }), gone, 'a released claim settles nothing');
+
+    const late = ok(channelId, { op: 'claim_modal', ...at }).modal!.claim!;
+    clock.at += WEB_CHAT_RESERVATION_TTL_MS;
+    const next = ok(channelId, { op: 'claim_modal', ...at }).modal!.claim!;
+    assert.notEqual(next.id, late.id, 'a claim its holder left is taken once it lapses');
+    assert.deepEqual(run(channelId, { op: 'close_modal', ...at, claim: late.id }), gone, 'and the first holder closes nothing');
+
+    const redrawn = ok(channelId, { op: 'update_modal', viewId: opened.id, view }).modal!;
+    assert.equal(redrawn.claim, undefined, 'a redraw is a new drawing, which no submit holds');
+    assert.deepEqual(run(channelId, { op: 'close_modal', viewId: opened.id, claim: next.id }), gone);
+    const held = ok(channelId, { op: 'claim_modal', viewId: redrawn.id, hash: redrawn.hash }).modal!.claim!.id;
+    assert.equal(ok(channelId, { op: 'close_modal', viewId: redrawn.id, hash: redrawn.hash, claim: held }).conversation.openModal, undefined);
+
+    const again = ok(channelId, { op: 'open_modal', triggerId: trigger(channelId), view }).modal!;
+    ok(channelId, { op: 'claim_modal', viewId: again.id, hash: again.hash });
+    assert.equal(store.retire(TEAM, channelId), true);
+    assert.deepEqual(run(channelId, { op: 'claim_modal', viewId: again.id, hash: again.hash }), REFUSED, 'New chat leaves nothing to claim');
   });
 
   test(`${backend}: retiring a generation deletes its conversation in the caller's transaction and keeps its tombstone`, () => {

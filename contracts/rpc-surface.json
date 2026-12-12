@@ -27140,6 +27140,12 @@
     },
     "WebChatModal": {
       "object": {
+        "claim?": {
+          "object": {
+            "id": "string",
+            "until": "number"
+          }
+        },
         "hash": "string",
         "id": "string",
         "view": "unknown"
@@ -27352,6 +27358,46 @@
         {
           "object": {
             "channelId": "string",
+            "claim": "string",
+            "op": "\"release_modal\"",
+            "viewId": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "claim?": "string",
+            "hash?": "string",
+            "op": "\"close_modal\"",
+            "viewId": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "claim?": "string",
+            "hash?": "string",
+            "op": "\"update_modal\"",
+            "view": "unknown",
+            "viewId": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "claim?": "string",
+            "op": "\"push_modal\"",
+            "triggerId": "string",
+            "view": "unknown",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
             "cursor?": "string",
             "inclusive?": "boolean",
             "latest?": "string",
@@ -27365,18 +27411,8 @@
         {
           "object": {
             "channelId": "string",
-            "hash?": "string",
-            "op": "\"close_modal\"",
-            "viewId": "string",
-            "workspaceId": "string"
-          }
-        },
-        {
-          "object": {
-            "channelId": "string",
-            "hash?": "string",
-            "op": "\"update_modal\"",
-            "view": "unknown",
+            "hash": "string",
+            "op": "\"claim_modal\"",
             "viewId": "string",
             "workspaceId": "string"
           }
@@ -27400,15 +27436,6 @@
           "object": {
             "channelId": "string",
             "op": "\"open_modal\"",
-            "triggerId": "string",
-            "view": "unknown",
-            "workspaceId": "string"
-          }
-        },
-        {
-          "object": {
-            "channelId": "string",
-            "op": "\"push_modal\"",
             "triggerId": "string",
             "view": "unknown",
             "workspaceId": "string"

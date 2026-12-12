@@ -5,7 +5,7 @@
  * are given. See src/admin/web-chat-routes.ts.
  */
 import {
-  type SlackUiAction, type SlackUiState, type SlackUiViewSubmission, MAX_VIEW_STATE_BYTES, parseNormalizedUiState, isHostUiActionId,
+  type SlackUiAction, type SlackUiState, MAX_VIEW_STATE_BYTES, parseNormalizedUiState, isHostUiActionId,
 } from '../slack/ui/interaction-payload.ts';
 import { resolveControl } from '../web-chat/display-model.ts';
 import { calendarDate, clockTime, localDateTimeSeconds } from '../web-chat/local-time.ts';
@@ -283,10 +283,13 @@ async function fieldErrors(chat: Chat, drawn: Drawn & { blocks: unknown[] }, err
  * view that asked (`notify_on_close`). A submit names the modal's own
  * token, and what the person entered is read as a message's fields are: a
  * choice is one the server issued, of what its picker offers now. The
- * submission goes to Slack's view submission handler as the person's own.
- * Field errors answer the request and the modal stays open; otherwise the
- * modal is closed before the answer, unless the handler drew another in its
- * place. What the person entered is handed on and kept nowhere here.
+ * submit then claims the modal as it was drawn, in the store: a dismiss, a
+ * redraw, New chat or another submit that got there first leaves it stale,
+ * and the handler hears nothing. The submission goes to Slack's view
+ * submission handler as the person's own. Field errors answer the request,
+ * the claim ends and the modal stays open; otherwise the claimed modal, and
+ * no other, is closed before the answer, unless the handler drew another in
+ * its place. What the person entered is handed on and kept nowhere here.
  */
 async function pressModal(
   host: WebChatRouteHost, viewer: Viewer, chat: Chat, modal: WebChatModal, body: Record<string, unknown>,
@@ -301,11 +304,18 @@ async function pressModal(
     callbackId: typeof drawn.view.callback_id === 'string' ? drawn.view.callback_id : '',
     privateMetadata: typeof drawn.view.private_metadata === 'string' ? drawn.view.private_metadata : '',
   };
-  const notWritten = (error: string): Refusal | Promise<Refusal> => error === 'channel_not_found' ? replaced(host, viewer)
-    : error === 'not_found' || error === 'hash_conflict' ? STALE_CONTROL : TRY_AGAIN;
+  const notWritten = async (error: string): Promise<Refusal> => {
+    if (error === 'not_found' || error === 'hash_conflict' || error === 'modal_claimed') return STALE_CONTROL;
+    if (error !== 'channel_not_found') return TRY_AGAIN;
+    // A state owner from before these operations refuses them the same way, with the generation still live.
+    const live = await replaced(host, viewer);
+    return live.conversation === chat.handle ? TRY_AGAIN : live;
+  };
   if (body.dismiss === true) {
     if (body.control !== undefined) return INVALID_REQUEST;
     const closed = await host.webChat.execute({ op: 'close_modal', ...open });
+    // A modal that closed meanwhile is closed, which is what the dismiss asked.
+    if (!closed.ok && closed.error === 'not_found') return answered(host, viewer, false);
     if (!closed.ok) return notWritten(closed.error);
     if (drawn.view.notify_on_close === true) await host.closed?.(view);
     return answered(host, viewer, true);
@@ -320,26 +330,34 @@ async function pressModal(
   } catch {
     return TRY_AGAIN;
   }
-  if (refused(state)) {
-    // The modal is drawn again, so the next read gives it with what its pickers offer now.
-    if (picking.changed) await host.webChat.execute({ op: 'update_modal', ...open, view: modal.view });
-    return state;
+  // A picker that offers something else by now is drawn by the next read, at the same revision, beside what was typed.
+  if (refused(state)) return state;
+  const claimed = await host.webChat.execute({ op: 'claim_modal', ...open });
+  if (!claimed.ok || !claimed.triggerId || !claimed.modal?.claim) return notWritten(claimed.ok ? '' : claimed.error);
+  const { triggerId } = claimed;
+  const mine = { ...open, claim: claimed.modal.claim.id };
+  let settled = false;
+  try {
+    const submitted = await (host.submit ?? (async (submitting, conversation) =>
+      (await import('../channels/slack.ts')).submitWebConversationModal(submitting, conversation, host.env)))({ ...view, state, triggerId }, channelId);
+    if (submitted === 'unavailable') return TRY_AGAIN;
+    const { response_action: responseAction, errors, view: next } = submitted.responseAction ?? {};
+    if (responseAction === 'errors') {
+      const byField = await fieldErrors(chat, drawn, errors, picking.directory);
+      // An error no field of the modal shows leaves the person the latest, and the word that it changed.
+      return Object.keys(byField).length > 0 ? { answer: { errors: byField }, keep: false } : STALE_CONTROL;
+    }
+    // A modal the handler drew again, or drew another in place of, is no longer the claimed one, and stays.
+    settled = true;
+    const written = await host.webChat.execute(
+      responseAction === 'update' && record(next) ? { op: 'update_modal', ...mine, view: next }
+        : responseAction === 'push' && record(next) ? { op: 'push_modal', ...here, triggerId, claim: mine.claim, view: next }
+        : { op: 'close_modal', ...mine },
+    );
+    // `not_found` is the handler's own redraw. Anything else left the modal open: the answer is not kept, and says so.
+    if (!written.ok && written.error !== 'not_found') return notWritten(written.error);
+    return answered(host, viewer, true);
+  } finally {
+    if (!settled) await host.webChat.execute({ op: 'release_modal', ...here, viewId: modal.id, claim: mine.claim }).catch(() => undefined);
   }
-  const trigger = await host.webChat.execute({ op: 'issue_trigger', ...here });
-  if (!trigger.ok || !trigger.triggerId) return notWritten(trigger.ok ? '' : trigger.error);
-  const submission: SlackUiViewSubmission = { ...view, state, triggerId: trigger.triggerId };
-  const submitted = await (host.submit ?? (async (submitting, conversation) =>
-    (await import('../channels/slack.ts')).submitWebConversationModal(submitting, conversation, host.env)))(submission, channelId);
-  if (submitted === 'unavailable') return TRY_AGAIN;
-  const { response_action: responseAction, errors, view: next } = submitted.responseAction ?? {};
-  if (responseAction === 'errors') {
-    return { answer: { errors: await fieldErrors(chat, drawn, errors, picking.directory) }, keep: false };
-  }
-  // A modal the handler drew again, or drew another in place of, is no longer this one, and stays.
-  await host.webChat.execute(
-    responseAction === 'update' && record(next) ? { op: 'update_modal', ...open, view: next }
-      : responseAction === 'push' && record(next) ? { op: 'push_modal', ...here, triggerId: trigger.triggerId, view: next }
-      : { op: 'close_modal', ...open },
-  );
-  return answered(host, viewer, true);
 }

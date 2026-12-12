@@ -110,6 +110,7 @@ import {
 import { slackInteractionAckOf } from '../slack/interaction-ack.ts';
 import { slackReceiptAt } from '../slack/slack-arrival.ts';
 import { recordFirstHostedSlackDelivery } from '../slack/hosted-installation.ts';
+import type { SlackInstallationExecutionContext } from '../slack/installation-execution.ts';
 import { recordPendingSlackChallenge } from '../slack/installation-handshake.ts';
 import { recordSlackRecoveryEventsProof } from '../auth/recovery.ts';
 import { SlackInstallOAuthService } from '../slack/install-oauth.ts';
@@ -198,7 +199,7 @@ import { replaceSlackActionMessage } from '../slack/action-response-url.ts';
 import type { ChickpeaIntroductionUsable, PrivateChannelSetupIntent } from '../management/types.ts';
 import { slackDeliveryNamesWebConversation } from '../slack/conversation-kind.ts';
 import { bindWebConversation } from '../slack/web-conversation-binding.ts';
-import { isWebConversationId } from '../slack/web-conversation-id.ts';
+import { isWebConversationId, replyPlace } from '../slack/web-conversation-id.ts';
 import { parseCreditsAskAction, type CreditsAskAction } from '../slack/credits-ask.ts';
 import {
   addAgentToChannel,
@@ -902,7 +903,7 @@ function handleAgentAppSlackInteractions(
     const field = boardAnswer ? boardAnswer.BOARD_ANSWER_BLOCK_ID : submission.callbackId === KEY_FORM_CALLBACK_ID
       ? (await import('../slack/ui/key-card.ts')).keyFieldBlockId(cardId!)
       : formFieldBlockId(cardId!, 0);
-    return Response.json({ response_action: 'errors', errors: { [field]: UNSENT_ANSWER_TEXT } });
+    return Response.json({ response_action: 'errors', errors: { [field]: unsentAnswerText() } });
   };
 }
 
@@ -2297,6 +2298,8 @@ interface SlackUiContext {
   execution?: SlackEventExecution;
   /** The app's own bot user: never a person someone can pick. */
   botUserId?: string;
+  /** On a context bound to a web conversation: the chat rule for what its person does there (bindWebConversation). */
+  authorizeWebTurn?: SlackInstallationExecutionContext['authorizeWebTurn'];
 }
 
 type UiSurfaceState = Required<Pick<SlackStateStore, 'executeUiSurface'>>;
@@ -2663,10 +2666,10 @@ function unsentModalAnswer(
     const read = readFormSubmission(surface, spec.form, submission.state);
     if (!read.ok) return { refusal: 'unavailable', text: formErrorsText(surface, spec.form, read.errors) };
   }
-  return { refusal: 'unavailable', text: UNSENT_ANSWER_TEXT };
+  return { refusal: 'unavailable', text: unsentAnswerText(surface.channelId) };
 }
 
-const UNSENT_ANSWER_TEXT = 'Not sent yet. Try again, or reply in the thread instead.';
+const unsentAnswerText = (channelId?: string) => `Not sent yet. Try again, or reply in the ${replyPlace(channelId)} instead.`;
 
 /**
  * The answer becomes a synthetic message from the person, through the same
@@ -2848,7 +2851,7 @@ async function directSlackUiContext(
     client: createSlackWebClient(credentials.botToken),
     transport: createDirectSlackTransport(credentials.botToken, ownerUserGroupToken(credentials, stores.settings)),
     ...(installation.botUserId ? { botUserId: installation.botUserId } : {}),
-  }, workspaceId, channelId, () => stores.webChat ?? getWebChatStore(platformEnv));
+  }, workspaceId, channelId, () => stores.webChat ?? getWebChatStore(platformEnv), () => stores);
 }
 
 async function readUiSurface(stores: AppStores, id: string): Promise<UiSurfaceRecord | undefined> {
@@ -2996,7 +2999,7 @@ async function gatewaySlackUiContext(
       ...(providedExecution?.enqueueTurn ? { enqueueTurn: providedExecution.enqueueTurn } : {}),
       ...(providedExecution?.durableIngress ? { durableIngress: true } : {}),
     },
-  }, delivery.workspaceId, channelId, () => stores.webChat ?? getWebChatStore(platformEnv));
+  }, delivery.workspaceId, channelId, () => stores.webChat ?? getWebChatStore(platformEnv), () => stores);
 }
 
 export async function processGatewayUiAction(
@@ -3519,9 +3522,9 @@ export async function submitWebConversationModal(
     : viewSubmissionSurfaceId(submission);
   const card = cardId ? await readUiSurface(context.stores, cardId) : undefined;
   // A modal answers a card of the conversation it was opened in, and no other's.
-  const reading = card && card.channelId !== channelId ? readViewSubmission(submission, undefined)
-    : keyForm ? await (await import('../slack/key-form.ts')).readKeyFormSubmission(submission, context.stores)
-    : readViewSubmission(submission, card);
+  const reading = card && card.channelId !== channelId ? readViewSubmission(submission, undefined, undefined, 'chat')
+    : keyForm ? await (await import('../slack/key-form.ts')).readKeyFormSubmission(submission, context.stores, undefined, true)
+    : readViewSubmission(submission, card, undefined, 'chat');
   if (!reading.ok) return { responseAction: reading.responseAction };
   await handleSlackUiViewSubmission({ ...context, submission });
   return {};

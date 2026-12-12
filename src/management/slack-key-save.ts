@@ -51,12 +51,20 @@ export async function saveSlackFormKey(input: {
   platformEnv?: PlatformEnv;
   options?: Pick<ManagementSetupRoutesOptions, 'connectionCheck' | 'discoverMcp' | 'identifyMcp'>;
   now?: () => number;
+  /**
+   * Whether the place the form was submitted still takes its key, asked
+   * before the check and again before the key is written. A web conversation
+   * answers false once New chat replaced it or its person no longer passes
+   * the chat rule.
+   */
+  stillTaken?: () => Promise<boolean>;
 }): Promise<SlackFormKeyOutcome> {
   const now = input.now ?? Date.now;
   const dependencies: SetupDependencies = {
     ...input.stores,
     catalog: MANAGED_CONNECTOR_CATALOG,
     ...(input.platformEnv ? { platformEnv: input.platformEnv } : {}),
+    ...(input.stillTaken ? { keyStillTaken: input.stillTaken } : {}),
   };
   const setup = await dependencies.management.getSetup(input.setupOperationId, now());
   const field = setup?.target.formFields?.[0];
@@ -71,6 +79,7 @@ export async function saveSlackFormKey(input: {
   } catch {
     return { kind: 'access_lost' };
   }
+  if (input.stillTaken && !await input.stillTaken()) return { kind: 'access_lost' };
   let result: Awaited<ReturnType<typeof completeFormAction>>;
   try {
     const { key } = input;

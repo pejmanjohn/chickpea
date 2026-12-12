@@ -199,6 +199,7 @@ import {
   type TypedKey,
 } from '../connections/key-sending.ts';
 import { keyPartsLayout } from '../connections/key-parts.ts';
+import { identityWithoutCredential } from '../connections/reflected-credential.ts';
 import { projectEffectiveMcpConnections } from '../connections/runtime.ts';
 import {
   ConnectionAccountService,
@@ -216,6 +217,7 @@ import {
   sameOriginAgentAvatarUrl,
 } from '../slack/agent-presence/avatar-assets.ts';
 import { resolveSlackInstallationExecutionContext } from '../slack/installation-execution.ts';
+import { isWebConversationId } from '../slack/web-conversation-id.ts';
 import { slackPresentationStatePort } from '../slack/presentation-state-port.ts';
 import {
   connectionSetupBindingHolds,
@@ -1502,6 +1504,8 @@ export interface SetupDependencies {
   platformEnv?: PlatformEnv;
   productTelemetry?: ProductTelemetryCapture;
   tokenFetch?: typeof fetch;
+  /** Asked before a typed key is written: false when the place it was typed no longer takes one. */
+  keyStillTaken?: () => Promise<boolean>;
 }
 
 function setupDependencies(c: Context, options: ManagementSetupRoutesOptions): SetupDependencies {
@@ -2817,9 +2821,8 @@ export async function completeFormAction(
       authorize: async () => (await currentSetupConnection(setup, dependencies)
         .catch(() => undefined))?.account.revision === entry.account.revision,
     };
-    const check = kept
-      ? await checkReplacementKey(target, options.connectionCheck)
-      : await checkConnection(target, options.connectionCheck);
+    const typed = { ...options.connectionCheck, typedKey: true };
+    const check = kept ? await checkReplacementKey(target, typed) : await checkConnection(target, typed);
     const host = policy.allowedHosts[0]!;
     if (kept && check.kind !== 'ok') {
       throw check.kind === 'key_rejected'
@@ -2879,6 +2882,7 @@ export async function completeFormAction(
     };
     const check = await checkMcpListing(discoveryInput, {
       ...options.connectionCheck,
+      typedKey: true,
       ...(options.discoverMcp ? { discoverMcp: options.discoverMcp } : {}),
     });
     await authorizeRequest();
@@ -2889,10 +2893,10 @@ export async function completeFormAction(
       throw check.kind === 'key_rejected' ? new SetupKeyRejectedError(host, check.reason, kept) : new SetupCheckFailedError(check.reason, kept);
     }
     if (check.kind !== 'ok') return holdSetupKey(setup, dependencies, entry, credential, check.reason, {}, host);
-    const identity = await (options.identifyMcp ?? discoverMcpConnectionIdentity)({
+    const identity = identityWithoutCredential(await (options.identifyMcp ?? discoverMcpConnectionIdentity)({
       ...discoveryInput,
       ...(policy.presetId ? { presetId: policy.presetId } : {}),
-    }).catch(() => undefined);
+    }).catch(() => undefined), discoveryInput);
     await saveSetupKey(setup, dependencies, entry, credential, {
       ok: true,
       changes: {
@@ -3068,6 +3072,7 @@ async function setupWakeFor(
       completion,
       connectorTools: setup.action !== 'api_credential' && setup.action !== 'api_oauth',
       toolsNotFound: await setupToolsNotFound(setup, dependencies),
+      ...(isWebConversationId(setup.origin.channelId) ? { web: true } : {}),
     }),
   };
 }
@@ -3301,6 +3306,7 @@ async function saveSetupKey(
   credential: TypedKey,
   check: TypedKeyCheck,
 ): Promise<TypedKeySave> {
+  if (dependencies.keyStillTaken && !await dependencies.keyStillTaken()) throw new Error('key_not_taken');
   const { saveTypedKey } = await import('./typed-key.ts');
   try {
     return await saveTypedKey(dependencies, entry, credential, check, {

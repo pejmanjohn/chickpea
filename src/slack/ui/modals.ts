@@ -16,6 +16,7 @@ import {
   questionTakesOtherAnswer,
   type InteractiveAnswer,
 } from './render-interactive.ts';
+import { replyPlace } from '../web-conversation-id.ts';
 import { parseUiControl, type ParsedUiControl, type UiSurfaceRecord } from './surface.ts';
 
 /**
@@ -88,11 +89,14 @@ export type ViewSubmissionReading =
  * Validate a submitted modal against the stored surface. Field problems, and
  * a form that can no longer be answered, come back as Slack `errors` so the
  * person sees them in the modal; only a valid answer goes on to admission.
+ * `place` is where a refusal says to reply instead: the surface's own, unless
+ * the caller knows it with no surface.
  */
 export function readViewSubmission(
   submission: SlackUiViewSubmission,
   surface: UiSurfaceRecord | undefined,
   now = Date.now(),
+  place = replyPlace(surface?.channelId),
 ): ViewSubmissionReading {
   const surfaceId = viewSubmissionSurfaceId(submission);
   const first = surfaceId ? formFieldBlockId(surfaceId, 0) : undefined;
@@ -106,12 +110,12 @@ export function readViewSubmission(
   });
   if (!surfaceId || !surface || surface.id !== surfaceId || surface.namespace !== 'ui' ||
       surface.workspaceId !== submission.workspaceId) {
-    return refuse('This is no longer available. Reply in the thread instead.');
+    return refuse(`This is no longer available. Reply in the ${place} instead.`);
   }
   if (surface.status === 'resolved') return refuse('This was already answered. Close this window.');
-  if (!isOpen(surface, now)) return refuse('This has closed. Reply in the thread instead.');
+  if (!isOpen(surface, now)) return refuse(`This has closed. Reply in the ${place} instead.`);
   if (!surfaceMayAnswer(surface, submission.userId)) {
-    return refuse('Only the person it was meant for can answer this. You can reply in the thread.');
+    return refuse(`Only the person it was meant for can answer this. You can reply in the ${place}.`);
   }
   const spec = surface.spec;
   if (submission.callbackId === FORM_VIEW_CALLBACK_ID && spec.kind === 'form' && formLayout(spec.form) === 'modal') {
@@ -127,5 +131,5 @@ export function readViewSubmission(
     if (text.length > MAX_OTHER_ANSWER) return refuse('Keep this to 2,000 characters.');
     return { ok: true, surface, answer: { choice: QUESTION_OTHER_CHOICE, values: [text] } };
   }
-  return refuse('This is no longer available. Reply in the thread instead.');
+  return refuse(`This is no longer available. Reply in the ${place} instead.`);
 }

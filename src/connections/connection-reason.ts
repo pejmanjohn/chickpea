@@ -122,6 +122,8 @@ export interface McpReasonContext {
   host?: string;
   /** Whether the check sent a key or token. */
   sentCredential?: boolean;
+  /** The check sent a key a person just typed, which a challenge's scope can echo: no scope is read. */
+  typedKey?: boolean;
 }
 
 /**
@@ -145,7 +147,7 @@ export function mcpFailureReason(error: unknown, context: McpReasonContext = {})
   if (mcpProtocolTooNew(error)) return protocolTooNew(server, status === undefined ? evidence : { ...evidence, status });
   if (status !== undefined) {
     const answer = seen?.answer?.status === status ? seen.answer : undefined;
-    return mcpStatusReason(server, { ...evidence, status }, answer, context.sentCredential ?? true, seen?.stage);
+    return mcpStatusReason(server, { ...evidence, status }, answer, context.sentCredential ?? true, seen?.stage, !context.typedKey);
   }
   switch (classifyMcpError(error)) {
     case 'blocked_url':
@@ -186,13 +188,14 @@ function mcpStatusReason(
   answer: McpHttpAnswer | undefined,
   sentCredential: boolean,
   stage: 'connect' | 'list' | undefined,
+  readsScope: boolean,
 ): ConnectionReason {
   const status = evidence.status!;
   if (status === 401) {
     if (oauthChallenge(answer?.wwwAuthenticate)) return needsSignIn(server, evidence, sentCredential);
     return keyRejected(server, evidence, sentCredential ? 'key' : 'none');
   }
-  if (status === 403) return notPermitted(server, withScope(evidence, answer?.wwwAuthenticate));
+  if (status === 403) return notPermitted(server, readsScope ? withScope(evidence, answer?.wwwAuthenticate) : evidence);
   if (status === 404) {
     return {
       code: 'path_not_found',

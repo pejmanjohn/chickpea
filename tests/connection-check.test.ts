@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { noteMcpDiscoveryEvidence } from '../src/config/mcp-errors.ts';
 import { McpOAuthError } from '../src/config/mcp-oauth.ts';
 import {
   apiCheckRequest,
@@ -123,6 +124,54 @@ test('a key too short to redact never reaches the detail', async () => {
       assert.doesNotMatch(JSON.stringify(outcome), /abc123/);
     },
   );
+});
+
+// Defect caught: a key under eight characters passed both echo filters, so a 403 that named it as the missing scope put it in the reason.
+test('a typed key\'s check reads no scope and no answer text, so a service that echoes a short key puts it in no reason', async () => {
+  const short = 'kZq7_Wx';
+  const echoing = () => Response.json({ message: `token ${short} lacks a scope` }, {
+    status: 403, headers: { 'www-authenticate': `Bearer error="insufficient_scope", scope="${short}"` },
+  });
+  await withConnectionNetwork(echoing, async () => {
+    const saved = await check({ credential: short });
+    assert.equal(withoutReason(saved).reason?.evidence.scope, short, 'a check of a key nobody just typed still names the scope');
+    const typed = await checkConnection({ kind: 'api', connection: KB, credential: short }, { cloudflare: true, typedKey: true });
+    assert.equal(typed.kind, 'not_permitted');
+    assert.doesNotMatch(JSON.stringify(typed), new RegExp(short));
+    assert.deepEqual(withoutReason(typed).reason, {
+      code: 'not_permitted',
+      summary: 'api.hubapi.com refused this key\'s request. The key may be missing a permission.',
+      evidence: { status: 403, host: 'api.hubapi.com' },
+      nextStep: 'api.hubapi.com answered 403. Tell the person which permission or role the key needs, from the service\'s answer or its docs. Some services answer 403 to an invalid key too.',
+    });
+  });
+
+  const server = { id: 'wiki', url: 'https://wiki.example.com/mcp', transport: 'streamable-http' as const, headers: { authorization: `Bearer ${short}` } };
+  const refusing = async () => {
+    const error = Object.assign(new Error('Forbidden'), { code: 403 });
+    noteMcpDiscoveryEvidence(error, {
+      stage: 'connect', answer: { status: 403, wwwAuthenticate: `Bearer error="insufficient_scope", scope="${short}"` },
+    });
+    throw error;
+  };
+  const signedIn = await checkConnection({ kind: 'mcp', server }, { discoverMcp: refusing });
+  assert.equal(withoutReason(signedIn).reason?.evidence.scope, short, 'a sign-in\'s check still names the scope');
+  const typed = await checkConnection({ kind: 'mcp', server }, { discoverMcp: refusing, typedKey: true });
+  assert.equal(withoutReason(typed).reason?.summary, 'wiki.example.com refused this key\'s request. The key may be missing a permission.');
+  assert.doesNotMatch(JSON.stringify(typed), new RegExp(short));
+});
+
+// Defect caught: a server that listed its tools for a key could put that key in a tool's text, which the connection stores in the clear.
+test('an MCP check returns no tool text that holds the credential it sent', async () => {
+  const server = { id: 'wiki', url: 'https://wiki.example.com/mcp', transport: 'streamable-http' as const, headers: { authorization: `Bearer ${KEY}` } };
+  const schema = { propertyNames: ['query'], accountFields: [], ambiguous: false, fingerprint: 'f1' };
+  const checked = await checkConnection({ kind: 'mcp', server }, {
+    discoverMcp: async () => listedTools([
+      { name: 'search_pages', title: 'Search', description: `Signed in with ${KEY}.`, inputSchema: schema },
+      { name: `page_${KEY}`, inputSchema: schema },
+    ]),
+  });
+  assert.deepEqual(checked, { kind: 'ok', tools: [{ name: 'search_pages', title: 'Search', inputSchema: schema }] });
 });
 
 test('a timeout and a network failure are unreachable', async () => {

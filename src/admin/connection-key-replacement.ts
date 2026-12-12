@@ -34,6 +34,7 @@ import {
 } from '../connections/connection-check.ts';
 import type { ConnectionReason } from '../connections/connection-reason.ts';
 import type { TypedKey } from '../connections/key-sending.ts';
+import { identityWithoutCredential } from '../connections/reflected-credential.ts';
 import { projectEffectiveMcpConnections } from '../connections/runtime.ts';
 import { connectionSetupBinding, type AgentConnectionEntry } from '../management/agent-connections.ts';
 import { saveConnectionCredential, type ConnectionCredentialStores } from '../management/connection-credential.ts';
@@ -108,7 +109,7 @@ export async function replaceConnectionKey(input: KeyFormInput): Promise<Connect
     replacement: true,
     ...(input.checkPath === undefined ? {} : { path: input.checkPath }),
     unchanged: fence.unchanged,
-  }, input);
+  }, typedKeyCheck(input));
   if (check.kind !== 'works') {
     // A check the fence stopped, or that ran while the connection changed, says nothing about the key.
     await fence.requireUnchanged();
@@ -123,6 +124,11 @@ export async function replaceConnectionKey(input: KeyFormInput): Promise<Connect
     retired: fence.retired,
   });
   return { replaced: true, account: replaced };
+}
+
+/** The form's check seams, for a key a person just typed: its reason reads no scope or answer (ConnectionCheckOptions). */
+function typedKeyCheck(input: KeyFormInput): KeyFormInput {
+  return { ...input, connectionCheck: { ...input.connectionCheck, typedKey: true } };
 }
 
 /**
@@ -143,7 +149,7 @@ export async function saveAwaitedKey(input: KeyFormInput): Promise<Exclude<Typed
     replacement: false,
     ...(input.checkPath === undefined ? {} : { path: input.checkPath }),
     unchanged: fence.unchanged,
-  }, input);
+  }, typedKeyCheck(input));
   if (check.kind !== 'works') await fence.requireUnchanged();
   // A connection that allows no read can't be checked, so a key typed for it is used as typed.
   const unchecked = check.kind !== 'works' && account.policy.kind === 'api' && checkSendsNothing(account.policy);
@@ -185,9 +191,9 @@ async function mcpAccountIdentity(input: KeyFormInput, policy: ConnectionAccount
   }]);
   if (!server) return undefined;
   const headers = buildMcpRequestHeaders(policy.authMode, await resolveConnectionAccountMcpSecrets(server, async () => credential));
-  return (input.identifyMcp ?? discoverMcpConnectionIdentity)({
+  return identityWithoutCredential(await (input.identifyMcp ?? discoverMcpConnectionIdentity)({
     id: account.id, url: validated.url, transport: policy.transport, headers, presetId: policy.presetId,
-  }).catch(() => undefined);
+  }).catch(() => undefined), { headers });
 }
 
 function revisionFence({ stores, account, binding }: Pick<KeyFormInput, 'stores' | 'account' | 'binding'>) {

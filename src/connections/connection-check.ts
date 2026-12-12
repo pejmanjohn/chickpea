@@ -7,6 +7,7 @@ import type { ApiConnectionCheckRequest, ConnectionAccountApiPolicy, McpConnecti
 import { bytesToBase64 } from '../security/base64url.ts';
 import type { ConnectionReason, McpReasonContext } from './connection-reason.ts';
 import { apiScopesOf, basicHeaderSecrets, sendableByThisBuild, type TypedKey } from './key-sending.ts';
+import { listingWithoutCredential } from './reflected-credential.ts';
 import { connectionFetchFailureReason, MIN_REDACTED_SECRET_LENGTH, redactConnectionText, secretForms } from './response.ts';
 
 export type ConnectionCheckFailure =
@@ -84,6 +85,12 @@ export interface ConnectionCheckOptions {
   cloudflare?: boolean;
   timeoutMs?: number;
   discoverMcp?: (input: McpConnectInput) => Promise<McpDiscoveryResult>;
+  /**
+   * The check sends a key a person just typed. Its reason is built from the
+   * status and Chickpea's own words: a service can echo the key in a scope or
+   * in its answer, so neither is read.
+   */
+  typedKey?: boolean;
 }
 
 /**
@@ -364,10 +371,11 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
   const kind = statusKind(result.status);
   if (kind === 'ok') return { kind, url, status: result.status, ...sent };
   const clean = placement.query?.length ? (await import('./query-key.ts')).queryKeyCleaner(placement.query) : undefined;
-  const excerpt = responseExcerpt(result.body, result.headers['content-type'], secrets, clean);
+  const excerpt = options.typedKey ? undefined : responseExcerpt(result.body, result.headers['content-type'], secrets, clean);
   // A challenge that echoes the key never reaches the reason, which reads its scope.
   const challenge = result.headers['www-authenticate'];
-  const echoed = challenge !== undefined && secrets.some((secret) => secret.length >= 8 && challenge.includes(secret));
+  const echoed = options.typedKey ||
+    (challenge !== undefined && secrets.some((secret) => secret.length >= 8 && challenge.includes(secret)));
   return {
     kind,
     url,
@@ -386,11 +394,12 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
 
 async function checkMcp(target: McpCheckTarget, options: ConnectionCheckOptions): Promise<CheckedMcpConnection> {
   try {
-    const { tools } = await (options.discoverMcp ?? discoverMcpTools)(target.server);
-    return { kind: 'ok', tools };
+    const listing = await (options.discoverMcp ?? discoverMcpTools)(target.server);
+    return { kind: 'ok', tools: listingWithoutCredential(listing, target.server).tools };
   } catch (error) {
     return mcpCheckFailure(error, {
       sentCredential: Object.keys(target.server.headers).length > 0 || !!target.server.query?.length || !!target.server.serverUrl,
+      ...(options.typedKey ? { typedKey: true } : {}),
       ...hostOf(target.server.url),
     });
   }

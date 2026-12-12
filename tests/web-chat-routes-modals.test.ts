@@ -269,7 +269,8 @@ test('a submit is refused for a modal the person does not hold: a stale revision
   assert.equal(w.modal.submitted.length, 1);
 });
 
-test('a picker in a modal is read again at the submit: one that offers something else by now is stale, and the modal is drawn again', async (t) => {
+// Defect caught: a stale picker drew the modal again at a new revision, which emptied every field the person had typed.
+test('a picker in a modal is read again at the submit: one that offers something else by now is stale, and the other fields keep their tokens', async (t) => {
   const w = await world(t);
   open(w);
   const before = await drawn(w);
@@ -279,10 +280,148 @@ test('a picker in a modal is read again at the submit: one that offers something
   assert.equal(w.modal.submitted.length, 0);
 
   const after = await drawn(w);
-  assert.deepEqual([after.modal.key, after.modal.revision > before.modal.revision], [before.modal.key, true], 'the same modal, at a new revision');
+  assert.deepEqual([after.modal.key, after.modal.revision], [before.modal.key, before.modal.revision], 'the same modal, at the same revision');
   assert.deepEqual(after.modal.blocks[3].element.options.map(({ text }: Json) => text.text), ['general', 'layoffs']);
-  assert.equal((await after.submit('pick-2', { [after.tokens[0]!]: 'Lisbon', [after.tokens[2]!]: 1 })).status, 200);
+  assert.notEqual(after.tokens[2], tell, 'the picker has a token for what it offers now');
+  assert.deepEqual([after.tokens[0], after.tokens[1], after.tokens[3]], [before.tokens[0], before.tokens[1], before.tokens[3]],
+    'and every other field keeps its token, so the panel keeps what was typed in it');
+  assert.equal((await after.submit('pick-2', { [from!]: 'Lisbon', [after.tokens[2]!]: 1 })).status, 200);
   assert.deepEqual(w.modal.submitted[0]!.state[block(3)], { [field(2)]: { type: 'conversations_select', selected: ['C_SECRET001'] } });
+});
+
+/** A place a request waits at: `reached` once it is there, until `open`. */
+function gate() {
+  let open!: () => void;
+  let arrive!: () => void;
+  const opened = new Promise<void>((resolve) => { open = resolve; });
+  const reached = new Promise<void>((resolve) => { arrive = resolve; });
+  return { open, reached, wait: async () => { arrive(); await opened; } };
+}
+
+/** Holds the next submit where it claims its modal, until the gate opens. */
+function heldAtClaim(w: World) {
+  const held = gate();
+  w.executing.before = async (request) => {
+    if (request.op !== 'claim_modal') return;
+    delete w.executing.before;
+    await held.wait();
+  };
+  return held;
+}
+
+// Defect caught: a submit that had read its modal open reached the handler after the modal was dismissed, replaced or retired.
+test('a submit that loses its modal to a dismiss, a redraw, another modal, New chat or another submit is stale, and its handler hears nothing', async (t) => {
+  const wins: Array<[string, (w: World, panel: Awaited<ReturnType<typeof drawn>>, stored: Json) => Promise<Json | void>, number]> = [
+    ['a dismiss', async (_w, panel) => assert.equal((await panel.dismiss('win-1')).status, 200), 0],
+    ['a redraw', async (w, _panel, stored) => void assert.ok(w.logic.execute({ op: 'update_modal', workspaceId: TEAM, channelId: w.channel(), viewId: stored.id, view: VIEW }).ok), 0],
+    ['another modal', async (w) => void open(w), 0],
+    ['New chat', async (w, panel) => {
+      const replaced = await w.request('owner', '/new', { method: 'POST', key: 'win-1', body: { conversation: panel.body.conversation } });
+      assert.equal(replaced.status, 200);
+      return { status: 409, body: { error: 'conversation_replaced', conversation: replaced.body.conversation } };
+    }, 0],
+    ['another submit', async (_w, panel) => assert.equal((await panel.submit('win-1', { [panel.tokens[0]!]: 'Porto' })).status, 200), 1],
+  ];
+  for (const [what, win, heard] of wins) {
+    const w = await world(t);
+    const stored = open(w);
+    const panel = await drawn(w);
+    const held = heldAtClaim(w);
+    const losing = panel.submit('lose-1', { [panel.tokens[0]!]: 'Lisbon' });
+    await held.reached;
+    const refusal = await win(w, panel, stored) ?? stale;
+    held.open();
+    assert.deepEqual(await losing, refusal, what);
+    assert.equal(w.modal.submitted.length, heard, `${what}: the losing submit reaches no handler`);
+    assert.ok(w.modal.submitted.every(({ state }) => state[block(1)]![field(0)]!.value !== 'Lisbon'), what);
+  }
+});
+
+// Defect caught: two submits under two Idempotency-Keys both reached the handler, and a dismiss closed a modal its handler was still answering.
+test('while a submit\'s handler runs the modal is that submit\'s: no other submit or dismiss takes it, and only its claim settles it', async (t) => {
+  const w = await world(t);
+  open(w);
+  let panel = await drawn(w);
+  let held = gate();
+  w.modal.handle = async () => {
+    delete w.modal.handle;
+    await held.wait();
+  };
+  let first = panel.submit('held-1', { [panel.tokens[0]!]: 'Lisbon' });
+  await held.reached;
+  assert.deepEqual(await panel.submit('held-2', { [panel.tokens[0]!]: 'Porto' }), stale, 'a second submit');
+  assert.deepEqual(await panel.dismiss('held-3'), stale, 'a dismiss');
+  assert.deepEqual((await drawn(w)).modal, panel.modal, 'the modal is still open, as it was drawn');
+  assert.equal(w.modal.submitted.length, 1);
+  held.open();
+  assert.equal((await first).status, 200);
+  assert.equal((await w.request('owner', '')).body.modal, null, 'the submit that held it closes it');
+
+  // A claim whose holder took too long lapses, and what that holder answers later settles nothing.
+  open(w);
+  panel = await drawn(w);
+  held = gate();
+  w.modal.handle = async () => {
+    delete w.modal.handle;
+    await held.wait();
+  };
+  first = panel.submit('lapse-1', { [panel.tokens[0]!]: 'Lisbon' });
+  await held.reached;
+  w.clock.ahead += 60_000;
+  w.modal.answer = { responseAction: { response_action: 'errors', errors: { [block(1)]: 'Say where you leave from.' } } };
+  assert.equal((await panel.submit('lapse-2', { [panel.tokens[0]!]: '' })).status, 200, 'the next submit takes the lapsed claim, and gives it back with its errors');
+  w.modal.answer = {};
+  held.open();
+  assert.equal((await first).status, 200);
+  assert.deepEqual((await drawn(w)).modal, panel.modal, 'the first holder closes a modal it no longer holds');
+  assert.equal((await panel.submit('lapse-3', { [panel.tokens[0]!]: 'Lisbon' })).status, 200, 'which is still there to submit');
+  assert.equal((await w.request('owner', '')).body.modal, null);
+});
+
+// Defect caught: an error on a block the modal draws no field for answered `{ errors: {} }`, and the dialog said nothing.
+test('errors that name no field of the modal answer stale and leave the modal as it was, for the next submit', async (t) => {
+  const w = await world(t);
+  open(w);
+  const { modal, tokens: [from], submit } = await drawn(w);
+  w.modal.answer = { responseAction: { response_action: 'errors', errors: { [block(9)]: 'No such field.', [block(0)]: 'Not a field.' } } };
+  assert.deepEqual(await submit('silent-1', { [from!]: 'Lisbon' }), stale);
+  assert.deepEqual((await drawn(w)).modal, modal, 'the modal is open at the same revision, so what was typed stays');
+  w.modal.answer = {};
+  assert.equal((await submit('silent-2', { [from!]: 'Lisbon' })).status, 200, 'and its claim was given back');
+  assert.equal(w.modal.submitted.length, 2);
+});
+
+// Defect caught: a dismiss whose modal closed between its read and its close answered 409, and the panel drew the modal again.
+test('a dismiss of a modal that closed meanwhile is answered as a dismiss of a closed modal', async (t) => {
+  const w = await world(t);
+  const stored = open(w, { ...VIEW, notify_on_close: true });
+  const panel = await drawn(w);
+  w.executing.before = (request) => {
+    if (request.op !== 'close_modal') return;
+    delete w.executing.before;
+    assert.ok(w.logic.execute({ op: 'close_modal', workspaceId: TEAM, channelId: w.channel(), viewId: stored.id }).ok);
+  };
+  const closed = await panel.dismiss('late-close-1');
+  assert.equal(closed.status, 200, JSON.stringify(closed.body));
+  assert.deepEqual(Object.keys(closed.body).sort(), ['conversation', 'revision']);
+  assert.deepEqual(w.modal.closed, [], 'a dismiss that closed nothing tells no view');
+  assert.equal((await w.request('owner', '')).body.modal, null);
+});
+
+// Defect caught: a state owner from before these operations answers them `channel_not_found`, which read as New chat with the same conversation.
+test('a state owner that knows no claim leaves a submit and a dismiss to try again, and the handler hears nothing', async (t) => {
+  const w = await world(t);
+  open(w);
+  const panel = await drawn(w);
+  const older = (op: string) => (request: Json) => request.op === op ? { ok: false as const, error: 'channel_not_found' } : undefined;
+  const unavailable = { status: 503, body: { error: 'unavailable' } };
+  w.executing.before = older('claim_modal');
+  assert.deepEqual(await panel.submit('older-1', { [panel.tokens[0]!]: 'Lisbon' }), unavailable);
+  w.executing.before = older('close_modal');
+  assert.deepEqual(await panel.dismiss('older-2'), unavailable);
+  delete w.executing.before;
+  assert.equal(w.modal.submitted.length, 0);
+  assert.deepEqual((await drawn(w)).modal, panel.modal);
 });
 
 test('what is typed into a modal is handed to the handler and kept nowhere: no stored row, response or audit row holds it', async (t) => {

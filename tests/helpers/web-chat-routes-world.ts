@@ -24,7 +24,7 @@ import { promisify } from '../../src/state/async-facade.ts';
 import { openStateDb } from '../../src/state/node-state-db.ts';
 import { WebChatStoreLogic } from '../../src/web-chat/store.ts';
 import type { WebChatSendInput } from '../../src/web-chat/send.ts';
-import type { WebChatStore } from '../../src/web-chat/types.ts';
+import type { WebChatResponse, WebChatStore } from '../../src/web-chat/types.ts';
 import { slackMember } from './slack-members.ts';
 import { createSlackOwner } from './slack-owner.ts';
 
@@ -50,6 +50,8 @@ export interface World {
   clock: { ahead: number };
   /** Fails, once: the chat store's next request for which `panel` answers true, and the next stop after the state store took it. */
   failing: { panel?: (request: Json) => boolean; stop?: true };
+  /** Runs before each request the routes make of the chat store, which waits for it and answers what it returns, if anything. */
+  executing: { before?: (request: Json) => void | WebChatResponse | Promise<void | WebChatResponse> };
   config: SqliteConfigStore;
   audits: RecordIdentityAuthAuditInput[];
   /** The Owner's live conversation with the Agent, as the store names it. */
@@ -73,7 +75,7 @@ export interface World {
    */
   modal: {
     answer: Awaited<ReturnType<WebChatSubmit>>;
-    handle?: (submission: SlackUiViewSubmission) => void;
+    handle?: (submission: SlackUiViewSubmission) => void | Promise<void>;
     submitted: SlackUiViewSubmission[];
     closed: WebChatViewClosed[];
   };
@@ -100,6 +102,7 @@ export async function world(t: test.TestContext, options: { guests?: string[]; r
   const db = openStateDb(path);
   const clock = { ahead: 0 };
   const failing: World['failing'] = {};
+  const executing: World['executing'] = {};
   const logic = new WebChatStoreLogic(db, () => Date.now() + clock.ahead, 1);
   const webChat: WebChatStore = promisify(logic, { close: () => undefined });
   t.after(() => {
@@ -242,7 +245,9 @@ export async function world(t: test.TestContext, options: { guests?: string[]; r
     knownProviders: new Set(['openai']),
     webChat: {
       webChat: {
-        execute: (request) => webChat.execute(request),
+        execute: async (request) => {
+          return await executing.before?.(request) ?? webChat.execute(request);
+        },
         panel: async (request) => {
           if (failing.panel?.(request)) {
             delete failing.panel;
@@ -262,7 +267,7 @@ export async function world(t: test.TestContext, options: { guests?: string[]; r
       },
       submit: async (submission) => {
         modal.submitted.push(submission);
-        modal.handle?.(submission);
+        await modal.handle?.(submission);
         return modal.answer;
       },
       closed: async (view) => void modal.closed.push(view),
@@ -271,7 +276,7 @@ export async function world(t: test.TestContext, options: { guests?: string[]; r
 
   const ownerPerson = { workspaceId: TEAM, agentId: AGENT, membershipId: owner.membership.id, slackUserId: 'U_OWNER0001' };
   return {
-    logic, db, clock, failing, config, audits, level, pressed, admitted, running, stops, guests, lookups, click, modal, mine, asked, identities,
+    logic, db, clock, failing, executing, config, audits, level, pressed, admitted, running, stops, guests, lookups, click, modal, mine, asked, identities,
     ownerSlackUserId: 'U_OWNER0001',
     channel: () => logic.open(ownerPerson).channelId,
     async admin(as, method, path, origin = ORIGIN) {

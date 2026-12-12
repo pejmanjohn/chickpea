@@ -2972,7 +2972,8 @@ test('an MCP key check that fails for any other reason shows its own sentence an
     [() => Response.json({ error: 'insufficient_scope' }, {
       status: 403, headers: { 'www-authenticate': 'Bearer error="insufficient_scope", scope="tools:read"' },
     }), 'not_permitted',
-    'mcp.tracker.example refused this key\'s request because the key is missing a permission: tools:read. Give the key the access this connection needs, or create one that has it, then try again.'],
+    // A typed key's reason reads no scope from the server: a challenge can echo the key there.
+    'mcp.tracker.example refused this key\'s request. The key may be missing a permission. Give the key the access this connection needs, or create one that has it, then try again.'],
     [() => new Response('Not Found', { status: 404 }), 'path_not_found',
       'mcp.tracker.example has no MCP server at this address. Ask the Agent or coding agent that sent this link to check the address.'],
     [() => new Response('<html>Tracker</html>', { headers: { 'content-type': 'text/html' } }), 'not_mcp',

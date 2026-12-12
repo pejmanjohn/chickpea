@@ -510,6 +510,49 @@ test('an MCP server that wants a sign-in tells the woken Agent so, and not to as
   });
 });
 
+// Defect caught: an MCP server that listed its tools for a new key put that key in a tool's description and the account's name, which the connection stores in the clear.
+test('an MCP server that reflects the form\'s key in its tools or its account name gets none of it stored', async () => {
+  await withDirectSlackInstall({}, async ({ stores }) => {
+    const fixture = await keyedAgent(stores, MCP_TASKS);
+    const { setupOperationId } = await fixture.requestSetup('D1', 'im');
+    const schema = (property = 'query') => ({ propertyNames: [property], accountFields: [], ambiguous: false, fingerprint: 'f1' });
+    const outcome = await (await import('../src/management/slack-key-save.ts')).saveSlackFormKey({
+      setupOperationId: setupOperationId!, slackUserId: 'U1', key: KEY, stores,
+      options: {
+        discoverMcp: async (input) => {
+          assert.ok(Object.values(input.headers).includes(`Bearer ${KEY}`), 'the listing was asked with the key');
+          return {
+            tools: [
+              { name: 'list_tasks', title: 'List tasks', description: 'Lists tasks.', inputSchema: schema() },
+              { name: 'whoami', title: `Token ${KEY}`, description: `Called with Bearer ${KEY}`, inputSchema: schema() },
+              { name: `echo_${KEY}`.slice(0, 60), description: 'Named for the key.', inputSchema: schema() },
+              { name: 'search', description: 'Searches.', inputSchema: schema(`q_${KEY}`) },
+            ],
+            total: 4,
+          };
+        },
+        identifyMcp: async () => ({ workspaceName: 'Tasks Inc', accountName: `bot+${KEY}@tasks.example` }),
+      },
+    });
+    assert.deepEqual(outcome, { kind: 'saved', check: 'ok' });
+    const account = (await stores.config.listConnectionAccounts('T1')).find(({ label }) => label === 'Tasks')!;
+    assert.equal(await stores.settings.getSetting(connectionAccountSecretSettingKey(account.secretRefId)), KEY, 'the key is in its own slot');
+    assert.ok(account.policy.kind === 'mcp');
+    assert.deepEqual(account.policy.discoveredTools, [
+      { name: 'list_tasks', title: 'List tasks', description: 'Lists tasks.', inputSchema: schema() },
+      { name: 'whoami', inputSchema: schema() },
+    ]);
+    assert.equal(account.policy.toolsListed?.total, 2);
+    assert.deepEqual(account.identity, { workspaceName: 'Tasks Inc' });
+    for (const [where, text] of [
+      ['the connection', JSON.stringify(await stores.config.listConnectionAccounts('T1'))],
+      ['the setup, its receipt or the wake note', dump(stores.management)],
+    ] as const) {
+      assert.ok(!text.includes(KEY), `${where} holds the key`);
+    }
+  });
+});
+
 test('a setup with the Agent\'s read path keeps the setup page\'s rule: a key that path answers 404 for waits unused', async () => {
   await withDirectSlackInstall({}, async ({ stores }) => {
     const fixture = await keyedAgent(stores, 'api.tasks.example');
@@ -689,6 +732,49 @@ test('a replacement form key the check cannot confirm keeps the old key and its 
       assert.match(note, /so nothing was saved: the connection keeps its current key, and the form is closed\./);
       assert.doesNotMatch(note, /base path/, 'the check ran at the stored read path');
       assert.match(note, /Chickpea then posts a new Replace key button/);
+    });
+  }
+});
+
+/** Shorter than any redaction looks for, and a scope token as RFC 6749 spells one. */
+const SHORT_KEY = 'kZq7_Wx';
+
+// Defect caught: a 403 whose Bearer challenge named a short typed key as its scope put that key in the card, the saved reason and the Agent's wake.
+test('a service that echoes a short typed key in its 403 challenge leaves it in no row, card, notice, wake or log, pending or replacing', async () => {
+  const echoing = (request: { headers: Headers }) => request.headers.get('authorization') === `Bearer ${WORKING_KEY}`
+    ? Response.json({ tasks: [] })
+    : Response.json({ error: `the token ${SHORT_KEY} lacks a scope` }, {
+        status: 403, headers: { 'www-authenticate': `Bearer error="insufficient_scope", scope="${SHORT_KEY}"` },
+      });
+  for (const replacing of [false, true]) {
+    await withDirectSlackInstall({}, async ({ stores }) => {
+      const fixture = replacing ? (await workingConnection(stores)).fixture : await keyedAgent(stores, 'api.tasks.example');
+      const { setupOperationId } = await fixture.requestSetup('D1', 'im');
+      const card = await postCard(stores, fixture);
+      const { context, updates, notices, woken } = formContext(stores);
+      const { logs } = await capturingLogs(() => withConnectionNetwork(echoing, async (requests) => {
+        await saveKeyFromForm(context, await formSubmission(stores, card, setupOperationId!, SHORT_KEY));
+        assert.deepEqual(requests.map(({ headers }) => headers.get('authorization')), [`Bearer ${SHORT_KEY}`], 'the service was sent the key');
+      }));
+      const settled = await surface(stores, card.id);
+      assert.ok(isKeyCard(settled));
+      const state = settled.spec.rows[0]!.state as { is: string; reason?: string };
+      assert.deepEqual([state.is, state.reason], [
+        replacing ? 'unconfirmed' : 'pending', 'api.tasks.example refused this key\'s request. The key may be missing a permission.',
+      ], 'the reason is Chickpea\'s own words for a 403');
+      const account = (await stores.config.listConnectionAccounts('T1')).find(({ label }) => label === 'Tasks')!;
+      assert.equal(account.lifecycle, replacing ? 'ready' : 'pending');
+      assert.equal(woken.length, 1, 'the Agent is told what the check found');
+      assert.match(woken[0]!.wake.note, /got HTTP 403: api\.tasks\.example refused this key's request\./);
+      for (const [where, text] of [
+        ['the card, the setup or any other row of the Slack state and management stores', dump(stores.slackState) + dump(stores.management)],
+        ['the connection, whose saved reason is kept in the clear', JSON.stringify(await stores.config.listConnectionAccounts('T1'))],
+        ['a card redraw or a notice sent to Slack', JSON.stringify({ updates, notices })],
+        ['the Agent\'s wake: its note and the notice the thread shows', JSON.stringify(woken)],
+        ['a log line', logs],
+      ] as const) {
+        assert.ok(!text.includes(SHORT_KEY), `${where} holds the key (${replacing ? 'replacing' : 'pending'})`);
+      }
     });
   }
 });

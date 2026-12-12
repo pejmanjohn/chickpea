@@ -12,6 +12,7 @@ import {
   type CheckedMcpConnection,
   type ConnectionCheckOptions,
 } from '../connections/connection-check.ts';
+import { listingWithoutCredential } from '../connections/reflected-credential.ts';
 
 /** A fresh listing on a policy: its tools, and when, how many and whether the server has more. */
 export function withListing<Policy extends { discoveredTools: McpConnectionToolInfo[]; toolsListed?: McpToolsListed }>(
@@ -32,7 +33,8 @@ export type CheckedMcpListing =
 
 /**
  * checkConnection's MCP check, for a writer: the same requests and failures,
- * with the whole listing where checkConnection keeps only the tools.
+ * with the whole listing where checkConnection keeps only the tools. The
+ * listing holds nothing of the credential the check sent (reflected-credential.ts).
  */
 export async function checkMcpListing(
   server: McpConnectInput,
@@ -42,7 +44,7 @@ export async function checkMcpListing(
   const listed: { discovery?: McpDiscoveryResult } = {};
   const check = await checkConnection({ kind: 'mcp', server }, {
     ...options,
-    discoverMcp: async (input) => (listed.discovery = await discover(input)),
+    discoverMcp: async (input) => (listed.discovery = listingWithoutCredential(await discover(input), input)),
   });
   if (check.kind !== 'ok') return check;
   if (!listed.discovery) throw new Error('An MCP check passed without listing tools.');
