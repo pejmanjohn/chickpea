@@ -23770,7 +23770,10 @@ test('the Agent header carries the chat panel\'s button, and each render tells t
     harness.app.innerHTML,
     /<div class="agent-profile-header-actions"><span class="agent-status-chip[^>]*>.*?<\/span><button data-web-chat-toggle data-stub-for="agent_release">Chat<\/button><div class="agent-overflow">/,
   );
-  assert.deepEqual({ ...chat.shown.at(-1) }, { id: releaseAgent.id, name: releaseAgent.name, avatar: '' });
+  const shown = { ...chat.shown.at(-1) } as { saved?: string };
+  assert.equal(JSON.parse(shown.saved ?? 'null')?.id, releaseAgent.id, 'it carries the saved record, so a change to it is seen');
+  delete shown.saved;
+  assert.deepEqual(shown, { id: releaseAgent.id, name: releaseAgent.name, avatar: '' });
 
   harness.listeners.click?.({ target: actionTarget({ 'data-action': 'profiles-back' }) });
   await flushAsync();

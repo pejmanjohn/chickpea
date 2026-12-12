@@ -487,3 +487,39 @@ test('an Agent the viewer could not chat with is asked about again on a later re
   assert.ok(chat.toggle(), 'the button comes back once the Agent may be chatted with');
   assert.equal(chat.server.calls('GET', '/availability').length, 2);
 });
+
+test('the Chat button follows the Agent\'s saved record: archived it goes, restored it comes back, without waiting', async () => {
+  const chat = harness();
+  chat.admin.render();
+  await settle();
+  assert.ok(chat.toggle());
+
+  chat.server.available = false;
+  chat.admin.agent = { ...chat.admin.agent!, saved: '{"lifecycle":"archived"}' } as typeof chat.admin.agent;
+  chat.admin.render();
+  await settle();
+  assert.equal(chat.toggle(), null, 'archived');
+
+  chat.server.available = true;
+  chat.admin.agent = { ...chat.admin.agent!, saved: '{"lifecycle":"active"}' } as typeof chat.admin.agent;
+  chat.admin.render();
+  await settle();
+  assert.ok(chat.toggle(), 'restored, before any idle poll');
+  assert.equal(chat.server.calls('GET', '/availability').length, 3);
+});
+
+test('an earlier availability answer that arrives late does not undo a later one', async () => {
+  const chat = harness();
+  chat.admin.render();
+  await settle();
+  assert.ok(chat.toggle());
+  const held = chat.server.hold((url) => url.endsWith('/availability'));
+  chat.server.available = false;
+  chat.admin.agent = { ...chat.admin.agent!, saved: 'archiving' } as typeof chat.admin.agent;
+  chat.admin.render();
+  chat.admin.agent = { ...chat.admin.agent!, saved: 'archived' } as typeof chat.admin.agent;
+  chat.admin.render();
+  held();
+  await settle();
+  assert.equal(chat.toggle(), null);
+});

@@ -38,8 +38,9 @@
   var host = null;
   // Agent id to whether this viewer may chat with it, from the availability route.
   var available = {};
-  // Agent id to when its availability was last asked.
+  // Agent id to when its availability was last asked, and how many times.
   var checkedAt = {};
+  var asking = {};
   // The Agent whose page Admin shows, or null on every other page.
   var agent = null;
   // The open chat. It stays while Admin shows another page and ends when Admin shows another Agent.
@@ -131,11 +132,13 @@
 
   function check(agentId) {
     checkedAt[agentId] = Date.now();
+    // Only the latest question about an Agent is answered, so an earlier one cannot undo it.
+    var asked = asking[agentId] = (asking[agentId] || 0) + 1;
     host.api(path(agentId, "/availability"), { cache: "no-store" }).then(function (body) {
-      settle(agentId, !!body && body.available === true);
+      if (asking[agentId] === asked) settle(agentId, !!body && body.available === true);
     }, function () {
       // A check that failed says nothing new, so a chat an earlier answer allowed stays.
-      if (available[agentId] !== true) settle(agentId, false);
+      if (asking[agentId] === asked && available[agentId] !== true) settle(agentId, false);
     });
   }
 
@@ -146,14 +149,15 @@
     root.history.replaceState(root.history.state, "", place.pathname + (search === "?" ? "" : search) + (place.hash || ""));
   }
 
-  // Admin calls this after each render with the Agent its page shows. An Agent the viewer may not
-  // chat with yet is asked about again at most every idle poll, so a change on the page (an Agent
-  // restored, DMs allowed) brings the button back without a reload.
+  // Admin calls this after each render with the Agent its page shows. The panel asks whether the
+  // viewer may chat when an Agent arrives, when its saved record changes (Archive, Restore, a DM
+  // setting), and, for an Agent it said no to, at most every idle poll.
   function show(next) {
     var arrived = !!next && (!agent || agent.id !== next.id);
+    var changed = !arrived && !!next && !!agent && agent.saved !== next.saved;
     agent = next || null;
     if (agent && chat && chat.agentId !== agent.id) close();
-    if (arrived || (agent && available[agent.id] !== true && Date.now() - (checkedAt[agent.id] || 0) >= POLL_IDLE_MS)) check(agent.id);
+    if (arrived || changed || (agent && available[agent.id] !== true && Date.now() - (checkedAt[agent.id] || 0) >= POLL_IDLE_MS)) check(agent.id);
     layout();
   }
 
