@@ -975,18 +975,25 @@ change no behavior until the routes turn on.
    - Every web turn row is written with a thread key.
    - The docs.
 
-   Proven headless through the offline harness on direct and gateway
-   installations:
+   Proven headless in `tests/web-chat-end-to-end.test.ts`: Admin's
+   routes, admission, the Node turn relay and `runTurn`, on a direct
+   installation whose Slack is the offline harness's fake backend. The
+   model is a stand-in that calls the Agent's tools. A gateway
+   installation is proven through the routes and admission
+   (`tests/web-chat-routes-admission.test.ts`), and the store on Durable
+   Object SQLite (`tests/web-chat-store.test.ts`). The cases:
    - a turn
    - a self-edit
-   - a proposal approval
+   - a proposal approval, pressed and typed
    - a refused presser
    - a retried send, and a retry with changed text
-   - New chat during a turn, with a racing approval press
+   - New chat during a turn, and an approval after New chat
    - member removal during a queued turn
-   - a refused machine principal
+   - a refused machine principal, and a person who may edit but not DM
+   - a schedule that posts in the person's Slack DM
    - a turn whose tool tries a Slack write or file upload, refused with no
      request sent
+   - a Slack DM turn
 4. **The Admin panel and the Slack renderer (T2).** Golden fixtures, the
    XSS corpus, and the streaming tests.
 5. **Files and modals (T2).** The web file transport and download route,

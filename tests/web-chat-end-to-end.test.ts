@@ -74,7 +74,13 @@ test('a person sends in web chat, and the reply is delivered into the conversati
     assert.match(generation!.channelId, /^Dweb_[a-z2-7]{16}$/);
     assert.deepEqual(lane.db.all('SELECT thread_key FROM turn_jobs').map((row) => String(row.thread_key).split(':')[1]), [generation!.channelId],
       'one turn, in the conversation\'s own thread');
-    assert.deepEqual(lane.ran.length, 1);
+    const again = { conversation, text: 'What is on today?' };
+    const retried = await lane.request('owner', '/messages', { key: 'message-1', body: again });
+    assert.deepEqual([retried.status, retried.body.accepted, retried.body.conversation], [200, true, conversation], 'a retried send is accepted again');
+    assert.deepEqual(await lane.request('owner', '/messages', { key: 'message-1', body: { ...again, text: 'What is on tomorrow?' } }),
+      { status: 409, body: { error: 'duplicate_message' } }, 'and its id with other text is refused');
+    assert.deepEqual(texts(await lane.settled('owner', conversation)), ['What is on today?', 'Two things are on today.']);
+    assert.deepEqual(lane.ran.length, 1, 'one turn ran');
     assert.deepEqual(slackWrites(lane), [], 'nothing of the turn is written to Slack');
     assert.deepEqual([...new Set(lane.sentToSlack())].sort(), ['auth.test', 'conversations.info', 'users.info'],
       'Slack is asked only who the person is, where the Agent is, and who the bot is');
@@ -183,6 +189,28 @@ for (const how of ['pressed in the panel', 'typed in the panel'] as const) {
     });
   });
 }
+
+test('an Approve pressed or typed after New chat applies nothing', async () => {
+  await withLane(async (lane) => {
+    const conversation = await opened(lane);
+    const { card, proposalId } = await proposedChannelSchedule(lane, conversation);
+    const next = await lane.request('owner', '/new', { key: 'new-1', body: { conversation } });
+    assert.equal(next.status, 200, JSON.stringify(next.body));
+
+    const approve = { conversation, message: card.key, messageRevision: card.revision, control: buttons(card)[0]!.token };
+    const replaced = { status: 409, body: { error: 'conversation_replaced', conversation: next.body.conversation } };
+    assert.deepEqual(await lane.request('owner', '/press', { key: 'press-1', body: approve }), replaced);
+    assert.deepEqual(await lane.request('owner', '/press', { key: 'press-2', body: { ...approve, conversation: next.body.conversation } }),
+      { status: 400, body: { error: 'invalid_request' } }, 'the old card opens in no later conversation');
+    lane.models.push(() => 'There is nothing waiting for your approval here.');
+    const typed = await lane.request('owner', '/messages', { key: 'approve-1', body: { conversation: next.body.conversation, text: 'approve' } });
+    assert.equal(typed.status, 200, JSON.stringify(typed.body));
+    assert.deepEqual(texts(await lane.settled('owner', next.body.conversation)), ['approve', 'There is nothing waiting for your approval here.'],
+      'in the new conversation the word is an ordinary message');
+    assert.equal(proposalStatus(lane, proposalId), 'pending');
+    assert.deepEqual(await lane.stores.routines.listRoutines(TEAM, PUBLIC_CHANNEL), []);
+  });
+});
 
 test('a schedule made from web chat posts in a new thread of the person\'s real Slack DM with the Agent', async () => {
   await withLane(async (lane) => {
