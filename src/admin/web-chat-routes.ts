@@ -151,9 +151,9 @@ function statusText(line: unknown): string | null {
  * generation by its handle, which only an earlier read gives, and a revision
  * that read could have seen, and got what changed since. Revision 0 is one
  * only while the conversation is still at it and so holds nothing. Any other
- * read may be the conversation's history. A revision with more than a page of changes
- * after it gets the latest page instead, as a first read does, with `resync`
- * set.
+ * read may be the conversation's history. A revision with more than a page
+ * of changes after it gets the latest page instead, as a first read does,
+ * with `resync` set.
  */
 async function readChat(c: Context, host: WebChatRouteHost, viewer: Viewer): Promise<{ body: object; incremental: boolean } | Refusal> {
   const named = c.req.query('conversation');
