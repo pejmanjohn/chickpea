@@ -26,7 +26,12 @@ import { displayMessage } from '../src/web-chat/display-model.ts';
 import {
   WEB_CHAT_FILE_CHUNK_BYTES, WEB_CHAT_FILE_MAX_BYTES, WEB_CHAT_FILES_MAX_BYTES, WEB_CHAT_STORE_FILES_MAX_BYTES, webChatFileBytes, webChatFileChunks,
 } from '../src/web-chat/file-chunks.ts';
-import { sweepUnsharedWebChatFiles, WEB_CHAT_STAGED_TTL_MS } from '../src/web-chat/file-sweep.ts';
+import {
+  WEB_CHAT_CHUNK_OVERHEAD_BYTES, WEB_CHAT_FILE_OVERHEAD_BYTES, WEB_CHAT_STORE_MAX_FILES, webChatFileCharge,
+} from '../src/web-chat/files.ts';
+import {
+  drainUnsharedWebChatFiles, sweepUnsharedWebChatFiles, WEB_CHAT_STAGED_TTL_MS, WEB_CHAT_SWEEP_BATCHES, WEB_CHAT_SWEEP_FILES,
+} from '../src/web-chat/file-sweep.ts';
 import { webChatSealer } from '../src/web-chat/handles.ts';
 import { isWebChatRequest } from '../src/web-chat/links.ts';
 import { retireWebConversationsOf } from '../src/web-chat/retire.ts';
@@ -46,6 +51,15 @@ const backends: ReadonlyArray<[string, () => StateDb]> = [
   ['Durable Object SQLite', () => new DoSqlStateDb(new FakeObjectStorage().asDurableObjectStorage())],
   ['Node SQLite', () => openStateDb(':memory:')],
 ];
+
+/** The size of a stored file that counts for exactly `charge`. */
+function sizeCharged(charge: number): number {
+  for (let chunks = 1; chunks <= 4096; chunks += 1) {
+    const size = charge - WEB_CHAT_FILE_OVERHEAD_BYTES - chunks * WEB_CHAT_CHUNK_OVERHEAD_BYTES;
+    if (Math.ceil(size / WEB_CHAT_FILE_CHUNK_BYTES) === chunks) return size;
+  }
+  throw new Error(`no file is charged ${charge}`);
+}
 
 function harness(db: StateDb) {
   const clock = { at: 1_800_000_000_000 };
@@ -123,6 +137,7 @@ for (const [backend, open] of backends) {
     for (const [name, chunks] of [
       ['', ['AA==']], ['a\nb', ['AA==']], ['x'.repeat(257), ['AA==']], ['empty', []], ['text', ['not base64']], ['blank', ['']],
       ['wide', [webChatFileChunks(new Uint8Array(WEB_CHAT_FILE_CHUNK_BYTES + 3)).join('')]], ['object', [{}]], [7, ['AA==']],
+      ['short', ['AA==', 'AA==']],
     ] as const) {
       assert.deepEqual(execute(name, chunks), { ok: false, error: 'invalid_arguments' }, JSON.stringify(name));
     }
@@ -131,7 +146,7 @@ for (const [backend, open] of backends) {
     const shared = kept(channelId, 'kept.txt', new TextEncoder().encode('kept'));
     post(channelId, 'Kept.', [shared.id]);
     kept(channelId, 'orphan.txt', new TextEncoder().encode('orphan'));
-    db.run('UPDATE web_chat_files SET size = ? WHERE file_id = ?', WEB_CHAT_FILES_MAX_BYTES - 6, shared.id);
+    db.run('UPDATE web_chat_files SET size = ? WHERE file_id = ?', sizeCharged(WEB_CHAT_FILES_MAX_BYTES - webChatFileCharge(6)), shared.id);
     assert.deepEqual(stage(channelId, 'one-more.txt', new TextEncoder().encode('x')), { ok: false, error: 'files_full' });
     clock.at += 24 * 60 * 60_000 + 1;
     const next = stage(channelId, 'one-more.txt', new TextEncoder().encode('123456'));
@@ -186,7 +201,7 @@ for (const [backend, open] of backends) {
     const grace = logic.open(GRACE).channelId;
     const first = kept(ada, 'ada.txt', new TextEncoder().encode('ada'));
     post(ada, 'Ada\'s.', [first.id]);
-    db.run('UPDATE web_chat_files SET size = ? WHERE file_id = ?', WEB_CHAT_STORE_FILES_MAX_BYTES - 6, first.id);
+    db.run('UPDATE web_chat_files SET size = ? WHERE file_id = ?', sizeCharged(WEB_CHAT_STORE_FILES_MAX_BYTES - webChatFileCharge(6)), first.id);
 
     assert.deepEqual(stage(grace, 'seven.txt', new TextEncoder().encode('1234567')), { ok: false, error: 'store_files_full' },
       'another conversation, itself nearly empty, is refused by the total and not as a full chat');
@@ -199,6 +214,53 @@ for (const [backend, open] of backends) {
     assert.deepEqual(stage(grace, 'one.txt', new TextEncoder().encode('1')), { ok: false, error: 'store_files_full' });
     logic.restart(TEAM, ada);
     assert.equal(stage(grace, 'one.txt', new TextEncoder().encode('1')).ok, true, 'New chat in a conversation with files frees room for all');
+  });
+
+  // Defect caught: one-byte files, charged a byte each, filling the store with rows its byte ceiling never counted, and
+  // a backlog of unshared files leaving 25 a minute.
+  test(`${backend}: a small file is charged for its rows, a store keeps a bounded number of files, and a delete and the sweep give the room back`, () => {
+    const { logic, stage, kept, post, rows, clock, db } = harness(open());
+    const ada = logic.open(ADA).channelId;
+    const grace = logic.open(GRACE).channelId;
+    const one = new Uint8Array(1);
+    const fill = (channelId: string, count: number, messageTs: string | null) => db.transaction(() => {
+      for (let n = 0; n < count; n += 1) {
+        db.run(
+          `INSERT INTO web_chat_files (workspace_id, channel_id, file_id, name, type, size, message_ts, created_at)
+           VALUES (?, ?, ?, 'one.bin', 'application/octet-stream', 1, ?, ?)`,
+          TEAM, channelId, `${channelId}.file.fill${n}`, messageTs, clock.at,
+        );
+      }
+    });
+    const full = { ok: false, error: 'files_full' };
+    const storeFull = { ok: false, error: 'store_files_full' };
+
+    for (let n = 0; n < 40; n += 1) kept(ada, `${n}.bin`, one);
+    assert.deepEqual([rows('web_chat_files'), rows('web_chat_file_chunks')], [40, 40]);
+    fill(ada, Math.floor(WEB_CHAT_FILES_MAX_BYTES / webChatFileCharge(1)) - 41, '1.000001');
+    const last = kept(ada, 'last.bin', one);
+    assert.deepEqual(stage(ada, 'over.bin', one), full, 'a conversation of one-byte files is full long before its bytes are');
+    const message = post(ada, 'Last.', [last.id]);
+    assert.deepEqual(stage(ada, 'over.bin', one), full, 'a shared file is charged as a staged one is');
+    assert.equal(logic.execute({ op: 'delete', workspaceId: TEAM, channelId: ada, botUserId: BOT, ts: message.ts }).ok, true);
+    assert.equal(stage(ada, 'again.bin', one).ok, true, 'a deleted message\'s file gives its room back');
+
+    fill('Dweb_cccccccccccccccc', WEB_CHAT_STORE_MAX_FILES - rows('web_chat_files') - 1, null);
+    kept(grace, 'cap.bin', one);
+    assert.equal(rows('web_chat_files'), WEB_CHAT_STORE_MAX_FILES);
+    assert.deepEqual(stage(grace, 'over.bin', one), storeFull, 'the store keeps no more files than its count, however small they are');
+    assert.match(String(db.get('EXPLAIN QUERY PLAN SELECT COUNT(*), SUM(size) FROM web_chat_files')?.detail), /COVERING INDEX idx_web_chat_files_usage/,
+      'and counts them from an index, not from the rows');
+
+    clock.at += WEB_CHAT_STAGED_TTL_MS + 1;
+    let time = 0;
+    assert.equal(drainUnsharedWebChatFiles(db, clock.at, () => (time += 1_000) - 1_000), 2 * WEB_CHAT_SWEEP_FILES, 'a run stops starting batches when its time is up');
+    assert.equal(logic.sweepFiles(clock.at), WEB_CHAT_SWEEP_BATCHES * WEB_CHAT_SWEEP_FILES, 'and otherwise makes many batches, and no more than its bound');
+    assert.equal(rows('web_chat_files'), WEB_CHAT_STORE_MAX_FILES - (WEB_CHAT_SWEEP_BATCHES + 2) * WEB_CHAT_SWEEP_FILES);
+    assert.equal(stage(grace, 'after.bin', one).ok, true, 'the sweep gives room back too');
+    logic.restart(TEAM, ada);
+    assert.equal(stage(logic.open(ADA).channelId, 'new.bin', one).ok, true);
+    assert.equal(Number(db.get('SELECT COUNT(*) AS n FROM web_chat_files WHERE channel_id = ?', ada)!.n), 0, 'as New chat does');
   });
 
   // Defect caught: a failed turn's file kept for good in a conversation that never stages again.
@@ -255,8 +317,8 @@ test('the state store\'s maintenance and Node\'s scheduled duties both run the s
   const logic = await stores.webChat();
   const { channelId } = logic.open(ADA);
   const staged = () => logic.execute({ op: 'stage_file', workspaceId: TEAM, channelId, name: 'orphan.txt', chunks: webChatFileChunks(PNG) });
-  assert.equal(staged().ok, true);
-  assert.equal(stores.sweepWebChatFiles(Date.now() + WEB_CHAT_STAGED_TTL_MS + 1), 1);
+  for (let n = 0; n <= WEB_CHAT_SWEEP_FILES; n += 1) assert.equal(staged().ok, true);
+  assert.equal(stores.sweepWebChatFiles(Date.now() + WEB_CHAT_STAGED_TTL_MS + 1), WEB_CHAT_SWEEP_FILES + 1, 'in as many batches as the backlog needs');
   const worker = await readFile(new URL('../src/cloudflare.ts', import.meta.url), 'utf8');
   const maintainWork = worker.slice(worker.indexOf('async maintainWork(at: number)')).split('\n  }\n')[0]!;
   assert.equal(maintainWork.includes('stores.sweepWebChatFiles(at);'), true, 'the state Durable Object sweeps in maintainWork, each scheduled minute');

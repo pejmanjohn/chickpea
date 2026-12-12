@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { WEB_CHAT_FILE_MAX_BYTES, WEB_CHAT_FILES_MAX_BYTES } from '../src/web-chat/file-chunks.ts';
+import { webChatFileCharge } from '../src/web-chat/files.ts';
 import { AGENT, opened, PRIVATE_AGENT, said, withLane, type Json, type Lane, type ModelTurn } from './helpers/web-chat-lane.ts';
 
 const CSV = new TextEncoder().encode('deal,amount\nAcme,1200\n');
@@ -141,10 +142,12 @@ test('a file over the limit, and a file in a conversation that is full, are refu
     lane.models.push(async (turn) => {
       outcomes.push(await turn.stageFile('huge.bin', new Uint8Array(WEB_CHAT_FILE_MAX_BYTES + 1)));
       const { workspaceId, channelId } = turn.plan.conversation;
-      // The conversation already holds all but ten bytes of what its files may use.
+      // The conversation already holds all of what its files may use but the room of one ten-byte file.
+      let earlier = WEB_CHAT_FILES_MAX_BYTES;
+      while (webChatFileCharge(earlier) + webChatFileCharge(10) > WEB_CHAT_FILES_MAX_BYTES) earlier -= 1;
       lane.db.run(
         `INSERT INTO web_chat_files (workspace_id, channel_id, file_id, name, type, size, created_at) VALUES (?, ?, ?, 'earlier.bin', 'application/octet-stream', ?, ?)`,
-        workspaceId, channelId, `${channelId}.file.${'a'.repeat(26)}`, WEB_CHAT_FILES_MAX_BYTES - 10, Date.now(),
+        workspaceId, channelId, `${channelId}.file.${'a'.repeat(26)}`, earlier, Date.now(),
       );
       outcomes.push(await turn.stageFile('report.csv', CSV));
       outcomes.push(await turn.stageFile('tiny.txt', new TextEncoder().encode('ten bytes.')));
