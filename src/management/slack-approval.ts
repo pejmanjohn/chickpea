@@ -18,6 +18,7 @@ import {
   renderSlackMarkdownActionLink,
   slackActionLink,
 } from '../slack/message-format.ts';
+import { compareSlackTs } from '../slack/thread-context.ts';
 import { conversationThreadTs, slackConversationKind } from '../slack/thread-key.ts';
 import type { SlackLatestAgentTurnQuery } from '../slack/turn-jobs.ts';
 import type { NormalizedSlackTurn } from '../slack/types.ts';
@@ -173,6 +174,12 @@ export async function resolveTypedSlackManagementApproval(input: {
   latestAgentTurnMessageTs: (query: SlackLatestAgentTurnQuery) => Promise<string | undefined>;
   judge: (reply: { text: string; change: string }) => Promise<SlackManagementApproval>;
   /**
+   * A web conversation's send: asked before its words answer a change set,
+   * the exact approval included, so its message is stored as read against
+   * that set first. False leaves the words as conversation.
+   */
+  bind?: (proposalId: string) => Promise<boolean>;
+  /**
    * A web conversation's send: a decline is reported and the set left
    * waiting, for the transaction that admits the send to retire.
    */
@@ -185,8 +192,13 @@ export async function resolveTypedSlackManagementApproval(input: {
   }
   const proposal = await (input.proposal ?? resolveHostSlackManagementProposal(input));
   if (!proposal) return undefined;
-  if (shouldResolveSlackManagementApproval(turn.text)) return { kind: 'approve', proposalId: proposal.proposalId };
-  if (!await answersProposal(input, proposal)) return undefined;
+  // A set proposed by a turn that began after this message is not what its words answer.
+  if (proposal.proposedMessageTs && compareSlackTs(proposal.proposedMessageTs, turn.messageTs) > 0) return undefined;
+  const bound = async () => !input.bind || await input.bind(proposal.proposalId);
+  if (shouldResolveSlackManagementApproval(turn.text)) {
+    return await bound() ? { kind: 'approve', proposalId: proposal.proposalId } : undefined;
+  }
+  if (!await answersProposal(input, proposal) || !await bound()) return undefined;
   const approval = await input.judge({ text: turn.text, change: approvalChangeSummary(proposal) });
   if (approval === 'approve') return { kind: 'approve', proposalId: proposal.proposalId };
   if (approval !== 'decline' || proposal.status !== 'pending') return undefined;

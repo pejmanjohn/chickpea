@@ -1,6 +1,7 @@
 import { envValue } from '../config/env-value.ts';
 import type { ResolvedAssignment } from '../config/types.ts';
 import type { EgressPolicy } from '../config/egress.ts';
+import { isWebConversationId } from '../slack/web-conversation-id.ts';
 import type { RunCoordinatorKind, RunExecutionAuthority } from './types.ts';
 
 export const LEDGER_CANARY_CHANNELS_KEY = 'SLACK_TAG_LEDGER_CANARY_CHANNELS';
@@ -30,6 +31,8 @@ interface SlackExecutionAuthorityInput {
  * intentionally deployment-owned rather than mutable agent/profile state so
  * removing it is an immediate future-admission rollback. Existing Runs retain
  * their immutable authority and drain under the artifact that admitted them.
+ * A web conversation is never selected: its person's Stop reads the legacy
+ * turn queue only.
  */
 export function selectSlackExecutionAuthority(
   input: SlackExecutionAuthorityInput,
@@ -39,7 +42,7 @@ export function selectSlackExecutionAuthority(
     coordinatorKind: 'interactive',
     authorityEpoch: 1,
   };
-  if (input.legacyOnlyTurn) return legacy;
+  if (input.legacyOnlyTurn || isWebConversationId(input.channelId)) return legacy;
   if (!input.egressPolicy ||
       !ledgerCanarySupportsAssignment(input.assignment, input.egressPolicy)) return legacy;
   const configured = envValue(input.env, LEDGER_CANARY_CHANNELS_KEY);

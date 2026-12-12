@@ -190,7 +190,7 @@ export async function admitWebCanonically(
     if (response) web.refusal = 'failed';
     return { claimed: false };
   }
-  web.admitted = response.conversation;
+  if (response.result.claimed) web.admitted = response.conversation;
   if (response.stored) web.stored = true;
   if (response.browserAnswered) web.browserAnswered = true;
   if (response.declined) web.declined = true;
@@ -200,18 +200,23 @@ export async function admitWebCanonically(
 /**
  * Stores a send's message before its turn is built, so its words are read
  * only as a message the conversation holds, and holds that message for this
- * admission while it reads them. True when they may be read now. False for a
- * send admitted before, whose words are read no more, and for one refused,
+ * admission while it reads them against the change set `proposalId`. True
+ * when they may be read now. False for a send admitted before, whose words
+ * are read no more, for a message an earlier call read against another
+ * change set or one that waits no longer, and for one refused,
  * which leaves its refusal on `web`: another call reading the same message
  * now refuses this one as `judging`.
  */
-export async function storeWebSend(state: SlackStateStore, web: SlackWebAdmission, turn: WebSendTurn): Promise<boolean> {
+export async function storeWebSend(
+  state: SlackStateStore, web: SlackWebAdmission, turn: WebSendTurn, proposalId: string,
+): Promise<boolean> {
   const { send } = web;
   if (!send) return false;
   const judging = web.judging ??= crypto.randomUUID();
   const { workspaceId, channelId, userId, messageTs, threadTs } = turn;
   const response = await askWebStore(state, web, (authority) => ({
-    kind: 'store', turn: { workspaceId, channelId, userId, messageTs, threadTs }, authority, send, judging,
+    kind: 'store', turn: { workspaceId, channelId, userId, messageTs, threadTs }, authority, send, judging, proposalId,
+    ...(web.browserReply ? { browserStepId: web.browserReply.id } : {}),
   }));
-  return response?.kind === 'stored' && !response.admitted;
+  return response?.kind === 'stored' && !response.admitted && response.answers;
 }
