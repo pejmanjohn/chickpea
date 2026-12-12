@@ -29,6 +29,7 @@ import {
   AgentExistsError,
   AgentRevisionConflictError,
   AgentStillReferencedError,
+  AgentWebChatAtWorkError,
   ChannelRevisionConflictError,
   ConnectionAccountRevisionConflictError,
   ModelRoleRevisionConflictError,
@@ -396,6 +397,8 @@ export const WORKSPACE_CONNECTION_INSPECTIONS = { looks: 30, windowMs: 10 * 60_0
 const SETUP_TTL_MS = 24 * 60 * 60_000;
 const NO_MODEL_CATALOG: ManagementWorkspaceSnapshot['modelCatalog'] = { chat: [], image: [] };
 const THREAD_TTL_DAYS = THREAD_TTL_MS / 86_400_000;
+const answeringInWebChat = (agentName: string): string =>
+  `${agentName} is answering in a web chat, so it cannot be deleted yet. That reply has been asked to stop. Try again in a moment.`;
 const LAST_OWNER_REQUIRED = 'At least one active Owner is required. Make someone else an Owner first.';
 const META_ADS_CATALOG_SETUP_MESSAGE =
   'Add Meta Ads from the Agent’s Connections tab so you can select ad accounts and tools.';
@@ -707,6 +710,8 @@ export interface WorkspaceManagementServiceInput {
   connectionAccounts?: ConnectionAccountService;
   /** Threads whose frozen runtime still names the Agent; Admin refuses to delete it while any remain. */
   agentLiveThreadCount?: (agentId: string) => Promise<number>;
+  /** Asks the Agent's web chats with an unfinished reply to stop, and counts them; Admin refuses to delete it while any remain. */
+  stopAgentWebChats?: (agentId: string) => Promise<number>;
   /** Admin's hosted repository-grant mapping (platformRepositoryGrants). */
   repositoryGrants?: (
     grants: RepositoryGrant[],
@@ -5690,6 +5695,7 @@ export class WorkspaceManagementService {
         `${agent.name} was used in a Slack thread in the last ${THREAD_TTL_DAYS} days, so it cannot be deleted yet. Keep it archived, then delete it once its threads have been quiet for ${THREAD_TTL_DAYS} days.`,
       );
     }
+    if ((await this.stores.stopAgentWebChats?.(agent.id) ?? 0) > 0) throw new AgentWriteRuleError(answeringInWebChat(agent.name));
   }
 
   /** The Agent with the MCP servers and API connections this member manages on it. */
@@ -8609,6 +8615,10 @@ export class WorkspaceManagementService {
       } catch (error) {
         if (error instanceof AgentStillReferencedError) {
           throw new ManagementError('still_referenced', archiveBeforeDeleting(agent.name));
+        }
+        if (error instanceof AgentWebChatAtWorkError) {
+          await this.stores.stopAgentWebChats?.(agent.id);
+          throw new AgentWriteRuleError(answeringInWebChat(agent.name));
         }
         throw error;
       }

@@ -9,7 +9,8 @@ import {
   type AgentSnapshotRootReference,
 } from './types.ts';
 import { THREAD_TTL_MS } from '../slack/claim-store.ts';
-import { namesWebConversation } from '../slack/web-conversation-id.ts';
+import { isWebThreadKey } from '../slack/web-conversation-id.ts';
+import { webConversationsAtWork } from '../web-chat/retire.ts';
 import { openStateDb, resolveStateDbPath } from '../state/node-state-db.ts';
 import { promisify } from '../state/async-facade.ts';
 import { schemaInstallRequired, type StateDb } from '../state/state-db.ts';
@@ -46,10 +47,11 @@ export interface AgentSnapshotStore {
   /** Replace the active snapshot after an authorized Agent handoff. */
   replace(threadKey: string, snapshot: AgentSnapshot): Promise<AgentSnapshot>;
   /**
-   * The Slack threads that still hold the Agent frozen, which its deletion
-   * waits for: Slack can deliver a reply into one until it expires. A web
-   * conversation's thread is not one. The Agent's deletion ends it in the
-   * same transaction, and a retired one admits nothing.
+   * The threads the Agent's deletion waits for. A Slack thread that still
+   * holds the Agent frozen is one: Slack can deliver a reply into it until it
+   * expires. A web conversation's thread is one only while a turn in it has
+   * not ended (webConversationsAtWork). Idle, the Agent's deletion ends it
+   * in the same transaction, and a retired one admits nothing.
    */
   listLiveRootsByAgent(agentId: string): Promise<AgentSnapshotRootReference[]>;
   /** Node backend only (closes the SQLite handle); absent on RPC proxies. */
@@ -177,7 +179,7 @@ export class SnapshotStoreLogic {
          ORDER BY last_activity_at DESC, thread_key`,
         agentId,
       )
-      .filter((row) => !namesWebConversation(row.thread_key))
+      .filter((row) => !isWebThreadKey(String(row.thread_key)))
       .map((row) => {
         const root = row as unknown as SnapshotRootRow;
         return {
@@ -185,7 +187,10 @@ export class SnapshotStoreLogic {
           agentId: root.agent_id,
           lastActivityAt: Number(root.last_activity_at),
         };
-      });
+      })
+      .concat(webConversationsAtWork(this.db, agentId).map(({ threadKey, updatedAt }) => ({
+        threadKey, agentId, lastActivityAt: updatedAt,
+      })));
   }
 
   // Snapshots outlive their thread's admissibility by no more than the thread

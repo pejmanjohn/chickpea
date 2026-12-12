@@ -577,6 +577,26 @@ test('management will not delete an Agent a recent Slack thread still uses', () 
     assert.equal((await f.config.getAgent(agent.id)).id, agent.id, 'the Agent is still there');
   }, { agentLiveThreadCount: async () => 1 }));
 
+// Defect caught: management deleting an Agent whose web turn still ran, or refusing it as a Slack thread with nothing asked to stop.
+test('management will not delete an Agent that is answering in a web chat, and asks that reply to stop', () => {
+  const asked: string[] = [];
+  return withFixture('write-rules-delete-web', async (f) => {
+    const agent = await seedAgent(f);
+    const pending = await apply(f, 'delete-ops', [{
+      itemId: 'delete',
+      kind: 'delete_agent',
+      agentId: agent.id,
+      expectedRevision: agent.revision,
+    }]);
+    assert.equal(pending.outcomes[0]?.disposition, 'failed', JSON.stringify(pending.outcomes));
+    assert.equal(pending.outcomes[0]?.warning,
+      `${agent.name} is answering in a web chat, so it cannot be deleted yet. That reply has been asked to stop. Try again in a moment.`);
+    assert.doesNotMatch(JSON.stringify(pending), /Dweb_|Slack thread/);
+    assert.ok(asked.length > 0 && asked.every((id) => id === agent.id), 'the refusal asked the Agent\'s web turn to stop');
+    assert.equal((await f.config.getAgent(agent.id)).id, agent.id, 'the Agent is still there');
+  }, { stopAgentWebChats: async (agentId) => asked.push(agentId) });
+});
+
 test('a Member adds a personal connection and cannot change a team one, as in Admin', () =>
   withFixture('write-rules-member', async (f) => {
     const seeded = await seedAgent(f);

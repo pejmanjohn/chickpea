@@ -106,6 +106,14 @@ export class AgentStillReferencedError extends Error {
   }
 }
 
+/** The Agent is answering in a web chat: its deletion waits for that turn to end. */
+export class AgentWebChatAtWorkError extends Error {
+  constructor(readonly agentId: string) {
+    super(`Agent ${agentId} is answering in a web chat`);
+    this.name = 'AgentWebChatAtWorkError';
+  }
+}
+
 export class ChannelRevisionConflictError extends Error {
   constructor(
     readonly workspaceId: string,

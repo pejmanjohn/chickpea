@@ -16,6 +16,7 @@ import {
   getSlackStateStore,
   getTestRunStore,
   getUsageStore,
+  getWebChatStore,
   getWorkStore,
   getSlackCredentialDependencies,
   isCloudflareTarget,
@@ -23,6 +24,7 @@ import {
 } from '../config/state-backend.ts';
 import { agentAppPresenceHooks, agentDmPlacementFacts } from '../slack/agent-apps/index.ts';
 import type { ConfigStore } from '../config/store.ts';
+import { isWebThreadKey } from '../slack/web-conversation-id.ts';
 import {
   deleteProviderApiKey,
   describeProviderKeySources,
@@ -520,7 +522,20 @@ export function createLiveWorkspaceManagementService(
       return deleted;
     },
     agentLiveThreadCount: async (agentId) =>
-      (await getAgentSnapshotStore(env).listLiveRootsByAgent(agentId)).length,
+      (await getAgentSnapshotStore(env).listLiveRootsByAgent(agentId)).filter(({ threadKey }) => !isWebThreadKey(threadKey)).length,
+    stopAgentWebChats: async (agentId) => {
+      const threadKeys = (await getAgentSnapshotStore(env).listLiveRootsByAgent(agentId))
+        .map(({ threadKey }) => threadKey).filter(isWebThreadKey);
+      if (threadKeys.length === 0) return 0;
+      // Node's relay delivers the stop when it next wakes by itself: this service does not load it.
+      const { stopWebChatsAtWork } = await import('../web-chat/stop.ts');
+      await stopWebChatsAtWork({
+        threadKeys,
+        stores: { config: config as ConfigStore, slackState: getSlackStateStore(env) },
+        webChat: getWebChatStore(env),
+      });
+      return threadKeys.length;
+    },
     withBetterAuthAccessRevoker: async (use) => withBetterAuthAccessRevoker(
       { control: await identity.getAuthControl(), platformEnv: env },
       use,

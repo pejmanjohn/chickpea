@@ -196,6 +196,7 @@ export type StateRpcErrorCode =
   | 'model_role_revision_conflict'
   | 'agent_still_assigned'
   | 'agent_still_referenced'
+  | 'agent_web_chat_at_work'
   | 'channel_revision_conflict'
   | 'connection_account_already_bound'
   | 'connection_account_revision_conflict'

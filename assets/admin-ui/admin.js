@@ -23314,7 +23314,7 @@
       return "This Agent still has a Channel grant or is the workspace Default Agent. Remove every reference before deleting it.";
     }
     if (error && error.payload && error.payload.error === "agent_live_snapshot_roots") {
-      return "This Agent still has live Slack threads. Wait for those conversations to expire before deleting it.";
+      return error.serverMessage || "This Agent still has live Slack threads. Wait for those conversations to expire before deleting it.";
     }
     return (error && (error.serverMessage || error.message)) || "Could not delete the Agent.";
   }

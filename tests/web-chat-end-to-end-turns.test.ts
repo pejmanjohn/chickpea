@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { AgentWebChatAtWorkError } from '../src/config/errors.ts';
 import { WEB_CHAT_AGENT_FAILURE_TEXT, WEB_CHAT_RECOVERY_FAILURE_TEXT } from '../src/slack/web-client-presenter.ts';
 import { AGENT, ModelRunFailed, opened, PUBLIC_CHANNEL, said, TEAM, texts, withLane, type Json } from './helpers/web-chat-lane.ts';
 
@@ -97,6 +98,72 @@ test('an Agent is deleted after a web chat and a New chat, and Admin\'s Agent re
     assert.equal((await lane.admin('owner', `/admin/api/agents/${AGENT}`)).status, 404);
     assert.deepEqual(lane.db.all('SELECT retired_at FROM web_chat_conversations WHERE agent_id = ?', AGENT).map((row) => row.retired_at !== null),
       [true, true], 'its web conversations end with it');
+    assert.equal(Number(lane.db.get('SELECT COUNT(*) AS n FROM web_chat_messages')!.n), 0);
+    assert.deepEqual(lane.db.all('SELECT thread_key FROM agent_snapshots WHERE agent_id = ?', AGENT), [],
+      'and no thread of theirs keeps the configuration it froze');
+  });
+});
+
+// Defect caught: an Agent deleted while its web turn ran, which went on calling a model for an Agent that no longer existed.
+test('an Agent answering in a web chat is not deleted until that turn ends: the refusal names a web chat and asks the turn to stop', async () => {
+  await withLane(async (lane) => {
+    await lane.stores.config.deleteAgentChannelGrant(TEAM, PUBLIC_CHANNEL, AGENT);
+    const conversation = await opened(lane);
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => { started = resolve; });
+    let finish!: () => void;
+    const working = new Promise<void>((resolve) => { finish = resolve; });
+    lane.models.push(async () => {
+      started();
+      await working;
+      return 'The long report.';
+    });
+    for (const [key, text] of [['report-1', 'Write the long report.'], ['report-2', 'And a summary.']] as const) {
+      const sent = await lane.request('owner', '/messages', { key, body: { conversation, text } });
+      assert.deepEqual([sent.status, sent.body.accepted], [200, true], JSON.stringify(sent.body));
+      await running;
+    }
+    const mark = lane.wire().length;
+
+    const agent = await lane.stores.config.getAgent(AGENT);
+    await assert.rejects(
+      lane.stores.config.deleteAgentWithMemory!(AGENT, 'delete-unchecked', agent.revision, agent.credentialIncarnation!),
+      AgentWebChatAtWorkError,
+      'the deletion\'s own transaction refuses, whoever skipped the check before it',
+    );
+    assert.equal(lane.db.get('SELECT stop_json FROM turn_jobs WHERE stop_json IS NOT NULL'), undefined, 'the store\'s refusal stops nothing');
+
+    const one = await lane.admin('owner', `/admin/api/agents/${AGENT}`);
+    const list = await lane.admin('owner', '/admin/api/agents');
+    const WEB_CHAT = [{ kind: 'web_chat' }];
+    const listed = (list.body.agents as Json[]).find(({ id }) => id === AGENT)!;
+    for (const read of [one.body.agent ?? one.body, listed]) {
+      assert.deepEqual([read.deletion.blocked, read.deletion.liveSnapshotRoots], [true, WEB_CHAT]);
+    }
+    const remove = () => lane.admin('owner', `/admin/api/agents/${AGENT}`, {
+      method: 'DELETE', body: { expectedRevision: listed.revision, credentialConfigurationBinding: listed.credentialConfigurationBinding },
+    });
+    const refused = await remove();
+    assert.deepEqual([refused.status, refused.body], [409, {
+      error: 'agent_live_snapshot_roots', agentId: AGENT, roots: WEB_CHAT,
+      message: 'This Agent is answering in a web chat. That reply has been asked to stop. Try deleting the Agent again in a moment.',
+    }]);
+    assert.doesNotMatch(JSON.stringify([one.body, list.body, refused.body]), /Dweb_|\/admin\/channels/);
+    assert.match(String(lane.db.get('SELECT stop_json FROM turn_jobs WHERE stop_json IS NOT NULL')?.stop_json), /"source":"button"/,
+      'the refusal asked the running turn to stop');
+    assert.equal((await lane.admin('owner', `/admin/api/agents/${AGENT}`)).status, 200, 'the Agent is still there');
+
+    finish();
+    const deadline = Date.now() + 15_000;
+    while (lane.db.get('SELECT 1 AS unsettled FROM turn_jobs WHERE delivered = 0')) {
+      assert.ok(Date.now() < deadline, 'the stopped turn and the one queued behind it ended');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const deleted = await remove();
+    assert.deepEqual([deleted.status, deleted.body], [204, {}], 'the same deletion a moment later goes through');
+    assert.equal(lane.ran.length, 1, 'the turn queued behind the stopped one never reached a model');
+    assert.equal(Number(lane.db.get('SELECT COUNT(*) AS n FROM routines')!.n), 0);
+    assert.deepEqual(lane.sentToSlack(mark).filter((method) => /^(chat\.|conversations\.open)/.test(method)), [], 'nothing was written to Slack');
     assert.equal(Number(lane.db.get('SELECT COUNT(*) AS n FROM web_chat_messages')!.n), 0);
   });
 });

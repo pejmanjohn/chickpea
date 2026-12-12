@@ -347,6 +347,7 @@ import {
   AgentExistsError,
   AgentStillAssignedError,
   AgentStillReferencedError,
+  AgentWebChatAtWorkError,
   ModelResolutionError,
   ModelRoleRevisionConflictError,
   ManagedSignInGroupConflictError,
@@ -787,6 +788,7 @@ import {
 } from '../auth/permissions.ts';
 import { validateMutationProvenance } from '../auth/request-provenance.ts';
 import { isWebChatApiPath, isWebChatRequest } from '../web-chat/links.ts';
+import { isWebThreadKey } from '../slack/web-conversation-id.ts';
 import type { WebChatRoute, WebChatRouteHost } from './web-chat-routes.ts';
 import { recoveryOnlyGate, requestAuthControl as sharedRequestAuthControl } from '../auth/request-auth-control.ts';
 import { AuthRateLimitError, AuthRateLimiter } from '../auth/rate-limit.ts';
@@ -10808,6 +10810,34 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     }
   });
 
+  /**
+   * The refusal while a thread still waits on the Agent (listLiveRootsByAgent).
+   * When only web chats hold it, their unfinished turns are asked to stop, so
+   * the same deletion a moment later goes through.
+   */
+  const heldByLiveRoots = async (c: Context, agentId: string): Promise<Response | undefined> => {
+    const roots = await snapshots(c).listLiveRootsByAgent(agentId);
+    if (roots.length === 0) return undefined;
+    const onlyWebChats = roots.every(({ threadKey }) => isWebThreadKey(threadKey));
+    if (onlyWebChats) {
+      const env = c.env as PlatformEnv | undefined;
+      const { stopWebChatsAtWork } = await import('../web-chat/stop.ts');
+      const recorded = await stopWebChatsAtWork({
+        threadKeys: roots.map(({ threadKey }) => threadKey),
+        stores: { config: store(c), slackState: slackState(c) },
+        webChat: options.webChat?.webChat ?? getWebChatStore(env),
+      });
+      // Node's relay delivers the stop in this process; on Cloudflare the state store offered it already.
+      if (recorded) void import('../slack/node-turn-relay.ts').then(({ wakeNodeTurnRelay }) => wakeNodeTurnRelay(env));
+    }
+    return c.json({
+      error: 'agent_live_snapshot_roots',
+      agentId,
+      roots: projectLiveSnapshotRoots(roots),
+      ...(onlyWebChats ? { message: AGENT_WEB_CHAT_AT_WORK } : {}),
+    }, 409);
+  };
+
   // The chat routes load with the first chat request, and decide their own policy on every one.
   const webChatRoute = (route: WebChatRoute) => async (c: Context): Promise<Response> => {
     const audit = async (outcome: 'success' | 'denied'): Promise<void> => chatAuditByContext.get(c)?.(outcome);
@@ -11343,16 +11373,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     }
     const stillInSlack = agentStillInSlackRefusal(agent, references);
     if (stillInSlack) return c.json({ error: 'agent_still_in_slack', message: stillInSlack }, 409);
-    const liveSnapshotRoots = projectLiveSnapshotRoots(
-      await snapshots(c).listLiveRootsByAgent(agentId),
-    );
-    if (liveSnapshotRoots.length > 0) {
-      return c.json({
-        error: 'agent_live_snapshot_roots',
-        agentId,
-        roots: liveSnapshotRoots,
-      }, 409);
-    }
+    const held = await heldByLiveRoots(c, agentId);
+    if (held) return held;
     let websiteLogins: AgentDeletionWebsiteLogins;
     try {
       websiteLogins = await agentDeletionWebsiteLogins({
@@ -11400,8 +11422,10 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     }
 
     try {
-      // Config and Agent-owned memory delete in one state transaction after
-      // every durable reference and live frozen root has been cleared.
+      // Config and Agent-owned memory delete in one state transaction, which
+      // also ends the Agent's idle web conversations. Every durable reference
+      // and every Slack thread that held it frozen is gone by now, and the
+      // transaction itself refuses while a web turn has not ended.
       await configStore.deleteAgentWithMemory(
         agentId,
         agentDeleteIdempotencyKey(c, agentId),
@@ -11440,6 +11464,12 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       }
       if (err instanceof AgentStillReferencedError) {
         return agentStillReferenced(c, err);
+      }
+      if (err instanceof AgentWebChatAtWorkError) {
+        // A turn was admitted after the check above.
+        return await heldByLiveRoots(c, agentId) ?? c.json({
+          error: 'agent_live_snapshot_roots', agentId, roots: [WEB_CHAT_ROOT], message: AGENT_WEB_CHAT_AT_WORK,
+        }, 409);
       }
       return internalError(c, err);
     }
@@ -15193,10 +15223,17 @@ async function agentAdminProjection(
   };
 }
 
+/** A web chat with an unfinished reply, as Admin is told of it: by kind, with no id and no link. */
+const WEB_CHAT_ROOT = { kind: 'web_chat' };
+/** What a refused deletion says when only a web chat's unfinished reply holds it up. */
+const AGENT_WEB_CHAT_AT_WORK =
+  'This Agent is answering in a web chat. That reply has been asked to stop. Try deleting the Agent again in a moment.';
+
 function projectLiveSnapshotRoots(
   roots: Awaited<ReturnType<AgentSnapshotStore['listLiveRootsByAgent']>>,
 ): Array<object> {
   return roots.map((root) => {
+    if (isWebThreadKey(root.threadKey)) return WEB_CHAT_ROOT;
     const { workspaceId, channelId, threadTs } = parseSlackThreadKey(root.threadKey);
     return {
       threadKey: root.threadKey,

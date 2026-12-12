@@ -4459,6 +4459,30 @@ test('Agent deletion shows the server\'s reason for a refusal it has no text of 
   assert.doesNotMatch(harness.app.innerHTML, /website_login_not_removable/);
 });
 
+// Defect caught: a deletion refused for a web chat's unfinished reply told the person to wait for Slack threads to expire.
+test('Agent deletion refused for a web chat says so, and refused for Slack threads says that', async () => {
+  const agent = { ...releaseAgent, id: 'agent_chatting', name: 'Chatting' };
+  const WEB_CHAT = 'This Agent is answering in a web chat. That reply has been asked to stop. Try deleting the Agent again in a moment.';
+  for (const [message, shown] of [
+    [WEB_CHAT, /answering in a web chat\. That reply has been asked to stop\. Try deleting the Agent again in a moment\./],
+    [undefined, /still has live Slack threads\. Wait for those conversations to expire/],
+  ] as const) {
+    const harness = runAdminPageHarness({
+      agents: [agent],
+      agentWriteError: { status: 409, error: 'agent_live_snapshot_roots', ...(message ? { message } : {}) },
+    });
+    await flushAsync();
+    const click = harness.listeners.click;
+    assert.ok(click);
+    click({ target: actionTarget({ 'data-action': 'open-profiles' }) });
+    click({ target: actionTarget({ 'data-action': 'edit-profile', 'data-agent': agent.id }) });
+    click({ target: actionTarget({ 'data-action': 'delete-profile' }) });
+    await flushAsync();
+    assert.match(harness.app.innerHTML, shown);
+    assert.doesNotMatch(harness.app.innerHTML, message ? /Slack thread/ : /web chat/);
+  }
+});
+
 test('New profile opens a blank create screen and validation gates save', async () => {
   const harness = runAdminPageHarness();
   await flushAsync();

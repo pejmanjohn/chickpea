@@ -1,6 +1,6 @@
 import type { AppStores, PlatformEnv } from '../config/state-backend.ts';
 import { wakeNodeTurnRelay } from '../slack/node-turn-relay.ts';
-import { turnStopThreadKey } from '../slack/turn-jobs.ts';
+import { askWebChatTurnToStop } from './stop.ts';
 import type { WebChatConversation, WebChatStore, WebStopReservation } from './types.ts';
 
 /**
@@ -23,21 +23,7 @@ export async function stopWebChatTurn(input: {
   stores: Pick<AppStores, 'slackState' | 'config'>;
   platformEnv?: PlatformEnv;
 }): Promise<string | undefined> {
-  const { stores, reservation } = input;
-  const { workspaceId, channelId, membershipId, rootTs } = input.conversation;
-  if (!rootTs && !reservation) return undefined;
-  const installation = await stores.config.getWorkspaceInstallation(workspaceId);
-  const stopped = await stores.slackState.retireWebChat?.({
-    op: 'stop',
-    workspaceId,
-    channelId,
-    membershipId,
-    threadKey: turnStopThreadKey(
-      { workspaceId, channelId, threadTs: rootTs ?? 'dm', sessionThreadTs: 'dm' },
-      installation?.runtimeContract ? { runtimeContract: installation.runtimeContract } : {},
-    ),
-    ...(reservation ? { reservation } : {}),
-  });
+  const stopped = await askWebChatTurnToStop(input);
   const decision = stopped?.op === 'stop' ? stopped.decision : undefined;
   // Node's relay delivers the stop in this process; on Cloudflare the state store offered it already.
   if (decision?.outcome === 'stopped' && decision.stop.created) void wakeNodeTurnRelay(input.platformEnv);

@@ -33,6 +33,7 @@ import {
   AgentExistsError,
   AgentStillAssignedError,
   AgentStillReferencedError,
+  AgentWebChatAtWorkError,
   ChannelRevisionConflictError,
   ConnectionAccountAlreadyBoundError,
   ConnectionAccountRevisionConflictError,
@@ -3769,6 +3770,9 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
           agentId: err.agentId,
           references: err.references,
         });
+      }
+      if (err instanceof AgentWebChatAtWorkError) {
+        return rpcError('agent_web_chat_at_work', err.message, { agentId: err.agentId });
       }
       if (err instanceof ChannelRevisionConflictError) {
         return rpcError('channel_revision_conflict', err.message, {

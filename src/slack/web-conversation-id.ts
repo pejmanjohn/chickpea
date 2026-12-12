@@ -34,6 +34,11 @@ export function namesWebConversation(...coordinates: unknown[]): boolean {
   return coordinates.some((coordinate) => typeof coordinate === 'string' && WEB_CONVERSATION_ID.test(coordinate));
 }
 
+/** True for the key of a web conversation's thread (`workspace:channel:ts`), by the channel id it names. */
+export function isWebThreadKey(threadKey: string): boolean {
+  return isWebConversationId(threadKey.split(':')[1]);
+}
+
 /** `refuseWebConversation` for an entry point handed several coordinates: any one naming a web conversation refuses. */
 export function refuseWebCoordinates(entry: string, ...coordinates: unknown[]): void {
   if (namesWebConversation(...coordinates)) throw new Error(`${entry} admits nothing into a web conversation.`);
