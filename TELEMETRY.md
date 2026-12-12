@@ -32,18 +32,20 @@ This table is exhaustive. Chickpea has no browser autocapture, session recording
 | `run_completed` | `workspace_key`; `agent_key`; `agent_origin` (`seeded` or `user_created`); `trigger_kind` (`interactive` or `scheduled`); `outcome` (`succeeded`, `no_op`, `failed`, or `stopped`) | A customer-visible interactive delivery or a scheduled-run settlement reached a terminal state. It does not include output, duration, token use, model, failure class, or error text. |
 | `installation_active` | `workspace_count`; `user_agent_count`; `ready_connection_count`; `enabled_schedule_count` | A coarse installation snapshot appended to at most one meaningful event per UTC day. Every count is reduced to `0`, `1`, `2_4`, or `5_plus` before delivery. |
 
+A turn in a web chat with an Agent in Admin is an interactive run: it sends the same `run_completed` event a Slack DM turn sends, and a schedule made there sends `schedule_created` as one made in Slack does. No event or property says that a run or a schedule came from a web chat.
+
 Unknown event names and properties are discarded by a closed runtime allowlist. Arbitrary enum values are reduced to a documented safe fallback rather than forwarded. Adding or changing an event or property requires an allowlist change, contract tests, and an update to this file in the same reviewed change.
 
 ## What is never sent
 
-- No Slack messages, prompts, instructions, memory, attachments, transcripts, or model input or output.
+- No Slack messages, web chat messages, prompts, instructions, memory, attachments, transcripts, or model input or output.
 - No tool names, tool arguments, tool results, code, repository contents, schedule tasks, connection data, or connector provider names.
 - No error messages, stack traces, HTTP response bodies, operational logs, performance timings, token counts, or model names.
-- No Slack workspace, channel, user, user-group, message, or thread IDs; no Chickpea Agent, connection, schedule, or run IDs.
+- No Slack workspace, channel, user, user-group, message, or thread IDs; no Chickpea Agent, connection, schedule, run, or web chat IDs.
 - No names, email addresses, usernames, organization names, hostnames, URLs, IP-derived location, headers, tokens, credentials, or secrets.
 - No browser events, page views, clicks, session recordings, cookies, device fingerprint, or person profiles.
 
-Self-hosted Chickpea never stores conversation copies for its maintainers. Chickpea Cloud's "Help improve Chickpea" setting is separate and is described in its privacy policy. A host that serves Chickpea to others may add one script of its own to Chickpea's pages; standalone Chickpea adds none. Such a host may also install a port that Chickpea tells, with the installation ID only, when an interactive turn settles as succeeded; standalone Chickpea has none.
+Self-hosted Chickpea never stores conversation copies for its maintainers. Chickpea Cloud's "Help improve Chickpea" setting is separate and is described in its privacy policy; when a workspace has it on, a web chat in Admin is captured as a Slack DM is. A host that serves Chickpea to others may add one script of its own to Chickpea's pages; standalone Chickpea adds none. Such a host may also install a port that Chickpea tells, with the installation ID only, when an interactive turn settles as succeeded; standalone Chickpea has none.
 
 ## Anonymous installation identity
 
