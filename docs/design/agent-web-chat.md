@@ -77,6 +77,11 @@ working records are not erased per conversation, so the erase went.
 | Slack's Stop button in the Agent view. | A Stop button under the composer while a turn runs. | Same control, drawn in the browser. |
 | A modal can push a second view over the first, and closing it shows the first again. | The conversation holds one modal. A pushed view takes the place of the one under it. | The panel draws one dialog, and no modal Chickpea opens pushes a view. |
 | A submitted form or key form closes at once, and the card shows the check while it runs. | The form stays open, with its button busy, until the answer is admitted or the key is saved and checked. Then it closes. | A modal submit answers inline, so field errors and the result come from one request. |
+| A modal is the Slack client's own. A reload loses it. | The open modal is kept with the conversation. It comes back after a reload, and in another tab, until it is dismissed, submitted, or New chat. It also stays after its card is answered, replaced or expired, and a submit then gets the card's refusal in the form. | The read route is the panel's only source, so what it shows must be what the server holds. |
+| Closing a modal always closes it. | A dismiss can be refused, and the dialog comes back: when the modal was drawn again since the panel read it, and while a submit of it is being answered. | The server holds the modal, and a dismiss addresses one drawing of it. |
+| `views.update` keeps what the person typed in every block that keeps its ids. | A view drawn again has a new revision, and its fields come back empty. Only a handler's own update or push draws one again. A picker whose options changed does not: the modal keeps its revision, and every other field keeps what was typed. | A field's token binds the revision it was drawn at, and the panel restores typed values by token. |
+| Two submits of one modal each reach the handler, and a card answers the first. | One submit holds the modal while it is answered. A second submit, and a dismiss, are stale until it ends. | The handler checks a key and writes it, so it runs once for a modal. |
+| A refusal says "Reply in the thread instead." The key form says the key "won't be posted in Slack" and that a long value is "too long for Slack". | "Reply in the chat instead." "It isn't kept in this chat". "Too long to add here". The Agent's wake note says "Chickpea's Add key form", without "in Slack". | A web chat has no thread, and Slack is not where the key was typed. |
 
 ## Conversation kind
 
@@ -250,7 +255,13 @@ Slack gives each a `trigger_id`. `views.open` and `views.push` spend it,
 and answer `expired_trigger_id` for a trigger that is spent, expired, or
 was never issued. `views.push` with no modal open answers `not_found`.
 `views.update` with a `hash` that is not the open modal's latest answers
-`hash_conflict`. A trigger and a view id each start with the channel id of
+`hash_conflict`. A submit claims the open modal first (`claim_modal`), which
+names the view id and the hash it was drawn at, and gets its trigger with
+the claim. While the claim lasts, another claim and a close that does not
+name it answer `modal_claimed`. The claim ends when its holder settles or
+releases the modal, when the view is drawn again, when a new modal takes
+its place, at New chat, and after 60 seconds. A claim changes no revision.
+A trigger and a view id each start with the channel id of
 the conversation that issued them, so a call that names another
 conversation's is refused before it reaches the store.
 
@@ -410,7 +421,15 @@ a key from another conversation. Each field is named by its control's
 token, and its value is read as a message's field is: a choice must be one
 the server issued, and a picker's options are read again from Slack and
 the stores. A picker that offers something else by now makes the submit
-stale, and the modal is drawn again with the options of that moment.
+stale. The modal keeps its revision, so the next read gives the picker its
+options of that moment under a new token, and every other field keeps its
+token and what was typed in it.
+
+The route then claims the modal in the store, as it was drawn. A dismiss,
+a redraw, another modal, New chat, or another submit that got there first
+makes this submit `stale_control` (or `conversation_replaced`), and the
+handler is not called. A state owner from before the claim refuses it, and
+the route answers 503 without calling the handler.
 
 The route builds a typed `SlackUiViewSubmission`, which is what the Slack
 interaction route produces after parsing a `view_submission`, with the
@@ -422,15 +441,18 @@ is read:
 
 - **Field errors**, and a card that can no longer be answered, are
   Slack's `response_action: errors`. The route answers them keyed by field
-  token, and the modal stays open at the same revision.
+  token, the claim ends, and the modal stays open at the same revision.
+  Errors that name no field the modal shows answer 409 `stale_control`, so
+  the panel reads the latest and says that something changed.
 - **A valid submission** goes to the view submission handler, which
   admits the answer through the web admission or saves the key. The route
   waits for it. Then it closes the modal, before it answers.
 - **`update` and `push`.** A handler that answers `response_action:
   update` or `push`, or that calls `views.update` or `views.push` while it
-  runs, leaves a modal open. The route closes only the modal that was
-  submitted, as it was drawn, so the next read gives the new one with a
-  new revision. A pushed view has a new key.
+  runs, leaves a modal open. The route settles only the modal it
+  claimed, so the next read gives the new one with a new revision. A
+  pushed view has a new key. A settle the store refuses for any other
+  reason answers the refusal, and the answer is not kept.
 
 A modal answers a card of the conversation it was opened in. The
 submission handler reads its card through the surface store as the press
@@ -439,7 +461,9 @@ gone.
 
 A dismiss is a press on the modal with `dismiss` and no control. It
 closes the modal, so a reload does not show it again. A dismiss of a
-modal that is already closed succeeds and changes nothing. A view that set
+modal that is already closed, or that closes while the dismiss is served,
+succeeds and changes nothing. A dismiss at a revision the modal is no
+longer at, or while a submit holds it, answers `stale_control`. A view that set
 `notify_on_close` is told, as Slack's `view_closed` tells it. No modal
 Chickpea opens sets it, and the Slack interaction route handles no
 `view_closed` either, so an installation wires no listener.
@@ -452,6 +476,21 @@ Slack form uses (`saveSlackFormKey`). The key is kept only where that
 save keeps it. It is not in `web_chat_messages`, the modal's record, a
 display model, a log line, an audit row, or any response:
 
+- A key submit is fenced on the conversation. Before the key is checked,
+  and again before it is written, the handler asks whether the generation
+  is live and its person passes the whole chat rule
+  (`authorizeWebTurn`). After New chat, or once the rule refuses, the key
+  is sent nowhere and saved nowhere.
+- What the service answers is never copied. A check that sends a key a
+  person just typed, here, in Slack's form, on the setup page or in Admin,
+  builds its reason from the status code and Chickpea's own sentences
+  (`typedKey`, `src/connections/connection-check.ts`). It reads no scope
+  from the challenge and no text from the body, since a service can echo
+  the key in either. A sign-in's check still names the scope.
+- An MCP server's tools and account name are stored only without the key.
+  A title or description that holds the credential in any form the request
+  carried is dropped, and so is a tool whose name or input schema holds it
+  (`src/connections/reflected-credential.ts`).
 - The modal's record is the view, which has no value in its key field.
   After a field error the read gives that same view, so nothing typed
   comes back from the server.
@@ -1083,8 +1122,9 @@ change no behavior until the routes turn on.
    modal forms, and the key card.
 
    Modals and the key card are T3, because a key is typed through a new
-   path. Proven headless in `tests/web-chat-routes-modals.test.ts` and
-   `tests/web-chat-end-to-end-modals.test.ts`, with a gateway
+   path. Proven headless in `tests/web-chat-routes-modals.test.ts`,
+   `tests/web-chat-end-to-end-modals.test.ts` and
+   `tests/web-chat-end-to-end-key-races.test.ts`, with a gateway
    installation's modal in `tests/web-chat-routes-admission.test.ts`:
    - an Agent's form opens a modal, field errors keep it open, and the
      submitted form continues the turn
@@ -1097,6 +1137,13 @@ change no behavior until the routes turn on.
    - a picker in a modal read again at the submit
    - the key card saves a key, and no stored row, response, log line or
      Slack request holds it
+   - a submit paused at its claim loses to a dismiss, a redraw, another
+     modal, New chat and another submit, and its handler hears nothing
+   - a key submit paused before its handler, or during its check, sends
+     and saves nothing once New chat or the chat rule ends it
+   - a service that echoes a short key in its 403 challenge, for a new
+     connection and for a replacement
+   - a card that is closed, answered or gone, refused in the chat's words
 6. **Live check on a QA lane.** The definition of done:
    - A person who may DM and edit an Agent opens it in Admin, presses Chat,
      and asks a question. The answer appears as Slack would show it.
