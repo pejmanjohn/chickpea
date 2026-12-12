@@ -61,6 +61,18 @@ function authorityTables(db: StateDb): StateDb {
   return db;
 }
 
+/** Change sets waiting in a web conversation, as the management store keeps them in the same database. */
+function changeSets(db: StateDb, channelId: string, ...proposalIds: string[]) {
+  db.exec('CREATE TABLE management_change_set_proposals (proposal_id TEXT PRIMARY KEY, actor_membership_id TEXT, approval_scope_key TEXT, status TEXT, updated_at INTEGER)');
+  for (const id of proposalIds) {
+    db.run("INSERT INTO management_change_set_proposals VALUES (?, 'mem_ada', ?, 'pending', 1)", id, `slack:${TEAM}:${channelId}:dm:agent:agent_planner`);
+  }
+  return {
+    set: (id: string, status: string) => { db.run('UPDATE management_change_set_proposals SET status = ? WHERE proposal_id = ?', status, id); },
+    status: (id: string) => db.get('SELECT status FROM management_change_set_proposals WHERE proposal_id = ?', id)?.status,
+  };
+}
+
 function rows(db: StateDb, table: string, channelId: string): number {
   return Number(db.get(`SELECT COUNT(*) AS n FROM ${table} WHERE channel_id = ?`, channelId)!.n);
 }
@@ -501,15 +513,17 @@ for (const [backend, open] of backends) {
     assert.ok(first.ok && first.kind === 'prepared');
     assert.deepEqual(Object.keys(first).sort(), ['kind', 'ok', 'ts'], 'no conversation is answered before the rule');
     const turn = { workspaceId: TEAM, channelId, userId: 'UADA', messageTs: first.ts, threadTs: first.ts };
-    const hold = (judging: string) => store.admitTurn({ kind: 'store', turn, authority, send, judging }, () => ({ claimed: true }));
+    changeSets(db, channelId, 'set_a');
+    const hold = (judging: string) =>
+      store.admitTurn({ kind: 'store', turn, authority, send, judging, proposalId: 'set_a' }, () => ({ claimed: true }));
     const admit = (judging?: string) => store.admitTurn(
       { kind: 'admit', authority, send, admission: { turnJob: { id: 'turn_m1', turn } }, ...(judging ? { judging } : {}) },
       () => (admitted.push('m1'), { claimed: true }),
     );
     const record = () => JSON.parse(String(db.get('SELECT send_json FROM web_chat_messages WHERE channel_id = ?', channelId)?.send_json)) as object;
 
-    assert.deepEqual(hold('first'), { ok: true, kind: 'stored', conversation: store.open(ADA), admitted: false });
-    assert.deepEqual(record(), { judging: { by: 'first', until: clock.at + WEB_SEND_JUDGING_MS } });
+    assert.deepEqual(hold('first'), { ok: true, kind: 'stored', conversation: store.open(ADA), admitted: false, answers: true });
+    assert.deepEqual(record(), { judging: { by: 'first', until: clock.at + WEB_SEND_JUDGING_MS, proposalId: 'set_a' } });
     assert.deepEqual([hold('retry'), admit('retry'), admit()].map((response) => !response.ok && response.error), ['judging', 'judging', 'judging'],
       'a repeat neither reads the words a second time nor admits the send without that reading');
     assert.equal(hold('first').ok, true, 'the holder may ask again');
@@ -518,6 +532,16 @@ for (const [backend, open] of backends) {
     clock.at += WEB_SEND_JUDGING_MS;
     assert.equal(hold('retry').ok, true, 'a holder that never came back loses the message to the retry');
     assert.deepEqual([hold('first'), admit('first')].map((response) => !response.ok && response.error), ['judging', 'judging']);
+
+    // The retry's hold lapses too: what the first call judged under its replaced hold is still not admitted.
+    clock.at += WEB_SEND_JUDGING_MS;
+    const superseded = admit('first');
+    assert.deepEqual([!superseded.ok && superseded.error, admitted], ['judging', []], 'a superseded judge never commits');
+    assert.equal(hold('third').ok, true, 'a fresh retry takes the lapsed hold');
+    const replaced = admit('retry');
+    assert.equal(!replaced.ok && replaced.error, 'judging', 'and supersedes the call before it');
+    clock.at += WEB_SEND_JUDGING_MS;
+    assert.equal(hold('retry').ok, true);
     const taken = admit('retry');
     assert.ok(taken.ok && taken.kind === 'admitted' && taken.result.claimed && taken.stored);
     assert.deepEqual(record(), { admitted: { at: clock.at, turnId: 'turn_m1' } });
@@ -536,6 +560,67 @@ for (const [backend, open] of backends) {
     assert.ok(verified.ok && verified.kind === 'prepared' && verified.conversation && verified.earlier?.text === send.text);
     db.run("UPDATE identity_memberships SET role = 'member'");
     assert.deepEqual(prepare('other words', true), { ok: false, error: 'authority_changed' }, 'nor under an authority that changed');
+  });
+
+  // Defect caught: a send left stored when its admission failed, recovered after its hold lapsed, read against
+  // whatever change set waited by then, and approving or declining one its words were never an answer to.
+  test(`${backend}: a recovered send answers only the change set its first reading named, while that set waits`, () => {
+    const { store, db, clock } = harness(authorityTables(open()));
+    const { channelId } = store.open(ADA);
+    const authority = store.authority(ADA);
+    const sets = changeSets(db, channelId, 'set_a', 'set_b');
+    let root: string | undefined;
+    /** A send stored and held by a first call that read it against set_a, whose admission never came, recovered after the hold lapsed. */
+    const recovered = (clientMessageId: string) => {
+      const send = { clientMessageId, text: 'no, leave it' };
+      const prepared = store.admitTurn({ kind: 'prepare', workspaceId: TEAM, channelId, person: ADA, clientMessageId, text: send.text }, () => ({ claimed: true }));
+      assert.ok(prepared.ok && prepared.kind === 'prepared');
+      root ??= prepared.ts;
+      const turn = { workspaceId: TEAM, channelId, userId: 'UADA', messageTs: prepared.ts, threadTs: root };
+      const hold = (judging: string, proposalId: string) => {
+        const held = store.admitTurn({ kind: 'store', turn, authority, send, judging, proposalId }, () => ({ claimed: true }));
+        assert.ok(held.ok && held.kind === 'stored');
+        return held.answers;
+      };
+      assert.equal(hold('first', 'set_a'), true);
+      clock.at += WEB_SEND_JUDGING_MS;
+      const admit = (answer: { approve?: string; decline?: string }) => store.admitTurn({
+        kind: 'admit', authority, send, judging: 'retry',
+        admission: { turnJob: { id: `turn_${clientMessageId}`, turn: { ...turn, ...(answer.approve ? { managementApprovalProposalId: answer.approve } : {}) } } },
+        ...(answer.decline ? { declinedProposalId: answer.decline } : {}),
+      }, () => ({ claimed: true }));
+      const named = () => (JSON.parse(String(
+        db.get('SELECT send_json FROM web_chat_messages WHERE channel_id = ? AND client_message_id = ?', channelId, clientMessageId)?.send_json,
+      )) as { judging?: { proposalId?: string }; admitted?: { proposal?: object } });
+      return { hold, admit, named };
+    };
+
+    // The set it was read against still waits: the retry reads it against that set, and its decline retires it.
+    const same = recovered('m1');
+    assert.equal(same.hold('retry', 'set_a'), true);
+    const applied = same.admit({ decline: 'set_a' });
+    assert.ok(applied.ok && applied.kind === 'admitted' && applied.declined);
+    assert.deepEqual([sets.status('set_a'), sets.status('set_b')], ['stale', 'pending']);
+    sets.set('set_a', 'pending');
+
+    // Another set waits by then: the words are not read against it, and no admission of them answers it.
+    const newer = recovered('m2');
+    assert.equal(newer.hold('retry', 'set_b'), false, 'read as conversation');
+    assert.equal(newer.named().judging?.proposalId, 'set_a', 'the message keeps what its first reading named');
+    const approval = newer.admit({ approve: 'set_b' });
+    assert.equal(!approval.ok && approval.error, 'judging', 'an approval of another set admits nothing');
+    const conversation = newer.admit({ decline: 'set_b' });
+    assert.ok(conversation.ok && conversation.kind === 'admitted' && conversation.result.claimed && !conversation.declined);
+    assert.deepEqual([sets.status('set_a'), sets.status('set_b')], ['pending', 'pending']);
+    assert.deepEqual(newer.named().admitted?.proposal, { id: 'set_b', decision: 'decline', declined: false });
+
+    // Its own set no longer waits: the words are read as conversation.
+    const gone = recovered('m3');
+    sets.set('set_a', 'applying');
+    assert.equal(gone.hold('retry', 'set_a'), false);
+    const ordinary = gone.admit({});
+    assert.ok(ordinary.ok && ordinary.kind === 'admitted' && ordinary.result.claimed && !ordinary.declined);
+    assert.deepEqual([sets.status('set_a'), sets.status('set_b')], ['applying', 'pending']);
   });
 
   test(`${backend}: a store below the level a web turn needs starts no generation and admits nothing`, () => {

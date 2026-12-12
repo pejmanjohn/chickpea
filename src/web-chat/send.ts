@@ -65,7 +65,8 @@ const SEND_ATTEMPTS = 3;
  * repeat of a send takes the same path, so the rule is decided before
  * anything of the conversation is answered: the message records that it was
  * admitted, so the repeat is a duplicate however old. The conversation
- * answered is one read under the authority the rule passed on, never before.
+ * answered is one read under the authority the rule passed on, never before:
+ * a repeat that cannot be read back so is `unavailable`.
  */
 export async function sendWebChatMessage(input: WebChatSendInput): Promise<WebChatSendOutcome> {
   const { stores, workspaceId, channelId, clientMessageId, text, agentId, membershipId, slackUserId } = input;
@@ -102,7 +103,8 @@ export async function sendWebChatMessage(input: WebChatSendInput): Promise<WebCh
         return { outcome: 'accepted', conversation: stored.conversation, ...repeat };
       }
       if (stored && !stored.ok && stored.error !== 'authority_changed') return { outcome: refusalOutcome(stored.error) };
-      // Not read back: the conversation as the admitting transaction read it, under that same authority.
+      // Not read back: a send this call admitted answers the conversation its admitting transaction read, under
+      // that same authority. A repeat of an earlier send has no such reading, and answers nothing of the conversation.
       if (web.admitted) return { outcome: 'accepted', conversation: web.admitted, ...repeat };
       return { outcome: 'unavailable' };
     }

@@ -18,6 +18,7 @@ import {
   renderSlackMarkdownActionLink,
   slackActionLink,
 } from '../slack/message-format.ts';
+import { compareSlackTs } from '../slack/thread-context.ts';
 import { conversationThreadTs, slackConversationKind } from '../slack/thread-key.ts';
 import type { SlackLatestAgentTurnQuery } from '../slack/turn-jobs.ts';
 import type { NormalizedSlackTurn } from '../slack/types.ts';
@@ -171,7 +172,7 @@ export async function resolveTypedSlackManagementApproval(input: {
   management: Pick<ManagementStore, 'getActiveChangeSetProposal' | 'markChangeSetProposalStale'>;
   proposal?: ReturnType<typeof resolveHostSlackManagementProposal>;
   latestAgentTurnMessageTs: (query: SlackLatestAgentTurnQuery) => Promise<string | undefined>;
-  judge: (reply: { text: string; change: string }) => Promise<SlackManagementApproval>;
+  judge: (reply: { text: string; change: string; proposalId: string }) => Promise<SlackManagementApproval>;
   /**
    * A web conversation's send: a decline is reported and the set left
    * waiting, for the transaction that admits the send to retire.
@@ -185,9 +186,11 @@ export async function resolveTypedSlackManagementApproval(input: {
   }
   const proposal = await (input.proposal ?? resolveHostSlackManagementProposal(input));
   if (!proposal) return undefined;
+  // A set proposed by a turn that began after this message is not what its words answer.
+  if (proposal.proposedMessageTs && compareSlackTs(proposal.proposedMessageTs, turn.messageTs) > 0) return undefined;
   if (shouldResolveSlackManagementApproval(turn.text)) return { kind: 'approve', proposalId: proposal.proposalId };
   if (!await answersProposal(input, proposal)) return undefined;
-  const approval = await input.judge({ text: turn.text, change: approvalChangeSummary(proposal) });
+  const approval = await input.judge({ text: turn.text, change: approvalChangeSummary(proposal), proposalId: proposal.proposalId });
   if (approval === 'approve') return { kind: 'approve', proposalId: proposal.proposalId };
   if (approval !== 'decline' || proposal.status !== 'pending') return undefined;
   if (input.declineAtAdmission) return { kind: 'decline', proposalId: proposal.proposalId };

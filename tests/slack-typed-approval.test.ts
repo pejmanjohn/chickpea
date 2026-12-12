@@ -526,3 +526,24 @@ test('with no change set waiting, a typed "yes" is never judged', async () => {
     f.close();
   }
 });
+
+// Defect caught: a message older than the turn that proposed a change set
+// read as its answer, so a reply delivered or recovered late approved or
+// declined a change proposed since.
+test('a message from before the turn that proposed a change set never answers it', async () => {
+  const { f, turn, proposeArchive, model, typed, pendingStatus } = await setup('typed-older');
+  try {
+    const older = turn('yes, go ahead');
+    const exact = turn('approve');
+    const proposalId = await proposeArchive();
+    for (const answer of ['{"approval":"approve"}', '{"approval":"decline"}']) {
+      const { judge, calls } = model(answer);
+      assert.deepEqual([await typed(older, judge), await typed(exact, judge), await typed(older, judge, true)], [undefined, undefined, undefined]);
+      assert.equal(calls.length, 0, 'its words reach no judge');
+    }
+    assert.equal(await pendingStatus(proposalId), 'pending');
+    assert.deepEqual(await typed(turn('yes, go ahead'), model('{"approval":"approve"}').judge), { kind: 'approve', proposalId });
+  } finally {
+    f.close();
+  }
+});

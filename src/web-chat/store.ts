@@ -177,7 +177,9 @@ export class WebChatStoreLogic {
    * ended) queues its turn and stores nothing more. The message records the
    * send (WebSendRecord): its admission answers its browser step and
    * declines its change set, once, and a send admitted before is admitted
-   * no more.
+   * no more. A message stored by an earlier call answers only the change
+   * set and browser step that call's reading named, so a send recovered
+   * after they are gone is admitted as conversation.
    */
   admitTurn<Admission extends WebAdmittedTurn, Result extends { claimed: boolean }>(
     request: WebTurnAdmissionRequest<Admission>,
@@ -224,7 +226,13 @@ export class WebChatStoreLogic {
       const at = this.now();
       const record = earlier && this.sendRecord(conversation, earlier.ts);
       const admitted = record !== undefined && 'admitted' in record;
-      if (record && 'judging' in record && record.judging.until > at && record.judging.by !== request.judging) return refuse('judging');
+      const judged = record && 'judging' in record ? record.judging : undefined;
+      // Another call's hold stands until it lapses, and a call that judged under a hold since replaced never commits.
+      if (judged && judged.by !== request.judging && (judged.until > at || (request.kind === 'admit' && request.judging !== undefined))) {
+        return refuse('judging');
+      }
+      /** A message stored before this call answers only what its first reading named. */
+      const bound = (id: string, named: string | undefined): boolean => !earlier || id === named;
       /** Leaves `next` on the send's message, storing the message when the conversation does not hold it. */
       const write = (next: WebSendRecord | undefined): WebChatConversation => {
         const json = next ? JSON.stringify(next) : null;
@@ -241,12 +249,23 @@ export class WebChatStoreLogic {
         return conversation;
       };
       if (request.kind === 'store') {
-        if (admitted) return { ok: true, kind: 'stored', conversation, admitted };
-        const held = write({ judging: { by: request.judging, until: at + WEB_SEND_JUDGING_MS } });
-        return { ok: true, kind: 'stored', conversation: held, admitted };
+        if (admitted) return { ok: true, kind: 'stored', conversation, admitted, answers: false };
+        // The first reading names what the message answers; a later one keeps it.
+        const proposalId = earlier ? judged?.proposalId : request.proposalId;
+        const browserStepId = earlier ? judged?.browserStepId : request.browserStepId;
+        const held = write({
+          judging: {
+            by: request.judging, until: at + WEB_SEND_JUDGING_MS,
+            ...optional('proposalId', proposalId), ...optional('browserStepId', browserStepId),
+          },
+        });
+        const answers = bound(request.proposalId, judged?.proposalId) && (!earlier || this.proposalPending(request.proposalId));
+        return { ok: true, kind: 'stored', conversation: held, admitted, answers };
       }
       // Admitted once: a repeat claims nothing and answers nothing, whatever became of the claims its admission took.
       if (admitted) return { ok: true, kind: 'admitted', conversation, result: { claimed: false } as Result, stored: true };
+      const approvedProposalId = request.admission.turnJob?.turn.managementApprovalProposalId;
+      if (approvedProposalId !== undefined && !bound(approvedProposalId, judged?.proposalId)) return refuse('judging');
       const result = admit(request.admission);
       if (!result.claimed) return { ok: true, kind: 'admitted', conversation, result, ...(earlier ? { stored: true as const } : {}) };
       // A stop or check-in the thread's run did not take is settled by its caller, which may admit the message again.
@@ -256,10 +275,10 @@ export class WebChatStoreLogic {
       }
       const { browserReply, declinedProposalId } = request;
       const job = request.admission.turnJob;
-      const approvedProposalId = job?.turn.managementApprovalProposalId;
-      const browserAnswered = browserReply !== undefined && this.answerBrowserStep(browserReply, turn, conversation);
+      const browserAnswered = browserReply !== undefined && bound(browserReply.id, judged?.browserStepId) &&
+        this.answerBrowserStep(browserReply, turn, conversation);
       const declined = declinedProposalId !== undefined && approvedProposalId === undefined &&
-        this.declineProposal(conversation, declinedProposalId, at);
+        bound(declinedProposalId, judged?.proposalId) && this.declineProposal(conversation, declinedProposalId, at);
       const proposalId = approvedProposalId ?? declinedProposalId;
       return {
         ok: true, kind: 'admitted', result, stored: true,
@@ -309,6 +328,15 @@ export class WebChatStoreLogic {
     }
     try {
       return answerBrowserActionInTransaction(this.db, { ...reply, messageTs: turn.messageTs, now: this.now() });
+    } catch {
+      return false;
+    }
+  }
+
+  /** Whether a change set still waits for its person's answer. One that cannot be read does not. */
+  private proposalPending(proposalId: string): boolean {
+    try {
+      return this.db.get('SELECT status FROM management_change_set_proposals WHERE proposal_id = ?', proposalId)?.status === 'pending';
     } catch {
       return false;
     }
