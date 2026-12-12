@@ -200,7 +200,6 @@ import {
 } from '../connections/key-sending.ts';
 import { keyPartsLayout } from '../connections/key-parts.ts';
 import { KeyNoLongerTakenError } from '../connections/errors.ts';
-import { identityWithoutCredential } from '../connections/reflected-credential.ts';
 import { projectEffectiveMcpConnections } from '../connections/runtime.ts';
 import {
   ConnectionAccountService,
@@ -2902,6 +2901,7 @@ export async function completeFormAction(
       throw check.kind === 'key_rejected' ? new SetupKeyRejectedError(host, check.reason, kept) : new SetupCheckFailedError(check.reason, kept);
     }
     if (check.kind !== 'ok') return holdSetupKey(setup, dependencies, entry, credential, check.reason, {}, host);
+    const { identityWithoutCredential } = await import('../connections/reflected-credential.ts');
     const identity = await identityWithoutCredential(await (options.identifyMcp ?? discoverMcpConnectionIdentity)({
       ...discoveryInput,
       ...(policy.presetId ? { presetId: policy.presetId } : {}),

@@ -12,7 +12,6 @@ import {
   type CheckedMcpConnection,
   type ConnectionCheckOptions,
 } from '../connections/connection-check.ts';
-import { listingWithoutCredential } from '../connections/reflected-credential.ts';
 
 /** A fresh listing on a policy: its tools, and when, how many and whether the server has more. */
 export function withListing<Policy extends { discoveredTools: McpConnectionToolInfo[]; toolsListed?: McpToolsListed }>(
@@ -41,6 +40,7 @@ export async function checkMcpListing(
   options: ConnectionCheckOptions = {},
 ): Promise<CheckedMcpListing> {
   const discover = options.discoverMcp ?? discoverMcpTools;
+  const { listingWithoutCredential } = await import('../connections/reflected-credential.ts');
   const listed: { discovery?: McpDiscoveryResult } = {};
   const check = await checkConnection({ kind: 'mcp', server }, {
     ...options,

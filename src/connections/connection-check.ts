@@ -7,7 +7,6 @@ import type { ApiConnectionCheckRequest, ConnectionAccountApiPolicy, McpConnecti
 import { bytesToBase64 } from '../security/base64url.ts';
 import type { ConnectionReason, McpReasonContext } from './connection-reason.ts';
 import { apiScopesOf, basicHeaderSecrets, sendableByThisBuild, type TypedKey } from './key-sending.ts';
-import { listingWithoutCredential } from './reflected-credential.ts';
 import { connectionFetchFailureReason, MIN_REDACTED_SECRET_LENGTH, redactConnectionText, secretForms } from './response.ts';
 
 export type ConnectionCheckFailure =
@@ -408,6 +407,7 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
 async function checkMcp(target: McpCheckTarget, options: ConnectionCheckOptions): Promise<CheckedMcpConnection> {
   try {
     const listing = await (options.discoverMcp ?? discoverMcpTools)(target.server);
+    const { listingWithoutCredential } = await import('./reflected-credential.ts');
     return { kind: 'ok', tools: (await listingWithoutCredential(listing, target.server)).tools };
   } catch (error) {
     return mcpCheckFailure(error, {

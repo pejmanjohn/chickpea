@@ -1,6 +1,5 @@
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 
-import { credentialScreen, withoutCredential } from '../connections/reflected-credential.ts';
 import { isRecord } from '../security/content-validation.ts';
 import { mcpClientSdk } from './mcp-sdk.ts';
 import { createMcpGuardedFetch, withoutStandaloneMcpStream } from './mcp-url.ts';
@@ -51,6 +50,7 @@ export async function discoverMcpConnectionIdentity(
   const probe = IDENTITY_PROBES[presetId];
   if (!probe) return undefined;
   // Read against the credential before any label is shortened.
+  const { credentialScreen, withoutCredential } = await import('../connections/reflected-credential.ts');
   const payload = withoutCredential(await loadPayload(input, probe), await credentialScreen(input));
   if (presetId === 'notion') return parseNotionIdentity(payload);
   if (presetId === 'linear') return parseLinearIdentity(payload);
