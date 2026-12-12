@@ -17,7 +17,11 @@ const read = async (lane: Lane, conversation: string): Promise<Json> =>
   (await lane.request('owner', '', { query: `conversation=${conversation}` })).body;
 const press = (lane: Lane, key: string, body: Json) => lane.request('owner', '/press', { key, body });
 
-/** Every row of every table of the installation's state database, as text. */
+/**
+ * Every row of every table of the installation's database, as text: the
+ * conversation, the cards, turn jobs and run text, the setup and its
+ * receipt, the audit rows, and the settings a connection's key is kept in.
+ */
 function everyRow(lane: Lane): string {
   return lane.db.all("SELECT name FROM sqlite_master WHERE type = 'table'")
     .map(({ name }) => `${String(name)}: ${JSON.stringify(lane.db.all(`SELECT * FROM "${String(name)}"`))}`)
@@ -262,8 +266,12 @@ test('the key card saves a key typed in web chat, and no stored row, response, l
     assert.equal(lane.ran.length, 2, 'the saved key wakes the Agent once');
 
     const rows = everyRow(lane);
-    assert.match(rows, /web_chat_messages: \[\{/, 'the scan reads the conversation\'s rows');
-    assert.match(rows, /web_chat_answers: \[\{/, 'and the answers kept by Idempotency-Key');
+    for (const table of [
+      'web_chat_conversations', 'web_chat_messages', 'web_chat_answers', 'ui_surfaces', 'turn_jobs', 'ledger_content',
+      'management_setup_operations', 'management_receipt_outbox', 'audit_events', 'app_settings',
+    ]) {
+      assert.ok(rows.includes(`${table}: [{`), `the scan reads the rows of ${table}`);
+    }
     for (const [where, text] of [
       ['a row of any table', rows],
       ['a response', responses.join('\n')],
