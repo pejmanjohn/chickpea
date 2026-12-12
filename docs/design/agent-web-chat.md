@@ -343,6 +343,20 @@ match `^F[A-Z0-9_]+$` first.
     transaction that checks the generation live. A file is at most 8 MB,
     and a conversation's files 64 MB together. Over either, staging
     refuses, and the tool's result tells the Agent which limit it met.
+  - Every conversation's files together are at most 1 GiB in one state
+    store, summed in the same transaction (`WEB_CHAT_STORE_FILES_MAX_BYTES`).
+    The bytes live in the installation's one state store beside
+    configuration, identity, and turn jobs, and a SQLite Durable Object
+    holds 10 GB. Base64 costs a third more than the counted size, so the
+    ceiling is about 1.4 GB on disk and leaves over 8 GB to everything
+    else. The one conversation limit alone would not: about 150 full
+    conversations reach 10 GB, and then every write in the installation
+    fails. At the ceiling staging refuses as `store_files_full`, which the
+    tool reports as `workspace_files_full`, and the Agent is told to say
+    that files cannot be attached in a web chat for now. It is not told
+    that this chat is full. Other writes go on. The sum reads each file's
+    row and never its bytes. Longer term the bytes belong in object
+    storage; that is accepted for step 5a.
   - The store reads a file's type from its first bytes, never from the
     name the Agent chose.
   - The reply carries a web file receipt with the file's opaque id, name,
@@ -354,8 +368,24 @@ match `^F[A-Z0-9_]+$` first.
   - A reply with files is posted fresh, as a DM reply with files is. Its
     final message names the files in `web_files`, and the store shares
     them with that message in the transaction that stores it. Nobody reads
-    a staged file before then. A file no message came to share is dropped
-    after a day.
+    a staged file before then. A file goes with one message: a later
+    message that names an already shared file shares nothing, so deleting
+    the first cannot leave a chip with no file behind it.
+  - A file no message came to share is dropped once it is a day old: a
+    failed turn's, a discarded receipt's, the first copy from a turn
+    replayed after a disconnect. A sweep does it
+    (`src/web-chat/file-sweep.ts`), at most 25 files a run, oldest first,
+    each with its bytes, in one transaction, over a partial index on
+    unshared files. It runs every scheduled minute: on Cloudflare inside
+    the state Durable Object's `maintainWork`, and on Node among the
+    scheduled duties, so a conversation that never stages again loses its
+    orphans too. Staging also drops the conversation's own before it
+    counts them. A shared file is never swept.
+  - A browser recording arrives as a stream with a declared length. The
+    transport refuses a declared length over 8 MB unread, reads into one
+    buffer of the declared length, cancels the stream at the first byte
+    past it, and refuses a stream that ends short. Nothing is staged in
+    either case.
   - The download route serves it with `Content-Disposition: attachment`,
     `X-Content-Type-Options: nosniff`, and `Content-Security-Policy:
     sandbox` (see "The read route and the display model").
@@ -661,7 +691,12 @@ removed, and when the Agent is deleted, in the transaction that retires the
 generation and tombstones its channel id. A turn still running at New chat
 is stopped first. A write it makes afterwards hits the tombstone and is
 refused, so the conversation cannot come back. Tombstones are kept. Each is
-a channel id and a time, with no text.
+a channel id and a time, with no text. On Node the files tables are made
+when the web chat store first opens, and the config and identity stores
+retire conversations on the same database without opening it. So
+retirement deletes from the two files tables in a step of its own: a
+database that has neither has no file, and still retires the conversation
+and clears its first answers.
 
 Three stores consult the tombstone, each in the transaction of its own
 write: the web conversation store (every read and write of `web_chat_*`),
@@ -715,7 +750,8 @@ SQLite store.
   bytes in order, as base64 text in chunks of at most 512 KiB, because a
   state store binds text and numbers. A message's `files_json` names the
   files it shares, with no bytes. Staging a file bumps no revision: nothing
-  a reader sees changes until its message is posted.
+  a reader sees changes until its message is posted. A partial index on
+  `created_at` covers the files no message shares yet, for the sweep.
 - `web_chat_tombstones`: retired channel ids, kept.
 - `web_chat_answers`: the first answer a press, Stop, or New chat got, by
   person, Agent, and Idempotency-Key, with the action, a digest of the
@@ -867,8 +903,45 @@ token, and the file's own id all answer 404. Every response carries
 `Content-Security-Policy: sandbox`, and `Cache-Control: private, no-store`.
 The `Content-Type` is the image's own for the four inline types and
 `application/octet-stream` for everything else, so nothing renders as a
-document at Admin's origin. The panel's preview is an `<img>` that loads
-from this route and no other.
+document at Admin's origin. The download's name is the name the chip
+shows: the name as written, as Slack shows a file's, with the
+conversation's id taken out. The stored chunks are decoded into one buffer
+of the file's recorded size, and chunks that are not that size answer 404.
+
+The panel's preview is an `<img>` that loads from this route and no other,
+and the smallest design that bounds it was chosen over a thumbnail
+rendition, which would need an image decoder in the Worker:
+
+- The image is drawn with no address. It takes its link's address once it
+  is within 200 px of the view, so opening a long chat reads only what is
+  on screen.
+- At most two previews load at a time in a page, so one viewer has at most
+  two file reads in flight.
+- A redraw of the message, for a reaction or an edit, keeps the image node
+  it already has. A preview is read once for a page however often its
+  message is redrawn, and `no-store` stays, so no file bytes rest in the
+  browser's cache after New chat.
+- Each request is audited as before. With the above that is one record for
+  each download and one for each preview a person scrolls into view, per
+  page load, and none for a redraw.
+
+Accepted for step 5a:
+
+- **Slack-side revocation.** A download reuses Slack's record of the person
+  and of the Agent's Channels for up to 30 seconds, exactly as the read
+  that shows the transcript does (below). A person Slack deactivated, or
+  who lost a qualifying Channel, can for those seconds download a file of a
+  conversation whose text the same reuse still shows them. Membership,
+  edit access, the Agent, and the live generation are read on every
+  download. Asking Slack afresh for each file would call Slack once for
+  every preview on a page.
+- **Decoded size.** The 8 MB limit bounds a preview's bytes, not its
+  pixels. The browser decodes it, off the server.
+- **`HEAD`.** A `HEAD` is decided, audited, and read as its `GET`. The
+  panel sends none.
+- **A receipt the tool rejects.** When staging keeps a file and then
+  cannot write its receipt, the file waits for the sweep, as a failed
+  turn's does.
 
 The browser polls about once a second while a turn runs. While the panel
 is visible and idle it rereads every 15 seconds and on focus. Repaired
@@ -980,7 +1053,13 @@ Tests:
 - **After a turn that changed the Agent.** The page rereads the Agent, and
   the tray moves to the changed tab. An unsaved draft is never overwritten.
 - **Nothing internal.** The panel shows no internal ids, receipts, traces,
-  or run records (`AGENTS.md`, "Product UI requires product intent").
+  or run records (`AGENTS.md`, "Product UI requires product intent"). One
+  address is the exception, and it is not shown: a file's link and its
+  preview load from `/admin/api/agents/<agent id>/chat/files/<token>`. The
+  route keeps the Agent id because the chat policy is decided for that
+  Agent before any token is opened, and the id is already the page's own
+  address. The panel test strips only those `href` and `src` values and
+  finds the id nowhere else.
 
 ## Docs this changes
 
