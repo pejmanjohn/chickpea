@@ -4,6 +4,7 @@ import type { SettingsStore } from '../config/settings-store.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type { ConfigStore } from '../config/store.ts';
 import type { AgentConnectionBinding, ConnectionAccount, ConnectionAccountPolicy } from '../config/types.ts';
+import { KeyNoLongerTakenError } from '../connections/errors.ts';
 import type { TypedKey } from '../connections/key-sending.ts';
 import { resumeSchedulesForReadyAccount } from '../connections/store.ts';
 import type { ProductTelemetryCapture } from '../telemetry/client.ts';
@@ -71,16 +72,19 @@ export async function saveConnectionCredential(
     changes?: Partial<Pick<ConnectionAccount, 'policy' | 'identity'>>;
     surface: ConnectionReadySurface;
     retired: () => Promise<boolean | undefined>;
+    /** Asked before each write: false once the place the key was typed stopped taking it (checked-key-write.ts). */
+    taken?: (() => Promise<boolean>) | undefined;
   },
 ): Promise<ConnectionAccount> {
   const { secretRefId } = entry.account;
   const { saveKeyWhereChecked } = await import('./checked-key-write.ts');
   if (entry.account.lifecycle === 'ready') {
+    if (options.taken && !await options.taken()) throw new KeyNoLongerTakenError();
     const ready = await markConnectionAccountReady(stores, entry, options.changes ?? {}, options.surface);
-    await saveKeyWhereChecked(stores, entry.account, credential, options.retired);
+    await saveKeyWhereChecked(stores, entry.account, credential, options.retired, options.taken);
     return ready;
   }
-  await saveKeyWhereChecked(stores, entry.account, credential, options.retired);
+  await saveKeyWhereChecked(stores, entry.account, credential, options.retired, options.taken);
   try {
     return await markConnectionAccountReady(stores, entry, options.changes ?? {}, options.surface);
   } catch (error) {

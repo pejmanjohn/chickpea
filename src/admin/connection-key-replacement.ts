@@ -191,7 +191,7 @@ async function mcpAccountIdentity(input: KeyFormInput, policy: ConnectionAccount
   }]);
   if (!server) return undefined;
   const headers = buildMcpRequestHeaders(policy.authMode, await resolveConnectionAccountMcpSecrets(server, async () => credential));
-  return identityWithoutCredential(await (input.identifyMcp ?? discoverMcpConnectionIdentity)({
+  return await identityWithoutCredential(await (input.identifyMcp ?? discoverMcpConnectionIdentity)({
     id: account.id, url: validated.url, transport: policy.transport, headers, presetId: policy.presetId,
   }).catch(() => undefined), { headers });
 }

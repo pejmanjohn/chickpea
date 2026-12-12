@@ -66,6 +66,7 @@ import type { ConnectionAccount, McpConnectionConfig } from './types.ts';
 import { isMcpToolReviewRequired } from './mcp-access.ts';
 import type { RuntimePlanMcpConnectionV2 } from '../agents/runtime-plan.ts';
 import { ConnectionCredentialUnavailableError, ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
+import type { SentCredential } from '../connections/reflected-credential.ts';
 import { keyQueryParamOf, keySendingOf, sendableByThisBuild, type KeyQueryParam, type TypedKey } from '../connections/key-sending.ts';
 
 /**
@@ -302,16 +303,16 @@ export function resolveRuntimePlanMcpConnections(
     // run. It is fenced on the account as the listing's first request read it, and nothing waits for it.
     const recordsListing = accountContext !== undefined && !options.readsOnly &&
       !isMcpToolReviewRequired({ presetId: declaration.presetId, url: declaration.url });
-    let listingStart: { account: ConnectionAccount; env: PlatformEnv | undefined } | undefined;
+    let listingStart: { account: ConnectionAccount; env: PlatformEnv | undefined; sent: SentCredential } | undefined;
     const observeListing = (tools: readonly Record<string, unknown>[]) => {
       const start = listingStart;
       listingStart = undefined;
       if (!start || start.account.policy.kind !== 'mcp') return;
-      const { account, env } = start;
+      const { account, env, sent } = start;
       const record = import('../management/mcp-listing-record.ts')
         .then(({ recordMcpListing }) => recordMcpListing({
           config: getConfigStore(env), account, url: validated.url, transport: declaration.transport,
-          authMode: declaration.authMode, tools, now: Date.now(),
+          authMode: declaration.authMode, tools, sent, now: Date.now(),
         }))
         .catch((error: unknown) => {
           console.warn({
@@ -356,10 +357,8 @@ export function resolveRuntimePlanMcpConnections(
               boundMcpCredentialRef(profileId, server), declaration.headerNames, env,
             );
       const headers = new Headers(request.headers);
-      for (const [name, value] of Object.entries(buildMcpRequestHeaders(
-        declaration.authMode,
-        { headers: customHeaders },
-      ))) {
+      const keyHeaders = buildMcpRequestHeaders(declaration.authMode, { headers: customHeaders });
+      for (const [name, value] of Object.entries(keyHeaders)) {
         headers.set(name, value);
       }
       // A key that goes in the query or the URL goes in no header, whatever the transport's auth set.
@@ -382,7 +381,16 @@ export function resolveRuntimePlanMcpConnections(
       await requireCurrentServer();
       if (recordsListing && rpc?.method === 'tools/list' && rpc.params?.cursor === undefined) {
         // The read this request's key came from: a change after it leaves the record nothing to write.
-        listingStart = authorized.account ? { account: authorized.account, env } : undefined;
+        const authorization = headers.get('authorization');
+        listingStart = authorized.account ? {
+          account: authorized.account,
+          env,
+          sent: {
+            headers: { ...keyHeaders, ...(authorization ? { authorization } : {}) },
+            query: accountSecrets?.query,
+            serverUrl: accountSecrets?.serverUrl,
+          },
+        } : undefined;
       }
       const readAnswer = toolsList.request(rpc, server.displayName, metaAdsToolsRewrite(server));
       if (viewCall) headers.delete('content-length');

@@ -84,7 +84,7 @@ async function conversationListing(
   const observed: Array<readonly Record<string, unknown>[]> = [];
   await mountedTools(url, transport, policy.allowedTools, (tools) => observed.push(tools));
   const record = await recordMcpListing({
-    config: f.config, account, url, transport, authMode: policy.authMode, tools: observed[0] ?? [],
+    config: f.config, account, url, transport, authMode: policy.authMode, tools: observed[0] ?? [], sent: { headers: {} },
     now: (policy.toolsListed?.at ?? Date.now()) + LATER,
   });
   return record === 'recorded' ? undefined

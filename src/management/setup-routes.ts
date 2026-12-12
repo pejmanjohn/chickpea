@@ -199,6 +199,7 @@ import {
   type TypedKey,
 } from '../connections/key-sending.ts';
 import { keyPartsLayout } from '../connections/key-parts.ts';
+import { KeyNoLongerTakenError } from '../connections/errors.ts';
 import { identityWithoutCredential } from '../connections/reflected-credential.ts';
 import { projectEffectiveMcpConnections } from '../connections/runtime.ts';
 import {
@@ -1504,8 +1505,13 @@ export interface SetupDependencies {
   platformEnv?: PlatformEnv;
   productTelemetry?: ProductTelemetryCapture;
   tokenFetch?: typeof fetch;
-  /** Asked before a typed key is written: false when the place it was typed no longer takes one. */
-  keyStillTaken?: () => Promise<boolean>;
+  /**
+   * For a key typed somewhere that can stop taking it. `taken` is asked
+   * before each request that carries the key and before each write of it,
+   * and answers false from its first refusal on; `lost` says whether it has
+   * refused, without asking.
+   */
+  keyFence?: { taken: () => Promise<boolean>; lost: () => boolean };
 }
 
 function setupDependencies(c: Context, options: ManagementSetupRoutesOptions): SetupDependencies {
@@ -2818,11 +2824,13 @@ export async function completeFormAction(
       connection: policy,
       credential,
       ...(path === undefined ? {} : { path }),
-      authorize: async () => (await currentSetupConnection(setup, dependencies)
-        .catch(() => undefined))?.account.revision === entry.account.revision,
+      authorize: async () => (await dependencies.keyFence?.taken() ?? true) &&
+        (await currentSetupConnection(setup, dependencies).catch(() => undefined))?.account.revision === entry.account.revision,
     };
     const typed = { ...options.connectionCheck, typedKey: true };
     const check = kept ? await checkReplacementKey(target, typed) : await checkConnection(target, typed);
+    // A check the fence stopped says nothing of the key or the service.
+    if (dependencies.keyFence?.lost()) throw new KeyNoLongerTakenError();
     const host = policy.allowedHosts[0]!;
     if (kept && check.kind !== 'ok') {
       throw check.kind === 'key_rejected'
@@ -2868,6 +2876,7 @@ export async function completeFormAction(
     if (!server) throw new Error('target_changed');
     const keyRequest = mcpKeyRequest(policy.authMode, await resolveConnectionAccountMcpSecrets(server, async () => credential));
     const authorizeRequest = async () => {
+      if (dependencies.keyFence && !await dependencies.keyFence.taken()) throw new KeyNoLongerTakenError();
       if ((await currentSetupConnection(setup, dependencies)).account.revision !== account.revision) {
         throw new Error('target_changed');
       }
@@ -2893,7 +2902,7 @@ export async function completeFormAction(
       throw check.kind === 'key_rejected' ? new SetupKeyRejectedError(host, check.reason, kept) : new SetupCheckFailedError(check.reason, kept);
     }
     if (check.kind !== 'ok') return holdSetupKey(setup, dependencies, entry, credential, check.reason, {}, host);
-    const identity = identityWithoutCredential(await (options.identifyMcp ?? discoverMcpConnectionIdentity)({
+    const identity = await identityWithoutCredential(await (options.identifyMcp ?? discoverMcpConnectionIdentity)({
       ...discoveryInput,
       ...(policy.presetId ? { presetId: policy.presetId } : {}),
     }).catch(() => undefined), discoveryInput);
@@ -3306,12 +3315,12 @@ async function saveSetupKey(
   credential: TypedKey,
   check: TypedKeyCheck,
 ): Promise<TypedKeySave> {
-  if (dependencies.keyStillTaken && !await dependencies.keyStillTaken()) throw new Error('key_not_taken');
   const { saveTypedKey } = await import('./typed-key.ts');
   try {
     return await saveTypedKey(dependencies, entry, credential, check, {
       surface: setup.origin.kind,
       retired: () => setupCredentialWasRetired(setup, dependencies),
+      taken: dependencies.keyFence?.taken,
       now: Date.now(),
     });
   } catch (error) {

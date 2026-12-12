@@ -44,7 +44,7 @@ export async function checkMcpListing(
   const listed: { discovery?: McpDiscoveryResult } = {};
   const check = await checkConnection({ kind: 'mcp', server }, {
     ...options,
-    discoverMcp: async (input) => (listed.discovery = listingWithoutCredential(await discover(input), input)),
+    discoverMcp: async (input) => (listed.discovery = await listingWithoutCredential(await discover(input), input)),
   });
   if (check.kind !== 'ok') return check;
   if (!listed.discovery) throw new Error('An MCP check passed without listing tools.');

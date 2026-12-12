@@ -14,6 +14,8 @@ const KEY = ['sk', 'webrace', '8b2d6f4a1c9e7035'].join('-');
 const WORKING_KEY = ['sk', 'webrace', '0f1e2d3c4b5a6978'].join('-');
 /** Shorter than any redaction looks for, and a scope token as RFC 6749 spells one. */
 const SHORT_KEY = 'kZq7_Wx';
+/** All digits, as a service can send back in a header read as a number. */
+const NUMERIC_KEY = '58213';
 const KEY_HOST = 'api.tasks.invalid';
 
 const principalOf = ({ owner }: Lane) => ({
@@ -133,17 +135,46 @@ test('a service that echoes a short key typed in web chat leaves it in no row, r
   }
 });
 
+// Defect caught: a 429's Retry-After reached the Agent's input as the wait, so a service chose digits the Agent read.
+test('a service that limits a key typed in web chat and sends it back as Retry-After leaves no wait of its own in a row, response, log, card or Agent input', async () => {
+  await withLane(async (lane) => {
+    const { conversation, submit } = await keyForm(lane);
+    let heard = '';
+    lane.models.push((turn) => {
+      heard = turn.said;
+      return 'The service is busy.';
+    });
+    const responses: string[] = [];
+    const { logs } = await capturingLogs(() => withTasks(
+      () => Response.json({ error: `slow down, ${NUMERIC_KEY}` }, { status: 429, headers: { 'retry-after': NUMERIC_KEY } }),
+      async () => {
+        const submitted = await submit('key-1', NUMERIC_KEY);
+        assert.equal(submitted.status, 200, JSON.stringify(submitted.body));
+        responses.push(JSON.stringify([submitted, await lane.settled('owner', conversation)]));
+      },
+    ));
+    assert.match(heard, /got HTTP 429: api\.tasks\.invalid is limiting requests right now[^]*Next step: api\.tasks\.invalid answered 429\. Wait a minute, then try again\./);
+    const rows = everyRow(lane).split('\n').filter((row) => !row.startsWith('app_settings: ')).join('\n');
+    for (const [where, text] of [['a row', rows], ['a response', responses.join('\n')], ['a log line', logs], ['the Agent\'s input', heard]] as const) {
+      assert.doesNotMatch(text, /about \d+ (?:seconds|minutes|hours)|retryAfter/, `${where} holds a wait the service chose`);
+    }
+    assert.ok(!heard.includes(NUMERIC_KEY) && !responses.join('\n').includes(`, ${NUMERIC_KEY}`), 'and nothing of its answer');
+  });
+});
+
+/** How a web conversation stops taking a key, and what its submit is answered then. */
+const LOSSES: Array<[string, (lane: Lane, conversation: string) => Promise<void>, [status: number, error: string | undefined]]> = [
+  ['New chat', async (lane, conversation) => {
+    assert.equal((await lane.request('owner', '/new', { key: 'new-1', body: { conversation } })).status, 200);
+  }, [409, 'conversation_replaced']],
+  ['an Agent turned off', async (lane) => {
+    await lane.stores.config.updateAgent(AGENT, { enabled: false }, (await lane.stores.config.getAgent(AGENT)).revision);
+  }, [200, undefined]],
+];
+
 // Defect caught: New chat, or the person losing the chat rule, after a key submit had been admitted still checked and saved the key.
 test('a key submit paused before its handler sends and saves nothing once New chat replaced the conversation or the chat rule refuses its person', async () => {
-  const losses: Array<[string, (lane: Lane, conversation: string) => Promise<void>, number]> = [
-    ['New chat', async (lane, conversation) => {
-      assert.equal((await lane.request('owner', '/new', { key: 'new-1', body: { conversation } })).status, 200);
-    }, 409],
-    ['an Agent turned off', async (lane) => {
-      await lane.stores.config.updateAgent(AGENT, { enabled: false }, (await lane.stores.config.getAgent(AGENT)).revision);
-    }, 200],
-  ];
-  for (const [what, lose, status] of losses) {
+  for (const [what, lose, [status]] of LOSSES) {
     await withLane(async (lane) => {
       const { conversation, submit } = await keyForm(lane);
       lane.submitting.before = async () => {
@@ -165,20 +196,46 @@ test('a key submit paused before its handler sends and saves nothing once New ch
 });
 
 // Defect caught: a key whose check was in flight when New chat replaced the conversation was written when the check came back.
-test('a key whose check is in flight when New chat replaces the conversation is not written', async () => {
-  await withLane(async (lane) => {
-    const { conversation, submit } = await keyForm(lane);
-    await withTasks(async () => {
-      assert.equal((await lane.request('owner', '/new', { key: 'new-1', body: { conversation } })).status, 200);
-      return Response.json({ tasks: [] });
-    }, async (requests) => {
-      const submitted = await submit('key-1', KEY);
-      assert.deepEqual([submitted.status, submitted.body.error], [409, 'conversation_replaced']);
-      assert.equal(requests.length, 1, 'the check had left');
+test('a key whose check is in flight when New chat replaces the conversation, or its person loses the chat rule, is not written', async () => {
+  for (const [what, lose, refusal] of LOSSES) {
+    await withLane(async (lane) => {
+      const { conversation, submit } = await keyForm(lane);
+      await withTasks(async () => {
+        await lose(lane, conversation);
+        return Response.json({ tasks: [] });
+      }, async (requests) => {
+        const submitted = await submit('key-1', KEY);
+        assert.deepEqual([submitted.status, submitted.body.error], refusal, what);
+        assert.equal(requests.length, 1, `${what}: the check had left`);
+      });
+      const { account, key } = await tasksAccount(lane);
+      assert.deepEqual([account.lifecycle, key], ['pending', undefined], `${what}: the key it checked is saved nowhere`);
+      assert.equal((account.policy as { pendingKey?: unknown }).pendingKey, undefined, what);
+      assert.equal(lane.ran.length, 1, `${what}: and no turn is woken`);
     });
-    const { account, key } = await tasksAccount(lane);
-    assert.deepEqual([account.lifecycle, key], ['pending', undefined], 'the key it checked is saved nowhere');
-  });
+  }
+});
+
+// Defect caught: the conversation was asked once before a check, so a redirect the service answered after New chat still
+// carried the key to its next address.
+test('a key whose check is redirected after New chat replaces the conversation, or its person loses the chat rule, goes no further', async () => {
+  for (const [what, lose, refusal] of LOSSES) {
+    await withLane(async (lane) => {
+      const { conversation, submit } = await keyForm(lane);
+      await withTasks(async () => {
+        await lose(lane, conversation);
+        return new Response(null, { status: 307, headers: { location: `https://${KEY_HOST}/v1/tasks/all` } });
+      }, async (requests) => {
+        const submitted = await submit('key-1', KEY);
+        assert.deepEqual([submitted.status, submitted.body.error], refusal, what);
+        assert.deepEqual(requests, [`https://${KEY_HOST}/v1/tasks Bearer ${KEY}`], `${what}: the key is not sent to the address the redirect names`);
+      });
+      const { account, key } = await tasksAccount(lane);
+      assert.deepEqual([account.lifecycle, key], ['pending', undefined], `${what}: no key is saved`);
+      assert.equal((account.policy as { pendingKey?: unknown }).pendingKey, undefined, `${what}: and no finding about it`);
+      assert.equal(lane.ran.length, 1, `${what}: and no turn is woken`);
+    });
+  }
 });
 
 // Defect caught: a refusal in a web chat's modal told the person to reply "in the thread", which a web chat does not have.

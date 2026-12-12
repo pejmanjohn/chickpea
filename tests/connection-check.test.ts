@@ -161,6 +161,63 @@ test('a typed key\'s check reads no scope and no answer text, so a service that 
   assert.doesNotMatch(JSON.stringify(typed), new RegExp(short));
 });
 
+// Defect caught: a 429 whose Retry-After was a short numeric key put that key in the reason's evidence and its wait.
+test('a typed key\'s check reads no Retry-After, so a service that sends a numeric key back as one puts it in no reason', async () => {
+  const numeric = '58213';
+  const limiting = () => Response.json({ message: 'Slow down' }, { status: 429, headers: { 'retry-after': numeric } });
+  const limited = {
+    code: 'rate_limited',
+    summary: 'api.hubapi.com is limiting requests right now, so Chickpea couldn\'t finish its check.',
+    evidence: { status: 429, host: 'api.hubapi.com' },
+    nextStep: 'api.hubapi.com answered 429. Wait a minute, then try again. Change nothing: a rate limit says nothing about the key.',
+  };
+  await withConnectionNetwork(limiting, async () => {
+    assert.equal(withoutReason(await check({ credential: numeric })).reason?.evidence.retryAfterSeconds, 58213, 'a saved key\'s check still reads the wait');
+    const typed = await checkConnection({ kind: 'api', connection: KB, credential: numeric }, { cloudflare: true, typedKey: true });
+    assert.deepEqual(withoutReason(typed).reason, limited);
+    assert.doesNotMatch(JSON.stringify(typed), new RegExp(numeric));
+  });
+
+  const server = { id: 'wiki', url: 'https://wiki.example.com/mcp', transport: 'streamable-http' as const, headers: { 'x-api-key': numeric } };
+  const limitingMcp = async () => {
+    const error = Object.assign(new Error('Too Many Requests'), { code: 429 });
+    noteMcpDiscoveryEvidence(error, { stage: 'connect', answer: { status: 429, retryAfter: numeric } });
+    throw error;
+  };
+  const typed = await checkConnection({ kind: 'mcp', server }, { discoverMcp: limitingMcp, typedKey: true });
+  assert.deepEqual(withoutReason(typed).reason, {
+    ...limited,
+    summary: limited.summary.replace('api.hubapi.com', 'wiki.example.com'),
+    evidence: { status: 429, host: 'wiki.example.com' },
+    nextStep: limited.nextStep.replace('api.hubapi.com', 'wiki.example.com'),
+  });
+  assert.doesNotMatch(JSON.stringify(typed), new RegExp(numeric));
+});
+
+// Defect caught: a status was read out of any MCP error's message, so a JSON-RPC error's own words chose the digits a reason and a wake showed.
+test('an MCP check takes its status from the transport, never from a JSON-RPC error\'s message', async () => {
+  const server = { id: 'wiki', url: 'https://wiki.example.com/mcp', transport: 'sse' as const, headers: { authorization: `Bearer ${KEY}` } };
+  const said = `Error POSTing to endpoint (HTTP 418): token ${KEY} and 58213`;
+  const rpcError = async () => {
+    throw Object.assign(new Error(`MCP error -32000: ${said}`), { name: 'McpError', code: -32000 });
+  };
+  for (const typedKey of [true, false]) {
+    const checked = await checkConnection({ kind: 'mcp', server }, { discoverMcp: rpcError, typedKey });
+    assert.deepEqual(withoutReason(checked).reason?.evidence, { host: 'wiki.example.com' }, 'no status is read from the server\'s words');
+    assert.doesNotMatch(JSON.stringify(checked), /418|58213|pat-na1/);
+  }
+  // The SSE transport's own failed POST names its status only in its message, which quotes the server's answer after it.
+  const posted = async () => {
+    const error = new Error(`Error POSTing to endpoint (HTTP 403): token ${KEY} lacks 58213`);
+    noteMcpDiscoveryEvidence(error, { stage: 'connect', answer: { status: 401 } });
+    throw error;
+  };
+  const typed = await checkConnection({ kind: 'mcp', server }, { discoverMcp: posted, typedKey: true });
+  assert.equal(withoutReason(typed).reason?.evidence.status, 401, 'a typed key\'s status is the answer\'s own, not the message\'s');
+  assert.doesNotMatch(JSON.stringify(typed), /58213|pat-na1/);
+  assert.equal(withoutReason(await checkConnection({ kind: 'mcp', server }, { discoverMcp: posted })).reason?.evidence.status, 403);
+});
+
 // Defect caught: a server that listed its tools for a key could put that key in a tool's text, which the connection stores in the clear.
 test('an MCP check returns no tool text that holds the credential it sent', async () => {
   const server = { id: 'wiki', url: 'https://wiki.example.com/mcp', transport: 'streamable-http' as const, headers: { authorization: `Bearer ${KEY}` } };
@@ -210,6 +267,27 @@ test('a redirect is followed inside the scope and stopped outside it', async () 
     const offsite = await check({ path: '/cms/knowledge-base/2027-03-beta/offsite' });
     assert.equal(offsite.kind, 'inconclusive');
     assert.ok(requests.every(({ url }) => !url.startsWith('https://evil.example')), 'nothing reaches the offsite host');
+  });
+});
+
+// Defect caught: a fenced check asked its fence once, so a redirect inside the scope carried the key on after the fence would have refused.
+test('a fenced check asks its fence again before each redirect it follows', async () => {
+  const moved = (to: string) => new Response(null, { status: 302, headers: { location: to } });
+  await withConnectionNetwork((request) => request.url.endsWith('/moved') ? moved('moved-again')
+    : request.url.endsWith('/moved-again') ? moved('/cms/knowledge-base/2027-03-beta/articles') : Response.json({}), async (requests) => {
+    let asked = 0;
+    assert.equal((await check({ path: '/cms/knowledge-base/2027-03-beta/moved', authorize: async () => (asked += 1) > 0 })).kind, 'ok');
+    assert.deepEqual([asked, requests.length], [3, 3], 'once before each request');
+    requests.length = 0;
+    asked = 0;
+    const stopped = await check({ path: '/cms/knowledge-base/2027-03-beta/moved', authorize: async () => (asked += 1) < 2 });
+    assert.equal(stopped.kind, 'inconclusive');
+    assert.deepEqual(requests.map(({ url }) => new URL(url).pathname), ['/cms/knowledge-base/2027-03-beta/moved'],
+      'the key goes no further once the fence refuses');
+  });
+  await withConnectionNetwork((request) => moved(`${request.url}x`), async (requests) => {
+    assert.equal((await check({ path: '/cms/knowledge-base/2027-03-beta/loop', authorize: async () => true })).kind, 'inconclusive');
+    assert.equal(requests.length, 6, 'a redirect loop ends');
   });
 });
 

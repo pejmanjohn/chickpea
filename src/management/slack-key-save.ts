@@ -53,18 +53,28 @@ export async function saveSlackFormKey(input: {
   now?: () => number;
   /**
    * Whether the place the form was submitted still takes its key, asked
-   * before the check and again before the key is written. A web conversation
-   * answers false once New chat replaced it or its person no longer passes
-   * the chat rule.
+   * first, before each request that carries the key to the service, and
+   * before each write of it. A web conversation answers false once New chat
+   * replaced it or its person no longer passes the chat rule. One refusal
+   * ends the submission: nothing more is sent or written.
    */
   stillTaken?: () => Promise<boolean>;
 }): Promise<SlackFormKeyOutcome> {
   const now = input.now ?? Date.now;
+  let lost = false;
+  const { stillTaken } = input;
+  const keyFence = stillTaken && {
+    taken: async () => {
+      if (!lost && !await stillTaken().catch(() => false)) lost = true;
+      return !lost;
+    },
+    lost: () => lost,
+  };
   const dependencies: SetupDependencies = {
     ...input.stores,
     catalog: MANAGED_CONNECTOR_CATALOG,
     ...(input.platformEnv ? { platformEnv: input.platformEnv } : {}),
-    ...(input.stillTaken ? { keyStillTaken: input.stillTaken } : {}),
+    ...(keyFence ? { keyFence } : {}),
   };
   const setup = await dependencies.management.getSetup(input.setupOperationId, now());
   const field = setup?.target.formFields?.[0];
@@ -79,7 +89,7 @@ export async function saveSlackFormKey(input: {
   } catch {
     return { kind: 'access_lost' };
   }
-  if (input.stillTaken && !await input.stillTaken()) return { kind: 'access_lost' };
+  if (keyFence && !await keyFence.taken()) return { kind: 'access_lost' };
   let result: Awaited<ReturnType<typeof completeFormAction>>;
   try {
     const { key } = input;
@@ -90,6 +100,8 @@ export async function saveSlackFormKey(input: {
         : { username: key.username, password: key.password };
     result = await completeFormAction(setup, fields, dependencies, input.options ?? {}, now());
   } catch (error) {
+    // A refusal by the fence is no finding about the key: no reason reaches the card or the Agent.
+    if (lost) return { kind: 'access_lost' };
     if (error instanceof SetupKeyPendingError) return { kind: 'pending', host: error.host, reason: error.reason };
     if (error instanceof SetupKeyRejectedError) {
       return { kind: 'rejected', host: error.host, reason: error.reason, kept: error.kept };
