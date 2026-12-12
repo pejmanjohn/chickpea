@@ -179,6 +179,7 @@ import {
 } from './coding-worker-task.ts';
 import {
   POST_ARTIFACT_WORKSPACE_INSTRUCTION,
+  WEB_CHAT_FILES_INSTRUCTION,
   THREAD_IMAGE_LISTING_LOCATION,
   buildArtifactToolsInstruction,
   createWorkspaceArtifactTool,
@@ -239,6 +240,7 @@ import {
 import { useReadSlackFileTool } from '../slack/slack-file-tool.ts';
 import { useSlackAttachmentContext } from '../slack/attachment-context.ts';
 import { slackPresentationIntentCapability } from '../slack/presentation-intent.ts';
+import { isWebConversationId } from '../slack/web-conversation-id.ts';
 import { webTurnAwaitsSupport } from '../slack/web-conversation-support.ts';
 import {
   SLACK_INTERACTIVE_QUESTION_DATA_NAME,
@@ -1373,9 +1375,12 @@ export function useRuntimePlanAgent(
   const universalTools: Parameters<typeof useTool>[0][] = [];
   const tenantTools: Parameters<typeof useTool>[0][] = [];
   const { accumulator: artifactAccumulator, writeReceipts: writeArtifactReceipts } = useSlackArtifactReceipts();
+  // A web chat's reply carries no file until its own file path lands (docs/design/agent-web-chat.md, delivery step 5).
+  const webChat = isWebConversationId(plan.conversation.channelId);
+  const filesUnavailable = options.artifactToolsDisabled === true || webChat;
   const fileCompletion = useFileDeliveryCompletion(plan, (fileIds) => {
     writeArtifactReceipts({ schemaVersion: 1, receipts: artifactAccumulator.remove(fileIds) });
-  }, !options.artifactToolsDisabled);
+  }, !filesUnavailable);
   const followUps = useSlackFollowUpFold({
     instanceId: id,
     blocked: () => fileCompletion.unresolved() || fileCompletion.state().repairRequested,
@@ -1535,7 +1540,7 @@ export function useRuntimePlanAgent(
     useMcpConnection(withMcpFailureCause(connection, id));
   }
   const sandbox = createRuntimePlanSandbox(plan, options.turn);
-  useSandbox(options.artifactToolsDisabled ? sandbox : fileCompletion.wrapSandbox(sandbox));
+  useSandbox(filesUnavailable ? sandbox : fileCompletion.wrapSandbox(sandbox));
   const writeCodingWorkerRun = useDataWriter(CODING_WORKER_RUN_DATA_NAME, { schema: CodingWorkerRunSchema });
   const writeCodingWorkerUsage = useDataWriter(CODING_WORKER_USAGE_DATA_NAME, {
     schema: CodingWorkerUsageSchema,
@@ -1592,7 +1597,9 @@ export function useRuntimePlanAgent(
         options.web ? recordingPageRead(tool, options.web.turn) : tool,
       );
     }
-    if (!fileCompletion.repairing) {
+    if (webChat) {
+      useInstruction(WEB_CHAT_FILES_INSTRUCTION);
+    } else if (!fileCompletion.repairing) {
       useInstruction(buildArtifactToolsInstruction({
         imageTool: plan.imageCapability?.filled === true,
         canEdit: plan.imageCapability?.acceptsImageInput === true,
@@ -1602,8 +1609,8 @@ export function useRuntimePlanAgent(
         useInstruction(`To send an image from this conversation to a connection, pass its \`img:N\` handle to \`${ATTACH_FILE_TO_CONNECTION_TOOL_NAME}\`. ${THREAD_IMAGE_LISTING_LOCATION}`);
       }
     }
-    if (runtimeInstructions) useInstruction(FILE_COMPLETION_INSTRUCTION);
-    if (runtimePlanWorkspaceToolsMounted(plan, false)) useInstruction(POST_ARTIFACT_WORKSPACE_INSTRUCTION);
+    if (runtimeInstructions && !webChat) useInstruction(FILE_COMPLETION_INSTRUCTION);
+    if (runtimePlanWorkspaceToolsMounted(plan, false) && !webChat) useInstruction(POST_ARTIFACT_WORKSPACE_INSTRUCTION);
     if (fileCompletion.repairing) {
       useInstruction('This is an export-only file delivery repair. Only read, glob, grep, post_artifact, complete_file_delivery and final presentation tools can execute. Do not run shell commands, change files, use connections, or generate anything again.');
     }
@@ -2095,6 +2102,8 @@ export function createRuntimePlanArtifactTools(
 ) {
   let transport: Promise<SlackFileTransport> | undefined;
   let runClient: Promise<WebClient> | undefined;
+  // No file or image tool mounts in a web chat: its reply carries no file until delivery step 5.
+  const webChat = isWebConversationId(plan.conversation.channelId);
   const destination = {
     workspaceId: plan.conversation.workspaceId,
     agentId: plan.agentId,
@@ -2271,16 +2280,18 @@ export function createRuntimePlanArtifactTools(
       }
     : undefined;
   return [
-    createWorkspaceArtifactTool(
-      { ...binding, sandboxKind: plan.sandbox.mode },
-      options.fileCompletion?.deliver,
-      workspaceSource,
-    ),
-    ...(options.fileCompletion
-      ? [options.fileCompletion.tool({ ...binding, sandboxKind: plan.sandbox.mode }, workspaceSource)]
-      : []),
-    ...(!options.fileCompletion?.repairing && imageOptions
-      ? [createImageArtifactTool(imageOptions), createRecoverImageTool(imageOptions)] : []),
+    ...(webChat ? [] : [
+      createWorkspaceArtifactTool(
+        { ...binding, sandboxKind: plan.sandbox.mode },
+        options.fileCompletion?.deliver,
+        workspaceSource,
+      ),
+      ...(options.fileCompletion
+        ? [options.fileCompletion.tool({ ...binding, sandboxKind: plan.sandbox.mode }, workspaceSource)]
+        : []),
+      ...(!options.fileCompletion?.repairing && imageOptions
+        ? [createImageArtifactTool(imageOptions), createRecoverImageTool(imageOptions)] : []),
+    ]),
     ...browserTools,
     ...(uploadTool ? [uploadTool] : []),
   ];

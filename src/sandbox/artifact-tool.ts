@@ -210,6 +210,10 @@ const WORKSPACE_ARTIFACT_INPUT = v.object({
   workspace: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(64))),
 });
 
+/** What a web chat's Agent is told in place of the file and image tools, until a web chat's files land. */
+export const WEB_CHAT_FILES_INSTRUCTION =
+  'This conversation is a web chat in Chickpea Admin, where a reply cannot carry a file or an image. post_artifact, complete_file_delivery, generate_image and recover_image are not mounted here, so no file delivery step applies. When someone asks for a file or an image, say plainly that you cannot attach one in this chat, then give what you can as text in your reply, or suggest they ask you in a Slack DM.';
+
 /** post_artifact's coding-workspace guidance, mounted only when the turn has a coding workspace. */
 export const POST_ARTIFACT_WORKSPACE_INSTRUCTION =
   'To attach a file from a coding workspace with `post_artifact`, pass workspace (for example "main") with a path under /workspace.';
