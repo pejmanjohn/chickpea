@@ -1,5 +1,5 @@
 import { isStreamedFile, type SlackFileContent } from '../sandbox/artifact-tool.ts';
-import { WEB_CHAT_FILE_MAX_BYTES, webChatFileChunks } from '../web-chat/files.ts';
+import { WEB_CHAT_FILE_MAX_BYTES, webChatFileChunks } from '../web-chat/file-chunks.ts';
 import type { WebChatFileRef, WebChatStore } from '../web-chat/types.ts';
 
 /**

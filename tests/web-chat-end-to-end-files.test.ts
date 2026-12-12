@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { WEB_CHAT_FILE_MAX_BYTES, WEB_CHAT_FILES_MAX_BYTES } from '../src/web-chat/files.ts';
+import { WEB_CHAT_FILE_MAX_BYTES, WEB_CHAT_FILES_MAX_BYTES } from '../src/web-chat/file-chunks.ts';
 import { AGENT, opened, PRIVATE_AGENT, said, withLane, type Json, type Lane, type ModelTurn } from './helpers/web-chat-lane.ts';
 
 const CSV = new TextEncoder().encode('deal,amount\nAcme,1200\n');
@@ -13,9 +13,9 @@ const SLACK_FILE_CALL = /^files\./;
 const count = (lane: Lane, table: string): number => Number(lane.db.get(`SELECT COUNT(*) AS n FROM ${table}`)!.n);
 
 /** A turn that attaches a report and a generated image to its reply. */
-async function attached(lane: Lane, conversation: string): Promise<Json> {
+async function attached(lane: Lane, conversation: string, report = 'pipeline report.csv'): Promise<Json> {
   lane.models.push(async (turn) => {
-    const staged = [await turn.stageFile('pipeline report.csv', CSV), await turn.stageFile('chart.png', PNG, 'image')];
+    const staged = [await turn.stageFile(report, CSV), await turn.stageFile('chart.png', PNG, 'image')];
     assert.deepEqual(staged.map((outcome) => outcome.attached), [true, true], JSON.stringify(staged));
     return { text: 'The report and its chart are attached.', data: turn.staged() };
   });
@@ -75,8 +75,13 @@ test('a file and an image the Agent attaches in web chat are kept, shown with th
 test('a file is served only to its conversation\'s person, in the live generation, by a token a read gave', async () => {
   await withLane(async (lane) => {
     const conversation = await opened(lane);
-    const [report] = (await attached(lane, conversation)).messages.at(-1).files as Json[];
-    assert.equal((await lane.file('owner', report!.token)).status, 200);
+    lane.models.push(() => 'Hello.');
+    await said(lane, conversation, 'Hello.');
+    const [report] = (await attached(lane, conversation, 'Q3 “plan” (v2)\'s.csv')).messages.at(-1).files as Json[];
+    const served = await lane.file('owner', report!.token);
+    assert.deepEqual([served.status, served.headers.get('content-disposition')], [
+      200, 'attachment; filename="Q3 _plan_ (v2)\'s.csv"; filename*=UTF-8\'\'Q3%20%E2%80%9Cplan%E2%80%9D%20%28v2%29%27s.csv',
+    ], 'a later reply in the thread shares its files too, under a name no header parser misreads');
 
     assert.equal((await lane.file('token', report!.token)).status, 403, 'a personal token is no browser session');
     await opened(lane, 'member');

@@ -112,7 +112,7 @@ export type WebChatRequest =
    * then. `chunks` are its bytes in order, base64, each within
    * WEB_CHAT_FILE_CHUNK_BYTES. Refused as `file_too_large` over
    * WEB_CHAT_FILE_MAX_BYTES, and as `files_full` when the conversation would
-   * hold more than WEB_CHAT_FILES_MAX_BYTES (src/web-chat/files.ts).
+   * hold more than WEB_CHAT_FILES_MAX_BYTES (src/web-chat/file-chunks.ts).
    */
   | (Target & { op: 'stage_file'; name: string; chunks: string[] })
   | (BotWrite & { op: 'update'; ts: string; text?: string; blocks?: unknown[] })

@@ -13,7 +13,7 @@ import { withoutWebConversationIds } from '../slack/web-conversation-id.ts';
 import {
   type DisplayNameLookup, type StoredSlackMessage, INLINE_IMAGE_TYPES, displayMessage, mentionedIds,
 } from '../web-chat/display-model.ts';
-import { webChatFileBytes } from '../web-chat/files.ts';
+import { webChatFileBytes } from '../web-chat/file-chunks.ts';
 import { webChatHandle } from '../web-chat/handles.ts';
 import { startNewWebChat, stopWebChatTurn } from '../web-chat/retirement.ts';
 import { sendWebChatMessage } from '../web-chat/send.ts';
@@ -228,10 +228,11 @@ async function download(c: Context, host: WebChatRouteHost, viewer: Viewer): Pro
   const { file } = read;
   const bytes = webChatFileBytes(file.chunks);
   const ascii = file.name.replace(/[^\x20-\x7e]|["\\]/g, '_');
+  const encoded = encodeURIComponent(file.name).replace(/['()*]/g, (mark) => `%${mark.charCodeAt(0).toString(16).toUpperCase()}`);
   return c.body(bytes, 200, {
     'Content-Type': INLINE_IMAGE_TYPES.includes(file.type) ? file.type : 'application/octet-stream',
     'Content-Length': String(bytes.byteLength),
-    'Content-Disposition': `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+    'Content-Disposition': `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`,
     'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': 'sandbox',
     'Cache-Control': 'private, no-store',

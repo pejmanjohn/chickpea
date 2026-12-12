@@ -17,7 +17,7 @@ import type { StateDb } from '../src/state/state-db.ts';
 import { displayMessage } from '../src/web-chat/display-model.ts';
 import {
   WEB_CHAT_FILE_CHUNK_BYTES, WEB_CHAT_FILE_MAX_BYTES, WEB_CHAT_FILES_MAX_BYTES, webChatFileBytes, webChatFileChunks,
-} from '../src/web-chat/files.ts';
+} from '../src/web-chat/file-chunks.ts';
 import { webChatSealer } from '../src/web-chat/handles.ts';
 import { isWebChatRequest } from '../src/web-chat/links.ts';
 import { retireWebConversationsOf } from '../src/web-chat/retire.ts';

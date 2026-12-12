@@ -90,13 +90,13 @@ export const WEB_CHAT_SCHEMA: readonly string[] = [
     created_at INTEGER NOT NULL,
     PRIMARY KEY (workspace_id, channel_id, file_id)
   )`,
-  // A file's bytes, in order, each row at most WEB_CHAT_FILE_CHUNK_BYTES (src/web-chat/files.ts).
+  // A file's bytes, in order, base64, each row at most WEB_CHAT_FILE_CHUNK_BYTES of them (src/web-chat/file-chunks.ts).
   `CREATE TABLE IF NOT EXISTS web_chat_file_chunks (
     workspace_id TEXT NOT NULL,
     channel_id TEXT NOT NULL,
     file_id TEXT NOT NULL,
     seq INTEGER NOT NULL,
-    bytes BLOB NOT NULL,
+    bytes TEXT NOT NULL,
     PRIMARY KEY (workspace_id, channel_id, file_id, seq)
   )`,
 ];

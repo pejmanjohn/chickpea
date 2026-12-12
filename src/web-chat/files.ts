@@ -1,24 +1,18 @@
-import { IMAGE_MIME_TYPES, sniffFileKind } from '../files/magic.ts';
-import { base64ToBytes, bytesToBase64 } from '../security/base64url.ts';
+import { sniffFileKind } from '../files/magic.ts';
+import { base64ToBytes } from '../security/base64url.ts';
 import type { SqlParam, StateDb } from '../state/state-db.ts';
+import {
+  WEB_CHAT_FILE_CHUNK_BYTES, WEB_CHAT_FILE_MAX_BYTES, WEB_CHAT_FILES_MAX_BYTES, WEB_CHAT_MESSAGE_MAX_FILES,
+} from './file-chunks.ts';
 import type { WebChatFileRef, WebChatStoredFile } from './types.ts';
 
 /**
- * The files an Agent attaches in a web chat. Their bytes are conversation
- * content, kept in the installation's state store with the messages that
- * share them and deleted with them. A state store binds text and numbers, so
- * the bytes are kept and carried as base64 chunks.
- * See docs/design/agent-web-chat.md, "Files".
+ * The files an Agent attaches in a web chat, as the web conversation store
+ * keeps them. Their bytes are conversation content, kept in the
+ * installation's state store with the messages that share them and deleted
+ * with them. See docs/design/agent-web-chat.md, "Files".
  */
 
-/** The largest file a web chat keeps: `post_artifact`'s own limit. */
-export const WEB_CHAT_FILE_MAX_BYTES = 8 * 1024 * 1024;
-/** The most one conversation's files hold together. New chat frees it. */
-export const WEB_CHAT_FILES_MAX_BYTES = 64 * 1024 * 1024;
-/** The bytes one stored chunk holds: under a Durable Object's 2 MB row limit once encoded. */
-export const WEB_CHAT_FILE_CHUNK_BYTES = 512 * 1024;
-/** The files one message shares at most, as one reply stages at most. */
-export const WEB_CHAT_MESSAGE_MAX_FILES = 10;
 /** How long a staged file waits for its message. A turn ends long before; one that failed leaves it to this. */
 const STAGED_TTL_MS = 24 * 60 * 60_000;
 const NAME_LIMIT = 256;
@@ -28,31 +22,6 @@ const HERE = 'workspace_id = ? AND channel_id = ?';
 
 type Here = { workspaceId: string; channelId: string };
 export type WebChatFileRefusal = 'invalid_arguments' | 'file_too_large' | 'files_full';
-
-/** The image types Admin shows in the panel. Every other file is a download. */
-export function isWebChatImageType(type: string): boolean {
-  return IMAGE_MIME_TYPES.has(type);
-}
-
-/** A file's bytes as `stage_file` takes them. */
-export function webChatFileChunks(bytes: Uint8Array): string[] {
-  const chunks: string[] = [];
-  for (let at = 0; at < bytes.byteLength; at += WEB_CHAT_FILE_CHUNK_BYTES) {
-    chunks.push(bytesToBase64(bytes.subarray(at, at + WEB_CHAT_FILE_CHUNK_BYTES)));
-  }
-  return chunks;
-}
-
-export function webChatFileBytes(chunks: readonly string[]): Uint8Array<ArrayBuffer> {
-  const parts = chunks.map(base64ToBytes);
-  const bytes = new Uint8Array(parts.reduce((size, part) => size + part.byteLength, 0));
-  let at = 0;
-  for (const part of parts) {
-    bytes.set(part, at);
-    at += part.byteLength;
-  }
-  return bytes;
-}
 
 function decodedSize(chunk: string): number {
   return chunk.length / 4 * 3 - (chunk.endsWith('==') ? 2 : chunk.endsWith('=') ? 1 : 0);
