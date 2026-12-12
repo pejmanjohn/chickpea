@@ -448,8 +448,8 @@ conversation client serves it.
   **A send is admitted once.** The stored message records its send, in
   three states:
   - *stored*: the conversation holds the words and no turn. Only a send
-    whose words a model must read before its turn is built is ever left
-    here, and a send whose admission failed after that. Its retry admits it.
+    whose words are read against a waiting change set before its turn is
+    built is ever left here, and a send whose admission failed after that. Its retry admits it.
   - *held for judging*: one request reads the words against a waiting
     change set. It holds the message for 30 seconds, longer than the
     reading takes. A retry in that time is answered `unavailable` and may
@@ -489,7 +489,9 @@ conversation client serves it.
   A typed answer to a waiting change set in other words than the exact
   approval is judged by a model. For a web send the store first stores the
   message, under the checks of step 3 and with no turn, and holds it for
-  the request that reads it. The judge's answer writes nothing. A decline is
+  the request that reads it. The exact approval words are stored and held
+  the same way before they approve, so a send whose admission failed keeps
+  its `ts` and the change set it approved. The judge's answer writes nothing. A decline is
   written by the transaction of step 3, after it checked the generation
   live and the authority unchanged: it retires the change set only while it
   still waits, and only one made in this conversation by its person. A
