@@ -627,6 +627,10 @@ const FLUE_INSTANCE_NAMING_SITES: Record<string, { covered: string; sites: reado
     covered: "compares a test run's recorded plan with the attempt's own instance; names nothing",
     sites: ['testRunPlan: deriveRuntimePlanInstanceId(plan)'],
   },
+  'agents/native-practice.ts': {
+    covered: 'checks the instance recorded by practice admission against the dispatched plan before native execution',
+    sites: ['runNativePracticeTurn: deriveRuntimePlanInstanceId(plan)'],
+  },
   'state/test-run-lifecycle.ts': {
     covered: 'recorded in the run row in the admission transaction, before the dispatch addresses it',
     sites: ['start: deriveRuntimePlanInstanceId(plan)'],
