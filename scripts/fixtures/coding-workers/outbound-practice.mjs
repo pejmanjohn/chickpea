@@ -118,6 +118,7 @@ export async function outboundHost(mount, path, placement, owner) {
   const events = [];
   const commands = [];
   let socket;
+  let beforeRead;
   const exited = once(child, 'exit');
   const close = async () => {
     socket?.destroy();
@@ -133,21 +134,31 @@ export async function outboundHost(mount, path, placement, owner) {
     child.on('message', ({ event }) => events.push(event));
     const hostId = placement.hosts.pair(owner, createPublicKey(hello.publicKey), Date.now() + 120_000);
     const connect = async (coordinator) => {
+      const previous = socket;
       const ready = once(server, 'connection', { signal: AbortSignal.timeout(10_000) });
       child.send({ hostId });
       [socket] = await ready;
-      const call = channel(socket);
+      const link = socket;
+      const call = channel(link);
       const disconnect = await coordinator.hosts.connect(hostId,
         async (challenge) => Buffer.from(await call({ challenge }), 'base64'),
-        (message) => {
+        async (message) => {
           commands.push(message.command.kind);
-          return call({ message });
-        });
-      socket.once('close', disconnect);
+          const response = await call({ message });
+          if (beforeRead && response?.progress.kind === 'read') {
+            const takeover = beforeRead;
+            beforeRead = undefined;
+            await takeover();
+          }
+          return response;
+        }, () => link.destroy());
+      link.once('close', disconnect);
+      previous?.destroy();
     };
     await connect(placement);
     return {
       hostId, events, commands, connect, close,
+      beforeRead(callback) { beforeRead = callback; },
       async drop() {
         const closed = once(socket, 'close');
         socket.destroy();

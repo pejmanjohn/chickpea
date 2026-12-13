@@ -70,6 +70,7 @@ export function startRequest(
     /** The conversation the question continues; a first question's own is minted. */
     practiceId?: string;
     planDigest?: string;
+    /** Compile this model without a stored credential for a simulated provider. */
     fixtureModel?: string;
   } = {},
 ): TestRunStartRequest {

@@ -19,14 +19,15 @@ type Backends = Pick<PracticeDriver, 'authorize' | 'creditBack' | 'waitUntil'> &
   removed?(job: PracticeJob): Promise<boolean>;
 };
 
-const Route = v.union([
+const StoredRoute = v.union([
   v.strictObject({ kind: v.literal('flue') }),
   v.strictObject({
     kind: v.picklist(['managed', 'paired']), hostId: v.string(), harness: v.string(),
     model: v.string(), fundingId: v.string(),
   }),
 ]);
-type Route = v.InferOutput<typeof Route>;
+type Route = v.InferOutput<typeof StoredRoute>;
+type WorkerRoute = Exclude<Route, { kind: 'flue' }>;
 
 function owner(plan: RuntimePlanV2) {
   if (!plan.installation || !plan.actorMembershipId) throw new Error('Practice owner unavailable.');
@@ -36,11 +37,13 @@ function owner(plan: RuntimePlanV2) {
   };
 }
 
-/** Offline only. An explicit choice applies to one admission, never to its follow-ups. */
+/** Experimental coordinator. An explicit choice applies to one admission, never to its follow-ups. */
 export class PracticePlacement {
   readonly lifecycle: TestRunLifecycle;
   readonly hosts: PracticeHosts;
   private readonly pending = new Map<string, Choice>();
+  private readonly workers = new Map<string, NativePracticePort>();
+  private readonly claimed = new Set<string>();
   private readonly now: () => number;
 
   constructor(
@@ -58,10 +61,9 @@ export class PracticePlacement {
 
   async start(request: TestRunStartRequest, choice: Choice = { kind: 'flue' }) {
     const { run } = request;
+    if (this.deps.stores().testRuns.replay(run, this.now())) return this.lifecycle.start(request);
     if (this.pending.has(run.testRunId)) throw new Error('Practice admission already pending.');
-    if (!this.deps.stores().testRuns.replay(run, this.now())) {
-      this.validate(choice, parseRuntimePlanV2(request.initialData.runtimePlan));
-    }
+    this.validate(choice, parseRuntimePlanV2(request.initialData.runtimePlan));
     this.pending.set(run.testRunId, { ...choice });
     try {
       return await this.lifecycle.start(request);
@@ -93,12 +95,17 @@ export class PracticePlacement {
 
   private route(instanceId: string) {
     const row = this.db.get('SELECT route FROM practice_routes WHERE instanceId = ?', instanceId);
-    return row && v.parse(Route, JSON.parse(v.parse(v.string(), row.route)));
+    return row && v.parse(StoredRoute, JSON.parse(v.parse(v.string(), row.route)));
   }
 
   private backend(instanceId: string, route = this.route(instanceId)) {
     if (!route) throw new Error('Missing practice route.');
-    if (route.kind === 'flue') return this.backends.flue;
+    return route.kind === 'flue' ? this.backends.flue : this.worker(instanceId, route);
+  }
+
+  private worker(instanceId: string, route: WorkerRoute) {
+    const cached = this.workers.get(instanceId);
+    if (cached) return cached;
     const { kind, ...pinned } = route;
     const { authorize, creditBack, waitUntil, managed, removed } = this.backends;
     const active = () => kind === 'managed' || this.hosts.active(pinned.hostId, instanceId);
@@ -108,20 +115,41 @@ export class PracticePlacement {
       exchange: kind === 'managed' ? managed : (message) => this.hosts.exchange(message),
       ...(removed ? { removed } : {}),
     });
-    return new NativePracticePort(this.db, this.deps.stores().testRuns, driver);
+    const port = new NativePracticePort(this.db, this.deps.stores().testRuns, driver, this.now);
+    this.workers.set(instanceId, port);
+    return port;
   }
 
-  async reattach(instanceId: string, submissionId: string, generation: number) {
-    const route = this.route(instanceId);
-    if (!route || route.kind === 'flue' ||
-        (route.kind === 'paired' && !this.hosts.active(route.hostId, instanceId))) return false;
-    const port = this.backend(instanceId, route);
-    return port instanceof NativePracticePort && port.reattach(instanceId, submissionId, generation);
+  /** Run once on a replacement coordinator after surviving workers have had a chance to reconnect. */
+  async recover() {
+    this.hosts.prune();
+    for (const { instanceId, submissionId, status } of this.deps.stores().testRuns.unerased()) {
+      if (!submissionId || status !== 'running' || this.claimed.has(instanceId)) continue;
+      const route = this.route(instanceId);
+      if (!route || route.kind === 'flue') continue;
+      const port = this.worker(instanceId, route);
+      const job = this.db.get('SELECT state, generation FROM native_practice_jobs WHERE submissionId = ?', submissionId);
+      if ((job?.state === 'running' || job?.state === 'stopping') && route.kind === 'paired') {
+        this.hosts.withdrawIfOffline(route.hostId, instanceId);
+        if (!this.hosts.active(route.hostId, instanceId)) continue;
+      }
+      if (typeof job?.generation === 'number' && (job.state === 'running' || job.state === 'reserved')) {
+        this.claimed.add(instanceId);
+        try {
+          await port.reattach(instanceId, submissionId, job.generation);
+        } catch (error) {
+          this.claimed.delete(instanceId);
+          throw error;
+        }
+      }
+    }
+    return this.lifecycle.pass();
   }
 
   private readonly port: TestRunInstancePort = {
     dispatch: async (id, sent) => {
-      const route = this.reserve(id, sent.idempotencyKey, parseTestTurnInitialData(sent.initialData).runtimePlan);
+      const route = this.route(id) ?? this.reserve(id, sent.idempotencyKey, parseTestTurnInitialData(sent.initialData).runtimePlan);
+      if (route.kind !== 'flue') this.claimed.add(id);
       return this.backend(id, route).dispatch(id, sent);
     },
     abort: async (id, mode) => {
@@ -130,11 +158,10 @@ export class PracticePlacement {
     },
     settlement: async (id, submission, plan, carried) => {
       const route = this.route(id);
-      const port = this.backend(id, route);
-      if (route?.kind === 'paired' && !this.hosts.active(route.hostId, id) && port instanceof NativePracticePort) {
-        return port.withdraw(id, submission);
+      if (route?.kind === 'paired' && !this.hosts.active(route.hostId, id)) {
+        return this.worker(id, route).withdraw(id, submission);
       }
-      return port.settlement(id, submission, plan, carried);
+      return this.backend(id, route).settlement(id, submission, plan, carried);
     },
     creditBack: async (submission, reason) => {
       const matches = this.deps.stores().testRuns.unerased().filter((row) => row.submissionId === submission);
@@ -149,6 +176,8 @@ export class PracticePlacement {
         if (route.kind === 'paired') this.hosts.erase(route.hostId, id);
         this.db.run('DELETE FROM practice_routes WHERE instanceId = ?', id);
       });
+      this.workers.delete(id);
+      this.claimed.delete(id);
     },
   };
 }

@@ -72,7 +72,7 @@ async function exercise(lane, mount, mcp, onRead) {
     const { submissionId } = stores.testRuns.get(testRunId);
     assert.ok(submissionId);
     if (choice) jobs.add(submissionId);
-    await Promise.all(tasks.splice(0));
+    while (tasks.length) await Promise.all(tasks.splice(0));
     assert.equal((await placement.lifecycle.pass()).unerased, pending);
     const row = stores.testRuns.get(testRunId);
     assert.equal(row.result?.reply, expected);
@@ -119,13 +119,23 @@ async function exercise(lane, mount, mcp, onRead) {
     await assert.rejects(placement.start(other, choice), /unavailable/);
     assert.equal((await placement.start(other)).kind, 'ended');
     assert.deepEqual(paired.commands, []);
+    paired.beforeRead(async () => {
+      placement = open();
+      await paired.connect(placement);
+      assert.equal((await placement.lifecycle.pass()).unerased, 1);
+      await placement.recover();
+    });
     await run('Check that order again.', choice, shipping);
+    assert.equal(paired.commands.filter((kind) => kind === 'attach').length, 1);
+    assert.equal(paired.commands.filter((kind) => kind === 'start').length, 1);
+    assert.deepEqual(credits, []);
     assert.equal(pi.state.callCount, 2);
     assert.deepEqual(mcp.calls, [MCP_TOOLS.read, MCP_TOOLS.read]);
   } finally {
     await paired.close();
   }
   assert.deepEqual(paired.events, events);
+  console.log('PASS a fresh coordinator polled first, then reattached to the live paired worker with one launch and one read');
   await cloudTurn('How should I plan?', 'Plan for Tuesday.', true);
   console.log('PASS only the owner selected the outbound worker and the next turn ran on Pi after it closed');
 
@@ -133,7 +143,6 @@ async function exercise(lane, mount, mcp, onRead) {
   try {
     onRead(async () => {
       await offline.drop();
-      assert.ok(placement.hosts.revoke(owner, offline.hostId));
     });
     const failed = await run('Check one last time.', { kind: 'paired', hostId: offline.hostId }, undefined, 1);
     assert.equal(failed.failure, 'failed');
@@ -147,7 +156,7 @@ async function exercise(lane, mount, mcp, onRead) {
     placement = open();
     await cloudTurn('What was the last confirmed answer?', 'Tuesday was confirmed.', true, 1);
     assert.equal(placement.hosts.active(offline.hostId, failed.instanceId), false);
-    console.log('PASS offline revocation withheld the read and second permit while the next cloud turn finished');
+    console.log('PASS a socket drop withdrew the host and withheld the read and second permit while the next cloud turn finished');
     const before = offline.commands.length;
     await offline.connect(placement);
     assert.equal((await placement.lifecycle.pass()).erased, 1);

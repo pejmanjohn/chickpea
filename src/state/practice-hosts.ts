@@ -12,9 +12,9 @@ interface Owner {
 type Exchange = (request: LinkRequest) => Promise<unknown>;
 const unavailable = () => new Error('Practice host unavailable.');
 
-/** Offline, one-use pairings. Only a live connection holds the transport. */
+/** Experimental one-use pairings. Only a live connection holds the transport. */
 export class PracticeHosts {
-  private readonly connections = new Map<string, { epoch: number; send: Exchange }>();
+  private readonly connections = new Map<string, { epoch: number; send: Exchange; close: () => void }>();
 
   constructor(private readonly db: StateDb, private readonly now: () => number) {
     db.exec(`CREATE TABLE IF NOT EXISTS practice_hosts (
@@ -24,7 +24,9 @@ export class PracticeHosts {
     )`);
   }
 
+  /** Expiry limits admission. A reserved turn has its own execution deadline. */
   pair(owner: Owner, key: KeyObject, expiresAt: number) {
+    this.prune();
     if (key.type !== 'public' || key.asymmetricKeyType !== 'ed25519' ||
         !Number.isSafeInteger(expiresAt) || expiresAt <= this.now() || expiresAt > this.now() + 300_000) {
       throw unavailable();
@@ -35,12 +37,19 @@ export class PracticeHosts {
     this.db.transaction(() => {
       const prior = this.db.get(`SELECT hostId FROM practice_hosts WHERE installationId = ? AND workspaceId = ?
         AND actorMembershipId = ? AND revoked = 0`, ...scope);
-      this.db.run(`INSERT INTO practice_hosts
-        (hostId, installationId, workspaceId, actorMembershipId, publicKey, expiresAt) VALUES (?, ?, ?, ?, ?, ?)`,
-      hostId, ...scope, publicKey, expiresAt);
+      const inserted = this.db.run(`INSERT INTO practice_hosts
+        (hostId, installationId, workspaceId, actorMembershipId, publicKey, expiresAt)
+        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(publicKey) DO NOTHING`, hostId, ...scope, publicKey, expiresAt);
+      if (!inserted.changes) throw unavailable();
       if (typeof prior?.hostId === 'string') this.revoke(owner, prior.hostId);
     });
     return hostId;
+  }
+
+  prune() {
+    for (const { hostId } of this.db.all('SELECT hostId FROM practice_hosts WHERE instanceId IS NULL AND expiresAt <= ?', this.now())) {
+      if (typeof hostId === 'string') this.forgetUnused(hostId);
+    }
   }
 
   revoke(owner: Owner, hostId: string) {
@@ -53,11 +62,18 @@ export class PracticeHosts {
 
   private forgetUnused(hostId: string) {
     if (this.db.run('DELETE FROM practice_hosts WHERE hostId = ? AND instanceId IS NULL', hostId).changes) {
-      this.connections.delete(hostId);
+      this.close(hostId);
     }
   }
 
-  async connect(hostId: string, prove: (challenge: string) => Promise<Buffer>, send: Exchange) {
+  private close(hostId: string) {
+    const previous = this.connections.get(hostId);
+    this.connections.delete(hostId);
+    previous?.close();
+  }
+
+  /** A bound host may reconnect after revocation solely to acknowledge stop and erase. */
+  async connect(hostId: string, prove: (challenge: string) => Promise<Buffer>, send: Exchange, close = () => {}) {
     const host = this.db.get('SELECT publicKey, epoch FROM practice_hosts WHERE hostId = ?', hostId);
     if (typeof host?.publicKey !== 'string' || typeof host.epoch !== 'number') throw unavailable();
     const challenge = JSON.stringify(['practice-host-v1', hostId, host.epoch, randomUUID()]);
@@ -66,7 +82,8 @@ export class PracticeHosts {
     const claimed = this.db.run(`UPDATE practice_hosts SET epoch = epoch + 1 WHERE hostId = ? AND epoch = ?
       AND (instanceId IS NOT NULL OR (revoked = 0 AND expiresAt > ?))`, hostId, host.epoch, this.now());
     if (!claimed.changes) throw unavailable();
-    const connection = { epoch: host.epoch + 1, send };
+    this.close(hostId);
+    const connection = { epoch: host.epoch + 1, send, close };
     this.connections.set(hostId, connection);
     return () => {
       if (this.connections.get(hostId) !== connection) return;
@@ -94,7 +111,13 @@ export class PracticeHosts {
 
   active(hostId: string, instanceId: string) {
     return !!this.db.get(`SELECT 1 FROM practice_hosts WHERE hostId = ? AND instanceId = ?
-      AND revoked = 0 AND expiresAt > ?`, hostId, instanceId, this.now());
+      AND revoked = 0`, hostId, instanceId);
+  }
+
+  withdrawIfOffline(hostId: string, instanceId: string) {
+    const epoch = this.connections.get(hostId)?.epoch ?? -1;
+    this.db.run(`UPDATE practice_hosts SET revoked = 1
+      WHERE hostId = ? AND instanceId = ? AND epoch != ?`, hostId, instanceId, epoch);
   }
 
   async exchange(request: LinkRequest) {
@@ -113,7 +136,7 @@ export class PracticeHosts {
 
   erase(hostId: string, instanceId: string) {
     if (this.db.run('DELETE FROM practice_hosts WHERE hostId = ? AND instanceId = ?', hostId, instanceId).changes) {
-      this.connections.delete(hostId);
+      this.close(hostId);
     }
   }
 }

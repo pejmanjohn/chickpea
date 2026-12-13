@@ -21,8 +21,8 @@ function setup() {
   const events: string[] = [];
   const managed = new Map<string, PracticeWorker>();
   let now = Date.now();
-  let authorize = async () => true;
-  let alarm = async () => {};
+  let fundingAvailable = true;
+  const removed = new Set<string>();
   function worker(hostId: string, label: string) {
     return new PracticeWorker({ ...engine, hostId }, {
       async execute(_turn, permit) {
@@ -37,10 +37,14 @@ function setup() {
   }
   function open() {
     return new PracticePlacement(db, {
-      stores: () => stores, armAlarm: () => alarm(), platformEnv: env, now: () => now,
+      stores: () => stores, armAlarm: async () => {}, platformEnv: env, now: () => now,
     }, {
-      flue, engine, authorize: () => authorize(), waitUntil: (work) => tasks.push(work),
-      async creditBack(job) { credits.push(job.submissionId); },
+      flue, engine, authorize: async () => true, waitUntil: (work) => tasks.push(work),
+      async removed(job) { return removed.has(job.submissionId); },
+      async creditBack(job) {
+        if (!fundingAvailable) throw new Error('Funding temporarily unavailable');
+        credits.push(job.submissionId);
+      },
       async managed({ job, command }) {
         if (command.kind === 'start') {
           assert.ok(!managed.has(job.hostId));
@@ -68,8 +72,8 @@ function setup() {
   return {
     placement, open, question, pair, events, tasks, row, flue, credits, db,
     advance: (ms: number) => { now += ms; },
-    onAuthorize: (check: typeof authorize) => { authorize = check; },
-    onAlarm: (arm: typeof alarm) => { alarm = arm; },
+    funding: (available: boolean) => { fundingAvailable = available; },
+    removed,
   };
 }
 
@@ -110,7 +114,7 @@ test('a paired choice requires a connected matching owner, scope, model and unus
   await host.connect();
   await assert.rejects(placement.start(question('member_b'), choice), /unavailable/);
   const wrong = question(undefined, undefined, 'openai/other');
-  await assert.rejects(placement.start(wrong, choice), /unavailable/);
+  await assert.rejects(placement.start(wrong, choice), /Practice model unavailable/);
   assert.equal(placement.hosts.revoke({ ...owner, actorMembershipId: 'member_b' }, host.hostId), false);
   await placement.start(req, choice);
   await assert.rejects(placement.start(question(), choice), /unavailable/);
@@ -132,10 +136,11 @@ test('a proof belongs to one connection and a stale close cannot evict the repla
   const { placement, pair, question, tasks, row } = setup();
   const host = pair();
   let recorded: Buffer | undefined;
+  let closed = 0;
   const close = await placement.hosts.connect(host.hostId, async (challenge) => {
     recorded = await host.proof(challenge);
     return recorded;
-  }, host.deliver);
+  }, host.deliver, () => { closed += 1; });
   await assert.rejects(placement.hosts.connect(host.hostId, async () => recorded!, host.deliver), /unavailable/);
   const delayed = Promise.withResolvers<void>();
   const stale = placement.hosts.connect(host.hostId, async (challenge) => {
@@ -143,6 +148,7 @@ test('a proof belongs to one connection and a stale close cannot evict the repla
     return host.proof(challenge);
   }, host.deliver);
   await host.connect();
+  assert.equal(closed, 1);
   delayed.resolve();
   await assert.rejects(stale, /unavailable/);
   close();
@@ -170,21 +176,8 @@ test('losing the selected host between admission and reservation cannot dispatch
 });
 
 test('offline revocation releases the conversation but only the original host can complete cleanup', async () => {
-  const { placement, open, pair, question, row, tasks, credits, events, flue } = setup();
-  const host = pair();
-  const parked = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  const disconnect = await host.connect(placement, async (message) => {
-    const response = await host.deliver(message);
-    if (message.command.kind === 'permit' && message.command.seq === 1) {
-      parked.resolve();
-      await release.promise;
-    }
-    return response;
-  });
-  const req = question();
-  await placement.start(req, { kind: 'paired', hostId: host.hostId });
-  await Promise.race([parked.promise, Promise.all(tasks).then(() => assert.fail('No permit'))]);
+  const { open, pair, question, row, tasks, credits, events, flue, host, disconnect, req, release } =
+    await parkedTurn('permit');
   disconnect();
   const replacement = open();
   const second = pair('Replacement');
@@ -193,7 +186,7 @@ test('offline revocation releases the conversation but only the original host ca
   assert.equal(row(req).failure, 'failed');
   assert.equal(row(req).result?.reply, undefined);
   assert.deepEqual(credits, [row(req).submissionId]);
-  release.resolve();
+  release();
   await Promise.all(tasks);
   const next = question(undefined, row(req).practiceId!);
   await replacement.start(next);
@@ -233,4 +226,163 @@ test('revoking after exit withholds a sealed answer and refunds through its orig
   assert.equal((await replacement.lifecycle.pass()).erased, 1);
   assert.deepEqual(credits, [row(req).submissionId]);
   assert.deepEqual(flue.calls, []);
+});
+
+async function parkedTurn(at: 'start' | 'permit' = 'start') {
+  const setupState = setup();
+  const { placement, tasks, question, pair } = setupState;
+  const host = pair();
+  const parked = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let job: LinkRequest['job'] | undefined;
+  const disconnect = await host.connect(placement, async (message) => {
+    const reply = await host.deliver(message);
+    if (message.command.kind === at && !job) {
+      job = message.job;
+      parked.resolve();
+      await release.promise;
+    }
+    return reply;
+  });
+  const req = question();
+  await placement.start(req, { kind: 'paired', hostId: host.hostId });
+  await Promise.race([parked.promise, Promise.all(tasks).then(() => assert.fail('No launch'))]);
+  async function confirmRemoval() {
+    assert.ok(job);
+    await host.deliver({ job, command: { kind: 'stop' } });
+    const receipt = await host.deliver({ job, command: { kind: 'erase' } });
+    assert.equal(receipt.progress.kind, 'erased');
+    setupState.removed.add(job.submissionId);
+  }
+  return { ...setupState, host, disconnect, req, release: release.resolve, confirmRemoval };
+}
+
+test('a credit owed during a funding outage is retried even if the paired worker stays offline', async () => {
+  const { placement, disconnect, funding, req, credits, row, release, tasks, confirmRemoval } = await parkedTurn();
+  disconnect();
+  release();
+  await Promise.all(tasks);
+  funding(false);
+  assert.equal((await placement.lifecycle.pass()).unerased, 1);
+  assert.ok(row(req).result?.creditedBack);
+  assert.deepEqual(credits, []);
+  funding(true);
+  assert.equal((await placement.lifecycle.pass()).unerased, 1);
+  assert.deepEqual(credits, [row(req).submissionId]);
+  await confirmRemoval();
+  assert.equal((await placement.lifecycle.pass()).erased, 1);
+  assert.deepEqual(credits, [row(req).submissionId]);
+});
+
+test('pairing expiry limits admission and leaves the accepted job on its own deadline', async () => {
+  const { placement, pair, question, row, tasks, advance, credits } = setup();
+  const host = pair();
+  await host.connect();
+  const req = question();
+  advance(59_999);
+  await placement.start(req, { kind: 'paired', hostId: host.hostId });
+  advance(2);
+  await Promise.all(tasks);
+  await placement.lifecycle.pass();
+  assert.equal(row(req).result?.reply, 'Paired Codex');
+  assert.deepEqual(credits, []);
+});
+
+test('an offline cancellation stays cancelled and cannot issue a simulated credit', async () => {
+  const { placement, disconnect, req, credits, row, release, tasks, host } = await parkedTurn();
+  disconnect();
+  assert.equal((await placement.lifecycle.pass('cancel')).unerased, 1);
+  release();
+  await Promise.all(tasks);
+  assert.equal(row(req).failure, 'cancelled');
+  await host.connect();
+  assert.equal((await placement.lifecycle.pass()).erased, 1);
+  assert.deepEqual(credits, []);
+});
+
+test('a paired worker disappearing cannot affect a managed turn on the same model', async () => {
+  const { placement, pair, question, row, tasks, credits } = setup();
+  const host = pair();
+  const disconnect = await host.connect();
+  const req = question();
+  await placement.start(req, { kind: 'managed' });
+  disconnect();
+  await Promise.all(tasks);
+  await placement.lifecycle.pass();
+  assert.equal(row(req).result?.reply, 'Managed Codex');
+  assert.deepEqual(credits, []);
+});
+
+test('a restart reattaches to the same authenticated worker once and rejects the stale connection', async () => {
+  const { host, open, disconnect, req, row, tasks, events, release, credits, flue } = await parkedTurn();
+  const replacement = open();
+  const commands: string[] = [];
+  await host.connect(replacement, async (message) => {
+    commands.push(message.command.kind);
+    return host.deliver(message);
+  });
+  disconnect();
+  assert.equal((await replacement.lifecycle.pass()).unerased, 1);
+  await replacement.recover();
+  await replacement.recover();
+  assert.equal(commands[0], 'attach');
+  release();
+  await Promise.all(tasks);
+  assert.equal((await replacement.lifecycle.pass()).erased, 1);
+  assert.equal(row(req).result?.reply, 'Paired Codex');
+  assert.equal(commands.filter((kind) => kind === 'attach').length, 1);
+  assert.deepEqual(events, ['Paired Codex launched', 'Paired Codex first', 'Paired Codex second',
+    'Paired Codex stopped', 'Paired Codex erased']);
+  assert.deepEqual(credits, []);
+  assert.deepEqual(flue.calls, []);
+});
+
+test('a restart without the worker releases the conversation and waits for independent exit evidence', async () => {
+  const { open, req, row, tasks, release, credits, confirmRemoval, question, flue } = await parkedTurn();
+  const replacement = open();
+  assert.equal((await replacement.recover()).unerased, 1);
+  release();
+  await Promise.all(tasks);
+  assert.equal(row(req).failure, 'failed');
+  assert.deepEqual(credits, [row(req).submissionId]);
+  const next = question(undefined, row(req).practiceId!);
+  await replacement.start(next);
+  assert.equal((await replacement.lifecycle.pass()).unerased, 1);
+  assert.equal(row(next).result?.reply, 'Cloud Pi');
+  assert.ok(flue.calls.every(([, id]) => id === row(next).instanceId));
+  await confirmRemoval();
+  assert.equal((await replacement.lifecycle.pass()).erased, 1);
+  assert.deepEqual(credits, [row(req).submissionId]);
+});
+
+test('the owner can revoke a connected worker between model permits', async () => {
+  const { placement, host, req, row, tasks, events, release, flue } = await parkedTurn('permit');
+  assert.ok(placement.hosts.revoke(owner, host.hostId));
+  release();
+  await Promise.all(tasks);
+  assert.equal((await placement.lifecycle.pass()).erased, 1);
+  assert.equal(row(req).result?.reply, undefined);
+  assert.deepEqual(events, ['Paired Codex launched', 'Paired Codex first', 'Paired Codex stopped', 'Paired Codex erased']);
+  assert.deepEqual(flue.calls, []);
+});
+
+test('a lost stop receipt before coordinator loss cannot keep the conversation locked', async () => {
+  const { placement, open, question, pair, row, credits, tasks, events } = setup();
+  const host = pair();
+  await host.connect(placement, async (message) => {
+    if (message.command.kind === 'permit') throw new Error('Execution failed');
+    const response = await host.deliver(message);
+    return message.command.kind === 'stop' ? undefined : response;
+  });
+  const req = question();
+  await placement.start(req, { kind: 'paired', hostId: host.hostId });
+  await Promise.all(tasks);
+  assert.deepEqual(events, ['Paired Codex launched', 'Paired Codex stopped']);
+  const replacement = open();
+  assert.equal((await replacement.recover()).unerased, 1);
+  assert.equal(row(req).failure, 'failed');
+  assert.deepEqual(credits, [row(req).submissionId]);
+  await host.connect(replacement);
+  assert.equal((await replacement.lifecycle.pass()).erased, 1);
+  assert.deepEqual(credits, [row(req).submissionId]);
 });

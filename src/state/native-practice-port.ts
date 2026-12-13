@@ -69,6 +69,7 @@ export class NativePracticePort implements TestRunInstancePort {
     private readonly db: StateDb,
     private readonly runs: TestRunStoreLogic,
     private readonly driver: PracticeDriver,
+    private readonly now: () => number = Date.now,
   ) {
     db.exec(`CREATE TABLE IF NOT EXISTS native_practice_jobs (
       instanceId TEXT PRIMARY KEY, submissionId TEXT UNIQUE NOT NULL, runId TEXT UNIQUE NOT NULL,
@@ -117,7 +118,7 @@ export class NativePracticePort implements TestRunInstancePort {
       this.db.run(`INSERT INTO native_practice_jobs
         (instanceId, submissionId, runId, hostId, harness, model, fundingId, digest, state, expiresAt)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?)`,
-      instanceId, submissionId, runId, hostId, harness, model, fundingId, digest, Date.now() + 90_000);
+      instanceId, submissionId, runId, hostId, harness, model, fundingId, digest, this.now() + 90_000);
       this.runs.recordSubmission(runId, submissionId);
       const job = this.job(instanceId);
       if (!job || this.runs.get(runId)?.submissionId !== submissionId) throw new Error('Practice reservation failed.');
@@ -160,10 +161,10 @@ export class NativePracticePort implements TestRunInstancePort {
 
   private async execute(job: StoredJob, source: TestRunDispatch | NonNullable<PracticeDriver['connection']>,
     plan: RuntimePlanV2, memoryBlock?: string) {
-    const signal = AbortSignal.timeout(Math.max(0, job.expiresAt - Date.now()));
+    const signal = AbortSignal.timeout(Math.max(0, job.expiresAt - this.now()));
     let phase: 'reserved' | 'running' = 'attach' in source ? 'running' : 'reserved';
     const authorize = async () => await this.driver.authorize(plan, memoryBlock) &&
-      !signal.aborted && Date.now() < job.expiresAt && this.current(job, phase, plan);
+      !signal.aborted && this.now() < job.expiresAt && this.current(job, phase, plan);
     const endExecution = async () => this.current(job, 'running', plan) && this.driver.endExecution(job);
     try {
       if ('attach' in source) await source.attach(job, signal, () => this.current(job, 'running', plan));
@@ -199,7 +200,7 @@ export class NativePracticePort implements TestRunInstancePort {
     } catch {
       // A failed turn can still have a live process. Only a confirmed stop permits cleanup.
     }
-    await this.stop(job, signal.aborted || Date.now() >= job.expiresAt ? 'deadline' : null);
+    await this.stop(job, signal.aborted || this.now() >= job.expiresAt ? 'deadline' : null);
   }
 
   /** Only a confirmed host death permits stopping a running job without an explicit abort. */
@@ -214,7 +215,7 @@ export class NativePracticePort implements TestRunInstancePort {
     if (job) await this.stop(job, mode === 'cancel' ? 'cancelled' : 'deadline');
   }
 
-  /** Deny further work immediately. Erase still requires proof of exit from the original host. */
+  /** Discard even a sealed answer. Credit and release the turn before the original host confirms cleanup. */
   async withdraw(instanceId: string, submissionId: string): Promise<TestRunInstanceSettlement> {
     const job = this.job(instanceId);
     if (!job || job.submissionId !== submissionId) throw new Error('Unknown practice submission.');
@@ -277,12 +278,12 @@ export class NativePracticePort implements TestRunInstancePort {
     const job = this.job(instanceId);
     if (!job) return;
     const row = this.runs.get(job.runId);
-    if (!row || liveTestRun(row) || row.submissionId !== job.submissionId ||
-        (job.state !== 'ready' && job.state !== 'stopped')) throw new Error('Practice cleanup pending.');
+    if (!row || liveTestRun(row) || row.submissionId !== job.submissionId) throw new Error('Practice cleanup pending.');
     // The lifecycle commits the credit intent before calling creditBack. A crash can split those writes.
     if (row.result?.creditedBack && !job.credited) {
       await this.creditBack(job.submissionId, row.failure === 'deadline' ? 'timeout' : 'evicted');
     }
+    if (job.state !== 'ready' && job.state !== 'stopped') throw new Error('Practice cleanup pending.');
     await this.driver.erase(job);
     this.db.run('DELETE FROM native_practice_jobs WHERE submissionId = ?', job.submissionId);
   }
