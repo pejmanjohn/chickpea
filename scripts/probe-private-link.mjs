@@ -51,7 +51,7 @@ function exchange(dir, message) {
   });
 }
 
-async function coordinator(dir, hostId, point, phase) {
+async function coordinator(dir, hostId, point, phase, cleanup) {
   const evidence = observer(dir);
   const file = join(dir, 'authority.db');
   process.env.SLACK_STATE_DB_PATH = file;
@@ -79,6 +79,7 @@ async function coordinator(dir, hostId, point, phase) {
   });
   const driver = linkedPracticeDriver(db, {
     route: route(hostId), authorize: practiceAuthorized,
+    removed: async (job) => cleanup?.confirmed(job) ?? false,
     waitUntil(work) { tasks.push(work); },
     async creditBack(job) {
       assert.equal(job.fundingId, 'fixture-owner');
@@ -98,7 +99,8 @@ async function coordinator(dir, hostId, point, phase) {
       }
       const response = await exchange(dir, message);
       if (phase === 'start' && point === 'parked-read' && response?.progress.kind === 'read') crash(job);
-      if (phase === 'start' && point === 'delivered-read' && command.kind === 'result' && response) crash(job);
+      if (phase === 'start' && ['delivered-read', 'worker-loss'].includes(point) &&
+          command.kind === 'result' && response) crash(job);
       if (phase === 'start' && ['offline-answer', 'revoked'].includes(point) &&
           command.kind === 'permit' && command.seq === 3 && response) crash(job);
       return response;
@@ -114,7 +116,7 @@ async function coordinator(dir, hostId, point, phase) {
     assert.equal((await lifecycle.pass()).unerased, point === 'receipts' ? 1 : 0);
     if (point === 'receipts') assert.equal((await lifecycle.pass()).erased, 1);
     const final = testRuns.get(testRunId);
-    const failed = ['lost-read', 'revoked', 'cancel'].includes(point);
+    const failed = ['lost-read', 'revoked', 'cancel', 'worker-loss'].includes(point);
     assert.equal(final.failure, failed ? point === 'cancel' ? 'cancelled' : 'failed' : null);
     assert.equal(final.result?.reply, failed ? undefined : reply);
     if (!failed) assert.deepEqual(final.result.steps, [
@@ -159,7 +161,15 @@ async function coordinator(dir, hostId, point, phase) {
         ...account, policy: { ...account.policy, toolPolicies: { lookup_order: { effect: 'write' } } },
       }, account.revision);
     }
-    assert.equal(await port.reattach(instanceId, submissionId, 1), point !== 'cancel');
+    if (cleanup) {
+      await port.recover(instanceId, submissionId);
+      assert.equal((await lifecycle.pass()).unerased, 1);
+      assert.equal(current().status, 'running');
+      cleanup.remove();
+      await port.recover(instanceId, submissionId);
+    } else {
+      assert.equal(await port.reattach(instanceId, submissionId, 1), point !== 'cancel');
+    }
     assert.equal(await port.reattach(instanceId, submissionId, 1), false);
     await settle();
   }
@@ -168,12 +178,11 @@ async function coordinator(dir, hostId, point, phase) {
   storage.database.close();
 }
 
-async function exercise(root, binaryMount, point) {
+async function exercise(root, binaryMount, point, hostId = randomUUID()) {
   const dir = join(root, point);
   mkdirSync(dir);
   const evidence = observer(dir);
   const { add, seen } = evidence;
-  const hostId = randomUUID();
   const offlineAnswer = ['offline-answer', 'revoked'].includes(point);
   const release = Promise.withResolvers();
   const exited = Promise.withResolvers();
@@ -200,7 +209,10 @@ async function exercise(root, binaryMount, point) {
         if (offlineAnswer) await release.promise;
         return { type: 'message', role: 'assistant', phase: 'final_answer', id: 'msg_answer',
           content: [{ type: 'output_text', text: reply }] };
-      }, submissionId, () => add('launch', submissionId));
+      }, submissionId, (container) => {
+        add('launch', submissionId);
+        add('container', container);
+      });
       return host.execute(turn);
     },
     async stop() {
@@ -269,9 +281,14 @@ async function exercise(root, binaryMount, point) {
     if (!['receipts', 'displaced'].includes(point)) {
       assert.deepEqual(seen('crash'), [id]);
       assert.ok(containers(id).some((container) => docker('inspect', '-f', '{{.State.Running}}', container) === 'true'));
+      if (point === 'worker-loss') {
+        add('worker-loss', id);
+        process.kill(process.pid, 'SIGKILL');
+      }
       if (offlineAnswer) {
         release.resolve();
-        await exited.promise;
+        await Promise.race([exited.promise, new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('Worker exit unconfirmed.')), 30_000).unref())]);
         assert.equal((await worker.receive({ job, command: { kind: 'poll' } })).progress.kind, 'answer');
       }
       await invoke('replace', false);
@@ -295,13 +312,51 @@ async function exercise(root, binaryMount, point) {
   }
 }
 
-if (process.argv[2] === '--coordinator') {
+async function loseWorker(root, mount) {
+  const hostId = randomUUID();
+  const dir = join(root, 'worker-loss');
+  const engine = docker('info', '--format', '{{.ID}}');
+  const proc = spawn(process.execPath, ['--import', 'tsx', fileURLToPath(import.meta.url),
+    '--worker-loss', root, mount, hostId], { stdio: 'inherit', timeout: 60_000, killSignal: 'SIGKILL' });
+  const exited = await once(proc, 'exit');
+  const { seen, close } = observer(dir);
+  const [id] = seen('launch');
+  try {
+    assert.deepEqual(exited, [null, 'SIGKILL']);
+    assert.deepEqual(seen('worker-loss'), [id]);
+    assert.deepEqual(seen('crash'), [id]);
+    assert.ok(containers(id).includes(seen('container')[0]));
+    let removed = false;
+    await coordinator(dir, hostId, 'worker-loss', 'replace', {
+      confirmed: (job) => removed && job.hostId === hostId && job.submissionId === id,
+      remove() {
+        assert.equal(docker('info', '--format', '{{.ID}}'), engine);
+        assert.ok(stopContainers(id));
+        eraseContainers(id);
+        assert.deepEqual(containers(id), []);
+        removed = true;
+      },
+    });
+    for (const event of ['launch', 'request', 'read', 'debit', 'credit', 'withheld']) {
+      assert.deepEqual(seen(event), [id], event);
+    }
+    console.log('PASS worker-loss withheld after supervisor cleanup', { launches: 1, requests: 1, reads: 1, debits: 1, credits: 1 });
+  } finally {
+    if (id && stopContainers(id)) eraseContainers(id);
+    close();
+  }
+}
+
+if (process.argv[2] === '--worker-loss') {
+  await exercise(process.argv[3], process.argv[4], 'worker-loss', process.argv[5]);
+} else if (process.argv[2] === '--coordinator') {
   await coordinator(...process.argv.slice(3));
 } else {
   const root = mkdtempSync(join(tmpdir(), 'cp-link-'));
   try {
     const mount = prepareCodex(root, process.argv[2]);
     for (const point of cases) await exercise(root, mount, point);
+    await loseWorker(root, mount);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
