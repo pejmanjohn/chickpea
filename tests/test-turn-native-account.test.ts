@@ -54,6 +54,18 @@ async function setup(lane: Parameters<typeof privateQuestion>[1]) {
 
 const discovery = ['initialize/first', 'notifications/initialized/first', 'tools/list/first'];
 
+test('a dropped anonymous stream ends the turn before the caller deadline', (t) =>
+  account(t, async ({ plan, orders, seen }) => {
+    await changePracticePolicy({ authMode: 'none' });
+    plan.mcpConnections[0]!.authMode = 'none';
+    orders.toolStream = 'interrupted';
+    const deadline = AbortSignal.timeout(3000);
+    await assert.rejects(practiceSession(plan, deadline, () => practiceAuthorized(plan),
+      async ({ reads }) => ({ text: await reads[0]!.call({}), earlier: [] }), async () => true));
+    assert.equal(deadline.aborted, false);
+    assert.deepEqual(seen, ['initialize/absent', 'notifications/initialized/absent', 'tools/list/absent', 'tools/call/absent']);
+  }));
+
 for (const stream of ['complete', 'interrupted'] as const) {
   test(`${stream} tool stream sends no follow-up authenticated request`, (t) =>
     account(t, async ({ ask, orders, seen, server }) => {

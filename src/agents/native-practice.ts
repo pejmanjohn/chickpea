@@ -1,3 +1,4 @@
+import { McpConnectionChangedError } from '../config/mcp-errors.ts';
 import { mcpClientSdk, type McpClientSdk } from '../config/mcp-sdk.ts';
 import { resolveRuntimePlanMcpConnections } from '../config/profile-mcp.ts';
 import { credentialScreen, type CredentialScreen, type SentCredential } from '../connections/reflected-credential.ts';
@@ -86,7 +87,8 @@ export async function practiceSession(
     throw new Error('Unsupported native practice plan.');
   }
   await requireAuthority();
-  const session = new PracticeReads(active, requireAuthority, () => lifetime.abort());
+  const session = new PracticeReads(active, requireAuthority, (error) =>
+    lifetime.abort(error instanceof McpConnectionChangedError ? error : undefined));
   const definitions = resolveRuntimePlanMcpConnections(plan.agentId, plan.mcpConnections, undefined, {
     workspaceId: plan.conversation.workspaceId, actorMembershipId: plan.actorMembershipId,
   }, { readsOnly: true, privateRead: { authorize: requireAuthority, screen: (sent) => session.screen(sent) } });
@@ -133,7 +135,7 @@ class PracticeReads {
   constructor(
     private readonly signal: AbortSignal,
     private readonly requireAuthority: () => Promise<void>,
-    private readonly abort: () => void,
+    private readonly abort: (error: Error) => void,
   ) {}
 
   async screen(sent: SentCredential) {
@@ -169,7 +171,7 @@ class PracticeReads {
       if (!policyFetch) throw new Error('Missing MCP policy.');
       const client = new Client({ name: 'chickpea', version: '1' }, { jsonSchemaValidator: validator });
       const grant = plan.mcpConnections.find(({ id }) => id === definition.name);
-      if (grant?.authMode === 'bearer') client.onerror = this.abort;
+      client.onerror = this.abort;
       this.clients.push(client);
       const transport = new StreamableHTTPClientTransport(new URL(definition.url), {
         reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 0, maxReconnectionDelay: 0, reconnectionDelayGrowFactor: 1 },
