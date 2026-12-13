@@ -1,5 +1,6 @@
 import { mcpClientSdk, type McpClientSdk } from '../config/mcp-sdk.ts';
 import { resolveRuntimePlanMcpConnections } from '../config/profile-mcp.ts';
+import { credentialScreen, type CredentialScreen, type SentCredential } from '../connections/reflected-credential.ts';
 import type { TestRunDispatch, TestRunInstanceSettlement } from '../state/test-run-lifecycle.ts';
 import { practiceReply, practiceSteps, type PracticeToolCall } from './practice-steps.ts';
 import { deriveRuntimePlanInstanceId, type RuntimePlanV2 } from './runtime-plan.ts';
@@ -39,12 +40,7 @@ export async function runNativePracticeTurn(
 ): Promise<TestRunInstanceSettlement> {
   const data = parseTestTurnInitialData(dispatch.initialData);
   const { runtimePlan: plan } = data;
-  if (deriveRuntimePlanInstanceId(plan) !== instanceId || !plan.actorMembershipId || !plan.installation ||
-      data.slack || data.routine || data.captured || plan.webSearch || plan.skills.length ||
-      plan.apiConnections.length || plan.managedConnections?.length || plan.modelCredential ||
-      plan.runtimeModelRoute || (plan.runtimeModel && plan.runtimeModel !== plan.model) ||
-      plan.mcpConnections.some((connection) => connection.transport !== 'streamable-http' ||
-        connection.authMode !== 'none' || connection.headerNames.length || connection.presetId)) {
+  if (deriveRuntimePlanInstanceId(plan) !== instanceId || data.slack || data.routine || data.captured) {
     throw new Error('Unsupported native practice plan.');
   }
 
@@ -78,15 +74,27 @@ export async function practiceSession(
     active.throwIfAborted();
   }
 
-  if (!plan.actorMembershipId) throw new Error('Missing practice actor.');
+  const authenticated = plan.mcpConnections.some((connection) => connection.authMode === 'bearer');
+  if (!plan.actorMembershipId || !plan.installation || plan.conversation.surface !== 'test' ||
+      plan.webSearch || plan.skills.length || plan.apiConnections.length || plan.managedConnections?.length ||
+      plan.modelCredential || plan.runtimeModelRoute || (plan.runtimeModel && plan.runtimeModel !== plan.model) ||
+      (authenticated && plan.mcpConnections.length !== 1) ||
+      plan.mcpConnections.some((connection) => connection.transport !== 'streamable-http' ||
+        connection.authMode === 'oauth' || connection.headerNames.length || connection.presetId || connection.credentialRef ||
+        connection.writeTools?.length || connection.allowedTools.some((tool) => !connection.readOnlyTools?.includes(tool)))) {
+    throw new Error('Unsupported native practice plan.');
+  }
   await requireAuthority();
+  const session = new PracticeReads(active, requireAuthority);
   const definitions = resolveRuntimePlanMcpConnections(plan.agentId, plan.mcpConnections, undefined, {
     workspaceId: plan.conversation.workspaceId, actorMembershipId: plan.actorMembershipId,
-  }, { readsOnly: true });
-  const session = new PracticeReads(active, requireAuthority);
+  }, { readsOnly: true, privateRead: { authorize: requireAuthority, screen: (sent) => session.screen(sent) } });
   let text: string;
   try {
-    const reads = await session.open(plan, definitions);
+    const reads = await session.open(plan, definitions).catch((error) => {
+      if (authenticated) throw new Error('Practice tools unavailable.');
+      throw error;
+    });
     await requireAuthority();
     try {
       const result = await execute({ reads, signal: active });
@@ -104,7 +112,7 @@ export async function practiceSession(
     await session.close();
   }
   signal.throwIfAborted();
-  if (!text.trim() || !await authorize()) throw new Error('Practice answer unavailable.');
+  if (!text.trim() || session.reflected(text) || !await authorize()) throw new Error('Practice answer unavailable.');
   signal.throwIfAborted();
   return { kind: 'answered', ...practiceReply(text.trim()), ...practiceSteps(plan, session.calls) };
 }
@@ -113,16 +121,28 @@ type Client = InstanceType<McpClientSdk['Client']>;
 
 class PracticeReads {
   private readonly clients: Client[] = [];
+  private readonly screens: CredentialScreen[] = [];
   readonly calls: PracticeToolCall[] = [];
   readonly names = new Map<string, string>();
 
   constructor(private readonly signal: AbortSignal, private readonly requireAuthority: () => Promise<void>) {}
+
+  async screen(sent: SentCredential) {
+    const screen = await credentialScreen(sent);
+    if (!screen) throw new Error('Missing practice credential.');
+    this.screens.push(screen);
+  }
+
+  reflected(text: string) {
+    return this.screens.some((screen) => screen.holds(text));
+  }
 
   async close() {
     await Promise.allSettled(this.clients.map((client) => client.close()));
   }
 
   async open(plan: RuntimePlanV2, definitions: ReturnType<typeof resolveRuntimePlanMcpConnections>) {
+    if (definitions.length !== plan.mcpConnections.length) throw new Error('Missing practice connection.');
     const { Client, StreamableHTTPClientTransport, CfWorkerJsonSchemaValidator } = await mcpClientSdk.load();
     const validator = new CfWorkerJsonSchemaValidator();
     const { signal, requireAuthority } = this;
@@ -135,6 +155,7 @@ class PracticeReads {
       const client = new Client({ name: 'chickpea', version: '1' }, { jsonSchemaValidator: validator });
       this.clients.push(client);
       const transport = new StreamableHTTPClientTransport(new URL(definition.url), {
+        requestInit: { redirect: 'error' },
         async fetch(input, init) {
           await requireAuthority();
           return policyFetch(input, init);
@@ -152,6 +173,10 @@ class PracticeReads {
           throw new Error('Unsupported practice tool.');
         }
         const schema = { ...tool.inputSchema, additionalProperties: false };
+        const description = [grant.displayName, tool.description ?? tool.name].filter(Boolean).join('. ');
+        if (this.reflected(description) || this.reflected(tool.name) || this.screens.some((screen) => screen.schemaHolds(schema))) {
+          throw new Error('Practice tools unavailable.');
+        }
         const validate = validator.getValidator(schema as Parameters<typeof validator.getValidator>[0]);
         // Codex reserves mcp__ names. Discovery order can change on reconnect.
         const name = `read_${grants.indexOf(toolName) + 1}_${tool.name}`;
@@ -159,7 +184,7 @@ class PracticeReads {
         this.names.set(name, toolName);
         reads.push({
           name,
-          description: [grant.displayName, tool.description ?? tool.name].filter(Boolean).join('. '),
+          description,
           inputSchema: schema,
           call: async (args) => {
             if (!validate(args).valid) throw new Error('Invalid practice tool input.');
@@ -175,13 +200,16 @@ class PracticeReads {
 
   private async read(client: Client, name: string, args: Record<string, unknown>) {
     await this.requireAuthority();
-    const result = await client.callTool({ name, arguments: args }, undefined, { signal: this.signal });
+    const result = await client.callTool({ name, arguments: args }, undefined, { signal: this.signal }).catch((error) => {
+      if (this.screens.length) throw new Error('Practice read unavailable.');
+      throw error;
+    });
     await this.requireAuthority();
     if (result.isError || !Array.isArray(result.content) || result.content.some((item) => item.type !== 'text')) {
       throw new Error('Practice read unavailable.');
     }
     const output = result.content.map((item) => item.text).join('\n');
-    if (!output || output.length > 32_000) throw new Error('Unsupported practice result.');
+    if (!output || output.length > 32_000 || this.reflected(output)) throw new Error('Practice read unavailable.');
     return output;
   }
 }

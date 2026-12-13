@@ -7,6 +7,7 @@
  */
 import type { AgentRunPlanParts } from '../../src/agents/run-plan-resolution.ts';
 import type { RuntimePlanV2 } from '../../src/agents/runtime-plan.ts';
+import { connectionAccountSecretEnvVar } from '../../src/config/connector-secrets.ts';
 import type { InstallationOwnership } from '../../src/config/installation-scope.ts';
 import {
   closeNodeStateStores,
@@ -23,6 +24,7 @@ export const SLACK_USER = 'U0TESTRUN';
 export const MODEL = 'faux/test-run';
 export const API_ACCOUNT = 'connection_test_api';
 export const MCP_ACCOUNT = 'connection_test_mcp';
+export const MCP_SECRET_REF = `secret_${MCP_ACCOUNT}`;
 export const MANAGED_ACCOUNT = 'connection_test_gmail';
 /** A public address, so the MCP guard needs no DNS answer. */
 export const MCP_URL = 'https://203.0.114.10/mcp';
@@ -48,7 +50,7 @@ export interface TestRunLane {
 }
 
 const STORE_ENV = ['TAG_DB_PATH', 'SLACK_STATE_DB_PATH', 'CHICKPEA_AUTH_DB_PATH'] as const;
-const SCRUBBED_ENV = ['CHICKPEA_TENANCY', 'EXA_API_KEY', 'BROWSERBASE_API_KEY'] as const;
+const SCRUBBED_ENV = ['CHICKPEA_TENANCY', 'EXA_API_KEY', 'BROWSERBASE_API_KEY', connectionAccountSecretEnvVar(MCP_SECRET_REF)];
 
 export async function withTestRunLane<T>(scenario: (lane: TestRunLane) => Promise<T>, statePath = ':memory:'): Promise<T> {
   const saved = new Map([...STORE_ENV, ...SCRUBBED_ENV].map((key) => [key, process.env[key]]));
