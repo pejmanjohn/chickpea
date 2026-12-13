@@ -214,6 +214,14 @@ export class NativePracticePort implements TestRunInstancePort {
     if (job) await this.stop(job, mode === 'cancel' ? 'cancelled' : 'deadline');
   }
 
+  /** Deny further work immediately. Erase still requires proof of exit from the original host. */
+  async withdraw(instanceId: string, submissionId: string): Promise<TestRunInstanceSettlement> {
+    const job = this.job(instanceId);
+    if (!job || job.submissionId !== submissionId) throw new Error('Unknown practice submission.');
+    await this.stop(job, null);
+    return this.failure(job);
+  }
+
   private async stop(job: StoredJob, reason: StoredJob['abortReason']) {
     const changed = this.db.run(`UPDATE native_practice_jobs SET
       state = CASE WHEN state IN ('running', 'stopping') THEN 'stopping' ELSE 'stopped' END,
@@ -242,6 +250,10 @@ export class NativePracticePort implements TestRunInstancePort {
         return { kind: 'answered', ...v.parse(Answer, JSON.parse(job.answer)) };
       }
     }
+    return this.failure(job);
+  }
+
+  private failure(job: StoredJob): TestRunInstanceSettlement {
     if (job.abortReason === 'cancelled') return { kind: 'failed', failure: 'cancelled', creditBack: null };
     return job.abortReason === 'deadline'
       ? { kind: 'failed', failure: 'deadline', creditBack: 'timeout' }
