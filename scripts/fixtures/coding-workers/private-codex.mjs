@@ -15,10 +15,17 @@ export function containers(job) {
 }
 
 export function stopContainers(job) {
-  for (const id of containers(job)) {
-    const state = () => docker('inspect', '-f', '{{.State.Status}}', id);
-    if (state() === 'running') docker('kill', id);
-    if (state() !== 'exited') return false;
+  const ids = containers(job);
+  if (!ids.length) return false;
+  for (const id of ids) {
+    const state = docker('inspect', '-f', '{{.State.Status}}', id);
+    if (state === 'created') {
+      docker('rm', '-v', id);
+      continue;
+    }
+    if (state === 'paused') docker('unpause', id);
+    if (state === 'running' || state === 'paused') docker('kill', id);
+    if (!['exited', 'dead'].includes(docker('inspect', '-f', '{{.State.Status}}', id))) return false;
   }
   return true;
 }
@@ -29,8 +36,6 @@ export function eraseContainers(job) {
 }
 
 export function codexHost(binaryMount, authorize, respond, job = randomUUID()) {
-  let id;
-  let provider;
   let fault;
   let exited = false;
   const requests = [];
@@ -38,14 +43,15 @@ export function codexHost(binaryMount, authorize, respond, job = randomUUID()) {
     requests,
     get exited() { return exited; },
     async execute(turn) {
-      id = docker(...base, '--label', label(job), '--detach', '--network', 'none', '--workdir', '/workspace',
+      const id = docker(...base, '--label', label(job), '--detach', '--network', 'none', '--workdir', '/workspace',
         '-e', 'HOME=/tmp/home', '-e', 'CODEX_HOME=/tmp/home/.codex', '--mount', binaryMount,
         sandboxImage, '-e', 'setTimeout(() => {}, 90000)');
       assert.equal(docker('inspect', '-f', '{{.HostConfig.NetworkMode}}', id), 'none');
       docker('exec', id, 'mkdir', '-p', '/tmp/home/.codex');
       docker('exec', id, 'test', '!', '-w', '/workspace');
-      provider = spawn('docker', [...base, '--label', label(job), '-i', '--network', 'container:' + id,
-        sandboxImage, '--input-type=module', '-e', source]);
+      const providerId = docker('create', ...base.slice(1), '--label', label(job), '-i', '--network', 'container:' + id,
+        sandboxImage, '--input-type=module', '-e', source);
+      const provider = spawn('docker', ['start', '-ai', providerId]);
       provider.stderr.pipe(process.stderr, { end: false });
       const lines = createInterface({ input: provider.stdout });
       const ready = Promise.withResolvers();

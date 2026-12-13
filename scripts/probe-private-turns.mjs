@@ -11,14 +11,13 @@ import { start } from '@flue/runtime/node';
 import { runNativePracticeTurn } from '../src/agents/native-practice.ts';
 import { practiceReply, practiceSteps } from '../src/agents/practice-steps.ts';
 import { ChickpeaTestTurn, parseTestTurnInitialData } from '../src/agents/test-turn.ts';
-import { getConfigStore, getIdentityStore, getMemoryStateStore } from '../src/config/state-backend.ts';
-import { isActiveConnectionActor } from '../src/connections/runtime.ts';
+import { getMemoryStateStore } from '../src/config/state-backend.ts';
 import { agentMemoryPromptBlock } from '../src/memory/runtime.ts';
 import { TestRunLifecycle } from '../src/state/test-run-lifecycle.ts';
 import { hostedInstallation } from '../tests/helpers/installation-objects.ts';
-import { NATIVE_READ, ORDER_READ, privateQuestion } from '../tests/helpers/private-practice.ts';
+import { NATIVE_READ, ORDER_READ, practiceAuthorized, privateQuestion } from '../tests/helpers/private-practice.ts';
 import { installStubMcpServer } from '../tests/helpers/stub-mcp-server.ts';
-import { AGENT, MCP_TOOLS, MCP_URL, MODEL, WORKSPACE, withTestRunLane } from '../tests/helpers/test-run-lane.ts';
+import { AGENT, MCP_TOOLS, MCP_URL, MODEL, withTestRunLane } from '../tests/helpers/test-run-lane.ts';
 import { prepareCodex } from './fixtures/coding-workers/offline-codex.mjs';
 import { codexHost } from './fixtures/coding-workers/private-codex.mjs';
 
@@ -100,16 +99,9 @@ async function handoff(lane, binaryMount, mcp) {
       const stopped = new AbortController();
       const signal = AbortSignal.any([stopped.signal, AbortSignal.timeout(30_000)]);
       async function authorize() {
-        const agent = await getConfigStore().getAgent(plan.agentId);
-        const memory = await getMemoryStateStore().getAgentMemory(plan.agentId);
-        const member = await isActiveConnectionActor({
-          workspaceId: WORKSPACE, actorMembershipId: plan.actorMembershipId, identity: getIdentityStore(),
-        });
+        if (!await practiceAuthorized(plan, data.memoryBlock)) return false;
         const bound = stores.testRuns.bindModelAccess(id, submissionId);
-        return !signal.aborted && member && agent.enabled && agent.lifecycle === 'active' &&
-          agent.revision === plan.configurationRevision.agent && plan.actorMembershipId === lane.actorMembershipId &&
-          plan.conversation.workspaceId === WORKSPACE && memory.revision + 1 === plan.memoryEpoch &&
-          data.memoryBlock === agentMemoryPromptBlock(memory.body) &&
+        return !signal.aborted && plan.actorMembershipId === lane.actorMembershipId &&
           JSON.stringify(bound?.runtimePlan) === JSON.stringify(dispatch.initialData.runtimePlan);
       }
       launches.add(id);

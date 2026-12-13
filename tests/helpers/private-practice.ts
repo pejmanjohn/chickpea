@@ -1,7 +1,12 @@
+import { isDeepStrictEqual } from 'node:util';
+
+import { compileMcpConnections, type RuntimePlanV2 } from '../../src/agents/runtime-plan.ts';
 import { slackTenantInstructions } from '../../src/agents/shared-prefix-layout.ts';
 import { compileTestRunPlan } from '../../src/agents/test-run-plan.ts';
 import { installationOwnershipOf } from '../../src/config/installation-scope.ts';
-import { getConfigStore, getMemoryStateStore } from '../../src/config/state-backend.ts';
+import { mcpToolDeclaredRead } from '../../src/config/mcp-tool-policy.ts';
+import { getConfigStore, getIdentityStore, getMemoryStateStore } from '../../src/config/state-backend.ts';
+import { isActiveConnectionActor, projectEffectiveMcpConnections, resolveEffectiveConnectionAccounts } from '../../src/connections/runtime.ts';
 import { practicePlanDigest } from '../../src/management/mcp-v5/test-runs.ts';
 import { agentMemoryPromptBlock } from '../../src/memory/runtime.ts';
 import { TestRunUsageRecorder } from '../../src/usage/test-run-usage.ts';
@@ -11,6 +16,27 @@ import { startRequest } from './test-runs.ts';
 
 export const ORDER_READ = `mcp__${MCP_ACCOUNT}__lookup_order`;
 export const NATIVE_READ = 'read_1_lookup_order';
+
+export async function practiceAuthorized(plan: RuntimePlanV2, memoryBlock?: string): Promise<boolean> {
+  const { actorMembershipId, agentId } = plan;
+  if (!actorMembershipId || plan.conversation.workspaceId !== WORKSPACE) return false;
+  const actor = { workspaceId: WORKSPACE, actorMembershipId };
+  if (!await isActiveConnectionActor({ ...actor, identity: getIdentityStore() })) return false;
+  const config = getConfigStore();
+  const agent = await config.getAgent(agentId);
+  const memory = await getMemoryStateStore().getAgentMemory(agentId);
+  if (!agent.enabled || agent.lifecycle !== 'active' || agent.revision !== plan.configurationRevision.agent ||
+      memory.revision + 1 !== plan.memoryEpoch ||
+      (memoryBlock !== undefined && memoryBlock !== agentMemoryPromptBlock(memory.body))) return false;
+  const servers = projectEffectiveMcpConnections(await resolveEffectiveConnectionAccounts({ ...actor, config, agentId }));
+  return plan.mcpConnections.every((grant) => {
+    const server = servers.find(({ id }) => id === grant.id);
+    if (!server || !grant.allowedTools.every((tool) =>
+      server.allowedTools.includes(tool) && mcpToolDeclaredRead(server, tool))) return false;
+    const [current] = compileMcpConnections([{ ...server, allowedTools: grant.allowedTools }]);
+    return isDeepStrictEqual(grant, current);
+  });
+}
 
 export async function privateQuestion(
   installation: HostedInstallation,

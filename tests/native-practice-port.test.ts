@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { NativePracticePort, type PracticeDriver, type PracticeJob } from '../src/state/native-practice-port.ts';
-import { TestRunLifecycle, TEST_RUN_FORCED_ERASE_MS, type TestRunDispatch } from '../src/state/test-run-lifecycle.ts';
+import { TestRunLifecycle, TEST_RUN_ABORT_AFTER_MS, TEST_RUN_FORCED_ERASE_MS, type TestRunDispatch } from '../src/state/test-run-lifecycle.ts';
 import { hostedInstallation } from './helpers/installation-objects.ts';
 import { privateQuestion } from './helpers/private-practice.ts';
 import { installStubMcpServer } from './helpers/stub-mcp-server.ts';
@@ -32,7 +32,7 @@ function setup(installation: ReturnType<typeof hostedInstallation>, request: Awa
   const started = Promise.withResolvers<PracticeJob>();
   const reply = Promise.withResolvers<string>();
   const launches: string[] = [];
-  const refunds = new Set<string>();
+  const refunds: string[] = [];
   const tasks: Promise<void>[] = [];
   const row = () => stores.testRuns.get(testRunId)!;
   const driver: PracticeDriver = {
@@ -48,7 +48,7 @@ function setup(installation: ReturnType<typeof hostedInstallation>, request: Awa
     },
     async endExecution() { return true; },
     async erase() {},
-    async creditBack(job) { refunds.add(job.submissionId); },
+    async creditBack(job) { refunds.push(job.submissionId); },
     waitUntil(work) { tasks.push(work); },
   };
   function open(host = driver, now = Date.now) {
@@ -135,11 +135,11 @@ test('an unresolved stop holds the job, revokes access and rejects an answer tha
     assert.equal(row().status, 'failed');
     assert.equal(row().result?.reply, undefined);
     assert.ok(row().erasedAt);
-    assert.deepEqual([...refunds], [submissionId]);
+    assert.deepEqual(refunds, [submissionId]);
   }));
 
-test('cancellation discards a sealed answer before settlement', () =>
-  fixture(async ({ open, start, finish, row, usage }) => {
+test('cancellation discards a sealed answer before settlement without refunding a timeout', () =>
+  fixture(async ({ open, start, finish, row, usage, refunds }) => {
     await start();
     await finish();
     await open().lifecycle.pass('cancel');
@@ -147,6 +147,51 @@ test('cancellation discards a sealed answer before settlement', () =>
     assert.equal(row().result?.reply, undefined);
     assert.ok(row().erasedAt);
     assert.equal(usage().operation.status, 'interrupted');
+    assert.deepEqual(refunds, []);
+  }));
+
+test('a deadline with an immediately confirmed stop refunds once', () =>
+  fixture(async ({ open, driver, start, finish, row, refunds }) => {
+    const { submissionId } = await start();
+    const due = () => row().createdAt + TEST_RUN_ABORT_AFTER_MS;
+    await open(driver, due).lifecycle.pass();
+    await finish();
+    await open().lifecycle.pass();
+    assert.equal(row().failure, 'deadline');
+    assert.deepEqual(refunds, [submissionId]);
+    assert.ok(row().result?.creditedBack);
+    assert.ok(row().erasedAt);
+  }));
+
+test('a lost refund receipt retries under the original funding identity before cleanup', () =>
+  fixture(async ({ open, driver, start, finish, row, refunds }) => {
+    const { instanceId, submissionId } = await start();
+    await open().port.recover(instanceId, submissionId);
+    await finish();
+    driver.creditBack = async (job) => {
+      assert.equal(job.fundingId, route.fundingId);
+      refunds.push(job.submissionId);
+      if (refunds.length === 1) throw new Error('lost credit receipt');
+    };
+    await open().lifecycle.pass();
+    await open().lifecycle.pass();
+    assert.deepEqual(refunds, [submissionId, submissionId]);
+    assert.ok(row().erasedAt);
+  }));
+
+test('a replacement with a different route holds cleanup until the original host can stop the job', () =>
+  fixture(async ({ open, driver, start, finish, row, refunds, launches }) => {
+    const { instanceId, submissionId } = await start();
+    const foreign = open({ ...driver, route: { ...route, hostId: 'desktop-b' } });
+    assert.equal((await foreign.lifecycle.pass('cancel')).unerased, 1);
+    assert.equal(row().failure, 'cancelled');
+    assert.equal(row().erasedAt, null);
+    await open().port.recover(instanceId, submissionId);
+    await finish();
+    assert.equal((await open().lifecycle.pass()).erased, 1);
+    assert.equal(row().result?.reply, undefined);
+    assert.deepEqual(refunds, []);
+    assert.deepEqual(launches, [submissionId]);
   }));
 
 test('a replacement checks current permission before releasing a sealed answer', () =>
@@ -160,7 +205,7 @@ test('a replacement checks current permission before releasing a sealed answer',
     assert.ok(row().erasedAt);
   }));
 
-test('even a forced erase waits for confirmation and an owed credit survives a restart', () =>
+test('a forced erase waits for confirmation and retries a failed refund', () =>
   fixture(async ({ open, start, finish, row, driver, refunds, usage }) => {
     const job = await start();
     const giveBack = driver.creditBack;
@@ -170,12 +215,12 @@ test('even a forced erase waits for confirmation and an owed credit survives a r
     await open(driver, late).lifecycle.pass();
     assert.equal(row().failure, 'deadline');
     assert.equal(row().erasedAt, null);
-    assert.equal(refunds.size, 0);
+    assert.equal(refunds.length, 0);
     driver.endExecution = async () => true;
     await finish();
     driver.creditBack = giveBack;
     await open(driver, late).lifecycle.pass();
     assert.ok(row().erasedAt);
-    assert.deepEqual([...refunds], [job.submissionId]);
+    assert.deepEqual(refunds, [job.submissionId]);
     assert.equal(usage().measurements.length, 1);
   }));

@@ -36,8 +36,8 @@ export interface PracticeDriver {
 const StoredJob = v.object({
   instanceId: v.string(), submissionId: v.pipe(v.string(), v.uuid()), runId: v.string(),
   hostId: v.string(), harness: v.string(), model: v.string(), fundingId: v.string(),
-  digest: v.string(), state: v.picklist(['running', 'stopping', 'stopped', 'ready']),
-  cancelled: v.picklist([0, 1]), credited: v.picklist([0, 1]), answer: v.nullable(v.string()),
+  digest: v.string(), state: v.picklist(['reserved', 'running', 'stopping', 'stopped', 'ready']),
+  aborted: v.picklist([0, 1]), credited: v.picklist([0, 1]), answer: v.nullable(v.string()),
 });
 type StoredJob = v.InferOutput<typeof StoredJob>;
 
@@ -66,7 +66,7 @@ export class NativePracticePort implements TestRunInstancePort {
     db.exec(`CREATE TABLE IF NOT EXISTS native_practice_jobs (
       instanceId TEXT PRIMARY KEY, submissionId TEXT UNIQUE NOT NULL, runId TEXT UNIQUE NOT NULL,
       hostId TEXT NOT NULL, harness TEXT NOT NULL, model TEXT NOT NULL, fundingId TEXT NOT NULL,
-      digest TEXT NOT NULL, state TEXT NOT NULL, cancelled INTEGER NOT NULL DEFAULT 0,
+      digest TEXT NOT NULL, state TEXT NOT NULL, aborted INTEGER NOT NULL DEFAULT 0,
       credited INTEGER NOT NULL DEFAULT 0, answer TEXT,
       CHECK ((state = 'ready') = (answer IS NOT NULL))
     )`);
@@ -105,7 +105,7 @@ export class NativePracticePort implements TestRunInstancePort {
       const submissionId = randomUUID();
       this.db.run(`INSERT INTO native_practice_jobs
         (instanceId, submissionId, runId, hostId, harness, model, fundingId, digest, state)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running')`,
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'reserved')`,
       instanceId, submissionId, runId, hostId, harness, model, fundingId, digest);
       this.runs.recordSubmission(runId, submissionId);
       const job = this.job(instanceId);
@@ -125,13 +125,24 @@ export class NativePracticePort implements TestRunInstancePort {
   }
 
   private async execute(job: StoredJob, dispatch: TestRunDispatch, plan: RuntimePlanV2, memoryBlock?: string) {
-    const authorize = async () => await this.driver.authorize(plan, memoryBlock) && this.current(job, 'running', plan);
+    const signal = AbortSignal.timeout(90_000);
+    let phase: 'reserved' | 'running' = 'reserved';
+    const authorize = async () => await this.driver.authorize(plan, memoryBlock) &&
+      !signal.aborted && this.current(job, phase, plan);
     try {
       const result = await runNativePracticeTurn(job.instanceId, dispatch, {
         authorize,
-        execute: (turn) => this.driver.execute(job, turn, authorize),
+        execute: (turn) => {
+          signal.throwIfAborted();
+          this.db.transaction(() => {
+            if (!this.current(job, 'reserved', plan)) throw new Error('Practice launch revoked.');
+            this.db.run("UPDATE native_practice_jobs SET state = 'running' WHERE submissionId = ?", job.submissionId);
+          });
+          phase = 'running';
+          return this.driver.execute(job, turn, authorize);
+        },
         endExecution: () => this.driver.endExecution(job),
-      }, AbortSignal.timeout(90_000));
+      }, signal);
       if (result.kind === 'answered') {
         const answer = v.parse(Answer, {
           reply: result.reply, read: result.read,
@@ -150,14 +161,14 @@ export class NativePracticePort implements TestRunInstancePort {
     } catch {
       // A failed turn can still have a live process. Only a confirmed stop permits cleanup.
     }
-    await this.stop(job, false);
+    await this.stop(job, signal.aborted);
   }
 
-  /** Called only after the supervisor confirms that the previous execution host died. */
+  /** Only a confirmed host death permits stopping a running job without an explicit abort. */
   async recover(instanceId: string, submissionId: string) {
     const job = this.job(instanceId);
     if (!job || job.submissionId !== submissionId) throw new Error('Unknown practice submission.');
-    if (job.state === 'running' || job.state === 'stopping') await this.stop(job, false);
+    if (job.state !== 'ready' && job.state !== 'stopped') await this.stop(job, false);
   }
 
   async abort(instanceId: string) {
@@ -165,11 +176,12 @@ export class NativePracticePort implements TestRunInstancePort {
     if (job) await this.stop(job, true);
   }
 
-  private async stop(job: StoredJob, cancel: boolean) {
+  private async stop(job: StoredJob, abort: boolean) {
     this.db.run(`UPDATE native_practice_jobs SET
-      state = CASE WHEN state IN ('ready', 'stopped') THEN 'stopped' ELSE 'stopping' END,
-      cancelled = max(cancelled, ?), answer = NULL WHERE submissionId = ?`, Number(cancel), job.submissionId);
-    if (job.state !== 'ready' && job.state !== 'stopped' && await this.driver.endExecution(job)) {
+      state = CASE WHEN state IN ('running', 'stopping') THEN 'stopping' ELSE 'stopped' END,
+      aborted = max(aborted, ?), answer = NULL WHERE submissionId = ?`, Number(abort), job.submissionId);
+    const held = this.job(job.instanceId);
+    if (held?.state === 'stopping' && held.submissionId === job.submissionId && await this.driver.endExecution(job)) {
       this.db.run("UPDATE native_practice_jobs SET state = 'stopped' WHERE submissionId = ? AND state = 'stopping'",
         job.submissionId);
     }
@@ -179,7 +191,7 @@ export class NativePracticePort implements TestRunInstancePort {
     const job = this.job(instanceId);
     if (!job) return { kind: 'not_found' };
     if (job.submissionId !== submissionId) throw new Error('Unknown practice submission.');
-    if (job.state === 'running') return { kind: 'unsettled' };
+    if (job.state === 'reserved' || job.state === 'running') return { kind: 'unsettled' };
     if (job.state === 'stopping') {
       await this.stop(job, false);
       if (this.job(instanceId)?.state !== 'stopped') return { kind: 'unsettled' };
@@ -190,8 +202,8 @@ export class NativePracticePort implements TestRunInstancePort {
         return { kind: 'answered', ...v.parse(Answer, JSON.parse(job.answer)) };
       }
     }
-    return job.cancelled
-      ? { kind: 'failed', failure: 'deadline', creditBack: null }
+    return job.aborted
+      ? { kind: 'failed', failure: 'deadline', creditBack: 'timeout' }
       : { kind: 'failed', failure: 'failed', creditBack: 'evicted' };
   }
 

@@ -8,15 +8,13 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
-import { getConfigStore, getIdentityStore, getMemoryStateStore } from '../src/config/state-backend.ts';
-import { isActiveConnectionActor } from '../src/connections/runtime.ts';
-import { agentMemoryPromptBlock } from '../src/memory/runtime.ts';
+import { getConfigStore, getMemoryStateStore } from '../src/config/state-backend.ts';
 import { NativePracticePort } from '../src/state/native-practice-port.ts';
 import { TestRunLifecycle } from '../src/state/test-run-lifecycle.ts';
 import { FakeObjectStorage, hostedInstallation } from '../tests/helpers/installation-objects.ts';
-import { NATIVE_READ, privateQuestion } from '../tests/helpers/private-practice.ts';
+import { NATIVE_READ, practiceAuthorized, privateQuestion } from '../tests/helpers/private-practice.ts';
 import { installStubMcpServer } from '../tests/helpers/stub-mcp-server.ts';
-import { AGENT, MCP_TOOLS, MCP_URL, WORKSPACE, withTestRunLane } from '../tests/helpers/test-run-lane.ts';
+import { AGENT, MCP_ACCOUNT, MCP_TOOLS, MCP_URL, WORKSPACE, withTestRunLane } from '../tests/helpers/test-run-lane.ts';
 import { docker, prepareCodex } from './fixtures/coding-workers/offline-codex.mjs';
 import { codexHost, containers, eraseContainers, stopContainers } from './fixtures/coding-workers/private-codex.mjs';
 
@@ -26,10 +24,13 @@ const memoryText = 'Use the December shipping calendar.';
 const cases = [
   { point: 'accepted', requests: 0 },
   { point: 'request', requests: 1 },
+  { point: 'stopping', requests: 1 },
+  { point: 'cancel', requests: 1 },
   { point: 'read', requests: 2, refundCrash: true },
   { point: 'answer', requests: 2 },
   { point: 'sealed', requests: 2, recoverAnswer: true },
-  { point: 'revoked', requests: 2 },
+  { point: 'memory-changed', requests: 2 },
+  { point: 'read-revoked', requests: 2 },
   { point: 'settled', requests: 2, recoverAnswer: true },
 ];
 
@@ -53,22 +54,14 @@ async function host(dir, phase, point, binaryMount) {
   process.env.CHICKPEA_AUTH_DB_PATH = ':memory:';
   delete process.env.CHICKPEA_TENANCY;
   const storage = new FakeObjectStorage(undefined, new DatabaseSync(join(dir, 'installation.db')));
-  const { stores, env, db } = hostedInstallation('inst_host_recovery', {}, storage);
+  const installation = hostedInstallation('inst_host_recovery', {}, storage);
+  const { stores, env, db } = installation;
   const { testRuns } = stores;
   const secretField = 'internal-' + randomUUID();
   let work;
   const driver = {
     route,
-    async authorize(plan, memoryBlock) {
-      const agent = await getConfigStore().getAgent(plan.agentId);
-      const memory = await getMemoryStateStore().getAgentMemory(plan.agentId);
-      return agent.enabled && agent.lifecycle === 'active' && plan.conversation.workspaceId === WORKSPACE &&
-        plan.configurationRevision.agent === agent.revision && plan.memoryEpoch === memory.revision + 1 &&
-        (memoryBlock === undefined || memoryBlock === agentMemoryPromptBlock(memory.body)) &&
-        await isActiveConnectionActor({
-          workspaceId: WORKSPACE, actorMembershipId: plan.actorMembershipId, identity: getIdentityStore(),
-        });
-    },
+    authorize: practiceAuthorized,
     waitUntil(promise) {
       work = promise;
       if (point === 'accepted') crash(point, testRuns.unerased()[0].submissionId);
@@ -84,7 +77,7 @@ async function host(dir, phase, point, binaryMount) {
         if (n === 1) {
           assert.ok(JSON.stringify(body).includes(memoryText));
           evidence.prepare('INSERT INTO funding(job, payer) VALUES (?, ?)').run(id, job.fundingId);
-          if (point === 'request') crash(point, id);
+          if (['request', 'stopping', 'cancel'].includes(point)) crash(point, id);
           return { type: 'function_call', name: NATIVE_READ, id: 'fc_read', call_id: 'call_read',
             arguments: JSON.stringify({ order: '42' }) };
         }
@@ -101,6 +94,11 @@ async function host(dir, phase, point, binaryMount) {
     },
     async endExecution({ submissionId }) {
       const stopped = stopContainers(submissionId);
+      if (phase === 'lose-stop') {
+        assert.ok(stopped);
+        assert.equal(db.get('SELECT state FROM native_practice_jobs').state, 'stopping');
+        crash('stop', submissionId);
+      }
       if (stopped) event('confirmed', submissionId);
       return stopped;
     },
@@ -129,7 +127,7 @@ async function host(dir, phase, point, binaryMount) {
         },
       });
       await getMemoryStateStore().putAgentMemory({ agentId: AGENT.id, body: memoryText, expectedRevision: 0 });
-      const request = await privateQuestion({ env, organizationId: 'org_inst_host_recovery' }, lane, route.model, 'Order 42?');
+      const request = await privateQuestion(installation, lane, route.model, 'Order 42?');
       assert.equal((await lifecycle.start(request)).kind, 'admitted');
       await work;
       const job = db.get('SELECT * FROM native_practice_jobs');
@@ -137,7 +135,7 @@ async function host(dir, phase, point, binaryMount) {
       assert.deepEqual(mcp.calls, [MCP_TOOLS.read]);
       assert.ok(!JSON.stringify(job).includes(secretField));
       assert.ok(!JSON.stringify(job).includes(memoryText));
-      if (point === 'sealed' || point === 'revoked') crash(point, job.submissionId);
+      if (['sealed', 'memory-changed', 'read-revoked'].includes(point)) crash(point, job.submissionId);
       await lifecycle.pass();
       assert.fail('Did not crash at ' + point);
     }, file);
@@ -149,16 +147,26 @@ async function host(dir, phase, point, binaryMount) {
   assert.equal(job.submissionId, submissionId);
   assert.equal(job.instanceId, instanceId);
   for (const [key, value] of Object.entries(route)) assert.equal(job[key], value);
-  if (point === 'revoked') {
+  if (point === 'memory-changed') {
     await getMemoryStateStore().putAgentMemory({ agentId: AGENT.id, body: 'The calendar changed.', expectedRevision: 1 });
   }
-  await port.recover(instanceId, submissionId);
-  await port.recover(instanceId, submissionId);
-  assert.deepEqual(await lifecycle.pass(), { erased: 1, unerased: 0 });
+  if (point === 'read-revoked') {
+    const config = getConfigStore();
+    const account = (await config.listConnectionAccounts(WORKSPACE)).find(({ id }) => id === MCP_ACCOUNT);
+    await config.putConnectionAccount({
+      ...account, policy: { ...account.policy, toolPolicies: { lookup_order: { effect: 'write' } } },
+    }, account.revision);
+  }
+  if (point !== 'cancel') {
+    await port.recover(instanceId, submissionId);
+    await port.recover(instanceId, submissionId);
+  }
+  assert.deepEqual(await lifecycle.pass(point === 'cancel' ? 'cancel' : 'due'), { erased: 1, unerased: 0 });
   assert.deepEqual(await lifecycle.pass(), { erased: 0, unerased: 0 });
   const final = testRuns.get(testRunId);
   const expected = cases.find((scenario) => scenario.point === point).recoverAnswer;
   assert.equal(final.status, expected ? 'answered' : 'failed');
+  if (point === 'cancel') assert.equal(final.failure, 'cancelled');
   assert.equal(final.result?.reply, expected ? reply : undefined);
   if (expected) assert.deepEqual(final.result.steps, [
     { kind: 'tool', service: 'Orders MCP', tool: MCP_TOOLS.read, outcome: 'ok' },
@@ -167,7 +175,7 @@ async function host(dir, phase, point, binaryMount) {
   assert.equal((await lifecycle.replay(again)).status, final.status);
   assert.equal(await lifecycle.replay({ ...again, actorMembershipId: 'other' }), undefined);
   const usage = stores.usage.getOperation(final.usageOperationId);
-  assert.equal(usage.operation.status, expected ? 'completed' : 'failed');
+  assert.equal(usage.operation.status, expected ? 'completed' : point === 'cancel' ? 'interrupted' : 'failed');
   assert.deepEqual(usage.measurements.map((measurement) => measurement.billingRunId), [submissionId]);
   assert.equal(testRuns.bindModelAccess(instanceId, submissionId)?.runtimePlan, undefined);
   assert.equal(db.get('SELECT 1 FROM native_practice_jobs'), undefined);
@@ -192,8 +200,14 @@ function exercise(root, mount, { point, requests, refundCrash, recoverAnswer }) 
     invoke('start');
     const [id] = seen('crash-' + point);
     assert.ok(id, 'Host stopped at the requested boundary');
-    if (['request', 'read', 'answer'].includes(point)) {
+    if (point === 'accepted') assert.deepEqual(containers(id), []);
+    if (['request', 'stopping', 'cancel', 'read', 'answer'].includes(point)) {
       assert.ok(containers(id).some((container) => docker('inspect', '-f', '{{.State.Running}}', container) === 'true'));
+    }
+    if (point === 'stopping') {
+      invoke('lose-stop');
+      assert.deepEqual(seen('crash-stop'), [id]);
+      assert.ok(containers(id).length);
     }
     if (refundCrash) {
       invoke('lose-credit');
@@ -203,11 +217,13 @@ function exercise(root, mount, { point, requests, refundCrash, recoverAnswer }) 
     assert.deepEqual(seen('launch'), requests ? [id] : []);
     assert.deepEqual(seen('request'), Array(requests).fill(id));
     assert.deepEqual(seen('read'), requests === 2 ? [id] : []);
-    assert.deepEqual(seen('confirmed'), [id]);
-    assert.deepEqual(seen('credit'), requests && !recoverAnswer ? [id] : []);
+    assert.deepEqual(seen('confirmed'), requests ? [id] : []);
+    const refunded = requests > 0 && !recoverAnswer && point !== 'cancel';
+    assert.deepEqual(seen('credit'), refunded ? [id] : []);
     const funding = evidence.prepare('SELECT * FROM funding').all().map((row) => ({ ...row }));
-    assert.deepEqual(funding, requests ? [{ job: id, payer: route.fundingId, refunded: recoverAnswer ? 0 : 1 }] : []);
-    console.log('PASS', point, recoverAnswer ? 'recovered' : 'withheld',
+    assert.deepEqual(funding, requests ? [{ job: id, payer: route.fundingId, refunded: Number(refunded) }] : []);
+    const outcome = point === 'settled' ? 'already committed' : recoverAnswer ? 'recovered' : 'withheld';
+    console.log('PASS', point, outcome,
       { launches: seen('launch').length, requests, reads: seen('read').length, debits: funding.length, credits: seen('credit').length });
   } finally {
     for (const id of seen('launch')) if (stopContainers(id)) eraseContainers(id);
