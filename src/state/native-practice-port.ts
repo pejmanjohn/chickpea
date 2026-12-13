@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import * as v from 'valibot';
 
-import { runNativePracticeTurn, type PrivateTurn } from '../agents/native-practice.ts';
+import { practiceSession, runNativePracticeTurn, type PracticeAccess, type PrivateTurn } from '../agents/native-practice.ts';
 import { parseRuntimePlanV2, type RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import { parseTestTurnInitialData } from '../agents/test-turn.ts';
 import type { CreditBackReason } from '../config/platform-funding.ts';
@@ -27,6 +27,7 @@ export interface PracticeDriver {
   readonly route: PracticeRoute;
   authorize(plan: RuntimePlanV2, memoryBlock?: string): Promise<boolean>;
   execute(job: PracticeJob, turn: PrivateTurn, mayRequest: () => Promise<boolean>): Promise<string>;
+  resume?(job: PracticeJob, access: PracticeAccess, mayRequest: () => Promise<boolean>): Promise<{ text: string; earlier: string[] }>;
   /** Revoke the job and confirm exit, including when a previous stop lost its receipt. */
   endExecution(job: PracticeJob): Promise<boolean>;
   erase(job: PracticeJob): Promise<void>;
@@ -123,18 +124,35 @@ export class NativePracticePort implements TestRunInstancePort {
   private current(job: StoredJob, state: StoredJob['state'], plan: RuntimePlanV2): boolean {
     const row = this.runs.get(job.runId);
     const held = this.job(job.instanceId);
-    return held?.submissionId === job.submissionId && held.state === state &&
+    return held?.submissionId === job.submissionId && held.generation === job.generation && held.state === state &&
       row?.status === 'running' && row.instanceId === job.instanceId &&
       row.submissionId === job.submissionId && matches(row.planJson, plan);
   }
 
-  private async execute(job: StoredJob, dispatch: TestRunDispatch, plan: RuntimePlanV2, memoryBlock?: string) {
-    const signal = AbortSignal.timeout(90_000);
-    let phase: 'reserved' | 'running' = 'reserved';
+  /** Take over an existing connection once. An attachment never dispatches a new turn. */
+  async reattach(instanceId: string, submissionId: string, previousGeneration: number) {
+    if (!this.driver.resume) throw new Error('This practice driver cannot reattach.');
+    const job = this.job(instanceId);
+    if (!job || job.submissionId !== submissionId) throw new Error('Unknown practice submission.');
+    if (job.generation !== previousGeneration || job.state !== 'running') return false;
+    const stored = this.runs.get(job.runId)?.planJson;
+    if (!stored) throw new Error('Practice plan unavailable.');
+    const plan = parseRuntimePlanV2(JSON.parse(stored));
+    const claimed = this.db.run(`UPDATE native_practice_jobs SET generation = generation + 1
+      WHERE submissionId = ? AND generation = ? AND state = 'running'`, submissionId, previousGeneration);
+    if (!claimed.changes) return false;
+    this.driver.waitUntil(this.execute({ ...job, generation: previousGeneration + 1 }, undefined, plan));
+    return true;
+  }
+
+  private async execute(job: StoredJob, dispatch: TestRunDispatch | undefined, plan: RuntimePlanV2, memoryBlock?: string) {
+    const signal = AbortSignal.timeout(Math.max(0, job.expiresAt - Date.now()));
+    let phase: 'reserved' | 'running' = dispatch ? 'reserved' : 'running';
     const authorize = async () => await this.driver.authorize(plan, memoryBlock) &&
-      !signal.aborted && this.current(job, phase, plan);
+      !signal.aborted && Date.now() < job.expiresAt && this.current(job, phase, plan);
+    const endExecution = async () => this.current(job, 'running', plan) && this.driver.endExecution(job);
     try {
-      const result = await runNativePracticeTurn(job.instanceId, dispatch, {
+      const result = dispatch ? await runNativePracticeTurn(job.instanceId, dispatch, {
         authorize,
         execute: (turn) => {
           signal.throwIfAborted();
@@ -145,8 +163,9 @@ export class NativePracticePort implements TestRunInstancePort {
           phase = 'running';
           return this.driver.execute(job, turn, authorize);
         },
-        endExecution: () => this.driver.endExecution(job),
-      }, signal);
+        endExecution,
+      }, signal) : await practiceSession(plan, signal, authorize,
+        (access) => this.driver.resume!(job, access, authorize), endExecution);
       if (result.kind === 'answered') {
         const answer = v.parse(Answer, {
           reply: result.reply, read: result.read,
@@ -165,7 +184,7 @@ export class NativePracticePort implements TestRunInstancePort {
     } catch {
       // A failed turn can still have a live process. Only a confirmed stop permits cleanup.
     }
-    await this.stop(job, signal.aborted ? 'deadline' : null);
+    await this.stop(job, signal.aborted || Date.now() >= job.expiresAt ? 'deadline' : null);
   }
 
   /** Only a confirmed host death permits stopping a running job without an explicit abort. */
@@ -181,9 +200,11 @@ export class NativePracticePort implements TestRunInstancePort {
   }
 
   private async stop(job: StoredJob, reason: StoredJob['abortReason']) {
-    this.db.run(`UPDATE native_practice_jobs SET
+    const changed = this.db.run(`UPDATE native_practice_jobs SET
       state = CASE WHEN state IN ('running', 'stopping') THEN 'stopping' ELSE 'stopped' END,
-      abortReason = coalesce(abortReason, ?), answer = NULL WHERE submissionId = ?`, reason, job.submissionId);
+      abortReason = coalesce(abortReason, ?), answer = NULL WHERE submissionId = ? AND generation = ?`,
+    reason, job.submissionId, job.generation);
+    if (!changed.changes) return;
     const held = this.job(job.instanceId);
     if (held?.state === 'stopping' && held.submissionId === job.submissionId && await this.driver.endExecution(job)) {
       this.db.run("UPDATE native_practice_jobs SET state = 'stopped' WHERE submissionId = ? AND state = 'stopping'",

@@ -48,14 +48,37 @@ export async function runNativePracticeTurn(
     throw new Error('Unsupported native practice plan.');
   }
 
+  return practiceSession(plan, signal, () => host.authorize(data), async (access) => {
+    const { memory, framing } = testTurnInstructions(data, 'mcp-only');
+    const base = slackSystemBaseParts({
+      kind: slackAgentKind(plan.agentId), managementMounted: false, memberToolsMounted: false,
+    }).flatMap(([part, text]) => ['interaction', 'honesty', 'selfContained'].includes(part) ? [text] : []);
+    const instructions = [...base, plan.instructions, memory, framing].filter(Boolean).join(PART_SEPARATOR);
+    const text = await host.execute({
+      model: plan.model, effort: plan.effort, instructions, message: dispatch.message, ...access,
+    });
+    return { text, earlier: [] };
+  }, host.endExecution.bind(host));
+}
+
+export type PracticeAccess = Pick<PrivateTurn, 'reads' | 'signal'>;
+
+export async function practiceSession(
+  plan: RuntimePlanV2,
+  signal: AbortSignal,
+  authorize: () => Promise<boolean>,
+  execute: (access: PracticeAccess) => Promise<{ text: string; earlier: string[] }>,
+  endExecution: () => Promise<boolean>,
+): Promise<TestRunInstanceSettlement> {
   const lifetime = new AbortController();
   const active = AbortSignal.any([signal, lifetime.signal]);
   async function requireAuthority() {
     active.throwIfAborted();
-    if (!await host.authorize(data)) throw new Error('Practice turn no longer authorized.');
+    if (!await authorize()) throw new Error('Practice turn no longer authorized.');
     active.throwIfAborted();
   }
 
+  if (!plan.actorMembershipId) throw new Error('Missing practice actor.');
   await requireAuthority();
   const definitions = resolveRuntimePlanMcpConnections(plan.agentId, plan.mcpConnections, undefined, {
     workspaceId: plan.conversation.workspaceId, actorMembershipId: plan.actorMembershipId,
@@ -65,24 +88,23 @@ export async function runNativePracticeTurn(
   try {
     const reads = await session.open(plan, definitions);
     await requireAuthority();
-    const { memory, framing } = testTurnInstructions(data, 'mcp-only');
-    const base = slackSystemBaseParts({
-      kind: slackAgentKind(plan.agentId), managementMounted: false, memberToolsMounted: false,
-    }).flatMap(([part, text]) => ['interaction', 'honesty', 'selfContained'].includes(part) ? [text] : []);
-    const instructions = [...base, plan.instructions, memory, framing].filter(Boolean).join(PART_SEPARATOR);
     try {
-      text = await host.execute({
-        model: plan.model, effort: plan.effort, instructions, message: dispatch.message, reads, signal: active,
-      });
+      const result = await execute({ reads, signal: active });
+      text = result.text;
+      session.calls.unshift(...result.earlier.map((name) => {
+        const toolName = session.names.get(name);
+        if (!toolName) throw new Error('Unknown prior practice read.');
+        return { toolName, input: undefined };
+      }));
     } finally {
       lifetime.abort();
-      if (!await host.endExecution()) throw new Error('Practice host exit unconfirmed.');
+      if (!await endExecution()) throw new Error('Practice host exit unconfirmed.');
     }
   } finally {
     await session.close();
   }
   signal.throwIfAborted();
-  if (!text.trim() || !await host.authorize(data)) throw new Error('Practice answer unavailable.');
+  if (!text.trim() || !await authorize()) throw new Error('Practice answer unavailable.');
   signal.throwIfAborted();
   return { kind: 'answered', ...practiceReply(text.trim()), ...practiceSteps(plan, session.calls) };
 }
@@ -92,6 +114,7 @@ type Client = InstanceType<McpClientSdk['Client']>;
 class PracticeReads {
   private readonly clients: Client[] = [];
   readonly calls: PracticeToolCall[] = [];
+  readonly names = new Map<string, string>();
 
   constructor(private readonly signal: AbortSignal, private readonly requireAuthority: () => Promise<void>) {}
 
@@ -104,6 +127,8 @@ class PracticeReads {
     const validator = new CfWorkerJsonSchemaValidator();
     const { signal, requireAuthority } = this;
     const reads: PracticeRead[] = [];
+    const grants = plan.mcpConnections.flatMap((connection) =>
+      connection.allowedTools.map((tool) => `mcp__${connection.id}__${tool}`));
     for (const definition of definitions) {
       const policyFetch = definition.fetch;
       if (!policyFetch) throw new Error('Missing MCP policy.');
@@ -128,9 +153,12 @@ class PracticeReads {
         }
         const schema = { ...tool.inputSchema, additionalProperties: false };
         const validate = validator.getValidator(schema as Parameters<typeof validator.getValidator>[0]);
+        // Codex reserves mcp__ names. Discovery order can change on reconnect.
+        const name = `read_${grants.indexOf(toolName) + 1}_${tool.name}`;
+        if (this.names.has(name)) throw new Error('Ambiguous practice read.');
+        this.names.set(name, toolName);
         reads.push({
-          // Codex reserves mcp__ names. Keep the original identity in the host's read record.
-          name: `read_${reads.length + 1}_${tool.name}`,
+          name,
           description: [grant.displayName, tool.description ?? tool.name].filter(Boolean).join('. '),
           inputSchema: schema,
           call: async (args) => {

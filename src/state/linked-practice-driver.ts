@@ -1,0 +1,106 @@
+import { createHash } from 'node:crypto';
+import { setTimeout as pause } from 'node:timers/promises';
+import * as v from 'valibot';
+
+import type { PracticeAccess, PrivateTurn } from '../agents/native-practice.ts';
+import { readProgress, type LinkRequest } from '../sandbox/native/practice-worker.ts';
+import type { PracticeDriver, PracticeJob } from './native-practice-port.ts';
+import type { StateDb } from './state-db.ts';
+
+type Command = LinkRequest['command'];
+type Link = Pick<PracticeDriver, 'route' | 'authorize' | 'creditBack' | 'waitUntil'> & {
+  /** A bounded exchange. Undefined means the connection dropped, including after receipt. */
+  exchange(request: LinkRequest): Promise<unknown>;
+};
+
+function tools({ reads }: PracticeAccess) {
+  return reads.map(({ name, description, inputSchema }) => ({
+    name, description, inputSchema: v.parse(v.record(v.string(), v.unknown()), inputSchema),
+  }));
+}
+
+function identity({ hostId, harness, model, fundingId, instanceId, submissionId, generation, expiresAt }: PracticeJob) {
+  return { hostId, harness, model, fundingId, instanceId, submissionId, generation, expiresAt };
+}
+
+export function linkedPracticeDriver(db: StateDb, link: Link): PracticeDriver {
+  db.exec(`CREATE TABLE IF NOT EXISTS native_practice_links (
+    submissionId TEXT PRIMARY KEY, tools TEXT NOT NULL
+  )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS native_practice_reads (
+    submissionId TEXT NOT NULL, seq INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (submissionId, seq)
+  )`);
+
+  async function send(job: PracticeJob, command: Command) {
+    const raw = await link.exchange({ job: identity(job), command });
+    return raw === undefined ? undefined : readProgress(job, raw);
+  }
+
+  async function follow(job: PracticeJob, access: PracticeAccess, authorize: () => Promise<boolean>, first: Command) {
+    const { signal, reads } = access;
+    let command = first;
+    let pending: { seq: number; output: string } | undefined;
+    for (;;) {
+      signal.throwIfAborted();
+      if (!await authorize()) throw new Error('Practice access revoked.');
+      const progress = await send(job, command);
+      command = { kind: 'poll' };
+      if (!progress || progress.kind === 'running' || progress.kind === 'stopping') {
+        await pause(progress ? 25 : 100, undefined, { signal });
+        continue;
+      }
+      if (progress.kind === 'answer') return progress.text;
+      if (progress.kind === 'model') {
+        pending = undefined;
+        command = { kind: 'permit', seq: progress.seq };
+        continue;
+      }
+      if (progress.kind !== 'read') throw new Error('Practice worker ended.');
+      const { seq, name, args } = progress;
+      if (pending?.seq !== seq) {
+        const read = reads.find((tool) => tool.name === name);
+        if (!read || !await authorize()) throw new Error('Practice read unavailable.');
+        // An earlier coordinator may have called MCP and died with the only copy of the result.
+        const claimed = db.run(`INSERT INTO native_practice_reads (submissionId, seq, name)
+          SELECT submissionId, ?, ? FROM native_practice_jobs
+          WHERE submissionId = ? AND generation = ? AND state = 'running'
+          ON CONFLICT DO NOTHING`, seq, name, job.submissionId, job.generation);
+        if (!claimed.changes) throw new Error('Practice read already claimed.');
+        pending = { seq, output: await read.call(args) };
+      }
+      command = { kind: 'result', ...pending };
+    }
+  }
+
+  const digest = (access: PracticeAccess) => createHash('sha256').update(JSON.stringify(tools(access))).digest('hex');
+  return {
+    ...link,
+    async execute(job, turn: PrivateTurn, authorize) {
+      db.run('INSERT INTO native_practice_links VALUES (?, ?)', job.submissionId, digest(turn));
+      const { message, instructions, effort } = turn;
+      return follow(job, turn, authorize, {
+        kind: 'start', turn: { message, instructions, ...(effort ? { effort } : {}), reads: tools(turn) },
+      });
+    },
+    async resume(job, access, authorize) {
+      const saved = db.get('SELECT tools FROM native_practice_links WHERE submissionId = ?', job.submissionId);
+      if (saved?.tools !== digest(access)) throw new Error('Practice read definitions changed.');
+      const earlier = db.all('SELECT name FROM native_practice_reads WHERE submissionId = ? ORDER BY seq', job.submissionId)
+        .map(({ name }) => v.parse(v.string(), name));
+      const text = await follow(job, access, authorize, { kind: 'poll' });
+      return { text, earlier };
+    },
+    async endExecution(job) {
+      const progress = await send(job, { kind: 'stop' });
+      return progress?.kind === 'stopped' || progress?.kind === 'answer' || progress?.kind === 'erased';
+    },
+    async erase(job) {
+      const progress = await send(job, { kind: 'erase' });
+      if (progress?.kind !== 'erased') throw new Error('Practice worker cleanup pending.');
+      db.transaction(() => {
+        db.run('DELETE FROM native_practice_reads WHERE submissionId = ?', job.submissionId);
+        db.run('DELETE FROM native_practice_links WHERE submissionId = ?', job.submissionId);
+      });
+    },
+  };
+}
