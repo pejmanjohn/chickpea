@@ -1,11 +1,9 @@
 // npm run verify:host -- --shared -- node --import tsx scripts/probe-private-turns.mjs [pinned-linux-x64.tgz]
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
 
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools } from '@earendil-works/pi-ai';
 import { init } from '@flue/runtime';
@@ -16,13 +14,13 @@ import { ChickpeaTestTurn, parseTestTurnInitialData } from '../src/agents/test-t
 import { getConfigStore, getIdentityStore, getMemoryStateStore } from '../src/config/state-backend.ts';
 import { isActiveConnectionActor } from '../src/connections/runtime.ts';
 import { agentMemoryPromptBlock } from '../src/memory/runtime.ts';
-import { executeCodexPracticeTurn } from '../src/sandbox/native/codex.ts';
 import { TestRunLifecycle } from '../src/state/test-run-lifecycle.ts';
 import { hostedInstallation } from '../tests/helpers/installation-objects.ts';
 import { NATIVE_READ, ORDER_READ, privateQuestion } from '../tests/helpers/private-practice.ts';
 import { installStubMcpServer } from '../tests/helpers/stub-mcp-server.ts';
 import { AGENT, MCP_TOOLS, MCP_URL, MODEL, WORKSPACE, withTestRunLane } from '../tests/helpers/test-run-lane.ts';
-import { base, docker, fixtureSettings, prepareCodex, sandboxImage } from './fixtures/coding-workers/offline-codex.mjs';
+import { prepareCodex } from './fixtures/coding-workers/offline-codex.mjs';
+import { codexHost } from './fixtures/coding-workers/private-codex.mjs';
 
 const codexModel = 'openai/gpt-5.4';
 const first = 'When will order 42 ship?';
@@ -36,71 +34,9 @@ const order = { order: '42' };
 const privateField = 'warehouse-' + randomUUID();
 const orderResult = JSON.stringify({ shipping, collection, privateField });
 const root = mkdtempSync(join(tmpdir(), 'chickpea-handoff-'));
-const source = readFileSync(new URL('./fixtures/coding-workers/private-responses.mjs', import.meta.url), 'utf8');
 const pi = fauxProvider({ models: [{ id: 'test-run' }], tokensPerSecond: 100_000 });
 const final = (text) => ({ type: 'message', role: 'assistant', phase: 'final_answer', id: 'msg_answer',
   content: [{ type: 'output_text', text }] });
-
-function codexHost(binaryMount, authorize, respond) {
-  let id;
-  let provider;
-  let fault;
-  let exited = false;
-  const name = 'chickpea-answers-' + randomUUID();
-  const requests = [];
-  return {
-    requests,
-    get exited() { return exited; },
-    async execute(turn) {
-      id = docker(...base, '--detach', '--network', 'none', '--workdir', '/workspace',
-        '-e', 'HOME=/tmp/home', '-e', 'CODEX_HOME=/tmp/home/.codex', '--mount', binaryMount,
-        sandboxImage, '-e', 'setTimeout(() => {}, 90000)');
-      assert.equal(docker('inspect', '-f', '{{.HostConfig.NetworkMode}}', id), 'none');
-      docker('exec', id, 'mkdir', '-p', '/tmp/home/.codex');
-      docker('exec', id, 'test', '!', '-w', '/workspace');
-      provider = spawn('docker', [...base, '--name', name, '-i', '--network', 'container:' + id,
-        sandboxImage, '--input-type=module', '-e', source]);
-      provider.stderr.pipe(process.stderr, { end: false });
-      const lines = createInterface({ input: provider.stdout });
-      const ready = Promise.withResolvers();
-      lines.once('close', () => ready.reject(new Error('Fixture provider closed.')));
-      turn.signal.addEventListener('abort', () => ready.reject(turn.signal.reason), { once: true });
-      lines.on('line', async (line) => {
-        if (line === 'ready') return ready.resolve();
-        try {
-          const body = JSON.parse(line);
-          requests.push(body);
-          assert.ok(await authorize(), 'model access revoked');
-          const item = await respond(body, requests.length);
-          if (item) provider.stdin.write(JSON.stringify(item) + '\n');
-        } catch (error) {
-          fault ??= error;
-          provider.stdin.write('deny\n');
-        }
-      });
-      await ready.promise;
-      const settings = [...fixtureSettings, 'sandbox_mode="read-only"',
-        'model_providers.fixture.stream_max_retries=0', 'model_providers.fixture.request_max_retries=0'];
-      const child = spawn('docker', ['exec', '-i', id, '/codex/codex', 'app-server', '--listen', 'stdio://',
-        ...settings.flatMap((setting) => ['-c', setting])]);
-      try {
-        return await executeCodexPracticeTurn(child, '/workspace', turn);
-      } finally {
-        if (fault) throw fault;
-      }
-    },
-    async endExecution() {
-      if (!id) return true;
-      try {
-        docker('kill', id);
-        exited = docker('inspect', '-f', '{{.State.Status}}', id) === 'exited';
-        return exited;
-      } finally {
-        docker('rm', '-f', '-v', ...(provider ? [name] : []), id);
-      }
-    },
-  };
-}
 
 function answer(body, n, followUp) {
   const { model, input, tools } = body;

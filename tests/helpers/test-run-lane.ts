@@ -50,10 +50,11 @@ export interface TestRunLane {
 const STORE_ENV = ['TAG_DB_PATH', 'SLACK_STATE_DB_PATH', 'CHICKPEA_AUTH_DB_PATH'] as const;
 const SCRUBBED_ENV = ['CHICKPEA_TENANCY', 'EXA_API_KEY', 'BROWSERBASE_API_KEY'] as const;
 
-export async function withTestRunLane<T>(scenario: (lane: TestRunLane) => Promise<T>): Promise<T> {
+export async function withTestRunLane<T>(scenario: (lane: TestRunLane) => Promise<T>, statePath = ':memory:'): Promise<T> {
   const saved = new Map([...STORE_ENV, ...SCRUBBED_ENV].map((key) => [key, process.env[key]]));
   for (const key of SCRUBBED_ENV) delete process.env[key];
   for (const key of STORE_ENV) process.env[key] = ':memory:';
+  process.env.SLACK_STATE_DB_PATH = statePath;
   closeNodeStateStores();
   try {
     const owner = await createSlackOwner(getIdentityStore(), { teamId: WORKSPACE, userId: SLACK_USER, suffix: 'test_run' });

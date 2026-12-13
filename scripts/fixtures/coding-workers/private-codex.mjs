@@ -1,0 +1,84 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+
+import { executeCodexPracticeTurn } from '../../../src/sandbox/native/codex.ts';
+import { base, docker, fixtureSettings, sandboxImage } from './offline-codex.mjs';
+
+const source = readFileSync(new URL('./private-responses.mjs', import.meta.url), 'utf8');
+const label = (job) => 'chickpea.private-turn=' + job;
+
+export function containers(job) {
+  return docker('ps', '-aq', '--no-trunc', '--filter', 'label=' + label(job)).split('\n').filter(Boolean);
+}
+
+export function stopContainers(job) {
+  for (const id of containers(job)) {
+    const state = () => docker('inspect', '-f', '{{.State.Status}}', id);
+    if (state() === 'running') docker('kill', id);
+    if (state() !== 'exited') return false;
+  }
+  return true;
+}
+
+export function eraseContainers(job) {
+  const ids = containers(job);
+  if (ids.length) docker('rm', '-v', ...ids);
+}
+
+export function codexHost(binaryMount, authorize, respond, job = randomUUID()) {
+  let id;
+  let provider;
+  let fault;
+  let exited = false;
+  const requests = [];
+  return {
+    requests,
+    get exited() { return exited; },
+    async execute(turn) {
+      id = docker(...base, '--label', label(job), '--detach', '--network', 'none', '--workdir', '/workspace',
+        '-e', 'HOME=/tmp/home', '-e', 'CODEX_HOME=/tmp/home/.codex', '--mount', binaryMount,
+        sandboxImage, '-e', 'setTimeout(() => {}, 90000)');
+      assert.equal(docker('inspect', '-f', '{{.HostConfig.NetworkMode}}', id), 'none');
+      docker('exec', id, 'mkdir', '-p', '/tmp/home/.codex');
+      docker('exec', id, 'test', '!', '-w', '/workspace');
+      provider = spawn('docker', [...base, '--label', label(job), '-i', '--network', 'container:' + id,
+        sandboxImage, '--input-type=module', '-e', source]);
+      provider.stderr.pipe(process.stderr, { end: false });
+      const lines = createInterface({ input: provider.stdout });
+      const ready = Promise.withResolvers();
+      lines.once('close', () => ready.reject(new Error('Fixture provider closed.')));
+      turn.signal.addEventListener('abort', () => ready.reject(turn.signal.reason), { once: true });
+      lines.on('line', async (line) => {
+        if (line === 'ready') return ready.resolve();
+        try {
+          const body = JSON.parse(line);
+          requests.push(body);
+          assert.ok(await authorize(), 'model access revoked');
+          const item = await respond(body, requests.length);
+          if (item) provider.stdin.write(JSON.stringify(item) + '\n');
+        } catch (error) {
+          fault ??= error;
+          provider.stdin.write('deny\n');
+        }
+      });
+      await ready.promise;
+      const settings = [...fixtureSettings, 'sandbox_mode="read-only"',
+        'model_providers.fixture.stream_max_retries=0', 'model_providers.fixture.request_max_retries=0'];
+      const child = spawn('docker', ['exec', '-i', id, '/codex/codex', 'app-server', '--listen', 'stdio://',
+        ...settings.flatMap((setting) => ['-c', setting])]);
+      try {
+        return await executeCodexPracticeTurn(child, '/workspace', turn);
+      } finally {
+        if (fault) throw fault;
+      }
+    },
+    async endExecution() {
+      exited = stopContainers(job);
+      if (exited) eraseContainers(job);
+      return exited;
+    },
+  };
+}
