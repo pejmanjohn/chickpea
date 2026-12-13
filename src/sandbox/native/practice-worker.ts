@@ -1,0 +1,146 @@
+import * as v from 'valibot';
+
+import type { PrivateTurn } from '../../agents/native-practice.ts';
+import { MODEL_EFFORTS } from '../../config/model-effort.ts';
+import type { PracticeJob, PracticeRoute } from '../../state/native-practice-port.ts';
+
+const positive = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
+const name = v.pipe(v.string(), v.nonEmpty());
+const identity = v.strictObject({
+  hostId: name, harness: name, model: name, fundingId: name, instanceId: name,
+  submissionId: v.pipe(v.string(), v.uuid()), generation: positive, expiresAt: positive,
+});
+const projection = v.strictObject({
+  instructions: v.string(), message: v.string(), effort: v.exactOptional(v.picklist(MODEL_EFFORTS)),
+  reads: v.array(v.strictObject({ name, description: v.string(), inputSchema: v.record(v.string(), v.unknown()) })),
+});
+const command = v.variant('kind', [
+  v.strictObject({ kind: v.literal('start'), turn: projection }),
+  v.strictObject({ kind: v.literal('poll') }),
+  v.strictObject({ kind: v.literal('permit'), seq: positive }),
+  v.strictObject({ kind: v.literal('result'), seq: positive, output: v.pipe(name, v.maxLength(32_000)) }),
+  v.strictObject({ kind: v.literal('stop') }),
+  v.strictObject({ kind: v.literal('erase') }),
+]);
+const request = v.strictObject({ job: identity, command });
+const progress = v.variant('kind', [
+  v.strictObject({ kind: v.literal('running') }),
+  v.strictObject({ kind: v.literal('model'), seq: positive }),
+  v.strictObject({ kind: v.literal('read'), seq: positive, name, args: v.record(v.string(), v.unknown()) }),
+  v.strictObject({ kind: v.literal('answer'), text: name }),
+  v.strictObject({ kind: v.literal('stopping') }),
+  v.strictObject({ kind: v.literal('stopped') }),
+  v.strictObject({ kind: v.literal('erased') }),
+]);
+const response = v.strictObject({ job: identity, progress });
+
+export type LinkRequest = v.InferOutput<typeof request>;
+export type LinkProgress = v.InferOutput<typeof progress>;
+
+function sameJob(a: PracticeJob, b: PracticeJob) {
+  return a.hostId === b.hostId && a.harness === b.harness && a.model === b.model && a.fundingId === b.fundingId &&
+    a.instanceId === b.instanceId && a.submissionId === b.submissionId && a.expiresAt === b.expiresAt;
+}
+
+export function readProgress(job: PracticeJob, raw: unknown): LinkProgress {
+  const reply = v.parse(response, raw);
+  if (!sameJob(job, reply.job) || job.generation !== reply.job.generation) throw new Error('Foreign practice reply.');
+  return reply.progress;
+}
+
+export interface WorkerExecution {
+  execute(turn: PrivateTurn, mayRequest: () => Promise<boolean>): Promise<string>;
+  stop(): Promise<boolean>;
+  erase(): Promise<void>;
+}
+
+type Pending = {
+  event: Extract<LinkProgress, { kind: 'model' | 'read' }>;
+  result: PromiseWithResolvers<string>;
+};
+
+/** One worker per host session. Replacing this process requires a new hostId. */
+export class PracticeWorker {
+  private owner?: PracticeJob;
+  private readonly lifetime = new AbortController();
+  private readonly pending: Pending[] = [];
+  private sequence = 0;
+  private state: LinkProgress = { kind: 'running' };
+  private timer?: ReturnType<typeof setTimeout>;
+  private stopping: Promise<void> | undefined;
+
+  constructor(private readonly route: PracticeRoute, private readonly execution: WorkerExecution) {}
+
+  async receive(raw: unknown) {
+    const { job, command } = v.parse(request, raw);
+    const { hostId, model, harness, fundingId } = this.route;
+    if (job.hostId !== hostId || job.model !== model || job.harness !== harness || job.fundingId !== fundingId ||
+        (this.owner && (!sameJob(job, this.owner) || job.generation < this.owner.generation))) {
+      throw new Error('Foreign practice command.');
+    }
+    const first = !this.owner;
+    this.owner = job;
+    if (first) {
+      if (command.kind === 'start' && job.generation === 1 && Date.now() < job.expiresAt) {
+        this.timer = setTimeout(() => void this.finish(), Math.min(90_000, job.expiresAt - Date.now()));
+        void this.run(command.turn, job.model);
+      } else {
+        // A poll or cancellation can overtake a delayed launch. Keep the slot closed.
+        this.state = { kind: 'stopped' };
+      }
+    }
+    if (this.state.kind === 'running' && Date.now() >= job.expiresAt) void this.finish();
+    if (command.kind === 'stop' || this.state.kind === 'stopping') await this.finish();
+    if (command.kind === 'erase' && (this.state.kind === 'stopped' || this.state.kind === 'answer')) {
+      await this.execution.erase();
+      this.state = { kind: 'erased' };
+    }
+    if (command.kind === 'permit' || command.kind === 'result') {
+      const head = this.pending[0];
+      if (head && head.event.seq === command.seq) {
+        if ((head.event.kind === 'model') !== (command.kind === 'permit')) throw new Error('Wrong practice response.');
+        this.pending.shift();
+        head.result.resolve(command.kind === 'result' ? command.output : '');
+      }
+    }
+    return { job, progress: this.pending[0]?.event ?? this.state };
+  }
+
+  private ask(event: Pending['event']) {
+    this.lifetime.signal.throwIfAborted();
+    const result = Promise.withResolvers<string>();
+    this.pending.push({ event, result });
+    return result.promise;
+  }
+
+  private async run(turn: v.InferOutput<typeof projection>, model: string) {
+    let answer: string | undefined;
+    try {
+      answer = await this.execution.execute({
+        model, effort: turn.effort, instructions: turn.instructions, message: turn.message, signal: this.lifetime.signal,
+        reads: turn.reads.map((tool) => ({
+          ...tool, call: (args) => this.ask({ kind: 'read', seq: ++this.sequence, name: tool.name, args }),
+        })),
+      }, async () => {
+        await this.ask({ kind: 'model', seq: ++this.sequence });
+        return !this.lifetime.signal.aborted;
+      });
+    } catch {
+      answer = undefined;
+    }
+    await this.finish(answer);
+  }
+
+  private async finish(answer?: string) {
+    if (this.stopping) return this.stopping;
+    if (this.state.kind !== 'running' && this.state.kind !== 'stopping') return;
+    clearTimeout(this.timer);
+    this.state = { kind: 'stopping' };
+    this.lifetime.abort();
+    for (const { result } of this.pending.splice(0)) result.reject(this.lifetime.signal.reason);
+    this.stopping = this.execution.stop().then((exited) => {
+      if (exited) this.state = answer?.trim() ? { kind: 'answer', text: answer } : { kind: 'stopped' };
+    }).catch(() => {}).finally(() => { this.stopping = undefined; });
+    return this.stopping;
+  }
+}

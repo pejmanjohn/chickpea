@@ -19,6 +19,8 @@ export interface PracticeRoute {
 export interface PracticeJob extends PracticeRoute {
   readonly instanceId: string;
   readonly submissionId: string;
+  readonly generation: number;
+  readonly expiresAt: number;
 }
 
 export interface PracticeDriver {
@@ -34,6 +36,7 @@ export interface PracticeDriver {
 }
 
 const StoredJob = v.object({
+  generation: v.number(), expiresAt: v.number(),
   instanceId: v.string(), submissionId: v.pipe(v.string(), v.uuid()), runId: v.string(),
   hostId: v.string(), harness: v.string(), model: v.string(), fundingId: v.string(),
   digest: v.string(), state: v.picklist(['reserved', 'running', 'stopping', 'stopped', 'ready']),
@@ -66,6 +69,7 @@ export class NativePracticePort implements TestRunInstancePort {
     db.exec(`CREATE TABLE IF NOT EXISTS native_practice_jobs (
       instanceId TEXT PRIMARY KEY, submissionId TEXT UNIQUE NOT NULL, runId TEXT UNIQUE NOT NULL,
       hostId TEXT NOT NULL, harness TEXT NOT NULL, model TEXT NOT NULL, fundingId TEXT NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 1, expiresAt INTEGER NOT NULL,
       digest TEXT NOT NULL, state TEXT NOT NULL, abortReason TEXT,
       credited INTEGER NOT NULL DEFAULT 0, answer TEXT,
       CHECK ((state = 'ready') = (answer IS NOT NULL))
@@ -104,9 +108,9 @@ export class NativePracticePort implements TestRunInstancePort {
       if (run.submissionId !== null) throw new Error('Practice submission already bound.');
       const submissionId = randomUUID();
       this.db.run(`INSERT INTO native_practice_jobs
-        (instanceId, submissionId, runId, hostId, harness, model, fundingId, digest, state)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'reserved')`,
-      instanceId, submissionId, runId, hostId, harness, model, fundingId, digest);
+        (instanceId, submissionId, runId, hostId, harness, model, fundingId, digest, state, expiresAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?)`,
+      instanceId, submissionId, runId, hostId, harness, model, fundingId, digest, Date.now() + 90_000);
       this.runs.recordSubmission(runId, submissionId);
       const job = this.job(instanceId);
       if (!job || this.runs.get(runId)?.submissionId !== submissionId) throw new Error('Practice reservation failed.');
