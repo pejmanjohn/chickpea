@@ -12,8 +12,10 @@ import { MCP_TOOLS, MCP_URL, withTestRunLane } from './helpers/test-run-lane.ts'
 
 const route = { hostId: 'desktop-a', harness: 'codex', model: 'openai/gpt-5.4', fundingId: 'fixture' };
 
-async function fixture(run: (context: Awaited<ReturnType<typeof setup>>) => Promise<void>) {
-  const mcp = installStubMcpServer(MCP_URL, Object.values(MCP_TOOLS));
+async function fixture(run: (context: Awaited<ReturnType<typeof setup>>) => Promise<void>, output = 'stub answer') {
+  const mcp = installStubMcpServer(MCP_URL, Object.values(MCP_TOOLS), {
+    inputSchema: { type: 'object', properties: {} }, answer: () => output,
+  });
   try {
     await withTestRunLane(async (lane) => run(await setup(lane)));
     assert.deepEqual(mcp.calls, [MCP_TOOLS.read]);
@@ -141,3 +143,19 @@ test('offline cancellation withholds the reply and holds cleanup until the worke
     assert.equal(row().result?.reply, undefined);
     assert.deepEqual(events, ['launch', 'first', 'exit', 'erase']);
   }));
+
+test('an empty MCP result ends the private turn without a second model request', () =>
+  fixture(async ({ open, deliver, row, request, events }) => {
+    const messages: string[] = [];
+    const { lifecycle, tasks } = open(async (message) => {
+      messages.push(message.command.kind);
+      return deliver(message);
+    });
+    await lifecycle.start(request);
+    await Promise.all(tasks);
+    assert.equal((await lifecycle.pass()).erased, 1);
+    assert.equal(row().failure, 'failed');
+    assert.equal(row().result?.reply, undefined);
+    assert.ok(!messages.includes('result'));
+    assert.deepEqual(events, ['launch', 'first', 'exit', 'refund-' + row().submissionId, 'erase']);
+  }, ''));
