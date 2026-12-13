@@ -11,30 +11,36 @@ import { DatabaseSync } from 'node:sqlite';
 import { json } from 'node:stream/consumers';
 import { fileURLToPath } from 'node:url';
 
-import { getConfigStore } from '../src/config/state-backend.ts';
+import { connectionAccountSecretEnvVar } from '../src/config/connector-secrets.ts';
 import { PracticeWorker } from '../src/sandbox/native/practice-worker.ts';
 import { linkedPracticeDriver } from '../src/state/linked-practice-driver.ts';
 import { NativePracticePort } from '../src/state/native-practice-port.ts';
 import { TestRunLifecycle } from '../src/state/test-run-lifecycle.ts';
 import { FakeObjectStorage, hostedInstallation } from '../tests/helpers/installation-objects.ts';
 import { NATIVE_READ, practiceAuthorized, privateQuestion } from '../tests/helpers/private-practice.ts';
-import { installStubMcpServer } from '../tests/helpers/stub-mcp-server.ts';
-import { MCP_ACCOUNT, MCP_TOOLS, MCP_URL, WORKSPACE, withTestRunLane } from '../tests/helpers/test-run-lane.ts';
+import { assertNoPracticeKey } from '../tests/helpers/practice-account.ts';
+import { MCP_SECRET_REF, MCP_TOOLS, MCP_URL, withTestRunLane } from '../tests/helpers/test-run-lane.ts';
 import { docker, prepareCodex } from './fixtures/coding-workers/offline-codex.mjs';
 import { codexHost, containers, eraseContainers, stopContainers } from './fixtures/coding-workers/private-codex.mjs';
+import { cases, orders, raw, revokeRead } from './fixtures/coding-workers/private-orders.mjs';
 
 const reply = 'Order 42 ships on Tuesday.';
-const raw = 'internal-order-field-91883';
-const cases = ['receipts', 'parked-read', 'lost-read', 'delivered-read', 'displaced', 'offline-answer', 'revoked', 'cancel'];
 const route = (hostId) => ({ hostId, harness: 'codex', model: 'openai/gpt-5.4', fundingId: 'fixture-owner' });
 const socketPath = (dir) => join(dir, 'worker.sock');
+
+function checkWorkerData(value) {
+  assertNoPracticeKey(value);
+  for (const field of [MCP_URL, MCP_SECRET_REF, 'runtimePlan', 'actorMembershipId']) {
+    assert.ok(!JSON.stringify(value).includes(field), 'Unexpected connection or account data');
+  }
+}
 
 function observer(dir) {
   const db = new DatabaseSync(join(dir, 'observer.db'), { timeout: 5000 });
   db.exec('CREATE TABLE IF NOT EXISTS events (event TEXT, job TEXT)');
   return {
     add: (event, id) => db.prepare('INSERT INTO events VALUES (?, ?)').run(event, id),
-    seen: (event) => db.prepare('SELECT job FROM events WHERE event = ?').all(event).map(({ job }) => job),
+    seen: (event) => db.prepare('SELECT job FROM events WHERE event = ? ORDER BY rowid').all(event).map(({ job }) => job),
     close: () => db.close(),
   };
 }
@@ -55,6 +61,8 @@ async function coordinator(dir, hostId, point, phase, cleanup) {
   const evidence = observer(dir);
   const file = join(dir, 'authority.db');
   process.env.SLACK_STATE_DB_PATH = file;
+  process.env.CHICKPEA_CREDENTIAL_KEYRING_PATH = join(dir, 'keyring.json');
+  delete process.env[connectionAccountSecretEnvVar(MCP_SECRET_REF)];
   process.env.TAG_DB_PATH = ':memory:';
   process.env.CHICKPEA_AUTH_DB_PATH = ':memory:';
   delete process.env.CHICKPEA_TENANCY;
@@ -69,14 +77,13 @@ async function coordinator(dir, hostId, point, phase, cleanup) {
     process.kill(process.pid, 'SIGKILL');
   };
   let offline = false;
-  const mcp = installStubMcpServer(MCP_URL, Object.values(MCP_TOOLS), {
-    inputSchema: { type: 'object', properties: { order: { type: 'string' } }, required: ['order'] },
-    answer(args) {
-      assert.equal(args.order, '42');
-      evidence.add('read', current().submissionId);
-      return raw;
-    },
-  });
+  const mcp = orders(point, phase, evidence, current);
+  const tables = ['native_practice_jobs', 'native_practice_reads', 'native_practice_links'];
+  function checkJournal() {
+    const snapshot = [current(), ...tables.map((table) => db.all('SELECT * FROM ' + table))];
+    assertNoPracticeKey(snapshot);
+    assert.ok(!JSON.stringify(snapshot).includes(raw));
+  }
   const driver = linkedPracticeDriver(db, {
     route: route(hostId), authorize: practiceAuthorized,
     removed: async (job) => cleanup?.confirmed(job) ?? false,
@@ -89,6 +96,11 @@ async function coordinator(dir, hostId, point, phase, cleanup) {
       const { job, command } = message;
       if (offline) return undefined;
       if (phase === 'start' && command.kind === 'result') {
+        if (point === 'revoked-after') {
+          await revokeRead();
+          evidence.add('withdrew', job.submissionId);
+          return undefined;
+        }
         if (point === 'lost-read') crash(job);
         if (point === 'cancel') {
           offline = true;
@@ -98,7 +110,10 @@ async function coordinator(dir, hostId, point, phase, cleanup) {
         }
       }
       const response = await exchange(dir, message);
-      if (phase === 'start' && point === 'parked-read' && response?.progress.kind === 'read') crash(job);
+      if (phase === 'start' && response?.progress.kind === 'read') {
+        if (point === 'parked-read') crash(job);
+        await mcp.pending();
+      }
       if (phase === 'start' && ['delivered-read', 'worker-loss'].includes(point) &&
           command.kind === 'result' && response) crash(job);
       if (phase === 'start' && ['offline-answer', 'revoked'].includes(point) &&
@@ -113,30 +128,36 @@ async function coordinator(dir, hostId, point, phase, cleanup) {
   async function settle() {
     const { testRunId, submissionId } = current();
     await Promise.all(tasks);
+    checkJournal();
     assert.equal((await lifecycle.pass()).unerased, point === 'receipts' ? 1 : 0);
     if (point === 'receipts') assert.equal((await lifecycle.pass()).erased, 1);
     const final = testRuns.get(testRunId);
-    const failed = ['lost-read', 'revoked', 'cancel', 'worker-loss'].includes(point);
+    const failed = cases[point].withheld;
     assert.equal(final.failure, failed ? point === 'cancel' ? 'cancelled' : 'failed' : null);
     assert.equal(final.result?.reply, failed ? undefined : reply);
     if (!failed) assert.deepEqual(final.result.steps, [
       { kind: 'tool', service: 'Orders MCP', tool: MCP_TOOLS.read, outcome: 'ok' },
     ]);
-    assert.equal((await lifecycle.replay({ ...final, practiceId: null })).status, final.status);
+    const replay = await lifecycle.replay({ ...final, practiceId: null });
+    assert.equal(replay.status, final.status);
     assert.equal(await lifecycle.replay({ ...final, practiceId: null, actorMembershipId: 'other' }), undefined);
     const usage = stores.usage.getOperation(final.usageOperationId);
     assert.deepEqual(usage.measurements.map((item) => item.billingRunId), [submissionId]);
     assert.equal(usage.operation.status, failed ? point === 'cancel' ? 'interrupted' : 'failed' : 'completed');
-    for (const table of ['native_practice_jobs', 'native_practice_reads', 'native_practice_links']) {
+    for (const table of tables) {
       assert.equal(db.get('SELECT 1 FROM ' + table), undefined);
     }
-    assert.ok(!JSON.stringify(final).includes(raw));
+    assertNoPracticeKey([final, replay, usage]);
+    assert.ok(!JSON.stringify([final, replay]).includes(raw));
     evidence.add(failed ? 'withheld' : 'released', submissionId);
   }
 
   if (phase === 'start') {
     await withTestRunLane(async (lane) => {
+      await mcp.open();
       const question = await privateQuestion(installation, lane, driver.route.model, 'Order 42?');
+      assert.equal(question.initialData.runtimePlan.mcpConnections[0].authMode, 'bearer');
+      assertNoPracticeKey(question);
       assert.equal((await lifecycle.start(question)).kind, 'admitted');
       assert.equal((await lifecycle.start(question)).kind, 'replayed');
       if (point === 'displaced') {
@@ -151,16 +172,10 @@ async function coordinator(dir, hostId, point, phase, cleanup) {
     assert.equal(journal.submissionId, submissionId);
     assert.equal(journal.generation, 1);
     assert.equal(journal.state, point === 'cancel' ? 'stopping' : 'running');
-    assert.ok(!JSON.stringify([journal, db.all('SELECT * FROM native_practice_reads')]).includes(raw));
+    checkJournal();
     const foreign = new NativePracticePort(db, testRuns, { ...driver, route: route('other-host') });
     await assert.rejects(foreign.reattach(instanceId, submissionId, 1), /route changed/);
-    if (point === 'revoked') {
-      const config = getConfigStore();
-      const account = (await config.listConnectionAccounts(WORKSPACE)).find(({ id }) => id === MCP_ACCOUNT);
-      await config.putConnectionAccount({
-        ...account, policy: { ...account.policy, toolPolicies: { lookup_order: { effect: 'write' } } },
-      }, account.revision);
-    }
+    await mcp.open();
     if (cleanup) {
       await port.recover(instanceId, submissionId);
       assert.equal((await lifecycle.pass()).unerased, 1);
@@ -183,6 +198,7 @@ async function exercise(root, binaryMount, point, hostId = randomUUID()) {
   mkdirSync(dir);
   const evidence = observer(dir);
   const { add, seen } = evidence;
+  const scenario = cases[point];
   const offlineAnswer = ['offline-answer', 'revoked'].includes(point);
   const release = Promise.withResolvers();
   const exited = Promise.withResolvers();
@@ -192,15 +208,20 @@ async function exercise(root, binaryMount, point, hostId = randomUUID()) {
   const dropped = new Set(point === 'receipts' ? ['start', 'permit', 'result', 'answer', 'erase'] :
     point === 'displaced' ? ['attach'] : []);
   let job;
+  let host;
   let fault;
   let original;
   const worker = new PracticeWorker(route(hostId), {
     execute(turn, permit) {
       const { submissionId } = job;
-      const host = codexHost(binaryMount, permit, async (body, n) => {
+      host = codexHost(binaryMount, permit, async (body, n) => {
         add('request', submissionId);
         assert.equal(body.model, 'gpt-5.4');
         if (n === 1) {
+          const ids = containers(submissionId);
+          assert.equal(ids.length, 2);
+          for (const id of ids) checkWorkerData(docker('inspect', '-f', '{{json .Config.Env}}', id));
+          checkWorkerData(body);
           add('debit', submissionId);
           return { type: 'function_call', name: NATIVE_READ, id: 'fc_read', call_id: 'call_read',
             arguments: JSON.stringify({ order: '42' }) };
@@ -233,7 +254,7 @@ async function exercise(root, binaryMount, point, hostId = randomUUID()) {
       job ??= message.job;
       assert.equal(message.job.submissionId, job.submissionId);
       assert.equal(message.job.hostId, hostId);
-      assert.ok(!JSON.stringify(message).includes(MCP_URL));
+      checkWorkerData(message);
       if (command.kind === 'start') add('start', job.submissionId);
       if (['result', 'attach'].includes(command.kind) && dropped.delete(command.kind)) return response.destroy();
       if (point === 'displaced' && message.job.generation === 1 && command.kind === 'permit' && command.seq === 3) {
@@ -247,6 +268,8 @@ async function exercise(root, binaryMount, point, hostId = randomUUID()) {
         return response.writeHead(409).end();
       }
       const result = await worker.receive(message);
+      checkWorkerData(result);
+      if (command.kind === 'result') add('delivery', job.submissionId);
       if (point === 'displaced' && message.job.generation === 2 && command.kind === 'attach') {
         attached.resolve();
         await rejected.promise;
@@ -270,7 +293,7 @@ async function exercise(root, binaryMount, point, hostId = randomUUID()) {
   try {
     server.listen(socketPath(dir));
     await once(server, 'listening');
-    const start = invoke('start', !['receipts', 'displaced'].includes(point));
+    const start = invoke('start', !!scenario.crash);
     if (point === 'displaced') {
       await Promise.race([displaced.promise, start.then(() => assert.fail('Coordinator was never displaced.'))]);
       await Promise.all([start, invoke('replace', false)]);
@@ -279,7 +302,7 @@ async function exercise(root, binaryMount, point, hostId = randomUUID()) {
       await start;
     }
     const id = job.submissionId;
-    if (!['receipts', 'displaced'].includes(point)) {
+    if (scenario.crash) {
       assert.deepEqual(seen('crash'), [id]);
       assert.ok(containers(id).some((container) => docker('inspect', '-f', '{{.State.Running}}', container) === 'true'));
       if (point === 'worker-loss') {
@@ -295,12 +318,19 @@ async function exercise(root, binaryMount, point, hostId = randomUUID()) {
       await invoke('replace', false);
     }
     assert.deepEqual([...dropped], []);
-    for (const event of ['start', 'launch', 'debit', 'read', 'exit']) assert.deepEqual(seen(event), [id], event);
-    const requests = ['lost-read', 'cancel'].includes(point) ? 1 : 2;
+    for (const event of ['start', 'launch', 'debit', 'exit']) assert.deepEqual(seen(event), [id], event);
+    assert.deepEqual(seen('rpc'), scenario.rpc);
+    const requests = scenario.withheld && point !== 'revoked' ? 1 : 2;
+    checkWorkerData(host.requests);
+    assert.equal(host.requests.length, requests);
+    assert.deepEqual(seen('delivery'), requests === 2 ? [id] : []);
+    assert.deepEqual(seen('withdrew'), point === 'revoked-after' ? [id] : []);
+    assert.deepEqual(seen('read'), ['revoked-before', 'rejected', 'redirected', 'disconnected'].includes(point) ? [] : [id]);
     assert.deepEqual(seen('request'), Array(requests).fill(id));
-    assert.deepEqual(seen('credit'), ['lost-read', 'revoked'].includes(point) ? [id] : []);
+    assert.deepEqual(seen('credit'), scenario.withheld && point !== 'cancel' ? [id] : []);
+    assert.deepEqual(seen(scenario.withheld ? 'withheld' : 'released'), [id]);
     assert.deepEqual(containers(id), []);
-    console.log('PASS', point, seen('released').length ? 'released' : 'withheld',
+    console.log('PASS', point, seen('released').length ? 'released' : 'withheld', seen('rpc').join(' '),
       { launches: seen('launch').length, requests, reads: seen('read').length, debits: seen('debit').length,
         credits: seen('credit').length });
   } finally {
@@ -341,6 +371,7 @@ async function loseWorker(root, mount) {
     for (const event of ['launch', 'request', 'read', 'debit', 'credit', 'withheld']) {
       assert.deepEqual(seen(event), [id], event);
     }
+    assert.deepEqual(seen('rpc'), cases['worker-loss'].rpc);
     console.log('PASS worker-loss withheld after supervisor cleanup', { launches: 1, requests: 1, reads: 1, debits: 1, credits: 1 });
   } finally {
     if (id && stopContainers(id)) eraseContainers(id);
@@ -356,7 +387,7 @@ if (process.argv[2] === '--worker-loss') {
   const root = mkdtempSync(join(tmpdir(), 'cp-link-'));
   try {
     const mount = prepareCodex(root, process.argv[2]);
-    for (const point of cases) await exercise(root, mount, point);
+    for (const point of Object.keys(cases)) if (point !== 'worker-loss') await exercise(root, mount, point);
     await loseWorker(root, mount);
   } finally {
     rmSync(root, { recursive: true, force: true });
