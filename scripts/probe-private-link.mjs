@@ -25,7 +25,7 @@ import { codexHost, containers, eraseContainers, stopContainers } from './fixtur
 
 const reply = 'Order 42 ships on Tuesday.';
 const raw = 'internal-order-field-91883';
-const cases = ['receipts', 'parked-read', 'lost-read', 'delivered-read', 'offline-answer', 'revoked', 'cancel'];
+const cases = ['receipts', 'parked-read', 'lost-read', 'delivered-read', 'displaced', 'offline-answer', 'revoked', 'cancel'];
 const route = (hostId) => ({ hostId, harness: 'codex', model: 'openai/gpt-5.4', fundingId: 'fixture-owner' });
 const socketPath = (dir) => join(dir, 'worker.sock');
 
@@ -137,6 +137,10 @@ async function coordinator(dir, hostId, point, phase) {
       const question = await privateQuestion(installation, lane, driver.route.model, 'Order 42?');
       assert.equal((await lifecycle.start(question)).kind, 'admitted');
       assert.equal((await lifecycle.start(question)).kind, 'replayed');
+      if (point === 'displaced') {
+        await Promise.all(tasks);
+        return;
+      }
       await settle();
     }, file);
   } else {
@@ -173,9 +177,13 @@ async function exercise(root, binaryMount, point) {
   const offlineAnswer = ['offline-answer', 'revoked'].includes(point);
   const release = Promise.withResolvers();
   const exited = Promise.withResolvers();
+  const displaced = Promise.withResolvers();
+  const attached = Promise.withResolvers();
+  const rejected = Promise.withResolvers();
   const dropped = new Set(point === 'receipts' ? ['start', 'permit', 'result', 'answer', 'erase'] : []);
   let job;
   let fault;
+  let original;
   const worker = new PracticeWorker(route(hostId), {
     execute(turn, permit) {
       const { submissionId } = job;
@@ -215,7 +223,21 @@ async function exercise(root, binaryMount, point) {
       assert.ok(!JSON.stringify(message).includes(MCP_URL));
       if (command.kind === 'start') add('start', job.submissionId);
       if (command.kind === 'result' && dropped.delete('result')) return response.destroy();
+      if (point === 'displaced' && message.job.generation === 1 && command.kind === 'permit' && command.seq === 3) {
+        original.kill('SIGSTOP');
+        displaced.resolve();
+        await attached.promise;
+        original.kill('SIGCONT');
+        await assert.rejects(worker.receive(message), /Foreign practice command/);
+        add('rejected', job.submissionId);
+        rejected.resolve();
+        return response.writeHead(409).end();
+      }
       const result = await worker.receive(message);
+      if (point === 'displaced' && message.job.generation === 2 && command.kind === 'poll') {
+        attached.resolve();
+        await rejected.promise;
+      }
       const kind = result.progress.kind === 'answer' ? 'answer' : command.kind;
       if (dropped.delete(kind)) return response.destroy();
       response.end(JSON.stringify(result));
@@ -227,6 +249,7 @@ async function exercise(root, binaryMount, point) {
   async function invoke(phase, expectedCrash) {
     const proc = spawn(process.execPath, ['--import', 'tsx', fileURLToPath(import.meta.url),
       '--coordinator', dir, hostId, point, phase], { stdio: 'inherit', timeout: 60_000, killSignal: 'SIGKILL' });
+    if (phase === 'start') original = proc;
     const [code, signal] = await once(proc, 'exit');
     if (fault) throw fault;
     assert.deepEqual([code, signal], expectedCrash ? [null, 'SIGKILL'] : [0, null]);
@@ -234,9 +257,16 @@ async function exercise(root, binaryMount, point) {
   try {
     server.listen(socketPath(dir));
     await once(server, 'listening');
-    await invoke('start', point !== 'receipts');
+    const start = invoke('start', !['receipts', 'displaced'].includes(point));
+    if (point === 'displaced') {
+      await Promise.race([displaced.promise, start.then(() => assert.fail('Coordinator was never displaced.'))]);
+      await Promise.all([start, invoke('replace', false)]);
+      assert.deepEqual(seen('rejected'), [job.submissionId]);
+    } else {
+      await start;
+    }
     const id = job.submissionId;
-    if (point !== 'receipts') {
+    if (!['receipts', 'displaced'].includes(point)) {
       assert.deepEqual(seen('crash'), [id]);
       assert.ok(containers(id).some((container) => docker('inspect', '-f', '{{.State.Running}}', container) === 'true'));
       if (offlineAnswer) {
@@ -256,6 +286,8 @@ async function exercise(root, binaryMount, point) {
       { launches: seen('launch').length, requests, reads: seen('read').length, debits: seen('debit').length,
         credits: seen('credit').length });
   } finally {
+    attached.resolve();
+    rejected.resolve();
     server.close();
     release.resolve();
     for (const id of seen('launch')) if (stopContainers(id)) eraseContainers(id);
