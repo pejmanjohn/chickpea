@@ -16,6 +16,7 @@ const projection = v.strictObject({
 });
 const command = v.variant('kind', [
   v.strictObject({ kind: v.literal('start'), turn: projection }),
+  v.strictObject({ kind: v.literal('attach') }),
   v.strictObject({ kind: v.literal('poll') }),
   v.strictObject({ kind: v.literal('permit'), seq: positive }),
   v.strictObject({ kind: v.literal('result'), seq: positive, output: v.pipe(name, v.maxLength(32_000)) }),
@@ -24,6 +25,7 @@ const command = v.variant('kind', [
 ]);
 const request = v.strictObject({ job: identity, command });
 const progress = v.variant('kind', [
+  v.strictObject({ kind: v.literal('attached') }),
   v.strictObject({ kind: v.literal('running') }),
   v.strictObject({ kind: v.literal('model'), seq: positive }),
   v.strictObject({ kind: v.literal('read'), seq: positive, name, args: v.record(v.string(), v.unknown()) }),
@@ -58,6 +60,8 @@ type Pending = {
   event: Extract<LinkProgress, { kind: 'model' | 'read' }>;
   result: PromiseWithResolvers<string>;
 };
+type Outcome = Extract<LinkProgress, { kind: 'answer' | 'stopped' }>;
+type WorkerState = { kind: 'running' } | { kind: 'stopping'; outcome: Outcome } | Outcome | { kind: 'erased' };
 
 /** One worker per host session. Replacing this process requires a new hostId. */
 export class PracticeWorker {
@@ -65,7 +69,7 @@ export class PracticeWorker {
   private readonly lifetime = new AbortController();
   private readonly pending: Pending[] = [];
   private sequence = 0;
-  private state: LinkProgress = { kind: 'running' };
+  private state: WorkerState = { kind: 'stopped' };
   private timer?: ReturnType<typeof setTimeout>;
   private stopping: Promise<void> | undefined;
 
@@ -80,15 +84,12 @@ export class PracticeWorker {
     }
     const first = !this.owner;
     this.owner = job;
-    if (first) {
-      if (command.kind === 'start' && job.generation === 1 && Date.now() < job.expiresAt) {
-        this.timer = setTimeout(() => void this.finish(), Math.min(90_000, job.expiresAt - Date.now()));
-        void this.run(command.turn, job.model);
-      } else {
-        // A poll or cancellation can overtake a delayed launch. Keep the slot closed.
-        this.state = { kind: 'stopped' };
-      }
+    if (first && command.kind === 'start' && job.generation === 1 && Date.now() < job.expiresAt) {
+      this.state = { kind: 'running' };
+      this.timer = setTimeout(() => void this.finish(), Math.min(90_000, job.expiresAt - Date.now()));
+      void this.run(command.turn, job.model);
     }
+    if (command.kind === 'attach') return { job, progress: { kind: 'attached' } };
     if (this.state.kind === 'running' && Date.now() >= job.expiresAt) void this.finish();
     if (command.kind === 'stop' || this.state.kind === 'stopping') await this.finish();
     if (command.kind === 'erase' && (this.state.kind === 'stopped' || this.state.kind === 'answer')) {
@@ -103,10 +104,13 @@ export class PracticeWorker {
         head.result.resolve(command.kind === 'result' ? command.output : '');
       }
     }
+    if (this.owner.generation !== job.generation) throw new Error('Displaced practice coordinator.');
+    if (this.state.kind === 'stopping') return { job, progress: { kind: 'stopping' } };
+    if (command.kind === 'stop' && this.state.kind === 'answer') return { job, progress: { kind: 'stopped' } };
     return { job, progress: this.pending[0]?.event ?? this.state };
   }
 
-  private ask(event: Pending['event']) {
+  private async ask(event: Pending['event']) {
     this.lifetime.signal.throwIfAborted();
     const result = Promise.withResolvers<string>();
     this.pending.push({ event, result });
@@ -135,12 +139,19 @@ export class PracticeWorker {
     if (this.stopping) return this.stopping;
     if (this.state.kind !== 'running' && this.state.kind !== 'stopping') return;
     clearTimeout(this.timer);
-    this.state = { kind: 'stopping' };
-    this.lifetime.abort();
-    for (const { result } of this.pending.splice(0)) result.reject(this.lifetime.signal.reason);
-    this.stopping = this.execution.stop().then((exited) => {
-      if (exited) this.state = answer?.trim() ? { kind: 'answer', text: answer } : { kind: 'stopped' };
-    }).catch(() => {}).finally(() => { this.stopping = undefined; });
+    if (this.state.kind === 'running') {
+      const outcome: Outcome = answer?.trim() && !this.pending.length && this.owner && Date.now() < this.owner.expiresAt
+        ? { kind: 'answer', text: answer } : { kind: 'stopped' };
+      this.state = { kind: 'stopping', outcome };
+      this.lifetime.abort();
+      for (const { result } of this.pending.splice(0)) result.reject(this.lifetime.signal.reason);
+    }
+    const { outcome } = this.state;
+    this.stopping = this.execution.stop().catch(() => false).then((exited) => {
+      if (exited) this.state = outcome;
+      else this.timer = setTimeout(() => void this.finish(), 1000);
+      this.stopping = undefined;
+    });
     return this.stopping;
   }
 }

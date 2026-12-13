@@ -68,6 +68,7 @@ test('lost launch, permit, read and erase receipts converge without duplicate ef
   fixture(async ({ open, deliver, row, request, events, db }) => {
     const lost = new Set(['start', 'permit', 'result', 'erase']);
     const { lifecycle, tasks } = open(async (message) => {
+      if (message.command.kind === 'stop') return undefined;
       if (message.command.kind === 'result' && lost.delete('result')) return undefined;
       const response = await deliver(message);
       return lost.delete(message.command.kind) ? undefined : response;

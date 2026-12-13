@@ -91,3 +91,40 @@ test('an offline worker expires without a second permit and waits for confirmed 
   assert.equal((await send(poll)).kind, 'stopped');
   assert.equal(requests, 0);
 });
+
+test('an answer survives an unconfirmed stop without accepting a late answer after cancellation', async () => {
+  for (const cancelled of [false, true]) {
+    const text = Promise.withResolvers<string>();
+    const stopped = Promise.withResolvers<void>();
+    let attempts = 0;
+    const { send } = setup(() => text.promise, async () => {
+      if (++attempts === 1) {
+        stopped.resolve();
+        return false;
+      }
+      return true;
+    });
+    await send(start);
+    if (cancelled) await send({ kind: 'stop' });
+    text.resolve('Tuesday');
+    await stopped.promise;
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(await send(poll), cancelled ? { kind: 'stopped' } : { kind: 'answer', text: 'Tuesday' });
+    assert.equal(attempts, 2);
+  }
+});
+
+test('an expired worker retries shutdown even if no coordinator reconnects', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let attempts = 0;
+  const { send } = setup(async (_, permit) => {
+    await permit();
+    return 'too late';
+  }, async () => ++attempts === 2);
+  await send(start);
+  t.mock.timers.tick(90_000);
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(2000);
+  assert.equal(attempts, 2);
+  assert.equal((await send(poll)).kind, 'stopped');
+});

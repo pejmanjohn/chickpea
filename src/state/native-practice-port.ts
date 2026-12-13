@@ -27,7 +27,10 @@ export interface PracticeDriver {
   readonly route: PracticeRoute;
   authorize(plan: RuntimePlanV2, memoryBlock?: string): Promise<boolean>;
   execute(job: PracticeJob, turn: PrivateTurn, mayRequest: () => Promise<boolean>): Promise<string>;
-  resume?(job: PracticeJob, access: PracticeAccess, mayRequest: () => Promise<boolean>): Promise<{ text: string; earlier: string[] }>;
+  connection?: {
+    attach(job: PracticeJob): Promise<void>;
+    resume(job: PracticeJob, access: PracticeAccess, mayRequest: () => Promise<boolean>): Promise<{ text: string; earlier: string[] }>;
+  };
   /** Revoke the job and confirm exit, including when a previous stop lost its receipt. */
   endExecution(job: PracticeJob): Promise<boolean>;
   erase(job: PracticeJob): Promise<void>;
@@ -75,6 +78,9 @@ export class NativePracticePort implements TestRunInstancePort {
       credited INTEGER NOT NULL DEFAULT 0, answer TEXT,
       CHECK ((state = 'ready') = (answer IS NOT NULL))
     )`);
+    const columns = db.all('PRAGMA table_info(native_practice_jobs)').map((column) => column.name);
+    if (!columns.includes('generation')) db.exec('ALTER TABLE native_practice_jobs ADD COLUMN generation INTEGER NOT NULL DEFAULT 1');
+    if (!columns.includes('expiresAt')) db.exec('ALTER TABLE native_practice_jobs ADD COLUMN expiresAt INTEGER NOT NULL DEFAULT 0');
   }
 
   private job(instanceId: string): StoredJob | undefined {
@@ -131,28 +137,38 @@ export class NativePracticePort implements TestRunInstancePort {
 
   /** Take over an existing connection once. An attachment never dispatches a new turn. */
   async reattach(instanceId: string, submissionId: string, previousGeneration: number) {
-    if (!this.driver.resume) throw new Error('This practice driver cannot reattach.');
+    if (!this.driver.connection) throw new Error('This practice driver cannot reattach.');
     const job = this.job(instanceId);
     if (!job || job.submissionId !== submissionId) throw new Error('Unknown practice submission.');
-    if (job.generation !== previousGeneration || job.state !== 'running') return false;
+    if (job.generation !== previousGeneration) return false;
+    if (job.state === 'reserved') {
+      this.db.run(`UPDATE native_practice_jobs SET state = 'stopped'
+        WHERE submissionId = ? AND state = 'reserved' AND generation = ?`, submissionId, previousGeneration);
+      return false;
+    }
+    if (job.state !== 'running') return false;
     const stored = this.runs.get(job.runId)?.planJson;
     if (!stored) throw new Error('Practice plan unavailable.');
     const plan = parseRuntimePlanV2(JSON.parse(stored));
     const claimed = this.db.run(`UPDATE native_practice_jobs SET generation = generation + 1
       WHERE submissionId = ? AND generation = ? AND state = 'running'`, submissionId, previousGeneration);
     if (!claimed.changes) return false;
-    this.driver.waitUntil(this.execute({ ...job, generation: previousGeneration + 1 }, undefined, plan));
+    const claimedJob = { ...job, generation: previousGeneration + 1 };
+    this.driver.waitUntil(this.execute(claimedJob, this.driver.connection, plan));
     return true;
   }
 
-  private async execute(job: StoredJob, dispatch: TestRunDispatch | undefined, plan: RuntimePlanV2, memoryBlock?: string) {
+  private async execute(job: StoredJob, source: TestRunDispatch | NonNullable<PracticeDriver['connection']>,
+    plan: RuntimePlanV2, memoryBlock?: string) {
     const signal = AbortSignal.timeout(Math.max(0, job.expiresAt - Date.now()));
-    let phase: 'reserved' | 'running' = dispatch ? 'reserved' : 'running';
+    let phase: 'reserved' | 'running' = 'attach' in source ? 'running' : 'reserved';
     const authorize = async () => await this.driver.authorize(plan, memoryBlock) &&
       !signal.aborted && Date.now() < job.expiresAt && this.current(job, phase, plan);
     const endExecution = async () => this.current(job, 'running', plan) && this.driver.endExecution(job);
     try {
-      const result = dispatch ? await runNativePracticeTurn(job.instanceId, dispatch, {
+      if ('attach' in source) await source.attach(job);
+      const result = 'attach' in source ? await practiceSession(plan, signal, authorize,
+        (access) => source.resume(job, access, authorize), endExecution) : await runNativePracticeTurn(job.instanceId, source, {
         authorize,
         execute: (turn) => {
           signal.throwIfAborted();
@@ -164,8 +180,7 @@ export class NativePracticePort implements TestRunInstancePort {
           return this.driver.execute(job, turn, authorize);
         },
         endExecution,
-      }, signal) : await practiceSession(plan, signal, authorize,
-        (access) => this.driver.resume!(job, access, authorize), endExecution);
+      }, signal);
       if (result.kind === 'answered') {
         const answer = v.parse(Answer, {
           reply: result.reply, read: result.read,
