@@ -28,7 +28,7 @@ export interface PracticeDriver {
   authorize(plan: RuntimePlanV2, memoryBlock?: string): Promise<boolean>;
   execute(job: PracticeJob, turn: PrivateTurn, mayRequest: () => Promise<boolean>): Promise<string>;
   connection?: {
-    attach(job: PracticeJob): Promise<void>;
+    attach(job: PracticeJob, signal: AbortSignal, current: () => boolean): Promise<void>;
     resume(job: PracticeJob, access: PracticeAccess, mayRequest: () => Promise<boolean>): Promise<{ text: string; earlier: string[] }>;
   };
   /** Revoke the job and confirm exit, including when a previous stop lost its receipt. */
@@ -166,7 +166,7 @@ export class NativePracticePort implements TestRunInstancePort {
       !signal.aborted && Date.now() < job.expiresAt && this.current(job, phase, plan);
     const endExecution = async () => this.current(job, 'running', plan) && this.driver.endExecution(job);
     try {
-      if ('attach' in source) await source.attach(job);
+      if ('attach' in source) await source.attach(job, signal, () => this.current(job, 'running', plan));
       const result = 'attach' in source ? await practiceSession(plan, signal, authorize,
         (access) => source.resume(job, access, authorize), endExecution) : await runNativePracticeTurn(job.instanceId, source, {
         authorize,

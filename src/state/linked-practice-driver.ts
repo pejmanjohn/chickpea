@@ -104,9 +104,17 @@ export function linkedPracticeDriver(db: StateDb, link: Link): PracticeDriver {
       });
     },
     connection: {
-      async attach(job) {
-        const progress = await send(job, { kind: 'attach' });
-        if (progress && progress.kind !== 'attached') throw new Error('Practice attachment refused.');
+      async attach(job, signal, current) {
+        let delay = 25;
+        while (current()) {
+          signal.throwIfAborted();
+          const progress = await send(job, { kind: 'attach' });
+          if (progress?.kind === 'attached') return;
+          if (progress || await removed(job)) break;
+          await pause(delay, undefined, { signal });
+          delay = Math.min(1000, delay * 2);
+        }
+        throw new Error('Practice attachment refused.');
       },
       async resume(job, access, authorize) {
         const saved = db.get('SELECT tools FROM native_practice_links WHERE submissionId = ?', job.submissionId);

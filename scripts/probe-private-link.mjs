@@ -189,7 +189,8 @@ async function exercise(root, binaryMount, point, hostId = randomUUID()) {
   const displaced = Promise.withResolvers();
   const attached = Promise.withResolvers();
   const rejected = Promise.withResolvers();
-  const dropped = new Set(point === 'receipts' ? ['start', 'permit', 'result', 'answer', 'erase'] : []);
+  const dropped = new Set(point === 'receipts' ? ['start', 'permit', 'result', 'answer', 'erase'] :
+    point === 'displaced' ? ['attach'] : []);
   let job;
   let fault;
   let original;
@@ -234,7 +235,7 @@ async function exercise(root, binaryMount, point, hostId = randomUUID()) {
       assert.equal(message.job.hostId, hostId);
       assert.ok(!JSON.stringify(message).includes(MCP_URL));
       if (command.kind === 'start') add('start', job.submissionId);
-      if (command.kind === 'result' && dropped.delete('result')) return response.destroy();
+      if (['result', 'attach'].includes(command.kind) && dropped.delete(command.kind)) return response.destroy();
       if (point === 'displaced' && message.job.generation === 1 && command.kind === 'permit' && command.seq === 3) {
         original.kill('SIGSTOP');
         displaced.resolve();
@@ -246,7 +247,7 @@ async function exercise(root, binaryMount, point, hostId = randomUUID()) {
         return response.writeHead(409).end();
       }
       const result = await worker.receive(message);
-      if (point === 'displaced' && message.job.generation === 2 && command.kind === 'poll') {
+      if (point === 'displaced' && message.job.generation === 2 && command.kind === 'attach') {
         attached.resolve();
         await rejected.promise;
       }
@@ -319,10 +320,10 @@ async function loseWorker(root, mount) {
   const proc = spawn(process.execPath, ['--import', 'tsx', fileURLToPath(import.meta.url),
     '--worker-loss', root, mount, hostId], { stdio: 'inherit', timeout: 60_000, killSignal: 'SIGKILL' });
   const exited = await once(proc, 'exit');
+  assert.deepEqual(exited, [null, 'SIGKILL']);
   const { seen, close } = observer(dir);
   const [id] = seen('launch');
   try {
-    assert.deepEqual(exited, [null, 'SIGKILL']);
     assert.deepEqual(seen('worker-loss'), [id]);
     assert.deepEqual(seen('crash'), [id]);
     assert.ok(containers(id).includes(seen('container')[0]));

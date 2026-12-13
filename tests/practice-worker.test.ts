@@ -37,10 +37,11 @@ test('the worker holds each model or read for a matching receipt across coordina
   assert.deepEqual(first, { kind: 'model', seq: 1 });
   assert.deepEqual(await send(start), first);
   const next = { ...job, generation: 2 };
-  assert.deepEqual(await send(poll, next), first);
+  assert.deepEqual(await send({ kind: 'attach' }, next), { kind: 'attached' });
   for (const command of [poll, { kind: 'permit', seq: 1 }, { kind: 'stop' }, { kind: 'erase' }]) {
     await assert.rejects(send(command), /Foreign/);
   }
+  assert.deepEqual(await send(poll, next), first);
   assert.deepEqual(events, ['launch']);
   await send({ kind: 'permit', seq: 1 }, next);
   await read.promise;
@@ -123,6 +124,22 @@ test('an expired worker retries shutdown even if no coordinator reconnects', asy
   }, async () => ++attempts === 2);
   await send(start);
   t.mock.timers.tick(90_000);
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(2000);
+  assert.equal(attempts, 2);
+  assert.equal((await send(poll)).kind, 'stopped');
+});
+
+test('a missing shutdown acknowledgement cannot keep the worker from retrying', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let attempts = 0;
+  const { send } = setup(async (_, permit) => {
+    await permit();
+    return 'too late';
+  }, async () => ++attempts === 1 ? new Promise<boolean>(() => {}) : true);
+  await send(start);
+  t.mock.timers.tick(90_000);
+  t.mock.timers.tick(10_000);
   await new Promise((resolve) => setImmediate(resolve));
   t.mock.timers.tick(2000);
   assert.equal(attempts, 2);

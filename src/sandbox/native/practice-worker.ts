@@ -52,6 +52,7 @@ export function readProgress(job: PracticeJob, raw: unknown): LinkProgress {
 
 export interface WorkerExecution {
   execute(turn: PrivateTurn, mayRequest: () => Promise<boolean>): Promise<string>;
+  /** Idempotent for this job, including when an earlier stop has yet to return. */
   stop(): Promise<boolean>;
   erase(): Promise<void>;
 }
@@ -147,7 +148,10 @@ export class PracticeWorker {
       for (const { result } of this.pending.splice(0)) result.reject(this.lifetime.signal.reason);
     }
     const { outcome } = this.state;
-    this.stopping = this.execution.stop().catch(() => false).then((exited) => {
+    const timeout = Promise.withResolvers<false>();
+    const watchdog = setTimeout(() => timeout.resolve(false), 5000);
+    this.stopping = Promise.race([this.execution.stop(), timeout.promise]).catch(() => false).then((exited) => {
+      clearTimeout(watchdog);
       if (exited) this.state = outcome;
       else this.timer = setTimeout(() => void this.finish(), 1000);
       this.stopping = undefined;

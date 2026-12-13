@@ -50,10 +50,11 @@ async function setup(lane: Parameters<typeof privateQuestion>[1]) {
     }
     return worker.receive(JSON.parse(wire));
   };
-  function open(exchange: (message: LinkRequest) => Promise<unknown> = deliver, hostId = route.hostId) {
+  function open(exchange: (message: LinkRequest) => Promise<unknown> = deliver, hostId = route.hostId,
+    removed: (job: LinkRequest['job']) => Promise<boolean> = async () => false) {
     const tasks: Promise<void>[] = [];
     const driver = linkedPracticeDriver(db, {
-      route: { ...route, hostId }, exchange, authorize: practiceAuthorized,
+      route: { ...route, hostId }, exchange, removed, authorize: practiceAuthorized,
       async creditBack(job) { events.push('refund-' + job.submissionId); },
       waitUntil(work) { tasks.push(work); },
     });
@@ -104,10 +105,16 @@ for (const delivered of [true, false]) {
       assert.ok(submissionId);
       assert.ok(!JSON.stringify(db.all('SELECT * FROM native_practice_reads')).includes('stub answer'));
       await assert.rejects(open(deliver, 'desktop-b').port.reattach(instanceId, submissionId, 1), /route changed/);
-      const replacement = open();
+      const commands: string[] = [];
+      const replacement = open(async (message) => {
+        commands.push(message.command.kind);
+        if (commands.length === 1) return undefined;
+        return deliver(message);
+      });
       assert.ok(await replacement.port.reattach(instanceId, submissionId, 1));
       assert.equal(await replacement.port.reattach(instanceId, submissionId, 1), false);
       await Promise.all(replacement.tasks);
+      assert.deepEqual(commands.slice(0, 3), ['attach', 'attach', 'poll']);
       resume.resolve();
       await Promise.all(first.tasks);
       assert.equal((await replacement.lifecycle.pass()).erased, 1);
@@ -159,3 +166,33 @@ test('an empty MCP result ends the private turn without a second model request',
     assert.ok(!messages.includes('result'));
     assert.deepEqual(events, ['launch', 'first', 'exit', 'refund-' + row().submissionId, 'erase']);
   }, ''));
+
+test('losing the worker while the coordinator lives holds cleanup until independent removal', () =>
+  fixture(async ({ open, deliver, row, request, events }) => {
+    const lost = Promise.withResolvers<void>();
+    let dead: LinkRequest['job'] | undefined;
+    let removed = false;
+    const { lifecycle, port, tasks } = open(async (message) => {
+      if (message.command.kind === 'result') {
+        dead = message.job;
+        lost.resolve();
+      }
+      return dead ? undefined : deliver(message);
+    }, route.hostId, async (job) => removed && job.hostId === route.hostId && job.submissionId === row().submissionId);
+    await lifecycle.start(request);
+    await lost.promise;
+    const { instanceId, submissionId } = row();
+    assert.ok(submissionId);
+    await port.recover(instanceId, submissionId);
+    await Promise.all(tasks);
+    assert.equal((await lifecycle.pass()).unerased, 1);
+    assert.equal(row().status, 'running');
+    assert.deepEqual(events, ['launch', 'first']);
+    assert.ok(dead);
+    await deliver({ job: dead, command: { kind: 'stop' } });
+    await deliver({ job: dead, command: { kind: 'erase' } });
+    removed = true;
+    assert.equal((await lifecycle.pass()).erased, 1);
+    assert.equal(row().result?.reply, undefined);
+    assert.deepEqual(events, ['launch', 'first', 'exit', 'erase', 'refund-' + submissionId]);
+  }));
