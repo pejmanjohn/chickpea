@@ -29,7 +29,17 @@ const server = createServer(async (request, response) => {
       response.end(JSON.stringify({ error: { message: 'Fixture failure' } }));
       return;
     }
-    if (scenario !== 'normal') {
+    if (scenario === 'busy-stop') {
+      commands[0] = `node -e "const fs = require('node:fs');
+        fs.writeFileSync('/tmp/in-command', String(process.pid));
+        const timer = setInterval(() => {
+          if (fs.existsSync('/tmp/resume-command')) {
+            fs.writeFileSync('late-write', 'too late');
+            clearInterval(timer);
+          }
+        }, 25);"
+      `;
+    } else if (scenario !== 'normal') {
       while (!existsSync('/tmp/release')) await delay(20);
     }
   } else if (scenario === 'steer') {

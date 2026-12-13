@@ -19,6 +19,8 @@ export interface NativeWorkerHost {
   authorize: NativeCodingWorker['authorize'];
   /** Atomically reserve an unused job name. The reservation must survive the host. */
   reserve(instanceId: string): Promise<boolean>;
+  /** Revoke the job's authority and confirm its process tree can no longer write. */
+  endExecution(instanceId: string): Promise<boolean>;
   /** Only the host can account for requests the harness discarded during steering. */
   measuredUsage?(instanceId: string): Promise<Usage | undefined>;
   launch(input: {
@@ -54,9 +56,11 @@ export function createNativeCodingWorker(host: NativeWorkerHost): NativeCodingWo
   function launch(instanceId: string, binding: CodingWorkerBinding, message: string): Job {
     const observers = new Set<(status: NativeProgress) => void>();
     const receipt = { submissionId: instanceId, uid: crypto.randomUUID(), acceptedAt: new Date().toISOString() };
+    let admitted = false;
     const turn = host.reserve(instanceId).then((reserved) => {
       if (!reserved) throw new Error('An earlier native task may still be running.');
       if (job.stopping) throw new StoppedBeforeLaunch('Native task stopped before launch.');
+      admitted = true;
       return host.launch({
         instanceId, binding, message,
         progress(status) {
@@ -68,7 +72,9 @@ export function createNativeCodingWorker(host: NativeWorkerHost): NativeCodingWo
       receipt, turn, observers, settled: false, guidance: new Map(),
       outcome: turn.then((run) => run.outcome)
         .catch((error): JobOutcome => ({ state: error instanceof StoppedBeforeLaunch ? 'not_dispatched' : 'unknown' }))
-        .then((outcome) => {
+        .then(async (outcome): Promise<JobOutcome> => {
+          // A terminal harness event can precede the exit of its shell commands.
+          if (admitted && !(await host.endExecution(instanceId).catch(() => false))) return { state: 'unknown' };
           job.settled = outcome.state !== 'unknown';
           return outcome;
         }),

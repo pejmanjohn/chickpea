@@ -24,6 +24,7 @@ function fixture(overrides: Partial<NativeWorkerHost> = {}) {
   const result = Promise.withResolvers<NativeOutcome>();
   const host: NativeWorkerHost = {
     authorize: async () => true,
+    endExecution: async () => true,
     async reserve(key) {
       if (reserved.has(key)) return false;
       reserved.add(key);
@@ -187,4 +188,21 @@ test('record limits cannot evict a pending native worker that Stop still needs t
     await assert.rejects(putStoredCodingTask(storage, turn(8), record(8), 8), /evict/);
     assert.deepEqual((await readStoredCodingTasks(storage, turn(0)))[0], record(0));
   }
+});
+
+test('a native interrupt alone cannot confirm Stop while the host has an active process', async () => {
+  const ended = Promise.withResolvers<boolean>();
+  const { worker, handle, result } = fixture({ endExecution: () => ended.promise });
+  await handle.dispatch(request);
+  const stopping = worker.stop(id, signal);
+  result.resolve({ state: 'interrupted' });
+  ended.resolve(false);
+  assert.equal(await stopping, 'unconfirmed');
+});
+
+test('a successful turn cannot release a reply until the host confirms its processes have ended', async () => {
+  const { handle, observe, result } = fixture({ endExecution: async () => { throw new Error('host unavailable'); } });
+  const receipt = await handle.dispatch(request);
+  result.resolve({ state: 'completed', text: 'Do not publish this.' });
+  await assert.rejects(observe(receipt), /settlement unknown/);
 });

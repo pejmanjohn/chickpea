@@ -38,20 +38,24 @@ function prepare() {
 }
 
 async function inSandbox(scenario, run) {
-  const base = ['run', '--detach', '--platform', 'linux/amd64', '--pull', 'never',
+  const base = ['run', '--platform', 'linux/amd64', '--pull', 'never',
     '--memory=1600m', '--cpus=2', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
     '--read-only', '--user', '1000:1000', '--tmpfs', '/tmp:rw,mode=1777', '--entrypoint', 'node'];
-  const id = docker(...base, '--network', 'none', '--tmpfs', '/workspace:rw,uid=1000,gid=1000',
+  const id = docker(...base, '--detach', '--network', 'none', '--volume', '/workspace',
     '--workdir', '/workspace', '-e', 'HOME=/tmp/home', '-e', 'CODEX_HOME=/tmp/home/.codex',
     '--mount', 'type=bind,source=' + join(root, binary) + ',target=/codex,readonly',
     image[1] + image[2], '-e', 'setTimeout(() => {}, 120000)');
   const exec = (...args) => docker('exec', id, ...args);
+  const inspect = (...args) => docker(...base, '--rm', '--network', 'none', '--volumes-from', id + ':ro',
+    '--workdir', '/workspace', image[1] + image[2], ...args);
+  const exited = () => docker('inspect', '-f', '{{.State.Status}}', id) === 'exited';
   let server;
   const provider = (...args) => docker('exec', server, ...args);
-  const waitFor = (name) => provider('sh', '-c',
+  const waitFor = (name, target = provider) => target('sh', '-c',
     'for i in $(seq 1 100); do test -e "$1" && exit 0; sleep .1; done; exit 1', 'wait', '/tmp/' + name);
   try {
     assert.equal(docker('inspect', '-f', '{{.HostConfig.NetworkMode}}', id), 'none');
+    docker('exec', '-u', '0', id, 'chmod', '777', '/workspace');
     exec('mkdir', '-p', '/tmp/home/.codex');
     exec('node', '-e', `
       const fs = require('node:fs');
@@ -61,19 +65,19 @@ async function inSandbox(scenario, run) {
     assert.equal(exec('node', '-p', "require('./add.cjs')(4,3)"), '1');
     if (scenario !== 'pi') {
       // Share loopback only. The worker cannot edit the simulated provider's meter.
-      server = docker(...base, '--network', 'container:' + id,
+      server = docker(...base, '--detach', '--network', 'container:' + id,
         '--mount', 'type=bind,source=' + fixture + ',target=/fixture,readonly',
         image[1] + image[2], '/fixture/responses.mjs', scenario);
       waitFor('ready');
       exec('test', '!', '-e', '/tmp/ready');
     }
-    await run({ id, exec, provider, waitFor });
+    await run({ id, exec, provider, waitFor, inspect, exited });
     console.log('PASS', scenario);
   } catch (error) {
     if (server) console.error(docker('logs', server));
     throw error;
   } finally {
-    docker('rm', '-f', ...(server ? [server] : []), id);
+    docker('rm', '-f', '-v', ...(server ? [server] : []), id);
   }
 }
 
@@ -123,6 +127,10 @@ function setup(container, selected) {
       const run = await appServer(container, input);
       void run.outcome.then((result) => reported.push(result.reportedUsage));
       return run;
+    },
+    async endExecution() {
+      if (!container.exited()) docker('kill', container.id);
+      return container.exited();
     },
     async measuredUsage() {
       const ledger = JSON.parse(container.provider('cat', '/tmp/ledger'));
@@ -215,8 +223,8 @@ async function paired(container, selected) {
     assert.match(answers[0], /ERR_ASSERTION/);
     assert.match(answers[1], /addition passed/);
   }
-  assert.match(container.exec('node', 'add.test.cjs'), /addition passed/);
-  assert.equal(container.exec('node', '-p', "require('./add.cjs')(-8,3)"), '-5');
+  assert.match(container.inspect('add.test.cjs'), /addition passed/);
+  assert.equal(container.inspect('-p', "require('./add.cjs')(-8,3)"), '-5');
   assert.deepEqual(await active.options.taskRecords.list('turn'), []);
   assert.equal(active.jobs.size, selected ? 1 : 0);
   assert.ok(active.statuses.length > 0);
@@ -250,7 +258,7 @@ async function fault(container, scenario) {
       assert.equal(answer.reply, 'Addition fixed.');
       assert.equal(container.provider('cat', '/tmp/count'), '4');
       assert.equal(usage[0].status, 'completed');
-      assert.match(container.exec('node', 'add.test.cjs'), /addition passed/);
+      assert.match(container.inspect('add.test.cjs'), /addition passed/);
     } else {
       assert.equal(answer.reason, 'worker_failed');
       assert.equal(usage[0].status, 'failed');
@@ -287,6 +295,16 @@ async function fault(container, scenario) {
     console.log('Steering usage in tokens', { reported: reported[0].totalTokens, measured: usage[0].usage.totalTokens });
     assert.equal(jobs.size, 1);
     assert.deepEqual(await records.list('turn'), []);
+  } else if (scenario === 'busy-stop') {
+    container.waitFor('in-command', container.exec);
+    const pid = container.exec('cat', '/tmp/in-command');
+    assert.match(pid, /^\d+$/);
+    container.exec('test', '-d', '/proc/' + pid);
+    const report = await stop();
+    assert.equal(report.tasks[0].outcome, 'stopped');
+    assert.ok(container.exited(), 'a live shell must not outlast a confirmed Stop');
+    assert.equal(container.inspect('-p', "require('node:fs').existsSync('late-write')"), 'false');
+    assert.deepEqual(await records.list('turn'), []);
   } else if (scenario === 'stop') {
     assert.equal((await records.list('turn'))[0].state, 'dispatch_pending');
     const report = await stop();
@@ -294,7 +312,7 @@ async function fault(container, scenario) {
     assert.equal(report.allSettled, true);
     assert.deepEqual(await records.list('turn'), []);
     assert.equal((await resume()).reason, 'no_task');
-    assert.equal(container.exec('node', '-p', "require('./add.cjs')(4,3)"), '1');
+    assert.equal(container.inspect('-p', "require('./add.cjs')(4,3)"), '1');
   } else {
     const [record] = await records.list('turn');
     const fresh = setup(container, 'codex');
@@ -321,7 +339,7 @@ try {
   try {
     await inSandbox('pi', (container) => paired(container, undefined));
     await inSandbox('normal', (container) => paired(container, 'codex'));
-    for (const scenario of ['steer', 'stop', 'container-loss', 'retry', 'rejected']) {
+    for (const scenario of ['steer', 'stop', 'busy-stop', 'container-loss', 'retry', 'rejected']) {
       await inSandbox(scenario, (container) => fault(container, scenario));
     }
   } finally {
