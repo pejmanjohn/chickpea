@@ -7,7 +7,7 @@ import { parseTestTurnInitialData } from '../agents/test-turn.ts';
 import type { CreditBackReason } from '../config/platform-funding.ts';
 import { liveTestRun, type TestRunStoreLogic } from '../management/test-runs.ts';
 import type { StateDb } from './state-db.ts';
-import type { TestRunDispatch, TestRunInstancePort, TestRunInstanceSettlement } from './test-run-lifecycle.ts';
+import type { TestRunDispatch, TestRunInstancePort, TestRunInstanceSettlement, TestRunStepMode } from './test-run-lifecycle.ts';
 
 export interface PracticeRoute {
   readonly hostId: string;
@@ -37,7 +37,7 @@ const StoredJob = v.object({
   instanceId: v.string(), submissionId: v.pipe(v.string(), v.uuid()), runId: v.string(),
   hostId: v.string(), harness: v.string(), model: v.string(), fundingId: v.string(),
   digest: v.string(), state: v.picklist(['reserved', 'running', 'stopping', 'stopped', 'ready']),
-  aborted: v.picklist([0, 1]), credited: v.picklist([0, 1]), answer: v.nullable(v.string()),
+  abortReason: v.nullable(v.picklist(['cancelled', 'deadline'])), credited: v.picklist([0, 1]), answer: v.nullable(v.string()),
 });
 type StoredJob = v.InferOutput<typeof StoredJob>;
 
@@ -66,7 +66,7 @@ export class NativePracticePort implements TestRunInstancePort {
     db.exec(`CREATE TABLE IF NOT EXISTS native_practice_jobs (
       instanceId TEXT PRIMARY KEY, submissionId TEXT UNIQUE NOT NULL, runId TEXT UNIQUE NOT NULL,
       hostId TEXT NOT NULL, harness TEXT NOT NULL, model TEXT NOT NULL, fundingId TEXT NOT NULL,
-      digest TEXT NOT NULL, state TEXT NOT NULL, aborted INTEGER NOT NULL DEFAULT 0,
+      digest TEXT NOT NULL, state TEXT NOT NULL, abortReason TEXT,
       credited INTEGER NOT NULL DEFAULT 0, answer TEXT,
       CHECK ((state = 'ready') = (answer IS NOT NULL))
     )`);
@@ -150,36 +150,36 @@ export class NativePracticePort implements TestRunInstancePort {
           ...(result.replyTruncated ? { replyTruncated: true } : {}),
           ...(result.moreSteps ? { moreSteps: result.moreSteps } : {}),
         });
-        this.db.transaction(() => {
-          if (this.current(job, 'running', plan)) {
-            this.db.run("UPDATE native_practice_jobs SET state = 'ready', answer = ? WHERE submissionId = ?",
-              JSON.stringify(answer), job.submissionId);
-          }
+        const saved = this.db.transaction(() => {
+          if (!this.current(job, 'running', plan)) return false;
+          this.db.run("UPDATE native_practice_jobs SET state = 'ready', answer = ? WHERE submissionId = ?",
+            JSON.stringify(answer), job.submissionId);
+          return true;
         });
-        return;
+        if (saved) return;
       }
     } catch {
       // A failed turn can still have a live process. Only a confirmed stop permits cleanup.
     }
-    await this.stop(job, signal.aborted);
+    await this.stop(job, signal.aborted ? 'deadline' : null);
   }
 
   /** Only a confirmed host death permits stopping a running job without an explicit abort. */
   async recover(instanceId: string, submissionId: string) {
     const job = this.job(instanceId);
     if (!job || job.submissionId !== submissionId) throw new Error('Unknown practice submission.');
-    if (job.state !== 'ready' && job.state !== 'stopped') await this.stop(job, false);
+    if (job.state !== 'ready' && job.state !== 'stopped') await this.stop(job, null);
   }
 
-  async abort(instanceId: string) {
+  async abort(instanceId: string, mode: TestRunStepMode = 'due') {
     const job = this.job(instanceId);
-    if (job) await this.stop(job, true);
+    if (job) await this.stop(job, mode === 'cancel' ? 'cancelled' : 'deadline');
   }
 
-  private async stop(job: StoredJob, abort: boolean) {
+  private async stop(job: StoredJob, reason: StoredJob['abortReason']) {
     this.db.run(`UPDATE native_practice_jobs SET
       state = CASE WHEN state IN ('running', 'stopping') THEN 'stopping' ELSE 'stopped' END,
-      aborted = max(aborted, ?), answer = NULL WHERE submissionId = ?`, Number(abort), job.submissionId);
+      abortReason = coalesce(abortReason, ?), answer = NULL WHERE submissionId = ?`, reason, job.submissionId);
     const held = this.job(job.instanceId);
     if (held?.state === 'stopping' && held.submissionId === job.submissionId && await this.driver.endExecution(job)) {
       this.db.run("UPDATE native_practice_jobs SET state = 'stopped' WHERE submissionId = ? AND state = 'stopping'",
@@ -193,7 +193,7 @@ export class NativePracticePort implements TestRunInstancePort {
     if (job.submissionId !== submissionId) throw new Error('Unknown practice submission.');
     if (job.state === 'reserved' || job.state === 'running') return { kind: 'unsettled' };
     if (job.state === 'stopping') {
-      await this.stop(job, false);
+      await this.stop(job, null);
       if (this.job(instanceId)?.state !== 'stopped') return { kind: 'unsettled' };
     }
     if (job.state === 'ready' && job.answer !== null && plan) {
@@ -202,7 +202,8 @@ export class NativePracticePort implements TestRunInstancePort {
         return { kind: 'answered', ...v.parse(Answer, JSON.parse(job.answer)) };
       }
     }
-    return job.aborted
+    if (job.abortReason === 'cancelled') return { kind: 'failed', failure: 'cancelled', creditBack: null };
+    return job.abortReason === 'deadline'
       ? { kind: 'failed', failure: 'deadline', creditBack: 'timeout' }
       : { kind: 'failed', failure: 'failed', creditBack: 'evicted' };
   }

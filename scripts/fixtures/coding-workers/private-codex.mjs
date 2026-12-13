@@ -35,7 +35,7 @@ export function eraseContainers(job) {
   if (ids.length) docker('rm', '-v', ...ids);
 }
 
-export function codexHost(binaryMount, authorize, respond, job = randomUUID()) {
+export function codexHost(binaryMount, authorize, respond, job = randomUUID(), beforeStart) {
   let fault;
   let exited = false;
   const requests = [];
@@ -43,9 +43,11 @@ export function codexHost(binaryMount, authorize, respond, job = randomUUID()) {
     requests,
     get exited() { return exited; },
     async execute(turn) {
-      const id = docker(...base, '--label', label(job), '--detach', '--network', 'none', '--workdir', '/workspace',
+      const id = docker('create', ...base.slice(1), '--label', label(job), '--network', 'none', '--workdir', '/workspace',
         '-e', 'HOME=/tmp/home', '-e', 'CODEX_HOME=/tmp/home/.codex', '--mount', binaryMount,
         sandboxImage, '-e', 'setTimeout(() => {}, 90000)');
+      beforeStart?.(id);
+      docker('start', id);
       assert.equal(docker('inspect', '-f', '{{.HostConfig.NetworkMode}}', id), 'none');
       docker('exec', id, 'mkdir', '-p', '/tmp/home/.codex');
       docker('exec', id, 'test', '!', '-w', '/workspace');
@@ -82,6 +84,7 @@ export function codexHost(binaryMount, authorize, respond, job = randomUUID()) {
       }
     },
     async endExecution() {
+      if (exited) return true;
       exited = stopContainers(job);
       if (exited) eraseContainers(job);
       return exited;

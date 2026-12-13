@@ -18,14 +18,16 @@ import { AGENT, MCP_ACCOUNT, MCP_TOOLS, MCP_URL, WORKSPACE, withTestRunLane } fr
 import { docker, prepareCodex } from './fixtures/coding-workers/offline-codex.mjs';
 import { codexHost, containers, eraseContainers, stopContainers } from './fixtures/coding-workers/private-codex.mjs';
 
-const route = { hostId: 'local-docker', harness: 'codex', model: 'openai/gpt-5.4', fundingId: 'fixture-owner' };
+const route = { hostId: docker('info', '--format', '{{.ID}}'), harness: 'codex', model: 'openai/gpt-5.4', fundingId: 'fixture-owner' };
 const reply = 'It ships on Tuesday.';
 const memoryText = 'Use the December shipping calendar.';
 const cases = [
   { point: 'accepted', requests: 0 },
+  { point: 'before-create', requests: 0 },
   { point: 'request', requests: 1 },
   { point: 'stopping', requests: 1 },
   { point: 'cancel', requests: 1 },
+  { point: 'interrupted-cancel', requests: 1 },
   { point: 'read', requests: 2, refundCrash: true },
   { point: 'answer', requests: 2 },
   { point: 'sealed', requests: 2, recoverAnswer: true },
@@ -56,6 +58,7 @@ async function host(dir, phase, point, binaryMount) {
   const storage = new FakeObjectStorage(undefined, new DatabaseSync(join(dir, 'installation.db')));
   const installation = hostedInstallation('inst_host_recovery', {}, storage);
   const { stores, env, db } = installation;
+  db.exec('CREATE TABLE IF NOT EXISTS docker_starts (job TEXT PRIMARY KEY, container TEXT NOT NULL)');
   const { testRuns } = stores;
   const secretField = 'internal-' + randomUUID();
   let work;
@@ -68,7 +71,7 @@ async function host(dir, phase, point, binaryMount) {
     },
     async execute(job, turn, mayRequest) {
       const id = job.submissionId;
-      event('launch', id);
+      if (point === 'before-create') crash(point, id);
       assert.equal(phase, 'start');
       assert.equal(job.harness, 'codex');
       const host = codexHost(binaryMount, mayRequest, (body, n) => {
@@ -77,7 +80,7 @@ async function host(dir, phase, point, binaryMount) {
         if (n === 1) {
           assert.ok(JSON.stringify(body).includes(memoryText));
           evidence.prepare('INSERT INTO funding(job, payer) VALUES (?, ?)').run(id, job.fundingId);
-          if (['request', 'stopping', 'cancel'].includes(point)) crash(point, id);
+          if (['request', 'stopping', 'cancel', 'interrupted-cancel'].includes(point)) crash(point, id);
           return { type: 'function_call', name: NATIVE_READ, id: 'fc_read', call_id: 'call_read',
             arguments: JSON.stringify({ order: '42' }) };
         }
@@ -86,15 +89,22 @@ async function host(dir, phase, point, binaryMount) {
         if (point === 'read') crash(point, id);
         return { type: 'message', role: 'assistant', phase: 'final_answer', id: 'msg_answer',
           content: [{ type: 'output_text', text: reply }] };
-      }, id);
+      }, id, (container) => {
+        db.run('INSERT INTO docker_starts VALUES (?, ?)', id, container);
+        event('launch', id);
+      });
       const text = await host.execute(turn);
       assert.equal(text, reply);
       if (point === 'answer') crash(point, id);
       return text;
     },
     async endExecution({ submissionId }) {
+      const start = db.get('SELECT container FROM docker_starts WHERE job = ?', submissionId);
+      const ids = containers(submissionId);
+      if (!start && !ids.length) return true;
+      if (start && !ids.includes(start.container)) return false;
       const stopped = stopContainers(submissionId);
-      if (phase === 'lose-stop') {
+      if (phase === 'lose-stop' || phase === 'lose-cancel') {
         assert.ok(stopped);
         assert.equal(db.get('SELECT state FROM native_practice_jobs').state, 'stopping');
         crash('stop', submissionId);
@@ -111,6 +121,7 @@ async function host(dir, phase, point, binaryMount) {
     async erase({ submissionId }) {
       if (phase === 'start' && point === 'settled') crash(point, submissionId);
       eraseContainers(submissionId);
+      db.run('DELETE FROM docker_starts WHERE job = ?', submissionId);
     },
   };
   const port = new NativePracticePort(db, testRuns, driver);
@@ -157,16 +168,18 @@ async function host(dir, phase, point, binaryMount) {
       ...account, policy: { ...account.policy, toolPolicies: { lookup_order: { effect: 'write' } } },
     }, account.revision);
   }
-  if (point !== 'cancel') {
+  const cancel = point === 'cancel' || phase === 'lose-cancel';
+  if (!cancel) {
     await port.recover(instanceId, submissionId);
     await port.recover(instanceId, submissionId);
   }
-  assert.deepEqual(await lifecycle.pass(point === 'cancel' ? 'cancel' : 'due'), { erased: 1, unerased: 0 });
+  assert.deepEqual(await lifecycle.pass(cancel ? 'cancel' : 'due'), { erased: 1, unerased: 0 });
   assert.deepEqual(await lifecycle.pass(), { erased: 0, unerased: 0 });
   const final = testRuns.get(testRunId);
   const expected = cases.find((scenario) => scenario.point === point).recoverAnswer;
   assert.equal(final.status, expected ? 'answered' : 'failed');
-  if (point === 'cancel') assert.equal(final.failure, 'cancelled');
+  const cancelled = point === 'cancel' || point === 'interrupted-cancel';
+  if (cancelled) assert.equal(final.failure, 'cancelled');
   assert.equal(final.result?.reply, expected ? reply : undefined);
   if (expected) assert.deepEqual(final.result.steps, [
     { kind: 'tool', service: 'Orders MCP', tool: MCP_TOOLS.read, outcome: 'ok' },
@@ -175,10 +188,11 @@ async function host(dir, phase, point, binaryMount) {
   assert.equal((await lifecycle.replay(again)).status, final.status);
   assert.equal(await lifecycle.replay({ ...again, actorMembershipId: 'other' }), undefined);
   const usage = stores.usage.getOperation(final.usageOperationId);
-  assert.equal(usage.operation.status, expected ? 'completed' : point === 'cancel' ? 'interrupted' : 'failed');
+  assert.equal(usage.operation.status, expected ? 'completed' : cancelled ? 'interrupted' : 'failed');
   assert.deepEqual(usage.measurements.map((measurement) => measurement.billingRunId), [submissionId]);
   assert.equal(testRuns.bindModelAccess(instanceId, submissionId)?.runtimePlan, undefined);
   assert.equal(db.get('SELECT 1 FROM native_practice_jobs'), undefined);
+  assert.equal(db.get('SELECT 1 FROM docker_starts'), undefined);
   assert.deepEqual(containers(submissionId), []);
   storage.database.close();
   evidence.close();
@@ -200,12 +214,12 @@ function exercise(root, mount, { point, requests, refundCrash, recoverAnswer }) 
     invoke('start');
     const [id] = seen('crash-' + point);
     assert.ok(id, 'Host stopped at the requested boundary');
-    if (point === 'accepted') assert.deepEqual(containers(id), []);
-    if (['request', 'stopping', 'cancel', 'read', 'answer'].includes(point)) {
+    if (requests === 0) assert.deepEqual(containers(id), []);
+    if (['request', 'stopping', 'cancel', 'interrupted-cancel', 'read', 'answer'].includes(point)) {
       assert.ok(containers(id).some((container) => docker('inspect', '-f', '{{.State.Running}}', container) === 'true'));
     }
-    if (point === 'stopping') {
-      invoke('lose-stop');
+    if (point === 'stopping' || point === 'interrupted-cancel') {
+      invoke(point === 'stopping' ? 'lose-stop' : 'lose-cancel');
       assert.deepEqual(seen('crash-stop'), [id]);
       assert.ok(containers(id).length);
     }
@@ -218,7 +232,7 @@ function exercise(root, mount, { point, requests, refundCrash, recoverAnswer }) 
     assert.deepEqual(seen('request'), Array(requests).fill(id));
     assert.deepEqual(seen('read'), requests === 2 ? [id] : []);
     assert.deepEqual(seen('confirmed'), requests ? [id] : []);
-    const refunded = requests > 0 && !recoverAnswer && point !== 'cancel';
+    const refunded = requests > 0 && !recoverAnswer && !['cancel', 'interrupted-cancel'].includes(point);
     assert.deepEqual(seen('credit'), refunded ? [id] : []);
     const funding = evidence.prepare('SELECT * FROM funding').all().map((row) => ({ ...row }));
     assert.deepEqual(funding, requests ? [{ job: id, payer: route.fundingId, refunded: Number(refunded) }] : []);

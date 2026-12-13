@@ -224,3 +224,38 @@ test('a forced erase waits for confirmation and retries a failed refund', () =>
     assert.deepEqual(refunds, [job.submissionId]);
     assert.equal(usage().measurements.length, 1);
   }));
+
+test('a crash after accepting cancellation cannot turn that cancellation into a refundable timeout', () =>
+  fixture(async ({ open, driver, start, finish, row, refunds }) => {
+    const job = await start();
+    const stopping = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<boolean>();
+    const cancelling = open({ ...driver, endExecution: () => {
+      stopping.resolve();
+      return receipt.promise;
+    } }).lifecycle.pass('cancel');
+    await stopping.promise;
+    const replacement = open();
+    await replacement.port.recover(job.instanceId, job.submissionId);
+    await replacement.lifecycle.pass();
+    receipt.resolve(true);
+    await cancelling;
+    await finish();
+    assert.equal(row().failure, 'cancelled');
+    assert.deepEqual(refunds, []);
+    assert.ok(row().erasedAt);
+  }));
+
+test('a cancellation while authority is pending prevents the first launch', () =>
+  fixture(async ({ open, driver, request, row, finish, launches }) => {
+    const access = Promise.withResolvers<boolean>();
+    driver.authorize = () => access.promise;
+    const { lifecycle } = open();
+    await lifecycle.start(request);
+    await lifecycle.pass('cancel');
+    access.resolve(true);
+    await finish();
+    assert.equal(row().failure, 'cancelled');
+    assert.ok(row().erasedAt);
+    assert.deepEqual(launches, []);
+  }));

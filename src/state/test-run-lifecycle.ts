@@ -83,7 +83,7 @@ export type TestRunInstanceSettlement =
     }
   | {
       kind: 'failed';
-      failure: Extract<TestRunFailure, 'deadline' | 'out_of_usage' | 'daily_limit' | 'failed'>;
+      failure: Extract<TestRunFailure, 'deadline' | 'cancelled' | 'out_of_usage' | 'daily_limit' | 'failed'>;
       funding?: PlatformFundingRefusal;
       creditBack: CreditBackReason | null;
     };
@@ -92,7 +92,7 @@ export type TestRunInstanceSettlement =
 export interface TestRunInstancePort {
   dispatch(instanceId: string, dispatch: TestRunDispatch): Promise<{ submissionId: string }>;
   /** Aborts the instance's running and queued submissions. Not found counts as done. */
-  abort(instanceId: string): Promise<void>;
+  abort(instanceId: string, mode?: TestRunStepMode): Promise<void>;
   /** `plan`: the run's plan while the row still holds it, to name the services a reply read. */
   /** `carried`: the conversation's components at admission, which the turn carries on unless it wrote its own copy. */
   settlement(instanceId: string, submissionId: string, plan: unknown, carried?: readonly UiSurfaceRecord[]): Promise<TestRunInstanceSettlement>;
@@ -328,7 +328,7 @@ export class TestRunLifecycle {
         if (mode === 'cancel') await this.force(row, 'cancelled', now);
         else if (age >= TEST_RUN_DISPATCH_GRACE_MS) await this.force(row, 'not_dispatched', now);
       } else {
-        if (mode === 'cancel' || age >= TEST_RUN_ABORT_AFTER_MS) await this.abortOnce(row);
+        if (mode === 'cancel' || age >= TEST_RUN_ABORT_AFTER_MS) await this.abortOnce(row, mode);
         probe = await this.probe(row);
         if (probe.kind !== 'unsettled') await this.settleFromInstance(row, probe, now, mode);
         else if (mode === 'cancel') await this.force(row, 'cancelled', now);
@@ -379,10 +379,10 @@ export class TestRunLifecycle {
   }
 
   /** True once the instance answered an abort sent after the run's current submission was known. */
-  private async abortOnce(row: TestRunRow): Promise<boolean> {
+  private async abortOnce(row: TestRunRow, mode: TestRunStepMode = 'due'): Promise<boolean> {
     if (this.aborted.get(row.testRunId) === row.submissionId) return true;
     try {
-      await bounded((await this.deps.port()).abort(row.instanceId));
+      await bounded((await this.deps.port()).abort(row.instanceId, mode));
       this.aborted.set(row.testRunId, row.submissionId);
       return true;
     } catch (error) {
