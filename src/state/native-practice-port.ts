@@ -1,0 +1,224 @@
+import { createHash, randomUUID } from 'node:crypto';
+import * as v from 'valibot';
+
+import { runNativePracticeTurn, type PrivateTurn } from '../agents/native-practice.ts';
+import { parseRuntimePlanV2, type RuntimePlanV2 } from '../agents/runtime-plan.ts';
+import { parseTestTurnInitialData } from '../agents/test-turn.ts';
+import type { CreditBackReason } from '../config/platform-funding.ts';
+import { liveTestRun, type TestRunStoreLogic } from '../management/test-runs.ts';
+import type { StateDb } from './state-db.ts';
+import type { TestRunDispatch, TestRunInstancePort, TestRunInstanceSettlement } from './test-run-lifecycle.ts';
+
+export interface PracticeRoute {
+  readonly hostId: string;
+  readonly harness: string;
+  readonly model: string;
+  readonly fundingId: string;
+}
+
+export interface PracticeJob extends PracticeRoute {
+  readonly instanceId: string;
+  readonly submissionId: string;
+}
+
+export interface PracticeDriver {
+  readonly route: PracticeRoute;
+  authorize(plan: RuntimePlanV2, memoryBlock?: string): Promise<boolean>;
+  execute(job: PracticeJob, turn: PrivateTurn, mayRequest: () => Promise<boolean>): Promise<string>;
+  /** Revoke the job and confirm exit, including when a previous stop lost its receipt. */
+  endExecution(job: PracticeJob): Promise<boolean>;
+  erase(job: PracticeJob): Promise<void>;
+  /** The funding service deduplicates by submission ID, even after a lost acknowledgement. */
+  creditBack(job: PracticeJob, reason: CreditBackReason): Promise<void>;
+  waitUntil(work: Promise<void>): void;
+}
+
+const StoredJob = v.object({
+  instanceId: v.string(), submissionId: v.pipe(v.string(), v.uuid()), runId: v.string(),
+  hostId: v.string(), harness: v.string(), model: v.string(), fundingId: v.string(),
+  digest: v.string(), state: v.picklist(['running', 'stopping', 'stopped', 'ready']),
+  cancelled: v.picklist([0, 1]), credited: v.picklist([0, 1]), answer: v.nullable(v.string()),
+});
+type StoredJob = v.InferOutput<typeof StoredJob>;
+
+const Answer = v.strictObject({
+  reply: v.pipe(v.string(), v.minLength(1)),
+  replyTruncated: v.exactOptional(v.literal(true)),
+  read: v.array(v.string()),
+  steps: v.array(v.strictObject({
+    kind: v.literal('tool'), service: v.exactOptional(v.string()), tool: v.string(),
+    outcome: v.picklist(['ok', 'refused', 'failed']),
+  })),
+  moreSteps: v.exactOptional(v.number()),
+});
+
+function matches(stored: string | null, plan: RuntimePlanV2): boolean {
+  return stored !== null && JSON.stringify(parseRuntimePlanV2(JSON.parse(stored))) === JSON.stringify(plan);
+}
+
+/** Offline only. The journal and the practice store share one installation transaction. */
+export class NativePracticePort implements TestRunInstancePort {
+  constructor(
+    private readonly db: StateDb,
+    private readonly runs: TestRunStoreLogic,
+    private readonly driver: PracticeDriver,
+  ) {
+    db.exec(`CREATE TABLE IF NOT EXISTS native_practice_jobs (
+      instanceId TEXT PRIMARY KEY, submissionId TEXT UNIQUE NOT NULL, runId TEXT UNIQUE NOT NULL,
+      hostId TEXT NOT NULL, harness TEXT NOT NULL, model TEXT NOT NULL, fundingId TEXT NOT NULL,
+      digest TEXT NOT NULL, state TEXT NOT NULL, cancelled INTEGER NOT NULL DEFAULT 0,
+      credited INTEGER NOT NULL DEFAULT 0, answer TEXT,
+      CHECK ((state = 'ready') = (answer IS NOT NULL))
+    )`);
+  }
+
+  private job(instanceId: string): StoredJob | undefined {
+    const row = this.db.get('SELECT * FROM native_practice_jobs WHERE instanceId = ?', instanceId);
+    if (!row) return undefined;
+    const job = v.parse(StoredJob, row);
+    const { hostId, harness, model, fundingId } = this.driver.route;
+    if (job.hostId !== hostId || job.harness !== harness || job.model !== model || job.fundingId !== fundingId) {
+      throw new Error('Practice execution route changed.');
+    }
+    return job;
+  }
+
+  async dispatch(instanceId: string, dispatch: TestRunDispatch) {
+    const runId = dispatch.idempotencyKey;
+    const data = parseTestTurnInitialData(dispatch.initialData);
+    const digest = createHash('sha256').update(JSON.stringify([dispatch.message, data])).digest('hex');
+    const { job, launch } = this.db.transaction(() => {
+      const run = this.runs.get(runId);
+      const { hostId, harness, model, fundingId } = this.driver.route;
+      if (!run || !liveTestRun(run) || run.instanceId !== instanceId || !matches(run.planJson, data.runtimePlan) ||
+          data.runtimePlan.model !== model || !fundingId || !hostId || !harness) {
+        throw new Error('Practice dispatch does not match admission.');
+      }
+      const existing = this.job(instanceId);
+      if (existing) {
+        if (existing.runId !== runId || existing.digest !== digest || run.submissionId !== existing.submissionId) {
+          throw new Error('Conflicting practice dispatch.');
+        }
+        return { job: existing, launch: false };
+      }
+      if (run.submissionId !== null) throw new Error('Practice submission already bound.');
+      const submissionId = randomUUID();
+      this.db.run(`INSERT INTO native_practice_jobs
+        (instanceId, submissionId, runId, hostId, harness, model, fundingId, digest, state)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running')`,
+      instanceId, submissionId, runId, hostId, harness, model, fundingId, digest);
+      this.runs.recordSubmission(runId, submissionId);
+      const job = this.job(instanceId);
+      if (!job || this.runs.get(runId)?.submissionId !== submissionId) throw new Error('Practice reservation failed.');
+      return { job, launch: true };
+    });
+    if (launch) this.driver.waitUntil(this.execute(job, dispatch, data.runtimePlan, data.memoryBlock));
+    return { submissionId: job.submissionId };
+  }
+
+  private current(job: StoredJob, state: StoredJob['state'], plan: RuntimePlanV2): boolean {
+    const row = this.runs.get(job.runId);
+    const held = this.job(job.instanceId);
+    return held?.submissionId === job.submissionId && held.state === state &&
+      row?.status === 'running' && row.instanceId === job.instanceId &&
+      row.submissionId === job.submissionId && matches(row.planJson, plan);
+  }
+
+  private async execute(job: StoredJob, dispatch: TestRunDispatch, plan: RuntimePlanV2, memoryBlock?: string) {
+    const authorize = async () => await this.driver.authorize(plan, memoryBlock) && this.current(job, 'running', plan);
+    try {
+      const result = await runNativePracticeTurn(job.instanceId, dispatch, {
+        authorize,
+        execute: (turn) => this.driver.execute(job, turn, authorize),
+        endExecution: () => this.driver.endExecution(job),
+      }, AbortSignal.timeout(90_000));
+      if (result.kind === 'answered') {
+        const answer = v.parse(Answer, {
+          reply: result.reply, read: result.read,
+          steps: result.steps.map(({ kind, service, tool, outcome }) => ({ kind, ...(service ? { service } : {}), tool, outcome })),
+          ...(result.replyTruncated ? { replyTruncated: true } : {}),
+          ...(result.moreSteps ? { moreSteps: result.moreSteps } : {}),
+        });
+        this.db.transaction(() => {
+          if (this.current(job, 'running', plan)) {
+            this.db.run("UPDATE native_practice_jobs SET state = 'ready', answer = ? WHERE submissionId = ?",
+              JSON.stringify(answer), job.submissionId);
+          }
+        });
+        return;
+      }
+    } catch {
+      // A failed turn can still have a live process. Only a confirmed stop permits cleanup.
+    }
+    await this.stop(job, false);
+  }
+
+  /** Called only after the supervisor confirms that the previous execution host died. */
+  async recover(instanceId: string, submissionId: string) {
+    const job = this.job(instanceId);
+    if (!job || job.submissionId !== submissionId) throw new Error('Unknown practice submission.');
+    if (job.state === 'running' || job.state === 'stopping') await this.stop(job, false);
+  }
+
+  async abort(instanceId: string) {
+    const job = this.job(instanceId);
+    if (job) await this.stop(job, true);
+  }
+
+  private async stop(job: StoredJob, cancel: boolean) {
+    this.db.run(`UPDATE native_practice_jobs SET
+      state = CASE WHEN state IN ('ready', 'stopped') THEN 'stopped' ELSE 'stopping' END,
+      cancelled = max(cancelled, ?), answer = NULL WHERE submissionId = ?`, Number(cancel), job.submissionId);
+    if (job.state !== 'ready' && job.state !== 'stopped' && await this.driver.endExecution(job)) {
+      this.db.run("UPDATE native_practice_jobs SET state = 'stopped' WHERE submissionId = ? AND state = 'stopping'",
+        job.submissionId);
+    }
+  }
+
+  async settlement(instanceId: string, submissionId: string, plan: unknown): Promise<TestRunInstanceSettlement> {
+    const job = this.job(instanceId);
+    if (!job) return { kind: 'not_found' };
+    if (job.submissionId !== submissionId) throw new Error('Unknown practice submission.');
+    if (job.state === 'running') return { kind: 'unsettled' };
+    if (job.state === 'stopping') {
+      await this.stop(job, false);
+      if (this.job(instanceId)?.state !== 'stopped') return { kind: 'unsettled' };
+    }
+    if (job.state === 'ready' && job.answer !== null && plan) {
+      const frozen = parseRuntimePlanV2(plan);
+      if (await this.driver.authorize(frozen) && this.current(job, 'ready', frozen)) {
+        return { kind: 'answered', ...v.parse(Answer, JSON.parse(job.answer)) };
+      }
+    }
+    return job.cancelled
+      ? { kind: 'failed', failure: 'deadline', creditBack: null }
+      : { kind: 'failed', failure: 'failed', creditBack: 'evicted' };
+  }
+
+  async creditBack(submissionId: string, reason: CreditBackReason) {
+    const row = this.db.get('SELECT instanceId FROM native_practice_jobs WHERE submissionId = ?', submissionId);
+    if (typeof row?.instanceId !== 'string') throw new Error('Unknown practice submission.');
+    const job = this.job(row.instanceId);
+    if (!job || job.submissionId !== submissionId || !this.runs.get(job.runId)?.result?.creditedBack) {
+      throw new Error('No credit owed for this submission.');
+    }
+    if (!job.credited) {
+      await this.driver.creditBack(job, reason);
+      this.db.run('UPDATE native_practice_jobs SET credited = 1 WHERE submissionId = ?', submissionId);
+    }
+  }
+
+  async erase(instanceId: string) {
+    const job = this.job(instanceId);
+    if (!job) return;
+    const row = this.runs.get(job.runId);
+    if (!row || liveTestRun(row) || row.submissionId !== job.submissionId ||
+        (job.state !== 'ready' && job.state !== 'stopped')) throw new Error('Practice cleanup pending.');
+    // The lifecycle commits the credit intent before calling creditBack. A crash can split those writes.
+    if (row.result?.creditedBack && !job.credited) {
+      await this.creditBack(job.submissionId, row.failure === 'deadline' ? 'timeout' : 'evicted');
+    }
+    await this.driver.erase(job);
+    this.db.run('DELETE FROM native_practice_jobs WHERE submissionId = ?', job.submissionId);
+  }
+}
