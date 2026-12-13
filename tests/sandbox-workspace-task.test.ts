@@ -16,7 +16,8 @@ import { start } from '@flue/runtime/node';
 
 import { CodingWorker } from '../src/agents/coding-worker.ts';
 import { codingWorkerSubmissionId } from '../src/agents/coding-worker-staging.ts';
-import { CHICKPEA_SUBMISSION_DURABILITY } from '../src/agents/coding-worker-task.ts';
+import type { CodingWorkerClient } from '../src/sandbox/coding-worker-client.ts';
+import { CHICKPEA_SUBMISSION_DURABILITY, flueCodingWorkerReply } from '../src/agents/coding-worker-task.ts';
 import { CHICKPEA_CODING_WORKER_AGENT_NAME } from '../src/agents/names.ts';
 import { ChickpeaRoutineExecution } from '../src/agents/routine-execution.ts';
 import { ChickpeaSlack } from '../src/agents/slack-thread.ts';
@@ -61,10 +62,8 @@ import {
   createWorkspaceTaskTool,
   pullRequestLinks,
   workerBranch,
-  workerToolStatus,
   emptyWorkspaceTaskResponseState,
   type CodingTaskRecordStore,
-  type CodingWorkerClient,
   type WorkspaceTaskResponseState,
   type WorkspaceTaskToolOptions,
 } from '../src/sandbox/workspace-task.ts';
@@ -967,7 +966,7 @@ test('progress relays only this task\'s tool calls as fixed stages, without repe
 test('a task relays progress lines while it runs', async () => {
   const h = harness();
   const tool = taskTool(h, workspace([]), async ({ onProgress }) => {
-    onProgress(workerToolStatus('bash', {}));
+    onProgress('bash');
     return reply('done');
   });
   await run(tool, h, { task: 'x' });
@@ -1010,7 +1009,7 @@ test('each task reports the worker\'s own usage once, under the coding model', a
     },
   };
   const outcomes: Array<[string, CodingWorkerClient['observe'], CodingWorkerUsageRecord | undefined, number?]> = [
-    ['completed', async () => withMetadata, {
+    ['completed', async () => flueCodingWorkerReply(withMetadata), {
       schemaVersion: 1, toolCallId: 'call-1', model: 'openai/gpt-6', status: 'completed', usage,
       returnedModel: { provider: 'openai', id: 'gpt-6-2026-09-01' }, settledAt: SETTLED_AT,
     }],

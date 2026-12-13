@@ -1,5 +1,7 @@
-import { init, useAgentFinish, useDelivery, type AgentInstanceHandle } from '@flue/runtime';
+import { init, useAgentFinish, useDelivery, type AgentInstanceHandle, type AgentReply } from '@flue/runtime';
 
+import type { CodingWorkerClient, CodingWorkerReply } from '../sandbox/coding-worker-client.ts';
+import { CHICKPEA_RESPONSE_METADATA_KEY, parseChickpeaResponseMetadata } from '../usage/response-metadata.ts';
 import { currentModelAccessRunId } from '../config/model-access.ts';
 import { currentRequestEnvelopeText } from '../memory/tool-policy.ts';
 import {
@@ -30,7 +32,6 @@ import {
   createWorkspaceTaskTool,
   emptyWorkspaceTaskResponseState,
   type CodingTaskRecordStore,
-  type CodingWorkerClient,
   type WorkspaceTaskResponseState,
   type WorkspaceTaskToolOptions,
 } from '../sandbox/workspace-task.ts';
@@ -244,7 +245,8 @@ function cloudflareCodingWorkerClient(): CodingWorkerClient {
         getCloudflareContext().env as Record<string, unknown>,
         CHICKPEA_CODING_WORKER_AGENT_NAME,
       );
-      return reader({ handle: await workerHandle(instanceId), instanceId, receipt, onEvent, signal });
+      const reply = await reader({ handle: await workerHandle(instanceId), instanceId, receipt, onEvent, signal });
+      return flueCodingWorkerReply(reply);
     },
     settled: async ({ instanceId, submissionId }) => {
       const { getCloudflareContext } = await import('@flue/runtime/cloudflare');
@@ -254,5 +256,14 @@ function cloudflareCodingWorkerClient(): CodingWorkerClient {
         submissionId,
       });
     },
+  };
+}
+
+export function flueCodingWorkerReply(reply: AgentReply): CodingWorkerReply {
+  const metadata = parseChickpeaResponseMetadata(reply.metadata?.[CHICKPEA_RESPONSE_METADATA_KEY]);
+  return {
+    text: reply.text,
+    ...(metadata ? { usage: metadata.usage } : {}),
+    ...(metadata?.returnedModel ? { returnedModel: metadata.returnedModel } : {}),
   };
 }

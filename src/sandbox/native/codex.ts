@@ -4,7 +4,6 @@ import * as v from 'valibot';
 
 import type { ChickpeaResponseMetadata } from '../../usage/response-metadata.ts';
 import type { NativeOutcome, NativeTurn, NativeWorkerHost } from '../native-coding-worker.ts';
-import { workerToolStatus } from '../workspace-task.ts';
 
 const count = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 const totals = v.object({
@@ -30,7 +29,7 @@ const envelope = v.object({
 });
 const identity = v.object({ id: v.pipe(v.string(), v.nonEmpty()) });
 const itemShape = v.object({
-  type: v.string(), command: v.optional(v.string()), text: v.optional(v.string()), phase: v.nullish(v.string()),
+  type: v.string(), text: v.optional(v.string()), phase: v.nullish(v.string()),
 });
 
 type Launch = Parameters<NativeWorkerHost['launch']>[0];
@@ -43,7 +42,7 @@ export async function startCodexTurn(
 ): Promise<NativeTurn> {
   const { model, runtimeModel, effort } = binding.codingModel;
   const result = Promise.withResolvers<NativeOutcome>();
-  const requests = new Map<number, ReturnType<typeof Promise.withResolvers<unknown>>>();
+  const requests = new Map<number, { method: string; pending: PromiseWithResolvers<void> }>();
   let nextId = 0;
   let threadId: string | undefined;
   let turnId: string | undefined;
@@ -55,7 +54,7 @@ export async function startCodexTurn(
     if (closed) return;
     closed = true;
     result.resolve(outcome);
-    for (const pending of requests.values()) pending.reject(new Error('Codex connection closed.'));
+    for (const { pending } of requests.values()) pending.reject(new Error('Codex connection closed.'));
     requests.clear();
     child.stdin.end();
   }
@@ -67,8 +66,8 @@ export async function startCodexTurn(
   function request(method: string, params: object) {
     if (closed) throw new Error('Codex unavailable.');
     const id = ++nextId;
-    const pending = Promise.withResolvers<unknown>();
-    requests.set(id, pending);
+    const pending = Promise.withResolvers<void>();
+    requests.set(id, { method, pending });
     child.stdin.write(JSON.stringify({ id, method, params }) + '\n');
     const timer = setTimeout(lost, 15_000);
     return pending.promise.finally(() => clearTimeout(timer));
@@ -79,11 +78,17 @@ export async function startCodexTurn(
     if (msg.id !== undefined) {
       // This adapter grants no server-initiated actions or permissions.
       if (msg.method || typeof msg.id !== 'number') return lost();
-      const pending = requests.get(msg.id);
-      if (!pending) return;
+      const call = requests.get(msg.id);
+      if (!call) return;
+      if (msg.error) {
+        call.pending.reject(new Error('Codex rejected the request.'));
+      } else {
+        // readline may emit the next notification before an awaiting caller resumes.
+        if (call.method === 'thread/start') threadId = v.parse(v.object({ thread: identity }), msg.result).thread.id;
+        if (call.method === 'turn/start') turnId = v.parse(v.object({ turn: identity }), msg.result).turn.id;
+        call.pending.resolve();
+      }
       requests.delete(msg.id);
-      if (msg.error) pending.reject(new Error('Codex rejected the request.'));
-      else pending.resolve(msg.result);
       return;
     }
 
@@ -105,8 +110,8 @@ export async function startCodexTurn(
     if (msg.method !== 'item/started' && msg.method !== 'item/completed') return;
     const item = v.parse(itemShape, p.item);
     if (msg.method === 'item/started') {
-      if (item.type === 'commandExecution') progress(workerToolStatus('bash', { command: item.command }));
-      if (item.type === 'fileChange') progress(workerToolStatus('edit', {}));
+      if (item.type === 'commandExecution') progress('bash');
+      if (item.type === 'fileChange') progress('edit');
     } else if (item.type === 'agentMessage' && item.phase !== 'commentary') {
       text = item.text;
     }
@@ -130,10 +135,8 @@ export async function startCodexTurn(
     }
     await request('initialize', { clientInfo: { name: 'chickpea', version: '1' } });
     child.stdin.write('{"method":"initialized"}\n');
-    const started = await request('thread/start', { model: model.slice('openai/'.length), cwd, ephemeral: true });
-    threadId = v.parse(v.object({ thread: identity }), started).thread.id;
-    const accepted = await request('turn/start', { threadId, input: input(message), effort: effort ?? 'medium' });
-    turnId = v.parse(v.object({ turn: identity }), accepted).turn.id;
+    await request('thread/start', { model: model.slice('openai/'.length), cwd, ephemeral: true });
+    await request('turn/start', { threadId, input: input(message), effort: effort ?? 'medium' });
     return {
       outcome: result.promise,
       async steer(guidance) {

@@ -20,9 +20,11 @@ import {
   type WorkspaceMilestoneRecord,
 } from '../slack/coding-worker-run.ts';
 import {
-  CHICKPEA_RESPONSE_METADATA_KEY,
-  parseChickpeaResponseMetadata,
-} from '../usage/response-metadata.ts';
+  CodingWorkerFailedError,
+  type CodingWorkerClient,
+  type CodingWorkerReceipt,
+  type CodingWorkerReply,
+} from './coding-worker-client.ts';
 import { workspaceTaskDispatchKey, type CodingTaskRecordV1 } from './coding-task-record.ts';
 import { nativeDriver, nativeInstanceId, type NativeWorkerRouting } from './coding-worker-route.ts';
 import type { CodingWorkerBinding } from './coding-worker-binding.ts';
@@ -118,48 +120,6 @@ export type WorkspaceTaskPause = {
 };
 
 type WorkspaceTaskOutcome = WorkspaceTaskResult | WorkspaceTaskFailure | WorkspaceTaskPause;
-
-export interface CodingWorkerReceipt {
-  submissionId: string;
-  acceptedAt: string;
-  uid: string;
-}
-
-export interface CodingWorkerReply {
-  text: string;
-  metadata?: Record<string, unknown>;
-}
-
-export class CodingWorkerFailedError extends Error {}
-
-/** One worker instance, as the tool drives it. */
-export interface CodingWorkerHandle {
-  dispatch(request: {
-    message: string;
-    initialData: CodingWorkerBinding;
-    idempotencyKey: string;
-  }): Promise<CodingWorkerReceipt>;
-  steer?(submissionId: string, key: string, message: string): Promise<CodingWorkerReceipt>;
-  abort(): Promise<void>;
-}
-
-/**
- * How the tool reaches coding workers. Production dispatches with Flue's
- * `init()` and observes with the bounded reader: never Flue's long-poll
- * `read()`, which nests cross-object subrequests on Cloudflare until the
- * platform rejects them (see ../slack/bounded-agent-observation.ts).
- */
-export interface CodingWorkerClient {
-  handle(instanceId: string): CodingWorkerHandle;
-  observe(input: {
-    instanceId: string;
-    receipt: CodingWorkerReceipt;
-    onProgress: (status: ActivityStatus) => void;
-    signal: AbortSignal;
-  }): Promise<CodingWorkerReply>;
-  /** Whether the submission has settled, from one read that never waits. */
-  settled(input: { instanceId: string; submissionId: string }): Promise<boolean>;
-}
 
 /**
  * Where the tool keeps each coding job's durable active-task record
@@ -630,17 +590,14 @@ function workspaceTaskWaits(options: WorkspaceTaskToolOptions) {
   const checkMs = options.messageCheckMs ?? WORKSPACE_TASK_MESSAGE_CHECK_MS;
 
   const recordUsage = (task: OpenWorkspaceTask, status: CodingWorkerUsageRecord['status'], reply?: CodingWorkerReply) => {
-    const metadata = reply
-      ? parseChickpeaResponseMetadata(reply.metadata?.[CHICKPEA_RESPONSE_METADATA_KEY])
-      : undefined;
     try {
       options.onWorkerUsage?.({
         schemaVersion: 1,
         toolCallId: task.record.toolCallId,
         model: options.binding(task.record.workspaceId).codingModel.model,
         status,
-        ...(metadata ? { usage: metadata.usage } : {}),
-        ...(metadata?.returnedModel ? { returnedModel: metadata.returnedModel } : {}),
+        ...(reply?.usage ? { usage: reply.usage } : {}),
+        ...(reply?.returnedModel ? { returnedModel: reply.returnedModel } : {}),
         settledAt: now(),
       });
     } catch (error) {
@@ -769,7 +726,9 @@ function workspaceTaskWaits(options: WorkspaceTaskToolOptions) {
       reply = await client.observe({
         instanceId: record.instanceId,
         receipt,
-        onProgress: (status) => options.publishProgress?.(status),
+        onProgress: (status) => options.publishProgress?.(
+          typeof status === 'string' ? workerToolStatus(status, {}) : status,
+        ),
         signal: observation,
       });
     } catch (error) {
@@ -1024,7 +983,7 @@ export function createProgressRelay(
   };
 }
 
-export function workerToolStatus(toolName: string, input: unknown): ActivityStatus {
+function workerToolStatus(toolName: string, input: unknown): ActivityStatus {
   switch (toolName) {
     case 'bash': {
       const stage = toolActivityStatus('bash', input);

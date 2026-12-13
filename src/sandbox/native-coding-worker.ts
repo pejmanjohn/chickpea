@@ -1,8 +1,7 @@
-import type { ActivityStatus } from '../activity/semantic.ts';
-import { CHICKPEA_RESPONSE_METADATA_KEY, type ChickpeaResponseMetadata } from '../usage/response-metadata.ts';
+import type { ChickpeaResponseMetadata } from '../usage/response-metadata.ts';
 import type { CodingWorkerBinding } from './coding-worker-binding.ts';
 import type { NativeCodingWorker } from './coding-worker-route.ts';
-import { CodingWorkerFailedError, type CodingWorkerReceipt } from './workspace-task.ts';
+import { CodingWorkerFailedError, type CodingWorkerReceipt, type NativeProgress } from './coding-worker-client.ts';
 
 type Usage = ChickpeaResponseMetadata['usage'];
 
@@ -26,7 +25,7 @@ export interface NativeWorkerHost {
     instanceId: string;
     binding: CodingWorkerBinding;
     message: string;
-    progress: (status: ActivityStatus) => void;
+    progress: (status: NativeProgress) => void;
   }): Promise<NativeTurn>;
 }
 
@@ -35,13 +34,12 @@ type JobOutcome = NativeOutcome | { state: 'not_dispatched' };
 
 interface Job {
   receipt: CodingWorkerReceipt;
-  model: string;
   turn: Promise<NativeTurn>;
   outcome: Promise<JobOutcome>;
   settled: boolean;
   stopping?: Promise<void>;
   guidance: Map<string, Promise<void>>;
-  observers: Set<(status: ActivityStatus) => void>;
+  observers: Set<(status: NativeProgress) => void>;
 }
 
 /** One supervisor per host turn. A coordinator can disconnect without owning the process. */
@@ -54,7 +52,7 @@ export function createNativeCodingWorker(host: NativeWorkerHost): NativeCodingWo
   };
 
   function launch(instanceId: string, binding: CodingWorkerBinding, message: string): Job {
-    const observers = new Set<(status: ActivityStatus) => void>();
+    const observers = new Set<(status: NativeProgress) => void>();
     const receipt = { submissionId: instanceId, uid: crypto.randomUUID(), acceptedAt: new Date().toISOString() };
     const turn = host.reserve(instanceId).then((reserved) => {
       if (!reserved) throw new Error('An earlier native task may still be running.');
@@ -67,7 +65,7 @@ export function createNativeCodingWorker(host: NativeWorkerHost): NativeCodingWo
       });
     });
     const job: Job = {
-      receipt, turn, observers, model: binding.codingModel.model, settled: false, guidance: new Map(),
+      receipt, turn, observers, settled: false, guidance: new Map(),
       outcome: turn.then((run) => run.outcome)
         .catch((error): JobOutcome => ({ state: error instanceof StoppedBeforeLaunch ? 'not_dispatched' : 'unknown' }))
         .then((outcome) => {
@@ -116,14 +114,12 @@ export function createNativeCodingWorker(host: NativeWorkerHost): NativeCodingWo
           const result = await untilAborted(job.outcome, signal);
           if (result.state === 'unknown') throw new Error('Native task settlement unknown.');
           if (result.state !== 'completed' || job.stopping) throw new CodingWorkerFailedError();
-          const usage = await host.measuredUsage?.(instanceId).catch(() => undefined);
+          const usage = host.measuredUsage
+            ? await untilAborted(host.measuredUsage(instanceId).catch(() => undefined), signal)
+            : undefined;
           signal.throwIfAborted();
           if (job.stopping) throw new CodingWorkerFailedError();
-          if (!usage) return { text: result.text };
-          return {
-            text: result.text,
-            metadata: { [CHICKPEA_RESPONSE_METADATA_KEY]: { schemaVersion: 1, requestedModel: job.model, usage } },
-          };
+          return { text: result.text, ...(usage ? { usage } : {}) };
         } finally {
           job.observers.delete(onProgress);
         }

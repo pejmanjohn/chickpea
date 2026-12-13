@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { test } from 'node:test';
 
+import { putStoredCodingTask, readStoredCodingTasks, settleStoredCodingTask } from '../src/sandbox/coding-task-record.ts';
 import { codingWorkerInstanceId, type CodingWorkerBinding } from '../src/sandbox/coding-worker-binding.ts';
 import { nativeInstanceId } from '../src/sandbox/coding-worker-route.ts';
 import { createNativeCodingWorker, type NativeOutcome, type NativeWorkerHost } from '../src/sandbox/native-coding-worker.ts';
-import { codexUsage } from '../src/sandbox/native/codex.ts';
-import { CodingWorkerFailedError, type CodingWorkerReceipt } from '../src/sandbox/workspace-task.ts';
+import { codexUsage, startCodexTurn } from '../src/sandbox/native/codex.ts';
+import { CodingWorkerFailedError, type CodingWorkerReceipt } from '../src/sandbox/coding-worker-client.ts';
 
 const binding: CodingWorkerBinding = {
   schemaVersion: 2, workspaceId: 'workspace', agentId: 'agent', repositories: [],
@@ -113,4 +115,76 @@ test('native usage is unknown without a complete host measurement', async () => 
   const receipt = await handle.dispatch(request);
   result.resolve({ state: 'completed', text: 'done', reportedUsage });
   assert.deepEqual(await observe(receipt), { text: 'done' });
+});
+
+test('Codex can send the start acknowledgment and completion together without losing the final reply', async () => {
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { createInterface } from 'node:readline';
+    createInterface({ input: process.stdin }).on('line', (line) => {
+      const { id, method } = JSON.parse(line);
+      if (method === 'initialize') console.log(JSON.stringify({ id, result: {} }));
+      if (method === 'thread/start') console.log(JSON.stringify({ id, result: { thread: { id: 'thread' } } }));
+      if (method !== 'turn/start') return;
+      const params = { threadId: 'thread', turnId: 'turn' };
+      const item = (text, turnId, phase) => ({
+        method: 'item/completed', params: { ...params, turnId, item: { type: 'agentMessage', text, phase } },
+      });
+      const messages = [
+        { id, result: { turn: { id: 'turn' } } },
+        item('done', 'turn', 'final_answer'),
+        item('private', 'other'),
+        item('commentary', 'turn', 'commentary'),
+        { method: 'turn/completed', params: { ...params, turn: { id: 'turn', status: 'completed' } } },
+      ];
+      process.stdout.write(messages.map((m) => JSON.stringify(m)).join('\\n') + '\\n', () => process.exit(0));
+    });
+  `]);
+  const run = await startCodexTurn(child, '/workspace', { instanceId: id, binding, message: 'Fix it.', progress() {} });
+  assert.deepEqual(await run.outcome, { state: 'completed', text: 'done' });
+});
+
+function recordStore() {
+  const values = new Map<string, unknown>();
+  const storage = {
+    async get<T>(key: string) { return structuredClone(values.get(key)) as T | undefined; },
+    async put<T>(key: string, value: T) { values.set(key, structuredClone(value)); },
+  };
+  return { storage, values };
+}
+
+test('a pending native job holds the workspace across new task keys, turns and driver changes', async () => {
+  const { storage } = recordStore();
+  const pending = {
+    schemaVersion: 1, taskKey: request.idempotencyKey, toolCallId: 'one', workspace: 'main',
+    workspaceId: binding.workspaceId, instanceId: id, state: 'dispatch_pending', pendingAt: 1, timeoutMs: 100,
+  };
+  await putStoredCodingTask(storage, 'turn', pending, 1);
+  const next = { ...pending, taskKey: 'workspace_task:two', toolCallId: 'two', instanceId: codingWorkerInstanceId(binding) };
+  await assert.rejects(putStoredCodingTask(storage, 'turn', next, 2), /unsettled/);
+  await assert.rejects(putStoredCodingTask(storage, 'other', next, 3), /unsettled/);
+  await putStoredCodingTask(storage, 'other', { ...next, workspaceId: 'other' }, 4);
+  await settleStoredCodingTask(storage, 'turn', pending.taskKey, 5);
+  await putStoredCodingTask(storage, 'turn', {
+    ...pending, state: 'accepted', submissionId: 'sub', uid: 'uid', acceptedAt: new Date().toISOString(),
+  }, 6);
+  assert.deepEqual(await readStoredCodingTasks(storage, 'turn'), [], 'a late receipt cannot reopen a stopped job');
+  await putStoredCodingTask(storage, 'turn', next, 6);
+  await assert.rejects(putStoredCodingTask(storage, 'turn', pending, 7), /unsettled/);
+  assert.deepEqual(await readStoredCodingTasks(storage, 'turn'), [next]);
+});
+
+test('record limits cannot evict a pending native worker that Stop still needs to find', async () => {
+  const { storage, values } = recordStore();
+  const record = (n: number) => ({
+    schemaVersion: 1, taskKey: 'key-' + n, toolCallId: 'call-' + n, workspace: 'main',
+    workspaceId: 'workspace-' + n, instanceId: n === 0 ? id : 'pi-' + n,
+    state: 'dispatch_pending', pendingAt: n, timeoutMs: 100,
+  });
+  for (const separateTurns of [false, true]) {
+    values.clear();
+    const turn = (n: number) => separateTurns ? 'turn-' + n : 'turn';
+    for (let i = 0; i < 8; i++) await putStoredCodingTask(storage, turn(i), record(i), i);
+    await assert.rejects(putStoredCodingTask(storage, turn(8), record(8), 8), /evict/);
+    assert.deepEqual((await readStoredCodingTasks(storage, turn(0)))[0], record(0));
+  }
 });

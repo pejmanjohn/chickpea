@@ -1,5 +1,6 @@
 import * as v from 'valibot';
 
+import { nativeDriver } from './coding-worker-route.ts';
 import type { SandboxPolicyStorage } from './cloudflare-policy.ts';
 
 /**
@@ -119,6 +120,15 @@ export async function putStoredCodingTask(
   const stored = parseStoredCodingTasks(await storage.get(CODING_TASKS_STORAGE_KEY));
   const current = stored.turns.find((turn) => turn.turnId === id);
   const previous = current?.tasks.find((task) => task.taskKey === parsed.taskKey);
+  if (!previous) {
+    const native = nativeDriver(parsed.instanceId) !== undefined;
+    // Stop may already have reconciled the pending record before the receipt arrived.
+    if (native && parsed.state === 'accepted') return;
+    if (stored.turns.some((turn) => turn.tasks.some((task) =>
+      task.workspaceId === parsed.workspaceId && (native || nativeDriver(task.instanceId) !== undefined)))) {
+      throw new Error('This workspace has an unsettled coding task.');
+    }
+  }
   if (previous) {
     if (previous.instanceId !== parsed.instanceId || previous.workspaceId !== parsed.workspaceId) {
       throw new Error('Coding task already belongs to another worker.');
@@ -131,14 +141,18 @@ export async function putStoredCodingTask(
     }
     if (parsed.state === 'dispatch_pending') return;
   }
-  const tasks = [...(current?.tasks ?? []).filter((task) => task.taskKey !== parsed.taskKey), parsed]
-    .slice(-MAX_CODING_TASKS_PER_TURN);
-  const turns = [
-    { turnId: id, updatedAt: now, tasks },
+  const allTasks = [...(current?.tasks ?? []).filter((task) => task.taskKey !== parsed.taskKey), parsed];
+  const kept = allTasks.slice(-MAX_CODING_TASKS_PER_TURN);
+  const allTurns = [
+    { turnId: id, updatedAt: now, tasks: kept },
     ...stored.turns.filter((turn) => turn.turnId !== id),
-  ]
-    .sort((left, right) => right.updatedAt - left.updatedAt)
-    .slice(0, MAX_CODING_TASK_TURNS);
+  ].sort((left, right) => right.updatedAt - left.updatedAt);
+  const turns = allTurns.slice(0, MAX_CODING_TASK_TURNS);
+  // A lost native receipt could leave a live writer. Only settlement can release that reservation.
+  if (allTasks.slice(0, -MAX_CODING_TASKS_PER_TURN).some((task) => nativeDriver(task.instanceId) !== undefined) ||
+    allTurns.slice(MAX_CODING_TASK_TURNS).some((turn) => turn.tasks.some((task) => nativeDriver(task.instanceId) !== undefined))) {
+    throw new Error('Cannot evict an unsettled native coding task.');
+  }
   await storage.put<StoredCodingTasks>(CODING_TASKS_STORAGE_KEY, { schemaVersion: 1, turns });
 }
 

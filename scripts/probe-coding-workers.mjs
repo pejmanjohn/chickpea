@@ -18,7 +18,7 @@ import {
   createWorkspaceTaskTool, emptyWorkspaceTaskResponseState,
 } from '../src/sandbox/workspace-task.ts';
 
-const commands = ['node --test add.test.cjs', "echo 'module.exports = (a, b) => a + b;' > add.cjs && node --test add.test.cjs"];
+const commands = ['node add.test.cjs', "echo 'module.exports = (a, b) => a + b;' > add.cjs && node add.test.cjs"];
 const root = mkdtempSync(join(tmpdir(), 'chickpea-workers-'));
 const image = readFileSync('Dockerfile', 'utf8').match(/^FROM docker.io\/(cloudflare\/sandbox):[\d.]+(@sha256:[a-f0-9]+)/m);
 const fixture = join(root, 'fixture');
@@ -38,27 +38,42 @@ function prepare() {
 }
 
 async function inSandbox(scenario, run) {
-  const id = docker('run', '--detach', '--platform', 'linux/amd64', '--pull', 'never',
-    '--network', 'none', '--memory=1600m', '--cpus=2', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-    '--read-only', '--user', '1000:1000', '--tmpfs', '/workspace:rw,uid=1000,gid=1000', '--tmpfs', '/tmp:rw,mode=1777',
+  const base = ['run', '--detach', '--platform', 'linux/amd64', '--pull', 'never',
+    '--memory=1600m', '--cpus=2', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+    '--read-only', '--user', '1000:1000', '--tmpfs', '/tmp:rw,mode=1777', '--entrypoint', 'node'];
+  const id = docker(...base, '--network', 'none', '--tmpfs', '/workspace:rw,uid=1000,gid=1000',
     '--workdir', '/workspace', '-e', 'HOME=/tmp/home', '-e', 'CODEX_HOME=/tmp/home/.codex',
     '--mount', 'type=bind,source=' + join(root, binary) + ',target=/codex,readonly',
-    '--mount', 'type=bind,source=' + fixture + ',target=/fixture,readonly',
-    '--entrypoint', 'node', image[1] + image[2], '/fixture/responses.mjs', scenario);
+    image[1] + image[2], '-e', 'setTimeout(() => {}, 120000)');
   const exec = (...args) => docker('exec', id, ...args);
-  const waitFor = (name) => exec('sh', '-c', 'for i in $(seq 1 100); do test -e "$1" && exit 0; sleep .1; done; exit 1', 'wait', '/tmp/' + name);
+  let server;
+  const provider = (...args) => docker('exec', server, ...args);
+  const waitFor = (name) => provider('sh', '-c',
+    'for i in $(seq 1 100); do test -e "$1" && exit 0; sleep .1; done; exit 1', 'wait', '/tmp/' + name);
   try {
-    waitFor('ready');
-    exec('mkdir', '-p', '/tmp/home/.codex');
     assert.equal(docker('inspect', '-f', '{{.HostConfig.NetworkMode}}', id), 'none');
+    exec('mkdir', '-p', '/tmp/home/.codex');
+    exec('node', '-e', `
+      const fs = require('node:fs');
+      fs.writeFileSync('add.cjs', 'module.exports = (a, b) => a - b;\\n');
+      fs.writeFileSync('add.test.cjs', "require('node:assert/strict').equal(require('./add.cjs')(4, 3), 7); console.log('addition passed');\\n");
+    `);
     assert.equal(exec('node', '-p', "require('./add.cjs')(4,3)"), '1');
-    await run({ id, exec, waitFor });
+    if (scenario !== 'pi') {
+      // Share loopback only. The worker cannot edit the simulated provider's meter.
+      server = docker(...base, '--network', 'container:' + id,
+        '--mount', 'type=bind,source=' + fixture + ',target=/fixture,readonly',
+        image[1] + image[2], '/fixture/responses.mjs', scenario);
+      waitFor('ready');
+      exec('test', '!', '-e', '/tmp/ready');
+    }
+    await run({ id, exec, provider, waitFor });
     console.log('PASS', scenario);
   } catch (error) {
-    console.error(docker('logs', id));
+    if (server) console.error(docker('logs', server));
     throw error;
   } finally {
-    docker('rm', '-f', id);
+    docker('rm', '-f', ...(server ? [server] : []), id);
   }
 }
 
@@ -94,7 +109,13 @@ function setup(container, selected) {
   const driver = createNativeCodingWorker({
     authorize: async (target, turn) => target === binding && turn === 'turn',
     reserve: async (id) => {
-      if (jobs.has(id)) return false;
+      try {
+        const name = createHash('sha256').update(container.id + id).digest('hex');
+        writeFileSync(join(root, name), '', { flag: 'wx' });
+      } catch (error) {
+        if (error.code === 'EEXIST') return false;
+        throw error;
+      }
       jobs.add(id);
       return true;
     },
@@ -104,9 +125,9 @@ function setup(container, selected) {
       return run;
     },
     async measuredUsage() {
-      const ledger = JSON.parse(container.exec('cat', '/tmp/ledger'));
+      const ledger = JSON.parse(container.provider('cat', '/tmp/ledger'));
       assert.equal(new Set(ledger.map(({ id }) => id)).size, ledger.length);
-      assert.equal(ledger.length, Number(container.exec('cat', '/tmp/count')));
+      if (ledger.length !== Number(container.provider('cat', '/tmp/count'))) return undefined;
       const totals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
       for (const { usage } of ledger) {
         const cached = usage.input_tokens_details.cached_tokens;
@@ -143,6 +164,7 @@ function setup(container, selected) {
   return { options, statuses, usage, jobs, reported };
 }
 
+const conversation = randomUUID();
 const faux = fauxProvider({ models: [{ id: 'probe' }], tokensPerSecond: 100_000 });
 let active;
 function Coordinator() {
@@ -184,16 +206,16 @@ async function paired(container, selected) {
       check(fauxAssistantMessage('Addition fixed.'))] : []),
     check(fauxAssistantMessage('Verified.')),
   ]);
-  const coordinator = init(Coordinator, { id: randomUUID() });
+  const coordinator = init(Coordinator, { id: conversation });
   const receipt = await coordinator.dispatch('Please fix the test. coordinator-only');
   const reply = await coordinator.read(receipt, { signal: AbortSignal.timeout(45_000) });
   assert.equal(reply.text, 'Verified.');
   assert.match(answers.at(-1), /Addition fixed/);
   if (!selected) {
     assert.match(answers[0], /ERR_ASSERTION/);
-    assert.match(answers[1], /# pass 1/);
+    assert.match(answers[1], /addition passed/);
   }
-  assert.match(container.exec('node', '--test', 'add.test.cjs'), /# pass 1/);
+  assert.match(container.exec('node', 'add.test.cjs'), /addition passed/);
   assert.equal(container.exec('node', '-p', "require('./add.cjs')(-8,3)"), '-5');
   assert.deepEqual(await active.options.taskRecords.list('turn'), []);
   assert.equal(active.jobs.size, selected ? 1 : 0);
@@ -201,7 +223,7 @@ async function paired(container, selected) {
   assert.equal(active.usage.length, 1);
   assert.equal(active.usage[0].status, 'completed');
   if (selected) {
-    assert.equal(container.exec('cat', '/tmp/count'), '3');
+    assert.equal(container.provider('cat', '/tmp/count'), '3');
     assert.deepEqual(active.usage[0].usage, { input: 96, output: 15, cacheRead: 30, cacheWrite: 0, totalTokens: 141 });
   }
 }
@@ -222,6 +244,22 @@ async function fault(container, scenario) {
     settleTask: (key) => records.settle('turn', key),
     workers: { abort: () => assert.fail('wrong executor') }, native: options.native.drivers,
   }, { settlementWaitMs: 5_000 });
+  if (scenario === 'retry' || scenario === 'rejected') {
+    const answer = await startTask();
+    if (scenario === 'retry') {
+      assert.equal(answer.reply, 'Addition fixed.');
+      assert.equal(container.provider('cat', '/tmp/count'), '4');
+      assert.equal(usage[0].status, 'completed');
+      assert.match(container.exec('node', 'add.test.cjs'), /addition passed/);
+    } else {
+      assert.equal(answer.reason, 'worker_failed');
+      assert.equal(usage[0].status, 'failed');
+    }
+    assert.equal(usage[0].usage, undefined);
+    assert.equal(jobs.size, 1);
+    assert.deepEqual(await records.list('turn'), []);
+    return;
+  }
   options.pendingMessages = async () => true;
   if (scenario === 'stop') {
     const put = records.put;
@@ -240,10 +278,10 @@ async function fault(container, scenario) {
   if (scenario === 'steer') {
     const answer = await tools(createWorkspaceTaskSteerTool, 'steer', { guidance: 'Keep the export unchanged.' });
     assert.equal(answer.sent, true);
-    container.exec('touch', '/tmp/release');
+    container.provider('touch', '/tmp/release');
     assert.equal((await resume()).reply, 'Addition fixed.');
-    assert.equal(container.exec('cat', '/tmp/guided'), 'yes');
-    const calls = Number(container.exec('cat', '/tmp/count'));
+    assert.equal(container.provider('cat', '/tmp/guided'), 'yes');
+    const calls = Number(container.provider('cat', '/tmp/count'));
     assert.ok(calls === 3 || calls === 4);
     assert.equal(usage[0].usage.totalTokens, calls * 47);
     console.log('Steering usage in tokens', { reported: reported[0].totalTokens, measured: usage[0].usage.totalTokens });
@@ -258,6 +296,13 @@ async function fault(container, scenario) {
     assert.equal((await resume()).reason, 'no_task');
     assert.equal(container.exec('node', '-p', "require('./add.cjs')(4,3)"), '1');
   } else {
+    const [record] = await records.list('turn');
+    const fresh = setup(container, 'codex');
+    const driver = fresh.options.native.drivers.get('codex');
+    await assert.rejects(driver.client.handle(record.instanceId).dispatch({
+      message: 'Fix addition.', idempotencyKey: record.taskKey, initialData: binding,
+    }), /earlier native task/);
+    assert.equal(fresh.jobs.size, 0);
     docker('kill', container.id);
     await assert.rejects(resume(), /settlement unknown/);
     assert.equal((await stop()).allSettled, false);
@@ -276,7 +321,7 @@ try {
   try {
     await inSandbox('pi', (container) => paired(container, undefined));
     await inSandbox('normal', (container) => paired(container, 'codex'));
-    for (const scenario of ['steer', 'stop', 'container-loss']) {
+    for (const scenario of ['steer', 'stop', 'container-loss', 'retry', 'rejected']) {
       await inSandbox(scenario, (container) => fault(container, scenario));
     }
   } finally {

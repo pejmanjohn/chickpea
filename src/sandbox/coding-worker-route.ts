@@ -1,7 +1,7 @@
 import { opaqueId } from '../work/admission.ts';
 import type { CodingTaskStopOutcome } from './coding-task-stop.ts';
 import type { CodingWorkerBinding } from './coding-worker-binding.ts';
-import type { CodingWorkerClient } from './workspace-task.ts';
+import type { CodingWorkerClient } from './coding-worker-client.ts';
 
 export interface NativeCodingWorker {
   authorize(binding: CodingWorkerBinding, hostTurnId: string): Promise<boolean>;

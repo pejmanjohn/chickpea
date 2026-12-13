@@ -5,8 +5,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const scenario = process.argv[2];
 const commands = JSON.parse(readFileSync('/fixture/commands.json', 'utf8'));
-writeFileSync('add.cjs', 'module.exports = (a, b) => a - b;\n');
-writeFileSync('add.test.cjs', "require('node:assert/strict').equal(require('./add.cjs')(4, 3), 7);\n");
 let calls = 0;
 const ledger = [];
 const server = createServer(async (request, response) => {
@@ -21,10 +19,16 @@ const server = createServer(async (request, response) => {
   const step = outputs.length;
   assert.ok(n <= 4 && step <= 2);
   if (step >= 1) assert.match(JSON.stringify(outputs[0]), /ERR_ASSERTION/);
-  if (step === 2) assert.match(JSON.stringify(outputs[1]), /# pass 1/);
+  if (step === 2) assert.match(JSON.stringify(outputs[1]), /addition passed/);
   if (n === 1) {
     assert.ok(JSON.stringify(input).includes('Fix addition.'));
     assert.ok(!body.includes('coordinator-only'));
+    if (scenario === 'retry' || scenario === 'rejected') {
+      const status = scenario === 'retry' ? 503 : 400;
+      response.writeHead(status, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ error: { message: 'Fixture failure' } }));
+      return;
+    }
     if (scenario !== 'normal') {
       while (!existsSync('/tmp/release')) await delay(20);
     }
