@@ -96,7 +96,7 @@ async function coordinator(dir, hostId, point, phase, cleanup) {
       const { job, command } = message;
       if (offline) return undefined;
       if (phase === 'start' && command.kind === 'result') {
-        if (point === 'revoked-after') {
+        if (point === 'revoked-redelivery') {
           await revokeRead();
           evidence.add('withdrew', job.submissionId);
           return undefined;
@@ -220,7 +220,10 @@ async function exercise(root, binaryMount, point, hostId = randomUUID()) {
         if (n === 1) {
           const ids = containers(submissionId);
           assert.equal(ids.length, 2);
-          for (const id of ids) checkWorkerData(docker('inspect', '-f', '{{json .Config.Env}}', id));
+          for (const id of ids) {
+            const { Config, Mounts } = JSON.parse(docker('inspect', '-f', '{{json .}}', id));
+            checkWorkerData([Config, Mounts]);
+          }
           checkWorkerData(body);
           add('debit', submissionId);
           return { type: 'function_call', name: NATIVE_READ, id: 'fc_read', call_id: 'call_read',
@@ -324,7 +327,7 @@ async function exercise(root, binaryMount, point, hostId = randomUUID()) {
     checkWorkerData(host.requests);
     assert.equal(host.requests.length, requests);
     assert.deepEqual(seen('delivery'), requests === 2 ? [id] : []);
-    assert.deepEqual(seen('withdrew'), point === 'revoked-after' ? [id] : []);
+    assert.deepEqual(seen('withdrew'), point === 'revoked-redelivery' ? [id] : []);
     assert.deepEqual(seen('read'), Array(scenario.reads ?? 1).fill(id));
     assert.deepEqual(seen('request'), Array(requests).fill(id));
     assert.deepEqual(seen('credit'), scenario.withheld && point !== 'cancel' ? [id] : []);

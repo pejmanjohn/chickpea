@@ -213,7 +213,7 @@ export function resolveRuntimePlanMcpConnections(
   accountContext?: { workspaceId: string; actorMembershipId: string },
   options: {
     readsOnly?: boolean;
-    /** A private SDK client delegates bearer injection to the guarded fetch, without Flue's auth callback. */
+    /** sendToServer supplies the bearer. Private reads never follow redirects or trigger a 401 health check. */
     privateRead?: {
       authorize(): Promise<void>;
       screen(sent: SentCredential): Promise<void>;

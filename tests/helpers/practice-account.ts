@@ -17,6 +17,11 @@ export async function changePracticePolicy(change: Partial<ConnectionAccountMcpP
   await getConfigStore().putConnectionAccount({ ...account, policy: { ...account.policy, ...change } }, account.revision);
 }
 
+export async function disconnectOrders() {
+  const account = await ordersAccount();
+  await getConfigStore().putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision);
+}
+
 export async function usePracticeKey(generation: keyof typeof markers) {
   if (generation === 'first') await changePracticePolicy({ authMode: 'bearer' });
   const config = getConfigStore();

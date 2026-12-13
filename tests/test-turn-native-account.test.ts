@@ -36,6 +36,7 @@ async function setup(lane: Parameters<typeof privateQuestion>[1]) {
   const server = installStubMcpServer(MCP_URL, Object.values(MCP_TOOLS), {
     get inputSchema() { return orders.inputSchema; },
     get description() { return orders.description ?? 'Find order'; },
+    get toolStream() { return orders.toolStream; },
     answer: (args) => orders.answer(args),
     async onRequest(method, authorization) {
       seen.push(method + '/' + practiceKeyGeneration(authorization));
@@ -52,6 +53,22 @@ async function setup(lane: Parameters<typeof privateQuestion>[1]) {
 }
 
 const discovery = ['initialize/first', 'notifications/initialized/first', 'tools/list/first'];
+
+for (const stream of ['complete', 'interrupted'] as const) {
+  test(`${stream} tool stream sends no follow-up authenticated request`, (t) =>
+    account(t, async ({ ask, orders, seen, server }) => {
+      orders.toolStream = stream;
+      const result = ask((read) => read.call({}));
+      if (stream === 'interrupted') await assert.rejects(result, /Practice read unavailable/);
+      else {
+        const answer = await result;
+        assert.ok(answer.kind === 'answered');
+        assert.equal(answer.reply, 'Tuesday');
+      }
+      assert.deepEqual(server.calls, [MCP_TOOLS.read]);
+      assert.deepEqual(seen, [...discovery, 'tools/call/first']);
+    }));
+}
 
 test('a parked private read sends the rotated account key, never the discovery key', (t) =>
   account(t, async ({ ask, seen }) => {

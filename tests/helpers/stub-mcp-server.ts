@@ -20,6 +20,7 @@ export interface StubMcpServer {
 export function installStubMcpServer(url: string, tools: readonly string[], fixture?: {
   inputSchema: object;
   description?: string;
+  toolStream?: 'complete' | 'interrupted' | undefined;
   onRequest?(method: string, authorization: string | undefined): Promise<401 | 403 | 307 | void>;
   answer(args: unknown): string;
 }): StubMcpServer {
@@ -48,7 +49,10 @@ export function installStubMcpServer(url: string, tools: readonly string[], fixt
     }
   };
   const respond = async (method: string, payload: Buffer | undefined, authorization?: string) => {
-    if (method !== 'POST' || !payload) return { status: 405, body: undefined };
+    if (method !== 'POST' || !payload) {
+      await fixture?.onRequest?.(method, authorization);
+      return { status: 405, body: undefined };
+    }
     const parsed = JSON.parse(payload.toString('utf8')) as JsonRpc | JsonRpc[];
     const messages = Array.isArray(parsed) ? parsed : [parsed];
     for (const message of messages) {
@@ -59,6 +63,11 @@ export function installStubMcpServer(url: string, tools: readonly string[], fixt
       .filter((message) => message.id !== undefined)
       .map((message) => ({ jsonrpc: '2.0', id: message.id, result: answer(message) }));
     if (replies.length === 0) return { status: 202, body: undefined };
+    if (fixture?.toolStream && messages[0]?.method === 'tools/call') {
+      const priming = 'retry: 1\nid: order-42\nevent: priming\ndata: waiting\n\n';
+      const result = fixture.toolStream === 'complete' ? 'data: ' + JSON.stringify(replies[0]) + '\n\n' : '';
+      return { status: 200, body: priming + result, contentType: 'text/event-stream' };
+    }
     return { status: 200, body: JSON.stringify(Array.isArray(parsed) ? replies : replies[0]) };
   };
   const stub = ((target: string | URL, options: { method?: string; headers?: Record<string, string> }, callback: (incoming: Readable) => void) => {
@@ -67,11 +76,11 @@ export function installStubMcpServer(url: string, tools: readonly string[], fixt
     }
     const outgoing = Object.assign(new EventEmitter(), {
       end(payload?: Buffer) {
-        void respond(options.method ?? 'GET', payload, options.headers?.authorization).then(({ status, body }) => {
+        void respond(options.method ?? 'GET', payload, options.headers?.authorization).then(({ status, body, contentType }) => {
           const incoming = Object.assign(new Readable({ read() {} }), {
             statusCode: status,
             statusMessage: status === 200 ? 'OK' : 'Stub',
-            rawHeaders: status === 307 ? ['location', url] : body === undefined ? [] : ['content-type', 'application/json'],
+            rawHeaders: status === 307 ? ['location', url] : body === undefined ? [] : ['content-type', contentType ?? 'application/json'],
           });
           callback(incoming);
           if (body !== undefined) incoming.push(Buffer.from(body));

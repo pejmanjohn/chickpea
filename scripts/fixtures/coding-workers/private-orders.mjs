@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 
 import { connectionSecretCredentialKey } from '../../../src/config/connection-secret-keys.ts';
-import { connectionAccountSecretSettingKey } from '../../../src/config/connector-secrets.ts';
-import { assertNoPracticeKey, changePracticePolicy, practiceKeyGeneration, usePracticeKey } from '../../../tests/helpers/practice-account.ts';
+import { connectionAccountSecretSettingKey, tombstoneConnectionAccountSecret } from '../../../src/config/connector-secrets.ts';
+import {
+  assertNoPracticeKey, changePracticePolicy, disconnectOrders, practiceKeyGeneration, usePracticeKey,
+} from '../../../tests/helpers/practice-account.ts';
 import { installStubMcpServer } from '../../../tests/helpers/stub-mcp-server.ts';
 import { MCP_SECRET_REF, MCP_TOOLS, MCP_URL } from '../../../tests/helpers/test-run-lane.ts';
 
@@ -26,10 +28,13 @@ export const cases = {
   'worker-loss': { crash: true, withheld: true, rpc: [...first, read] },
   'revoked-before': { withheld: true, reads: 0, rpc: first },
   'revoked-during': { withheld: true, rpc: [...first, read] },
-  'revoked-after': { withheld: true, rpc: [...first, read] },
+  'revoked-redelivery': { withheld: true, rpc: [...first, read] },
+  'account-revoked': { withheld: true, reads: 0, rpc: first },
+  'key-removed': { withheld: true, reads: 0, rpc: first },
   rejected: { withheld: true, reads: 0, rpc: [...first, read] },
   redirected: { withheld: true, reads: 0, rpc: [...first, read] },
   disconnected: { withheld: true, rpc: [...first, read] },
+  'lost-stream': { withheld: true, rpc: [...first, read] },
   reflected: { withheld: true, rpc: [...first, read] },
 };
 
@@ -58,6 +63,7 @@ export function orders(point, phase, evidence, current) {
     key = 'second';
   }
   const server = installStubMcpServer(MCP_URL, Object.values(MCP_TOOLS), {
+    toolStream: point === 'lost-stream' ? 'interrupted' : undefined,
     inputSchema: { type: 'object', properties: { order: { type: 'string' } }, required: ['order'] },
     async onRequest(method, authorization) {
       const generation = practiceKeyGeneration(authorization);
@@ -87,6 +93,8 @@ export function orders(point, phase, evidence, current) {
     async pending() {
       if (cases[point].rotate === 'pending' && key === 'first') await rotate();
       if (point === 'revoked-before') await revokeRead();
+      if (point === 'account-revoked') await disconnectOrders();
+      if (point === 'key-removed') await tombstoneConnectionAccountSecret(MCP_SECRET_REF);
     },
     restore: server.restore,
   };
