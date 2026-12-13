@@ -1529,3 +1529,49 @@ test('a stale dispatch cannot replace a task route or downgrade an accepted rece
   await assert.rejects(putStoredCodingTask(storage, 'turn-1', { ...pending, instanceId: 'other' }, 3));
   assert.deepEqual(await readStoredCodingTasks(storage, 'turn-1'), [accepted]);
 });
+
+test('native tasks reject missing authority, changed bindings and late results without falling back to Pi', async () => {
+  for (const when of ['before', 'changed-grant', 'late', 'stopped']) {
+    const h = harness();
+    const records = recordingStore(h);
+    const options = taskOptions(h, workspace([]), async () => reply('wrong worker'), {
+      taskRecords: { ...records.store, list: async (id) => records.list(id) },
+      prepareWorker: async () => assert.fail('native tasks must not stage Flue access'),
+    });
+    let authorized = when !== 'before';
+    let stopped = false;
+    let starts = 0;
+    const native = {
+      authorize: async () => authorized,
+      client: {
+        ...options.client,
+        handle: () => ({
+          async dispatch() {
+            starts++;
+            if (when === 'changed-grant') options.binding = (id) => ({ ...codingWorkerBindingForPlan(plan(), id), repositories: [] });
+            return receipt();
+          },
+          async abort() { stopped = true; },
+        }),
+        async observe() {
+          if (when === 'late') authorized = false;
+          if (when === 'stopped') stopped = true;
+          return reply('must stay private');
+        },
+      },
+      stop: async () => 'stopped' as const,
+    };
+    const tool = createWorkspaceTaskTool({
+      ...options,
+      binding: (id) => options.binding(id),
+      turnStopped: async () => stopped,
+      native: { select: () => 'codex', drivers: new Map([['codex', native]]) },
+    });
+    const output = await run(tool, h, { task: 'Fix it.' });
+    assert.equal(starts, when === 'before' ? 0 : 1);
+    assert.equal(output.reason, ['late', 'stopped'].includes(when) ? 'stopped' : 'workspace_unavailable');
+    assert.equal('reply' in output, false);
+    assert.deepEqual(h.dispatched, []);
+    if (when === 'changed-grant') assert.equal(stopped, true);
+  }
+});
