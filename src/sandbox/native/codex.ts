@@ -2,6 +2,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import * as v from 'valibot';
 
+import type { PrivateTurn } from '../../agents/native-practice.ts';
 import type { ChickpeaResponseMetadata } from '../../usage/response-metadata.ts';
 import type { NativeOutcome, NativeTurn, NativeWorkerHost } from '../native-coding-worker.ts';
 
@@ -31,16 +32,40 @@ const identity = v.object({ id: v.pipe(v.string(), v.nonEmpty()) });
 const itemShape = v.object({
   type: v.string(), text: v.optional(v.string()), phase: v.nullish(v.string()),
 });
+const toolCall = v.object({
+  threadId: v.string(), turnId: v.string(), callId: v.pipe(v.string(), v.nonEmpty()),
+  namespace: v.optional(v.null()), tool: v.string(), arguments: v.record(v.string(), v.unknown()),
+});
 
 type Launch = Parameters<NativeWorkerHost['launch']>[0];
 
 /** The host supplies a dedicated, isolated stdio app-server with its model endpoint already bound. */
-export async function startCodexTurn(
+export function startCodexTurn(
   child: ChildProcessWithoutNullStreams,
   cwd: string,
-  { binding, message, progress }: Launch,
+  coding: Launch,
 ): Promise<NativeTurn> {
-  const { model, runtimeModel, effort } = binding.codingModel;
+  return start(child, cwd, { coding });
+}
+
+export async function executeCodexPracticeTurn(
+  child: ChildProcessWithoutNullStreams,
+  cwd: string,
+  turn: PrivateTurn,
+): Promise<string> {
+  const run = await start(child, cwd, { practice: turn });
+  const outcome = await run.outcome;
+  if (outcome.state !== 'completed') throw new Error('Codex practice turn did not complete.');
+  return outcome.text;
+}
+
+async function start(
+  child: ChildProcessWithoutNullStreams,
+  cwd: string,
+  { coding, practice }: { coding: Launch; practice?: never } | { practice: PrivateTurn; coding?: never },
+): Promise<NativeTurn> {
+  const { model, effort } = coding ? coding.binding.codingModel : practice;
+  const message = coding ? coding.message : practice.message;
   const result = Promise.withResolvers<NativeOutcome>();
   const requests = new Map<number, { method: string; pending: PromiseWithResolvers<void> }>();
   let nextId = 0;
@@ -49,10 +74,13 @@ export async function startCodexTurn(
   let usage: ChickpeaResponseMetadata['usage'] | undefined;
   let text: string | undefined;
   let closed = false;
+  const seenCalls = new Set<string>();
+  const inFlight = new Set<string | number>();
 
   function close(outcome: NativeOutcome) {
     if (closed) return;
     closed = true;
+    practice?.signal.removeEventListener('abort', lost);
     result.resolve(outcome);
     for (const { pending } of requests.values()) pending.reject(new Error('Codex connection closed.'));
     requests.clear();
@@ -73,11 +101,29 @@ export async function startCodexTurn(
     return pending.promise.finally(() => clearTimeout(timer));
   }
 
+  function readTool(id: string | number, params: unknown) {
+    const call = v.parse(toolCall, params);
+    const read = practice?.reads.find(({ name }) => name === call.tool);
+    if (!read || text !== undefined || call.threadId !== threadId || call.turnId !== turnId ||
+        seenCalls.has(call.callId) || inFlight.has(id)) return lost();
+    seenCalls.add(call.callId);
+    inFlight.add(id);
+    void read.call(call.arguments).then((answer) => {
+      if (closed) return;
+      inFlight.delete(id);
+      const result = { success: true, contentItems: [{ type: 'inputText', text: answer }] };
+      child.stdin.write(JSON.stringify({ id, result }) + '\n');
+    }).catch(lost);
+  }
+
   function receive(line: string) {
     const msg = v.parse(envelope, JSON.parse(line));
     if (msg.id !== undefined) {
-      // This adapter grants no server-initiated actions or permissions.
-      if (msg.method || typeof msg.id !== 'number') return lost();
+      if (msg.method !== undefined) {
+        if (practice && msg.method === 'item/tool/call') return readTool(msg.id, msg.params);
+        return lost();
+      }
+      if (typeof msg.id !== 'number') return lost();
       const call = requests.get(msg.id);
       if (!call) return;
       if (msg.error) {
@@ -99,7 +145,7 @@ export async function startCodexTurn(
       if (turn.id !== turnId) return;
       if (turn.status === 'interrupted') return close({ state: 'interrupted' });
       if (turn.status === 'failed') return close({ state: 'failed' });
-      if (turn.status !== 'completed' || !text) return lost();
+      if (turn.status !== 'completed' || !text || inFlight.size) return lost();
       return close({ state: 'completed', text, ...(usage ? { reportedUsage: usage } : {}) });
     }
     if (!turnId || p.turnId !== turnId) return;
@@ -109,10 +155,11 @@ export async function startCodexTurn(
     }
     if (msg.method !== 'item/started' && msg.method !== 'item/completed') return;
     const item = v.parse(itemShape, p.item);
+    if (practice && !['userMessage', 'agentMessage', 'reasoning', 'dynamicToolCall'].includes(item.type)) return lost();
     if (msg.method === 'item/started') {
-      if (item.type === 'commandExecution') progress('bash');
-      if (item.type === 'fileChange') progress('edit');
-    } else if (item.type === 'agentMessage' && item.phase !== 'commentary') {
+      if (item.type === 'commandExecution') coding?.progress('bash');
+      if (item.type === 'fileChange') coding?.progress('edit');
+    } else if (item.type === 'agentMessage' && (practice ? item.phase === 'final_answer' : item.phase !== 'commentary')) {
       text = item.text;
     }
   }
@@ -130,12 +177,33 @@ export async function startCodexTurn(
 
   const input = (text: string) => [{ type: 'text', text }];
   try {
-    if (!/^openai\/[a-zA-Z0-9._-]+$/.test(model) || runtimeModel !== model || binding.codingModel.runtimeModelRoute) {
+    practice?.signal.throwIfAborted();
+    practice?.signal.addEventListener('abort', lost, { once: true });
+    const route = coding?.binding.codingModel;
+    if (!/^openai\/[a-zA-Z0-9._-]+$/.test(model) || (route && (route.runtimeModel !== model || route.runtimeModelRoute))) {
       throw new Error('Unsupported Codex model route.');
     }
-    await request('initialize', { clientInfo: { name: 'chickpea', version: '1' } });
+    await request('initialize', {
+      clientInfo: { name: 'chickpea', version: '1' },
+      ...(practice ? { capabilities: { experimentalApi: true } } : {}),
+    });
     child.stdin.write('{"method":"initialized"}\n');
-    await request('thread/start', { model: model.slice('openai/'.length), cwd, ephemeral: true });
+    await request('thread/start', {
+      model: model.slice('openai/'.length), cwd, ephemeral: true,
+      ...(practice ? {
+        baseInstructions: practice.instructions, approvalPolicy: 'never', sandbox: 'read-only', environments: [],
+        config: {
+          web_search: 'disabled', project_doc_max_bytes: 0,
+          features: {
+            shell_tool: false, multi_agent: false, apps: false, goals: false, view_image: false,
+            image_generation: false, plugins: false, in_app_chat: false,
+          },
+        },
+        dynamicTools: practice.reads.map(({ name, description, inputSchema }) => ({
+          type: 'function', name, description, inputSchema, deferLoading: false,
+        })),
+      } : {}),
+    });
     await request('turn/start', { threadId, input: input(message), effort: effort ?? 'medium' });
     return {
       outcome: result.promise,

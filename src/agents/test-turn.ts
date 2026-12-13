@@ -64,7 +64,8 @@ export function parseTestTurnInitialData(value: unknown): TestTurnInitialData {
 
 /** One read-only practice run of an Agent on a question, as the caller, posting nowhere. */
 export function ChickpeaTestTurn({ id }: AgentProps) {
-  const { runtimePlan: plan, memoryBlock, requester, quotesEarlierTurns, slack, routine, captured } = parseTestTurnInitialData(useInitialData());
+  const data = parseTestTurnInitialData(useInitialData());
+  const { runtimePlan: plan, requester, slack, routine, captured } = data;
   const principal = slack && practicePrincipal(plan, slack, requester, `practice:${id}`);
   const webTurn = useWebTurn(id);
   // The conversation's earlier components, which this turn carries on and whose cards it can settle.
@@ -107,11 +108,20 @@ export function ChickpeaTestTurn({ id }: AgentProps) {
         }
       : {}),
   });
-  if (memoryBlock) useInstruction(`${memoryBlock}\n\n${ADVISORY_MEMORY_FINAL_CHECK}`);
+  const closing = testTurnInstructions(data);
+  if (closing.memory) useInstruction(closing.memory);
   if (routine) useRoutineResult();
-  useInstruction(routine ?? testTurnFraming(requester, quotesEarlierTurns === true));
+  useInstruction(closing.framing);
   if (hasCards) useInstruction(PRESSED_CARD_FRAMING);
   return testTurnSystemBase(slackAgentKind(plan.agentId));
+}
+
+export function testTurnInstructions(data: TestTurnInitialData, tools: 'standard' | 'mcp-only' = 'standard') {
+  const { memoryBlock, routine, requester, quotesEarlierTurns } = data;
+  return {
+    memory: memoryBlock ? `${memoryBlock}\n\n${ADVISORY_MEMORY_FINAL_CHECK}` : undefined,
+    framing: routine ?? testTurnFraming(requester, quotesEarlierTurns === true, tools),
+  };
 }
 
 export const TEST_TURN_OMITTED_PARTS: ReadonlySet<SlackSystemPart> =
@@ -123,15 +133,22 @@ export function testTurnSystemBase(kind: AgentKind): string {
 }
 
 /** The last instruction: what this run is, and whether the message quotes earlier turns. */
-export function testTurnFraming({ name, timezone, askedAt }: TestTurnInitialData['requester'], followUp = false): string {
+export function testTurnFraming(
+  { name, timezone, askedAt }: TestTurnInitialData['requester'],
+  followUp = false,
+  tools: 'standard' | 'mcp-only' = 'standard',
+): string {
+  const available = tools === 'mcp-only'
+    ? 'using only the listed read tools. Answer in plain text. Slack, web, files, shell and all writes are unavailable. '
+    : 'and read what you need the way you normally would, Slack included. Only tools that read are available here, and ' +
+      'the components a reply carries: a table, cards, a chart, details, a question, next steps or a form, which they see ' +
+      'as Slack would show them, with nothing to press yet. Nothing can send, post, create, change, delete or remember ' +
+      'anything, and files, images, the browser and coding workspaces are off. If the question needs one of those, do the ' +
+      'reading part, then say in one sentence what you would do and that you can do it once they ask you in Slack. ';
   return `This is a practice run, not a Slack conversation. ${name} sent this question from an app they connected to ` +
     `Chickpea, to see how you answer. Your answer goes back to them there and is not posted anywhere. It is ` +
     `${localTime(timezone, askedAt)} in their timezone, ${timezone}.\n\nAnswer as you would in a direct message from them, ` +
-    'and read what you need the way you normally would, Slack included. Only tools that read are available here, and ' +
-    'the components a reply carries: a table, cards, a chart, details, a question, next steps or a form, which they see ' +
-    'as Slack would show them, with nothing to press yet. Nothing can send, post, create, change, delete or remember ' +
-    'anything, and files, images, the browser and coding workspaces are off. If the question needs one of those, do the ' +
-    'reading part, then say in one sentence what you would do and that you can do it once they ask you in Slack. ' +
+    available +
     'Don\'t mention this practice run otherwise. ' +
     (followUp
       ? 'Earlier turns of this practice conversation are quoted in the message, each with a line naming what it read. ' +

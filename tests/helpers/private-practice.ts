@@ -1,0 +1,54 @@
+import { slackTenantInstructions } from '../../src/agents/shared-prefix-layout.ts';
+import { compileTestRunPlan } from '../../src/agents/test-run-plan.ts';
+import { installationOwnershipOf } from '../../src/config/installation-scope.ts';
+import { getConfigStore, getMemoryStateStore } from '../../src/config/state-backend.ts';
+import { practicePlanDigest } from '../../src/management/mcp-v5/test-runs.ts';
+import { agentMemoryPromptBlock } from '../../src/memory/runtime.ts';
+import { TestRunUsageRecorder } from '../../src/usage/test-run-usage.ts';
+import type { HostedInstallation } from './installation-objects.ts';
+import { AGENT, MCP_ACCOUNT, WORKSPACE, type TestRunLane } from './test-run-lane.ts';
+import { startRequest } from './test-runs.ts';
+
+export const ORDER_READ = `mcp__${MCP_ACCOUNT}__lookup_order`;
+export const NATIVE_READ = 'read_1_lookup_order';
+
+export async function privateQuestion(
+  installation: HostedInstallation,
+  lane: TestRunLane,
+  model: string,
+  question: string,
+  practiceId?: string,
+) {
+  const { actorMembershipId } = lane;
+  const agent = await getConfigStore().getAgent(AGENT.id);
+  const memory = await getMemoryStateStore().getAgentMemory(agent.id);
+  const request = startRequest(installation, {
+    actorMembershipId, agentId: agent.id, question, ...(practiceId ? { practiceId } : {}),
+  });
+  const { testRunId, coordinateToken } = request.run;
+  const { connections, assignment, imageCapability } = await lane.parts();
+  const selected = {
+    workspaceId: WORKSPACE, channelId: assignment.channelId, agentId: agent.id, agent: { ...agent, skills: [] },
+    model,
+  };
+  const runtimePlan = compileTestRunPlan({
+    assignment: selected, runtimeModel: model, connections: connections.filter(({ account }) => account.id === MCP_ACCOUNT),
+    imageCapability, websiteLogins: [], webSearch: false, sandboxUnavailableFallback: false,
+  }, {
+    workspaceId: WORKSPACE, actorMembershipId, testRunId, coordinateToken,
+    installation: installationOwnershipOf(installation.env)!,
+    instructions: slackTenantInstructions(selected), memoryEpoch: memory.revision + 1,
+  });
+  const memoryBlock = agentMemoryPromptBlock(memory.body);
+  return {
+    run: {
+      ...request.run, planDigest: practicePlanDigest(runtimePlan),
+      usage: TestRunUsageRecorder.admission({
+        testRunId, startedAt: Date.now(), workspaceId: WORKSPACE, agentId: agent.id, agentLabel: agent.name,
+        requesterMembershipId: actorMembershipId, requestedModel: model, credentialRefId: null,
+        credentialVersion: null, platformEnv: installation.env,
+      }),
+    },
+    initialData: { ...request.initialData, runtimePlan, ...(memoryBlock ? { memoryBlock } : {}) },
+  };
+}
