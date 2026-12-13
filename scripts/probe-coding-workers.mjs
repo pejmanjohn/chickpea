@@ -1,13 +1,14 @@
 // npm run verify:host -- --shared -- node --import tsx scripts/probe-coding-workers.mjs [pinned-linux-x64.tgz]
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import { init, sandboxFromDriver, useModel, useSandbox, useTool } from '@flue/runtime';
 import { start } from '@flue/runtime/node';
+import { base, docker, fixtureSettings, prepareCodex, sandboxImage } from './fixtures/coding-workers/offline-codex.mjs';
 import { codingWorkerInstanceId } from '../src/sandbox/coding-worker-binding.ts';
 import { putStoredCodingTask, readStoredCodingTasks, settleStoredCodingTask } from '../src/sandbox/coding-task-record.ts';
 import { stopCodingTasks } from '../src/sandbox/coding-task-stop.ts';
@@ -20,34 +21,23 @@ import {
 
 const commands = ['node add.test.cjs', "echo 'module.exports = (a, b) => a + b;' > add.cjs && node add.test.cjs"];
 const root = mkdtempSync(join(tmpdir(), 'chickpea-workers-'));
-const image = readFileSync('Dockerfile', 'utf8').match(/^FROM docker.io\/(cloudflare\/sandbox):[\d.]+(@sha256:[a-f0-9]+)/m);
 const fixture = join(root, 'fixture');
-const binary = 'package/vendor/x86_64-unknown-linux-musl/bin';
-const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', timeout: 30_000 }).trim();
+let binaryMount;
 
 function prepare() {
-  const archive = process.argv[2] ? resolve(process.argv[2]) : join(root, execFileSync('npm', [
-    'pack', '--ignore-scripts', '--silent', '@openai/codex@0.177.1-linux-x64',
-  ], { cwd: root, encoding: 'utf8' }).trim());
-  assert.equal(createHash('sha256').update(readFileSync(archive)).digest('hex'),
-    '26b4b7fdce1219ec28debee321fa1472d18272c08a2ca1c8d041f81dd9c23eb1');
-  execFileSync('tar', ['-xzf', archive, '-C', root, binary + '/codex']);
+  binaryMount = prepareCodex(root, process.argv[2]);
   mkdirSync(fixture);
   writeFileSync(join(fixture, 'commands.json'), JSON.stringify(commands));
   copyFileSync(new URL('./fixtures/coding-workers/responses.mjs', import.meta.url), join(fixture, 'responses.mjs'));
 }
 
 async function inSandbox(scenario, run) {
-  const base = ['run', '--platform', 'linux/amd64', '--pull', 'never',
-    '--memory=1600m', '--cpus=2', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-    '--read-only', '--user', '1000:1000', '--tmpfs', '/tmp:rw,mode=1777', '--entrypoint', 'node'];
   const id = docker(...base, '--detach', '--network', 'none', '--volume', '/workspace',
     '--workdir', '/workspace', '-e', 'HOME=/tmp/home', '-e', 'CODEX_HOME=/tmp/home/.codex',
-    '--mount', 'type=bind,source=' + join(root, binary) + ',target=/codex,readonly',
-    image[1] + image[2], '-e', 'setTimeout(() => {}, 120000)');
+    '--mount', binaryMount, sandboxImage, '-e', 'setTimeout(() => {}, 120000)');
   const exec = (...args) => docker('exec', id, ...args);
   const inspect = (...args) => docker(...base, '--rm', '--network', 'none', '--volumes-from', id + ':ro',
-    '--workdir', '/workspace', image[1] + image[2], ...args);
+    '--workdir', '/workspace', sandboxImage, ...args);
   const exited = () => docker('inspect', '-f', '{{.State.Status}}', id) === 'exited';
   let server;
   const provider = (...args) => docker('exec', server, ...args);
@@ -67,7 +57,7 @@ async function inSandbox(scenario, run) {
       // Share loopback only. The worker cannot edit the simulated provider's meter.
       server = docker(...base, '--detach', '--network', 'container:' + id,
         '--mount', 'type=bind,source=' + fixture + ',target=/fixture,readonly',
-        image[1] + image[2], '/fixture/responses.mjs', scenario);
+        sandboxImage, '/fixture/responses.mjs', scenario);
       waitFor('ready');
       exec('test', '!', '-e', '/tmp/ready');
     }
@@ -89,12 +79,7 @@ const binding = {
 
 function appServer(container, input) {
   // Only the disposable, offline Docker fixture supplies the filesystem sandbox.
-  const settings = [
-    'model_provider="fixture"', 'model_providers.fixture.name="Fixture"',
-    'model_providers.fixture.base_url="http://127.0.0.1:4317/v1"', 'model_providers.fixture.wire_api="responses"',
-    'model_providers.fixture.requires_openai_auth=false', 'model_providers.fixture.supports_websockets=false',
-    'analytics.enabled=false', 'approval_policy="never"', 'sandbox_mode="danger-full-access"',
-  ];
+  const settings = [...fixtureSettings, 'sandbox_mode="danger-full-access"'];
   const process = spawn('docker', ['exec', '-i', container.id, '/codex/codex', 'app-server', '--listen', 'stdio://',
     ...settings.flatMap((setting) => ['-c', setting])]);
   return startCodexTurn(process, '/workspace', input);

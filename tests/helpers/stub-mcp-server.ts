@@ -17,7 +17,10 @@ export interface StubMcpServer {
   restore(): void;
 }
 
-export function installStubMcpServer(url: string, tools: readonly string[]): StubMcpServer {
+export function installStubMcpServer(url: string, tools: readonly string[], fixture?: {
+  inputSchema: object;
+  answer(args: unknown): string;
+}): StubMcpServer {
   const origin = new URL(url).origin;
   const original = https.request;
   const calls: string[] = [];
@@ -32,12 +35,12 @@ export function installStubMcpServer(url: string, tools: readonly string[]): Stu
       case 'tools/list':
         return {
           tools: tools.map((name) => ({
-            name, description: `The stub ${name}.`, inputSchema: { type: 'object', properties: {} },
+            name, description: `The stub ${name}.`, inputSchema: fixture?.inputSchema ?? { type: 'object', properties: {} },
           })),
         };
       case 'tools/call':
         calls.push(String(message.params?.name));
-        return { content: [{ type: 'text', text: 'stub answer' }] };
+        return { content: [{ type: 'text', text: fixture?.answer(message.params?.arguments) ?? 'stub answer' }] };
       default:
         return {};
     }
