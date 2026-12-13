@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { NativePracticePort, type PracticeDriver, type PracticeJob } from '../src/state/native-practice-port.ts';
 import { TestRunLifecycle, TEST_RUN_ABORT_AFTER_MS, TEST_RUN_FORCED_ERASE_MS, type TestRunDispatch } from '../src/state/test-run-lifecycle.ts';
 import { hostedInstallation } from './helpers/installation-objects.ts';
-import { privateQuestion } from './helpers/private-practice.ts';
+import { practiceAuthorized, privateQuestion } from './helpers/private-practice.ts';
 import { installStubMcpServer } from './helpers/stub-mcp-server.ts';
 import { MCP_TOOLS, MCP_URL, withTestRunLane } from './helpers/test-run-lane.ts';
 
@@ -37,7 +37,7 @@ function setup(installation: ReturnType<typeof hostedInstallation>, request: Awa
   const row = () => stores.testRuns.get(testRunId)!;
   const driver: PracticeDriver = {
     route,
-    async authorize() { return true; },
+    authorize: practiceAuthorized,
     async execute(job, turn, mayRequest) {
       assert.equal(row().submissionId, job.submissionId);
       assert.ok(await mayRequest());

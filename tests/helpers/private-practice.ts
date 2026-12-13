@@ -19,7 +19,7 @@ export const NATIVE_READ = 'read_1_lookup_order';
 
 export async function practiceAuthorized(plan: RuntimePlanV2, memoryBlock?: string): Promise<boolean> {
   const { actorMembershipId, agentId } = plan;
-  if (!actorMembershipId || plan.conversation.workspaceId !== WORKSPACE) return false;
+  if (!actorMembershipId || !plan.configurationRevision || plan.conversation.workspaceId !== WORKSPACE) return false;
   const actor = { workspaceId: WORKSPACE, actorMembershipId };
   if (!await isActiveConnectionActor({ ...actor, identity: getIdentityStore() })) return false;
   const config = getConfigStore();
