@@ -35,7 +35,7 @@ const RECORD_FIELDS = {
   workspace: v.pipe(v.string(), v.minLength(1), v.maxLength(64)),
   /** That workspace's Sandbox Durable Object id, where egress records its pull request. */
   workspaceId: Id,
-  /** The coding worker's Flue instance id; a stop aborts it. */
+  /** The worker address, including the driver for native tasks. */
   instanceId: Id,
   /** When the dispatch was about to be sent (epoch ms). */
   pendingAt: Epoch,
@@ -52,7 +52,7 @@ export const CodingTaskRecordSchema = v.variant('state', [
     state: v.literal('accepted'),
     submissionId: Id,
     uid: Id,
-    /** Flue's ISO acceptance time; a later wait takes its remaining time from here. */
+    /** The worker's ISO acceptance time; a later wait takes its remaining time from here. */
     acceptedAt: v.pipe(v.string(), v.minLength(1), v.maxLength(64)),
   }),
 ]);
@@ -118,6 +118,19 @@ export async function putStoredCodingTask(
   if (!parsed) throw new TypeError('Coding task record is invalid.');
   const stored = parseStoredCodingTasks(await storage.get(CODING_TASKS_STORAGE_KEY));
   const current = stored.turns.find((turn) => turn.turnId === id);
+  const previous = current?.tasks.find((task) => task.taskKey === parsed.taskKey);
+  if (previous) {
+    if (previous.instanceId !== parsed.instanceId || previous.workspaceId !== parsed.workspaceId) {
+      throw new Error('Coding task already belongs to another worker.');
+    }
+    if (previous.state === 'accepted') {
+      if (parsed.state === 'accepted' && previous.submissionId !== parsed.submissionId) {
+        throw new Error('Coding task already has a different receipt.');
+      }
+      return;
+    }
+    if (parsed.state === 'dispatch_pending') return;
+  }
   const tasks = [...(current?.tasks ?? []).filter((task) => task.taskKey !== parsed.taskKey), parsed]
     .slice(-MAX_CODING_TASKS_PER_TURN);
   const turns = [

@@ -23,6 +23,7 @@ import { WORKSPACE_DELEGATION_GUIDANCE } from '../sandbox/workspace-skill.ts';
 import type { WorkspaceRoster } from '../sandbox/workspace-limits.ts';
 import { createWorkspaceTools } from '../sandbox/workspace-tools.ts';
 import {
+  createProgressRelay,
   createWorkspaceTaskFinishCheck,
   createWorkspaceTaskResumeTool,
   createWorkspaceTaskSteerTool,
@@ -236,7 +237,8 @@ function cloudflareCodingWorkerClient(): CodingWorkerClient {
         abort: async () => (await get()).abort(),
       };
     },
-    observe: async ({ instanceId, receipt, onEvent, signal }) => {
+    observe: async ({ instanceId, receipt, onProgress, signal }) => {
+      const onEvent = createProgressRelay(receipt.submissionId, onProgress);
       const { getCloudflareContext } = await import('@flue/runtime/cloudflare');
       const reader = createCloudflareBoundedAgentReplyReader(
         getCloudflareContext().env as Record<string, unknown>,
