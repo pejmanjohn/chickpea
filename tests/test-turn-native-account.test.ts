@@ -111,13 +111,15 @@ for (const policy of [
 
 for (const failure of [401, 403, 307, 'disconnected'] as const) {
   test(`an authenticated read that returns ${failure} ends without another upstream request`, (t) =>
-    account(t, async ({ ask, orders, seen }) => {
+    account(t, async ({ ask, orders, seen, server }) => {
       orders.onRequest = async (method) => {
         if (method !== 'tools/call') return;
-        if (failure === 'disconnected') throw new Error('Lost response');
+        if (failure === 'disconnected') return;
         return failure;
       };
+      if (failure === 'disconnected') orders.answer = () => { throw new Error('Lost response'); };
       await assert.rejects(ask((read) => read.call({})), /Practice read unavailable/);
+      assert.deepEqual(server.calls, failure === 'disconnected' ? [MCP_TOOLS.read] : []);
       assert.deepEqual(seen, [...discovery, 'tools/call/first']);
     }));
 }

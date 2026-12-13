@@ -325,7 +325,7 @@ async function exercise(root, binaryMount, point, hostId = randomUUID()) {
     assert.equal(host.requests.length, requests);
     assert.deepEqual(seen('delivery'), requests === 2 ? [id] : []);
     assert.deepEqual(seen('withdrew'), point === 'revoked-after' ? [id] : []);
-    assert.deepEqual(seen('read'), ['revoked-before', 'rejected', 'redirected', 'disconnected'].includes(point) ? [] : [id]);
+    assert.deepEqual(seen('read'), Array(scenario.reads ?? 1).fill(id));
     assert.deepEqual(seen('request'), Array(requests).fill(id));
     assert.deepEqual(seen('credit'), scenario.withheld && point !== 'cancel' ? [id] : []);
     assert.deepEqual(seen(scenario.withheld ? 'withheld' : 'released'), [id]);
