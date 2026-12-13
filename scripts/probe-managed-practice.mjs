@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { fork, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { builtinModules } from 'node:module';
@@ -9,6 +10,7 @@ import { build } from 'esbuild';
 import { convertV4MiniflareOptions, Miniflare, Response } from 'miniflare';
 
 import { scopedObjectName } from '../src/config/installation-scope.ts';
+import { NATIVE_READ } from '../tests/helpers/private-practice.ts';
 import { MCP_TOOLS, MCP_URL } from '../tests/helpers/test-run-lane.ts';
 import { docker, prepareCodex } from './fixtures/coding-workers/offline-codex.mjs';
 import { engine, shipping } from './fixtures/coding-workers/outbound-practice.mjs';
@@ -16,13 +18,17 @@ import { containers } from './fixtures/coding-workers/private-codex.mjs';
 import { raw } from './fixtures/coding-workers/private-orders.mjs';
 
 const cases = {
+  'lost-claim': { attempts: 2, permits: [1, 3], statuses: [200, 200], restart: true, kill: true },
   'lost-read': { attempts: 1, permits: [1], statuses: [200], restart: true },
   restart: { attempts: 2, permits: [1, 3], statuses: [200, 200], restart: true, answered: true },
   baseline: { attempts: 2, permits: [1, 3], statuses: [200, 200], answered: true },
   retry: { attempts: 3, permits: [1, 3, 4], statuses: [200, 503, 200], answered: true },
   refused: { attempts: 2, permits: [1, 3], statuses: [200, 403] },
   revoked: { attempts: 3, permits: [1, 3], statuses: [200, 503] },
-  loss: { attempts: 2, permits: [1, 3], statuses: [200] },
+  'permit-replay': { attempts: 2, permits: [1, 3], statuses: [200, 200], restart: true, answered: true },
+  loss: { attempts: 2, permits: [1, 3], statuses: [200, 200], kill: true },
+  late: { attempts: 2, permits: [1, 3], statuses: [200, 200], kill: true },
+  recorded: { attempts: 2, permits: [1, 3], statuses: [200, 200], kill: true },
 };
 
 async function until(check, description) {
@@ -68,8 +74,8 @@ function watchContainers(submissionId) {
   };
 }
 
-function service(mount, scenario) {
-  const child = fork(new URL('./fixtures/coding-workers/managed-practice.mjs', import.meta.url), [mount, scenario], {
+function service(mount, scenario, store) {
+  const child = fork(new URL('./fixtures/coding-workers/managed-practice.mjs', import.meta.url), [mount], {
     env: { PATH: process.env.PATH, HOME: process.env.HOME, DO_NOT_TRACK: '1' },
   });
   const exited = once(child, 'exit');
@@ -80,6 +86,9 @@ function service(mount, scenario) {
   const credits = [];
   const rpc = [];
   const checks = [];
+  const hits = [];
+  const lookups = [];
+  const forwards = [];
   const errors = [];
   const capture = (handler) => async (request) => {
     try {
@@ -94,7 +103,25 @@ function service(mount, scenario) {
   let job;
   let ledger;
   let removed = false;
-  child.on('message', ({ id, reply, event, value }) => {
+  let buffered = false;
+  const relay = async ({ seq, body }) => {
+    const forwarded = store().fetch('https://practice.invalid/model', {
+      method: 'POST', body: JSON.stringify({ job, seq, body }),
+    });
+    if (scenario === 'lost-claim' && seq === 3) {
+      await assert.rejects(forwarded, /Restart managed coordinator/);
+      return;
+    }
+    const result = await forwarded;
+    const wire = await result.text();
+    if (seq === 3 && scenario === 'recorded') {
+      buffered = true;
+      await resume.promise;
+    }
+    if (child.connected) child.send({ response: { seq, wire, httpStatus: result.status } });
+  };
+  child.on('message', ({ id, reply, event, value, model }) => {
+    if (model) return forwards.push(relay(model).catch((error) => errors.push(error)));
     if (event) events.push({ event, value });
     else pending.get(id)?.(reply);
   });
@@ -117,6 +144,11 @@ function service(mount, scenario) {
     assert.deepEqual(message.job, job);
     if (command.kind === 'permit' && command.seq === 1) debits.push(job.submissionId);
     const id = commands.push(command);
+    if (scenario === 'permit-replay' && command.kind === 'permit' && command.seq === 3 && !parked) {
+      parked = true;
+      await resume.promise;
+      return new Response(null, { status: 503 });
+    }
     const reply = child.connected && await new Promise((resolve) => {
       const timer = setTimeout(() => finish(undefined), 6000);
       function finish(value) {
@@ -133,6 +165,53 @@ function service(mount, scenario) {
       await resume.promise;
     }
     return reply ? Response.json(reply) : new Response(null, { status: 503 });
+  };
+  const provider = async (request) => {
+    const id = request.headers.get('x-request-id');
+    if (request.url === 'https://provider.invalid/receipt') {
+      assert.equal(request.method, 'GET');
+      const hit = hits.find((item) => item.id === id);
+      assert.ok(hit);
+      lookups.push(id);
+      return hit.receipt ? new Response(hit.receipt, { headers: { 'content-type': 'text/event-stream' } })
+        : new Response(null, { status: 404 });
+    }
+    assert.equal(request.url, 'https://provider.invalid/v1/responses');
+    assert.equal(request.method, 'POST');
+    assert.ok(id && !hits.some((hit) => hit.id === id));
+    const body = await request.json();
+    assert.equal(body.model, 'gpt-5.4');
+    const n = hits.length + 1;
+    if (n > 1) {
+      assert.ok(JSON.stringify(body.input.find((item) => item.type === 'function_call_output')).includes(raw));
+      events.push({ event: 'followUp', value: createHash('sha256').update(JSON.stringify(body)).digest('hex') });
+    }
+    const status = n === 2 && ['retry', 'revoked'].includes(scenario) ? 503 : n === 2 && scenario === 'refused' ? 403 : 200;
+    const hit = { id, status };
+    hits.push(hit);
+    if (status !== 200) return new Response(null, { status });
+    if (n === 2 && ['loss', 'late'].includes(scenario)) await resume.promise;
+    const item = n === 1
+      ? { type: 'function_call', name: NATIVE_READ, id: 'fc_read', call_id: 'call_read', arguments: JSON.stringify({ order: '42' }) }
+      : { type: 'message', role: 'assistant', phase: 'final_answer', id: 'msg_answer',
+        content: [{ type: 'output_text', text: shipping }] };
+    const response = { id: 'resp_' + n, model: body.model };
+    const data = (type, fields) => 'data: ' + JSON.stringify({ type, ...fields }) + '\n\n';
+    let wire = data('response.created', { response: { ...response, status: 'in_progress' } });
+    if (scenario !== 'loss' || n === 1) {
+      const usage = { input_tokens: n * 20, output_tokens: n + 3, total_tokens: n * 21 + 3,
+        input_tokens_details: { cached_tokens: n * 2 }, output_tokens_details: { reasoning_tokens: n } };
+      hit.tokens = usage.total_tokens;
+      hit.receipt = data('response.completed', { response: { ...response, status: 'completed', usage } });
+      wire += data('response.output_item.added', { item, output_index: 0 });
+      wire += data('response.output_item.done', { item, output_index: 0 });
+      wire += data('response.completed', { response: { ...response, status: 'completed', output: [item], usage } });
+    }
+    if (scenario === 'lost-claim' && n === 2) {
+      parked = true;
+      await resume.promise;
+    }
+    return new Response(wire, { headers: { 'content-type': 'text/event-stream' } });
   };
   const observer = async (request) => {
     const body = await request.json();
@@ -169,8 +248,14 @@ function service(mount, scenario) {
   };
   const seen = (kind) => events.filter(({ event }) => event === kind).map(({ value }) => value);
   return {
-    worker: capture(worker), observer: capture(observer), orders: capture(orders),
-    commands, debits, credits, rpc, checks, seen,
+    worker: capture(worker), observer: capture(observer), orders: capture(orders), provider: capture(provider),
+    commands, debits, credits, rpc, checks, seen, hits, lookups,
+    get buffered() { return buffered; },
+    async release() {
+      resume.resolve();
+      await Promise.all(forwards);
+      this.assertHealthy();
+    },
     assertHealthy() { if (errors.length) throw errors[0]; },
     async whileParked(action) {
       await until(() => parked, 'a pending read or model permit');
@@ -213,12 +298,15 @@ const mf = new Miniflare(convertV4MiniflareOptions({
   modules: true, script: result.outputFiles[0].text,
   compatibilityDate: readFileSync('wrangler.jsonc', 'utf8').match(/"compatibility_date"\s*:\s*"([^"]+)"/)[1],
   compatibilityFlags: ['nodejs_compat'],
-  bindings: { CHICKPEA_TENANCY: 'installation' },
+  bindings: { CHICKPEA_TENANCY: 'installation', USAGE_ESTIMATES: '0' },
   durableObjects: {
     STATE: { className: 'ManagedPractice', useSQLite: true },
     TAG_STATE: { className: 'AccountsWithoutAlarms', useSQLite: true },
   },
-  serviceBindings: { WORKER: (request) => current.worker(request), OBSERVER: (request) => current.observer(request) },
+  serviceBindings: {
+    WORKER: (request) => current.worker(request), OBSERVER: (request) => current.observer(request),
+    PROVIDER: (request) => current.provider(request),
+  },
   outboundService: (request) => current.orders(request),
 }));
 
@@ -226,9 +314,9 @@ async function exercise(state, scenario, service) {
   const installationId = 'inst_' + scenario;
   const name = scopedObjectName({ installationId }, 'managed');
   let question;
-  const call = async (path) => {
+  const call = async (path, seq = '') => {
     const store = state.get(state.idFromName(name));
-    const response = await store.fetch('https://practice.invalid/' + path + '?id=' + (question?.run.testRunId ?? ''),
+    const response = await store.fetch('https://practice.invalid/' + path + '?id=' + (question?.run.testRunId ?? '') + '&seq=' + seq,
       path === 'start' ? { method: 'POST', body: JSON.stringify(question) } : {});
     const body = await response.text();
     assert.ok(response.ok, body);
@@ -241,21 +329,36 @@ async function exercise(state, scenario, service) {
   const admitted = await call('start');
   assert.equal(admitted.kind, 'admitted');
   const expected = cases[scenario];
-  const { seen, commands, credits, rpc } = service;
+  const { seen, commands, credits, rpc, hits } = service;
   const sent = (kind) => commands.filter((command) => command.kind === kind);
   if (scenario === 'revoked') {
     await service.whileParked(async () => assert.equal(await call('disable'), false));
   }
   if (expected.restart) {
     await service.whileParked(async () => {
-      assert.equal((await call('status')).reads.length, 1);
+      const before = await call('status');
+      assert.equal(before.reads.length, 1);
+      if (scenario === 'lost-claim') {
+        assert.equal(before.attempts[1].outcome, 'unresolved');
+        assert.equal(before.attempts[1].requestId, hits[1].id);
+        assert.equal(hits[1].tokens, 45);
+      }
+      if (scenario === 'permit-replay') {
+        assert.equal(before.attempts[1].outcome, 'permitted');
+        assert.equal(before.attempts[1].claimedAt, null);
+        assert.equal(hits.length, 1);
+      }
       await assert.rejects(call('restart'), /Restart managed coordinator/);
       await call('status');
       await until(() => sent('attach').length, 'a replacement coordinator');
+      if (scenario === 'permit-replay') {
+        assert.equal((await call('status')).attempts[1].requestId, before.attempts[1].requestId);
+      }
     });
   }
-  if (scenario === 'loss') {
-    await until(() => seen('followUp').length && service.ledger.created.length === 2, 'read output at the provider');
+  if (expected.kill) {
+    await until(() => seen('followUp').length && service.ledger.created.length === 2 &&
+      (scenario !== 'recorded' || service.buffered), 'read output at the provider');
     const { job, ledger } = service;
     const live = await call('status');
     assert.equal(live.status, 'running');
@@ -264,6 +367,9 @@ async function exercise(state, scenario, service) {
     assert.equal(live.reads.length, 1);
     assert.equal(sent('result').length, 1);
     assert.equal(sent('permit').length, 2);
+    assert.equal(live.attempts[1].requestId, hits[1].id);
+    assert.ok(live.attempts[1].claimedAt);
+    assert.equal(live.attempts[1].receipt?.providerResponseId, scenario === 'recorded' ? 'resp_2' : undefined);
     for (const id of ledger.created) assert.equal(docker('inspect', '-f', '{{.State.Running}}', id), 'true');
     await service.loseWorker();
     const held = await call('pass');
@@ -273,11 +379,19 @@ async function exercise(state, scenario, service) {
     assert.deepEqual(credits, []);
     await service.remove();
   }
-  const finished = await until(async () => {
+  const erased = await until(async () => {
     service.assertHealthy();
     const snapshot = await call(scenario === 'baseline' ? 'status' : 'pass');
     return snapshot.erasedAt && snapshot;
   }, 'managed settlement');
+  if (expected.kill) {
+    assert.equal(erased.attempts[1].receipt?.providerResponseId, scenario === 'recorded' ? 'resp_2' : undefined);
+    assert.notEqual(erased.measurements[0].estimateCompleteness, 'complete');
+  }
+  await service.release();
+  const finished = await call('status');
+  assert.deepEqual(finished.measurements, erased.measurements);
+  assert.equal(finished.erasedAt, erased.erasedAt);
   const replay = await call('start');
   assert.equal(replay.kind, 'replayed');
   assert.equal(replay.run.runToken, admitted.run.runToken);
@@ -307,32 +421,77 @@ async function exercise(state, scenario, service) {
   assert.equal(sent('start').length, 1);
   assert.equal(sent('result').length, scenario === 'lost-read' ? 0 : 1);
   assert.equal(seen('launch').length, 1);
-  const statuses = seen('receipt').map(({ status }) => status);
+  const statuses = hits.map(({ status }) => status);
   const permits = sent('permit').map(({ seq }) => seq);
   const attempts = seen('attempt');
-  const tokens = seen('receipt').reduce((sum, receipt) => sum + (receipt.totalTokens ?? 0), 0);
+  const tokens = hits.reduce((sum, hit) => sum + (hit.tokens ?? 0), 0);
   const codex = seen('usage').at(-1)?.totalTokens;
   assert.deepEqual(attempts, Array.from({ length: expected.attempts }, (_, index) => index + 1));
-  assert.deepEqual(permits, expected.permits);
-  assert.equal(seen('request').length, permits.length);
+  assert.deepEqual(permits, scenario === 'permit-replay' ? [1, 3, 3] : expected.permits);
+  assert.equal(seen('request').length, hits.length);
   assert.deepEqual(statuses, expected.statuses);
-  assert.equal(seen('followUp').length, permits.length - 1);
+  assert.equal(seen('followUp').length, hits.length - 1);
   assert.equal(new Set(seen('followUp')).size, scenario === 'lost-read' ? 0 : 1);
-  assert.equal(tokens, answered ? 48 : 24);
+  assert.equal(tokens, scenario === 'retry' ? 90 : answered || (expected.kill && scenario !== 'loss') ? 69 : 24);
   if (scenario === 'lost-read') assert.deepEqual(seen('usage'), []);
-  else assert.equal(codex, tokens);
+  else assert.equal(codex, expected.kill ? 24 : tokens);
+  assert.deepEqual(finished.attempts.map((a) => a.seq), expected.permits);
+  assert.deepEqual(finished.attempts.map((a) => a.requestId), hits.map((hit) => hit.id));
+  assert.deepEqual(finished.attempts.map((a) => a.status), scenario === 'lost-claim' ? [200, null] : statuses);
+  for (const [index, attempt] of finished.attempts.entries()) {
+    assert.equal(attempt.installationId, installationId);
+    assert.equal(attempt.submissionId, job.submissionId);
+    assert.equal(attempt.generation, expected.restart && !expected.kill && index ? 2 : 1);
+    assert.ok(attempt.claimedAt);
+    const { receipt } = attempt;
+    if (!hits[index].tokens || (scenario === 'lost-claim' && index === 1)) {
+      assert.equal(attempt.outcome, hits[index].status >= 400 ? 'refused' : 'unresolved');
+      assert.equal(receipt, undefined);
+      continue;
+    }
+    assert.equal(attempt.outcome, 'recorded');
+    assert.equal(receipt.runId, job.submissionId);
+    assert.equal(receipt.requestId, hits[index].id);
+    assert.equal(receipt.installationId, installationId);
+    assert.equal(receipt.agentId, question.run.agentId);
+    assert.equal(receipt.providerResponseId, 'resp_' + (index + 1));
+    assert.equal(receipt.cacheReadTokens, 2 * (index + 1));
+    assert.equal(receipt.outputTokens.reasoning, index + 1);
+    assert.equal(receipt.inputTokens + receipt.outputTokens.total + receipt.cacheReadTokens, hits[index].tokens);
+    assert.equal(receipt.listPriceUsdMicros, null);
+  }
   assert.equal(finished.measurements.length, 1);
   const [usage] = finished.measurements;
   assert.equal(usage.billingRunId, job.submissionId);
   assert.equal(usage.operationStatus, answered ? 'completed' : 'failed');
-  assert.equal(usage.usageCompleteness, 'not_reported');
-  assert.equal(usage.totalTokens, null);
-  if (scenario === 'loss') assert.ok(service.checks.includes(true));
+  const missingUsage = finished.attempts.filter((a) => !a.receipt).length;
+  assert.equal(usage.estimateCompleteness, 'not_priced');
+  assert.equal(usage.usageCompleteness, answered && !missingUsage ? 'complete' : 'not_reported');
+  assert.equal(usage.totalTokens, answered && !missingUsage ? tokens : null);
+  if (scenario === 'lost-claim' || scenario === 'loss') {
+    const reconciled = await call('reconcile', 3);
+    assert.equal(reconciled.attempts[1].outcome, scenario === 'loss' ? 'unresolved' : 'recorded');
+    if (scenario === 'lost-claim') {
+      const { receipt } = reconciled.attempts[1];
+      assert.equal(receipt.requestId, hits[1].id);
+      assert.equal(receipt.runId, job.submissionId);
+      assert.equal(receipt.inputTokens + receipt.outputTokens.total + receipt.cacheReadTokens, 45);
+    }
+    assert.deepEqual(await call('reconcile', 3), reconciled);
+    assert.deepEqual(service.lookups, [hits[1].id, hits[1].id]);
+    assert.deepEqual(hits.map((hit) => hit.status), statuses);
+    assert.deepEqual(reconciled.measurements, finished.measurements);
+    assert.deepEqual(reconciled.result, finished.result);
+    assert.equal(credits.length, 1);
+  }
+  if (expected.kill) assert.ok(service.checks.includes(true));
   else await service.ledger.confirmRemoval();
   service.assertHealthy();
   console.log('PASS', scenario, JSON.stringify({
     launches: seen('launch').length, reads: rpc.filter((method) => method === 'tools/call').length, attempts: attempts.length,
-    permits: permits.length, statuses, tokens, codex: codex ?? null, ledger: usage.usageCompleteness,
+    permits: permits.length, statuses, tokens, codex: codex ?? null, outcomes: finished.attempts.map((a) => a.outcome),
+    reconciled: service.lookups.length ? (await call('status')).attempts[1].outcome : undefined,
+    ledger: usage.usageCompleteness,
     debits: service.debits.length, credits: credits.length,
     status: finished.status, containersRemoved: service.ledger.created.length,
   }));
@@ -343,7 +502,8 @@ try {
   const state = await mf.getDurableObjectNamespace('STATE');
   const mount = prepareCodex(root, process.argv[2]);
   for (const scenario of Object.keys(cases)) {
-    current = service(mount, scenario);
+    const id = state.idFromName(scopedObjectName({ installationId: 'inst_' + scenario }, 'managed'));
+    current = service(mount, scenario, () => state.get(id));
     try { await exercise(state, scenario, current); } finally { await current.close(); }
   }
 } finally {

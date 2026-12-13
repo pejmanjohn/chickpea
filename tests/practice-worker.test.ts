@@ -26,7 +26,7 @@ test('the worker holds each model or read for a matching receipt across coordina
   const finished = Promise.withResolvers<void>();
   const { send, worker } = setup(async (turn, permit) => {
     events.push('launch');
-    assert.ok(await permit());
+    assert.equal(await permit(), 1);
     events.push('request');
     const output = turn.reads[0]!.call({ order: '42' });
     read.resolve();

@@ -51,7 +51,7 @@ export function readProgress(job: PracticeJob, raw: unknown): LinkProgress {
 }
 
 export interface WorkerExecution {
-  execute(turn: PrivateTurn, mayRequest: () => Promise<boolean>): Promise<string>;
+  execute(turn: PrivateTurn, requestPermit: () => Promise<number>): Promise<string>;
   /** Idempotent for this job, including when an earlier stop has yet to return. */
   stop(): Promise<boolean>;
   erase(): Promise<void>;
@@ -127,8 +127,10 @@ export class PracticeWorker {
           ...tool, call: (args) => this.ask({ kind: 'read', seq: ++this.sequence, name: tool.name, args }),
         })),
       }, async () => {
-        await this.ask({ kind: 'model', seq: ++this.sequence });
-        return !this.lifetime.signal.aborted;
+        const seq = ++this.sequence;
+        await this.ask({ kind: 'model', seq });
+        this.lifetime.signal.throwIfAborted();
+        return seq;
       });
     } catch {
       answer = undefined;

@@ -12,8 +12,7 @@ createServer(async (request, response) => {
   const { value, done } = await replies.next();
   const item = done || value === 'deny' ? { httpStatus: 403 } : JSON.parse(value);
   if (item.httpStatus) {
-    response.writeHead(item.httpStatus).end();
-    console.log(JSON.stringify({ receipt: { status: item.httpStatus } }));
+    response.writeHead(item.httpStatus, { 'Content-Type': 'text/event-stream' }).end(item.wire);
     return;
   }
   const id = 'resp_' + ++next;
@@ -25,5 +24,4 @@ createServer(async (request, response) => {
   const usage = { input_tokens: 20, output_tokens: 4, total_tokens: 24 };
   send('response.completed', { response: { id, status: 'completed', output: [item], usage } });
   response.end();
-  console.log(JSON.stringify({ receipt: { status: 200, totalTokens: usage.total_tokens } }));
 }).listen(4317, '127.0.0.1', () => console.log('ready'));

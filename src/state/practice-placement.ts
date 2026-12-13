@@ -5,6 +5,7 @@ import { parseRuntimePlanV2, type RuntimePlanV2 } from '../agents/runtime-plan.t
 import { parseTestTurnInitialData } from '../agents/test-turn.ts';
 import type { TestRunStartRequest } from '../management/test-run-types.ts';
 import type { LinkRequest } from '../sandbox/native/practice-worker.ts';
+import type { ChickpeaResponseMetadata } from '../usage/response-metadata.ts';
 import { linkedPracticeDriver } from './linked-practice-driver.ts';
 import { NativePracticePort, type PracticeDriver, type PracticeJob, type PracticeRoute } from './native-practice-port.ts';
 import { PracticeHosts } from './practice-hosts.ts';
@@ -16,6 +17,7 @@ type Backends = Pick<PracticeDriver, 'authorize' | 'creditBack' | 'waitUntil'> &
   flue: TestRunInstancePort;
   engine: Omit<PracticeRoute, 'hostId'>;
   managed(request: LinkRequest): Promise<unknown>;
+  managedUsage?(submissionId: string): ChickpeaResponseMetadata | undefined;
   removed?(job: PracticeJob): Promise<boolean>;
 };
 
@@ -161,7 +163,12 @@ export class PracticePlacement {
       if (route?.kind === 'paired' && !this.hosts.active(route.hostId, id)) {
         return this.worker(id, route).withdraw(id, submission);
       }
-      return this.backend(id, route).settlement(id, submission, plan, carried);
+      const result = await this.backend(id, route).settlement(id, submission, plan, carried);
+      if (route?.kind === 'managed' && result.kind === 'answered') {
+        const metadata = this.backends.managedUsage?.(submission);
+        if (metadata) return { ...result, metadata };
+      }
+      return result;
     },
     creditBack: async (submission, reason) => {
       const matches = this.deps.stores().testRuns.unerased().filter((row) => row.submissionId === submission);

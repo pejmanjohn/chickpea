@@ -8,6 +8,8 @@ import { tagStateStub } from '../../../src/config/state-rpc.ts';
 import type { TestRunStartRequest } from '../../../src/management/test-run-types.ts';
 import { installTestRunSchema, TestRunStoreLogic } from '../../../src/management/test-runs.ts';
 import { DoSqlStateDb } from '../../../src/state/do-state-db.ts';
+import { PracticeModelProxy } from '../../../src/state/practice-model-proxy.ts';
+import type { PracticeJob } from '../../../src/state/native-practice-port.ts';
 import { PracticePlacement } from '../../../src/state/practice-placement.ts';
 import { UsageStoreLogic } from '../../../src/usage/store.ts';
 import { practiceAuthorized, privateQuestion } from '../../helpers/private-practice.ts';
@@ -19,7 +21,7 @@ export class AccountsWithoutAlarms extends TagStateStore {
 }
 
 type Binding = { fetch(request: Request): Promise<Response> };
-type Env = PlatformEnv & { WORKER: Binding; OBSERVER: Binding };
+type Env = PlatformEnv & { WORKER: Binding; OBSERVER: Binding; PROVIDER: Binding };
 type State = DurableObjectState & { waitUntil(work: Promise<void>): void };
 
 const engine = { harness: 'codex', model: 'openai/gpt-5.4', fundingId: 'fixture-cloud' };
@@ -39,6 +41,7 @@ export class ManagedPractice extends DurableObject<Env> {
   private readonly testRuns: TestRunStoreLogic;
   private readonly usage: UsageStoreLogic;
   private readonly placement: PracticePlacement;
+  private readonly proxy: PracticeModelProxy;
   private denied = false;
 
   constructor(ctx: State, bindings: Env) {
@@ -48,6 +51,14 @@ export class ManagedPractice extends DurableObject<Env> {
     installTestRunSchema(this.db);
     this.usage = new UsageStoreLogic(this.db);
     this.testRuns = new TestRunStoreLogic(this.db, this.usage);
+    this.proxy = new PracticeModelProxy(this.db, {
+      usage: this.usage, testRuns: this.testRuns, installationId: requireInstallationScope(env)!.installationId,
+      authorize: (plan) => practiceAuthorized(plan, undefined, env),
+      provider: (requestId, body) => env.PROVIDER.fetch(new Request('https://provider.invalid/v1/responses', {
+        method: 'POST', body: JSON.stringify(body), headers: { 'x-request-id': requestId },
+        signal: AbortSignal.timeout(25_000),
+      })),
+    });
     this.placement = new PracticePlacement(this.db, {
       stores: () => ({ testRuns: this.testRuns, usage: this.usage }),
       platformEnv: env,
@@ -57,11 +68,10 @@ export class ManagedPractice extends DurableObject<Env> {
       flue: { dispatch: noFlue, abort: noFlue, erase: noFlue, settlement: noFlue, creditBack: noFlue },
       managed: async (message) => {
         const { job, command } = message;
-        if (command.kind === 'permit' && !this.testRuns.bindModelAccess(job.instanceId, job.submissionId)?.runtimePlan) {
-          throw new Error('No active practice submission.');
-        }
+        if (command.kind === 'permit') this.proxy.permit(job, command.seq);
         return send(env.WORKER, 'command', message);
       },
+      managedUsage: (id) => this.proxy.metadata(id),
       removed: async (job) => await send(env.OBSERVER, 'removed', job) === true,
       authorize: async (plan, memory) => {
         const allowed = await practiceAuthorized(plan, memory, env);
@@ -103,6 +113,7 @@ export class ManagedPractice extends DurableObject<Env> {
       denied: this.denied,
       submissionId: row.submissionId, instanceId: row.instanceId,
       measurements: usage?.measurements,
+      attempts: row.submissionId ? this.proxy.report(row.submissionId) : [],
       routes: this.db.all('SELECT route FROM practice_routes').map(({ route }) => JSON.parse(String(route))),
       jobs: this.db.all('SELECT state, submissionId, expiresAt FROM native_practice_jobs'),
       links: this.db.all('SELECT submissionId FROM native_practice_links'),
@@ -115,6 +126,10 @@ export class ManagedPractice extends DurableObject<Env> {
     return this.inContext(async () => {
       const { pathname, searchParams } = new URL(request.url);
       if (pathname === '/setup') return Response.json(await this.setup());
+      if (pathname === '/model') {
+        const { job, seq, body } = await request.json() as { job: PracticeJob; seq: number; body: unknown };
+        return this.proxy.forward(job, seq, body);
+      }
       if (pathname === '/restart') this.ctx.abort('Restart managed coordinator');
       if (pathname === '/start') {
         const question = await request.json() as TestRunStartRequest;
@@ -125,8 +140,18 @@ export class ManagedPractice extends DurableObject<Env> {
         const agent = await config.getAgent(AGENT.id);
         return Response.json((await config.updateAgent(agent.id, { enabled: false }, agent.revision)).enabled);
       }
+      const id = searchParams.get('id')!;
+      if (pathname === '/reconcile') {
+        const seq = Number(searchParams.get('seq'));
+        const attempt = this.inspect(id).attempts.find((item) => item.seq === seq);
+        if (!attempt?.claimedAt) throw new Error('Missing provider request.');
+        const receipt = await this.env.PROVIDER.fetch(new Request('https://provider.invalid/receipt', {
+          headers: { 'x-request-id': attempt.requestId },
+        }));
+        if (receipt.ok) await this.proxy.observe(attempt.requestId, receipt);
+      }
       if (pathname === '/pass') await this.placement.lifecycle.pass();
-      return Response.json(this.inspect(searchParams.get('id')!));
+      return Response.json(this.inspect(id));
     });
   }
 

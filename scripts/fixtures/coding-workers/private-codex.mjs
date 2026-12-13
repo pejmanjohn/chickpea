@@ -62,12 +62,12 @@ export function codexHost(binaryMount, authorize, respond, job = randomUUID(), o
       lines.on('line', async (line) => {
         if (line === 'ready') return ready.resolve();
         try {
-          const { request: body, receipt } = JSON.parse(line);
-          if (receipt) return options.observe?.('receipt', receipt);
+          const { request: body } = JSON.parse(line);
           requests.push(body);
           options.observe?.('attempt', requests.length);
-          assert.ok(await authorize(), 'model access revoked');
-          const item = await respond(body, requests.length);
+          const permit = await authorize();
+          assert.ok(permit, 'model access revoked');
+          const item = await respond(body, requests.length, permit);
           if (item) provider.stdin.write(JSON.stringify(item) + '\n');
         } catch (error) {
           fault ??= error;

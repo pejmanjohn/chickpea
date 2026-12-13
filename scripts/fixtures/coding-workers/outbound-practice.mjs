@@ -29,22 +29,23 @@ export function codexEndpoint(mount, hostId, record, options = {}) {
   const worker = new PracticeWorker({ hostId, ...engine }, {
     execute(turn, permit) {
       const id = job.submissionId;
-      host = codexHost(mount, permit, async (body, n) => {
+      host = codexHost(mount, permit, async (body, n, seq) => {
         checkProjection(body);
         record('request');
         if (n === 1) {
           assert.ok(JSON.stringify(body.input).includes(options.question ?? firstAnswer));
           assert.ok(!JSON.stringify(body).includes(raw));
+          if (options.proxy) return options.proxy(body, seq);
           return { type: 'function_call', name: NATIVE_READ, id: 'fc_read', call_id: 'call_read',
             arguments: JSON.stringify({ order: '42' }) };
         }
         assert.ok(JSON.stringify(body.input.find((item) => item.type === 'function_call_output')).includes(raw));
-        if (options.followUp) return options.followUp(body, n);
+        if (options.proxy) return options.proxy(body, seq);
         assert.equal(n, 2);
         return { type: 'message', role: 'assistant', phase: 'final_answer', id: 'msg_answer',
           content: [{ type: 'output_text', text: shipping }] };
       }, id, {
-        beforeStart: () => record('launch'), observe: options.measure ? record : undefined, retries: options.retries,
+        beforeStart: () => record('launch'), observe: options.proxy ? record : undefined, retries: options.retries,
       });
       return host.execute(turn);
     },
