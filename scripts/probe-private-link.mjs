@@ -234,10 +234,10 @@ async function exercise(root, binaryMount, point, hostId = randomUUID()) {
         if (offlineAnswer) await release.promise;
         return { type: 'message', role: 'assistant', phase: 'final_answer', id: 'msg_answer',
           content: [{ type: 'output_text', text: reply }] };
-      }, submissionId, (container) => {
+      }, submissionId, { beforeStart(container) {
         add('launch', submissionId);
         add('container', container);
-      });
+      } });
       return host.execute(turn);
     },
     async stop() {

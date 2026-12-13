@@ -23,7 +23,7 @@ function checkProjection(data) {
   }
 }
 
-export function codexEndpoint(mount, hostId, record) {
+export function codexEndpoint(mount, hostId, record, options = {}) {
   let job;
   let host;
   const worker = new PracticeWorker({ hostId, ...engine }, {
@@ -33,16 +33,19 @@ export function codexEndpoint(mount, hostId, record) {
         checkProjection(body);
         record('request');
         if (n === 1) {
-          assert.ok(JSON.stringify(body.input).includes(firstAnswer));
+          assert.ok(JSON.stringify(body.input).includes(options.question ?? firstAnswer));
           assert.ok(!JSON.stringify(body).includes(raw));
           return { type: 'function_call', name: NATIVE_READ, id: 'fc_read', call_id: 'call_read',
             arguments: JSON.stringify({ order: '42' }) };
         }
-        assert.equal(n, 2);
         assert.ok(JSON.stringify(body.input.find((item) => item.type === 'function_call_output')).includes(raw));
+        if (options.followUp) return options.followUp(body, n);
+        assert.equal(n, 2);
         return { type: 'message', role: 'assistant', phase: 'final_answer', id: 'msg_answer',
           content: [{ type: 'output_text', text: shipping }] };
-      }, id, () => record('launch'));
+      }, id, {
+        beforeStart: () => record('launch'), observe: options.measure ? record : undefined, retries: options.retries,
+      });
       return host.execute(turn);
     },
     async stop() {

@@ -49,8 +49,12 @@ export function linkedPracticeDriver(db: StateDb, link: Link): PracticeDriver {
   }
 
   async function removed(job: PracticeJob) {
-    return !db.get('SELECT 1 FROM native_practice_links WHERE submissionId = ?', job.submissionId) ||
-      await link.removed?.(identity(job)) === true;
+    if (!db.get('SELECT 1 FROM native_practice_links WHERE submissionId = ?', job.submissionId)) return true;
+    try {
+      return await link.removed?.(identity(job)) === true;
+    } catch {
+      return false;
+    }
   }
 
   async function follow(job: PracticeJob, access: PracticeAccess, authorize: () => Promise<boolean>, first: Command) {
@@ -63,6 +67,10 @@ export function linkedPracticeDriver(db: StateDb, link: Link): PracticeDriver {
       if (!await authorize()) throw new Error('Practice access revoked.');
       const progress = await send(job, command);
       command = { kind: 'poll' };
+      if (!progress && await removed(job)) {
+        exited.add(job);
+        throw new Error('Practice worker removed.');
+      }
       if (!progress || progress.kind === 'running' || progress.kind === 'stopping') {
         await pause(delay, undefined, { signal });
         delay = Math.min(1000, delay * 2);

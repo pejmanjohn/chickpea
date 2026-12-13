@@ -13,6 +13,7 @@ import {
   closeNodeStateStores,
   getConfigStore,
   getIdentityStore,
+  type PlatformEnv,
 } from '../../src/config/state-backend.ts';
 import type { CustomAgentConfig, ResolvedAssignment } from '../../src/config/types.ts';
 import { resolveEffectiveConnectionAccounts } from '../../src/connections/runtime.ts';
@@ -61,10 +62,10 @@ export async function withTestRunLane<T>(scenario: (lane: TestRunLane) => Promis
   try {
     const owner = await createSlackOwner(getIdentityStore(), { teamId: WORKSPACE, userId: SLACK_USER, suffix: 'test_run' });
     const actorMembershipId = owner.membership.id;
-    await seed(actorMembershipId);
+    const parts = await seedTestRunLane(actorMembershipId);
     return await scenario({
       actorMembershipId,
-      parts: async () => maxParts(actorMembershipId),
+      parts,
       turn: {
         workspaceId: WORKSPACE, channelId: 'D0TESTRUN', eventId: 'Ev_test_run', text: 'Where is order 42?',
         userId: SLACK_USER, actorMembershipId, messageTs: '1793440000.000100', threadTs: '1793440000.000100',
@@ -80,8 +81,8 @@ export async function withTestRunLane<T>(scenario: (lane: TestRunLane) => Promis
   }
 }
 
-async function seed(actorMembershipId: string): Promise<void> {
-  const config = getConfigStore();
+export async function seedTestRunLane(actorMembershipId: string, env?: PlatformEnv) {
+  const config = getConfigStore(env);
   await config.createAgent(AGENT);
   const accounts = [
     {
@@ -119,9 +120,10 @@ async function seed(actorMembershipId: string): Promise<void> {
       allowedCapabilities: account.policy.kind === 'managed' ? account.policy.allowedCapabilities : [], enabled: true,
     });
   }
+  return () => maxParts(actorMembershipId, env);
 }
 
-async function maxParts(actorMembershipId: string): Promise<AgentRunPlanParts> {
+async function maxParts(actorMembershipId: string, env?: PlatformEnv): Promise<AgentRunPlanParts> {
   const assignment: ResolvedAssignment = {
     workspaceId: WORKSPACE, channelId: 'D0TESTRUN', agentId: AGENT.id, agent: AGENT, model: MODEL, effort: 'high',
     modelAttribution: { source: 'workspace_default', providerId: 'faux', workspaceDefaultRevision: 1 },
@@ -147,7 +149,7 @@ async function maxParts(actorMembershipId: string): Promise<AgentRunPlanParts> {
     websiteLogins: [{ id: `wl_${'a'.repeat(32)}`, host: 'portal.orders.example', label: 'Portal', level: 'act', method: 'handoff' }],
     webSearch: true,
     connections: await resolveEffectiveConnectionAccounts({
-      config: getConfigStore(), workspaceId: WORKSPACE, agentId: AGENT.id, actorMembershipId,
+      config: getConfigStore(env), workspaceId: WORKSPACE, agentId: AGENT.id, actorMembershipId,
     }),
     connectionAuthorizations: [{
       providerId: 'sentry', templateAccountId: 'connection_sentry_template',

@@ -5,7 +5,7 @@ import { slackTenantInstructions } from '../../src/agents/shared-prefix-layout.t
 import { compileTestRunPlan } from '../../src/agents/test-run-plan.ts';
 import { installationOwnershipOf } from '../../src/config/installation-scope.ts';
 import { mcpToolDeclaredRead } from '../../src/config/mcp-tool-policy.ts';
-import { getConfigStore, getIdentityStore, getMemoryStateStore } from '../../src/config/state-backend.ts';
+import { getConfigStore, getIdentityStore, getMemoryStateStore, type PlatformEnv } from '../../src/config/state-backend.ts';
 import { isActiveConnectionActor, projectEffectiveMcpConnections, resolveEffectiveConnectionAccounts } from '../../src/connections/runtime.ts';
 import { practicePlanDigest } from '../../src/management/mcp-v5/test-runs.ts';
 import { agentMemoryPromptBlock } from '../../src/memory/runtime.ts';
@@ -17,14 +17,14 @@ import { startRequest } from './test-runs.ts';
 export const ORDER_READ = `mcp__${MCP_ACCOUNT}__lookup_order`;
 export const NATIVE_READ = 'read_1_lookup_order';
 
-export async function practiceAuthorized(plan: RuntimePlanV2, memoryBlock?: string): Promise<boolean> {
+export async function practiceAuthorized(plan: RuntimePlanV2, memoryBlock?: string, env?: PlatformEnv): Promise<boolean> {
   const { actorMembershipId, agentId } = plan;
   if (!actorMembershipId || !plan.configurationRevision || plan.conversation.workspaceId !== WORKSPACE) return false;
   const actor = { workspaceId: WORKSPACE, actorMembershipId };
-  if (!await isActiveConnectionActor({ ...actor, identity: getIdentityStore() })) return false;
-  const config = getConfigStore();
+  if (!await isActiveConnectionActor({ ...actor, identity: getIdentityStore(env) })) return false;
+  const config = getConfigStore(env);
   const agent = await config.getAgent(agentId);
-  const memory = await getMemoryStateStore().getAgentMemory(agentId);
+  const memory = await getMemoryStateStore(env).getAgentMemory(agentId);
   if (!agent.enabled || agent.lifecycle !== 'active' || agent.revision !== plan.configurationRevision.agent ||
       memory.revision + 1 !== plan.memoryEpoch ||
       (memoryBlock !== undefined && memoryBlock !== agentMemoryPromptBlock(memory.body))) return false;
@@ -39,15 +39,15 @@ export async function practiceAuthorized(plan: RuntimePlanV2, memoryBlock?: stri
 }
 
 export async function privateQuestion(
-  installation: HostedInstallation,
-  lane: TestRunLane,
+  installation: Pick<HostedInstallation, 'env' | 'organizationId'>,
+  lane: Pick<TestRunLane, 'actorMembershipId' | 'parts'>,
   model: string,
   question: string,
   practiceId?: string,
 ) {
   const { actorMembershipId } = lane;
-  const agent = await getConfigStore().getAgent(AGENT.id);
-  const memory = await getMemoryStateStore().getAgentMemory(agent.id);
+  const agent = await getConfigStore(installation.env).getAgent(AGENT.id);
+  const memory = await getMemoryStateStore(installation.env).getAgentMemory(agent.id);
   const request = startRequest(installation, {
     actorMembershipId, agentId: agent.id, question, ...(practiceId ? { practiceId } : {}),
   });

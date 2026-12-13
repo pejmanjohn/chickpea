@@ -1,0 +1,140 @@
+import { DurableObject, type DurableObjectState } from 'cloudflare:workers';
+import { runWithCloudflareContext } from '@flue/runtime/cloudflare/internal';
+
+import { TagStateStore } from '../../../src/cloudflare.ts';
+import { objectInstallationEnv, requireInstallationScope } from '../../../src/config/installation-scope.ts';
+import { getConfigStore, getIdentityStore, type PlatformEnv } from '../../../src/config/state-backend.ts';
+import { tagStateStub } from '../../../src/config/state-rpc.ts';
+import type { TestRunStartRequest } from '../../../src/management/test-run-types.ts';
+import { installTestRunSchema, TestRunStoreLogic } from '../../../src/management/test-runs.ts';
+import { DoSqlStateDb } from '../../../src/state/do-state-db.ts';
+import { PracticePlacement } from '../../../src/state/practice-placement.ts';
+import { UsageStoreLogic } from '../../../src/usage/store.ts';
+import { practiceAuthorized, privateQuestion } from '../../helpers/private-practice.ts';
+import { createSlackOwner } from '../../helpers/slack-owner.ts';
+import { AGENT, seedTestRunLane, SLACK_USER, WORKSPACE } from '../../helpers/test-run-lane.ts';
+
+export class AccountsWithoutAlarms extends TagStateStore {
+  override async alarm() {}
+}
+
+type Binding = { fetch(request: Request): Promise<Response> };
+type Env = PlatformEnv & { WORKER: Binding; OBSERVER: Binding };
+type State = DurableObjectState & { waitUntil(work: Promise<void>): void };
+
+const engine = { harness: 'codex', model: 'openai/gpt-5.4', fundingId: 'fixture-cloud' };
+const noFlue = async (): Promise<never> => { throw new Error('Unexpected Flue dispatch.'); };
+
+async function send(binding: Binding, path: string, body: unknown) {
+  const response = await binding.fetch(new Request('https://fixture.invalid/' + path, {
+    method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(8000),
+  }));
+  if (response.status === 503) return undefined;
+  if (!response.ok) throw new Error('Managed worker fixture failed.');
+  return response.json();
+}
+
+export class ManagedPractice extends DurableObject<Env> {
+  private readonly db: DoSqlStateDb;
+  private readonly testRuns: TestRunStoreLogic;
+  private readonly usage: UsageStoreLogic;
+  private readonly placement: PracticePlacement;
+  private denied = false;
+
+  constructor(ctx: State, bindings: Env) {
+    const env = objectInstallationEnv(ctx, bindings);
+    super(ctx, env);
+    this.db = new DoSqlStateDb(ctx.storage);
+    installTestRunSchema(this.db);
+    this.usage = new UsageStoreLogic(this.db);
+    this.testRuns = new TestRunStoreLogic(this.db, this.usage);
+    this.placement = new PracticePlacement(this.db, {
+      stores: () => ({ testRuns: this.testRuns, usage: this.usage }),
+      platformEnv: env,
+      armAlarm: async (at) => { await ctx.storage.setAlarm(at); },
+    }, {
+      engine,
+      flue: { dispatch: noFlue, abort: noFlue, erase: noFlue, settlement: noFlue, creditBack: noFlue },
+      managed: async (message) => {
+        const { job, command } = message;
+        if (command.kind === 'permit' && !this.testRuns.bindModelAccess(job.instanceId, job.submissionId)?.runtimePlan) {
+          throw new Error('No active practice submission.');
+        }
+        return send(env.WORKER, 'command', message);
+      },
+      removed: async (job) => await send(env.OBSERVER, 'removed', job) === true,
+      authorize: async (plan, memory) => {
+        const allowed = await practiceAuthorized(plan, memory, env);
+        if (!allowed) this.denied = true;
+        return allowed;
+      },
+      async creditBack({ submissionId }, reason) {
+        if (await send(env.OBSERVER, 'credit', { submissionId, reason }) !== true) throw new Error('Credit unavailable.');
+      },
+      waitUntil: (work) => ctx.waitUntil(work),
+    });
+    void ctx.blockConcurrencyWhile(() => this.inContext(() => this.placement.recover()));
+  }
+
+  private inContext<T>(fn: () => T) {
+    return runWithCloudflareContext({ env: this.env, storage: this.ctx.storage }, fn);
+  }
+
+  private async setup() {
+    const { installationId } = requireInstallationScope(this.env)!;
+    const organizationId = 'org_' + installationId;
+    const bound = await tagStateStub(this.env).bindInstallation({ installationId, organizationId });
+    if (!bound.ok) throw new Error('Could not bind fixture installation.');
+    const owner = await createSlackOwner(getIdentityStore(this.env), {
+      teamId: WORKSPACE, userId: SLACK_USER, organizationId,
+    });
+    const actorMembershipId = owner.membership.id;
+    const parts = await seedTestRunLane(actorMembershipId, this.env);
+    const question = await privateQuestion({ env: this.env, organizationId }, { actorMembershipId, parts },
+      engine.model, 'When will order 42 ship?');
+    return { runtime: navigator.userAgent, installationId, question };
+  }
+
+  private inspect(testRunId: string) {
+    const row = this.testRuns.get(testRunId)!;
+    const usage = this.usage.getOperation(row.usageOperationId);
+    return {
+      status: row.status, failure: row.failure, result: row.result, erasedAt: row.erasedAt,
+      denied: this.denied,
+      submissionId: row.submissionId, instanceId: row.instanceId,
+      measurements: usage?.measurements,
+      routes: this.db.all('SELECT route FROM practice_routes').map(({ route }) => JSON.parse(String(route))),
+      jobs: this.db.all('SELECT state, submissionId, expiresAt FROM native_practice_jobs'),
+      links: this.db.all('SELECT submissionId FROM native_practice_links'),
+      reads: this.db.all('SELECT seq FROM native_practice_reads'),
+      paired: this.db.all('SELECT 1 FROM practice_hosts'),
+    };
+  }
+
+  async fetch(request: Request) {
+    return this.inContext(async () => {
+      const { pathname, searchParams } = new URL(request.url);
+      if (pathname === '/setup') return Response.json(await this.setup());
+      if (pathname === '/restart') this.ctx.abort('Restart managed coordinator');
+      if (pathname === '/start') {
+        const question = await request.json() as TestRunStartRequest;
+        return Response.json(await this.placement.start(question, { kind: 'managed' }));
+      }
+      if (pathname === '/disable') {
+        const config = getConfigStore(this.env);
+        const agent = await config.getAgent(AGENT.id);
+        return Response.json((await config.updateAgent(agent.id, { enabled: false }, agent.revision)).enabled);
+      }
+      if (pathname === '/pass') await this.placement.lifecycle.pass();
+      return Response.json(this.inspect(searchParams.get('id')!));
+    });
+  }
+
+  override async alarm() {
+    await this.inContext(() => this.placement.lifecycle.pass());
+    const due = this.placement.lifecycle.nextDueAt();
+    if (due !== undefined) await this.ctx.storage.setAlarm(due);
+  }
+}
+
+export default { fetch: () => new Response(null, { status: 404 }) };

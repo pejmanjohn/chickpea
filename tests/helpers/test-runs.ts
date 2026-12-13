@@ -37,7 +37,7 @@ const ASSIGNMENT: ResolvedAssignment = {
 };
 
 export function testRunPlan(
-  installation: HostedInstallation | undefined,
+  installation: Pick<HostedInstallation, 'env'> | undefined,
   run: { testRunId: string; coordinateToken: string; actorMembershipId: string },
   fixtureModel?: string,
 ): RuntimePlanV2 {
@@ -59,7 +59,7 @@ let sequence = 0;
 
 /** A start request for one caller, with fresh IDs unless given. */
 export function startRequest(
-  installation: HostedInstallation,
+  installation: Pick<HostedInstallation, 'env' | 'organizationId'>,
   options: {
     organizationId?: string;
     actorMembershipId?: string;

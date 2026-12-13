@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
-import { executeCodexPracticeTurn } from '../../../src/sandbox/native/codex.ts';
+import { codexUsage, executeCodexPracticeTurn } from '../../../src/sandbox/native/codex.ts';
 import { base, docker, fixtureSettings, sandboxImage } from './offline-codex.mjs';
 
 const source = readFileSync(new URL('./private-responses.mjs', import.meta.url), 'utf8');
@@ -35,7 +35,7 @@ export function eraseContainers(job) {
   if (ids.length) docker('rm', '-v', ...ids);
 }
 
-export function codexHost(binaryMount, authorize, respond, job = randomUUID(), beforeStart) {
+export function codexHost(binaryMount, authorize, respond, job = randomUUID(), options = {}) {
   let fault;
   let exited = false;
   const requests = [];
@@ -46,7 +46,7 @@ export function codexHost(binaryMount, authorize, respond, job = randomUUID(), b
       const id = docker('create', ...base.slice(1), '--label', label(job), '--network', 'none', '--workdir', '/workspace',
         '-e', 'HOME=/tmp/home', '-e', 'CODEX_HOME=/tmp/home/.codex', '--mount', binaryMount,
         sandboxImage, '-e', 'setTimeout(() => {}, 90000)');
-      beforeStart?.(id);
+      options.beforeStart?.(id);
       docker('start', id);
       assert.equal(docker('inspect', '-f', '{{.HostConfig.NetworkMode}}', id), 'none');
       docker('exec', id, 'mkdir', '-p', '/tmp/home/.codex');
@@ -62,21 +62,33 @@ export function codexHost(binaryMount, authorize, respond, job = randomUUID(), b
       lines.on('line', async (line) => {
         if (line === 'ready') return ready.resolve();
         try {
-          const body = JSON.parse(line);
+          const { request: body, receipt } = JSON.parse(line);
+          if (receipt) return options.observe?.('receipt', receipt);
           requests.push(body);
+          options.observe?.('attempt', requests.length);
           assert.ok(await authorize(), 'model access revoked');
           const item = await respond(body, requests.length);
           if (item) provider.stdin.write(JSON.stringify(item) + '\n');
         } catch (error) {
           fault ??= error;
-          provider.stdin.write('deny\n');
+          if (!turn.signal.aborted) provider.stdin.write('deny\n');
         }
       });
       await ready.promise;
-      const settings = [...fixtureSettings, 'sandbox_mode="read-only"',
-        'model_providers.fixture.stream_max_retries=0', 'model_providers.fixture.request_max_retries=0'];
+      const settings = [...fixtureSettings, 'sandbox_mode="read-only"', 'model_providers.fixture.stream_max_retries=0',
+        'model_providers.fixture.request_max_retries=' + (options.retries ?? 0)];
       const child = spawn('docker', ['exec', '-i', id, '/codex/codex', 'app-server', '--listen', 'stdio://',
         ...settings.flatMap((setting) => ['-c', setting])]);
+      if (options.observe) {
+        createInterface({ input: child.stdout }).on('line', (line) => {
+          try {
+            const { method, params } = JSON.parse(line);
+            if (method === 'thread/tokenUsage/updated') options.observe('usage', codexUsage(params.tokenUsage.total));
+          } catch (error) {
+            fault ??= error;
+          }
+        });
+      }
       try {
         return await executeCodexPracticeTurn(child, '/workspace', turn);
       } finally {

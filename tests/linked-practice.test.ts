@@ -167,6 +167,54 @@ test('an empty MCP result ends the private turn without a second model request',
     assert.deepEqual(events, ['launch', 'first', 'exit', 'refund-' + row().submissionId, 'erase']);
   }, ''));
 
+test('a missed poll and a failed removal check leave the live worker in charge', () =>
+  fixture(async ({ open, deliver, row, request, events }) => {
+    let dropped = false;
+    let checks = 0;
+    const { lifecycle, tasks } = open(async (message) => {
+      const reply = await deliver(message);
+      if (!dropped && message.command.kind === 'result') {
+        dropped = true;
+        return undefined;
+      }
+      return reply;
+    }, route.hostId, async () => {
+      if (++checks === 1) throw new Error('Observer offline.');
+      return false;
+    });
+    await lifecycle.start(request);
+    await Promise.all(tasks);
+    assert.equal((await lifecycle.pass()).erased, 1);
+    assert.equal(row().result?.reply, 'Tuesday');
+    assert.deepEqual(events, ['launch', 'first', 'second', 'exit', 'erase']);
+  }));
+
+test('a live coordinator stops polling once the original supervisor confirms removal', () =>
+  fixture(async ({ open, deliver, row, request, events }) => {
+    let disconnected = false;
+    let misses = 0;
+    const { lifecycle, tasks } = open(async (message) => {
+      if (!disconnected) {
+        const reply = await deliver(message);
+        if (message.command.kind === 'result') disconnected = true;
+        return reply;
+      }
+      if (++misses === 2) {
+        await deliver({ job: message.job, command: { kind: 'stop' } });
+        await deliver({ job: message.job, command: { kind: 'erase' } });
+      }
+      if (misses > 2) throw new Error('Still polling a removed worker.');
+      return undefined;
+    }, route.hostId, async (job) => misses >= 2 && job.hostId === route.hostId && job.submissionId === row().submissionId);
+    await lifecycle.start(request);
+    await Promise.all(tasks);
+    assert.equal(misses, 2);
+    assert.equal((await lifecycle.pass()).erased, 1);
+    assert.equal(row().failure, 'failed');
+    assert.equal(row().result?.reply, undefined);
+    assert.deepEqual(events, ['launch', 'first', 'exit', 'erase', 'refund-' + row().submissionId]);
+  }));
+
 test('losing the worker while the coordinator lives holds cleanup until independent removal', () =>
   fixture(async ({ open, deliver, row, request, events }) => {
     const lost = Promise.withResolvers<void>();

@@ -89,10 +89,10 @@ async function host(dir, phase, point, binaryMount) {
         if (point === 'read') crash(point, id);
         return { type: 'message', role: 'assistant', phase: 'final_answer', id: 'msg_answer',
           content: [{ type: 'output_text', text: reply }] };
-      }, id, (container) => {
+      }, id, { beforeStart(container) {
         db.run('INSERT INTO docker_starts VALUES (?, ?)', id, container);
         event('launch', id);
-      });
+      } });
       const text = await host.execute(turn);
       assert.equal(text, reply);
       if (point === 'answer') crash(point, id);
