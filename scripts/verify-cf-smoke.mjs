@@ -1757,7 +1757,7 @@ async function main() {
       `HTTP ${onboardingBeforeTry.status} stage=${String(onboardingBeforeTry.body?.stage)}`,
     );
     const onboardingWorkspaceDefault = await adminFetch(baseUrl, '/admin/api/workspace-model-default');
-    const onboardingTry = await adminFetch(baseUrl, '/admin/api/onboarding/try', {
+    const onboardingConnect = await adminFetch(baseUrl, '/admin/api/onboarding/try', {
       method: 'POST',
       body: JSON.stringify({
         expectedRevision: onboardingBeforeTry.body?.revision,
@@ -1766,11 +1766,23 @@ async function main() {
       }),
     });
     check(
+      onboardingConnect.status === 200 &&
+        onboardingConnect.body?.stage === 'connect_agent' &&
+        onboardingConnect.body?.agentId === 'agent_chickpea' &&
+        onboardingConnect.body?.slackAppId === APP_ID,
+      'model selection activates Chickpea and advances onboarding to Connect agent',
+      `HTTP ${onboardingConnect.status} stage=${String(onboardingConnect.body?.stage)}`,
+    );
+    const onboardingTry = await adminFetch(baseUrl, '/admin/api/onboarding/connect-agent', {
+      method: 'POST',
+      body: JSON.stringify({ expectedRevision: onboardingConnect.body?.revision, skipped: true }),
+    });
+    check(
       onboardingTry.status === 200 &&
         onboardingTry.body?.stage === 'try' &&
         onboardingTry.body?.agentId === 'agent_chickpea' &&
         onboardingTry.body?.slackAppId === APP_ID,
-      'model selection activates Chickpea and advances onboarding to its Slack DM',
+      'skipping Connect agent advances onboarding to the Chickpea Slack DM',
       `HTTP ${onboardingTry.status} stage=${String(onboardingTry.body?.stage)}`,
     );
     const onboardingDmAdmission = await postSignedEvent(eventsUrl, onboardingDmEvent());
