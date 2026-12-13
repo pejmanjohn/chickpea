@@ -6,10 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools } from '@earendil-works/pi-ai';
-import { init } from '@flue/runtime';
 import { start } from '@flue/runtime/node';
 import { runNativePracticeTurn } from '../src/agents/native-practice.ts';
-import { practiceReply, practiceSteps } from '../src/agents/practice-steps.ts';
 import { ChickpeaTestTurn, parseTestTurnInitialData } from '../src/agents/test-turn.ts';
 import { getMemoryStateStore } from '../src/config/state-backend.ts';
 import { agentMemoryPromptBlock } from '../src/memory/runtime.ts';
@@ -20,6 +18,7 @@ import { installStubMcpServer } from '../tests/helpers/stub-mcp-server.ts';
 import { AGENT, MCP_TOOLS, MCP_URL, MODEL, withTestRunLane } from '../tests/helpers/test-run-lane.ts';
 import { prepareCodex } from './fixtures/coding-workers/offline-codex.mjs';
 import { codexHost } from './fixtures/coding-workers/private-codex.mjs';
+import { flueTurn } from './fixtures/coding-workers/private-flue.mjs';
 
 const codexModel = 'openai/gpt-5.4';
 const first = 'When will order 42 ship?';
@@ -68,17 +67,6 @@ function answer(body, n, followUp) {
   assert.ok(JSON.stringify(result).includes(privateField));
   assert.ok(JSON.stringify(result).includes(shipping));
   return final(shipping);
-}
-
-async function flueTurn(id, dispatch, signal) {
-  const handle = init(ChickpeaTestTurn, { id });
-  const receipt = await handle.dispatch(dispatch);
-  const calls = new Map();
-  const reply = await handle.read(receipt, { signal, onEvent(chunk) {
-    if (chunk.type === 'tool-input') calls.set(chunk.toolCallId, { toolName: chunk.toolName, input: chunk.input });
-    if (chunk.type === 'tool-output') calls.get(chunk.toolCallId).output = chunk.output;
-  } });
-  return { kind: 'answered', ...practiceReply(reply.text), ...practiceSteps(dispatch.initialData.runtimePlan, [...calls.values()]) };
 }
 
 async function handoff(lane, binaryMount, mcp) {
