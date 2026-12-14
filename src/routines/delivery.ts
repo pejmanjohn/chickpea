@@ -552,7 +552,7 @@ async function postClaimedRoutineMessage(
     await recordRoutinePost(input.threadRecord, { workspaceId: input.routine.workspaceId, destination: { threadTs: threadTs() } }, input.access.config.agentId, {
       channelId, messageTs, text: input.approvedOutput, ...input.recordedPost,
     });
-    if (!threadTs()) await routeRoutineThread(input.threadRecord, input.routine, postedAs.config.agent, messageTs);
+    await routeRoutineThread(input.threadRecord, input.routine, postedAs.config.agent, { messageTs, threadTs: threadTs() });
   }
   await input.afterDelivered?.({
     messageTs, client: poster, access: postedAs, textOnly: content !== message,
@@ -605,24 +605,24 @@ export async function recordRoutinePost(
 }
 
 /**
- * A top-level Channel post roots a thread its Agent owns, as the Agent's
- * reply to a mention does: a reply typed under it reaches the Agent, whose
- * interaction judgment decides whether to answer, react or stay quiet. A
- * post in a saved thread or under today's post leaves that thread alone.
- * The post stands whether or not the route is kept.
+ * A top-level Channel post, a result or a notice, roots a thread its Agent
+ * owns, as the Agent's reply to a mention does: a reply typed under it
+ * reaches the Agent, which answers it or only reacts. A post in a saved
+ * thread or under today's post (`threadTs`) leaves that thread alone. The
+ * post stands whether or not the route is kept.
  */
-async function routeRoutineThread(
+export async function routeRoutineThread(
   record: RoutineThreadRecord | undefined,
   routine: Pick<RoutineDefinition, 'workspaceId' | 'channelId' | 'destination'>,
   agent: Pick<CustomAgentConfig, 'id' | 'revision' | 'configurationGeneration'>,
-  messageTs: string,
+  post: { messageTs: string; threadTs: string | undefined },
 ): Promise<void> {
-  if (!record || routine.destination.kind !== 'channel') return;
+  if (!record || routine.destination.kind !== 'channel' || post.threadTs) return;
   try {
     await record.putAgentThreadRoute({
       workspaceId: routine.workspaceId,
       channelId: routine.channelId,
-      threadTs: messageTs,
+      threadTs: post.messageTs,
       agentId: agent.id,
       agentGeneration: agent.configurationGeneration ?? agent.revision,
       ownerIncarnation: 1,
