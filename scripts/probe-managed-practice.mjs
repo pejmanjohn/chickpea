@@ -24,6 +24,7 @@ const prefix = 'Order 42 ships';
 const comparison = process.argv[2] === '--provider-check' ? providerCheck(process.argv.slice(3)) : undefined;
 const cold = process.argv[2] === '--cold-restart';
 const coldCases = [
+  'lost-read', 'lost-result', 'read-write-fail', 'write-fail', 'stopped-write-fail',
   'ready-restart', 'ready-write-fail', 'ready-changed', 'ready-memory', 'ready-revoked', 'ready-cancel',
   'uncertain-retry', 'permit-replay', 'retry-reset', 'snapshot-restart', 'changed-reasoning',
 ];
@@ -86,7 +87,7 @@ const cases = {
     results: [raw + dense.slice(raw.length), lines, astral], tokens: 222, answered: true },
   'long-restart': { attempts: 3, permits: [1, 3, 5], statuses: [200, 200, 200], reads: 2,
     results: wide.slice(0, 2), tokens: 135, restart: true, gate: 3, answered: true },
-  'lost-result': { attempts: 1, permits: [1], statuses: [200], results: [padded], restart: true },
+  'lost-result': { attempts: 1, permits: [1], statuses: [200], results: [padded], restart: true, pendingRead: 'returned' },
   'long-rate-limit': { attempts: 2, permits: [1, 3], statuses: [200, 429], results: [astral] },
   'long-retry': { attempts: 3, permits: [1, 3, 4], statuses: [200, 503, 200],
     results: [astral], tokens: 90, restart: true, gate: 3, answered: true },
@@ -125,7 +126,7 @@ const cases = {
   'write-fail': { ...gated, answered: true, loseWrite: 3 },
   'read-write-fail': { attempts: 2, permits: [1, 3], statuses: [200, 200], answered: true, loseWrite: 1 },
   'lost-claim': { attempts: 2, permits: [1, 3], statuses: [200, 200], restart: true, kill: true, lostClaim: true },
-  'lost-read': { attempts: 1, permits: [1], statuses: [200], restart: true },
+  'lost-read': { attempts: 1, permits: [1], statuses: [200], restart: true, pendingRead: 'requested' },
   restart: { attempts: 2, permits: [1, 3], statuses: [200, 200], restart: true, gate: 2, answered: true },
   baseline: singleRead,
   retry: { attempts: 3, permits: [1, 3, 4], statuses: [200, 503, 200], tokens: 90, answered: true },
@@ -435,7 +436,7 @@ function service(mount, scenario, name) {
       if (scenario === 'answer-changed-restart') reply.progress.text = reply.progress.text.trimEnd();
       if (scenario === 'answer-missing') reply.progress = { kind: 'stopped' };
     }
-    if (scenario === 'lost-result' && reply?.progress.kind === 'read') {
+    if (expected.pendingRead && reply?.progress.kind === 'read') {
       events.push({ event: 'pendingRead', value: [message.job.generation, reply.progress.seq] });
     }
     if (scenario === 'wrong-read' && reply?.progress.kind === 'read') {
@@ -775,8 +776,13 @@ async function exercise(name, scenario, service) {
         assert.equal(before.jobs[0].proof, 'opening');
         assert.deepEqual(before.attempts.map((a) => a.status), expected.gate === 1 ? [] : [503]);
       }
-      if (comparison || expected.snapshot || expected.results || ['restart', 'changed-after-restart', 'lost-read'].includes(scenario)) {
-        assert.equal(before.jobs[0].proof, scenario === 'lost-read' ? 'requested' : 'returned');
+      if (expected.pendingRead) {
+        assert.equal(before.jobs[0].proof, expected.pendingRead);
+        assert.deepEqual(before.reads, [{ seq: 2 }]);
+        assert.deepEqual(seen('pendingRead'), [[1, 2]]);
+        assert.equal(rpc.filter((method) => method === 'tools/call').length, 1);
+      } else if (cold || comparison || expected.snapshot || expected.results || ['restart', 'changed-after-restart'].includes(scenario)) {
+        assert.equal(before.jobs[0].proof, 'returned');
       }
       if (comparison) assert.deepEqual(before.attempts.map((a) => a.outcome), ['recorded']);
       if (expected.lostClaim) {
@@ -799,14 +805,13 @@ async function exercise(name, scenario, service) {
       }
       if (cold) {
         const prior = before.attempts;
-        assert.equal(before.jobs[0].proof, 'returned');
         assert.equal(prior[0].outcome, 'recorded');
         if (scenario === 'retry-reset') {
           assert.equal(prior[1].status, 503);
           assert.equal(prior[1].endedAs, 'refused');
         }
-        assert.deepEqual(sent('permit').map((c) => c.seq), expected.snapshot ? [1] : [1, 3]);
-        assert.equal(sent('result').length, 1);
+        assert.deepEqual(sent('permit').map((c) => c.seq), expected.snapshot || expected.pendingRead ? [1] : [1, 3]);
+        assert.equal(sent('result').length, expected.pendingRead === 'requested' ? 0 : 1);
         assert.deepEqual(prior.filter((a) => a.claimedAt).map((a) => a.requestId), hits.map((hit) => hit.id));
       }
       const resumed = await restart();
@@ -869,24 +874,27 @@ async function exercise(name, scenario, service) {
   if (scenario === 'late' || scenario === 'stream-loss') {
     await until(async () => (await call('status')).attempts[1].receipt, 'the remaining usage after worker loss');
   }
-  if (expected.loseWrite && !ready) {
+  const repairAfterErase = !!expected.loseWrite && !ready;
+  const finished = repairAfterErase ? await restart() : await call('status');
+  if (repairAfterErase) {
     const pending = erased.attempts.find((item) => item.seq === expected.loseWrite);
     assert.ok(pending.pending);
     assert.equal(pending.endedAs, expected.stop?.seq === pending.seq ? 'incomplete' : 'completed');
     assert.equal(pending.receipt, undefined);
-    const repaired = await restart();
-    const saved = repaired.attempts.find((item) => item.seq === expected.loseWrite);
-    assert.equal(saved.pending, false);
+    const saved = finished.attempts.find((item) => item.seq === expected.loseWrite);
     assert.equal(saved.receipt.requestId, pending.requestId);
     assert.equal(saved.receipt.finishedAt, pending.finishedAt);
-    assert.deepEqual(await restart(), repaired);
+    assert.deepEqual(finished, {
+      ...erased,
+      attempts: erased.attempts.map((item) => item === pending
+        ? { ...item, pending: false, outcome: 'recorded', receipt: saved.receipt } : item),
+    });
   }
-  const finished = await call('status');
   assert.deepEqual(finished.measurements, erased.measurements);
   assert.equal(finished.erasedAt, erased.erasedAt);
-  const reopened = cold ? await restart() : finished;
+  const reopened = cold || repairAfterErase ? await restart() : finished;
   // The fixture's authority observer is in memory. Check its original verdict separately below.
-  if (cold) assert.deepEqual(reopened, { ...finished, denied: false });
+  if (cold || repairAfterErase) assert.deepEqual(reopened, { ...finished, denied: false });
   const replay = await call('start');
   assert.equal(replay.kind, 'replayed');
   assert.equal(replay.run.runToken, admitted.run.runToken);
@@ -936,7 +944,7 @@ async function exercise(name, scenario, service) {
     assert.ok(turn.instructions.includes(question.initialData.memoryBlock + '\n\n' + ADVISORY_MEMORY_FINAL_CHECK));
   }
   assert.equal(seen('changedRead').length, scenario === 'wrong-read' ? 1 : 0);
-  if (scenario === 'lost-result') assert.deepEqual(seen('pendingRead'), [[1, 2], [2, 2]]);
+  if (expected.pendingRead) assert.deepEqual(seen('pendingRead'), [[1, 2], [2, 2]]);
   assert.equal(sent('result').length, scenario === 'lost-read' ? 0 : reads);
   assert.equal(seen('launch').length, 1);
   const statuses = hits.map(({ status }) => status);
@@ -1061,7 +1069,8 @@ async function exercise(name, scenario, service) {
     permits: permits.length, statuses, tokens, codex: codex ?? null, outcomes: finished.attempts.map((a) => a.outcome),
     denial: finished.attempts.at(-1).denial, refusedPermit: finished.refusedPermit, limits: claimed.map((item) => item.outputLimit),
     injectedLength: seen('injectedLength')[0],
-    pendingRead: scenario === 'lost-result' ? seen('pendingRead') : undefined,
+    pendingRead: expected.pendingRead ? seen('pendingRead') : undefined,
+    repairedAfterErase: repairAfterErase ? expected.loseWrite : undefined,
     resultUnits: expected.results && sent('result').map(({ output }) => output.length),
     resultBytes: expected.results && sent('result').map(({ output }) => Buffer.byteLength(output)),
     requestBytes: seen('requestBytes'), providerBytes: hits.map(({ bytes }) => bytes),
