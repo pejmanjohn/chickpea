@@ -23,6 +23,7 @@ import { raw } from './fixtures/coding-workers/private-orders.mjs';
 const prefix = 'Order 42 ships';
 const comparison = process.argv[2] === '--provider-check' ? providerCheck(process.argv.slice(3)) : undefined;
 const cold = process.argv[2] === '--cold-restart';
+const coldCases = ['uncertain-retry', 'permit-replay', 'retry-reset', 'snapshot-restart', 'changed-reasoning'];
 const snapshot = 'gpt-5.4-2026-03-05';
 const history = [
   { type: 'reasoning', id: 'rs_1', summary: [], encrypted_content: 'c3ludGhldGlj' },
@@ -307,7 +308,9 @@ function service(mount, scenario, name) {
     });
     let result;
     if (expected.lostClaim && seq === 3) {
-      await assert.rejects(forwarded, /Restart managed coordinator/);
+      if (cold) {
+        await assert.rejects(forwarded, (error) => error.name === 'TypeError' && error.cause?.code === 'UND_ERR_SOCKET');
+      } else await assert.rejects(forwarded, /Restart managed coordinator/);
       if (expected.kill) return;
       await resume.promise;
       result = new Response(null, { status: 503 });
@@ -767,6 +770,9 @@ async function exercise(name, scenario, service) {
       if (expected.lostClaim) {
         assert.equal(before.attempts[1].outcome, 'unresolved');
         assert.equal(before.attempts[1].requestId, hits[1].id);
+        assert.ok(before.attempts[1].claimedAt);
+        assert.equal(before.attempts[1].status, null);
+        assert.equal(before.attempts[1].endedAs, null);
         assert.equal(hits[1].tokens, 45);
       }
       if (scenario === 'retry-limit') {
@@ -779,16 +785,33 @@ async function exercise(name, scenario, service) {
         assert.equal(hits.length, 1);
       }
       if (cold) {
-        assert.deepEqual(before.attempts.map((a) => a.outcome), ['recorded']);
-        assert.deepEqual(sent('permit').map((c) => c.seq), [1]);
+        const prior = before.attempts;
+        assert.equal(before.jobs[0].proof, 'returned');
+        assert.equal(prior[0].outcome, 'recorded');
+        if (scenario === 'retry-reset') {
+          assert.equal(prior[1].status, 503);
+          assert.equal(prior[1].endedAs, 'refused');
+        }
+        assert.deepEqual(sent('permit').map((c) => c.seq), expected.snapshot ? [1] : [1, 3]);
         assert.equal(sent('result').length, 1);
-        assert.equal(hits.length, 1);
+        assert.deepEqual(prior.filter((a) => a.claimedAt).map((a) => a.requestId), hits.map((hit) => hit.id));
         assert.equal(service.ledger.created.length, 2);
         await runtime.replace(name);
         for (const id of service.ledger.created) assert.equal(docker('inspect', '-f', '{{.State.Running}}', id), 'true');
       } else await assert.rejects(call('restart'), /Restart managed coordinator/);
       const resumed = await call('status');
-      if (cold) assert.deepEqual(resumed.attempts[0], before.attempts[0]);
+      if (cold) {
+        assert.deepEqual(resumed.attempts[0], before.attempts[0]);
+        if (scenario === 'retry-reset') assert.deepEqual(resumed.attempts[1], before.attempts[1]);
+        if (expected.lostClaim) {
+          const unresolved = resumed.attempts[1];
+          assert.equal(unresolved.requestId, before.attempts[1].requestId);
+          assert.equal(unresolved.claimedAt, before.attempts[1].claimedAt);
+          assert.equal(unresolved.status, null);
+          assert.equal(unresolved.endedAs, 'interrupted');
+          assert.equal(unresolved.receipt, undefined);
+        }
+      }
       await until(() => sent('attach').length, 'a replacement coordinator');
       if (scenario === 'permit-replay') {
         assert.equal((await call('status')).attempts[1].requestId, before.attempts[1].requestId);
@@ -1048,7 +1071,7 @@ try {
   await runtime.start();
   const mount = prepareCodex(root, comparison ? undefined : process.argv[cold ? 3 : 2]);
   if (comparison) cases['provider-check'] = comparison.restart ? cases.restart : singleRead;
-  const scenarios = cold ? ['snapshot-restart', 'changed-reasoning'] : comparison ? ['provider-check'] : Object.keys(cases);
+  const scenarios = cold ? coldCases : comparison ? ['provider-check'] : Object.keys(cases);
   for (const scenario of scenarios) {
     const name = scopedObjectName({ installationId: 'inst_' + scenario }, 'managed');
     current = service(mount, scenario, name);
