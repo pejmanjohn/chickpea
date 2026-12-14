@@ -4638,7 +4638,7 @@ function googleAdsCampaignUpdate(
   field: 'name' | 'status',
   fixedValue?: string,
 ): ComposioCapability {
-  // Composio googleads 20260721_00 intentionally exposes asymmetric mutate
+  // Composio googleads 20261211_00 intentionally exposes asymmetric mutate
   // envelopes: campaigns require operation_type and omit update_mask, while
   // ad groups infer both the operation and changed fields from `update`.
   return {
@@ -4870,8 +4870,35 @@ function projectGoogleAdsSafeValue(value: unknown, depth: number): unknown {
 }
 
 function projectGoogleAdsMutation(data: Record<string, unknown>): Record<string, unknown> {
+  const source = isRecord(data.data) ? data.data : data;
+  const partialFailure = source.partial_failure_error ?? source.partialFailureError;
+  if (isRecord(partialFailure) && Object.keys(partialFailure).length > 0) {
+    // Composio calls a partly refused request successful, and the refused operations may sit
+    // beside applied ones, so the outcome is unknown rather than failed.
+    const codes = googleAdsErrorCodes(partialFailure);
+    throw new ManagedProviderRequestError(
+      'ambiguous',
+      `Google Ads refused part of this request${codes.length ? ` (${codes.join(', ')})` : ''}; ` +
+        'other operations in it may have applied. Read the current state before retrying.',
+      { remoteCallCount: 0, providerToolCallCount: 0, capabilityToolDispatched: true },
+    );
+  }
   const projected = projectGoogleAdsResult(data);
   return { successful: data.successful !== false, result: projected };
+}
+
+/** Google's error enum values, such as RESOURCE_NOT_FOUND; never its free text, which can echo the request. */
+function googleAdsErrorCodes(failure: Record<string, unknown>): string[] {
+  const codes = new Set<string>();
+  for (const detail of Array.isArray(failure.details) ? failure.details : []) {
+    for (const error of isRecord(detail) && Array.isArray(detail.errors) ? detail.errors : []) {
+      const code = isRecord(error) ? error.error_code ?? error.errorCode : undefined;
+      for (const value of isRecord(code) ? Object.values(code) : []) {
+        if (typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(value)) codes.add(value);
+      }
+    }
+  }
+  return [...codes].slice(0, 5);
 }
 
 function projectYouTubeResult(data: Record<string, unknown>): Record<string, unknown> {

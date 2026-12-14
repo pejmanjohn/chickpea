@@ -1898,6 +1898,58 @@ test('Google Ads reports and typed mutations pin one selected customer without r
   assert.equal(calls.length, 6);
 });
 
+test('a Google Ads write that Composio calls successful but Google partly refused is not a success', async () => {
+  const policy: ConnectionAccountManagedPolicy = {
+    ...POLICY,
+    toolkit: 'googleads',
+    accountRef: 'ca_google_ads',
+    allowedCapabilities: ['ads.ad_groups.pause'],
+    resourceConstraints: {
+      customerIds: [{
+        handle: 'customer_acme', providerRef: '3333333333',
+        label: 'Acme Ads · 3333333333 · USD · ENABLED', currencyCode: 'USD',
+      }],
+    },
+  };
+  const provider = new ComposioManagedConnectionProvider({
+    apiKey: 'test-key',
+    createClient: async () => ({
+      sessions: { async create() { throw new Error('session execution must not be used'); } },
+      tools: {
+        async execute() {
+          return {
+            successful: true,
+            data: {
+              results: [{}],
+              partial_failure_error: {
+                code: 3,
+                message: 'Synthetic refusal that echoes customers/3333333333/adGroups/999',
+                details: [{ errors: [{
+                  error_code: { mutate_error: 'RESOURCE_NOT_FOUND' },
+                  message: 'Synthetic refusal',
+                  location: { field_path_elements: [{ field_name: 'operations', index: 0 }] },
+                }] }],
+              },
+            },
+          };
+        },
+      },
+    }),
+  });
+
+  const failure = await provider.execute({
+    policy,
+    capability: 'ads.ad_groups.pause',
+    arguments: { customerHandle: 'customer_acme', adGroupId: '999' },
+  }).then(() => undefined, (error: unknown) => error);
+
+  assert.ok(failure instanceof ManagedProviderRequestError);
+  assert.equal(failure.code, 'ambiguous');
+  assert.equal(failure.metadata.capabilityToolDispatched, true);
+  assert.match(failure.message, /RESOURCE_NOT_FOUND/);
+  assert.doesNotMatch(failure.message, /adGroups\/999/);
+});
+
 function googleAdsReportProvider(results: Array<Record<string, unknown>>) {
   const queries: string[] = [];
   const policy: ConnectionAccountManagedPolicy = {
