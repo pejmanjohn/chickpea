@@ -34,6 +34,16 @@ export interface PracticeHost {
   endExecution(): Promise<boolean>;
 }
 
+function requireTextOnly(data: TestTurnInitialData) {
+  if (data.slack || data.routine || data.captured) throw new Error('Unsupported native practice plan.');
+}
+
+export function checkNativePracticeTurn(initialData: unknown): undefined {
+  const data = parseTestTurnInitialData(initialData);
+  requireTextOnly(data);
+  checkNativePlan(data.runtimePlan);
+}
+
 /** Experimental executor for a single admitted, text-only practice question. */
 export async function runNativePracticeTurn(
   instanceId: string,
@@ -43,9 +53,8 @@ export async function runNativePracticeTurn(
 ): Promise<TestRunInstanceSettlement> {
   const data = parseTestTurnInitialData(dispatch.initialData);
   const { runtimePlan: plan } = data;
-  if (deriveRuntimePlanInstanceId(plan) !== instanceId || data.slack || data.routine || data.captured) {
-    throw new Error('Unsupported native practice plan.');
-  }
+  if (deriveRuntimePlanInstanceId(plan) !== instanceId) throw new Error('Unsupported native practice plan.');
+  requireTextOnly(data);
 
   return practiceSession(plan, signal, () => host.authorize(data), async (access) => {
     const { memory, framing } = testTurnInstructions(data, 'mcp-only');
@@ -62,6 +71,20 @@ export async function runNativePracticeTurn(
 
 export type PracticeAccess = Pick<PrivateTurn, 'reads' | 'signal'>;
 
+function checkNativePlan(plan: RuntimePlanV2) {
+  const authenticated = plan.mcpConnections.some((connection) => connection.authMode === 'bearer');
+  if (!plan.actorMembershipId || !plan.installation || plan.conversation.surface !== 'test' ||
+      plan.webSearch || plan.skills.length || plan.apiConnections.length || plan.managedConnections?.length ||
+      plan.modelCredential || plan.runtimeModelRoute || (plan.runtimeModel && plan.runtimeModel !== plan.model) ||
+      (authenticated && plan.mcpConnections.length !== 1) ||
+      plan.mcpConnections.some((connection) => connection.transport !== 'streamable-http' ||
+        connection.authMode === 'oauth' || connection.headerNames.length || connection.presetId || connection.credentialRef ||
+        connection.writeTools?.length || connection.allowedTools.some((tool) => !connection.readOnlyTools?.includes(tool)))) {
+    throw new Error('Unsupported native practice plan.');
+  }
+  return { authenticated, actorMembershipId: plan.actorMembershipId };
+}
+
 export async function practiceSession(
   plan: RuntimePlanV2,
   signal: AbortSignal,
@@ -77,21 +100,12 @@ export async function practiceSession(
     active.throwIfAborted();
   }
 
-  const authenticated = plan.mcpConnections.some((connection) => connection.authMode === 'bearer');
-  if (!plan.actorMembershipId || !plan.installation || plan.conversation.surface !== 'test' ||
-      plan.webSearch || plan.skills.length || plan.apiConnections.length || plan.managedConnections?.length ||
-      plan.modelCredential || plan.runtimeModelRoute || (plan.runtimeModel && plan.runtimeModel !== plan.model) ||
-      (authenticated && plan.mcpConnections.length !== 1) ||
-      plan.mcpConnections.some((connection) => connection.transport !== 'streamable-http' ||
-        connection.authMode === 'oauth' || connection.headerNames.length || connection.presetId || connection.credentialRef ||
-        connection.writeTools?.length || connection.allowedTools.some((tool) => !connection.readOnlyTools?.includes(tool)))) {
-    throw new Error('Unsupported native practice plan.');
-  }
+  const { authenticated, actorMembershipId } = checkNativePlan(plan);
   await requireAuthority();
   const session = new PracticeReads(active, requireAuthority, (error) =>
     lifetime.abort(error instanceof McpConnectionChangedError ? error : undefined));
   const definitions = resolveRuntimePlanMcpConnections(plan.agentId, plan.mcpConnections, undefined, {
-    workspaceId: plan.conversation.workspaceId, actorMembershipId: plan.actorMembershipId,
+    workspaceId: plan.conversation.workspaceId, actorMembershipId,
   }, { readsOnly: true, privateRead: { authorize: requireAuthority, screen: (sent) => session.screen(sent) } });
   if (authenticated && definitions.length !== 1) throw new Error('Missing practice connection.');
   let text: string;

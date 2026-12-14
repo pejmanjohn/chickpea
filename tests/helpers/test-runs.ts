@@ -40,6 +40,7 @@ export function testRunPlan(
   installation: Pick<HostedInstallation, 'env'> | undefined,
   run: { testRunId: string; coordinateToken: string; actorMembershipId: string },
   fixtureModel?: string,
+  webSearch = false,
 ): RuntimePlanV2 {
   const ownership = installation ? installationOwnershipOf(installation.env) : undefined;
   const { modelCredential: _credential, ...unfunded } = ASSIGNMENT;
@@ -47,7 +48,7 @@ export function testRunPlan(
     assignment: fixtureModel ? { ...unfunded, model: fixtureModel } : ASSIGNMENT,
     runtimeModel: fixtureModel ?? TEST_RUN_MODEL,
     imageCapability: { role: 'image', filled: false, acceptsImageInput: false }, sandboxUnavailableFallback: false,
-    websiteLogins: [], webSearch: false, connections: [],
+    websiteLogins: [], webSearch, connections: [],
   }, {
     workspaceId: TEST_RUN_WORKSPACE, actorMembershipId: run.actorMembershipId, testRunId: run.testRunId,
     coordinateToken: run.coordinateToken, ...(ownership ? { installation: ownership } : {}),

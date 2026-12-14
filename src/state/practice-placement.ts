@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import * as v from 'valibot';
 
-import { parseRuntimePlanV2, type RuntimePlanV2 } from '../agents/runtime-plan.ts';
+import { checkNativePracticeTurn } from '../agents/native-practice.ts';
+import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import { parseTestTurnInitialData } from '../agents/test-turn.ts';
 import type { TestRunStartRequest } from '../management/test-run-types.ts';
 import type { LinkRequest } from '../sandbox/native/practice-worker.ts';
@@ -62,15 +63,19 @@ export class PracticePlacement {
   }
 
   async start(request: TestRunStartRequest, choice: Choice = { kind: 'flue' }) {
-    const { run } = request;
-    if (this.deps.stores().testRuns.replay(run, this.now())) return this.lifecycle.start(request);
-    if (this.pending.has(run.testRunId)) throw new Error('Practice admission already pending.');
-    this.validate(choice, parseRuntimePlanV2(request.initialData.runtimePlan));
-    this.pending.set(run.testRunId, { ...choice });
+    const { testRunId } = request.run;
+    const selected = { ...choice };
     try {
-      return await this.lifecycle.start(request);
+      return await this.lifecycle.start(request, {
+        select: (plan) => {
+          if (this.pending.has(testRunId)) throw new Error('Practice admission already pending.');
+          this.validate(selected, plan);
+          this.pending.set(testRunId, selected);
+        },
+        ...(selected.kind === 'flue' ? {} : { checkTurn: checkNativePracticeTurn }),
+      });
     } finally {
-      this.pending.delete(run.testRunId);
+      if (this.pending.get(testRunId) === selected) this.pending.delete(testRunId);
     }
   }
 

@@ -4,13 +4,14 @@ import { test } from 'node:test';
 
 import { TEST_RUN_VISIBLE_MS } from '../src/management/test-runs.ts';
 import { PracticeWorker, type LinkRequest } from '../src/sandbox/native/practice-worker.ts';
+import { displaySurfaceId, type UiSurfaceRecord } from '../src/slack/ui/surface.ts';
 import { sha256HexNode } from '../src/security/digest.ts';
 import { PracticeModelProxy } from '../src/state/practice-model-proxy.ts';
 import { PracticePlacement } from '../src/state/practice-placement.ts';
 import { TEST_RUN_FORCED_ERASE_MS } from '../src/state/test-run-lifecycle.ts';
 import { hostedInstallation } from './helpers/installation-objects.ts';
 import { body, context, event, finalAnswer, openingMessages, stream, tokens } from './helpers/practice-responses.ts';
-import { FakeTestRunInstances, startRequest, TEST_RUN_WORKSPACE } from './helpers/test-runs.ts';
+import { FakeTestRunInstances, startRequest, testRunPlan, TEST_RUN_WORKSPACE } from './helpers/test-runs.ts';
 
 const installationId = 'inst_placement';
 const owner = { installationId, workspaceId: TEST_RUN_WORKSPACE, actorMembershipId: 'member_a' };
@@ -47,14 +48,14 @@ function setup(parkStart?: () => Promise<void>) {
       async erase() { events.push(label + ' erased'); },
     });
   }
-  function open(withModel = true) {
+  function open(withModel = true, clock = () => now, armAlarm = async () => {}) {
     const managedModel = withModel ? new PracticeModelProxy(db, {
       installationId, testRuns: stores.testRuns, usage: stores.usage, authorize: async () => true,
       waitUntil: (work) => tasks.push(work), codexContextDigest: sha256HexNode(JSON.stringify(context)),
       provider: async () => stream(event(tokens, 'resp_model', [finalAnswer('Managed Codex')])),
     }) : undefined;
     return new PracticePlacement(db, {
-      stores: () => stores, armAlarm: async () => {}, platformEnv: env, now: () => now,
+      stores: () => stores, armAlarm, platformEnv: env, now: clock,
     }, {
       flue, engine, authorize: async () => true, waitUntil: (work) => tasks.push(work),
       ...(managedModel ? { managedModel } : {}),
@@ -94,7 +95,7 @@ function setup(parkStart?: () => Promise<void>) {
   }
   const row = (request: ReturnType<typeof question>) => stores.testRuns.get(request.run.testRunId)!;
   return {
-    placement, open, question, pair, events, tasks, row, flue, credits, db,
+    placement, open, question, pair, events, tasks, row, flue, credits, db, usage: stores.usage, env,
     advance: (ms: number) => { now += ms; },
     funding: (available: boolean) => { fundingAvailable = available; },
     managedOnline: (online: boolean) => { managedOnline = online; },
@@ -114,6 +115,135 @@ test('without a model verifier the coordinator refuses managed admission and sti
   await placement.start(request);
   await placement.lifecycle.pass();
   assert.equal(row(request).result?.reply, 'Cloud Pi');
+});
+
+test('a native choice refuses unsupported context before using a turn, credit or pairing', async () => {
+  const { placement, question, pair, row, usage, tasks, events, credits, db, flue, env } = setup();
+  const device = pair();
+  await device.connect();
+  const paired = { kind: 'paired', hostId: device.hostId } as const;
+  const slack = question();
+  slack.initialData.slack = { userId: 'U_CALLER' };
+  const routine = question();
+  routine.initialData.routine = 'Check for late orders.';
+  const web = question();
+  web.initialData.runtimePlan = testRunPlan({ env }, web.run, engine.model, true);
+  for (const request of [slack, routine, web]) {
+    await assert.rejects(placement.start(request, paired), /Unsupported native practice plan/);
+    assert.equal(row(request), undefined);
+    assert.equal(usage.getOperation(request.run.usage.operationId), undefined);
+  }
+  assert.deepEqual(events, []);
+  assert.deepEqual(credits, []);
+  assert.equal(db.get('SELECT 1 FROM practice_routes'), undefined);
+  assert.equal((await placement.start(slack)).kind, 'admitted');
+  const same = question(undefined, undefined, engine.model, slack.run.question);
+  same.initialData.slack = slack.initialData.slack;
+  assert.equal((await placement.start(same, paired)).kind, 'running');
+  await placement.lifecycle.pass();
+  assert.deepEqual(flue.dispatched[0]!.initialData, slack.initialData);
+  assert.equal((await placement.start(slack, paired)).kind, 'replayed');
+  assert.equal((await placement.start(same, paired)).kind, 'repeat');
+  assert.equal(row(same), undefined);
+  const ended = question(undefined, 'pr_missing');
+  ended.initialData.slack = slack.initialData.slack;
+  assert.equal((await placement.start(ended, paired)).kind, 'ended');
+  const allowed = question();
+  allowed.initialData.captured = [{ untrusted: true }];
+  await placement.start(allowed, paired);
+  await Promise.all(tasks);
+  await placement.lifecycle.pass();
+  assert.equal(row(allowed).result?.reply, 'Paired Codex');
+  assert.deepEqual(credits, []);
+});
+
+test('a Pi card survives refused native follow-ups and can still be pressed on Pi', async () => {
+  const { placement, open, question, flue, row, usage, events, credits } = setup();
+  const first = question();
+  const now = Date.now();
+  const card: UiSurfaceRecord = {
+    id: displaySurfaceId('practice:order', 0), namespace: 'ui', workspaceId: TEST_RUN_WORKSPACE,
+    channelId: 'test_order', threadTs: '', conversationThreadTs: '', conversationKind: 'im',
+    agentId: first.run.agentId, turnJobId: 'practice:order', requesterUserId: '', status: 'open',
+    createdAt: now, updatedAt: now, expiresAt: now + 60_000,
+    spec: { kind: 'cards', cards: { cards: [{ title: 'Order', subtitle: 'Ships Monday', actions: [{ label: 'Dismiss' }] }] } },
+  };
+  flue.settleEvery = { kind: 'answered', reply: 'Review the order.', read: [], steps: [], captured: [card] };
+  await placement.start(first);
+  await placement.lifecycle.pass();
+  const follow = () => question(undefined, row(first).practiceId!);
+  const next = open();
+  const managed = { kind: 'managed' } as const;
+  const invalid = follow();
+  invalid.run.press = { card: '1', button: 'Missing', byUserId: 'U_CALLER' };
+  assert.equal((await next.start(invalid, managed)).kind, 'press_refused');
+  const press = follow();
+  press.run.press = { ...invalid.run.press, button: 'Dismiss' };
+  for (const request of [follow(), press]) {
+    await assert.rejects(next.start(request, managed), /Unsupported native practice plan/);
+    assert.equal(row(request), undefined);
+    assert.equal(usage.getOperation(request.run.usage.operationId), undefined);
+  }
+  assert.deepEqual(events, []);
+  assert.deepEqual(credits, []);
+  flue.settleEvery = undefined;
+  assert.equal((await next.start(press)).kind, 'admitted');
+  assert.equal(row(press).turn, 2);
+  const captured = row(press).result!.captured!;
+  assert.equal(captured[0]?.status, 'resolved');
+  assert.deepEqual(flue.dispatched[1]!.initialData, { ...press.initialData, captured, quotesEarlierTurns: true });
+  assert.match(flue.dispatched[1]!.message, /Dismiss/);
+  assert.deepEqual(row(first).result?.captured, [card]);
+  assert.equal((await next.start(follow(), managed)).kind, 'in_progress');
+  assert.equal((await next.start(press, managed)).kind, 'replayed');
+  flue.settleEvery = { kind: 'answered', reply: 'Dismissed.', read: [], steps: [], captured };
+  await next.lifecycle.pass();
+  assert.equal((await open().start(press, managed)).kind, 'replayed');
+  assert.equal(flue.dispatched.length, 2);
+  assert.deepEqual(events, []);
+});
+
+test('a replay before dispatch cannot clear the original executor selection', async () => {
+  const { open, question, events, tasks, row, flue } = setup();
+  const gate = Promise.withResolvers<void>();
+  let held = true;
+  const placement = open(true, undefined, async () => {
+    if (held) {
+      held = false;
+      await gate.promise;
+    }
+  });
+  const request = question();
+  const pending = placement.start(request, { kind: 'managed' });
+  try {
+    assert.equal((await placement.start(request)).kind, 'replayed');
+    assert.deepEqual(events, []);
+  } finally {
+    gate.resolve();
+  }
+  assert.equal((await pending).kind, 'admitted');
+  await Promise.all(tasks);
+  await placement.lifecycle.pass();
+  assert.equal(row(request).result?.reply, 'Managed Codex');
+  assert.deepEqual(flue.dispatched, []);
+});
+
+test('a replay just inside its hour never turns into an admission without placement', async () => {
+  const { placement, open, question, flue, row, usage } = setup();
+  const first = question();
+  await placement.start(first);
+  await placement.lifecycle.pass();
+  const retry = question(undefined, undefined, engine.model, first.run.question);
+  retry.run.idempotencyKey = first.run.idempotencyKey;
+  retry.initialData.slack = { userId: 'U_CALLER' };
+  let at = row(first).settledAt! + TEST_RUN_VISIBLE_MS - 1;
+  const replacement = open(true, () => at++);
+  assert.equal((await replacement.start(retry, { kind: 'managed' })).kind, 'replayed');
+  assert.equal(row(retry), undefined);
+  assert.equal(usage.getOperation(retry.run.usage.operationId), undefined);
+  await assert.rejects(replacement.start(retry, { kind: 'managed' }), /Unsupported native practice plan/);
+  assert.equal(row(retry), undefined);
+  assert.equal(flue.dispatched.length, 1);
 });
 
 test('a replacement with no verifier or no final proof withdraws the ready answer', async () => {

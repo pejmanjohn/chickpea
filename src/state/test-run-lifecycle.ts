@@ -103,6 +103,11 @@ export interface TestRunInstancePort {
 
 export type TestRunStepMode = 'due' | 'cancel';
 
+interface TestRunSelection {
+  select(plan: RuntimePlanV2): undefined;
+  checkTurn?(initialData: unknown): undefined;
+}
+
 export interface TestRunPassResult {
   /** Runs whose instance this pass erased. */
   erased: number;
@@ -156,7 +161,7 @@ export class TestRunLifecycle {
    * `admitted` for the 30-second rule; one that landed binds its submission
    * at its first model request anyway.
    */
-  async start(request: TestRunStartRequest): Promise<TestRunStartResult> {
+  async start(request: TestRunStartRequest, selection?: TestRunSelection): Promise<TestRunStartResult> {
     const { testRuns } = this.deps.stores();
     const { run } = request;
     const plan = parseRuntimePlanV2(request.initialData.runtimePlan);
@@ -171,6 +176,12 @@ export class TestRunLifecycle {
       throw new Error('A test run must run its own test run plan.');
     }
     const at = this.now();
+    if (selection) {
+      // A replay needs neither a new executor nor another press on the same card.
+      const replay = testRuns.replay(run, at);
+      if (replay) return { kind: 'replayed', run: this.view(await this.settled(replay)) };
+      selection.select(plan);
+    }
     let pressed: TestRunAdmissionRequest['pressed'];
     if (run.press) {
       if (run.practiceId === null) return { kind: 'press_refused', reason: 'A press continues a practice conversation: send its practiceId.' };
@@ -183,7 +194,10 @@ export class TestRunLifecycle {
     }
     // Only the lifecycle's own settlement reaches the store: a `pressed` sent with the request is dropped.
     const { press: _press, pressed: _pressed, ...asked } = run;
-    const admission = testRuns.admit({ ...asked, ...(pressed ? { pressed } : {}), instanceId, planJson: JSON.stringify(request.initialData.runtimePlan) }, at);
+    const { quotesEarlierTurns: _sent, captured: _captured, ...data } = request.initialData;
+    const admission = testRuns.admit({
+      ...asked, ...(pressed ? { pressed } : {}), instanceId, planJson: JSON.stringify(request.initialData.runtimePlan),
+    }, at, (captured) => selection?.checkTurn?.(captured.length ? { ...data, captured } : data));
     switch (admission.kind) {
       case 'in_progress':
       case 'ended':
@@ -203,7 +217,6 @@ export class TestRunLifecycle {
     // Before any wait, so the run is still admitted: the result says how many turns its Agent never saw.
     const dropped = admission.expired + admission.earlier.length - quoted;
     if (dropped > 0) testRuns.recordDroppedTurns(row.testRunId, dropped);
-    const { quotesEarlierTurns: _sent, captured: _captured, ...data } = request.initialData;
     const initialData = {
       ...data,
       ...(quoted > 0 ? { quotesEarlierTurns: true as const } : {}),
