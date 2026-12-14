@@ -36,6 +36,24 @@ async function send(binding: Binding, path: string, body: unknown) {
   return response.json();
 }
 
+async function delayEof(response: Response, requestId: string, observer: Binding) {
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  let sent = false;
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (!sent) {
+        sent = true;
+        controller.enqueue(bytes);
+        return;
+      }
+      // With no read-ahead the next pull comes from the proxy after it processed the final event.
+      await send(observer, 'eof', { requestId, bytes: bytes.length });
+      controller.close();
+    },
+  }, { highWaterMark: 0 });
+  return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+}
+
 class FixtureProxy extends PracticeModelProxy {
   refusedPermit?: number;
 
@@ -83,10 +101,13 @@ export class ManagedPractice extends DurableObject<Env> {
       authorize: (plan) => practiceAuthorized(plan, undefined, env),
       waitUntil: (work) => ctx.waitUntil(work),
       snapshots: new Map([['gpt-5.4-2026-03-05', 'gpt-5.4']]),
-      provider: (requestId, wire, signal) => env.PROVIDER.fetch(new Request('https://provider.invalid/v1/responses', {
-        method: 'POST', body: wire, headers: { 'content-type': 'application/json', 'x-request-id': requestId },
-        signal,
-      })),
+      provider: async (requestId, wire, signal) => {
+        const result = await env.PROVIDER.fetch(new Request('https://provider.invalid/v1/responses', {
+          method: 'POST', body: wire, headers: { 'content-type': 'application/json', 'x-request-id': requestId },
+          signal,
+        }));
+        return result.headers.has('x-fixture-delay-eof') ? delayEof(result, requestId, env.OBSERVER) : result;
+      },
     });
     this.proxy.recover();
     this.placement = new PracticePlacement(this.db, {

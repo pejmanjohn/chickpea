@@ -24,7 +24,15 @@ const prefix = 'Order 42 ships';
 const comparison = process.argv[2] === '--provider-check' ? providerCheck(process.argv.slice(3)) : undefined;
 const unattended = process.argv[2] === '--alarm-restart';
 const cold = unattended || process.argv[2] === '--cold-restart';
+const socketClosed = (error) => error.name === 'TypeError' && error.cause?.code === 'UND_ERR_SOCKET';
+const lostReply = { attempts: 3, permits: [1, 3, 4], statuses: [200, 200], restart: true, tokens: 69 };
+const deliveryCases = {
+  'before-eof': { ...lostReply, delivery: 'interrupted', blocked: 'outcome' },
+  'buffer-delivered': { attempts: 2, permits: [1, 3], statuses: [200, 200], restart: true, delivery: 'deliver', answered: true },
+  'buffer-discarded': { ...lostReply, delivery: 'discard', blocked: 'history' },
+};
 const coldCases = [
+  ...Object.keys(deliveryCases),
   'stream-reset', 'answer-restart', 'answer-changed-restart',
   'lost-read', 'lost-result', 'read-write-fail', 'write-fail', 'stopped-write-fail',
   'ready-restart', 'ready-write-fail', 'ready-changed', 'ready-memory', 'ready-revoked', 'ready-cancel',
@@ -118,8 +126,7 @@ const cases = {
     restart: true, gate: 3, answered: true },
   'retry-limit': { attempts: 4, permits: [1, 3, 4, 5], statuses: [200, 503, 503], restart: true, gate: 4,
     blocked: 'retry_limit' },
-  'uncertain-retry': { attempts: 3, permits: [1, 3, 4], statuses: [200, 200], restart: true, lostClaim: true,
-    blocked: 'outcome', tokens: 69 },
+  'uncertain-retry': { ...lostReply, lostClaim: true, blocked: 'outcome' },
   stream: { ...gated, answered: true },
   'stream-loss': { ...gated, kill: true },
   drain: { ...gated, kill: true, end: 'stalled' },
@@ -235,6 +242,7 @@ function service(mount, scenario, name) {
   };
   let parked = false;
   const resume = Promise.withResolvers();
+  const eof = Promise.withResolvers();
   let job;
   let ledger;
   let removed = false;
@@ -252,6 +260,32 @@ function service(mount, scenario, name) {
     assert.ok(input[2].content[0].text.includes('<timezone>Etc/UTC</timezone>'));
     firstInput ??= structuredClone(input);
     assert.deepEqual(input, firstInput);
+  }
+  async function holdDelivery(result) {
+    assert.equal(result.status, 200);
+    const hit = hits[1];
+    let received = Buffer.alloc(0);
+    async function read() {
+      for await (const chunk of result.body) {
+        const waiting = received.length < hit.prefix.length;
+        received = Buffer.concat([received, chunk]);
+        if (waiting && received.length >= hit.prefix.length) {
+          assert.ok(received.equals(hit.prefix), 'Completion escaped before EOF');
+          events.push({ event: 'prefixBytes', value: received.length });
+        }
+      }
+    }
+    if (expected.delivery === 'interrupted') {
+      await assert.rejects(read(), socketClosed);
+      assert.ok(received.equals(hit.prefix), 'Unexpected bytes before the socket closed');
+    } else {
+      await read();
+      assert.equal(createHash('sha256').update(received).digest('hex'), hit.digest);
+      buffered = true;
+      parked = true;
+    }
+    await resume.promise;
+    return expected.delivery === 'deliver' ? new Response(received) : new Response(null, { status: 503 });
   }
   const relay = async ({ seq, body }) => {
     assert.equal(body.max_output_tokens, undefined);
@@ -311,6 +345,9 @@ function service(mount, scenario, name) {
     if (expected.stop?.seq === seq) body.max_output_tokens = expected.stop.limit;
     if (seq === 4 && scenario === 'changed-retry') body.max_output_tokens = 2048;
     const wire = JSON.stringify(body);
+    if (expected.delivery && seq >= 3) {
+      events.push({ event: 'followUpInput', value: createHash('sha256').update(JSON.stringify(body.input)).digest('hex') });
+    }
     events.push({ event: 'requestBytes', value: Buffer.byteLength(wire) });
     const forwarded = runtime.fetch(name, 'https://practice.invalid/model', {
       method: 'POST', body: wire,
@@ -318,9 +355,7 @@ function service(mount, scenario, name) {
     });
     let result;
     if (expected.lostClaim && seq === 3) {
-      if (cold) {
-        await assert.rejects(forwarded, (error) => error.name === 'TypeError' && error.cause?.code === 'UND_ERR_SOCKET');
-      } else await assert.rejects(forwarded, /Restart managed coordinator/);
+      await assert.rejects(forwarded, cold ? socketClosed : /Restart managed coordinator/);
       if (expected.kill) return;
       await resume.promise;
       result = new Response(null, { status: 503 });
@@ -329,6 +364,7 @@ function service(mount, scenario, name) {
       assert.equal(result.status, expected.blocked === 'bytes' ? 413 : 403);
       if (expected.blocked === 'bytes') assert.ok(Buffer.byteLength(wire) > 256 * 1024);
     }
+    if (seq === 3 && expected.delivery) result = await holdDelivery(result);
     if (seq === 3 && scenario === 'recorded') {
       await result.arrayBuffer();
       buffered = true;
@@ -351,6 +387,7 @@ function service(mount, scenario, name) {
       return send(kind === 'error' ? { error: true } : { done: true });
     };
     try {
+      if (expected.delivery) events.push({ event: 'relay', value: [job.generation, seq, result.status] });
       await send({ httpStatus: result.status });
       while (reader && child.connected) {
         let chunk;
@@ -420,6 +457,7 @@ function service(mount, scenario, name) {
       child.send({ id, message }, (error) => { if (error) finish(undefined); });
     });
     const gate = expected.gate;
+    if (reply?.progress.kind === 'attached') events.push({ event: 'attached', value: message.job.generation });
     if (scenario === 'ready-cancel' && command.kind === 'erase' && !seen('lostErase').length) {
       assert.equal(reply?.progress.kind, 'erased');
       events.push({ event: 'lostErase', value: message.job.submissionId });
@@ -542,8 +580,9 @@ function service(mount, scenario, name) {
         if (scenario === 'answer-conflict' && n === 2) {
           output[0] = { ...item, content: [{ type: 'output_text', text: 'Wednesday.' }] };
         }
-        return data('response.output_item.done', { item, output_index: earlier.length }) +
-          data('response.completed', { response: { ...response, status: 'completed', output, usage: reported } });
+        const done = data('response.output_item.done', { item, output_index: earlier.length });
+        if (expected.delivery && n === 2) hit.prefix = Buffer.from(wire + done);
+        return done + data('response.completed', { response: { ...response, status: 'completed', output, usage: reported } });
       };
       if (streaming) {
         const part = { item_id: item.id, output_index: 0, content_index: 0 };
@@ -581,21 +620,35 @@ function service(mount, scenario, name) {
       parked = true;
       await resume.promise;
     }
-    return new Response(wire, { headers: { 'content-type': 'text/event-stream' } });
+    const headers = { 'content-type': 'text/event-stream' };
+    if (expected.delivery && n === 2) {
+      headers['x-fixture-delay-eof'] = '1';
+      hit.responseBytes = Buffer.byteLength(wire);
+      hit.digest = createHash('sha256').update(wire).digest('hex');
+    }
+    return new Response(wire, { headers });
   };
   const observer = async (request) => {
+    const { pathname } = new URL(request.url);
     const body = await request.json();
-    if (new URL(request.url).pathname === '/alarm') {
+    if (pathname === '/eof') {
+      assert.deepEqual(body, { requestId: hits[1].id, bytes: hits[1].responseBytes });
+      events.push({ event: 'eof', value: body.requestId });
+      if (expected.delivery === 'interrupted') parked = true;
+      await eof.promise;
+      return Response.json(true);
+    }
+    if (pathname === '/alarm') {
       assert.equal(body.installationId, 'inst_' + scenario);
       events.push({ event: 'alarm', value: body.pending });
       return Response.json(true);
     }
-    if (new URL(request.url).pathname === '/credit') {
+    if (pathname === '/credit') {
       assert.deepEqual(debits, [body.submissionId]);
       credits.push(body);
       return Response.json(true);
     }
-    assert.equal(new URL(request.url).pathname, '/removed');
+    assert.equal(pathname, '/removed');
     assert.deepEqual(body, job);
     checks.push(removed);
     return Response.json(removed);
@@ -627,6 +680,7 @@ function service(mount, scenario, name) {
     worker: capture(worker), observer: capture(observer), orders: capture(orders), provider: capture(provider),
     commands, debits, credits, rpc, checks, seen, hits, lookups, cancelled, endings,
     get buffered() { return buffered; },
+    finishResponse: eof.resolve,
     async release() {
       resume.resolve();
       await Promise.all(forwards);
@@ -634,7 +688,10 @@ function service(mount, scenario, name) {
     },
     assertHealthy() { if (errors.length) throw errors[0]; },
     async whileParked(action) {
-      await until(() => parked, 'a pending read or model permit');
+      await until(() => {
+        this.assertHealthy();
+        return parked;
+      }, 'a pending read, model permit or response');
       await action();
       resume.resolve();
     },
@@ -653,6 +710,7 @@ function service(mount, scenario, name) {
       removed = true;
     },
     async close() {
+      eof.resolve();
       resume.resolve();
       if (child.connected) child.kill();
       await exited;
@@ -760,8 +818,11 @@ async function exercise(name, scenario, service) {
   const sent = (kind) => commands.filter((command) => command.kind === kind);
   const ready = scenario.startsWith('ready-');
   const cancelled = scenario === 'ready-cancel';
+  const beforeEof = expected.delivery === 'interrupted';
+  const savedDelivery = expected.delivery && !beforeEof;
   let unusedRequestId;
   let beforeStatus;
+  let recoveredAttempts;
   if (ready) {
     const saved = await until(async () => {
       service.assertHealthy();
@@ -815,11 +876,27 @@ async function exercise(name, scenario, service) {
   if (scenario === 'revoked') {
     await service.whileParked(async () => assert.equal(await call('disable'), false));
   }
+  if (expected.delivery) {
+    await until(() => {
+      service.assertHealthy();
+      return seen('eof').length && seen('prefixBytes').length;
+    }, 'the proxy reading past response.completed');
+    const pending = await call('status');
+    const attempt = pending.attempts[1];
+    assert.deepEqual(seen('eof'), [attempt.requestId]);
+    assert.equal(hits[1].tokens, 45);
+    assert.equal(attempt.status, 200);
+    assert.equal(attempt.endedAs, null);
+    assert.equal(attempt.pending, false);
+    assert.equal(attempt.receipt, undefined);
+    assert.equal(pending.jobs[0].proof, 'returned');
+    if (!beforeEof) service.finishResponse();
+  }
   if (expected.restart) {
     await service.whileParked(async () => {
       const before = await call('status');
       assert.equal(before.reads.length, expected.gate === 1 ? 0 : reads);
-      if (expected.afterAnswer) {
+      if (expected.afterAnswer || savedDelivery) {
         assert.equal(before.jobs[0].proof, 'answer');
         assert.equal(before.jobs[0].state, 'running');
         assert.deepEqual(before.attempts.map((row) => row.outcome), ['recorded', 'recorded']);
@@ -856,6 +933,13 @@ async function exercise(name, scenario, service) {
       }
       if (cold) {
         const prior = before.attempts;
+        if (expected.delivery) {
+          assert.equal(service.buffered, !!savedDelivery);
+          assert.deepEqual(seen('relay'), [[1, 1, 200]]);
+          assert.equal(seen('usage').at(-1)?.totalTokens, 24);
+          assert.equal(before.result?.reply, undefined);
+          assert.equal(prior[1].receipt?.requestId, savedDelivery ? hits[1].id : undefined);
+        }
         if (expected.afterAnswer) {
           assert.equal(seen('exit').length, 1);
           assert.equal(sent('erase').length, 0);
@@ -872,23 +956,32 @@ async function exercise(name, scenario, service) {
       }
       if (unattended) beforeStatus = await observeWake(name, scenario, service, call);
       const resumed = unattended ? await call('status') : await restart();
+      if (beforeEof) service.finishResponse();
       if (beforeStatus?.erases) assert.ok(resumed.erasedAt);
       if (cold) {
         assert.deepEqual(resumed.attempts[0], before.attempts[0]);
-        if (scenario === 'retry-reset' || expected.afterAnswer) assert.deepEqual(resumed.attempts[1], before.attempts[1]);
-        if (expected.lostClaim || expected.stream) {
+        if (scenario === 'retry-reset' || expected.afterAnswer || savedDelivery) {
+          assert.deepEqual(resumed.attempts[1], before.attempts[1]);
+        }
+        if (expected.lostClaim || expected.stream || beforeEof) {
           const unresolved = resumed.attempts[1];
           assert.equal(unresolved.requestId, before.attempts[1].requestId);
           assert.equal(unresolved.claimedAt, before.attempts[1].claimedAt);
-          assert.equal(unresolved.status, expected.stream ? 200 : null);
+          assert.equal(unresolved.status, expected.lostClaim ? null : 200);
           assert.equal(unresolved.endedAs, 'interrupted');
           assert.equal(unresolved.receipt, undefined);
         }
       }
       await until(() => {
         service.assertHealthy();
-        return sent('attach').length;
+        return seen('attached').length;
       }, 'a replacement coordinator');
+      if (expected.delivery) {
+        assert.deepEqual(seen('attached'), [2]);
+        assert.deepEqual(seen('relay'), [[1, 1, 200]]);
+        assert.equal(resumed.jobs[0].proof, before.jobs[0].proof);
+        recoveredAttempts = resumed.attempts;
+      }
     });
   }
   if (comparison) return comparison.check({ service, call, admitted, until });
@@ -1025,7 +1118,14 @@ async function exercise(name, scenario, service) {
   assert.equal(new Set(seen('followUp')).size, Math.min(reads, hits.length - openings));
   assert.equal(tokens, expected.tokens ?? (answered || (expected.kill && !expected.end && scenario !== 'loss') ? 69 : 24));
   if (!tokens || ['lost-read', 'lost-result', 'wrong-read', 'answer-early'].includes(scenario)) assert.deepEqual(seen('usage'), []);
-  else assert.equal(codex, expected.kill || expected.lostClaim ? 24 : tokens);
+  else assert.equal(codex, expected.kill || expected.lostClaim || (expected.delivery && !answered) ? 24 : tokens);
+  if (expected.delivery) {
+    assert.deepEqual(finished.attempts.slice(0, 2), recoveredAttempts);
+    assert.deepEqual(seen('relay'), answered ? [[1, 1, 200], [2, 3, 200]] : [[1, 1, 200], [2, 3, 503], [2, 4, 403]]);
+    assert.equal(seen('followUpInput').length, answered ? 1 : 2);
+    assert.equal(new Set(seen('followUpInput')).size, 1);
+    if (answered) assert.equal(service.endings[1].digest, hits[1].digest);
+  }
   assert.deepEqual(finished.attempts.map((a) => a.seq), expected.permits);
   const claimed = finished.attempts.filter((a) => a.claimedAt !== null);
   assert.deepEqual(claimed.map((a) => a.requestId), hits.map((hit) => hit.id));
@@ -1052,7 +1152,7 @@ async function exercise(name, scenario, service) {
   for (const [index, attempt] of finished.attempts.entries()) {
     assert.equal(attempt.installationId, installationId);
     assert.equal(attempt.submissionId, job.submissionId);
-    const firstReplacement = expected.gate ?? (expected.lostClaim || expected.afterAnswer ? 3 : 2);
+    const firstReplacement = expected.gate ?? (expected.lostClaim || expected.afterAnswer || expected.delivery ? 3 : 2);
     assert.equal(attempt.generation, expected.restart && !expected.stream && index + 1 >= firstReplacement ? 2 : 1);
     assert.equal(attempt.readCount, Math.min(index, reads));
     if (attempt.denial) {
@@ -1069,9 +1169,9 @@ async function exercise(name, scenario, service) {
     assert.equal(attempt.outputLimit, hits[index].limit);
     assert.equal(attempt.retryOf, index > reads ? expected.permits[reads] : null);
     const { receipt } = attempt;
-    if (!hits[index].tokens || (expected.lostClaim && index === 1)) {
+    if (!hits[index].tokens || ((expected.lostClaim || beforeEof) && index === 1)) {
       assert.equal(attempt.outcome, hits[index].status >= 400 ? 'refused' : 'unresolved');
-      if (expected.lostClaim) assert.equal(attempt.endedAs, 'interrupted');
+      if (expected.lostClaim || beforeEof) assert.equal(attempt.endedAs, 'interrupted');
       assert.equal(receipt, undefined);
       continue;
     }
@@ -1122,6 +1222,10 @@ async function exercise(name, scenario, service) {
   console.log('PASS', scenario, JSON.stringify({
     workerdReplacements: replacements || undefined,
     beforeStatus,
+    delivery: expected.delivery && {
+      responseBytes: hits[1].responseBytes, beforeEofBytes: seen('prefixBytes')[0],
+      buffered: service.buffered, relayReplies: seen('relay'),
+    },
     launches: seen('launch').length, reads: rpc.filter((method) => method === 'tools/call').length, attempts: attempts.length,
     openings, memory: !!question.initialData.memoryBlock, generations: finished.attempts.map((a) => a.generation),
     answerGenerations: seen('answer'), earlyAnswer: seen('earlyAnswer')[0],
@@ -1147,6 +1251,7 @@ try {
   await runtime.start();
   const mount = prepareCodex(root, comparison ? undefined : process.argv[cold ? 3 : 2]);
   if (comparison) cases['provider-check'] = comparison.restart ? cases.restart : singleRead;
+  if (cold) Object.assign(cases, deliveryCases);
   if (unattended) {
     cases['answer-overdue'] = cases['answer-restart'];
     cases['answer-no-alarm'] = cases['answer-restart'];
