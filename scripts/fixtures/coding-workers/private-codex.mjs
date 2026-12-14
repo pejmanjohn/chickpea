@@ -55,6 +55,8 @@ export function codexHost(binaryMount, authorize, respond, job = randomUUID(), o
         sandboxImage, '--input-type=module', '-e', source);
       const provider = spawn('docker', ['start', '-ai', providerId]);
       provider.stderr.pipe(process.stderr, { end: false });
+      provider.stdin.on('error', (error) => { if (!turn.signal.aborted) fault ??= error; });
+      const write = (item) => provider.stdin.write(JSON.stringify(item) + '\n');
       const lines = createInterface({ input: provider.stdout });
       const ready = Promise.withResolvers();
       lines.once('close', () => ready.reject(new Error('Fixture provider closed.')));
@@ -67,8 +69,8 @@ export function codexHost(binaryMount, authorize, respond, job = randomUUID(), o
           options.observe?.('attempt', requests.length);
           const permit = await authorize();
           assert.ok(permit, 'model access revoked');
-          const item = await respond(body, requests.length, permit);
-          if (item) provider.stdin.write(JSON.stringify(item) + '\n');
+          const item = await respond(body, requests.length, permit, write);
+          if (item) write(item);
         } catch (error) {
           fault ??= error;
           if (!turn.signal.aborted) provider.stdin.write('deny\n');
@@ -84,6 +86,7 @@ export function codexHost(binaryMount, authorize, respond, job = randomUUID(), o
           try {
             const { method, params } = JSON.parse(line);
             if (method === 'thread/tokenUsage/updated') options.observe('usage', codexUsage(params.tokenUsage.total));
+            if (method === 'item/agentMessage/delta') options.observe('delta', params.delta);
           } catch (error) {
             fault ??= error;
           }

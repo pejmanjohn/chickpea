@@ -12,8 +12,16 @@ createServer(async (request, response) => {
   const { value, done } = await replies.next();
   const item = done || value === 'deny' ? { httpStatus: 403 } : JSON.parse(value);
   if (item.httpStatus) {
-    response.writeHead(item.httpStatus, { 'Content-Type': 'text/event-stream' }).end(item.wire);
-    return;
+    response.writeHead(item.httpStatus, { 'Content-Type': 'text/event-stream' });
+    if (!item.seq) return response.end();
+    for (;;) {
+      const line = await replies.next();
+      if (line.done) return response.destroy();
+      const frame = JSON.parse(line.value);
+      if (frame.seq !== item.seq || frame.error) return response.destroy();
+      if (frame.done) return response.end();
+      response.write(Buffer.from(frame.chunk, 'base64'));
+    }
   }
   const id = 'resp_' + ++next;
   response.writeHead(200, { 'Content-Type': 'text/event-stream' });

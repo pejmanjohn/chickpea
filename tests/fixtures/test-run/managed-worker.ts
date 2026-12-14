@@ -43,6 +43,7 @@ export class ManagedPractice extends DurableObject<Env> {
   private readonly placement: PracticePlacement;
   private readonly proxy: PracticeModelProxy;
   private denied = false;
+  private loseWrite = false;
 
   constructor(ctx: State, bindings: Env) {
     const env = objectInstallationEnv(ctx, bindings);
@@ -51,14 +52,29 @@ export class ManagedPractice extends DurableObject<Env> {
     installTestRunSchema(this.db);
     this.usage = new UsageStoreLogic(this.db);
     this.testRuns = new TestRunStoreLogic(this.db, this.usage);
+    const { installationId } = requireInstallationScope(env)!;
     this.proxy = new PracticeModelProxy(this.db, {
-      usage: this.usage, testRuns: this.testRuns, installationId: requireInstallationScope(env)!.installationId,
+      usage: {
+        getModelRequest: (id) => this.usage.getModelRequest(id),
+        recordModelRequest: (record) => {
+          if (this.loseWrite && record.attemptId?.endsWith(':3')) {
+            this.loseWrite = false;
+            throw new Error('Simulated usage write failure.');
+          }
+          return this.usage.recordModelRequest(record);
+        },
+      },
+      testRuns: this.testRuns, installationId,
+      idleMs: installationId === 'inst_stall' ? 2500 : 10_000,
       authorize: (plan) => practiceAuthorized(plan, undefined, env),
-      provider: (requestId, body) => env.PROVIDER.fetch(new Request('https://provider.invalid/v1/responses', {
+      waitUntil: (work) => ctx.waitUntil(work),
+      snapshots: new Map([['gpt-5.4-2026-03-05', 'gpt-5.4']]),
+      provider: (requestId, body, signal) => env.PROVIDER.fetch(new Request('https://provider.invalid/v1/responses', {
         method: 'POST', body: JSON.stringify(body), headers: { 'x-request-id': requestId },
-        signal: AbortSignal.timeout(25_000),
+        signal,
       })),
     });
+    this.proxy.recover();
     this.placement = new PracticePlacement(this.db, {
       stores: () => ({ testRuns: this.testRuns, usage: this.usage }),
       platformEnv: env,
@@ -72,7 +88,11 @@ export class ManagedPractice extends DurableObject<Env> {
         return send(env.WORKER, 'command', message);
       },
       managedUsage: (id) => this.proxy.metadata(id),
-      removed: async (job) => await send(env.OBSERVER, 'removed', job) === true,
+      removed: async (job) => {
+        if (await send(env.OBSERVER, 'removed', job) !== true) return false;
+        this.proxy.workerRemoved(job.submissionId);
+        return true;
+      },
       authorize: async (plan, memory) => {
         const allowed = await practiceAuthorized(plan, memory, env);
         if (!allowed) this.denied = true;
@@ -131,6 +151,10 @@ export class ManagedPractice extends DurableObject<Env> {
         return this.proxy.forward(job, seq, body);
       }
       if (pathname === '/restart') this.ctx.abort('Restart managed coordinator');
+      if (pathname === '/lose-write') {
+        this.loseWrite = true;
+        return Response.json(true);
+      }
       if (pathname === '/start') {
         const question = await request.json() as TestRunStartRequest;
         return Response.json(await this.placement.start(question, { kind: 'managed' }));

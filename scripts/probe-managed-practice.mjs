@@ -17,7 +17,16 @@ import { engine, shipping } from './fixtures/coding-workers/outbound-practice.mj
 import { containers } from './fixtures/coding-workers/private-codex.mjs';
 import { raw } from './fixtures/coding-workers/private-orders.mjs';
 
+const prefix = 'Order 42 ships';
+const snapshot = 'gpt-5.4-2026-03-05';
+const gated = { attempts: 2, permits: [1, 3], statuses: [200, 200], stream: true };
 const cases = {
+  stream: { ...gated, answered: true },
+  'stream-loss': { ...gated, kill: true },
+  drain: { ...gated, kill: true, end: 'stalled' },
+  stall: { ...gated, end: 'stalled' },
+  'stream-reset': { ...gated, restart: true, end: 'interrupted' },
+  'write-fail': { ...gated, answered: true },
   'lost-claim': { attempts: 2, permits: [1, 3], statuses: [200, 200], restart: true, kill: true },
   'lost-read': { attempts: 1, permits: [1], statuses: [200], restart: true },
   restart: { attempts: 2, permits: [1, 3], statuses: [200, 200], restart: true, answered: true },
@@ -104,6 +113,8 @@ function service(mount, scenario, store) {
   let ledger;
   let removed = false;
   let buffered = false;
+  const cancelled = [];
+  const endings = [];
   const relay = async ({ seq, body }) => {
     const forwarded = store().fetch('https://practice.invalid/model', {
       method: 'POST', body: JSON.stringify({ job, seq, body }),
@@ -113,12 +124,47 @@ function service(mount, scenario, store) {
       return;
     }
     const result = await forwarded;
-    const wire = await result.text();
     if (seq === 3 && scenario === 'recorded') {
+      await result.arrayBuffer();
       buffered = true;
       await resume.promise;
+      return;
     }
-    if (child.connected) child.send({ response: { seq, wire, httpStatus: result.status } });
+    const reader = result.body?.getReader();
+    const cancel = () => {
+      cancelled.push(seq);
+      void reader?.cancel().catch((error) => errors.push(error));
+    };
+    const send = (frame) => new Promise((resolve, reject) => {
+      child.send({ response: { seq, ...frame } }, (error) => error ? reject(error) : resolve());
+    });
+    if (!child.connected) return cancel();
+    child.once('disconnect', cancel);
+    const received = createHash('sha256');
+    const end = (kind) => {
+      endings.push({ seq, kind, digest: received.digest('hex') });
+      return send(kind === 'error' ? { error: true } : { done: true });
+    };
+    try {
+      await send({ httpStatus: result.status });
+      while (reader && child.connected) {
+        let chunk;
+        try {
+          chunk = await reader.read();
+        } catch (error) {
+          if (seq !== 3 || !cases[scenario].end || !child.connected) throw error;
+          await end('error');
+          return;
+        }
+        const { done, value } = chunk;
+        if (done) break;
+        received.update(value);
+        await send({ chunk: Buffer.from(value).toString('base64') });
+      }
+      if (child.connected) await end('eof');
+    } finally {
+      child.off('disconnect', cancel);
+    }
   };
   child.on('message', ({ id, reply, event, value, model }) => {
     if (model) return forwards.push(relay(model).catch((error) => errors.push(error)));
@@ -195,17 +241,46 @@ function service(mount, scenario, store) {
       ? { type: 'function_call', name: NATIVE_READ, id: 'fc_read', call_id: 'call_read', arguments: JSON.stringify({ order: '42' }) }
       : { type: 'message', role: 'assistant', phase: 'final_answer', id: 'msg_answer',
         content: [{ type: 'output_text', text: shipping }] };
-    const response = { id: 'resp_' + n, model: body.model };
+    const streaming = n === 2 && cases[scenario].stream;
+    const response = { id: 'resp_' + n, model: streaming ? snapshot : body.model };
     const data = (type, fields) => 'data: ' + JSON.stringify({ type, ...fields }) + '\n\n';
     let wire = data('response.created', { response: { ...response, status: 'in_progress' } });
     if (scenario !== 'loss' || n === 1) {
       const usage = { input_tokens: n * 20, output_tokens: n + 3, total_tokens: n * 21 + 3,
         input_tokens_details: { cached_tokens: n * 2 }, output_tokens_details: { reasoning_tokens: n } };
-      hit.tokens = usage.total_tokens;
-      hit.receipt = data('response.completed', { response: { ...response, status: 'completed', usage } });
+      const complete = () => {
+        hit.tokens = usage.total_tokens;
+        hit.receipt = data('response.completed', { response: { ...response, status: 'completed', usage } });
+        return data('response.output_item.done', { item, output_index: 0 }) +
+          data('response.completed', { response: { ...response, status: 'completed', output: [item], usage } });
+      };
+      if (streaming) {
+        const part = { item_id: item.id, output_index: 0, content_index: 0 };
+        const delta = (text) => data('response.output_text.delta', { ...part, delta: text });
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream({
+          start(controller) {
+            const early = encoder.encode(wire +
+              data('response.output_item.added', { item: { ...item, content: [] }, output_index: 0 }) +
+              data('response.content_part.added', { ...part, part: { type: 'output_text', text: '' } }) +
+              delta(prefix));
+            hit.early = createHash('sha256').update(early).digest('hex');
+            controller.enqueue(early);
+            parked = true;
+            resume.promise.then(() => {
+              if (cases[scenario].end || hit.cancelled) return;
+              controller.enqueue(encoder.encode(delta(shipping.slice(prefix.length)) +
+                data('response.output_text.done', { ...part, text: shipping }) +
+                data('response.content_part.done', { ...part, part: item.content[0] }) + complete()));
+              controller.close();
+            }).catch((error) => errors.push(error));
+          },
+          cancel() { hit.cancelled = true; },
+        });
+        return new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
+      }
       wire += data('response.output_item.added', { item, output_index: 0 });
-      wire += data('response.output_item.done', { item, output_index: 0 });
-      wire += data('response.completed', { response: { ...response, status: 'completed', output: [item], usage } });
+      wire += complete();
     }
     if (scenario === 'lost-claim' && n === 2) {
       parked = true;
@@ -249,7 +324,7 @@ function service(mount, scenario, store) {
   const seen = (kind) => events.filter(({ event }) => event === kind).map(({ value }) => value);
   return {
     worker: capture(worker), observer: capture(observer), orders: capture(orders), provider: capture(provider),
-    commands, debits, credits, rpc, checks, seen, hits, lookups,
+    commands, debits, credits, rpc, checks, seen, hits, lookups, cancelled, endings,
     get buffered() { return buffered; },
     async release() {
       resume.resolve();
@@ -326,11 +401,26 @@ async function exercise(state, scenario, service) {
   assert.equal(setup.runtime, 'Cloudflare-Workers');
   assert.equal(setup.installationId, installationId);
   question = setup.question;
+  if (scenario === 'write-fail') await call('lose-write');
   const admitted = await call('start');
   assert.equal(admitted.kind, 'admitted');
   const expected = cases[scenario];
   const { seen, commands, credits, rpc, hits } = service;
   const sent = (kind) => commands.filter((command) => command.kind === kind);
+  if (expected.stream) {
+    await until(() => {
+      service.assertHealthy();
+      assert.ok(!service.endings.some(({ seq }) => seq === 3), 'Stream ended before Codex reported a text delta');
+      return seen('delta').join('') === prefix;
+    }, 'partial text from the Codex app-server');
+    assert.equal(hits[1].tokens, undefined);
+    const partial = await call('status');
+    assert.equal(partial.status, 'running');
+    assert.equal(partial.attempts[1].status, 200);
+    assert.equal(partial.attempts[1].endedAs, null);
+    assert.equal(partial.attempts[1].receipt, undefined);
+    if (expected.answered) await service.release();
+  }
   if (scenario === 'revoked') {
     await service.whileParked(async () => assert.equal(await call('disable'), false));
   }
@@ -372,6 +462,7 @@ async function exercise(state, scenario, service) {
     assert.equal(live.attempts[1].receipt?.providerResponseId, scenario === 'recorded' ? 'resp_2' : undefined);
     for (const id of ledger.created) assert.equal(docker('inspect', '-f', '{{.State.Running}}', id), 'true');
     await service.loseWorker();
+    if (expected.stream) assert.deepEqual(service.cancelled, [3]);
     const held = await call('pass');
     assert.equal(held.status, 'running');
     assert.equal(held.erasedAt, null);
@@ -389,6 +480,25 @@ async function exercise(state, scenario, service) {
     assert.notEqual(erased.measurements[0].estimateCompleteness, 'complete');
   }
   await service.release();
+  if (scenario === 'drain') {
+    await until(async () => (await call('status')).attempts[1].endedAs, 'the detached reader to time out');
+  }
+  if (scenario === 'late' || scenario === 'stream-loss') {
+    await until(async () => (await call('status')).attempts[1].receipt, 'the remaining usage after worker loss');
+  }
+  if (scenario === 'write-fail') {
+    const pending = erased.attempts[1];
+    assert.ok(pending.pending);
+    assert.equal(pending.endedAs, 'completed');
+    assert.equal(pending.receipt, undefined);
+    await assert.rejects(call('restart'), /Restart managed coordinator/);
+    const repaired = await call('status');
+    assert.equal(repaired.attempts[1].pending, false);
+    assert.equal(repaired.attempts[1].receipt.requestId, pending.requestId);
+    assert.equal(repaired.attempts[1].receipt.finishedAt, pending.finishedAt);
+    await assert.rejects(call('restart'), /Restart managed coordinator/);
+    assert.deepEqual(await call('status'), repaired);
+  }
   const finished = await call('status');
   assert.deepEqual(finished.measurements, erased.measurements);
   assert.equal(finished.erasedAt, erased.erasedAt);
@@ -432,16 +542,34 @@ async function exercise(state, scenario, service) {
   assert.deepEqual(statuses, expected.statuses);
   assert.equal(seen('followUp').length, hits.length - 1);
   assert.equal(new Set(seen('followUp')).size, scenario === 'lost-read' ? 0 : 1);
-  assert.equal(tokens, scenario === 'retry' ? 90 : answered || (expected.kill && scenario !== 'loss') ? 69 : 24);
+  assert.equal(tokens, scenario === 'retry' ? 90 : answered || (expected.kill && !expected.end && scenario !== 'loss') ? 69 : 24);
   if (scenario === 'lost-read') assert.deepEqual(seen('usage'), []);
   else assert.equal(codex, expected.kill ? 24 : tokens);
   assert.deepEqual(finished.attempts.map((a) => a.seq), expected.permits);
   assert.deepEqual(finished.attempts.map((a) => a.requestId), hits.map((hit) => hit.id));
   assert.deepEqual(finished.attempts.map((a) => a.status), scenario === 'lost-claim' ? [200, null] : statuses);
+  if (expected.stream) {
+    assert.equal(finished.attempts[1].endedAs, expected.end ?? 'completed');
+    if (expected.end) {
+      assert.equal(seen('delta').join(''), prefix);
+      assert.equal(hits[1].tokens, undefined);
+      if (expected.kill) assert.equal(service.endings.length, 1);
+      else assert.deepEqual(service.endings[1], { seq: 3, kind: 'eof', digest: hits[1].early });
+      if (expected.end === 'stalled') {
+        const { claimedAt, finishedAt } = finished.attempts[1];
+        const limit = expected.kill ? 5000 : 2500;
+        assert.ok(finishedAt - claimedAt >= limit && finishedAt - claimedAt < 10_000);
+      }
+    } else {
+      assert.ok(service.endings.every(({ kind }) => kind === 'eof'));
+      assert.equal(finished.attempts[1].reportedModel, snapshot);
+      assert.equal(finished.attempts[1].receipt.model, 'gpt-5.4');
+    }
+  }
   for (const [index, attempt] of finished.attempts.entries()) {
     assert.equal(attempt.installationId, installationId);
     assert.equal(attempt.submissionId, job.submissionId);
-    assert.equal(attempt.generation, expected.restart && !expected.kill && index ? 2 : 1);
+    assert.equal(attempt.generation, expected.restart && !expected.kill && !expected.stream && index ? 2 : 1);
     assert.ok(attempt.claimedAt);
     const { receipt } = attempt;
     if (!hits[index].tokens || (scenario === 'lost-claim' && index === 1)) {
@@ -464,7 +592,7 @@ async function exercise(state, scenario, service) {
   const [usage] = finished.measurements;
   assert.equal(usage.billingRunId, job.submissionId);
   assert.equal(usage.operationStatus, answered ? 'completed' : 'failed');
-  const missingUsage = finished.attempts.filter((a) => !a.receipt).length;
+  const missingUsage = erased.attempts.filter((a) => !a.receipt).length;
   assert.equal(usage.estimateCompleteness, 'not_priced');
   assert.equal(usage.usageCompleteness, answered && !missingUsage ? 'complete' : 'not_reported');
   assert.equal(usage.totalTokens, answered && !missingUsage ? tokens : null);
@@ -483,12 +611,14 @@ async function exercise(state, scenario, service) {
     assert.deepEqual(reconciled.measurements, finished.measurements);
     assert.deepEqual(reconciled.result, finished.result);
     assert.equal(credits.length, 1);
-  }
+  } else assert.deepEqual(service.lookups, []);
   if (expected.kill) assert.ok(service.checks.includes(true));
   else await service.ledger.confirmRemoval();
   service.assertHealthy();
   console.log('PASS', scenario, JSON.stringify({
     launches: seen('launch').length, reads: rpc.filter((method) => method === 'tools/call').length, attempts: attempts.length,
+    earlyDelta: expected.stream, ends: finished.attempts.map((a) => a.endedAs),
+    relayEnds: service.endings.map(({ kind }) => kind), relayCancelled: service.cancelled,
     permits: permits.length, statuses, tokens, codex: codex ?? null, outcomes: finished.attempts.map((a) => a.outcome),
     reconciled: service.lookups.length ? (await call('status')).attempts[1].outcome : undefined,
     ledger: usage.usageCompleteness,
