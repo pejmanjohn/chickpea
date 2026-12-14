@@ -13,6 +13,9 @@ export const providerReceipt = v.object({
 });
 
 export type ProviderReceipt = v.InferOutput<typeof providerReceipt>;
+const completion = v.object({
+  id: providerReceipt.entries.id, model: v.string(), status: v.literal('completed'), output: v.array(v.unknown()),
+});
 type Failure = 'truncated' | 'invalid' | 'stalled' | 'oversize' | 'interrupted';
 export type StreamEnd = ProviderReceipt | Failure;
 
@@ -33,7 +36,7 @@ type Relay = {
   deadline: number;
   idleMs: number;
   removed?: AbortSignal;
-  finish(end: StreamEnd, output?: unknown): void;
+  finish(end: StreamEnd, completed?: v.InferOutput<typeof completion>): void;
   waitUntil(work: Promise<void>): void;
 };
 
@@ -53,7 +56,7 @@ export function practiceResponseStream(source: ReadableStream<Uint8Array>, relay
   let receipt: ProviderReceipt | undefined;
   let terminal = false;
   let hold = false;
-  let output: unknown;
+  let completed: v.InferOutput<typeof completion> | undefined;
   let invalid = false;
 
   function stop(reason: Failure) {
@@ -84,16 +87,20 @@ export function practiceResponseStream(source: ReadableStream<Uint8Array>, relay
     const text = events === 1 ? wire.replace(/^\uFEFF/, '') : wire;
     const data = text.split(/\r?\n/).filter((line) => line.startsWith('data:'))
       .map((line) => line.slice(line.startsWith('data: ') ? 6 : 5)).join('\n');
-    if (data && data !== '[DONE]') {
+    if (data === '[DONE]') {
+      if (!terminal) invalid = true;
+    } else if (data) {
       try {
         const event = JSON.parse(data);
+        if (terminal || typeof event.type !== 'string') invalid = true;
         if (event.item?.type === 'function_call') hold = true;
         if (event.type === 'response.completed' || event.type === 'response.incomplete') {
-          if (terminal) invalid = true;
           terminal = true;
           receipt = validated(event.response, event.type);
-          output = event.response?.output;
-          if (!receipt) invalid = true;
+          if (event.type === 'response.completed') {
+            const parsed = v.safeParse(completion, event.response);
+            if (parsed.success) completed = parsed.output;
+          }
         }
         if (event.type === 'response.failed' || event.type === 'error') invalid = true;
       } catch {
@@ -136,11 +143,11 @@ export function practiceResponseStream(source: ReadableStream<Uint8Array>, relay
       clearTimeout(timer);
       relay.removed?.removeEventListener('abort', removed);
     }
-    const end = failure ?? (invalid ? 'invalid' : pending.trim() || !receipt ? 'truncated' : receipt);
-    relay.finish(end, output);
+    const broken = failure ?? (invalid ? 'invalid' : pending.trim() || !terminal ? 'truncated' : undefined);
+    relay.finish(broken ?? receipt ?? 'invalid', broken ? undefined : completed);
     if (failure) downstream?.error(new Error('Practice stream ' + failure));
     else {
-      if ((tail || pending) && !(hold && typeof end === 'string')) downstream?.enqueue(encoder.encode(tail + pending));
+      if ((tail || pending) && !(hold && (broken || !receipt))) downstream?.enqueue(encoder.encode(tail + pending));
       downstream?.close();
     }
     downstream = undefined;

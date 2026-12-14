@@ -13,7 +13,7 @@ type Command = LinkRequest['command'];
 type Link = Pick<PracticeDriver, 'route' | 'authorize' | 'creditBack' | 'waitUntil'> & {
   /** A bounded exchange. Undefined means the connection dropped, including after receipt. */
   exchange(request: LinkRequest): Promise<unknown>;
-  managedModel?: Pick<PracticeModelProxy, 'bindOpening' | 'bindRead'>;
+  managedModel?: Pick<PracticeModelProxy, 'bindOpening' | 'bindRead' | 'verifyAnswer'>;
   /** Independent evidence from the original supervisor after the worker and all its resources are gone. */
   removed?(job: PracticeJob): Promise<boolean>;
 };
@@ -84,6 +84,7 @@ export function linkedPracticeDriver(db: StateDb, link: Link): PracticeDriver {
       }
       delay = 25;
       if (progress.kind === 'answer') {
+        link.managedModel?.verifyAnswer(job, progress.text);
         exited.add(job);
         return progress.text;
       }
@@ -141,7 +142,9 @@ export function linkedPracticeDriver(db: StateDb, link: Link): PracticeDriver {
         throw new Error('Practice attachment refused.');
       },
       async resume(job, access, authorize) {
-        const saved = db.get('SELECT tools FROM native_practice_links WHERE submissionId = ?', job.submissionId);
+        const saved = db.get(`SELECT tools, readHistory FROM native_practice_links
+          JOIN native_practice_jobs USING (submissionId) WHERE submissionId = ?`, job.submissionId);
+        if ((saved?.readHistory != null) !== !!link.managedModel) throw new Error('Practice verification changed.');
         if (saved?.tools !== practiceToolsDigest(tools(access))) throw new Error('Practice read definitions changed.');
         const earlier = db.all('SELECT name FROM native_practice_reads WHERE submissionId = ? ORDER BY seq', job.submissionId)
           .map(({ name }) => v.parse(v.string(), name));

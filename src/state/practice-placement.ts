@@ -17,7 +17,7 @@ type Backends = Pick<PracticeDriver, 'authorize' | 'creditBack' | 'waitUntil'> &
   flue: TestRunInstancePort;
   engine: Omit<PracticeRoute, 'hostId'>;
   managed(request: LinkRequest): Promise<unknown>;
-  managedModel?: Pick<PracticeModelProxy, 'metadata' | 'bindOpening' | 'bindRead'>;
+  managedModel?: Pick<PracticeModelProxy, 'metadata' | 'bindOpening' | 'bindRead' | 'verifyAnswer'>;
   removed?(job: PracticeJob): Promise<boolean>;
 };
 

@@ -10,7 +10,7 @@ import type { ChickpeaResponseMetadata } from '../usage/response-metadata.ts';
 import type { UsageStoreLogic } from '../usage/store.ts';
 import type { PracticeJob } from './native-practice-port.ts';
 import { practiceModelRequest, type PracticeModelRequest, type RequestRejection } from './practice-model-request.ts';
-import { bindResult, matchesHistory, openingProof, requestedRead } from './practice-read-history.ts';
+import { bindResult, completionProof, matchesAnswer, matchesHistory, openingProof } from './practice-read-history.ts';
 import { practiceResponseStream, providerReceipt, type ProviderReceipt, type StreamEnd } from './practice-response-stream.ts';
 import type { StateDb } from './state-db.ts';
 
@@ -128,6 +128,18 @@ export class PracticeModelProxy {
     };
   }
 
+  verifyAnswer(job: PracticeJob, text: string) {
+    this.current(job);
+    const latest = this.db.get(`SELECT j.readHistory, a.requestId FROM native_practice_jobs j
+      JOIN native_practice_attempts a USING (submissionId)
+      WHERE j.submissionId = ? AND NOT EXISTS (SELECT 1 FROM native_practice_attempts p
+        WHERE p.submissionId = j.submissionId AND p.claimedAt IS NULL)
+      ORDER BY a.seq DESC LIMIT 1`, job.submissionId);
+    if (typeof latest?.requestId !== 'string' || !matchesAnswer(job.submissionId, latest.requestId, latest.readHistory, text)) {
+      throw new Error('Unverified practice answer.');
+    }
+  }
+
   permit(job: PracticeJob, seq: number) {
     const { submissionId, generation } = job;
     v.parse(sequence, seq);
@@ -137,8 +149,9 @@ export class PracticeModelProxy {
         throw new Error('Sequence already used for a read.');
       }
       const rows = this.db.all('SELECT seq FROM native_practice_attempts WHERE submissionId = ?', submissionId);
-      if (!rows.some((row) => row.seq === seq) && rows.length >= MAX_REQUESTS) {
-        throw new PracticeRequestLimitError('Practice request limit reached.');
+      if (!rows.some((row) => row.seq === seq)) {
+        if (rows.length >= MAX_REQUESTS) throw new PracticeRequestLimitError('Practice request limit reached.');
+        if (rows.some((row) => Number(row.seq) > seq)) throw new Error('Out-of-order practice sequence.');
       }
       this.db.run(`INSERT INTO native_practice_attempts
         (submissionId, seq, requestId, installationId, agentId, model, generation, readCount)
@@ -222,24 +235,23 @@ export class PracticeModelProxy {
     }
     const stream = practiceResponseStream(response.body, {
       deadline, idleMs: this.deps.idleMs ?? 10_000, waitUntil: this.deps.waitUntil, removed: removed.signal,
-      finish: (end, output) => {
+      finish: (end, completed) => {
         this.consumers.delete(claimed.requestId);
         try {
           this.end(saved, end);
         } catch {
           console.warn('[chickpea] managed practice receipt unavailable');
         }
-        if (typeof end === 'string' || end.status !== 'completed' || !this.matchesModel(saved, end)) return;
-        if (!Array.isArray(output) || !output.some((item) => item?.type === 'function_call')) return;
+        if (!completed || !this.matchesModel(saved, completed)) return;
         try {
-          const proof = requestedRead(job.submissionId, seq, claimed.readCount!, input, output);
-          if (!proof) throw new Error('Unsupported practice call.');
+          const proof = completionProof(job.submissionId, saved.requestId, seq, claimed.readCount!, input, completed.output);
+          if (!proof || (proof.kind === 'requested' && typeof end === 'string')) return;
           this.db.run(`UPDATE native_practice_jobs SET readHistory = ?
             WHERE submissionId = ? AND generation = ? AND state = 'running'
-              AND EXISTS (SELECT 1 FROM native_practice_attempts WHERE requestId = ? AND endedAs = 'completed')`,
-          proof, job.submissionId, job.generation, claimed.requestId);
+              AND EXISTS (SELECT 1 FROM native_practice_attempts WHERE requestId = ? AND endedAs = ?)`,
+          JSON.stringify(proof), job.submissionId, job.generation, saved.requestId, typeof end === 'string' ? end : end.status);
         } catch {
-          console.warn('[chickpea] managed practice call unavailable');
+          console.warn('[chickpea] managed practice completion unavailable');
         }
       },
     });
@@ -267,7 +279,7 @@ export class PracticeModelProxy {
     if (result && typeof result !== 'string') this.end(saved, result);
   }
 
-  private matchesModel(saved: Attempt, report: ProviderReceipt) {
+  private matchesModel(saved: Attempt, report: Pick<ProviderReceipt, 'model'>) {
     return report.model === saved.model || this.deps.snapshots?.get(report.model) === saved.model;
   }
 

@@ -24,7 +24,11 @@ function environment(day: string) {
 
 const tokens = { input_tokens: 20, output_tokens: 4, total_tokens: 24,
   input_tokens_details: { cached_tokens: 7 }, output_tokens_details: { reasoning_tokens: 2 } };
-const event = (usage: unknown = tokens, id = 'resp_test', output?: unknown[]) => 'data: ' + JSON.stringify({
+const finalAnswer = (...parts: string[]) => ({
+  type: 'message', role: 'assistant', phase: 'final_answer', id: 'msg_final',
+  content: parts.map((text) => ({ type: 'output_text', text, annotations: [] })),
+});
+const event = (usage: unknown = tokens, id = 'resp_test', output: unknown[] = [finalAnswer('Tuesday')]) => 'data: ' + JSON.stringify({
   type: 'response.completed', response: { id, model: body.model, status: 'completed', usage, output },
 }) + '\n\n';
 const stream = (text = event()) => new Response(text, { headers: { 'content-type': 'text/event-stream' } });
@@ -213,6 +217,112 @@ test('a replacement cannot substitute a different Codex policy even when the wor
 const lookup = { name: 'lookup', description: 'Find an order', inputSchema: { type: 'object' } };
 const tools = [{ type: 'function', name: lookup.name, description: lookup.description,
   parameters: lookup.inputSchema, strict: false }];
+
+test('a verified answer binds the raw text, submission and final request across takeover', async (t) => {
+  const { proxy, db, job, respondWith, post, open, report } = await setup(t);
+  const text = '  Cafe\u0301 🎈\r\nTuesday  ';
+  const output = [
+    { type: 'reasoning', id: 'rs_1', encrypted_content: 'fixture', summary: [] },
+    { ...finalAnswer('Working'), phase: 'commentary' },
+    { ...finalAnswer('  Cafe\u0301 🎈', '\r\nTuesday  '), status: 'completed' },
+  ];
+  assert.throws(() => proxy.verifyAnswer(job, text), /Unverified/);
+  respondWith(() => stream(event(tokens, 'resp_test', output)));
+  await (await proxy.forward(job, 1, post())).text();
+  proxy.verifyAnswer(job, text);
+  for (const changed of [text.trim(), text.normalize(), text.replace('\r', ''), 'Working', 'Wednesday']) {
+    assert.throws(() => proxy.verifyAnswer(job, changed), /Unverified/);
+  }
+  const proof = String(db.get('SELECT readHistory FROM native_practice_jobs')!.readHistory);
+  assert.deepEqual(Object.keys(JSON.parse(proof)).sort(), ['expected', 'kind']);
+  assert.doesNotMatch(proof + JSON.stringify(report()), /Tuesday|Working|Cafe/);
+  const other = await setup(t);
+  await (await other.proxy.forward(other.job, 1, other.post())).text();
+  other.db.run('UPDATE native_practice_jobs SET readHistory = ?', proof);
+  assert.throws(() => other.proxy.verifyAnswer(other.job, text), /Unverified/);
+  db.run('UPDATE native_practice_jobs SET generation = 2');
+  const next = { ...job, generation: 2 };
+  const replacement = open();
+  replacement.recover();
+  assert.throws(() => proxy.verifyAnswer(job, text), /Inactive/);
+  replacement.verifyAnswer(next, text);
+  replacement.permit(next, 2);
+  assert.throws(() => replacement.verifyAnswer(next, text), /Unverified/);
+});
+
+test('an unused lower sequence cannot reopen a completed retry', async (t) => {
+  const { proxy, job, respondWith, post, hits } = await setup(t);
+  respondWith(() => new Response(null, { status: 503 }));
+  await proxy.forward(job, 1, post());
+  proxy.permit(job, 4);
+  respondWith(() => stream());
+  await (await proxy.forward(job, 4, post())).text();
+  proxy.permit(job, 1);
+  proxy.verifyAnswer(job, 'Tuesday');
+  assert.throws(() => proxy.permit(job, 3), /sequence/i);
+  assert.equal(hits.length, 2);
+});
+
+test('a skipped pending or denied permit prevents an answer on a later sequence', async (t) => {
+  const { proxy, job, post } = await setup(t);
+  proxy.permit(job, 2);
+  await (await proxy.forward(job, 2, post())).text();
+  assert.throws(() => proxy.verifyAnswer(job, 'Tuesday'), /Unverified/);
+  assert.equal((await proxy.forward(job, 1, post())).status, 403);
+  assert.throws(() => proxy.verifyAnswer(job, 'Tuesday'), /Unverified/);
+});
+
+test('only an unambiguous terminal final message can verify an answer', async (t) => {
+  const answer = finalAnswer('Tuesday');
+  const call = { type: 'function_call', id: 'fc', name: lookup.name, arguments: '{}', call_id: 'call' };
+  for (const output of [
+    [], [call, answer], [answer, call], [answer, answer], [finalAnswer('  ')], [{ ...answer, phase: 'commentary' }],
+    [{ ...answer, role: 'user' }], [{ ...answer, status: 'incomplete' }],
+    [{ ...answer, content: [{ type: 'refusal', text: 'Tuesday' }] }],
+  ]) {
+    const { proxy, job, post, respondWith, report } = await setup(t);
+    respondWith(() => stream(event(tokens, 'resp_test', output)));
+    await (await proxy.forward(job, 1, post())).text();
+    assert.equal(report()[0]!.outcome, 'recorded');
+    assert.throws(() => proxy.verifyAnswer(job, 'Tuesday'), /Unverified/);
+  }
+});
+
+test('missing usage permits an exact answer but an invalid stream or a foreign model does not', async (t) => {
+  for (const wire of [event(null), event({ ...tokens, total_tokens: 2 })]) {
+    const { proxy, job, post, respondWith, release, report } = await setup(t);
+    respondWith(() => stream(wire));
+    await (await proxy.forward(job, 1, post())).text();
+    proxy.verifyAnswer(job, 'Tuesday');
+    assert.equal(report()[0]!.outcome, 'unresolved');
+    const usage = await release();
+    assert.equal(usage.operationStatus, 'completed');
+    assert.equal(usage.usageCompleteness, 'not_reported');
+  }
+  for (const wire of [event() + event(), 'data: broken\n\n' + event(), event() + 'data: unfinished',
+    'data: [DONE]\n\n' + event(), event() + 'data: {"type":"response.output_text.delta"}\n\n',
+    event() + 'data: {"type":"error"}\n\n', event().replaceAll('completed', 'incomplete'),
+    event().replace('gpt-5.4', 'gpt-5.4-mini'), event().replace('resp_test', 'invalid')]) {
+    const { proxy, job, post, respondWith } = await setup(t);
+    respondWith(() => stream(wire));
+    await (await proxy.forward(job, 1, post())).text();
+    assert.throws(() => proxy.verifyAnswer(job, 'Tuesday'), /Unverified/);
+  }
+});
+
+test('an interrupted stream and a late usage report cannot release an answer', async (t) => {
+  const { proxy, job, post, respondWith, hits } = await setup(t);
+  const upstream = source();
+  respondWith(() => upstream.response);
+  const response = await proxy.forward(job, 1, post());
+  upstream.push.enqueue(new TextEncoder().encode(event()));
+  await Promise.resolve();
+  assert.throws(() => proxy.verifyAnswer(job, 'Tuesday'), /Unverified/);
+  upstream.push.error(new Error('Reset'));
+  await assert.rejects(response.text(), /interrupted/);
+  await proxy.observe(hits[0]!, stream());
+  assert.throws(() => proxy.verifyAnswer(job, 'Tuesday'), /Unverified/);
+});
 
 async function conversation(t: TestContext) {
   const state = await setup(t);
@@ -831,13 +941,14 @@ test('the response budget counts both accumulated bytes and small events', async
 for (const when of ['before', 'after'] as const) {
   test('a restart repairs a lost write ' + when + ' the usage store commits, without another provider call', async (t) => {
     const { proxy, job, report, respondWith, failWrites, hits, db, open, release, post } = await setup(t);
-    const wire = event().replace('"status":', '"output":"private answer","status":');
+    const wire = event(tokens, 'resp_test', [finalAnswer('private answer')]);
     failWrites(when);
     respondWith(() => stream(wire));
     assert.equal(await (await proxy.forward(job, 1, post())).text(), wire);
     const saved = report()[0]!;
     assert.equal(saved.pending, true);
     assert.equal(!!saved.receipt, when === 'after');
+    proxy.verifyAnswer(job, 'private answer');
     assert.ok(!JSON.stringify(db.all('SELECT * FROM native_practice_attempts')).includes('private answer'));
     await release();
     failWrites();

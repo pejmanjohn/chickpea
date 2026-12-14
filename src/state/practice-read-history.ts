@@ -12,6 +12,7 @@ const proof = v.pipe(v.string(), v.parseJson(), v.variant('kind', [
   v.strictObject({ kind: v.literal('opening'), openedAt: count, expected: digest }),
   v.strictObject({ kind: v.literal('requested'), reads: count, seq: count, prefix: digest, call: digest }),
   v.strictObject({ kind: v.literal('returned'), reads: count, expected: digest }),
+  v.strictObject({ kind: v.literal('answer'), expected: digest }),
 ]));
 
 function hash(...values: unknown[]) {
@@ -22,20 +23,39 @@ export function openingProof(id: string, instructions: string, message: string, 
   return JSON.stringify({ kind: 'opening', openedAt: Date.now(), expected: hash(id, instructions, message, contextDigest) });
 }
 
-export function requestedRead(id: string, seq: number, reads: number, input: Input, output: unknown[]) {
-  const parsed = v.safeParse(v.array(inputItem), output.map((item) =>
+const finalMessage = v.strictObject({
+  type: v.literal('message'), id: v.string(), role: v.literal('assistant'), phase: v.literal('final_answer'),
+  status: v.exactOptional(v.literal('completed')),
+  content: v.array(v.strictObject({
+    type: v.literal('output_text'), text: v.string(), annotations: v.exactOptional(v.strictTuple([])),
+  })),
+});
+
+export function completionProof(id: string, requestId: string, seq: number, reads: number, input: Input, output: unknown[]) {
+  const parsed = v.safeParse(v.array(v.union([inputItem, finalMessage])), output.map((item) =>
     item && typeof item === 'object' && 'type' in item && item.type === 'reasoning' ? { content: null, ...item } : item),
   { abortEarly: true });
   if (!parsed.success) return;
   const items = parsed.output;
-  const call = items.at(-1);
-  if (call?.type !== 'function_call' || !call.call_id || items.slice(0, -1).some((item) =>
-    item.type !== 'reasoning' && !(item.type === 'message' && item.role === 'assistant'))) return;
-  const args = v.parse(v.record(v.string(), v.unknown()), JSON.parse(call.arguments));
-  return JSON.stringify({
+  if (items.slice(0, -1).some((item) => item.type !== 'reasoning' &&
+      !(item.type === 'message' && item.role === 'assistant' && item.phase === 'commentary'))) return;
+  const last = items.at(-1);
+  if (last?.type === 'message' && last.role === 'assistant' && last.phase === 'final_answer') {
+    const text = last.content.map((part) => part.text).join('');
+    if (!text.trim()) return;
+    return { kind: 'answer' as const, expected: hash(id, requestId, text) };
+  }
+  if (last?.type !== 'function_call' || !last.call_id) return;
+  const args = v.parse(v.record(v.string(), v.unknown()), JSON.parse(last.arguments));
+  return {
     kind: 'requested', reads, seq, prefix: hash(id, [...input, ...items]),
-    call: hash(id, call.call_id, call.name, args),
-  });
+    call: hash(id, last.call_id, last.name, args),
+  } as const;
+}
+
+export function matchesAnswer(id: string, requestId: string, stored: unknown, text: string) {
+  const parsed = v.safeParse(proof, stored);
+  return parsed.success && parsed.output.kind === 'answer' && parsed.output.expected === hash(id, requestId, text);
 }
 
 export function bindResult(id: string, stored: string, reads: number, seq: number,

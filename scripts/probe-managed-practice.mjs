@@ -29,6 +29,8 @@ const gated = { attempts: 2, permits: [1, 3], statuses: [200, 200], stream: true
 const invalidHistory = { attempts: 2, permits: [1, 3], statuses: [200], blocked: 'history' };
 const exactText = '  ' + raw + ' {"label":"cafe\u0301"}\r\n語🎈\t\\  ';
 const singleRead = { attempts: 2, permits: [1, 3], statuses: [200, 200], answered: true };
+const withheldAnswer = { ...singleRead, answered: false, tokens: 69 };
+const answerParts = ['  Café 🎈\r\n', 'Cafe\u0301  '];
 const invalidOpening = { attempts: 1, permits: [1], statuses: [], reads: 0, tokens: 0, blocked: 'opening' };
 const openingRetry = { attempts: 2, permits: [1, 2], reads: 0, restart: true, gate: 2 };
 const padded = exactText.padEnd(32_000, 'x');
@@ -38,6 +40,15 @@ const lines = exactText.padEnd(31_998, 'check\t"item"\\  \r\n') + '\r\n';
 const astral = raw.padEnd(11_999, 'x') + '🎈'.repeat(9_999) + 'e\u0301 ';
 let priorResult;
 const cases = {
+  'answer-exact': { ...singleRead, multipart: true },
+  'answer-changed': withheldAnswer,
+  'answer-early': { attempts: 1, permits: [1], statuses: [200], reads: 0 },
+  'answer-missing': withheldAnswer,
+  'answer-duplicate': withheldAnswer,
+  'answer-conflict': withheldAnswer,
+  'answer-no-usage': { ...singleRead, tokens: 24 },
+  'answer-restart': { ...singleRead, restart: true, afterAnswer: true, multipart: true },
+  'answer-changed-restart': { ...withheldAnswer, restart: true, afterAnswer: true, multipart: true },
   'opening-restart': { ...singleRead, restart: true, gate: 1 },
   'opening-question': invalidOpening,
   'opening-instructions': invalidOpening,
@@ -371,6 +382,21 @@ function service(mount, scenario, store) {
       child.send({ id, message }, (error) => { if (error) finish(undefined); });
     });
     const gate = expected.gate;
+    if (scenario === 'answer-early' && reply?.progress.kind === 'read') {
+      events.push({ event: 'earlyAnswer', value: reply.progress.seq });
+      reply.progress = { kind: 'answer', text: shipping };
+    } else if (scenario.startsWith('answer-') && reply?.progress.kind === 'answer') {
+      assert.equal(reply.progress.text, expected.multipart ? answerParts.join('') : shipping);
+      events.push({ event: 'answer', value: message.job.generation });
+      if (expected.afterAnswer && message.job.generation === 1) {
+        parked = true;
+        await resume.promise;
+        return new Response(null, { status: 503 });
+      }
+      if (scenario === 'answer-changed') reply.progress.text = 'Wednesday.';
+      if (scenario === 'answer-changed-restart') reply.progress.text = reply.progress.text.trimEnd();
+      if (scenario === 'answer-missing') reply.progress = { kind: 'stopped' };
+    }
     if (scenario === 'lost-result' && reply?.progress.kind === 'read') {
       events.push({ event: 'pendingRead', value: [message.job.generation, reply.progress.seq] });
     }
@@ -435,7 +461,7 @@ function service(mount, scenario, store) {
       ? { type: 'function_call', name: NATIVE_READ, id: 'fc_read' + n, call_id: 'call_read' + n,
         arguments: JSON.stringify({ order: String(41 + n) }) }
       : { type: 'message', role: 'assistant', phase: 'final_answer', id: 'msg_answer',
-        content: [{ type: 'output_text', text: shipping }] };
+        content: (expected.multipart ? answerParts : [shipping]).map((text) => ({ type: 'output_text', text })) };
     const streaming = n === 2 && cases[scenario].stream;
     const response = { id: 'resp_' + n, model: streaming ? snapshot : body.model };
     const earlier = scenario === 'history' && n === 1 ? history : [];
@@ -454,10 +480,16 @@ function service(mount, scenario, store) {
         return new Response(wire, { headers: { 'content-type': 'text/event-stream' } });
       }
       const complete = () => {
-        hit.tokens = usage.total_tokens;
+        const reported = scenario === 'answer-no-usage' && n === 2 ? undefined : usage;
+        hit.tokens = reported?.total_tokens;
         hit.receipt = data('response.completed', { response: { ...response, status: 'completed', usage } });
+        const output = [...earlier, item];
+        if (scenario === 'answer-duplicate' && n === 2) output.push({ ...item, id: 'msg_again' });
+        if (scenario === 'answer-conflict' && n === 2) {
+          output[0] = { ...item, content: [{ type: 'output_text', text: 'Wednesday.' }] };
+        }
         return data('response.output_item.done', { item, output_index: earlier.length }) +
-          data('response.completed', { response: { ...response, status: 'completed', output: [...earlier, item], usage } });
+          data('response.completed', { response: { ...response, status: 'completed', output, usage: reported } });
       };
       if (streaming) {
         const part = { item_id: item.id, output_index: 0, content_index: 0 };
@@ -639,6 +671,12 @@ async function exercise(state, scenario, service) {
     await service.whileParked(async () => {
       const before = await call('status');
       assert.equal(before.reads.length, expected.gate === 1 ? 0 : reads);
+      if (expected.afterAnswer) {
+        assert.equal(before.jobs[0].proof, 'answer');
+        assert.equal(before.jobs[0].state, 'running');
+        assert.deepEqual(before.attempts.map((row) => row.outcome), ['recorded', 'recorded']);
+        assert.ok(!JSON.stringify(before).includes('Café'));
+      }
       if (scenario.startsWith('opening-')) {
         assert.equal(before.jobs[0].proof, 'opening');
         assert.deepEqual(before.attempts.map((a) => a.status), expected.gate === 1 ? [] : [503]);
@@ -676,7 +714,8 @@ async function exercise(state, scenario, service) {
     assert.equal(live.status, 'running');
     assert.deepEqual(live.routes, [{ kind: 'managed', ...engine, hostId: job.hostId }]);
     assert.deepEqual(live.jobs, [{
-      state: 'running', submissionId: job.submissionId, expiresAt: job.expiresAt, proof: 'returned',
+      state: 'running', submissionId: job.submissionId, expiresAt: job.expiresAt,
+      proof: scenario === 'recorded' ? 'answer' : 'returned',
     }]);
     assert.equal(live.reads.length, 1);
     assert.equal(sent('result').length, 1);
@@ -739,7 +778,11 @@ async function exercise(state, scenario, service) {
   assert.ok(finished.erasedAt < job.expiresAt);
   assert.equal(finished.status, answered ? 'answered' : 'failed');
   assert.equal(finished.failure, answered ? null : 'failed');
-  assert.equal(finished.result?.reply, answered ? shipping : undefined);
+  const reply = expected.multipart ? 'Café 🎈\nCafe\u0301' : shipping;
+  assert.equal(finished.result?.reply, answered ? reply : undefined);
+  if (scenario === 'answer-early') assert.deepEqual(seen('earlyAnswer'), [2]);
+  else if (scenario.startsWith('answer-')) assert.deepEqual(seen('answer'), expected.afterAnswer ? [1, 2] : [1]);
+  if (scenario === 'answer-no-usage') assert.equal(finished.attempts[1].outcome, 'unresolved');
   if (answered) {
     assert.deepEqual(finished.result.read, reads ? ['Orders MCP'] : []);
     assert.deepEqual(finished.result.steps, Array(reads).fill({
@@ -790,7 +833,7 @@ async function exercise(state, scenario, service) {
   assert.equal(seen('followUp').length, hits.length - openings);
   assert.equal(new Set(seen('followUp')).size, Math.min(reads, hits.length - openings));
   assert.equal(tokens, expected.tokens ?? (answered || (expected.kill && !expected.end && scenario !== 'loss') ? 69 : 24));
-  if (!tokens || ['lost-read', 'lost-result', 'wrong-read'].includes(scenario)) assert.deepEqual(seen('usage'), []);
+  if (!tokens || ['lost-read', 'lost-result', 'wrong-read', 'answer-early'].includes(scenario)) assert.deepEqual(seen('usage'), []);
   else assert.equal(codex, expected.kill || expected.lostClaim ? 24 : tokens);
   assert.deepEqual(finished.attempts.map((a) => a.seq), expected.permits);
   const claimed = finished.attempts.filter((a) => a.claimedAt !== null);
@@ -818,7 +861,7 @@ async function exercise(state, scenario, service) {
   for (const [index, attempt] of finished.attempts.entries()) {
     assert.equal(attempt.installationId, installationId);
     assert.equal(attempt.submissionId, job.submissionId);
-    const firstReplacement = expected.gate ?? (expected.lostClaim ? 3 : 2);
+    const firstReplacement = expected.gate ?? (expected.lostClaim || expected.afterAnswer ? 3 : 2);
     assert.equal(attempt.generation, expected.restart && !expected.stream && index + 1 >= firstReplacement ? 2 : 1);
     assert.equal(attempt.readCount, Math.min(index, reads));
     if (attempt.denial) {
@@ -883,6 +926,7 @@ async function exercise(state, scenario, service) {
   console.log('PASS', scenario, JSON.stringify({
     launches: seen('launch').length, reads: rpc.filter((method) => method === 'tools/call').length, attempts: attempts.length,
     openings, memory: !!question.initialData.memoryBlock, generations: finished.attempts.map((a) => a.generation),
+    answerGenerations: seen('answer'), earlyAnswer: seen('earlyAnswer')[0],
     earlyDelta: expected.stream, ends: finished.attempts.map((a) => a.endedAs),
     relayEnds: service.endings.map(({ kind }) => kind), relayCancelled: service.cancelled,
     permits: permits.length, statuses, tokens, codex: codex ?? null, outcomes: finished.attempts.map((a) => a.outcome),
