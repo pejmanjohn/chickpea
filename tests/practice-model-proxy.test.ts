@@ -294,21 +294,46 @@ test('provider keepalives cannot extend the drain deadline after a worker discon
   assert.equal(report()[0]!.receipt, undefined);
 });
 
-test('a completion followed by a connection reset never supplies a final answer or usage', async (t) => {
-  const { proxy, job, report, respondWith, hits } = await setup(t);
+test('confirmed removal starts draining without a downstream cancellation', async (t) => {
+  const { proxy, job, report, drains, respondWith } = await setup(t, 10_000);
   const upstream = source();
   respondWith(() => upstream.response);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const response = await proxy.forward(job, 1, body);
+  proxy.workerRemoved('unrelated');
+  t.mock.timers.tick(5000);
   const delta = 'data: {"type":"response.output_text.delta","delta":"Tuesday"}\n\n';
-  upstream.push.enqueue(new TextEncoder().encode(delta + event()));
-  const reader = (await proxy.forward(job, 1, body)).body!.getReader();
+  upstream.push.enqueue(new TextEncoder().encode(delta));
+  const reader = response.body!.getReader();
   assert.equal(new TextDecoder().decode((await reader.read()).value), delta);
-  upstream.push.error(new Error('Disconnected'));
-  await assert.rejects(reader.read(), /interrupted/);
-  assert.equal(report()[0]!.endedAs, 'interrupted');
-  assert.equal(report()[0]!.receipt, undefined);
-  await assert.rejects(proxy.forward(job, 1, body), /consumed/);
-  assert.equal(hits.length, 1);
+  proxy.workerRemoved(job.submissionId);
+  t.mock.timers.tick(4999);
+  assert.ok(!upstream.cancelled);
+  t.mock.timers.tick(1);
+  assert.ok(upstream.cancelled);
+  await Promise.all(drains);
+  assert.deepEqual(await reader.read(), { done: true, value: undefined });
+  assert.equal(report()[0]!.endedAs, 'stalled');
 });
+
+for (const usage of [tokens, null]) {
+  const quality = usage ? 'valid' : 'malformed';
+  test('a reset after completion with ' + quality + ' usage withholds the terminal event', async (t) => {
+    const { proxy, job, report, respondWith, hits } = await setup(t);
+    const upstream = source();
+    respondWith(() => upstream.response);
+    const delta = 'data: {"type":"response.output_text.delta","delta":"Tuesday"}\n\n';
+    upstream.push.enqueue(new TextEncoder().encode(delta + event(usage)));
+    const reader = (await proxy.forward(job, 1, body)).body!.getReader();
+    assert.equal(new TextDecoder().decode((await reader.read()).value), delta);
+    upstream.push.error(new Error('Disconnected'));
+    await assert.rejects(reader.read(), /interrupted/);
+    assert.equal(report()[0]!.endedAs, 'interrupted');
+    assert.equal(report()[0]!.receipt, undefined);
+    await assert.rejects(proxy.forward(job, 1, body), /consumed/);
+    assert.equal(hits.length, 1);
+  });
+}
 
 test('the response budget counts both accumulated bytes and small events', async (t) => {
   const { proxy, job, report, respondWith } = await setup(t);

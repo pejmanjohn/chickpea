@@ -51,6 +51,7 @@ export function practiceResponseStream(source: ReadableStream<Uint8Array>, relay
   let bytes = 0;
   let events = 0;
   let receipt: ProviderReceipt | undefined;
+  let terminal = false;
   let invalid = false;
 
   function stop(reason: Failure) {
@@ -85,7 +86,8 @@ export function practiceResponseStream(source: ReadableStream<Uint8Array>, relay
       try {
         const event = JSON.parse(data);
         if (event.type === 'response.completed' || event.type === 'response.incomplete') {
-          if (receipt) invalid = true;
+          if (terminal) invalid = true;
+          terminal = true;
           receipt = validated(event.response, event.type);
           if (!receipt) invalid = true;
         }
@@ -94,7 +96,7 @@ export function practiceResponseStream(source: ReadableStream<Uint8Array>, relay
         invalid = true;
       }
     }
-    if (receipt || tail) tail += wire;
+    if (terminal) tail += wire;
     else downstream?.enqueue(encoder.encode(wire));
   }
 
