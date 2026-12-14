@@ -81,7 +81,7 @@ export async function withTestRunLane<T>(scenario: (lane: TestRunLane) => Promis
   }
 }
 
-export async function seedTestRunLane(actorMembershipId: string, env?: PlatformEnv) {
+export async function seedTestRunLane(actorMembershipId: string, env?: PlatformEnv, ordersUrl = MCP_URL) {
   const config = getConfigStore(env);
   await config.createAgent(AGENT);
   const accounts = [
@@ -95,7 +95,7 @@ export async function seedTestRunLane(actorMembershipId: string, env?: PlatformE
     {
       id: MCP_ACCOUNT, providerId: 'orders-mcp', label: 'Orders MCP',
       policy: {
-        kind: 'mcp' as const, url: MCP_URL, transport: 'streamable-http' as const, authMode: 'none' as const,
+        kind: 'mcp' as const, url: ordersUrl, transport: 'streamable-http' as const, authMode: 'none' as const,
         headerNames: [], discoveredTools: Object.values(MCP_TOOLS).map((name) => ({ name })),
         toolPolicies: { [MCP_TOOLS.read]: { effect: 'read' as const }, [MCP_TOOLS.write]: { effect: 'write' as const } },
         allowedTools: Object.values(MCP_TOOLS),

@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { tracingChannel } from 'node:diagnostics_channel';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 
+import { scopedObjectName, splitInstallationObjectName } from '../../../src/config/installation-scope.ts';
+import { TAG_STATE_INSTANCE } from '../../../src/config/state-rpc.ts';
+
 export function managedRuntime(options, resourcePersistencePath) {
   const pids = new Set();
   let mf;
@@ -46,10 +49,15 @@ export function managedRuntime(options, resourcePersistencePath) {
       const state = await namespace;
       return state.get(state.idFromName(name)).fetch(url, init);
     },
-    async replace(name, whileStopped) {
+    async replace(names, whileStopped) {
       const previous = await files();
-      assert.ok(previous.runs.includes(String((await namespace).idFromName(name))));
-      assert.ok(previous.accounts.length);
+      const runs = await namespace;
+      const accounts = await mf.getDurableObjectNamespace('TAG_STATE');
+      for (const name of Array.isArray(names) ? names : [names]) {
+        const account = scopedObjectName(splitInstallationObjectName(name).scope, TAG_STATE_INSTANCE);
+        assert.ok(previous.runs.includes(String(runs.idFromName(name))));
+        assert.ok(previous.accounts.includes(String(accounts.idFromName(account))));
+      }
       assert.equal(workerd.exitCode, null);
       assert.equal(workerd.signalCode, null);
       await mf.dispose();

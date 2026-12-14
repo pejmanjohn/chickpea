@@ -16,7 +16,7 @@ import type { TestRunInstancePort, TestRunInstanceSettlement } from '../../../sr
 import { UsageStoreLogic } from '../../../src/usage/store.ts';
 import { CODEX_CONTEXT_DIGEST, practiceAuthorized, privateQuestion } from '../../helpers/private-practice.ts';
 import { createSlackOwner } from '../../helpers/slack-owner.ts';
-import { AGENT, MODEL, seedTestRunLane, SLACK_USER, WORKSPACE } from '../../helpers/test-run-lane.ts';
+import { AGENT, MCP_URL, MODEL, seedTestRunLane, SLACK_USER, WORKSPACE } from '../../helpers/test-run-lane.ts';
 
 export class AccountsWithoutAlarms extends TagStateStore {
   override async alarm() {}
@@ -97,6 +97,7 @@ export class ManagedPractice extends DurableObject<Env> {
   private readonly usage: UsageStoreLogic;
   private readonly placement: PracticePlacement;
   private readonly proxy: FixtureProxy;
+  private readonly provider: Binding;
   private denied = false;
   private loseWrite?: string;
 
@@ -108,6 +109,15 @@ export class ManagedPractice extends DurableObject<Env> {
     this.usage = new UsageStoreLogic(this.db);
     this.testRuns = new TestRunStoreLogic(this.db, this.usage);
     const { installationId } = requireInstallationScope(env)!;
+    const scoped = (binding: Binding): Binding => installationId.startsWith('inst_isolation-') ? {
+      fetch(request) {
+        request.headers.set('x-fixture-installation', installationId);
+        return binding.fetch(request);
+      },
+    } : binding;
+    const worker = scoped(env.WORKER);
+    const observer = scoped(env.OBSERVER);
+    this.provider = scoped(env.PROVIDER);
     this.proxy = new FixtureProxy(this.db, {
       usage: {
         getModelRequest: (id) => this.usage.getModelRequest(id),
@@ -126,11 +136,11 @@ export class ManagedPractice extends DurableObject<Env> {
       waitUntil: (work) => ctx.waitUntil(work),
       snapshots: new Map([['gpt-5.4-2026-03-05', 'gpt-5.4']]),
       provider: async (requestId, wire, signal) => {
-        const result = await env.PROVIDER.fetch(new Request('https://provider.invalid/v1/responses', {
+        const result = await this.provider.fetch(new Request('https://provider.invalid/v1/responses', {
           method: 'POST', body: wire, headers: { 'content-type': 'application/json', 'x-request-id': requestId },
           signal,
         }));
-        return result.headers.has('x-fixture-delay-eof') ? delayEof(result, requestId, env.OBSERVER) : result;
+        return result.headers.has('x-fixture-delay-eof') ? delayEof(result, requestId, observer) : result;
       },
     });
     this.proxy.recover();
@@ -143,10 +153,10 @@ export class ManagedPractice extends DurableObject<Env> {
     }, {
       engine,
       flue: fluePort(env, this.testRuns),
-      managed: (message) => send(env.WORKER, 'command', message),
+      managed: (message) => send(worker, 'command', message),
       managedModel: this.proxy,
       removed: async (job) => {
-        if (await send(env.OBSERVER, 'removed', job) !== true) return false;
+        if (await send(observer, 'removed', job) !== true) return false;
         this.proxy.workerRemoved(job.submissionId);
         return true;
       },
@@ -156,7 +166,7 @@ export class ManagedPractice extends DurableObject<Env> {
         return allowed;
       },
       async creditBack({ submissionId }, reason) {
-        if (await send(env.OBSERVER, 'credit', { submissionId, reason }) !== true) throw new Error('Credit unavailable.');
+        if (await send(observer, 'credit', { submissionId, reason }) !== true) throw new Error('Credit unavailable.');
       },
       waitUntil: (work) => ctx.waitUntil(work),
     });
@@ -176,11 +186,13 @@ export class ManagedPractice extends DurableObject<Env> {
       teamId: WORKSPACE, userId: SLACK_USER, organizationId,
     });
     const actorMembershipId = owner.membership.id;
-    const parts = await seedTestRunLane(actorMembershipId, this.env);
+    const isolated = installationId.startsWith('inst_isolation-');
+    const parts = await seedTestRunLane(actorMembershipId, this.env, isolated ? MCP_URL + '/' + installationId : MCP_URL);
     const withMemory = installationId.startsWith('inst_opening-');
-    if (withMemory) {
+    if (withMemory || isolated) {
       await getMemoryStateStore(this.env).putAgentMemory({
-        agentId: AGENT.id, body: 'Order cut-off 137.\nCafé 語', expectedRevision: 0,
+        agentId: AGENT.id, body: isolated ? 'Shipping desk ' + installationId : 'Order cut-off 137.\nCafé 語',
+        expectedRevision: 0,
       });
     }
     const prompt = installationId === 'inst_provider-check'
@@ -256,7 +268,7 @@ export class ManagedPractice extends DurableObject<Env> {
         const seq = Number(searchParams.get('seq'));
         const attempt = this.inspect(id).attempts.find((item) => item.seq === seq);
         if (!attempt?.claimedAt) throw new Error('Missing provider request.');
-        const receipt = await this.env.PROVIDER.fetch(new Request('https://provider.invalid/receipt', {
+        const receipt = await this.provider.fetch(new Request('https://provider.invalid/receipt', {
           headers: { 'x-request-id': attempt.requestId },
         }));
         if (receipt.ok) await this.proxy.observe(attempt.requestId, receipt);

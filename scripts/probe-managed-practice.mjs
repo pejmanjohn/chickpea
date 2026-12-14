@@ -26,7 +26,8 @@ const unattended = process.argv[2] === '--alarm-restart';
 const cleanup = process.argv[2] === '--cleanup-restart';
 const withHandoff = process.argv[2] === '--handoff-restart'
   ? (await import('./fixtures/coding-workers/managed-handoff.mjs')).withHandoff : undefined;
-const cold = unattended || cleanup || !!withHandoff || process.argv[2] === '--cold-restart';
+const isolation = process.argv[2] === '--isolation-restart';
+const cold = unattended || cleanup || isolation || !!withHandoff || process.argv[2] === '--cold-restart';
 const cleanupCases = ['host-removed', 'host-cancelled', 'host-expired'];
 const socketClosed = (error) => error.name === 'TypeError' && error.cause?.code === 'UND_ERR_SOCKET';
 const lostReply = { attempts: 3, permits: [1, 3, 4], statuses: [200, 200], restart: true, tokens: 69 };
@@ -198,13 +199,16 @@ function watchContainers(submissionId) {
   };
 }
 
-function service(mount, scenario, name, handoff) {
-  const expected = cases[scenario];
+function service(mount, scenario, name, { handoff, site } = {}) {
+  const expected = site
+    ? { ...snapshotRestart, ...(site.crossed ? invalidHistory : singleRead), tokens: site.tokens }
+    : cases[scenario];
   if (expected.results) {
     assert.equal(expected.results.length, expected.reads ?? 1);
     for (const text of expected.results) assert.equal(text.length, 32_000);
   }
   function readText(n) {
+    if (site) return site.result;
     if (comparison) return comparison.result;
     if (expected.results) return expected.results[n - 1];
     if (scenario === 'exact-result') return exactText;
@@ -318,6 +322,7 @@ function service(mount, scenario, name, handoff) {
       assert.equal(call.type, 'function_call');
       assert.equal(result.type, 'function_call_output');
       assert.equal(result.call_id, call.call_id);
+      if (site) await site.followUp(result);
       if (expected.snapshot) {
         assert.deepEqual(body.input[4], history[0]);
         if (scenario === 'changed-reasoning') body.input[4].encrypted_content = 'b3RoZXI=';
@@ -516,6 +521,7 @@ function service(mount, scenario, name, handoff) {
     const bytes = await request.arrayBuffer();
     assert.ok(bytes.byteLength <= 256 * 1024);
     const body = JSON.parse(new TextDecoder().decode(bytes));
+    if (site) site.checkProvider(body);
     const n = hits.length + 1;
     assert.equal(body.model, 'gpt-5.4');
     const stopped = expected.stop && expected.stop.seq === expected.permits[n - 1];
@@ -553,7 +559,7 @@ function service(mount, scenario, name, handoff) {
       ? { type: 'function_call', name: NATIVE_READ, id: 'fc_read' + n, call_id: 'call_read' + n,
         arguments: JSON.stringify({ order: String(41 + n) }) }
       : { type: 'message', role: 'assistant', phase: 'final_answer', id: 'msg_answer',
-        content: (expected.multipart ? answerParts : [shipping]).map((text) => ({ type: 'output_text', text })) };
+        content: (expected.multipart ? answerParts : [site?.reply ?? shipping]).map((text) => ({ type: 'output_text', text })) };
     const streaming = n === 2 && expected.stream;
     const response = { id: 'resp_' + n, model: streaming || expected.snapshot ? snapshot : body.model };
     const earlier = [];
@@ -568,7 +574,8 @@ function service(mount, scenario, name, handoff) {
     const data = (type, fields) => 'data: ' + JSON.stringify({ type, ...fields }) + '\n\n';
     let wire = data('response.created', { response: { ...response, status: 'in_progress' } });
     if (scenario !== 'loss' || n === 1) {
-      const usage = { input_tokens: n * 20, output_tokens: n + 3, total_tokens: n * 21 + 3,
+      const input = n * (site?.inputTokens ?? 20);
+      const usage = { input_tokens: input, output_tokens: n + 3, total_tokens: input + n + 3,
         input_tokens_details: { cached_tokens: n * 2 }, output_tokens_details: { reasoning_tokens: n } };
       if (stopped) {
         usage.output_tokens = body.max_output_tokens;
@@ -662,7 +669,7 @@ function service(mount, scenario, name, handoff) {
     return Response.json(removed);
   };
   const orders = async (request) => {
-    assert.equal(request.url, MCP_URL);
+    assert.equal(request.url, site?.url ?? MCP_URL);
     assert.equal(request.method, 'POST');
     const { id, method, params } = await request.json();
     rpc.push(method);
@@ -685,6 +692,7 @@ function service(mount, scenario, name, handoff) {
   };
   const seen = (kind) => events.filter(({ event }) => event === kind).map(({ value }) => value);
   return {
+    expected, handoff, site,
     worker: capture(worker), observer: capture(observer), orders: capture(orders), provider: capture(provider),
     flue: handoff && capture(handoff.receive),
     commands, debits, credits, rpc, checks, seen, hits, lookups, cancelled, endings,
@@ -846,7 +854,8 @@ async function restartWithoutHost(name, scenario, service, call, held) {
   return { failedAttaches: retries(), removalChecks: checks.length - missing, expired, cancelled };
 }
 
-async function exercise(name, scenario, service, handoff) {
+async function exercise(name, scenario, service) {
+  const { expected, handoff, site } = service;
   const installationId = 'inst_' + scenario;
   const initialBoots = runtime.boots;
   let question;
@@ -859,20 +868,24 @@ async function exercise(name, scenario, service, handoff) {
     assert.ok(response.ok, body);
     return JSON.parse(body);
   };
-  const restart = async () => {
-    if (cold) await runtime.replace(name);
+  const restart = async (settled) => {
+    if (site) await site.restart(settled);
+    else if (cold) await runtime.replace(name);
     else await assert.rejects(call('restart'), /Restart managed coordinator/);
     return call('status');
   };
-  const setup = await call('setup');
+  const setup = site?.setup ?? await call('setup');
   assert.equal(setup.runtime, 'Cloudflare-Workers');
   assert.equal(setup.installationId, installationId);
   question = setup.question;
   if (handoff) await handoff.first(setup, call, () => runtime.replace(name));
-  const expected = cases[scenario];
   if (expected.loseWrite) await call('lose-write', { seq: expected.loseWrite });
   const admitted = await call('start');
   assert.equal(admitted.kind, 'admitted');
+  if (site) {
+    assert.equal(admitted.run.practiceId, question.run.newPracticeId);
+    assert.equal(admitted.run.turn, 1);
+  }
   if (handoff) {
     assert.equal(admitted.run.turn, 2);
     assert.equal(admitted.run.practiceId, question.run.practiceId);
@@ -1115,12 +1128,13 @@ async function exercise(name, scenario, service, handoff) {
   }
   assert.deepEqual(finished.measurements, erased.measurements);
   assert.equal(finished.erasedAt, erased.erasedAt);
-  const reopened = cold || repairAfterErase ? await restart() : finished;
+  const reopened = cold || repairAfterErase ? await restart(finished) : finished;
   // The fixture's authority observer is in memory. Check its original verdict separately below.
   if (cold || repairAfterErase) assert.deepEqual(reopened, { ...finished, denied: false });
   const replay = await call('start');
   assert.equal(replay.kind, 'replayed');
   assert.equal(replay.run.runToken, admitted.run.runToken);
+  assert.equal(replay.run.practiceId, admitted.run.practiceId);
   assert.deepEqual(replay.run.result, finished.result);
   assert.deepEqual(await call('pass'), reopened);
   const { job } = service;
@@ -1131,7 +1145,7 @@ async function exercise(name, scenario, service, handoff) {
   assert.equal(finished.erasedAt >= job.expiresAt, expired);
   assert.equal(finished.status, answered ? 'answered' : 'failed');
   assert.equal(finished.failure, answered ? null : cancelled ? 'cancelled' : expired ? 'deadline' : 'failed');
-  const reply = expected.multipart ? 'Café 🎈\nCafe\u0301' : shipping;
+  const reply = expected.multipart ? 'Café 🎈\nCafe\u0301' : site?.reply ?? shipping;
   assert.equal(finished.result?.reply, answered ? reply : undefined);
   if (scenario === 'answer-early') assert.deepEqual(seen('earlyAnswer'), [2]);
   else if (scenario.startsWith('answer-')) assert.deepEqual(seen('answer'), expected.afterAnswer ? [1, 2] : [1]);
@@ -1292,7 +1306,7 @@ async function exercise(name, scenario, service, handoff) {
   service.assertHealthy();
   const replacements = runtime.boots - initialBoots;
   assert.equal(replacements, handoff ? 4 : cleanup && (expired || cancelled) ? 3 : cold ? 2 : 0);
-  console.log('PASS', scenario, JSON.stringify({
+  const summary = {
     workerdReplacements: replacements || undefined,
     conversation,
     beforeStatus,
@@ -1319,7 +1333,9 @@ async function exercise(name, scenario, service, handoff) {
     ledger: usage.usageCompleteness,
     debits: service.debits.length, credits: credits.length,
     status: finished.status, containersRemoved: service.ledger.created.length,
-  }));
+  };
+  if (site) return summary;
+  console.log('PASS', scenario, JSON.stringify(summary));
 }
 
 try {
@@ -1333,14 +1349,22 @@ try {
     cases['answer-overdue'] = cases['answer-restart'];
     cases['answer-no-alarm'] = cases['answer-restart'];
   }
-  const scenarios = withHandoff ? ['ready-confirmed', 'ready-changed', 'ready-cancel']
+  if (isolation) {
+    const { isolatedPair } = await import('./fixtures/coding-workers/managed-isolation.mjs');
+    for (const crossed of [false, true]) {
+      const pair = isolatedPair(runtime, until, crossed);
+      current = pair;
+      await pair.run((site) => service(mount, site.scenario, site.name, { site }), exercise);
+    }
+  }
+  const scenarios = isolation ? [] : withHandoff ? ['ready-confirmed', 'ready-changed', 'ready-cancel']
     : unattended ? ['answer-overdue', 'answer-restart', 'answer-changed-restart', 'answer-no-alarm']
     : cleanup ? cleanupCases : cold ? coldCases : comparison ? ['provider-check'] : Object.keys(cases);
   for (const scenario of scenarios) {
     const name = scopedObjectName({ installationId: 'inst_' + scenario }, 'managed');
     const run = async (handoff) => {
-      current = service(mount, scenario, name, handoff);
-      try { await exercise(name, scenario, current, handoff); } finally { await current.close(); }
+      current = service(mount, scenario, name, { handoff });
+      try { await exercise(name, scenario, current); } finally { await current.close(); }
     };
     if (withHandoff) await withHandoff(root, run);
     else await run();
