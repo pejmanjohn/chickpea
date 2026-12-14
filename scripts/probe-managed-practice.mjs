@@ -15,6 +15,7 @@ import { NATIVE_READ } from '../tests/helpers/private-practice.ts';
 import { MCP_TOOLS, MCP_URL } from '../tests/helpers/test-run-lane.ts';
 import { docker, prepareCodex } from './fixtures/coding-workers/offline-codex.mjs';
 import { providerCheck } from './fixtures/coding-workers/managed-provider.mjs';
+import { replacementObserver } from './fixtures/coding-workers/managed-removal.mjs';
 import { managedRuntime } from './fixtures/coding-workers/managed-runtime.mjs';
 import { engine, shipping } from './fixtures/coding-workers/outbound-practice.mjs';
 import { containers } from './fixtures/coding-workers/private-codex.mjs';
@@ -28,7 +29,7 @@ const withHandoff = process.argv[2] === '--handoff-restart'
   ? (await import('./fixtures/coding-workers/managed-handoff.mjs')).withHandoff : undefined;
 const isolation = process.argv[2] === '--isolation-restart';
 const cold = unattended || cleanup || isolation || !!withHandoff || process.argv[2] === '--cold-restart';
-const cleanupCases = ['host-removed', 'host-cancelled', 'host-expired'];
+const cleanupCases = ['observer-restart', 'host-removed', 'host-cancelled', 'host-expired'];
 const socketClosed = (error) => error.name === 'TypeError' && error.cause?.code === 'UND_ERR_SOCKET';
 const lostReply = { attempts: 3, permits: [1, 3, 4], statuses: [200, 200], restart: true, tokens: 69 };
 const deliveryCases = {
@@ -175,6 +176,10 @@ function watchContainers(submissionId) {
   });
   return {
     created,
+    async loseWatcher() {
+      assert.ok(events.kill('SIGKILL'));
+      assert.deepEqual(await closed, [null, 'SIGKILL']);
+    },
     assertState(expected) {
       assert.equal(created.length, 2);
       for (const id of created) assert.equal(docker('inspect', '-f', '{{.State.Status}}', id), expected);
@@ -191,7 +196,7 @@ function watchContainers(submissionId) {
       assert.deepEqual(containers(submissionId), []);
     },
     async close() {
-      events.kill();
+      if (!events.killed) events.kill();
       await closed;
       const left = containers(submissionId);
       if (left.length) docker('rm', '-fv', ...left);
@@ -253,6 +258,7 @@ function service(mount, scenario, name, { handoff, site } = {}) {
   const eof = Promise.withResolvers();
   let job;
   let ledger;
+  const replacement = scenario === 'observer-restart' ? replacementObserver(root) : undefined;
   let removed = false;
   let buffered = false;
   const cancelled = [];
@@ -665,8 +671,9 @@ function service(mount, scenario, name, { handoff, site } = {}) {
     }
     assert.equal(pathname, '/removed');
     assert.deepEqual(body, job);
-    checks.push(removed);
-    return Response.json(removed);
+    const confirmed = replacement ? replacement.removed(body) : removed;
+    checks.push(confirmed);
+    return Response.json(confirmed);
   };
   const orders = async (request) => {
     assert.equal(request.url, site?.url ?? MCP_URL);
@@ -692,7 +699,7 @@ function service(mount, scenario, name, { handoff, site } = {}) {
   };
   const seen = (kind) => events.filter(({ event }) => event === kind).map(({ value }) => value);
   return {
-    expected, handoff, site,
+    expected, handoff, site, replacement,
     worker: capture(worker), observer: capture(observer), orders: capture(orders), provider: capture(provider),
     flue: handoff && capture(handoff.receive),
     commands, debits, credits, rpc, checks, seen, hits, lookups, cancelled, endings,
@@ -828,7 +835,7 @@ async function restartWithoutHost(name, scenario, service, call, held) {
       : retries() >= 2 && checks.length >= missing + 2;
   }, 'the replacement to contact the unavailable worker');
   if (!expired) assert.deepEqual(await call('pass'), held);
-  if (scenario === 'host-removed') {
+  if (!expired && !cancelled) {
     const alarms = seen('alarm').length;
     await until(() => seen('alarm').length > alarms, 'a scheduled pass during host loss');
     assert.equal(seen('alarm').at(-1), true);
@@ -1082,6 +1089,10 @@ async function exercise(name, scenario, service) {
     assert.ok(live.attempts[1].claimedAt);
     assert.equal(live.attempts[1].receipt?.providerResponseId, expected.holdAnswer ? 'resp_2' : undefined);
     ledger.assertState('running');
+    if (service.replacement) {
+      service.replacement.record(job, ledger.created);
+      await ledger.loseWatcher();
+    }
     await service.loseWorker();
     service.assertHealthy();
     if (expected.stream) assert.deepEqual(service.cancelled, [3]);
@@ -1091,7 +1102,8 @@ async function exercise(name, scenario, service) {
     assert.deepEqual(held.jobs, live.jobs);
     assert.deepEqual(credits, []);
     if (cleanup) beforeRemoval = await restartWithoutHost(name, scenario, service, call, held);
-    await service.remove();
+    if (service.replacement) await service.replacement.remove(service, held, call, until);
+    else await service.remove();
   }
   const erased = await until(async () => {
     service.assertHealthy();
@@ -1311,6 +1323,7 @@ async function exercise(name, scenario, service) {
     conversation,
     beforeStatus,
     beforeRemoval,
+    observer: service.replacement?.outcomes(),
     delivery: expected.delivery && {
       responseBytes: hits[1].responseBytes, beforeEofBytes: seen('prefixBytes')[0],
       buffered: service.buffered, relayReplies: seen('relay'),
