@@ -23,7 +23,10 @@ import { raw } from './fixtures/coding-workers/private-orders.mjs';
 const prefix = 'Order 42 ships';
 const comparison = process.argv[2] === '--provider-check' ? providerCheck(process.argv.slice(3)) : undefined;
 const cold = process.argv[2] === '--cold-restart';
-const coldCases = ['uncertain-retry', 'permit-replay', 'retry-reset', 'snapshot-restart', 'changed-reasoning'];
+const coldCases = [
+  'ready-restart', 'ready-write-fail', 'ready-changed', 'ready-memory', 'ready-revoked', 'ready-cancel',
+  'uncertain-retry', 'permit-replay', 'retry-reset', 'snapshot-restart', 'changed-reasoning',
+];
 const snapshot = 'gpt-5.4-2026-03-05';
 const history = [
   { type: 'reasoning', id: 'rs_1', summary: [], encrypted_content: 'c3ludGhldGlj' },
@@ -380,6 +383,10 @@ function service(mount, scenario, name) {
     if (command.kind === 'attach') {
       assert.ok(expected.restart);
       assert.deepEqual(message.job, { ...job, generation: 2 });
+      if (cold) {
+        assert.equal(ledger.created.length, 2);
+        for (const id of ledger.created) assert.equal(docker('inspect', '-f', '{{.State.Running}}', id), 'true');
+      }
       job = message.job;
     }
     assert.deepEqual(message.job, job);
@@ -682,6 +689,11 @@ async function exercise(name, scenario, service) {
     assert.ok(response.ok, body);
     return JSON.parse(body);
   };
+  const restart = async () => {
+    if (cold) await runtime.replace(name);
+    else await assert.rejects(call('restart'), /Restart managed coordinator/);
+    return call('status');
+  };
   const setup = await call('setup');
   assert.equal(setup.runtime, 'Cloudflare-Workers');
   assert.equal(setup.installationId, installationId);
@@ -695,6 +707,7 @@ async function exercise(name, scenario, service) {
   const sent = (kind) => commands.filter((command) => command.kind === kind);
   const ready = scenario.startsWith('ready-');
   const cancelled = scenario === 'ready-cancel';
+  let unusedRequestId;
   if (ready) {
     const saved = await until(async () => {
       service.assertHealthy();
@@ -718,8 +731,7 @@ async function exercise(name, scenario, service) {
       assert.equal(stopped.jobs[0].state, 'stopped');
       assert.deepEqual(seen('lostErase'), [saved.submissionId]);
     }
-    await assert.rejects(call('restart'), /Restart managed coordinator/);
-    const recovered = await call('status');
+    const recovered = await restart();
     assert.ok(recovered.erasedAt);
     if (expected.loseWrite) {
       const pending = saved.attempts[1];
@@ -783,6 +795,7 @@ async function exercise(name, scenario, service) {
         assert.equal(before.attempts[1].outcome, 'permitted');
         assert.equal(before.attempts[1].claimedAt, null);
         assert.equal(hits.length, 1);
+        unusedRequestId = before.attempts[1].requestId;
       }
       if (cold) {
         const prior = before.attempts;
@@ -795,11 +808,8 @@ async function exercise(name, scenario, service) {
         assert.deepEqual(sent('permit').map((c) => c.seq), expected.snapshot ? [1] : [1, 3]);
         assert.equal(sent('result').length, 1);
         assert.deepEqual(prior.filter((a) => a.claimedAt).map((a) => a.requestId), hits.map((hit) => hit.id));
-        assert.equal(service.ledger.created.length, 2);
-        await runtime.replace(name);
-        for (const id of service.ledger.created) assert.equal(docker('inspect', '-f', '{{.State.Running}}', id), 'true');
-      } else await assert.rejects(call('restart'), /Restart managed coordinator/);
-      const resumed = await call('status');
+      }
+      const resumed = await restart();
       if (cold) {
         assert.deepEqual(resumed.attempts[0], before.attempts[0]);
         if (scenario === 'retry-reset') assert.deepEqual(resumed.attempts[1], before.attempts[1]);
@@ -813,9 +823,6 @@ async function exercise(name, scenario, service) {
         }
       }
       await until(() => sent('attach').length, 'a replacement coordinator');
-      if (scenario === 'permit-replay') {
-        assert.equal((await call('status')).attempts[1].requestId, before.attempts[1].requestId);
-      }
     });
   }
   if (comparison) return comparison.check({ service, call, admitted, until });
@@ -867,27 +874,24 @@ async function exercise(name, scenario, service) {
     assert.ok(pending.pending);
     assert.equal(pending.endedAs, expected.stop?.seq === pending.seq ? 'incomplete' : 'completed');
     assert.equal(pending.receipt, undefined);
-    await assert.rejects(call('restart'), /Restart managed coordinator/);
-    const repaired = await call('status');
+    const repaired = await restart();
     const saved = repaired.attempts.find((item) => item.seq === expected.loseWrite);
     assert.equal(saved.pending, false);
     assert.equal(saved.receipt.requestId, pending.requestId);
     assert.equal(saved.receipt.finishedAt, pending.finishedAt);
-    await assert.rejects(call('restart'), /Restart managed coordinator/);
-    assert.deepEqual(await call('status'), repaired);
+    assert.deepEqual(await restart(), repaired);
   }
   const finished = await call('status');
   assert.deepEqual(finished.measurements, erased.measurements);
   assert.equal(finished.erasedAt, erased.erasedAt);
-  if (cold) {
-    await runtime.replace(name);
-    assert.deepEqual(await call('status'), finished);
-  }
+  const reopened = cold ? await restart() : finished;
+  // The fixture's authority observer is in memory. Check its original verdict separately below.
+  if (cold) assert.deepEqual(reopened, { ...finished, denied: false });
   const replay = await call('start');
   assert.equal(replay.kind, 'replayed');
   assert.equal(replay.run.runToken, admitted.run.runToken);
   assert.deepEqual(replay.run.result, finished.result);
-  assert.deepEqual(await call('pass'), finished);
+  assert.deepEqual(await call('pass'), reopened);
   const { job } = service;
   const { answered = false } = expected;
   assert.equal(finished.instanceId, job.instanceId);
@@ -942,6 +946,7 @@ async function exercise(name, scenario, service) {
   const codex = seen('usage').at(-1)?.totalTokens;
   assert.deepEqual(attempts, Array.from({ length: expected.attempts }, (_, index) => index + 1));
   assert.deepEqual(permits, scenario === 'permit-replay' ? [1, 3, 3] : expected.permits);
+  if (scenario === 'permit-replay') assert.equal(hits[1].id, unusedRequestId);
   assert.equal(seen('request').length, hits.length + Number(!!expected.blocked));
   assert.deepEqual(statuses, expected.statuses);
   const openings = expected.permits.slice(0, hits.length).filter((seq) => seq <= 2).length;
