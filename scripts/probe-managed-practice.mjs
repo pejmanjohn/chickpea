@@ -23,7 +23,9 @@ import { raw } from './fixtures/coding-workers/private-orders.mjs';
 const prefix = 'Order 42 ships';
 const comparison = process.argv[2] === '--provider-check' ? providerCheck(process.argv.slice(3)) : undefined;
 const unattended = process.argv[2] === '--alarm-restart';
-const cold = unattended || process.argv[2] === '--cold-restart';
+const cleanup = process.argv[2] === '--cleanup-restart';
+const cold = unattended || cleanup || process.argv[2] === '--cold-restart';
+const cleanupCases = ['host-removed', 'host-cancelled', 'host-expired'];
 const socketClosed = (error) => error.name === 'TypeError' && error.cause?.code === 'UND_ERR_SOCKET';
 const lostReply = { attempts: 3, permits: [1, 3, 4], statuses: [200, 200], restart: true, tokens: 69 };
 const deliveryCases = {
@@ -144,7 +146,7 @@ const cases = {
   'permit-replay': { attempts: 2, permits: [1, 3], statuses: [200, 200], restart: true, answered: true },
   loss: { attempts: 2, permits: [1, 3], statuses: [200, 200], kill: true },
   late: { attempts: 2, permits: [1, 3], statuses: [200, 200], kill: true },
-  recorded: { attempts: 2, permits: [1, 3], statuses: [200, 200], kill: true },
+  recorded: { attempts: 2, permits: [1, 3], statuses: [200, 200], kill: true, holdAnswer: true },
 };
 
 async function until(check, description, timeout = 35_000) {
@@ -365,7 +367,7 @@ function service(mount, scenario, name) {
       if (expected.blocked === 'bytes') assert.ok(Buffer.byteLength(wire) > 256 * 1024);
     }
     if (seq === 3 && expected.delivery) result = await holdDelivery(result);
-    if (seq === 3 && scenario === 'recorded') {
+    if (seq === 3 && expected.holdAnswer) {
       await result.arrayBuffer();
       buffered = true;
       await resume.promise;
@@ -424,7 +426,10 @@ function service(mount, scenario, name) {
       job = message.job;
       ledger = watchContainers(job.submissionId);
     }
-    if (command.kind === 'attach') {
+    if (cleanup && job.generation === 2) {
+      assert.equal(child.connected, false);
+      assert.ok(command.kind === 'attach' || command.kind === 'stop');
+    } else if (command.kind === 'attach') {
       assert.ok(expected.restart);
       assert.deepEqual(message.job, { ...job, generation: 2 });
       // The host can outlive Codex after a completed answer or a broken response stream.
@@ -696,6 +701,7 @@ function service(mount, scenario, name) {
       resume.resolve();
     },
     get job() { return job; },
+    expectReplacement() { job = { ...job, generation: 2 }; },
     get ledger() { return ledger; },
     async loseWorker() {
       child.kill('SIGKILL');
@@ -741,7 +747,7 @@ const runtime = managedRuntime({
   serviceBindings: {
     WORKER: (request) => current.worker(request), OBSERVER: (request) => current.observer(request),
     PROVIDER: (request) => current.provider(request),
-    ...(unattended ? { ALARM: (request) => current.observer(request) } : {}),
+    ...(unattended || cleanup ? { ALARM: (request) => current.observer(request) } : {}),
   },
   outboundService: (request) => current.orders(request),
 }, cold ? root + '/state' : undefined);
@@ -788,6 +794,53 @@ async function observeWake(name, scenario, service, call) {
   return observed;
 }
 
+async function restartWithoutHost(name, scenario, service, call, held) {
+  const { checks, commands, credits, ledger, seen, job } = service;
+  const expired = scenario === 'host-expired';
+  const cancelled = scenario === 'host-cancelled';
+  ledger.assertState('exited');
+  const missing = checks.length;
+  const afterLoss = commands.length;
+  await runtime.replace(name, async () => {
+    // A past-due alarm can contact the supervisor before the replacement has finished booting.
+    service.expectReplacement();
+    if (expired) await pause(Math.max(0, job.expiresAt - Date.now() + 100));
+  });
+  assert.equal(Date.now() >= job.expiresAt, expired);
+  await call('status');
+  const retries = () => commands.slice(afterLoss).filter(({ kind }) => kind === 'attach').length;
+  await until(() => {
+    service.assertHealthy();
+    return expired ? commands.slice(afterLoss).some(({ kind }) => kind === 'stop')
+      : retries() >= 2 && checks.length >= missing + 2;
+  }, 'the replacement to contact the unavailable worker');
+  if (!expired) assert.deepEqual(await call('pass'), held);
+  if (scenario === 'host-removed') {
+    const alarms = seen('alarm').length;
+    await until(() => seen('alarm').length > alarms, 'a scheduled pass during host loss');
+    assert.equal(seen('alarm').at(-1), true);
+    assert.deepEqual(await call('status'), held);
+    assert.deepEqual(credits, []);
+  } else {
+    const pending = await call(cancelled ? 'cancel' : 'pass');
+    assert.equal(pending.failure, cancelled ? 'cancelled' : 'deadline');
+    assert.equal(pending.erasedAt, null);
+    assert.deepEqual(pending.jobs, [{ ...held.jobs[0], state: 'stopping' }]);
+    for (const key of ['routes', 'links', 'reads', 'attempts']) assert.deepEqual(pending[key], held[key]);
+    assert.deepEqual(credits, cancelled ? [] : [{ submissionId: job.submissionId, reason: 'timeout' }]);
+    const before = commands.length;
+    await runtime.replace(name);
+    assert.deepEqual(await call('status'), pending);
+    assert.ok(commands.length > before && commands.slice(before).every(({ kind }) => kind === 'stop'));
+  }
+  service.assertHealthy();
+  ledger.assertState('exited');
+  if (expired) assert.equal(retries(), 0);
+  assert.ok(checks.length > missing && checks.slice(missing).every((removed) => !removed));
+  assert.deepEqual(seen('attached'), []);
+  return { failedAttaches: retries(), removalChecks: checks.length - missing, expired, cancelled };
+}
+
 async function exercise(name, scenario, service) {
   const installationId = 'inst_' + scenario;
   const initialBoots = runtime.boots;
@@ -817,11 +870,13 @@ async function exercise(name, scenario, service) {
   const { seen, commands, credits, rpc, hits } = service;
   const sent = (kind) => commands.filter((command) => command.kind === kind);
   const ready = scenario.startsWith('ready-');
-  const cancelled = scenario === 'ready-cancel';
+  const cancelled = scenario === 'ready-cancel' || scenario === 'host-cancelled';
+  const expired = scenario === 'host-expired';
   const beforeEof = expected.delivery === 'interrupted';
   const savedDelivery = expected.delivery && !beforeEof;
   let unusedRequestId;
   let beforeStatus;
+  let beforeRemoval;
   let recoveredAttempts;
   if (ready) {
     const saved = await until(async () => {
@@ -987,21 +1042,21 @@ async function exercise(name, scenario, service) {
   if (comparison) return comparison.check({ service, call, admitted, until });
   if (expected.kill) {
     await until(() => seen('followUp').length && service.ledger.created.length === 2 &&
-      (scenario !== 'recorded' || service.buffered), 'read output at the provider');
+      (!expected.holdAnswer || service.buffered), 'read output at the provider');
     const { job, ledger } = service;
     const live = await call('status');
     assert.equal(live.status, 'running');
     assert.deepEqual(live.routes, [{ kind: 'managed', ...engine, hostId: job.hostId }]);
     assert.deepEqual(live.jobs, [{
       state: 'running', submissionId: job.submissionId, expiresAt: job.expiresAt,
-      proof: scenario === 'recorded' ? 'answer' : 'returned',
+      proof: expected.holdAnswer ? 'answer' : 'returned',
     }]);
     assert.equal(live.reads.length, 1);
     assert.equal(sent('result').length, 1);
     assert.equal(sent('permit').length, 2);
     assert.equal(live.attempts[1].requestId, hits[1].id);
     assert.ok(live.attempts[1].claimedAt);
-    assert.equal(live.attempts[1].receipt?.providerResponseId, scenario === 'recorded' ? 'resp_2' : undefined);
+    assert.equal(live.attempts[1].receipt?.providerResponseId, expected.holdAnswer ? 'resp_2' : undefined);
     ledger.assertState('running');
     await service.loseWorker();
     service.assertHealthy();
@@ -1011,6 +1066,7 @@ async function exercise(name, scenario, service) {
     assert.equal(held.erasedAt, null);
     assert.deepEqual(held.jobs, live.jobs);
     assert.deepEqual(credits, []);
+    if (cleanup) beforeRemoval = await restartWithoutHost(name, scenario, service, call, held);
     await service.remove();
   }
   const erased = await until(async () => {
@@ -1019,7 +1075,7 @@ async function exercise(name, scenario, service) {
     return snapshot.erasedAt && snapshot;
   }, 'managed settlement');
   if (expected.kill) {
-    assert.equal(erased.attempts[1].receipt?.providerResponseId, scenario === 'recorded' ? 'resp_2' : undefined);
+    assert.equal(erased.attempts[1].receipt?.providerResponseId, expected.holdAnswer ? 'resp_2' : undefined);
     assert.notEqual(erased.measurements[0].estimateCompleteness, 'complete');
   }
   await service.release();
@@ -1059,9 +1115,9 @@ async function exercise(name, scenario, service) {
   const { answered = false } = expected;
   assert.equal(finished.instanceId, job.instanceId);
   assert.equal(finished.submissionId, job.submissionId);
-  assert.ok(finished.erasedAt < job.expiresAt);
+  assert.equal(finished.erasedAt >= job.expiresAt, expired);
   assert.equal(finished.status, answered ? 'answered' : 'failed');
-  assert.equal(finished.failure, answered ? null : cancelled ? 'cancelled' : 'failed');
+  assert.equal(finished.failure, answered ? null : cancelled ? 'cancelled' : expired ? 'deadline' : 'failed');
   const reply = expected.multipart ? 'Café 🎈\nCafe\u0301' : shipping;
   assert.equal(finished.result?.reply, answered ? reply : undefined);
   if (scenario === 'answer-early') assert.deepEqual(seen('earlyAnswer'), [2]);
@@ -1082,14 +1138,17 @@ async function exercise(name, scenario, service) {
   assert.ok(!settled.includes(history[0].encrypted_content));
   for (const text of expected.results ?? []) assert.ok(!settled.includes(text.slice(0, 16)));
   assert.deepEqual(service.debits, [job.submissionId]);
-  assert.deepEqual(credits, answered || cancelled ? [] : [{ submissionId: job.submissionId, reason: 'evicted' }]);
+  assert.deepEqual(credits, answered || cancelled ? [] : [{ submissionId: job.submissionId, reason: expired ? 'timeout' : 'evicted' }]);
   assert.equal(finished.result?.creditedBack ?? false, !answered && !cancelled);
   for (const key of ['routes', 'jobs', 'links', 'reads', 'paired']) assert.deepEqual(finished[key], []);
   const discovery = ['initialize', 'notifications/initialized', 'tools/list'];
   const calls = Array(reads).fill('tools/call');
   assert.deepEqual(rpc, expected.gate === 1 ? [...discovery, ...discovery, ...calls]
     : [...discovery, ...calls, ...(expected.restart ? discovery : [])]);
-  assert.equal(sent('attach').length, expected.restart ? 1 : 0);
+  if (cleanup) {
+    assert.deepEqual(seen('attached'), []);
+    assert.equal(sent('erase').length, 0);
+  } else assert.equal(sent('attach').length, expected.restart ? 1 : 0);
   assert.equal(sent('start').length, 1);
   const { turn } = sent('start')[0];
   assert.equal(turn.message, question.run.question);
@@ -1194,7 +1253,7 @@ async function exercise(name, scenario, service) {
   assert.equal(finished.measurements.length, 1);
   const [usage] = finished.measurements;
   assert.equal(usage.billingRunId, job.submissionId);
-  assert.equal(usage.operationStatus, answered ? 'completed' : cancelled ? 'interrupted' : 'failed');
+  assert.equal(usage.operationStatus, answered ? 'completed' : cancelled || expired ? 'interrupted' : 'failed');
   const missingUsage = erased.attempts.filter((a) => !a.receipt).length;
   assert.equal(usage.estimateCompleteness, 'not_priced');
   assert.equal(usage.usageCompleteness, answered && !missingUsage ? 'complete' : 'not_reported');
@@ -1219,10 +1278,11 @@ async function exercise(name, scenario, service) {
   else await service.ledger.confirmRemoval();
   service.assertHealthy();
   const replacements = runtime.boots - initialBoots;
-  assert.equal(replacements, cold ? 2 : 0);
+  assert.equal(replacements, cleanup && (expired || cancelled) ? 3 : cold ? 2 : 0);
   console.log('PASS', scenario, JSON.stringify({
     workerdReplacements: replacements || undefined,
     beforeStatus,
+    beforeRemoval,
     delivery: expected.delivery && {
       responseBytes: hits[1].responseBytes, beforeEofBytes: seen('prefixBytes')[0],
       buffered: service.buffered, relayReplies: seen('relay'),
@@ -1253,12 +1313,13 @@ try {
   const mount = prepareCodex(root, comparison ? undefined : process.argv[cold ? 3 : 2]);
   if (comparison) cases['provider-check'] = comparison.restart ? cases.restart : singleRead;
   if (cold) Object.assign(cases, deliveryCases);
+  if (cleanup) for (const scenario of cleanupCases) cases[scenario] = cases.recorded;
   if (unattended) {
     cases['answer-overdue'] = cases['answer-restart'];
     cases['answer-no-alarm'] = cases['answer-restart'];
   }
   const scenarios = unattended ? ['answer-overdue', 'answer-restart', 'answer-changed-restart', 'answer-no-alarm']
-    : cold ? coldCases : comparison ? ['provider-check'] : Object.keys(cases);
+    : cleanup ? cleanupCases : cold ? coldCases : comparison ? ['provider-check'] : Object.keys(cases);
   for (const scenario of scenarios) {
     const name = scopedObjectName({ installationId: 'inst_' + scenario }, 'managed');
     current = service(mount, scenario, name);

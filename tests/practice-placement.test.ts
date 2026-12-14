@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { test } from 'node:test';
 
+import { TEST_RUN_VISIBLE_MS } from '../src/management/test-runs.ts';
 import { PracticeWorker, type LinkRequest } from '../src/sandbox/native/practice-worker.ts';
 import { sha256HexNode } from '../src/security/digest.ts';
 import { PracticeModelProxy } from '../src/state/practice-model-proxy.ts';
@@ -26,6 +27,7 @@ function setup(parkStart?: () => Promise<void>) {
   const managed = new Map<string, PracticeWorker>();
   let now = Date.now();
   let fundingAvailable = true;
+  let managedOnline = true;
   const removed = new Set<string>();
   function worker(hostId: string, label: string, model?: { proxy: PracticeModelProxy; job: LinkRequest['job'] }) {
     return new PracticeWorker({ ...engine, hostId }, {
@@ -62,6 +64,7 @@ function setup(parkStart?: () => Promise<void>) {
         credits.push(job.submissionId);
       },
       async managed({ job, command }) {
+        if (!managedOnline) return undefined;
         if (command.kind === 'start') {
           assert.ok(!managed.has(job.hostId));
           assert.ok(managedModel);
@@ -84,14 +87,18 @@ function setup(parkStart?: () => Promise<void>) {
       coordinator.hosts.connect(hostId, proof, exchange);
     return { hostId, connect, deliver, proof };
   }
-  function question(actorMembershipId = owner.actorMembershipId, practiceId?: string, fixtureModel = engine.model) {
-    return startRequest(installation, { actorMembershipId, fixtureModel, ...(practiceId ? { practiceId } : {}) });
+  function question(actorMembershipId = owner.actorMembershipId, practiceId?: string, fixtureModel = engine.model, text?: string) {
+    return startRequest(installation, {
+      actorMembershipId, fixtureModel, ...(practiceId ? { practiceId } : {}), ...(text ? { question: text } : {}),
+    });
   }
   const row = (request: ReturnType<typeof question>) => stores.testRuns.get(request.run.testRunId)!;
   return {
     placement, open, question, pair, events, tasks, row, flue, credits, db,
     advance: (ms: number) => { now += ms; },
     funding: (available: boolean) => { fundingAvailable = available; },
+    managedOnline: (online: boolean) => { managedOnline = online; },
+    expireText: () => stores.testRuns.eraseExpired(now),
     removed,
   };
 }
@@ -181,6 +188,37 @@ test('a replacement missing its verifier stops a running worker without another 
   assert.deepEqual(credits, [row(request).submissionId]);
   assert.equal(db.get('SELECT 1 FROM native_practice_attempts'), undefined);
   assert.equal(db.get('SELECT 1 FROM native_practice_jobs'), undefined);
+});
+
+test('a fresh ask can proceed after the managed deadline while the old host still owes cleanup', async () => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const { placement, question, row, advance, managedOnline, tasks, credits, events } = setup(async () => {
+    started.resolve();
+    await release.promise;
+  });
+  const ask = () => question(undefined, undefined, engine.model, 'When does order 42 ship?');
+  const first = ask();
+  await placement.start(first, { kind: 'managed' });
+  await started.promise;
+  managedOnline(false);
+  advance(89_999);
+  assert.equal((await placement.start(ask())).kind, 'running');
+  advance(1);
+  assert.equal((await placement.lifecycle.pass()).unerased, 1);
+  release.resolve();
+  await Promise.all(tasks);
+  assert.equal(row(first).failure, 'deadline');
+  const retry = ask();
+  assert.equal((await placement.start(retry)).kind, 'admitted');
+  await placement.lifecycle.pass();
+  assert.equal(row(retry).result?.reply, 'Cloud Pi');
+  assert.equal(row(first).erasedAt, null);
+  assert.deepEqual(events, ['Managed Codex launched']);
+  managedOnline(true);
+  assert.equal((await placement.lifecycle.pass()).erased, 1);
+  assert.deepEqual(events, ['Managed Codex launched', 'Managed Codex stopped', 'Managed Codex erased']);
+  assert.deepEqual(credits, [row(first).submissionId]);
 });
 
 test('a cloud-only conversation switches harnesses and defaults back to Pi after restart', async () => {
@@ -398,8 +436,9 @@ for (const evidence of ['reconnect', 'removal']) {
   });
 }
 
-test('a credit owed during a funding outage is retried even if the paired worker stays offline', async () => {
-  const { placement, disconnect, funding, req, credits, row, release, tasks, confirmRemoval } = await parkedTurn();
+test('a credit survives text expiry and a funding outage even if the paired worker stays offline', async () => {
+  const { placement, disconnect, funding, req, credits, row, release, tasks, confirmRemoval, advance, expireText } =
+    await parkedTurn();
   disconnect();
   release();
   await Promise.all(tasks);
@@ -407,6 +446,9 @@ test('a credit owed during a funding outage is retried even if the paired worker
   assert.equal((await placement.lifecycle.pass()).unerased, 1);
   assert.ok(row(req).result?.creditedBack);
   assert.deepEqual(credits, []);
+  advance(TEST_RUN_VISIBLE_MS);
+  expireText();
+  assert.equal(row(req).result, null);
   funding(true);
   assert.equal((await placement.lifecycle.pass()).unerased, 1);
   assert.deepEqual(credits, [row(req).submissionId]);
@@ -430,13 +472,15 @@ test('pairing expiry limits admission and leaves the accepted job on its own dea
 });
 
 test('an offline cancellation stays cancelled through forced cleanup without a credit', async () => {
-  const { placement, disconnect, req, credits, row, release, tasks, host, advance } = await parkedTurn();
+  const { placement, disconnect, req, credits, row, release, tasks, host, advance, expireText } = await parkedTurn();
   disconnect();
   assert.equal((await placement.lifecycle.pass('cancel')).unerased, 1);
   release();
   await Promise.all(tasks);
   assert.equal(row(req).failure, 'cancelled');
   advance(TEST_RUN_FORCED_ERASE_MS + 1);
+  expireText();
+  assert.equal(row(req).result, null);
   assert.equal((await placement.lifecycle.pass()).unerased, 1);
   await host.connect();
   assert.equal((await placement.lifecycle.pass()).erased, 1);

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { TEST_RUN_VISIBLE_MS } from '../src/management/test-runs.ts';
 import { NativePracticePort, type PracticeDriver, type PracticeJob } from '../src/state/native-practice-port.ts';
 import { TestRunLifecycle, TEST_RUN_ABORT_AFTER_MS, TEST_RUN_FORCED_ERASE_MS, type TestRunDispatch } from '../src/state/test-run-lifecycle.ts';
 import { hostedInstallation } from './helpers/installation-objects.ts';
@@ -52,7 +53,7 @@ function setup(installation: ReturnType<typeof hostedInstallation>, request: Awa
     waitUntil(work) { tasks.push(work); },
   };
   function open(host = driver, now = Date.now) {
-    const port = new NativePracticePort(db, stores.testRuns, host);
+    const port = new NativePracticePort(db, stores.testRuns, host, now);
     const lifecycle = new TestRunLifecycle({
       stores: () => stores, platformEnv: env, port: async () => port, armAlarm: async () => {}, now,
     });
@@ -69,7 +70,7 @@ function setup(installation: ReturnType<typeof hostedInstallation>, request: Awa
     await Promise.all(tasks);
   }
   const usage = () => stores.usage.getOperation(row().usageOperationId)!;
-  return { driver, open, request, row, dispatch, start, finish, launches, refunds, usage, db };
+  return { driver, open, request, row, dispatch, start, finish, launches, refunds, usage, db, runs: stores.testRuns };
 }
 
 test('a replay keeps the first receipt and route through settlement and erase', () =>
@@ -161,6 +162,101 @@ test('a deadline with an immediately confirmed stop refunds once', () =>
     assert.deepEqual(refunds, [submissionId]);
     assert.ok(row().result?.creditedBack);
     assert.ok(row().erasedAt);
+  }));
+
+test('an expired turn settles on restart even when both credit and stop acknowledgements are unavailable', () =>
+  fixture(async ({ open, driver, start, finish, row, request, launches, refunds, db }) => {
+    const job = await start();
+    const contacts: string[] = [];
+    driver.connection = {
+      async attach() { contacts.push('attach'); },
+      async resume() { throw new Error('Expired turn resumed'); },
+    };
+    driver.endExecution = async () => { contacts.push('stop'); return false; };
+    const credit = driver.creditBack;
+    driver.creditBack = async () => { throw new Error('unavailable'); };
+    const expired = () => job.expiresAt;
+    const next = open(driver, expired);
+    assert.equal(await next.port.reattach(job.instanceId, job.submissionId, job.generation), false);
+    await finish();
+    assert.equal((await next.lifecycle.pass()).unerased, 1);
+    const replay = await next.lifecycle.start(request);
+    assert.equal(replay.kind, 'replayed');
+    assert.equal(replay.run.status, 'failed');
+    assert.equal(row().failure, 'deadline');
+    assert.equal(row().planJson, null);
+    assert.deepEqual(refunds, []);
+    assert.equal(db.get('SELECT state FROM native_practice_jobs')?.state, 'stopping');
+    assert.ok(contacts.length && contacts.every((kind) => kind === 'stop'));
+    assert.deepEqual(launches, [job.submissionId]);
+    driver.creditBack = credit;
+    assert.equal((await next.lifecycle.pass()).unerased, 1);
+    assert.deepEqual(refunds, [job.submissionId]);
+    driver.endExecution = async () => true;
+    assert.equal((await open(driver, expired).lifecycle.pass()).erased, 1);
+    assert.deepEqual(refunds, [job.submissionId]);
+  }));
+
+test('an expired reservation cannot launch or change its deadline to eviction on restart', () =>
+  fixture(async ({ driver, open, request, row, db, launches, finish }) => {
+    const access = Promise.withResolvers<boolean>();
+    driver.authorize = () => access.promise;
+    driver.connection = {
+      async attach() { throw new Error('Unexpected attachment'); },
+      async resume() { throw new Error('Unexpected resume'); },
+    };
+    await open().lifecycle.start(request);
+    const reserved = db.get("SELECT expiresAt FROM native_practice_jobs WHERE state = 'reserved'")!;
+    const replacement = open(driver, () => Number(reserved.expiresAt));
+    const { instanceId, submissionId } = row();
+    assert.ok(submissionId);
+    assert.equal(await replacement.port.reattach(instanceId, submissionId, 1), false);
+    await replacement.lifecycle.pass();
+    access.resolve(true);
+    await finish();
+    assert.equal(row().failure, 'deadline');
+    assert.deepEqual(launches, []);
+  }));
+
+test('a failed host erase cannot retain a second copy of the answer past text retention', () =>
+  fixture(async ({ open, driver, start, finish, row, runs, db, refunds }) => {
+    const job = await start();
+    await finish();
+    const available = driver.erase;
+    driver.erase = async () => { throw new Error('host offline'); };
+    assert.equal((await open(driver, () => job.expiresAt).lifecycle.pass()).unerased, 1);
+    assert.equal(row().result?.reply, answer);
+    const later = () => row().settledAt! + TEST_RUN_VISIBLE_MS;
+    assert.equal(runs.eraseExpired(later()), 0);
+    assert.equal(row().result, null);
+    assert.equal(db.get('SELECT answer FROM native_practice_jobs')?.answer, null);
+    driver.erase = available;
+    assert.equal((await open(driver, later).lifecycle.pass()).erased, 1);
+    assert.deepEqual(refunds, []);
+  }));
+
+test('a funding outage past text retention cannot erase a timeout credit', () =>
+  fixture(async ({ open, driver, start, finish, row, runs, db }) => {
+    const job = await start();
+    const due = row().createdAt + TEST_RUN_FORCED_ERASE_MS;
+    driver.creditBack = async () => { throw new Error('unavailable'); };
+    driver.endExecution = async () => false;
+    await open(driver, () => due).lifecycle.pass();
+    await finish();
+    assert.ok(row().result?.creditedBack);
+    const later = () => due + TEST_RUN_VISIBLE_MS;
+    assert.equal(runs.eraseExpired(later()), 0);
+    assert.equal(row().question, null);
+    assert.equal(row().result, null);
+    driver.endExecution = async () => true;
+    await assert.rejects(open(driver, later).port.creditBack(job.submissionId, 'evicted'), /No credit owed/);
+    assert.equal((await open(driver, later).lifecycle.pass()).unerased, 1);
+    const paid: string[][] = [];
+    driver.creditBack = async (held, reason) => { paid.push([held.submissionId, reason]); };
+    assert.equal((await open(driver, later).lifecycle.pass()).erased, 1);
+    assert.equal((await open(driver, later).lifecycle.pass()).erased, 0);
+    assert.deepEqual(paid, [[job.submissionId, 'timeout']]);
+    assert.equal(db.get('SELECT 1 FROM native_practice_jobs'), undefined);
   }));
 
 test('a lost refund receipt retries under the original funding identity before cleanup', () =>

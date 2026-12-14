@@ -5,6 +5,7 @@ import { practiceSession, runNativePracticeTurn, type PracticeAccess, type Priva
 import { parseRuntimePlanV2, type RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import { parseTestTurnInitialData } from '../agents/test-turn.ts';
 import type { CreditBackReason } from '../config/platform-funding.ts';
+import type { TestRunRow } from '../management/test-run-types.ts';
 import { liveTestRun, type TestRunStoreLogic } from '../management/test-runs.ts';
 import type { StateDb } from './state-db.ts';
 import type { TestRunDispatch, TestRunInstancePort, TestRunInstanceSettlement, TestRunStepMode } from './test-run-lifecycle.ts';
@@ -65,6 +66,15 @@ const Answer = v.strictObject({
 
 function matches(stored: string | null, plan: RuntimePlanV2): boolean {
   return stored !== null && JSON.stringify(parseRuntimePlanV2(JSON.parse(stored))) === JSON.stringify(plan);
+}
+
+function creditReason(job: StoredJob, row: TestRunRow | undefined): CreditBackReason | undefined {
+  if (row?.status !== 'failed' || row.instanceId !== job.instanceId || row.submissionId !== job.submissionId) return;
+  // Retention clears the result, including creditedBack, even while host cleanup is pending.
+  const textCleared = row.result === null && row.question === null && row.questionDigest === null;
+  if (!row.result?.creditedBack && !textCleared) return;
+  if (row.failure === 'deadline') return 'timeout';
+  if (row.failure === 'failed') return 'evicted';
 }
 
 /** Offline only. The journal and the practice store share one installation transaction. */
@@ -149,8 +159,7 @@ export class NativePracticePort implements TestRunInstancePort {
     if (!job || job.submissionId !== submissionId) throw new Error('Unknown practice submission.');
     if (job.generation !== previousGeneration) return false;
     if (job.state === 'reserved') {
-      this.db.run(`UPDATE native_practice_jobs SET state = 'stopped'
-        WHERE submissionId = ? AND state = 'reserved' AND generation = ?`, submissionId, previousGeneration);
+      this.revoke(job, this.now() >= job.expiresAt ? 'deadline' : null);
       return false;
     }
     if (job.state !== 'running') return false;
@@ -161,6 +170,10 @@ export class NativePracticePort implements TestRunInstancePort {
       WHERE submissionId = ? AND generation = ? AND state = 'running'`, submissionId, previousGeneration);
     if (!claimed.changes) return false;
     const claimedJob = { ...job, generation: previousGeneration + 1 };
+    if (this.now() >= job.expiresAt) {
+      this.revoke(claimedJob, 'deadline');
+      return false;
+    }
     this.driver.waitUntil(this.execute(claimedJob, this.driver.connection, plan));
     return true;
   }
@@ -231,14 +244,17 @@ export class NativePracticePort implements TestRunInstancePort {
     return this.failure(job);
   }
 
-  private async stop(job: StoredJob, reason: StoredJob['abortReason']) {
-    const changed = this.db.run(`UPDATE native_practice_jobs SET
+  private revoke(job: StoredJob, reason: StoredJob['abortReason']) {
+    const held = this.db.get(`UPDATE native_practice_jobs SET
       state = CASE WHEN state IN ('running', 'stopping') THEN 'stopping' ELSE 'stopped' END,
-      abortReason = coalesce(abortReason, ?), answer = NULL WHERE submissionId = ? AND generation = ?`,
+      abortReason = coalesce(abortReason, ?), answer = NULL WHERE submissionId = ? AND generation = ? RETURNING *`,
     reason, job.submissionId, job.generation);
-    if (!changed.changes) return;
-    const held = this.job(job.instanceId);
-    if (held?.state === 'stopping' && held.submissionId === job.submissionId) await this.confirmStop(job);
+    return held && v.parse(StoredJob, held);
+  }
+
+  private async stop(job: StoredJob, reason: StoredJob['abortReason']) {
+    const held = this.revoke(job, reason);
+    if (held?.state === 'stopping') await this.confirmStop(job);
   }
 
   private async confirmStop(job: StoredJob) {
@@ -251,6 +267,14 @@ export class NativePracticePort implements TestRunInstancePort {
     const job = this.job(instanceId);
     if (!job) return { kind: 'not_found' };
     if (job.submissionId !== submissionId) throw new Error('Unknown practice submission.');
+    // Expiry ends the turn. Erasure still needs independent confirmation of exit.
+    if (this.now() >= job.expiresAt) {
+      if (job.state === 'stopping') return this.failure(job);
+      if (job.state === 'running' || job.state === 'reserved') {
+        const expired = this.revoke(job, 'deadline');
+        return expired ? this.failure(expired) : { kind: 'unsettled' };
+      }
+    }
     if (job.state === 'reserved' || job.state === 'running') return { kind: 'unsettled' };
     if (job.state === 'stopping' && !await this.confirmStop(job)) return { kind: 'unsettled' };
     if (job.state === 'ready' && job.answer !== null && plan) {
@@ -274,7 +298,7 @@ export class NativePracticePort implements TestRunInstancePort {
     const row = this.db.get('SELECT instanceId FROM native_practice_jobs WHERE submissionId = ?', submissionId);
     if (typeof row?.instanceId !== 'string') throw new Error('Unknown practice submission.');
     const job = this.job(row.instanceId);
-    if (!job || job.submissionId !== submissionId || !this.runs.get(job.runId)?.result?.creditedBack) {
+    if (!job || job.submissionId !== submissionId || creditReason(job, this.runs.get(job.runId)) !== reason) {
       throw new Error('No credit owed for this submission.');
     }
     if (!job.credited) {
@@ -284,18 +308,22 @@ export class NativePracticePort implements TestRunInstancePort {
   }
 
   async erase(instanceId: string) {
-    const job = this.job(instanceId);
+    let job = this.job(instanceId);
     if (!job) return;
     const row = this.runs.get(job.runId);
     if (!row || liveTestRun(row) || row.submissionId !== job.submissionId) throw new Error('Practice cleanup pending.');
-    // The lifecycle commits the credit intent before calling creditBack. A crash can split those writes.
-    if (row.result?.creditedBack && !job.credited) {
-      await this.creditBack(job.submissionId, row.failure === 'deadline' ? 'timeout' : 'evicted');
-    }
-    // Forced cleanup skips settlement once the lifecycle has acknowledged the abort request.
-    if (job.state === 'stopping') {
-      if (!await this.confirmStop(job)) throw new Error('Practice cleanup pending.');
-    } else if (job.state !== 'ready' && job.state !== 'stopped') throw new Error('Practice cleanup pending.');
+    // The run owns the settled reply. A missing erase acknowledgement must not extend its retention.
+    if (job.state === 'ready') job = this.revoke(job, null);
+    if (!job || (job.state !== 'stopping' && job.state !== 'stopped')) throw new Error('Practice cleanup pending.');
+    // Each service can be unavailable while the other can still acknowledge its request.
+    const reason = creditReason(job, row);
+    const [credit, exit] = await Promise.allSettled([
+      reason && !job.credited ? this.creditBack(job.submissionId, reason) : undefined,
+      job.state === 'stopped' || this.confirmStop(job),
+    ]);
+    if (credit.status === 'rejected') throw credit.reason;
+    if (exit.status === 'rejected') throw exit.reason;
+    if (!exit.value) throw new Error('Practice cleanup pending.');
     await this.driver.erase(job);
     this.db.run('DELETE FROM native_practice_jobs WHERE submissionId = ?', job.submissionId);
   }
