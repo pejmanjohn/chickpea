@@ -7,7 +7,7 @@ import { builtinModules } from 'node:module';
 import { createInterface } from 'node:readline';
 import { setTimeout as pause } from 'node:timers/promises';
 import { build } from 'esbuild';
-import { convertV4MiniflareOptions, Miniflare, Response } from 'miniflare';
+import { Response } from 'miniflare';
 
 import { scopedObjectName } from '../src/config/installation-scope.ts';
 import { ADVISORY_MEMORY_FINAL_CHECK } from '../src/slack/web-client-context.ts';
@@ -15,12 +15,14 @@ import { NATIVE_READ } from '../tests/helpers/private-practice.ts';
 import { MCP_TOOLS, MCP_URL } from '../tests/helpers/test-run-lane.ts';
 import { docker, prepareCodex } from './fixtures/coding-workers/offline-codex.mjs';
 import { providerCheck } from './fixtures/coding-workers/managed-provider.mjs';
+import { managedRuntime } from './fixtures/coding-workers/managed-runtime.mjs';
 import { engine, shipping } from './fixtures/coding-workers/outbound-practice.mjs';
 import { containers } from './fixtures/coding-workers/private-codex.mjs';
 import { raw } from './fixtures/coding-workers/private-orders.mjs';
 
 const prefix = 'Order 42 ships';
 const comparison = process.argv[2] === '--provider-check' ? providerCheck(process.argv.slice(3)) : undefined;
+const cold = process.argv[2] === '--cold-restart';
 const snapshot = 'gpt-5.4-2026-03-05';
 const history = [
   { type: 'reasoning', id: 'rs_1', summary: [], encrypted_content: 'c3ludGhldGlj' },
@@ -174,7 +176,7 @@ function watchContainers(submissionId) {
   };
 }
 
-function service(mount, scenario, store) {
+function service(mount, scenario, name) {
   const expected = cases[scenario];
   if (expected.results) {
     assert.equal(expected.results.length, expected.reads ?? 1);
@@ -299,7 +301,7 @@ function service(mount, scenario, store) {
     if (seq === 4 && scenario === 'changed-retry') body.max_output_tokens = 2048;
     const wire = JSON.stringify(body);
     events.push({ event: 'requestBytes', value: Buffer.byteLength(wire) });
-    const forwarded = store().fetch('https://practice.invalid/model', {
+    const forwarded = runtime.fetch(name, 'https://practice.invalid/model', {
       method: 'POST', body: wire,
       headers: { 'x-practice-job': JSON.stringify(job), 'x-practice-seq': String(seq) },
     });
@@ -647,7 +649,8 @@ const result = await build({
   banner: { js: 'import { createRequire } from "node:module"; const require = createRequire("/worker.mjs");' },
 });
 let current;
-const mf = new Miniflare(convertV4MiniflareOptions({
+const root = mkdtempSync('/tmp/chickpea-managed-');
+const runtime = managedRuntime({
   name: 'managed-practice', cf: false,
   modules: true, script: result.outputFiles[0].text,
   compatibilityDate: readFileSync('wrangler.jsonc', 'utf8').match(/"compatibility_date"\s*:\s*"([^"]+)"/)[1],
@@ -662,15 +665,15 @@ const mf = new Miniflare(convertV4MiniflareOptions({
     PROVIDER: (request) => current.provider(request),
   },
   outboundService: (request) => current.orders(request),
-}));
+}, cold ? root + '/state' : undefined);
 
-async function exercise(state, scenario, service) {
+async function exercise(name, scenario, service) {
   const installationId = 'inst_' + scenario;
-  const name = scopedObjectName({ installationId }, 'managed');
+  const initialBoots = runtime.boots;
   let question;
   const call = async (path, seq = '') => {
-    const store = state.get(state.idFromName(name));
-    const response = await store.fetch('https://practice.invalid/' + path + '?id=' + (question?.run.testRunId ?? '') + '&seq=' + seq,
+    const url = 'https://practice.invalid/' + path + '?id=' + (question?.run.testRunId ?? '') + '&seq=' + seq;
+    const response = await runtime.fetch(name, url,
       path === 'start' ? { method: 'POST', body: JSON.stringify(question) } : {});
     const body = await response.text();
     assert.ok(response.ok, body);
@@ -775,8 +778,17 @@ async function exercise(state, scenario, service) {
         assert.equal(before.attempts[1].claimedAt, null);
         assert.equal(hits.length, 1);
       }
-      await assert.rejects(call('restart'), /Restart managed coordinator/);
-      await call('status');
+      if (cold) {
+        assert.deepEqual(before.attempts.map((a) => a.outcome), ['recorded']);
+        assert.deepEqual(sent('permit').map((c) => c.seq), [1]);
+        assert.equal(sent('result').length, 1);
+        assert.equal(hits.length, 1);
+        assert.equal(service.ledger.created.length, 2);
+        await runtime.replace(name);
+        for (const id of service.ledger.created) assert.equal(docker('inspect', '-f', '{{.State.Running}}', id), 'true');
+      } else await assert.rejects(call('restart'), /Restart managed coordinator/);
+      const resumed = await call('status');
+      if (cold) assert.deepEqual(resumed.attempts[0], before.attempts[0]);
       await until(() => sent('attach').length, 'a replacement coordinator');
       if (scenario === 'permit-replay') {
         assert.equal((await call('status')).attempts[1].requestId, before.attempts[1].requestId);
@@ -844,6 +856,10 @@ async function exercise(state, scenario, service) {
   const finished = await call('status');
   assert.deepEqual(finished.measurements, erased.measurements);
   assert.equal(finished.erasedAt, erased.erasedAt);
+  if (cold) {
+    await runtime.replace(name);
+    assert.deepEqual(await call('status'), finished);
+  }
   const replay = await call('start');
   assert.equal(replay.kind, 'replayed');
   assert.equal(replay.run.runToken, admitted.run.runToken);
@@ -1004,7 +1020,10 @@ async function exercise(state, scenario, service) {
   if (expected.kill) assert.ok(service.checks.includes(true));
   else await service.ledger.confirmRemoval();
   service.assertHealthy();
+  const replacements = runtime.boots - initialBoots;
+  assert.equal(replacements, cold ? 2 : 0);
   console.log('PASS', scenario, JSON.stringify({
+    workerdReplacements: replacements || undefined,
     launches: seen('launch').length, reads: rpc.filter((method) => method === 'tools/call').length, attempts: attempts.length,
     openings, memory: !!question.initialData.memoryBlock, generations: finished.attempts.map((a) => a.generation),
     answerGenerations: seen('answer'), earlyAnswer: seen('earlyAnswer')[0],
@@ -1025,17 +1044,17 @@ async function exercise(state, scenario, service) {
   }));
 }
 
-const root = mkdtempSync('/tmp/chickpea-managed-');
 try {
-  const state = await mf.getDurableObjectNamespace('STATE');
-  const mount = prepareCodex(root, comparison ? undefined : process.argv[2]);
+  await runtime.start();
+  const mount = prepareCodex(root, comparison ? undefined : process.argv[cold ? 3 : 2]);
   if (comparison) cases['provider-check'] = comparison.restart ? cases.restart : singleRead;
-  for (const scenario of comparison ? ['provider-check'] : Object.keys(cases)) {
-    const id = state.idFromName(scopedObjectName({ installationId: 'inst_' + scenario }, 'managed'));
-    current = service(mount, scenario, () => state.get(id));
-    try { await exercise(state, scenario, current); } finally { await current.close(); }
+  const scenarios = cold ? ['snapshot-restart', 'changed-reasoning'] : comparison ? ['provider-check'] : Object.keys(cases);
+  for (const scenario of scenarios) {
+    const name = scopedObjectName({ installationId: 'inst_' + scenario }, 'managed');
+    current = service(mount, scenario, name);
+    try { await exercise(name, scenario, current); } finally { await current.close(); }
   }
 } finally {
-  await mf.dispose();
+  await runtime.close();
   rmSync(root, { recursive: true, force: true });
 }
