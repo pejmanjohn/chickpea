@@ -29,7 +29,7 @@ const withHandoff = process.argv[2] === '--handoff-restart'
   ? (await import('./fixtures/coding-workers/managed-handoff.mjs')).withHandoff : undefined;
 const isolation = process.argv[2] === '--isolation-restart';
 const cold = unattended || cleanup || isolation || !!withHandoff || process.argv[2] === '--cold-restart';
-const cleanupCases = ['observer-restart', 'host-removed', 'host-cancelled', 'host-expired'];
+const cleanupCases = ['observer-receipt', 'observer-restart', 'host-removed', 'host-cancelled', 'host-expired'];
 const socketClosed = (error) => error.name === 'TypeError' && error.cause?.code === 'UND_ERR_SOCKET';
 const lostReply = { attempts: 3, permits: [1, 3, 4], statuses: [200, 200], restart: true, tokens: 69 };
 const deliveryCases = {
@@ -258,7 +258,7 @@ function service(mount, scenario, name, { handoff, site } = {}) {
   const eof = Promise.withResolvers();
   let job;
   let ledger;
-  const replacement = scenario === 'observer-restart' ? replacementObserver(root) : undefined;
+  const replacement = scenario.startsWith('observer-') ? replacementObserver(root, scenario) : undefined;
   let removed = false;
   let buffered = false;
   const cancelled = [];
@@ -673,6 +673,7 @@ function service(mount, scenario, name, { handoff, site } = {}) {
     assert.deepEqual(body, job);
     const confirmed = replacement ? replacement.removed(body) : removed;
     checks.push(confirmed);
+    if (confirmed === undefined) return new Response(null, { status: 503 });
     return Response.json(confirmed);
   };
   const orders = async (request) => {
@@ -1101,8 +1102,12 @@ async function exercise(name, scenario, service) {
     assert.equal(held.erasedAt, null);
     assert.deepEqual(held.jobs, live.jobs);
     assert.deepEqual(credits, []);
-    if (cleanup) beforeRemoval = await restartWithoutHost(name, scenario, service, call, held);
-    if (service.replacement) await service.replacement.remove(service, held, call, until);
+    const afterReceipt = scenario === 'observer-receipt' ? async () => {
+      await runtime.replace(name, async () => service.expectReplacement());
+      assert.deepEqual(await call('status'), held);
+    } : undefined;
+    if (cleanup && !afterReceipt) beforeRemoval = await restartWithoutHost(name, scenario, service, call, held);
+    if (service.replacement) await service.replacement.remove(service, held, call, until, afterReceipt);
     else await service.remove();
   }
   if (handoff?.independent) {
