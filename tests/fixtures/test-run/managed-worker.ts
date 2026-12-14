@@ -1,6 +1,7 @@
 import { DurableObject, type DurableObjectState } from 'cloudflare:workers';
 import { runWithCloudflareContext } from '@flue/runtime/cloudflare/internal';
 
+import { parseTestTurnInitialData } from '../../../src/agents/test-turn.ts';
 import { TagStateStore } from '../../../src/cloudflare.ts';
 import { objectInstallationEnv, requireInstallationScope } from '../../../src/config/installation-scope.ts';
 import { getConfigStore, getIdentityStore, getMemoryStateStore, type PlatformEnv } from '../../../src/config/state-backend.ts';
@@ -11,17 +12,18 @@ import { DoSqlStateDb } from '../../../src/state/do-state-db.ts';
 import { PracticeModelProxy, PracticeRequestLimitError } from '../../../src/state/practice-model-proxy.ts';
 import type { PracticeJob } from '../../../src/state/native-practice-port.ts';
 import { PracticePlacement } from '../../../src/state/practice-placement.ts';
+import type { TestRunInstancePort, TestRunInstanceSettlement } from '../../../src/state/test-run-lifecycle.ts';
 import { UsageStoreLogic } from '../../../src/usage/store.ts';
 import { CODEX_CONTEXT_DIGEST, practiceAuthorized, privateQuestion } from '../../helpers/private-practice.ts';
 import { createSlackOwner } from '../../helpers/slack-owner.ts';
-import { AGENT, seedTestRunLane, SLACK_USER, WORKSPACE } from '../../helpers/test-run-lane.ts';
+import { AGENT, MODEL, seedTestRunLane, SLACK_USER, WORKSPACE } from '../../helpers/test-run-lane.ts';
 
 export class AccountsWithoutAlarms extends TagStateStore {
   override async alarm() {}
 }
 
 type Binding = { fetch(request: Request): Promise<Response> };
-type Env = PlatformEnv & { WORKER: Binding; OBSERVER: Binding; PROVIDER: Binding; ALARM?: Binding };
+type Env = PlatformEnv & { WORKER: Binding; OBSERVER: Binding; PROVIDER: Binding; ALARM?: Binding; FLUE?: Binding };
 type State = DurableObjectState & { waitUntil(work: Promise<void>): void };
 
 const engine = { harness: 'codex', model: 'openai/gpt-5.4', fundingId: 'fixture-cloud' };
@@ -34,6 +36,28 @@ async function send(binding: Binding, path: string, body: unknown) {
   if (response.status === 503) return undefined;
   if (!response.ok) throw new Error('Managed worker fixture failed.');
   return response.json();
+}
+
+function fluePort(env: Env, runs: TestRunStoreLogic): TestRunInstancePort {
+  const flue = env.FLUE;
+  if (!flue) return { dispatch: noFlue, abort: noFlue, erase: noFlue, settlement: noFlue, creditBack: noFlue };
+  return {
+    async dispatch(id, sent) {
+      const { runtimePlan, memoryBlock } = parseTestTurnInitialData(sent.initialData);
+      const submissionId = crypto.randomUUID();
+      if (runtimePlan.model !== MODEL || !await practiceAuthorized(runtimePlan, memoryBlock, env) ||
+          !runs.bindModelAccess(id, submissionId)?.runtimePlan) throw new Error('Pi turn not authorized.');
+      if (await send(flue, 'dispatch', { id, submissionId, sent }) !== true) throw new Error('Missing Pi submission.');
+      return { submissionId };
+    },
+    async settlement(id, submissionId) {
+      return await send(flue, 'settlement', { id, submissionId }) as TestRunInstanceSettlement;
+    },
+    async erase(id) {
+      if (await send(flue, 'erase', { id }) !== true) throw new Error('Missing Pi erase acknowledgement.');
+    },
+    abort: noFlue, creditBack: noFlue,
+  };
 }
 
 async function delayEof(response: Response, requestId: string, observer: Binding) {
@@ -118,7 +142,7 @@ export class ManagedPractice extends DurableObject<Env> {
       },
     }, {
       engine,
-      flue: { dispatch: noFlue, abort: noFlue, erase: noFlue, settlement: noFlue, creditBack: noFlue },
+      flue: fluePort(env, this.testRuns),
       managed: (message) => send(env.WORKER, 'command', message),
       managedModel: this.proxy,
       removed: async (job) => {
@@ -162,8 +186,13 @@ export class ManagedPractice extends DurableObject<Env> {
     const prompt = installationId === 'inst_provider-check'
       ? 'When will order 42 ship? Look up order "42" once, then reply with only its ship date in YYYY-MM-DD format.'
       : withMemory ? '  When will order 42 ship? 🎈\r\nCafe\u0301  ' : 'When will order 42 ship?';
-    const question = await privateQuestion({ env: this.env, organizationId }, { actorMembershipId, parts }, engine.model, prompt);
-    return { runtime: navigator.userAgent, installationId, question };
+    const installation = { env: this.env, organizationId };
+    // Only workerd owns the order account. The external Pi runner receives no connection grants.
+    const pi = { actorMembershipId, parts: async () => ({ ...await parts(), connections: [] }) };
+    const first = this.env.FLUE && await privateQuestion(installation, pi, MODEL, 'Remember order 42.');
+    const question = await privateQuestion(installation, { actorMembershipId, parts }, engine.model, prompt, first?.run.newPracticeId);
+    const last = first && await privateQuestion(installation, pi, MODEL, 'What can I tell the customer?', first.run.newPracticeId);
+    return { runtime: navigator.userAgent, installationId, question, first, last };
   }
 
   private inspect(testRunId: string) {
@@ -201,9 +230,9 @@ export class ManagedPractice extends DurableObject<Env> {
         this.loseWrite = searchParams.get('seq')!;
         return Response.json(true);
       }
-      if (pathname === '/start') {
+      if (pathname === '/start' || (this.env.FLUE && pathname === '/pi')) {
         const question = await request.json() as TestRunStartRequest;
-        return Response.json(await this.placement.start(question, { kind: 'managed' }));
+        return Response.json(await this.placement.start(question, pathname === '/pi' ? undefined : { kind: 'managed' }));
       }
       if (pathname === '/disable') {
         const config = getConfigStore(this.env);

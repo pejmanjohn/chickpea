@@ -24,7 +24,9 @@ const prefix = 'Order 42 ships';
 const comparison = process.argv[2] === '--provider-check' ? providerCheck(process.argv.slice(3)) : undefined;
 const unattended = process.argv[2] === '--alarm-restart';
 const cleanup = process.argv[2] === '--cleanup-restart';
-const cold = unattended || cleanup || process.argv[2] === '--cold-restart';
+const withHandoff = process.argv[2] === '--handoff-restart'
+  ? (await import('./fixtures/coding-workers/managed-handoff.mjs')).withHandoff : undefined;
+const cold = unattended || cleanup || !!withHandoff || process.argv[2] === '--cold-restart';
 const cleanupCases = ['host-removed', 'host-cancelled', 'host-expired'];
 const socketClosed = (error) => error.name === 'TypeError' && error.cause?.code === 'UND_ERR_SOCKET';
 const lostReply = { attempts: 3, permits: [1, 3, 4], statuses: [200, 200], restart: true, tokens: 69 };
@@ -196,7 +198,7 @@ function watchContainers(submissionId) {
   };
 }
 
-function service(mount, scenario, name) {
+function service(mount, scenario, name, handoff) {
   const expected = cases[scenario];
   if (expected.results) {
     assert.equal(expected.results.length, expected.reads ?? 1);
@@ -254,6 +256,7 @@ function service(mount, scenario, name) {
   let firstInput;
   function checkOpening(input) {
     const { instructions, message } = commands[0].turn;
+    handoff?.checkOpening(input);
     assert.deepEqual(input.map(({ role }) => role), ['developer', 'developer', 'user', 'user']);
     assert.deepEqual(input[0].content, [{ type: 'input_text', text: instructions }]);
     assert.deepEqual(input[3].content, [{ type: 'input_text', text: message }]);
@@ -683,6 +686,7 @@ function service(mount, scenario, name) {
   const seen = (kind) => events.filter(({ event }) => event === kind).map(({ value }) => value);
   return {
     worker: capture(worker), observer: capture(observer), orders: capture(orders), provider: capture(provider),
+    flue: handoff && capture(handoff.receive),
     commands, debits, credits, rpc, checks, seen, hits, lookups, cancelled, endings,
     get buffered() { return buffered; },
     finishResponse: eof.resolve,
@@ -747,6 +751,7 @@ const runtime = managedRuntime({
   serviceBindings: {
     WORKER: (request) => current.worker(request), OBSERVER: (request) => current.observer(request),
     PROVIDER: (request) => current.provider(request),
+    ...(withHandoff ? { FLUE: (request) => current.flue(request) } : {}),
     ...(unattended || cleanup ? { ALARM: (request) => current.observer(request) } : {}),
   },
   outboundService: (request) => current.orders(request),
@@ -841,14 +846,15 @@ async function restartWithoutHost(name, scenario, service, call, held) {
   return { failedAttaches: retries(), removalChecks: checks.length - missing, expired, cancelled };
 }
 
-async function exercise(name, scenario, service) {
+async function exercise(name, scenario, service, handoff) {
   const installationId = 'inst_' + scenario;
   const initialBoots = runtime.boots;
   let question;
-  const call = async (path, seq = '') => {
-    const url = 'https://practice.invalid/' + path + '?id=' + (question?.run.testRunId ?? '') + '&seq=' + seq;
+  const call = async (path, { seq = '', turn = question } = {}) => {
+    const url = 'https://practice.invalid/' + path + '?id=' + (turn?.run.testRunId ?? '') + '&seq=' + seq;
     const response = await runtime.fetch(name, url,
-      path === 'start' ? { method: 'POST', body: JSON.stringify(question) } : {});
+      path === 'start' || path === 'pi' ? { method: 'POST', body: JSON.stringify(turn) } : {});
+    if (handoff) service.assertHealthy();
     const body = await response.text();
     assert.ok(response.ok, body);
     return JSON.parse(body);
@@ -862,10 +868,15 @@ async function exercise(name, scenario, service) {
   assert.equal(setup.runtime, 'Cloudflare-Workers');
   assert.equal(setup.installationId, installationId);
   question = setup.question;
+  if (handoff) await handoff.first(setup, call, () => runtime.replace(name));
   const expected = cases[scenario];
-  if (expected.loseWrite) await call('lose-write', expected.loseWrite);
+  if (expected.loseWrite) await call('lose-write', { seq: expected.loseWrite });
   const admitted = await call('start');
   assert.equal(admitted.kind, 'admitted');
+  if (handoff) {
+    assert.equal(admitted.run.turn, 2);
+    assert.equal(admitted.run.practiceId, question.run.practiceId);
+  }
   const reads = expected.reads ?? 1;
   const { seen, commands, credits, rpc, hits } = service;
   const sent = (kind) => commands.filter((command) => command.kind === kind);
@@ -890,6 +901,7 @@ async function exercise(name, scenario, service) {
     assert.deepEqual(seen('answer'), [1]);
     assert.deepEqual(saved.attempts.map((a) => a.outcome), ['recorded', expected.loseWrite ? 'unresolved' : 'recorded']);
     assert.deepEqual(credits, []);
+    if (handoff) assert.equal((await call('pi', { turn: setup.last })).kind, 'in_progress');
     const before = commands.length;
     if (scenario === 'ready-changed') assert.equal(await call('change-answer'), 1);
     if (scenario === 'ready-memory') assert.equal(await call('change-memory'), true);
@@ -1113,6 +1125,7 @@ async function exercise(name, scenario, service) {
   assert.deepEqual(await call('pass'), reopened);
   const { job } = service;
   const { answered = false } = expected;
+  const conversation = await handoff?.last(setup, call, answered);
   assert.equal(finished.instanceId, job.instanceId);
   assert.equal(finished.submissionId, job.submissionId);
   assert.equal(finished.erasedAt >= job.expiresAt, expired);
@@ -1151,7 +1164,7 @@ async function exercise(name, scenario, service) {
   } else assert.equal(sent('attach').length, expected.restart ? 1 : 0);
   assert.equal(sent('start').length, 1);
   const { turn } = sent('start')[0];
-  assert.equal(turn.message, question.run.question);
+  if (!handoff) assert.equal(turn.message, question.run.question);
   assert.ok(turn.instructions.includes(question.initialData.runtimePlan.instructions));
   if (scenario.startsWith('opening-')) {
     assert.ok(question.initialData.memoryBlock.includes('Order cut-off 137.'));
@@ -1259,7 +1272,7 @@ async function exercise(name, scenario, service) {
   assert.equal(usage.usageCompleteness, answered && !missingUsage ? 'complete' : 'not_reported');
   assert.equal(usage.totalTokens, answered && !missingUsage ? tokens : null);
   if (scenario === 'lost-claim' || scenario === 'loss') {
-    const reconciled = await call('reconcile', 3);
+    const reconciled = await call('reconcile', { seq: 3 });
     assert.equal(reconciled.attempts[1].outcome, scenario === 'loss' ? 'unresolved' : 'recorded');
     if (scenario === 'lost-claim') {
       const { receipt } = reconciled.attempts[1];
@@ -1267,7 +1280,7 @@ async function exercise(name, scenario, service) {
       assert.equal(receipt.runId, job.submissionId);
       assert.equal(receipt.inputTokens + receipt.outputTokens.total + receipt.cacheReadTokens, 45);
     }
-    assert.deepEqual(await call('reconcile', 3), reconciled);
+    assert.deepEqual(await call('reconcile', { seq: 3 }), reconciled);
     assert.deepEqual(service.lookups, [hits[1].id, hits[1].id]);
     assert.deepEqual(hits.map((hit) => hit.status), statuses);
     assert.deepEqual(reconciled.measurements, finished.measurements);
@@ -1278,9 +1291,10 @@ async function exercise(name, scenario, service) {
   else await service.ledger.confirmRemoval();
   service.assertHealthy();
   const replacements = runtime.boots - initialBoots;
-  assert.equal(replacements, cleanup && (expired || cancelled) ? 3 : cold ? 2 : 0);
+  assert.equal(replacements, handoff ? 4 : cleanup && (expired || cancelled) ? 3 : cold ? 2 : 0);
   console.log('PASS', scenario, JSON.stringify({
     workerdReplacements: replacements || undefined,
+    conversation,
     beforeStatus,
     beforeRemoval,
     delivery: expected.delivery && {
@@ -1313,17 +1327,23 @@ try {
   const mount = prepareCodex(root, comparison ? undefined : process.argv[cold ? 3 : 2]);
   if (comparison) cases['provider-check'] = comparison.restart ? cases.restart : singleRead;
   if (cold) Object.assign(cases, deliveryCases);
+  if (withHandoff) cases['ready-confirmed'] = singleRead;
   if (cleanup) for (const scenario of cleanupCases) cases[scenario] = cases.recorded;
   if (unattended) {
     cases['answer-overdue'] = cases['answer-restart'];
     cases['answer-no-alarm'] = cases['answer-restart'];
   }
-  const scenarios = unattended ? ['answer-overdue', 'answer-restart', 'answer-changed-restart', 'answer-no-alarm']
+  const scenarios = withHandoff ? ['ready-confirmed', 'ready-changed', 'ready-cancel']
+    : unattended ? ['answer-overdue', 'answer-restart', 'answer-changed-restart', 'answer-no-alarm']
     : cleanup ? cleanupCases : cold ? coldCases : comparison ? ['provider-check'] : Object.keys(cases);
   for (const scenario of scenarios) {
     const name = scopedObjectName({ installationId: 'inst_' + scenario }, 'managed');
-    current = service(mount, scenario, name);
-    try { await exercise(name, scenario, current); } finally { await current.close(); }
+    const run = async (handoff) => {
+      current = service(mount, scenario, name, handoff);
+      try { await exercise(name, scenario, current, handoff); } finally { await current.close(); }
+    };
+    if (withHandoff) await withHandoff(root, run);
+    else await run();
   }
 } finally {
   await runtime.close();
