@@ -1,10 +1,8 @@
-import type { ConfigStore } from '../config/store.ts';
 import type { CustomAgentConfig } from '../config/types.ts';
 import type { SlackStateStore } from '../slack/claim-store.ts';
 import { renderSlackReplyTable, type RenderedSlackReplyExtras } from '../slack/reply-continuations.ts';
 import { routineOccurrenceRunKey } from './schedule-signal.ts';
 import { parseSlackTablePresentations, SLACK_TABLE_PRESENTATION_DATA_NAME } from '../slack/table-presentation.ts';
-import { cardHasRequests } from '../slack/ui/card-set.ts';
 import { parseDisplayComponents, SLACK_DISPLAY_COMPONENTS_DATA_NAME } from '../slack/ui/display-tools.ts';
 import { deliverInteractiveSurfaces, renderDisplayComponents, type UiSurfaceMessenger } from '../slack/ui/host-surfaces.ts';
 import {
@@ -115,39 +113,19 @@ export function prepareRoutinePostComponents(input: {
   };
 }
 
-/** Whether a press on the surface comes back as a turn: a question, a form, or a button that opens no link. */
-function takesPresses(spec: UiSurfaceSpec): boolean {
-  switch (spec.kind) {
-    case 'question':
-    case 'form':
-      return true;
-    case 'actions':
-      return spec.actions.actions.some((action) => !action.url);
-    case 'cards':
-      return spec.cards.cards.some(cardHasRequests);
-    default:
-      return false;
-  }
-}
-
 /**
  * Once the scheduled post exists, record its surfaces in its thread: the
  * post's own for a top-level post, else the saved thread. The occurrence
  * owns them, and a requester-only question waits for the runs-as member.
- * Display components are bound to the post they ride in. A top-level
- * Channel post with a control a press comes back from (takesPresses) has
- * its thread routed to the Agent, so a click there, or a reply typed in it,
- * reaches the Agent as any message in its thread does; any other post
- * leaves its thread alone, as a post with no components does. The
- * interactive surface then posts under the post, as a reply's does.
+ * Display components are bound to the post they ride in. The interactive
+ * surface then posts under the post, as a reply's does.
  * Never throws: the post already stands.
  */
 export async function recordRoutinePostSurfaces(input: {
   state: SlackStateStore;
-  routes?: Pick<ConfigStore, 'putAgentThreadRoute'>;
   run: Pick<RoutineRun, 'id'>;
   routine: RoutinePlace;
-  agent: Pick<CustomAgentConfig, 'id' | 'revision' | 'configurationGeneration'>;
+  agent: Pick<CustomAgentConfig, 'id'>;
   surfaces: readonly UiSurfaceRecord[];
   messageTs: string;
   /** The report date's post this one replied under, whose thread it is in. */
@@ -166,16 +144,6 @@ export async function recordRoutinePostSurfaces(input: {
       if (isDisplaySurface(surface.spec)) {
         await state.executeUiSurface({ kind: 'bind_surface_message', id: surface.id, messageTs: input.messageTs });
       }
-    }
-    if (destination.kind === 'channel' && !destination.threadTs && input.surfaces.some(({ spec }) => takesPresses(spec))) {
-      await input.routes?.putAgentThreadRoute({
-        workspaceId,
-        channelId,
-        threadTs,
-        agentId: input.agent.id,
-        agentGeneration: input.agent.configurationGeneration ?? input.agent.revision,
-        ownerIncarnation: 1,
-      }, 0);
     }
     await deliverInteractiveSurfaces({
       turn: { workspaceId, channelId, threadTs },
