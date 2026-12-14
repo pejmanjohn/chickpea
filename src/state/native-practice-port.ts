@@ -232,10 +232,13 @@ export class NativePracticePort implements TestRunInstancePort {
     reason, job.submissionId, job.generation);
     if (!changed.changes) return;
     const held = this.job(job.instanceId);
-    if (held?.state === 'stopping' && held.submissionId === job.submissionId && await this.driver.endExecution(job)) {
-      this.db.run("UPDATE native_practice_jobs SET state = 'stopped' WHERE submissionId = ? AND state = 'stopping'",
-        job.submissionId);
-    }
+    if (held?.state === 'stopping' && held.submissionId === job.submissionId) await this.confirmStop(job);
+  }
+
+  private async confirmStop(job: StoredJob) {
+    if (!await this.driver.endExecution(job)) return false;
+    return this.db.run(`UPDATE native_practice_jobs SET state = 'stopped'
+      WHERE submissionId = ? AND generation = ? AND state = 'stopping'`, job.submissionId, job.generation).changes === 1;
   }
 
   async settlement(instanceId: string, submissionId: string, plan: unknown): Promise<TestRunInstanceSettlement> {
@@ -243,10 +246,7 @@ export class NativePracticePort implements TestRunInstancePort {
     if (!job) return { kind: 'not_found' };
     if (job.submissionId !== submissionId) throw new Error('Unknown practice submission.');
     if (job.state === 'reserved' || job.state === 'running') return { kind: 'unsettled' };
-    if (job.state === 'stopping') {
-      await this.stop(job, null);
-      if (this.job(instanceId)?.state !== 'stopped') return { kind: 'unsettled' };
-    }
+    if (job.state === 'stopping' && !await this.confirmStop(job)) return { kind: 'unsettled' };
     if (job.state === 'ready' && job.answer !== null && plan) {
       const frozen = parseRuntimePlanV2(plan);
       if (await this.driver.authorize(frozen) && this.current(job, 'ready', frozen)) {
@@ -285,7 +285,10 @@ export class NativePracticePort implements TestRunInstancePort {
     if (row.result?.creditedBack && !job.credited) {
       await this.creditBack(job.submissionId, row.failure === 'deadline' ? 'timeout' : 'evicted');
     }
-    if (job.state !== 'ready' && job.state !== 'stopped') throw new Error('Practice cleanup pending.');
+    // Forced cleanup skips settlement once the lifecycle has acknowledged the abort request.
+    if (job.state === 'stopping') {
+      if (!await this.confirmStop(job)) throw new Error('Practice cleanup pending.');
+    } else if (job.state !== 'ready' && job.state !== 'stopped') throw new Error('Practice cleanup pending.');
     await this.driver.erase(job);
     this.db.run('DELETE FROM native_practice_jobs WHERE submissionId = ?', job.submissionId);
   }

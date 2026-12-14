@@ -9,6 +9,7 @@ import { start } from '@flue/runtime/node';
 import { ChickpeaTestTurn } from '../src/agents/test-turn.ts';
 import { PracticeModelProxy } from '../src/state/practice-model-proxy.ts';
 import { PracticePlacement } from '../src/state/practice-placement.ts';
+import { TEST_RUN_FORCED_ERASE_MS } from '../src/state/test-run-lifecycle.ts';
 import { hostedInstallation } from '../tests/helpers/installation-objects.ts';
 import { assertNoPracticeKey, practiceKeyGeneration, usePracticeKey } from '../tests/helpers/practice-account.ts';
 import { CODEX_CONTEXT_DIGEST, NATIVE_READ, practiceAuthorized, privateQuestion } from '../tests/helpers/private-practice.ts';
@@ -95,7 +96,9 @@ async function exercise(lane, mount, mcp, onRead) {
   const managed = [];
   const requests = [];
   const verified = verifiedCodex({ db, stores, mount }, tasks, managed, requests);
+  let offset = 0;
   const open = () => new PracticePlacement(db, {
+    now: () => Date.now() + offset,
     stores: () => stores, platformEnv: env, armAlarm: async (at) => installation.storage.setAlarm(at),
   }, {
     engine, authorize: practiceAuthorized, waitUntil: (work) => tasks.push(work),
@@ -217,6 +220,14 @@ async function exercise(lane, mount, mcp, onRead) {
     await cloudTurn('What was the last confirmed answer?', 'Tuesday was confirmed.', true, 1);
     assert.equal(placement.hosts.active(offline.hostId, failed.instanceId), false);
     console.log('PASS a socket drop withdrew the host and withheld the read and second permit while the next cloud turn finished');
+    offset = TEST_RUN_FORCED_ERASE_MS + 1;
+    for (let i = 0; i < 2; i++) {
+      assert.equal((await placement.lifecycle.pass()).unerased, 1);
+      assert.equal(stores.testRuns.get(failed.testRunId).erasedAt, null);
+      assert.equal(containers(failed.submissionId).length, 2);
+      assert.deepEqual(credits, [failed.submissionId]);
+    }
+    console.log('PASS forced cleanup retained the disconnected job and both containers pending confirmation');
     const before = offline.commands.length;
     await offline.connect(placement);
     assert.equal((await placement.lifecycle.pass()).erased, 1);

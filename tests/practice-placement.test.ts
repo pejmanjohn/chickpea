@@ -6,6 +6,7 @@ import { PracticeWorker, type LinkRequest } from '../src/sandbox/native/practice
 import { sha256HexNode } from '../src/security/digest.ts';
 import { PracticeModelProxy } from '../src/state/practice-model-proxy.ts';
 import { PracticePlacement } from '../src/state/practice-placement.ts';
+import { TEST_RUN_FORCED_ERASE_MS } from '../src/state/test-run-lifecycle.ts';
 import { hostedInstallation } from './helpers/installation-objects.ts';
 import { body, context, event, finalAnswer, openingMessages, stream, tokens } from './helpers/practice-responses.ts';
 import { FakeTestRunInstances, startRequest, TEST_RUN_WORKSPACE } from './helpers/test-runs.ts';
@@ -331,6 +332,41 @@ async function parkedTurn(at: 'start' | 'permit' = 'start') {
   return { ...setupState, host, disconnect, req, release: release.resolve, confirmRemoval };
 }
 
+for (const evidence of ['reconnect', 'removal']) {
+  test(`forced cleanup can finish after late ${evidence} without a coordinator restart`, async () => {
+    const { placement, host, disconnect, req, row, tasks, release, advance, confirmRemoval, db, credits, events } =
+      await parkedTurn('permit');
+    const { lifecycle } = placement;
+    disconnect();
+    release();
+    await Promise.all(tasks);
+    assert.equal((await lifecycle.pass()).unerased, 1);
+    assert.equal(row(req).failure, 'failed');
+    const submission = row(req).submissionId;
+    advance(TEST_RUN_FORCED_ERASE_MS + 1);
+    for (let i = 0; i < 2; i++) {
+      assert.equal((await lifecycle.pass()).unerased, 1);
+      assert.equal(row(req).erasedAt, null);
+      assert.equal(db.get('SELECT state FROM native_practice_jobs')?.state, 'stopping');
+      assert.deepEqual(credits, [submission]);
+    }
+    const commands: string[] = [];
+    if (evidence === 'removal') await confirmRemoval();
+    else await host.connect(placement, async (message) => {
+      commands.push(message.command.kind);
+      return host.deliver(message);
+    });
+    assert.equal((await lifecycle.pass()).erased, 1);
+    assert.equal((await lifecycle.pass()).erased, 0);
+    assert.ok(row(req).erasedAt);
+    assert.equal(row(req).failure, 'failed');
+    assert.deepEqual(commands, evidence === 'removal' ? [] : ['stop', 'erase']);
+    assert.deepEqual(events, ['Paired Codex launched', 'Paired Codex first', 'Paired Codex stopped', 'Paired Codex erased']);
+    assert.deepEqual(credits, [submission]);
+    assert.equal(db.get('SELECT 1 FROM native_practice_jobs'), undefined);
+  });
+}
+
 test('a credit owed during a funding outage is retried even if the paired worker stays offline', async () => {
   const { placement, disconnect, funding, req, credits, row, release, tasks, confirmRemoval } = await parkedTurn();
   disconnect();
@@ -362,15 +398,18 @@ test('pairing expiry limits admission and leaves the accepted job on its own dea
   assert.deepEqual(credits, []);
 });
 
-test('an offline cancellation stays cancelled and cannot issue a simulated credit', async () => {
-  const { placement, disconnect, req, credits, row, release, tasks, host } = await parkedTurn();
+test('an offline cancellation stays cancelled through forced cleanup without a credit', async () => {
+  const { placement, disconnect, req, credits, row, release, tasks, host, advance } = await parkedTurn();
   disconnect();
   assert.equal((await placement.lifecycle.pass('cancel')).unerased, 1);
   release();
   await Promise.all(tasks);
   assert.equal(row(req).failure, 'cancelled');
+  advance(TEST_RUN_FORCED_ERASE_MS + 1);
+  assert.equal((await placement.lifecycle.pass()).unerased, 1);
   await host.connect();
   assert.equal((await placement.lifecycle.pass()).erased, 1);
+  assert.equal(row(req).failure, 'cancelled');
   assert.deepEqual(credits, []);
 });
 
