@@ -1371,6 +1371,7 @@ try {
   if (withHandoff) {
     cases['ready-confirmed'] = singleRead;
     cases['ready-pi-restart'] = singleRead;
+    cases['ready-pi-interrupted'] = singleRead;
     cases.independent = cases['snapshot-restart'];
   }
   if (cleanup) for (const scenario of cleanupCases) cases[scenario] = cases.recorded;
@@ -1386,7 +1387,9 @@ try {
       await pair.run((site) => service(mount, site.scenario, site.name, { site }), exercise);
     }
   }
-  const scenarios = isolation ? [] : withHandoff ? ['ready-pi-restart', 'independent', 'ready-confirmed', 'ready-changed', 'ready-cancel']
+  const scenarios = isolation ? [] : withHandoff ? [
+    'ready-pi-interrupted', 'ready-pi-restart', 'independent', 'ready-confirmed', 'ready-changed', 'ready-cancel',
+  ]
     : unattended ? ['answer-overdue', 'answer-restart', 'answer-changed-restart', 'answer-no-alarm']
     : cleanup ? cleanupCases : cold ? coldCases : comparison ? ['provider-check'] : Object.keys(cases);
   for (const scenario of scenarios) {

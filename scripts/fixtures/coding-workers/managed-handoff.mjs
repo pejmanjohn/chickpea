@@ -17,7 +17,8 @@ const summary = 'Read: Orders MCP (lookup_order, ok).';
 
 export async function withHandoff(root, scenario, run) {
   const independent = scenario === 'independent';
-  const adapter = scenario === 'ready-pi-restart' ? persistentPi(root) : undefined;
+  const interrupted = scenario === 'ready-pi-interrupted';
+  const adapter = interrupted || scenario === 'ready-pi-restart' ? persistentPi(root, interrupted) : undefined;
   let recovery;
   const order = independent ? '17' : '42';
   const firstAnswer = 'Check order ' + order + '. Reference ' + randomUUID();
@@ -50,7 +51,7 @@ export async function withHandoff(root, scenario, run) {
       const job = { id, submissionId, result: { kind: 'unsettled' } };
       active = job;
       if (adapter && events.length === 1) {
-        calls.push(await adapter.dispatch({ id, submissionId, sent, answer: firstAnswer }));
+        calls.push(await adapter.dispatch({ id, submissionId, sent, answer: interrupted ? undefined : firstAnswer }));
         return Response.json(true);
       }
       job.completion = flueTurn(id, sent, AbortSignal.timeout(30_000)).then((result) => {
@@ -82,7 +83,7 @@ export async function withHandoff(root, scenario, run) {
   async function finishFirst(first, call, replace) {
     const { id, submissionId } = active;
     if (adapter) {
-      await adapter.finish();
+      await adapter.checkpoint();
       const pending = await call('run', { turn: first });
       assert.equal(pending.status, 'running');
       assert.equal(pending.result?.reply, undefined);
@@ -91,6 +92,12 @@ export async function withHandoff(root, scenario, run) {
       await replace(async () => {
         await adapter.kill();
         active = undefined;
+        if (interrupted) {
+          const retried = await adapter.resume(id, submissionId, firstAnswer);
+          const input = (messages) => messages.map(({ role, content }) => ({ role, content }));
+          assert.deepEqual(input(retried), input(calls[0]));
+          calls.push(retried);
+        }
       });
     } else {
       release.resolve();
@@ -202,15 +209,17 @@ export async function withHandoff(root, scenario, run) {
       assert.deepEqual(events, [...waiting, 'answered', 'erase', 'dispatch', 'answered', 'erase']);
       assert.equal(active, undefined);
       assert.equal(pi.state.callCount, adapter ? 1 : 2);
-      assert.deepEqual(calls[1].map(({ role }) => role), ['system', 'user']);
-      assert.deepEqual(calls[1][1].content, [{ type: 'text', text: history(includeCodex, last.run.question) }]);
-      const prompt = JSON.stringify(calls[1]);
+      assert.equal(calls.length, interrupted ? 3 : 2);
+      const lastCall = calls.at(-1);
+      assert.deepEqual(lastCall.map(({ role }) => role), ['system', 'user']);
+      assert.deepEqual(lastCall[1].content, [{ type: 'text', text: history(includeCodex, last.run.question) }]);
+      const prompt = JSON.stringify(lastCall);
       assert.equal(prompt.split(summary).length - 1, Number(includeCodex));
       assert.equal(prompt.split(firstAnswer).length - 1, 1);
       const absent = [raw, 'Wednesday.'];
       if (!includeCodex) absent.push(shipping, setup.question.run.question);
       for (const value of absent) assert.ok(!prompt.includes(value));
-      const quotedTurns = Array.from(calls[1][1].content[0].text.matchAll(/^Turn (\d+)\. They asked:$/gm), (match) => Number(match[1]));
+      const quotedTurns = Array.from(lastCall[1].content[0].text.matchAll(/^Turn (\d+)\. They asked:$/gm), (match) => Number(match[1]));
       return { piRequests: calls.length, piEvents: events, quotedTurns, piUsage: savedPi?.measurements[0].usageCompleteness, recovery };
     },
   };
