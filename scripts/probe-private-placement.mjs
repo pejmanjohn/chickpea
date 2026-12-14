@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai';
 import { start } from '@flue/runtime/node';
 import { ChickpeaTestTurn } from '../src/agents/test-turn.ts';
+import { getMemoryStateStore } from '../src/config/state-backend.ts';
 import { PracticeModelProxy } from '../src/state/practice-model-proxy.ts';
 import { PracticePlacement } from '../src/state/practice-placement.ts';
 import { TEST_RUN_FORCED_ERASE_MS } from '../src/state/test-run-lifecycle.ts';
@@ -15,7 +16,7 @@ import { assertNoPracticeKey, practiceKeyGeneration, usePracticeKey } from '../t
 import { CODEX_CONTEXT_DIGEST, NATIVE_READ, practiceAuthorized, privateQuestion } from '../tests/helpers/private-practice.ts';
 import { event, finalAnswer, stream, tokens } from '../tests/helpers/practice-responses.ts';
 import { installStubMcpServer } from '../tests/helpers/stub-mcp-server.ts';
-import { MCP_TOOLS, MCP_URL, MODEL, WORKSPACE, withTestRunLane } from '../tests/helpers/test-run-lane.ts';
+import { AGENT, MCP_TOOLS, MCP_URL, MODEL, WORKSPACE, withTestRunLane } from '../tests/helpers/test-run-lane.ts';
 import { prepareCodex } from './fixtures/coding-workers/offline-codex.mjs';
 import { codexEndpoint, engine, firstAnswer, outboundHost, shipping } from './fixtures/coding-workers/outbound-practice.mjs';
 import { containers, eraseContainers, stopContainers } from './fixtures/coding-workers/private-codex.mjs';
@@ -28,8 +29,10 @@ const installationId = 'inst_placement';
 const jobs = new Set();
 const events = ['launch', 'request', 'request', 'exit', 'erase'];
 
-function verifiedCodex(installation, tasks, managed, requests) {
+function verifiedCodex(installation, tasks, turn) {
   const { db, stores } = installation;
+  const managed = [];
+  const requests = [];
   const proxy = new PracticeModelProxy(db, {
     installationId, testRuns: stores.testRuns, usage: stores.usage, authorize: practiceAuthorized,
     waitUntil: (work) => tasks.push(work), codexContextDigest: CODEX_CONTEXT_DIGEST,
@@ -43,17 +46,19 @@ function verifiedCodex(installation, tasks, managed, requests) {
       assert.deepEqual(request.tools.map((tool) => tool.name), [NATIVE_READ]);
       const question = request.input[3].content[0].text;
       assert.ok(question.includes('> ' + firstAnswer));
-      assert.ok(question.endsWith('When will it ship?'));
-      if (n === 1) assert.ok(!wire.includes(raw));
-      else {
+      assert.ok(question.endsWith(turn.question));
+      if (n === 1) {
+        assert.ok(!wire.includes(raw));
+        turn.inspect?.(JSON.stringify(request.input));
+      } else {
         const result = request.input.at(-1);
         assert.equal(result.type, 'function_call_output');
         assert.equal(result.call_id, 'call_order');
         assert.equal(result.output, raw);
       }
       const item = n === 1 ? { type: 'function_call', name: NATIVE_READ, id: 'fc_order', call_id: 'call_order',
-        arguments: JSON.stringify({ order: '42' }) } : finalAnswer(shipping);
-      const id = 'resp_placement_' + n;
+        arguments: JSON.stringify({ order: '42' }) } : finalAnswer(turn.answer);
+      const id = 'resp_placement_' + requestId;
       const frame = (type, fields) => 'data: ' + JSON.stringify({ type, ...fields }) + '\n\n';
       return stream(frame('response.created', { response: { id, status: 'in_progress' } }) +
         frame('response.output_item.added', { item, output_index: 0 }) +
@@ -63,6 +68,13 @@ function verifiedCodex(installation, tasks, managed, requests) {
   let endpoint;
   return {
     managedModel: proxy,
+    check(submissionId) {
+      assert.deepEqual(managed, events);
+      const reports = proxy.report(submissionId);
+      assert.deepEqual(reports.map(({ seq }) => seq), [1, 3]);
+      assert.deepEqual(reports.map(({ receipt }) => receipt.requestId), requests);
+      assert.deepEqual(reports.map(({ outcome }) => outcome), ['recorded', 'recorded']);
+    },
     async managed(message) {
       const { job, command } = message;
       if (command.kind === 'start') {
@@ -93,11 +105,8 @@ async function exercise(lane, mount, mcp, onRead) {
   const tasks = [];
   const credits = [];
   const cloud = new Map();
-  const managed = [];
-  const requests = [];
-  const verified = verifiedCodex({ db, stores, mount }, tasks, managed, requests);
   let offset = 0;
-  const open = () => new PracticePlacement(db, {
+  const open = (verified = { managed: async () => assert.fail('Unexpected managed work') }) => new PracticePlacement(db, {
     now: () => Date.now() + offset,
     stores: () => stores, platformEnv: env, armAlarm: async (at) => installation.storage.setAlarm(at),
   }, {
@@ -123,7 +132,7 @@ async function exercise(lane, mount, mcp, onRead) {
   });
   let placement = open();
   let practiceId;
-  async function run(question, choice, expected, pending = 0) {
+  async function run(question, choice, expected, pending = 0, beforeSettlement) {
     const request = await privateQuestion(installation, lane, choice ? engine.model : MODEL, question, practiceId);
     const { testRunId } = request.run;
     assert.equal((await placement.start(request, choice)).kind, 'admitted');
@@ -131,6 +140,7 @@ async function exercise(lane, mount, mcp, onRead) {
     assert.ok(submissionId);
     if (choice) jobs.add(submissionId);
     while (tasks.length) await Promise.all(tasks.splice(0));
+    await beforeSettlement?.(submissionId);
     assert.equal((await placement.lifecycle.pass()).unerased, pending);
     const row = stores.testRuns.get(testRunId);
     assert.equal(row.result?.reply, expected);
@@ -142,34 +152,48 @@ async function exercise(lane, mount, mcp, onRead) {
     assert.equal((await placement.start(request)).kind, 'replayed');
     return row;
   }
-  async function cloudTurn(question, answer, previous, pending) {
+  async function managedTurn(turn) {
+    const verified = verifiedCodex({ db, stores, mount }, tasks, turn);
+    placement = open(verified);
+    const row = await run(turn.question, { kind: 'managed' }, turn.beforeRelease ? undefined : turn.answer, 0,
+      async (submissionId) => {
+        if (!turn.beforeRelease) return;
+        const saved = db.get("SELECT answer FROM native_practice_jobs WHERE submissionId = ? AND state = 'ready'", submissionId);
+        assert.equal(JSON.parse(saved.answer).reply, turn.answer);
+        await turn.beforeRelease();
+        placement = open(verified);
+        await placement.recover();
+      });
+    verified.check(row.submissionId);
+    assert.ok(row.erasedAt);
+    const [usage] = stores.usage.getOperation(row.usageOperationId).measurements;
+    assert.equal(usage.totalTokens, turn.beforeRelease ? null : 48);
+    return row;
+  }
+  async function cloudTurn(question, answer, { previous = true, pending, inspect } = {}) {
     const before = pi.state.callCount;
     pi.setResponses([(context) => {
       const prompt = JSON.stringify(context.messages);
       assertNoPracticeKey(prompt);
       assert.ok(!prompt.includes(raw));
+      inspect?.(prompt);
       if (previous) {
         assert.ok(prompt.includes(shipping));
         assert.ok(prompt.includes('Read: Orders MCP (lookup_order, ok)'));
       }
       return fauxAssistantMessage(answer);
     }]);
-    await run(question, undefined, answer, pending);
+    const row = await run(question, undefined, answer, pending);
     assert.equal(pi.state.callCount, before + 1);
+    return row;
   }
   await usePracticeKey('first');
-  await cloudTurn('Which order?', firstAnswer);
+  await cloudTurn('Which order?', firstAnswer, { previous: false });
   assert.equal(db.get('SELECT 1 FROM practice_hosts'), undefined);
-  const checked = await run('When will it ship?', { kind: 'managed' }, shipping);
-  assert.deepEqual(managed, events);
-  const reports = verified.managedModel.report(checked.submissionId);
-  assert.deepEqual(reports.map(({ seq }) => seq), [1, 3]);
-  assert.deepEqual(reports.map(({ receipt }) => receipt.requestId), requests);
-  assert.deepEqual(reports.map(({ outcome }) => outcome), ['recorded', 'recorded']);
-  assert.equal(stores.usage.getOperation(checked.usageOperationId).measurements[0].totalTokens, 48);
+  await managedTurn({ question: 'When will it ship?', answer: shipping });
   assert.equal(pi.state.callCount, 1);
   placement = open();
-  await cloudTurn('Summarize the order.', 'Tuesday shipping.', true);
+  await cloudTurn('Summarize the order.', 'Tuesday shipping.');
   assert.deepEqual(mcp.calls, [MCP_TOOLS.read]);
   assert.equal(db.get('SELECT 1 FROM practice_hosts'), undefined);
   console.log('PASS Pi to verified managed Codex to Pi, two provider receipts, one order read and zero pairings');
@@ -199,8 +223,47 @@ async function exercise(lane, mount, mcp, onRead) {
   }
   assert.deepEqual(paired.events, events);
   console.log('PASS a fresh coordinator polled first, then reattached to the live paired worker with one launch and one read');
-  await cloudTurn('How should I plan?', 'Plan for Tuesday.', true);
+  await cloudTurn('How should I plan?', 'Plan for Tuesday.');
   console.log('PASS only the owner selected the outbound worker and the next turn ran on Pi after it closed');
+
+  const memory = getMemoryStateStore();
+  const oldMemory = 'Use shipping calendar 137.';
+  const newMemory = 'Use shipping calendar 284.';
+  const withdrawn = 'Is the Wednesday exception available?';
+  const withheld = 'Wednesday exception approved.';
+  const summary = 'Read: Orders MCP (lookup_order, ok)';
+  await memory.putAgentMemory({ agentId: AGENT.id, body: oldMemory, expectedRevision: 0 });
+  const stale = await managedTurn({
+    question: withdrawn, answer: withheld,
+    inspect(prompt) { assert.ok(prompt.includes(oldMemory)); },
+    beforeRelease: () => memory.putAgentMemory({ agentId: AGENT.id, body: newMemory, expectedRevision: 1 }),
+  });
+  assert.equal(stale.turn, 6);
+  assert.equal(stale.failure, 'failed');
+  assert.deepEqual(credits, [stale.submissionId]);
+  assert.equal(pi.state.callCount, 3);
+  assert.deepEqual(mcp.calls, Array(3).fill(MCP_TOOLS.read));
+  console.log('PASS memory changed after the sixth answer was saved, recovery withheld it and credited once');
+
+  function checkHistory(prompt, reads) {
+    for (const absent of [withdrawn, withheld, oldMemory, raw]) assert.ok(!prompt.includes(absent));
+    for (const present of [newMemory, firstAnswer, shipping, 'Plan for Tuesday.']) assert.ok(prompt.includes(present));
+    assert.equal(prompt.split(summary).length - 1, reads);
+  }
+  const confirmed = 'Keep the confirmed date.';
+  const revised = 'Order 42 remains scheduled for Tuesday.';
+  await cloudTurn('What date can we rely on?', confirmed, { inspect: (prompt) => checkHistory(prompt, 2) });
+  const resumed = await managedTurn({
+    question: 'Double-check the current date.', answer: revised,
+    inspect(prompt) {
+      checkHistory(prompt, 2);
+      assert.ok(prompt.includes('> ' + confirmed));
+    },
+  });
+  assert.equal(resumed.turn, 8);
+  assert.deepEqual(credits, [stale.submissionId]);
+  assert.deepEqual(mcp.calls, Array(4).fill(MCP_TOOLS.read));
+  console.log('PASS Pi and fresh Codex both received current memory and only the two earlier confirmed read summaries');
 
   const offline = await outboundHost(mount, join(root, 'offline.sock'), placement, owner);
   try {
@@ -210,14 +273,23 @@ async function exercise(lane, mount, mcp, onRead) {
     const failed = await run('Check one last time.', { kind: 'paired', hostId: offline.hostId }, undefined, 1);
     assert.equal(failed.failure, 'failed');
     assert.equal(failed.erasedAt, null);
-    assert.deepEqual(credits, [failed.submissionId]);
+    const owed = [stale.submissionId, failed.submissionId];
+    assert.deepEqual(credits, owed);
     assert.deepEqual(offline.events, ['launch', 'request']);
     assert.equal(offline.commands.filter((kind) => kind === 'permit').length, 1);
     assert.ok(!offline.commands.includes('result'));
     assert.equal(containers(failed.submissionId).length, 2);
-    assert.equal(pi.state.callCount, 3);
+    assert.equal(pi.state.callCount, 4);
     placement = open();
-    await cloudTurn('What was the last confirmed answer?', 'Tuesday was confirmed.', true, 1);
+    const last = await cloudTurn('What was the last confirmed answer?', 'Tuesday was confirmed.', {
+      pending: 1,
+      inspect(prompt) {
+        checkHistory(prompt, 3);
+        assert.ok(prompt.includes(revised));
+        assert.ok(!prompt.includes('Check one last time.'));
+      },
+    });
+    assert.equal(last.turn, 10);
     assert.equal(placement.hosts.active(offline.hostId, failed.instanceId), false);
     console.log('PASS a socket drop withdrew the host and withheld the read and second permit while the next cloud turn finished');
     offset = TEST_RUN_FORCED_ERASE_MS + 1;
@@ -225,7 +297,7 @@ async function exercise(lane, mount, mcp, onRead) {
       assert.equal((await placement.lifecycle.pass()).unerased, 1);
       assert.equal(stores.testRuns.get(failed.testRunId).erasedAt, null);
       assert.equal(containers(failed.submissionId).length, 2);
-      assert.deepEqual(credits, [failed.submissionId]);
+      assert.deepEqual(credits, owed);
     }
     console.log('PASS forced cleanup retained the disconnected job and both containers pending confirmation');
     const before = offline.commands.length;
@@ -233,12 +305,12 @@ async function exercise(lane, mount, mcp, onRead) {
     assert.equal((await placement.lifecycle.pass()).erased, 1);
     assert.deepEqual(offline.commands.slice(before), ['stop', 'erase']);
     assert.ok(stores.testRuns.get(failed.testRunId).erasedAt);
-    assert.deepEqual(credits, [failed.submissionId]);
+    assert.deepEqual(credits, owed);
   } finally {
     await offline.close();
   }
   assert.deepEqual(offline.events, ['launch', 'request', 'exit', 'erase']);
-  assert.deepEqual(mcp.calls, [MCP_TOOLS.read, MCP_TOOLS.read, MCP_TOOLS.read]);
+  assert.deepEqual(mcp.calls, Array(5).fill(MCP_TOOLS.read));
   for (const table of ['practice_routes', 'practice_hosts', 'native_practice_jobs', 'native_practice_links', 'native_practice_reads']) {
     assert.equal(db.get('SELECT 1 FROM ' + table), undefined);
   }
