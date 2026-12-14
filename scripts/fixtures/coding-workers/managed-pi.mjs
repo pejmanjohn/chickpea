@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { setTimeout as pause } from 'node:timers/promises';
 
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai';
-import { getAgentInstance, init } from '@flue/runtime';
+import { AgentRunError, getAgentInstance, init } from '@flue/runtime';
 import { sqlite, start } from '@flue/runtime/node';
 
 import { ChickpeaTestTurn } from '../../../src/agents/test-turn.ts';
@@ -48,7 +48,7 @@ async function serve(root, mode) {
       return fauxAssistantMessage(answer);
     }]);
   } else {
-    assert.equal(mode, 'read');
+    assert.ok(mode === 'read' || mode === 'abort');
     assert.equal(answer, undefined);
   }
   const db = sqlite(root + '/flue.db');
@@ -84,15 +84,35 @@ async function serve(root, mode) {
     }
     assert.equal(command, 'finish');
     release.resolve();
-  } else if (resume) {
+  } else if (resume || mode === 'abort') {
     assert.equal(initial.status, 'running');
     assert.equal(initial.attemptCount, 1);
     assert.ok(initial.leaseExpiresAt > Date.now());
     assert.equal(pi.state.callCount, 0);
+    if (mode === 'abort') {
+      assert.equal(initial.abortRequestedAt, undefined);
+      await handle.abort();
+      const stopped = await row();
+      assert.equal(stopped.status, 'running');
+      assert.equal(stopped.attemptId, initial.attemptId);
+      assert.ok(stopped.abortRequestedAt && stopped.abortRequestedAt < initial.leaseExpiresAt);
+      assert.equal(pi.state.callCount, 0);
+      process.send({ abortRequestedAt: stopped.abortRequestedAt });
+      await once(process, 'disconnect');
+      return;
+    }
   } else assert.equal(initial.status, 'settled');
   const signal = AbortSignal.timeout(resume ? 65_000 : 15_000);
-  const result = await readFlueTurn(handle, flueSubmissionId, initial.input.initialData.runtimePlan, signal);
-  assert.deepEqual(result.steps, []);
+  const reading = readFlueTurn(handle, flueSubmissionId, initial.input.initialData.runtimePlan, signal);
+  let result;
+  if (initial.abortRequestedAt) {
+    await assert.rejects(reading, (error) => error instanceof AgentRunError &&
+      error.outcome === 'aborted' && error.submissionId === flueSubmissionId);
+    result = { kind: 'aborted' };
+  } else {
+    result = await reading;
+    assert.deepEqual(result.steps, []);
+  }
   assert.ok(binding.uid);
   assert.equal((await getAgentInstance(ChickpeaTestTurn, id)).uid, binding.uid);
 
@@ -103,14 +123,18 @@ async function serve(root, mode) {
     saved = await row();
   }
   assert.ok(saved.settledAt);
-  if (resume) {
+  if (initial.abortRequestedAt) {
+    assert.equal(saved.attemptCount, 1);
+    assert.equal(saved.abortRequestedAt, initial.abortRequestedAt);
+    if (resume) assert.ok(saved.settledAt >= initial.leaseExpiresAt);
+  } else if (resume) {
     assert.equal(saved.attemptCount, 2);
     assert.ok(retriedAt >= initial.leaseExpiresAt);
     assert.equal(result.reply, answer);
   }
   assert.deepEqual(await submissionStore.listPendingSubmissionSettlements(), []);
   assert.equal(await submissionStore.hasUnsettledSubmissions(), false);
-  const evidence = { binding, settledAt: saved.settledAt, attempts: saved.attemptCount };
+  const evidence = { binding, settledAt: saved.settledAt, attempts: saved.attemptCount, abortRequestedAt: saved.abortRequestedAt };
   if (dispatch) {
     assert.equal(saved.attemptCount, 1);
     assert.equal(result.reply, answer);
@@ -120,7 +144,7 @@ async function serve(root, mode) {
   } else {
     await runtime.stop();
     closeNodeStateStores();
-    assert.equal(pi.state.callCount, Number(resume));
+    assert.equal(pi.state.callCount, Number(resume && !initial.abortRequestedAt));
     process.send({ evidence, result: resume ? undefined : result, calls: pi.state.callCount, retried });
     process.disconnect();
   }
@@ -128,7 +152,7 @@ async function serve(root, mode) {
 
 if (import.meta.main) await serve(...process.argv.slice(2));
 
-export function persistentPi(root, interrupted) {
+export function persistentPi(root, interrupted, cancelled) {
   const dir = mkdtempSync(root + '/pi-');
   let child;
   let exited;
@@ -169,12 +193,19 @@ export function persistentPi(root, interrupted) {
       assert.ok(child.kill('SIGKILL'));
       assert.deepEqual(await exited, [null, 'SIGKILL']);
     },
+    async abort(id, submissionId) {
+      launch('abort');
+      const reply = await exchange({ id, submissionId });
+      assert.ok(reply.abortRequestedAt);
+      evidence.abortRequestedAt = reply.abortRequestedAt;
+    },
     async resume(id, submissionId, answer) {
       launch('resume');
       assert.notEqual(child.pid, original);
       const reply = await exchange({ id, submissionId, answer }, 70_000);
       assert.deepEqual(await exited, [0, null]);
       assert.deepEqual(reply.evidence.binding, evidence.binding);
+      assert.equal(reply.evidence.abortRequestedAt, evidence.abortRequestedAt);
       assert.ok(reply.evidence.settledAt >= evidence.leaseExpiresAt);
       evidence = reply.evidence;
       recovery = { attempts: evidence.attempts, replacementCalls: reply.calls };
@@ -190,7 +221,7 @@ export function persistentPi(root, interrupted) {
       return reply.result;
     },
     erase() {
-      assert.deepEqual(recovery, interrupted ? { attempts: 2, replacementCalls: 1 } : { attempts: 1, replacementCalls: 0 });
+      assert.deepEqual(recovery, interrupted && !cancelled ? { attempts: 2, replacementCalls: 1 } : { attempts: 1, replacementCalls: 0 });
       rmSync(dir, { recursive: true });
       assert.ok(!existsSync(dir));
       return recovery;

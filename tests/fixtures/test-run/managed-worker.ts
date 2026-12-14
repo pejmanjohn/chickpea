@@ -12,6 +12,7 @@ import { DoSqlStateDb } from '../../../src/state/do-state-db.ts';
 import { PracticeModelProxy, PracticeRequestLimitError } from '../../../src/state/practice-model-proxy.ts';
 import type { PracticeJob } from '../../../src/state/native-practice-port.ts';
 import { PracticePlacement } from '../../../src/state/practice-placement.ts';
+import { testRunSettlement } from '../../../src/state/test-run-instance.ts';
 import type { TestRunInstancePort, TestRunInstanceSettlement } from '../../../src/state/test-run-lifecycle.ts';
 import { UsageStoreLogic } from '../../../src/usage/store.ts';
 import { CODEX_CONTEXT_DIGEST, practiceAuthorized, privateQuestion } from '../../helpers/private-practice.ts';
@@ -51,12 +52,16 @@ function fluePort(env: Env, runs: TestRunStoreLogic): TestRunInstancePort {
       return { submissionId };
     },
     async settlement(id, submissionId) {
-      return await send(flue, 'settlement', { id, submissionId }) as TestRunInstanceSettlement;
+      const result = await send(flue, 'settlement', { id, submissionId }) as TestRunInstanceSettlement | { kind: 'aborted' };
+      return result.kind === 'aborted' ? testRunSettlement({ outcome: 'aborted' }, submissionId, undefined) : result;
+    },
+    async abort(id, mode) {
+      if (await send(flue, 'abort', { id, mode }) !== true) throw new Error('Missing Pi abort acknowledgement.');
     },
     async erase(id) {
       if (await send(flue, 'erase', { id }) !== true) throw new Error('Missing Pi erase acknowledgement.');
     },
-    abort: noFlue, creditBack: noFlue,
+    creditBack: noFlue,
   };
 }
 
@@ -264,6 +269,10 @@ export class ManagedPractice extends DurableObject<Env> {
       }
       const id = searchParams.get('id')!;
       if (pathname === '/run') return Response.json(this.inspectRun(id));
+      if (pathname === '/cancel-pi') {
+        await this.placement.lifecycle.pass('cancel');
+        return Response.json(this.inspectRun(id));
+      }
       if (pathname === '/change-memory') {
         await getMemoryStateStore(this.env).putAgentMemory({
           agentId: AGENT.id, body: 'Use the revised shipping policy.', expectedRevision: 0,

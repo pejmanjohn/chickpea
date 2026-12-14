@@ -17,8 +17,9 @@ const summary = 'Read: Orders MCP (lookup_order, ok).';
 
 export async function withHandoff(root, scenario, run) {
   const independent = scenario === 'independent';
-  const interrupted = scenario === 'ready-pi-interrupted';
-  const adapter = interrupted || scenario === 'ready-pi-restart' ? persistentPi(root, interrupted) : undefined;
+  const cancelled = scenario === 'ready-pi-cancel';
+  const interrupted = cancelled || scenario === 'ready-pi-interrupted';
+  const adapter = interrupted || scenario === 'ready-pi-restart' ? persistentPi(root, interrupted, cancelled) : undefined;
   let recovery;
   const order = independent ? '17' : '42';
   const firstAnswer = 'Check order ' + order + '. Reference ' + randomUUID();
@@ -39,11 +40,13 @@ export async function withHandoff(root, scenario, run) {
   pi.setResponses(adapter ? [lastResponse] : [firstResponse, lastResponse]);
   const events = [];
   const waiting = independent ? ['dispatch', 'unsettled', 'unsettled'] : ['dispatch', 'unsettled'];
+  if (cancelled) waiting.push('abort', 'unsettled', 'unsettled');
+  const firstEvents = [...waiting, cancelled ? 'aborted' : 'answered', 'erase'];
   let active;
   let savedPi;
   async function receive(request) {
     const { pathname } = new URL(request.url);
-    const { id, submissionId, sent } = await request.json();
+    const { id, submissionId, sent, mode } = await request.json();
     if (pathname === '/dispatch') {
       assert.deepEqual(sent.initialData.runtimePlan.mcpConnections, []);
       assert.equal(active, undefined);
@@ -67,13 +70,20 @@ export async function withHandoff(root, scenario, run) {
       active = { id, submissionId, result: await adapter.read(id, submissionId) };
     }
     assert.equal(active.id, id);
+    if (pathname === '/abort') {
+      assert.ok(cancelled);
+      assert.equal(mode, 'cancel');
+      await adapter.abort(id, active.submissionId);
+      events.push('abort');
+      return Response.json(true);
+    }
     if (pathname === '/settlement') {
       assert.equal(active.submissionId, submissionId);
       events.push(active.result.kind);
       return Response.json(active.result);
     }
     assert.equal(pathname, '/erase');
-    assert.equal(active.result.kind, 'answered');
+    assert.equal(active.result.kind, cancelled && !recovery ? 'aborted' : 'answered');
     if (adapter && !recovery) recovery = adapter.erase();
     events.push('erase');
     active = undefined;
@@ -82,6 +92,7 @@ export async function withHandoff(root, scenario, run) {
 
   async function finishFirst(first, call, replace) {
     const { id, submissionId } = active;
+    let stopped;
     if (adapter) {
       await adapter.checkpoint();
       const pending = await call('run', { turn: first });
@@ -89,14 +100,24 @@ export async function withHandoff(root, scenario, run) {
       assert.equal(pending.result?.reply, undefined);
       assert.equal(pending.submissionId, submissionId);
       assert.equal(pending.instanceId, id);
+      if (cancelled) {
+        await adapter.kill();
+        stopped = await call('cancel-pi', { turn: first });
+        assert.equal(stopped.failure, 'cancelled');
+        assert.equal(stopped.erasedAt, null);
+        assert.deepEqual(events, waiting);
+      }
       await replace(async () => {
         await adapter.kill();
         active = undefined;
         if (interrupted) {
           const retried = await adapter.resume(id, submissionId, firstAnswer);
-          const input = (messages) => messages.map(({ role, content }) => ({ role, content }));
-          assert.deepEqual(input(retried), input(calls[0]));
-          calls.push(retried);
+          if (cancelled) assert.equal(retried, undefined);
+          else {
+            const input = (messages) => messages.map(({ role, content }) => ({ role, content }));
+            assert.deepEqual(input(retried), input(calls[0]));
+            calls.push(retried);
+          }
         }
       });
     } else {
@@ -108,18 +129,19 @@ export async function withHandoff(root, scenario, run) {
     const replay = await call('pi', { turn: first });
     assert.equal(replay.kind, 'replayed');
     assert.equal(replay.run.runToken, first.run.runToken);
-    assert.equal(replay.run.result.reply, firstAnswer);
-    assert.deepEqual(events, [...waiting, 'answered', 'erase']);
+    assert.equal(replay.run.result?.reply, cancelled ? undefined : firstAnswer);
+    assert.deepEqual(events, firstEvents);
     assert.equal(active, undefined);
     if (independent || adapter) {
       savedPi = await call(adapter ? 'run' : 'status', { turn: first });
       assert.ok(savedPi.erasedAt);
+      if (stopped) assert.deepEqual(savedPi, { ...stopped, erasedAt: savedPi.erasedAt });
       assert.equal(savedPi.instanceId, id);
       assert.equal(savedPi.submissionId, submissionId);
       assert.equal(savedPi.measurements.length, 1);
       const [usage] = savedPi.measurements;
       assert.equal(usage.billingRunId, submissionId);
-      assert.equal(usage.operationStatus, 'completed');
+      assert.equal(usage.operationStatus, cancelled ? 'interrupted' : 'completed');
       assert.equal(usage.usageCompleteness, 'not_reported');
       assert.equal(usage.totalTokens, null);
     }
@@ -181,7 +203,7 @@ export async function withHandoff(root, scenario, run) {
     },
     checkOpening(input) {
       const question = 'When will order 42 ship?';
-      assert.equal(input[3].content[0].text, independent ? question : history(false, question));
+      assert.equal(input[3].content[0].text, independent || cancelled ? question : history(false, question));
       if (independent) assert.ok(!JSON.stringify(input).includes('Remember order 17.'));
     },
     async last(setup, call, codexAnswered) {
@@ -206,16 +228,16 @@ export async function withHandoff(root, scenario, run) {
       assert.equal(replay.kind, 'replayed');
       assert.equal(replay.run.runToken, followUp.run.runToken);
       assert.deepEqual(replay.run.result, final.result);
-      assert.deepEqual(events, [...waiting, 'answered', 'erase', 'dispatch', 'answered', 'erase']);
+      assert.deepEqual(events, [...firstEvents, 'dispatch', 'answered', 'erase']);
       assert.equal(active, undefined);
       assert.equal(pi.state.callCount, adapter ? 1 : 2);
-      assert.equal(calls.length, interrupted ? 3 : 2);
+      assert.equal(calls.length, interrupted && !cancelled ? 3 : 2);
       const lastCall = calls.at(-1);
       assert.deepEqual(lastCall.map(({ role }) => role), ['system', 'user']);
       assert.deepEqual(lastCall[1].content, [{ type: 'text', text: history(includeCodex, last.run.question) }]);
       const prompt = JSON.stringify(lastCall);
       assert.equal(prompt.split(summary).length - 1, Number(includeCodex));
-      assert.equal(prompt.split(firstAnswer).length - 1, 1);
+      assert.equal(prompt.split(firstAnswer).length - 1, Number(!cancelled));
       const absent = [raw, 'Wednesday.'];
       if (!includeCodex) absent.push(shipping, setup.question.run.question);
       for (const value of absent) assert.ok(!prompt.includes(value));
@@ -227,7 +249,7 @@ export async function withHandoff(root, scenario, run) {
   function history(confirmed, question) {
     return [
       'Earlier in this practice conversation (quoted):',
-      'Turn 1. They asked:\n> Remember order ' + order + '.\nYou answered:\n> ' + firstAnswer + '\nRead: nothing.',
+      ...cancelled ? [] : ['Turn 1. They asked:\n> Remember order ' + order + '.\nYou answered:\n> ' + firstAnswer + '\nRead: nothing.'],
       ...(confirmed ? ['Turn 2. They asked:\n> When will order 42 ship?\nYou answered:\n> ' + shipping + '\n' + summary] : []),
       'New question:\n' + question,
     ].join('\n\n');
