@@ -996,6 +996,37 @@ test('the response budget counts both accumulated bytes and small events', async
 });
 
 for (const when of ['before', 'after'] as const) {
+  test('a stopped receipt survives a write failure ' + when + ' commit without reopening the run', async (t) => {
+    const { proxy, job, report, respondWith, failWrites, hits, db, open, release, post } = await setup(t);
+    const reasoning = { type: 'reasoning', id: 'rs_1', content: [], summary: [], encrypted_content: 'opaque-fixture' };
+    const usage = { ...tokens, output_tokens_details: { reasoning_tokens: tokens.output_tokens } };
+    const wire = event(usage, 'resp_stop', [reasoning]).replaceAll('completed', 'incomplete');
+    failWrites(when);
+    respondWith(() => stream(wire));
+    assert.equal(await (await proxy.forward(job, 1, post())).text(), wire);
+    const saved = report()[0]!;
+    assert.equal(saved.pending, true);
+    assert.equal(saved.endedAs, 'incomplete');
+    assert.equal(!!saved.receipt, when === 'after');
+    assert.ok(!JSON.stringify(db.all('SELECT * FROM native_practice_attempts')).includes(reasoning.encrypted_content));
+    assert.throws(() => proxy.verifyAnswer(job, 'Tuesday'), /Unverified/);
+    assert.equal((await release()).totalTokens, null);
+    failWrites();
+    open().recover();
+    const repaired = report()[0]!;
+    assert.equal(repaired.pending, false);
+    assert.equal(repaired.receipt?.requestId, saved.requestId);
+    assert.equal(repaired.receipt?.finishedAt, saved.finishedAt);
+    assert.equal(repaired.receipt?.outcome, 'stopped');
+    assert.equal(repaired.receipt?.outputTokens.total, tokens.output_tokens);
+    assert.equal(repaired.receipt?.outputTokens.reasoning, tokens.output_tokens);
+    assert.equal(proxy.metadata(job.submissionId), undefined);
+    open().recover();
+    assert.deepEqual(report(), [repaired]);
+    assert.deepEqual(hits, [saved.requestId]);
+    assert.equal(db.all('SELECT * FROM usage_model_requests').length, 1);
+  });
+
   test('a restart repairs a lost write ' + when + ' the usage store commits, without another provider call', async (t) => {
     const { proxy, job, report, respondWith, failWrites, hits, db, open, release, post } = await setup(t);
     const wire = event(tokens, 'resp_test', [finalAnswer('private answer')]);

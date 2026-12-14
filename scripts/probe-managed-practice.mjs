@@ -27,6 +27,8 @@ const history = [
   { type: 'message', id: 'msg_1', role: 'assistant', phase: 'commentary', status: 'completed',
     content: [{ type: 'output_text', text: 'Checking the order.', annotations: [] }] },
 ];
+const snapshotReasoning = { ...history[0], content: [] };
+const snapshotRestart = { restart: true, gate: 2, snapshot: true };
 const gated = { attempts: 2, permits: [1, 3], statuses: [200, 200], stream: true };
 const invalidHistory = { attempts: 2, permits: [1, 3], statuses: [200], blocked: 'history' };
 const exactText = '  ' + raw + ' {"label":"cafe\u0301"}\r\n語🎈\t\\  ';
@@ -69,6 +71,8 @@ const cases = {
   'opening-retry': { ...openingRetry, statuses: [503, 200], tokens: 45, answered: true },
   'opening-changed-retry': { ...openingRetry, statuses: [503], tokens: 0, blocked: 'opening' },
   history: singleRead,
+  'snapshot-restart': { ...singleRead, ...snapshotRestart },
+  'changed-reasoning': { ...invalidHistory, ...snapshotRestart },
   'exact-result': singleRead,
   'full-result': { ...singleRead, results: [padded] },
   'escaped-result': { ...singleRead, results: [raw.padEnd(32_000, '\u0001')] },
@@ -95,7 +99,9 @@ const cases = {
   'changed-tool': { attempts: 2, permits: [1, 3], statuses: [200], blocked: 'settings' },
   'turn-limit': { attempts: 5, permits: [1, 3, 5, 7], statuses: [200, 200, 200, 200], tokens: 222,
     restart: true, gate: 5, reads: 4, refusedPermit: 9 },
-  'output-limit': { attempts: 2, permits: [1, 3], statuses: [200, 200], tokens: 96 },
+  'output-limit': { attempts: 2, permits: [1, 3], statuses: [200, 200], tokens: 96, stop: { seq: 3, limit: 32, reasoning: 2 } },
+  'stopped-write-fail': { attempts: 1, permits: [1], statuses: [200], tokens: 36, reads: 0,
+    snapshot: true, stop: { seq: 1, limit: 16, reasoning: 16 }, loseWrite: 1 },
   oversized: { attempts: 2, permits: [1, 3], statuses: [200], blocked: 'bytes' },
   settings: { attempts: 2, permits: [1, 3], statuses: [200], blocked: 'settings' },
   'changed-retry': { attempts: 3, permits: [1, 3, 4], statuses: [200, 503], blocked: 'changed_retry' },
@@ -260,6 +266,10 @@ function service(mount, scenario, store) {
       assert.equal(call.type, 'function_call');
       assert.equal(result.type, 'function_call_output');
       assert.equal(result.call_id, call.call_id);
+      if (expected.snapshot) {
+        assert.deepEqual(body.input[4], history[0]);
+        if (scenario === 'changed-reasoning') body.input[4].encrypted_content = 'b3RoZXI=';
+      }
       if (scenario === 'shortened-result') {
         result.output = result.output.slice(0, 12_018);
         events.push({ event: 'injectedLength', value: result.output.length });
@@ -285,7 +295,7 @@ function service(mount, scenario, store) {
     if (seq === 3 && scenario === 'changed-tool') {
       body.tools.find((tool) => tool.name === NATIVE_READ).parameters.required = [];
     }
-    if (seq === 3 && scenario === 'output-limit') body.max_output_tokens = 32;
+    if (expected.stop?.seq === seq) body.max_output_tokens = expected.stop.limit;
     if (seq === 4 && scenario === 'changed-retry') body.max_output_tokens = 2048;
     const wire = JSON.stringify(body);
     events.push({ event: 'requestBytes', value: Buffer.byteLength(wire) });
@@ -445,7 +455,8 @@ function service(mount, scenario, store) {
     const body = JSON.parse(new TextDecoder().decode(bytes));
     const n = hits.length + 1;
     assert.equal(body.model, 'gpt-5.4');
-    assert.equal(body.max_output_tokens, comparison?.limit ?? (scenario === 'output-limit' && n === 2 ? 32 : 4096));
+    const stopped = expected.stop && expected.stop.seq === expected.permits[n - 1];
+    assert.equal(body.max_output_tokens, comparison?.limit ?? (stopped ? expected.stop.limit : 4096));
     assert.equal(body.parallel_tool_calls, false);
     assert.equal(body.store, false);
     assert.equal(body.stream, true);
@@ -461,6 +472,7 @@ function service(mount, scenario, store) {
     } else {
       assert.deepEqual(body.input.slice(0, 4), firstInput);
       checkResults(body, Math.min(n - 1, expected.reads ?? 1));
+      if (expected.snapshot) assert.deepEqual(body.input[4], history[0]);
       if (scenario === 'history') {
         assert.equal(body.input.find((item) => item.type === 'function_call')?.status, 'completed');
         assert.equal(body.input.find((item) => item.type === 'reasoning')?.encrypted_content, history[0].encrypted_content);
@@ -480,19 +492,27 @@ function service(mount, scenario, store) {
       : { type: 'message', role: 'assistant', phase: 'final_answer', id: 'msg_answer',
         content: (expected.multipart ? answerParts : [shipping]).map((text) => ({ type: 'output_text', text })) };
     const streaming = n === 2 && expected.stream;
-    const response = { id: 'resp_' + n, model: streaming ? snapshot : body.model };
-    const earlier = scenario === 'history' && n === 1 ? history : [];
+    const response = { id: 'resp_' + n, model: streaming || expected.snapshot ? snapshot : body.model };
+    const earlier = [];
+    if (n === 1 && scenario === 'history') earlier.push(...history);
+    if (n === 1 && expected.snapshot) earlier.push(snapshotReasoning);
     if (earlier.length) item.status = 'completed';
+    if (expected.snapshot && item.type === 'message') {
+      item.status = 'completed';
+      item.content[0].annotations = [];
+      item.content[0].logprobs = [];
+    }
     const data = (type, fields) => 'data: ' + JSON.stringify({ type, ...fields }) + '\n\n';
     let wire = data('response.created', { response: { ...response, status: 'in_progress' } });
     if (scenario !== 'loss' || n === 1) {
       const usage = { input_tokens: n * 20, output_tokens: n + 3, total_tokens: n * 21 + 3,
         input_tokens_details: { cached_tokens: n * 2 }, output_tokens_details: { reasoning_tokens: n } };
-      if (scenario === 'output-limit' && n === 2) {
+      if (stopped) {
         usage.output_tokens = body.max_output_tokens;
+        usage.output_tokens_details.reasoning_tokens = expected.stop.reasoning;
         usage.total_tokens = usage.input_tokens + usage.output_tokens;
         hit.tokens = usage.total_tokens;
-        wire += data('response.incomplete', { response: { ...response, output: [], status: 'incomplete',
+        wire += data('response.incomplete', { response: { ...response, output: earlier, status: 'incomplete',
           incomplete_details: { reason: 'max_output_tokens' }, usage } });
         return new Response(wire, { headers: { 'content-type': 'text/event-stream' } });
       }
@@ -737,7 +757,7 @@ async function exercise(state, scenario, service) {
         assert.equal(before.jobs[0].proof, 'opening');
         assert.deepEqual(before.attempts.map((a) => a.status), expected.gate === 1 ? [] : [503]);
       }
-      if (comparison || expected.results || ['restart', 'changed-after-restart', 'lost-read'].includes(scenario)) {
+      if (comparison || expected.snapshot || expected.results || ['restart', 'changed-after-restart', 'lost-read'].includes(scenario)) {
         assert.equal(before.jobs[0].proof, scenario === 'lost-read' ? 'requested' : 'returned');
       }
       if (comparison) assert.deepEqual(before.attempts.map((a) => a.outcome), ['recorded']);
@@ -810,7 +830,7 @@ async function exercise(state, scenario, service) {
   if (expected.loseWrite && !ready) {
     const pending = erased.attempts.find((item) => item.seq === expected.loseWrite);
     assert.ok(pending.pending);
-    assert.equal(pending.endedAs, 'completed');
+    assert.equal(pending.endedAs, expected.stop?.seq === pending.seq ? 'incomplete' : 'completed');
     assert.equal(pending.receipt, undefined);
     await assert.rejects(call('restart'), /Restart managed coordinator/);
     const repaired = await call('status');
@@ -943,14 +963,17 @@ async function exercise(state, scenario, service) {
       continue;
     }
     assert.equal(attempt.outcome, 'recorded');
-    assert.equal(receipt.outcome, scenario === 'output-limit' && index === 1 ? 'stopped' : 'completed');
+    const stopped = expected.stop?.seq === attempt.seq;
+    if (expected.snapshot) assert.equal(attempt.reportedModel, snapshot);
+    assert.equal(receipt.outcome, stopped ? 'stopped' : 'completed');
     assert.equal(receipt.runId, job.submissionId);
     assert.equal(receipt.requestId, hits[index].id);
     assert.equal(receipt.installationId, installationId);
     assert.equal(receipt.agentId, question.run.agentId);
     assert.equal(receipt.providerResponseId, 'resp_' + (index + 1));
     assert.equal(receipt.cacheReadTokens, 2 * (index + 1));
-    assert.equal(receipt.outputTokens.reasoning, index + 1);
+    if (stopped) assert.equal(receipt.outputTokens.total, expected.stop.limit);
+    assert.equal(receipt.outputTokens.reasoning, stopped ? expected.stop.reasoning : index + 1);
     assert.equal(receipt.inputTokens + receipt.outputTokens.total + receipt.cacheReadTokens, hits[index].tokens);
     assert.equal(receipt.listPriceUsdMicros, null);
   }
