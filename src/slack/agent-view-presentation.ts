@@ -613,7 +613,7 @@ export class SlackAgentViewPresentation {
     if (presentation.schemaVersion !== 3 || presentation.terminalDelivery.state !== 'intended' ||
         (presentation.terminalDelivery.operation.certainty !== 'pending' &&
           presentation.terminalDelivery.operation.certainty !== 'unknown')) return;
-    await this.transition(presentation, {
+    await this.transitionStream(presentation, {
       kind: 'record_terminal_delivery_receipt',
       operationId: presentation.terminalDelivery.operation.operationId,
       certainty,
@@ -1424,7 +1424,7 @@ export class SlackAgentViewPresentation {
   async markFallbackDelivered(messageTs: unknown, outcome: 'fallback' = 'fallback'): Promise<void> {
     const presentation = await this.requirePresentation();
     if (presentation.stream.state !== 'fallback') return;
-    await this.transition(presentation, {
+    await this.transitionStream(presentation, {
       kind: 'mark_artifact_delivered',
       outcome,
       messageTs: requireSlackTs(messageTs),
@@ -2352,7 +2352,7 @@ export class SlackAgentViewPresentation {
       });
       throw error;
     }
-    presentation = await this.transition(presentation, {
+    presentation = await this.transitionStream(presentation, {
       kind: 'mark_artifact_delivered',
       outcome: presentation.stream.presentationOutcome ?? 'terminal_only',
     });
@@ -2450,7 +2450,7 @@ export class SlackAgentViewPresentation {
         return freshFinalResult(await this.requirePresentation());
       }
       this.observeAnswerVisible();
-      presentation = await this.transition(presentation, {
+      presentation = await this.transitionStream(presentation, {
         kind: 'mark_artifact_delivered', outcome: presentation.stream.presentationOutcome ?? 'terminal_only',
       });
       await this.recordTerminalDeliveryReceipt('acknowledged');
@@ -2594,7 +2594,7 @@ export class SlackAgentViewPresentation {
       streamedBytes,
       redactsStreamedText: redaction >= 0 && redaction < streamedBytes,
     }));
-    presentation = await this.transition(presentation, {
+    presentation = await this.transitionStream(presentation, {
       kind: 'mark_artifact_delivered',
       outcome: 'corrected',
     });
@@ -2722,8 +2722,8 @@ export class SlackAgentViewPresentation {
    * in flight. When the stream fields this writer read are still exactly the
    * stored ones (same state, coordinate, pending append, cursor, and Flue
    * binding) under the same fence, the write is still this writer's: re-read
-   * and apply it on the current version. Any change to the stream itself is
-   * a genuine conflict and stays stale.
+   * and apply it on the current version. A delivery receipt must also belong
+   * to the same terminal operation, still in the same state.
    */
   private async transitionStream(
     presentation: SlackRunPresentation,
@@ -2731,6 +2731,10 @@ export class SlackAgentViewPresentation {
   ): Promise<SlackRunPresentation> {
     const fence = presentation.runFencingToken;
     const stream = JSON.stringify(presentation.stream);
+    const terminal = presentation.schemaVersion === 3 &&
+      (mutation.kind === 'mark_artifact_delivered' || mutation.kind === 'record_terminal_delivery_receipt')
+      ? JSON.stringify(presentation.terminalDelivery)
+      : undefined;
     for (let attempt = 0; ; attempt += 1) {
       try {
         return await this.transition(presentation, mutation, fence);
@@ -2739,7 +2743,9 @@ export class SlackAgentViewPresentation {
         const current = await this.requirePresentation();
         if (current.runFencingToken !== fence ||
             current.workBindingGeneration !== presentation.workBindingGeneration ||
-            JSON.stringify(current.stream) !== stream) {
+            JSON.stringify(current.stream) !== stream ||
+            (terminal !== undefined && (current.schemaVersion !== 3 ||
+              JSON.stringify(current.terminalDelivery) !== terminal))) {
           throw error;
         }
         presentation = current;

@@ -43,6 +43,7 @@ function harness(input: {
   appendStreamError?: unknown;
   /** Runs while chat.startStream is in flight, e.g. a concurrent row writer. */
   duringStartStream?: () => void;
+  duringStopStream?: () => void;
   /** Grants this many progressive appends, then reports an exhausted budget. */
   appendReservations?: number;
   deleteError?: unknown;
@@ -144,6 +145,7 @@ function harness(input: {
       },
       async stopStream(value: Record<string, unknown>) {
         calls.push({ method: 'chat.stopStream', input: value });
+        input.duringStopStream?.();
         if (input.stopStreamError) throw input.stopStreamError;
         return { ok: true };
       },
@@ -3326,6 +3328,49 @@ test('a concurrent row write while Slack opens a stream never loses its coordina
   } finally {
     h.db.close();
   }
+});
+
+test('an activity receipt while Slack seals a failure does not cause a second delivery', async () => {
+  const h = harness({
+    schemaVersion: 3,
+    duringStopStream: () => applyPresentationMutation(h, {
+      kind: 'record_activity_receipt', operationId: `activity_${h.runId}_1`, certainty: 'acknowledged',
+    }),
+  });
+  try {
+    applyPresentationMutation(h, { kind: 'select_activity_projection', surface: 'assistant_status' });
+    const events: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < 2; i++) {
+      const result = await h.presentation.finalize('The work failed.', 'plain_text', 'error', observer(events));
+      assert.ok(result.handled);
+      assert.equal(result.messageTs, '1785700100.000201');
+    }
+    assert.deepEqual(h.calls.map(({ method }) => method), ['chat.startStream', 'chat.stopStream']);
+    assert.deepEqual(events.filter(({ phase }) => phase === 'after').map(({ outcome }) => outcome), ['delivered']);
+    const saved = h.store.get(h.runId);
+    assert.ok(saved?.schemaVersion === 3 && saved.terminalDelivery.state === 'intended');
+    assert.equal(saved.terminalDelivery.operation.certainty, 'acknowledged');
+    assert.equal(saved.currentActivity?.operation.certainty, 'acknowledged');
+  } finally { h.db.close(); }
+});
+
+test('a terminal abandoned while Slack seals the stream cannot be acknowledged by a stale writer', async () => {
+  const h = harness({
+    schemaVersion: 3,
+    duringStopStream() {
+      const saved = h.store.get(h.runId);
+      assert.ok(saved?.schemaVersion === 3 && saved.terminalDelivery.state === 'intended');
+      applyPresentationMutation(h, {
+        kind: 'abandon_terminal_delivery', operationId: saved.terminalDelivery.operation.operationId,
+      });
+    },
+  });
+  try {
+    await assert.rejects(h.presentation.finalize('Answer', 'markdown', 'complete', observer([])), /writer is stale/);
+    const saved = h.store.get(h.runId);
+    assert.ok(saved?.schemaVersion === 3 && saved.terminalDelivery.state === 'abandoned');
+    assert.equal(saved.stream.state, 'finalizing');
+  } finally { h.db.close(); }
 });
 
 for (const stuck of ['starting', 'unknown'] as const) {
