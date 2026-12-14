@@ -107,12 +107,12 @@ export async function withClaude(binary, placement, owner, options, run) {
     assert.deepEqual(body.tools.map(({ name }) => name), [tool]);
     assert.ok(body.system.some((part) => part.text === turn.instructions));
     assert.equal(body.messages[0].role, 'user');
+    options.inspect(text);
     if (permits.length === 1) {
       assert.equal(body.messages.length, 1);
       assert.equal(body.messages[0].content.length, 1);
       assert.ok(body.messages[0].content[0].text === turn.message);
       assert.ok(!text.includes(secondOrder));
-      options.inspect(text);
       return reply(res);
     }
     assert.equal(permits.length, 2);

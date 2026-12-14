@@ -5,16 +5,17 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import { start } from '@flue/runtime/node';
 import { ChickpeaTestTurn } from '../src/agents/test-turn.ts';
 import { getMemoryStateStore } from '../src/config/state-backend.ts';
+import { TEST_RUN_VISIBLE_MS } from '../src/management/test-runs.ts';
 import { PracticeModelProxy } from '../src/state/practice-model-proxy.ts';
 import { PracticePlacement } from '../src/state/practice-placement.ts';
 import { TEST_RUN_FORCED_ERASE_MS } from '../src/state/test-run-lifecycle.ts';
 import { hostedInstallation } from '../tests/helpers/installation-objects.ts';
 import { assertNoPracticeKey, changePracticePolicy, practiceKeyGeneration, usePracticeKey } from '../tests/helpers/practice-account.ts';
-import { CODEX_CONTEXT_DIGEST, NATIVE_READ, practiceAuthorized, privateQuestion } from '../tests/helpers/private-practice.ts';
+import { CODEX_CONTEXT_DIGEST, NATIVE_READ, ORDER_READ, practiceAuthorized, privateQuestion } from '../tests/helpers/private-practice.ts';
 import { event, finalAnswer, stream, tokens } from '../tests/helpers/practice-responses.ts';
 import { installStubMcpServer } from '../tests/helpers/stub-mcp-server.ts';
 import { AGENT, MCP_TOOLS, MCP_URL, MODEL, WORKSPACE, withTestRunLane } from '../tests/helpers/test-run-lane.ts';
@@ -22,12 +23,14 @@ import { prepareCodex } from './fixtures/coding-workers/offline-codex.mjs';
 import { codexEndpoint, engine, firstAnswer, outboundHost, shipping } from './fixtures/coding-workers/outbound-practice.mjs';
 import { containers, eraseContainers, stopContainers } from './fixtures/coding-workers/private-codex.mjs';
 import { claudeEngine, secondOrder, withClaude } from './fixtures/coding-workers/private-claude.mjs';
+import { deviceOrder } from './fixtures/coding-workers/private-device.mjs';
 import { flueTurn } from './fixtures/coding-workers/private-flue.mjs';
 import { raw } from './fixtures/coding-workers/private-orders.mjs';
 
 const claude = process.argv[2] === '--claude' ? process.argv[3] : undefined;
 if (process.argv[2] === '--claude') assert.ok(claude, 'Pass the local Claude Code binary');
 const root = mkdtempSync('/tmp/chickpea-placement-');
+let device;
 const pi = fauxProvider({ models: [{ id: 'test-run' }], tokensPerSecond: 100_000 });
 const installationId = 'inst_placement';
 const jobs = new Set();
@@ -45,6 +48,7 @@ function verifiedCodex(installation, tasks, turn) {
       const request = JSON.parse(wire);
       assertNoPracticeKey(request);
       assert.ok(!wire.includes(secondOrder));
+      if (device) assert.ok(!wire.includes(device.reference) && !wire.includes(device.notes));
       assert.ok(!requests.includes(requestId));
       const n = requests.push(requestId);
       assert.ok(n <= 2);
@@ -163,8 +167,13 @@ async function exercise(lane, mount, mcp, onRead) {
     if (practiceId) assert.equal(row.practiceId, practiceId);
     practiceId = row.practiceId;
     assertNoPracticeKey(row);
-    assert.ok(!JSON.stringify(row).includes(raw));
-    assert.ok(!JSON.stringify(row).includes(secondOrder));
+    const stored = JSON.stringify(row);
+    assert.ok(!stored.includes(raw));
+    assert.ok(!stored.includes(secondOrder));
+    if (device) {
+      assert.ok(!stored.includes(device.notes));
+      assert.equal(stored.includes(device.reference), row.turn === 1);
+    }
     assert.equal((await placement.start(request)).kind, 'replayed');
     return row;
   }
@@ -189,7 +198,7 @@ async function exercise(lane, mount, mcp, onRead) {
   async function cloudTurn(question, answer, { previous = true, pending, inspect } = {}) {
     const before = pi.state.callCount;
     pi.setResponses([(context) => {
-      const prompt = JSON.stringify(context.messages);
+      const prompt = JSON.stringify(context);
       assertNoPracticeKey(prompt);
       assert.ok(!prompt.includes(raw));
       inspect?.(prompt);
@@ -207,14 +216,31 @@ async function exercise(lane, mount, mcp, onRead) {
   const memory = getMemoryStateStore();
   const oldMemory = 'Use shipping calendar 137.';
   const newMemory = 'Use shipping calendar 284.';
-  if (claude) await memory.putAgentMemory({ agentId: AGENT.id, body: oldMemory, expectedRevision: 0 });
-  await cloudTurn('Which order?', firstAnswer, { previous: false });
+  let opened;
+  if (device) {
+    await memory.putAgentMemory({ agentId: AGENT.id, body: oldMemory, expectedRevision: 0 });
+    pi.setResponses([
+      fauxAssistantMessage([fauxToolCall(ORDER_READ, { order: 'recent' })], { stopReason: 'toolUse' }),
+      (context) => {
+        const result = context.messages.at(-1);
+        assert.equal(result.role, 'toolResult');
+        assert.ok(JSON.stringify(result.content).includes(device.reference));
+        assert.ok(!JSON.stringify(context).includes(device.notes));
+        return fauxAssistantMessage(firstAnswer);
+      },
+    ]);
+    opened = await run('Which order?', undefined, firstAnswer);
+    assert.deepEqual(opened.result.read, ['Orders MCP']);
+    assert.equal(opened.result.steps.length, 1);
+    assert.deepEqual(mcp.calls, [MCP_TOOLS.read]);
+    console.log('PASS Pi recovered the original device receipt after child loss, one source read and one tool call');
+  } else await cloudTurn('Which order?', firstAnswer, { previous: false });
   assert.equal(db.get('SELECT 1 FROM practice_hosts'), undefined);
   await managedTurn({
     question: 'When will it ship?', answer: shipping,
     inspect(prompt) { if (claude) assert.ok(prompt.includes(oldMemory)); },
   });
-  assert.equal(pi.state.callCount, 1);
+  assert.equal(pi.state.callCount, device ? 2 : 1);
   if (claude) {
     await memory.putAgentMemory({ agentId: AGENT.id, body: newMemory, expectedRevision: 1 });
     const answer = 'Order 43 is ready on Thursday.';
@@ -227,11 +253,13 @@ async function exercise(lane, mount, mcp, onRead) {
           assert.ok(prompt.includes(value), value);
         }
         assert.ok(!prompt.includes(oldMemory));
+        assert.equal(prompt.split('Read: Orders MCP (lookup_order, ok)').length - 1, 2);
+        assert.ok(!prompt.includes(device.reference) && !prompt.includes(device.notes));
       },
     }, (choice) => run(question, choice, answer));
     assert.equal(row.turn, 3);
     assert.deepEqual(row.result.read, ['Orders MCP']);
-    assert.deepEqual(mcp.calls, [MCP_TOOLS.read, MCP_TOOLS.read]);
+    assert.deepEqual(mcp.calls, Array(3).fill(MCP_TOOLS.read));
     console.log('PASS Claude Code followed Pi and managed Codex with current memory, one host read and two permits');
     const withdrawn = 'Look up the second order once more.';
     let revoked = 0;
@@ -239,6 +267,7 @@ async function exercise(lane, mount, mcp, onRead) {
       inspect(prompt) {
         assert.ok(prompt.includes(answer));
         assert.ok(prompt.includes(withdrawn));
+        assert.ok(!prompt.includes(device.reference) && !prompt.includes(device.notes));
       },
       async beforeRead() {
         await changePracticePolicy({ toolPolicies: { [MCP_TOOLS.read]: { effect: 'write' } } });
@@ -248,8 +277,8 @@ async function exercise(lane, mount, mcp, onRead) {
     assert.equal(revoked, 1);
     assert.equal(stopped.failure, 'failed');
     assert.ok(stopped.erasedAt);
-    assert.equal(readAttempts, 2);
-    assert.deepEqual(mcp.calls, [MCP_TOOLS.read, MCP_TOOLS.read]);
+    assert.equal(readAttempts, 3);
+    assert.deepEqual(mcp.calls, Array(3).fill(MCP_TOOLS.read));
     assert.deepEqual(credits, [stopped.submissionId]);
     await changePracticePolicy({ toolPolicies: { [MCP_TOOLS.read]: { effect: 'read' }, [MCP_TOOLS.write]: { effect: 'write' } } });
     console.log('PASS a revoked read stopped Claude Code with no new order lookup, result or second permit');
@@ -259,6 +288,7 @@ async function exercise(lane, mount, mcp, onRead) {
       assert.ok(prompt.includes(newMemory));
       assert.ok(!prompt.includes(oldMemory));
       assert.ok(!prompt.includes(secondOrder));
+      assert.ok(!prompt.includes(device.reference) && !prompt.includes(device.notes));
       assert.ok(!prompt.includes(withdrawn));
       assert.equal(prompt.split('Turn 3. They asked:').length, 2);
       assert.ok(!prompt.includes('Turn 4. They asked:'));
@@ -266,10 +296,18 @@ async function exercise(lane, mount, mcp, onRead) {
     await managedTurn({ question: 'Check the original again.', answer: 'Tuesday remains correct.', inspect });
     placement = open();
     await cloudTurn('Summarize both orders.', 'Tuesday and Thursday.', { inspect });
-    assert.deepEqual(mcp.calls, Array(3).fill(MCP_TOOLS.read));
+    assert.deepEqual(mcp.calls, Array(4).fill(MCP_TOOLS.read));
     assert.deepEqual(credits, [stopped.submissionId]);
-    assert.equal(pi.state.callCount, 2);
+    assert.equal(pi.state.callCount, 3);
     checkCleanup();
+    const expires = opened.settledAt + TEST_RUN_VISIBLE_MS;
+    stores.testRuns.eraseExpired(expires - 1);
+    const visible = stores.testRuns.read(opened, expires - 1);
+    assert.ok(visible.result.steps[0].result.data.includes(device.reference));
+    assert.equal(stores.testRuns.read({ ...opened, actorMembershipId: 'other_member' }, expires - 1), undefined);
+    assert.equal(stores.testRuns.read(opened, expires), undefined);
+    stores.testRuns.eraseExpired(expires);
+    assert.equal(stores.testRuns.get(opened.testRunId), undefined);
     console.log('PASS fresh Codex and Pi quoted the Claude reply without the raw result or old memory');
     return;
   }
@@ -394,6 +432,7 @@ async function exercise(lane, mount, mcp, onRead) {
 }
 
 try {
+  if (claude) device = deviceOrder(root);
   process.env.CHICKPEA_CREDENTIAL_KEYRING_PATH = join(root, 'keyring.json');
   const mount = prepareCodex(root, process.argv[claude ? 4 : 2]);
   let onRead;
@@ -407,6 +446,7 @@ try {
       }
     },
     answer(args) {
+      if (device && args.order === 'recent') return device.read(args);
       if (claude && args.order === '43') return secondOrder;
       assert.equal(args.order, '42');
       return raw;
