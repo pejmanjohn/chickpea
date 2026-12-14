@@ -4,15 +4,16 @@ import * as v from 'valibot';
 
 import type { PracticeAccess, PrivateTurn } from '../agents/native-practice.ts';
 import { canonicalJson } from '../management/contracts.ts';
-import { readProgress, type LinkProgress, type LinkRequest } from '../sandbox/native/practice-worker.ts';
+import { readProgress, type LinkRequest } from '../sandbox/native/practice-worker.ts';
 import type { PracticeDriver, PracticeJob } from './native-practice-port.ts';
+import type { PracticeModelProxy } from './practice-model-proxy.ts';
 import type { StateDb } from './state-db.ts';
 
 type Command = LinkRequest['command'];
 type Link = Pick<PracticeDriver, 'route' | 'authorize' | 'creditBack' | 'waitUntil'> & {
   /** A bounded exchange. Undefined means the connection dropped, including after receipt. */
   exchange(request: LinkRequest): Promise<unknown>;
-  bindRead?(job: PracticeJob, read: Extract<LinkProgress, { kind: 'read' }>): (output: string) => void;
+  managedModel?: Pick<PracticeModelProxy, 'bindOpening' | 'bindRead'>;
   /** Independent evidence from the original supervisor after the worker and all its resources are gone. */
   removed?(job: PracticeJob): Promise<boolean>;
 };
@@ -100,7 +101,7 @@ export function linkedPracticeDriver(db: StateDb, link: Link): PracticeDriver {
         const read = reads.find((tool) => tool.name === name);
         if (!read || !await authorize()) throw new Error('Practice read unavailable.');
         const record = db.transaction(() => {
-          const bind = link.bindRead?.(job, progress);
+          const bind = link.managedModel?.bindRead(job, progress);
           claimReadOnce(job, seq, name);
           return bind;
         });
@@ -116,11 +117,14 @@ export function linkedPracticeDriver(db: StateDb, link: Link): PracticeDriver {
     ...link,
     async execute(job, turn: PrivateTurn, authorize) {
       const reads = tools(turn);
-      db.run('INSERT INTO native_practice_links VALUES (?, ?)', job.submissionId, practiceToolsDigest(reads));
+      db.transaction(() => {
+        db.run('INSERT INTO native_practice_links VALUES (?, ?)', job.submissionId, practiceToolsDigest(reads));
+        link.managedModel?.bindOpening(job, turn);
+      });
       const { message, instructions, effort } = turn;
       return follow(job, turn, authorize, {
         kind: 'start',
-        turn: { message, instructions, ...(effort ? { effort } : {}), reads, ...(link.bindRead ? { exactReadHistory: true } : {}) },
+        turn: { message, instructions, ...(effort ? { effort } : {}), reads, ...(link.managedModel ? { exactReadHistory: true } : {}) },
       });
     },
     connection: {

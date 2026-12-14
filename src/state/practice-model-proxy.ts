@@ -10,7 +10,7 @@ import type { ChickpeaResponseMetadata } from '../usage/response-metadata.ts';
 import type { UsageStoreLogic } from '../usage/store.ts';
 import type { PracticeJob } from './native-practice-port.ts';
 import { practiceModelRequest, type PracticeModelRequest, type RequestRejection } from './practice-model-request.ts';
-import { bindResult, matchesHistory, requestedRead } from './practice-read-history.ts';
+import { bindResult, matchesHistory, openingProof, requestedRead } from './practice-read-history.ts';
 import { practiceResponseStream, providerReceipt, type ProviderReceipt, type StreamEnd } from './practice-response-stream.ts';
 import type { StateDb } from './state-db.ts';
 
@@ -35,6 +35,7 @@ type Dependencies = {
   testRuns: TestRunStoreLogic;
   usage: Pick<UsageStoreLogic, 'getModelRequest' | 'recordModelRequest'>;
   installationId: string;
+  codexContextDigest: string;
   authorize(plan: RuntimePlanV2): Promise<boolean>;
   snapshots?: ReadonlyMap<string, string>;
   idleMs?: number;
@@ -103,6 +104,15 @@ export class PracticeModelProxy {
     return Number(this.db.get('SELECT COUNT(*) AS n FROM native_practice_reads WHERE submissionId = ?', id)!.n);
   }
 
+  bindOpening(job: PracticeJob, turn: { instructions: string; message: string }) {
+    this.current(job);
+    if (job.harness !== 'codex') throw new Error('Unsupported managed harness.');
+    const saved = this.db.run(`UPDATE native_practice_jobs SET readHistory = ?
+      WHERE submissionId = ? AND generation = ? AND state = 'running' AND readHistory IS NULL`,
+    openingProof(job.submissionId, turn.instructions, turn.message, this.deps.codexContextDigest), job.submissionId, job.generation);
+    if (!saved.changes) throw new Error('Managed opening already bound.');
+  }
+
   bindRead(job: PracticeJob, read: Extract<LinkProgress, { kind: 'read' }>) {
     this.current(job);
     const { submissionId, generation } = job;
@@ -161,7 +171,9 @@ export class PracticeModelProxy {
     }
     if (attempts.length > MAX_REQUESTS || permit.readCount !== this.readCount(submissionId)) return deny('step');
     const live = this.db.get('SELECT requestDigest, readHistory FROM native_practice_jobs WHERE submissionId = ?', submissionId);
-    if (!matchesHistory(submissionId, live?.readHistory, permit.readCount, payload.input)) return deny('history');
+    if (!matchesHistory(submissionId, live?.readHistory, permit.readCount, payload.input, this.deps.codexContextDigest)) {
+      return deny(permit.readCount === 0 ? 'opening' : 'history');
+    }
     const prior = attempts.filter((item) => item.claimedAt !== null || item.endedAs !== null);
     const last = prior.at(-1);
     let retryOf = null;

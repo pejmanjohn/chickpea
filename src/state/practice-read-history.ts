@@ -2,22 +2,27 @@ import * as v from 'valibot';
 
 import { canonicalJson } from '../management/contracts.ts';
 import { sha256HexNode } from '../security/digest.ts';
+import { codexOpening } from './practice-codex-opening.ts';
 import { inputItem, type PracticeModelRequest } from './practice-model-request.ts';
 
 type Input = PracticeModelRequest['input'];
 const count = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 const digest = v.pipe(v.string(), v.hexadecimal(), v.length(64));
-const proof = v.variant('kind', [
+const proof = v.pipe(v.string(), v.parseJson(), v.variant('kind', [
+  v.strictObject({ kind: v.literal('opening'), openedAt: count, expected: digest }),
   v.strictObject({ kind: v.literal('requested'), reads: count, seq: count, prefix: digest, call: digest }),
   v.strictObject({ kind: v.literal('returned'), reads: count, expected: digest }),
-]);
+]));
 
 function hash(...values: unknown[]) {
   return sha256HexNode(canonicalJson(values));
 }
 
+export function openingProof(id: string, instructions: string, message: string, contextDigest: string) {
+  return JSON.stringify({ kind: 'opening', openedAt: Date.now(), expected: hash(id, instructions, message, contextDigest) });
+}
+
 export function requestedRead(id: string, seq: number, reads: number, input: Input, output: unknown[]) {
-  if (!Array.isArray(input)) return;
   const parsed = v.safeParse(v.array(inputItem), output.map((item) =>
     item && typeof item === 'object' && 'type' in item && item.type === 'reasoning' ? { content: null, ...item } : item),
   { abortEarly: true });
@@ -35,7 +40,8 @@ export function requestedRead(id: string, seq: number, reads: number, input: Inp
 
 export function bindResult(id: string, stored: string, reads: number, seq: number,
   callId: string, name: string, args: Record<string, unknown>) {
-  const saved = v.parse(proof, JSON.parse(stored));
+  const saved = v.parse(proof, stored);
+  if (saved.kind === 'opening') throw new Error('Missing practice call.');
   if (saved.kind !== 'requested' || saved.reads !== reads || seq <= saved.seq ||
       saved.call !== hash(id, callId, name, args)) throw new Error('Unexpected practice read.');
   return (output: string) => JSON.stringify({
@@ -43,12 +49,15 @@ export function bindResult(id: string, stored: string, reads: number, seq: numbe
   });
 }
 
-export function matchesHistory(id: string, stored: unknown, reads: number, input: Input) {
-  if (stored === null && reads === 0) {
-    return typeof input === 'string' || input.every((item) => item.type === 'message' && item.role !== 'assistant');
+export function matchesHistory(id: string, stored: unknown, reads: number, input: Input, contextDigest: string) {
+  const parsed = v.safeParse(proof, stored);
+  if (!parsed.success) return false;
+  const saved = parsed.output;
+  if (reads === 0) {
+    if (saved.kind !== 'opening') return false;
+    const opening = codexOpening(input, contextDigest, saved.openedAt);
+    return !!opening && saved.expected === hash(id, opening.instructions, opening.message, contextDigest);
   }
-  if (typeof stored !== 'string' || !Array.isArray(input)) return false;
-  const saved = v.parse(proof, JSON.parse(stored));
   const result = input.at(-1);
   if (saved.kind !== 'returned' || saved.reads !== reads || result?.type !== 'function_call_output') return false;
   return saved.expected === hash(hash(id, input.slice(0, -1)), result.call_id, result.output);

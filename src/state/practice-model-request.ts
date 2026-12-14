@@ -34,7 +34,7 @@ const tool = v.variant('type', [
 ]);
 const requestBody = v.strictObject({
   model: text, stream: v.literal(true), store: v.literal(false),
-  input: v.union([text, v.pipe(v.array(inputItem), v.nonEmpty())]),
+  input: v.pipe(v.array(inputItem), v.nonEmpty()),
   reasoning: v.strictObject({ effort: text, summary: v.literal('auto') }),
   max_output_tokens: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(MAX_OUTPUT_TOKENS))),
   tools: v.optional(v.array(tool), []), tool_choice: v.optional(v.literal('auto')),
@@ -49,7 +49,8 @@ export type PracticeModelRequest = {
   input: v.InferOutput<typeof requestBody>['input'];
 };
 
-export type RequestRejection = 'bytes' | 'body' | 'settings' | 'authority' | 'step' | 'history' | 'outcome' | 'retry_limit' | 'changed_retry';
+export type RequestRejection = 'bytes' | 'body' | 'settings' | 'authority' | 'step' | 'opening' | 'history'
+  | 'outcome' | 'retry_limit' | 'changed_retry';
 
 export async function practiceModelRequest(request: Request): Promise<PracticeModelRequest | RequestRejection> {
   const oversized = new Error('Practice request too large.');
@@ -66,7 +67,7 @@ export async function practiceModelRequest(request: Request): Promise<PracticeMo
     const body = v.parse(requestBody, input, { abortEarly: true });
     const tools = body.tools.filter((entry) => entry.type === 'function');
     const names = new Set(tools.map((entry) => entry.name));
-    if (Array.isArray(body.input) && body.input.some((item) => item.type === 'function_call' && !names.has(item.name))) {
+    if (body.input.some((item) => item.type === 'function_call' && !names.has(item.name))) {
       return 'settings';
     }
     const toolsDigest = practiceToolsDigest(tools.map(({ name, description, parameters }) =>

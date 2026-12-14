@@ -10,6 +10,7 @@ import { build } from 'esbuild';
 import { convertV4MiniflareOptions, Miniflare, Response } from 'miniflare';
 
 import { scopedObjectName } from '../src/config/installation-scope.ts';
+import { ADVISORY_MEMORY_FINAL_CHECK } from '../src/slack/web-client-context.ts';
 import { NATIVE_READ } from '../tests/helpers/private-practice.ts';
 import { MCP_TOOLS, MCP_URL } from '../tests/helpers/test-run-lane.ts';
 import { docker, prepareCodex } from './fixtures/coding-workers/offline-codex.mjs';
@@ -28,6 +29,8 @@ const gated = { attempts: 2, permits: [1, 3], statuses: [200, 200], stream: true
 const invalidHistory = { attempts: 2, permits: [1, 3], statuses: [200], blocked: 'history' };
 const exactText = '  ' + raw + ' {"label":"cafe\u0301"}\r\n語🎈\t\\  ';
 const singleRead = { attempts: 2, permits: [1, 3], statuses: [200, 200], answered: true };
+const invalidOpening = { attempts: 1, permits: [1], statuses: [], reads: 0, tokens: 0, blocked: 'opening' };
+const openingRetry = { attempts: 2, permits: [1, 2], reads: 0, restart: true, gate: 2 };
 const padded = exactText.padEnd(32_000, 'x');
 const dense = Array.from({ length: 500 }, (_, i) => createHash('sha256').update(String(i)).digest('hex')).join('');
 const wide = [raw.padEnd(32_000, '語'), '注'.repeat(32_000), '文'.repeat(32_000)];
@@ -35,6 +38,17 @@ const lines = exactText.padEnd(31_998, 'check\t"item"\\  \r\n') + '\r\n';
 const astral = raw.padEnd(11_999, 'x') + '🎈'.repeat(9_999) + 'e\u0301 ';
 let priorResult;
 const cases = {
+  'opening-restart': { ...singleRead, restart: true, gate: 1 },
+  'opening-question': invalidOpening,
+  'opening-instructions': invalidOpening,
+  'opening-memory': { ...invalidOpening, restart: true, gate: 1 },
+  'opening-missing-memory': invalidOpening,
+  'opening-extra': invalidOpening,
+  'opening-order': invalidOpening,
+  'opening-permissions': invalidOpening,
+  'opening-date': invalidOpening,
+  'opening-retry': { ...openingRetry, statuses: [503, 200], tokens: 45, answered: true },
+  'opening-changed-retry': { ...openingRetry, statuses: [503], tokens: 0, blocked: 'opening' },
   history: singleRead,
   'exact-result': singleRead,
   'full-result': { ...singleRead, results: [padded] },
@@ -187,9 +201,36 @@ function service(mount, scenario, store) {
   let buffered = false;
   const cancelled = [];
   const endings = [];
+  let firstInput;
+  function checkOpening(input) {
+    const { instructions, message } = commands[0].turn;
+    assert.deepEqual(input.map(({ role }) => role), ['developer', 'developer', 'user', 'user']);
+    assert.deepEqual(input[0].content, [{ type: 'input_text', text: instructions }]);
+    assert.deepEqual(input[3].content, [{ type: 'input_text', text: message }]);
+    assert.ok(input[1].content[0].text.includes('/tmp/home/.codex/skills/.system'));
+    assert.ok(input[1].content[1].text.includes('read-only'));
+    assert.ok(input[2].content[0].text.includes('<timezone>Etc/UTC</timezone>'));
+    firstInput ??= structuredClone(input);
+    assert.deepEqual(input, firstInput);
+  }
   const relay = async ({ seq, body }) => {
     assert.equal(body.max_output_tokens, undefined);
     assert.ok(body.prompt_cache_key && body.client_metadata);
+    if (seq <= 2) {
+      checkOpening(body.input);
+      const [instructions, policy, date, question] = body.input;
+      const text = instructions.content[0];
+      if (scenario === 'opening-question') question.content[0].text = question.content[0].text.trimEnd();
+      if (scenario === 'opening-instructions') text.text = 'Changed. ' + text.text;
+      if (scenario === 'opening-memory') text.text = text.text.replace('cut-off 137', 'cut-off 138');
+      if (scenario === 'opening-missing-memory') text.text = text.text.replace(/<agent_memory>.*?<\/agent_memory>/s, '');
+      if (scenario === 'opening-extra') body.input.push({ ...question, id: 'msg_' + crypto.randomUUID() });
+      if (scenario === 'opening-order') body.input.splice(2, 2, question, date);
+      if (scenario === 'opening-permissions') policy.content[1].text += ' ';
+      if (scenario === 'opening-date') date.content[0].text = date.content[0].text.replace('Etc/UTC', 'Europe/London');
+      if (scenario === 'opening-changed-retry' && seq === 2) question.content[0].text += ' ';
+      if (expected.blocked === 'opening' && seq === expected.permits.at(-1)) assert.notDeepEqual(body.input, firstInput);
+    }
     if (seq > 1) checkResults(body, commands.filter(({ kind }) => kind === 'result').length);
     if (seq === 3) {
       const call = body.input.at(-2);
@@ -370,7 +411,12 @@ function service(mount, scenario, store) {
     assert.deepEqual(body.reasoning, { effort: 'medium', summary: 'auto' });
     assert.deepEqual(body.tools.map((tool) => [tool.type, tool.name]), [['function', NATIVE_READ]]);
     assert.ok(!('prompt_cache_key' in body) && !('client_metadata' in body));
-    if (n > 1) {
+    const isOpening = n === 1 || expected.permits[n - 1] === 2;
+    if (isOpening) {
+      checkOpening(body.input);
+      events.push({ event: 'opening', value: createHash('sha256').update(new Uint8Array(bytes)).digest('hex') });
+    } else {
+      assert.deepEqual(body.input.slice(0, 4), firstInput);
       checkResults(body, Math.min(n - 1, expected.reads ?? 1));
       if (scenario === 'history') {
         assert.equal(body.input.find((item) => item.type === 'function_call')?.status, 'completed');
@@ -592,7 +638,11 @@ async function exercise(state, scenario, service) {
   if (expected.restart) {
     await service.whileParked(async () => {
       const before = await call('status');
-      assert.equal(before.reads.length, reads);
+      assert.equal(before.reads.length, expected.gate === 1 ? 0 : reads);
+      if (scenario.startsWith('opening-')) {
+        assert.equal(before.jobs[0].proof, 'opening');
+        assert.deepEqual(before.attempts.map((a) => a.status), expected.gate === 1 ? [] : [503]);
+      }
       if (expected.results || ['restart', 'changed-after-restart', 'lost-read'].includes(scenario)) {
         assert.equal(before.jobs[0].proof, scenario === 'lost-read' ? 'requested' : 'returned');
       }
@@ -691,7 +741,7 @@ async function exercise(state, scenario, service) {
   assert.equal(finished.failure, answered ? null : 'failed');
   assert.equal(finished.result?.reply, answered ? shipping : undefined);
   if (answered) {
-    assert.deepEqual(finished.result.read, ['Orders MCP']);
+    assert.deepEqual(finished.result.read, reads ? ['Orders MCP'] : []);
     assert.deepEqual(finished.result.steps, Array(reads).fill({
       kind: 'tool', service: 'Orders MCP', tool: MCP_TOOLS.read, outcome: 'ok',
     }));
@@ -699,6 +749,8 @@ async function exercise(state, scenario, service) {
   assert.equal(finished.denied, scenario === 'revoked');
   assert.equal(finished.refusedPermit, expected.refusedPermit);
   const settled = JSON.stringify(finished);
+  assert.ok(!settled.includes('Order cut-off 137.'));
+  assert.ok(!settled.includes('When will order 42 ship?'));
   assert.ok(!settled.includes(raw));
   assert.ok(!settled.includes(history[0].encrypted_content));
   for (const text of expected.results ?? []) assert.ok(!settled.includes(text.slice(0, 16)));
@@ -707,9 +759,18 @@ async function exercise(state, scenario, service) {
   assert.equal(finished.result?.creditedBack ?? false, !answered);
   for (const key of ['routes', 'jobs', 'links', 'reads', 'paired']) assert.deepEqual(finished[key], []);
   const discovery = ['initialize', 'notifications/initialized', 'tools/list'];
-  assert.deepEqual(rpc, [...discovery, ...Array(reads).fill('tools/call'), ...(expected.restart ? discovery : [])]);
+  const calls = Array(reads).fill('tools/call');
+  assert.deepEqual(rpc, expected.gate === 1 ? [...discovery, ...discovery, ...calls]
+    : [...discovery, ...calls, ...(expected.restart ? discovery : [])]);
   assert.equal(sent('attach').length, expected.restart ? 1 : 0);
   assert.equal(sent('start').length, 1);
+  const { turn } = sent('start')[0];
+  assert.equal(turn.message, question.run.question);
+  assert.ok(turn.instructions.includes(question.initialData.runtimePlan.instructions));
+  if (scenario.startsWith('opening-')) {
+    assert.ok(question.initialData.memoryBlock.includes('Order cut-off 137.'));
+    assert.ok(turn.instructions.includes(question.initialData.memoryBlock + '\n\n' + ADVISORY_MEMORY_FINAL_CHECK));
+  }
   assert.equal(seen('changedRead').length, scenario === 'wrong-read' ? 1 : 0);
   if (scenario === 'lost-result') assert.deepEqual(seen('pendingRead'), [[1, 2], [2, 2]]);
   assert.equal(sent('result').length, scenario === 'lost-read' ? 0 : reads);
@@ -723,10 +784,13 @@ async function exercise(state, scenario, service) {
   assert.deepEqual(permits, scenario === 'permit-replay' ? [1, 3, 3] : expected.permits);
   assert.equal(seen('request').length, hits.length + Number(!!expected.blocked));
   assert.deepEqual(statuses, expected.statuses);
-  assert.equal(seen('followUp').length, hits.length - 1);
-  assert.equal(new Set(seen('followUp')).size, Math.min(reads, hits.length - 1));
+  const openings = expected.permits.slice(0, hits.length).filter((seq) => seq <= 2).length;
+  assert.equal(seen('opening').length, openings);
+  assert.equal(new Set(seen('opening')).size, Math.min(1, openings));
+  assert.equal(seen('followUp').length, hits.length - openings);
+  assert.equal(new Set(seen('followUp')).size, Math.min(reads, hits.length - openings));
   assert.equal(tokens, expected.tokens ?? (answered || (expected.kill && !expected.end && scenario !== 'loss') ? 69 : 24));
-  if (['lost-read', 'lost-result', 'wrong-read'].includes(scenario)) assert.deepEqual(seen('usage'), []);
+  if (!tokens || ['lost-read', 'lost-result', 'wrong-read'].includes(scenario)) assert.deepEqual(seen('usage'), []);
   else assert.equal(codex, expected.kill || expected.lostClaim ? 24 : tokens);
   assert.deepEqual(finished.attempts.map((a) => a.seq), expected.permits);
   const claimed = finished.attempts.filter((a) => a.claimedAt !== null);
@@ -769,7 +833,7 @@ async function exercise(state, scenario, service) {
     assert.ok(attempt.claimedAt);
     assert.equal(attempt.requestBytes, hits[index].bytes);
     assert.equal(attempt.outputLimit, hits[index].limit);
-    assert.equal(attempt.retryOf, index > reads ? 3 : null);
+    assert.equal(attempt.retryOf, index > reads ? expected.permits[reads] : null);
     const { receipt } = attempt;
     if (!hits[index].tokens || (expected.lostClaim && index === 1)) {
       assert.equal(attempt.outcome, hits[index].status >= 400 ? 'refused' : 'unresolved');
@@ -818,6 +882,7 @@ async function exercise(state, scenario, service) {
   service.assertHealthy();
   console.log('PASS', scenario, JSON.stringify({
     launches: seen('launch').length, reads: rpc.filter((method) => method === 'tools/call').length, attempts: attempts.length,
+    openings, memory: !!question.initialData.memoryBlock, generations: finished.attempts.map((a) => a.generation),
     earlyDelta: expected.stream, ends: finished.attempts.map((a) => a.endedAs),
     relayEnds: service.endings.map(({ kind }) => kind), relayCancelled: service.cancelled,
     permits: permits.length, statuses, tokens, codex: codex ?? null, outcomes: finished.attempts.map((a) => a.outcome),

@@ -17,7 +17,7 @@ type Backends = Pick<PracticeDriver, 'authorize' | 'creditBack' | 'waitUntil'> &
   flue: TestRunInstancePort;
   engine: Omit<PracticeRoute, 'hostId'>;
   managed(request: LinkRequest): Promise<unknown>;
-  managedModel?: Pick<PracticeModelProxy, 'metadata' | 'bindRead'>;
+  managedModel?: Pick<PracticeModelProxy, 'metadata' | 'bindOpening' | 'bindRead'>;
   removed?(job: PracticeJob): Promise<boolean>;
 };
 
@@ -115,7 +115,7 @@ export class PracticePlacement {
       route: pinned, creditBack, waitUntil,
       authorize: async (plan, memory) => active() && await authorize(plan, memory) && active(),
       exchange: kind === 'managed' ? managed : (message) => this.hosts.exchange(message),
-      ...(kind === 'managed' && managedModel ? { bindRead: managedModel.bindRead.bind(managedModel) } : {}),
+      ...(kind === 'managed' && managedModel ? { managedModel } : {}),
       ...(removed ? { removed } : {}),
     });
     const port = new NativePracticePort(this.db, this.deps.stores().testRuns, driver, this.now);

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 
+import { sha256HexNode } from '../src/security/digest.ts';
 import { practiceToolsDigest } from '../src/state/linked-practice-driver.ts';
 import type { PracticeJob } from '../src/state/native-practice-port.ts';
 import { PracticeModelProxy } from '../src/state/practice-model-proxy.ts';
@@ -9,11 +11,17 @@ import { practiceResponseStream } from '../src/state/practice-response-stream.ts
 import { hostedInstallation } from './helpers/installation-objects.ts';
 import { FakeTestRunInstances, startRequest } from './helpers/test-runs.ts';
 
-const body = { model: 'gpt-5.4', stream: true, store: false, input: 'private order question',
-  reasoning: { effort: 'medium', summary: 'auto' } };
-const post = (overrides: Record<string, unknown> = {}) => new Request('https://practice.invalid/model', {
-  method: 'POST', body: JSON.stringify({ ...body, ...overrides }),
-});
+const body = { model: 'gpt-5.4', stream: true, store: false, reasoning: { effort: 'medium', summary: 'auto' } };
+const context = ['Fixture skills', 'Fixture permissions'];
+
+function message(role: string, ...texts: string[]) {
+  return { type: 'message', role, id: 'msg_' + randomUUID(), content: texts.map((text) => ({ type: 'input_text', text })) };
+}
+
+function environment(day: string) {
+  return '<environment_context>\n  <current_date>' + day + '</current_date>\n  <timezone>Etc/UTC</timezone>\n</environment_context>';
+}
+
 const tokens = { input_tokens: 20, output_tokens: 4, total_tokens: 24,
   input_tokens_details: { cached_tokens: 7 }, output_tokens_details: { reasoning_tokens: 2 } };
 const event = (usage: unknown = tokens, id = 'resp_test', output?: unknown[]) => 'data: ' + JSON.stringify({
@@ -21,7 +29,7 @@ const event = (usage: unknown = tokens, id = 'resp_test', output?: unknown[]) =>
 }) + '\n\n';
 const stream = (text = event()) => new Response(text, { headers: { 'content-type': 'text/event-stream' } });
 
-async function setup(t: TestContext, idleMs = 2000) {
+async function setup(t: TestContext, idleMs = 2000, prompt = 'private order question') {
   const installation = hostedInstallation('inst_accounting', { USAGE_ESTIMATES: '1' });
   const { db, env, stores, installationId } = installation;
   const permits = Promise.withResolvers<PracticeJob>();
@@ -30,11 +38,11 @@ async function setup(t: TestContext, idleMs = 2000) {
   const drains: Promise<void>[] = [];
   const hits: string[] = [];
   const requests: string[] = [];
-  let exactReadHistory: boolean | undefined;
+  let launched: { instructions: string; message: string; exactReadHistory?: true } | undefined;
   let allowed = true;
   let fail: 'before' | 'after' | undefined;
   let upstream: () => Response | Promise<Response> = () => stream();
-  const open = (scope = installationId) => new PracticeModelProxy(db, {
+  const open = (scope = installationId, policy = context) => new PracticeModelProxy(db, {
     usage: {
       getModelRequest: (id) => stores.usage.getModelRequest(id),
       recordModelRequest(record) {
@@ -45,6 +53,7 @@ async function setup(t: TestContext, idleMs = 2000) {
       },
     },
     testRuns: stores.testRuns, installationId: scope, authorize: async () => allowed,
+    codexContextDigest: sha256HexNode(JSON.stringify(policy)),
     snapshots: new Map([['gpt-5.4-2026-03-05', body.model]]), idleMs,
     waitUntil: (work) => drains.push(work),
     async provider(id, wire) {
@@ -63,7 +72,7 @@ async function setup(t: TestContext, idleMs = 2000) {
     managedModel: proxy,
     async managed({ job, command }) {
       if (command.kind === 'start') {
-        exactReadHistory = command.turn.exactReadHistory;
+        launched = command.turn;
         return { job, progress: { kind: 'model', seq: 1 } };
       }
       if (command.kind === 'permit') {
@@ -83,26 +92,122 @@ async function setup(t: TestContext, idleMs = 2000) {
     return stores.usage.getOperation(question.run.usage.operationId)!.measurements[0]!;
   };
   t.after(async () => { await release(); });
-  await placement.start(question, { kind: 'managed' });
+  await placement.start({ ...question, message: prompt }, { kind: 'managed' });
   const job = await permits.promise;
+  assert.ok(launched);
+  const opening = [
+    message('developer', launched.instructions), message('developer', ...context),
+    message('user', environment(new Date().toISOString().slice(0, 10))), message('user', launched.message),
+  ];
+  const post = (overrides: Record<string, unknown> = {}) => new Request('https://practice.invalid/model', {
+    method: 'POST', body: JSON.stringify({ ...body, input: opening, ...overrides }),
+  });
   const report = () => proxy.report(job.submissionId);
-  return { db, job, proxy, open, report, hits, requests, release, drains, exactReadHistory, revoke() { allowed = false; },
+  return { db, job, proxy, open, report, hits, requests, release, drains, launched, opening, post,
+    revoke() { allowed = false; },
     restore() { allowed = true; },
     failWrites(when?: 'before' | 'after') { fail = when; },
     respondWith(value: typeof upstream) { upstream = value; } };
 }
 
 test('the coordinator requests an output limit and sends only approved settings', async (t) => {
-  const { proxy, job, requests, report, exactReadHistory } = await setup(t);
-  assert.equal(exactReadHistory, true);
+  const { proxy, job, requests, report, launched, opening, post } = await setup(t);
+  assert.equal(launched.exactReadHistory, true);
   const request = post({ prompt_cache_key: 'client', client_metadata: { thread_id: 'worker' },
     tools: [{ type: 'namespace', name: 'message_user', tools: [] }], parallel_tool_calls: true });
   await (await proxy.forward(job, 1, request)).text();
   assert.deepEqual(JSON.parse(requests[0]!), {
-    ...body, max_output_tokens: 4096, tools: [], tool_choice: 'auto', parallel_tool_calls: false,
+    ...body, input: opening, max_output_tokens: 4096, tools: [], tool_choice: 'auto', parallel_tool_calls: false,
   });
   assert.equal(report()[0]!.requestBytes, Buffer.byteLength(requests[0]!));
   assert.equal(report()[0]!.outputLimit, 4096);
+});
+
+test('only the approved four opening messages can consume a provider call', async (t) => {
+  for (const change of ['instructions', 'question', 'extra', 'role', 'order', 'omit', 'empty part', 'extra part',
+    'skills', 'permissions', 'date', 'timezone', 'id', 'duplicate id', 'string', 'missing proof', 'bad proof']) {
+    const { db, opening, proxy, job, post, hits, report } = await setup(t);
+    const [rules, policy, clock, question] = opening;
+    switch (change) {
+      case 'instructions': rules!.content[0]!.text += ' '; break;
+      case 'question': question!.content[0]!.text += ' '; break;
+      case 'extra': opening.push(message('user', 'other')); break;
+      case 'role': rules!.role = 'user'; break;
+      case 'order': opening.splice(2, 2, question!, clock!); break;
+      case 'omit': opening.splice(1, 1); break;
+      case 'empty part': rules!.content = []; break;
+      case 'extra part': question!.content.push({ type: 'input_text', text: '' }); break;
+      case 'skills': policy!.content[0]!.text += ' '; break;
+      case 'permissions': policy!.content.reverse(); break;
+      case 'date': clock!.content[0]!.text = environment('1999-02-01'); break;
+      case 'timezone': clock!.content[0]!.text = clock!.content[0]!.text.replace('Etc/UTC', 'UTC'); break;
+      case 'id': policy!.id = 'msg_other'; break;
+      case 'duplicate id': question!.id = clock!.id; break;
+      case 'missing proof': db.run('UPDATE native_practice_jobs SET readHistory = NULL'); break;
+      case 'bad proof': db.run("UPDATE native_practice_jobs SET readHistory = '{'"); break;
+    }
+    const request = change === 'string' ? post({ input: 'private order question' }) : post();
+    assert.equal((await proxy.forward(job, 1, request)).status, 403, change);
+    assert.equal(report()[0]!.denial, change === 'string' ? 'settings' : 'opening', change);
+    assert.equal(report()[0]!.claimedAt, null);
+    await assert.rejects(proxy.forward(job, 1, post()), /consumed/);
+    assert.deepEqual(hits, []);
+  }
+});
+
+test('a UTC midnight during launch can produce either day but cannot change the retry', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2027-01-15T23:59:59Z') });
+  const earlier = await setup(t);
+  const later = await setup(t);
+  t.mock.timers.tick(2000);
+  earlier.respondWith(() => new Response(null, { status: 503 }));
+  assert.equal((await earlier.proxy.forward(earlier.job, 1, earlier.post())).status, 503);
+  later.opening[2]!.content[0]!.text = environment('2027-01-16');
+  assert.equal(await (await later.proxy.forward(later.job, 1, later.post())).text(), event());
+  earlier.opening[2]!.content[0]!.text = environment('2027-01-16');
+  earlier.proxy.permit(earlier.job, 2);
+  assert.equal((await earlier.proxy.forward(earlier.job, 2, earlier.post())).status, 403);
+  assert.equal(earlier.report()[1]!.denial, 'changed_retry');
+  assert.equal(earlier.hits.length, 1);
+});
+
+test('an opening proof belongs to one live submission and leaves no new text in the journal', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { db, proxy, job, launched, release, report } = await setup(t);
+  const row = db.get('SELECT * FROM native_practice_jobs')!;
+  const proof = JSON.parse(String(row.readHistory));
+  assert.equal(proof.kind, 'opening');
+  assert.match(proof.expected, /^[a-f0-9]{64}$/);
+  assert.deepEqual(Object.keys(proof).sort(), ['expected', 'kind', 'openedAt']);
+  assert.throws(() => proxy.bindOpening(job, { ...launched, message: 'changed' }), /already bound/);
+  const journal = JSON.stringify([row, db.all('SELECT * FROM native_practice_links'), report()]);
+  assert.ok(!journal.includes(launched.message));
+  assert.ok(!journal.includes(launched.instructions.slice(0, 30)));
+  const other = await setup(t);
+  assert.equal(other.launched.instructions, launched.instructions);
+  assert.equal(other.launched.message, launched.message);
+  other.db.run('UPDATE native_practice_jobs SET readHistory = ?', String(row.readHistory));
+  assert.equal((await other.proxy.forward(other.job, 1, other.post())).status, 403);
+  assert.equal(other.report()[0]!.denial, 'opening');
+  assert.deepEqual(other.hits, []);
+  await release();
+  assert.equal(db.get('SELECT 1 FROM native_practice_jobs'), undefined);
+  assert.equal(db.get('SELECT 1 FROM native_practice_links'), undefined);
+  assert.ok(!JSON.stringify(report()).includes(proof.expected));
+});
+
+test('a replacement cannot substitute a different Codex policy even when the worker matches it', async (t) => {
+  const { db, open, job, opening, post, hits, report } = await setup(t);
+  db.run('UPDATE native_practice_jobs SET generation = 2');
+  const next = { ...job, generation: 2 };
+  const policy = ['Different skills', 'Different permissions'];
+  const replacement = open(undefined, policy);
+  replacement.recover();
+  replacement.permit(next, 1);
+  opening[1] = message('developer', ...policy);
+  assert.equal((await replacement.forward(next, 1, post())).status, 403);
+  assert.equal(report()[0]!.denial, 'opening');
+  assert.deepEqual(hits, []);
 });
 
 const lookup = { name: 'lookup', description: 'Find an order', inputSchema: { type: 'object' } };
@@ -114,10 +219,8 @@ async function conversation(t: TestContext) {
   const { db, job, proxy, respondWith } = state;
   db.run('UPDATE native_practice_links SET tools = ? WHERE submissionId = ?',
     practiceToolsDigest([lookup]), job.submissionId);
-  const input: Record<string, unknown>[] = [
-    { type: 'message', id: 'm', role: 'user', content: [{ type: 'input_text', text: 'What day?' }] },
-  ];
-  const request = (changes: Record<string, unknown> = {}) => post({ input, tools, ...changes });
+  const input: Record<string, unknown>[] = [...state.opening];
+  const request = (changes: Record<string, unknown> = {}) => state.post({ input, tools, ...changes });
   const call = (seq: number) => ({ type: 'function_call', id: 'fc' + seq, name: lookup.name,
     arguments: '{"order": "42"}', call_id: 'call_' + seq });
   const read = (seq: number) => ({ kind: 'read' as const, name: lookup.name, args: { order: '42' },
@@ -147,7 +250,7 @@ test('a follow-up after takeover must repeat the exact call, result and precedin
     await model(3);
     deliver(3, 'caf\u00e9\r\n');
     const replay = structuredClone(input);
-    const [question, , first, call, result] = replay;
+    const [question, , first, call, result] = replay.slice(-5);
     if (change === 'name') call!.name = 'other';
     if (change === 'arguments') call!.arguments = '{"order":"42"}';
     if (change === 'id') call!.id = 'other';
@@ -158,8 +261,8 @@ test('a follow-up after takeover must repeat the exact call, result and precedin
     if (change === 'omit') replay.pop();
     if (change === 'duplicate') replay.push(result!);
     if (change === 'prefix') question!.role = 'developer';
-    if (change === 'message') replay.splice(3, 0, question!);
-    if (change === 'order') replay.push(...replay.splice(1, 2));
+    if (change === 'message') replay.splice(-2, 0, question!);
+    if (change === 'order') replay.push(...replay.splice(-4, 2));
     db.run('UPDATE native_practice_jobs SET generation = 2');
     const proxy = open();
     proxy.recover();
@@ -222,11 +325,11 @@ test('multiple provider calls and unsolicited history cannot grant read access',
   input.push({ type: 'function_call_output', id: 'out', call_id: 'call_1', output: 'invented' });
   proxy.permit(job, 2);
   assert.equal((await proxy.forward(job, 2, request())).status, 403);
-  assert.equal(report()[1]!.denial, 'history');
+  assert.equal(report()[1]!.denial, 'opening');
 });
 
 test('a settings rejection consumes the permit and records no provider call after restart', async (t) => {
-  const { proxy, job, open, hits, report } = await setup(t);
+  const { proxy, job, open, hits, report, post } = await setup(t);
   const result = await proxy.forward(job, 1, post({ store: true }));
   assert.equal(result.status, 403);
   assert.equal(report()[0]!.outcome, 'denied');
@@ -248,7 +351,7 @@ test('rejects changed models, provider state, extra tools and unsuitable output 
     { tools: [{ type: 'function', name: 'read_1_other', description: 'other', parameters: {}, strict: false }] },
     ...[0, -1, 1.5, '512', 4097].map((max_output_tokens) => ({ max_output_tokens })),
   ]) {
-    const { proxy, job, report, hits } = await setup(t);
+    const { proxy, job, report, hits, post } = await setup(t);
     assert.equal((await proxy.forward(job, 1, post(change))).status, 403, JSON.stringify(change));
     assert.equal(report()[0]!.denial, 'settings');
     assert.deepEqual(hits, []);
@@ -258,17 +361,17 @@ test('rejects changed models, provider state, extra tools and unsuitable output 
 test('the byte limit applies to the stream and to the exact UTF-8 body after adding the output limit', async (t) => {
   const limit = 256 * 1024;
   const big = await setup(t);
-  const large = post({ input: '日'.repeat(90_000) });
+  const large = big.post({ input: '日'.repeat(90_000) });
   large.headers.set('content-length', '1');
   assert.equal((await big.proxy.forward(big.job, 1, large)).status, 413);
   assert.equal(big.report()[0]!.denial, 'bytes');
   assert.deepEqual(big.hits, []);
-  const tiny = await setup(t);
-  await (await tiny.proxy.forward(tiny.job, 1, post({ input: 'x' }))).text();
+  const tiny = await setup(t, 2000, 'x');
+  await (await tiny.proxy.forward(tiny.job, 1, tiny.post())).text();
   const room = limit - Buffer.byteLength(tiny.requests[0]!) + 1;
   for (const extra of [0, 1]) {
-    const { job, proxy, requests } = await setup(t);
-    const request = post({ input: 'x'.repeat(room + extra) });
+    const { job, proxy, requests, post } = await setup(t, 2000, 'x'.repeat(room + extra));
+    const request = post();
     assert.ok((await request.clone().arrayBuffer()).byteLength < limit);
     const response = await proxy.forward(job, 1, request);
     assert.equal(response.status, extra ? 413 : 200);
@@ -278,7 +381,7 @@ test('the byte limit applies to the stream and to the exact UTF-8 body after add
 });
 
 test('a retry needs the same outgoing bytes even when both requests fit the budget', async (t) => {
-  const { proxy, job, report, respondWith, requests } = await setup(t);
+  const { proxy, job, report, respondWith, requests, post } = await setup(t);
   respondWith(() => new Response(null, { status: 429 }));
   await proxy.forward(job, 1, post({ max_output_tokens: 512 }));
   assert.equal(JSON.parse(requests[0]!).max_output_tokens, 512);
@@ -323,7 +426,7 @@ test('four permits survive replay, but a fifth request cannot use another read t
 });
 
 test('two concurrent retries of a refusal spend one allowance and reach the provider once', async (t) => {
-  const { proxy, job, hits, respondWith, report } = await setup(t);
+  const { proxy, job, hits, respondWith, report, post } = await setup(t);
   respondWith(() => new Response(null, { status: 503 }));
   await proxy.forward(job, 1, post());
   proxy.permit(job, 2);
@@ -360,7 +463,7 @@ test('bad JSON or UTF-8 consumes a permit without reporting a settings change', 
 });
 
 test('permit redelivery cannot move a request to a later read step', async (t) => {
-  const { job, db, report, open, hits } = await setup(t);
+  const { job, db, report, open, hits, post } = await setup(t);
   db.run('INSERT INTO native_practice_reads VALUES (?, 2, ?)', job.submissionId, 'lookup');
   db.run('UPDATE native_practice_jobs SET generation = 2');
   const replacement = open();
@@ -374,7 +477,7 @@ test('permit redelivery cannot move a request to a later read step', async (t) =
 
 test('a bad reply, ambiguous gateway failure or interrupted refusal does not permit a retry', async (t) => {
   for (const status of [200, 403, 500, 502, 504, 503]) {
-    const { job, proxy, db, report, open, respondWith, hits } = await setup(t);
+    const { job, proxy, db, report, open, respondWith, hits, post } = await setup(t);
     respondWith(() => new Response(null, { status }));
     await proxy.forward(job, 1, post());
     if (status === 503) {
@@ -390,7 +493,7 @@ test('a bad reply, ambiguous gateway failure or interrupted refusal does not per
 });
 
 test('a retry of one permit races a duplicate send but reaches the provider once', async (t) => {
-  const { db, proxy, open, job, report, hits, release } = await setup(t);
+  const { db, proxy, open, job, report, hits, release, post } = await setup(t);
   const id = report()[0]!.requestId;
   open().permit(job, 1);
   const first = proxy.forward(job, 1, post());
@@ -407,12 +510,12 @@ test('a retry of one permit races a duplicate send but reaches the provider once
   assert.equal(measurement.outputTokens, 4);
   assert.equal(db.get('SELECT 1 FROM native_practice_jobs'), undefined);
   assert.equal(report()[0]!.receipt?.outputTokens.reasoning, 2);
-  assert.ok(!JSON.stringify(db.all('SELECT * FROM native_practice_attempts')).includes(body.input));
+  assert.ok(!JSON.stringify(db.all('SELECT * FROM native_practice_attempts')).includes('private order question'));
   await assert.rejects(proxy.forward(job, 1, post()), /Inactive/);
 });
 
 test('a lost provider reply stays unresolved through erase, then a late report counts once', async (t) => {
-  const { proxy, job, open, hits, report, release, respondWith, db } = await setup(t);
+  const { proxy, job, open, hits, report, release, respondWith, db, post } = await setup(t);
   respondWith(() => { throw new Error('Disconnected'); });
   await assert.rejects(proxy.forward(job, 1, post()), /Disconnected/);
   assert.equal(report()[0]!.endedAs, 'interrupted');
@@ -441,7 +544,7 @@ test('a lost provider reply stays unresolved through erase, then a late report c
 });
 
 test('a replacement checks authority and a later restoration cannot reopen a denied permit', async (t) => {
-  const { proxy, job, db, report, hits, open, revoke, restore } = await setup(t);
+  const { proxy, job, db, report, hits, open, revoke, restore, post } = await setup(t);
   const id = report()[0]!.requestId;
   await assert.rejects(proxy.forward(job, 3, post()), /Missing/);
   await assert.rejects(proxy.observe(id, stream()), /Unknown/);
@@ -465,7 +568,7 @@ test('a replacement checks authority and a later restoration cannot reopen a den
 });
 
 test('a takeover cannot reopen a claimed request before its receipt arrives', async (t) => {
-  const { proxy, job, db, report, hits, open, respondWith } = await setup(t);
+  const { proxy, job, db, report, hits, open, respondWith, post } = await setup(t);
   respondWith(() => { throw new Error('Lost connection'); });
   await assert.rejects(proxy.forward(job, 1, post()), /Lost connection/);
   db.run('UPDATE native_practice_jobs SET generation = 2');
@@ -480,7 +583,7 @@ test('a takeover cannot reopen a claimed request before its receipt arrives', as
 });
 
 test('only a configured snapshot can stand for the exact requested provider model', async (t) => {
-  const { proxy, job, report, respondWith, release } = await setup(t);
+  const { proxy, job, report, respondWith, release, post } = await setup(t);
   const dated = event().replace('gpt-5.4', 'gpt-5.4-2026-03-05');
   respondWith(() => stream(dated));
   assert.equal(await (await proxy.forward(job, 1, post())).text(), dated);
@@ -492,7 +595,7 @@ test('only a configured snapshot can stand for the exact requested provider mode
     const other = await setup(t);
     const wire = event().replace('gpt-5.4', name);
     other.respondWith(() => stream(wire));
-    assert.equal(await (await other.proxy.forward(other.job, 1, post())).text(), wire);
+    assert.equal(await (await other.proxy.forward(other.job, 1, other.post())).text(), wire);
     assert.equal(other.report()[0]!.endedAs, 'model_mismatch');
     assert.equal((await other.release()).totalTokens, null);
   }
@@ -521,7 +624,7 @@ test('malformed totals, invalid token splits and multiple terminal events leave 
     event({ ...tokens, input_tokens: -1, total_tokens: 3 }), 'data: broken\n\n' + event(),
     '\uFEFF' + event() + event(), event().trimEnd(),
   ]) {
-    const { proxy, job, report, respondWith } = await setup(t);
+    const { proxy, job, report, respondWith, post } = await setup(t);
     respondWith(() => stream(data));
     assert.equal(await (await proxy.forward(job, 1, post())).text(), data.replace(/^\uFEFF/, ''));
     assert.equal(report()[0]!.receipt, undefined);
@@ -595,12 +698,12 @@ test('a first model request cannot import an earlier call or its result', async 
   const { proxy, job, request, call, input, hits, report } = await conversation(t);
   input.push(call(1), { type: 'function_call_output', id: 'id', call_id: 'call_1', output: 'copied' });
   assert.equal((await proxy.forward(job, 1, request())).status, 403);
-  assert.equal(report()[0]!.denial, 'history');
+  assert.equal(report()[0]!.denial, 'opening');
   assert.deepEqual(hits, []);
 });
 
 test('the worker receives a split UTF-8 delta before completion and cancellation leaves the receipt reader alive', async (t) => {
-  const { proxy, job, report, respondWith, drains } = await setup(t);
+  const { proxy, job, report, respondWith, drains, post } = await setup(t);
   const upstream = source();
   respondWith(() => upstream.response);
   const prefix = 'data: {"type":"response.output_text.delta","delta":"日"}\r\n\r\n';
@@ -622,7 +725,7 @@ test('the worker receives a split UTF-8 delta before completion and cancellation
 });
 
 test('incomplete output can report usage without completing the run total', async (t) => {
-  const { proxy, job, report, respondWith, release } = await setup(t);
+  const { proxy, job, report, respondWith, release, post } = await setup(t);
   const wire = '\uFEFF' + event().replaceAll('completed', 'incomplete');
   respondWith(() => stream(wire));
   assert.deepEqual(await (await proxy.forward(job, 1, post())).bytes(), new TextEncoder().encode(wire));
@@ -647,7 +750,7 @@ test('a queued completion cannot outrun the total deadline', async () => {
 });
 
 test('provider keepalives cannot extend the drain deadline after a worker disconnects', async (t) => {
-  const { proxy, job, report, drains, respondWith } = await setup(t, 10_000);
+  const { proxy, job, report, drains, respondWith, post } = await setup(t, 10_000);
   const upstream = source();
   respondWith(() => upstream.response);
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
@@ -665,7 +768,7 @@ test('provider keepalives cannot extend the drain deadline after a worker discon
 });
 
 test('confirmed removal starts draining without a downstream cancellation', async (t) => {
-  const { proxy, job, report, drains, respondWith } = await setup(t, 10_000);
+  const { proxy, job, report, drains, respondWith, post } = await setup(t, 10_000);
   const upstream = source();
   respondWith(() => upstream.response);
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
@@ -689,7 +792,7 @@ test('confirmed removal starts draining without a downstream cancellation', asyn
 for (const usage of [tokens, null]) {
   const quality = usage ? 'valid' : 'malformed';
   test('a reset after completion with ' + quality + ' usage withholds the terminal event', async (t) => {
-    const { proxy, job, report, respondWith, hits } = await setup(t);
+    const { proxy, job, report, respondWith, hits, post } = await setup(t);
     const upstream = source();
     respondWith(() => upstream.response);
     const delta = 'data: {"type":"response.output_text.delta","delta":"Tuesday"}\n\n';
@@ -706,7 +809,7 @@ for (const usage of [tokens, null]) {
 }
 
 test('the response budget counts both accumulated bytes and small events', async (t) => {
-  const { proxy, job, report, respondWith } = await setup(t);
+  const { proxy, job, report, respondWith, post } = await setup(t);
   const encoder = new TextEncoder();
   const upstream = source();
   respondWith(() => upstream.response);
@@ -720,14 +823,14 @@ test('the response budget counts both accumulated bytes and small events', async
   assert.equal(report()[0]!.endedAs, 'oversize');
   const other = await setup(t);
   other.respondWith(() => stream(': ping\n\n'.repeat(4096) + event()));
-  await assert.rejects((await other.proxy.forward(other.job, 1, post())).text(), /oversize/);
+  await assert.rejects((await other.proxy.forward(other.job, 1, other.post())).text(), /oversize/);
   assert.equal(other.report()[0]!.endedAs, 'oversize');
   assert.ok(!report()[0]!.receipt && !other.report()[0]!.receipt);
 });
 
 for (const when of ['before', 'after'] as const) {
   test('a restart repairs a lost write ' + when + ' the usage store commits, without another provider call', async (t) => {
-    const { proxy, job, report, respondWith, failWrites, hits, db, open, release } = await setup(t);
+    const { proxy, job, report, respondWith, failWrites, hits, db, open, release, post } = await setup(t);
     const wire = event().replace('"status":', '"output":"private answer","status":');
     failWrites(when);
     respondWith(() => stream(wire));
@@ -752,7 +855,7 @@ for (const when of ['before', 'after'] as const) {
 
 test('an idle stream is cancelled and an oversized event never reaches the worker', async (t) => {
   for (const reason of ['stalled', 'oversize']) {
-    const { proxy, job, report, respondWith } = await setup(t, 50);
+    const { proxy, job, report, respondWith, post } = await setup(t, 50);
     const upstream = source();
     respondWith(() => upstream.response);
     if (reason === 'oversize') {

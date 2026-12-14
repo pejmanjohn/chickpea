@@ -44,7 +44,10 @@ async function setup(lane: Parameters<typeof privateQuestion>[1]) {
   });
 
   const deliver = async (message: LinkRequest) => {
-    if (message.command.kind === 'start') assert.equal(message.command.turn.exactReadHistory, undefined);
+    if (message.command.kind === 'start') {
+      assert.equal(message.command.turn.exactReadHistory, undefined);
+      assert.equal(db.get('SELECT readHistory FROM native_practice_jobs')?.readHistory, null);
+    }
     const wire = JSON.stringify(message);
     for (const field of [MCP_URL, 'runtimePlan', 'actorMembershipId', 'memoryBlock', 'planJson', 'digest']) {
       assert.ok(!wire.includes(field));

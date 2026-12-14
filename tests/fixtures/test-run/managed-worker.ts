@@ -3,7 +3,7 @@ import { runWithCloudflareContext } from '@flue/runtime/cloudflare/internal';
 
 import { TagStateStore } from '../../../src/cloudflare.ts';
 import { objectInstallationEnv, requireInstallationScope } from '../../../src/config/installation-scope.ts';
-import { getConfigStore, getIdentityStore, type PlatformEnv } from '../../../src/config/state-backend.ts';
+import { getConfigStore, getIdentityStore, getMemoryStateStore, type PlatformEnv } from '../../../src/config/state-backend.ts';
 import { tagStateStub } from '../../../src/config/state-rpc.ts';
 import type { TestRunStartRequest } from '../../../src/management/test-run-types.ts';
 import { installTestRunSchema, TestRunStoreLogic } from '../../../src/management/test-runs.ts';
@@ -66,6 +66,8 @@ export class ManagedPractice extends DurableObject<Env> {
         },
       },
       testRuns: this.testRuns, installationId,
+      // Codex 0.177.1, SHA-256 of the two JSON-encoded text parts for built-in skills and permissions.
+      codexContextDigest: 'c937a23f82cd9c2d1574a2b5674d62174628855a753aa09a280b69504af2b07c',
       idleMs: installationId === 'inst_stall' ? 2500 : 10_000,
       authorize: (plan) => practiceAuthorized(plan, undefined, env),
       waitUntil: (work) => ctx.waitUntil(work),
@@ -128,8 +130,14 @@ export class ManagedPractice extends DurableObject<Env> {
     });
     const actorMembershipId = owner.membership.id;
     const parts = await seedTestRunLane(actorMembershipId, this.env);
+    const withMemory = installationId.startsWith('inst_opening-');
+    if (withMemory) {
+      await getMemoryStateStore(this.env).putAgentMemory({
+        agentId: AGENT.id, body: 'Order cut-off 137.\nCafé 語', expectedRevision: 0,
+      });
+    }
     const question = await privateQuestion({ env: this.env, organizationId }, { actorMembershipId, parts },
-      engine.model, 'When will order 42 ship?');
+      engine.model, withMemory ? '  When will order 42 ship? 🎈\r\nCafe\u0301  ' : 'When will order 42 ship?');
     return { runtime: navigator.userAgent, installationId, question };
   }
 
