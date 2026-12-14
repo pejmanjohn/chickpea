@@ -848,7 +848,6 @@ async function restartWithoutHost(name, scenario, service, call, held) {
   }
   service.assertHealthy();
   ledger.assertState('exited');
-  if (expired) assert.equal(retries(), 0);
   assert.ok(checks.length > missing && checks.slice(missing).every((removed) => !removed));
   assert.deepEqual(seen('attached'), []);
   return { failedAttaches: retries(), removalChecks: checks.length - missing, expired, cancelled };
@@ -1173,6 +1172,7 @@ async function exercise(name, scenario, service) {
   assert.deepEqual(rpc, expected.gate === 1 ? [...discovery, ...discovery, ...calls]
     : [...discovery, ...calls, ...(expected.restart ? discovery : [])]);
   if (cleanup) {
+    if (expired) assert.equal(sent('attach').length, 0);
     assert.deepEqual(seen('attached'), []);
     assert.equal(sent('erase').length, 0);
   } else assert.equal(sent('attach').length, expected.restart ? 1 : 0);

@@ -240,8 +240,8 @@ export class NativePracticePort implements TestRunInstancePort {
   async withdraw(instanceId: string, submissionId: string): Promise<TestRunInstanceSettlement> {
     const job = this.job(instanceId);
     if (!job || job.submissionId !== submissionId) throw new Error('Unknown practice submission.');
-    await this.stop(job, null);
-    return this.failure(job);
+    const revoked = this.revoke(job, null);
+    return revoked ? this.failure(revoked) : { kind: 'unsettled' };
   }
 
   private revoke(job: StoredJob, reason: StoredJob['abortReason']) {

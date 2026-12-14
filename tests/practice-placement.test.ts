@@ -543,6 +543,43 @@ test('a restart without the worker releases the conversation and waits for indep
   assert.deepEqual(credits, [row(req).submissionId]);
 });
 
+test('a withdrawn turn settles while the original host rejects stop requests', async () => {
+  const { open, host, req, row, disconnect, release, tasks, advance, credits, events, question, db } =
+    await parkedTurn('permit');
+  disconnect();
+  const replacement = open();
+  const commands: string[] = [];
+  await host.connect(replacement, async ({ command }) => {
+    commands.push(command.kind);
+    throw new Error('Stop delivery unavailable');
+  });
+  advance(90_000);
+  try {
+    assert.equal((await replacement.recover()).unerased, 1);
+    assert.equal(row(req).status, 'failed');
+    assert.equal(row(req).failure, 'failed');
+    assert.equal(row(req).planJson, null);
+    assert.equal(row(req).result?.creditedBack, true);
+    assert.equal(row(req).erasedAt, null);
+    assert.equal(db.get('SELECT state FROM native_practice_jobs')?.state, 'stopping');
+    assert.deepEqual(credits, [row(req).submissionId]);
+    const next = question(undefined, row(req).practiceId!);
+    assert.equal((await replacement.start(next)).kind, 'admitted');
+    await replacement.lifecycle.pass();
+    assert.equal(row(next).result?.reply, 'Cloud Pi');
+    assert.ok(commands.length && commands.every((kind) => kind === 'stop'));
+    assert.deepEqual(events, ['Paired Codex launched', 'Paired Codex first']);
+  } finally {
+    await host.connect(replacement);
+    release();
+    await Promise.all(tasks);
+    await replacement.lifecycle.pass();
+  }
+  assert.ok(row(req).erasedAt);
+  assert.deepEqual(credits, [row(req).submissionId]);
+  assert.deepEqual(events, ['Paired Codex launched', 'Paired Codex first', 'Paired Codex stopped', 'Paired Codex erased']);
+});
+
 test('the owner can revoke a connected worker between model permits', async () => {
   const { placement, host, req, row, tasks, events, release, flue } = await parkedTurn('permit');
   assert.ok(placement.hosts.revoke(owner, host.hostId));
