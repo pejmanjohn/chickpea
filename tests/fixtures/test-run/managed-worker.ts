@@ -148,7 +148,7 @@ export class ManagedPractice extends DurableObject<Env> {
       stores: () => ({ testRuns: this.testRuns, usage: this.usage }),
       platformEnv: env,
       armAlarm: async (at) => {
-        if (!installationId.startsWith('inst_ready-')) await ctx.storage.setAlarm(at);
+        if (!installationId.startsWith('inst_ready-') && installationId !== 'inst_independent') await ctx.storage.setAlarm(at);
       },
     }, {
       engine,
@@ -201,8 +201,11 @@ export class ManagedPractice extends DurableObject<Env> {
     const installation = { env: this.env, organizationId };
     // Only workerd owns the order account. The external Pi runner receives no connection grants.
     const pi = { actorMembershipId, parts: async () => ({ ...await parts(), connections: [] }) };
-    const first = this.env.FLUE && await privateQuestion(installation, pi, MODEL, 'Remember order 42.');
-    const question = await privateQuestion(installation, { actorMembershipId, parts }, engine.model, prompt, first?.run.newPracticeId);
+    const independent = installationId === 'inst_independent';
+    const first = this.env.FLUE && await privateQuestion(installation, pi, MODEL,
+      independent ? 'Remember order 17.' : 'Remember order 42.');
+    const question = await privateQuestion(installation, { actorMembershipId, parts }, engine.model, prompt,
+      independent ? undefined : first?.run.newPracticeId);
     const last = first && await privateQuestion(installation, pi, MODEL, 'What can I tell the customer?', first.run.newPracticeId);
     return { runtime: navigator.userAgent, installationId, question, first, last };
   }

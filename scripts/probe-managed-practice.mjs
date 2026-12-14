@@ -888,11 +888,10 @@ async function exercise(name, scenario, service) {
   if (expected.loseWrite) await call('lose-write', { seq: expected.loseWrite });
   const admitted = await call('start');
   assert.equal(admitted.kind, 'admitted');
-  if (site) {
+  if (site || handoff?.independent) {
     assert.equal(admitted.run.practiceId, question.run.newPracticeId);
     assert.equal(admitted.run.turn, 1);
-  }
-  if (handoff) {
+  } else if (handoff) {
     assert.equal(admitted.run.turn, 2);
     assert.equal(admitted.run.practiceId, question.run.practiceId);
   }
@@ -1040,6 +1039,7 @@ async function exercise(name, scenario, service) {
         assert.equal(sent('result').length, expected.pendingRead === 'requested' ? 0 : 1);
         assert.deepEqual(prior.filter((a) => a.claimedAt).map((a) => a.requestId), hits.map((hit) => hit.id));
       }
+      if (handoff?.independent) await handoff.overlap(setup, call, before);
       if (unattended) beforeStatus = await observeWake(name, scenario, service, call);
       const resumed = unattended ? await call('status') : await restart();
       if (beforeEof) service.finishResponse();
@@ -1105,6 +1105,12 @@ async function exercise(name, scenario, service) {
     if (service.replacement) await service.replacement.remove(service, held, call, until);
     else await service.remove();
   }
+  if (handoff?.independent) {
+    await until(async () => {
+      service.assertHealthy();
+      return (await call('status')).jobs[0]?.state === 'ready';
+    }, 'the independent Codex answer before polling both turns');
+  }
   const erased = await until(async () => {
     service.assertHealthy();
     const snapshot = await call(scenario === 'baseline' ? 'status' : 'pass');
@@ -1121,6 +1127,7 @@ async function exercise(name, scenario, service) {
   if (scenario === 'late' || scenario === 'stream-loss') {
     await until(async () => (await call('status')).attempts[1].receipt, 'the remaining usage after worker loss');
   }
+  if (handoff?.independent) await handoff.afterCodex(setup, call, erased);
   const repairAfterErase = !!expected.loseWrite && !ready;
   const finished = repairAfterErase ? await restart() : await call('status');
   if (repairAfterErase) {
@@ -1317,7 +1324,7 @@ async function exercise(name, scenario, service) {
   else await service.ledger.confirmRemoval();
   service.assertHealthy();
   const replacements = runtime.boots - initialBoots;
-  assert.equal(replacements, handoff ? 4 : cleanup && (expired || cancelled) ? 3 : cold ? 2 : 0);
+  assert.equal(replacements, handoff && !handoff.independent ? 4 : cleanup && (expired || cancelled) ? 3 : cold ? 2 : 0);
   const summary = {
     workerdReplacements: replacements || undefined,
     conversation,
@@ -1356,7 +1363,10 @@ try {
   const mount = prepareCodex(root, comparison ? undefined : process.argv[cold ? 3 : 2]);
   if (comparison) cases['provider-check'] = comparison.restart ? cases.restart : singleRead;
   if (cold) Object.assign(cases, deliveryCases);
-  if (withHandoff) cases['ready-confirmed'] = singleRead;
+  if (withHandoff) {
+    cases['ready-confirmed'] = singleRead;
+    cases.independent = cases['snapshot-restart'];
+  }
   if (cleanup) for (const scenario of cleanupCases) cases[scenario] = cases.recorded;
   if (unattended) {
     cases['answer-overdue'] = cases['answer-restart'];
@@ -1370,7 +1380,7 @@ try {
       await pair.run((site) => service(mount, site.scenario, site.name, { site }), exercise);
     }
   }
-  const scenarios = isolation ? [] : withHandoff ? ['ready-confirmed', 'ready-changed', 'ready-cancel']
+  const scenarios = isolation ? [] : withHandoff ? ['independent', 'ready-confirmed', 'ready-changed', 'ready-cancel']
     : unattended ? ['answer-overdue', 'answer-restart', 'answer-changed-restart', 'answer-no-alarm']
     : cleanup ? cleanupCases : cold ? coldCases : comparison ? ['provider-check'] : Object.keys(cases);
   for (const scenario of scenarios) {
@@ -1379,7 +1389,7 @@ try {
       current = service(mount, scenario, name, { handoff });
       try { await exercise(name, scenario, current); } finally { await current.close(); }
     };
-    if (withHandoff) await withHandoff(root, run);
+    if (withHandoff) await withHandoff(root, scenario, run);
     else await run();
   }
 } finally {

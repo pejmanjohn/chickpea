@@ -14,8 +14,10 @@ import { raw } from './private-orders.mjs';
 
 const summary = 'Read: Orders MCP (lookup_order, ok).';
 
-export async function withHandoff(root, run) {
-  const firstAnswer = 'Check order 42. Reference ' + randomUUID();
+export async function withHandoff(root, scenario, run) {
+  const independent = scenario === 'independent';
+  const order = independent ? '17' : '42';
+  const firstAnswer = 'Check order ' + order + '. Reference ' + randomUUID();
   const pi = fauxProvider({ models: [{ id: 'test-run' }], tokensPerSecond: 100_000 });
   const requested = Promise.withResolvers();
   const release = Promise.withResolvers();
@@ -33,7 +35,9 @@ export async function withHandoff(root, run) {
     },
   ]);
   const events = [];
+  const waiting = independent ? ['dispatch', 'unsettled', 'unsettled'] : ['dispatch', 'unsettled'];
   let active;
+  let savedPi;
   async function receive(request) {
     const { pathname } = new URL(request.url);
     const { id, submissionId, sent } = await request.json();
@@ -64,8 +68,21 @@ export async function withHandoff(root, run) {
     return Response.json(true);
   }
 
+  async function finishFirst(first, call, replace) {
+    release.resolve();
+    await active.completion;
+    assert.equal(active.result.reply, firstAnswer);
+    await replace?.();
+    const replay = await call('pi', { turn: first });
+    assert.equal(replay.kind, 'replayed');
+    assert.equal(replay.run.runToken, first.run.runToken);
+    assert.equal(replay.run.result.reply, firstAnswer);
+    assert.deepEqual(events, [...waiting, 'answered', 'erase']);
+    assert.equal(active, undefined);
+  }
+
   const handoff = {
-    receive,
+    receive, independent,
     async first(setup, call, replace) {
       const { first, question, last } = setup;
       for (const request of [first, question, last]) {
@@ -77,35 +94,75 @@ export async function withHandoff(root, run) {
       assert.equal(initial.run.turn, 1);
       assert.equal(initial.run.status, 'running');
       assert.equal(initial.run.result?.reply, undefined);
-      assert.equal(initial.run.practiceId, question.run.practiceId);
+      assert.equal(initial.run.runToken, first.run.runToken);
       assert.equal(initial.run.practiceId, last.run.practiceId);
-      assert.equal((await call('start')).kind, 'in_progress');
       assert.deepEqual(events, ['dispatch']);
       assert.equal(calls.length, 1);
       assert.deepEqual(calls[0][1].content, [{ type: 'text', text: first.run.question }]);
+      if (independent) {
+        for (const key of ['agentId', 'organizationId', 'actorMembershipId']) assert.equal(first.run[key], question.run[key]);
+        assert.equal(question.run.practiceId, null);
+        assert.notEqual(initial.run.practiceId, question.run.newPracticeId);
+        assert.notEqual(first.run.testRunId, question.run.testRunId);
+        assert.equal((await call('pi', { turn: last })).kind, 'in_progress');
+        return;
+      }
+      assert.equal(initial.run.practiceId, question.run.practiceId);
+      assert.equal((await call('start')).kind, 'in_progress');
       await replace();
       assert.equal((await call('start')).kind, 'in_progress');
       assert.deepEqual(events, ['dispatch', 'unsettled']);
-      release.resolve();
-      await active.completion;
-      assert.equal(active.result.reply, firstAnswer);
-      await replace();
-      const replay = await call('pi', { turn: first });
-      assert.equal(replay.kind, 'replayed');
-      assert.equal(replay.run.runToken, initial.run.runToken);
-      assert.equal(replay.run.result.reply, firstAnswer);
-      assert.deepEqual(events, ['dispatch', 'unsettled', 'answered', 'erase']);
-      assert.equal(active, undefined);
+      await finishFirst(first, call, replace);
+    },
+    async overlap({ first }, call, codex) {
+      const pending = await call('status', { turn: first });
+      assert.equal(pending.status, 'running');
+      assert.equal(pending.instanceId, active.id);
+      assert.equal(pending.submissionId, active.submissionId);
+      assert.notEqual(pending.instanceId, codex.instanceId);
+      assert.notEqual(pending.submissionId, codex.submissionId);
+      assert.deepEqual(pending.routes.map((r) => r.kind).sort(), ['flue', 'managed']);
+      assert.deepEqual(pending.jobs.map((job) => job.submissionId), [codex.submissionId]);
+      assert.deepEqual(pending.attempts, []);
+      assert.deepEqual(events, ['dispatch']);
+    },
+    async afterCodex({ first, last }, call, erased) {
+      assert.deepEqual(erased.routes, [{ kind: 'flue' }]);
+      for (const key of ['jobs', 'links', 'reads']) assert.deepEqual(erased[key], []);
+      assert.equal((await call('pi', { turn: last })).kind, 'in_progress');
+      assert.deepEqual(events, waiting);
+      const { submissionId } = active;
+      await finishFirst(first, call);
+      const piRun = await call('status', { turn: first });
+      assert.ok(piRun.erasedAt);
+      assert.deepEqual(piRun.routes, []);
+      assert.deepEqual(piRun.attempts, []);
+      assert.equal(piRun.measurements.length, 1);
+      assert.equal(piRun.measurements[0].billingRunId, submissionId);
+      assert.equal(piRun.measurements[0].operationStatus, 'completed');
+      assert.equal(piRun.measurements[0].usageCompleteness, 'not_reported');
+      assert.equal(piRun.measurements[0].totalTokens, null);
+      savedPi = piRun;
     },
     checkOpening(input) {
-      assert.equal(input[3].content[0].text, history(false, 'When will order 42 ship?'));
+      const question = 'When will order 42 ship?';
+      assert.equal(input[3].content[0].text, independent ? question : history(false, question));
+      if (independent) assert.ok(!JSON.stringify(input).includes('Remember order 17.'));
     },
-    async last(setup, call, answered) {
-      const { last } = setup;
+    async last(setup, call, codexAnswered) {
+      const { first, last } = setup;
+      const includeCodex = codexAnswered && !independent;
+      if (independent) {
+        const original = await call('pi', { turn: first });
+        assert.equal(original.kind, 'replayed');
+        assert.equal(original.run.runToken, first.run.runToken);
+        assert.deepEqual(original.run.result, savedPi.result);
+        assert.deepEqual(await call('status', { turn: first }), savedPi);
+      }
       const followUp = await call('pi', { turn: last });
       assert.equal(followUp.kind, 'admitted');
       assert.equal(followUp.run.practiceId, last.run.practiceId);
-      assert.equal(followUp.run.turn, 3);
+      assert.equal(followUp.run.turn, independent ? 2 : 3);
       const final = await call('pass', { turn: last });
       assert.ok(final.erasedAt);
       assert.equal(final.result.reply, 'Summary complete.');
@@ -114,26 +171,26 @@ export async function withHandoff(root, run) {
       assert.equal(replay.kind, 'replayed');
       assert.equal(replay.run.runToken, followUp.run.runToken);
       assert.deepEqual(replay.run.result, final.result);
-      assert.deepEqual(events, ['dispatch', 'unsettled', 'answered', 'erase', 'dispatch', 'answered', 'erase']);
+      assert.deepEqual(events, [...waiting, 'answered', 'erase', 'dispatch', 'answered', 'erase']);
       assert.equal(active, undefined);
       assert.equal(pi.state.callCount, 2);
       assert.deepEqual(calls[1].map(({ role }) => role), ['system', 'user']);
-      assert.deepEqual(calls[1][1].content, [{ type: 'text', text: history(answered, last.run.question) }]);
+      assert.deepEqual(calls[1][1].content, [{ type: 'text', text: history(includeCodex, last.run.question) }]);
       const prompt = JSON.stringify(calls[1]);
-      assert.equal(prompt.split(summary).length - 1, Number(answered));
+      assert.equal(prompt.split(summary).length - 1, Number(includeCodex));
       assert.equal(prompt.split(firstAnswer).length - 1, 1);
       const absent = [raw, 'Wednesday.'];
-      if (!answered) absent.push(shipping, setup.question.run.question);
+      if (!includeCodex) absent.push(shipping, setup.question.run.question);
       for (const value of absent) assert.ok(!prompt.includes(value));
       const quotedTurns = Array.from(calls[1][1].content[0].text.matchAll(/^Turn (\d+)\. They asked:$/gm), (match) => Number(match[1]));
-      return { piRequests: calls.length, piEvents: events, quotedTurns };
+      return { piRequests: calls.length, piEvents: events, quotedTurns, piUsage: savedPi?.measurements[0].usageCompleteness };
     },
   };
 
   function history(confirmed, question) {
     return [
       'Earlier in this practice conversation (quoted):',
-      'Turn 1. They asked:\n> Remember order 42.\nYou answered:\n> ' + firstAnswer + '\nRead: nothing.',
+      'Turn 1. They asked:\n> Remember order ' + order + '.\nYou answered:\n> ' + firstAnswer + '\nRead: nothing.',
       ...(confirmed ? ['Turn 2. They asked:\n> When will order 42 ship?\nYou answered:\n> ' + shipping + '\n' + summary] : []),
       'New question:\n' + question,
     ].join('\n\n');
