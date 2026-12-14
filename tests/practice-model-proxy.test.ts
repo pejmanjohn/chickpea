@@ -30,6 +30,7 @@ async function setup(t: TestContext, idleMs = 2000) {
   const drains: Promise<void>[] = [];
   const hits: string[] = [];
   const requests: string[] = [];
+  let exactReadHistory: boolean | undefined;
   let allowed = true;
   let fail: 'before' | 'after' | undefined;
   let upstream: () => Response | Promise<Response> = () => stream();
@@ -61,7 +62,10 @@ async function setup(t: TestContext, idleMs = 2000) {
     async creditBack() {},
     managedModel: proxy,
     async managed({ job, command }) {
-      if (command.kind === 'start') return { job, progress: { kind: 'model', seq: 1 } };
+      if (command.kind === 'start') {
+        exactReadHistory = command.turn.exactReadHistory;
+        return { job, progress: { kind: 'model', seq: 1 } };
+      }
       if (command.kind === 'permit') {
         proxy.permit(job, command.seq);
         permits.resolve(job);
@@ -82,14 +86,15 @@ async function setup(t: TestContext, idleMs = 2000) {
   await placement.start(question, { kind: 'managed' });
   const job = await permits.promise;
   const report = () => proxy.report(job.submissionId);
-  return { db, job, proxy, open, report, hits, requests, release, drains, revoke() { allowed = false; },
+  return { db, job, proxy, open, report, hits, requests, release, drains, exactReadHistory, revoke() { allowed = false; },
     restore() { allowed = true; },
     failWrites(when?: 'before' | 'after') { fail = when; },
     respondWith(value: typeof upstream) { upstream = value; } };
 }
 
 test('the coordinator requests an output limit and sends only approved settings', async (t) => {
-  const { proxy, job, requests, report } = await setup(t);
+  const { proxy, job, requests, report, exactReadHistory } = await setup(t);
+  assert.equal(exactReadHistory, true);
   const request = post({ prompt_cache_key: 'client', client_metadata: { thread_id: 'worker' },
     tools: [{ type: 'namespace', name: 'message_user', tools: [] }], parallel_tool_calls: true });
   await (await proxy.forward(job, 1, request)).text();

@@ -43,6 +43,7 @@ const cases = {
     results: [raw + dense.slice(raw.length), lines, astral], tokens: 222, answered: true },
   'long-restart': { attempts: 3, permits: [1, 3, 5], statuses: [200, 200, 200], reads: 2,
     results: wide.slice(0, 2), tokens: 135, restart: true, gate: 3, answered: true },
+  'lost-result': { attempts: 1, permits: [1], statuses: [200], results: [padded], restart: true },
   'long-rate-limit': { attempts: 2, permits: [1, 3], statuses: [200, 429], results: [astral] },
   'long-retry': { attempts: 3, permits: [1, 3, 4], statuses: [200, 503, 200],
     results: [astral], tokens: 90, restart: true, gate: 3, answered: true },
@@ -306,6 +307,13 @@ function service(mount, scenario, store) {
     assert.deepEqual(message.job, job);
     if (command.kind === 'permit' && command.seq === 1) debits.push(job.submissionId);
     const id = commands.push(command);
+    if (scenario === 'lost-result' && command.kind === 'result') {
+      assert.equal(message.job.generation, 1);
+      assert.ok(command.output === padded);
+      parked = true;
+      await resume.promise;
+      return new Response(null, { status: 503 });
+    }
     if (scenario === 'permit-replay' && command.kind === 'permit' && command.seq === 3 && !parked) {
       parked = true;
       await resume.promise;
@@ -322,6 +330,9 @@ function service(mount, scenario, store) {
       child.send({ id, message }, (error) => { if (error) finish(undefined); });
     });
     const gate = expected.gate;
+    if (scenario === 'lost-result' && reply?.progress.kind === 'read') {
+      events.push({ event: 'pendingRead', value: [message.job.generation, reply.progress.seq] });
+    }
     if (scenario === 'wrong-read' && reply?.progress.kind === 'read') {
       assert.equal(reply.progress.callId, 'call_read1');
       reply.progress.args.order = '43';
@@ -687,8 +698,10 @@ async function exercise(state, scenario, service) {
   }
   assert.equal(finished.denied, scenario === 'revoked');
   assert.equal(finished.refusedPermit, expected.refusedPermit);
-  assert.ok(!JSON.stringify(finished).includes(raw));
-  assert.ok(!JSON.stringify(finished).includes(history[0].encrypted_content));
+  const settled = JSON.stringify(finished);
+  assert.ok(!settled.includes(raw));
+  assert.ok(!settled.includes(history[0].encrypted_content));
+  for (const text of expected.results ?? []) assert.ok(!settled.includes(text.slice(0, 16)));
   assert.deepEqual(service.debits, [job.submissionId]);
   assert.deepEqual(credits, answered ? [] : [{ submissionId: job.submissionId, reason: 'evicted' }]);
   assert.equal(finished.result?.creditedBack ?? false, !answered);
@@ -698,6 +711,7 @@ async function exercise(state, scenario, service) {
   assert.equal(sent('attach').length, expected.restart ? 1 : 0);
   assert.equal(sent('start').length, 1);
   assert.equal(seen('changedRead').length, scenario === 'wrong-read' ? 1 : 0);
+  if (scenario === 'lost-result') assert.deepEqual(seen('pendingRead'), [[1, 2], [2, 2]]);
   assert.equal(sent('result').length, scenario === 'lost-read' ? 0 : reads);
   assert.equal(seen('launch').length, 1);
   const statuses = hits.map(({ status }) => status);
@@ -712,7 +726,7 @@ async function exercise(state, scenario, service) {
   assert.equal(seen('followUp').length, hits.length - 1);
   assert.equal(new Set(seen('followUp')).size, Math.min(reads, hits.length - 1));
   assert.equal(tokens, expected.tokens ?? (answered || (expected.kill && !expected.end && scenario !== 'loss') ? 69 : 24));
-  if (scenario === 'lost-read' || scenario === 'wrong-read') assert.deepEqual(seen('usage'), []);
+  if (['lost-read', 'lost-result', 'wrong-read'].includes(scenario)) assert.deepEqual(seen('usage'), []);
   else assert.equal(codex, expected.kill || expected.lostClaim ? 24 : tokens);
   assert.deepEqual(finished.attempts.map((a) => a.seq), expected.permits);
   const claimed = finished.attempts.filter((a) => a.claimedAt !== null);
@@ -809,6 +823,7 @@ async function exercise(state, scenario, service) {
     permits: permits.length, statuses, tokens, codex: codex ?? null, outcomes: finished.attempts.map((a) => a.outcome),
     denial: finished.attempts.at(-1).denial, refusedPermit: finished.refusedPermit, limits: claimed.map((item) => item.outputLimit),
     injectedLength: seen('injectedLength')[0],
+    pendingRead: scenario === 'lost-result' ? seen('pendingRead') : undefined,
     resultUnits: expected.results && sent('result').map(({ output }) => output.length),
     resultBytes: expected.results && sent('result').map(({ output }) => Buffer.byteLength(output)),
     requestBytes: seen('requestBytes'), providerBytes: hits.map(({ bytes }) => bytes),
