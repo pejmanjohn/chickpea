@@ -3,15 +3,18 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { test } from 'node:test';
 
 import { PracticeWorker, type LinkRequest } from '../src/sandbox/native/practice-worker.ts';
+import { sha256HexNode } from '../src/security/digest.ts';
+import { PracticeModelProxy } from '../src/state/practice-model-proxy.ts';
 import { PracticePlacement } from '../src/state/practice-placement.ts';
 import { hostedInstallation } from './helpers/installation-objects.ts';
+import { body, context, event, finalAnswer, openingMessages, stream, tokens } from './helpers/practice-responses.ts';
 import { FakeTestRunInstances, startRequest, TEST_RUN_WORKSPACE } from './helpers/test-runs.ts';
 
 const installationId = 'inst_placement';
 const owner = { installationId, workspaceId: TEST_RUN_WORKSPACE, actorMembershipId: 'member_a' };
 const engine = { harness: 'codex', model: 'openai/gpt-5.4', fundingId: 'fixture' };
 
-function setup() {
+function setup(parkStart?: () => Promise<void>) {
   const installation = hostedInstallation(installationId);
   const { db, stores, env } = installation;
   const flue = new FakeTestRunInstances();
@@ -23,23 +26,35 @@ function setup() {
   let now = Date.now();
   let fundingAvailable = true;
   const removed = new Set<string>();
-  function worker(hostId: string, label: string) {
+  function worker(hostId: string, label: string, model?: { proxy: PracticeModelProxy; job: LinkRequest['job'] }) {
     return new PracticeWorker({ ...engine, hostId }, {
-      async execute(_turn, permit) {
+      async execute(turn, permit) {
         events.push(label + ' launched');
-        if (await permit()) events.push(label + ' first');
-        if (await permit()) events.push(label + ' second');
+        const seq = await permit();
+        events.push(label + ' first');
+        if (model) {
+          const response = await model.proxy.forward(model.job, seq, new Request('https://practice.invalid/model', {
+            method: 'POST', body: JSON.stringify({ ...body, input: openingMessages(turn) }),
+          }));
+          assert.equal(await response.text(), event(tokens, 'resp_model', [finalAnswer(label)]));
+        } else if (await permit()) events.push(label + ' second');
         return label;
       },
       async stop() { events.push(label + ' stopped'); return true; },
       async erase() { events.push(label + ' erased'); },
     });
   }
-  function open() {
+  function open(withModel = true) {
+    const managedModel = withModel ? new PracticeModelProxy(db, {
+      installationId, testRuns: stores.testRuns, usage: stores.usage, authorize: async () => true,
+      waitUntil: (work) => tasks.push(work), codexContextDigest: sha256HexNode(JSON.stringify(context)),
+      provider: async () => stream(event(tokens, 'resp_model', [finalAnswer('Managed Codex')])),
+    }) : undefined;
     return new PracticePlacement(db, {
       stores: () => stores, armAlarm: async () => {}, platformEnv: env, now: () => now,
     }, {
       flue, engine, authorize: async () => true, waitUntil: (work) => tasks.push(work),
+      ...(managedModel ? { managedModel } : {}),
       async removed(job) { return removed.has(job.submissionId); },
       async creditBack(job) {
         if (!fundingAvailable) throw new Error('Funding temporarily unavailable');
@@ -48,9 +63,12 @@ function setup() {
       async managed({ job, command }) {
         if (command.kind === 'start') {
           assert.ok(!managed.has(job.hostId));
-          managed.set(job.hostId, worker(job.hostId, 'Managed Codex'));
+          assert.ok(managedModel);
+          managed.set(job.hostId, worker(job.hostId, 'Managed Codex', { job, proxy: managedModel }));
         }
-        return managed.get(job.hostId)!.receive({ job, command });
+        const reply = await managed.get(job.hostId)!.receive({ job, command });
+        if (command.kind === 'start') await parkStart?.();
+        return reply;
       },
     });
   }
@@ -77,6 +95,62 @@ function setup() {
   };
 }
 
+test('without a model verifier the coordinator refuses managed admission and still serves Pi', async () => {
+  const { open, question, events, row, db } = setup();
+  const placement = open(false);
+  const request = question();
+  await assert.rejects(placement.start(request, { kind: 'managed' }), /verification unavailable/);
+  assert.equal(row(request), undefined);
+  assert.equal(db.get('SELECT 1 FROM practice_routes'), undefined);
+  assert.deepEqual(events, []);
+  await placement.start(request);
+  await placement.lifecycle.pass();
+  assert.equal(row(request).result?.reply, 'Cloud Pi');
+});
+
+test('a replacement with no verifier or no final proof withdraws the ready answer', async () => {
+  for (const missing of ['verifier', 'proof', 'legacy']) {
+    const { placement, open, question, events, row, tasks, credits, db } = setup();
+    const request = question();
+    await placement.start(request, { kind: 'managed' });
+    await Promise.all(tasks);
+    assert.equal(db.get('SELECT state FROM native_practice_jobs')?.state, 'ready');
+    if (missing === 'proof') db.run('UPDATE native_practice_jobs SET readHistory = NULL');
+    if (missing === 'legacy') db.run('UPDATE native_practice_jobs SET readHistory = ?',
+      JSON.stringify({ kind: 'returned', reads: 1, expected: 'a'.repeat(64) }));
+    const next = open(missing !== 'verifier');
+    await next.recover();
+    await next.lifecycle.pass();
+    assert.equal(row(request).status, 'failed');
+    assert.equal(row(request).result?.reply, undefined);
+    assert.deepEqual(credits, [row(request).submissionId]);
+    assert.equal(events.filter((value) => value.endsWith('erased')).length, 1);
+    assert.equal(db.get('SELECT 1 FROM native_practice_jobs'), undefined);
+  }
+});
+
+test('a replacement missing its verifier stops a running worker without another permit', async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const { placement, open, question, events, row, tasks, credits, db } = setup(async () => {
+    entered.resolve();
+    await release.promise;
+  });
+  const request = question();
+  await placement.start(request, { kind: 'managed' });
+  await entered.promise;
+  const next = open(false);
+  await next.recover();
+  release.resolve();
+  await Promise.all(tasks);
+  await next.lifecycle.pass();
+  assert.equal(row(request).status, 'failed');
+  assert.deepEqual(events, ['Managed Codex launched', 'Managed Codex stopped', 'Managed Codex erased']);
+  assert.deepEqual(credits, [row(request).submissionId]);
+  assert.equal(db.get('SELECT 1 FROM native_practice_attempts'), undefined);
+  assert.equal(db.get('SELECT 1 FROM native_practice_jobs'), undefined);
+});
+
 test('a cloud-only conversation switches harnesses and defaults back to Pi after restart', async () => {
   const { placement, open, question, events, tasks, row, flue } = setup();
   const first = question();
@@ -94,7 +168,7 @@ test('a cloud-only conversation switches harnesses and defaults back to Pi after
   await open().lifecycle.pass();
   assert.equal(row(third).turn, 3);
   assert.match(flue.dispatched[1]!.message, /Managed Codex/);
-  assert.deepEqual(events, ['Managed Codex launched', 'Managed Codex first', 'Managed Codex second',
+  assert.deepEqual(events, ['Managed Codex launched', 'Managed Codex first',
     'Managed Codex stopped', 'Managed Codex erased']);
   assert.ok(flue.calls.every(([, id]) => id !== row(second).instanceId));
 });

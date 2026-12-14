@@ -12,7 +12,7 @@ import { PracticeModelProxy, PracticeRequestLimitError } from '../../../src/stat
 import type { PracticeJob } from '../../../src/state/native-practice-port.ts';
 import { PracticePlacement } from '../../../src/state/practice-placement.ts';
 import { UsageStoreLogic } from '../../../src/usage/store.ts';
-import { practiceAuthorized, privateQuestion } from '../../helpers/private-practice.ts';
+import { CODEX_CONTEXT_DIGEST, practiceAuthorized, privateQuestion } from '../../helpers/private-practice.ts';
 import { createSlackOwner } from '../../helpers/slack-owner.ts';
 import { AGENT, seedTestRunLane, SLACK_USER, WORKSPACE } from '../../helpers/test-run-lane.ts';
 
@@ -36,14 +36,26 @@ async function send(binding: Binding, path: string, body: unknown) {
   return response.json();
 }
 
+class FixtureProxy extends PracticeModelProxy {
+  refusedPermit?: number;
+
+  override permit(job: PracticeJob, seq: number) {
+    try {
+      super.permit(job, seq);
+    } catch (error) {
+      if (error instanceof PracticeRequestLimitError) this.refusedPermit = seq;
+      throw error;
+    }
+  }
+}
+
 export class ManagedPractice extends DurableObject<Env> {
   private readonly db: DoSqlStateDb;
   private readonly testRuns: TestRunStoreLogic;
   private readonly usage: UsageStoreLogic;
   private readonly placement: PracticePlacement;
-  private readonly proxy: PracticeModelProxy;
+  private readonly proxy: FixtureProxy;
   private denied = false;
-  private refusedPermit?: number;
   private loseWrite?: string;
 
   constructor(ctx: State, bindings: Env) {
@@ -54,7 +66,7 @@ export class ManagedPractice extends DurableObject<Env> {
     this.usage = new UsageStoreLogic(this.db);
     this.testRuns = new TestRunStoreLogic(this.db, this.usage);
     const { installationId } = requireInstallationScope(env)!;
-    this.proxy = new PracticeModelProxy(this.db, {
+    this.proxy = new FixtureProxy(this.db, {
       usage: {
         getModelRequest: (id) => this.usage.getModelRequest(id),
         recordModelRequest: (record) => {
@@ -66,8 +78,7 @@ export class ManagedPractice extends DurableObject<Env> {
         },
       },
       testRuns: this.testRuns, installationId,
-      // Codex 0.177.1, SHA-256 of the two JSON-encoded text parts for built-in skills and permissions.
-      codexContextDigest: 'c937a23f82cd9c2d1574a2b5674d62174628855a753aa09a280b69504af2b07c',
+      codexContextDigest: CODEX_CONTEXT_DIGEST,
       idleMs: installationId === 'inst_stall' ? 2500 : 10_000,
       authorize: (plan) => practiceAuthorized(plan, undefined, env),
       waitUntil: (work) => ctx.waitUntil(work),
@@ -85,18 +96,7 @@ export class ManagedPractice extends DurableObject<Env> {
     }, {
       engine,
       flue: { dispatch: noFlue, abort: noFlue, erase: noFlue, settlement: noFlue, creditBack: noFlue },
-      managed: async (message) => {
-        const { job, command } = message;
-        if (command.kind === 'permit') {
-          try {
-            this.proxy.permit(job, command.seq);
-          } catch (error) {
-            if (error instanceof PracticeRequestLimitError) this.refusedPermit = command.seq;
-            throw error;
-          }
-        }
-        return send(env.WORKER, 'command', message);
-      },
+      managed: (message) => send(env.WORKER, 'command', message),
       managedModel: this.proxy,
       removed: async (job) => {
         if (await send(env.OBSERVER, 'removed', job) !== true) return false;
@@ -147,7 +147,7 @@ export class ManagedPractice extends DurableObject<Env> {
     return {
       status: row.status, failure: row.failure, result: row.result, erasedAt: row.erasedAt,
       denied: this.denied,
-      refusedPermit: this.refusedPermit,
+      refusedPermit: this.proxy.refusedPermit,
       submissionId: row.submissionId, instanceId: row.instanceId,
       measurements: usage?.measurements,
       attempts: row.submissionId ? this.proxy.report(row.submissionId) : [],

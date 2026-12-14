@@ -16,6 +16,8 @@ import { startRequest } from './test-runs.ts';
 
 export const ORDER_READ = `mcp__${MCP_ACCOUNT}__lookup_order`;
 export const NATIVE_READ = 'read_1_lookup_order';
+// Codex 0.177.1 in the offline sandbox, SHA-256 of the two JSON-encoded skills and permissions text parts.
+export const CODEX_CONTEXT_DIGEST = 'c937a23f82cd9c2d1574a2b5674d62174628855a753aa09a280b69504af2b07c';
 
 export async function practiceAuthorized(plan: RuntimePlanV2, memoryBlock?: string, env?: PlatformEnv): Promise<boolean> {
   const { actorMembershipId, agentId } = plan;

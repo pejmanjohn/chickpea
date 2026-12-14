@@ -13,7 +13,7 @@ type Command = LinkRequest['command'];
 type Link = Pick<PracticeDriver, 'route' | 'authorize' | 'creditBack' | 'waitUntil'> & {
   /** A bounded exchange. Undefined means the connection dropped, including after receipt. */
   exchange(request: LinkRequest): Promise<unknown>;
-  managedModel?: Pick<PracticeModelProxy, 'bindOpening' | 'bindRead' | 'verifyAnswer'>;
+  managedModel?: PracticeModelProxy;
   /** Independent evidence from the original supervisor after the worker and all its resources are gone. */
   removed?(job: PracticeJob): Promise<boolean>;
 };
@@ -42,6 +42,7 @@ export function linkedPracticeDriver(db: StateDb, link: Link): PracticeDriver {
   )`);
 
   async function send(job: PracticeJob, command: Command) {
+    if (command.kind === 'permit') link.managedModel?.permit(job, command.seq);
     const raw = await link.exchange({ job: identity(job), command });
     return raw === undefined ? undefined : readProgress(job, raw);
   }

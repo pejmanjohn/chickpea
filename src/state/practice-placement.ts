@@ -6,6 +6,7 @@ import { parseTestTurnInitialData } from '../agents/test-turn.ts';
 import type { TestRunStartRequest } from '../management/test-run-types.ts';
 import type { LinkRequest } from '../sandbox/native/practice-worker.ts';
 import type { PracticeModelProxy } from './practice-model-proxy.ts';
+import { answerDigest } from './practice-read-history.ts';
 import { linkedPracticeDriver } from './linked-practice-driver.ts';
 import { NativePracticePort, type PracticeDriver, type PracticeJob, type PracticeRoute } from './native-practice-port.ts';
 import { PracticeHosts } from './practice-hosts.ts';
@@ -17,7 +18,7 @@ type Backends = Pick<PracticeDriver, 'authorize' | 'creditBack' | 'waitUntil'> &
   flue: TestRunInstancePort;
   engine: Omit<PracticeRoute, 'hostId'>;
   managed(request: LinkRequest): Promise<unknown>;
-  managedModel?: Pick<PracticeModelProxy, 'metadata' | 'bindOpening' | 'bindRead' | 'verifyAnswer'>;
+  managedModel?: PracticeModelProxy;
   removed?(job: PracticeJob): Promise<boolean>;
 };
 
@@ -76,6 +77,7 @@ export class PracticePlacement {
 
   private validate(choice: Choice, plan: RuntimePlanV2) {
     if (choice.kind === 'flue') return;
+    if (choice.kind === 'managed' && !this.backends.managedModel) throw new Error('Practice verification unavailable.');
     if (plan.model !== this.backends.engine.model) throw new Error('Practice model unavailable.');
     if (choice.kind === 'paired') this.hosts.requireAvailable(choice.hostId, owner(plan));
   }
@@ -110,7 +112,7 @@ export class PracticePlacement {
     if (cached) return cached;
     const { kind, ...pinned } = route;
     const { authorize, creditBack, waitUntil, managed, managedModel, removed } = this.backends;
-    const active = () => kind === 'managed' || this.hosts.active(pinned.hostId, instanceId);
+    const active = () => kind === 'managed' ? !!managedModel : this.hosts.active(pinned.hostId, instanceId);
     const driver = linkedPracticeDriver(this.db, {
       route: pinned, creditBack, waitUntil,
       authorize: async (plan, memory) => active() && await authorize(plan, memory) && active(),
@@ -130,6 +132,7 @@ export class PracticePlacement {
       if (!submissionId || status !== 'running' || this.claimed.has(instanceId)) continue;
       const route = this.route(instanceId);
       if (!route || route.kind === 'flue') continue;
+      if (route.kind === 'managed' && !this.backends.managedModel) continue;
       const port = this.worker(instanceId, route);
       const job = this.db.get('SELECT state, generation FROM native_practice_jobs WHERE submissionId = ?', submissionId);
       if ((job?.state === 'running' || job?.state === 'stopping') && route.kind === 'paired') {
@@ -161,11 +164,14 @@ export class PracticePlacement {
     },
     settlement: async (id, submission, plan, carried) => {
       const route = this.route(id);
-      if (route?.kind === 'paired' && !this.hosts.active(route.hostId, id)) {
+      if ((route?.kind === 'paired' && !this.hosts.active(route.hostId, id)) ||
+          (route?.kind === 'managed' && !this.backends.managedModel)) {
         return this.worker(id, route).withdraw(id, submission);
       }
       const result = await this.backend(id, route).settlement(id, submission, plan, carried);
       if (route?.kind === 'managed' && result.kind === 'answered') {
+        const job = this.db.get('SELECT readHistory FROM native_practice_jobs WHERE submissionId = ?', submission);
+        if (!answerDigest(job?.readHistory)) return this.worker(id, route).withdraw(id, submission);
         const metadata = this.backends.managedModel?.metadata(submission);
         if (metadata) return { ...result, metadata };
       }

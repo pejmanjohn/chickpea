@@ -7,10 +7,12 @@ import { join } from 'node:path';
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai';
 import { start } from '@flue/runtime/node';
 import { ChickpeaTestTurn } from '../src/agents/test-turn.ts';
+import { PracticeModelProxy } from '../src/state/practice-model-proxy.ts';
 import { PracticePlacement } from '../src/state/practice-placement.ts';
 import { hostedInstallation } from '../tests/helpers/installation-objects.ts';
 import { assertNoPracticeKey, practiceKeyGeneration, usePracticeKey } from '../tests/helpers/practice-account.ts';
-import { practiceAuthorized, privateQuestion } from '../tests/helpers/private-practice.ts';
+import { CODEX_CONTEXT_DIGEST, NATIVE_READ, practiceAuthorized, privateQuestion } from '../tests/helpers/private-practice.ts';
+import { event, finalAnswer, stream, tokens } from '../tests/helpers/practice-responses.ts';
 import { installStubMcpServer } from '../tests/helpers/stub-mcp-server.ts';
 import { MCP_TOOLS, MCP_URL, MODEL, WORKSPACE, withTestRunLane } from '../tests/helpers/test-run-lane.ts';
 import { prepareCodex } from './fixtures/coding-workers/offline-codex.mjs';
@@ -25,6 +27,64 @@ const installationId = 'inst_placement';
 const jobs = new Set();
 const events = ['launch', 'request', 'request', 'exit', 'erase'];
 
+function verifiedCodex(installation, tasks, managed, requests) {
+  const { db, stores } = installation;
+  const proxy = new PracticeModelProxy(db, {
+    installationId, testRuns: stores.testRuns, usage: stores.usage, authorize: practiceAuthorized,
+    waitUntil: (work) => tasks.push(work), codexContextDigest: CODEX_CONTEXT_DIGEST,
+    async provider(requestId, wire) {
+      const request = JSON.parse(wire);
+      assertNoPracticeKey(request);
+      assert.ok(!requests.includes(requestId));
+      const n = requests.push(requestId);
+      assert.ok(n <= 2);
+      assert.equal(request.model, 'gpt-5.4');
+      assert.deepEqual(request.tools.map((tool) => tool.name), [NATIVE_READ]);
+      const question = request.input[3].content[0].text;
+      assert.ok(question.includes('> ' + firstAnswer));
+      assert.ok(question.endsWith('When will it ship?'));
+      if (n === 1) assert.ok(!wire.includes(raw));
+      else {
+        const result = request.input.at(-1);
+        assert.equal(result.type, 'function_call_output');
+        assert.equal(result.call_id, 'call_order');
+        assert.equal(result.output, raw);
+      }
+      const item = n === 1 ? { type: 'function_call', name: NATIVE_READ, id: 'fc_order', call_id: 'call_order',
+        arguments: JSON.stringify({ order: '42' }) } : finalAnswer(shipping);
+      const id = 'resp_placement_' + n;
+      const frame = (type, fields) => 'data: ' + JSON.stringify({ type, ...fields }) + '\n\n';
+      return stream(frame('response.created', { response: { id, status: 'in_progress' } }) +
+        frame('response.output_item.added', { item, output_index: 0 }) +
+        frame('response.output_item.done', { item, output_index: 0 }) + event(tokens, id, [item]));
+    },
+  });
+  let endpoint;
+  return {
+    managedModel: proxy,
+    async managed(message) {
+      const { job, command } = message;
+      if (command.kind === 'start') {
+        assert.equal(endpoint, undefined);
+        endpoint = codexEndpoint(installation.mount, job.hostId, (name) => {
+          if (events.includes(name)) managed.push(name);
+        }, {
+          async proxy(body, seq, write) {
+            const response = await proxy.forward(job, seq, new Request('https://practice.invalid/model', {
+              method: 'POST', body: JSON.stringify(body),
+            }));
+            assert.equal(response.status, 200);
+            write({ seq, httpStatus: response.status });
+            for await (const chunk of response.body) write({ seq, chunk: Buffer.from(chunk).toString('base64') });
+            write({ seq, done: true });
+          },
+        });
+      }
+      return endpoint(message);
+    },
+  };
+}
+
 async function exercise(lane, mount, mcp, onRead) {
   const installation = hostedInstallation(installationId);
   const { db, env, stores } = installation;
@@ -33,19 +93,14 @@ async function exercise(lane, mount, mcp, onRead) {
   const credits = [];
   const cloud = new Map();
   const managed = [];
-  let endpoint;
+  const requests = [];
+  const verified = verifiedCodex({ db, stores, mount }, tasks, managed, requests);
   const open = () => new PracticePlacement(db, {
     stores: () => stores, platformEnv: env, armAlarm: async (at) => installation.storage.setAlarm(at),
   }, {
     engine, authorize: practiceAuthorized, waitUntil: (work) => tasks.push(work),
     async creditBack(job) { credits.push(job.submissionId); },
-    async managed(message) {
-      if (message.command.kind === 'start') {
-        assert.equal(endpoint, undefined);
-        endpoint = codexEndpoint(mount, message.job.hostId, (event) => managed.push(event));
-      }
-      return endpoint(message);
-    },
+    ...verified,
     flue: {
       async dispatch(id, sent) {
         const submissionId = randomUUID();
@@ -102,14 +157,19 @@ async function exercise(lane, mount, mcp, onRead) {
   await usePracticeKey('first');
   await cloudTurn('Which order?', firstAnswer);
   assert.equal(db.get('SELECT 1 FROM practice_hosts'), undefined);
-  await run('When will it ship?', { kind: 'managed' }, shipping);
+  const checked = await run('When will it ship?', { kind: 'managed' }, shipping);
   assert.deepEqual(managed, events);
+  const reports = verified.managedModel.report(checked.submissionId);
+  assert.deepEqual(reports.map(({ seq }) => seq), [1, 3]);
+  assert.deepEqual(reports.map(({ receipt }) => receipt.requestId), requests);
+  assert.deepEqual(reports.map(({ outcome }) => outcome), ['recorded', 'recorded']);
+  assert.equal(stores.usage.getOperation(checked.usageOperationId).measurements[0].totalTokens, 48);
   assert.equal(pi.state.callCount, 1);
   placement = open();
   await cloudTurn('Summarize the order.', 'Tuesday shipping.', true);
   assert.deepEqual(mcp.calls, [MCP_TOOLS.read]);
   assert.equal(db.get('SELECT 1 FROM practice_hosts'), undefined);
-  console.log('PASS cloud Pi, managed Codex and cloud Pi shared a conversation with zero pairings');
+  console.log('PASS Pi to verified managed Codex to Pi, two provider receipts, one order read and zero pairings');
 
   const paired = await outboundHost(mount, join(root, 'optional.sock'), placement, owner);
   try {

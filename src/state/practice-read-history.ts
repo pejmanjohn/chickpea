@@ -53,9 +53,13 @@ export function completionProof(id: string, requestId: string, seq: number, read
   } as const;
 }
 
-export function matchesAnswer(id: string, requestId: string, stored: unknown, text: string) {
+export function answerDigest(stored: unknown) {
   const parsed = v.safeParse(proof, stored);
-  return parsed.success && parsed.output.kind === 'answer' && parsed.output.expected === hash(id, requestId, text);
+  if (parsed.success && parsed.output.kind === 'answer') return parsed.output.expected;
+}
+
+export function matchesAnswer(id: string, requestId: string, stored: unknown, text: string) {
+  return answerDigest(stored) === hash(id, requestId, text);
 }
 
 export function bindResult(id: string, stored: string, reads: number, seq: number,
