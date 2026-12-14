@@ -14,11 +14,13 @@ import { ADVISORY_MEMORY_FINAL_CHECK } from '../src/slack/web-client-context.ts'
 import { NATIVE_READ } from '../tests/helpers/private-practice.ts';
 import { MCP_TOOLS, MCP_URL } from '../tests/helpers/test-run-lane.ts';
 import { docker, prepareCodex } from './fixtures/coding-workers/offline-codex.mjs';
+import { providerCheck } from './fixtures/coding-workers/managed-provider.mjs';
 import { engine, shipping } from './fixtures/coding-workers/outbound-practice.mjs';
 import { containers } from './fixtures/coding-workers/private-codex.mjs';
 import { raw } from './fixtures/coding-workers/private-orders.mjs';
 
 const prefix = 'Order 42 ships';
+const comparison = process.argv[2] === '--provider-check' ? providerCheck(process.argv.slice(3)) : undefined;
 const snapshot = 'gpt-5.4-2026-03-05';
 const history = [
   { type: 'reasoning', id: 'rs_1', summary: [], encrypted_content: 'c3ludGhldGlj' },
@@ -123,8 +125,8 @@ const cases = {
   recorded: { attempts: 2, permits: [1, 3], statuses: [200, 200], kill: true },
 };
 
-async function until(check, description) {
-  const end = Date.now() + 35_000;
+async function until(check, description, timeout = 35_000) {
+  const end = Date.now() + timeout;
   while (Date.now() < end) {
     const result = await check();
     if (result) return result;
@@ -173,6 +175,7 @@ function service(mount, scenario, store) {
     for (const text of expected.results) assert.equal(text.length, 32_000);
   }
   function readText(n) {
+    if (comparison) return comparison.result;
     if (expected.results) return expected.results[n - 1];
     if (scenario === 'exact-result') return exactText;
     if (scenario === 'foreign-result') return raw + '-new';
@@ -187,7 +190,8 @@ function service(mount, scenario, store) {
       assert.ok(result.output === readText(i + 1), 'Changed read result ' + (i + 1));
     }
   }
-  const child = fork(new URL('./fixtures/coding-workers/managed-practice.mjs', import.meta.url), [mount], {
+  const args = comparison ? [mount, '--provider-check'] : [mount];
+  const child = fork(new URL('./fixtures/coding-workers/managed-practice.mjs', import.meta.url), args, {
     env: { PATH: process.env.PATH, HOME: process.env.HOME, DO_NOT_TRACK: '1' },
   });
   const exited = once(child, 'exit');
@@ -248,7 +252,8 @@ function service(mount, scenario, store) {
       if (scenario === 'opening-changed-retry' && seq === 2) question.content[0].text += ' ';
       if (expected.blocked === 'opening' && seq === expected.permits.at(-1)) assert.notDeepEqual(body.input, firstInput);
     }
-    if (seq > 1) checkResults(body, commands.filter(({ kind }) => kind === 'result').length);
+    if (comparison) comparison.relay(body.input);
+    else if (seq > 1) checkResults(body, commands.filter(({ kind }) => kind === 'result').length);
     if (seq === 3) {
       const call = body.input.at(-2);
       const result = body.input.at(-1);
@@ -327,7 +332,7 @@ function service(mount, scenario, store) {
         try {
           chunk = await reader.read();
         } catch (error) {
-          if (seq !== 3 || !cases[scenario].end || !child.connected) throw error;
+          if (seq !== 3 || !expected.end || !child.connected) throw error;
           await end('error');
           return;
         }
@@ -358,7 +363,7 @@ function service(mount, scenario, store) {
       ledger = watchContainers(job.submissionId);
     }
     if (command.kind === 'attach') {
-      assert.ok(cases[scenario].restart);
+      assert.ok(expected.restart);
       assert.deepEqual(message.job, { ...job, generation: 2 });
       job = message.job;
     }
@@ -424,7 +429,7 @@ function service(mount, scenario, store) {
   };
   const provider = async (request) => {
     const id = request.headers.get('x-request-id');
-    if (request.url === 'https://provider.invalid/receipt') {
+    if (!comparison && request.url === 'https://provider.invalid/receipt') {
       assert.equal(request.method, 'GET');
       const hit = hits.find((item) => item.id === id);
       assert.ok(hit);
@@ -448,6 +453,7 @@ function service(mount, scenario, store) {
     assert.deepEqual(body.reasoning, { effort: 'medium', summary: 'auto' });
     assert.deepEqual(body.tools.map((tool) => [tool.type, tool.name]), [['function', NATIVE_READ]]);
     assert.ok(!('prompt_cache_key' in body) && !('client_metadata' in body));
+    if (comparison) return comparison.provider(id, bytes);
     const isOpening = n === 1 || expected.permits[n - 1] === 2;
     if (isOpening) {
       checkOpening(body.input);
@@ -473,7 +479,7 @@ function service(mount, scenario, store) {
         arguments: JSON.stringify({ order: String(41 + n) }) }
       : { type: 'message', role: 'assistant', phase: 'final_answer', id: 'msg_answer',
         content: (expected.multipart ? answerParts : [shipping]).map((text) => ({ type: 'output_text', text })) };
-    const streaming = n === 2 && cases[scenario].stream;
+    const streaming = n === 2 && expected.stream;
     const response = { id: 'resp_' + n, model: streaming ? snapshot : body.model };
     const earlier = scenario === 'history' && n === 1 ? history : [];
     if (earlier.length) item.status = 'completed';
@@ -516,7 +522,7 @@ function service(mount, scenario, store) {
             controller.enqueue(early);
             parked = true;
             resume.promise.then(() => {
-              if (cases[scenario].end || hit.cancelled) return;
+              if (expected.end || hit.cancelled) return;
               controller.enqueue(encoder.encode(delta(shipping.slice(prefix.length)) +
                 data('response.output_text.done', { ...part, text: shipping }) +
                 data('response.content_part.done', { ...part, part: item.content[0] }) + complete()));
@@ -731,9 +737,10 @@ async function exercise(state, scenario, service) {
         assert.equal(before.jobs[0].proof, 'opening');
         assert.deepEqual(before.attempts.map((a) => a.status), expected.gate === 1 ? [] : [503]);
       }
-      if (expected.results || ['restart', 'changed-after-restart', 'lost-read'].includes(scenario)) {
+      if (comparison || expected.results || ['restart', 'changed-after-restart', 'lost-read'].includes(scenario)) {
         assert.equal(before.jobs[0].proof, scenario === 'lost-read' ? 'requested' : 'returned');
       }
+      if (comparison) assert.deepEqual(before.attempts.map((a) => a.outcome), ['recorded']);
       if (expected.lostClaim) {
         assert.equal(before.attempts[1].outcome, 'unresolved');
         assert.equal(before.attempts[1].requestId, hits[1].id);
@@ -756,6 +763,7 @@ async function exercise(state, scenario, service) {
       }
     });
   }
+  if (comparison) return comparison.check({ service, call, admitted, until });
   if (expected.kill) {
     await until(() => seen('followUp').length && service.ledger.created.length === 2 &&
       (scenario !== 'recorded' || service.buffered), 'read output at the provider');
@@ -997,8 +1005,9 @@ async function exercise(state, scenario, service) {
 const root = mkdtempSync('/tmp/chickpea-managed-');
 try {
   const state = await mf.getDurableObjectNamespace('STATE');
-  const mount = prepareCodex(root, process.argv[2]);
-  for (const scenario of Object.keys(cases)) {
+  const mount = prepareCodex(root, comparison ? undefined : process.argv[2]);
+  if (comparison) cases['provider-check'] = comparison.restart ? cases.restart : singleRead;
+  for (const scenario of comparison ? ['provider-check'] : Object.keys(cases)) {
     const id = state.idFromName(scopedObjectName({ installationId: 'inst_' + scenario }, 'managed'));
     current = service(mount, scenario, () => state.get(id));
     try { await exercise(state, scenario, current); } finally { await current.close(); }

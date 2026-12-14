@@ -28,13 +28,20 @@ const finalMessage = v.strictObject({
   status: v.exactOptional(v.literal('completed')),
   content: v.array(v.strictObject({
     type: v.literal('output_text'), text: v.string(), annotations: v.exactOptional(v.strictTuple([])),
+    logprobs: v.exactOptional(v.strictTuple([])),
   })),
 });
 
+// Codex 0.177.1 omits empty reasoning content on replay and sends null for an absent field.
+function codexReplay(item: unknown) {
+  if (!item || typeof item !== 'object' || !('type' in item) || item.type !== 'reasoning') return item;
+  if (!('content' in item)) return { ...item, content: null };
+  const { content, ...rest } = item;
+  return Array.isArray(content) && content.length === 0 ? rest : item;
+}
+
 export function completionProof(id: string, requestId: string, seq: number, reads: number, input: Input, output: unknown[]) {
-  const parsed = v.safeParse(v.array(v.union([inputItem, finalMessage])), output.map((item) =>
-    item && typeof item === 'object' && 'type' in item && item.type === 'reasoning' ? { content: null, ...item } : item),
-  { abortEarly: true });
+  const parsed = v.safeParse(v.array(v.union([inputItem, finalMessage])), output.map(codexReplay), { abortEarly: true });
   if (!parsed.success) return;
   const items = parsed.output;
   if (items.slice(0, -1).some((item) => item.type !== 'reasoning' &&

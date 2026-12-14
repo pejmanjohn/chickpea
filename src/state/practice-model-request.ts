@@ -19,7 +19,7 @@ export const inputItem = v.union([
     content: v.array(v.strictObject({ type: v.literal('output_text'), text, annotations: v.exactOptional(v.strictTuple([])) })),
   }),
   v.strictObject({
-    type: v.literal('reasoning'), id: text, encrypted_content: text, content: v.null(),
+    type: v.literal('reasoning'), id: text, encrypted_content: text, content: v.exactOptional(v.null()),
     summary: v.array(v.strictObject({ type: v.literal('summary_text'), text })),
   }),
   v.strictObject({ type: v.literal('function_call'), id: text, name: text, arguments: text, call_id: text, status }),

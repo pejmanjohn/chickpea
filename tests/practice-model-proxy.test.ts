@@ -282,12 +282,23 @@ test('a skipped pending or denied permit prevents an answer on a later sequence'
   assert.throws(() => proxy.verifyAnswer(job, 'Tuesday'), /Unverified/);
 });
 
+test('an empty provider logprobs list preserves the exact answer', async (t) => {
+  const { proxy, job, post, respondWith } = await setup(t);
+  const answer = finalAnswer('Tuesday');
+  const content = [{ ...answer.content[0], annotations: [], logprobs: [] }];
+  respondWith(() => stream(event(tokens, 'resp_test', [{ ...answer, status: 'completed', content }])));
+  await (await proxy.forward(job, 1, post())).text();
+  proxy.verifyAnswer(job, 'Tuesday');
+  assert.throws(() => proxy.verifyAnswer(job, 'Wednesday'), /Unverified/);
+});
+
 test('only an unambiguous terminal final message can verify an answer', async (t) => {
   const answer = finalAnswer('Tuesday');
   const call = { type: 'function_call', id: 'fc', name: lookup.name, arguments: '{}', call_id: 'call' };
   for (const output of [
     [], [call, answer], [answer, call], [answer, answer], [finalAnswer('  ')], [{ ...answer, phase: 'commentary' }],
     [{ ...answer, role: 'user' }], [{ ...answer, status: 'incomplete' }],
+    [{ ...answer, content: [{ ...answer.content[0], logprobs: [{ token: 'Tuesday' }] }] }],
     [{ ...answer, content: [{ type: 'refusal', text: 'Tuesday' }] }],
   ]) {
     const { proxy, job, post, respondWith, report } = await setup(t);
@@ -345,7 +356,7 @@ async function conversation(t: TestContext) {
     arguments: '{"order": "42"}', call_id: 'call_' + seq });
   const read = (seq: number) => ({ kind: 'read' as const, name: lookup.name, args: { order: '42' },
     callId: call(seq).call_id, seq: seq + 1 });
-  async function model(seq: number, output = [call(seq)]) {
+  async function model(seq: number, output: Record<string, unknown>[] = [call(seq)]) {
     const wire = event(tokens, 'resp_' + seq, output);
     respondWith(() => stream(wire));
     proxy.permit(job, seq);
@@ -360,6 +371,42 @@ async function conversation(t: TestContext) {
   }
   return { ...state, input, request, call, read, model, deliver };
 }
+
+test('the exact Codex replay binds empty reasoning, encrypted content and summaries to the read', async (t) => {
+  const reasoning = { type: 'reasoning', id: 'rs_1', encrypted_content: 'fixture',
+    summary: [{ type: 'summary_text', text: 'Checking.' }] };
+  for (const empty of [true, false]) {
+    for (const change of ['none', 'content', 'encrypted', 'summary', 'parts']) {
+      const { job, proxy, input, requests, report, request, model, call, deliver } = await conversation(t);
+      await model(1, [empty ? { ...reasoning, content: [] } : reasoning, call(1)]);
+      deliver(1);
+      const replay: Record<string, unknown> = { ...reasoning };
+      if (!empty) replay.content = null;
+      if (change === 'content') {
+        if (empty) replay.content = null;
+        else delete replay.content;
+      }
+      if (change === 'encrypted') replay.encrypted_content = 'different';
+      if (change === 'summary') replay.summary = [];
+      if (change === 'parts') replay.content = [{ type: 'reasoning_text', text: 'Added' }];
+      input[4] = replay;
+      proxy.permit(job, 3);
+      const response = await proxy.forward(job, 3, request());
+      if (change === 'none') {
+        assert.equal(response.status, 200);
+        await response.text();
+        assert.deepEqual(JSON.parse(requests[1]!).input, input);
+      } else {
+        assert.equal(response.status, 403);
+        assert.equal(report()[1]!.denial, change === 'parts' ? 'settings' : 'history');
+        assert.equal(requests.length, 1);
+      }
+    }
+  }
+  const { model, proxy, job, call, read } = await conversation(t);
+  await model(1, [{ ...reasoning, content: [{ type: 'reasoning_text', text: 'Extra' }] }, call(1)]);
+  assert.throws(() => proxy.bindRead(job, read(1)), /Missing/);
+});
 
 test('a follow-up after takeover must repeat the exact call, result and preceding input', async (t) => {
   for (const change of ['none', 'tool', 'name', 'arguments', 'id', 'pair', 'result', 'whitespace', 'unicode',

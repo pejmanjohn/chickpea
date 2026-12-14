@@ -14,7 +14,7 @@ process.on('message', async ({ id, message, response }) => {
   }
   receive ??= codexEndpoint(mount, message.job.hostId, record, {
     question: 'When will order 42 ship?',
-    retries: 2,
+    retries: process.argv[3] === '--provider-check' ? 0 : 2,
     proxy(body, seq, write) {
       pending.set(seq, write);
       process.send({ model: { seq, body } });

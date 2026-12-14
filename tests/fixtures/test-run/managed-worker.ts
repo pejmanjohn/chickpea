@@ -138,8 +138,10 @@ export class ManagedPractice extends DurableObject<Env> {
         agentId: AGENT.id, body: 'Order cut-off 137.\nCafé 語', expectedRevision: 0,
       });
     }
-    const question = await privateQuestion({ env: this.env, organizationId }, { actorMembershipId, parts },
-      engine.model, withMemory ? '  When will order 42 ship? 🎈\r\nCafe\u0301  ' : 'When will order 42 ship?');
+    const prompt = installationId === 'inst_provider-check'
+      ? 'When will order 42 ship? Look up order "42" once, then reply with only its ship date in YYYY-MM-DD format.'
+      : withMemory ? '  When will order 42 ship? 🎈\r\nCafe\u0301  ' : 'When will order 42 ship?';
+    const question = await privateQuestion({ env: this.env, organizationId }, { actorMembershipId, parts }, engine.model, prompt);
     return { runtime: navigator.userAgent, installationId, question };
   }
 
