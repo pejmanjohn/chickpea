@@ -40,6 +40,12 @@ const lines = exactText.padEnd(31_998, 'check\t"item"\\  \r\n') + '\r\n';
 const astral = raw.padEnd(11_999, 'x') + '🎈'.repeat(9_999) + 'e\u0301 ';
 let priorResult;
 const cases = {
+  'ready-restart': { ...singleRead, multipart: true },
+  'ready-write-fail': { ...singleRead, loseWrite: 3 },
+  'ready-changed': withheldAnswer,
+  'ready-memory': withheldAnswer,
+  'ready-revoked': withheldAnswer,
+  'ready-cancel': withheldAnswer,
   'answer-exact': { ...singleRead, multipart: true },
   'answer-changed': withheldAnswer,
   'answer-early': { attempts: 1, permits: [1], statuses: [200], reads: 0 },
@@ -382,10 +388,15 @@ function service(mount, scenario, store) {
       child.send({ id, message }, (error) => { if (error) finish(undefined); });
     });
     const gate = expected.gate;
+    if (scenario === 'ready-cancel' && command.kind === 'erase' && !seen('lostErase').length) {
+      assert.equal(reply?.progress.kind, 'erased');
+      events.push({ event: 'lostErase', value: message.job.submissionId });
+      return new Response(null, { status: 503 });
+    }
     if (scenario === 'answer-early' && reply?.progress.kind === 'read') {
       events.push({ event: 'earlyAnswer', value: reply.progress.seq });
       reply.progress = { kind: 'answer', text: shipping };
-    } else if (scenario.startsWith('answer-') && reply?.progress.kind === 'answer') {
+    } else if ((scenario.startsWith('answer-') || scenario.startsWith('ready-')) && reply?.progress.kind === 'answer') {
       assert.equal(reply.progress.text, expected.multipart ? answerParts.join('') : shipping);
       events.push({ event: 'answer', value: message.job.generation });
       if (expected.afterAnswer && message.job.generation === 1) {
@@ -650,6 +661,45 @@ async function exercise(state, scenario, service) {
   const reads = expected.reads ?? 1;
   const { seen, commands, credits, rpc, hits } = service;
   const sent = (kind) => commands.filter((command) => command.kind === kind);
+  const ready = scenario.startsWith('ready-');
+  const cancelled = scenario === 'ready-cancel';
+  if (ready) {
+    const saved = await until(async () => {
+      service.assertHealthy();
+      const state = await call('status');
+      return state.jobs[0]?.state === 'ready' && state;
+    }, 'a rendered answer before settlement');
+    assert.equal(saved.status, 'running');
+    assert.equal(saved.jobs[0].proof, 'ready');
+    assert.equal(saved.result?.reply, undefined);
+    assert.deepEqual(seen('answer'), [1]);
+    assert.deepEqual(saved.attempts.map((a) => a.outcome), ['recorded', expected.loseWrite ? 'unresolved' : 'recorded']);
+    assert.deepEqual(credits, []);
+    const before = commands.length;
+    if (scenario === 'ready-changed') assert.equal(await call('change-answer'), 1);
+    if (scenario === 'ready-memory') assert.equal(await call('change-memory'), true);
+    if (scenario === 'ready-revoked') assert.equal(await call('disable'), false);
+    if (cancelled) {
+      const stopped = await call('cancel');
+      assert.equal(stopped.failure, 'cancelled');
+      assert.equal(stopped.erasedAt, null);
+      assert.equal(stopped.jobs[0].state, 'stopped');
+      assert.deepEqual(seen('lostErase'), [saved.submissionId]);
+    }
+    await assert.rejects(call('restart'), /Restart managed coordinator/);
+    const recovered = await call('status');
+    assert.ok(recovered.erasedAt);
+    if (expected.loseWrite) {
+      const pending = saved.attempts[1];
+      const repaired = recovered.attempts[1];
+      assert.equal(pending.pending, true);
+      assert.equal(repaired.pending, false);
+      assert.equal(repaired.receipt.requestId, pending.requestId);
+      assert.equal(repaired.receipt.finishedAt, pending.finishedAt);
+      assert.deepEqual(recovered.attempts[0], saved.attempts[0]);
+    } else assert.deepEqual(recovered.attempts, saved.attempts);
+    assert.deepEqual(commands.slice(before).map((command) => command.kind), cancelled ? ['erase', 'erase'] : ['erase']);
+  }
   if (expected.stream) {
     await until(() => {
       service.assertHealthy();
@@ -749,7 +799,7 @@ async function exercise(state, scenario, service) {
   if (scenario === 'late' || scenario === 'stream-loss') {
     await until(async () => (await call('status')).attempts[1].receipt, 'the remaining usage after worker loss');
   }
-  if (expected.loseWrite) {
+  if (expected.loseWrite && !ready) {
     const pending = erased.attempts.find((item) => item.seq === expected.loseWrite);
     assert.ok(pending.pending);
     assert.equal(pending.endedAs, 'completed');
@@ -777,7 +827,7 @@ async function exercise(state, scenario, service) {
   assert.equal(finished.submissionId, job.submissionId);
   assert.ok(finished.erasedAt < job.expiresAt);
   assert.equal(finished.status, answered ? 'answered' : 'failed');
-  assert.equal(finished.failure, answered ? null : 'failed');
+  assert.equal(finished.failure, answered ? null : cancelled ? 'cancelled' : 'failed');
   const reply = expected.multipart ? 'Café 🎈\nCafe\u0301' : shipping;
   assert.equal(finished.result?.reply, answered ? reply : undefined);
   if (scenario === 'answer-early') assert.deepEqual(seen('earlyAnswer'), [2]);
@@ -789,7 +839,7 @@ async function exercise(state, scenario, service) {
       kind: 'tool', service: 'Orders MCP', tool: MCP_TOOLS.read, outcome: 'ok',
     }));
   }
-  assert.equal(finished.denied, scenario === 'revoked');
+  assert.equal(finished.denied, ['revoked', 'ready-revoked', 'ready-memory'].includes(scenario));
   assert.equal(finished.refusedPermit, expected.refusedPermit);
   const settled = JSON.stringify(finished);
   assert.ok(!settled.includes('Order cut-off 137.'));
@@ -798,8 +848,8 @@ async function exercise(state, scenario, service) {
   assert.ok(!settled.includes(history[0].encrypted_content));
   for (const text of expected.results ?? []) assert.ok(!settled.includes(text.slice(0, 16)));
   assert.deepEqual(service.debits, [job.submissionId]);
-  assert.deepEqual(credits, answered ? [] : [{ submissionId: job.submissionId, reason: 'evicted' }]);
-  assert.equal(finished.result?.creditedBack ?? false, !answered);
+  assert.deepEqual(credits, answered || cancelled ? [] : [{ submissionId: job.submissionId, reason: 'evicted' }]);
+  assert.equal(finished.result?.creditedBack ?? false, !answered && !cancelled);
   for (const key of ['routes', 'jobs', 'links', 'reads', 'paired']) assert.deepEqual(finished[key], []);
   const discovery = ['initialize', 'notifications/initialized', 'tools/list'];
   const calls = Array(reads).fill('tools/call');
@@ -899,7 +949,7 @@ async function exercise(state, scenario, service) {
   assert.equal(finished.measurements.length, 1);
   const [usage] = finished.measurements;
   assert.equal(usage.billingRunId, job.submissionId);
-  assert.equal(usage.operationStatus, answered ? 'completed' : 'failed');
+  assert.equal(usage.operationStatus, answered ? 'completed' : cancelled ? 'interrupted' : 'failed');
   const missingUsage = erased.attempts.filter((a) => !a.receipt).length;
   assert.equal(usage.estimateCompleteness, 'not_priced');
   assert.equal(usage.usageCompleteness, answered && !missingUsage ? 'complete' : 'not_reported');
@@ -927,6 +977,7 @@ async function exercise(state, scenario, service) {
     launches: seen('launch').length, reads: rpc.filter((method) => method === 'tools/call').length, attempts: attempts.length,
     openings, memory: !!question.initialData.memoryBlock, generations: finished.attempts.map((a) => a.generation),
     answerGenerations: seen('answer'), earlyAnswer: seen('earlyAnswer')[0],
+    readyBeforeRestart: ready || undefined, failure: finished.failure ?? undefined, erases: sent('erase').length,
     earlyDelta: expected.stream, ends: finished.attempts.map((a) => a.endedAs),
     relayEnds: service.endings.map(({ kind }) => kind), relayCancelled: service.cancelled,
     permits: permits.length, statuses, tokens, codex: codex ?? null, outcomes: finished.attempts.map((a) => a.outcome),

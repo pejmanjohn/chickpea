@@ -6,7 +6,6 @@ import { parseTestTurnInitialData } from '../agents/test-turn.ts';
 import type { TestRunStartRequest } from '../management/test-run-types.ts';
 import type { LinkRequest } from '../sandbox/native/practice-worker.ts';
 import type { PracticeModelProxy } from './practice-model-proxy.ts';
-import { answerDigest } from './practice-read-history.ts';
 import { linkedPracticeDriver } from './linked-practice-driver.ts';
 import { NativePracticePort, type PracticeDriver, type PracticeJob, type PracticeRoute } from './native-practice-port.ts';
 import { PracticeHosts } from './practice-hosts.ts';
@@ -170,8 +169,6 @@ export class PracticePlacement {
       }
       const result = await this.backend(id, route).settlement(id, submission, plan, carried);
       if (route?.kind === 'managed' && result.kind === 'answered') {
-        const job = this.db.get('SELECT readHistory FROM native_practice_jobs WHERE submissionId = ?', submission);
-        if (!answerDigest(job?.readHistory)) return this.worker(id, route).withdraw(id, submission);
         const metadata = this.backends.managedModel?.metadata(submission);
         if (metadata) return { ...result, metadata };
       }

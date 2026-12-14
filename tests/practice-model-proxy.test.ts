@@ -224,6 +224,25 @@ test('a verified answer binds the raw text, submission and final request across 
   assert.throws(() => replacement.verifyAnswer(next, text), /Unverified/);
 });
 
+test('saving a rendered result requires the same verified job, final request and raw proof', async (t) => {
+  const { proxy, job, post, db } = await setup(t);
+  await (await proxy.forward(job, 1, post())).text();
+  const answer = JSON.stringify({ reply: 'Tuesday', read: [], steps: [] });
+  assert.throws(() => proxy.sealAnswer(job, answer), /verification/);
+  proxy.verifyAnswer(job, 'Tuesday');
+  const proof = proxy.sealAnswer(job, answer);
+  assert.deepEqual(Object.keys(JSON.parse(proof)).sort(), ['expected', 'kind']);
+  assert.equal(JSON.parse(proof).kind, 'ready');
+  assert.ok(!proof.includes('Tuesday'));
+  assert.throws(() => proxy.sealAnswer({ ...job }, answer), /verification/);
+  const saved = String(db.get('SELECT readHistory FROM native_practice_jobs')!.readHistory);
+  db.run("UPDATE native_practice_jobs SET readHistory = json_set(readHistory, '$.expected', ?)", 'a'.repeat(64));
+  assert.throws(() => proxy.sealAnswer(job, answer), /verification/);
+  db.run('UPDATE native_practice_jobs SET readHistory = ?', saved);
+  proxy.permit(job, 2);
+  assert.throws(() => proxy.sealAnswer(job, answer), /verification/);
+});
+
 test('an unused lower sequence cannot reopen a completed retry', async (t) => {
   const { proxy, job, respondWith, post, hits } = await setup(t);
   respondWith(() => new Response(null, { status: 503 }));
@@ -235,6 +254,23 @@ test('an unused lower sequence cannot reopen a completed retry', async (t) => {
   proxy.verifyAnswer(job, 'Tuesday');
   assert.throws(() => proxy.permit(job, 3), /sequence/i);
   assert.equal(hits.length, 2);
+});
+
+test('a ready retry belongs to one installation and still requires the earlier request', async (t) => {
+  const { proxy, db, job, respondWith, post, open } = await setup(t);
+  respondWith(() => new Response(null, { status: 503 }));
+  await proxy.forward(job, 1, post());
+  proxy.permit(job, 2);
+  respondWith(() => stream());
+  await (await proxy.forward(job, 2, post())).text();
+  proxy.verifyAnswer(job, 'Tuesday');
+  const answer = JSON.stringify({ reply: 'Tuesday', read: [], steps: [] });
+  const proof = proxy.sealAnswer(job, answer);
+  db.run("UPDATE native_practice_jobs SET state = 'ready', answer = ?, readHistory = ?", answer, proof);
+  assert.equal(open().matchesReadyAnswer(job, answer), true);
+  assert.equal(open('other').matchesReadyAnswer(job, answer), false);
+  db.run('DELETE FROM native_practice_attempts WHERE seq = 1');
+  assert.equal(open().matchesReadyAnswer(job, answer), false);
 });
 
 test('a skipped pending or denied permit prevents an answer on a later sequence', async (t) => {

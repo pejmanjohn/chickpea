@@ -92,7 +92,9 @@ export class ManagedPractice extends DurableObject<Env> {
     this.placement = new PracticePlacement(this.db, {
       stores: () => ({ testRuns: this.testRuns, usage: this.usage }),
       platformEnv: env,
-      armAlarm: async (at) => { await ctx.storage.setAlarm(at); },
+      armAlarm: async (at) => {
+        if (!installationId.startsWith('inst_ready-')) await ctx.storage.setAlarm(at);
+      },
     }, {
       engine,
       flue: { dispatch: noFlue, abort: noFlue, erase: noFlue, settlement: noFlue, creditBack: noFlue },
@@ -182,6 +184,18 @@ export class ManagedPractice extends DurableObject<Env> {
         return Response.json((await config.updateAgent(agent.id, { enabled: false }, agent.revision)).enabled);
       }
       const id = searchParams.get('id')!;
+      if (pathname === '/change-memory') {
+        await getMemoryStateStore(this.env).putAgentMemory({
+          agentId: AGENT.id, body: 'Use the revised shipping policy.', expectedRevision: 0,
+        });
+        return Response.json(true);
+      }
+      if (pathname === '/change-answer') {
+        const changed = this.db.run(`UPDATE native_practice_jobs SET answer = json_set(answer, '$.reply', 'Wednesday.')
+          WHERE runId = ? AND state = 'ready'`, id);
+        return Response.json(changed.changes);
+      }
+      if (pathname === '/cancel') await this.placement.lifecycle.pass('cancel');
       if (pathname === '/reconcile') {
         const seq = Number(searchParams.get('seq'));
         const attempt = this.inspect(id).attempts.find((item) => item.seq === seq);

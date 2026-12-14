@@ -130,6 +130,37 @@ test('a replacement with no verifier or no final proof withdraws the ready answe
   }
 });
 
+for (const change of ['reply', 'read summary', 'steps', 'truncation', 'unreadable result', 'proof', 'request ID',
+  'request installation', 'request record']) {
+  test(`a replacement withholds a ready managed answer after a change to its ${change}`, async () => {
+    const { placement, open, question, row, tasks, credits, db } = setup();
+    const request = question();
+    await placement.start(request, { kind: 'managed' });
+    await Promise.all(tasks);
+    const saved = db.get("SELECT answer FROM native_practice_jobs WHERE state = 'ready'")!;
+    const answer = JSON.parse(String(saved.answer));
+    assert.equal(answer.reply, 'Managed Codex');
+    if (change === 'reply') answer.reply += ' changed';
+    if (change === 'read summary') answer.read.push('Orders');
+    if (change === 'steps') answer.steps.push({ kind: 'tool', tool: 'lookup_order', outcome: 'ok' });
+    if (change === 'truncation') answer.replyTruncated = true;
+    db.run('UPDATE native_practice_jobs SET answer = ?', change === 'unreadable result' ? '{' : JSON.stringify(answer));
+    if (change === 'proof') db.run("UPDATE native_practice_jobs SET readHistory = json_set(readHistory, '$.expected', ?)",
+      'a'.repeat(64));
+    if (change === 'request ID') db.run("UPDATE native_practice_attempts SET requestId = 'different'");
+    if (change === 'request installation') db.run("UPDATE native_practice_attempts SET installationId = 'other'");
+    if (change === 'request record') db.run('DELETE FROM native_practice_attempts');
+    const next = open();
+    await next.recover();
+    await next.lifecycle.pass();
+    assert.equal(row(request).status, 'failed');
+    assert.equal(row(request).result?.reply, undefined);
+    assert.deepEqual(credits, [row(request).submissionId]);
+    assert.ok(row(request).erasedAt);
+    assert.equal(db.get('SELECT 1 FROM native_practice_jobs'), undefined);
+  });
+}
+
 test('a replacement missing its verifier stops a running worker without another permit', async () => {
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();

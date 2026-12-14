@@ -25,6 +25,10 @@ export interface PracticeJob extends PracticeRoute {
 
 export interface PracticeDriver {
   readonly route: PracticeRoute;
+  managedModel?: {
+    sealAnswer(job: PracticeJob, answer: string): string;
+    matchesReadyAnswer(job: PracticeJob, answer: string): boolean;
+  };
   authorize(plan: RuntimePlanV2, memoryBlock?: string): Promise<boolean>;
   execute(job: PracticeJob, turn: PrivateTurn, mayRequest: () => Promise<boolean>): Promise<string>;
   connection?: {
@@ -193,8 +197,10 @@ export class NativePracticePort implements TestRunInstancePort {
         });
         const saved = this.db.transaction(() => {
           if (!this.current(job, 'running', plan)) return false;
-          this.db.run("UPDATE native_practice_jobs SET state = 'ready', answer = ? WHERE submissionId = ?",
-            JSON.stringify(answer), job.submissionId);
+          const serialized = JSON.stringify(answer);
+          const proof = this.driver.managedModel?.sealAnswer(job, serialized) ?? null;
+          this.db.run("UPDATE native_practice_jobs SET state = 'ready', answer = ?, readHistory = ? WHERE submissionId = ?",
+            serialized, proof, job.submissionId);
           return true;
         });
         if (saved) return;
@@ -249,7 +255,8 @@ export class NativePracticePort implements TestRunInstancePort {
     if (job.state === 'stopping' && !await this.confirmStop(job)) return { kind: 'unsettled' };
     if (job.state === 'ready' && job.answer !== null && plan) {
       const frozen = parseRuntimePlanV2(plan);
-      if (await this.driver.authorize(frozen) && this.current(job, 'ready', frozen)) {
+      if (await this.driver.authorize(frozen) && this.current(job, 'ready', frozen) &&
+          (!this.driver.managedModel || this.driver.managedModel.matchesReadyAnswer(job, job.answer))) {
         return { kind: 'answered', ...v.parse(Answer, JSON.parse(job.answer)) };
       }
     }

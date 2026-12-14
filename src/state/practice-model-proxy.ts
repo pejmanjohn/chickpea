@@ -10,7 +10,7 @@ import type { ChickpeaResponseMetadata } from '../usage/response-metadata.ts';
 import type { UsageStoreLogic } from '../usage/store.ts';
 import type { PracticeJob } from './native-practice-port.ts';
 import { practiceModelRequest, type PracticeModelRequest, type RequestRejection } from './practice-model-request.ts';
-import { bindResult, completionProof, matchesAnswer, matchesHistory, openingProof } from './practice-read-history.ts';
+import { bindResult, completionProof, matchesAnswer, matchesHistory, openingProof, readyProof } from './practice-read-history.ts';
 import { practiceResponseStream, providerReceipt, type ProviderReceipt, type StreamEnd } from './practice-response-stream.ts';
 import type { StateDb } from './state-db.ts';
 
@@ -45,6 +45,7 @@ type Dependencies = {
 
 export class PracticeModelProxy {
   private readonly consumers = new Map<string, { submissionId: string; removed: AbortController }>();
+  private readonly verified = new WeakMap<PracticeJob, { requests: string; readHistory: string }>();
 
   workerRemoved(submissionId: string) {
     for (const consumer of this.consumers.values()) {
@@ -128,16 +129,42 @@ export class PracticeModelProxy {
     };
   }
 
+  private answerContext(job: PracticeJob) {
+    const saved = this.db.get(`SELECT readHistory, answer FROM native_practice_jobs
+      WHERE submissionId = ? AND generation = ?`, job.submissionId, job.generation);
+    if (typeof saved?.readHistory !== 'string') return;
+    const rows = this.db.all(`SELECT seq, requestId, installationId, model, claimedAt FROM native_practice_attempts
+      WHERE submissionId = ? ORDER BY seq`, job.submissionId);
+    const requestId = rows.at(-1)?.requestId;
+    if (typeof requestId !== 'string' || rows.some((row) => row.claimedAt === null ||
+        row.installationId !== this.deps.installationId || 'openai/' + row.model !== job.model)) return;
+    const requests = JSON.stringify(rows.map((row) => [row.seq, row.requestId]));
+    return { requestId, requests, readHistory: saved.readHistory, answer: saved.answer };
+  }
+
   verifyAnswer(job: PracticeJob, text: string) {
     this.current(job);
-    const latest = this.db.get(`SELECT j.readHistory, a.requestId FROM native_practice_jobs j
-      JOIN native_practice_attempts a USING (submissionId)
-      WHERE j.submissionId = ? AND NOT EXISTS (SELECT 1 FROM native_practice_attempts p
-        WHERE p.submissionId = j.submissionId AND p.claimedAt IS NULL)
-      ORDER BY a.seq DESC LIMIT 1`, job.submissionId);
-    if (typeof latest?.requestId !== 'string' || !matchesAnswer(job.submissionId, latest.requestId, latest.readHistory, text)) {
+    this.verified.delete(job);
+    const latest = this.answerContext(job);
+    if (!latest || !matchesAnswer(job.submissionId, latest.requestId, latest.readHistory, text)) {
       throw new Error('Unverified practice answer.');
     }
+    this.verified.set(job, latest);
+  }
+
+  sealAnswer(job: PracticeJob, answer: string) {
+    this.current(job);
+    const verified = this.verified.get(job);
+    const latest = this.answerContext(job);
+    if (!verified || latest?.requests !== verified.requests || latest.readHistory !== verified.readHistory) {
+      throw new Error('Practice answer verification changed.');
+    }
+    return readyProof(job.submissionId, verified.requests, answer);
+  }
+
+  matchesReadyAnswer(job: PracticeJob, answer: string) {
+    const latest = this.answerContext(job);
+    return latest?.answer === answer && latest.readHistory === readyProof(job.submissionId, latest.requests, answer);
   }
 
   permit(job: PracticeJob, seq: number) {
