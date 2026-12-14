@@ -22,6 +22,7 @@ export interface PrivateTurn {
   effort: RuntimePlanV2['effort'];
   instructions: string;
   message: string;
+  exactReadHistory?: true;
   reads: readonly PracticeRead[];
   signal: AbortSignal;
 }

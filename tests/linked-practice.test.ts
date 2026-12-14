@@ -44,6 +44,7 @@ async function setup(lane: Parameters<typeof privateQuestion>[1]) {
   });
 
   const deliver = async (message: LinkRequest) => {
+    if (message.command.kind === 'start') assert.equal(message.command.turn.exactReadHistory, undefined);
     const wire = JSON.stringify(message);
     for (const field of [MCP_URL, 'runtimePlan', 'actorMembershipId', 'memoryBlock', 'planJson', 'digest']) {
       assert.ok(!wire.includes(field));
@@ -151,21 +152,23 @@ test('offline cancellation withholds the reply and holds cleanup until the worke
     assert.deepEqual(events, ['launch', 'first', 'exit', 'erase']);
   }));
 
-test('an empty MCP result ends the private turn without a second model request', () =>
-  fixture(async ({ open, deliver, row, request, events }) => {
-    const messages: string[] = [];
-    const { lifecycle, tasks } = open(async (message) => {
-      messages.push(message.command.kind);
-      return deliver(message);
-    });
-    await lifecycle.start(request);
-    await Promise.all(tasks);
-    assert.equal((await lifecycle.pass()).erased, 1);
-    assert.equal(row().failure, 'failed');
-    assert.equal(row().result?.reply, undefined);
-    assert.ok(!messages.includes('result'));
-    assert.deepEqual(events, ['launch', 'first', 'exit', 'refund-' + row().submissionId, 'erase']);
-  }, ''));
+for (const [kind, output] of [['empty', ''], ['oversized', '語'.repeat(32_001)]] as const) {
+  test(`an ${kind} MCP result ends the private turn without a second model request`, () =>
+    fixture(async ({ open, deliver, row, request, events }) => {
+      const messages: string[] = [];
+      const { lifecycle, tasks } = open(async (message) => {
+        messages.push(message.command.kind);
+        return deliver(message);
+      });
+      await lifecycle.start(request);
+      await Promise.all(tasks);
+      assert.equal((await lifecycle.pass()).erased, 1);
+      assert.equal(row().failure, 'failed');
+      assert.equal(row().result?.reply, undefined);
+      assert.ok(!messages.includes('result'));
+      assert.deepEqual(events, ['launch', 'first', 'exit', 'refund-' + row().submissionId, 'erase']);
+    }, output));
+}
 
 test('a missed poll and a failed removal check leave the live worker in charge', () =>
   fixture(async ({ open, deliver, row, request, events }) => {

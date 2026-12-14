@@ -27,17 +27,34 @@ const history = [
 const gated = { attempts: 2, permits: [1, 3], statuses: [200, 200], stream: true };
 const invalidHistory = { attempts: 2, permits: [1, 3], statuses: [200], blocked: 'history' };
 const exactText = '  ' + raw + ' {"label":"cafe\u0301"}\r\n語🎈\t\\  ';
+const singleRead = { attempts: 2, permits: [1, 3], statuses: [200, 200], answered: true };
+const padded = exactText.padEnd(32_000, 'x');
+const dense = Array.from({ length: 500 }, (_, i) => createHash('sha256').update(String(i)).digest('hex')).join('');
+const wide = [raw.padEnd(32_000, '語'), '注'.repeat(32_000), '文'.repeat(32_000)];
+const lines = exactText.padEnd(31_998, 'check\t"item"\\  \r\n') + '\r\n';
+const astral = raw.padEnd(11_999, 'x') + '🎈'.repeat(9_999) + 'e\u0301 ';
 let priorResult;
 const cases = {
-  history: { attempts: 2, permits: [1, 3], statuses: [200, 200], answered: true },
-  'exact-result': { attempts: 2, permits: [1, 3], statuses: [200, 200], answered: true },
+  history: singleRead,
+  'exact-result': singleRead,
+  'full-result': { ...singleRead, results: [padded] },
+  'escaped-result': { ...singleRead, results: [raw.padEnd(32_000, '\u0001')] },
+  'long-reads': { attempts: 4, permits: [1, 3, 5, 7], statuses: [200, 200, 200, 200], reads: 3,
+    results: [raw + dense.slice(raw.length), lines, astral], tokens: 222, answered: true },
+  'long-restart': { attempts: 3, permits: [1, 3, 5], statuses: [200, 200, 200], reads: 2,
+    results: wide.slice(0, 2), tokens: 135, restart: true, gate: 3, answered: true },
+  'long-rate-limit': { attempts: 2, permits: [1, 3], statuses: [200, 429], results: [astral] },
+  'long-retry': { attempts: 3, permits: [1, 3, 4], statuses: [200, 503, 200],
+    results: [astral], tokens: 90, restart: true, gate: 3, answered: true },
+  'history-overflow': { attempts: 4, permits: [1, 3, 5, 7], statuses: [200, 200, 200], reads: 3,
+    results: wide, tokens: 135, blocked: 'bytes' },
   'foreign-result': invalidHistory,
   'changed-result': invalidHistory,
   'changed-after-restart': { ...invalidHistory, restart: true, gate: 2 },
   'missing-result': invalidHistory,
   'duplicate-result': invalidHistory,
   'renamed-call': invalidHistory,
-  'shortened-result': invalidHistory,
+  'shortened-result': { ...invalidHistory, results: [padded] },
   'reordered-reads': { attempts: 3, permits: [1, 3, 5], statuses: [200, 200], reads: 2,
     blocked: 'history', tokens: 69 },
   'wrong-read': { attempts: 1, permits: [1], statuses: [200], reads: 0 },
@@ -64,7 +81,7 @@ const cases = {
   'lost-claim': { attempts: 2, permits: [1, 3], statuses: [200, 200], restart: true, kill: true, lostClaim: true },
   'lost-read': { attempts: 1, permits: [1], statuses: [200], restart: true },
   restart: { attempts: 2, permits: [1, 3], statuses: [200, 200], restart: true, gate: 2, answered: true },
-  baseline: { attempts: 2, permits: [1, 3], statuses: [200, 200], answered: true },
+  baseline: singleRead,
   retry: { attempts: 3, permits: [1, 3, 4], statuses: [200, 503, 200], tokens: 90, answered: true },
   refused: { attempts: 2, permits: [1, 3], statuses: [200, 403] },
   revoked: { attempts: 3, permits: [1, 3], statuses: [200, 503], gate: 3 },
@@ -119,12 +136,24 @@ function watchContainers(submissionId) {
 
 function service(mount, scenario, store) {
   const expected = cases[scenario];
+  if (expected.results) {
+    assert.equal(expected.results.length, expected.reads ?? 1);
+    for (const text of expected.results) assert.equal(text.length, 32_000);
+  }
   function readText(n) {
+    if (expected.results) return expected.results[n - 1];
     if (scenario === 'exact-result') return exactText;
-    if (scenario === 'shortened-result') return exactText.padEnd(32_000, 'x');
     if (scenario === 'foreign-result') return raw + '-new';
     if (scenario === 'reordered-reads') return raw + '-' + n;
     return raw;
+  }
+  function checkResults(body, count) {
+    const results = body.input.filter((item) => item.type === 'function_call_output');
+    assert.equal(results.length, count);
+    for (const [i, result] of results.entries()) {
+      assert.equal(result.call_id, 'call_read' + (i + 1));
+      assert.ok(result.output === readText(i + 1), 'Changed read result ' + (i + 1));
+    }
   }
   const child = fork(new URL('./fixtures/coding-workers/managed-practice.mjs', import.meta.url), [mount], {
     env: { PATH: process.env.PATH, HOME: process.env.HOME, DO_NOT_TRACK: '1' },
@@ -160,6 +189,7 @@ function service(mount, scenario, store) {
   const relay = async ({ seq, body }) => {
     assert.equal(body.max_output_tokens, undefined);
     assert.ok(body.prompt_cache_key && body.client_metadata);
+    if (seq > 1) checkResults(body, commands.filter(({ kind }) => kind === 'result').length);
     if (seq === 3) {
       const call = body.input.at(-2);
       const result = body.input.at(-1);
@@ -167,9 +197,9 @@ function service(mount, scenario, store) {
       assert.equal(result.type, 'function_call_output');
       assert.equal(result.call_id, call.call_id);
       if (scenario === 'shortened-result') {
-        assert.ok(result.output.length > 0 && result.output.length < readText(1).length);
-        events.push({ event: 'shortened', value: result.output.length });
-      } else assert.equal(result.output, readText(1));
+        result.output = result.output.slice(0, 12_018);
+        events.push({ event: 'injectedLength', value: result.output.length });
+      }
       if (scenario === 'history') priorResult = { submission: job.submissionId, item: structuredClone(result) };
       if (scenario === 'foreign-result') {
         assert.notEqual(priorResult.submission, job.submissionId);
@@ -193,8 +223,10 @@ function service(mount, scenario, store) {
     }
     if (seq === 3 && scenario === 'output-limit') body.max_output_tokens = 32;
     if (seq === 4 && scenario === 'changed-retry') body.max_output_tokens = 2048;
+    const wire = JSON.stringify(body);
+    events.push({ event: 'requestBytes', value: Buffer.byteLength(wire) });
     const forwarded = store().fetch('https://practice.invalid/model', {
-      method: 'POST', body: JSON.stringify(body),
+      method: 'POST', body: wire,
       headers: { 'x-practice-job': JSON.stringify(job), 'x-practice-seq': String(seq) },
     });
     let result;
@@ -206,6 +238,7 @@ function service(mount, scenario, store) {
     } else result = await forwarded;
     if (expected.blocked && seq === expected.permits.at(-1)) {
       assert.equal(result.status, expected.blocked === 'bytes' ? 413 : 403);
+      if (expected.blocked === 'bytes') assert.ok(Buffer.byteLength(wire) > 256 * 1024);
     }
     if (seq === 3 && scenario === 'recorded') {
       await result.arrayBuffer();
@@ -327,9 +360,7 @@ function service(mount, scenario, store) {
     assert.deepEqual(body.tools.map((tool) => [tool.type, tool.name]), [['function', NATIVE_READ]]);
     assert.ok(!('prompt_cache_key' in body) && !('client_metadata' in body));
     if (n > 1) {
-      const results = body.input.filter((item) => item.type === 'function_call_output');
-      assert.deepEqual(results.map((item) => [item.call_id, item.output]),
-        Array.from({ length: Math.min(n - 1, expected.reads ?? 1) }, (_, i) => ['call_read' + (i + 1), readText(i + 1)]));
+      checkResults(body, Math.min(n - 1, expected.reads ?? 1));
       if (scenario === 'history') {
         assert.equal(body.input.find((item) => item.type === 'function_call')?.status, 'completed');
         assert.equal(body.input.find((item) => item.type === 'reasoning')?.encrypted_content, history[0].encrypted_content);
@@ -551,7 +582,7 @@ async function exercise(state, scenario, service) {
     await service.whileParked(async () => {
       const before = await call('status');
       assert.equal(before.reads.length, reads);
-      if (['restart', 'changed-after-restart', 'lost-read'].includes(scenario)) {
+      if (expected.results || ['restart', 'changed-after-restart', 'lost-read'].includes(scenario)) {
         assert.equal(before.jobs[0].proof, scenario === 'lost-read' ? 'requested' : 'returned');
       }
       if (expected.lostClaim) {
@@ -650,7 +681,9 @@ async function exercise(state, scenario, service) {
   assert.equal(finished.result?.reply, answered ? shipping : undefined);
   if (answered) {
     assert.deepEqual(finished.result.read, ['Orders MCP']);
-    assert.deepEqual(finished.result.steps, [{ kind: 'tool', service: 'Orders MCP', tool: MCP_TOOLS.read, outcome: 'ok' }]);
+    assert.deepEqual(finished.result.steps, Array(reads).fill({
+      kind: 'tool', service: 'Orders MCP', tool: MCP_TOOLS.read, outcome: 'ok',
+    }));
   }
   assert.equal(finished.denied, scenario === 'revoked');
   assert.equal(finished.refusedPermit, expected.refusedPermit);
@@ -775,7 +808,10 @@ async function exercise(state, scenario, service) {
     relayEnds: service.endings.map(({ kind }) => kind), relayCancelled: service.cancelled,
     permits: permits.length, statuses, tokens, codex: codex ?? null, outcomes: finished.attempts.map((a) => a.outcome),
     denial: finished.attempts.at(-1).denial, refusedPermit: finished.refusedPermit, limits: claimed.map((item) => item.outputLimit),
-    shortenedTo: seen('shortened')[0],
+    injectedLength: seen('injectedLength')[0],
+    resultUnits: expected.results && sent('result').map(({ output }) => output.length),
+    resultBytes: expected.results && sent('result').map(({ output }) => Buffer.byteLength(output)),
+    requestBytes: seen('requestBytes'), providerBytes: hits.map(({ bytes }) => bytes),
     reconciled: service.lookups.length ? (await call('status')).attempts[1].outcome : undefined,
     ledger: usage.usageCompleteness,
     debits: service.debits.length, credits: credits.length,

@@ -1,14 +1,13 @@
 // The disposable provider shares only loopback with Codex. The test host answers each request over stdio.
 import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
+import { json } from 'node:stream/consumers';
 
 const replies = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 let next = 0;
 createServer(async (request, response) => {
   if (request.url !== '/v1/responses' || request.method !== 'POST') return response.writeHead(404).end();
-  let body = '';
-  for await (const chunk of request) body += chunk;
-  console.log(JSON.stringify({ request: JSON.parse(body) }));
+  console.log(JSON.stringify({ request: await json(request) }));
   const { value, done } = await replies.next();
   const item = done || value === 'deny' ? { httpStatus: 403 } : JSON.parse(value);
   if (item.httpStatus) {

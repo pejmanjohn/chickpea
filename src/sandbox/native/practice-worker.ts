@@ -12,6 +12,7 @@ const identity = v.strictObject({
 });
 const projection = v.strictObject({
   instructions: v.string(), message: v.string(), effort: v.exactOptional(v.picklist(MODEL_EFFORTS)),
+  exactReadHistory: v.exactOptional(v.literal(true)),
   reads: v.array(v.strictObject({ name, description: v.string(), inputSchema: v.record(v.string(), v.unknown()) })),
 });
 const command = v.variant('kind', [
@@ -122,7 +123,7 @@ export class PracticeWorker {
     let answer: string | undefined;
     try {
       answer = await this.execution.execute({
-        model, effort: turn.effort, instructions: turn.instructions, message: turn.message, signal: this.lifetime.signal,
+        ...turn, model, effort: turn.effort, signal: this.lifetime.signal,
         reads: turn.reads.map((tool) => ({
           ...tool, call: (args, callId) => this.ask({
             kind: 'read', seq: ++this.sequence, name: tool.name, args, ...(callId ? { callId } : {}),

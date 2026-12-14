@@ -194,6 +194,7 @@ async function start(
         baseInstructions: practice.instructions, approvalPolicy: 'never', sandbox: 'read-only', environments: [],
         config: {
           web_search: 'disabled', project_doc_max_bytes: 0,
+          ...(practice.exactReadHistory ? { tool_output_token_limit: 32_000 } : {}),
           features: {
             shell_tool: false, multi_agent: false, apps: false, goals: false, view_image: false,
             image_generation: false, plugins: false, in_app_chat: false,

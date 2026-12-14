@@ -119,7 +119,8 @@ export function linkedPracticeDriver(db: StateDb, link: Link): PracticeDriver {
       db.run('INSERT INTO native_practice_links VALUES (?, ?)', job.submissionId, practiceToolsDigest(reads));
       const { message, instructions, effort } = turn;
       return follow(job, turn, authorize, {
-        kind: 'start', turn: { message, instructions, ...(effort ? { effort } : {}), reads },
+        kind: 'start',
+        turn: { message, instructions, ...(effort ? { effort } : {}), reads, ...(link.bindRead ? { exactReadHistory: true } : {}) },
       });
     },
     connection: {

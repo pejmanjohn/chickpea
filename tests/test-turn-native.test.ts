@@ -117,14 +117,18 @@ test('wrong instance, unsupported surface and expired grant all fail before laun
     await assert.rejects(ask(), /no longer authorized/);
   }));
 
-function appServer(events: object[]) {
+function appServer(events: object[], expectedToolLimit?: number) {
   return spawn(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
     import { createInterface } from 'node:readline';
     const send = (message) => console.log(JSON.stringify(message));
     createInterface({ input: process.stdin }).on('line', (line) => {
-      const { id, method } = JSON.parse(line);
+      const { id, method, params } = JSON.parse(line);
       if (method === 'initialize') send({ id, result: {} });
-      if (method === 'thread/start') send({ id, result: { thread: { id: 'thread' } } });
+      if (method === 'thread/start') {
+        assert.equal(params.config.tool_output_token_limit, ${expectedToolLimit});
+        send({ id, result: { thread: { id: 'thread' } } });
+      }
       if (method !== 'turn/start') return;
       send({ id, result: { turn: { id: 'turn' } } });
       for (const event of JSON.parse(process.argv[1])) send(event);
@@ -139,6 +143,16 @@ const item = (type: string, phase?: string) => ({
   method: 'item/completed', params: { ...ids, item: { type, phase, text: 'answer' } },
 });
 const answer = item('agentMessage', 'final_answer');
+
+test('Codex reserves room for full read results only when the coordinator checks exact history', async () => {
+  const turn: PrivateTurn = {
+    signal: AbortSignal.timeout(10_000), message: 'Orders?', model: 'openai/gpt-5.4', instructions: 'Read only.',
+    effort: undefined, reads: [],
+  };
+  assert.equal(await executeCodexPracticeTurn(appServer([answer]), '/workspace', turn), 'answer');
+  assert.equal(await executeCodexPracticeTurn(appServer([answer], 32_000), '/workspace',
+    { ...turn, exactReadHistory: true }), 'answer');
+});
 
 test('Codex rejects foreign, forged and interactive requests even when a final answer follows', async () => {
   const turn: PrivateTurn = {
