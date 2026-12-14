@@ -446,7 +446,7 @@ function service(mount, scenario, name) {
       await resume.promise;
       return new Response(null, { status: 503 });
     }
-    const reply = child.connected && await new Promise((resolve) => {
+    const reply = child.connected ? await new Promise((resolve) => {
       const timer = setTimeout(() => finish(undefined), 6000);
       function finish(value) {
         clearTimeout(timer);
@@ -455,7 +455,7 @@ function service(mount, scenario, name) {
       }
       pending.set(id, finish);
       child.send({ id, message }, (error) => { if (error) finish(undefined); });
-    });
+    }) : undefined;
     const gate = expected.gate;
     if (reply?.progress.kind === 'attached') events.push({ event: 'attached', value: message.job.generation });
     if (scenario === 'ready-cancel' && command.kind === 'erase' && !seen('lostErase').length) {
@@ -1004,6 +1004,7 @@ async function exercise(name, scenario, service) {
     assert.equal(live.attempts[1].receipt?.providerResponseId, scenario === 'recorded' ? 'resp_2' : undefined);
     ledger.assertState('running');
     await service.loseWorker();
+    service.assertHealthy();
     if (expected.stream) assert.deepEqual(service.cancelled, [3]);
     const held = await call('pass');
     assert.equal(held.status, 'running');
