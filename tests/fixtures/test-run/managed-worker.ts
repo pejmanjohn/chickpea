@@ -21,7 +21,7 @@ export class AccountsWithoutAlarms extends TagStateStore {
 }
 
 type Binding = { fetch(request: Request): Promise<Response> };
-type Env = PlatformEnv & { WORKER: Binding; OBSERVER: Binding; PROVIDER: Binding };
+type Env = PlatformEnv & { WORKER: Binding; OBSERVER: Binding; PROVIDER: Binding; ALARM?: Binding };
 type State = DurableObjectState & { waitUntil(work: Promise<void>): void };
 
 const engine = { harness: 'codex', model: 'openai/gpt-5.4', fundingId: 'fixture-cloud' };
@@ -172,6 +172,10 @@ export class ManagedPractice extends DurableObject<Env> {
         return this.proxy.forward(job, Number(request.headers.get('x-practice-seq')), request);
       }
       if (pathname === '/restart') this.ctx.abort('Restart managed coordinator');
+      if (pathname === '/alarm' || pathname === '/disarm') {
+        if (pathname === '/disarm') await this.ctx.storage.deleteAlarm();
+        return Response.json(await this.ctx.storage.getAlarm());
+      }
       if (pathname === '/lose-write') {
         this.loseWrite = searchParams.get('seq')!;
         return Response.json(true);
@@ -216,6 +220,12 @@ export class ManagedPractice extends DurableObject<Env> {
     await this.inContext(() => this.placement.lifecycle.pass());
     const due = this.placement.lifecycle.nextDueAt();
     if (due !== undefined) await this.ctx.storage.setAlarm(due);
+    if (this.env.ALARM) {
+      await send(this.env.ALARM, 'alarm', {
+        installationId: requireInstallationScope(this.env)!.installationId,
+        pending: this.testRuns.hasUnerased(),
+      });
+    }
   }
 }
 

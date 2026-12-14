@@ -7,6 +7,7 @@ export function managedRuntime(options, resourcePersistencePath) {
   let mf;
   let namespace;
   let workerd;
+  let requests = 0;
 
   async function start() {
     const channel = tracingChannel('child_process.spawn').end;
@@ -39,11 +40,13 @@ export function managedRuntime(options, resourcePersistencePath) {
   return {
     start,
     get boots() { return pids.size; },
+    get requests() { return requests; },
     async fetch(name, url, init) {
+      requests++;
       const state = await namespace;
       return state.get(state.idFromName(name)).fetch(url, init);
     },
-    async replace(name) {
+    async replace(name, whileStopped) {
       const previous = await files();
       assert.ok(previous.runs.includes(String((await namespace).idFromName(name))));
       assert.ok(previous.accounts.length);
@@ -51,6 +54,7 @@ export function managedRuntime(options, resourcePersistencePath) {
       assert.equal(workerd.signalCode, null);
       await mf.dispose();
       assert.equal(workerd.signalCode, 'SIGKILL');
+      await whileStopped?.();
       await start();
       assert.deepEqual(await files(), previous);
     },

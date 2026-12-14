@@ -22,7 +22,8 @@ import { raw } from './fixtures/coding-workers/private-orders.mjs';
 
 const prefix = 'Order 42 ships';
 const comparison = process.argv[2] === '--provider-check' ? providerCheck(process.argv.slice(3)) : undefined;
-const cold = process.argv[2] === '--cold-restart';
+const unattended = process.argv[2] === '--alarm-restart';
+const cold = unattended || process.argv[2] === '--cold-restart';
 const coldCases = [
   'stream-reset', 'answer-restart', 'answer-changed-restart',
   'lost-read', 'lost-result', 'read-write-fail', 'write-fail', 'stopped-write-fail',
@@ -584,6 +585,11 @@ function service(mount, scenario, name) {
   };
   const observer = async (request) => {
     const body = await request.json();
+    if (new URL(request.url).pathname === '/alarm') {
+      assert.equal(body.installationId, 'inst_' + scenario);
+      events.push({ event: 'alarm', value: body.pending });
+      return Response.json(true);
+    }
     if (new URL(request.url).pathname === '/credit') {
       assert.deepEqual(debits, [body.submissionId]);
       credits.push(body);
@@ -677,9 +683,52 @@ const runtime = managedRuntime({
   serviceBindings: {
     WORKER: (request) => current.worker(request), OBSERVER: (request) => current.observer(request),
     PROVIDER: (request) => current.provider(request),
+    ...(unattended ? { ALARM: (request) => current.observer(request) } : {}),
   },
   outboundService: (request) => current.orders(request),
 }, cold ? root + '/state' : undefined);
+
+async function observeWake(name, scenario, service, call) {
+  const { seen, commands } = service;
+  const disarmed = scenario === 'answer-no-alarm';
+  const overdue = scenario === 'answer-overdue';
+  const due = await call('alarm');
+  assert.ok(due > Date.now() && due < service.job.expiresAt);
+  if (disarmed) assert.equal(await call('disarm'), null);
+  const alarms = seen('alarm').length;
+  const requests = runtime.requests;
+  await runtime.replace(name, async () => {
+    await service.release();
+    assert.ok(Date.now() < due);
+    if (overdue) {
+      await pause(due - Date.now() + 1000);
+      assert.ok(Date.now() >= due);
+    }
+  });
+  const restartedLate = Date.now() >= due;
+  assert.equal(restartedLate, overdue);
+  if (disarmed) {
+    await pause(due - Date.now() + 2000);
+    service.assertHealthy();
+    assert.equal(seen('alarm').length, alarms);
+  } else {
+    // The constructor can reattach before the alarm handler starts. Wait for committed cleanup.
+    await until(() => {
+      service.assertHealthy();
+      return seen('alarm').slice(alarms).includes(false);
+    }, 'an alarm pass with no pending cleanup');
+    await service.ledger.confirmRemoval();
+  }
+  const observed = {
+    restartedLate, alarmPasses: seen('alarm').length - alarms, requests: runtime.requests - requests,
+    attaches: commands.filter((command) => command.kind === 'attach').length, erases: seen('erase').length,
+  };
+  assert.equal(observed.requests, 0);
+  assert.equal(observed.attaches, disarmed ? 0 : 1);
+  assert.equal(observed.erases, disarmed ? 0 : 1);
+  assert.deepEqual(seen('answer'), disarmed ? [1] : [1, 2]);
+  return observed;
+}
 
 async function exercise(name, scenario, service) {
   const installationId = 'inst_' + scenario;
@@ -712,6 +761,7 @@ async function exercise(name, scenario, service) {
   const ready = scenario.startsWith('ready-');
   const cancelled = scenario === 'ready-cancel';
   let unusedRequestId;
+  let beforeStatus;
   if (ready) {
     const saved = await until(async () => {
       service.assertHealthy();
@@ -820,7 +870,9 @@ async function exercise(name, scenario, service) {
         assert.equal(sent('result').length, expected.pendingRead === 'requested' ? 0 : 1);
         assert.deepEqual(prior.filter((a) => a.claimedAt).map((a) => a.requestId), hits.map((hit) => hit.id));
       }
-      const resumed = await restart();
+      if (unattended) beforeStatus = await observeWake(name, scenario, service, call);
+      const resumed = unattended ? await call('status') : await restart();
+      if (beforeStatus?.erases) assert.ok(resumed.erasedAt);
       if (cold) {
         assert.deepEqual(resumed.attempts[0], before.attempts[0]);
         if (scenario === 'retry-reset' || expected.afterAnswer) assert.deepEqual(resumed.attempts[1], before.attempts[1]);
@@ -1069,6 +1121,7 @@ async function exercise(name, scenario, service) {
   assert.equal(replacements, cold ? 2 : 0);
   console.log('PASS', scenario, JSON.stringify({
     workerdReplacements: replacements || undefined,
+    beforeStatus,
     launches: seen('launch').length, reads: rpc.filter((method) => method === 'tools/call').length, attempts: attempts.length,
     openings, memory: !!question.initialData.memoryBlock, generations: finished.attempts.map((a) => a.generation),
     answerGenerations: seen('answer'), earlyAnswer: seen('earlyAnswer')[0],
@@ -1094,7 +1147,12 @@ try {
   await runtime.start();
   const mount = prepareCodex(root, comparison ? undefined : process.argv[cold ? 3 : 2]);
   if (comparison) cases['provider-check'] = comparison.restart ? cases.restart : singleRead;
-  const scenarios = cold ? coldCases : comparison ? ['provider-check'] : Object.keys(cases);
+  if (unattended) {
+    cases['answer-overdue'] = cases['answer-restart'];
+    cases['answer-no-alarm'] = cases['answer-restart'];
+  }
+  const scenarios = unattended ? ['answer-overdue', 'answer-restart', 'answer-changed-restart', 'answer-no-alarm']
+    : cold ? coldCases : comparison ? ['provider-check'] : Object.keys(cases);
   for (const scenario of scenarios) {
     const name = scopedObjectName({ installationId: 'inst_' + scenario }, 'managed');
     current = service(mount, scenario, name);
