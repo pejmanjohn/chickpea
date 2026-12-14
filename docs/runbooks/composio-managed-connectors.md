@@ -444,7 +444,7 @@ Current pins live in `src/connections/providers/composio/versions.ts`:
 | Google Analytics | `20260721_00` |
 | HubSpot | `20260817_00` |
 | Gong | `20260721_00` |
-| Google Ads | `20260721_00` |
+| Google Ads | `20261211_00` |
 | YouTube | `20260721_00` |
 
 Never use `latest` or `dangerouslySkipVersionCheck` in the production adapter. Upgrade one toolkit at a time:
