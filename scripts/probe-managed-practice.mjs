@@ -252,7 +252,7 @@ function service(mount, scenario, store) {
       if (scenario === 'opening-changed-retry' && seq === 2) question.content[0].text += ' ';
       if (expected.blocked === 'opening' && seq === expected.permits.at(-1)) assert.notDeepEqual(body.input, firstInput);
     }
-    if (comparison) comparison.relay(body.input);
+    if (comparison) comparison.relay(body);
     else if (seq > 1) checkResults(body, commands.filter(({ kind }) => kind === 'result').length);
     if (seq === 3) {
       const call = body.input.at(-2);
@@ -445,7 +445,7 @@ function service(mount, scenario, store) {
     const body = JSON.parse(new TextDecoder().decode(bytes));
     const n = hits.length + 1;
     assert.equal(body.model, 'gpt-5.4');
-    assert.equal(body.max_output_tokens, scenario === 'output-limit' && n === 2 ? 32 : 4096);
+    assert.equal(body.max_output_tokens, comparison?.limit ?? (scenario === 'output-limit' && n === 2 ? 32 : 4096));
     assert.equal(body.parallel_tool_calls, false);
     assert.equal(body.store, false);
     assert.equal(body.stream, true);

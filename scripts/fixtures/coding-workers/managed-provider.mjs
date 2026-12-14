@@ -24,21 +24,23 @@ function reserveCall(directory) {
   throw new Error('Provider check budget exhausted.');
 }
 
-function rehearsal(n, date) {
+function rehearsal(n, date, cutoff) {
   const call = { type: 'function_call', status: 'completed', id: 'fc_test', call_id: 'call_' + randomUUID(),
     name: NATIVE_READ, arguments: '{"order":"42"}' };
   const message = { type: 'message', id: 'msg_final', status: 'completed', role: 'assistant', phase: 'final_answer',
     content: [{ type: 'output_text', text: date, annotations: [], logprobs: [] }] };
-  const output = [{ type: 'reasoning', id: 'rs_' + n, content: [],
+  const output = cutoff ? [] : [{ type: 'reasoning', id: 'rs_' + n, content: [],
     summary: [{ type: 'summary_text', text: 'Checking shipping.' }], encrypted_content: 'c3ludGhldGlj' },
     n === 1 ? call : message];
-  const response = { id: 'resp_' + n, model: 'gpt-5.4-2026-03-05', status: 'completed', output,
-    usage: { input_tokens: 100 * n, output_tokens: 29, total_tokens: 100 * n + 29,
+  const generated = cutoff ? 16 : 29;
+  const response = { id: 'resp_' + n, model: 'gpt-5.4-2026-03-05', status: cutoff ? 'incomplete' : 'completed', output,
+    incomplete_details: cutoff ? { reason: 'max_output_tokens' } : null,
+    usage: { input_tokens: 100 * n, output_tokens: generated, total_tokens: 100 * n + generated,
       input_tokens_details: { cached_tokens: 10 }, output_tokens_details: { reasoning_tokens: 12 } } };
   const event = (type, data) => 'event: ' + type + '\ndata: ' + JSON.stringify({ type, ...data }) + '\n\n';
   const wire = event('response.created', { response: { id: response.id, status: 'in_progress' } }) +
     output.map((item, output_index) => event('response.output_item.added', { item, output_index }) +
-      event('response.output_item.done', { item, output_index })).join('') + event('response.completed', { response });
+      event('response.output_item.done', { item, output_index })).join('') + event('response.' + response.status, { response });
   return new globalThis.Response(wire, { headers: { 'content-type': 'text/event-stream' } });
 }
 
@@ -63,8 +65,10 @@ function observe(source, hit) {
         const event = JSON.parse(line.slice(6));
         if (!['response.completed', 'response.incomplete', 'response.failed'].includes(event.type)) continue;
         const { id, status, model, output, usage } = event.response;
-        hit.terminal = { id, status, model, output, usage };
-        console.log('PROVIDER', JSON.stringify({ slot: hit.slot, bytes: hit.bytes, status, model, output: shape(output),
+        assert.ok(!hit.terminal && event.type === 'response.' + status);
+        const capped = event.response.incomplete_details?.reason === 'max_output_tokens';
+        hit.terminal = { id, status, model, output, usage, capped };
+        console.log('PROVIDER', JSON.stringify({ slot: hit.slot, bytes: hit.bytes, status, model, capped, output: shape(output),
           input: usage?.input_tokens, cached: usage?.input_tokens_details?.cached_tokens,
           generated: usage?.output_tokens, reasoning: usage?.output_tokens_details?.reasoning_tokens }));
       }
@@ -75,9 +79,12 @@ function observe(source, hit) {
 
 export function providerCheck(args) {
   const restart = args[0] === '--restart';
-  if (restart) args = args.slice(1);
+  const cutoff = args[0] === '--cutoff';
+  if (restart || cutoff) args = args.slice(1);
   const live = args[0] === '--live';
-  if (args.length !== (live ? 2 : 0)) throw new Error('Use --provider-check [--restart] [--live /private/budget-directory].');
+  if (args.length !== (live ? 2 : 0)) {
+    throw new Error('Use --provider-check [--restart | --cutoff] [--live /private/budget-directory].');
+  }
   const key = live && process.env.OPENAI_API_KEY;
   delete process.env.OPENAI_API_KEY;
   const directory = live && outsideGit(args[1]);
@@ -87,18 +94,21 @@ export function providerCheck(args) {
   const date = '2027-08-' + randomInt(10, 29);
   const result = JSON.stringify({ order: '42', ship_date: date, reference: raw });
   const hits = [];
+  const maxCalls = cutoff ? 1 : 2;
+  const limit = cutoff ? 16 : 4096;
   return {
-    result, restart,
-    relay(input) {
-      if (input.length > 4) console.log('REPLAY', JSON.stringify(shape(input.slice(4))));
+    result, restart, limit,
+    relay(body) {
+      if (cutoff) body.max_output_tokens = limit;
+      if (body.input.length > 4) console.log('REPLAY', JSON.stringify(shape(body.input.slice(4))));
     },
     async provider(id, bytes) {
       const n = hits.length + 1;
       assert.ok(id && hits.every((hit) => hit.id !== id), 'Expected a fresh request ID');
-      assert.ok(n <= 2 && bytes.byteLength <= 16 * 1024, 'Provider comparison limit reached');
+      assert.ok(n <= maxCalls && bytes.byteLength <= 16 * 1024, 'Provider comparison limit reached');
       const body = JSON.parse(new TextDecoder().decode(bytes));
       assert.ok(body.model === 'gpt-5.4' && body.store === false && body.stream === true &&
-        body.max_output_tokens === 4096 && body.tools.length === 1 &&
+        body.max_output_tokens === limit && body.tools.length === 1 &&
         body.tools[0].type === 'function' && body.tools[0].name === NATIVE_READ);
       if (n === 1) {
         assert.equal(body.input.length, 4);
@@ -124,7 +134,7 @@ export function providerCheck(args) {
       const response = live ? await fetch('https://api.openai.com/v1/responses', {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(25_000), body: bytes,
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key, 'X-Client-Request-Id': id },
-      }) : rehearsal(n, date);
+      }) : rehearsal(n, date, cutoff);
       if (response.status !== 200) {
         const error = (await response.json().catch(() => null))?.error;
         const label = (value) => typeof value === 'string' && /^[a-z0-9_.[\]-]{1,80}$/i.test(value) ? value : undefined;
@@ -146,27 +156,31 @@ export function providerCheck(args) {
       const codex = service.seen('usage').at(-1)?.totalTokens;
       const reads = service.rpc.filter((method) => method === 'tools/call').length;
       const generations = attempts.map((a) => a.generation);
-      console.log('SETTLED', JSON.stringify({ live, reads, codex, status: row.status, generations,
+      console.log('SETTLED', JSON.stringify({ live, reads, codex: codex ?? null, status: row.status, generations,
         attempts: attempts.map((a) => [a.endedAs, a.denial, a.outcome]), total: measurements[0]?.totalTokens }));
-      assert.equal(row.status, 'answered');
-      assert.ok(answer.reply === date && !answer.reply.includes(raw), 'Expected the lookup date alone');
-      assert.equal(reads, 1);
-      assert.equal(hits.length, 2);
-      assert.notEqual(hits[0].terminal.id, hits[1].terminal.id);
-      assert.equal(attempts.length, 2);
-      assert.deepEqual(generations, restart ? [1, 2] : [1, 1]);
+      assert.equal(hits.length, maxCalls);
+      assert.equal(attempts.length, maxCalls);
+      assert.equal(new Set(hits.map((hit) => hit.terminal.id)).size, maxCalls);
+      assert.deepEqual(generations, cutoff ? [1] : restart ? [1, 2] : [1, 1]);
+      assert.deepEqual(service.commands.filter(({ kind }) => kind === 'permit').map(({ seq }) => seq), cutoff ? [1] : [1, 3]);
       assert.equal(service.commands.filter(({ kind }) => kind === 'attach').length, restart ? 1 : 0);
-      assert.equal(service.commands.filter(({ kind }) => kind === 'result').length, 1);
+      assert.equal(service.commands.filter(({ kind }) => kind === 'result').length, reads);
       assert.equal(service.seen('launch').length, 1);
-      assert.equal(service.credits.length, 0);
+      assert.equal(reads, cutoff ? 0 : 1);
+      assert.equal(measurements.length, 1);
       let total = 0;
       let micros = 0;
       for (const [i, hit] of hits.entries()) {
         const { receipt, requestId, reportedModel, requestBytes } = attempts[i];
-        const { id, usage, model } = hit.terminal;
+        const { id, usage, model, status, capped } = hit.terminal;
+        assert.equal(status, cutoff ? 'incomplete' : 'completed');
+        assert.equal(capped, cutoff);
+        assert.equal(attempts[i].outputLimit, limit);
+        assert.equal(attempts[i].endedAs, status);
+        assert.equal(receipt.outcome, cutoff ? 'stopped' : 'completed');
         const cached = usage.input_tokens_details.cached_tokens;
         assert.ok(requestId === hit.id && requestBytes === hit.bytes && receipt.providerResponseId === id &&
-          reportedModel === model && receipt.runId === row.submissionId && receipt.outcome === 'completed');
+          reportedModel === model && receipt.runId === row.submissionId && receipt.requestId === hit.id);
         assert.equal(receipt.inputTokens, usage.input_tokens - cached);
         assert.equal(receipt.cacheReadTokens, cached);
         assert.equal(receipt.outputTokens.total, usage.output_tokens);
@@ -174,15 +188,33 @@ export function providerCheck(args) {
         total += usage.total_tokens;
         micros += receipt.inputTokens * 2.5 + cached * 0.25 + usage.output_tokens * 15;
       }
-      assert.equal(total, codex);
-      assert.equal(measurements.length, 1);
-      assert.equal(measurements[0].usageCompleteness, 'complete');
-      assert.equal(measurements[0].totalTokens, total);
+      if (cutoff) {
+        assert.equal(row.status, 'failed');
+        assert.equal(answer?.reply, undefined);
+        assert.equal(answer.creditedBack, true);
+        assert.deepEqual(service.credits, [{ submissionId: row.submissionId, reason: 'evicted' }]);
+        assert.equal(measurements[0].operationStatus, 'failed');
+        assert.equal(measurements[0].usageCompleteness, 'not_reported');
+        assert.equal(measurements[0].totalTokens, null);
+        if (codex != null) assert.equal(total, codex);
+        await assert.rejects(call('restart'), /Restart managed coordinator/);
+        assert.ok(isDeepStrictEqual(await call('status'), row), 'Stopped request changed after recovery');
+      } else {
+        assert.equal(row.status, 'answered');
+        assert.ok(answer.reply === date && !answer.reply.includes(raw), 'Expected the lookup date alone');
+        assert.equal(service.credits.length, 0);
+        assert.equal(total, codex);
+        assert.equal(measurements[0].usageCompleteness, 'complete');
+        assert.equal(measurements[0].totalTokens, total);
+      }
       for (const key of ['jobs', 'routes', 'links', 'reads', 'paired']) assert.equal(row[key].length, 0);
       const replay = await call('start');
-      assert.ok(replay.kind === 'replayed' && replay.run.runToken === admitted.run.runToken && replay.run.result.reply === date);
-      assert.equal(hits.length, 2);
-      console.log('PASS provider-check', JSON.stringify({ live, restart, reads, total, calls: hits.length,
+      assert.ok(replay.kind === 'replayed' && replay.run.runToken === admitted.run.runToken &&
+        isDeepStrictEqual(replay.run.result, answer));
+      assert.ok(isDeepStrictEqual(await call('pass'), row), 'Settlement changed on replay');
+      assert.equal(hits.length, maxCalls);
+      assert.equal(service.credits.length, cutoff ? 1 : 0);
+      console.log('PASS provider-check', JSON.stringify({ live, restart, cutoff, reads, total, calls: hits.length,
         estimatedUsd: live ? micros / 1e6 : null, billedUsd: null }));
     },
   };
