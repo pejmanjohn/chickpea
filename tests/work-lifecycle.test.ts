@@ -54,6 +54,38 @@ test('settled Slack recovery reuses the execution and pending delivery without r
   } finally { fixture.close(); }
 });
 
+test('a saved Slack answer retries a refused post as a separate delivery of the same execution', async () => {
+  const fixture = await lifecycleFixture('public');
+  try {
+    const { lifecycle, store, runId } = fixture;
+    await lifecycle.prepareExecution('original prompt');
+    await lifecycle.settleExecution({ outcome: 'succeeded', rawStatus: 'flue_succeeded' });
+    const post = { method: 'slack_chat_post_message', approvedOutput: 'Approved answer', renderedPayload: 'original post' };
+    const first = await lifecycle.beforeDelivery(post);
+    await lifecycle.afterDelivery({ attemptId: first, outcome: 'failed', safeFailureCode: 'slack_post_failed' });
+    const before = await store.getRun(runId);
+    assert.equal(before?.deliveryStatus, 'failed');
+    let now = NOW + 1000;
+    const resumed = await createWorkExecutionLifecycle(store, {
+      runId, attemptNumber: 2, executorKind: 'agent', agentName: 'profile_alpha',
+      canonicalModel: 'openai/gpt-5.6-sol', flueInstanceRef: 'flueinstance_test', routeEvidence: {}, resumeSettled: true,
+    }, { mode: 'enforce', now: () => ++now });
+    await resumed.prepareExecution('rehydrated prompt');
+    await resumed.settleExecution({ outcome: 'succeeded', rawStatus: 'flue_succeeded' });
+    const retry = await resumed.beforeDelivery({ ...post, renderedPayload: 'fallback post' });
+    assert.notEqual(retry, first);
+    await resumed.afterDelivery({ attemptId: retry, outcome: 'delivered', deliveryRef: 'slack:C123:123.456' });
+    const after = await store.getRun(runId);
+    assert.equal(after?.deliveryStatus, 'delivered');
+    assert.equal(after?.policyApprovedOutputRef, before.policyApprovedOutputRef);
+    assert.equal((await store.listRunExecutions(runId)).length, 1);
+    assert.deepEqual((await store.listAuditEvents(runId)).reverse().map((row) => row.eventType)
+      .filter((type) => type.startsWith('work.delivery_')), [
+      'work.delivery_started', 'work.delivery_failed', 'work.delivery_started', 'work.delivery_delivered',
+    ]);
+  } finally { fixture.close(); }
+});
+
 test('legacy shadow writes stop blocking after their bounded observer budget', { timeout: 5000 }, async (context) => {
   context.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: NOW });
   context.mock.method(console, 'warn', () => undefined);
