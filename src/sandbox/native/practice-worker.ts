@@ -28,7 +28,7 @@ const progress = v.variant('kind', [
   v.strictObject({ kind: v.literal('attached') }),
   v.strictObject({ kind: v.literal('running') }),
   v.strictObject({ kind: v.literal('model'), seq: positive }),
-  v.strictObject({ kind: v.literal('read'), seq: positive, name, args: v.record(v.string(), v.unknown()) }),
+  v.strictObject({ kind: v.literal('read'), seq: positive, name, args: v.record(v.string(), v.unknown()), callId: v.exactOptional(name) }),
   v.strictObject({ kind: v.literal('answer'), text: name }),
   v.strictObject({ kind: v.literal('stopping') }),
   v.strictObject({ kind: v.literal('stopped') }),
@@ -124,7 +124,9 @@ export class PracticeWorker {
       answer = await this.execution.execute({
         model, effort: turn.effort, instructions: turn.instructions, message: turn.message, signal: this.lifetime.signal,
         reads: turn.reads.map((tool) => ({
-          ...tool, call: (args) => this.ask({ kind: 'read', seq: ++this.sequence, name: tool.name, args }),
+          ...tool, call: (args, callId) => this.ask({
+            kind: 'read', seq: ++this.sequence, name: tool.name, args, ...(callId ? { callId } : {}),
+          }),
         })),
       }, async () => {
         const seq = ++this.sequence;

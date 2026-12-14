@@ -108,7 +108,7 @@ async function start(
         seenCalls.has(call.callId) || inFlight.has(id)) return lost();
     seenCalls.add(call.callId);
     inFlight.add(id);
-    void read.call(call.arguments).then((answer) => {
+    void read.call(call.arguments, call.callId).then((answer) => {
       if (closed) return;
       inFlight.delete(id);
       const result = { success: true, contentItems: [{ type: 'inputText', text: answer }] };

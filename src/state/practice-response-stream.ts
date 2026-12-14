@@ -33,7 +33,7 @@ type Relay = {
   deadline: number;
   idleMs: number;
   removed?: AbortSignal;
-  finish(end: StreamEnd): void;
+  finish(end: StreamEnd, output?: unknown): void;
   waitUntil(work: Promise<void>): void;
 };
 
@@ -52,6 +52,8 @@ export function practiceResponseStream(source: ReadableStream<Uint8Array>, relay
   let events = 0;
   let receipt: ProviderReceipt | undefined;
   let terminal = false;
+  let hold = false;
+  let output: unknown;
   let invalid = false;
 
   function stop(reason: Failure) {
@@ -85,10 +87,12 @@ export function practiceResponseStream(source: ReadableStream<Uint8Array>, relay
     if (data && data !== '[DONE]') {
       try {
         const event = JSON.parse(data);
+        if (event.item?.type === 'function_call') hold = true;
         if (event.type === 'response.completed' || event.type === 'response.incomplete') {
           if (terminal) invalid = true;
           terminal = true;
           receipt = validated(event.response, event.type);
+          output = event.response?.output;
           if (!receipt) invalid = true;
         }
         if (event.type === 'response.failed' || event.type === 'error') invalid = true;
@@ -96,7 +100,7 @@ export function practiceResponseStream(source: ReadableStream<Uint8Array>, relay
         invalid = true;
       }
     }
-    if (terminal) tail += wire;
+    if (hold || terminal) tail += wire;
     else downstream?.enqueue(encoder.encode(wire));
   }
 
@@ -133,10 +137,10 @@ export function practiceResponseStream(source: ReadableStream<Uint8Array>, relay
       relay.removed?.removeEventListener('abort', removed);
     }
     const end = failure ?? (invalid ? 'invalid' : pending.trim() || !receipt ? 'truncated' : receipt);
-    relay.finish(end);
+    relay.finish(end, output);
     if (failure) downstream?.error(new Error('Practice stream ' + failure));
     else {
-      if (tail || pending) downstream?.enqueue(encoder.encode(tail + pending));
+      if ((tail || pending) && !(hold && typeof end === 'string')) downstream?.enqueue(encoder.encode(tail + pending));
       downstream?.close();
     }
     downstream = undefined;

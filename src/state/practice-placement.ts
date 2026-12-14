@@ -5,7 +5,7 @@ import { parseRuntimePlanV2, type RuntimePlanV2 } from '../agents/runtime-plan.t
 import { parseTestTurnInitialData } from '../agents/test-turn.ts';
 import type { TestRunStartRequest } from '../management/test-run-types.ts';
 import type { LinkRequest } from '../sandbox/native/practice-worker.ts';
-import type { ChickpeaResponseMetadata } from '../usage/response-metadata.ts';
+import type { PracticeModelProxy } from './practice-model-proxy.ts';
 import { linkedPracticeDriver } from './linked-practice-driver.ts';
 import { NativePracticePort, type PracticeDriver, type PracticeJob, type PracticeRoute } from './native-practice-port.ts';
 import { PracticeHosts } from './practice-hosts.ts';
@@ -17,7 +17,7 @@ type Backends = Pick<PracticeDriver, 'authorize' | 'creditBack' | 'waitUntil'> &
   flue: TestRunInstancePort;
   engine: Omit<PracticeRoute, 'hostId'>;
   managed(request: LinkRequest): Promise<unknown>;
-  managedUsage?(submissionId: string): ChickpeaResponseMetadata | undefined;
+  managedModel?: Pick<PracticeModelProxy, 'metadata' | 'bindRead'>;
   removed?(job: PracticeJob): Promise<boolean>;
 };
 
@@ -109,12 +109,13 @@ export class PracticePlacement {
     const cached = this.workers.get(instanceId);
     if (cached) return cached;
     const { kind, ...pinned } = route;
-    const { authorize, creditBack, waitUntil, managed, removed } = this.backends;
+    const { authorize, creditBack, waitUntil, managed, managedModel, removed } = this.backends;
     const active = () => kind === 'managed' || this.hosts.active(pinned.hostId, instanceId);
     const driver = linkedPracticeDriver(this.db, {
       route: pinned, creditBack, waitUntil,
       authorize: async (plan, memory) => active() && await authorize(plan, memory) && active(),
       exchange: kind === 'managed' ? managed : (message) => this.hosts.exchange(message),
+      ...(kind === 'managed' && managedModel ? { bindRead: managedModel.bindRead.bind(managedModel) } : {}),
       ...(removed ? { removed } : {}),
     });
     const port = new NativePracticePort(this.db, this.deps.stores().testRuns, driver, this.now);
@@ -165,7 +166,7 @@ export class PracticePlacement {
       }
       const result = await this.backend(id, route).settlement(id, submission, plan, carried);
       if (route?.kind === 'managed' && result.kind === 'answered') {
-        const metadata = this.backends.managedUsage?.(submission);
+        const metadata = this.backends.managedModel?.metadata(submission);
         if (metadata) return { ...result, metadata };
       }
       return result;

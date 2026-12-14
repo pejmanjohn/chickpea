@@ -83,6 +83,7 @@ export class NativePracticePort implements TestRunInstancePort {
     if (!columns.includes('generation')) db.exec('ALTER TABLE native_practice_jobs ADD COLUMN generation INTEGER NOT NULL DEFAULT 1');
     if (!columns.includes('expiresAt')) db.exec('ALTER TABLE native_practice_jobs ADD COLUMN expiresAt INTEGER NOT NULL DEFAULT 0');
     if (!columns.includes('requestDigest')) db.exec('ALTER TABLE native_practice_jobs ADD COLUMN requestDigest TEXT');
+    if (!columns.includes('readHistory')) db.exec('ALTER TABLE native_practice_jobs ADD COLUMN readHistory TEXT');
   }
 
   private job(instanceId: string): StoredJob | undefined {

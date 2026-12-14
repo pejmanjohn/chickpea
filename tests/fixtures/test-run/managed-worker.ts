@@ -44,7 +44,7 @@ export class ManagedPractice extends DurableObject<Env> {
   private readonly proxy: PracticeModelProxy;
   private denied = false;
   private refusedPermit?: number;
-  private loseWrite = false;
+  private loseWrite?: string;
 
   constructor(ctx: State, bindings: Env) {
     const env = objectInstallationEnv(ctx, bindings);
@@ -58,8 +58,8 @@ export class ManagedPractice extends DurableObject<Env> {
       usage: {
         getModelRequest: (id) => this.usage.getModelRequest(id),
         recordModelRequest: (record) => {
-          if (this.loseWrite && record.attemptId?.endsWith(':3')) {
-            this.loseWrite = false;
+          if (this.loseWrite && record.attemptId?.endsWith(':' + this.loseWrite)) {
+            delete this.loseWrite;
             throw new Error('Simulated usage write failure.');
           }
           return this.usage.recordModelRequest(record);
@@ -95,7 +95,7 @@ export class ManagedPractice extends DurableObject<Env> {
         }
         return send(env.WORKER, 'command', message);
       },
-      managedUsage: (id) => this.proxy.metadata(id),
+      managedModel: this.proxy,
       removed: async (job) => {
         if (await send(env.OBSERVER, 'removed', job) !== true) return false;
         this.proxy.workerRemoved(job.submissionId);
@@ -144,7 +144,7 @@ export class ManagedPractice extends DurableObject<Env> {
       measurements: usage?.measurements,
       attempts: row.submissionId ? this.proxy.report(row.submissionId) : [],
       routes: this.db.all('SELECT route FROM practice_routes').map(({ route }) => JSON.parse(String(route))),
-      jobs: this.db.all('SELECT state, submissionId, expiresAt FROM native_practice_jobs'),
+      jobs: this.db.all("SELECT state, submissionId, expiresAt, json_extract(readHistory, '$.kind') AS proof FROM native_practice_jobs"),
       links: this.db.all('SELECT submissionId FROM native_practice_links'),
       reads: this.db.all('SELECT seq FROM native_practice_reads'),
       paired: this.db.all('SELECT 1 FROM practice_hosts'),
@@ -161,7 +161,7 @@ export class ManagedPractice extends DurableObject<Env> {
       }
       if (pathname === '/restart') this.ctx.abort('Restart managed coordinator');
       if (pathname === '/lose-write') {
-        this.loseWrite = true;
+        this.loseWrite = searchParams.get('seq')!;
         return Response.json(true);
       }
       if (pathname === '/start') {

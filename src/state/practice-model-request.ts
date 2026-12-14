@@ -8,20 +8,21 @@ const MAX_REQUEST_BYTES = 256 * 1024;
 const MAX_OUTPUT_TOKENS = 4096;
 
 const text = v.string();
-const inputItem = v.union([
+const status = v.exactOptional(v.literal('completed'));
+export const inputItem = v.union([
   v.strictObject({
     type: v.literal('message'), id: text, role: v.picklist(['developer', 'user']),
     content: v.array(v.strictObject({ type: v.literal('input_text'), text })),
   }),
   v.strictObject({
-    type: v.literal('message'), id: text, role: v.literal('assistant'), phase: v.literal('commentary'),
-    content: v.array(v.strictObject({ type: v.literal('output_text'), text })),
+    type: v.literal('message'), id: text, role: v.literal('assistant'), phase: v.literal('commentary'), status,
+    content: v.array(v.strictObject({ type: v.literal('output_text'), text, annotations: v.exactOptional(v.strictTuple([])) })),
   }),
   v.strictObject({
     type: v.literal('reasoning'), id: text, encrypted_content: text, content: v.null(),
     summary: v.array(v.strictObject({ type: v.literal('summary_text'), text })),
   }),
-  v.strictObject({ type: v.literal('function_call'), id: text, name: text, arguments: text, call_id: text }),
+  v.strictObject({ type: v.literal('function_call'), id: text, name: text, arguments: text, call_id: text, status }),
   v.strictObject({ type: v.literal('function_call_output'), id: text, call_id: text, output: text }),
 ]);
 const tool = v.variant('type', [
@@ -45,9 +46,10 @@ const requestBody = v.strictObject({
 export type PracticeModelRequest = {
   wire: string; digest: string; requestBytes: number; outputLimit: number;
   model: string; effort: string; toolsDigest: string;
+  input: v.InferOutput<typeof requestBody>['input'];
 };
 
-export type RequestRejection = 'bytes' | 'body' | 'settings' | 'authority' | 'step' | 'outcome' | 'retry_limit' | 'changed_retry';
+export type RequestRejection = 'bytes' | 'body' | 'settings' | 'authority' | 'step' | 'history' | 'outcome' | 'retry_limit' | 'changed_retry';
 
 export async function practiceModelRequest(request: Request): Promise<PracticeModelRequest | RequestRejection> {
   const oversized = new Error('Practice request too large.');
@@ -76,7 +78,7 @@ export async function practiceModelRequest(request: Request): Promise<PracticeMo
     });
     const requestBytes = new TextEncoder().encode(wire).byteLength;
     if (requestBytes > MAX_REQUEST_BYTES) return 'bytes';
-    return { wire, digest: sha256HexNode(wire), requestBytes, outputLimit,
+    return { wire, digest: sha256HexNode(wire), requestBytes, outputLimit, input: body.input,
       model: body.model, effort: body.reasoning.effort, toolsDigest };
   } catch {
     return 'settings';

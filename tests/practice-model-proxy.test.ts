@@ -16,8 +16,8 @@ const post = (overrides: Record<string, unknown> = {}) => new Request('https://p
 });
 const tokens = { input_tokens: 20, output_tokens: 4, total_tokens: 24,
   input_tokens_details: { cached_tokens: 7 }, output_tokens_details: { reasoning_tokens: 2 } };
-const event = (usage: unknown = tokens, id = 'resp_test') => 'data: ' + JSON.stringify({
-  type: 'response.completed', response: { id, model: body.model, status: 'completed', usage },
+const event = (usage: unknown = tokens, id = 'resp_test', output?: unknown[]) => 'data: ' + JSON.stringify({
+  type: 'response.completed', response: { id, model: body.model, status: 'completed', usage, output },
 }) + '\n\n';
 const stream = (text = event()) => new Response(text, { headers: { 'content-type': 'text/event-stream' } });
 
@@ -59,7 +59,7 @@ async function setup(t: TestContext, idleMs = 2000) {
   }, {
     flue: new FakeTestRunInstances(), engine, authorize: async () => true, waitUntil: (work) => tasks.push(work),
     async creditBack() {},
-    managedUsage: (id) => proxy.metadata(id),
+    managedModel: proxy,
     async managed({ job, command }) {
       if (command.kind === 'start') return { job, progress: { kind: 'model', seq: 1 } };
       if (command.kind === 'permit') {
@@ -100,31 +100,124 @@ test('the coordinator requests an output limit and sends only approved settings'
   assert.equal(report()[0]!.outputLimit, 4096);
 });
 
-test('replayed calls must name a discovered tool and preserve its description', async (t) => {
-  const approved = { name: 'lookup', description: 'Find an order', inputSchema: { type: 'object' } };
-  const tool = { type: 'function', name: approved.name, description: approved.description,
-    parameters: approved.inputSchema, strict: false };
-  for (const change of ['none', 'call', 'description']) {
-    const { db, proxy, job, requests, report } = await setup(t);
-    db.run('UPDATE native_practice_links SET tools = ? WHERE submissionId = ?',
-      practiceToolsDigest([approved]), job.submissionId);
-    const input = [
-      { type: 'function_call', id: 'fc', name: change === 'call' ? 'other' : approved.name, arguments: '{}', call_id: 'c' },
-      { type: 'function_call_output', id: 'out', call_id: 'c', output: 'Tuesday' },
-    ];
-    const tools = [change === 'description' ? { ...tool, description: 'Changed' } : tool];
-    const response = await proxy.forward(job, 1, post({ tools, input }));
+const lookup = { name: 'lookup', description: 'Find an order', inputSchema: { type: 'object' } };
+const tools = [{ type: 'function', name: lookup.name, description: lookup.description,
+  parameters: lookup.inputSchema, strict: false }];
+
+async function conversation(t: TestContext) {
+  const state = await setup(t);
+  const { db, job, proxy, respondWith } = state;
+  db.run('UPDATE native_practice_links SET tools = ? WHERE submissionId = ?',
+    practiceToolsDigest([lookup]), job.submissionId);
+  const input: Record<string, unknown>[] = [
+    { type: 'message', id: 'm', role: 'user', content: [{ type: 'input_text', text: 'What day?' }] },
+  ];
+  const request = (changes: Record<string, unknown> = {}) => post({ input, tools, ...changes });
+  const call = (seq: number) => ({ type: 'function_call', id: 'fc' + seq, name: lookup.name,
+    arguments: '{"order": "42"}', call_id: 'call_' + seq });
+  const read = (seq: number) => ({ kind: 'read' as const, name: lookup.name, args: { order: '42' },
+    callId: call(seq).call_id, seq: seq + 1 });
+  async function model(seq: number, output = [call(seq)]) {
+    const wire = event(tokens, 'resp_' + seq, output);
+    respondWith(() => stream(wire));
+    proxy.permit(job, seq);
+    assert.equal(await (await proxy.forward(job, seq, request())).text(), wire);
+    input.push(...output);
+  }
+  function deliver(seq: number, output = 'Tuesday') {
+    const record = proxy.bindRead(job, read(seq));
+    db.run('INSERT INTO native_practice_reads VALUES (?, ?, ?)', job.submissionId, seq + 1, lookup.name);
+    record(output);
+    input.push({ type: 'function_call_output', id: 'out' + seq, call_id: call(seq).call_id, output });
+  }
+  return { ...state, input, request, call, read, model, deliver };
+}
+
+test('a follow-up after takeover must repeat the exact call, result and preceding input', async (t) => {
+  for (const change of ['none', 'tool', 'name', 'arguments', 'id', 'pair', 'result', 'whitespace', 'unicode',
+    'omit', 'duplicate', 'prefix', 'message', 'order']) {
+    const { job, db, open, requests, report, input, request, model, deliver } = await conversation(t);
+    await model(1);
+    deliver(1, 'old');
+    await model(3);
+    deliver(3, 'caf\u00e9\r\n');
+    const replay = structuredClone(input);
+    const [question, , first, call, result] = replay;
+    if (change === 'name') call!.name = 'other';
+    if (change === 'arguments') call!.arguments = '{"order":"42"}';
+    if (change === 'id') call!.id = 'other';
+    if (change === 'pair') call!.call_id = result!.call_id = 'other';
+    if (change === 'result') first!.output = 'changed';
+    if (change === 'whitespace') result!.output = String(result!.output) + ' ';
+    if (change === 'unicode') result!.output = 'cafe\u0301\r\n';
+    if (change === 'omit') replay.pop();
+    if (change === 'duplicate') replay.push(result!);
+    if (change === 'prefix') question!.role = 'developer';
+    if (change === 'message') replay.splice(3, 0, question!);
+    if (change === 'order') replay.push(...replay.splice(1, 2));
+    db.run('UPDATE native_practice_jobs SET generation = 2');
+    const proxy = open();
+    proxy.recover();
+    const next = { ...job, generation: 2 };
+    proxy.permit(next, 5);
+    const response = await proxy.forward(next, 5, request({ input: replay,
+      tools: change === 'tool' ? [{ ...tools[0], description: 'Changed' }] : tools }));
     if (change === 'none') {
       assert.equal(response.status, 200);
       await response.text();
-      assert.deepEqual(JSON.parse(requests[0]!).input, input);
-      assert.deepEqual(JSON.parse(requests[0]!).tools, tools);
+      assert.deepEqual(JSON.parse(requests[2]!).input, input);
     } else {
-      assert.equal(response.status, 403);
-      assert.equal(report()[0]!.denial, 'settings');
-      assert.deepEqual(requests, []);
+      assert.equal(response.status, 403, change);
+      assert.equal(report()[2]!.denial, ['name', 'tool'].includes(change) ? 'settings' : 'history', change);
+      assert.equal(requests.length, 2);
     }
   }
+});
+
+test('only the requested call can bind one result and no read text survives erasure', async (t) => {
+  const { db, proxy, job, read, report, model, deliver, release } = await conversation(t);
+  const expected = read(1);
+  assert.throws(() => proxy.bindRead(job, expected), /Missing/);
+  await model(1);
+  for (const wrong of [{ name: 'other' }, { callId: 'other' }, { args: {} }, { seq: 1 }]) {
+    assert.throws(() => proxy.bindRead(job, { ...expected, ...wrong }), /Unexpected/);
+  }
+  const saved = () => String(db.get('SELECT readHistory FROM native_practice_jobs')!.readHistory);
+  assert.doesNotMatch(saved(), /call_1|order/);
+  deliver(1, 'private result');
+  assert.throws(() => proxy.bindRead(job, expected), /Unexpected/);
+  assert.doesNotMatch(saved(), /call_1|order|private result/);
+  const digest = JSON.parse(saved()).expected;
+  assert.equal(digest.length, 64);
+  await release();
+  assert.equal(db.get('SELECT 1 FROM native_practice_jobs'), undefined);
+  assert.ok(!JSON.stringify(report()).includes(digest));
+});
+
+test('a stale read cannot complete after takeover, and an unfinished result cannot be sent', async (t) => {
+  const { job, db, proxy, open, model, read, request, report, hits } = await conversation(t);
+  await model(1);
+  const record = proxy.bindRead(job, read(1));
+  db.run('INSERT INTO native_practice_reads VALUES (?, 2, ?)', job.submissionId, lookup.name);
+  db.run('UPDATE native_practice_jobs SET generation = 2');
+  assert.throws(() => record('Tuesday'), /Displaced/);
+  const replacement = open();
+  replacement.recover();
+  const next = { ...job, generation: 2 };
+  replacement.permit(next, 3);
+  assert.equal((await replacement.forward(next, 3, request())).status, 403);
+  assert.equal(report()[1]!.denial, 'history');
+  assert.equal(hits.length, 1);
+});
+
+test('multiple provider calls and unsolicited history cannot grant read access', async (t) => {
+  const { proxy, job, call, read, model, input, request, report } = await conversation(t);
+  await model(1, [call(1), call(2)]);
+  assert.throws(() => proxy.bindRead(job, read(1)), /Missing/);
+  input.push({ type: 'function_call_output', id: 'out', call_id: 'call_1', output: 'invented' });
+  proxy.permit(job, 2);
+  assert.equal((await proxy.forward(job, 2, request())).status, 403);
+  assert.equal(report()[1]!.denial, 'history');
 });
 
 test('a settings rejection consumes the permit and records no provider call after restart', async (t) => {
@@ -191,38 +284,34 @@ test('a retry needs the same outgoing bytes even when both requests fit the budg
 });
 
 test('the retry allowance covers the whole turn, including a new read and coordinator', async (t) => {
-  const { proxy, job, db, report, open, respondWith, hits } = await setup(t);
+  const { proxy, job, db, report, open, respondWith, hits, request, model, deliver } = await conversation(t);
   respondWith(() => new Response(null, { status: 503 }));
-  await proxy.forward(job, 1, post());
-  proxy.permit(job, 2);
-  respondWith(() => stream());
-  await (await proxy.forward(job, 2, post({ client_metadata: { thread_id: 'different' } }))).text();
-  db.run('INSERT INTO native_practice_reads VALUES (?, 3, ?)', job.submissionId, 'lookup');
+  await proxy.forward(job, 1, request({ client_metadata: { thread_id: 'different' } }));
+  await model(2);
+  deliver(2);
   proxy.permit(job, 4);
   respondWith(() => new Response(null, { status: 503 }));
-  await proxy.forward(job, 4, post({ input: 'answer' }));
+  await proxy.forward(job, 4, request());
   db.run('UPDATE native_practice_jobs SET generation = 2');
   const replacement = open();
   const next = { ...job, generation: 2 };
   replacement.recover();
   replacement.permit(next, 5);
-  assert.equal((await replacement.forward(next, 5, post({ input: 'answer' }))).status, 403);
+  assert.equal((await replacement.forward(next, 5, request())).status, 403);
   assert.deepEqual(report().map((row) => [row.readCount, row.retryOf, row.denial]),
     [[0, null, null], [0, 1, null], [1, null, null], [1, null, 'retry_limit']]);
   assert.equal(hits.length, 3);
 });
 
 test('four permits survive replay, but a fifth request cannot use another read to extend the turn', async (t) => {
-  const { proxy, job, db, hits, open, report } = await setup(t);
+  const { job, hits, open, report, model, deliver } = await conversation(t);
   for (const seq of [1, 3, 5, 7]) {
-    if (seq > 1) db.run('INSERT INTO native_practice_reads VALUES (?, ?, ?)', job.submissionId, seq - 1, 'lookup');
-    proxy.permit(job, seq);
-    await (await proxy.forward(job, seq, post({ input: String(seq) }))).text();
+    await model(seq);
+    deliver(seq);
   }
   const replacement = open();
   replacement.recover();
   replacement.permit(job, 7);
-  db.run('INSERT INTO native_practice_reads VALUES (?, 8, ?)', job.submissionId, 'lookup');
   assert.throws(() => replacement.permit(job, 9), /limit reached/);
   assert.equal(report().length, 4);
   assert.equal(hits.length, 4);
@@ -405,15 +494,15 @@ test('only a configured snapshot can stand for the exact requested provider mode
 });
 
 test('a refused retry and an incomplete stream cannot make partial usage look complete', async (t) => {
-  const { proxy, job, report, release, respondWith, db } = await setup(t);
-  await (await proxy.forward(job, 1, post())).text();
-  db.run('INSERT INTO native_practice_reads VALUES (?, 2, ?)', job.submissionId, 'lookup');
+  const { proxy, job, report, release, respondWith, model, deliver, request } = await conversation(t);
+  await model(1);
+  deliver(1);
   proxy.permit(job, 3);
   respondWith(() => new Response(null, { status: 503 }));
-  await proxy.forward(job, 3, post());
+  await proxy.forward(job, 3, request());
   proxy.permit(job, 4);
   respondWith(() => stream('data: {"type":"response.created"}\n\n'));
-  await (await proxy.forward(job, 4, post())).text();
+  await (await proxy.forward(job, 4, request())).text();
   assert.deepEqual(report().map((row) => [row.status, row.receipt?.inputTokens]), [[200, 13], [503, undefined], [200, undefined]]);
   const measurement = await release();
   assert.equal(measurement.totalTokens, null);
@@ -447,6 +536,63 @@ function source() {
     get cancelled() { return cancelled; },
   };
 }
+
+test('a function call stays behind the streaming text until its proof is ready', async (t) => {
+  for (const complete of [true, false]) {
+    const { proxy, job, request, call, read, respondWith } = await conversation(t);
+    const upstream = source();
+    respondWith(() => upstream.response);
+    const item = call(1);
+    const prefix = 'data: {"type":"response.output_text.delta","delta":"Checking"}\n\n';
+    const tool = 'data: ' + JSON.stringify({ type: 'response.output_item.done', item }) + '\n\n';
+    const terminal = event(tokens, 'resp_first', [item]);
+    upstream.push.enqueue(new TextEncoder().encode(prefix + tool + terminal));
+    const reader = (await proxy.forward(job, 1, request())).body!.getReader();
+    assert.equal(new TextDecoder().decode((await reader.read()).value), prefix);
+    assert.throws(() => proxy.bindRead(job, read(1)), /Missing/);
+    if (complete) {
+      upstream.push.close();
+      assert.equal(new TextDecoder().decode((await reader.read()).value), tool + terminal);
+      assert.equal(typeof proxy.bindRead(job, read(1)), 'function');
+    } else {
+      upstream.push.error(new Error('Reset'));
+      await assert.rejects(reader.read(), /interrupted/);
+      assert.throws(() => proxy.bindRead(job, read(1)), /Missing/);
+    }
+  }
+});
+
+test('a function frame with no terminal response grants no read and stays out of the relay', async (t) => {
+  const { proxy, job, request, call, read, report, respondWith } = await conversation(t);
+  const tool = 'data: ' + JSON.stringify({ type: 'response.output_item.done', item: call(1) }) + '\n\n';
+  respondWith(() => stream(tool));
+  assert.equal(await (await proxy.forward(job, 1, request())).text(), '');
+  assert.equal(report()[0]!.endedAs, 'truncated');
+  assert.throws(() => proxy.bindRead(job, read(1)), /Missing/);
+});
+
+test('a pending usage write does not block the authorized read or its follow-up', async (t) => {
+  const { job, proxy, model, deliver, request, report, failWrites, respondWith, open, hits } = await conversation(t);
+  failWrites('before');
+  await model(1);
+  assert.equal(report()[0]!.pending, true);
+  deliver(1);
+  failWrites();
+  respondWith(() => stream());
+  proxy.permit(job, 3);
+  assert.equal(await (await proxy.forward(job, 3, request())).text(), event());
+  open().recover();
+  assert.deepEqual(report().map((item) => item.receipt?.requestId), hits);
+  assert.equal(hits.length, 2);
+});
+
+test('a first model request cannot import an earlier call or its result', async (t) => {
+  const { proxy, job, request, call, input, hits, report } = await conversation(t);
+  input.push(call(1), { type: 'function_call_output', id: 'id', call_id: 'call_1', output: 'copied' });
+  assert.equal((await proxy.forward(job, 1, request())).status, 403);
+  assert.equal(report()[0]!.denial, 'history');
+  assert.deepEqual(hits, []);
+});
 
 test('the worker receives a split UTF-8 delta before completion and cancellation leaves the receipt reader alive', async (t) => {
   const { proxy, job, report, respondWith, drains } = await setup(t);

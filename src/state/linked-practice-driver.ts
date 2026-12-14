@@ -4,7 +4,7 @@ import * as v from 'valibot';
 
 import type { PracticeAccess, PrivateTurn } from '../agents/native-practice.ts';
 import { canonicalJson } from '../management/contracts.ts';
-import { readProgress, type LinkRequest } from '../sandbox/native/practice-worker.ts';
+import { readProgress, type LinkProgress, type LinkRequest } from '../sandbox/native/practice-worker.ts';
 import type { PracticeDriver, PracticeJob } from './native-practice-port.ts';
 import type { StateDb } from './state-db.ts';
 
@@ -12,6 +12,7 @@ type Command = LinkRequest['command'];
 type Link = Pick<PracticeDriver, 'route' | 'authorize' | 'creditBack' | 'waitUntil'> & {
   /** A bounded exchange. Undefined means the connection dropped, including after receipt. */
   exchange(request: LinkRequest): Promise<unknown>;
+  bindRead?(job: PracticeJob, read: Extract<LinkProgress, { kind: 'read' }>): (output: string) => void;
   /** Independent evidence from the original supervisor after the worker and all its resources are gone. */
   removed?(job: PracticeJob): Promise<boolean>;
 };
@@ -92,14 +93,20 @@ export function linkedPracticeDriver(db: StateDb, link: Link): PracticeDriver {
       }
       if (progress.kind !== 'read') throw new Error('Practice worker ended.');
       const { seq, name, args } = progress;
-      const key = canonicalJson([name, args]);
+      const key = canonicalJson([progress.callId, name, args]);
       if (pending?.seq === seq) {
         if (pending.read !== key) throw new Error('Conflicting practice read.');
       } else {
         const read = reads.find((tool) => tool.name === name);
         if (!read || !await authorize()) throw new Error('Practice read unavailable.');
-        claimReadOnce(job, seq, name);
-        pending = { seq, read: key, output: await read.call(args) };
+        const record = db.transaction(() => {
+          const bind = link.bindRead?.(job, progress);
+          claimReadOnce(job, seq, name);
+          return bind;
+        });
+        const output = await read.call(args);
+        record?.(output);
+        pending = { seq, read: key, output };
       }
       command = { kind: 'result', seq, output: pending.output };
     }

@@ -4,11 +4,13 @@ import * as v from 'valibot';
 
 import { parseRuntimePlanV2, type RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import type { TestRunStoreLogic } from '../management/test-runs.ts';
+import type { LinkProgress } from '../sandbox/native/practice-worker.ts';
 import { mediaType, NO_PROVIDER_REPORT, type ModelRequestRecord } from '../usage/model-requests.ts';
 import type { ChickpeaResponseMetadata } from '../usage/response-metadata.ts';
 import type { UsageStoreLogic } from '../usage/store.ts';
 import type { PracticeJob } from './native-practice-port.ts';
 import { practiceModelRequest, type PracticeModelRequest, type RequestRejection } from './practice-model-request.ts';
+import { bindResult, matchesHistory, requestedRead } from './practice-read-history.ts';
 import { practiceResponseStream, providerReceipt, type ProviderReceipt, type StreamEnd } from './practice-response-stream.ts';
 import type { StateDb } from './state-db.ts';
 
@@ -101,6 +103,21 @@ export class PracticeModelProxy {
     return Number(this.db.get('SELECT COUNT(*) AS n FROM native_practice_reads WHERE submissionId = ?', id)!.n);
   }
 
+  bindRead(job: PracticeJob, read: Extract<LinkProgress, { kind: 'read' }>) {
+    this.current(job);
+    const { submissionId, generation } = job;
+    const stored = this.db.get('SELECT readHistory FROM native_practice_jobs WHERE submissionId = ?', submissionId)?.readHistory;
+    if (typeof stored !== 'string' || !read.callId) throw new Error('Missing practice call.');
+    const bind = bindResult(submissionId, stored, this.readCount(submissionId), read.seq, read.callId, read.name, read.args);
+    return (output: string) => {
+      const updated = this.db.run(`UPDATE native_practice_jobs SET readHistory = ?
+        WHERE submissionId = ? AND generation = ? AND state = 'running' AND readHistory = ?
+          AND EXISTS (SELECT 1 FROM native_practice_reads WHERE submissionId = ? AND seq = ?)`,
+      bind(output), submissionId, generation, stored, submissionId, read.seq);
+      if (!updated.changes) throw new Error('Displaced practice read.');
+    };
+  }
+
   permit(job: PracticeJob, seq: number) {
     const { submissionId, generation } = job;
     v.parse(sequence, seq);
@@ -143,6 +160,8 @@ export class PracticeModelProxy {
       return deny('settings');
     }
     if (attempts.length > MAX_REQUESTS || permit.readCount !== this.readCount(submissionId)) return deny('step');
+    const live = this.db.get('SELECT requestDigest, readHistory FROM native_practice_jobs WHERE submissionId = ?', submissionId);
+    if (!matchesHistory(submissionId, live?.readHistory, permit.readCount, payload.input)) return deny('history');
     const prior = attempts.filter((item) => item.claimedAt !== null || item.endedAs !== null);
     const last = prior.at(-1);
     let retryOf = null;
@@ -151,7 +170,6 @@ export class PracticeModelProxy {
       if (last.readCount === permit.readCount) {
         if (last.endedAs !== 'refused' || !last.status || !RETRYABLE_STATUSES.has(last.status)) return deny('outcome');
         if (prior.some((item) => item.retryOf !== null)) return deny('retry_limit');
-        const live = this.db.get('SELECT requestDigest FROM native_practice_jobs WHERE submissionId = ?', submissionId);
         if (payload.digest !== live?.requestDigest) return deny('changed_retry');
         retryOf = last.seq;
       } else if (last.endedAs !== 'completed') return deny('outcome');
@@ -159,7 +177,7 @@ export class PracticeModelProxy {
     this.db.run('UPDATE native_practice_jobs SET requestDigest = ? WHERE submissionId = ?', payload.digest, submissionId);
     const row = this.db.get(`UPDATE native_practice_attempts SET claimedAt = ?, retryOf = ?, requestBytes = ?, outputLimit = ?
       WHERE requestId = ? RETURNING *`, Date.now(), retryOf, payload.requestBytes, payload.outputLimit, permit.requestId);
-    return { claimed: v.parse(attempt, row), wire: payload.wire };
+    return { claimed: v.parse(attempt, row), wire: payload.wire, input: payload.input };
   }
 
   async forward(job: PracticeJob, seq: number, request: Request) {
@@ -169,7 +187,7 @@ export class PracticeModelProxy {
     if (typeof payload !== 'string' && !await this.deps.authorize(plan)) payload = 'authority';
     const result = this.db.transaction(() => this.claim(job, seq, payload));
     if (result instanceof Response) return result;
-    const { claimed, wire } = result;
+    const { claimed, wire, input } = result;
     const deadline = Math.min(job.expiresAt, Date.now() + 25_000);
     const removed = new AbortController();
     this.consumers.set(claimed.requestId, { submissionId: job.submissionId, removed });
@@ -192,12 +210,24 @@ export class PracticeModelProxy {
     }
     const stream = practiceResponseStream(response.body, {
       deadline, idleMs: this.deps.idleMs ?? 10_000, waitUntil: this.deps.waitUntil, removed: removed.signal,
-      finish: (end) => {
+      finish: (end, output) => {
         this.consumers.delete(claimed.requestId);
         try {
           this.end(saved, end);
         } catch {
           console.warn('[chickpea] managed practice receipt unavailable');
+        }
+        if (typeof end === 'string' || end.status !== 'completed' || !this.matchesModel(saved, end)) return;
+        if (!Array.isArray(output) || !output.some((item) => item?.type === 'function_call')) return;
+        try {
+          const proof = requestedRead(job.submissionId, seq, claimed.readCount!, input, output);
+          if (!proof) throw new Error('Unsupported practice call.');
+          this.db.run(`UPDATE native_practice_jobs SET readHistory = ?
+            WHERE submissionId = ? AND generation = ? AND state = 'running'
+              AND EXISTS (SELECT 1 FROM native_practice_attempts WHERE requestId = ? AND endedAs = 'completed')`,
+          proof, job.submissionId, job.generation, claimed.requestId);
+        } catch {
+          console.warn('[chickpea] managed practice call unavailable');
         }
       },
     });
@@ -225,9 +255,13 @@ export class PracticeModelProxy {
     if (result && typeof result !== 'string') this.end(saved, result);
   }
 
+  private matchesModel(saved: Attempt, report: ProviderReceipt) {
+    return report.model === saved.model || this.deps.snapshots?.get(report.model) === saved.model;
+  }
+
   private end(saved: Attempt, end: StreamEnd | 'refused') {
     const now = Date.now();
-    if (typeof end === 'string' || (end.model !== saved.model && this.deps.snapshots?.get(end.model) !== saved.model)) {
+    if (typeof end === 'string' || !this.matchesModel(saved, end)) {
       this.db.run(`UPDATE native_practice_attempts SET endedAs = ?, finishedAt = ?
         WHERE requestId = ? AND endedAs IS NULL`, typeof end === 'string' ? end : 'model_mismatch', now, saved.requestId);
       return;

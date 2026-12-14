@@ -13,7 +13,7 @@ export interface PracticeRead {
   name: string;
   description: string;
   inputSchema: object;
-  call(args: Record<string, unknown>): Promise<string>;
+  call(args: Record<string, unknown>, callId?: string): Promise<string>;
 }
 
 /** Only this projection crosses into the harness. The host keeps the plan and the MCP clients. */

@@ -21,12 +21,26 @@ const prefix = 'Order 42 ships';
 const snapshot = 'gpt-5.4-2026-03-05';
 const history = [
   { type: 'reasoning', id: 'rs_1', summary: [], encrypted_content: 'c3ludGhldGlj' },
-  { type: 'message', id: 'msg_1', role: 'assistant', phase: 'commentary',
-    content: [{ type: 'output_text', text: 'Checking the order.' }] },
+  { type: 'message', id: 'msg_1', role: 'assistant', phase: 'commentary', status: 'completed',
+    content: [{ type: 'output_text', text: 'Checking the order.', annotations: [] }] },
 ];
 const gated = { attempts: 2, permits: [1, 3], statuses: [200, 200], stream: true };
+const invalidHistory = { attempts: 2, permits: [1, 3], statuses: [200], blocked: 'history' };
+const exactText = '  ' + raw + ' {"label":"cafe\u0301"}\r\n語🎈\t\\  ';
+let priorResult;
 const cases = {
   history: { attempts: 2, permits: [1, 3], statuses: [200, 200], answered: true },
+  'exact-result': { attempts: 2, permits: [1, 3], statuses: [200, 200], answered: true },
+  'foreign-result': invalidHistory,
+  'changed-result': invalidHistory,
+  'changed-after-restart': { ...invalidHistory, restart: true, gate: 2 },
+  'missing-result': invalidHistory,
+  'duplicate-result': invalidHistory,
+  'renamed-call': invalidHistory,
+  'shortened-result': invalidHistory,
+  'reordered-reads': { attempts: 3, permits: [1, 3, 5], statuses: [200, 200], reads: 2,
+    blocked: 'history', tokens: 69 },
+  'wrong-read': { attempts: 1, permits: [1], statuses: [200], reads: 0 },
   'changed-tool': { attempts: 2, permits: [1, 3], statuses: [200], blocked: 'settings' },
   'turn-limit': { attempts: 5, permits: [1, 3, 5, 7], statuses: [200, 200, 200, 200], tokens: 222,
     restart: true, gate: 5, reads: 4, refusedPermit: 9 },
@@ -45,7 +59,8 @@ const cases = {
   drain: { ...gated, kill: true, end: 'stalled' },
   stall: { ...gated, end: 'stalled' },
   'stream-reset': { ...gated, restart: true, end: 'interrupted' },
-  'write-fail': { ...gated, answered: true },
+  'write-fail': { ...gated, answered: true, loseWrite: 3 },
+  'read-write-fail': { attempts: 2, permits: [1, 3], statuses: [200, 200], answered: true, loseWrite: 1 },
   'lost-claim': { attempts: 2, permits: [1, 3], statuses: [200, 200], restart: true, kill: true, lostClaim: true },
   'lost-read': { attempts: 1, permits: [1], statuses: [200], restart: true },
   restart: { attempts: 2, permits: [1, 3], statuses: [200, 200], restart: true, gate: 2, answered: true },
@@ -104,6 +119,13 @@ function watchContainers(submissionId) {
 
 function service(mount, scenario, store) {
   const expected = cases[scenario];
+  function readText(n) {
+    if (scenario === 'exact-result') return exactText;
+    if (scenario === 'shortened-result') return exactText.padEnd(32_000, 'x');
+    if (scenario === 'foreign-result') return raw + '-new';
+    if (scenario === 'reordered-reads') return raw + '-' + n;
+    return raw;
+  }
   const child = fork(new URL('./fixtures/coding-workers/managed-practice.mjs', import.meta.url), [mount], {
     env: { PATH: process.env.PATH, HOME: process.env.HOME, DO_NOT_TRACK: '1' },
   });
@@ -138,6 +160,32 @@ function service(mount, scenario, store) {
   const relay = async ({ seq, body }) => {
     assert.equal(body.max_output_tokens, undefined);
     assert.ok(body.prompt_cache_key && body.client_metadata);
+    if (seq === 3) {
+      const call = body.input.at(-2);
+      const result = body.input.at(-1);
+      assert.equal(call.type, 'function_call');
+      assert.equal(result.type, 'function_call_output');
+      assert.equal(result.call_id, call.call_id);
+      if (scenario === 'shortened-result') {
+        assert.ok(result.output.length > 0 && result.output.length < readText(1).length);
+        events.push({ event: 'shortened', value: result.output.length });
+      } else assert.equal(result.output, readText(1));
+      if (scenario === 'history') priorResult = { submission: job.submissionId, item: structuredClone(result) };
+      if (scenario === 'foreign-result') {
+        assert.notEqual(priorResult.submission, job.submissionId);
+        assert.equal(priorResult.item.call_id, result.call_id);
+        assert.notEqual(priorResult.item.output, result.output);
+        body.input[body.input.length - 1] = priorResult.item;
+      }
+      if (scenario === 'changed-result' || scenario === 'changed-after-restart') result.output += ' ';
+      if (scenario === 'missing-result') body.input.pop();
+      if (scenario === 'duplicate-result') body.input.push(result);
+      if (scenario === 'renamed-call') call.call_id = result.call_id = 'call_other';
+    }
+    if (scenario === 'reordered-reads' && seq === 5) {
+      assert.deepEqual(body.input.slice(-4).map((item) => item.call_id), ['call_read1', 'call_read1', 'call_read2', 'call_read2']);
+      body.input.push(...body.input.splice(-4, 2));
+    }
     if (seq === 3 && scenario === 'oversized') body.input[0].content[0].text = '日'.repeat(90_000);
     if (seq === 3 && scenario === 'settings') body.tools.push({ type: 'web_search' });
     if (seq === 3 && scenario === 'changed-tool') {
@@ -241,6 +289,11 @@ function service(mount, scenario, store) {
       child.send({ id, message }, (error) => { if (error) finish(undefined); });
     });
     const gate = expected.gate;
+    if (scenario === 'wrong-read' && reply?.progress.kind === 'read') {
+      assert.equal(reply.progress.callId, 'call_read1');
+      reply.progress.args.order = '43';
+      events.push({ event: 'changedRead' });
+    }
     if (!parked && gate && reply?.progress.kind === 'model' && seen('attempt').length === gate) {
       parked = true;
       await resume.promise;
@@ -274,10 +327,13 @@ function service(mount, scenario, store) {
     assert.deepEqual(body.tools.map((tool) => [tool.type, tool.name]), [['function', NATIVE_READ]]);
     assert.ok(!('prompt_cache_key' in body) && !('client_metadata' in body));
     if (n > 1) {
-      assert.ok(JSON.stringify(body.input.find((item) => item.type === 'function_call_output')).includes(raw));
+      const results = body.input.filter((item) => item.type === 'function_call_output');
+      assert.deepEqual(results.map((item) => [item.call_id, item.output]),
+        Array.from({ length: Math.min(n - 1, expected.reads ?? 1) }, (_, i) => ['call_read' + (i + 1), readText(i + 1)]));
       if (scenario === 'history') {
+        assert.equal(body.input.find((item) => item.type === 'function_call')?.status, 'completed');
         assert.equal(body.input.find((item) => item.type === 'reasoning')?.encrypted_content, history[0].encrypted_content);
-        assert.deepEqual(body.input.find((item) => item.role === 'assistant')?.content, history[1].content);
+        assert.deepEqual(body.input.find((item) => item.role === 'assistant'), history[1]);
       }
       events.push({ event: 'followUp', value: createHash('sha256').update(new Uint8Array(bytes)).digest('hex') });
     }
@@ -287,7 +343,7 @@ function service(mount, scenario, store) {
     hits.push(hit);
     if (status !== 200) return new Response(null, { status });
     if (n === 2 && ['loss', 'late'].includes(scenario)) await resume.promise;
-    const item = n <= (expected.reads ?? 1)
+    const item = n === 1 || n <= (expected.reads ?? 1)
       ? { type: 'function_call', name: NATIVE_READ, id: 'fc_read' + n, call_id: 'call_read' + n,
         arguments: JSON.stringify({ order: String(41 + n) }) }
       : { type: 'message', role: 'assistant', phase: 'final_answer', id: 'msg_answer',
@@ -295,6 +351,7 @@ function service(mount, scenario, store) {
     const streaming = n === 2 && cases[scenario].stream;
     const response = { id: 'resp_' + n, model: streaming ? snapshot : body.model };
     const earlier = scenario === 'history' && n === 1 ? history : [];
+    if (earlier.length) item.status = 'completed';
     const data = (type, fields) => 'data: ' + JSON.stringify({ type, ...fields }) + '\n\n';
     let wire = data('response.created', { response: { ...response, status: 'in_progress' } });
     if (scenario !== 'loss' || n === 1) {
@@ -384,7 +441,7 @@ function service(mount, scenario, store) {
       parked = true;
       await resume.promise;
     }
-    return reply({ content: [{ type: 'text', text: raw }] });
+    return reply({ content: [{ type: 'text', text: readText(read) }] });
   };
   const seen = (kind) => events.filter(({ event }) => event === kind).map(({ value }) => value);
   return {
@@ -466,10 +523,10 @@ async function exercise(state, scenario, service) {
   assert.equal(setup.runtime, 'Cloudflare-Workers');
   assert.equal(setup.installationId, installationId);
   question = setup.question;
-  if (scenario === 'write-fail') await call('lose-write');
+  const expected = cases[scenario];
+  if (expected.loseWrite) await call('lose-write', expected.loseWrite);
   const admitted = await call('start');
   assert.equal(admitted.kind, 'admitted');
-  const expected = cases[scenario];
   const reads = expected.reads ?? 1;
   const { seen, commands, credits, rpc, hits } = service;
   const sent = (kind) => commands.filter((command) => command.kind === kind);
@@ -494,6 +551,9 @@ async function exercise(state, scenario, service) {
     await service.whileParked(async () => {
       const before = await call('status');
       assert.equal(before.reads.length, reads);
+      if (['restart', 'changed-after-restart', 'lost-read'].includes(scenario)) {
+        assert.equal(before.jobs[0].proof, scenario === 'lost-read' ? 'requested' : 'returned');
+      }
       if (expected.lostClaim) {
         assert.equal(before.attempts[1].outcome, 'unresolved');
         assert.equal(before.attempts[1].requestId, hits[1].id);
@@ -523,7 +583,9 @@ async function exercise(state, scenario, service) {
     const live = await call('status');
     assert.equal(live.status, 'running');
     assert.deepEqual(live.routes, [{ kind: 'managed', ...engine, hostId: job.hostId }]);
-    assert.deepEqual(live.jobs, [{ state: 'running', submissionId: job.submissionId, expiresAt: job.expiresAt }]);
+    assert.deepEqual(live.jobs, [{
+      state: 'running', submissionId: job.submissionId, expiresAt: job.expiresAt, proof: 'returned',
+    }]);
     assert.equal(live.reads.length, 1);
     assert.equal(sent('result').length, 1);
     assert.equal(sent('permit').length, 2);
@@ -556,16 +618,17 @@ async function exercise(state, scenario, service) {
   if (scenario === 'late' || scenario === 'stream-loss') {
     await until(async () => (await call('status')).attempts[1].receipt, 'the remaining usage after worker loss');
   }
-  if (scenario === 'write-fail') {
-    const pending = erased.attempts[1];
+  if (expected.loseWrite) {
+    const pending = erased.attempts.find((item) => item.seq === expected.loseWrite);
     assert.ok(pending.pending);
     assert.equal(pending.endedAs, 'completed');
     assert.equal(pending.receipt, undefined);
     await assert.rejects(call('restart'), /Restart managed coordinator/);
     const repaired = await call('status');
-    assert.equal(repaired.attempts[1].pending, false);
-    assert.equal(repaired.attempts[1].receipt.requestId, pending.requestId);
-    assert.equal(repaired.attempts[1].receipt.finishedAt, pending.finishedAt);
+    const saved = repaired.attempts.find((item) => item.seq === expected.loseWrite);
+    assert.equal(saved.pending, false);
+    assert.equal(saved.receipt.requestId, pending.requestId);
+    assert.equal(saved.receipt.finishedAt, pending.finishedAt);
     await assert.rejects(call('restart'), /Restart managed coordinator/);
     assert.deepEqual(await call('status'), repaired);
   }
@@ -601,6 +664,7 @@ async function exercise(state, scenario, service) {
   assert.deepEqual(rpc, [...discovery, ...Array(reads).fill('tools/call'), ...(expected.restart ? discovery : [])]);
   assert.equal(sent('attach').length, expected.restart ? 1 : 0);
   assert.equal(sent('start').length, 1);
+  assert.equal(seen('changedRead').length, scenario === 'wrong-read' ? 1 : 0);
   assert.equal(sent('result').length, scenario === 'lost-read' ? 0 : reads);
   assert.equal(seen('launch').length, 1);
   const statuses = hits.map(({ status }) => status);
@@ -615,7 +679,7 @@ async function exercise(state, scenario, service) {
   assert.equal(seen('followUp').length, hits.length - 1);
   assert.equal(new Set(seen('followUp')).size, Math.min(reads, hits.length - 1));
   assert.equal(tokens, expected.tokens ?? (answered || (expected.kill && !expected.end && scenario !== 'loss') ? 69 : 24));
-  if (scenario === 'lost-read') assert.deepEqual(seen('usage'), []);
+  if (scenario === 'lost-read' || scenario === 'wrong-read') assert.deepEqual(seen('usage'), []);
   else assert.equal(codex, expected.kill || expected.lostClaim ? 24 : tokens);
   assert.deepEqual(finished.attempts.map((a) => a.seq), expected.permits);
   const claimed = finished.attempts.filter((a) => a.claimedAt !== null);
@@ -711,6 +775,7 @@ async function exercise(state, scenario, service) {
     relayEnds: service.endings.map(({ kind }) => kind), relayCancelled: service.cancelled,
     permits: permits.length, statuses, tokens, codex: codex ?? null, outcomes: finished.attempts.map((a) => a.outcome),
     denial: finished.attempts.at(-1).denial, refusedPermit: finished.refusedPermit, limits: claimed.map((item) => item.outputLimit),
+    shortenedTo: seen('shortened')[0],
     reconciled: service.lookups.length ? (await call('status')).attempts[1].outcome : undefined,
     ledger: usage.usageCompleteness,
     debits: service.debits.length, credits: credits.length,
