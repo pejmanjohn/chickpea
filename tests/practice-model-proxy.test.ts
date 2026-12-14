@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 
+import { practiceToolsDigest } from '../src/state/linked-practice-driver.ts';
 import type { PracticeJob } from '../src/state/native-practice-port.ts';
 import { PracticeModelProxy } from '../src/state/practice-model-proxy.ts';
 import { PracticePlacement } from '../src/state/practice-placement.ts';
@@ -31,7 +32,7 @@ async function setup(t: TestContext, idleMs = 2000) {
   const requests: string[] = [];
   let allowed = true;
   let fail: 'before' | 'after' | undefined;
-  let upstream = () => stream();
+  let upstream: () => Response | Promise<Response> = () => stream();
   const open = (scope = installationId) => new PracticeModelProxy(db, {
     usage: {
       getModelRequest: (id) => stores.usage.getModelRequest(id),
@@ -84,10 +85,10 @@ async function setup(t: TestContext, idleMs = 2000) {
   return { db, job, proxy, open, report, hits, requests, release, drains, revoke() { allowed = false; },
     restore() { allowed = true; },
     failWrites(when?: 'before' | 'after') { fail = when; },
-    respondWith(value: () => Response) { upstream = value; } };
+    respondWith(value: typeof upstream) { upstream = value; } };
 }
 
-test('the coordinator sets the output budget and sends only approved settings', async (t) => {
+test('the coordinator requests an output limit and sends only approved settings', async (t) => {
   const { proxy, job, requests, report } = await setup(t);
   const request = post({ prompt_cache_key: 'client', client_metadata: { thread_id: 'worker' },
     tools: [{ type: 'namespace', name: 'message_user', tools: [] }], parallel_tool_calls: true });
@@ -97,6 +98,33 @@ test('the coordinator sets the output budget and sends only approved settings', 
   });
   assert.equal(report()[0]!.requestBytes, Buffer.byteLength(requests[0]!));
   assert.equal(report()[0]!.outputLimit, 4096);
+});
+
+test('replayed calls must name a discovered tool and preserve its description', async (t) => {
+  const approved = { name: 'lookup', description: 'Find an order', inputSchema: { type: 'object' } };
+  const tool = { type: 'function', name: approved.name, description: approved.description,
+    parameters: approved.inputSchema, strict: false };
+  for (const change of ['none', 'call', 'description']) {
+    const { db, proxy, job, requests, report } = await setup(t);
+    db.run('UPDATE native_practice_links SET tools = ? WHERE submissionId = ?',
+      practiceToolsDigest([approved]), job.submissionId);
+    const input = [
+      { type: 'function_call', id: 'fc', name: change === 'call' ? 'other' : approved.name, arguments: '{}', call_id: 'c' },
+      { type: 'function_call_output', id: 'out', call_id: 'c', output: 'Tuesday' },
+    ];
+    const tools = [change === 'description' ? { ...tool, description: 'Changed' } : tool];
+    const response = await proxy.forward(job, 1, post({ tools, input }));
+    if (change === 'none') {
+      assert.equal(response.status, 200);
+      await response.text();
+      assert.deepEqual(JSON.parse(requests[0]!).input, input);
+      assert.deepEqual(JSON.parse(requests[0]!).tools, tools);
+    } else {
+      assert.equal(response.status, 403);
+      assert.equal(report()[0]!.denial, 'settings');
+      assert.deepEqual(requests, []);
+    }
+  }
 });
 
 test('a settings rejection consumes the permit and records no provider call after restart', async (t) => {
@@ -206,12 +234,23 @@ test('two concurrent retries of a refusal spend one allowance and reach the prov
   await proxy.forward(job, 1, post());
   proxy.permit(job, 2);
   proxy.permit(job, 3);
-  const responses = await Promise.all([proxy.forward(job, 2, post()), proxy.forward(job, 3, post())]);
-  assert.deepEqual(responses.map((r) => r.status).sort(), [403, 503]);
+  const started = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<Response>();
+  respondWith(() => {
+    assert.equal(hits.length, 2);
+    started.resolve();
+    return reply.promise;
+  });
+  const first = proxy.forward(job, 2, post());
+  await started.promise;
+  const second = await proxy.forward(job, 3, post());
+  reply.resolve(new Response(null, { status: 503 }));
+  assert.equal((await first).status, 503);
+  assert.equal(second.status, 403);
   assert.equal(hits.length, 2);
   assert.deepEqual(report().filter((row) => row.retryOf !== null).map((row) => row.retryOf), [1]);
   const denied = report().find((row) => row.denial)!;
-  assert.ok(['outcome', 'step', 'retry_limit'].includes(denied.denial!));
+  assert.equal(denied.denial, 'outcome');
   assert.equal(denied.claimedAt, null);
   assert.ok(!hits.includes(denied.requestId));
 });
