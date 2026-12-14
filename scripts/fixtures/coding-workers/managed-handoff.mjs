@@ -9,6 +9,7 @@ import { ChickpeaTestTurn } from '../../../src/agents/test-turn.ts';
 import { closeNodeStateStores, getConfigStore } from '../../../src/config/state-backend.ts';
 import { AGENT } from '../../../tests/helpers/test-run-lane.ts';
 import { shipping } from './outbound-practice.mjs';
+import { persistentPi } from './managed-pi.mjs';
 import { flueTurn } from './private-flue.mjs';
 import { raw } from './private-orders.mjs';
 
@@ -16,24 +17,25 @@ const summary = 'Read: Orders MCP (lookup_order, ok).';
 
 export async function withHandoff(root, scenario, run) {
   const independent = scenario === 'independent';
+  const adapter = scenario === 'ready-pi-restart' ? persistentPi(root) : undefined;
+  let recovery;
   const order = independent ? '17' : '42';
   const firstAnswer = 'Check order ' + order + '. Reference ' + randomUUID();
   const pi = fauxProvider({ models: [{ id: 'test-run' }], tokensPerSecond: 100_000 });
   const requested = Promise.withResolvers();
   const release = Promise.withResolvers();
   const calls = [];
-  pi.setResponses([
-    async ({ messages }) => {
-      calls.push(structuredClone(messages));
-      requested.resolve();
-      await release.promise;
-      return fauxAssistantMessage(firstAnswer);
-    },
-    ({ messages }) => {
-      calls.push(structuredClone(messages));
-      return fauxAssistantMessage('Summary complete.');
-    },
-  ]);
+  const firstResponse = async ({ messages }) => {
+    calls.push(structuredClone(messages));
+    requested.resolve();
+    await release.promise;
+    return fauxAssistantMessage(firstAnswer);
+  };
+  const lastResponse = ({ messages }) => {
+    calls.push(structuredClone(messages));
+    return fauxAssistantMessage('Summary complete.');
+  };
+  pi.setResponses(adapter ? [lastResponse] : [firstResponse, lastResponse]);
   const events = [];
   const waiting = independent ? ['dispatch', 'unsettled', 'unsettled'] : ['dispatch', 'unsettled'];
   let active;
@@ -47,6 +49,10 @@ export async function withHandoff(root, scenario, run) {
       events.push('dispatch');
       const job = { id, submissionId, result: { kind: 'unsettled' } };
       active = job;
+      if (adapter && events.length === 1) {
+        calls.push(await adapter.dispatch({ id, submissionId, sent, answer: firstAnswer }));
+        return Response.json(true);
+      }
       job.completion = flueTurn(id, sent, AbortSignal.timeout(30_000)).then((result) => {
         assert.deepEqual(result.steps, []);
         job.result = result;
@@ -54,6 +60,10 @@ export async function withHandoff(root, scenario, run) {
       if (events.length === 1) await Promise.race([requested.promise, job.completion]);
       else await job.completion;
       return Response.json(true);
+    }
+    if (adapter && !active && pathname === '/settlement') {
+      assert.deepEqual(events, waiting);
+      active = { id, submissionId, result: await adapter.read(id, submissionId) };
     }
     assert.equal(active.id, id);
     if (pathname === '/settlement') {
@@ -63,22 +73,49 @@ export async function withHandoff(root, scenario, run) {
     }
     assert.equal(pathname, '/erase');
     assert.equal(active.result.kind, 'answered');
+    if (adapter && !recovery) recovery = adapter.erase();
     events.push('erase');
     active = undefined;
     return Response.json(true);
   }
 
   async function finishFirst(first, call, replace) {
-    release.resolve();
-    await active.completion;
-    assert.equal(active.result.reply, firstAnswer);
-    await replace?.();
+    const { id, submissionId } = active;
+    if (adapter) {
+      await adapter.finish();
+      const pending = await call('run', { turn: first });
+      assert.equal(pending.status, 'running');
+      assert.equal(pending.result?.reply, undefined);
+      assert.equal(pending.submissionId, submissionId);
+      assert.equal(pending.instanceId, id);
+      await replace(async () => {
+        await adapter.kill();
+        active = undefined;
+      });
+    } else {
+      release.resolve();
+      await active.completion;
+      assert.equal(active.result.reply, firstAnswer);
+      await replace?.();
+    }
     const replay = await call('pi', { turn: first });
     assert.equal(replay.kind, 'replayed');
     assert.equal(replay.run.runToken, first.run.runToken);
     assert.equal(replay.run.result.reply, firstAnswer);
     assert.deepEqual(events, [...waiting, 'answered', 'erase']);
     assert.equal(active, undefined);
+    if (independent || adapter) {
+      savedPi = await call(adapter ? 'run' : 'status', { turn: first });
+      assert.ok(savedPi.erasedAt);
+      assert.equal(savedPi.instanceId, id);
+      assert.equal(savedPi.submissionId, submissionId);
+      assert.equal(savedPi.measurements.length, 1);
+      const [usage] = savedPi.measurements;
+      assert.equal(usage.billingRunId, submissionId);
+      assert.equal(usage.operationStatus, 'completed');
+      assert.equal(usage.usageCompleteness, 'not_reported');
+      assert.equal(usage.totalTokens, null);
+    }
   }
 
   const handoff = {
@@ -131,18 +168,9 @@ export async function withHandoff(root, scenario, run) {
       for (const key of ['jobs', 'links', 'reads']) assert.deepEqual(erased[key], []);
       assert.equal((await call('pi', { turn: last })).kind, 'in_progress');
       assert.deepEqual(events, waiting);
-      const { submissionId } = active;
       await finishFirst(first, call);
-      const piRun = await call('status', { turn: first });
-      assert.ok(piRun.erasedAt);
-      assert.deepEqual(piRun.routes, []);
-      assert.deepEqual(piRun.attempts, []);
-      assert.equal(piRun.measurements.length, 1);
-      assert.equal(piRun.measurements[0].billingRunId, submissionId);
-      assert.equal(piRun.measurements[0].operationStatus, 'completed');
-      assert.equal(piRun.measurements[0].usageCompleteness, 'not_reported');
-      assert.equal(piRun.measurements[0].totalTokens, null);
-      savedPi = piRun;
+      assert.deepEqual(savedPi.routes, []);
+      assert.deepEqual(savedPi.attempts, []);
     },
     checkOpening(input) {
       const question = 'When will order 42 ship?';
@@ -152,12 +180,12 @@ export async function withHandoff(root, scenario, run) {
     async last(setup, call, codexAnswered) {
       const { first, last } = setup;
       const includeCodex = codexAnswered && !independent;
-      if (independent) {
+      if (independent || adapter) {
         const original = await call('pi', { turn: first });
         assert.equal(original.kind, 'replayed');
         assert.equal(original.run.runToken, first.run.runToken);
         assert.deepEqual(original.run.result, savedPi.result);
-        assert.deepEqual(await call('status', { turn: first }), savedPi);
+        assert.deepEqual(await call(adapter ? 'run' : 'status', { turn: first }), savedPi);
       }
       const followUp = await call('pi', { turn: last });
       assert.equal(followUp.kind, 'admitted');
@@ -173,7 +201,7 @@ export async function withHandoff(root, scenario, run) {
       assert.deepEqual(replay.run.result, final.result);
       assert.deepEqual(events, [...waiting, 'answered', 'erase', 'dispatch', 'answered', 'erase']);
       assert.equal(active, undefined);
-      assert.equal(pi.state.callCount, 2);
+      assert.equal(pi.state.callCount, adapter ? 1 : 2);
       assert.deepEqual(calls[1].map(({ role }) => role), ['system', 'user']);
       assert.deepEqual(calls[1][1].content, [{ type: 'text', text: history(includeCodex, last.run.question) }]);
       const prompt = JSON.stringify(calls[1]);
@@ -183,7 +211,7 @@ export async function withHandoff(root, scenario, run) {
       if (!includeCodex) absent.push(shipping, setup.question.run.question);
       for (const value of absent) assert.ok(!prompt.includes(value));
       const quotedTurns = Array.from(calls[1][1].content[0].text.matchAll(/^Turn (\d+)\. They asked:$/gm), (match) => Number(match[1]));
-      return { piRequests: calls.length, piEvents: events, quotedTurns, piUsage: savedPi?.measurements[0].usageCompleteness };
+      return { piRequests: calls.length, piEvents: events, quotedTurns, piUsage: savedPi?.measurements[0].usageCompleteness, recovery };
     },
   };
 
@@ -205,6 +233,7 @@ export async function withHandoff(root, scenario, run) {
   const runtime = await start({ agents: [{ agent: ChickpeaTestTurn, name: ChickpeaTestTurn.agentName }], providers: [pi.provider] });
   try { await run(handoff); } finally {
     release.resolve();
+    await adapter?.close();
     await runtime.stop();
     closeNodeStateStores();
   }

@@ -210,7 +210,8 @@ export class ManagedPractice extends DurableObject<Env> {
     return { runtime: navigator.userAgent, installationId, question, first, last };
   }
 
-  private inspect(testRunId: string) {
+  // Pi can settle before a native backend has ever created its job tables.
+  private inspectRun(testRunId: string) {
     const row = this.testRuns.get(testRunId)!;
     const usage = this.usage.getOperation(row.usageOperationId);
     return {
@@ -219,6 +220,13 @@ export class ManagedPractice extends DurableObject<Env> {
       refusedPermit: this.proxy.refusedPermit,
       submissionId: row.submissionId, instanceId: row.instanceId,
       measurements: usage?.measurements,
+    };
+  }
+
+  private inspect(testRunId: string) {
+    const row = this.inspectRun(testRunId);
+    return {
+      ...row,
       attempts: row.submissionId ? this.proxy.report(row.submissionId) : [],
       routes: this.db.all('SELECT route FROM practice_routes').map(({ route }) => JSON.parse(String(route))),
       jobs: this.db.all("SELECT state, submissionId, expiresAt, json_extract(readHistory, '$.kind') AS proof FROM native_practice_jobs"),
@@ -255,6 +263,7 @@ export class ManagedPractice extends DurableObject<Env> {
         return Response.json((await config.updateAgent(agent.id, { enabled: false }, agent.revision)).enabled);
       }
       const id = searchParams.get('id')!;
+      if (pathname === '/run') return Response.json(this.inspectRun(id));
       if (pathname === '/change-memory') {
         await getMemoryStateStore(this.env).putAgentMemory({
           agentId: AGENT.id, body: 'Use the revised shipping policy.', expectedRevision: 0,

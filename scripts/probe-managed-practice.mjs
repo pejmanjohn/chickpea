@@ -885,7 +885,7 @@ async function exercise(name, scenario, service) {
   assert.equal(setup.runtime, 'Cloudflare-Workers');
   assert.equal(setup.installationId, installationId);
   question = setup.question;
-  if (handoff) await handoff.first(setup, call, () => runtime.replace(name));
+  if (handoff) await handoff.first(setup, call, (whileStopped) => runtime.replace(name, whileStopped));
   if (expected.loseWrite) await call('lose-write', { seq: expected.loseWrite });
   const admitted = await call('start');
   assert.equal(admitted.kind, 'admitted');
@@ -1370,6 +1370,7 @@ try {
   if (cold) Object.assign(cases, deliveryCases);
   if (withHandoff) {
     cases['ready-confirmed'] = singleRead;
+    cases['ready-pi-restart'] = singleRead;
     cases.independent = cases['snapshot-restart'];
   }
   if (cleanup) for (const scenario of cleanupCases) cases[scenario] = cases.recorded;
@@ -1385,7 +1386,7 @@ try {
       await pair.run((site) => service(mount, site.scenario, site.name, { site }), exercise);
     }
   }
-  const scenarios = isolation ? [] : withHandoff ? ['independent', 'ready-confirmed', 'ready-changed', 'ready-cancel']
+  const scenarios = isolation ? [] : withHandoff ? ['ready-pi-restart', 'independent', 'ready-confirmed', 'ready-changed', 'ready-cancel']
     : unattended ? ['answer-overdue', 'answer-restart', 'answer-changed-restart', 'answer-no-alarm']
     : cleanup ? cleanupCases : cold ? coldCases : comparison ? ['provider-check'] : Object.keys(cases);
   for (const scenario of scenarios) {
