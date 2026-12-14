@@ -2,6 +2,7 @@ import { ErrorCode, type WebClient, type ChatPostMessageResponse } from '@slack/
 
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type { ConfigStore } from '../config/store.ts';
+import type { CustomAgentConfig } from '../config/types.ts';
 import {
   recordDeliveredSlackAgentMessage,
   recordedArtifactFiles,
@@ -81,8 +82,8 @@ export interface RoutineDeliveryReceipt {
 
 /**
  * The thread record a run's posts go in as the Agent's own messages
- * (recordRoutinePost). A top-level post with buttons also routes its thread
- * to the Agent (recordRoutinePostSurfaces).
+ * (recordRoutinePost). A top-level Channel post also routes its thread to
+ * the Agent (routeRoutineThread).
  */
 export type RoutineThreadRecord = Pick<ConfigStore, 'getWorkspaceInstallation' | 'putSlackPublicContext' | 'putAgentThreadRoute'>;
 
@@ -234,7 +235,6 @@ export function routineAfterDelivered(
             if (!surfaces.length) return;
             await (await import('./post-components.ts')).recordRoutinePostSurfaces({
               state: surfaceState(),
-              ...(input.threadRecord ? { routes: input.threadRecord } : {}),
               run: input.run,
               routine: input.routine,
               agent: posted.access.config.agent,
@@ -552,6 +552,7 @@ async function postClaimedRoutineMessage(
     await recordRoutinePost(input.threadRecord, { workspaceId: input.routine.workspaceId, destination: { threadTs: threadTs() } }, input.access.config.agentId, {
       channelId, messageTs, text: input.approvedOutput, ...input.recordedPost,
     });
+    await routeRoutineThread(input.threadRecord, input.routine, postedAs.config.agent, { messageTs, threadTs: threadTs() });
   }
   await input.afterDelivered?.({
     messageTs, client: poster, access: postedAs, textOnly: content !== message,
@@ -598,6 +599,36 @@ export async function recordRoutinePost(
     );
   } catch (error) {
     console.warn('[chickpea] routine post not recorded in its thread', JSON.stringify({
+      errorName: error instanceof Error ? error.name : 'unknown',
+    }));
+  }
+}
+
+/**
+ * A top-level Channel post, a result or a notice, roots a thread its Agent
+ * owns, as the Agent's reply to a mention does: a reply typed under it
+ * reaches the Agent, which answers it or only reacts. A post in a saved
+ * thread or under today's post (`threadTs`) leaves that thread alone. The
+ * post stands whether or not the route is kept.
+ */
+export async function routeRoutineThread(
+  record: RoutineThreadRecord | undefined,
+  routine: Pick<RoutineDefinition, 'workspaceId' | 'channelId' | 'destination'>,
+  agent: Pick<CustomAgentConfig, 'id' | 'revision' | 'configurationGeneration'>,
+  post: { messageTs: string; threadTs: string | undefined },
+): Promise<void> {
+  if (!record || routine.destination.kind !== 'channel' || post.threadTs) return;
+  try {
+    await record.putAgentThreadRoute({
+      workspaceId: routine.workspaceId,
+      channelId: routine.channelId,
+      threadTs: post.messageTs,
+      agentId: agent.id,
+      agentGeneration: agent.configurationGeneration ?? agent.revision,
+      ownerIncarnation: 1,
+    }, 0);
+  } catch (error) {
+    console.warn('[chickpea] scheduled post thread not routed to its Agent', JSON.stringify({
       errorName: error instanceof Error ? error.name : 'unknown',
     }));
   }

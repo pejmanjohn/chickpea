@@ -565,8 +565,10 @@ for (const destination of ['channel', 'saved thread'] as const) {
       assert.equal(h.slack.briefs()[0]!.thread_ts, SAVED_THREAD);
       assert.ok(h.slack.calls.replies >= 1, 'the saved thread was read');
       assert.equal(h.slack.calls.history, 0);
+      assert.equal(h.records.routes, 0, 'the saved thread keeps its owner');
     } else {
       assert.ok(h.slack.calls.history >= 1, 'the Channel was read');
+      assert.equal(h.records.routes, 1, 'the post read back owns its thread, as one confirmed at once does');
     }
     const events = await h.store.listRecoveryEvents({ occurrenceId: run.id });
     assert.deepEqual(events.map(({ reason, outcome }) => `${reason}:${outcome}`),

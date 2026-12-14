@@ -21,6 +21,7 @@ import {
   deliverRoutineRecoveryNotice,
   deliverRoutineResult,
   recordRoutinePost,
+  routeRoutineThread,
   routineAfterDelivered,
   routineDeliveryFailure,
   routineResultPost,
@@ -262,8 +263,8 @@ function resultDeliveryInput(
  * Settle a result the run's read back found in Slack after its acknowledgement
  * was lost, as its post would have: its thread record, under the thread it
  * actually replied in, and, only if live access still allows the run to
- * deliver, its components' surfaces and thread route. Best effort; the post
- * stands either way.
+ * deliver, its thread route and its components' surfaces. Best effort; the
+ * post stands either way.
  */
 async function reconcileRoutineResult(
   prepared: PreparedExecution,
@@ -274,21 +275,21 @@ async function reconcileRoutineResult(
   try {
     const input = resultDeliveryInput(prepared, settlement, prepared.access, submissionId);
     const { message, completedFiles, post } = await routineResultPost(input);
+    const threadTs = found.dayThreadTs ?? input.routine.destination.threadTs;
     await recordRoutinePost(input.threadRecord, {
       workspaceId: input.routine.workspaceId,
-      destination: { threadTs: found.dayThreadTs ?? input.routine.destination.threadTs },
+      destination: { threadTs },
     }, input.access.config.agentId, {
       channelId: input.routine.channelId,
       messageTs: found.messageTs,
       text: canonicalSlackReplyText(input.message, 'markdown'),
       ...recordedArtifactFiles(completedFiles),
     });
-    const afterDelivered = routineAfterDelivered(input, post, message).afterDelivered;
-    if (!afterDelivered) return;
-    // Its buttons post and its thread routes as live access allows now, never as the run's first access.
+    // Its thread routes and its buttons post as live access allows now, never as the run's first access.
     const authorization = await authorizeDelivery(prepared);
     if (authorization.kind !== 'authorized') return;
-    await afterDelivered({
+    await routeRoutineThread(input.threadRecord, input.routine, authorization.access.config.agent, { messageTs: found.messageTs, threadTs });
+    await routineAfterDelivered(input, post, message).afterDelivered?.({
       messageTs: found.messageTs,
       client: routineSlackClient(authorization.access),
       access: authorization.access,
