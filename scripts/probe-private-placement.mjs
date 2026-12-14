@@ -1,4 +1,5 @@
 // DO_NOT_TRACK=1 npm run verify:host -- --shared -- node --import tsx scripts/probe-private-placement.mjs
+// On macOS, append --claude /path/to/claude to include a sandboxed Claude Code 2.1.335 turn.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -12,7 +13,7 @@ import { PracticeModelProxy } from '../src/state/practice-model-proxy.ts';
 import { PracticePlacement } from '../src/state/practice-placement.ts';
 import { TEST_RUN_FORCED_ERASE_MS } from '../src/state/test-run-lifecycle.ts';
 import { hostedInstallation } from '../tests/helpers/installation-objects.ts';
-import { assertNoPracticeKey, practiceKeyGeneration, usePracticeKey } from '../tests/helpers/practice-account.ts';
+import { assertNoPracticeKey, changePracticePolicy, practiceKeyGeneration, usePracticeKey } from '../tests/helpers/practice-account.ts';
 import { CODEX_CONTEXT_DIGEST, NATIVE_READ, practiceAuthorized, privateQuestion } from '../tests/helpers/private-practice.ts';
 import { event, finalAnswer, stream, tokens } from '../tests/helpers/practice-responses.ts';
 import { installStubMcpServer } from '../tests/helpers/stub-mcp-server.ts';
@@ -20,14 +21,18 @@ import { AGENT, MCP_TOOLS, MCP_URL, MODEL, WORKSPACE, withTestRunLane } from '..
 import { prepareCodex } from './fixtures/coding-workers/offline-codex.mjs';
 import { codexEndpoint, engine, firstAnswer, outboundHost, shipping } from './fixtures/coding-workers/outbound-practice.mjs';
 import { containers, eraseContainers, stopContainers } from './fixtures/coding-workers/private-codex.mjs';
+import { claudeEngine, secondOrder, withClaude } from './fixtures/coding-workers/private-claude.mjs';
 import { flueTurn } from './fixtures/coding-workers/private-flue.mjs';
 import { raw } from './fixtures/coding-workers/private-orders.mjs';
 
+const claude = process.argv[2] === '--claude' ? process.argv[3] : undefined;
+if (process.argv[2] === '--claude') assert.ok(claude, 'Pass the local Claude Code binary');
 const root = mkdtempSync('/tmp/chickpea-placement-');
 const pi = fauxProvider({ models: [{ id: 'test-run' }], tokensPerSecond: 100_000 });
 const installationId = 'inst_placement';
 const jobs = new Set();
 const events = ['launch', 'request', 'request', 'exit', 'erase'];
+let readAttempts = 0;
 
 function verifiedCodex(installation, tasks, turn) {
   const { db, stores } = installation;
@@ -39,6 +44,7 @@ function verifiedCodex(installation, tasks, turn) {
     async provider(requestId, wire) {
       const request = JSON.parse(wire);
       assertNoPracticeKey(request);
+      assert.ok(!wire.includes(secondOrder));
       assert.ok(!requests.includes(requestId));
       const n = requests.push(requestId);
       assert.ok(n <= 2);
@@ -105,6 +111,14 @@ async function exercise(lane, mount, mcp, onRead) {
   const tasks = [];
   const credits = [];
   const cloud = new Map();
+  function checkCleanup() {
+    for (const table of ['practice_routes', 'practice_hosts', 'native_practice_jobs', 'native_practice_links', 'native_practice_reads']) {
+      assert.equal(db.get('SELECT 1 FROM ' + table), undefined);
+    }
+    for (const id of jobs) assert.deepEqual(containers(id), []);
+    assert.equal(cloud.size, 0);
+    assert.equal(readAttempts, mcp.calls.length);
+  }
   let offset = 0;
   const open = (verified = { managed: async () => assert.fail('Unexpected managed work') }) => new PracticePlacement(db, {
     now: () => Date.now() + offset,
@@ -133,7 +147,8 @@ async function exercise(lane, mount, mcp, onRead) {
   let placement = open();
   let practiceId;
   async function run(question, choice, expected, pending = 0, beforeSettlement) {
-    const request = await privateQuestion(installation, lane, choice ? engine.model : MODEL, question, practiceId);
+    const native = choice?.kind === 'paired' && claude ? claudeEngine : engine;
+    const request = await privateQuestion(installation, lane, choice ? native.model : MODEL, question, practiceId);
     const { testRunId } = request.run;
     assert.equal((await placement.start(request, choice)).kind, 'admitted');
     const { submissionId } = stores.testRuns.get(testRunId);
@@ -149,6 +164,7 @@ async function exercise(lane, mount, mcp, onRead) {
     practiceId = row.practiceId;
     assertNoPracticeKey(row);
     assert.ok(!JSON.stringify(row).includes(raw));
+    assert.ok(!JSON.stringify(row).includes(secondOrder));
     assert.equal((await placement.start(request)).kind, 'replayed');
     return row;
   }
@@ -188,10 +204,75 @@ async function exercise(lane, mount, mcp, onRead) {
     return row;
   }
   await usePracticeKey('first');
+  const memory = getMemoryStateStore();
+  const oldMemory = 'Use shipping calendar 137.';
+  const newMemory = 'Use shipping calendar 284.';
+  if (claude) await memory.putAgentMemory({ agentId: AGENT.id, body: oldMemory, expectedRevision: 0 });
   await cloudTurn('Which order?', firstAnswer, { previous: false });
   assert.equal(db.get('SELECT 1 FROM practice_hosts'), undefined);
-  await managedTurn({ question: 'When will it ship?', answer: shipping });
+  await managedTurn({
+    question: 'When will it ship?', answer: shipping,
+    inspect(prompt) { if (claude) assert.ok(prompt.includes(oldMemory)); },
+  });
   assert.equal(pi.state.callCount, 1);
+  if (claude) {
+    await memory.putAgentMemory({ agentId: AGENT.id, body: newMemory, expectedRevision: 1 });
+    const answer = 'Order 43 is ready on Thursday.';
+    const question = 'What about the next order, 43?';
+    placement = open({ engine: claudeEngine, managed: async () => assert.fail('Unexpected managed work') });
+    const row = await withClaude(claude, placement, owner, {
+      answer,
+      inspect(prompt) {
+        for (const value of [newMemory, firstAnswer, shipping, question, 'Read: Orders MCP (lookup_order, ok)']) {
+          assert.ok(prompt.includes(value), value);
+        }
+        assert.ok(!prompt.includes(oldMemory));
+      },
+    }, (choice) => run(question, choice, answer));
+    assert.equal(row.turn, 3);
+    assert.deepEqual(row.result.read, ['Orders MCP']);
+    assert.deepEqual(mcp.calls, [MCP_TOOLS.read, MCP_TOOLS.read]);
+    console.log('PASS Claude Code followed Pi and managed Codex with current memory, one host read and two permits');
+    const withdrawn = 'Look up the second order once more.';
+    let revoked = 0;
+    const stopped = await withClaude(claude, placement, owner, {
+      inspect(prompt) {
+        assert.ok(prompt.includes(answer));
+        assert.ok(prompt.includes(withdrawn));
+      },
+      async beforeRead() {
+        await changePracticePolicy({ toolPolicies: { [MCP_TOOLS.read]: { effect: 'write' } } });
+        revoked++;
+      },
+    }, (choice) => run(withdrawn, choice, undefined));
+    assert.equal(revoked, 1);
+    assert.equal(stopped.failure, 'failed');
+    assert.ok(stopped.erasedAt);
+    assert.equal(readAttempts, 2);
+    assert.deepEqual(mcp.calls, [MCP_TOOLS.read, MCP_TOOLS.read]);
+    assert.deepEqual(credits, [stopped.submissionId]);
+    await changePracticePolicy({ toolPolicies: { [MCP_TOOLS.read]: { effect: 'read' }, [MCP_TOOLS.write]: { effect: 'write' } } });
+    console.log('PASS a revoked read stopped Claude Code with no new order lookup, result or second permit');
+    const inspect = (prompt) => {
+      assert.ok(prompt.includes(answer));
+      assert.ok(prompt.includes(question));
+      assert.ok(prompt.includes(newMemory));
+      assert.ok(!prompt.includes(oldMemory));
+      assert.ok(!prompt.includes(secondOrder));
+      assert.ok(!prompt.includes(withdrawn));
+      assert.equal(prompt.split('Turn 3. They asked:').length, 2);
+      assert.ok(!prompt.includes('Turn 4. They asked:'));
+    };
+    await managedTurn({ question: 'Check the original again.', answer: 'Tuesday remains correct.', inspect });
+    placement = open();
+    await cloudTurn('Summarize both orders.', 'Tuesday and Thursday.', { inspect });
+    assert.deepEqual(mcp.calls, Array(3).fill(MCP_TOOLS.read));
+    assert.deepEqual(credits, [stopped.submissionId]);
+    assert.equal(pi.state.callCount, 2);
+    checkCleanup();
+    console.log('PASS fresh Codex and Pi quoted the Claude reply without the raw result or old memory');
+    return;
+  }
   placement = open();
   await cloudTurn('Summarize the order.', 'Tuesday shipping.');
   assert.deepEqual(mcp.calls, [MCP_TOOLS.read]);
@@ -226,9 +307,6 @@ async function exercise(lane, mount, mcp, onRead) {
   await cloudTurn('How should I plan?', 'Plan for Tuesday.');
   console.log('PASS only the owner selected the outbound worker and the next turn ran on Pi after it closed');
 
-  const memory = getMemoryStateStore();
-  const oldMemory = 'Use shipping calendar 137.';
-  const newMemory = 'Use shipping calendar 284.';
   const withdrawn = 'Is the Wednesday exception available?';
   const withheld = 'Wednesday exception approved.';
   const summary = 'Read: Orders MCP (lookup_order, ok)';
@@ -311,27 +389,28 @@ async function exercise(lane, mount, mcp, onRead) {
   }
   assert.deepEqual(offline.events, ['launch', 'request', 'exit', 'erase']);
   assert.deepEqual(mcp.calls, Array(5).fill(MCP_TOOLS.read));
-  for (const table of ['practice_routes', 'practice_hosts', 'native_practice_jobs', 'native_practice_links', 'native_practice_reads']) {
-    assert.equal(db.get('SELECT 1 FROM ' + table), undefined);
-  }
-  for (const id of jobs) assert.deepEqual(containers(id), []);
-  assert.equal(cloud.size, 0);
+  checkCleanup();
   console.log('PASS the revoked worker reconnected only for stop and erase, with one simulated credit and no remaining jobs');
 }
 
 try {
   process.env.CHICKPEA_CREDENTIAL_KEYRING_PATH = join(root, 'keyring.json');
-  const mount = prepareCodex(root, process.argv[2]);
+  const mount = prepareCodex(root, process.argv[claude ? 4 : 2]);
   let onRead;
   const mcp = installStubMcpServer(MCP_URL, Object.values(MCP_TOOLS), {
     inputSchema: { type: 'object', properties: { order: { type: 'string' } }, required: ['order'] },
     async onRequest(method, auth) {
       if (method === 'tools/call') {
+        readAttempts++;
         assert.equal(practiceKeyGeneration(auth), 'first');
         await onRead?.();
       }
     },
-    answer(args) { assert.equal(args.order, '42'); return raw; },
+    answer(args) {
+      if (claude && args.order === '43') return secondOrder;
+      assert.equal(args.order, '42');
+      return raw;
+    },
   });
   try {
     await withTestRunLane(async (lane) => {
