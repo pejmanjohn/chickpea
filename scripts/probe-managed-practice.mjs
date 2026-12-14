@@ -24,6 +24,7 @@ const prefix = 'Order 42 ships';
 const comparison = process.argv[2] === '--provider-check' ? providerCheck(process.argv.slice(3)) : undefined;
 const cold = process.argv[2] === '--cold-restart';
 const coldCases = [
+  'stream-reset', 'answer-restart', 'answer-changed-restart',
   'lost-read', 'lost-result', 'read-write-fail', 'write-fail', 'stopped-write-fail',
   'ready-restart', 'ready-write-fail', 'ready-changed', 'ready-memory', 'ready-revoked', 'ready-cancel',
   'uncertain-retry', 'permit-replay', 'retry-reset', 'snapshot-restart', 'changed-reasoning',
@@ -161,6 +162,10 @@ function watchContainers(submissionId) {
   });
   return {
     created,
+    assertState(expected) {
+      assert.equal(created.length, 2);
+      for (const id of created) assert.equal(docker('inspect', '-f', '{{.State.Status}}', id), expected);
+    },
     async confirmRemoval() {
       await until(() => destroyed.length === 2, 'two Docker destroy events');
       assert.equal(created.length, 2);
@@ -384,10 +389,8 @@ function service(mount, scenario, name) {
     if (command.kind === 'attach') {
       assert.ok(expected.restart);
       assert.deepEqual(message.job, { ...job, generation: 2 });
-      if (cold) {
-        assert.equal(ledger.created.length, 2);
-        for (const id of ledger.created) assert.equal(docker('inspect', '-f', '{{.State.Running}}', id), 'true');
-      }
+      // The host can outlive Codex after a completed answer or a broken response stream.
+      if (cold && !expected.stream) ledger.assertState(expected.afterAnswer ? 'exited' : 'running');
       job = message.job;
     }
     assert.deepEqual(message.job, job);
@@ -771,12 +774,10 @@ async function exercise(name, scenario, service) {
         assert.equal(before.jobs[0].state, 'running');
         assert.deepEqual(before.attempts.map((row) => row.outcome), ['recorded', 'recorded']);
         assert.ok(!JSON.stringify(before).includes('Café'));
-      }
-      if (scenario.startsWith('opening-')) {
+      } else if (scenario.startsWith('opening-')) {
         assert.equal(before.jobs[0].proof, 'opening');
         assert.deepEqual(before.attempts.map((a) => a.status), expected.gate === 1 ? [] : [503]);
-      }
-      if (expected.pendingRead) {
+      } else if (expected.pendingRead) {
         assert.equal(before.jobs[0].proof, expected.pendingRead);
         assert.deepEqual(before.reads, [{ seq: 2 }]);
         assert.deepEqual(seen('pendingRead'), [[1, 2]]);
@@ -805,6 +806,11 @@ async function exercise(name, scenario, service) {
       }
       if (cold) {
         const prior = before.attempts;
+        if (expected.afterAnswer) {
+          assert.equal(seen('exit').length, 1);
+          assert.equal(sent('erase').length, 0);
+        }
+        if (expected.stream) service.ledger.assertState('running');
         assert.equal(prior[0].outcome, 'recorded');
         if (scenario === 'retry-reset') {
           assert.equal(prior[1].status, 503);
@@ -817,17 +823,20 @@ async function exercise(name, scenario, service) {
       const resumed = await restart();
       if (cold) {
         assert.deepEqual(resumed.attempts[0], before.attempts[0]);
-        if (scenario === 'retry-reset') assert.deepEqual(resumed.attempts[1], before.attempts[1]);
-        if (expected.lostClaim) {
+        if (scenario === 'retry-reset' || expected.afterAnswer) assert.deepEqual(resumed.attempts[1], before.attempts[1]);
+        if (expected.lostClaim || expected.stream) {
           const unresolved = resumed.attempts[1];
           assert.equal(unresolved.requestId, before.attempts[1].requestId);
           assert.equal(unresolved.claimedAt, before.attempts[1].claimedAt);
-          assert.equal(unresolved.status, null);
+          assert.equal(unresolved.status, expected.stream ? 200 : null);
           assert.equal(unresolved.endedAs, 'interrupted');
           assert.equal(unresolved.receipt, undefined);
         }
       }
-      await until(() => sent('attach').length, 'a replacement coordinator');
+      await until(() => {
+        service.assertHealthy();
+        return sent('attach').length;
+      }, 'a replacement coordinator');
     });
   }
   if (comparison) return comparison.check({ service, call, admitted, until });
@@ -848,7 +857,7 @@ async function exercise(name, scenario, service) {
     assert.equal(live.attempts[1].requestId, hits[1].id);
     assert.ok(live.attempts[1].claimedAt);
     assert.equal(live.attempts[1].receipt?.providerResponseId, scenario === 'recorded' ? 'resp_2' : undefined);
-    for (const id of ledger.created) assert.equal(docker('inspect', '-f', '{{.State.Running}}', id), 'true');
+    ledger.assertState('running');
     await service.loseWorker();
     if (expected.stream) assert.deepEqual(service.cancelled, [3]);
     const held = await call('pass');
@@ -976,7 +985,7 @@ async function exercise(name, scenario, service) {
       assert.equal(seen('delta').join(''), prefix);
       assert.equal(hits[1].tokens, undefined);
       if (expected.kill) assert.equal(service.endings.length, 1);
-      else assert.deepEqual(service.endings[1], { seq: 3, kind: 'eof', digest: hits[1].early });
+      else assert.deepEqual(service.endings[1], { seq: 3, kind: cold ? 'error' : 'eof', digest: hits[1].early });
       if (expected.end === 'stalled') {
         const { claimedAt, finishedAt } = finished.attempts[1];
         const limit = expected.kill ? 5000 : 2500;
