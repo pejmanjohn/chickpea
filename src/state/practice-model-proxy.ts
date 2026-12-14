@@ -8,17 +8,24 @@ import { mediaType, NO_PROVIDER_REPORT, type ModelRequestRecord } from '../usage
 import type { ChickpeaResponseMetadata } from '../usage/response-metadata.ts';
 import type { UsageStoreLogic } from '../usage/store.ts';
 import type { PracticeJob } from './native-practice-port.ts';
+import { practiceModelRequest, type PracticeModelRequest, type RequestRejection } from './practice-model-request.ts';
 import { practiceResponseStream, providerReceipt, type ProviderReceipt, type StreamEnd } from './practice-response-stream.ts';
 import type { StateDb } from './state-db.ts';
 
 const count = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 const sequence = v.pipe(count, v.minValue(1));
+const MAX_REQUESTS = 4;
+const RETRYABLE_STATUSES = new Set([429, 503]);
+export class PracticeRequestLimitError extends Error {}
+
 const attempt = v.object({
   submissionId: v.string(), seq: sequence, requestId: v.string(), generation: sequence,
   installationId: v.string(), agentId: v.string(), model: v.string(),
   claimedAt: v.nullable(count), status: v.nullable(count),
   reportedModel: v.nullable(v.string()), endedAs: v.nullable(v.string()), finishedAt: v.nullable(count),
   pendingReceipt: v.nullable(v.string()),
+  readCount: v.nullable(count), retryOf: v.nullable(sequence), denial: v.nullable(v.string()),
+  requestBytes: v.nullable(count), outputLimit: v.nullable(count),
 });
 type Attempt = v.InferOutput<typeof attempt>;
 
@@ -30,7 +37,7 @@ type Dependencies = {
   snapshots?: ReadonlyMap<string, string>;
   idleMs?: number;
   waitUntil(work: Promise<void>): void;
-  provider(requestId: string, body: unknown, signal: AbortSignal): Promise<Response>;
+  provider(requestId: string, wire: string, signal: AbortSignal): Promise<Response>;
 };
 
 export class PracticeModelProxy {
@@ -50,7 +57,10 @@ export class PracticeModelProxy {
       PRIMARY KEY (submissionId, seq)
     )`);
     const columns = db.all('PRAGMA table_info(native_practice_attempts)').map((row) => row.name);
-    for (const column of ['reportedModel TEXT', 'endedAs TEXT', 'finishedAt INTEGER', 'pendingReceipt TEXT']) {
+    for (const column of [
+      'reportedModel TEXT', 'endedAs TEXT', 'finishedAt INTEGER', 'pendingReceipt TEXT',
+      'readCount INTEGER', 'retryOf INTEGER', 'denial TEXT', 'requestBytes INTEGER', 'outputLimit INTEGER',
+    ]) {
       if (!columns.includes(column.split(' ')[0])) db.exec('ALTER TABLE native_practice_attempts ADD COLUMN ' + column);
     }
   }
@@ -87,32 +97,79 @@ export class PracticeModelProxy {
     return plan;
   }
 
-  permit(job: PracticeJob, seq: number) {
-    const plan = this.current(job);
-    v.parse(sequence, seq);
-    if (this.db.get('SELECT 1 FROM native_practice_reads WHERE submissionId = ? AND seq = ?', job.submissionId, seq)) {
-      throw new Error('Sequence already used for a read.');
-    }
-    this.db.run(`INSERT INTO native_practice_attempts
-      (submissionId, seq, requestId, installationId, agentId, model, generation)
-      VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (submissionId, seq) DO UPDATE SET generation = excluded.generation
-      WHERE claimedAt IS NULL`,
-    job.submissionId, seq, randomUUID(), this.deps.installationId, plan.agentId, plan.model.slice('openai/'.length), job.generation);
+  private readCount(id: string) {
+    return Number(this.db.get('SELECT COUNT(*) AS n FROM native_practice_reads WHERE submissionId = ?', id)!.n);
   }
 
-  async forward(job: PracticeJob, seq: number, body: unknown) {
+  permit(job: PracticeJob, seq: number) {
+    const { submissionId, generation } = job;
+    v.parse(sequence, seq);
+    this.db.transaction(() => {
+      const plan = this.current(job);
+      if (this.db.get('SELECT 1 FROM native_practice_reads WHERE submissionId = ? AND seq = ?', submissionId, seq)) {
+        throw new Error('Sequence already used for a read.');
+      }
+      const rows = this.db.all('SELECT seq FROM native_practice_attempts WHERE submissionId = ?', submissionId);
+      if (!rows.some((row) => row.seq === seq) && rows.length >= MAX_REQUESTS) {
+        throw new PracticeRequestLimitError('Practice request limit reached.');
+      }
+      this.db.run(`INSERT INTO native_practice_attempts
+        (submissionId, seq, requestId, installationId, agentId, model, generation, readCount)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (submissionId, seq) DO UPDATE SET generation = excluded.generation
+        WHERE claimedAt IS NULL AND endedAs IS NULL`,
+      submissionId, seq, randomUUID(), this.deps.installationId, plan.agentId, plan.model.slice('openai/'.length),
+      generation, this.readCount(submissionId));
+    });
+  }
+
+  private claim(job: PracticeJob, seq: number, payload: PracticeModelRequest | RequestRejection) {
     const plan = this.current(job);
-    const payload = v.parse(v.object({ model: v.string(), stream: v.literal(true) }), body);
-    if ('openai/' + payload.model !== plan.model || !await this.deps.authorize(plan)) {
-      throw new Error('Managed model access denied.');
+    const { submissionId } = job;
+    const attempts = this.db.all('SELECT * FROM native_practice_attempts WHERE submissionId = ? ORDER BY seq', submissionId)
+      .map((row) => v.parse(attempt, row));
+    const permit = attempts.find((item) => item.seq === seq);
+    if (!permit || permit.claimedAt !== null || permit.endedAs !== null || permit.generation !== job.generation ||
+        permit.installationId !== this.deps.installationId || 'openai/' + permit.model !== plan.model) {
+      throw new Error('Missing or consumed practice permit.');
     }
-    this.current(job);
-    const row = this.db.get(`UPDATE native_practice_attempts SET claimedAt = ?
-      WHERE submissionId = ? AND seq = ? AND generation = ? AND installationId = ? AND model = ?
-        AND claimedAt IS NULL RETURNING *`,
-    Date.now(), job.submissionId, v.parse(sequence, seq), job.generation, this.deps.installationId, payload.model);
-    if (!row) throw new Error('Missing or consumed practice permit.');
-    const claimed = v.parse(attempt, row);
+    const deny = (reason: RequestRejection) => {
+      this.db.run(`UPDATE native_practice_attempts SET denial = ?, endedAs = 'denied', finishedAt = ?
+        WHERE requestId = ?`, reason, Date.now(), permit.requestId);
+      return new Response(null, { status: reason === 'bytes' ? 413 : 403 });
+    };
+    if (typeof payload === 'string') return deny(payload);
+    const link = this.db.get('SELECT tools FROM native_practice_links WHERE submissionId = ?', submissionId);
+    if (payload.model !== permit.model || payload.effort !== (plan.effort ?? 'medium') || payload.toolsDigest !== link?.tools) {
+      return deny('settings');
+    }
+    if (attempts.length > MAX_REQUESTS || permit.readCount !== this.readCount(submissionId)) return deny('step');
+    const prior = attempts.filter((item) => item.claimedAt !== null || item.endedAs !== null);
+    const last = prior.at(-1);
+    let retryOf = null;
+    if (last) {
+      if (last.seq >= seq || last.readCount === null || last.readCount > permit.readCount) return deny('step');
+      if (last.readCount === permit.readCount) {
+        if (last.endedAs !== 'refused' || !last.status || !RETRYABLE_STATUSES.has(last.status)) return deny('outcome');
+        if (prior.some((item) => item.retryOf !== null)) return deny('retry_limit');
+        const live = this.db.get('SELECT requestDigest FROM native_practice_jobs WHERE submissionId = ?', submissionId);
+        if (payload.digest !== live?.requestDigest) return deny('changed_retry');
+        retryOf = last.seq;
+      } else if (last.endedAs !== 'completed') return deny('outcome');
+    }
+    this.db.run('UPDATE native_practice_jobs SET requestDigest = ? WHERE submissionId = ?', payload.digest, submissionId);
+    const row = this.db.get(`UPDATE native_practice_attempts SET claimedAt = ?, retryOf = ?, requestBytes = ?, outputLimit = ?
+      WHERE requestId = ? RETURNING *`, Date.now(), retryOf, payload.requestBytes, payload.outputLimit, permit.requestId);
+    return { claimed: v.parse(attempt, row), wire: payload.wire };
+  }
+
+  async forward(job: PracticeJob, seq: number, request: Request) {
+    const plan = this.current(job);
+    v.parse(sequence, seq);
+    let payload = await practiceModelRequest(request);
+    if (typeof payload !== 'string' && !await this.deps.authorize(plan)) payload = 'authority';
+    const result = this.db.transaction(() => this.claim(job, seq, payload));
+    if (result instanceof Response) return result;
+    const { claimed, wire } = result;
     const deadline = Math.min(job.expiresAt, Date.now() + 25_000);
     const removed = new AbortController();
     this.consumers.set(claimed.requestId, { submissionId: job.submissionId, removed });
@@ -120,7 +177,7 @@ export class PracticeModelProxy {
     try {
       const budget = deadline - Date.now();
       if (budget <= 0) throw new Error('Expired practice permit.');
-      response = await this.deps.provider(claimed.requestId, body, AbortSignal.timeout(budget));
+      response = await this.deps.provider(claimed.requestId, wire, AbortSignal.timeout(budget));
     } catch (error) {
       this.consumers.delete(claimed.requestId);
       this.end(claimed, Date.now() >= deadline ? 'stalled' : 'interrupted');
@@ -217,7 +274,7 @@ export class PracticeModelProxy {
     return rows.map((row) => {
       const { pendingReceipt, ...item } = v.parse(attempt, row);
       const receipt = this.deps.usage.getModelRequest(item.requestId);
-      const outcome = receipt ? 'recorded' : item.claimedAt === null ? 'permitted'
+      const outcome = receipt ? 'recorded' : item.denial ? 'denied' : item.claimedAt === null ? 'permitted'
         : item.status !== null && item.status >= 400 ? 'refused' : 'unresolved';
       return { ...item, outcome, pending: pendingReceipt !== null, receipt };
     });

@@ -22,6 +22,10 @@ function tools({ reads }: PracticeAccess) {
   }));
 }
 
+export function practiceToolsDigest(definitions: ReturnType<typeof tools>) {
+  return createHash('sha256').update(canonicalJson(definitions)).digest('hex');
+}
+
 function identity({ hostId, harness, model, fundingId, instanceId, submissionId, generation, expiresAt }: PracticeJob) {
   return { hostId, harness, model, fundingId, instanceId, submissionId, generation, expiresAt };
 }
@@ -101,14 +105,14 @@ export function linkedPracticeDriver(db: StateDb, link: Link): PracticeDriver {
     }
   }
 
-  const digest = (access: PracticeAccess) => createHash('sha256').update(canonicalJson(tools(access))).digest('hex');
   return {
     ...link,
     async execute(job, turn: PrivateTurn, authorize) {
-      db.run('INSERT INTO native_practice_links VALUES (?, ?)', job.submissionId, digest(turn));
+      const reads = tools(turn);
+      db.run('INSERT INTO native_practice_links VALUES (?, ?)', job.submissionId, practiceToolsDigest(reads));
       const { message, instructions, effort } = turn;
       return follow(job, turn, authorize, {
-        kind: 'start', turn: { message, instructions, ...(effort ? { effort } : {}), reads: tools(turn) },
+        kind: 'start', turn: { message, instructions, ...(effort ? { effort } : {}), reads },
       });
     },
     connection: {
@@ -126,7 +130,7 @@ export function linkedPracticeDriver(db: StateDb, link: Link): PracticeDriver {
       },
       async resume(job, access, authorize) {
         const saved = db.get('SELECT tools FROM native_practice_links WHERE submissionId = ?', job.submissionId);
-        if (saved?.tools !== digest(access)) throw new Error('Practice read definitions changed.');
+        if (saved?.tools !== practiceToolsDigest(tools(access))) throw new Error('Practice read definitions changed.');
         const earlier = db.all('SELECT name FROM native_practice_reads WHERE submissionId = ? ORDER BY seq', job.submissionId)
           .map(({ name }) => v.parse(v.string(), name));
         const text = await follow(job, access, authorize, { kind: 'poll' });

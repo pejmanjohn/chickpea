@@ -8,7 +8,7 @@ import { tagStateStub } from '../../../src/config/state-rpc.ts';
 import type { TestRunStartRequest } from '../../../src/management/test-run-types.ts';
 import { installTestRunSchema, TestRunStoreLogic } from '../../../src/management/test-runs.ts';
 import { DoSqlStateDb } from '../../../src/state/do-state-db.ts';
-import { PracticeModelProxy } from '../../../src/state/practice-model-proxy.ts';
+import { PracticeModelProxy, PracticeRequestLimitError } from '../../../src/state/practice-model-proxy.ts';
 import type { PracticeJob } from '../../../src/state/native-practice-port.ts';
 import { PracticePlacement } from '../../../src/state/practice-placement.ts';
 import { UsageStoreLogic } from '../../../src/usage/store.ts';
@@ -43,6 +43,7 @@ export class ManagedPractice extends DurableObject<Env> {
   private readonly placement: PracticePlacement;
   private readonly proxy: PracticeModelProxy;
   private denied = false;
+  private refusedPermit?: number;
   private loseWrite = false;
 
   constructor(ctx: State, bindings: Env) {
@@ -69,8 +70,8 @@ export class ManagedPractice extends DurableObject<Env> {
       authorize: (plan) => practiceAuthorized(plan, undefined, env),
       waitUntil: (work) => ctx.waitUntil(work),
       snapshots: new Map([['gpt-5.4-2026-03-05', 'gpt-5.4']]),
-      provider: (requestId, body, signal) => env.PROVIDER.fetch(new Request('https://provider.invalid/v1/responses', {
-        method: 'POST', body: JSON.stringify(body), headers: { 'x-request-id': requestId },
+      provider: (requestId, wire, signal) => env.PROVIDER.fetch(new Request('https://provider.invalid/v1/responses', {
+        method: 'POST', body: wire, headers: { 'content-type': 'application/json', 'x-request-id': requestId },
         signal,
       })),
     });
@@ -84,7 +85,14 @@ export class ManagedPractice extends DurableObject<Env> {
       flue: { dispatch: noFlue, abort: noFlue, erase: noFlue, settlement: noFlue, creditBack: noFlue },
       managed: async (message) => {
         const { job, command } = message;
-        if (command.kind === 'permit') this.proxy.permit(job, command.seq);
+        if (command.kind === 'permit') {
+          try {
+            this.proxy.permit(job, command.seq);
+          } catch (error) {
+            if (error instanceof PracticeRequestLimitError) this.refusedPermit = command.seq;
+            throw error;
+          }
+        }
         return send(env.WORKER, 'command', message);
       },
       managedUsage: (id) => this.proxy.metadata(id),
@@ -131,6 +139,7 @@ export class ManagedPractice extends DurableObject<Env> {
     return {
       status: row.status, failure: row.failure, result: row.result, erasedAt: row.erasedAt,
       denied: this.denied,
+      refusedPermit: this.refusedPermit,
       submissionId: row.submissionId, instanceId: row.instanceId,
       measurements: usage?.measurements,
       attempts: row.submissionId ? this.proxy.report(row.submissionId) : [],
@@ -147,8 +156,8 @@ export class ManagedPractice extends DurableObject<Env> {
       const { pathname, searchParams } = new URL(request.url);
       if (pathname === '/setup') return Response.json(await this.setup());
       if (pathname === '/model') {
-        const { job, seq, body } = await request.json() as { job: PracticeJob; seq: number; body: unknown };
-        return this.proxy.forward(job, seq, body);
+        const job = JSON.parse(request.headers.get('x-practice-job')!) as PracticeJob;
+        return this.proxy.forward(job, Number(request.headers.get('x-practice-seq')), request);
       }
       if (pathname === '/restart') this.ctx.abort('Restart managed coordinator');
       if (pathname === '/lose-write') {

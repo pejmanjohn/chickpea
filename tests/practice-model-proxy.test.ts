@@ -8,7 +8,11 @@ import { practiceResponseStream } from '../src/state/practice-response-stream.ts
 import { hostedInstallation } from './helpers/installation-objects.ts';
 import { FakeTestRunInstances, startRequest } from './helpers/test-runs.ts';
 
-const body = { model: 'gpt-5.4', stream: true, input: 'private order question' };
+const body = { model: 'gpt-5.4', stream: true, store: false, input: 'private order question',
+  reasoning: { effort: 'medium', summary: 'auto' } };
+const post = (overrides: Record<string, unknown> = {}) => new Request('https://practice.invalid/model', {
+  method: 'POST', body: JSON.stringify({ ...body, ...overrides }),
+});
 const tokens = { input_tokens: 20, output_tokens: 4, total_tokens: 24,
   input_tokens_details: { cached_tokens: 7 }, output_tokens_details: { reasoning_tokens: 2 } };
 const event = (usage: unknown = tokens, id = 'resp_test') => 'data: ' + JSON.stringify({
@@ -24,6 +28,7 @@ async function setup(t: TestContext, idleMs = 2000) {
   const tasks: Promise<void>[] = [];
   const drains: Promise<void>[] = [];
   const hits: string[] = [];
+  const requests: string[] = [];
   let allowed = true;
   let fail: 'before' | 'after' | undefined;
   let upstream = () => stream();
@@ -40,8 +45,9 @@ async function setup(t: TestContext, idleMs = 2000) {
     testRuns: stores.testRuns, installationId: scope, authorize: async () => allowed,
     snapshots: new Map([['gpt-5.4-2026-03-05', body.model]]), idleMs,
     waitUntil: (work) => drains.push(work),
-    async provider(id) {
+    async provider(id, wire) {
       hits.push(id);
+      requests.push(wire);
       return upstream();
     },
   });
@@ -75,20 +81,190 @@ async function setup(t: TestContext, idleMs = 2000) {
   await placement.start(question, { kind: 'managed' });
   const job = await permits.promise;
   const report = () => proxy.report(job.submissionId);
-  return { db, job, proxy, open, report, hits, release, drains, revoke() { allowed = false; },
+  return { db, job, proxy, open, report, hits, requests, release, drains, revoke() { allowed = false; },
+    restore() { allowed = true; },
     failWrites(when?: 'before' | 'after') { fail = when; },
     respondWith(value: () => Response) { upstream = value; } };
 }
+
+test('the coordinator sets the output budget and sends only approved settings', async (t) => {
+  const { proxy, job, requests, report } = await setup(t);
+  const request = post({ prompt_cache_key: 'client', client_metadata: { thread_id: 'worker' },
+    tools: [{ type: 'namespace', name: 'message_user', tools: [] }], parallel_tool_calls: true });
+  await (await proxy.forward(job, 1, request)).text();
+  assert.deepEqual(JSON.parse(requests[0]!), {
+    ...body, max_output_tokens: 4096, tools: [], tool_choice: 'auto', parallel_tool_calls: false,
+  });
+  assert.equal(report()[0]!.requestBytes, Buffer.byteLength(requests[0]!));
+  assert.equal(report()[0]!.outputLimit, 4096);
+});
+
+test('a settings rejection consumes the permit and records no provider call after restart', async (t) => {
+  const { proxy, job, open, hits, report } = await setup(t);
+  const result = await proxy.forward(job, 1, post({ store: true }));
+  assert.equal(result.status, 403);
+  assert.equal(report()[0]!.outcome, 'denied');
+  assert.equal(report()[0]!.claimedAt, null);
+  const replacement = open();
+  replacement.recover();
+  replacement.permit(job, 1);
+  await assert.rejects(replacement.forward(job, 1, post()), /consumed/);
+  assert.deepEqual(hits, []);
+});
+
+test('rejects changed models, provider state, extra tools and unsuitable output budgets before forwarding', async (t) => {
+  for (const change of [
+    { model: 'gpt-5.4-mini' }, { reasoning: { effort: 'high', summary: 'auto' } }, { stream: false },
+    { service_tier: 'priority' }, { previous_response_id: 'resp_test' }, { background: true }, { conversation: 'other' },
+    { include: ['file_search_call.results'] }, { tool_choice: 'required' }, { prompt: { id: 'pmpt_other' } },
+    { input: [{ type: 'message', role: 'user', id: 'x', content: [{ type: 'input_image', image_url: 'https://example.com' }] }] },
+    { tools: [{ type: 'web_search' }] }, { tools: [{ type: 'mcp', server_url: 'https://example.com' }] },
+    { tools: [{ type: 'function', name: 'read_1_other', description: 'other', parameters: {}, strict: false }] },
+    ...[0, -1, 1.5, '512', 4097].map((max_output_tokens) => ({ max_output_tokens })),
+  ]) {
+    const { proxy, job, report, hits } = await setup(t);
+    assert.equal((await proxy.forward(job, 1, post(change))).status, 403, JSON.stringify(change));
+    assert.equal(report()[0]!.denial, 'settings');
+    assert.deepEqual(hits, []);
+  }
+});
+
+test('the byte limit applies to the stream and to the exact UTF-8 body after adding the output limit', async (t) => {
+  const limit = 256 * 1024;
+  const big = await setup(t);
+  const large = post({ input: '日'.repeat(90_000) });
+  large.headers.set('content-length', '1');
+  assert.equal((await big.proxy.forward(big.job, 1, large)).status, 413);
+  assert.equal(big.report()[0]!.denial, 'bytes');
+  assert.deepEqual(big.hits, []);
+  const tiny = await setup(t);
+  await (await tiny.proxy.forward(tiny.job, 1, post({ input: 'x' }))).text();
+  const room = limit - Buffer.byteLength(tiny.requests[0]!) + 1;
+  for (const extra of [0, 1]) {
+    const { job, proxy, requests } = await setup(t);
+    const request = post({ input: 'x'.repeat(room + extra) });
+    assert.ok((await request.clone().arrayBuffer()).byteLength < limit);
+    const response = await proxy.forward(job, 1, request);
+    assert.equal(response.status, extra ? 413 : 200);
+    await response.text();
+    assert.deepEqual(requests.map((value) => Buffer.byteLength(value)), extra ? [] : [limit]);
+  }
+});
+
+test('a retry needs the same outgoing bytes even when both requests fit the budget', async (t) => {
+  const { proxy, job, report, respondWith, requests } = await setup(t);
+  respondWith(() => new Response(null, { status: 429 }));
+  await proxy.forward(job, 1, post({ max_output_tokens: 512 }));
+  assert.equal(JSON.parse(requests[0]!).max_output_tokens, 512);
+  proxy.permit(job, 2);
+  assert.equal((await proxy.forward(job, 2, post({ max_output_tokens: 513 }))).status, 403);
+  assert.equal(report()[1]!.denial, 'changed_retry');
+  assert.equal(requests.length, 1);
+});
+
+test('the retry allowance covers the whole turn, including a new read and coordinator', async (t) => {
+  const { proxy, job, db, report, open, respondWith, hits } = await setup(t);
+  respondWith(() => new Response(null, { status: 503 }));
+  await proxy.forward(job, 1, post());
+  proxy.permit(job, 2);
+  respondWith(() => stream());
+  await (await proxy.forward(job, 2, post({ client_metadata: { thread_id: 'different' } }))).text();
+  db.run('INSERT INTO native_practice_reads VALUES (?, 3, ?)', job.submissionId, 'lookup');
+  proxy.permit(job, 4);
+  respondWith(() => new Response(null, { status: 503 }));
+  await proxy.forward(job, 4, post({ input: 'answer' }));
+  db.run('UPDATE native_practice_jobs SET generation = 2');
+  const replacement = open();
+  const next = { ...job, generation: 2 };
+  replacement.recover();
+  replacement.permit(next, 5);
+  assert.equal((await replacement.forward(next, 5, post({ input: 'answer' }))).status, 403);
+  assert.deepEqual(report().map((row) => [row.readCount, row.retryOf, row.denial]),
+    [[0, null, null], [0, 1, null], [1, null, null], [1, null, 'retry_limit']]);
+  assert.equal(hits.length, 3);
+});
+
+test('four permits survive replay, but a fifth request cannot use another read to extend the turn', async (t) => {
+  const { proxy, job, db, hits, open, report } = await setup(t);
+  for (const seq of [1, 3, 5, 7]) {
+    if (seq > 1) db.run('INSERT INTO native_practice_reads VALUES (?, ?, ?)', job.submissionId, seq - 1, 'lookup');
+    proxy.permit(job, seq);
+    await (await proxy.forward(job, seq, post({ input: String(seq) }))).text();
+  }
+  const replacement = open();
+  replacement.recover();
+  replacement.permit(job, 7);
+  db.run('INSERT INTO native_practice_reads VALUES (?, 8, ?)', job.submissionId, 'lookup');
+  assert.throws(() => replacement.permit(job, 9), /limit reached/);
+  assert.equal(report().length, 4);
+  assert.equal(hits.length, 4);
+});
+
+test('two concurrent retries of a refusal spend one allowance and reach the provider once', async (t) => {
+  const { proxy, job, hits, respondWith, report } = await setup(t);
+  respondWith(() => new Response(null, { status: 503 }));
+  await proxy.forward(job, 1, post());
+  proxy.permit(job, 2);
+  proxy.permit(job, 3);
+  const responses = await Promise.all([proxy.forward(job, 2, post()), proxy.forward(job, 3, post())]);
+  assert.deepEqual(responses.map((r) => r.status).sort(), [403, 503]);
+  assert.equal(hits.length, 2);
+  assert.deepEqual(report().filter((row) => row.retryOf !== null).map((row) => row.retryOf), [1]);
+  const denied = report().find((row) => row.denial)!;
+  assert.ok(['outcome', 'step', 'retry_limit'].includes(denied.denial!));
+  assert.equal(denied.claimedAt, null);
+  assert.ok(!hits.includes(denied.requestId));
+});
+
+test('bad JSON or UTF-8 consumes a permit without reporting a settings change', async (t) => {
+  for (const data of ['{', Uint8Array.of(0xff)]) {
+    const { proxy, job, report, hits } = await setup(t);
+    const request = new Request('https://practice.invalid/model', { method: 'POST', body: data });
+    assert.equal((await proxy.forward(job, 1, request)).status, 403);
+    assert.equal(report()[0]!.denial, 'body');
+    assert.deepEqual(hits, []);
+  }
+});
+
+test('permit redelivery cannot move a request to a later read step', async (t) => {
+  const { job, db, report, open, hits } = await setup(t);
+  db.run('INSERT INTO native_practice_reads VALUES (?, 2, ?)', job.submissionId, 'lookup');
+  db.run('UPDATE native_practice_jobs SET generation = 2');
+  const replacement = open();
+  const next = { ...job, generation: 2 };
+  replacement.permit(next, 1);
+  assert.equal((await replacement.forward(next, 1, post())).status, 403);
+  assert.equal(report()[0]!.readCount, 0);
+  assert.equal(report()[0]!.denial, 'step');
+  assert.deepEqual(hits, []);
+});
+
+test('a bad reply, ambiguous gateway failure or interrupted refusal does not permit a retry', async (t) => {
+  for (const status of [200, 403, 500, 502, 504, 503]) {
+    const { job, proxy, db, report, open, respondWith, hits } = await setup(t);
+    respondWith(() => new Response(null, { status }));
+    await proxy.forward(job, 1, post());
+    if (status === 503) {
+      db.run('UPDATE native_practice_attempts SET endedAs = NULL, finishedAt = NULL');
+    }
+    const next = open();
+    next.recover();
+    next.permit(job, 2);
+    assert.equal((await next.forward(job, 2, post())).status, 403);
+    assert.equal(report()[1]!.denial, 'outcome');
+    assert.equal(hits.length, 1);
+  }
+});
 
 test('a retry of one permit races a duplicate send but reaches the provider once', async (t) => {
   const { db, proxy, open, job, report, hits, release } = await setup(t);
   const id = report()[0]!.requestId;
   open().permit(job, 1);
-  const first = proxy.forward(job, 1, body);
-  await assert.rejects(open().forward(job, 1, body), /consumed/);
+  const first = proxy.forward(job, 1, post());
+  await assert.rejects(open().forward(job, 1, post()), /consumed/);
   assert.equal(await (await first).text(), event());
   open().permit(job, 1);
-  await assert.rejects(proxy.forward(job, 1, body), /consumed/);
+  await assert.rejects(proxy.forward(job, 1, post()), /consumed/);
   assert.deepEqual(hits, [id]);
   const measurement = await release();
   assert.equal(measurement.totalTokens, 24);
@@ -99,16 +275,16 @@ test('a retry of one permit races a duplicate send but reaches the provider once
   assert.equal(db.get('SELECT 1 FROM native_practice_jobs'), undefined);
   assert.equal(report()[0]!.receipt?.outputTokens.reasoning, 2);
   assert.ok(!JSON.stringify(db.all('SELECT * FROM native_practice_attempts')).includes(body.input));
-  await assert.rejects(proxy.forward(job, 1, body), /Inactive/);
+  await assert.rejects(proxy.forward(job, 1, post()), /Inactive/);
 });
 
 test('a lost provider reply stays unresolved through erase, then a late report counts once', async (t) => {
   const { proxy, job, open, hits, report, release, respondWith, db } = await setup(t);
   respondWith(() => { throw new Error('Disconnected'); });
-  await assert.rejects(proxy.forward(job, 1, body), /Disconnected/);
+  await assert.rejects(proxy.forward(job, 1, post()), /Disconnected/);
   assert.equal(report()[0]!.endedAs, 'interrupted');
   assert.ok(report()[0]!.finishedAt);
-  await assert.rejects(open().forward(job, 1, body), /consumed/);
+  await assert.rejects(open().forward(job, 1, post()), /consumed/);
   const measurement = await release();
   assert.equal(measurement.totalTokens, null);
   assert.equal(measurement.usageCompleteness, 'not_reported');
@@ -131,36 +307,39 @@ test('a lost provider reply stays unresolved through erase, then a late report c
   assert.equal(hits.length, 1);
 });
 
-test('a replacement must obtain fresh authority for an unused permit', async (t) => {
-  const { proxy, job, db, report, hits, open, revoke } = await setup(t);
+test('a replacement checks authority and a later restoration cannot reopen a denied permit', async (t) => {
+  const { proxy, job, db, report, hits, open, revoke, restore } = await setup(t);
   const id = report()[0]!.requestId;
-  await assert.rejects(proxy.forward(job, 3, body), /Missing/);
+  await assert.rejects(proxy.forward(job, 3, post()), /Missing/);
   await assert.rejects(proxy.observe(id, stream()), /Unknown/);
-  await assert.rejects(proxy.forward(job, 1, { ...body, model: 'other' }), /denied/);
-  await assert.rejects(proxy.forward({ ...job, hostId: 'other' }, 1, body), /Inactive/);
-  await assert.rejects(proxy.forward({ ...job, fundingId: 'other' }, 1, body), /Inactive/);
-  await assert.rejects(open('inst_other').forward(job, 1, body), /route/);
+  await assert.rejects(proxy.forward({ ...job, hostId: 'other' }, 1, post()), /Inactive/);
+  await assert.rejects(proxy.forward({ ...job, fundingId: 'other' }, 1, post()), /Inactive/);
+  await assert.rejects(open('inst_other').forward(job, 1, post()), /route/);
   db.run('UPDATE native_practice_jobs SET generation = 2');
   const next = { ...job, generation: 2 };
-  await assert.rejects(proxy.forward(job, 1, body), /Inactive/);
-  await assert.rejects(proxy.forward(next, 1, body), /Missing/);
+  await assert.rejects(proxy.forward(job, 1, post()), /Inactive/);
+  await assert.rejects(proxy.forward(next, 1, post()), /Missing/);
   open().permit(next, 1);
   assert.equal(report()[0]!.requestId, id);
   revoke();
-  await assert.rejects(proxy.forward(next, 1, body), /denied/);
+  assert.equal((await proxy.forward(next, 1, post())).status, 403);
+  assert.equal(report()[0]!.denial, 'authority');
   assert.equal(report()[0]!.claimedAt, null);
+  restore();
+  open().permit(next, 1);
+  await assert.rejects(open().forward(next, 1, post()), /consumed/);
   assert.deepEqual(hits, []);
 });
 
 test('a takeover cannot reopen a claimed request before its receipt arrives', async (t) => {
   const { proxy, job, db, report, hits, open, respondWith } = await setup(t);
   respondWith(() => { throw new Error('Lost connection'); });
-  await assert.rejects(proxy.forward(job, 1, body), /Lost connection/);
+  await assert.rejects(proxy.forward(job, 1, post()), /Lost connection/);
   db.run('UPDATE native_practice_jobs SET generation = 2');
   const replacement = open();
   const next = { ...job, generation: 2 };
   replacement.permit(next, 1);
-  await assert.rejects(replacement.forward(next, 1, body), /consumed/);
+  await assert.rejects(replacement.forward(next, 1, post()), /consumed/);
   assert.deepEqual(hits, [report()[0]!.requestId]);
   assert.equal(report()[0]!.outcome, 'unresolved');
   await replacement.observe(hits[0]!, stream());
@@ -171,29 +350,31 @@ test('only a configured snapshot can stand for the exact requested provider mode
   const { proxy, job, report, respondWith, release } = await setup(t);
   const dated = event().replace('gpt-5.4', 'gpt-5.4-2026-03-05');
   respondWith(() => stream(dated));
-  assert.equal(await (await proxy.forward(job, 1, body)).text(), dated);
+  assert.equal(await (await proxy.forward(job, 1, post())).text(), dated);
   assert.equal(report()[0]!.reportedModel, 'gpt-5.4-2026-03-05');
   assert.equal(report()[0]!.receipt?.model, body.model);
   assert.equal(proxy.metadata(job.submissionId)?.returnedModel?.id, 'gpt-5.4-2026-03-05');
-  for (const [i, name] of ['gpt-5.4-mini', 'gpt-5.4-2099-01-01', 'gpt-5.4-2026-03-05-extra'].entries()) {
+  assert.equal((await release()).totalTokens, 24);
+  for (const name of ['gpt-5.4-mini', 'gpt-5.4-2099-01-01', 'gpt-5.4-2026-03-05-extra']) {
+    const other = await setup(t);
     const wire = event().replace('gpt-5.4', name);
-    proxy.permit(job, i + 2);
-    respondWith(() => stream(wire));
-    assert.equal(await (await proxy.forward(job, i + 2, body)).text(), wire);
-    assert.equal(report()[i + 1]!.outcome, 'unresolved');
+    other.respondWith(() => stream(wire));
+    assert.equal(await (await other.proxy.forward(other.job, 1, post())).text(), wire);
+    assert.equal(other.report()[0]!.endedAs, 'model_mismatch');
+    assert.equal((await other.release()).totalTokens, null);
   }
-  assert.equal((await release()).totalTokens, null);
 });
 
 test('a refused retry and an incomplete stream cannot make partial usage look complete', async (t) => {
-  const { proxy, job, report, release, respondWith } = await setup(t);
-  await (await proxy.forward(job, 1, body)).text();
+  const { proxy, job, report, release, respondWith, db } = await setup(t);
+  await (await proxy.forward(job, 1, post())).text();
+  db.run('INSERT INTO native_practice_reads VALUES (?, 2, ?)', job.submissionId, 'lookup');
   proxy.permit(job, 3);
   respondWith(() => new Response(null, { status: 503 }));
-  await proxy.forward(job, 3, body);
+  await proxy.forward(job, 3, post());
   proxy.permit(job, 4);
   respondWith(() => stream('data: {"type":"response.created"}\n\n'));
-  await (await proxy.forward(job, 4, body)).text();
+  await (await proxy.forward(job, 4, post())).text();
   assert.deepEqual(report().map((row) => [row.status, row.receipt?.inputTokens]), [[200, 13], [503, undefined], [200, undefined]]);
   const measurement = await release();
   assert.equal(measurement.totalTokens, null);
@@ -201,17 +382,16 @@ test('a refused retry and an incomplete stream cannot make partial usage look co
 });
 
 test('malformed totals, invalid token splits and multiple terminal events leave usage unknown', async (t) => {
-  const { proxy, job, report, respondWith } = await setup(t);
-  for (const [index, data] of [
+  for (const data of [
     event(null), event({ ...tokens, total_tokens: 2 }), event({ ...tokens, input_tokens_details: { cached_tokens: 21 } }),
     event({ ...tokens, output_tokens_details: { reasoning_tokens: 5 } }), event() + event(),
     event({ ...tokens, input_tokens: -1, total_tokens: 3 }), 'data: broken\n\n' + event(),
     '\uFEFF' + event() + event(), event().trimEnd(),
-  ].entries()) {
-    proxy.permit(job, index + 1);
+  ]) {
+    const { proxy, job, report, respondWith } = await setup(t);
     respondWith(() => stream(data));
-    await (await proxy.forward(job, index + 1, body)).text();
-    assert.equal(report().at(-1)!.receipt, undefined);
+    assert.equal(await (await proxy.forward(job, 1, post())).text(), data.replace(/^\uFEFF/, ''));
+    assert.equal(report()[0]!.receipt, undefined);
   }
 });
 
@@ -237,7 +417,7 @@ test('the worker receives a split UTF-8 delta before completion and cancellation
   const bytes = new TextEncoder().encode(prefix);
   const cut = bytes.indexOf(0xe6) + 1;
   for (const slice of [bytes.slice(0, cut), bytes.slice(cut, -1), bytes.slice(-1)]) upstream.push.enqueue(slice);
-  const response = await proxy.forward(job, 1, body);
+  const response = await proxy.forward(job, 1, post());
   const reader = response.body!.getReader();
   const first = await reader.read();
   assert.equal(new TextDecoder().decode(first.value), prefix);
@@ -255,7 +435,7 @@ test('incomplete output can report usage without completing the run total', asyn
   const { proxy, job, report, respondWith, release } = await setup(t);
   const wire = '\uFEFF' + event().replaceAll('completed', 'incomplete');
   respondWith(() => stream(wire));
-  assert.deepEqual(await (await proxy.forward(job, 1, body)).bytes(), new TextEncoder().encode(wire));
+  assert.deepEqual(await (await proxy.forward(job, 1, post())).bytes(), new TextEncoder().encode(wire));
   const attempt = report()[0]!;
   assert.equal(attempt.endedAs, 'incomplete');
   assert.equal(attempt.receipt?.outcome, 'stopped');
@@ -281,7 +461,7 @@ test('provider keepalives cannot extend the drain deadline after a worker discon
   const upstream = source();
   respondWith(() => upstream.response);
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
-  const response = await proxy.forward(job, 1, body);
+  const response = await proxy.forward(job, 1, post());
   await response.body!.cancel();
   t.mock.timers.tick(4000);
   upstream.push.enqueue(new TextEncoder().encode(': keepalive\n\n'));
@@ -299,7 +479,7 @@ test('confirmed removal starts draining without a downstream cancellation', asyn
   const upstream = source();
   respondWith(() => upstream.response);
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
-  const response = await proxy.forward(job, 1, body);
+  const response = await proxy.forward(job, 1, post());
   proxy.workerRemoved('unrelated');
   t.mock.timers.tick(5000);
   const delta = 'data: {"type":"response.output_text.delta","delta":"Tuesday"}\n\n';
@@ -324,13 +504,13 @@ for (const usage of [tokens, null]) {
     respondWith(() => upstream.response);
     const delta = 'data: {"type":"response.output_text.delta","delta":"Tuesday"}\n\n';
     upstream.push.enqueue(new TextEncoder().encode(delta + event(usage)));
-    const reader = (await proxy.forward(job, 1, body)).body!.getReader();
+    const reader = (await proxy.forward(job, 1, post())).body!.getReader();
     assert.equal(new TextDecoder().decode((await reader.read()).value), delta);
     upstream.push.error(new Error('Disconnected'));
     await assert.rejects(reader.read(), /interrupted/);
     assert.equal(report()[0]!.endedAs, 'interrupted');
     assert.equal(report()[0]!.receipt, undefined);
-    await assert.rejects(proxy.forward(job, 1, body), /consumed/);
+    await assert.rejects(proxy.forward(job, 1, post()), /consumed/);
     assert.equal(hits.length, 1);
   });
 }
@@ -342,16 +522,17 @@ test('the response budget counts both accumulated bytes and small events', async
   respondWith(() => upstream.response);
   const chunk = encoder.encode(':' + 'x'.repeat(524288) + '\n\n');
   upstream.push.enqueue(chunk);
-  const reader = (await proxy.forward(job, 1, body)).body!.getReader();
+  const reader = (await proxy.forward(job, 1, post())).body!.getReader();
   assert.equal((await reader.read()).value?.byteLength, chunk.byteLength);
   upstream.push.enqueue(chunk);
   await assert.rejects(reader.read(), /oversize/);
   assert.ok(upstream.cancelled);
-  proxy.permit(job, 2);
-  respondWith(() => stream(': ping\n\n'.repeat(4096) + event()));
-  await assert.rejects((await proxy.forward(job, 2, body)).text(), /oversize/);
-  assert.deepEqual(report().map((row) => row.endedAs), ['oversize', 'oversize']);
-  assert.ok(report().every((row) => !row.receipt));
+  assert.equal(report()[0]!.endedAs, 'oversize');
+  const other = await setup(t);
+  other.respondWith(() => stream(': ping\n\n'.repeat(4096) + event()));
+  await assert.rejects((await other.proxy.forward(other.job, 1, post())).text(), /oversize/);
+  assert.equal(other.report()[0]!.endedAs, 'oversize');
+  assert.ok(!report()[0]!.receipt && !other.report()[0]!.receipt);
 });
 
 for (const when of ['before', 'after'] as const) {
@@ -360,7 +541,7 @@ for (const when of ['before', 'after'] as const) {
     const wire = event().replace('"status":', '"output":"private answer","status":');
     failWrites(when);
     respondWith(() => stream(wire));
-    assert.equal(await (await proxy.forward(job, 1, body)).text(), wire);
+    assert.equal(await (await proxy.forward(job, 1, post())).text(), wire);
     const saved = report()[0]!;
     assert.equal(saved.pending, true);
     assert.equal(!!saved.receipt, when === 'after');
@@ -380,18 +561,17 @@ for (const when of ['before', 'after'] as const) {
 }
 
 test('an idle stream is cancelled and an oversized event never reaches the worker', async (t) => {
-  const { proxy, job, report, respondWith } = await setup(t, 50);
-  for (const [index, reason] of ['stalled', 'oversize'].entries()) {
+  for (const reason of ['stalled', 'oversize']) {
+    const { proxy, job, report, respondWith } = await setup(t, 50);
     const upstream = source();
     respondWith(() => upstream.response);
-    if (index) {
-      proxy.permit(job, 2);
+    if (reason === 'oversize') {
       upstream.push.enqueue(new Uint8Array(2_000_000));
     } else upstream.push.enqueue(Uint8Array.of(0xe6));
-    const response = await proxy.forward(job, index + 1, body);
+    const response = await proxy.forward(job, 1, post());
     await assert.rejects(response.text(), /Practice stream/);
     assert.equal(upstream.cancelled, true);
-    assert.equal(report()[index]!.endedAs, reason);
-    assert.equal(report()[index]!.receipt, undefined);
+    assert.equal(report()[0]!.endedAs, reason);
+    assert.equal(report()[0]!.receipt, undefined);
   }
 });
