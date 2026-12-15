@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { randomInt, randomUUID } from 'node:crypto';
+import { randomInt } from 'node:crypto';
 import { statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { Response } from 'miniflare';
 
+import { rehearseResponses } from '../../../tests/helpers/practice-responses.ts';
 import { NATIVE_READ } from '../../../tests/helpers/private-practice.ts';
 import { outsideGit } from '../../lib/private-evidence.mjs';
 import { raw } from './private-orders.mjs';
@@ -22,26 +23,6 @@ function reserveCall(directory) {
     }
   }
   throw new Error('Provider check budget exhausted.');
-}
-
-function rehearsal(n, date, cutoff) {
-  const call = { type: 'function_call', status: 'completed', id: 'fc_test', call_id: 'call_' + randomUUID(),
-    name: NATIVE_READ, arguments: '{"order":"42"}' };
-  const message = { type: 'message', id: 'msg_final', status: 'completed', role: 'assistant', phase: 'final_answer',
-    content: [{ type: 'output_text', text: date, annotations: [], logprobs: [] }] };
-  const output = cutoff ? [] : [{ type: 'reasoning', id: 'rs_' + n, content: [],
-    summary: [{ type: 'summary_text', text: 'Checking shipping.' }], encrypted_content: 'c3ludGhldGlj' },
-    n === 1 ? call : message];
-  const generated = cutoff ? 16 : 29;
-  const response = { id: 'resp_' + n, model: 'gpt-5.4-2026-03-05', status: cutoff ? 'incomplete' : 'completed', output,
-    incomplete_details: cutoff ? { reason: 'max_output_tokens' } : null,
-    usage: { input_tokens: 100 * n, output_tokens: generated, total_tokens: 100 * n + generated,
-      input_tokens_details: { cached_tokens: 10 }, output_tokens_details: { reasoning_tokens: 12 } } };
-  const event = (type, data) => 'event: ' + type + '\ndata: ' + JSON.stringify({ type, ...data }) + '\n\n';
-  const wire = event('response.created', { response: { id: response.id, status: 'in_progress' } }) +
-    output.map((item, output_index) => event('response.output_item.added', { item, output_index }) +
-      event('response.output_item.done', { item, output_index })).join('') + event('response.' + response.status, { response });
-  return new globalThis.Response(wire, { headers: { 'content-type': 'text/event-stream' } });
 }
 
 function shape(items) {
@@ -134,7 +115,7 @@ export function providerCheck(args) {
       const response = live ? await fetch('https://api.openai.com/v1/responses', {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(25_000), body: bytes,
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key, 'X-Client-Request-Id': id },
-      }) : rehearsal(n, date, cutoff);
+      }) : rehearseResponses(n, date, { name: NATIVE_READ, order: '42' }, cutoff);
       if (response.status !== 200) {
         const error = (await response.json().catch(() => null))?.error;
         const label = (value) => typeof value === 'string' && /^[a-z0-9_.[\]-]{1,80}$/i.test(value) ? value : undefined;
