@@ -48,7 +48,7 @@ function done(name: string, kind: DoneSetupConnection['connection']['kind'], mor
   return { connection: { connectionId: 'acme', name, kind, status: 'ready' }, notFound: [], ...more };
 }
 
-test('a Meta Ads sign-in reports the person\'s account, its access, and the ad accounts they approved for its tools', () => {
+test('a Meta Ads sign-in reports the person\'s account, the ad accounts they approved for its tools, and what the sign-in lets the Agent do', () => {
   const chosen = doneSetupChoices(link('catalog_connection', { presetId: 'meta-ads' }, 'write'), done('Meta Ads', 'service', {
     owner: 'team',
     server: {
@@ -66,7 +66,7 @@ test('a Meta Ads sign-in reports the person\'s account, its access, and the ad a
     owner: 'team',
     access: 'write',
     accounts: ['act_101', 'act_202'],
-    nextStep: 'On Chickpea\'s setup page, the person chose a team account, write access, and 2 ad accounts for its tools. Keep what they chose, and ask them before you change it.',
+    nextStep: 'On Chickpea\'s setup page, the person chose a team account and 2 ad accounts for its tools. Its sign-in lets this Agent read and write. Keep what they chose, and ask them before you change it.',
   });
 });
 

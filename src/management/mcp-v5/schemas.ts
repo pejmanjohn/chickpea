@@ -1030,7 +1030,7 @@ export const getSetupStatusOutput = z.strictObject({
     }).optional().describe('A custom MCP server whose tools differ from the ones you asked for.'),
     nextStep: z.string(),
   }).optional()
-    .describe('done: what the person chose in Chickpea that you didn\'t, as it is now: the account and access they picked on the setup page, or the tools this Agent may call when they differ from what you asked. They are the person\'s choices: keep them, and ask before you change them.'),
+    .describe('done: what the person chose in Chickpea that you didn\'t, as it is now: the account they picked on the setup page and what its sign-in lets the Agent do, or the tools this Agent may call when they differ from what you asked. Keep the person\'s choices, and ask before you change them.'),
 });
 
 /** The recipe document as the service exports it: version 2, or 3 when a connection names hostPaths (recipes.ts). */

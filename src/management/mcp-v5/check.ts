@@ -395,7 +395,7 @@ function listingCheck(
   const missing = unlistedAllowedTools(allowed, tools, metaAds);
   if (missing.length === 0) {
     const mayCall = allowed.length === count ? '' : `; this Agent may call ${allowed.length}`;
-    return { ...base, status: 'ok', detail: `Answered and listed ${count} tools${mayCall}.` };
+    return { ...base, status: 'ok', detail: `Answered and listed ${count} ${count === 1 ? 'tool' : 'tools'}${mayCall}.` };
   }
   const names = missing.join(', ');
   const lists = `Lists ${count} ${count === 1 ? 'tool' : 'tools'}`;

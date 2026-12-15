@@ -262,7 +262,7 @@ import type { SlackMember } from '../slack/transport/types.ts';
 import { approvedNewKeyedApiConnections, CONNECTION_APPROVAL_WINDOW_MS } from './connection-approval.ts';
 import type { IssuedSetup, SetupDelivery } from './slack-key-setup.ts';
 import { isConnectionSetup, setupWakeAgent } from './setup-wake.ts';
-import { askAgainInstruction } from './tools-not-found.ts';
+import { askAgainInstruction, setupRequestedTools } from './tools-not-found.ts';
 import type { SavedKeyCheckInput, SavedKeyCheckResult } from './saved-key-check.ts';
 import type { ConnectionReasonCode } from '../connections/connection-reason.ts';
 import {
@@ -2928,10 +2928,10 @@ export class WorkspaceManagementService {
   }
 
   /**
-   * The tools a requester's finished MCP key link asked for that
-   * the key's first listing didn't reach, so the grant dropped them
-   * (toolsPastFirstListing). Empty for any other link: a sign-in link's
-   * scopes are OAuth scopes, not tools.
+   * The tools a requester's finished MCP link asked for that its
+   * first listing didn't reach, so the grant dropped them
+   * (toolsPastFirstListing). Empty for any other link, and for a sign-in
+   * link made before it recorded its tools.
    */
   async setupToolsNotFound(
     context: ApplyWorkspaceChangesInput['context'],
@@ -2942,12 +2942,13 @@ export class WorkspaceManagementService {
     if (!result || !('setupOperationId' in result)) return [];
     const setup = await this.stores.management.getSetup(setupToken, this.now());
     const connectionId = setup?.target.connectionId;
-    if (setup?.status !== 'completed' || setup.action !== 'mcp_credentials' || !connectionId) return [];
+    const requested = setup && setupRequestedTools(setup);
+    if (setup?.status !== 'completed' || !requested || !connectionId) return [];
     const actor = await this.requireLiveActor(context);
     const workspaceIds = connectionWorkspaceIds(actor, await this.stores.identity.getOrganization());
     const account = (await Promise.all(workspaceIds.map((id) => this.stores.config.listConnectionAccounts(id))))
       .flat().find(({ id }) => id === connectionId);
-    return account?.policy.kind === 'mcp' ? toolsPastFirstListing(setup.scopes, account.policy) : [];
+    return account?.policy.kind === 'mcp' ? toolsPastFirstListing(requested, account.policy) : [];
   }
 
   /** Slack's turn budget arrives from its tools; any other door takes from the member's window. */

@@ -671,7 +671,7 @@ test('an MCP reconnect signs the same managed account in again, and an unknown a
   assert.deepEqual(h.woken, []);
   const status = await getSetupStatus({ service: h.service, context: async () => context }, { setupToken: setupId });
   assert.equal(status.status, 'done');
-  assert.equal(status.chosen, undefined, 'the page locked the owner and access, so the person chose neither');
+  assert.equal(status.chosen, undefined, 'the page locked the owner and access, so it reports neither');
 
   h.failClientLookup();
   const success = await h.page(setupId);
@@ -748,7 +748,7 @@ test('a finished link reports the connection of the account the person picked, n
 });
 
 // C (plugin study 12-15): "done" alone left the coding agent to guess what the person picked, and it changed it back.
-test('a finished link says which account and access the person chose on the page, whatever the call asked for', async (t) => {
+test('a finished link says which account the person chose on the page, whatever the call asked for, and what its sign-in lets the Agent do', async (t) => {
   const h = await harness(t, 'mcp-choices');
   const context = h.mcp(h.owner, CHATGPT_CLIENT);
   const deps = { service: h.service, context: async () => context, baseUrl: ORIGIN };
@@ -768,7 +768,7 @@ test('a finished link says which account and access the person chose on the page
   assert.deepEqual(picked.chosen, {
     owner: 'team',
     access: 'write',
-    nextStep: 'On Chickpea\'s setup page, the person chose a team account and write access. Keep what they chose, and ask them before you change it.',
+    nextStep: 'On Chickpea\'s setup page, the person chose a team account. Its sign-in lets this Agent read and write. Keep what they chose, and ask them before you change it.',
   });
 
   // The page asks whose account it is even when the call named one, so the person's answer is reported.
@@ -780,7 +780,7 @@ test('a finished link says which account and access the person chose on the page
   assert.deepEqual(named.chosen, {
     owner: 'member',
     access: 'read',
-    nextStep: 'On Chickpea\'s setup page, the person chose their own account and read-only access. Keep what they chose, and ask them before you change it.',
+    nextStep: 'On Chickpea\'s setup page, the person chose their own account. Its sign-in lets this Agent only read. Keep what they chose, and ask them before you change it.',
   });
 });
 

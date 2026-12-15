@@ -18,7 +18,7 @@ export interface DoneSetupConnection {
   notFound: readonly string[];
 }
 
-/** The links whose setup page asks whose account it is and, for a sign-in, its access. */
+/** The links whose setup page asks whose account it is; a sign-in's access is reported beside it. */
 const CATALOG_SETUPS: ReadonlySet<ManagementSetupPublicStatus['action']> = new Set(['catalog_connection', 'managed_connection']);
 
 /** get_setup_status's chosen, for a done link: what its page and Chickpea recorded beside what the link asked for. */
@@ -84,22 +84,23 @@ export interface SetupChoiceFacts {
 
 /**
  * What the person chose in Chickpea that the coding agent didn't, and the
- * next step that keeps it: the account and access they picked on the setup
- * page, and a custom MCP server's tools where they differ from the ones the
- * link asked for. Undefined when there is nothing to say.
+ * next step that keeps it: the account and ad accounts they picked on the
+ * setup page, and a custom MCP server's tools where they differ from the ones
+ * the link asked for. A sign-in's access is stated as what it gives: most
+ * setup pages set it themselves. Undefined when there is nothing to say.
  */
 export function setupChoices(facts: SetupChoiceFacts): Chosen | undefined {
   const tools = facts.tools && toolChanges(facts.tools);
   const accounts = facts.accounts && facts.accounts.length > 0 ? [...facts.accounts] : undefined;
   const picked = [
     facts.owner && OWNER[facts.owner],
-    facts.access && ACCESS[facts.access],
     accounts && (accounts.length === 1 ? 'one ad account for its tools' : `${accounts.length} ad accounts for its tools`),
   ].filter((part): part is string => Boolean(part));
   const changedTools = Boolean(tools?.added || tools?.removed);
-  if (picked.length === 0 && !tools) return undefined;
+  if (picked.length === 0 && !facts.access && !tools) return undefined;
   const sentences = [
     picked.length > 0 ? `On Chickpea's setup page, the person chose ${andList(picked)}.` : '',
+    facts.access ? ACCESS[facts.access] : '',
     changedTools && tools
       ? `After you asked, the person chose which ${facts.name} tools this Agent may call: ${tools.allowed} of them, where you asked for ${tools.asked}.`
       : '',
@@ -116,7 +117,7 @@ export function setupChoices(facts: SetupChoiceFacts): Chosen | undefined {
 }
 
 const OWNER = { team: 'a team account', member: 'their own account' } as const;
-const ACCESS = { write: 'write access', read: 'read-only access' } as const;
+const ACCESS = { write: 'Its sign-in lets this Agent read and write.', read: 'Its sign-in lets this Agent only read.' } as const;
 
 /**
  * The asked tools against the allowed ones, or undefined when they match. A

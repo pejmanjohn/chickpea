@@ -16,6 +16,7 @@ import {
 } from '../qa/connection-gauntlet/harness.ts';
 import { createGauntletTarget, memoryTargetState } from '../qa/connection-gauntlet/target/app.ts';
 import { GAUNTLET } from '../qa/connection-gauntlet/target/credentials.ts';
+import { manyToolName } from '../qa/connection-gauntlet/target/many.ts';
 
 let fixtures = 0;
 
@@ -128,4 +129,22 @@ test('a tool asked for that the server doesn\'t list is no one\'s choice: get_se
     tools: { asked: 2, allowed: 1, notListed: ['gauntlet_reed'] },
     nextStep: 'gauntlet_reed, which you asked for, isn\'t among the tools Notes lists, so this Agent can\'t call it. Check its name with test_connection toolSearch.',
   });
+}));
+
+// Defect caught (#1011 review): a sign-in link's scopes are OAuth scopes, so a tool asked for past the first listing
+// was named as one the server doesn't list, with a step to check its name instead of adding it again.
+test('a sign-in whose first listing stops before a tool asked for names it in toolsNotFound, as a key does', () => run(async (f) => {
+  const connected = structured(await f.mcpTool('connect_service', {
+    agentId: AGENT_ID, version: await version(f), idempotencyKey: 'choices-many',
+    custom: { kind: 'mcp', name: 'Many', url: `${TARGET_ORIGIN}/mcp/oauth-many`, auth: 'sign_in', allowedTools: [manyToolName(1), manyToolName(80)] },
+  }));
+  const page = await signInThrough(f, connected.setup.url);
+  assert.equal(page.kind, 'connected', JSON.stringify(page));
+  // The sign-in's page says so too, after its heading.
+  assert.ok(page.sentence.endsWith('Many has more tools than Chickpea read, and many_080 wasn\'t among them, so your Agent can\'t use it yet. Ask for it again by name, in Slack or in your coding agent, and Chickpea will look further for it.'), page.sentence);
+
+  const done = await status(f, connected.setup.setupToken);
+  assert.equal(done.status, 'done');
+  assert.deepEqual(done.toolsNotFound?.tools, [manyToolName(80)]);
+  assert.equal(done.chosen, undefined, 'a tool the listing didn\'t reach is left to toolsNotFound');
 }));
