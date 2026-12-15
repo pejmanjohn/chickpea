@@ -274,6 +274,6 @@ function write(
 ): ManagedConnectorDefinition['capabilities'][number] {
   return {
     id, connectorToolkit: 'googleads', accessLane: 'write', effect,
-    toolName, description, input, maxResultBytes: DEFAULT_RESULT_LIMIT, sideEffectLabel,
+    toolName, description, input, maxResultBytes: DEFAULT_RESULT_LIMIT, sideEffectLabel, check: 'validate_only',
   };
 }

@@ -24,7 +24,7 @@ import type {
   ManagedAccessLane,
   ManagedProviderAvailability,
 } from './catalog/index.ts';
-import { MANAGED_CONNECTOR_CATALOG } from './catalog/index.ts';
+import { MANAGED_CONNECTOR_CATALOG, practiceUse } from './catalog/index.ts';
 import {
   ManagedAuthorizationExpiredError,
   ManagedAuthorityDeniedError,
@@ -46,10 +46,19 @@ export const MAX_MANAGED_CONNECTION_RESULT_BYTES = 256 * 1024;
 let warnedMissingComposioAuthConfigs: string | undefined;
 let warnedUnavailableComposioConfiguration = false;
 
+/**
+ * How an invocation runs a capability: `apply` as in Slack, or `check`, a
+ * practice run's, where a write the catalog marks with `check` is validated by
+ * the service and changes nothing, and any other write is refused.
+ */
+export type ManagedInvocationMode = 'apply' | 'check';
+
 export interface ManagedConnectionExecutionInput {
   policy: EffectiveManagedPolicy;
   capability: string;
   arguments: Record<string, unknown>;
+  /** Absent applies. invokeManagedConnectionCapability always sets it. */
+  mode?: ManagedInvocationMode;
   signal?: AbortSignal;
   /** Recheck the admitted invocation before external work; never changes its policy. */
   revalidateAuthority?: () => Promise<void>;
@@ -437,6 +446,7 @@ export async function invokeManagedConnectionCapability(input: {
   connectionAccountId: string;
   capability: string;
   arguments: Record<string, unknown>;
+  mode: ManagedInvocationMode;
   usage?: UsageStore;
   correlation?: {
     operationId?: string;
@@ -478,6 +488,13 @@ export async function invokeManagedConnectionCapability(input: {
     }
     if (!selected.policy.allowedCapabilities.includes(input.capability)) {
       throw new Error('Managed connection capability is not available to this Agent');
+    }
+    if (input.mode === 'check' && !practiceUse(capabilityDefinition)) {
+      throw new ManagedProviderRequestError(
+        'validation_failed',
+        'A practice run can\'t make this change, and this service can\'t check it without making it',
+        { remoteCallCount: 0, providerToolCallCount: 0, capabilityToolDispatched: false, definiteFailure: true },
+      );
     }
     const provider = input.providers.get(selected.policy.adapterId);
     if (!provider) {
@@ -606,6 +623,7 @@ export async function invokeManagedConnectionCapability(input: {
       policy: executionPolicy,
       capability: input.capability,
       arguments: input.arguments,
+      mode: input.mode,
       ...(input.signal ? { signal: input.signal } : {}),
     });
     result = executed;

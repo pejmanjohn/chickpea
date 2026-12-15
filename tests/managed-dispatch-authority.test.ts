@@ -72,7 +72,7 @@ for (const boundary of ['quota', 'client', 'preflight', 'session'] as const) {
         async recordConnectorUsage(record: Record<string, unknown>) { records.push(record); },
         async releaseConnectorQuota(reservation: { bucket: string }) { releases.push(reservation.bucket); },
       } as unknown as UsageStore;
-      const invocation = invokeManagedConnectionCapability({ config, identity,
+      const invocation = invokeManagedConnectionCapability({ mode: 'apply', config, identity,
         providers: createManagedConnectionProviderRegistry([provider]), usage,
         workspaceId: 'T', agentId: 'agent', actorMembershipId: 'm', connectionAccountId: 'a',
         capability: 'youtube.playlists.create', arguments: { channelHandle: 'ch', title: 'Test', privacyStatus: 'private' },
@@ -205,7 +205,7 @@ test('a Notion page choice that changes during a request denies the rest of it',
     },
   };
 
-  await assert.rejects(invokeManagedConnectionCapability({ config, identity,
+  await assert.rejects(invokeManagedConnectionCapability({ mode: 'apply', config, identity,
     providers: createManagedConnectionProviderRegistry([provider]),
     workspaceId: 'T', agentId: 'agent', actorMembershipId: 'm', connectionAccountId: 'a',
     capability: 'notion.pages.get', arguments: { pageId: before },

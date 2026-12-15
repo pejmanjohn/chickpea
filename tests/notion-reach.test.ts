@@ -241,6 +241,7 @@ test('a stored page choice reaches the gate on every dispatch of the Agent\'s No
   } as unknown as IdentityStore;
   const { provider, calls } = notionWorld();
   const invoke = (pageId: string) => invokeManagedConnectionCapability({
+    mode: 'apply',
     config, identity, providers: createManagedConnectionProviderRegistry([provider]),
     workspaceId: 'T', agentId: 'agent_docs', actorMembershipId: 'm', connectionAccountId: account.id,
     capability: 'notion.pages.markdown', arguments: { pageId },

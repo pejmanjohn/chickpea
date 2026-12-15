@@ -7,13 +7,15 @@ import {
   type ManagedCapabilityDefinition,
 } from '../../src/connections/catalog/index.ts';
 import { createManagedConnectionTools } from '../../src/connections/managed-tools.ts';
+import type { ManagedInvocationMode } from '../../src/connections/managed.ts';
 
-/** The connections' tools once their connector details loaded, as turn staging loads them before a render. */
+/** The connections' tools once their connector details loaded, as turn staging loads them before a render; a Slack turn's unless `mode` says. */
 export async function createLoadedManagedConnectionTools(
-  input: Omit<Parameters<typeof createManagedConnectionTools>[0], 'details'>,
+  input: Omit<Parameters<typeof createManagedConnectionTools>[0], 'details' | 'mode'> & { mode?: ManagedInvocationMode },
 ): Promise<ToolDefinition[]> {
   return createManagedConnectionTools({
     ...input,
+    mode: input.mode ?? 'apply',
     details: await loadConnectorDetails(input.connections.map(({ toolkit }) => toolkit)),
   });
 }
