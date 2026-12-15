@@ -23,6 +23,7 @@ import { registeredPiProvider } from '../src/config/pi-provider-registry.ts';
 import { noteAgentAuthoringActivation } from '../src/management/workspace-change-tools.ts';
 import { isActiveConnectionActor, projectEffectiveMcpConnections, resolveEffectiveConnectionAccounts } from '../src/connections/runtime.ts';
 import { memoryToolPolicyInterceptor, observeMemoryToolPolicy } from '../src/memory/tool-policy.ts';
+import { decorateAttachmentProviderStreams } from '../src/slack/attachment-model-context.ts';
 import { observeSlackAnswerStep, slackToolBoundaryFoldInterceptor } from '../src/slack/follow-up-fold.ts';
 import { observePresentationToolPolicy, presentationToolPolicyInterceptor } from '../src/slack/presentation-tool-policy.ts';
 import { resolveSlackInstallationExecutionContext } from '../src/slack/installation-execution.ts';
@@ -211,7 +212,8 @@ function openWorker(mount, observation, route, expiresAt = Date.now() + 30_000) 
 async function scenario(lane, mount, orders) {
   await provision(lane);
   const pi = registeredPiProvider('local-stub');
-  const model = pi.getModels()[0];
+  const stub = pi.getModels()[0];
+  const model = full ? { ...stub, contextWindow: 262_144 } : stub;
   assert.ok(model.baseUrl.startsWith('http://127.0.0.1:'));
   const discarded = new Map();
   let resumed = false;
@@ -221,6 +223,13 @@ async function scenario(lane, mount, orders) {
     assert.equal(route.instance, active.instanceId);
     assert.equal(route.submission, active.submissionId);
     const purpose = currentModelRequestPurpose();
+    if (purpose === 'attachment') {
+      assert.deepEqual(getCurrentTools(messages), []);
+      route.analysis.push(messages);
+      const local = fauxProvider({ provider: pi.id, models: [model], tokensPerSecond: 100_000 });
+      local.setResponses([fauxAssistantMessage(route.observations)]);
+      return local.provider.streamSimple(selected, { messages }, options);
+    }
     if (purpose === 'compaction') {
       // Flue's summary request can include private reads. Each reply already
       // receives its bounded Slack history, so discard the prefix locally.
@@ -266,7 +275,8 @@ async function scenario(lane, mount, orders) {
     }]);
     return bridge.provider.streamSimple(selected, { messages }, options);
   }
-  const provider = createProvider({ id: pi.id, auth: pi.auth, models: [model], api: { stream, streamSimple: stream } });
+  const provider = createProvider({ id: pi.id, auth: pi.auth, models: [model],
+    api: decorateAttachmentProviderStreams({ stream, streamSimple: stream }) });
   const runtime = await start({ agents: [ChickpeaSlack], providers: [provider] });
   async function withWorker(operation, context, next) {
     if (operation.type !== 'agent' || !context.submissionId || !context.instanceId) return next();

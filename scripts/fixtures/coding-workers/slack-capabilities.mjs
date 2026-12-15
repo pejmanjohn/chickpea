@@ -5,6 +5,7 @@ import { finalAnswer } from '../../../tests/helpers/practice-responses.ts';
 import { AGENT, MEMBER, OWNER, PUBLIC_CHANNEL as channel, TEAM } from '../../../tests/helpers/web-chat-lane.ts';
 import { MCP_TOOLS } from '../../../tests/helpers/test-run-lane.ts';
 import { raw } from './private-orders.mjs';
+import { slackFiles } from './slack-files.mjs';
 
 const mention = '<!subteam^SSPROUT|@sprout> ';
 const question = 'Which dock should we use?';
@@ -48,6 +49,7 @@ export async function capabilities({ lane, timestamp, routes, deliver, signed, o
     };
     return signed('interactions', new URLSearchParams({ payload: JSON.stringify(payload) }).toString(), 'application/x-www-form-urlencoded');
   }
+  await slackFiles({ lane, timestamp, register, deliver, check, mention });
   const root = timestamp();
   const mark = lane.slack.wireLog.length;
   const route = register(root, 'Choose a dock for delivery.', [

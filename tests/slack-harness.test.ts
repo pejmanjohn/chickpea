@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import { fauxAssistantMessage, fauxToolCall, type Message, type ToolResultMessage, type UserMessage } from '@earendil-works/pi-ai';
 
 import { SlackHarnessTurn, slackHarnessPrompt, type CompletedSlackTool } from '../src/agents/slack-harness.ts';
-import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
+import { CHICKPEA_SLACK_AGENT_NAME } from '../src/agents/names.ts';
+import { bindCurrentRequestConversation, memoryToolPolicyInterceptor, serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { PracticeWorker, type LinkProgress, type LinkRequest } from '../src/sandbox/native/practice-worker.ts';
 
 const turnJobId = 'msg:C1:123.000001';
@@ -60,6 +61,27 @@ test('Slack signals survive Flue roster changes without carrying prior tool resu
   for (const end of [user('unframed'), request('another', 'other'), user('<slack_message turnJobId="' + turnJobId + '">bad')]) {
     assert.throws(() => slackHarnessPrompt([...messages, end], turnJobId), /Slack turn/);
   }
+});
+
+test('attachment evidence needs its original Slack message and the host-bound conversation', async () => {
+  const signal = (channel = 'C1', userId = 'U1') => user(
+    `<slack_attachment_context type="slack.attachment_context" turnJobId="${turnJobId}" workspaceId="T1" channelId="${channel}" threadTs="123.000001" slackUserId="${userId}" messageTs="123.000001">\n` +
+    'The file is blue.\n' + serializeCurrentRequestEnvelope('What color?', false, userId, '123.000001', { schemaVersion: 2 }) +
+    '\n</slack_attachment_context>');
+  const prompt = (...items: Message[]) => slackHarnessPrompt([system, ...items], turnJobId);
+  assert.throws(() => prompt(question, signal()), /Slack turn/);
+  await memoryToolPolicyInterceptor(
+    { type: 'agent', operationId: 'upload', operationKind: 'prompt' },
+    { agentName: CHICKPEA_SLACK_AGENT_NAME, submissionId: 'upload' }, async () => {
+      bindCurrentRequestConversation({ workspaceId: 'T1', channelId: 'C1', threadTs: '123.000001' });
+      assert.equal(prompt(question, signal()).message, question.content + '\n\n' + signal().content);
+      assert.throws(() => prompt(signal()), /Slack turn/);
+      assert.throws(() => prompt(question, signal('C2')), /Slack turn/);
+      assert.throws(() => prompt(question, signal('C1', 'U2')), /Slack turn/);
+      assert.throws(() => prompt(question, signal(), signal()), /Slack turn/);
+      assert.throws(() => prompt(request('Other', 'other'), signal()), /Slack turn/);
+    },
+  );
 });
 
 test('a worker gets only an approved tool and the result of its own call', async () => {

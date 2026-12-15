@@ -93,6 +93,7 @@ function text(content: string | { type: string; text?: string }[]) {
 /** runTurn supplies bounded visible history. Keep only this job's Slack signals, including late corrections. */
 export function slackHarnessPrompt(messages: Message[], turnJobId: string) {
   const signals: string[] = [];
+  let attachment: ReturnType<typeof parseModelVisibleCurrentRequestEnvelope>;
   for (let i = messages.length - 1; i >= 0; i--) {
     const item = messages[i]!;
     if (item.role !== 'user') {
@@ -102,11 +103,15 @@ export function slackHarnessPrompt(messages: Message[], turnJobId: string) {
     if (isCurrentRequestContinuationMarker(item)) continue;
     const message = text(item.content);
     const header = message.split('\n', 1)[0]!;
-    if (!header.startsWith('<slack_message ') || !header.includes(` turnJobId="${turnJobId}"`)) break;
-    if (!parseModelVisibleCurrentRequestEnvelope(message)) throw new Error('Invalid Slack turn.');
+    if (!header.includes(` turnJobId="${turnJobId}"`)) break;
+    const file = header.startsWith('<slack_attachment_context ');
+    if (!file && !header.startsWith('<slack_message ')) break;
+    const request = parseModelVisibleCurrentRequestEnvelope(message);
+    if (!request || (attachment && (file || !isDeepStrictEqual(attachment, request)))) throw new Error('Invalid Slack turn.');
+    attachment = file ? request : undefined;
     signals.push(message);
   }
-  if (!signals.length) throw new Error('Expected the current Slack turn.');
+  if (!signals.length || attachment) throw new Error('Expected the current Slack turn.');
   return { instructions: getCurrentSystemPrompt(messages), message: signals.reverse().join('\n\n') };
 }
 
