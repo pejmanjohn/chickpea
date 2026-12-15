@@ -6077,8 +6077,8 @@ export class WorkspaceManagementService {
     writes: AgentConnectionWrite[],
   ): Promise<{ writes: AgentConnectionWrite[]; note?: string }> {
     const { account } = entry;
-    // The plugin's door is Meta Ads only (B4, R3); Admin's Refresh tools calls the review itself.
-    if (account.policy.kind !== 'mcp' || !isMetaAdsMcpConnection(account.policy)) {
+    // The plugin grants what Admin may; Slack grants no reviewed tool. Admin's Refresh tools calls the review itself.
+    if (actor.origin.kind !== 'mcp') {
       throw new AgentWriteRuleError(`${account.label}'s tools are chosen, and listed again, on the Agent's page in Admin.`);
     }
     if (writes.some((write) => write.kind !== 'create' && write.entry.account.id === account.id)) {

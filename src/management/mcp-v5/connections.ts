@@ -4,7 +4,6 @@ import type { z } from 'zod';
 
 import { headerValuePrefixProblem } from '../../config/agent-write-rules.ts';
 import { isMcpToolReviewRequired } from '../../config/mcp-access.ts';
-import { isMetaAdsMcpConnection } from '../../config/meta-ads-policy.ts';
 import { keptToolPolicies } from '../../config/mcp-tool-policy.ts';
 import { CONNECTION_CATALOG_PRESETS, resolveConnectorCatalogPreset } from '../../config/presets.ts';
 import { ADMIN_PATH, adminOrigin } from '../admin-links.ts';
@@ -1047,8 +1046,8 @@ function catalogMarks(agent: SnapshotAgent, entry: SnapshotAgent['mcpServers'][n
  * addTools and refreshTools on a reviewed connector (Meta Ads,
  * BugSnag, or a custom row at one's URL): one edit that leaves the
  * connection as it is and names the change for the service, which makes it
- * through the connector's review. The plugin adds Meta Ads read tools only;
- * a name alone that can't be one is refused here, before any listing.
+ * through the connector's review. The plugin adds what Admin may grant; a
+ * name alone that can't be one is refused here, before any listing.
  */
 function reviewedToolsChange(
   deps: FiveZeroDeps,
@@ -1063,11 +1062,7 @@ function reviewedToolsChange(
       nextStep: `Leave out ${[...others, ...input.checkPath === undefined ? [] : ['checkPath']].join(' and ') || 'the other changes'}.`,
     });
   }
-  // Every reviewed tool but Meta's reads is Admin's, BugSnag's included (R3); so is listing BugSnag again.
-  const refused = reviewedAddRefusal(entry, entry.displayName, addTools ?? []) ?? (isMetaAdsMcpConnection(entry) ? undefined : {
-    reason: 'admin_only' as const,
-    message: `Chickpea's review chooses ${possessive(entry.displayName)} tools on the Agent's page in Admin, so update_connection doesn't list them.`,
-  });
+  const refused = reviewedAddRefusal(entry, entry.displayName, addTools ?? []);
   if (refused) {
     const origin = adminOrigin(deps.baseUrl);
     fail('invalid_input', refused.message, {

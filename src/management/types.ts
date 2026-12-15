@@ -179,7 +179,7 @@ export type ManagementOperation =
       listMcpTools?: { connectionId: string };
       /**
        * Server-set: a reviewed connector's tools, changed through its review
-       * as update_connection does it (Meta Ads read tools only): list
+       * as update_connection does it (what Admin may grant): list
        * it again (`refresh`), or add `addTools`. The edit's patch leaves the
        * connection as it is.
        */
