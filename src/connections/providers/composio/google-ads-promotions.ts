@@ -303,8 +303,8 @@ async function runSchedule(
   const { plan, operations, effects } = await snapshotPlan(request, calls);
   // Before the plan ID: a rerun after success finds a new snapshot with nothing left to write.
   if (plan.summary.nothingToDo) {
-    const shownEverywhere = plan.promotions.every(({ cannotUse }) => cannotUse.length === 0);
-    return { data: { status: shownEverywhere ? 'already_scheduled' : 'nothing_to_schedule', message: plan.summary.text, plan } };
+    const shownSomewhere = plan.promotions.every(({ alreadyLinked }) => alreadyLinked.length > 0);
+    return { data: { status: shownSomewhere ? 'already_scheduled' : 'nothing_to_schedule', message: plan.summary.text, plan } };
   }
   if (plan.planId !== approved) {
     return { data: {

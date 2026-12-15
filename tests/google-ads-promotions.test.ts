@@ -490,6 +490,18 @@ test('schedule does not call a promotion already scheduled when its campaigns ca
   assert.equal(account.writes().length, 0);
 });
 
+test('a rerun after success is already scheduled even when one named campaign cannot take the promotion', async (t) => {
+  const account = new FakeGoogleAds().campaign('1001').campaign('1002', 'PAUSED');
+  const { call } = promotions(t, account);
+  const { planId } = await call('plan', { promotions: [WINTER] });
+  assert.equal((await call('schedule', { promotions: [WINTER], planId })).status, 'scheduled');
+
+  const rerun = await call('schedule', { promotions: [WINTER], planId });
+  assert.equal(rerun.status, 'already_scheduled');
+  assert.deepEqual(rerun.plan.promotions[0].cannotUse, [{ campaignId: '1002', reason: 'paused' }]);
+  assert.equal(account.writes().length, 1);
+});
+
 test('a refused batch names the failing promotion and campaign, applies nothing, and never echoes Google free text', async (t) => {
   const account = new FakeGoogleAds().campaign('1001').campaign('1002');
   const { call, failure } = promotions(t, account);
