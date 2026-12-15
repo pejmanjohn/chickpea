@@ -32,6 +32,7 @@ export function codexEndpoint(mount, hostId, record, options = {}) {
       host = codexHost(mount, permit, async (body, n, seq, write) => {
         checkProjection(body);
         record('request');
+        if (options.slack) return options.slack(body, seq);
         if (n === 1 || (options.proxy && !body.input.some((item) => item.type === 'function_call_output'))) {
           assert.ok(JSON.stringify(body.input).includes(options.question ?? firstAnswer));
           assert.ok(!JSON.stringify(body).includes(raw));

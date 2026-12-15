@@ -7,10 +7,10 @@ import { isCurrentRequestContinuationMarker, parseModelVisibleCurrentRequestEnve
 import { readProgress, type LinkRequest } from '../sandbox/native/practice-worker.ts';
 
 type Command = LinkRequest['command'];
-type Read = { name: string; alias: string };
+type ToolBinding = { name: string; alias: string };
 type Step =
   | { kind: 'answer'; text: string }
-  | { kind: 'read'; name: string; callId: string; args: Record<string, unknown> };
+  | { kind: 'tool'; name: string; callId: string; args: Record<string, unknown> };
 
 interface SlackHarnessLink {
   job: LinkRequest['job'];
@@ -19,7 +19,7 @@ interface SlackHarnessLink {
 
 interface SlackSubmission {
   turnJobId: string;
-  reads: readonly Read[];
+  tools: 'mounted' | readonly ToolBinding[];
   authorize(): Promise<boolean>;
   open(): SlackHarnessLink;
 }
@@ -27,9 +27,28 @@ interface SlackSubmission {
 interface Session {
   link: SlackHarnessLink;
   prompt: string;
+  tools: Map<string, string>;
   nextSeq: number;
   pending?: { seq: number; name: string; callId: string; args: Record<string, unknown> };
   answered: boolean;
+}
+
+// Codex reserves mcp__ and message_user. Reserve cp_ for generated aliases.
+function bindTools(messages: Message[], selection: SlackSubmission['tools']) {
+  const mounted = getCurrentTools(messages);
+  const bindings = selection === 'mounted' ? mounted.map(({ name }, index) => ({
+    name,
+    alias: /^[A-Za-z0-9_-]{1,64}$/.test(name) && !/^(mcp__|cp_|message_user$)/.test(name)
+      ? name : ('cp_' + index + '_' + name.replace(/[^A-Za-z0-9_-]/g, '_')).slice(0, 64),
+  })) : selection;
+  const tools = new Map<string, string>();
+  const reads = bindings.map(({ name, alias }) => {
+    const tool = mounted.find((item) => item.name === name);
+    if (!tool || !alias || tools.has(alias)) throw new Error('Unavailable Slack tool.');
+    tools.set(alias, name);
+    return { name: alias, description: tool.description, inputSchema: v.parse(v.record(v.string(), v.unknown()), tool.parameters) };
+  });
+  return { tools, reads };
 }
 
 async function bounded<T>(operation: Promise<T>, expiresAt: number, signal?: AbortSignal) {
@@ -112,16 +131,9 @@ export class SlackHarnessTurn {
     if (this.session && !prompt.message.startsWith(this.session.prompt + '\n\n')) {
       throw new Error('Expected a new Slack follow-up.');
     }
-    const tools = getCurrentTools(messages);
-    const aliases = new Set<string>();
-    const reads = this.submission.reads.map(({ name, alias }) => {
-      const tool = tools.find((item) => item.name === name);
-      if (!tool || !alias || aliases.has(alias)) throw new Error('Unavailable Slack read.');
-      aliases.add(alias);
-      return { name: alias, description: tool.description, inputSchema: v.parse(v.record(v.string(), v.unknown()), tool.parameters) };
-    });
+    const { tools, reads } = bindTools(messages, this.submission.tools);
     await this.close();
-    this.session = { link: this.submission.open(), prompt: prompt.message, nextSeq: 1, answered: false };
+    this.session = { link: this.submission.open(), prompt: prompt.message, tools, nextSeq: 1, answered: false };
     return { kind: 'start', turn: { ...prompt, reads, exactReadHistory: true } };
   }
 
@@ -136,11 +148,11 @@ export class SlackHarnessTurn {
         call?.type !== 'toolCall' || call.id !== pending.callId || call.name !== pending.name ||
         !isDeepStrictEqual(call.arguments, pending.args) ||
         !getCurrentTools(messages).some(({ name }) => name === pending.name)) {
-      throw new Error('Missing or mismatched Slack read result.');
+      throw new Error('Missing or mismatched Slack tool result.');
     }
     const lastUser = messages.findLastIndex((item) => item.role === 'user');
     if (slackHarnessPrompt(messages.slice(0, lastUser + 1), this.submission.turnJobId).message !== session.prompt) {
-      throw new Error('Slack request changed during a read.');
+      throw new Error('Slack request changed during a tool call.');
     }
     delete session.pending;
     return { kind: 'result', seq: pending.seq, output: text(result.content) };
@@ -184,15 +196,15 @@ export class SlackHarnessTurn {
         command = { kind: 'permit', seq: event.seq };
         continue;
       }
-      const read = this.submission.reads.find(({ alias }) => alias === event.name);
+      const name = session.tools.get(event.name);
       const { seq, args } = event;
-      // An MCP client need not expose the provider's call id. Correlate that read locally.
+      // An MCP client need not expose the provider's call id.
       const callId = event.callId ?? session.link.job.submissionId + '_' + seq;
-      if (seq === 1 || !read || this.calls.has(callId)) throw new Error('Unexpected Slack read.');
+      if (seq === 1 || !name || this.calls.has(callId)) throw new Error('Unexpected Slack tool.');
       await this.authorize(session, signal);
       this.calls.add(callId);
-      session.pending = { seq, name: read.name, callId, args: structuredClone(args) };
-      return { kind: 'read', name: read.name, callId, args };
+      session.pending = { seq, name, callId, args: structuredClone(args) };
+      return { kind: 'tool', name, callId, args };
     }
   }
 

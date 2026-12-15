@@ -6,7 +6,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { isDeepStrictEqual, promisify } from 'node:util';
 
-import { createProvider, fauxAssistantMessage, fauxProvider, fauxToolCall, normalizeContext } from '@earendil-works/pi-ai';
+import { createProvider, fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools, normalizeContext } from '@earendil-works/pi-ai';
 import { instrument } from '@flue/runtime';
 import { start } from '@flue/runtime/node';
 import { Hono } from 'hono';
@@ -39,9 +39,13 @@ import { codexEndpoint, engine, firstAnswer, shipping } from './fixtures/coding-
 import { containers, eraseContainers, stopContainers } from './fixtures/coding-workers/private-codex.mjs';
 import { claudeEngine, secondOrder, withClaudeWorker } from './fixtures/coding-workers/private-claude.mjs';
 import { raw } from './fixtures/coding-workers/private-orders.mjs';
+import { capabilities } from './fixtures/coding-workers/slack-capabilities.mjs';
 
-const claude = process.argv[2] === '--claude' ? process.argv[3] : undefined;
-if (process.argv[2]) assert.ok(claude, 'Use --claude /path/to/claude');
+const args = process.argv.slice(2);
+const full = args[0] === '--capabilities';
+if (full) args.shift();
+const claude = args[0] === '--claude' ? args[1] : undefined;
+if (args.length) assert.ok(claude && args.length === 2, 'Use [--capabilities] [--claude /path/to/claude]');
 const directory = mkdtempSync('/tmp/chickpea-slack-harness-');
 const seconds = Math.floor(Date.now() / 1000) - 60;
 let tick = 0;
@@ -97,12 +101,16 @@ async function deliver(event) {
     type: 'event_callback', team_id: TEAM, api_app_id: 'A0WEBCHAT1',
     event_id: 'Ev' + ts.replace('.', ''), event_time: Math.floor(Number(ts)), event,
   });
+  return signed('events', body, 'application/json');
+}
+
+async function signed(path, body, type) {
   const time = Math.floor(Date.now() / 1000);
   const signature = createHmac('sha256', 'offline-signing-secret').update('v0:' + time + ':' + body).digest('hex');
   const tasks = [];
-  const response = await ingress.request('/channels/slack/events', {
+  const response = await ingress.request('/channels/slack/' + path, {
     method: 'POST', body, headers: {
-      'content-type': 'application/json', 'x-slack-request-timestamp': String(time), 'x-slack-signature': 'v0=' + signature,
+      'content-type': type, 'x-slack-request-timestamp': String(time), 'x-slack-signature': 'v0=' + signature,
     },
   }, undefined, { waitUntil: (task) => tasks.push(task) });
   assert.equal(response.status, 200);
@@ -160,6 +168,7 @@ function openWorker(mount, observation, route) {
   if (!route.claude) jobs.add(job.submissionId);
   const exchange = route.claude?.exchange ?? codexEndpoint(mount, job.hostId, (event) => route.events.push(event), {
     question: route.text,
+    slack: route.respond,
     async proxy(body, seq) {
       route.requests.push(body);
       if (route.mode === 'textOnly') return finalAnswer(route.answer);
@@ -216,6 +225,7 @@ async function scenario(lane, mount, orders) {
       return local.provider.streamSimple(selected, { messages: [] }, options);
     }
     assert.equal(purpose, 'reply');
+    if (full) route.mounted ??= getCurrentTools(messages);
     if (discarded.has(route.instance) && discarded.get(route.instance) !== route.submission &&
         JSON.stringify(messages).includes(omitted)) resumed = true;
     if (!route.worker) {
@@ -261,7 +271,7 @@ async function scenario(lane, mount, orders) {
         route.mode === 'textOnly' ? [] : [[MCP_ACCOUNT, [MCP_TOOLS.read]]]);
       route.worker = new SlackHarnessTurn({
         turnJobId: observation.target.turnJobId,
-        reads: grants.map(() => ({ name: ORDER_READ, alias: NATIVE_READ })),
+        tools: full ? 'mounted' : grants.map(() => ({ name: ORDER_READ, alias: NATIVE_READ })),
         authorize: () => authorize(lane, observation),
         open: () => openWorker(mount, observation, route),
       });
@@ -513,6 +523,7 @@ async function scenario(lane, mount, orders) {
   }
 
   try {
+    if (full) return await capabilities({ lane, timestamp, routes, deliver, signed, claude, orders });
     await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: earlier, expectedRevision: 0 });
     const root = await say(null, OWNER, question, 'pi', firstAnswer);
     await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: current, expectedRevision: 1 });

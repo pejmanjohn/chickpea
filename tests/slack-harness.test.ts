@@ -28,10 +28,11 @@ function harness(
   progress: (LinkProgress | Promise<LinkProgress>)[],
   authorize = async () => true,
   stop = (): LinkProgress => ({ kind: 'stopped' }),
+  tools: ConstructorParameters<typeof SlackHarnessTurn>[0]['tools'] = [{ name: tool.name, alias: 'lookup' }],
 ) {
   const sent: LinkRequest['command'][] = [];
   const turn = new SlackHarnessTurn({
-    turnJobId, reads: [{ name: tool.name, alias: 'lookup' }], authorize,
+    turnJobId, tools, authorize,
     open: () => ({
       job: { hostId: 'host', harness: 'codex', instanceId: 'thread', submissionId: randomUUID(),
         generation: 1, fundingId: 'offline', model: 'fixture', expiresAt: Date.now() + 30_000 },
@@ -64,7 +65,7 @@ test('Slack signals survive Flue roster changes without carrying prior tool resu
 test('a worker gets only an approved tool and the result of its own call', async () => {
   const { turn, sent } = harness([{ kind: 'model', seq: 1 }, read, { kind: 'model', seq: 3 }, { kind: 'answer', text: 'Blue' }]);
   const messages = [{ ...system, toolsAdded: [tool, { ...tool, name: 'write' }] }, question];
-  assert.deepEqual(await turn.step(messages, signal), { kind: 'read', name: 'orders', args: { order: '42' }, callId: 'call' });
+  assert.deepEqual(await turn.step(messages, signal), { kind: 'tool', name: 'orders', args: { order: '42' }, callId: 'call' });
   assert.deepEqual(await turn.step([...messages, call(), result], signal), { kind: 'answer', text: 'Blue' });
   await assert.rejects(turn.step(messages, signal), /new Slack follow-up/);
   await turn.close();
@@ -74,12 +75,39 @@ test('a worker gets only an approved tool and the result of its own call', async
   assert.deepEqual(sent[2], { kind: 'result', seq: 2, output: 'blue' });
 });
 
+test('a mounted tool keeps its Flue name across reserved names, collisions and truncation', async () => {
+  const names = ['mcp__shop__get', 'cp_0_mcp__shop__get', 'message_user', 'ask_user', 'a'.repeat(70), 'a'.repeat(71), 'a.b'];
+  const messages = [{ ...system, toolsAdded: names.map((name) => ({ ...tool, name })) }, question];
+  const { turn, sent } = harness([
+    { kind: 'model', seq: 1 }, { ...read, name: 'cp_0_mcp__shop__get' },
+    { kind: 'model', seq: 3 }, { kind: 'answer', text: 'Blue' },
+  ], undefined, undefined, 'mounted');
+  const event = await turn.step(messages, signal);
+  assert.deepEqual(event, { kind: 'tool', name: names[0], args: { order: '42' }, callId: 'call' });
+  assert.ok(sent[0]?.kind === 'start');
+  const aliases = sent[0].turn.reads.map(({ name }) => name);
+  assert.equal(new Set(aliases).size, names.length);
+  assert.equal(aliases[3], 'ask_user');
+  for (const alias of aliases) assert.match(alias, /^(?!mcp__|message_user$)[a-zA-Z0-9_-]{1,64}$/);
+  const reply = fauxAssistantMessage(fauxToolCall(names[0]!, { order: '42' }, { id: 'call' }), { stopReason: 'toolUse' });
+  await turn.step([...messages, reply, { ...result, toolName: names[0]! }], signal);
+  await turn.close();
+  assert.deepEqual(sent[2], { kind: 'result', seq: 2, output: 'blue' });
+});
+
+test('a worker cannot invoke a tool absent from the selected set', async () => {
+  const { turn, sent } = harness([{ kind: 'model', seq: 1 }, { ...read, name: 'write' }]);
+  await assert.rejects(turn.step([{ ...system, toolsAdded: [tool, { ...tool, name: 'write' }] }, question], signal), /Unexpected Slack tool/);
+  await turn.close();
+  assert.deepEqual(sent.map(({ kind }) => kind), ['start', 'permit', 'stop', 'erase']);
+});
+
 test('a failed, mismatched or withdrawn read never goes to the worker', async () => {
   for (const change of [{ isError: true }, { toolName: 'other' }, { toolCallId: 'other' }, { content: [] }, undefined]) {
     const { turn, sent } = harness([{ kind: 'model', seq: 1 }, read]);
     await turn.step([system, question], signal);
     const active = change ? system : { ...system, toolsAdded: [] };
-    await assert.rejects(turn.step([active, question, call(), { ...result, ...change }], signal), /Slack read|text part/);
+    await assert.rejects(turn.step([active, question, call(), { ...result, ...change }], signal), /Slack tool|text part/);
     await turn.close();
     assert.deepEqual(sent.map(({ kind }) => kind), ['start', 'permit', 'stop', 'erase']);
   }
@@ -153,13 +181,13 @@ test('Slack cleanup waits for a confirmed worker exit before erasing an interrup
     async erase() { events.push('erase'); },
   });
   const turn = new SlackHarnessTurn({
-    turnJobId, reads: [{ name: tool.name, alias: 'lookup' }], authorize: async () => true,
+    turnJobId, tools: [{ name: tool.name, alias: 'lookup' }], authorize: async () => true,
     open: () => ({
       job: { ...route, instanceId: 'thread', submissionId: randomUUID(), generation: 1, expiresAt: Date.now() + 30_000 },
       exchange: (request) => worker.receive(request),
     }),
   });
-  assert.equal((await turn.step([system, question], signal)).kind, 'read');
+  assert.equal((await turn.step([system, question], signal)).kind, 'tool');
   await turn.close();
   assert.deepEqual(events, ['stop', 'stop', 'erase']);
 });
