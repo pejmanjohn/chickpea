@@ -15578,6 +15578,7 @@
     },
     "PracticeStep": {
       "object": {
+        "checked?": "true",
         "input?": "string",
         "kind": {
           "union": [
@@ -24397,6 +24398,16 @@
         "captured?": {
           "array": "#UiSurfaceRecord"
         },
+        "checked?": {
+          "array": {
+            "object": {
+              "service": "string",
+              "tools": {
+                "array": "string"
+              }
+            }
+          }
+        },
         "components?": {
           "array": {
             "object": {
@@ -24595,6 +24606,16 @@
             "admitted": {
               "object": {
                 "available?": {
+                  "array": {
+                    "object": {
+                      "service": "string",
+                      "tools": {
+                        "array": "string"
+                      }
+                    }
+                  }
+                },
+                "checked?": {
                   "array": {
                     "object": {
                       "service": "string",
