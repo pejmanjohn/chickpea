@@ -329,6 +329,46 @@ test('explain_agent in a Channel names it, and refuses a Channel the Agent is no
   assert.match(refused.message as string, /not added to that Channel/);
 });
 
+test('explain_agent says which missing service tools update_connection adds, and which need a sign-in that makes changes', async (t) => {
+  const { f, teamId, call } = await harness(t, 'explain-addable');
+  await seedOps(f, teamId);
+  const drive = await f.config.putConnectionAccount({
+    id: 'connection_team_drive', workspaceId: teamId, ownerKind: 'team', createdByMembershipId: f.owner.membership.id,
+    providerId: 'google', label: 'Team Drive',
+    policy: {
+      kind: 'managed', adapterId: 'composio', toolkit: 'googledrive', principalRef: 'principal_drive',
+      accountRef: 'account_drive', allowedCapabilities: ['drive.files.search'],
+      signIn: { accessLane: 'write', signedBy: f.owner.membership.id },
+    },
+    secretRefId: 'secret_connection_drive', lifecycle: 'ready',
+  } as never, 0);
+  await f.config.putAgentConnectionBinding({
+    agentId: 'agent_ops', connectionAccountId: drive.id, providerId: drive.providerId,
+    allowedCapabilities: ['drive.files.search'], enabled: true,
+  });
+  const addable = 'The service offers it, but this Agent\'s connection does not include it. update_connection addTools adds it.';
+
+  assert.deepEqual(group(await explain(call, { agentId: 'agent_ops' }), 'Team Drive')?.missing, [
+    { tool: 'google_drive_get_file_metadata', why: 'not_chosen', detail: addable },
+    { tool: 'google_drive_read_file', why: 'not_chosen', detail: addable },
+    { tool: 'google_drive_create_text_file', why: 'not_chosen', detail: addable },
+  ], 'a write sign-in: every missing tool, the write included, can be added');
+
+  await f.config.putConnectionAccount({
+    ...drive, policy: { ...drive.policy, signIn: { accessLane: 'read', signedBy: f.owner.membership.id } },
+  } as never, drive.revision);
+  assert.deepEqual(group(await explain(call, { agentId: 'agent_ops' }), 'Team Drive')?.missing, [
+    { tool: 'google_drive_get_file_metadata', why: 'not_chosen', detail: addable },
+    { tool: 'google_drive_read_file', why: 'not_chosen', detail: addable },
+    {
+      tool: 'google_drive_create_text_file', why: 'not_chosen',
+      detail: 'It changes things, and this connection was signed in to read only, so update_connection can\'t add it. ' +
+        'A new sign-in that makes changes can: remove_connection, then connect_service. ' +
+        'Schedules that use it pause, so ask the person first.',
+    },
+  ], 'a read sign-in: the write needs a new sign-in');
+});
+
 test('explain_agent as another member names their own accounts by service only, connected or not, as Admin hides them', async (t) => {
   const { f, teamId, call } = await harness(t, 'explain-person');
   await seedOps(f, teamId);
