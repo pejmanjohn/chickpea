@@ -5256,6 +5256,7 @@ export class WorkspaceManagementService {
           ...target,
           provider: policy.presetId ?? account.label,
           formFields: oauth ? [] : [mcpCredentialField(policy)],
+          requestedTools: [...policy.allowedTools],
         },
         scopes: stepUp?.scopes ?? (oauth ? scopeTokens(policy.oauthScope) : [...policy.allowedTools]),
         ...(stepUp ? { stepUp: stepUp.challenged ? 'challenged' as const : 'unchallenged' as const } : {}),

@@ -669,6 +669,9 @@ test('an MCP reconnect signs the same managed account in again, and an unknown a
     'the same account is ready again; none was minted',
   );
   assert.deepEqual(h.woken, []);
+  const status = await getSetupStatus({ service: h.service, context: async () => context }, { setupToken: setupId });
+  assert.equal(status.status, 'done');
+  assert.equal(status.chosen, undefined, 'the page locked the owner and access, so the person chose neither');
 
   h.failClientLookup();
   const success = await h.page(setupId);
@@ -742,6 +745,43 @@ test('a finished link reports the connection of the account the person picked, n
   assert.equal(account!.ownerKind, 'member');
   const status = await getSetupStatus(deps, { setupToken: setupId });
   assert.deepEqual([status.status, status.connection?.connectionId, status.connection?.status], ['done', account!.id, 'ready']);
+});
+
+// C (plugin study 12-15): "done" alone left the coding agent to guess what the person picked, and it changed it back.
+test('a finished link says which account and access the person chose on the page, whatever the call asked for', async (t) => {
+  const h = await harness(t, 'mcp-choices');
+  const context = h.mcp(h.owner, CHATGPT_CLIENT);
+  const deps = { service: h.service, context: async () => context, baseUrl: ORIGIN };
+  const finish = async (link: Awaited<ReturnType<typeof connectService>>, fields: Record<string, string>) => {
+    const setupId = link.setup!.setupToken!;
+    const cookie = cookieOf(await h.exchange(link.setup!.url));
+    assert.equal((await h.post(setupId, 'authorize', cookie, fields)).status, 200);
+    assert.equal((await h.post(setupId, 'managed/poll', cookie)).status, 200);
+    return getSetupStatus(deps, { setupToken: setupId });
+  };
+
+  const picked = await finish(
+    await connectService(deps, { agentId: h.agent.id, service: 'HubSpot', idempotencyKey: 'hubspot' }),
+    { ownerKind: 'team', access: 'write' },
+  );
+  assert.equal(picked.status, 'done');
+  assert.deepEqual(picked.chosen, {
+    owner: 'team',
+    access: 'write',
+    nextStep: 'On Chickpea\'s setup page, the person chose a team account and write access. Keep what they chose, and ask them before you change it.',
+  });
+
+  // The page asks whose account it is even when the call named one, so the person's answer is reported.
+  const named = await finish(
+    await connectService(deps, { agentId: h.agent.id, service: 'HubSpot', owner: 'me', idempotencyKey: 'hubspot-own' }),
+    { ownerKind: 'member', access: 'read' },
+  );
+  assert.equal(named.status, 'done');
+  assert.deepEqual(named.chosen, {
+    owner: 'member',
+    access: 'read',
+    nextStep: 'On Chickpea\'s setup page, the person chose their own account and read-only access. Keep what they chose, and ask them before you change it.',
+  });
 });
 
 type Harness = Awaited<ReturnType<typeof harness>>;

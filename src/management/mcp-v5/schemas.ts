@@ -1016,6 +1016,21 @@ export const getSetupStatusOutput = z.strictObject({
     .describe('done: the service gave the sign-in no way to renew, so it ends soon. Tell the person, and suggest the scope that renews it (often offline_access) with update_connection.'),
   toolsNotFound: z.strictObject({ tools: z.array(z.string()), nextStep: z.string() }).optional()
     .describe('done: tools the link asked for that the server\'s first listing didn\'t reach, so the Agent can\'t use them yet. Do nextStep now: update_connection addTools reads further to find them.'),
+  chosen: z.strictObject({
+    owner: z.enum(['team', 'member']).optional()
+      .describe('The account the person picked on the setup page: team is one account for everyone who uses the Agent; member is their own.'),
+    access: z.enum(['read', 'write']).optional().describe('What the sign-in lets the Agent do: read only, or write too.'),
+    accounts: z.array(z.string()).optional().describe('The ad accounts the person approved for its tools.'),
+    tools: z.strictObject({
+      asked: z.number().int().nonnegative().describe('How many tools you asked for; with none named, how many the server lists.'),
+      allowed: z.number().int().nonnegative().describe('How many this Agent may call now.'),
+      added: z.array(z.string()).optional().describe('Allowed now, though you didn\'t ask for them.'),
+      removed: z.array(z.string()).optional().describe('You asked for them and the server lists them, but they aren\'t allowed now.'),
+      notListed: z.array(z.string()).optional().describe('You asked for them, but the server doesn\'t list them, so the Agent can\'t call them.'),
+    }).optional().describe('A custom MCP server whose tools differ from the ones you asked for.'),
+    nextStep: z.string(),
+  }).optional()
+    .describe('done: what the person chose in Chickpea that you didn\'t, as it is now: the account and access they picked on the setup page, or the tools this Agent may call when they differ from what you asked. They are the person\'s choices: keep them, and ask before you change them.'),
 });
 
 /** The recipe document as the service exports it: version 2, or 3 when a connection names hostPaths (recipes.ts). */
@@ -1515,6 +1530,8 @@ export const testConnectionOutput = z.strictObject({
     more: z.literal(true).optional(),
   }).optional()
     .describe('MCP: how many tools the server listed that Chickpea could use, in the pages it read. more: the server lists more than Chickpea read, so it has at least total.'),
+  toolsAllowed: z.strictObject({ total: z.number().int().nonnegative() }).optional()
+    .describe('MCP: how many of its tools this Agent may call: its allowed tools in get_agent, less any the server doesn\'t list now. The person may have chosen more or fewer than you asked for.'),
   matches: z.array(z.strictObject({
     name: z.string(),
     title: z.string().optional(),
