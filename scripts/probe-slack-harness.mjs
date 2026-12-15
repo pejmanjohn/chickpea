@@ -161,7 +161,8 @@ async function authorize(lane, observation) {
     servers.every((connection) => connection.id === MCP_ACCOUNT && mcpToolDeclaredRead(connection, MCP_TOOLS.read));
 }
 
-function openWorker(mount, observation, route, expiresAt = Date.now() + 30_000) {
+// A mounted turn may start several Docker processes. Share one worker lifetime across them.
+function openWorker(mount, observation, route, expiresAt = Date.now() + (full ? 90_000 : 30_000)) {
   const job = {
     ...(route.claude ? claudeEngine : engine), hostId: route.claude?.hostId ?? randomUUID(),
     instanceId: observation.instanceId, submissionId: randomUUID(),
@@ -198,12 +199,22 @@ function openWorker(mount, observation, route, expiresAt = Date.now() + 30_000) 
     },
   };
   let exchange = route.claude?.exchange;
+  const started = Date.now();
+  const trace = (kind) => {
+    if (process.env.SLACK_HARNESS_TRACE) console.log('worker', job.submissionId.slice(0, 8), Date.now() - started, kind);
+  };
   return {
     job,
     ...(!route.claude && { restore(completed) { options.completed = completed; } }),
     exchange(request) {
-      exchange ??= codexEndpoint(mount, job.hostId, (event) => route.events.push(event), options);
-      if (request.command.kind !== 'poll') route.commands.push(request.command.kind);
+      exchange ??= codexEndpoint(mount, job.hostId, (event) => {
+        trace(event);
+        route.events.push(event);
+      }, options);
+      if (request.command.kind !== 'poll') {
+        trace(request.command.kind);
+        route.commands.push(request.command.kind);
+      }
       return exchange(request);
     },
   };
@@ -269,7 +280,10 @@ async function scenario(lane, mount, orders) {
         return fauxAssistantMessage(fauxToolCall(event.name, event.args, { id: event.callId }), { stopReason: 'toolUse' });
       } catch (error) {
         if (options.signal.aborted) route.aborted = true;
-        else route.error = error;
+        else {
+          console.error('Worker step failed', { commands: route.commands, events: route.events });
+          route.error = error;
+        }
         throw error;
       }
     }]);
@@ -603,11 +617,17 @@ const orders = installStubMcpServer(MCP_URL, Object.values(MCP_TOOLS), {
     return raw;
   },
 });
+const originalFetch = globalThis.fetch;
+globalThis.fetch = (input, init) => {
+  assert.equal(new URL(input.url ?? input).hostname, '127.0.0.1');
+  return originalFetch(input, init);
+};
 try {
   const mount = prepareCodex(directory);
   await withLane((lane) => scenario(lane, mount, orders), timestamp);
   for (const id of jobs) assert.deepEqual(containers(id), []);
 } finally {
+  globalThis.fetch = originalFetch;
   orders.restore();
   for (const id of jobs) {
     if (containers(id).length) {

@@ -2,27 +2,35 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { BOT, OWNER, PUBLIC_CHANNEL as channel, TEAM } from '../../../tests/helpers/web-chat-lane.ts';
 
-const file = { id: 'F0ORDERS01', name: 'deliveries.csv', mimetype: 'text/csv', filetype: 'csv' };
-const download = 'https://files.slack.com/files-pri/' + TEAM + '-' + file.id + '/' + file.name;
 const upload = 'https://uploads.slack.test/offline';
-const outputId = 'F0REPORT01';
 const filename = 'dock-report.txt';
-const permalink = 'https://fixture.slack.com/files/' + BOT + '/' + outputId + '/' + filename;
 const report = 'Montréal, east dock: 42 crates.\n';
 
-export async function slackFiles({ lane, timestamp, register, deliver, check, mention }) {
+function page(body, id) {
+  const result = body.input.find((item) => item.type === 'function_call_output' && item.call_id === id);
+  return JSON.parse(JSON.parse(result.output));
+}
+
+export async function slackFiles({ lane, timestamp, register, deliver, check, mention }, paged) {
+  const file = { id: paged ? 'F0ORDERS02' : 'F0ORDERS01', name: 'deliveries.csv', mimetype: 'text/csv', filetype: 'csv' };
+  const download = 'https://files.slack.com/files-pri/' + TEAM + '-' + file.id + '/' + file.name;
+  const outputId = paged ? 'F0REPORT02' : 'F0REPORT01';
+  const permalink = 'https://fixture.slack.com/files/' + BOT + '/' + outputId + '/' + filename;
   const root = timestamp();
   const marker = randomUUID();
-  const source = 'city,dock,crates,private\nMontréal,east,42,' + marker + '\n';
+  const header = 'city,dock,crates,private\n';
+  const rows = paged ? ('Other,west,0,'.padEnd(49_999 - header.length, 'x') + '🚚\n' + 'Other,west,0,none\n'.repeat(900)) : '';
+  const source = header + rows + 'Montréal,east,42,' + marker + '\n';
   const route = register(root, 'I attached the dock report.', [
     { name: 'read_slack_file', args: { file: 'file:1' } },
+    ...(paged ? [{ name: 'read_slack_file', args: (body) => ({ file: 'file:1', offset: page(body, 'call_0').nextOffset }) }] : []),
     { name: 'write', args: { path: '/home/user/' + filename, content: report } },
     { name: 'post_artifact', args: { path: '/home/user/' + filename, filename } },
   ]);
   route.analysis = [];
   route.observations = 'The shipment sheet contains a row for an east dock.';
   const event = { type: 'message', subtype: 'file_share', channel, channel_type: 'channel', user: OWNER, ts: root,
-    text: mention + 'Read the attached spreadsheet and attach a dock report without the private column.',
+    text: mention + 'Read the attached spreadsheet and attach an east dock report without the private column.',
     files: [{ ...file, size: Buffer.byteLength(source) }] };
   const mark = lane.slack.wireLog.length;
   const transfers = [];
@@ -80,13 +88,17 @@ export async function slackFiles({ lane, timestamp, register, deliver, check, me
   }
   if (errors.length) throw errors[0];
   check(route);
-  assert.equal(route.analysis.length, 1);
-  assert.ok(JSON.stringify(route.analysis).includes(marker));
+  assert.equal(route.analysis.length, paged ? 0 : 1);
+  assert.equal(JSON.stringify(route.analysis).includes(marker), !paged);
   const opening = JSON.stringify(route.requests[0]);
-  assert.ok(opening.includes('file:1') && opening.includes(route.observations) && !opening.includes(marker));
-  assert.equal(route.requests.length, 4);
-  const read = JSON.parse(JSON.parse(route.requests[1].input.at(-1).output));
-  assert.equal(read.text, source);
+  assert.ok(opening.includes('file:1') && !opening.includes(marker));
+  assert.ok(opening.includes(paged ? 'attachment_character_limit_exceeded' : route.observations));
+  assert.equal(route.requests.length, paged ? 5 : 4);
+  const read = page(route.requests[1], 'call_0');
+  assert.equal(read.nextOffset, paged ? 49_999 : undefined);
+  const rest = paged ? page(route.requests[2], 'call_1') : undefined;
+  assert.equal(rest?.nextOffset, undefined);
+  assert.equal(read.text + (rest?.text ?? ''), source);
   assert.deepEqual(transfers, ['metadata', 'download', 'metadata', 'download', 'ticket', 'bytes', 'complete']);
   const writes = lane.slack.wireLog.slice(mark).filter(({ method }) => method.startsWith('chat.'));
   assert.ok(!JSON.stringify(writes).includes(marker));
@@ -106,5 +118,13 @@ export async function slackFiles({ lane, timestamp, register, deliver, check, me
   const ledger = await lane.stores.config.listSlackPublicContext(TEAM, channel, root);
   assert.equal(ledger.length, 2);
   assert.ok(!JSON.stringify(ledger).includes(marker));
-  console.log('PASS Slack attachment, file read, report and replay');
+  const followUp = timestamp();
+  const next = register(followUp, 'I attached an east dock report.');
+  await deliver({ type: 'message', channel, channel_type: 'channel', user: OWNER, ts: followUp,
+    thread_ts: root, text: 'What did you attach?' });
+  check(next);
+  assert.equal(next.instance, route.instance);
+  const carried = JSON.stringify(next.requests[0].input);
+  assert.ok(carried.includes(route.answer) && !carried.includes(marker));
+  console.log('PASS Slack attachment, report, replay and follow-up', { pages: paged ? 2 : 1, bytes: Buffer.byteLength(source) });
 }

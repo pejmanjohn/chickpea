@@ -5,6 +5,7 @@ import { MODEL_EFFORTS } from '../../config/model-effort.ts';
 import type { PracticeJob, PracticeRoute } from '../../state/native-practice-port.ts';
 
 const positive = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
+export const MAX_LINK_RESULT_LENGTH = 32_000;
 const name = v.pipe(v.string(), v.nonEmpty());
 const identity = v.strictObject({
   hostId: name, harness: name, model: name, fundingId: name, instanceId: name,
@@ -20,7 +21,7 @@ const command = v.variant('kind', [
   v.strictObject({ kind: v.literal('attach') }),
   v.strictObject({ kind: v.literal('poll') }),
   v.strictObject({ kind: v.literal('permit'), seq: positive }),
-  v.strictObject({ kind: v.literal('result'), seq: positive, output: v.pipe(name, v.maxLength(32_000)) }),
+  v.strictObject({ kind: v.literal('result'), seq: positive, output: v.pipe(name, v.maxLength(MAX_LINK_RESULT_LENGTH)) }),
   v.strictObject({ kind: v.literal('stop') }),
   v.strictObject({ kind: v.literal('erase') }),
 ]);

@@ -4,12 +4,13 @@ import { getCurrentSystemPrompt, getCurrentTools, type Message } from '@earendil
 import * as v from 'valibot';
 
 import { isCurrentRequestContinuationMarker, parseModelVisibleCurrentRequestEnvelope } from '../memory/tool-policy.ts';
-import { readProgress, type LinkRequest } from '../sandbox/native/practice-worker.ts';
+import { MAX_LINK_RESULT_LENGTH, readProgress, type LinkRequest } from '../sandbox/native/practice-worker.ts';
 
 type Command = LinkRequest['command'];
 type ToolBinding = { name: string; alias: string };
 type ToolCall = { name: string; callId: string; args: Record<string, unknown> };
 export type CompletedSlackTool = ToolCall & { output: string };
+const MAX_COMPLETED_CALL_BYTES = 1024 * 1024;
 type Step =
   | { kind: 'answer'; text: string }
   | ({ kind: 'tool' } & ToolCall);
@@ -32,6 +33,7 @@ interface Session {
   prompt: string;
   bindings: ReturnType<typeof bindTools>;
   completed: CompletedSlackTool[];
+  completedBytes: number;
   nextSeq: number;
   pending?: ToolCall & { seq: number };
   answered: boolean;
@@ -142,7 +144,10 @@ export class SlackHarnessTurn {
     }
     const bindings = bindTools(messages, this.submission.tools);
     await this.close();
-    this.session = { link: this.submission.open(), prompt: prompt.message, bindings, completed: [], nextSeq: 1, answered: false };
+    this.session = {
+      link: this.submission.open(), prompt: prompt.message, bindings,
+      completed: [], completedBytes: 0, nextSeq: 1, answered: false,
+    };
     return { kind: 'start', turn: { ...prompt, reads: bindings.reads, exactReadHistory: true } };
   }
 
@@ -168,13 +173,18 @@ export class SlackHarnessTurn {
     if (this.submission.tools === 'mounted') {
       const bindings = bindTools(messages, 'mounted');
       const { name, callId, args } = pending;
-      session.completed.push({ name, callId, args, output });
-      if (!isDeepStrictEqual(bindings, session.bindings)) return this.refresh(session, bindings, messages, signal);
+      const completed = { name, callId, args, output };
+      session.completedBytes += Buffer.byteLength(JSON.stringify(completed));
+      if (session.completedBytes > MAX_COMPLETED_CALL_BYTES) throw new Error('Slack tool history limit exceeded.');
+      session.completed.push(completed);
+      if (output.length > MAX_LINK_RESULT_LENGTH || !isDeepStrictEqual(bindings, session.bindings)) {
+        return this.refresh(session, bindings, messages, signal);
+      }
     }
     return { kind: 'result', seq: pending.seq, output };
   }
 
-  // Codex fixes tool definitions at thread creation. Flue can add tools after a skill activation.
+  // Codex fixes tools at thread creation. A skill can add tools, and a Slack file page can exceed a link result.
   private async refresh(session: Session, bindings: Session['bindings'], messages: Message[], signal: AbortSignal): Promise<Command> {
     const aliases = new Map([...bindings.tools].map(([alias, tool]) => [tool, alias]));
     const completed = session.completed.map((item) => {

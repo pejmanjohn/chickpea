@@ -23,7 +23,8 @@ export async function capabilities({ lane, timestamp, routes, deliver, signed, o
       if (!step) return finalAnswer(typeof answer === 'function' ? answer(body) : answer);
       const tool = body.tools.find(({ name }) => step.name instanceof RegExp ? step.name.test(name) : name === step.name);
       assert.ok(tool, String(step.name));
-      return { type: 'function_call', id: 'fc_' + n, call_id: 'call_' + n, name: tool.name, arguments: JSON.stringify(step.args) };
+      const args = typeof step.args === 'function' ? step.args(body) : step.args;
+      return { type: 'function_call', id: 'fc_' + n, call_id: 'call_' + n, name: tool.name, arguments: JSON.stringify(args) };
     };
     return route;
   }
@@ -49,7 +50,7 @@ export async function capabilities({ lane, timestamp, routes, deliver, signed, o
     };
     return signed('interactions', new URLSearchParams({ payload: JSON.stringify(payload) }).toString(), 'application/x-www-form-urlencoded');
   }
-  await slackFiles({ lane, timestamp, register, deliver, check, mention });
+  for (const paged of [true, false]) await slackFiles({ lane, timestamp, register, deliver, check, mention }, paged);
   const root = timestamp();
   const mark = lane.slack.wireLog.length;
   const route = register(root, 'Choose a dock for delivery.', [

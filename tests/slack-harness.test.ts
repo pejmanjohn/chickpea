@@ -32,11 +32,13 @@ function harness(
   tools: ConstructorParameters<typeof SlackHarnessTurn>[0]['tools'] = [{ name: tool.name, alias: 'lookup' }],
 ) {
   const sent: LinkRequest['command'][] = [];
+  const restores: (readonly CompletedSlackTool[])[] = [];
   const turn = new SlackHarnessTurn({
     turnJobId, tools, authorize,
-    open: () => ({
+    open: (expiresAt) => ({
       job: { hostId: 'host', harness: 'codex', instanceId: 'thread', submissionId: randomUUID(),
-        generation: 1, fundingId: 'offline', model: 'fixture', expiresAt: Date.now() + 30_000 },
+        generation: 1, fundingId: 'offline', model: 'fixture', expiresAt: expiresAt ?? Date.now() + 30_000 },
+      restore(completed) { restores.push(completed); },
       async exchange({ job, command }) {
         sent.push(command);
         if (command.kind === 'stop') return { job, progress: stop() };
@@ -45,7 +47,7 @@ function harness(
       },
     }),
   });
-  return { turn, sent };
+  return { turn, sent, restores };
 }
 
 test('Slack signals survive Flue roster changes without carrying prior tool results into a new launch', () => {
@@ -124,8 +126,45 @@ test('a worker cannot invoke a tool absent from the selected set', async () => {
   assert.deepEqual(sent.map(({ kind }) => kind), ['start', 'permit', 'stop', 'erase']);
 });
 
+test('a mounted Slack page over the link limit reaches the replacement intact', async () => {
+  for (const size of [32_000, 32_001]) {
+    const output = '文'.repeat(size);
+    const { turn, sent, restores } = harness([
+      { kind: 'model', seq: 1 }, { ...read, name: 'orders' },
+      { kind: 'model', seq: size === 32_000 ? 3 : 1 }, { kind: 'answer', text: 'Blue' },
+    ], undefined, undefined, 'mounted');
+    await turn.step([system, question], signal);
+    const step = turn.step([system, question, call(), { ...result, content: [{ type: 'text', text: output }] }], signal);
+    assert.deepEqual(await step, { kind: 'answer', text: 'Blue' });
+    await turn.close();
+    if (size === 32_000) {
+      assert.deepEqual(sent[2], { kind: 'result', seq: 2, output });
+      assert.deepEqual(restores, []);
+    } else {
+      assert.deepEqual(sent.map(({ kind }) => kind), ['start', 'permit', 'stop', 'erase', 'start', 'permit', 'erase']);
+      assert.deepEqual(restores, [[{ name: 'orders', callId: 'call', args: read.args, output }]]);
+    }
+  }
+});
+
+test('the retained history limit counts UTF-8 bytes across replacements', async () => {
+  const { turn, sent, restores } = harness([
+    { kind: 'model', seq: 1 }, { ...read, name: 'orders' },
+    { kind: 'model', seq: 1 }, { ...read, name: 'orders', callId: 'second' },
+  ], undefined, undefined, 'mounted');
+  const page: ToolResultMessage = { ...result, content: [{ type: 'text', text: '文'.repeat(180_000) }] };
+  const first = [system, question, call(), page];
+  const second = fauxAssistantMessage(fauxToolCall('orders', { order: '42' }, { id: 'second' }), { stopReason: 'toolUse' });
+  await turn.step([system, question], signal);
+  await turn.step(first, signal);
+  await assert.rejects(turn.step([...first, second, { ...page, toolCallId: 'second' }], signal), /history limit/);
+  await turn.close();
+  assert.equal(restores.length, 1);
+  assert.equal(sent.filter(({ kind }) => kind === 'start').length, 2);
+});
+
 test('a skill can add a tool mid-turn only after the previous worker exits and the result matches', async () => {
-  for (const mode of ['ok', 'no access', 'changed result', 'wrong model', 'late', 'no exit']) {
+  for (const mode of ['ok', 'no access', 'changed result', 'wrong model', 'late', 'no exit', 'revoked', 'restore failed']) {
     const commands: string[] = [];
     let restored: readonly CompletedSlackTool[] | undefined;
     const events: LinkProgress[] = [
@@ -137,14 +176,21 @@ test('a skill can add a tool mid-turn only after the previous worker exits and t
       turnJobId, tools: 'mounted', authorize: async () => authorized,
       open(expiresAt) {
         if (expiresAt) assert.deepEqual(commands, ['start', 'permit', 'stop', 'erase']);
+        if (expiresAt && mode === 'revoked') authorized = false;
         return {
           job: { hostId: 'host', harness: 'codex', instanceId: 'thread', submissionId: randomUUID(), generation: 1,
             fundingId: 'offline', model: expiresAt && mode === 'wrong model' ? 'other' : 'fixture',
             expiresAt: expiresAt ? expiresAt + (mode === 'late' ? 1 : 0) : Date.now() + 30_000 },
-          restore(completed) { restored = completed; },
+          restore(completed) {
+            if (mode === 'restore failed') throw new Error('Slack restore failed.');
+            restored = completed;
+          },
           async exchange({ job, command }) {
             commands.push(command.kind);
             if (mode === 'no exit' && command.kind === 'stop') throw new Error('No exit');
+            if (expiresAt && mode !== 'ok') {
+              return { job, progress: { kind: command.kind === 'stop' ? 'stopped' : 'erased' } };
+            }
             return { job, progress: events.shift() };
           },
         };
@@ -164,6 +210,9 @@ test('a skill can add a tool mid-turn only after the previous worker exits and t
       assert.equal(commands.filter((command) => command === 'start').length, 1);
       assert.equal(restored, undefined);
       if (mode !== 'no exit') await turn.close();
+      if (mode === 'revoked' || mode === 'restore failed') {
+        assert.deepEqual(commands.slice(4), ['stop', 'erase']);
+      }
     }
   }
 });
