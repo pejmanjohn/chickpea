@@ -4,6 +4,7 @@ import { useDataWriter, useDelivery, useInitialData, useInstruction, useTool, ty
 import * as v from 'valibot';
 
 import { parseRuntimePlanV2, type RuntimePlanV2 } from './runtime-plan.ts';
+import { practiceCodeAccess, practiceCodeSentence, practiceOffList, type PracticeCodeAccess } from './practice-code-framing.ts';
 import { PART_SEPARATOR, slackAgentKind, slackSystemBaseParts, type SlackSystemPart } from './shared-prefix-layout.ts';
 import { resolveAgentPlatformEnv, useRuntimePlanAgent } from './slack-thread.ts';
 import { slackRunListToolNames, useSlackRunCapabilities, useSlackRunComponents } from './slack-run-capabilities.ts';
@@ -110,7 +111,7 @@ export function ChickpeaTestTurn({ id }: AgentProps) {
   });
   if (memoryBlock) useInstruction(`${memoryBlock}\n\n${ADVISORY_MEMORY_FINAL_CHECK}`);
   if (routine) useRoutineResult();
-  useInstruction(routine ?? testTurnFraming(requester, quotesEarlierTurns === true));
+  useInstruction(routine ?? testTurnFraming(requester, quotesEarlierTurns === true, practiceCodeAccess(plan)));
   if (runsChecks(plan)) useInstruction(CHECKED_CHANGES_FRAMING);
   if (hasCards) useInstruction(PRESSED_CARD_FRAMING);
   return testTurnSystemBase(slackAgentKind(plan.agentId));
@@ -125,20 +126,24 @@ export function testTurnSystemBase(kind: AgentKind): string {
 }
 
 /**
- * The last instruction: what this run is, and whether the message quotes
- * earlier turns. The message gives the time it was asked, as a direct
- * message's request does (agents/practice-history.ts).
+ * The last instruction: what this run is, whether the message quotes
+ * earlier turns, and what it can do with code. The message gives the time it
+ * was asked, as a direct message's request does (agents/practice-history.ts).
  */
-export function testTurnFraming({ name }: Pick<TestTurnInitialData['requester'], 'name'>, followUp = false): string {
+export function testTurnFraming(
+  { name }: Pick<TestTurnInitialData['requester'], 'name'>,
+  followUp = false,
+  code: PracticeCodeAccess = 'none',
+): string {
   return `This is a practice run, not a Slack conversation. ${name} sent this question from an app they connected to ` +
     'Chickpea, to see how you answer. Your answer goes back to them there and is not posted anywhere.' +
     '\n\nAnswer as you would in a direct message from them, ' +
     'and read what you need the way you normally would, Slack included. Only tools that read are available here, and ' +
     'the components a reply carries: a table, cards, a chart, details, a question, next steps or a form, which they see ' +
     'as Slack would show them, with nothing to press yet. Nothing can send, post, create, change, delete or remember ' +
-    'anything, and files, images, the browser and coding workspaces are off. If the question needs one of those, do the ' +
-    'reading part, then say in one sentence what you would do and that you can do it once they ask you in Slack. ' +
-    'Don\'t mention this practice run otherwise. ' +
+    `anything, and ${practiceOffList(code)}. If the question needs one of those, do the ` +
+    'reading part, then say in one sentence what you would do and that you can do it once they ask you in Slack.' +
+    `${practiceCodeSentence(code)} Don't mention this practice run otherwise. ` +
     (followUp
       ? 'Earlier turns of this practice conversation are quoted in the message, each with a line naming what it read. ' +
         'What those reads returned is not included, so read again if you need it.'

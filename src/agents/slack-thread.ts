@@ -109,10 +109,12 @@ import {
   slackSystemBase,
 } from './shared-prefix-layout.ts';
 import {
+  githubRequestReads,
   isDeniedRepositoryEndpoint,
   matchesGrantedCodeSearch,
   REPOSITORY_METHODS,
   REPOSITORY_PERMISSIONS,
+  REPOSITORY_READ_PERMISSIONS,
   validEnabledRepositoryGrants,
 } from '../sandbox/egress-handler.ts';
 import { githubAuthorizationHeader } from '../sandbox/github-auth.ts';
@@ -328,8 +330,10 @@ import {
   compileWebsiteLogins,
   assertRuntimePlanInstallation,
   parseRuntimePlanV2,
+  runtimePlanRepositoryAccess,
   runtimePlanWorkspaceConversationKey,
   type RuntimePlanApiConnectionV2,
+  type RuntimePlanRepositoryAccess,
   type RuntimePlanRepositoryV2,
   type RuntimePlanV2,
   type RuntimePlanWebsiteLoginV1,
@@ -385,6 +389,7 @@ export async function resolveSandboxScopedRepositoryAccess(input: {
   repositories: readonly RepositoryGrant[];
   env?: PlatformEnv;
   unavailableFallback: boolean;
+  access: RuntimePlanRepositoryAccess;
   resolve?: typeof resolveRepositoryAccess;
 }): Promise<ResolvedRepositoryAccess> {
   if (input.unavailableFallback) {
@@ -394,7 +399,7 @@ export async function resolveSandboxScopedRepositoryAccess(input: {
       governsGithubHosts: input.repositories.some((grant) => grant.enabled),
     };
   }
-  return (input.resolve ?? resolveRepositoryAccess)(input.repositories, input.env);
+  return (input.resolve ?? resolveRepositoryAccess)(input.repositories, input.env, input.access);
 }
 
 type ActorIdentity = Parameters<typeof isActiveConnectionActor>[0]['identity'];
@@ -422,11 +427,13 @@ export interface ApiConnectionResolutionDependencies {
  * come from a frozen channel snapshot; tokens never join that snapshot or the
  * skill input and exist only in credential-bearing egress connector rows.
  * Accepts undefined because snapshots persisted before repository grants
- * existed rehydrate without the field.
+ * existed rehydrate without the field. `read` (a test run) mints a read-only
+ * token, and its shell and container send only requests that surely read.
  */
 export async function resolveRepositoryAccess(
   repositories: readonly RepositoryGrant[] | undefined,
   env?: PlatformEnv,
+  access: RuntimePlanRepositoryAccess = 'write',
 ): Promise<ResolvedRepositoryAccess> {
   const configured = (repositories ?? []).filter((grant) => grant.enabled);
   // Defense in depth against rows persisted before (or around) schema
@@ -450,6 +457,7 @@ export async function resolveRepositoryAccess(
   }
   const { connection, gate } = github;
   if (connection.mode === 'none') return none(true);
+  const permissions = access === 'read' ? REPOSITORY_READ_PERMISSIONS : REPOSITORY_PERMISSIONS;
 
   // Grouped by the installation each grant mints through: serving many
   // installations, its account's binding, never the ID the grant stores.
@@ -475,12 +483,12 @@ export async function resolveRepositoryAccess(
       try {
         const { token } = await getCachedInstallationToken(connection, installationId, {
           ...(repositoryNames ? { repositories: repositoryNames } : {}),
-          permissions: REPOSITORY_PERMISSIONS,
+          permissions,
         });
         return {
           installationId,
           grants,
-          connectors: repositoryConnectors(token, grants, gate),
+          connectors: repositoryConnectors(token, grants, gate, access),
         };
       } catch (mintError) {
         // Deliberately omit the caught message: a hostile/custom fetch error can
@@ -505,9 +513,9 @@ export async function resolveRepositoryAccess(
           try {
             const { token } = await getCachedInstallationToken(connection, installationId, {
               repositories: [grant.fullName.slice(grant.fullName.indexOf('/') + 1)],
-              permissions: REPOSITORY_PERMISSIONS,
+              permissions,
             });
-            return { grant, connectors: repositoryConnectors(token, [grant], gate) };
+            return { grant, connectors: repositoryConnectors(token, [grant], gate, access) };
           } catch {
             console.warn(
               `[chickpea] GitHub repository grant ${grant.fullName} skipped for this turn`,
@@ -533,7 +541,7 @@ export async function resolveRepositoryAccess(
   return {
     grants: enabled.filter((grant) => grantedIds.has(grant.id)),
     connectors: resolved.flatMap((entry) => entry?.connectors ?? []),
-    credentialMode: 'app',
+    credentialMode: access === 'read' ? 'app_read' : 'app',
     governsGithubHosts: true,
   };
 }
@@ -561,8 +569,11 @@ async function turnGithubConnection(
 function repositoryConnectors(
   token: string,
   grants: readonly RepositoryGrant[],
-  forward: ConnectorForward | undefined,
+  gate: ConnectorForward | undefined,
+  access: RuntimePlanRepositoryAccess,
 ): ResolvedApiConnection[] {
+  const read = access === 'read';
+  const forward = read ? readOnlyGithubForward(gate) : gate;
   const apiPrefixes = repositoryPrefixes(grants, '/repos/');
   const gitPrefixes = [
     ...new Set(
@@ -575,31 +586,48 @@ function repositoryConnectors(
       ),
     ),
   ].sort();
-  const credential = (url: string) => ({
+  // Read-only, the API takes only GET and HEAD, and Git also its fetch POST, which the forward checks reads.
+  const credential = (url: string, readMethods: string[]) => ({
     headerName: 'Authorization',
     headerValue: githubAuthorizationHeader(url, token),
-    allowedMethods: [...REPOSITORY_METHODS],
+    allowedMethods: read ? readMethods : [...REPOSITORY_METHODS],
     ...(forward ? { forward } : {}),
   });
   return [
     {
       allowedHosts: ['api.github.com'],
       pathPrefixes: apiPrefixes,
-      ...credential('https://api.github.com'),
+      ...credential('https://api.github.com', ['GET', 'HEAD']),
       matchesRequest: (url: string) => !isDeniedRepositoryEndpoint(url),
     },
     {
       allowedHosts: ['github.com'],
       pathPrefixes: gitPrefixes,
-      ...credential('https://github.com'),
+      ...credential('https://github.com', ['GET', 'HEAD', 'POST']),
     },
     {
       allowedHosts: ['api.github.com'],
       pathPrefixes: ['/search/code'],
-      ...credential('https://api.github.com'),
+      ...credential('https://api.github.com', ['GET', 'HEAD']),
       matchesRequest: (url: string) => matchesGrantedCodeSearch(url, grants),
     },
   ].filter((connector) => connector.pathPrefixes.length > 0);
+}
+
+/**
+ * A test run's repository shell: a request that may change anything on
+ * GitHub is refused before it is sent (githubRequestReads); a read goes on
+ * through the hosted gate when there is one.
+ */
+function readOnlyGithubForward(gate: ConnectorForward | undefined): ConnectorForward {
+  return async (request, send) => {
+    if (!githubRequestReads(new URL(request.url), request.method, request.headers)) {
+      const error = new Error(`This run only reads GitHub, so ${request.method} ${request.url} was not sent.`);
+      error.name = 'BlockedUrlError';
+      throw error;
+    }
+    return gate ? gate(request, send) : send();
+  };
 }
 
 function repositoryPrefixes(grants: readonly RepositoryGrant[], prefix: string): string[] {
@@ -1411,6 +1439,8 @@ export function useRuntimePlanAgent(
         () => setWorkspaceRosterSeeded(true),
       ),
   );
+  // A test run reads code only: no coding worker, which pushes (createRuntimePlanCodingTools).
+  const codingTasks = runtimePlanRepositoryAccess(plan) === 'write';
   const resolveWorkspace = runtimePlanWorkspaceResolver(plan, {
     ...(options.sandboxConversationKey ? { sandboxConversationKey: options.sandboxConversationKey } : {}),
     release: options.releaseCodingWorkspace === true,
@@ -1567,10 +1597,10 @@ export function useRuntimePlanAgent(
       roster: workspaceRoster,
       taskRunning: workspaceTaskRunning,
     }));
-    useInstruction(WORKSPACE_TASK_INSTRUCTION);
+    if (codingTasks) useInstruction(WORKSPACE_TASK_INSTRUCTION);
   }
   // Also in a repair, which mounts no coding tools: a task left running there is stopped, not waited for.
-  if (runtimePlanWorkspaceToolsMounted(plan, false)) {
+  if (runtimePlanWorkspaceToolsMounted(plan, false) && codingTasks) {
     useWorkspaceTaskFinishGuard(createRuntimePlanWorkspaceTaskFinishCheck(codingTaskInput), () => fileCompletion.repairing);
   }
   if (!options.artifactToolsDisabled) {
@@ -1847,6 +1877,7 @@ async function createRuntimePlanWorkspace(
       repositories,
       ...(env ? { env } : {}),
       unavailableFallback: false,
+      access: runtimePlanRepositoryAccess(plan),
     });
     const session = await createCloudflareWorkspaceSession({
       env,
@@ -1870,15 +1901,27 @@ async function createRuntimePlanWorkspace(
         if (!session.session.wasOpened) return;
         // Retried on a fresh stub if the Sandbox DO instance was replaced
         // during the turn: both calls are safe to repeat.
-        const stub = reconnectingSandboxStub(session.mintStub);
-        if (input.release) await stub.destroy();
-        else await stub.endTurn();
+        await endRuntimePlanWorkspace(plan, input.release, reconnectingSandboxStub(session.mintStub));
       },
     };
   } catch (error) {
     if (error instanceof FlueError) throw error;
     throw new SandboxUnavailableError(error);
   }
+}
+
+/**
+ * End a workspace this submission opened. A run with no follow-up (a
+ * scheduled run) and a test run destroy it; a test run never checkpoints
+ * what it changed. A thread keeps it warm and checkpointed.
+ */
+export async function endRuntimePlanWorkspace(
+  plan: Pick<RuntimePlanV2, 'conversation'>,
+  release: boolean,
+  stub: Pick<WorkspaceSandboxStub, 'destroy' | 'endTurn'>,
+): Promise<void> {
+  if (release || runtimePlanRepositoryAccess(plan) === 'read') await stub.destroy();
+  else await stub.endTurn();
 }
 
 function createRuntimePlanSandbox(
@@ -1948,6 +1991,7 @@ export async function resolveRuntimePlanBashRepositoryAccess(
     repositories,
     ...(env ? { env } : {}),
     unavailableFallback,
+    access: runtimePlanRepositoryAccess(plan),
   });
 }
 

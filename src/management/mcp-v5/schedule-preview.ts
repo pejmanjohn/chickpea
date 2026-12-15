@@ -13,6 +13,7 @@ import type { z } from 'zod';
 import { practiceReply } from '../../agents/practice-steps.ts';
 import { resolveAgentRunPlan } from '../../agents/run-plan-resolution.ts';
 import { compileTestRunPlan, untestableConnections } from '../../agents/test-run-plan.ts';
+import { practiceCodeAccess, practiceCodeSentence, practiceOffList, type PracticeCodeAccess } from '../../agents/practice-code-framing.ts';
 import type { TestTurnInitialData } from '../../agents/test-turn.ts';
 import { resolvedAssignmentFromEffectiveConfig } from '../../config/effective-config.ts';
 import { installationOwnershipOf } from '../../config/installation-scope.ts';
@@ -149,7 +150,6 @@ export async function previewSchedule(
     env,
     settings: stores.settings,
     roles: stores.config,
-    decideCodingWorkspace: async () => ({ capability: 'unavailable', unavailableFallback: false }),
   });
   const dayPost = await prepareRoutineDayPost({ env, store: schedules, run, routine, access, now: timing.now });
   const prompt = await prepareRoutinePrompt(run, routine, access, env, undefined, seams.prompt, dayPost).catch(cannotRun);
@@ -176,7 +176,7 @@ export async function previewSchedule(
     runtimePlan: plan,
     requester: { name: reading.person.name ?? 'The person', timezone: validTimezone(routine.timezone), askedAt: run.scheduledFor },
     slack: { ...facts, ...(access.speaker?.kind === 'own_bot' ? { speakerBotUserId: access.speaker.botUserId } : {}) },
-    routine: previewFraming(reading.person.name),
+    routine: previewFraming(reading.person.name, practiceCodeAccess(plan)),
   };
   const started = await store.start({
     run: {
@@ -320,16 +320,15 @@ function routineInstructions(routine: RoutineDefinition, access: RoutineRuntimeA
 }
 
 /** The last instruction, in place of a practice run's: what this run is, and what it cannot do. */
-export function previewFraming(name: string | undefined): string {
+export function previewFraming(name: string | undefined, code: PracticeCodeAccess = 'none'): string {
   return `This is a preview of one run of a saved schedule, not a real run. ${name ?? 'The person'}, whom the schedule runs ` +
     'as, asked for it from an app they connected to Chickpea, to see what the schedule would post. Chickpea shows them ' +
     'your result and posts nothing.\n\nRun the saved task as its real run would, and read what you need the way you ' +
     'normally would, Slack included. Only tools that read are available here, and the components a post carries: a ' +
     'table, cards, a chart, details, a question, next steps or a form, which they see as the post would show them. ' +
-    'Nothing can send, post, create, change, delete or remember anything, and files, images, the browser and coding ' +
-    'workspaces are off. If the ' +
-    'task needs one of those, do the reading part, then say in your result what you would have done. Finish by calling ' +
-    `${RESULT_TOOL}, as the real run would. Don't mention this preview otherwise.`;
+    `Nothing can send, post, create, change, delete or remember anything, and ${practiceOffList(code)}. If the ` +
+    'task needs one of those, do the reading part, then say in your result what you would have done.' +
+    `${practiceCodeSentence(code)} Finish by calling ${RESULT_TOOL}, as the real run would. Don't mention this preview otherwise.`;
 }
 
 /** The run as the caller reads it, with what its real run would post, judged as it stands now. */

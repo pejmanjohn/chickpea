@@ -31,6 +31,7 @@ import {
   useChickpeaSlackRuntimeCapabilities,
 } from '../src/agents/slack-thread.ts';
 import { compileTestRunPlan } from '../src/agents/test-run-plan.ts';
+import { practiceCodeAccess } from '../src/agents/practice-code-framing.ts';
 import {
   CHECKED_CHANGES_FRAMING,
   ChickpeaTestTurn,
@@ -337,7 +338,7 @@ test('a test run opens with the Slack base minus what it cannot do, and ends wit
     const [context] = await runTestTurn(plan, ASK, undefined, '<agent_memory>\nOrders ship on Fridays.\n</agent_memory>');
     const system = systemOf(context!);
     assert.ok(system.startsWith(testTurnSystemBase('user') + PART_SEPARATOR));
-    const framing = PART_SEPARATOR + testTurnFraming(REQUESTER) + PART_SEPARATOR;
+    const framing = PART_SEPARATOR + testTurnFraming(REQUESTER, false, practiceCodeAccess(plan)) + PART_SEPARATOR;
     // Flue's own sections (skills, subagents, date) follow every instruction.
     assert.ok(system.slice(system.indexOf(framing) + framing.length).startsWith('## Available Skills'),
       'the framing is the last instruction');
@@ -383,7 +384,7 @@ test('a follow-up\'s request body: earlier turns and the time asked in the user 
     });
     const body = await anthropicBody(context!);
     const system = body.system.map(({ text }) => text).join('\n');
-    const framing = PART_SEPARATOR + testTurnFraming(REQUESTER, true) + PART_SEPARATOR;
+    const framing = PART_SEPARATOR + testTurnFraming(REQUESTER, true, practiceCodeAccess(plan)) + PART_SEPARATOR;
     assert.ok(system.includes(framing), 'the follow-up framing');
     assert.ok(system.slice(system.indexOf(framing) + framing.length).startsWith('## Available Skills'), 'the framing is the last instruction');
     assert.match(testTurnFraming(REQUESTER, true), /Earlier turns of this practice conversation are quoted in the message/);

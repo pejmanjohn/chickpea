@@ -43,6 +43,7 @@ import type { SlackMember } from '../../slack/transport/types.ts';
 import { classifySlackUserForAdmission } from '../../slack/user-classification.ts';
 import { TestRunUsageRecorder } from '../../usage/test-run-usage.ts';
 import { READ_WEB_PAGE_TOOL_NAME, WEB_SEARCH_TOOL_NAME } from '../../web/names.ts';
+import { WORKSPACE_DIRECT_TOOL_NAMES } from '../../sandbox/workspace-tools.ts';
 import type {
   PracticePress, PracticeFix, PracticeLeftOut, TestRunQuery, TestRunResult, TestRunStore, TestRunView } from '../test-run-types.ts';
 import { leftOutLine, markReadsLabel } from '../practice-words.ts';
@@ -412,8 +413,6 @@ async function resolvePracticeRun(
     env: stores.env,
     settings: stores.settings,
     roles: stores.config,
-    // A practice run never opens a coding workspace, so none is decided.
-    decideCodingWorkspace: async () => ({ capability: 'unavailable', unavailableFallback: false }),
   });
   // Every personal connection is offered; one is pending only while the caller has no ready account for it.
   const pending = parts.connectionAuthorizations?.find(({ accounts }) => !accounts.some(({ lifecycle }) => lifecycle === 'ready'));
@@ -561,12 +560,13 @@ export function practiceSlackFacts(input: {
 
 /**
  * What a direct message from the caller could use that this run cannot:
- * Slack's tools that post or change, memory writes, coding and the browser,
- * a connection left out, and each connection's tools that change things.
+ * Slack's tools that post or change, memory writes, changes on GitHub and
+ * the browser, a connection left out, and each connection's tools that
+ * change things.
  */
 export function practiceOff(parts: AgentRunPlanParts, untestable: readonly EffectiveConnectionAccount[]): string[] {
   const lines = ['Posting, files and images in Slack', 'Saving to memory'];
-  if (parts.assignment.agent.repositories.length > 0) lines.push('Coding workspaces');
+  if (parts.assignment.agent.repositories.length > 0) lines.push('Changes on GitHub: pushes, branches, pull requests and coding tasks');
   if (parts.websiteLogins.length > 0) lines.push('The browser and website logins');
   for (const connection of parts.connections) {
     const { policy } = connection;
@@ -599,6 +599,11 @@ export function practiceAvailable(plan: RuntimePlanV2): Array<{ service: string;
       service: MANAGED_CONNECTOR_CATALOG.connector(toolkit)?.label ?? toolkit,
       tools: allowedCapabilities.flatMap((id) => MANAGED_CONNECTOR_CATALOG.capability(id)?.toolName ?? []),
     })),
+    // The Agent's repositories, read through its shell and, when it has one, its coding workspace.
+    {
+      service: 'GitHub (read-only)',
+      tools: [...plan.codingWorkspace ? WORKSPACE_DIRECT_TOOL_NAMES : [], ...plan.repositories.length > 0 ? ['bash'] : []],
+    },
   ];
   let room = AVAILABLE_TOOLS;
   return services.flatMap(({ service, tools }) => {

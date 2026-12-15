@@ -40,7 +40,7 @@ import type {
   CodingWorkerUsageRecord,
   WorkspaceMilestoneRecord,
 } from '../slack/coding-worker-run.ts';
-import { runtimePlanWorkspaceConversationKey, type RuntimePlanV2 } from './runtime-plan.ts';
+import { runtimePlanRepositoryAccess, runtimePlanWorkspaceConversationKey, type RuntimePlanV2 } from './runtime-plan.ts';
 
 export { CHICKPEA_SUBMISSION_DURABILITY } from './submission-durability.ts';
 
@@ -73,9 +73,12 @@ export function createRuntimePlanCodingTools(input: RuntimePlanWorkspaceTaskTool
   roster: WorkspaceRoster;
   taskRunning: (workspaceId: string) => boolean;
 }) {
+  const workspaceTools = createWorkspaceTools({ resolve: input.resolve, roster: input.roster, taskRunning: input.taskRunning });
+  // A test run reads code only, and a coding worker pushes: it gets the workspace tools alone.
+  if (runtimePlanRepositoryAccess(input.plan) === 'read') return workspaceTools;
   const options = runtimePlanWorkspaceTaskOptions(input);
   return [
-    ...createWorkspaceTools({ resolve: input.resolve, roster: input.roster, taskRunning: input.taskRunning }),
+    ...workspaceTools,
     createWorkspaceTaskTool(options),
     createWorkspaceTaskResumeTool(options),
     createWorkspaceTaskSteerTool(options),
