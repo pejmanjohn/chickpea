@@ -199,8 +199,12 @@ function addsLogged(t: TestContext): string[] {
   return lines;
 }
 
-const WRITES_IN_ADMIN = 'Tools that change things are chosen on the Agent\'s page in Chickpea Admin when the connection was signed in to make changes; ' +
-  'a connection signed in to read only needs a new connection signed in to make changes. Give the person links.admin from get_agent.';
+/** What a write on a read sign-in is told: a reconnect keeps its lane, so only a new sign-in adds a write. */
+const NEW_WRITE_SIGN_IN = (tools: string) => `reconnect_service keeps its read-only sign-in, so it can't add ${tools}. ` +
+  'A new sign-in that makes changes can: remove_connection removes Google Ads · Team, then connect_service connects Google Ads again. ' +
+  'Schedules that use it pause, so ask the person first.';
+/** Every Google Ads write, in catalog order. */
+const WRITES = MANAGED_CONNECTOR_CATALOG.connector('googleads')!.capabilities.filter(({ accessLane }) => accessLane === 'write');
 
 test('addTools grants a managed connection\'s missing report on its account and this Agent\'s binding only, and the next run mounts it', async (t) => {
   const { f, call, teamId } = await harness(t, 'add-report');
@@ -258,33 +262,44 @@ test('addTools grants a managed connection\'s missing report on its account and 
   assert.equal(logged.length, 1, 'a tool it already has logs nothing');
 });
 
-test('a sign-in issued for writing gets no write from addTools either, and still takes a read', async (t) => {
+// The maintainer's 2026-12-15 ruling: the plugin turns on what Admin's tool editor could, writes included (#1007's promotion writes).
+test('a sign-in issued for writing takes a write from addTools, as in Admin, and the next run mounts it', async (t) => {
   const { f, call, teamId } = await harness(t, 'add-write');
   // A sign-in recorded on the write lane, as one Composio issued for writing.
   await resignIn(f, teamId, { signIn: { accessLane: 'write', signedBy: f.owner.membership.id } });
-  assert.deepEqual((await adsRow(call)).availableTools, [{ name: REPORT }], 'only reads are offered');
+  assert.deepEqual((await adsRow(call)).availableTools, [{ name: REPORT }, ...WRITES.map(({ toolName }) => ({ name: toolName }))],
+    'every tool the write sign-in covers is offered, in catalog order');
   const before = await stored(f, teamId);
   const logged = addsLogged(t);
 
-  const refused = errorOf(await call('update_connection', {
+  const added = structured(await call('update_connection', {
     agentId: AGENT, connectionId: ADS, version: await version(call),
-    changes: { addTools: [REPORT, 'google_ads_update_budget', 'google_ads_create_budget'] }, idempotencyKey: 'add-write',
-  }), 'invalid_input');
-  assert.equal(refused.message,
-    'google_ads_update_budget, google_ads_create_budget change things in Google Ads, and addTools adds only tools that read, so nothing changed.');
-  assert.equal(refused.nextStep, WRITES_IN_ADMIN);
+    changes: { addTools: [REPORT, 'google_ads_schedule_promotions', 'google_ads_unschedule_promotion'] }, idempotencyKey: 'add-write',
+  }));
+  assert.equal(added.status, 'done', JSON.stringify(added));
+  assert.equal(added.summary,
+    `Ads Desk can now use ${REPORT}, google_ads_schedule_promotions, google_ads_unschedule_promotion on Google Ads · Team.`);
+  const granted = ['ads.budgets.changes', 'ads.promotions.schedule', 'ads.promotions.unschedule'];
+  assert.deepEqual(logged.map((line) => JSON.parse(line)), [{
+    event: 'chickpea.managed_connection.capabilities_added',
+    connectionAccountId: ADS, agentId: AGENT, actorMembershipId: f.owner.membership.id, capabilities: granted,
+  }]);
   const after = await stored(f, teamId);
-  assert.deepEqual(after.ads, before.ads);
-  assert.deepEqual(after.adsBinding, before.adsBinding);
-  assert.deepEqual(logged, []);
+  assert.deepEqual(capabilitiesOf(after.ads), [...READS, ...granted]);
+  assert.deepEqual(after.adsBinding.allowedCapabilities, [...READS, ...granted]);
+  // Its sign-in, its lane and its chosen customers stay; the other Agent's connection is untouched.
+  const { allowedCapabilities: _was, ...keptPolicy } = before.ads.policy as ConnectionAccountManagedPolicy;
+  const { allowedCapabilities: _now, ...nowPolicy } = after.ads.policy as ConnectionAccountManagedPolicy;
+  assert.deepEqual(nowPolicy, keptPolicy);
+  assert.deepEqual(after.adsBinding.resourceConstraints, CHOSEN);
+  assert.deepEqual(after.other, before.other);
+  assert.deepEqual(after.otherBinding, before.otherBinding);
 
-  assert.equal(structured(await call('update_connection', {
-    agentId: AGENT, connectionId: ADS, version: await version(call),
-    changes: { addTools: [REPORT] }, idempotencyKey: 'add-read',
-  })).status, 'done');
-  const added = await stored(f, teamId);
-  assert.deepEqual(capabilitiesOf(added.ads), [...READS, 'ads.budgets.changes']);
-  assert.deepEqual(added.adsBinding.allowedCapabilities, [...READS, 'ads.budgets.changes']);
+  const mounted = await mountedTools(f, teamId, AGENT);
+  assert.ok(mounted.includes('google_ads_schedule_promotions') && mounted.includes('google_ads_unschedule_promotion'), mounted.join());
+  assert.equal((await mountedTools(f, teamId, OTHER)).includes('google_ads_schedule_promotions'), false);
+  assert.deepEqual((await adsRow(call)).availableTools,
+    WRITES.filter(({ id }) => !granted.includes(id)).map(({ toolName }) => ({ name: toolName })));
 });
 
 test('addTools refuses an unknown tool, a write on a read sign-in, a connection that is not ready, and an actor without authority, before any write', async (t) => {
@@ -304,10 +319,15 @@ test('addTools refuses an unknown tool, a write on a read sign-in, a connection 
   assert.equal(unknown.nextStep, `Add only a tool get_agent lists in this connection's availableTools: ${REPORT}.`);
   await unchanged();
 
-  const write = errorOf(await add([REPORT, 'google_ads_update_budget'], 'write'), 'invalid_input');
+  // A read sign-in covers no write, and a reconnect keeps its lane.
+  assert.deepEqual((await adsRow(call)).availableTools, [{ name: REPORT }], 'a read sign-in offers no write');
+  const write = errorOf(await add([REPORT, 'google_ads_schedule_promotions'], 'write'), 'invalid_input');
   assert.equal(write.message,
-    'google_ads_update_budget changes things in Google Ads, and addTools adds only tools that read, so nothing changed.');
-  assert.equal(write.nextStep, WRITES_IN_ADMIN);
+    'google_ads_schedule_promotions changes things in Google Ads, and Google Ads · Team was signed in to read only, so nothing changed.');
+  assert.equal(write.nextStep, NEW_WRITE_SIGN_IN('this tool'));
+  const writes = errorOf(await add(['google_ads_schedule_promotions', 'google_ads_unschedule_promotion'], 'writes'), 'invalid_input');
+  assert.match(writes.message, /^google_ads_schedule_promotions, google_ads_unschedule_promotion change things in Google Ads,/);
+  assert.equal(writes.nextStep, NEW_WRITE_SIGN_IN('these tools'));
   await unchanged();
 
   const stale = errorOf(await call('update_connection', {
@@ -470,7 +490,7 @@ test('the store refuses a capability its connector lacks, none at all, and anoth
   for (const [capabilities, code] of [
     [['gmail.messages.send'], 'not_allowed'],
     [[], 'empty'],
-    [['ads.budgets.changes', 'ads.budgets.update_amount'], 'admin_only'],
+    [['ads.budgets.changes', 'ads.budgets.update_amount'], 'read_sign_in'],
   ] as const) {
     await assert.rejects(
       accounts.addManagedCapabilities({ principal: ownerPrincipal, agentId: AGENT, connectionAccountId: ADS, capabilities }),
@@ -566,38 +586,43 @@ test('addTools on a shared sign-in changes this Agent\'s account and binding, ne
   assert.equal((await mountedTools(f, teamId, OTHER)).includes('notion_get_database'), false);
 });
 
-test('a sign-in from before its lane was recorded gets no write from addTools, even when an account on it already writes', async (t) => {
+test('a sign-in from before its lane was recorded takes a write when an account on it already writes, as in Admin, and only reads otherwise', async (t) => {
   const { f, call, teamId } = await harness(t, 'add-legacy-write');
+  // No account on the sign-in writes, so it was issued for reading.
+  await seedSharedNotion(f, teamId);
+  const before = await notion(f, teamId, NOTION);
+  const refused = errorOf(await addToNotion(call, 'notion_create_page', 'legacy-read'), 'invalid_input');
+  assert.equal(refused.message, 'notion_create_page changes things in Notion, and Notion · Team was signed in to read only, so nothing changed.');
+  assert.deepEqual(await notion(f, teamId, NOTION), before);
+});
+
+test('a sign-in from before its lane was recorded, on which another Agent\'s account writes, gives this Agent the write', async (t) => {
+  const { f, call, teamId } = await harness(t, 'add-legacy-shared-write');
   // The other Agent's account on the same sign-in creates pages, so the sign-in was issued for writing.
   await seedSharedNotion(f, teamId, { siblingAlso: ['notion.pages.create'] });
-  const mine = await notion(f, teamId, NOTION);
   const sibling = await notion(f, teamId, NOTION_SIBLING);
-  const refused = errorOf(await addToNotion(call, 'notion_create_page', 'legacy-write'), 'invalid_input');
-  assert.equal(refused.message, 'notion_create_page changes things in Notion, and addTools adds only tools that read, so nothing changed.');
-  assert.deepEqual(await notion(f, teamId, NOTION), mine);
+  assert.equal(structured(await addToNotion(call, 'notion_create_page', 'legacy-write')).status, 'done');
+  const mine = await notion(f, teamId, NOTION);
+  assert.deepEqual(capabilitiesOf(mine.account), [...NOTION_READS, 'notion.pages.create']);
+  assert.deepEqual(mine.binding.allowedCapabilities, [...NOTION_READS, 'notion.pages.create']);
   assert.deepEqual(await notion(f, teamId, NOTION_SIBLING), sibling);
 });
 
-test('addTools never turns back on a write the account allows, and takes no capability ID or other casing for a tool name', async (t) => {
+test('addTools turns back on a write the account allows for this Agent, and takes no capability ID or other casing for a tool name', async (t) => {
   const { f, call, teamId } = await harness(t, 'add-write-off');
   // A write sign-in whose account allows every write, with this Agent narrowed to reads, as Admin's tool editor leaves it.
   await resignIn(f, teamId, { signIn: { accessLane: 'write', signedBy: f.owner.membership.id } });
-  const writes = MANAGED_CONNECTOR_CATALOG.connector('googleads')!.capabilities.filter(({ accessLane }) => accessLane === 'write');
   const account = (await stored(f, teamId)).ads;
+  const ceiling = [...READS, ...WRITES.map(({ id }) => id)];
   await f.config.putConnectionAccount({
     ...account,
-    policy: { ...(account.policy as ConnectionAccountManagedPolicy), allowedCapabilities: [...READS, ...writes.map(({ id }) => id)] },
+    policy: { ...(account.policy as ConnectionAccountManagedPolicy), allowedCapabilities: ceiling },
   }, account.revision);
   const before = await stored(f, teamId);
   assert.deepEqual(before.adsBinding.allowedCapabilities, READS);
-  assert.deepEqual((await adsRow(call)).availableTools, [{ name: REPORT }], 'a write the account allows is still not offered');
 
   const logged = addsLogged(t);
-  const readsOnly = /changes? things in Google Ads, and addTools adds only tools that read, so nothing changed\.$/;
   for (const [addTools, message] of [
-    [['google_ads_update_budget'], readsOnly],
-    [writes.map(({ toolName }) => toolName), readsOnly],
-    [[REPORT, REPORT, 'google_ads_update_budget', 'google_ads_update_budget'], readsOnly],
     [['ads.budgets.update_amount'], /^Google Ads has no tool called ads\.budgets\.update_amount,/],
     [[REPORT, 'GOOGLE_ADS_UPDATE_BUDGET'], /^Google Ads has no tool called GOOGLE_ADS_UPDATE_BUDGET,/],
   ] as const) {
@@ -606,11 +631,63 @@ test('addTools never turns back on a write the account allows, and takes no capa
       changes: { addTools }, idempotencyKey: `write-off-${addTools.join()}`.slice(0, 60),
     }), 'invalid_input');
     assert.match(refused.message, message);
-    const after = await stored(f, teamId);
-    assert.deepEqual(after.ads, before.ads, addTools.join());
-    assert.deepEqual(after.adsBinding, before.adsBinding, addTools.join());
+    assert.deepEqual(await stored(f, teamId), before, addTools.join());
   }
   assert.deepEqual(logged, []);
+
+  assert.equal(structured(await call('update_connection', {
+    agentId: AGENT, connectionId: ADS, version: await version(call),
+    changes: { addTools: ['google_ads_update_budget', 'google_ads_update_budget'] }, idempotencyKey: 'write-on',
+  })).status, 'done');
+  const after = await stored(f, teamId);
+  assert.deepEqual(capabilitiesOf(after.ads), ceiling, 'the ceiling already allowed it');
+  assert.deepEqual(after.adsBinding.allowedCapabilities, [...READS, 'ads.budgets.update_amount']);
+  assert.deepEqual(logged.map((line) => JSON.parse(line).capabilities), [['ads.budgets.update_amount']]);
+});
+
+test('a write on a personal connection is added by its owner only', async (t) => {
+  const { f, as, call, teamId } = await harness(t, 'add-personal-write');
+  // The Admin's own Google Ads, signed in for writing, bound to the same Agent.
+  const personal = await f.config.putConnectionAccount({
+    id: 'connection_ads_personal', workspaceId: teamId, ownerKind: 'member', ownerMembershipId: f.admin.membership.id,
+    providerId: 'google', label: 'Google Ads · Personal', lifecycle: 'ready', createdByMembershipId: f.admin.membership.id,
+    secretRefId: 'secret_ads_personal',
+    policy: {
+      kind: 'managed', adapterId: 'composio', toolkit: 'googleads', principalRef: 'chickpea:membership:admin',
+      accountRef: 'ca_ads_personal', allowedCapabilities: READS, resourceConstraints: CUSTOMERS,
+      signIn: { accessLane: 'write', signedBy: f.admin.membership.id },
+    },
+  });
+  await f.config.putAgentConnectionBinding({
+    agentId: AGENT, connectionAccountId: personal.id, providerId: 'google',
+    allowedCapabilities: READS, resourceConstraints: CHOSEN, enabled: true,
+  });
+  const read = async () => ({
+    account: (await f.config.listConnectionAccounts(teamId)).find(({ id }) => id === personal.id)!,
+    binding: (await f.config.getAgentConnectionBindingForAccount(personal.id))!,
+  });
+  const before = await read();
+  const addAs = async (caller: Call, key: string) => caller('update_connection', {
+    agentId: AGENT, connectionId: personal.id, version: structured(await caller('get_agent', { agentId: AGENT })).version,
+    changes: { addTools: ['google_ads_schedule_promotions'] }, idempotencyKey: key,
+  });
+
+  // The Owner doesn't see another member's own connection, so the plugin refuses before the store's owner check.
+  errorOf(await addAs(call, 'personal-owner'), 'not_found');
+  assert.deepEqual(await read(), before);
+  const ownerPrincipal = {
+    userId: f.owner.user.id, membershipId: f.owner.membership.id, organizationId: f.owner.membership.organizationId,
+    role: 'owner' as const, authenticatorKind: 'mcp', credentialId: 'test', correlationId: 'test', machine: false,
+  };
+  await assert.rejects(new ConnectionAccountService({ config: f.config, settings: f.settings }).addManagedCapabilities({
+    principal: ownerPrincipal, agentId: AGENT, connectionAccountId: personal.id, capabilities: ['ads.promotions.schedule'],
+  }), AuthorizationError);
+  assert.deepEqual(await read(), before);
+
+  assert.equal(structured(await addAs(as('admin'), 'personal-its-owner')).status, 'done');
+  const after = await read();
+  assert.deepEqual(capabilitiesOf(after.account), [...READS, 'ads.promotions.schedule']);
+  assert.deepEqual(after.binding.allowedCapabilities, [...READS, 'ads.promotions.schedule']);
 });
 
 test('get_agent lists the connections as they are when reading the tools they could add fails', async (t) => {

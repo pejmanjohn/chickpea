@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { ConnectionAccount, ConnectionAccountMcpPolicy } from '../src/config/types.ts';
+import { META_ADS_OAUTH_MANAGEMENT_SCOPE } from '../src/config/mcp-oauth-clients.ts';
 import { compileMetaAdsToolAccess } from '../src/config/meta-ads-policy.ts';
 import { toolStatesOf } from '../src/connections/tool-states.ts';
 import { metaDiscoveredTool } from './helpers/meta-ads-live-tools.ts';
@@ -84,20 +85,31 @@ test('a granted tool the binding\'s ceiling leaves out is not callable', () => {
 });
 
 // Defect caught (D2 N7 build note): review mode read from the stored field missed a custom row at a reviewed URL.
-test('review mode, by preset or by URL alone: the plugin offers only Meta reads its contract admits, Slack offers none', () => {
-  const bugsnag = toolStatesOf(account({ presetId: 'bugsnag', discoveredTools: named('search_errors', 'other'), allowedTools: [] }), bound)!;
-  assert.deepEqual(bugsnag.offered, []);
-  assert.deepEqual(bugsnag.unavailable, [{ name: 'search_errors', reason: 'admin_only' }, { name: 'other', reason: 'admin_only' }]);
-  const listed = { url: 'https://mcp.facebook.com/ads', discoveredTools: [metaDiscoveredTool('ads_get_ad_entities'), ...named('ads_get_ad_accounts', 'other')], allowedTools: [] };
-  const plugin = toolStatesOf(account(listed), bound)!;
-  assert.deepEqual(plugin.offered, ['ads_get_ad_entities']);
-  assert.deepEqual(plugin.unavailable, [
+// The maintainer's 2026-12-15 ruling: the plugin grants what Admin may, writes included; Slack still grants no reviewed tool.
+test('review mode, by preset or by URL alone: the plugin offers each tool Admin may grant, Slack offers none', () => {
+  const bugsnag = account({ presetId: 'bugsnag', discoveredTools: named('search_errors', 'bugsnag_update_error'), allowedTools: [] });
+  assert.deepEqual(toolStatesOf(bugsnag, bound)!.offered, ['search_errors', 'bugsnag_update_error']);
+  assert.deepEqual(toolStatesOf(bugsnag, bound)!.unavailable, []);
+  assert.deepEqual(toolStatesOf(bugsnag, bound, 'slack')!.unavailable,
+    [{ name: 'search_errors', reason: 'admin_only' }, { name: 'bugsnag_update_error', reason: 'admin_only' }]);
+  const writes = ['ads_update_entity', 'ads_create_campaign'].map((name) => metaDiscoveredTool(name));
+  const listed = {
+    url: 'https://mcp.facebook.com/ads', discoveredTools: [metaDiscoveredTool('ads_get_ad_entities'), ...writes, ...named('ads_get_ad_accounts', 'other')],
+    allowedTools: [],
+  };
+  const reporting = toolStatesOf(account(listed), bound)!;
+  assert.deepEqual(reporting.offered, ['ads_get_ad_entities']);
+  assert.deepEqual(reporting.unavailable, [
+    { name: 'ads_update_entity', reason: 'needs_editing_access' },
+    { name: 'ads_create_campaign', reason: 'needs_editing_access' },
     { name: 'ads_get_ad_accounts', reason: 'incompatible' },
     { name: 'other', reason: 'not_reviewed' },
-  ], 'a reviewed name with no schema the contract admits, and a name outside it');
-  const slack = toolStatesOf(account(listed), bound, 'slack')!;
+  ], 'a write on a Reporting sign-in, a reviewed name with no schema the contract admits, and a name outside it');
+  const editing = toolStatesOf(account({ ...listed, authMode: 'oauth', oauthScope: META_ADS_OAUTH_MANAGEMENT_SCOPE }), bound)!;
+  assert.deepEqual(editing.offered, ['ads_get_ad_entities', 'ads_update_entity', 'ads_create_campaign']);
+  const slack = toolStatesOf(account({ ...listed, authMode: 'oauth', oauthScope: META_ADS_OAUTH_MANAGEMENT_SCOPE }), bound, 'slack')!;
   assert.deepEqual(slack.offered, []);
-  assert.deepEqual(slack.unavailable[0], { name: 'ads_get_ad_entities', reason: 'admin_only' });
+  assert.deepEqual(slack.unavailable.slice(0, 3).map(({ reason }) => reason), ['admin_only', 'admin_only', 'admin_only']);
   const meta = toolStatesOf(account({
     url: 'https://mcp.facebook.com/ads', discoveredTools: named('ads_get_ad_accounts'), allowedTools: ['ads_get_ad_accounts'],
     toolsListed: { at: listedAt, total: 1 },

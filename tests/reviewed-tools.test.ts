@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { BUGSNAG_ERROR_OPERATIONS } from '../src/config/bugsnag-policy.ts';
 import { compileMetaAdsToolAccess } from '../src/config/meta-ads-policy.ts';
 import type { ConnectionAccountMcpPolicy } from '../src/config/types.ts';
 import type { AgentConnectionEntry } from '../src/management/agent-connections.ts';
@@ -83,12 +84,28 @@ test('a listing that fails changes nothing and says why; a stale listing is read
   assert.equal(policy.toolsListed?.at, NOW);
 });
 
-// Defect caught (R3): a BugSnag tool granted on its server's read-only hint.
-test('every BugSnag tool is Admin\'s, refused by name before any listing', async () => {
-  const bugsnag = entry({ presetId: 'bugsnag', url: 'https://bugsnag.mcp.smartbear.com/mcp', discoveredTools: [{ name: 'bugsnag_list_errors', readOnlyHint: true }], allowedTools: [], toolPolicies: {} });
+// The maintainer's 2026-12-15 ruling: the plugin grants BugSnag's tools as Admin compiles them, never on the server's hint alone.
+test('a BugSnag tool is added as Admin\'s compile grants it, and one without a recorded schema is refused', async () => {
+  const schema = { propertyNames: ['projectId', 'errorId', 'operation'], accountFields: [], ambiguous: false, fingerprint: 'a'.repeat(64) };
+  const discoveredTools = [
+    { name: 'bugsnag_list_errors', readOnlyHint: true, inputSchema: schema },
+    // Its server says it only reads; Chickpea's review marks it a write all the same.
+    { name: 'bugsnag_update_error', readOnlyHint: true, inputSchema: schema },
+    { name: 'bugsnag_unlisted_schema' },
+  ];
+  const bugsnag = entry({
+    presetId: 'bugsnag', url: 'https://bugsnag.mcp.smartbear.com/mcp', discoveredTools,
+    allowedTools: ['bugsnag_list_errors'], toolPolicies: { bugsnag_list_errors: { effect: 'read' } },
+  });
   bugsnag.account.label = 'BugSnag';
-  assert.equal(await refusal(reviewedToolsPolicy({ entry: bugsnag, change: { addTools: ['bugsnag_list_errors'] }, now: NOW, list: never })),
-    'Chickpea\'s review chooses BugSnag\'s tools on the Agent\'s page in Admin, so update_connection doesn\'t add or list them.');
+  const { policy } = await reviewedToolsPolicy({ entry: bugsnag, change: { addTools: ['bugsnag_update_error'] }, now: NOW, list: never });
+  assert.deepEqual(policy.allowedTools, ['bugsnag_list_errors', 'bugsnag_update_error']);
+  assert.deepEqual(policy.toolPolicies, {
+    bugsnag_list_errors: { effect: 'read' },
+    bugsnag_update_error: { effect: 'write', argumentConstraints: { operation: [...BUGSNAG_ERROR_OPERATIONS] } },
+  });
+  assert.equal(await refusal(reviewedToolsPolicy({ entry: bugsnag, change: { addTools: ['bugsnag_unlisted_schema'] }, now: NOW, list: never })),
+    'Nothing changed: Reconnect BugSnag to refresh its tools before choosing access.');
 });
 
 // Defect caught: a tool Meta listed twice was granted twice, and the runtime then withheld it with nothing said.

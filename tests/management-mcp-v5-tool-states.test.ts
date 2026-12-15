@@ -225,7 +225,7 @@ test('a not-ready connection is not listed: refreshTools says why and writes not
 });
 
 // Defect caught (D2 R2): a catalog service took a tool its binding's ceiling would drop, reading as callable.
-test('a catalog service and a reviewed server take no addTools or refreshTools, and say what does', async (t) => {
+test('a catalog service takes no addTools or refreshTools and says what does; a reviewed server\'s go through its review', async (t) => {
   const catalog = await harness(t, 'catalog', { presetId: 'linear' });
   const refused = errorOf(await catalog.update({ addTools: ['drift_delta'] }), 'invalid_input');
   assert.equal(refused.message, 'Drift is a catalog service, so update_connection doesn\'t add or list its tools.');
@@ -234,17 +234,19 @@ test('a catalog service and a reviewed server take no addTools or refreshTools, 
     .find(({ connectionId }) => connectionId === 'drift')!;
   assert.deepEqual(row.tools.unavailableTools, [{ name: 'drift_delta', reason: 'outside_ceiling' }]);
 
-  // U7b-4 adds Meta Ads read tools through the plugin (management-mcp-v5-reviewed-tools.test.ts); BugSnag's stay in Admin.
+  // The maintainer's 2026-12-15 ruling: the plugin adds a BugSnag tool as Admin may, through BugSnag's review.
   const reviewed = await harness(t, 'reviewed', { presetId: 'bugsnag' });
-  for (const changes of [{ refreshTools: true }, { addTools: ['drift_delta'] }]) {
-    assert.match(errorOf(await reviewed.update(changes), 'invalid_input').message, /^Chickpea's review chooses Drift's tools on the Agent's page in Admin/);
-  }
-  assert.deepEqual(reviewed.drift.listings, []);
   const service = (structured(await reviewed.call('get_agent', { agentId: AGENT })).connections as Array<Record<string, any>>)
     .find(({ connectionId }) => connectionId === 'drift')!;
   assert.equal(service.tools, undefined, 'a reviewed service has no catalog tools block');
-  assert.deepEqual(service.reviewedTools.unavailableTools, [{ name: 'drift_delta', reason: 'admin_only' }]);
-  assert.equal(service.reviewedTools.availableTools, undefined);
+  assert.deepEqual(service.reviewedTools.availableTools, [{ name: 'drift_delta' }]);
+  assert.equal(service.reviewedTools.unavailableTools, undefined);
+  // Its review keeps no granted tool whose inputs were never recorded, so adding refuses rather than drop them.
+  const before = await reviewed.stored();
+  assert.match(errorOf(await reviewed.update({ addTools: ['drift_delta'] }), 'invalid_input').message,
+    /^drift_alpha, drift_beta, drift_gamma would be removed by refreshing Drift, so nothing was changed:/);
+  assert.equal(reviewed.drift.listings.length, 1, 'a stale listing is read again first');
+  assert.equal((await reviewed.stored()).revision, before.revision, 'nothing was written');
 });
 
 // Defect caught: check_agent called a tool the server dropped working, or wrote the listing it made.
