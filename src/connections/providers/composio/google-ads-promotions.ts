@@ -108,10 +108,10 @@ export const promotionQueries = {
   planLinks: (campaignIds: string[]) =>
     `SELECT campaign.id, campaign_asset.resource_name, campaign_asset.status, ${ASSET_FIELDS} ${PROMOTION_LINKS} ` +
     `AND campaign_asset.status != 'REMOVED' AND campaign.id IN (${idList(campaignIds)}) LIMIT ${PLAN_LINK_LIMIT}`,
-  /** Promotions that end on a requested end date, as any promotion identical to a requested one does. */
+  /** Promotions ending within the requested end dates, as any promotion identical to a requested one does. GAQL refuses IN on this date. */
   planAssets: (endDates: string[]) =>
     `SELECT ${ASSET_FIELDS} FROM asset WHERE asset.type = 'PROMOTION' ` +
-    `AND asset.promotion_asset.end_date IN (${endDates.map((date) => `'${date}'`).join(', ')}) LIMIT ${PLAN_ASSET_LIMIT}`,
+    `AND asset.promotion_asset.end_date BETWEEN '${endDates[0]}' AND '${endDates.at(-1)}' LIMIT ${PLAN_ASSET_LIMIT}`,
   readbackLinks: (campaignIds: string[]) =>
     `SELECT campaign.id, campaign_asset.resource_name, campaign_asset.status, asset.id ${PROMOTION_LINKS} ` +
     `AND campaign_asset.status != 'REMOVED' AND campaign.id IN (${idList(campaignIds)}) LIMIT ${PLAN_LINK_LIMIT}`,

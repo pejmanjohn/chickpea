@@ -118,10 +118,12 @@ class FakeGoogleAds {
           asset: withAssets ? this.assetRow(link.assetId) : { id: link.assetId },
         }));
     }
-    const endDates = /^SELECT asset\.id, asset\.final_urls, .* FROM asset WHERE asset\.type = 'PROMOTION' AND asset\.promotion_asset\.end_date IN \(([^)]*)\)/
-      .exec(query)?.[1]?.split(', ').map((date) => date.slice(1, -1));
+    const endDates = /^SELECT asset\.id, asset\.final_urls, .* FROM asset WHERE asset\.type = 'PROMOTION' AND asset\.promotion_asset\.end_date BETWEEN '([\d-]+)' AND '([\d-]+)'/
+      .exec(query);
     if (endDates) {
-      return [...this.assets.values()].filter(({ promotionAsset }) => endDates.includes(String(promotionAsset.endDate)))
+      const [, from, to] = endDates;
+      return [...this.assets.values()]
+        .filter(({ promotionAsset }) => String(promotionAsset.endDate) >= from! && String(promotionAsset.endDate) <= to!)
         .slice(0, limit).map(({ id }) => ({ asset: this.assetRow(id) }));
     }
     const single = /^SELECT asset\.id, asset\.type, asset\.promotion_asset\.promotion_target FROM asset WHERE asset\.id = (\d+) LIMIT 1$/.exec(query);
@@ -347,6 +349,12 @@ test('an identical promotion is reused, any changed written field makes a new on
 
   const minimumOrder = await call('plan', { promotions: [{ ...WINTER, promotionTarget: 'Minimum order' }] });
   assert.deepEqual(minimumOrder.promotions[0].asset, { action: 'create' });
+
+  account.promotion('303', { ...WINTER_ASSET, promotionTarget: 'Spring sale', startDate: '2027-03-01', endDate: '2027-03-31' });
+  const spring = { ...WINTER, promotionTarget: 'Spring sale', startDate: '2027-03-01', endDate: '2027-03-31' };
+  const both = await call('plan', { promotions: [WINTER, spring] });
+  assert.deepEqual(both.promotions.map(({ asset }: { asset: unknown }) => asset),
+    [{ action: 'reuse', assetId: '301' }, { action: 'reuse', assetId: '303' }]);
 });
 
 test("today is the account's date, across a date boundary", async (t) => {
