@@ -9855,8 +9855,10 @@ function googleAdsToolsConnection(
   ceiling: string[],
   allowed: string[],
   ownerKind: 'team' | 'member' = 'team',
+  choosable: string[] = ceiling,
 ): Record<string, unknown> {
   return {
+    choosableCapabilities: choosable,
     account: {
       id, revision: 7, workspaceId: 'T_DESIGN', ownerKind, providerId: 'google', label: 'Google Ads',
       lifecycle: 'ready', credentialConfigured: true,
@@ -9925,6 +9927,70 @@ test('a ready managed connection lets an Admin choose the Agent\'s tools, groupe
     body: { expectedRevision: 7, allowedCapabilities: ['ads.campaigns.report', 'ads.keywords.report'] },
   }]);
   assert.doesNotMatch(harness.app.innerHTML, /<h3>Choose tools<\/h3>/);
+});
+
+test('the tool editor offers a write the sign-in covers that the account does not list yet, and saves it', async () => {
+  const ceiling = ['ads.campaigns.report', 'ads.keywords.report', 'ads.campaigns.pause'];
+  const harness = runAdminPageHarness({
+    agentsWorkspaceId: 'T_DESIGN',
+    agents: [connectionsAgent()],
+    initialPath: '/admin/agents/agent_conn',
+    initialSearch: '?tab=connections',
+    connectionAccounts: {
+      attached: [googleAdsToolsConnection(
+        'connection_ads', ceiling, ceiling, 'team', [...ceiling, 'ads.budgets.update_amount'],
+      )],
+      managedConnectors: { composio: true, catalog: [GOOGLE_ADS_TOOLS_DESCRIPTOR] },
+    },
+  });
+  await flushAsync();
+  const { click, change } = harness.listeners;
+  assert.ok(click && change);
+  click({ target: actionTarget({ 'data-action': 'managed-tools-open', 'data-connection-id': 'connection_ads' }) });
+  const editor = () => harness.app.innerHTML.slice(harness.app.innerHTML.indexOf('<h3>Choose tools</h3>'));
+  assert.match(editor(), /Write tools[\s\S]*Pause a campaign\.[\s\S]*Change a campaign budget\./);
+  assert.match(editor(), /3 of 4 selected/);
+  assert.doesNotMatch(editor(), /data-capability="ads.budgets.update_amount" checked/);
+
+  change({ target: checkboxTarget({ 'data-action': 'managed-tool', 'data-capability': 'ads.budgets.update_amount' }, true) });
+  click({ target: actionTarget({ 'data-action': 'managed-tools-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.managedCapabilityPuts, [{
+    agentId: 'agent_conn',
+    connectionId: 'connection_ads',
+    body: { expectedRevision: 7, allowedCapabilities: [...ceiling, 'ads.budgets.update_amount'] },
+  }]);
+});
+
+test('the tool editor lists only what the server says the account can choose', async () => {
+  const ceiling = ['ads.campaigns.report', 'ads.keywords.report', 'ads.campaigns.pause'];
+  const harness = runAdminPageHarness({
+    agentsWorkspaceId: 'T_DESIGN',
+    agents: [connectionsAgent()],
+    initialPath: '/admin/agents/agent_conn',
+    initialSearch: '?tab=connections',
+    connectionAccounts: {
+      attached: [
+        googleAdsToolsConnection('connection_ads', ceiling, ceiling, 'team', ['ads.campaigns.report']),
+        googleAdsToolsConnection('connection_ads_none', ceiling, ceiling, 'team', []),
+      ],
+      managedConnectors: { composio: true, catalog: [GOOGLE_ADS_TOOLS_DESCRIPTOR] },
+    },
+  });
+  await flushAsync();
+  const { click } = harness.listeners;
+  assert.ok(click);
+  assert.deepEqual([...harness.app.innerHTML.matchAll(
+    /data-action="managed-tools-open" data-connection-id="([^"]+)"/g,
+  )].map((match) => match[1]), ['connection_ads']);
+  click({ target: actionTarget({ 'data-action': 'managed-tools-open', 'data-connection-id': 'connection_ads' }) });
+  const editor = () => harness.app.innerHTML.slice(harness.app.innerHTML.indexOf('<h3>Choose tools</h3>'));
+  assert.match(editor(), /1 of 1 selected/);
+  assert.doesNotMatch(editor(), /data-capability="ads\.(keywords\.report|campaigns\.pause)"/);
+  click({ target: actionTarget({ 'data-action': 'managed-tools-all' }) });
+  click({ target: actionTarget({ 'data-action': 'managed-tools-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.managedCapabilityPuts[0]?.body.allowedCapabilities, ['ads.campaigns.report']);
 });
 
 test('a read-only managed sign-in offers only its read tools and shows a refused save inline', async () => {

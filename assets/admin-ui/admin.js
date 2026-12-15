@@ -10700,13 +10700,12 @@
       '<span class="hint">' + selectedCount + ' of ' + total + ' selected</span></div>';
   }
 
-  // The capabilities an Agent may choose from: the catalog's, in catalog order,
-  // within what the account allows. Mirrors the server's managed capabilities route.
-  function managedToolChoices(account) {
-    var descriptor = managedConnectorDescriptorByToolkit(account.policy.toolkit);
-    var ceiling = account.policy.allowedCapabilities || [];
+  // The capabilities an Agent may choose from, as the server lists them for the account, in catalog order.
+  function managedToolChoices(entry) {
+    var descriptor = managedConnectorDescriptorByToolkit(entry.account.policy.toolkit);
+    var choosable = entry.choosableCapabilities || [];
     return (descriptor && descriptor.capabilities || []).filter(function (capability) {
-      return ceiling.indexOf(capability.id) >= 0;
+      return choosable.indexOf(capability.id) >= 0;
     });
   }
 
@@ -10715,7 +10714,7 @@
     var account = entry && entry.account;
     return !!(account && account.policy && account.policy.kind === "managed" && account.lifecycle === "ready" &&
       entry.binding && (WORKSPACE_ADMIN_UI || account.ownerKind === "member") &&
-      managedToolChoices(account).length);
+      managedToolChoices(entry).length);
   }
 
   function openManagedTools(accountId) {
@@ -10731,7 +10730,7 @@
     state.managedToolEditor = {
       accountId: accountId,
       revision: entry.account.revision,
-      selected: managedToolChoices(entry.account).map(function (capability) { return capability.id; })
+      selected: managedToolChoices(entry).map(function (capability) { return capability.id; })
         .filter(function (id) { return allowed.indexOf(id) >= 0; }),
       busy: false,
       error: ""
@@ -10742,7 +10741,7 @@
   function managedToolEditorHtml(entry) {
     var editor = state.managedToolEditor;
     if (!editor || editor.accountId !== entry.account.id) return "";
-    var choices = managedToolChoices(entry.account);
+    var choices = managedToolChoices(entry);
     var descriptor = managedConnectorDescriptorByToolkit(entry.account.policy.toolkit);
     var catalogWrites = (descriptor && descriptor.capabilities || []).some(function (capability) { return capability.accessLane === "write"; });
     var groups = [
@@ -19289,7 +19288,7 @@
     if ((action === "managed-tools-all" || action === "managed-tools-none") && state.managedToolEditor && !state.managedToolEditor.busy) {
       var managedToolEntry = attachedConnectionEntry(state.managedToolEditor.accountId);
       state.managedToolEditor.selected = action === "managed-tools-all" && managedToolEntry
-        ? managedToolChoices(managedToolEntry.account).map(function (capability) { return capability.id; }) : [];
+        ? managedToolChoices(managedToolEntry).map(function (capability) { return capability.id; }) : [];
       render();
     }
     if (action === "managed-tools-open") openManagedTools(target.getAttribute("data-connection-id"));
