@@ -2333,10 +2333,20 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
         );
       }
       if (result.error) throw new Error('remote execution failed');
-      let sanitizedData = capability.sanitize(
-        notionGate ? await notionGate.after(result.data) : result.data,
-        executionArguments,
-      );
+      let sanitizedData: Record<string, unknown>;
+      try {
+        sanitizedData = capability.sanitize(
+          notionGate ? await notionGate.after(result.data) : result.data,
+          executionArguments,
+        );
+      } catch (error) {
+        if (error instanceof ManagedProviderRequestError) {
+          error.metadata.providerTool ??= capability.tool;
+          error.metadata.providerVersion ??= providerVersion;
+          if (result.logId) error.metadata.providerLogId ??= result.logId;
+        }
+        throw error;
+      }
       if (capability.toolkit === 'youtube' && YOUTUBE_WRITE_CAPABILITIES.has(input.capability)) {
         const verification = await verifyYouTubeWrite({
           client,
@@ -4870,12 +4880,14 @@ function projectGoogleAdsSafeValue(value: unknown, depth: number): unknown {
 }
 
 function projectGoogleAdsMutation(data: Record<string, unknown>): Record<string, unknown> {
-  const source = isRecord(data.data) ? data.data : data;
-  const partialFailure = source.partial_failure_error ?? source.partialFailureError;
-  if (isRecord(partialFailure) && Object.keys(partialFailure).length > 0) {
+  const failures = [data, isRecord(data.data) ? data.data : {}]
+    .flatMap((level) => [level.partial_failure_error, level.partialFailureError])
+    .filter(reportsPartialFailure);
+  if (failures.length > 0) {
     // Composio calls a partly refused request successful, and the refused operations may sit
     // beside applied ones, so the outcome is unknown rather than failed.
-    const codes = googleAdsErrorCodes(partialFailure);
+    const codes = [...new Set(failures.flatMap((failure) => isRecord(failure) ? googleAdsErrorCodes(failure) : []))]
+      .slice(0, 5);
     throw new ManagedProviderRequestError(
       'ambiguous',
       `Google Ads refused part of this request${codes.length ? ` (${codes.join(', ')})` : ''}; ` +
@@ -4885,6 +4897,12 @@ function projectGoogleAdsMutation(data: Record<string, unknown>): Record<string,
   }
   const projected = projectGoogleAdsResult(data);
   return { successful: data.successful !== false, result: projected };
+}
+
+function reportsPartialFailure(value: unknown): boolean {
+  if (value === undefined || value === null || value === '') return false;
+  if (Array.isArray(value)) return value.length > 0;
+  return !isRecord(value) || Object.keys(value).length > 0;
 }
 
 /** Google's error enum values, such as RESOURCE_NOT_FOUND; never its free text, which can echo the request. */
@@ -4898,7 +4916,7 @@ function googleAdsErrorCodes(failure: Record<string, unknown>): string[] {
       }
     }
   }
-  return [...codes].slice(0, 5);
+  return [...codes];
 }
 
 function projectYouTubeResult(data: Record<string, unknown>): Record<string, unknown> {

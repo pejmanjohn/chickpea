@@ -1911,43 +1911,62 @@ test('a Google Ads write that Composio calls successful but Google partly refuse
       }],
     },
   };
-  const provider = new ComposioManagedConnectionProvider({
-    apiKey: 'test-key',
-    createClient: async () => ({
-      sessions: { async create() { throw new Error('session execution must not be used'); } },
-      tools: {
-        async execute() {
-          return {
-            successful: true,
-            data: {
-              results: [{}],
-              partial_failure_error: {
-                code: 3,
-                message: 'Synthetic refusal that echoes customers/3333333333/adGroups/999',
-                details: [{ errors: [{
-                  error_code: { mutate_error: 'RESOURCE_NOT_FOUND' },
-                  message: 'Synthetic refusal',
-                  location: { field_path_elements: [{ field_name: 'operations', index: 0 }] },
-                }] }],
-              },
-            },
-          };
-        },
-      },
-    }),
-  });
+  const googleFailure = {
+    code: 3,
+    message: 'Synthetic refusal that echoes customers/3333333333/adGroups/999',
+    details: [{ errors: [{
+      error_code: { mutate_error: 'RESOURCE_NOT_FOUND' },
+      message: 'Synthetic refusal',
+      location: { field_path_elements: [{ field_name: 'operations', index: 0 }] },
+    }] }],
+  };
+  const answers: Array<{ name: string; data: Record<string, unknown>; codes: boolean }> = [
+    { name: 'snake case', data: { results: [{}], partial_failure_error: googleFailure }, codes: true },
+    { name: 'nested camel case', data: { data: { results: [{}], partialFailureError: googleFailure } }, codes: false },
+    { name: 'top level beside nested data', data: { data: { results: [{}] }, partial_failure_error: googleFailure }, codes: true },
+    { name: 'empty snake beside camel', data: { results: [{}], partial_failure_error: {}, partialFailureError: googleFailure }, codes: true },
+    { name: 'free text', data: { results: [{}], partial_failure_error: 'Synthetic refusal of adGroups/999' }, codes: false },
+  ];
+  for (const answer of answers) {
+    const provider = new ComposioManagedConnectionProvider({
+      apiKey: 'test-key',
+      createClient: async () => ({
+        sessions: { async create() { throw new Error('session execution must not be used'); } },
+        tools: { async execute() { return { successful: true, data: answer.data, logId: 'log_partial' }; } },
+      }),
+    });
 
-  const failure = await provider.execute({
-    policy,
-    capability: 'ads.ad_groups.pause',
-    arguments: { customerHandle: 'customer_acme', adGroupId: '999' },
-  }).then(() => undefined, (error: unknown) => error);
+    const failure = await provider.execute({
+      policy,
+      capability: 'ads.ad_groups.pause',
+      arguments: { customerHandle: 'customer_acme', adGroupId: '999' },
+    }).then(() => undefined, (error: unknown) => error);
 
-  assert.ok(failure instanceof ManagedProviderRequestError);
-  assert.equal(failure.code, 'ambiguous');
-  assert.equal(failure.metadata.capabilityToolDispatched, true);
-  assert.match(failure.message, /RESOURCE_NOT_FOUND/);
-  assert.doesNotMatch(failure.message, /adGroups\/999/);
+    assert.ok(failure instanceof ManagedProviderRequestError, answer.name);
+    assert.equal(failure.code, 'ambiguous', answer.name);
+    assert.equal(failure.metadata.capabilityToolDispatched, true, answer.name);
+    assert.equal(failure.metadata.providerTool, 'GOOGLEADS_MUTATE_AD_GROUPS', answer.name);
+    assert.equal(failure.metadata.providerVersion, COMPOSIO_TOOLKIT_VERSIONS.googleads, answer.name);
+    assert.equal(failure.metadata.providerLogId, 'log_partial', answer.name);
+    if (answer.codes) assert.match(failure.message, /RESOURCE_NOT_FOUND/, answer.name);
+    assert.doesNotMatch(failure.message, /adGroups\/999|Synthetic/, answer.name);
+  }
+
+  for (const quiet of [{ results: [{}] }, { results: [{}], partial_failure_error: null }, { results: [{}], partial_failure_error: {} }]) {
+    const provider = new ComposioManagedConnectionProvider({
+      apiKey: 'test-key',
+      createClient: async () => ({
+        sessions: { async create() { throw new Error('session execution must not be used'); } },
+        tools: { async execute() { return { successful: true, data: quiet }; } },
+      }),
+    });
+    const result = await provider.execute({
+      policy,
+      capability: 'ads.ad_groups.pause',
+      arguments: { customerHandle: 'customer_acme', adGroupId: '999' },
+    });
+    assert.equal(result.data.successful, true);
+  }
 });
 
 function googleAdsReportProvider(results: Array<Record<string, unknown>>) {
