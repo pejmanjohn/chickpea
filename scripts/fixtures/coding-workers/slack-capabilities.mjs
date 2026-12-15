@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import { AGENT_AUTHORING_GUIDE_VERSION } from '../../../src/management/agent-authoring/index.ts';
 import { SLACK_ASK_USER_ACKNOWLEDGEMENT } from '../../../src/slack/ui/interactive-tools.ts';
 import { finalAnswer } from '../../../tests/helpers/practice-responses.ts';
-import { MEMBER, OWNER, PUBLIC_CHANNEL as channel, TEAM } from '../../../tests/helpers/web-chat-lane.ts';
+import { AGENT, MEMBER, OWNER, PUBLIC_CHANNEL as channel, TEAM } from '../../../tests/helpers/web-chat-lane.ts';
 import { MCP_TOOLS } from '../../../tests/helpers/test-run-lane.ts';
 import { raw } from './private-orders.mjs';
 
@@ -12,13 +13,13 @@ export async function capabilities({ lane, timestamp, routes, deliver, signed, o
   const history = (root) => lane.stores.config.listSlackPublicContext(TEAM, channel, root);
   const wire = (mark) => lane.slack.wireLog.slice(mark);
   function register(ts, answer, steps = []) {
-    const route = { harness: 'codex', commands: [], events: [], requests: [], answer };
+    const route = { harness: 'codex', commands: [], events: [], requests: [], answer, workspaceOutputs: new Set() };
     routes.set('msg:' + channel + ':' + ts, route);
     route.respond = (body) => {
       const n = route.requests.length;
       route.requests.push(body);
       const step = steps[n];
-      if (!step) return finalAnswer(answer);
+      if (!step) return finalAnswer(typeof answer === 'function' ? answer(body) : answer);
       const tool = body.tools.find(({ name }) => step.name instanceof RegExp ? step.name.test(name) : name === step.name);
       assert.ok(tool, String(step.name));
       return { type: 'function_call', id: 'fc_' + n, call_id: 'call_' + n, name: tool.name, arguments: JSON.stringify(step.args) };
@@ -102,4 +103,66 @@ export async function capabilities({ lane, timestamp, routes, deliver, signed, o
   assert.equal(JSON.stringify(wire(mark).filter(({ kind }) => kind === 'slack')).includes(raw), false);
   assert.deepEqual(await lane.stores.slackState.listPendingTurns(), []);
   console.log('PASS requester-only card and follow-up');
+
+  async function change(decision) {
+    const ts = timestamp();
+    const before = await lane.stores.config.getAgent(AGENT);
+    const instructions = decision === 'Approve' ? 'Help the team plan shipments.' : 'Schedule dock pickups.';
+    const mark = lane.slack.wireLog.length;
+    let proposal;
+    const edit = register(ts, (body) => {
+      const result = JSON.parse(JSON.parse(body.input.at(-1).output));
+      assert.equal(result.ok, true);
+      proposal = result.result;
+      return proposal.presentation.slack;
+    }, [
+      { name: 'activate_skill', args: { name: 'agent-authoring' } },
+      { name: 'inspect_workspace', args: {} },
+      { name: 'propose_workspace_changes', args: {
+        idempotencyKey: 'describe-' + decision, guideVersion: AGENT_AUTHORING_GUIDE_VERSION, authoringReason: 'agent_edit',
+        operations: [{ itemId: 'instructions', kind: 'update_agent', agentId: AGENT, expectedRevision: before.revision,
+          patch: { instructions } }],
+      } },
+    ]);
+    await deliver({ type: 'message', channel, channel_type: 'channel', user: OWNER, ts,
+      text: mention + 'Change your instructions to: ' + instructions });
+    check(edit);
+    assert.equal(edit.requests.length, 4);
+    const [opening, resumed] = edit.requests;
+    assert.ok(!opening.tools.some((t) => t.name === 'propose_workspace_changes'));
+    assert.ok(resumed.tools.some((t) => t.name === 'propose_workspace_changes'));
+    assert.deepEqual(resumed.input.filter((i) => i.type === 'function_call_output').map((i) => [i.call_id, i.output]),
+      [['call_0', edit.guide]]);
+    assert.deepEqual(edit.requests.slice(2).map((body) => body.input.at(-1).output), [...edit.workspaceOutputs]);
+    assert.ok(proposal?.proposalId);
+    const stored = () => lane.stores.management.getChangeSetProposal(proposal.proposalId);
+    assert.equal((await stored()).status, 'pending');
+    assert.deepEqual(await lane.stores.config.getAgent(AGENT), before);
+    const buttons = wire(mark).find((e) => e.method === 'chat.postMessage' && e.body.blocks.some((b) => b.type === 'actions'));
+    assert.equal(buttons.body.thread_ts, ts);
+    await click(buttons, 'Approve', MEMBER);
+    assert.equal((await stored()).status, 'pending');
+    const pressed = timestamp();
+    const cancel = decision === 'Cancel' ? register(pressed, 'I left the instructions alone.') : undefined;
+    const start = lane.slack.wireLog.length;
+    await click(buttons, decision, OWNER, pressed);
+    if (cancel) check(cancel);
+    else assert.deepEqual(wire(start).filter((e) => e.kind === 'provider'), []);
+    const settled = await stored();
+    assert.equal(settled.status, cancel ? 'stale' : 'completed');
+    const after = await lane.stores.config.getAgent(AGENT);
+    if (cancel) assert.deepEqual(after, before);
+    else {
+      assert.deepEqual(settled.result.outcomes.map((o) => [o.itemId, o.disposition]), [['instructions', 'applied']]);
+      assert.equal(after.instructions, instructions);
+      assert.equal(after.revision, before.revision + 1);
+    }
+    await click(buttons, decision, OWNER, pressed);
+    await click(buttons, 'Approve', OWNER);
+    assert.deepEqual(await stored(), settled);
+    assert.deepEqual(await lane.stores.config.getAgent(AGENT), after);
+    console.log('PASS workspace change', decision);
+  }
+  await change('Approve');
+  await change('Cancel');
 }

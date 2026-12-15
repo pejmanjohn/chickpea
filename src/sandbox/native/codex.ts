@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline';
 import * as v from 'valibot';
 
 import type { PrivateTurn } from '../../agents/native-practice.ts';
+import type { CompletedSlackTool } from '../../agents/slack-harness.ts';
 import type { ChickpeaResponseMetadata } from '../../usage/response-metadata.ts';
 import type { NativeOutcome, NativeTurn, NativeWorkerHost } from '../native-coding-worker.ts';
 
@@ -52,8 +53,9 @@ export async function executeCodexPracticeTurn(
   child: ChildProcessWithoutNullStreams,
   cwd: string,
   turn: PrivateTurn,
+  completed?: readonly CompletedSlackTool[],
 ): Promise<string> {
-  const run = await start(child, cwd, { practice: turn });
+  const run = await start(child, cwd, { practice: turn }, completed);
   const outcome = await run.outcome;
   if (outcome.state !== 'completed') throw new Error('Codex practice turn did not complete.');
   return outcome.text;
@@ -63,6 +65,7 @@ async function start(
   child: ChildProcessWithoutNullStreams,
   cwd: string,
   { coding, practice }: { coding: Launch; practice?: never } | { practice: PrivateTurn; coding?: never },
+  completed?: readonly CompletedSlackTool[],
 ): Promise<NativeTurn> {
   const { model, effort } = coding ? coding.binding.codingModel : practice;
   const message = coding ? coding.message : practice.message;
@@ -205,7 +208,17 @@ async function start(
         })),
       } : {}),
     });
-    await request('turn/start', { threadId, input: input(message), effort: effort ?? 'medium' });
+    if (completed?.length) {
+      await request('thread/inject_items', { threadId, items: [
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: message }] },
+        ...completed.flatMap(({ name, callId, args, output }) => [
+          { type: 'function_call', name, call_id: callId, arguments: JSON.stringify(args) },
+          { type: 'function_call_output', call_id: callId, output },
+        ]),
+      ] });
+    }
+    const prompt = completed?.length ? 'Continue the same Slack request using the completed tool results above.' : message;
+    await request('turn/start', { threadId, input: input(prompt), effort: effort ?? 'medium' });
     return {
       outcome: result.promise,
       async steer(guidance) {

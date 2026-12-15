@@ -16,21 +16,24 @@ export const engine = { harness: 'codex', model: 'openai/gpt-5.4', fundingId: 'f
 export const shipping = 'Order 42 ships on Tuesday.';
 export const firstAnswer = 'The order number is 42.';
 
-function checkProjection(data) {
+function checkProjection(data, workspaceOutputs) {
   assertNoPracticeKey(data);
-  for (const value of ['runtimePlan', 'actorMembershipId', MCP_URL, MCP_SECRET_REF]) {
-    assert.ok(!JSON.stringify(data).includes(value));
+  for (const value of ['runtimePlan', 'actorMembershipId', MCP_SECRET_REF]) {
+    assert.ok(!JSON.stringify(data).includes(value), 'Unexpected ' + value);
   }
+  // Slack's workspace snapshot and proposal include the configured non-secret server address.
+  assert.ok(!JSON.stringify(data, (key, item) => key === 'output' && workspaceOutputs?.has(item) ? null : item).includes(MCP_URL));
 }
 
 export function codexEndpoint(mount, hostId, record, options = {}) {
+  if (options.completed) checkProjection(options.completed, options.workspaceOutputs);
   let job;
   let host;
   const worker = new PracticeWorker({ hostId, ...engine }, {
     execute(turn, permit) {
       const id = job.submissionId;
       host = codexHost(mount, permit, async (body, n, seq, write) => {
-        checkProjection(body);
+        checkProjection(body, options.workspaceOutputs);
         record('request');
         if (options.slack) return options.slack(body, seq);
         if (n === 1 || (options.proxy && !body.input.some((item) => item.type === 'function_call_output'))) {
@@ -47,6 +50,7 @@ export function codexEndpoint(mount, hostId, record, options = {}) {
           content: [{ type: 'output_text', text: shipping }] };
       }, id, {
         beforeStart: () => record('launch'), observe: options.proxy ? record : undefined, retries: options.retries,
+        completed: options.completed,
       });
       return host.execute(turn);
     },
@@ -62,7 +66,7 @@ export function codexEndpoint(mount, hostId, record, options = {}) {
     },
   });
   return async (message) => {
-    checkProjection(message);
+    checkProjection(message, options.workspaceOutputs);
     job ??= message.job;
     const response = await worker.receive(message);
     checkProjection(response);

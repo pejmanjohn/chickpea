@@ -8,12 +8,15 @@ import { readProgress, type LinkRequest } from '../sandbox/native/practice-worke
 
 type Command = LinkRequest['command'];
 type ToolBinding = { name: string; alias: string };
+type ToolCall = { name: string; callId: string; args: Record<string, unknown> };
+export type CompletedSlackTool = ToolCall & { output: string };
 type Step =
   | { kind: 'answer'; text: string }
-  | { kind: 'tool'; name: string; callId: string; args: Record<string, unknown> };
+  | ({ kind: 'tool' } & ToolCall);
 
 interface SlackHarnessLink {
   job: LinkRequest['job'];
+  restore?(completed: readonly CompletedSlackTool[]): void;
   exchange(request: LinkRequest): Promise<unknown>;
 }
 
@@ -21,15 +24,16 @@ interface SlackSubmission {
   turnJobId: string;
   tools: 'mounted' | readonly ToolBinding[];
   authorize(): Promise<boolean>;
-  open(): SlackHarnessLink;
+  open(expiresAt?: number): SlackHarnessLink;
 }
 
 interface Session {
   link: SlackHarnessLink;
   prompt: string;
-  tools: Map<string, string>;
+  bindings: ReturnType<typeof bindTools>;
+  completed: CompletedSlackTool[];
   nextSeq: number;
-  pending?: { seq: number; name: string; callId: string; args: Record<string, unknown> };
+  pending?: ToolCall & { seq: number };
   answered: boolean;
 }
 
@@ -131,15 +135,15 @@ export class SlackHarnessTurn {
     if (this.session && !prompt.message.startsWith(this.session.prompt + '\n\n')) {
       throw new Error('Expected a new Slack follow-up.');
     }
-    const { tools, reads } = bindTools(messages, this.submission.tools);
+    const bindings = bindTools(messages, this.submission.tools);
     await this.close();
-    this.session = { link: this.submission.open(), prompt: prompt.message, tools, nextSeq: 1, answered: false };
-    return { kind: 'start', turn: { ...prompt, reads, exactReadHistory: true } };
+    this.session = { link: this.submission.open(), prompt: prompt.message, bindings, completed: [], nextSeq: 1, answered: false };
+    return { kind: 'start', turn: { ...prompt, reads: bindings.reads, exactReadHistory: true } };
   }
 
-  private result(messages: Message[]): Command {
-    const result = messages.at(-1);
-    const reply = messages.at(-2);
+  private async result(messages: Message[], index: number, signal: AbortSignal): Promise<Command> {
+    const result = messages[index];
+    const reply = messages[index - 1];
     const call = reply?.role === 'assistant' && reply.content.length === 1 ? reply.content[0] : undefined;
     const session = this.session;
     const pending = session?.pending;
@@ -150,12 +154,45 @@ export class SlackHarnessTurn {
         !getCurrentTools(messages).some(({ name }) => name === pending.name)) {
       throw new Error('Missing or mismatched Slack tool result.');
     }
-    const lastUser = messages.findLastIndex((item) => item.role === 'user');
+    const lastUser = messages.findLastIndex((item, i) => i < index && item.role === 'user' && !isCurrentRequestContinuationMarker(item));
     if (slackHarnessPrompt(messages.slice(0, lastUser + 1), this.submission.turnJobId).message !== session.prompt) {
       throw new Error('Slack request changed during a tool call.');
     }
+    const output = text(result.content);
     delete session.pending;
-    return { kind: 'result', seq: pending.seq, output: text(result.content) };
+    if (this.submission.tools === 'mounted') {
+      const bindings = bindTools(messages, 'mounted');
+      const { name, callId, args } = pending;
+      session.completed.push({ name, callId, args, output });
+      if (!isDeepStrictEqual(bindings, session.bindings)) return this.refresh(session, bindings, messages, signal);
+    }
+    return { kind: 'result', seq: pending.seq, output };
+  }
+
+  // Codex fixes tool definitions at thread creation. Flue can add tools after a skill activation.
+  private async refresh(session: Session, bindings: Session['bindings'], messages: Message[], signal: AbortSignal): Promise<Command> {
+    const aliases = new Map([...bindings.tools].map(([alias, tool]) => [tool, alias]));
+    const completed = session.completed.map((item) => {
+      const alias = aliases.get(item.name);
+      if (!alias) throw new Error('Slack tool withdrawn during the turn.');
+      return { ...item, name: alias };
+    });
+    await this.authorize(session, signal);
+    await this.close();
+    const previous = session.link.job;
+    signal.throwIfAborted();
+    if (Date.now() >= previous.expiresAt) throw new Error('Slack worker expired.');
+    const link = this.submission.open(previous.expiresAt);
+    const { job } = link;
+    if (!link.restore || job.instanceId !== previous.instanceId || job.harness !== previous.harness || job.model !== previous.model ||
+        job.fundingId !== previous.fundingId || job.expiresAt > previous.expiresAt || job.submissionId === previous.submissionId) {
+      throw new Error('Unexpected Slack replacement.');
+    }
+    this.session = { ...session, link, bindings, nextSeq: 1 };
+    await this.authorize(this.session, signal);
+    link.restore(completed);
+    return { kind: 'start', turn: { instructions: getCurrentSystemPrompt(messages), message: session.prompt,
+      reads: bindings.reads, exactReadHistory: true } };
   }
 
   async step(messages: Message[], signal: AbortSignal): Promise<Step> {
@@ -170,7 +207,8 @@ export class SlackHarnessTurn {
 
   private async advance(messages: Message[], signal: AbortSignal): Promise<Step> {
     signal.throwIfAborted();
-    let command = messages.at(-1)?.role === 'toolResult' ? this.result(messages) : await this.start(messages);
+    const last = messages.findLastIndex((item) => item.role !== 'system' && !isCurrentRequestContinuationMarker(item));
+    let command = messages[last]?.role === 'toolResult' ? await this.result(messages, last, signal) : await this.start(messages);
     const session = this.session;
     if (!session) throw new Error('Missing Slack worker.');
     for (;;) {
@@ -196,7 +234,7 @@ export class SlackHarnessTurn {
         command = { kind: 'permit', seq: event.seq };
         continue;
       }
-      const name = session.tools.get(event.name);
+      const name = session.bindings.tools.get(event.name);
       const { seq, args } = event;
       // An MCP client need not expose the provider's call id.
       const callId = event.callId ?? session.link.job.submissionId + '_' + seq;

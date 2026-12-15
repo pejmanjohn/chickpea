@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { fauxAssistantMessage, fauxToolCall, type Message, type ToolResultMessage, type UserMessage } from '@earendil-works/pi-ai';
 
-import { SlackHarnessTurn, slackHarnessPrompt } from '../src/agents/slack-harness.ts';
+import { SlackHarnessTurn, slackHarnessPrompt, type CompletedSlackTool } from '../src/agents/slack-harness.ts';
 import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { PracticeWorker, type LinkProgress, type LinkRequest } from '../src/sandbox/native/practice-worker.ts';
 
@@ -100,6 +100,50 @@ test('a worker cannot invoke a tool absent from the selected set', async () => {
   await assert.rejects(turn.step([{ ...system, toolsAdded: [tool, { ...tool, name: 'write' }] }, question], signal), /Unexpected Slack tool/);
   await turn.close();
   assert.deepEqual(sent.map(({ kind }) => kind), ['start', 'permit', 'stop', 'erase']);
+});
+
+test('a skill can add a tool mid-turn only after the previous worker exits and the result matches', async () => {
+  for (const mode of ['ok', 'no access', 'changed result', 'wrong model', 'late', 'no exit']) {
+    const commands: string[] = [];
+    let restored: readonly CompletedSlackTool[] | undefined;
+    const events: LinkProgress[] = [
+      { kind: 'model', seq: 1 }, { ...read, name: 'orders' }, { kind: 'stopped' }, { kind: 'erased' },
+      { kind: 'model', seq: 1 }, { ...read, seq: 2, name: 'describe', callId: 'more' }, { kind: 'stopped' }, { kind: 'erased' },
+    ];
+    let authorized = true;
+    const turn = new SlackHarnessTurn({
+      turnJobId, tools: 'mounted', authorize: async () => authorized,
+      open(expiresAt) {
+        if (expiresAt) assert.deepEqual(commands, ['start', 'permit', 'stop', 'erase']);
+        return {
+          job: { hostId: 'host', harness: 'codex', instanceId: 'thread', submissionId: randomUUID(), generation: 1,
+            fundingId: 'offline', model: expiresAt && mode === 'wrong model' ? 'other' : 'fixture',
+            expiresAt: expiresAt ? expiresAt + (mode === 'late' ? 1 : 0) : Date.now() + 30_000 },
+          restore(completed) { restored = completed; },
+          async exchange({ job, command }) {
+            commands.push(command.kind);
+            if (mode === 'no exit' && command.kind === 'stop') throw new Error('No exit');
+            return { job, progress: events.shift() };
+          },
+        };
+      },
+    });
+    await turn.step([system, question], signal);
+    authorized = mode !== 'no access';
+    const update: Message = { role: 'system', timestamp: 1, content: '', toolsAdded: [{ ...tool, name: 'describe' }] };
+    const next = turn.step([system, question, call(), mode === 'changed result' ? { ...result, toolCallId: 'wrong' } : result,
+      update, user('<signal type="resources" resource="tool">\nNew tools available.\n</signal>')], signal);
+    if (mode === 'ok') {
+      assert.deepEqual(await next, { kind: 'tool', name: 'describe', callId: 'more', args: { order: '42' } });
+      assert.deepEqual(restored, [{ name: 'orders', callId: 'call', args: { order: '42' }, output: 'blue' }]);
+      await turn.close();
+    } else {
+      await assert.rejects(next, /No exit|Slack/);
+      assert.equal(commands.filter((command) => command === 'start').length, 1);
+      assert.equal(restored, undefined);
+      if (mode !== 'no exit') await turn.close();
+    }
+  }
 });
 
 test('a failed, mismatched or withdrawn read never goes to the worker', async () => {

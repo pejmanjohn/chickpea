@@ -93,7 +93,7 @@ export function codexHost(binaryMount, authorize, respond, job = randomUUID(), o
         });
       }
       try {
-        return await executeCodexPracticeTurn(child, '/workspace', turn);
+        return await executeCodexPracticeTurn(child, '/workspace', turn, options.completed);
       } finally {
         if (fault) throw fault;
       }

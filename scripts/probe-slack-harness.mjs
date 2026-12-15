@@ -20,6 +20,7 @@ import { channel } from '../src/channels/slack.ts';
 import { currentModelRequestPurpose, observeModelAccess } from '../src/config/model-access.ts';
 import { mcpToolDeclaredRead } from '../src/config/mcp-tool-policy.ts';
 import { registeredPiProvider } from '../src/config/pi-provider-registry.ts';
+import { noteAgentAuthoringActivation } from '../src/management/workspace-change-tools.ts';
 import { isActiveConnectionActor, projectEffectiveMcpConnections, resolveEffectiveConnectionAccounts } from '../src/connections/runtime.ts';
 import { memoryToolPolicyInterceptor, observeMemoryToolPolicy } from '../src/memory/tool-policy.ts';
 import { observeSlackAnswerStep, slackToolBoundaryFoldInterceptor } from '../src/slack/follow-up-fold.ts';
@@ -159,16 +160,17 @@ async function authorize(lane, observation) {
     servers.every((connection) => connection.id === MCP_ACCOUNT && mcpToolDeclaredRead(connection, MCP_TOOLS.read));
 }
 
-function openWorker(mount, observation, route) {
+function openWorker(mount, observation, route, expiresAt = Date.now() + 30_000) {
   const job = {
     ...(route.claude ? claudeEngine : engine), hostId: route.claude?.hostId ?? randomUUID(),
     instanceId: observation.instanceId, submissionId: randomUUID(),
-    generation: 1, expiresAt: Date.now() + 30_000,
+    generation: 1, expiresAt,
   };
   if (!route.claude) jobs.add(job.submissionId);
-  const exchange = route.claude?.exchange ?? codexEndpoint(mount, job.hostId, (event) => route.events.push(event), {
+  const options = {
     question: route.text,
     slack: route.respond,
+    workspaceOutputs: route.workspaceOutputs,
     async proxy(body, seq) {
       route.requests.push(body);
       if (route.mode === 'textOnly') return finalAnswer(route.answer);
@@ -193,10 +195,13 @@ function openWorker(mount, observation, route) {
       }
       return finalAnswer(route.late?.at === 'draft' && route.requests.length === 2 ? draft : route.answer);
     },
-  });
+  };
+  let exchange = route.claude?.exchange;
   return {
     job,
+    ...(!route.claude && { restore(completed) { options.completed = completed; } }),
     exchange(request) {
+      exchange ??= codexEndpoint(mount, job.hostId, (event) => route.events.push(event), options);
       if (request.command.kind !== 'poll') route.commands.push(request.command.kind);
       return exchange(request);
     },
@@ -225,7 +230,14 @@ async function scenario(lane, mount, orders) {
       return local.provider.streamSimple(selected, { messages: [] }, options);
     }
     assert.equal(purpose, 'reply');
-    if (full) route.mounted ??= getCurrentTools(messages);
+    if (full) {
+      route.mounted ??= getCurrentTools(messages);
+      const result = messages.findLast((item) => item.role === 'toolResult');
+      if (result && !result.isError && ['inspect_workspace', 'propose_workspace_changes'].includes(result.toolName)) {
+        route.workspaceOutputs.add(result.content[0].text);
+      }
+      if (result?.toolName === 'activate_skill') route.guide = result.content[0].text;
+    }
     if (discarded.has(route.instance) && discarded.get(route.instance) !== route.submission &&
         JSON.stringify(messages).includes(omitted)) resumed = true;
     if (!route.worker) {
@@ -273,7 +285,7 @@ async function scenario(lane, mount, orders) {
         turnJobId: observation.target.turnJobId,
         tools: full ? 'mounted' : grants.map(() => ({ name: ORDER_READ, alias: NATIVE_READ })),
         authorize: () => authorize(lane, observation),
-        open: () => openWorker(mount, observation, route),
+        open: (expiresAt) => openWorker(mount, observation, route, expiresAt),
       });
     }
     try {
@@ -286,6 +298,7 @@ async function scenario(lane, mount, orders) {
     [memoryToolPolicyInterceptor, observeMemoryToolPolicy],
     [presentationToolPolicyInterceptor, observePresentationToolPolicy],
     [slackToolBoundaryFoldInterceptor, observeSlackAnswerStep],
+    [(_op, _ctx, next) => next(), noteAgentAuthoringActivation],
     [workModelInvocationInterceptor], [modelAccessInterceptor, observeModelAccess], [withWorker],
   ].map(([interceptor, observe = () => {}]) => instrument({ interceptor, observe, dispose() {} }));
   setNodeTurnRelayWakeDefaults({
