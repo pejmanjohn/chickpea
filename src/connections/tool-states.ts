@@ -37,9 +37,8 @@ export type BlockedToolReason = 'not_listed' | 'incompatible';
  *   was connected; one listed later needs a reconnect. A granted tool outside
  *   the binding's ceiling reads this way too: the runtime drops it, and a
  *   reconnect is what grants it.
- * - `admin_only`: a reviewed connector's tool that only Admin and the setup
- *   page grant: Meta Ads tools that change ads, every BugSnag tool, and in
- *   Slack every reviewed tool.
+ * - `admin_only`: in Slack, every reviewed connector's tool, which Admin,
+ *   the setup page and the plugin grant.
  * - `needs_editing_access`: a Meta Ads tool that changes ads, on a sign-in
  *   with Reporting access only.
  * - `incompatible`: a reviewed tool whose inputs Chickpea's review doesn't
@@ -53,8 +52,8 @@ export type ReviewedToolProblem = Extract<UnavailableToolReason, 'needs_editing_
 
 /**
  * Who would grant a tool. The plugin's update_connection grants a custom
- * server's tools and Meta Ads' read tools; Slack grants a custom server's
- * tools only.
+ * server's tools and every reviewed tool Admin and the setup page may grant;
+ * Slack grants a custom server's tools only.
  */
 export type ToolGrantDoor = 'plugin' | 'slack';
 
@@ -75,17 +74,16 @@ export interface McpToolStates {
   unavailable: Array<{ name: string; reason: UnavailableToolReason }>;
 }
 
-/** What a coding agent does about each state, as get_agent and update_connection say it. */
+/** What a coding agent does about each state, as get_agent and update_connection say it. It never reads admin_only, which is Slack's. */
 export const TOOL_STATE_NEXT_STEP = {
   offered: 'update_connection addTools adds one, once the person agrees.',
   stale: 'For a tool the person names that isn\'t listed, or a listing a day old (connectionHealth toolsListedAt), update_connection refreshTools lists the server again.',
   not_listed: 'It stays allowed and works again once the server lists it, so nothing needs doing.',
   incompatible: 'The service changed its inputs in a way Chickpea\'s review doesn\'t accept, so the Agent can\'t call or add it until they change back. Tell the person.',
   outside_ceiling: 'A catalog service has the tools it listed when it was connected; reconnect_service signs it in again and adds what it lists then.',
-  admin_only: 'It is chosen on the Agent\'s page in Admin.',
-  needs_editing_access: 'It changes ads: the person chooses it on the Agent\'s page in Admin, after signing in with Reporting and editing access.',
+  needs_editing_access: 'It changes ads, so it needs a sign-in with Reporting and editing access, which the person changes on the Agent\'s page in Admin. Then update_connection addTools adds it.',
   not_reviewed: 'Chickpea hasn\'t reviewed it, so it can\'t be added.',
-} as const satisfies Record<BlockedToolReason | UnavailableToolReason | 'offered' | 'stale', string>;
+} as const satisfies Record<BlockedToolReason | Exclude<UnavailableToolReason, 'admin_only'> | 'offered' | 'stale', string>;
 
 /** A Meta Ads sign-in's access: Reporting, or Reporting and editing, which tools that change ads need. */
 export function metaAdsAccessLevel(policy: Pick<ConnectionAccountMcpPolicy, 'authMode' | 'oauthScope'>): 'reporting' | 'reporting_and_editing' {
@@ -134,10 +132,8 @@ export function toolStatesOf(
 
 /** A reviewed connector's listed, ungranted tool: why this door can't grant it, or undefined when it can. */
 function reviewedToolReason(policy: ConnectionAccountMcpPolicy, name: string, door: ToolGrantDoor): UnavailableToolReason | undefined {
-  const problem = reviewedToolProblem(policy, name);
-  if (problem) return problem;
-  // B4 and R3: the plugin grants Meta's reads, whose effect is the contract's, never a BugSnag server's hint.
-  return door === 'plugin' && isMetaAdsMcpConnection(policy) && metaAdsToolEffect(name) === 'read' ? undefined : 'admin_only';
+  // The plugin grants what Admin may (the maintainer's 2026-12-15 ruling); Slack grants no reviewed tool.
+  return reviewedToolProblem(policy, name) ?? (door === 'plugin' ? undefined : 'admin_only');
 }
 
 /**

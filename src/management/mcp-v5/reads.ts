@@ -391,7 +391,7 @@ export function connectionRows(agent: AgentConnectionView): ConnectionRow[] {
               ? { ...offeredTools(mcp, mcpStatus(mcp.id)), ...toolStates(mcpStatus(mcp.id)) } : {}),
           },
         }),
-        // A reviewed connector's tools are chosen in Admin, and update_connection marks none of them.
+        // A reviewed connector's tools are in reviewedTools, and update_connection marks none of them.
         ...(mcp.presetId && !isMcpToolReviewRequired(mcp)
           ? {
               tools: {

@@ -9,7 +9,7 @@ import {
 import type { AgentConnectionBinding, ConnectionAccount, ConnectionAccountManagedPolicy } from '../../config/types.ts';
 import { MANAGED_CONNECTOR_CATALOG } from '../../connections/catalog/index.ts';
 import type { ManagedCapabilityHeader, ManagedConnectorHeader } from '../../connections/catalog/types.ts';
-import { ManagedCapabilityChoiceError } from '../../connections/store.ts';
+import { ManagedCapabilityChoiceError, managedCapabilityChoicesOf } from '../../connections/store.ts';
 import { connectionWorkspaceIds, managementActorPrincipal } from '../service.ts';
 import { ManagementError, type ManagementActorContext, type ManagementWorkspaceSnapshot } from '../types.ts';
 import { agentSummary, requireVersion, type ChangeResult } from './changes.ts';
@@ -18,45 +18,52 @@ import { agentVersion, connectionRows, forManagedAgent, type FiveZeroDeps } from
 import type * as schemas from './schemas.ts';
 
 /**
- * The read tools a service Chickpea signs in to (a managed connector) offers
+ * The tools a service Chickpea signs in to (a managed connector) offers
  * beyond what an Agent's connection of it has, which get_agent lists as
- * `availableTools` and update_connection's addTools adds. A connection's tools
- * are fixed when it signs in, and a reconnect keeps them, so this is how one
- * gets a read the catalog added later. Tools that change things stay with Admin.
+ * `availableTools` and update_connection's addTools adds: the ones Admin's
+ * tool editor offers, every catalog tool its sign-in covers (reads, and
+ * writes on a sign-in issued for writing). A connection's tools are fixed
+ * when it signs in, and a reconnect keeps them, so this is how one gets a
+ * tool the catalog added later.
  */
 
 type Row = ReturnType<typeof connectionRows>[number];
 type SnapshotAgent = ManagementWorkspaceSnapshot['agents'][number];
 
-/** One of the Agent's managed accounts, with its binding. */
+/** One of the Agent's managed accounts, with its binding and the capabilities its sign-in covers. */
 interface ManagedConnection {
   account: ConnectionAccount & { policy: ConnectionAccountManagedPolicy };
   binding: AgentConnectionBinding;
   connector: ManagedConnectorHeader;
+  covered: ReadonlySet<string>;
 }
 
 /** The Agent's managed connections as stored, by account ID, read for this caller. */
 async function readManaged(deps: FiveZeroDeps, context: ManagementActorContext, agentId: string) {
   const { actor, stores } = await deps.service.agentReader(context, agentId);
   const workspaceIds = connectionWorkspaceIds(actor, await stores.identity.getOrganization());
-  const [accounts, bindings] = await Promise.all([
-    Promise.all(workspaceIds.map((id) => stores.config.listConnectionAccounts(id))).then((groups) => groups.flat()),
+  const [workspaces, bindings] = await Promise.all([
+    Promise.all(workspaceIds.map((id) => stores.config.listConnectionAccounts(id))),
     stores.config.listAgentConnectionBindings(agentId),
   ]);
+  const accounts = workspaces.flat();
+  const choices = new Map(workspaces.flatMap((group) => [...managedCapabilityChoicesOf(group, MANAGED_CONNECTOR_CATALOG)]));
   const connections = new Map<string, ManagedConnection>();
   for (const binding of bindings) {
     const account = accounts.find(({ id }) => id === binding.connectionAccountId);
     if (account?.policy.kind !== 'managed' || account.lifecycle === 'revoked') continue;
     const connector = MANAGED_CONNECTOR_CATALOG.connector(account.policy.toolkit);
     if (!connector) continue;
-    connections.set(account.id, { account: account as ManagedConnection['account'], binding, connector });
+    connections.set(account.id, {
+      account: account as ManagedConnection['account'], binding, connector, covered: new Set(choices.get(account.id)),
+    });
   }
   return { actor, stores, connections };
 }
 
-/** Its catalog read tools that its account or this Agent's binding lacks. */
-function addable({ account, binding, connector }: ManagedConnection): ManagedCapabilityHeader[] {
-  return connector.capabilities.filter(({ id, accessLane }) => accessLane === 'read' &&
+/** Its catalog tools its sign-in covers that its account or this Agent's binding lacks. */
+function addable({ account, binding, connector, covered }: ManagedConnection): ManagedCapabilityHeader[] {
+  return connector.capabilities.filter(({ id }) => covered.has(id) &&
     !(account.policy.allowedCapabilities.includes(id) && binding.allowedCapabilities.includes(id)));
 }
 
@@ -91,9 +98,10 @@ export async function withAvailableManagedTools(
  * MCP one (those go through applyChange): the named tools on one of the
  * Agent's managed connections, added to its account and this Agent's binding
  * by ConnectionAccountService.addManagedCapabilities, which checks the
- * authority and readiness and refuses a write. Here addTools goes alone, as
- * no other change applies to a managed connection's tools. A tool it already
- * has changes nothing, so a retry needs no stored result.
+ * authority and readiness and refuses a tool its sign-in doesn't cover. Here
+ * addTools goes alone, as no other change applies to a managed connection's
+ * tools. A tool it already has changes nothing, so a retry needs no stored
+ * result.
  */
 export async function addManagedTools(
   deps: FiveZeroDeps,
@@ -123,7 +131,7 @@ export async function addManagedTools(
     fail('invalid_input', `${connector.label} has no tool called ${unknown.join(', ')}, so nothing changed.`, {
       nextStep: offered.length > 0
         ? `Add only a tool get_agent lists in this connection's availableTools: ${offered.join(', ')}.`
-        : 'It already has every read tool Chickpea offers for it.',
+        : 'It already has every tool Chickpea offers for it.',
     });
   }
   const asked = named.map((name) => byName.get(name)!);
@@ -170,11 +178,12 @@ function refused(
         : 'get_agent shows its status; add the tool once it reads ready.',
     });
   }
-  if (error instanceof ManagedCapabilityChoiceError && error.code === 'admin_only') {
+  if (error instanceof ManagedCapabilityChoiceError && error.code === 'read_sign_in') {
     const writes = asked.filter(({ accessLane }) => accessLane === 'write').map(({ toolName }) => toolName);
-    fail('invalid_input', `${writes.join(', ')} ${writes.length === 1 ? 'changes' : 'change'} things in ${connector.label}, and addTools adds only tools that read, so nothing changed.`, {
-      nextStep: 'Tools that change things are chosen on the Agent\'s page in Chickpea Admin when the connection was signed in to make changes; ' +
-        'a connection signed in to read only needs a new connection signed in to make changes. Give the person links.admin from get_agent.',
+    fail('invalid_input', `${writes.join(', ')} ${writes.length === 1 ? 'changes' : 'change'} things in ${connector.label}, and ${row.name} was signed in to read only, so nothing changed.`, {
+      nextStep: `reconnect_service keeps its read-only sign-in, so it can't add ${writes.length === 1 ? 'this tool' : 'these tools'}. ` +
+        `A new sign-in that makes changes can: remove_connection removes ${row.name}, then connect_service connects ${connector.label} again. ` +
+        'Schedules that use it pause, so ask the person first.',
     });
   }
   if (error instanceof ConnectionAccountRevisionConflictError || error instanceof ManagedSignInGroupConflictError ||

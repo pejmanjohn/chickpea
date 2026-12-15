@@ -526,7 +526,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   update_connection: tool({
     title: 'Update a connection',
-    description: 'Change a custom connection\'s settings, tools (addTools, refreshTools) or read marks; a catalog service\'s read marks or availableTools (addTools); Meta Ads\' read tools (addTools), whose refreshTools can remove tools its review rejects. Send get_agent\'s version; it saves at once. New hosts, paths, URL, auth or scope delete the key or sign-in and link to enter it again; a new header, prefix or transport keeps it, checked first. Tell the person.',
+    description: 'Change a custom connection\'s settings, tools (addTools, refreshTools) or read marks; a catalog service\'s read marks or availableTools (addTools); its reviewedTools (addTools), whose refreshTools can remove tools its review rejects. Send get_agent\'s version; it saves at once. New hosts, paths, URL, auth or scope delete the key or sign-in and link to enter it again; a new header, prefix or transport keeps it, checked first. Tell the person.',
     input: schemas.updateConnectionInput,
     output: schemas.changeResultOutput,
     // A new MCP server URL is asked for its tools.

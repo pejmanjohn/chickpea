@@ -277,11 +277,14 @@ export class ManagedResourceSelectionError extends Error {
   }
 }
 
-/** Why an Agent's choice of managed capabilities was refused. `admin_only`: a write, which only Admin's tool editor chooses. */
+/**
+ * Why an Agent's choice of managed capabilities was refused. `read_sign_in`:
+ * a write, on an account whose sign-in was issued to read only.
+ */
 export class ManagedCapabilityChoiceError extends Error {
   readonly name = 'ManagedCapabilityChoiceError';
 
-  constructor(readonly code: 'unavailable' | 'empty' | 'not_allowed' | 'admin_only') {
+  constructor(readonly code: 'unavailable' | 'empty' | 'not_allowed' | 'read_sign_in') {
     super(`Managed capability choice refused: ${code}`);
   }
 }
@@ -1577,13 +1580,15 @@ export class ConnectionAccountService {
   }
 
   /**
-   * Add catalog read capabilities to one Agent's ready managed connection:
-   * to the account's ceiling and to this Agent's binding.
+   * Add catalog capabilities to one Agent's ready managed connection: to the
+   * account's ceiling and to this Agent's binding. As in Admin's tool editor,
+   * each must be one its sign-in covers (choosableCapabilities), so a write
+   * needs a sign-in issued for writing.
    * The actor needs the authority Admin's tool editor needs, and for a
    * personal connection must be its owner, since this widens what its sign-in
-   * is used for. A write is refused on any sign-in: writes stay with Admin.
-   * Its chosen resources and every other account and binding stay as they
-   * are. Returns the ones added; one both already list is left as it is.
+   * is used for. Its chosen resources and every other account and binding
+   * stay as they are. Returns the ones added; one both already list is left
+   * as it is.
    */
   async addManagedCapabilities(input: {
     principal: AuthPrincipal;
@@ -1601,10 +1606,11 @@ export class ConnectionAccountService {
       throw new ManagedCapabilityChoiceError('unavailable');
     }
     const asked = [...new Set(input.capabilities)];
-    const catalogued = new Map(connector.capabilities.map((capability) => [capability.id, capability]));
+    const catalogued = new Set(connector.capabilities.map(({ id }) => id));
     if (asked.length === 0) throw new ManagedCapabilityChoiceError('empty');
     if (asked.some((id) => !catalogued.has(id))) throw new ManagedCapabilityChoiceError('not_allowed');
-    if (asked.some((id) => catalogued.get(id)!.accessLane === 'write')) throw new ManagedCapabilityChoiceError('admin_only');
+    const covered = new Set(choosableCapabilities(connector, account, await this.signInGroup(account)));
+    if (asked.some((id) => !covered.has(id))) throw new ManagedCapabilityChoiceError('read_sign_in');
     if (resourceConstraintsUnreadable(binding)) throw new ManagedCapabilityChoiceError('unavailable');
     const ceiling = account.policy.allowedCapabilities;
     const added = asked.filter((id) => !ceiling.includes(id) || !binding.allowedCapabilities.includes(id));
@@ -1807,15 +1813,7 @@ export class ConnectionAccountService {
 
   /** For each managed account in the workspace, by id, what Admin's tool editor offers on it (choosableCapabilities). */
   async managedCapabilityChoices(workspaceId: string): Promise<Map<string, string[]>> {
-    const accounts = await this.dependencies.config.listConnectionAccounts(workspaceId);
-    const groups = new Map(signInGroups(accounts).flatMap((group) => group.map(({ id }) => [id, group] as const)));
-    const choices = new Map<string, string[]>();
-    for (const account of accounts) {
-      const connector = account.policy.kind === 'managed' ? this.catalog().connector(account.policy.toolkit) : undefined;
-      if (connector?.providerId !== account.providerId) continue;
-      choices.set(account.id, choosableCapabilities(connector, account, groups.get(account.id) ?? [account]));
-    }
-    return choices;
+    return managedCapabilityChoicesOf(await this.dependencies.config.listConnectionAccounts(workspaceId), this.catalog());
   }
 
   /** The auth-config lane a new sign-in for this managed account must use; see signInGroupAccessLane. */
@@ -2189,12 +2187,31 @@ function issuedAccessLane(
 }
 
 /**
- * What Admin's tool editor may give an Agent on a managed account: every
- * capability the catalog lists now whose lane the account's credential covers,
- * in catalog order. Composio issues each credential from the auth config for
- * its toolkit and lane, and that config alone sets the scopes: signing in again
- * on the lane grants nothing more, so a capability catalogued since needs no
- * new sign-in.
+ * For each managed account among one workspace's `accounts`, by id, what its
+ * sign-in covers (choosableCapabilities): what Admin's tool editor offers and
+ * the plugin's addTools adds.
+ */
+export function managedCapabilityChoicesOf(
+  accounts: readonly ConnectionAccount[],
+  catalog: ManagedConnectorCatalog,
+): Map<string, string[]> {
+  const groups = new Map(signInGroups(accounts).flatMap((group) => group.map(({ id }) => [id, group] as const)));
+  const choices = new Map<string, string[]>();
+  for (const account of accounts) {
+    const connector = account.policy.kind === 'managed' ? catalog.connector(account.policy.toolkit) : undefined;
+    if (connector?.providerId !== account.providerId) continue;
+    choices.set(account.id, choosableCapabilities(connector, account, groups.get(account.id) ?? [account]));
+  }
+  return choices;
+}
+
+/**
+ * What Admin's tool editor and the plugin's addTools may give an Agent on a
+ * managed account: every capability the catalog lists now whose lane the
+ * account's credential covers, in catalog order. Composio issues each
+ * credential from the auth config for its toolkit and lane, and that config
+ * alone sets the scopes: signing in again on the lane grants nothing more, so
+ * a capability catalogued since needs no new sign-in.
  */
 function choosableCapabilities(
   connector: ManagedConnectorHeader,

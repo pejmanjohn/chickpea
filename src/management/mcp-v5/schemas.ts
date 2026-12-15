@@ -645,7 +645,7 @@ export const updateConnectionInput = z.strictObject({
     keyParts: zKeyParts.optional(),
     hostPaths: zHostPaths.optional(),
     addTools: z.array(zText(120)).min(1).max(20).optional()
-      .describe('Tools to add, once the person agrees. MCP: added to allowedTools; a tool the server lists that get_agent doesn\'t show yet is listed first. The others stay, except on a server Chickpea never listed before, where ones it no longer lists are dropped and warnings name them. On Meta Ads: read tools from reviewedTools only, limited to its ad accounts; it never removes a tool, and refuses instead. A service Chickpea signs in to: read tools from its availableTools, alone in changes; its other tools and chosen accounts stay.'),
+      .describe('Tools to add, once the person agrees. MCP: added to allowedTools; a tool the server lists that get_agent doesn\'t show yet is listed first. The others stay, except on a server Chickpea never listed before, where ones it no longer lists are dropped and warnings name them. A reviewed service, such as Meta Ads or BugSnag: tools from its reviewedTools availableTools, on Meta Ads limited to its ad accounts; it never removes a tool, and refuses instead. A service Chickpea signs in to: tools from its availableTools, alone in changes; its other tools and chosen accounts stay.'),
     refreshTools: z.literal(true).optional()
       .describe('MCP: list the server\'s tools again with its saved key or sign-in. allowedTools stays, except on a server Chickpea never listed before, where tools it no longer lists are dropped and warnings name them. On Meta Ads it removes tools Meta no longer lists or whose inputs Chickpea\'s review no longer accepts; tell the person first. A listing that fails changes nothing.'),
   }).refine(keyFormatAlone, KEY_FORMAT_ALONE).refine(serverUrlAlone, SERVER_URL_ALONE).refine(keyQueryParamAlone, KEY_QUERY_PARAM_ALONE)
@@ -743,7 +743,7 @@ const zToolStates = {
   blockedTools: z.array(z.strictObject({ name: z.string(), reason: z.enum(['not_listed', 'incompatible']) })).optional()
     .describe(`MCP, once ready: allowed tools the Agent can't call now. not_listed: the server's last full listing left it out. ${TOOL_STATE_NEXT_STEP.not_listed} incompatible: Chickpea's review no longer accepts its inputs. ${TOOL_STATE_NEXT_STEP.incompatible}`),
   unavailableTools: z.array(z.strictObject({ name: z.string(), reason: z.enum(['outside_ceiling', 'admin_only']) })).optional()
-    .describe(`MCP, once ready: tools the server lists that update_connection can't add. outside_ceiling: ${TOOL_STATE_NEXT_STEP.outside_ceiling} admin_only: ${TOOL_STATE_NEXT_STEP.admin_only}`),
+    .describe(`MCP, once ready: tools the server lists that update_connection can't add. outside_ceiling: ${TOOL_STATE_NEXT_STEP.outside_ceiling}`),
 };
 
 /** A reviewed service's tools, as Chickpea's review lets update_connection change them (management/reviewed-tools.ts). */
@@ -751,18 +751,18 @@ const zReviewedTools = z.strictObject({
   allowedTools: z.array(z.string())
     .describe('The tools the Agent may use. Once the service is ready, the Agent calls each one not in blockedTools.'),
   availableTools: z.array(z.strictObject({ name: z.string(), title: z.string().optional() })).optional()
-    .describe(`Read tools the service lists that the Agent doesn't use. ${REVIEWED_NEXT_STEP.offered}`),
+    .describe(`Tools the service lists that the Agent doesn't use, reads and writes. ${REVIEWED_NEXT_STEP.offered}`),
   blockedTools: z.array(z.strictObject({ name: z.string(), reason: z.enum(['not_listed', 'incompatible']) })).optional()
     .describe(`Allowed tools the Agent can't call now. not_listed: the service's last listing left it out. ${REVIEWED_NEXT_STEP.not_listed} incompatible: ${TOOL_STATE_NEXT_STEP.incompatible}`),
   unavailableTools: z.array(z.strictObject({
     name: z.string(),
     reason: z.enum(['admin_only', 'needs_editing_access', 'incompatible', 'not_reviewed', 'outside_ceiling']),
   })).optional()
-    .describe(`Tools the service lists that update_connection can't add. admin_only: ${TOOL_STATE_NEXT_STEP.admin_only} needs_editing_access: ${TOOL_STATE_NEXT_STEP.needs_editing_access} incompatible: ${TOOL_STATE_NEXT_STEP.incompatible} not_reviewed: ${TOOL_STATE_NEXT_STEP.not_reviewed} outside_ceiling: ${TOOL_STATE_NEXT_STEP.outside_ceiling}`),
+    .describe(`Tools the service lists that update_connection can't add. needs_editing_access: ${TOOL_STATE_NEXT_STEP.needs_editing_access} incompatible: ${TOOL_STATE_NEXT_STEP.incompatible} not_reviewed: ${TOOL_STATE_NEXT_STEP.not_reviewed} outside_ceiling: ${TOOL_STATE_NEXT_STEP.outside_ceiling}`),
   approvedAccountIds: z.array(z.string()).optional()
     .describe('Meta Ads: the ad accounts its allowed tools are limited to. A tool addTools adds is limited to the same ones.'),
   accessLevel: z.enum(['reporting', 'reporting_and_editing']).optional()
-    .describe('Meta Ads: what its sign-in may do. Tools that change ads need reporting_and_editing and are chosen in Admin.'),
+    .describe('Meta Ads: what its sign-in may do. Tools that change ads need reporting_and_editing.'),
   nextStep: z.string().optional()
     .describe('When Chickpea hasn\'t listed its tools in the last day: what to do before relying on availableTools.'),
 });
@@ -882,7 +882,7 @@ export const getAgentOutput = z.strictObject({
     }).optional()
       .describe('A catalog MCP service: its tools and their marks, as custom has them. update_connection marks them.'),
     availableTools: z.array(z.strictObject({ name: z.string() })).optional()
-      .describe('A ready service Chickpea signs in to: its tools that only read and that this Agent lacks, optional ones included. update_connection addTools adds one, once the person agrees.'),
+      .describe('A ready service Chickpea signs in to: the tools its sign-in covers that this Agent lacks, optional ones included: reads, and writes when it was signed in to make changes. update_connection addTools adds one, once the person agrees.'),
     connectionHealth: zConnectionHealth.optional()
       .describe('What Chickpea recorded about it: why it is off or its saved key is not in use, since when, the schedules that wait on it, its MCP tool listing, and its fix. Absent when there is nothing to say.'),
     reviewedTools: zReviewedTools.optional()
