@@ -1523,12 +1523,12 @@ export class ConnectionAccountService {
     allowedCapabilities: readonly string[];
   }): Promise<{ account: ConnectionAccount; binding: AgentConnectionBinding }> {
     const { account, binding } = await this.requireAgentOwnedAccount(input);
-    const policy = account.policy;
-    const connector = policy.kind === 'managed' ? this.catalog().connector(policy.toolkit) : undefined;
-    if (policy.kind !== 'managed' || account.lifecycle !== 'ready' || !binding.enabled ||
+    const connector = account.policy.kind === 'managed' ? this.catalog().connector(account.policy.toolkit) : undefined;
+    if (account.policy.kind !== 'managed' || account.lifecycle !== 'ready' || !binding.enabled ||
         !connector || connector.providerId !== account.providerId) {
       throw new ManagedCapabilityChoiceError('unavailable');
     }
+    const ceiling = account.policy.allowedCapabilities;
     // What the sign-in covers is read from this revision, so the save writes only over it.
     if (account.revision !== input.expectedRevision) {
       throw new ConnectionAccountRevisionConflictError(account.id, input.expectedRevision, account.revision);
@@ -1539,7 +1539,7 @@ export class ConnectionAccountService {
     if (chosen.some((capability) => !offered.has(capability))) {
       throw new ManagedCapabilityChoiceError('not_allowed');
     }
-    const added = chosen.filter((capability) => !policy.allowedCapabilities.includes(capability));
+    const added = chosen.filter((capability) => !ceiling.includes(capability));
     if (added.length > 0 && account.ownerKind === 'member' &&
         account.ownerMembershipId !== input.principal.membershipId) {
       throw new AuthorizationError();
@@ -1549,7 +1549,7 @@ export class ConnectionAccountService {
     // reconnect or resource change, and the binding is written only as it was read.
     // A file the Agent creates moves the binding too, so a lost write reads it again.
     // The ceiling widens first: an Agent uses only what its binding lists too.
-    const allowedCapabilities = [...policy.allowedCapabilities, ...added];
+    const allowedCapabilities = [...ceiling, ...added];
     const updatedAccount = await this.dependencies.config.putConnectionAccount(
       { ...account, policy: { ...account.policy, allowedCapabilities } },
       input.expectedRevision,

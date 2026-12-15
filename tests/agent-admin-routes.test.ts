@@ -12,7 +12,7 @@ import { queryKeySending } from '../src/connections/key-sending.ts';
 import type { AgentSnapshotStore } from '../src/config/snapshot-store.ts';
 import { SqliteSettingsStore, type SettingsStore } from '../src/config/settings-store.ts';
 import { SqliteMemoryStateStore } from '../src/memory/store.ts';
-import { UnknownAgentError } from '../src/config/errors.ts';
+import { ConnectionAccountRevisionConflictError, UnknownAgentError } from '../src/config/errors.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
 import { agentRoutineDeletion } from '../src/routines/store.ts';
 import { SqliteManagementStore } from '../src/management/store.ts';
@@ -5177,9 +5177,8 @@ test('Admin grants a tool catalogued after the sign-in when the sign-in\'s lane 
       capability('publish', 'write'), capability('summary', 'read'),
     ],
   };
-  const fixture = harness(new FakeTransport(), {
-    managedConnectorCatalog: createManagedConnectorCatalog([connector]),
-  });
+  const catalog = createManagedConnectorCatalog([connector]);
+  const fixture = harness(new FakeTransport(), { managedConnectorCatalog: catalog });
   try {
     await createAgent(fixture.app);
     await fixture.store.ensureWorkspaceInstallation({
@@ -5291,13 +5290,6 @@ test('Admin grants a tool catalogued after the sign-in when the sign-in\'s lane 
       ceiling: ['tools_fixture.report', 'tools_fixture.edit'],
       binding: ['tools_fixture.report', 'tools_fixture.edit'],
     });
-    const stale = await save(writer.id, writer.revision + 1, ['tools_fixture.publish']);
-    assert.equal(stale.status, 409, await stale.clone().text());
-    assert.equal((await stale.json() as { error: string }).error, 'revision_conflict');
-    assert.deepEqual(await stored(writer.id), {
-      ceiling: ['tools_fixture.report', 'tools_fixture.edit'],
-      binding: ['tools_fixture.report', 'tools_fixture.edit'],
-    });
     assert.deepEqual(logged, []);
 
     const granted = await save(writer.id, writer.revision, ['tools_fixture.edit', 'tools_fixture.publish']);
@@ -5317,14 +5309,56 @@ test('Admin grants a tool catalogued after the sign-in when the sign-in\'s lane 
     for (const account of [legacyWriter, readsOnWriteSignIn]) {
       const widened = await save(account.id, account.revision, ['tools_fixture.report', 'tools_fixture.publish']);
       assert.equal(widened.status, 200, await widened.clone().text());
-      assert.deepEqual((await stored(account.id)).binding, ['tools_fixture.report', 'tools_fixture.publish']);
+      assert.deepEqual(await stored(account.id), {
+        ceiling: account.id === legacyWriter.id
+          ? ['tools_fixture.report', 'tools_fixture.edit', 'tools_fixture.publish']
+          : ['tools_fixture.report', 'tools_fixture.publish'],
+        binding: ['tools_fixture.report', 'tools_fixture.publish'],
+      });
     }
+    assert.deepEqual(logged.map(({ connectionAccountId }) => connectionAccountId),
+      [writer.id, legacyWriter.id, readsOnWriteSignIn.id]);
 
     const readGranted = await save(reader.id, reader.revision, ['tools_fixture.summary']);
     assert.equal(readGranted.status, 200, await readGranted.clone().text());
     assert.deepEqual(await stored(reader.id), {
       ceiling: ['tools_fixture.report', 'tools_fixture.summary'], binding: ['tools_fixture.summary'],
     });
+
+    // A reconnect lands between the save's read and its write: the save read revision r, the
+    // store moved to r + 1, and a save naming r + 1 must not write what it read at r.
+    let moveAfterRead = true;
+    const config = new Proxy(fixture.store, {
+      get(target, property) {
+        const value: unknown = Reflect.get(target, property);
+        if (property !== 'listConnectionAccounts') return typeof value === 'function' ? value.bind(target) : value;
+        return async (workspaceId: string) => {
+          const accounts = await target.listConnectionAccounts(workspaceId);
+          if (moveAfterRead) {
+            moveAfterRead = false;
+            const current = accounts.find(({ id }) => id === writer.id)!;
+            await target.putConnectionAccount(current, current.revision);
+          }
+          return accounts;
+        };
+      },
+    });
+    const before = await stored(writer.id);
+    const revision = (await fixture.store.listConnectionAccounts('T_TEST')).find(({ id }) => id === writer.id)!.revision;
+    await assert.rejects(new ConnectionAccountService({
+      config, settings: fixture.settings, managedCatalog: catalog,
+    }).setManagedCapabilities({
+      principal: {
+        userId: 'user_test_owner', membershipId: 'membership_test_owner', organizationId: 'org_oss', role: 'owner',
+        authenticatorKind: 'test_slack_session', credentialId: 'session_owner', correlationId: 'request_owner',
+        machine: false,
+      },
+      agentId: 'agent_support',
+      connectionAccountId: writer.id,
+      expectedRevision: revision + 1,
+      allowedCapabilities: ['tools_fixture.report', 'tools_fixture.summary'],
+    }), ConnectionAccountRevisionConflictError);
+    assert.deepEqual(await stored(writer.id), before);
   } finally {
     fixture.store.close();
     fixture.settings.close();
