@@ -45,6 +45,15 @@ test('the unattended prompt makes host-owned Slack delivery explicit', () => {
   assert.doesNotMatch(directInstructions, /owning Slack channel/i);
 });
 
+test('the unattended prompt offers separate posts only when the task asks for them', () => {
+  for (const instructions of [routineExecutionInstructions(), routineExecutionInstructions('direct_thread')]) {
+    const line = instructions.find((text) => text.includes('moreMessages'));
+    assert.ok(line?.startsWith('Only when the saved task or Agent instructions ask for separate posts'), String(line));
+    assert.match(line!, new RegExp(`at most ${ROUTINE_LIMITS.maxPostsPerRun} in all`));
+    assert.match(line!, /Files, cards and buttons go with the first\. One changeKey covers them all\./);
+  }
+});
+
 test('only a routine with a Runs as member is told to read Slack with its tools', () => {
   const legacy = routineExecutionInstructions('channel', false, false);
   assert.ok(

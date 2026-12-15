@@ -71,6 +71,7 @@ export function routineExecutionInstructions(
     direct
       ? 'Return outcome="no_op" when nothing should be posted. Otherwise return outcome="succeeded", a concise thread-visible message, and a stable non-secret changeKey when the routine posts only on change.'
       : 'Return outcome="no_op" when nothing should be posted. Otherwise return outcome="succeeded", a concise channel-visible message, and a stable non-secret changeKey when the routine posts only on change.',
+    `Only when the saved task or Agent instructions ask for separate posts, such as one per finding, return the first in message and each further one in moreMessages, at most ${ROUTINE_LIMITS.maxPostsPerRun} in all. Chickpea posts each as its own message where message goes, in order. Files, cards and buttons go with the first. One changeKey covers them all.`,
   ];
 }
 
