@@ -293,7 +293,7 @@ async function reconcileRoutineResult(
       messageTs: found.messageTs,
       ...(index === 0
         ? { text: canonicalSlackReplyText(input.message, 'markdown'), ...recordedArtifactFiles(completedFiles) }
-        : { text: canonicalSlackReplyText(input.moreMessages?.[index - 1] ?? '', 'markdown') }),
+        : { text: canonicalSlackReplyText(input.moreMessages![index - 1]!, 'markdown') }),
     });
     // Its thread routes and its buttons post as live access allows now, never as the run's first access.
     const authorization = await authorizeDelivery(prepared);

@@ -31,6 +31,7 @@ const SCHEDULED_POST_EVENT_TYPE = 'chickpea_scheduled_post';
 const READ_BACK_MARGIN_MS = 60_000;
 /** An attempt's last try starts within one rate-limit wait (30 s) and times out after 10 s. */
 const READ_BACK_SETTLE_MS = 60_000;
+/** A run's later post may start any time before its lease ends, and every try stops there. */
 const LATER_POST_SETTLE_MS = 20_000;
 const READ_BACK_MAX_PAGES = 2;
 const READ_BACK_PAGE_LIMIT = 200;
@@ -275,7 +276,6 @@ async function placeRoutinePost(
     }
     await store.reconcileDelivery({
       occurrenceId: entry.runId, at: now(), outcome: 'delivered', channelId: routine.channelId, messageTs: found.messageTs,
-      ...(found.thread ? { threadTs: found.thread } : {}),
     });
     posted.push({ ...entry, deliveryStatus: 'delivered', deliveryMessageTs: found.messageTs });
     break;
@@ -388,7 +388,6 @@ async function readBackScheduledPost(
   const claimedAt = entry.deliveryLeaseUntil - ROUTINE_LIMITS.deliveryLeaseMs;
   const from = claimedAt - READ_BACK_MARGIN_MS;
   const to = entry.deliveryLeaseUntil + READ_BACK_MARGIN_MS;
-  // A later post may start any time before the lease ends, and every try stops there.
   const settledAt = post ? entry.deliveryLeaseUntil + LATER_POST_SETTLE_MS : claimedAt + READ_BACK_SETTLE_MS;
   const settled = (at: number) => at >= settledAt;
   const self = await postingIdentity(input);

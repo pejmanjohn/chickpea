@@ -582,7 +582,7 @@ async function postClaimedRoutineMessage(
     // The post is in Slack whether or not its receipt is kept, so the record takes it either way.
     try {
       if (more.length) {
-        await recordRoutineDeliveryPost(input, lifecycle, workAttemptId, index, channelId, messageTs, threadTs(), now);
+        await recordRoutineDeliveryPost(input, lifecycle, workAttemptId, { index, channelId, messageTs, threadTs: threadTs() }, now);
         receipt ??= { channelId, messageTs };
       } else {
         receipt = await recordRoutineDelivered(input, workAttemptId, channelId, messageTs, now);
@@ -724,12 +724,10 @@ async function recordRoutineDeliveryPost(
   input: Pick<ClaimedRoutineMessageInput, 'store' | 'run' | 'changeKeyHash'>,
   lifecycle: ShadowWorkLifecycle | undefined,
   workAttemptId: string | undefined,
-  index: number,
-  channelId: string,
-  messageTs: string,
-  threadTs: string | undefined,
+  post: { index: number; channelId: string; messageTs: string; threadTs: string | undefined },
   now: () => number,
 ): Promise<void> {
+  const { index, channelId, messageTs, threadTs } = post;
   try {
     await input.store.recordDeliveryPost({
       occurrenceId: input.run.id, at: now(), index, channelId, messageTs,

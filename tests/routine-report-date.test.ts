@@ -730,7 +730,8 @@ test('the store keeps a run\'s posts in order: a repeated write changes nothing,
   const refused = (error: unknown) => error instanceof Error && (error as { code?: string }).code === 'routine_delivery_superseded';
   assert.equal(await h.store.claimDelivery({ occurrenceId: run.id, at: MORNING, leaseUntil: MORNING + 60_000, reportDay: day }), 'claimed');
   let current = await post(0);
-  assert.deepEqual([current.deliveryStatus, current.deliveryPosts?.posted, current.deliveryAttempts], ['leased', [ts[0]], 0]);
+  assert.deepEqual([current.deliveryStatus, current.deliveryPosts?.posted, current.deliveryAttempts], ['leased', [ts[0]], 1],
+    'the claim posting the next post is that post\'s first attempt');
   assert.deepEqual(await post(0), current, 'a write repeated after a lost answer changes nothing');
   await assert.rejects(post(2), refused, 'a post is never recorded ahead of the one before it');
   await post(1);
@@ -742,6 +743,68 @@ test('the store keeps a run\'s posts in order: a repeated write changes nothing,
   await assert.rejects(post(2), refused, 'a post in doubt is settled by its read back, not recorded blind');
   current = await h.store.reconcileDelivery({ occurrenceId: run.id, at: MORNING, outcome: 'delivered', channelId: CHANNEL, messageTs: ts[2]! });
   assert.deepEqual([current.deliveryStatus, current.deliveryMessageTs, current.deliveryPosts?.posted], ['delivered', ts[0], ts]);
+});
+
+test('a post a read back settled twice is kept once, and the run still posts the one after it', async () => {
+  const h = await harness();
+  const run = await h.run();
+  await h.complete(run, ['Two', 'Three']);
+  const day = routineReportDay(PACIFIC, MORNING);
+  const ts = ['1796400000.000100', '1796400001.000100', '1796400002.000100'];
+  const claim = () => h.store.claimDelivery({ occurrenceId: run.id, at: MORNING, leaseUntil: MORNING + 60_000, reportDay: day });
+  const found = (messageTs: string) => h.store.reconcileDelivery({ occurrenceId: run.id, at: MORNING, outcome: 'delivered', channelId: CHANNEL, messageTs });
+  await claim();
+  await h.store.recordDeliveryPost({ occurrenceId: run.id, at: MORNING, index: 0, channelId: CHANNEL, messageTs: ts[0]!, changeKeyHash: null });
+  await h.store.recordDelivery({ occurrenceId: run.id, outcome: 'unknown', at: MORNING, failureClass: 'delivery_unknown' });
+  assert.equal((await found(ts[1]!)).deliveryStatus, 'none', 'the first attempt to read it back settles it');
+  assert.equal(await claim(), 'claimed');
+  const again = await found(ts[1]!);
+  assert.deepEqual([again.deliveryStatus, again.deliveryPosts?.posted], ['leased', ts.slice(0, 2)], 'the overlapping attempt changes nothing');
+  await assert.rejects(found(ts[2]!), (error: unknown) => (error as { code?: string }).code === 'routine_delivery_superseded',
+    'a post the claim may be posting is never settled from a read back');
+  const done = await h.store.recordDeliveryPost({ occurrenceId: run.id, at: MORNING, index: 2, channelId: CHANNEL, messageTs: ts[2]!, changeKeyHash: null });
+  assert.deepEqual([done.deliveryStatus, done.deliveryPosts?.posted], ['delivered', ts]);
+});
+
+test('a run that stopped partway keeps no change key, so a same-day run with the same result still posts', async () => {
+  const h = await harness();
+  const partial = await h.run();
+  await h.store.recordAgentSettlement({ occurrenceId: partial.id, settlement: {
+    ...completedSettlement(MORNING, ['Finding two', 'Finding three']),
+    result: { ...(completedSettlement(MORNING, ['Finding two', 'Finding three']) as { result: object }).result, changeKeyHash: hashRoutineValue('k1') },
+  } as RoutineAgentSettlementV1 });
+  await assert.rejects(h.deliver(partial, 'Finding one', 'k1', {
+    moreMessages: ['Finding two', 'Finding three'],
+    sleep: async () => h.at(h.now() + ROUTINE_LIMITS.deliveryLeaseMs),
+  }), (error: unknown) => error instanceof Error && error.name === 'RoutineDeliveryDeferredError');
+  await h.settle(partial, 'failed', 'internal_error', 'k1');
+  const listed = await h.store.listReportDateDeliveries({ routineId: h.routine.id, channelId: CHANNEL, day: routineReportDay(PACIFIC, MORNING) });
+  assert.deepEqual(listed.map(({ deliveryStatus, changeKeyHash }) => [deliveryStatus, changeKeyHash]), [['delivered', null]]);
+  assert.equal((await h.store.getRoutine(h.routine.id))?.lastChangeKeyHash, null);
+
+  h.at(MORNING + HOUR);
+  const rerun = await h.run('run_now');
+  const before = h.slack.posts().length;
+  assert.ok(await h.deliver(rerun, 'Finding one', 'k1'), 'the same result posts again rather than lose the findings that never went out');
+  assert.equal(h.slack.posts()[before]?.thread_ts, h.slack.messages()[0]?.ts, 'under the first post, as the day\'s post');
+});
+
+test('a post whose record answered with an error but was kept is not posted again: the rest follow', async () => {
+  const h = await harness();
+  const run = await h.run();
+  const lostAnswer = new Proxy(h.store, {
+    get(target, key, receiver) {
+      if (key !== 'recordDeliveryPost') return Reflect.get(target, key, receiver);
+      return async (input: Parameters<typeof target.recordDeliveryPost>[0]) => {
+        await target.recordDeliveryPost(input);
+        if (input.index === 1) throw new Error('the store answered after it wrote');
+        return target.getRun(input.occurrenceId);
+      };
+    },
+  });
+  await h.deliver(run, 'Finding one', 'k1', { moreMessages: ['Finding two', 'Finding three'], store: lostAnswer });
+  assert.deepEqual(h.slack.posts().map((post) => post.text?.split('\n')[0]), ['Finding one', 'Finding two', 'Finding three']);
+  assert.equal((await h.store.getRun(run.id))?.deliveryStatus, 'delivered');
 });
 
 /** One daily schedule in Los Angeles over the real store, posting to a Slack fake. */

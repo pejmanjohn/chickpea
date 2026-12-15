@@ -4580,6 +4580,7 @@ function rowToRevision(row: RevisionRow): RoutineRevision {
 }
 
 function rowToRun(row: RunRow): RoutineRun {
+  const posts = row.delivery_posts_json ? JSON.parse(row.delivery_posts_json) as RoutineDeliveryPosts : undefined;
   return {
     id: row.id,
     ...(row.canonical_run_id ? { canonicalRunId: row.canonical_run_id } : {}),
@@ -4629,9 +4630,9 @@ function rowToRun(row: RunRow): RoutineRun {
     toolCallCount: row.tool_call_count,
     deliveryStatus: row.delivery_status,
     deliveryLeaseUntil: row.delivery_lease_until,
-    deliveryChannelId: row.delivery_channel_id ?? postsOf(row)?.channelId ?? null,
+    deliveryChannelId: row.delivery_channel_id ?? posts?.channelId ?? null,
     // A run with several posts shows its first once it is in Slack, whatever became of the rest.
-    deliveryMessageTs: row.delivery_message_ts ?? postsOf(row)?.posted[0] ?? null,
+    deliveryMessageTs: row.delivery_message_ts ?? posts?.posted[0] ?? null,
     changeKeyHash: row.change_key_hash,
     baselineChangeKeyHash: row.baseline_change_key_hash,
     suppressedAsNoOp: row.suppressed_as_no_op === 1,
@@ -4649,12 +4650,8 @@ function rowToRun(row: RunRow): RoutineRun {
     noticeDeliveryChannelId: row.notice_delivery_channel_id ?? null,
     noticeDeliveryMessageTs: row.notice_delivery_message_ts ?? null,
     deliveryAttempts: row.delivery_attempts ?? 0, deliveryThreadTs: row.delivery_thread_ts ?? null,
-    ...(row.delivery_posts_json ? { deliveryPosts: postsOf(row)! } : {}),
+    ...(posts ? { deliveryPosts: posts } : {}),
   };
-}
-
-function postsOf(row: Pick<RunRow, 'delivery_posts_json'>): RoutineDeliveryPosts | undefined {
-  return row.delivery_posts_json ? JSON.parse(row.delivery_posts_json) as RoutineDeliveryPosts : undefined;
 }
 
 function rowToAdmission(row: AdmissionRow): RoutineAdmissionAttempt {

@@ -46,7 +46,7 @@ export function listReportDateDeliveries(
   }
   return store.db.all(
     `SELECT id, trigger_source, scheduled_for, delivery_status, delivery_message_ts, delivery_lease_until, change_key_hash,
-       delivery_posts_json
+       delivery_posts_json, json_array_length(flue_agent_settlement_json, '$.result.moreMessages') AS more_posts
      FROM routine_runs
      WHERE routine_id = ? AND scheduled_for >= ? AND scheduled_for < ?
        AND ((delivery_status = 'delivered' AND delivery_channel_id = ?) OR delivery_status = 'unknown'
@@ -61,6 +61,8 @@ export function listReportDateDeliveries(
     const posts = row.delivery_posts_json ? JSON.parse(String(row.delivery_posts_json)) as RoutineDeliveryPosts : undefined;
     if (posts && posts.channelId !== input.channelId) return [];
     const first = posts?.posted[0];
+    // Until all its posts are in Slack, its result is not the day's latest: a run that repeats it still posts.
+    const partial = posts !== undefined && posts.posted.length < 1 + Number(row.more_posts ?? 0);
     return [{
       runId: String(row.id),
       triggerSource: String(row.trigger_source) as RoutineReportDateDelivery['triggerSource'],
@@ -68,7 +70,7 @@ export function listReportDateDeliveries(
       deliveryStatus: row.delivery_status === 'delivered' || first ? 'delivered' as const : 'unknown' as const,
       deliveryMessageTs: row.delivery_message_ts === null ? first ?? null : String(row.delivery_message_ts),
       deliveryLeaseUntil: row.delivery_lease_until === null ? null : Number(row.delivery_lease_until),
-      changeKeyHash: row.change_key_hash === null ? null : String(row.change_key_hash),
+      changeKeyHash: row.change_key_hash === null || partial ? null : String(row.change_key_hash),
     }];
   });
 }
@@ -89,6 +91,9 @@ export function reconcileDelivery(store: DayPostStore, input: ReconcileRoutineDe
   return store.db.transaction(() => {
     const run = required(store.getRun(input.occurrenceId), 'Routine occurrence was not found.');
     if (input.outcome === 'delivered' && routinePostCount(run) > 1) {
+      // A read back repeated after another attempt settled the same post changes nothing.
+      if (run.deliveryPosts?.posted.includes(input.messageTs!)) return run;
+      if (run.deliveryStatus !== 'unknown') throw invalid('routine_delivery_superseded', 'Routine delivery was superseded.');
       return appendDeliveryPost(store, run, {
         at: input.at, index: run.deliveryPosts?.posted.length ?? 0, channelId: input.channelId!, messageTs: input.messageTs!,
         ...(input.threadTs ? { threadTs: input.threadTs } : {}),
@@ -153,7 +158,9 @@ export function recordDeliveryPost(store: DayPostStore, input: RecordRoutineDeli
  * The last makes the run delivered, as one post does. A found post with more
  * to come returns the delivery to `none`, so the run claims again and posts
  * the rest; a run no longer running posts no more, so it ends delivered.
- * Each post starts its own count of delivery attempts.
+ * Only a run with every post in Slack keeps its change key. Each post
+ * starts its own count of delivery attempts: under the claim, that claim is
+ * the next post's first.
  */
 function appendDeliveryPost(
   store: DayPostStore,
@@ -166,6 +173,7 @@ function appendDeliveryPost(
   if (posts.posted[input.index] === input.messageTs) return run;
   if (
     total < 2 || posts.posted.length !== input.index || input.index >= total ||
+    posts.posted.includes(input.messageTs) || posts.channelId !== input.channelId ||
     !['running', 'failed'].includes(run.status) ||
     (run.deliveryStatus !== 'leased' && run.deliveryStatus !== 'unknown')
   ) {
@@ -173,29 +181,30 @@ function appendDeliveryPost(
   }
   const posted = [...posts.posted, input.messageTs];
   const found = run.deliveryStatus === 'unknown';
-  const status = posted.length === total || (found && run.status !== 'running') ? 'delivered'
-    : found ? 'none' : 'leased';
-  const changeKeyHash = input.changeKeyHash ??
+  const complete = posted.length === total;
+  const status = complete || (found && run.status !== 'running') ? 'delivered' : found ? 'none' : 'leased';
+  const changeKeyHash = !complete ? null : input.changeKeyHash ??
     (run.flueAgentSettlement?.outcome === 'completed' ? run.flueAgentSettlement.result.changeKeyHash : null);
   store.db.run(
     `UPDATE routine_runs SET delivery_posts_json = ?, delivery_status = ?,
-       delivery_lease_until = CASE WHEN ? = 'leased' THEN delivery_lease_until END, delivery_attempts = 0,
+       delivery_lease_until = CASE WHEN ? = 'leased' THEN delivery_lease_until END,
+       delivery_attempts = CASE WHEN ? = 'leased' THEN 1 ELSE 0 END,
        delivery_channel_id = ?, delivery_message_ts = ?,
        failure_class = CASE WHEN ? = 'none' AND status = 'running' THEN NULL ELSE failure_class END,
-       change_key_hash = CASE WHEN ? = 'delivered' THEN COALESCE(?, change_key_hash) ELSE change_key_hash END
+       change_key_hash = COALESCE(?, change_key_hash)
      WHERE id = ? AND delivery_status = ?`,
     JSON.stringify({ ...posts, posted }),
+    status,
     status,
     status,
     posts.channelId,
     status === 'delivered' ? posted[0]! : null,
     status,
-    status,
     changeKeyHash,
     run.id,
     run.deliveryStatus,
   );
-  if (status === 'delivered' && changeKeyHash) {
+  if (changeKeyHash) {
     store.db.run(
       `UPDATE routines SET last_change_key_hash = ? WHERE id = ? AND deleted_at IS NULL
          AND NOT EXISTS (
