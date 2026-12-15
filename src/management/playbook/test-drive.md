@@ -18,7 +18,7 @@ Practice one question at a time, in the person's words, the same each round. Add
 **A schedule's post.** To check a saved schedule's post, call `preview_schedule` with its `scheduleId` in place of `practice_agent`, and judge its `post` and `components`, with `gaps` in place of `off` and `toolsUsed` in place of `steps`. It runs the task as the schedule does and posts nothing. Only the person it runs as can preview it: anyone else practices a question a person would ask. Never send a saved schedule's task as a test question, or run a schedule for real to check it.
 
 1. Call `practice_agent` with `agentId` and the test `question`, word for word.
-2. Call `get_practice_run` with that `runToken` until it is `answered` or `failed`. If it is still `running` after ten calls, stop and tell the person.
+2. Call `get_practice_run` with that `runToken` and `waitSeconds` `25` until it is `answered` or `failed`, with no pause between calls. If it is still `running` after ten calls, stop and tell the person.
 3. If Chickpea refuses the run because the Agent is turned off, offer to turn it back on, and do it only after the person says yes. If Chickpea refuses the run for another reason, or it ends `failed`, follow its `nextStep`. If it fails twice, stop that test and pass on what Chickpea said.
 
 ## 3. Judge the answer

@@ -99,3 +99,20 @@ export function slackLocalContextTime(
     return undefined;
   }
 }
+
+/**
+ * The time a request was sent, as a Slack turn's request states it, in the
+ * requester's profile timezone, or explicitly in UTC without one. A practice
+ * run's message states it the same way. Undefined for a timezone the
+ * formatter refuses, as no line is better than a wrong one.
+ */
+export function currentRequestTimeLines(timestamp: string, requesterTimezone: string | undefined): string[] | undefined {
+  const time = slackLocalContextTime(timestamp, requesterTimezone ?? 'UTC');
+  if (!time) return undefined;
+  return [
+    'Trusted current-request time (host-provided):',
+    `${time.weekday} ${time.date} ${time.time} ${time.timezone}`,
+    ...(requesterTimezone ? [] : ['No requester profile timezone was available; this coordinate is explicitly UTC.']),
+    'Resolve relative dates from this current coordinate, not a date mentioned in older Slack context.',
+  ];
+}

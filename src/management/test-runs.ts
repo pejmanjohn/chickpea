@@ -13,6 +13,7 @@ import type { UsageStoreLogic } from '../usage/store.ts';
 import type { UiSurfaceRecord } from '../slack/ui/surface.ts';
 import type {
   PracticeAsk,
+  PracticeKeptInput,
   PracticeKeptResult,
   PracticeLatest,
   PracticeRunListing,
@@ -39,7 +40,7 @@ export const PRACTICE_REPEAT_MS = 2 * 60_000;
  * long from its latest answer; it quotes only the turns still kept.
  */
 export const TEST_RUN_VISIBLE_MS = 60 * 60_000;
-/** What get_practice_run returns of a step's kept result at once, in characters. */
+/** What get_practice_run returns of a step's kept result or input at once, in characters. */
 export const PRACTICE_STEP_READ_CHARS = 20_000;
 /** A practice conversation's questions, at most. */
 export const PRACTICE_TURNS = 10;
@@ -126,24 +127,39 @@ export function installTestRunSchema(db: StateDb): void {
       PRIMARY KEY (test_run_id, step)
     )`,
   );
+  // A step's input its line changed, kept whole within the run's total, with its whole length, beside its run and for its hour.
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS management_test_run_inputs (
+      test_run_id TEXT NOT NULL,
+      step INTEGER NOT NULL,
+      data TEXT NOT NULL,
+      size INTEGER NOT NULL,
+      PRIMARY KEY (test_run_id, step)
+    )`,
+  );
 }
+
+/** The tables that keep a step's text beside its run, each erased once no run it belongs to can be read. */
+const KEPT_STEP_TABLES = ['management_test_run_results', 'management_test_run_inputs'] as const;
 
 /**
  * A run's text goes once it can no longer be read, whether or not its
  * instance is erased yet: the question, the reply, its steps and the
- * question's digest, and the results kept beside it. Kept results go first,
- * and whenever no run they belong to can still be read, so none outlives its
- * run's text, whatever stopped an earlier pass.
+ * question's digest, and the results and inputs kept beside it. Kept text
+ * goes first, and whenever no run it belongs to can still be read, so none
+ * outlives its run's text, whatever stopped an earlier pass.
  */
 function eraseTestRunText(db: StateDb, at: number): number {
-  db.run(
-    `DELETE FROM management_test_run_results WHERE NOT EXISTS (
-       SELECT 1 FROM management_test_runs AS run
-       WHERE run.test_run_id = management_test_run_results.test_run_id
-         AND (run.${LIVE} OR COALESCE(run.settled_at, run.created_at) > ?)
-     )`,
-    at - TEST_RUN_VISIBLE_MS,
-  );
+  for (const table of KEPT_STEP_TABLES) {
+    db.run(
+      `DELETE FROM ${table} WHERE NOT EXISTS (
+         SELECT 1 FROM management_test_runs AS run
+         WHERE run.test_run_id = ${table}.test_run_id
+           AND (run.${LIVE} OR COALESCE(run.settled_at, run.created_at) > ?)
+       )`,
+      at - TEST_RUN_VISIBLE_MS,
+    );
+  }
   return db.run(
     `UPDATE management_test_runs SET result_json = NULL, question = NULL, question_digest = NULL
      WHERE ${HAS_TEXT} AND ${SETTLED} AND ${HOUR_FROM} <= ?`,
@@ -483,8 +499,8 @@ export class TestRunStoreLogic {
 
   /**
    * What admission stored of the run (what it could not use, what it ran)
-   * stays beside its outcome, and the results its steps cut are kept beside
-   * the row. Call it inside a transaction.
+   * stays beside its outcome, and the results its steps cut, and the inputs
+   * their lines changed, are kept beside the row. Call it inside a transaction.
    */
   private settleRow(testRunId: string, settlement: TestRunSettlement): boolean {
     const admitted = this.get(testRunId)?.result ?? {};
@@ -499,8 +515,23 @@ export class TestRunStoreLogic {
       settlement.terminal.finishedAt,
       testRunId,
     ).changes > 0;
-    if (settled && settlement.status === 'answered') this.keepResults(testRunId, settlement.results ?? []);
+    if (settled && settlement.status === 'answered') {
+      this.keepResults(testRunId, settlement.results ?? []);
+      this.keepInputs(testRunId, settlement.inputs ?? []);
+    }
     return settled;
+  }
+
+  private keepInputs(testRunId: string, inputs: readonly PracticeKeptInput[]): void {
+    for (const { step, data, size } of inputs) {
+      this.db.run(
+        'INSERT OR REPLACE INTO management_test_run_inputs (test_run_id, step, data, size) VALUES (?, ?, ?, ?)',
+        testRunId,
+        step,
+        data,
+        size,
+      );
+    }
   }
 
   private keepResults(testRunId: string, results: readonly PracticeKeptResult[]): void {
@@ -515,20 +546,28 @@ export class TestRunStoreLogic {
   }
 
   /**
-   * What the store kept of one listed step's cut result, from `offset`: the
-   * caller's own answered run only, and only while they can read it.
+   * What the store kept of one listed step's cut result, or with `part` of
+   * its input, from `offset`: the caller's own answered run only, and only
+   * while they can read it. An input's read says so, with its whole length.
    */
   stepResult(query: TestRunStepQuery, at: number): TestRunStepResult | undefined {
     const row = this.read(query, at);
     if (row?.status !== 'answered') return undefined;
+    const input = query.part === 'input';
     const kept = this.db.get(
-      'SELECT data FROM management_test_run_results WHERE test_run_id = ? AND step = ?',
+      input
+        ? 'SELECT data, size FROM management_test_run_inputs WHERE test_run_id = ? AND step = ?'
+        : 'SELECT data FROM management_test_run_results WHERE test_run_id = ? AND step = ?',
       row.testRunId,
       query.step,
     );
     if (!kept) return undefined;
     const data = String(kept.data);
-    return { data: data.slice(query.offset, query.offset + PRACTICE_STEP_READ_CHARS), kept: data.length };
+    return {
+      data: data.slice(query.offset, query.offset + PRACTICE_STEP_READ_CHARS),
+      kept: data.length,
+      ...input ? { part: 'input' as const, size: Number(kept.size) } : {},
+    };
   }
 
   markErased(testRunId: string, at: number): void {
