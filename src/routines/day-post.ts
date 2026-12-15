@@ -21,7 +21,7 @@ import { RoutineDeliveryBusyError, type ClaimedRoutineMessageInput } from './del
 import { ROUTINE_LIMITS } from './limits.ts';
 import { routineReportDay } from './report-date.ts';
 import { RoutineRuntimeError, type RoutineRuntimeAccess } from './runtime.ts';
-import type { RoutineDefinition, RoutineRun, RoutineStore } from './types.ts';
+import { routinePostCount, type RoutineDefinition, type RoutineRun, type RoutineStore } from './types.ts';
 
 export const ROUTINE_DAY_POST_INSTRUCTION =
   "Today's post from this schedule already exists in this channel. Chickpea posts this result as a reply in its thread, so write only what changed since then or the requested correction.";
@@ -274,10 +274,15 @@ async function placeRoutinePost(
       if (!reset) await store.reconcileDelivery({ occurrenceId: entry.runId, at: now(), outcome: 'failed' });
       continue;
     }
-    await store.reconcileDelivery({
+    const settled = await store.reconcileDelivery({
       occurrenceId: entry.runId, at: now(), outcome: 'delivered', channelId: routine.channelId, messageTs: found.messageTs,
     });
-    posted.push({ ...entry, deliveryStatus: 'delivered', deliveryMessageTs: found.messageTs });
+    // A run with several posts that is still short of them is partial, as the listing would say.
+    const partial = (settled.deliveryPosts?.posted.length ?? 1) < routinePostCount(settled);
+    posted.push({
+      ...entry, deliveryStatus: 'delivered', deliveryMessageTs: found.messageTs,
+      ...(partial ? { changeKeyHash: null, partial: true as const } : {}),
+    });
     break;
   }
   // A partial run's result is the latest and carries no key, so nothing matches it.

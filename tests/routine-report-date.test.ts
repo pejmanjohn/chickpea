@@ -826,6 +826,21 @@ test('a result that matches an earlier post still posts when a run that stopped 
   assert.ok(await h.deliver(again, 'Daily brief', 'k1'), 'the latest result is the partial one, which nothing matches');
 });
 
+test('a run now that finds an earlier run\'s first post, with the rest never sent, posts its own result', async () => {
+  const h = await harness();
+  const first = await h.run();
+  h.slack.failNextPost('landed');
+  await assert.rejects(h.deliver(first, 'Finding one', 'k1', { moreMessages: ['Finding two', 'Finding three'] }), isDeliveryUnknown);
+  await h.settle(first, 'failed', 'delivery_unknown', 'k1');
+  const landed = h.slack.messages()[0]!;
+
+  h.at(MORNING + HOUR);
+  const retry = await h.run('run_now');
+  assert.ok(await h.deliver(retry, 'Finding one', 'k1'), 'the same key does not match a run that posted 1 of its 3');
+  assert.equal(h.slack.posts().at(-1)?.thread_ts, landed.ts, 'under the post it found, the day\'s post');
+  assert.equal((await h.store.getRun(first.id))?.deliveryPosts?.posted.length, 1);
+});
+
 /** One daily schedule in Los Angeles over the real store, posting to a Slack fake. */
 async function harness(destination?: RoutineDestination) {
   let clock = MORNING;
