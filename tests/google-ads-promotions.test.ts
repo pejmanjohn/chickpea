@@ -897,6 +897,27 @@ test('in a check, a call that would make the change is refused before it leaves,
     delete unschedule.beforeDispatch;
   }
   assert.deepEqual(account.calls, []);
+  // The session seam (a client without direct tool execution) passes the same gate.
+  const sessionCalls: string[] = [];
+  const sessions = new ComposioManagedConnectionProvider({
+    apiKey: 'test-key',
+    createClient: async () => ({
+      sessions: { async create() {
+        return { async execute(tool: string) { sessionCalls.push(tool); return { data: {}, successful: true }; } };
+      } },
+    }),
+  });
+  unschedule.beforeDispatch = async (_input, read) => {
+    await read('GOOGLEADS_MUTATE_CAMPAIGNS', { customer_id: CUSTOMER, operations: [], validate_only: false, partial_failure: false });
+  };
+  try {
+    await assert.rejects(sessions.execute({
+      policy: POLICY, capability: 'ads.promotions.unschedule', arguments: { customerHandle: 'customer_synthetic', assetId: '951' }, mode: 'check',
+    }), /only checks this change/);
+  } finally {
+    delete unschedule.beforeDispatch;
+  }
+  assert.deepEqual(sessionCalls, []);
   const report = await call('report', {}, 'check');
   assert.deepEqual(report.promotions.map(({ assetId }: Data) => assetId), ['951'], 'a read in a practice run reads as in Slack');
   assert.ok(account.calls.length > 0 && account.calls.every(({ tool }) => tool === GAQL));
