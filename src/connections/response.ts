@@ -69,6 +69,7 @@ export function readConnectionResponse(
   }
   const shown = { response: text.slice(0, options.maxChars), responseTruncated: true, responseChars: text.length };
   if (!options.whole || text.length > options.whole.maxChars) return { shown };
+  // Nesting too deep for redaction leaves the text as it came; anything redaction walked prints.
   const parsed = json ? parseRedactedJson(text, redact) : undefined;
   return { shown, whole: parsed ? { text: JSON.stringify(parsed.value, null, 2), json: true } : { text, json: false } };
 }

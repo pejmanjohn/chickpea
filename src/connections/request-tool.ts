@@ -23,8 +23,9 @@ const CONNECTION_REQUEST_TOOL_TIMEOUT_MS = 90_000;
 export const MAX_CONNECTION_RESPONSE_CHARS = 48_000;
 /**
  * A response cut at that bound is saved whole to the turn's sandbox when it
- * is at most this long, and while the turn has saved less than the second
- * bound in all, so the Agent can read the rest with its file tools.
+ * is at most this long, and while the files the turn saved, indented JSON
+ * included, stay within the second bound, so the Agent can read the rest
+ * with its file tools.
  */
 export const MAX_SAVED_RESPONSE_CHARS = 2_000_000;
 export const MAX_SAVED_RESPONSES_CHARS = 8_000_000;
@@ -182,7 +183,8 @@ export function createConnectionRequestTool(options: ConnectionRequestToolOption
     try {
       const path = env.resolvePath(`${SAVED_RESPONSES_DIR}/${toolCallId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80)}.${whole.json ? 'json' : 'txt'}`);
       await env.writeFile(path, whole.text);
-      let lines = 1;
+      // As the read tool counts them: a last line break ends a line rather than starting one.
+      let lines = whole.text.endsWith('\n') ? 0 : 1;
       for (let at = whole.text.indexOf('\n'); at !== -1; at = whole.text.indexOf('\n', at + 1)) lines += 1;
       return { path, lines };
     } catch {
@@ -416,6 +418,7 @@ function cutHint(total: number, saved: { path: string; lines: number } | undefin
   }
   return `${cut} The whole response is saved at ${saved.path} (${count(saved.lines)} lines${json ? ' of indented JSON' : ''}). ` +
     `Read the rest there before you answer: read with offset and limit, grep, or ${json ? 'jq in bash' : 'bash'}. ` +
+    'It is working data for this request, so attach it only if someone asks for the file. ' +
     'Or ask the service for less, such as fewer records per page or fewer fields.';
 }
 

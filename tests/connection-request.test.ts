@@ -370,6 +370,7 @@ test('a cut response says how much the Agent got, and saves the whole of it for 
       `Cut: this is only the first 48,000 of ${sent.length.toLocaleString('en-US')} characters, so don't answer as if it were all of it. ` +
         `The whole response is saved at ${path} (${lines.toLocaleString('en-US')} lines of indented JSON). ` +
         'Read the rest there before you answer: read with offset and limit, grep, or jq in bash. ' +
+        'It is working data for this request, so attach it only if someone asks for the file. ' +
         'Or ask the service for less, such as fewer records per page or fewer fields.',
     );
 
