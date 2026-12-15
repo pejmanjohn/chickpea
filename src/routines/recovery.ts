@@ -141,8 +141,10 @@ export async function deliverSavedResult(
       });
       await reconcileRoutineResult(prepared, settlement, submissionId, found, post);
       await recordRecovery(store, run, 'readback', 'ack_lost', 'reconciled', clock());
+      if (run.deliveryStatus === 'delivered') return { kind: 'delivered', recovered: true };
+      // An overlapping attempt settled this post first and holds, or lost, the claim for the rest: it settles the run.
+      if (run.deliveryStatus !== 'none') return { kind: 'resumable' };
       // Posts after it are still to come: the run claims again and posts them.
-      if (run.deliveryStatus !== 'none') return { kind: 'delivered', recovered: true };
       recovered = true;
     } else if (found === 'absent' && (run.deliveryAttempts ?? 0) < ROUTINE_LIMITS.maxDeliveryAttempts && open()) {
       try {

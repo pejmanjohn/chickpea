@@ -407,8 +407,8 @@ async function verdictOf(
   }
   const results = await dayResults(schedules, run, routine, routineReportDay(routine.timezone, at));
   const posted = results.filter(({ deliveryStatus }) => deliveryStatus === 'delivered');
-  const latest = posted.findLast(({ changeKeyHash }) => changeKeyHash !== null)?.changeKeyHash;
-  if (normalized.changeKeyHash !== null && normalized.changeKeyHash === latest) {
+  const latest = posted.findLast(({ changeKeyHash, partial }) => changeKeyHash !== null || partial);
+  if (normalized.changeKeyHash !== null && normalized.changeKeyHash === latest?.changeKeyHash) {
     return { verdict: { verdict: 'would_post_nothing', why: 'same_as_todays_post', ...changeKey } };
   }
   const [post, ...more] = [normalized.message, ...normalized.moreMessages ?? []]

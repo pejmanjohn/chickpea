@@ -85,7 +85,11 @@ function fakeSlack() {
   const calls = { history: 0, replies: 0, posts: 0 };
   const reads = { failing: false };
   /** Decides one post as it arrives, before `postModes`; it may also move the test's clock or run a sweep. */
-  const hooks: { onPost?: (post: { token: string; text: string; threadTs?: string }) => Promise<PostMode | undefined> } = {};
+  const hooks: {
+    onPost?: (post: { token: string; text: string; threadTs?: string }) => Promise<PostMode | undefined>;
+    /** Runs as a read back reads Slack, before Slack answers. */
+    onRead?: (() => Promise<void>) | undefined;
+  } = {};
   let sequence = 0;
   const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = input instanceof Request ? input : new Request(String(input), init);
@@ -117,6 +121,7 @@ function fakeSlack() {
     }
     if (method === 'conversations.history') {
       calls.history += 1;
+      await hooks.onRead?.();
       if (reads.failing) return Response.json({ ok: false, error: 'internal_error' });
       return Response.json({ ok: true, messages: [...topLevel].reverse(), has_more: false });
     }
@@ -1507,4 +1512,28 @@ test("a schedule that posts in a saved thread makes each post a separate reply t
   assert.deepEqual(h.slack.briefs().map(({ thread_ts }) => thread_ts), [SAVED_THREAD, SAVED_THREAD, SAVED_THREAD]);
   assert.equal(h.records.routes, 0, 'the thread already belongs to the conversation');
   assert.equal((await h.current()).deliveryStatus, 'delivered');
+});
+
+test('an attempt whose read back another attempt already settled leaves the run to that attempt, which posts the rest', async (t) => {
+  const h = await harness(t, 'overlapping_settle');
+  h.slack.postModes.push('ok', 'accepted_lost');
+  assert.equal(await h.execute({ reply: findingsReply }), 'resumable');
+  const [, inDoubt] = h.slack.briefs();
+  h.clock.at += SETTLED + 30_000;
+  // While this attempt reads the post back, another settles the same post and claims the rest.
+  h.slack.hooks.onRead = async () => {
+    h.slack.hooks.onRead = undefined;
+    await h.store.reconcileDelivery({ occurrenceId: h.run.id, at: h.clock.at, outcome: 'delivered', channelId: CHANNEL, messageTs: inDoubt!.ts });
+    assert.equal(await h.store.claimDelivery({ occurrenceId: h.run.id, at: h.clock.at, leaseUntil: h.clock.at + 60_000 }), 'claimed');
+  };
+  assert.equal(await h.execute({ reply: findingsReply }), 'resumable', 'it never takes the run for delivered');
+  assert.equal(h.slack.hooks.onRead, undefined, 'the other attempt settled it during this one\'s read back');
+  let run = await h.current();
+  assert.deepEqual([run.status, run.deliveryStatus, run.deliveryPosts?.posted.length], ['running', 'leased', 2]);
+  // That attempt's claim lapsed unposted: the run posts its last finding once.
+  await h.store.releaseDelivery({ occurrenceId: h.run.id });
+  assert.equal(await h.execute({ reply: findingsReply }), 'completed');
+  run = await h.current();
+  assert.deepEqual(h.slack.briefs().map(({ text }) => text.split('\n')[0]), FINDINGS);
+  assert.deepEqual([run.status, run.deliveryStatus, run.deliveryPosts?.posted.length], ['succeeded', 'delivered', 3]);
 });

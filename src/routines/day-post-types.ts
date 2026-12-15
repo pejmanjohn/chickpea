@@ -26,6 +26,8 @@ export interface RoutineReportDateDelivery {
   /** On an `unknown` attempt, its lease's end: its claim was one lease before. */
   deliveryLeaseUntil: number | null;
   changeKeyHash: string | null;
+  /** A run with several posts that has not posted them all: no later result matches it. */
+  partial?: true;
 }
 
 /**

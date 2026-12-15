@@ -71,6 +71,7 @@ export function listReportDateDeliveries(
       deliveryMessageTs: row.delivery_message_ts === null ? first ?? null : String(row.delivery_message_ts),
       deliveryLeaseUntil: row.delivery_lease_until === null ? null : Number(row.delivery_lease_until),
       changeKeyHash: row.change_key_hash === null || partial ? null : String(row.change_key_hash),
+      ...(partial ? { partial: true as const } : {}),
     }];
   });
 }

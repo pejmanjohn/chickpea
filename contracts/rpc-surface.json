@@ -18007,6 +18007,7 @@
             "\"unknown\""
           ]
         },
+        "partial?": "true",
         "runId": "string",
         "scheduledFor": "number",
         "triggerSource": {

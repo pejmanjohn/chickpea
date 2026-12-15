@@ -280,8 +280,9 @@ async function placeRoutinePost(
     posted.push({ ...entry, deliveryStatus: 'delivered', deliveryMessageTs: found.messageTs });
     break;
   }
-  const latestChangeKey = posted.findLast((entry) => entry.changeKeyHash !== null)?.changeKeyHash;
-  if (!input.notice && input.changeKeyHash !== null && input.changeKeyHash === latestChangeKey) return 'unchanged';
+  // A partial run's result is the latest and carries no key, so nothing matches it.
+  const latest = posted.findLast((entry) => entry.changeKeyHash !== null || entry.partial);
+  if (!input.notice && input.changeKeyHash !== null && input.changeKeyHash === latest?.changeKeyHash) return 'unchanged';
   return posted.flatMap(({ deliveryMessageTs }) => deliveryMessageTs ? [deliveryMessageTs] : []);
 }
 

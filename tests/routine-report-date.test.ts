@@ -807,6 +807,25 @@ test('a post whose record answered with an error but was kept is not posted agai
   assert.equal((await h.store.getRun(run.id))?.deliveryStatus, 'delivered');
 });
 
+test('a result that matches an earlier post still posts when a run that stopped partway came after it', async () => {
+  const h = await harness();
+  const full = await h.run();
+  await h.deliver(full, 'Daily brief', 'k1');
+  await h.settle(full, 'succeeded', undefined, 'k1');
+
+  h.at(MORNING + HOUR);
+  const partial = await h.run('run_now');
+  await assert.rejects(h.deliver(partial, 'Finding one', 'k2', {
+    moreMessages: ['Finding two'],
+    sleep: async () => h.at(h.now() + ROUTINE_LIMITS.deliveryLeaseMs),
+  }), (error: unknown) => error instanceof Error && error.name === 'RoutineDeliveryDeferredError');
+  await h.settle(partial, 'failed', 'internal_error', 'k2');
+
+  h.at(MORNING + 2 * HOUR);
+  const again = await h.run('run_now');
+  assert.ok(await h.deliver(again, 'Daily brief', 'k1'), 'the latest result is the partial one, which nothing matches');
+});
+
 /** One daily schedule in Los Angeles over the real store, posting to a Slack fake. */
 async function harness(destination?: RoutineDestination) {
   let clock = MORNING;
