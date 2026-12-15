@@ -15,6 +15,7 @@ import {
   invokeManagedConnectionCapability,
   type ManagedConnectionProvider,
 } from '../src/connections/managed.ts';
+import { MANAGED_ARTIFACT_ARGUMENT } from '../src/connections/artifacts.ts';
 import { ManagedProviderRequestError } from '../src/connections/managed-errors.ts';
 import { ComposioManagedConnectionProvider } from '../src/connections/providers/composio.ts';
 import type { UsageStore } from '../src/usage/types.ts';
@@ -167,4 +168,43 @@ test('a run lists its checked tools by service, and off counts only the writes i
     ],
   } as never;
   assert.deepEqual(practiceOff(parts, []), ['Posting, files and images in Slack', 'Saving to memory', 'Work Gmail: 1 tool that changes things']);
+});
+
+// Defect caught: a practice upload that stages the file, or reads the channel, before anything refuses it.
+test('in a check, the provider refuses an upload before it reads the channel or stages the file', async (t) => {
+  const sent: string[] = [];
+  const fetched: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+    fetched.push(String(input instanceof Request ? input.url : input));
+    return new Response(null, { status: 500 });
+  });
+  const provider = new ComposioManagedConnectionProvider({
+    apiKey: 'test-key',
+    createClient: async () => ({
+      sessions: { async create() { throw new Error('session execution must not be used'); } },
+      tools: { async execute(tool) { sent.push(tool); return { data: { items: [{ id: 'UCfake' }] } }; } },
+    }),
+  });
+  const bytes = new Uint8Array(16);
+  bytes.set([0, 0, 0, 16, 0x66, 0x74, 0x79, 0x70]);
+  await assert.rejects(provider.execute({
+    mode: 'check',
+    policy: {
+      kind: 'managed', adapterId: 'composio', toolkit: 'youtube', principalRef: 'u', accountRef: 'a',
+      allowedCapabilities: ['youtube.videos.upload'],
+      resourceConstraints: { channelIds: [{ handle: 'ch', label: 'Channel', providerRef: 'UCfake' }] },
+    },
+    capability: 'youtube.videos.upload',
+    arguments: {
+      channelHandle: 'ch', title: 'Test', privacyStatus: 'private',
+      [MANAGED_ARTIFACT_ARGUMENT]: { name: 'tiny.mp4', mimeType: 'video/mp4', bytes, workspaceId: 'T', agentId: 'agent', retention: 'invocation' },
+    },
+  }), (error: unknown) => {
+    assert.ok(error instanceof ManagedProviderRequestError);
+    assert.equal(error.code, 'validation_failed');
+    assert.equal(error.metadata.definiteFailure, true);
+    assert.equal(error.metadata.remoteCallCount, 0);
+    return true;
+  });
+  assert.deepEqual([sent, fetched], [[], []]);
 });

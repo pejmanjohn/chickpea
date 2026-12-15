@@ -884,6 +884,17 @@ test('a check whose answer shows applied results is ambiguous, and a toolkit pin
     assert.equal(applied.code, 'ambiguous', capability);
     assert.match(applied.message, /^The service answered this check as if it had made the change, so it may have\./);
   }
+  // An accepted answer that shows no empty result list, counts a success, or carries an error beside results proves nothing.
+  for (const answer of [
+    { data: {}, successful: true },
+    { data: { results: [], successful_count: 1, total_operations_count: 1 }, successful: true },
+    { data: { data: { results: [{ resourceName: `customers/${CUSTOMER}/campaigns/1001` }] }, results: [] }, successful: true },
+    { data: { results: [{ resourceName: `customers/${CUSTOMER}/campaigns/1001` }] }, error: 'Synthetic error' },
+  ]) {
+    account.execute = (tool, arguments_) => tool.startsWith('GOOGLEADS_MUTATE_') ? answer : execute(tool, arguments_);
+    const unproven = await failure('ads.campaigns.pause', { campaignId: '1001' }, 'check');
+    assert.equal(unproven.code, 'ambiguous', JSON.stringify(answer));
+  }
   account.execute = execute;
   assert.equal((await call('ads.campaigns.pause', { campaignId: '1001' })).successful, true, 'in Slack the same answer is a success');
 

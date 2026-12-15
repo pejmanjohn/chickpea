@@ -1620,12 +1620,19 @@ interface ComposioCheckTool {
 const GOOGLE_ADS_VALIDATE_ONLY: ComposioCheckTool = {
   measuredAt: '20261211_00',
   sends: (arguments_) => arguments_.validate_only === true && arguments_.partial_failure === false,
-  appliedNothing: (data) => [data, isRecord(data.data) ? data.data : {}].every((level) =>
-    ['results', 'mutate_operation_responses', 'mutateOperationResponses'].every((key) => {
-      const value = level[key];
-      return value === undefined || Array.isArray(value) && value.length === 0;
-    }) && !reportsPartialFailure(level.partial_failure_error) && !reportsPartialFailure(level.partialFailureError)),
+  appliedNothing: (data) => {
+    const levels = [data, isRecord(data.data) ? data.data : {}];
+    const lists = levels.flatMap((level) => GOOGLE_ADS_RESULT_LISTS.map((key) => level[key]));
+    // Positive evidence: an empty result list where Google puts one, and no level reporting a result or a failure.
+    return lists.some((value) => Array.isArray(value) && value.length === 0) &&
+      lists.every((value) => value === undefined || Array.isArray(value) && value.length === 0) &&
+      levels.every((level) => [level.successful_count, level.successfulCount].every((count) => count === undefined || count === 0) &&
+        !reportsPartialFailure(level.partial_failure_error) && !reportsPartialFailure(level.partialFailureError));
+  },
 };
+
+/** Where Google Ads lists what a mutation made: one entry per applied operation. */
+const GOOGLE_ADS_RESULT_LISTS = ['results', 'mutate_operation_responses', 'mutateOperationResponses'] as const;
 
 /** The write tools a check may dispatch, by Composio tool. A Map, so no inherited property answers for a tool. */
 const COMPOSIO_CHECK_TOOLS: ReadonlyMap<string, ComposioCheckTool> = new Map([
@@ -1679,9 +1686,13 @@ async function checkGate(toolkit: string): Promise<CheckGate> {
   };
 }
 
-/** A check's answer, unless the service accepted it with results, which a check never has: then the change may have applied. */
+/**
+ * A check's answer, unless the service accepted it without showing that
+ * nothing applied: then the change may have applied. Only an answer marked
+ * failed is a refusal; one that carries an error is checked like any other.
+ */
 function checkedAnswer<T extends ComposioAnswer>(check: ComposioCheckTool | undefined, answer: T): T {
-  if (check && answer.successful !== false && !answer.error && !check.appliedNothing(isRecord(answer.data) ? answer.data : {})) {
+  if (check && answer.successful !== false && !check.appliedNothing(isRecord(answer.data) ? answer.data : {})) {
     throw new ManagedProviderRequestError('ambiguous',
       'The service answered this check as if it had made the change, so it may have. Read the current state before trying again.',
       { remoteCallCount: 0, providerToolCallCount: 0, capabilityToolDispatched: true });
@@ -2344,6 +2355,11 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
           } };
         } },
       };
+      // Staging sends a file before any gated call, so a check refuses an upload before anything leaves.
+      if (checking && input.capability === 'youtube.videos.upload') {
+        throw new ManagedProviderRequestError('validation_failed', 'A practice run cannot upload a file, so Chickpea sent nothing',
+          { remoteCallCount: 0, providerToolCallCount: 0, capabilityToolDispatched: false, definiteFailure: true });
+      }
       // Validate the exact publishing identity before staging customer bytes
       // into Composio. Ambiguous Brand-channel credentials must fail without
       // the artifact leaving Chickpea's invocation sandbox.
@@ -2357,8 +2373,6 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
         );
       }
       if (input.capability === 'youtube.videos.upload') {
-        // Staging sends the file before any gated call; a check has nothing to stage.
-        if (checking) throw new Error('A practice run cannot upload a file');
         const artifact = requireManagedArtifact(executionArguments[MANAGED_ARTIFACT_ARGUMENT]);
         const staged = await stageComposioFile({
           apiKey,
