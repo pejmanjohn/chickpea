@@ -1601,15 +1601,37 @@ async function composioCapability(id: string): Promise<ComposioCapability | unde
   return compiled[id];
 }
 
+/** A write tool a check may dispatch: the service validates the change and applies none. */
+interface ComposioCheckTool {
+  /** The toolkit version at which a check was measured to change nothing; any other pin sends no check. */
+  measuredAt: string;
+  /** Whether these arguments make the call a check. */
+  sends(arguments_: Record<string, unknown>): boolean;
+  /** Whether an accepted answer shows that nothing was applied. */
+  appliedNothing(data: Record<string, unknown>): boolean;
+}
+
 /**
- * The write tools a check may dispatch, each with the arguments that make the
- * call a check: the service validates the change and applies none. A Map, so
- * no inherited property answers for a tool.
+ * Measured on 2026-12-14 at googleads 20261211_00 (Google Ads API v26): every
+ * Google Ads write Chickpea sends passed validate_only and answered with no
+ * results, a single mutation as `results: []` and a batch as
+ * `mutate_operation_responses: []`.
  */
-const COMPOSIO_CHECK_TOOLS: ReadonlyMap<string, (arguments_: Record<string, unknown>) => boolean> = new Map([
+const GOOGLE_ADS_VALIDATE_ONLY: ComposioCheckTool = {
+  measuredAt: '20261211_00',
+  sends: (arguments_) => arguments_.validate_only === true && arguments_.partial_failure === false,
+  appliedNothing: (data) => [data, isRecord(data.data) ? data.data : {}].every((level) =>
+    ['results', 'mutate_operation_responses', 'mutateOperationResponses'].every((key) => {
+      const value = level[key];
+      return value === undefined || Array.isArray(value) && value.length === 0;
+    }) && !reportsPartialFailure(level.partial_failure_error) && !reportsPartialFailure(level.partialFailureError)),
+};
+
+/** The write tools a check may dispatch, by Composio tool. A Map, so no inherited property answers for a tool. */
+const COMPOSIO_CHECK_TOOLS: ReadonlyMap<string, ComposioCheckTool> = new Map([
   'GOOGLEADS_MUTATE_CAMPAIGNS', 'GOOGLEADS_MUTATE_CAMPAIGN_BUDGETS', 'GOOGLEADS_MUTATE_AD_GROUPS',
   'GOOGLEADS_MUTATE_AD_GROUP_CRITERIA', 'GOOGLEADS_MUTATE_AD_GROUP_ADS', 'GOOGLEADS_BATCH_MUTATE',
-].map((tool) => [tool, (arguments_) => arguments_.validate_only === true && arguments_.partial_failure === false]));
+].map((tool) => [tool, GOOGLE_ADS_VALIDATE_ONLY]));
 
 const toolkitReadTools = new Map<string, Promise<ReadonlySet<string>>>();
 
@@ -1629,32 +1651,55 @@ function readToolsOf(toolkit: string): Promise<ReadonlySet<string>> {
   return tools;
 }
 
+/** Admits one call of a write's check, and returns the check whose answer it must verify; undefined for a read. */
+type CheckGate = (tool: string, arguments_: unknown) => ComposioCheckTool | undefined;
+
 /**
  * Every call a write's check makes passes here before it leaves: a read tool
  * of its toolkit, or a COMPOSIO_CHECK_TOOLS call whose arguments make it a
- * check. Anything else is refused with nothing sent, so a capability that
- * forgets its check, or a lookup that reaches a write tool, fails closed.
+ * check, at the toolkit version it was measured on. Anything else is refused
+ * with nothing sent, so a capability that forgets its check, a lookup that
+ * reaches a write tool, or a pin no one measured fails closed.
  */
-async function checkGate(toolkit: string): Promise<(tool: string, arguments_: unknown) => void> {
+async function checkGate(toolkit: string): Promise<CheckGate> {
   const reads = await readToolsOf(toolkit);
+  const version = requireToolkitVersion(toolkit);
   return (tool, arguments_) => {
-    if (reads.has(tool) || isRecord(arguments_) && COMPOSIO_CHECK_TOOLS.get(tool)?.(arguments_) === true) return;
+    if (reads.has(tool)) return undefined;
+    const check = COMPOSIO_CHECK_TOOLS.get(tool);
+    if (check && check.measuredAt !== version) {
+      throw new ManagedProviderRequestError('validation_failed',
+        'Chickpea has not confirmed that this service\'s checks change nothing at its current version, so it sent nothing',
+        { remoteCallCount: 0, providerToolCallCount: 0, capabilityToolDispatched: false, definiteFailure: true });
+    }
+    if (check && isRecord(arguments_) && check.sends(arguments_)) return check;
     throw new ManagedProviderRequestError('validation_failed',
       'A practice run only checks this change, and this call would make it, so Chickpea sent nothing',
       { remoteCallCount: 0, providerToolCallCount: 0, capabilityToolDispatched: false, definiteFailure: true });
   };
 }
 
+/** A check's answer, unless the service accepted it with results, which a check never has: then the change may have applied. */
+function checkedAnswer<T extends ComposioAnswer>(check: ComposioCheckTool | undefined, answer: T): T {
+  if (check && answer.successful !== false && !answer.error && !check.appliedNothing(isRecord(answer.data) ? answer.data : {})) {
+    throw new ManagedProviderRequestError('ambiguous',
+      'The service answered this check as if it had made the change, so it may have. Read the current state before trying again.',
+      { remoteCallCount: 0, providerToolCallCount: 0, capabilityToolDispatched: true });
+  }
+  return answer;
+}
+
 /** What a single-call write's check answers the Agent with in place of the service's result. */
 function checkedResult(toolkit: string, arguments_: Record<string, unknown>): Record<string, unknown> {
   const service = MANAGED_CONNECTOR_CATALOG.connector(toolkit)?.label ?? 'The service';
-  const operations = Array.isArray(arguments_.operations) ? arguments_.operations.length : 1;
+  const operations = Array.isArray(arguments_.operations) ? arguments_.operations : [];
+  const creates = operations.some((operation) => isRecord(operation) && operation.create !== undefined);
   return {
     status: 'checked',
     applied: false,
-    operations,
-    message: `${service} checked ${operations === 1 ? 'this change and would accept it' : 'these changes and would accept them'}. ` +
-      'Nothing was changed, because this is a practice run.',
+    operations: operations.length || 1,
+    message: `${service} checked ${operations.length > 1 ? 'these changes and would accept them' : 'this change and would accept it'}. ` +
+      `Nothing was changed, because this is a practice run.${creates ? ' Nothing was created, so there is no new ID.' : ''}`,
   };
 }
 
@@ -2174,7 +2219,7 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
   async execute(input: ManagedConnectionExecutionInput): Promise<ManagedConnectionExecutionResult> {
     try {
       const result = await this.executeCapability(input);
-      recordExecution(input.policy, input.capability, result.logId);
+      recordExecution(input.policy, input.capability, input.mode, result.logId);
       return result;
     } catch (error) {
       recordExecutionFailure(input.policy, input.capability, error);
@@ -2203,7 +2248,7 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
         { remoteCallCount: 0, providerToolCallCount: 0, capabilityToolDispatched: false },
       );
     }
-    const context: ComposioCallContext = { mode: input.mode ?? 'apply' };
+    const context: ComposioCallContext = { mode: input.mode };
     // A write in a check, whose every call checkGate admits. A read's calls, its lookups included, run as in Slack.
     const checking = context.mode === 'check' && MANAGED_CONNECTOR_CATALOG.capability(input.capability)?.effect !== 'read';
     let executionArguments: Record<string, unknown>;
@@ -2283,19 +2328,19 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
       const client: ComposioClientLike = {
         ...rawClient,
         ...(rawClient.tools ? { tools: { execute: async (...args: Parameters<NonNullable<ComposioClientLike['tools']>['execute']>) => {
-          admit?.(args[0], args[1].arguments);
+          const check = admit?.(args[0], args[1].arguments);
           await beforeCall(true);
           if (dispatchingCapability) capabilityToolDispatched = true;
-          return rawClient.tools!.execute(...args);
+          return checkedAnswer(check, await rawClient.tools!.execute(...args));
         } } } : {}),
         sessions: { create: async (...args) => {
           await beforeCall(false);
           const session = await rawClient.sessions.create(...args);
           return { execute: async (...executionArgs) => {
-            admit?.(executionArgs[0], executionArgs[1]);
+            const check = admit?.(executionArgs[0], executionArgs[1]);
             await beforeCall(true);
             if (dispatchingCapability) capabilityToolDispatched = true;
-            return session.execute(...executionArgs);
+            return checkedAnswer(check, await session.execute(...executionArgs));
           } };
         } },
       };
@@ -2312,6 +2357,8 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
         );
       }
       if (input.capability === 'youtube.videos.upload') {
+        // Staging sends the file before any gated call; a check has nothing to stage.
+        if (checking) throw new Error('A practice run cannot upload a file');
         const artifact = requireManagedArtifact(executionArguments[MANAGED_ARTIFACT_ARGUMENT]);
         const staged = await stageComposioFile({
           apiKey,
@@ -6020,6 +6067,7 @@ function copyStringArray(
 function recordExecution(
   policy: ConnectionAccountManagedPolicy,
   capability: string,
+  mode: ManagedInvocationMode,
   logId: string | undefined,
 ): void {
   console.log(JSON.stringify({
@@ -6027,6 +6075,7 @@ function recordExecution(
     adapterId: policy.adapterId,
     toolkit: policy.toolkit,
     capability,
+    ...(mode === 'check' ? { mode } : {}),
     ...(logId ? { providerLogId: logId } : {}),
   }));
 }

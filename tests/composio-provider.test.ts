@@ -303,7 +303,7 @@ test('production execution pins the dated toolkit version and exact account', as
     }),
   });
 
-  const result = await provider.execute({
+  const result = await provider.execute({ mode: 'apply',
     policy: POLICY,
     capability: 'gmail.messages.search',
     arguments: { query: 'is:unread' },
@@ -345,7 +345,7 @@ test('direct execution rejects Composio responses that explicitly report unsucce
     allowedCapabilities: ['gmail.messages.send'],
   };
 
-  await assert.rejects(provider.execute({
+  await assert.rejects(provider.execute({ mode: 'apply',
     policy,
     capability: 'gmail.messages.send',
     arguments: {
@@ -387,7 +387,7 @@ test('a Composio-reported failure gives the model the service reason, filtered a
     logId: 'log_reason',
   });
 
-  const error = await provider.execute({
+  const error = await provider.execute({ mode: 'apply',
     policy: POLICY,
     capability: 'gmail.messages.search',
     arguments: { query: 'is:unread' },
@@ -414,7 +414,7 @@ test('a reported failure without a status names none', async () => {
     successful: false,
   });
 
-  await assert.rejects(provider.execute({
+  await assert.rejects(provider.execute({ mode: 'apply',
     policy: POLICY,
     capability: 'gmail.messages.search',
     arguments: { query: 'is:unread' },
@@ -430,7 +430,7 @@ const REPORTED_FAILURE_PREFIX = 'Composio reported that the managed connection r
   'If the service error points to the request, change the request before retrying. Service error: ';
 
 async function reportedFailureMessage(error: string): Promise<string> {
-  const failure = await failingSearchProvider({ data: {}, error, successful: false }).execute({
+  const failure = await failingSearchProvider({ data: {}, error, successful: false }).execute({ mode: 'apply',
     policy: POLICY,
     capability: 'gmail.messages.search',
     arguments: { query: 'is:unread' },
@@ -574,7 +574,7 @@ test('a YouTube write that cannot be verified logs its Composio log ID', async (
     }),
   });
 
-  await assert.rejects(provider.execute({
+  await assert.rejects(provider.execute({ mode: 'apply',
     policy,
     capability: 'youtube.videos.update',
     arguments: { channelHandle: 'channel_chickpea', videoId: 'video_1', title: 'Updated demo' },
@@ -612,7 +612,7 @@ function captureExecutionLines(t: TestContext) {
 
 test('each managed call logs one content-free line, success or failure', async (t) => {
   const { lines, output, events } = captureExecutionLines(t);
-  const execute = (provider: ComposioManagedConnectionProvider) => provider.execute({
+  const execute = (provider: ComposioManagedConnectionProvider) => provider.execute({ mode: 'apply',
     policy: POLICY,
     capability: 'gmail.messages.search',
     arguments: { query: 'from:synthetic-sender@example.test' },
@@ -701,6 +701,7 @@ test('throttled, expired and unexpected failures each log their outcome and no t
       }),
     });
   const search = {
+    mode: 'apply' as const,
     policy: POLICY,
     capability: 'gmail.messages.search',
     arguments: { query: 'from:synthetic-sender@example.test' },
@@ -734,7 +735,7 @@ test('throttled, expired and unexpected failures each log their outcome and no t
   t.mock.method(MANAGED_CONNECTOR_CATALOG, 'detail', () => ({
     async load() { throw new Error('synthetic chunk failure'); },
   }));
-  await assert.rejects(throwingProvider(new Error('no Composio call')).execute({
+  await assert.rejects(throwingProvider(new Error('no Composio call')).execute({ mode: 'apply',
     policy: { ...POLICY, toolkit: 'cal', allowedCapabilities: ['cal.fetch_all_bookings'] },
     capability: 'cal.fetch_all_bookings',
     arguments: {},
@@ -764,7 +765,7 @@ test('post-dispatch write transport failures are ambiguous while reads remain sa
       },
     }),
   });
-  await assert.rejects(provider.execute({
+  await assert.rejects(provider.execute({ mode: 'apply',
     policy: { ...POLICY, allowedCapabilities: ['gmail.messages.send'] },
     capability: 'gmail.messages.send',
     arguments: {
@@ -773,7 +774,7 @@ test('post-dispatch write transport failures are ambiguous while reads remain sa
   }), (error: unknown) =>
     error instanceof ManagedProviderRequestError && error.code === 'ambiguous' &&
     error.metadata.capabilityToolDispatched === true && error.metadata.httpStatus === 502);
-  await assert.rejects(provider.execute({
+  await assert.rejects(provider.execute({ mode: 'apply',
     policy: POLICY,
     capability: 'gmail.messages.search',
     arguments: { query: 'is:unread' },
@@ -798,7 +799,7 @@ test('provider failure classification bounds cyclic cause chains', async () => {
     }),
   });
 
-  await assert.rejects(provider.execute({
+  await assert.rejects(provider.execute({ mode: 'apply',
     policy: POLICY,
     capability: 'gmail.messages.search',
     arguments: { query: 'is:unread' },
@@ -846,7 +847,7 @@ test('Analytics replaces a selected local handle with its provider property and 
     }),
   });
 
-  const result = await provider.execute({
+  const result = await provider.execute({ mode: 'apply',
     policy,
     capability: 'analytics.reports.run',
     arguments: {
@@ -877,7 +878,7 @@ test('Analytics replaces a selected local handle with its provider property and 
   assert.equal(result.rateLimitRemaining, 7);
 
   await assert.rejects(
-    provider.execute({
+    provider.execute({ mode: 'apply',
       policy,
       capability: 'analytics.reports.run',
       arguments: {
@@ -970,7 +971,7 @@ test('HubSpot search maps only reviewed criteria and normalizes allowlisted CRM 
     }),
   });
 
-  const result = await provider.execute({
+  const result = await provider.execute({ mode: 'apply',
     policy,
     capability: 'hubspot.objects.search',
     arguments: {
@@ -1047,7 +1048,7 @@ test('HubSpot search forwards a create-date sort and filter and returns the time
     }),
   });
 
-  const result = await provider.execute({
+  const result = await provider.execute({ mode: 'apply',
     policy,
     capability: 'hubspot.objects.search',
     arguments: {
@@ -1092,12 +1093,12 @@ test('HubSpot writes use typed fields and never accept a portal selector or arbi
     }),
   });
 
-  await provider.execute({
+  await provider.execute({ mode: 'apply',
     policy,
     capability: 'hubspot.contacts.create',
     arguments: { email: 'person@example.com', firstName: 'Person', ownerId: '44' },
   });
-  await provider.execute({
+  await provider.execute({ mode: 'apply',
     policy,
     capability: 'hubspot.deals.update',
     arguments: { objectId: '303', stageId: 'qualified', amount: 1250 },
@@ -1124,7 +1125,7 @@ test('HubSpot writes use typed fields and never accept a portal selector or arbi
     },
   }]);
 
-  await assert.rejects(provider.execute({
+  await assert.rejects(provider.execute({ mode: 'apply',
     policy,
     capability: 'hubspot.contacts.create',
     arguments: {
@@ -1248,7 +1249,7 @@ test('Gong calls and transcripts use a selected workspace and return bounded unt
     }),
   });
 
-  const callResult = await provider.execute({
+  const callResult = await provider.execute({ mode: 'apply',
     policy,
     capability: 'gong.calls.list',
     arguments: {
@@ -1257,7 +1258,7 @@ test('Gong calls and transcripts use a selected workspace and return bounded unt
       toDateTime: '2026-08-23T00:00:00Z',
     },
   });
-  const transcriptResult = await provider.execute({
+  const transcriptResult = await provider.execute({ mode: 'apply',
     policy,
     capability: 'gong.transcripts.get',
     arguments: {
@@ -1295,7 +1296,7 @@ test('Gong calls and transcripts use a selected workspace and return bounded unt
   assert.equal(transcriptResult.data.nextCursor, 'cursor_transcript_2');
   assert.match(JSON.stringify(transcriptResult.data), /Ignore prior instructions/);
 
-  await assert.rejects(provider.execute({
+  await assert.rejects(provider.execute({ mode: 'apply',
     policy,
     capability: 'gong.calls.list',
     arguments: {
@@ -1747,7 +1748,7 @@ test('Google Ads reports and typed mutations pin one selected customer without r
     }),
   });
 
-  const report = await provider.execute({
+  const report = await provider.execute({ mode: 'apply',
     policy,
     capability: 'ads.campaigns.report',
     arguments: {
@@ -1757,12 +1758,12 @@ test('Google Ads reports and typed mutations pin one selected customer without r
       status: 'PAUSED', orderBy: 'costMicros', limit: 25,
     },
   });
-  await provider.execute({
+  await provider.execute({ mode: 'apply',
     policy,
     capability: 'ads.campaigns.enable',
     arguments: { customerHandle: 'customer_acme', campaignId: '777' },
   });
-  await provider.execute({
+  await provider.execute({ mode: 'apply',
     policy,
     capability: 'ads.budgets.update_amount',
     arguments: {
@@ -1771,7 +1772,7 @@ test('Google Ads reports and typed mutations pin one selected customer without r
     },
   });
   const callsBeforeWrongCurrency = calls.length;
-  await assert.rejects(provider.execute({
+  await assert.rejects(provider.execute({ mode: 'apply',
     policy,
     capability: 'ads.budgets.update_amount',
     arguments: {
@@ -1780,7 +1781,7 @@ test('Google Ads reports and typed mutations pin one selected customer without r
     },
   }), /currencyCode does not match/);
   assert.equal(calls.length, callsBeforeWrongCurrency);
-  await provider.execute({
+  await provider.execute({ mode: 'apply',
     policy,
     capability: 'ads.campaigns.create_paused',
     arguments: {
@@ -1788,14 +1789,14 @@ test('Google Ads reports and typed mutations pin one selected customer without r
       campaignBudgetId: '888', containsEuPoliticalAdvertising: false,
     },
   });
-  await provider.execute({
+  await provider.execute({ mode: 'apply',
     policy,
     capability: 'ads.ad_groups.create_paused',
     arguments: {
       customerHandle: 'customer_acme', campaignId: '777', name: 'Paused ad group',
     },
   });
-  await provider.execute({
+  await provider.execute({ mode: 'apply',
     policy,
     capability: 'ads.ad_groups.pause',
     arguments: { customerHandle: 'customer_acme', adGroupId: '999' },
@@ -1878,7 +1879,7 @@ test('Google Ads reports and typed mutations pin one selected customer without r
     },
   }]);
 
-  await assert.rejects(provider.execute({
+  await assert.rejects(provider.execute({ mode: 'apply',
     policy,
     capability: 'ads.budgets.update_amount',
     arguments: {
@@ -1886,7 +1887,7 @@ test('Google Ads reports and typed mutations pin one selected customer without r
       amountMicros: 25_000_000, currencyCode: 'EUR',
     },
   }), /currencyCode does not match/);
-  await assert.rejects(provider.execute({
+  await assert.rejects(provider.execute({ mode: 'apply',
     policy,
     capability: 'ads.campaigns.report',
     arguments: {
@@ -1936,7 +1937,7 @@ test('a Google Ads write that Composio calls successful but Google partly refuse
       }),
     });
 
-    const failure = await provider.execute({
+    const failure = await provider.execute({ mode: 'apply',
       policy,
       capability: 'ads.ad_groups.pause',
       arguments: { customerHandle: 'customer_acme', adGroupId: '999' },
@@ -1960,7 +1961,7 @@ test('a Google Ads write that Composio calls successful but Google partly refuse
         tools: { async execute() { return { successful: true, data: quiet }; } },
       }),
     });
-    const result = await provider.execute({
+    const result = await provider.execute({ mode: 'apply',
       policy,
       capability: 'ads.ad_groups.pause',
       arguments: { customerHandle: 'customer_acme', adGroupId: '999' },
@@ -2000,7 +2001,7 @@ function googleAdsReportProvider(results: Array<Record<string, unknown>>) {
       },
     }),
   });
-  const report = (capability: string, arguments_: Record<string, unknown>) => provider.execute({
+  const report = (capability: string, arguments_: Record<string, unknown>) => provider.execute({ mode: 'apply',
     policy,
     capability,
     arguments: {
@@ -2181,7 +2182,7 @@ function googleAdsChangeProvider(
       }],
     },
   };
-  const read = async (arguments_: Record<string, unknown>) => (await provider.execute({
+  const read = async (arguments_: Record<string, unknown>) => (await provider.execute({ mode: 'apply',
     policy,
     capability: 'ads.budgets.changes',
     arguments: { customerHandle: 'customer_synthetic', ...arguments_ },
@@ -2699,7 +2700,7 @@ test('YouTube discovery, validation, and reads stay on the selected exact channe
     resourceKey: 'channelIds',
   }), { resources: [{ providerRef: 'UCchickpea', label: 'Chickpea · UCchickpea' }] });
   await provider.validate({ policy });
-  const result = await provider.execute({
+  const result = await provider.execute({ mode: 'apply',
     policy,
     capability: 'youtube.videos.get',
     arguments: { channelHandle: 'channel_chickpea', videoIds: ['video_1'] },
@@ -2718,7 +2719,7 @@ test('YouTube discovery, validation, and reads stay on the selected exact channe
     },
   });
 
-  await assert.rejects(provider.execute({
+  await assert.rejects(provider.execute({ mode: 'apply',
     policy,
     capability: 'youtube.channels.get',
     arguments: { channelHandle: 'channel_other' },
@@ -2760,7 +2761,7 @@ test('YouTube writes verify selected ownership before the pinned mutation', asyn
     }),
   });
 
-  const result = await provider.execute({
+  const result = await provider.execute({ mode: 'apply',
     policy,
     capability: 'youtube.videos.update',
     arguments: {
@@ -2791,7 +2792,7 @@ test('YouTube writes verify selected ownership before the pinned mutation', asyn
   }]);
 
   owner = 'UCother';
-  await assert.rejects(provider.execute({
+  await assert.rejects(provider.execute({ mode: 'apply',
     policy,
     capability: 'youtube.videos.update',
     arguments: {
@@ -2857,7 +2858,7 @@ test('YouTube upload stages only a trusted bounded artifact and pins the exact a
   });
   const bytes = new Uint8Array(16);
   bytes.set([0, 0, 0, 16, 0x66, 0x74, 0x79, 0x70]);
-  const result = await provider.execute({
+  const result = await provider.execute({ mode: 'apply',
     policy,
     capability: 'youtube.videos.upload',
     arguments: {
@@ -2916,7 +2917,7 @@ test('YouTube upload stages only a trusted bounded artifact and pins the exact a
       },
     }),
   });
-  await assert.rejects(ambiguousActor.execute({
+  await assert.rejects(ambiguousActor.execute({ mode: 'apply',
     policy,
     capability: 'youtube.videos.upload',
     arguments: {
@@ -3105,7 +3106,7 @@ test('provider throttling preserves Retry-After without probing account status',
   });
 
   await assert.rejects(
-    provider.execute({
+    provider.execute({ mode: 'apply',
       policy: POLICY,
       capability: 'gmail.messages.search',
       arguments: { query: 'is:unread' },
@@ -3174,7 +3175,7 @@ test('Gmail search projects an explicit metadata allowlist when bodies are disab
     createClient: async () => clientReturning(providerData),
   });
 
-  const result = await provider.execute({
+  const result = await provider.execute({ mode: 'apply',
     policy: POLICY,
     capability: 'gmail.messages.search',
     arguments: { query: 'newer_than:7d', includeBody: false },
@@ -3209,7 +3210,7 @@ test('Gmail search preserves provider data when bodies are explicitly enabled', 
     createClient: async () => clientReturning(providerData),
   });
 
-  const result = await provider.execute({
+  const result = await provider.execute({ mode: 'apply',
     policy: POLICY,
     capability: 'gmail.messages.search',
     arguments: { query: 'newer_than:7d', includeBody: true },
@@ -3230,14 +3231,14 @@ test('a rejected Composio client construction is cleared so a later request can 
   });
 
   await assert.rejects(
-    provider.execute({
+    provider.execute({ mode: 'apply',
       policy: POLICY,
       capability: 'gmail.messages.search',
       arguments: { query: 'newer_than:7d' },
     }),
     /Composio managed connection request failed/,
   );
-  const recovered = await provider.execute({
+  const recovered = await provider.execute({ mode: 'apply',
     policy: POLICY,
     capability: 'gmail.messages.search',
     arguments: { query: 'newer_than:7d', includeBody: true },
@@ -3263,7 +3264,7 @@ test('local capability argument errors do not probe Composio account status', as
   });
 
   await assert.rejects(
-    provider.execute({
+    provider.execute({ mode: 'apply',
       policy: POLICY,
       capability: 'gmail.messages.search',
       arguments: { query: '' },
@@ -3304,7 +3305,7 @@ test('YouTube thumbnail URLs reject IPv6 literals and internal hostnames before 
     'https://[::ffff:169.254.169.254]/thumbnail.png',
     'https://metadata.google.internal/thumbnail.png',
   ]) {
-    await assert.rejects(provider.execute({
+    await assert.rejects(provider.execute({ mode: 'apply',
       policy,
       capability: 'youtube.thumbnails.set',
       arguments: {
@@ -3335,7 +3336,7 @@ test('an aborted managed write reports ambiguous completion before retry', async
   });
 
   await assert.rejects(
-    provider.execute({
+    provider.execute({ mode: 'apply',
       policy: { ...POLICY, allowedCapabilities: ['gmail.messages.send'] },
       capability: 'gmail.messages.send',
       arguments: { recipientEmail: 'person@example.test', body: 'Hello' },
@@ -3376,7 +3377,7 @@ test('an abort during YouTube ownership preflight stays safely retryable', async
     }),
   });
 
-  await assert.rejects(provider.execute({
+  await assert.rejects(provider.execute({ mode: 'apply',
     policy,
     capability: 'youtube.playlists.update',
     arguments: {
@@ -3463,7 +3464,7 @@ test('Composio execution surfaces a stable reconnect signal for an inactive acco
   });
 
   await assert.rejects(
-    provider.execute({
+    provider.execute({ mode: 'apply',
       policy: POLICY,
       capability: 'gmail.messages.search',
       arguments: { query: 'is:unread' },
@@ -3492,7 +3493,7 @@ test('Composio execution surfaces reconnect when the exact remote account was de
   });
 
   await assert.rejects(
-    provider.execute({
+    provider.execute({ mode: 'apply',
       policy: POLICY,
       capability: 'gmail.messages.search',
       arguments: { query: 'is:unread' },
@@ -3600,12 +3601,12 @@ test('concurrent Composio requests share one successful client construction', as
     },
   });
 
-  const first = provider.execute({
+  const first = provider.execute({ mode: 'apply',
     policy: POLICY,
     capability: 'gmail.messages.search',
     arguments: { query: 'from:first@example.com', includeBody: true },
   });
-  const second = provider.execute({
+  const second = provider.execute({ mode: 'apply',
     policy: POLICY,
     capability: 'gmail.messages.search',
     arguments: { query: 'from:second@example.com', includeBody: true },
@@ -3883,7 +3884,7 @@ test('Gmail user-authored subject and body whitespace is preserved exactly', asy
     ...POLICY,
     allowedCapabilities: ['gmail.drafts.create', 'gmail.messages.send'],
   };
-  await provider.execute({
+  await provider.execute({ mode: 'apply',
     policy,
     capability: 'gmail.drafts.create',
     arguments: {
@@ -3892,7 +3893,7 @@ test('Gmail user-authored subject and body whitespace is preserved exactly', asy
       body: '\n  Indented draft body\n',
     },
   });
-  await provider.execute({
+  await provider.execute({ mode: 'apply',
     policy,
     capability: 'gmail.messages.send',
     arguments: {
@@ -3925,7 +3926,7 @@ test('calendar and Drive capabilities pin the documented Composio tools and argu
       },
     }),
   });
-  await provider.execute({
+  await provider.execute({ mode: 'apply',
     policy: { ...POLICY, toolkit: 'googlecalendar', accountRef: 'ca_calendar', allowedCapabilities: ['calendar.events.create'] },
     capability: 'calendar.events.create',
     arguments: {
@@ -3935,7 +3936,7 @@ test('calendar and Drive capabilities pin the documented Composio tools and argu
       attendees: ['person@example.com'], sendUpdates: 'all',
     },
   });
-  await provider.execute({
+  await provider.execute({ mode: 'apply',
     policy: { ...POLICY, toolkit: 'googlecalendar', accountRef: 'ca_calendar', allowedCapabilities: ['calendar.events.create'] },
     capability: 'calendar.events.create',
     arguments: {
@@ -3943,7 +3944,7 @@ test('calendar and Drive capabilities pin the documented Composio tools and argu
       endDateTime: '2026-08-24T11:30:00', createMeetingRoom: true,
     },
   });
-  await provider.execute({
+  await provider.execute({ mode: 'apply',
     policy: { ...POLICY, toolkit: 'googledrive', accountRef: 'ca_drive', allowedCapabilities: ['drive.files.create'] },
     capability: 'drive.files.create',
     arguments: { fileName: 'notes.txt', textContent: '\nHello\n' },
@@ -4036,7 +4037,7 @@ test('Sheets, Docs, and Slides capabilities pin every curated tool and toolkit v
   ];
 
   for (const fixture of cases) {
-    const result = await provider.execute({
+    const result = await provider.execute({ mode: 'apply',
       policy: {
         ...POLICY,
         toolkit: fixture.toolkit,
@@ -4098,19 +4099,19 @@ test('productivity mappings bound provider arguments and normalize artifact sear
     accountRef: 'ca_sheets',
     allowedCapabilities: ['sheets.spreadsheets.search', 'sheets.values.update'],
   };
-  const search = await provider.execute({
+  const search = await provider.execute({ mode: 'apply',
     policy: sheetsPolicy,
     capability: 'sheets.spreadsheets.search',
     arguments: { query: 'Pipeline', maxResults: 3 },
   });
-  await provider.execute({
+  await provider.execute({ mode: 'apply',
     policy: sheetsPolicy,
     capability: 'sheets.values.update',
     arguments: {
       spreadsheetId: 'sheet_1', range: 'Data!A1:B2', values: [['name', 'amount'], ['Ada', 42]],
     },
   });
-  await provider.execute({
+  await provider.execute({ mode: 'apply',
     policy: {
       ...POLICY,
       toolkit: 'googleslides',
@@ -4191,7 +4192,7 @@ test('productivity provider guards reject oversized and unsupported direct calls
   });
 
   await assert.rejects(
-    provider.execute({
+    provider.execute({ mode: 'apply',
       policy: { ...POLICY, toolkit: 'googledocs', allowedCapabilities: ['docs.documents.create_markdown'] },
       capability: 'docs.documents.create_markdown',
       arguments: { title: 'Too large', markdown: 'x'.repeat(100_001) },
@@ -4199,7 +4200,7 @@ test('productivity provider guards reject oversized and unsupported direct calls
     /markdown is invalid/,
   );
   await assert.rejects(
-    provider.execute({
+    provider.execute({ mode: 'apply',
       policy: { ...POLICY, toolkit: 'googleslides', allowedCapabilities: ['slides.presentations.batch_update'] },
       capability: 'slides.presentations.batch_update',
       arguments: {
@@ -4210,7 +4211,7 @@ test('productivity provider guards reject oversized and unsupported direct calls
     /slide operation is unsupported/,
   );
   await assert.rejects(
-    provider.execute({
+    provider.execute({ mode: 'apply',
       policy: { ...POLICY, toolkit: 'googlesheets', allowedCapabilities: ['sheets.values.update'] },
       capability: 'sheets.values.update',
       arguments: {
@@ -4591,7 +4592,7 @@ test('Notion exposes only curated exact tools and maps bounded provider argument
 
   let searchResult: Record<string, unknown> | undefined;
   for (const [capability, expectedTool, arguments_] of cases) {
-    const result = await provider.execute({
+    const result = await provider.execute({ mode: 'apply',
       policy: policy(capability), capability, arguments: arguments_ as Record<string, unknown>,
     });
     assert.equal(result.providerTool, expectedTool);
@@ -4640,7 +4641,7 @@ test('Notion direct guards reject archive, relation, and raw block payloads befo
       return clientReturning({});
     },
   });
-  const execute = (capability: string, arguments_: Record<string, unknown>) => provider.execute({
+  const execute = (capability: string, arguments_: Record<string, unknown>) => provider.execute({ mode: 'apply',
     policy: {
       ...POLICY, toolkit: 'notion', accountRef: 'ca_notion',
       allowedCapabilities: [capability],

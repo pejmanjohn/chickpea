@@ -255,7 +255,7 @@ test('a file tool dispatches the exact id it checked, from a bare id or a pasted
   for (const { capability, argument } of FILE_RULES) {
     for (const named of [BUDGET, `https://docs.google.com/spreadsheets/d/${BUDGET}/edit#gid=0`, `https://drive.google.com/open?id=${BUDGET}`]) {
       const { provider, calls } = recordingProvider();
-      await provider.execute({
+      await provider.execute({ mode: 'apply',
         policy: policy(capability, reachOf([BUDGET], [REPORT])),
         capability,
         arguments: { ...ARGUMENTS[capability], [argument]: named },
@@ -282,7 +282,7 @@ test('a file outside the choice, a folder, a malformed id, or an empty choice is
       [BUDGET, reachOf()] as const,
     ]) {
       const { provider, calls } = recordingProvider();
-      const error = await refusal(provider.execute({
+      const error = await refusal(provider.execute({ mode: 'apply',
         policy: policy(capability, reach),
         capability,
         arguments: { ...ARGUMENTS[capability], [argument]: named },
@@ -334,7 +334,7 @@ test('under a limit, a range, sheet, tab or page name that could step out of the
     for (const name of inFile) {
       for (const value of IN_FILE_CASES[name].refused) {
         const { provider, calls } = recordingProvider();
-        const error = await refusal(provider.execute({
+        const error = await refusal(provider.execute({ mode: 'apply',
           policy: policy(capability, reachOf([BUDGET])),
           capability,
           arguments: { ...ARGUMENTS[capability], [argument]: BUDGET, [name]: value },
@@ -352,7 +352,7 @@ test('under a limit, an ordinary range, sheet, tab or page name reaches Google a
       for (const value of IN_FILE_CASES[name].allowed) {
         for (const sent of [value, ` ${value}\t`, `\n ${value} `]) {
           const { provider, calls } = recordingProvider();
-          await provider.execute({
+          await provider.execute({ mode: 'apply',
             policy: policy(capability, reachOf([BUDGET])),
             capability,
             arguments: { ...ARGUMENTS[capability], [argument]: BUDGET, [name]: sent },
@@ -368,19 +368,19 @@ test('under a limit, an ordinary range, sheet, tab or page name reaches Google a
 test('without a limit, Google tools reach the provider exactly as before', async () => {
   const { provider, calls } = recordingProvider();
   const link = `https://docs.google.com/spreadsheets/d/${OTHER}/edit`;
-  await provider.execute({
+  await provider.execute({ mode: 'apply',
     policy: policy('sheets.values.get'), capability: 'sheets.values.get',
     arguments: { spreadsheetId: link, range: "'Growth %'!A1#x" },
   });
-  await provider.execute({
+  await provider.execute({ mode: 'apply',
     policy: policy('drive.files.search'), capability: 'drive.files.search',
     arguments: { query: 'budget', folderId: 'folder_1', pageToken: 'google-token' },
   });
-  await provider.execute({
+  await provider.execute({ mode: 'apply',
     policy: policy('slides.pages.get'), capability: 'slides.pages.get',
     arguments: { presentationId: OTHER, pageObjectId: 'p.1' },
   });
-  await provider.execute({
+  await provider.execute({ mode: 'apply',
     policy: policy('sheets.rows.upsert'), capability: 'sheets.rows.upsert',
     arguments: { ...ARGUMENTS['sheets.rows.upsert'], spreadsheetId: OTHER, sheetName: ' Data ' },
   });
@@ -405,7 +405,7 @@ test('search under a limit lists every chosen file across pages, matches first, 
     [fileId(1)],
   );
   const { provider, calls } = recordingProvider();
-  const search = async (arguments_: Record<string, unknown>) => (await provider.execute({
+  const search = async (arguments_: Record<string, unknown>) => (await provider.execute({ mode: 'apply',
     policy: policy('sheets.spreadsheets.search', chosen), capability: 'sheets.spreadsheets.search', arguments: arguments_,
   }));
   const first = await search({ query: 'budget', maxResults: 2 });
@@ -431,7 +431,7 @@ test('search under a limit lists every chosen file across pages, matches first, 
 test('Drive search under a limit refuses a folder or drive, and lists only chosen files', async () => {
   const chosen = reachOf([BUDGET, { name: 'Notes.txt', mimeType: 'text/plain' }]);
   const { provider, calls } = recordingProvider();
-  const run = (arguments_: Record<string, unknown>) => provider.execute({
+  const run = (arguments_: Record<string, unknown>) => provider.execute({ mode: 'apply',
     policy: policy('drive.files.search', chosen), capability: 'drive.files.search', arguments: arguments_,
   });
   for (const argument of ['folderId', 'driveId']) {
@@ -447,7 +447,7 @@ test('Drive search under a limit refuses a folder or drive, and lists only chose
 test('a limited create refuses a folder, needs a chosen template, and stops at 256 files before it runs', async () => {
   const { provider, calls } = recordingProvider();
   const run = (capability: string, arguments_: Record<string, unknown>, reach = reachOf([BUDGET])) =>
-    provider.execute({ policy: policy(capability, reach), capability, arguments: arguments_ });
+    provider.execute({ mode: 'apply', policy: policy(capability, reach), capability, arguments: arguments_ });
 
   assert.equal((await refusal(run('sheets.spreadsheets.create', { title: 'Plan', folderId: 'folder_1' }))).message,
     GOOGLE_FOLDER_REFUSED);
@@ -500,14 +500,14 @@ test('a create keeps the id its own kind names, never an unrelated id beside or 
 
 test('a limit of one kind refuses a tool of the other kind', async () => {
   const { provider, calls } = recordingProvider();
-  const notion = await refusal(provider.execute({
+  const notion = await refusal(provider.execute({ mode: 'apply',
     policy: { ...policy('sheets.values.get'), toolkit: 'notion', allowedCapabilities: ['notion.pages.markdown'],
       reach: reachOf([BUDGET]) },
     capability: 'notion.pages.markdown',
     arguments: { pageId: '6d4f2b3c-8e5a-4f7b-8c9d-1e2f3a4b5c6d' },
   }));
   assert.equal(notion.message, GOOGLE_FILE_UNAVAILABLE);
-  await assert.rejects(provider.execute({
+  await assert.rejects(provider.execute({ mode: 'apply',
     policy: { ...policy('sheets.values.get'), reach: { kind: 'notionPages', allow: new Set() } },
     capability: 'sheets.values.get',
     arguments: { spreadsheetId: BUDGET, range: 'A1' },

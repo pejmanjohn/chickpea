@@ -137,7 +137,7 @@ for (const boundary of ['staging-request', 'upload', 'write'] as const) {
     });
     const bytes = new Uint8Array(16);
     bytes.set([0, 0, 0, 16, 0x66, 0x74, 0x79, 0x70]);
-    const invocation = provider.execute({
+    const invocation = provider.execute({ mode: 'apply',
       policy: { kind: 'managed', adapterId: 'composio', toolkit: 'youtube', principalRef: 'u', accountRef: 'a',
         allowedCapabilities: ['youtube.videos.upload'], resourceConstraints: {
           channelIds: [{ handle: 'ch', label: 'Channel', providerRef: 'UCfake' }],

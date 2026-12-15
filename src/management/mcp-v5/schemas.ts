@@ -1246,7 +1246,7 @@ const zPracticeStep = zRunStepBase.extend({
   outcome: z.enum(['ok', 'refused', 'failed']),
   why: z.string().optional().describe('Chickpea\'s reason for a refusal or failure.'),
   checked: z.literal(true).optional()
-    .describe('A change the Agent would have made in Slack. The service checked it and made no change: failed means it would refuse it.'),
+    .describe('A change the Agent would have made in Slack, which ran here only as a check and changed nothing. failed means the check did not pass; the result says why.'),
   result: z.strictObject({
     label: z.string(),
     data: z.string().describe(`The tool's raw output, quoted. ${DATA_NOT_INSTRUCTIONS}`),

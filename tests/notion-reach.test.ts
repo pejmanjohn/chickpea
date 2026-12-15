@@ -196,7 +196,7 @@ const dispatchedBy = (gate: GateCase, calls: Array<{ tool: string; arguments: Re
 for (const gate of CASES) {
   test(`${gate.capability}: a page under a chosen page passes, named by its canonical id`, async () => {
     const { provider, calls } = notionWorld();
-    const result = await provider.execute({ policy: ONLY_ROOT, capability: gate.capability, arguments: gate.inside });
+    const result = await provider.execute({ mode: 'apply', policy: ONLY_ROOT, capability: gate.capability, arguments: gate.inside });
     const dispatched = dispatchedBy(gate, calls);
     assert.equal(dispatched.length, 1);
     assert.equal(dispatched[0]!.arguments[gate.argument], gate.canonical);
@@ -210,7 +210,7 @@ for (const gate of CASES) {
     for (const outside of gate.outside) {
       const { provider, calls } = notionWorld();
       await assert.rejects(
-        provider.execute({ policy: ONLY_ROOT, capability: gate.capability, arguments: outside }),
+        provider.execute({ mode: 'apply', policy: ONLY_ROOT, capability: gate.capability, arguments: outside }),
         isRefusal,
       );
       assert.equal(dispatchedBy(gate, calls).length, gate.checksAfterRead ? 1 : 0);
@@ -254,7 +254,7 @@ test('a stored page choice reaches the gate on every dispatch of the Agent\'s No
 
 test('a page scope on a capability outside the Notion rules is refused before any call', async () => {
   const { provider, calls } = notionWorld();
-  await assert.rejects(provider.execute({
+  await assert.rejects(provider.execute({ mode: 'apply',
     policy: { ...ONLY_ROOT, toolkit: 'hubspot', allowedCapabilities: ['hubspot.owners.list'] },
     capability: 'hubspot.owners.list',
     arguments: {},
@@ -265,7 +265,7 @@ test('a page scope on a capability outside the Notion rules is refused before an
 test('the walk stops at the first chosen page, and a parent out of the credential\'s sight ends it short', async () => {
   const lookupsFor = async (allow: NotionId[], pageId: NotionId) => {
     const { provider, lookups } = notionWorld();
-    await provider.execute({ policy: scoped(allow), capability: 'notion.pages.markdown', arguments: { pageId } })
+    await provider.execute({ mode: 'apply', policy: scoped(allow), capability: 'notion.pages.markdown', arguments: { pageId } })
       .catch((error: unknown) => assert.ok(isRefusal(error)));
     return lookups().map(({ arguments: arguments_ }) => arguments_.page_id);
   };
@@ -280,12 +280,12 @@ test('a lookup that fails during the walk refuses, and so does a page that is no
       const arguments_ = capability === 'notion.pages.create'
         ? { parentId: GRANDCHILD, title: 'Notes' }
         : { pageId: GRANDCHILD };
-      await assert.rejects(provider.execute({ policy: ONLY_ROOT, capability, arguments: arguments_ }), isRefusal);
+      await assert.rejects(provider.execute({ mode: 'apply', policy: ONLY_ROOT, capability, arguments: arguments_ }), isRefusal);
       assert.equal(calls.some(({ tool }) => tool === 'NOTION_CREATE_NOTION_PAGE' || tool === 'NOTION_GET_PAGE_MARKDOWN'), false);
     }
   }
   const { provider, calls } = notionWorld();
-  await assert.rejects(provider.execute({
+  await assert.rejects(provider.execute({ mode: 'apply',
     policy: ONLY_ROOT, capability: 'notion.pages.markdown', arguments: { pageId: 'Launch plan' },
   }), isRefusal);
   assert.deepEqual(calls, []);
@@ -310,21 +310,21 @@ test('a scoped Agent cannot create a page whose title or Markdown names another 
   for (const scope of [ONLY_ROOT, scoped([GRANDCHILD])]) {
     for (const markdown of naming) {
       const { provider, calls } = notionWorld();
-      await assert.rejects(provider.execute({
+      await assert.rejects(provider.execute({ mode: 'apply',
         policy: scope, capability: 'notion.pages.create', arguments: { parentId: GRANDCHILD, title: 'Notes', markdown },
       }), isRefusal, markdown);
       assert.deepEqual(calls, [], 'refused before any call');
     }
     for (const markdown of harmless) {
       const { provider, calls } = notionWorld();
-      await provider.execute({
+      await provider.execute({ mode: 'apply',
         policy: scope, capability: 'notion.pages.create', arguments: { parentId: GRANDCHILD, title: 'Notes', markdown },
       });
       assert.equal(calls.at(-1)?.tool, 'NOTION_CREATE_NOTION_PAGE', markdown);
     }
     for (const title of naming) {
       const { provider, calls } = notionWorld();
-      await assert.rejects(provider.execute({
+      await assert.rejects(provider.execute({ mode: 'apply',
         policy: scope, capability: 'notion.pages.create', arguments: { parentId: GRANDCHILD, title, markdown: harmless[0] },
       }), isRefusal, `title ${title}`);
       assert.deepEqual(calls, [], 'a title is checked like the Markdown');
@@ -332,14 +332,14 @@ test('a scoped Agent cannot create a page whose title or Markdown names another 
   }
   // Appended blocks travel as rich text, which Notion never reads as Markdown.
   const { provider: appending, calls: appended } = notionWorld();
-  await appending.execute({
+  await appending.execute({ mode: 'apply',
     policy: ONLY_ROOT, capability: 'notion.pages.append_blocks',
     arguments: { parentBlockId: BLOCK, blocks: [{ type: 'paragraph', content: naming[0]! }] },
   });
   assert.equal(appended.at(-1)?.tool, 'NOTION_ADD_MULTIPLE_PAGE_CONTENT');
 
   const { provider: unscoped, calls } = notionWorld();
-  await unscoped.execute({
+  await unscoped.execute({ mode: 'apply',
     policy: scoped(), capability: 'notion.pages.create', arguments: { parentId: GRANDCHILD, title: 'Notes', markdown: naming[0] },
   });
   assert.deepEqual(calls.map(({ tool }) => tool), ['NOTION_CREATE_NOTION_PAGE'], 'an unscoped Agent is unchanged');
@@ -348,7 +348,7 @@ test('a scoped Agent cannot create a page whose title or Markdown names another 
 test('the block a limited Agent appends after passes the same live walk as the parent, by its canonical id', async () => {
   const OUTSIDE_BLOCK = id('b7');
   const world = () => notionWorld({ pages: { [OUTSIDE_BLOCK]: { type: 'page_id', page_id: HIDDEN } } });
-  const append = (provider: ComposioManagedConnectionProvider, afterBlockId: string) => provider.execute({
+  const append = (provider: ComposioManagedConnectionProvider, afterBlockId: string) => provider.execute({ mode: 'apply',
     policy: ONLY_ROOT, capability: 'notion.pages.append_blocks',
     arguments: { parentBlockId: GRANDCHILD, afterBlockId, blocks: [{ type: 'paragraph', content: 'More' }] },
   });
@@ -371,7 +371,7 @@ test('a scoped read of a page the sign-in cannot see gets the same refusal as a 
       const { provider } = notionWorld();
       const arguments_ = capability === 'notion.pages.get' ? { pageId } : { databaseId: pageId };
       try {
-        await provider.execute({ policy: ONLY_ROOT, capability, arguments: arguments_ });
+        await provider.execute({ mode: 'apply', policy: ONLY_ROOT, capability, arguments: arguments_ });
       } catch (error) {
         return error instanceof ManagedProviderRequestError ? [error.code, error.message] : error;
       }
@@ -391,12 +391,12 @@ test('a scoped read that throws gets the same refusal, without a status probe, u
   for (const [capability, tool, arguments_] of reads) {
     for (const [label, error] of [['404', failed(404)], ['403', failed(403)], ['500', failed(500)], ['network', failed()]] as const) {
       const { provider, statusProbes } = notionWorld({ throwOn: { tool, error } });
-      await assert.rejects(provider.execute({ policy: ONLY_ROOT, capability, arguments: arguments_ }), isRefusal, `${capability} ${label}`);
+      await assert.rejects(provider.execute({ mode: 'apply', policy: ONLY_ROOT, capability, arguments: arguments_ }), isRefusal, `${capability} ${label}`);
       assert.equal(statusProbes(), 0, `${capability} ${label}: no connected-account probe`);
     }
     const throttled = notionWorld({ throwOn: { tool, error: failed(429) } });
     await assert.rejects(
-      throttled.provider.execute({ policy: ONLY_ROOT, capability, arguments: arguments_ }),
+      throttled.provider.execute({ mode: 'apply', policy: ONLY_ROOT, capability, arguments: arguments_ }),
       (error) => error instanceof ManagedProviderRequestError && error.code === 'throttled',
     );
     const controller = new AbortController();
@@ -404,19 +404,19 @@ test('a scoped read that throws gets the same refusal, without a status probe, u
       throwOn: { tool, error: () => { controller.abort(); return new DOMException('aborted', 'AbortError'); } },
     });
     await assert.rejects(
-      aborted.provider.execute({ policy: ONLY_ROOT, capability, arguments: arguments_, signal: controller.signal }),
+      aborted.provider.execute({ mode: 'apply', policy: ONLY_ROOT, capability, arguments: arguments_, signal: controller.signal }),
       (error) => error instanceof ManagedProviderRequestError && error.code === 'provider_unavailable',
     );
   }
   const { provider: revoked } = notionWorld();
-  await assert.rejects(revoked.execute({
+  await assert.rejects(revoked.execute({ mode: 'apply',
     policy: ONLY_ROOT, capability: 'notion.pages.get', arguments: { pageId: GRANDCHILD },
     revalidateAuthority: async () => { throw new ManagedAuthorityDeniedError('Actor suspended'); },
   }), { code: 'validation_failed', message: 'Actor suspended' }, 'a denied authority recheck keeps its own reason');
 
   const unlimited = notionWorld({ throwOn: { tool: 'NOTION_RETRIEVE_PAGE', error: failed(404) } });
   await assert.rejects(
-    unlimited.provider.execute({ policy: scoped(), capability: 'notion.pages.get', arguments: { pageId: HIDDEN } }),
+    unlimited.provider.execute({ mode: 'apply', policy: scoped(), capability: 'notion.pages.get', arguments: { pageId: HIDDEN } }),
     (error) => error instanceof ManagedProviderRequestError && error.code === 'provider_unavailable',
   );
   assert.equal(unlimited.statusProbes(), 1, 'an unlimited read is unchanged');
@@ -434,13 +434,13 @@ test('the walk refuses a page more than 24 levels down and a parent cycle, and s
       [loopB]: { type: 'page_id', page_id: loopA },
     },
   });
-  await assert.rejects(provider.execute({
+  await assert.rejects(provider.execute({ mode: 'apply',
     policy: ONLY_ROOT, capability: 'notion.pages.markdown', arguments: { pageId: deep[0] },
   }), isRefusal);
   assert.equal(lookups().length, 24, 'the walk stops at 24 levels');
 
   const before = lookups().length;
-  await assert.rejects(provider.execute({
+  await assert.rejects(provider.execute({ mode: 'apply',
     policy: ONLY_ROOT, capability: 'notion.pages.create', arguments: { parentId: loopA, title: 'Loop' },
   }), isRefusal);
   assert.equal(lookups().length - before, 2, 'a cycle is walked once');
@@ -451,20 +451,20 @@ test('a data source is placed only by its own parent, never by a database\'s lis
     search: [{ id: dataSource, object: 'data_source', parent: { type: 'database_id', database_id: database } }],
   });
   const { provider, lookups } = search(SOURCE, TASKS);
-  const query = (dataSourceId: NotionId) => provider.execute({
+  const query = (dataSourceId: NotionId) => provider.execute({ mode: 'apply',
     policy: ONLY_ROOT, capability: 'notion.data_sources.query', arguments: { dataSourceId },
   });
   await assert.rejects(query(SOURCE), isRefusal);
   assert.deepEqual(lookups(), [], 'no Notion tool reads a data source\'s database');
-  await provider.execute({ policy: ONLY_ROOT, capability: 'notion.databases.get', arguments: { databaseId: TASKS } });
+  await provider.execute({ mode: 'apply', policy: ONLY_ROOT, capability: 'notion.databases.get', arguments: { databaseId: TASKS } });
   await assert.rejects(query(FOREIGN_SOURCE), isRefusal, 'the Tasks database lists a data source it does not hold');
   await assert.rejects(query(SOURCE), isRefusal);
-  await provider.execute({ policy: ONLY_ROOT, capability: 'notion.content.search', arguments: { query: 'tasks' } });
+  await provider.execute({ mode: 'apply', policy: ONLY_ROOT, capability: 'notion.content.search', arguments: { query: 'tasks' } });
   await query(SOURCE);
 
   const foreign = search(FOREIGN_SOURCE, HIDDEN_TASKS).provider;
-  await foreign.execute({ policy: ONLY_ROOT, capability: 'notion.content.search', arguments: { query: 'linked' } });
-  await assert.rejects(foreign.execute({
+  await foreign.execute({ mode: 'apply', policy: ONLY_ROOT, capability: 'notion.content.search', arguments: { query: 'linked' } });
+  await assert.rejects(foreign.execute({ mode: 'apply',
     policy: ONLY_ROOT, capability: 'notion.data_sources.query', arguments: { dataSourceId: FOREIGN_SOURCE },
   }), isRefusal);
 });
@@ -472,7 +472,7 @@ test('a data source is placed only by its own parent, never by a database\'s lis
 test('Agents without a page scope make no extra Notion calls', async () => {
   for (const gate of [...CASES, { capability: 'notion.content.search', inside: { query: 'plans' } }]) {
     const { provider, calls } = notionWorld({ search: [{ id: LOOSE, object: 'page', parent: { type: 'workspace' } }] });
-    const result = await provider.execute({ policy: scoped(), capability: gate.capability, arguments: gate.inside });
+    const result = await provider.execute({ mode: 'apply', policy: scoped(), capability: gate.capability, arguments: gate.inside });
     assert.equal(calls.length, 1, gate.capability);
     assert.equal(result.providerToolCallCount, 1);
   }
@@ -480,7 +480,7 @@ test('Agents without a page scope make no extra Notion calls', async () => {
 
 test('reads follow cached parent edges; writes look every edge up again', async () => {
   const { provider, lookups } = notionWorld();
-  const markdown = () => provider.execute({
+  const markdown = () => provider.execute({ mode: 'apply',
     policy: ONLY_ROOT, capability: 'notion.pages.markdown', arguments: { pageId: GRANDCHILD },
   });
   await markdown();
@@ -488,7 +488,7 @@ test('reads follow cached parent edges; writes look every edge up again', async 
   await markdown();
   assert.equal(lookups().length, cold, 'a second read walks cached edges');
 
-  const create = () => provider.execute({
+  const create = () => provider.execute({ mode: 'apply',
     policy: ONLY_ROOT, capability: 'notion.pages.create', arguments: { parentId: GRANDCHILD, title: 'Notes' },
   });
   await create();
@@ -499,7 +499,7 @@ test('reads follow cached parent edges; writes look every edge up again', async 
 
   let revalidations = 0;
   const before = lookups().length;
-  await provider.execute({
+  await provider.execute({ mode: 'apply',
     policy: ONLY_ROOT, capability: 'notion.pages.create', arguments: { parentId: GRANDCHILD, title: 'Notes' },
     revalidateAuthority: async () => { revalidations += 1; },
   });
@@ -508,7 +508,7 @@ test('reads follow cached parent edges; writes look every edge up again', async 
   // A read checks its parent after dispatch, when the client no longer rechecks on its own.
   const { provider: fresh, calls: freshCalls } = notionWorld();
   let afterRead = 0;
-  await fresh.execute({
+  await fresh.execute({ mode: 'apply',
     policy: ONLY_ROOT, capability: 'notion.pages.get', arguments: { pageId: GRANDCHILD },
     revalidateAuthority: async () => { afterRead += 1; },
   });
@@ -518,7 +518,7 @@ test('reads follow cached parent edges; writes look every edge up again', async 
 
 test('a row whose database could not be found is looked up again on the next read', async () => {
   const { provider } = notionWorld({ throwOn: { tool: 'NOTION_FETCH_BLOCK_METADATA', error: () => new Error('timeout') } });
-  const read = () => provider.execute({ policy: ONLY_ROOT, capability: 'notion.pages.markdown', arguments: { pageId: ROW } });
+  const read = () => provider.execute({ mode: 'apply', policy: ONLY_ROOT, capability: 'notion.pages.markdown', arguments: { pageId: ROW } });
   await assert.rejects(read(), isRefusal);
   await read();
 });
@@ -554,7 +554,7 @@ test('search keeps what it can place under a chosen page, drops the rest, and sa
     id: id(`d${index.toString(16)}`), object: 'page', parent: { type: 'page_id', page_id: id(`e${index.toString(16)}`) },
   }));
   const { provider, lookups } = notionWorld({ search: [...SEARCH, ...strays] });
-  const result = await provider.execute({
+  const result = await provider.execute({ mode: 'apply',
     policy: ONLY_ROOT, capability: 'notion.content.search', arguments: { query: 'plans' },
   });
   assert.deepEqual((result.data.items as Array<{ id: string }>).map((item) => item.id), [CHILD, SOURCE, TASKS, ROW]);
@@ -566,7 +566,7 @@ test('a limited Agent searches only the first page, and nothing says that pages 
   const paging = { has_more: true, next_cursor: HIDDEN };
   const search = (policy: EffectiveManagedPolicy) => {
     const world = notionWorld({ search: SEARCH, searchPaging: paging });
-    const result = world.provider.execute({
+    const result = world.provider.execute({ mode: 'apply',
       policy, capability: 'notion.content.search', arguments: { query: 'plans', startCursor: bare(LOOSE) },
     });
     return { result, sent: () => world.calls.find(({ tool }) => tool === 'NOTION_FETCH_DATA')?.arguments };

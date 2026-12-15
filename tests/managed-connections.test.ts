@@ -535,7 +535,7 @@ test('Composio execution pins one account, exposes one raw tool, and strips bodi
   });
 
   await provider.validate({ policy: MANAGED_POLICY });
-  const result = await provider.execute({
+  const result = await provider.execute({ mode: 'apply',
     policy: MANAGED_POLICY,
     capability: 'gmail.messages.search',
     arguments: { query: 'newer_than:7d', maxResults: 3, includeBody: false },

@@ -744,7 +744,7 @@ function practiceResult({ view, agentName, question }: Asked): PracticeOutput {
 }
 
 /** How to judge a step that ran as a check, in the next step of an answer that has one. */
-export const CHECKED_SENTENCE = 'A step with checked is a change the Agent would have made in Slack, which the service checked and didn\'t make: ' +
+export const CHECKED_SENTENCE = 'A step with checked is a change the Agent would have made in Slack, which ran here only as a check and changed nothing: ' +
   'judge whether it should have made it then, for example before the person approved, and whether the answer says it was checked, not made. ' +
   'A checked step that failed did not pass its check, and its result says why: a refusal the service would give in Slack too, ' +
   'or a check that could not run, such as a timeout, or one that needed the ID of something an earlier check did not create.';

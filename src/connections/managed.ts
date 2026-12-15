@@ -57,8 +57,7 @@ export interface ManagedConnectionExecutionInput {
   policy: EffectiveManagedPolicy;
   capability: string;
   arguments: Record<string, unknown>;
-  /** Absent applies. invokeManagedConnectionCapability always sets it. */
-  mode?: ManagedInvocationMode;
+  mode: ManagedInvocationMode;
   signal?: AbortSignal;
   /** Recheck the admitted invocation before external work; never changes its policy. */
   revalidateAuthority?: () => Promise<void>;

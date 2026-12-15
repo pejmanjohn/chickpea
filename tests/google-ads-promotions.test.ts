@@ -252,7 +252,7 @@ function promotions(t: TestContext, account: FakeGoogleAds, now = NOW) {
     policy: POLICY,
     capability: capability.includes('.') ? capability : `ads.promotions.${capability}`,
     arguments: { customerHandle: 'customer_synthetic', ...arguments_ },
-    ...mode ? { mode } : {},
+    mode: mode ?? 'apply',
   })).data;
   const failure = (capability: string, arguments_: Record<string, unknown>, mode?: 'check') =>
     call(capability, arguments_, mode).then(
@@ -860,6 +860,44 @@ test('every write the catalog checks sends only validate_only calls in a check a
         assert.deepEqual([account.shown('1001'), account.shown('1002')], [['951'], []], capability);
       }
     }
+  }
+});
+
+// Defect caught: a check reported as changing nothing when the service's answer shows it applied, or a check sent at a pin no one measured.
+test('a check whose answer shows applied results is ambiguous, and a toolkit pin other than the measured one sends no check', async (t) => {
+  const account = new FakeGoogleAds().campaign('1001').campaign('1002').promotion('951', ENDED).link('1001', '951');
+  const { call, failure } = promotions(t, account);
+  const execute = account.execute.bind(account);
+  // Composio ignoring validate_only: Google applies the change and names what it made.
+  account.execute = (tool, arguments_) => tool.startsWith('GOOGLEADS_MUTATE_')
+    ? { data: { results: [{ resourceName: `customers/${CUSTOMER}/campaigns/1001` }] }, successful: true }
+    : tool === BATCH
+      ? { data: { mutate_operation_responses: [{ campaign_asset_result: { resource_name: linkName('1002', '951') } }] }, successful: true }
+      : execute(tool, arguments_);
+  const { planId } = await call('plan', { promotions: [WINTER] });
+  for (const [capability, input] of [
+    ['ads.campaigns.pause', { campaignId: '1001' }],
+    ['schedule', { promotions: [WINTER], planId }],
+    ['unschedule', { assetId: '951' }],
+  ] as const) {
+    const applied = await failure(capability, input, 'check');
+    assert.equal(applied.code, 'ambiguous', capability);
+    assert.match(applied.message, /^The service answered this check as if it had made the change, so it may have\./);
+  }
+  account.execute = execute;
+  assert.equal((await call('ads.campaigns.pause', { campaignId: '1001' })).successful, true, 'in Slack the same answer is a success');
+
+  const versions = COMPOSIO_TOOLKIT_VERSIONS as unknown as Record<string, string>;
+  const pinned = versions.googleads!;
+  versions.googleads = '20270101_00';
+  try {
+    const before = account.calls.length;
+    const unmeasured = await failure('ads.campaigns.pause', { campaignId: '1001' }, 'check');
+    assert.equal(unmeasured.code, 'validation_failed');
+    assert.match(unmeasured.message, /has not confirmed that this service's checks change nothing at its current version/);
+    assert.equal(account.calls.length, before, 'nothing was sent');
+  } finally {
+    versions.googleads = pinned;
   }
 });
 
