@@ -1,4 +1,3 @@
-import { isRecord } from '../../../security/content-validation.ts';
 import { ManagedProviderRequestError } from '../../managed-errors.ts';
 import {
   boundedInteger,
@@ -6,6 +5,15 @@ import {
   requiredGoogleAdsId,
   type ComposioCapability,
 } from '../composio.ts';
+import {
+  googleAdsField,
+  googleAdsInt64,
+  googleAdsMatchedNothing,
+  googleAdsRecord,
+  googleAdsRows,
+  googleAdsString,
+  snakeCase,
+} from './google-ads-rows.ts';
 
 /**
  * `ads.budgets.changes`: one change_event query for budget amount edits and campaign budget
@@ -104,9 +112,8 @@ function projectGoogleAdsBudgetChanges(
   input: Record<string, unknown>,
 ): Record<string, unknown> {
   const window = googleAdsChangeWindow(input);
-  const rows = googleAdsChangeRows(data, 0);
-  const lists = googleAdsResultLists(data, 0);
-  if (!rows.length && !(lists.length && lists.every((list) => list.length === 0))) {
+  const rows = googleAdsRows(data, 'changeEvent');
+  if (!rows.length && !googleAdsMatchedNothing(data)) {
     throw new ManagedProviderRequestError(
       'validation_failed',
       'Google Ads answered in a form the change report cannot read, so no change in this window was read',
@@ -244,54 +251,6 @@ function googleAdsBudgetChange(
   };
 }
 
-function googleAdsChangeRows(value: unknown, depth: number): Record<string, unknown>[] {
-  if (depth > 6) return [];
-  if (Array.isArray(value)) return value.flatMap((entry) => googleAdsChangeRows(entry, depth + 1));
-  if (!isRecord(value)) return [];
-  if (googleAdsRecord(value, 'changeEvent')) return [value];
-  return Object.values(value).flatMap((entry) => googleAdsChangeRows(entry, depth + 1));
-}
-
-// Google's answer holds its rows in `results` lists, and searchStream leaves the list out of a stream
-// element with no rows: that element carries only these query details. With no change row found, only
-// empty lists and such elements mean no changes.
-const GOOGLE_ADS_QUERY_DETAILS = new Set(
-  ['fieldMask', 'requestId', 'queryResourceConsumption'].flatMap((name) => [name, snakeCase(name)]),
-);
-
-function googleAdsResultLists(value: unknown, depth: number): unknown[][] {
-  if (depth > 6) return [];
-  if (Array.isArray(value)) return value.flatMap((entry) => googleAdsResultLists(entry, depth + 1));
-  if (!isRecord(value)) return [];
-  if (googleAdsString(value, 'fieldMask') && Object.keys(value).every((key) => GOOGLE_ADS_QUERY_DETAILS.has(key))) {
-    return [[]];
-  }
-  return Object.entries(value).flatMap(([key, entry]) => key === 'results' && Array.isArray(entry)
-    ? [entry]
-    : googleAdsResultLists(entry, depth + 1));
-}
-
-/** A field in Google's JSON (camelCase) or in a snake_case rendering of the same answer. */
-function googleAdsField(record: Record<string, unknown> | undefined, name: string): unknown {
-  return record?.[name] ?? record?.[snakeCase(name)];
-}
-
-function googleAdsRecord(record: Record<string, unknown> | undefined, name: string): Record<string, unknown> | undefined {
-  const value = googleAdsField(record, name);
-  return isRecord(value) ? value : undefined;
-}
-
-function googleAdsString(record: Record<string, unknown> | undefined, name: string): string | undefined {
-  const value = googleAdsField(record, name);
-  return typeof value === 'string' && value ? value : undefined;
-}
-
-// JSON carries int64 as a string; a number is accepted only while it is exact.
-function googleAdsInt64(value: unknown): string | undefined {
-  if (typeof value === 'string') return /^-?\d{1,20}$/.test(value) ? value : undefined;
-  return Number.isSafeInteger(value) ? String(value) : undefined;
-}
-
 function googleAdsBudgetId(campaign: Record<string, unknown> | undefined): string | undefined {
   return /^customers\/\d{1,20}\/campaignBudgets\/(\d{1,20})$/
     .exec(googleAdsString(campaign, 'campaignBudget') ?? '')?.[1];
@@ -303,10 +262,6 @@ function googleAdsChangedFields(value: unknown): string[] {
   return paths.flatMap((path) => typeof path === 'string' && /^[A-Za-z][A-Za-z0-9_.]{0,127}$/.test(path.trim())
     ? [snakeCase(path.trim())]
     : []).slice(0, 100);
-}
-
-function snakeCase(name: string): string {
-  return name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
 }
 
 function definedEntries<T extends Record<string, unknown>>(entries: T): Partial<T> {
