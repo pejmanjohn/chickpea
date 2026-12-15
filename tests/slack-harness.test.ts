@@ -8,6 +8,7 @@ import type { AgentMemory } from '../src/memory/types.ts';
 import { CHICKPEA_SLACK_AGENT_NAME } from '../src/agents/names.ts';
 import { bindCurrentRequestConversation, memoryToolPolicyInterceptor, serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { PracticeWorker, type LinkProgress, type LinkRequest } from '../src/sandbox/native/practice-worker.ts';
+import { SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT } from '../src/slack/presentation-intent.ts';
 
 const turnJobId = 'msg:C1:123.000001';
 const signal = new AbortController().signal;
@@ -98,6 +99,42 @@ test('a worker gets only an approved tool and the result of its own call', async
   assert.ok(sent[0]?.kind === 'start');
   assert.deepEqual(sent[0].turn.reads, [{ name: 'lookup', description: tool.description, inputSchema: tool.parameters }]);
   assert.deepEqual(sent[2], { kind: 'result', seq: 2, output: 'blue' });
+});
+
+test('only an acknowledged declaration releases new text from its own authorized permit', async () => {
+  const name = 'stream_answer';
+  const messages = [{ ...system, toolsAdded: [{ ...tool, name }] }, question];
+  const reply = fauxAssistantMessage(fauxToolCall(name, {}, { id: 'call' }), { stopReason: 'toolUse' });
+  const prefix = (text: string, seq = 3): LinkProgress => ({ kind: 'running', prefix: { seq, text } });
+  const full = { kind: 'answer', text: 'Blue and green.' } as const;
+  const cases: Record<string, LinkProgress[]> = {
+    repeated: [prefix('Blue'), prefix('Blue'), prefix('Blue and'), full],
+    changed: [prefix('Blue'), prefix('Red'), full],
+    foreign: [prefix('Blue', 1), full],
+    mismatch: [prefix('Blue'), { kind: 'answer', text: 'Red' }],
+    retry: [prefix('Blue'), { kind: 'model', seq: 4 }],
+    tool: [prefix('Blue'), { ...read, seq: 4, callId: 'other', name }],
+    refused: [prefix('Blue'), full],
+    revoked: [prefix('Blue'), prefix('Blue and'), full],
+  };
+  for (const [scenario, events] of Object.entries(cases)) {
+    const parts: string[] = [];
+    const { turn, sent } = harness([
+      { kind: 'model', seq: 1 }, { ...read, name, args: {} }, { kind: 'model', seq: 3 }, ...events,
+    ], async () => scenario !== 'revoked' || !parts.length, undefined, 'mounted');
+    assert.equal((await turn.step(messages, signal)).kind, 'tool');
+    const text = scenario === 'refused' ? 'Not available' : SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT;
+    const outcome = turn.step([...messages, reply, { ...result, toolName: name,
+      content: [{ type: 'text', text: JSON.stringify(text) }] }], signal, (delta) => parts.push(delta));
+    if (scenario === 'repeated') assert.deepEqual(await outcome, full);
+    else await assert.rejects(outcome, /Unexpected Slack answer|lost its place|access ended/, scenario);
+    assert.deepEqual(parts, scenario === 'repeated' ? ['Blue', ' and'] :
+      scenario === 'foreign' || scenario === 'refused' ? [] : ['Blue'], scenario);
+    assert.deepEqual(sent.filter(({ kind }) => kind === 'permit'), [
+      { kind: 'permit', seq: 1 }, { kind: 'permit', seq: 3, ...(scenario === 'refused' ? {} : { streamAnswer: true }) },
+    ]);
+    await turn.close();
+  }
 });
 
 test('a mounted tool keeps its Flue name across reserved names, collisions and truncation', async () => {

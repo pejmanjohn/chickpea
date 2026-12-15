@@ -6,6 +6,8 @@ import type { PracticeJob, PracticeRoute } from '../../state/native-practice-por
 
 const positive = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
 export const MAX_LINK_RESULT_LENGTH = 32_000;
+// Repeated polls carry a bounded snapshot. The terminal answer supplies any remainder.
+const MAX_PREFIX = 16_384;
 const name = v.pipe(v.string(), v.nonEmpty());
 const identity = v.strictObject({
   hostId: name, harness: name, model: name, fundingId: name, instanceId: name,
@@ -20,7 +22,7 @@ const command = v.variant('kind', [
   v.strictObject({ kind: v.literal('start'), turn: projection }),
   v.strictObject({ kind: v.literal('attach') }),
   v.strictObject({ kind: v.literal('poll') }),
-  v.strictObject({ kind: v.literal('permit'), seq: positive }),
+  v.strictObject({ kind: v.literal('permit'), seq: positive, streamAnswer: v.exactOptional(v.literal(true)) }),
   v.strictObject({ kind: v.literal('result'), seq: positive, output: v.pipe(name, v.maxLength(MAX_LINK_RESULT_LENGTH)) }),
   v.strictObject({ kind: v.literal('stop') }),
   v.strictObject({ kind: v.literal('erase') }),
@@ -28,7 +30,9 @@ const command = v.variant('kind', [
 const request = v.strictObject({ job: identity, command });
 const progress = v.variant('kind', [
   v.strictObject({ kind: v.literal('attached') }),
-  v.strictObject({ kind: v.literal('running') }),
+  v.strictObject({ kind: v.literal('running'), prefix: v.exactOptional(v.strictObject({
+    seq: positive, text: v.pipe(name, v.maxLength(MAX_PREFIX)),
+  })) }),
   v.strictObject({ kind: v.literal('model'), seq: positive }),
   v.strictObject({ kind: v.literal('read'), seq: positive, name, args: v.record(v.string(), v.unknown()), callId: v.exactOptional(name) }),
   v.strictObject({ kind: v.literal('answer'), text: name }),
@@ -72,6 +76,7 @@ export class PracticeWorker {
   private readonly lifetime = new AbortController();
   private readonly pending: Pending[] = [];
   private sequence = 0;
+  private prefix: { seq: number; text: string } | undefined;
   private state: WorkerState = { kind: 'stopped' };
   private timer?: ReturnType<typeof setTimeout>;
   private stopping: Promise<void> | undefined;
@@ -104,17 +109,24 @@ export class PracticeWorker {
       if (head && head.event.seq === command.seq) {
         if ((head.event.kind === 'model') !== (command.kind === 'permit')) throw new Error('Wrong practice response.');
         this.pending.shift();
+        if (command.kind === 'permit' && command.streamAnswer) this.prefix = { seq: command.seq, text: '' };
         head.result.resolve(command.kind === 'result' ? command.output : '');
       }
     }
     if (this.owner.generation !== job.generation) throw new Error('Displaced practice coordinator.');
     if (this.state.kind === 'stopping') return { job, progress: { kind: 'stopping' } };
+    if (this.state.kind === 'running' && this.prefix?.text && !this.pending.length) {
+      // A delta or the limit can split a surrogate pair. Hold the first half for the next poll or final.
+      const text = this.prefix.text.replace(/[\uD800-\uDBFF]$/, '');
+      if (text) return { job, progress: { kind: 'running', prefix: { seq: this.prefix.seq, text } } };
+    }
     if (command.kind === 'stop' && this.state.kind === 'answer') return { job, progress: { kind: 'stopped' } };
     return { job, progress: this.pending[0]?.event ?? this.state };
   }
 
   private async ask(event: Pending['event']) {
     this.lifetime.signal.throwIfAborted();
+    this.prefix = undefined;
     const result = Promise.withResolvers<string>();
     this.pending.push({ event, result });
     return result.promise;
@@ -125,6 +137,10 @@ export class PracticeWorker {
     try {
       answer = await this.execution.execute({
         ...turn, model, effort: turn.effort, signal: this.lifetime.signal,
+        onAnswerDelta: (delta) => {
+          if (!this.prefix || this.prefix.text.length >= MAX_PREFIX) return;
+          this.prefix.text += delta.slice(0, MAX_PREFIX - this.prefix.text.length);
+        },
         reads: turn.reads.map((tool) => ({
           ...tool, call: (args, callId) => this.ask({
             kind: 'read', seq: ++this.sequence, name: tool.name, args, ...(callId ? { callId } : {}),
@@ -150,6 +166,7 @@ export class PracticeWorker {
       const outcome: Outcome = answer?.trim() && !this.pending.length && this.owner && Date.now() < this.owner.expiresAt
         ? { kind: 'answer', text: answer } : { kind: 'stopped' };
       this.state = { kind: 'stopping', outcome };
+      this.prefix = undefined;
       this.lifetime.abort();
       for (const { result } of this.pending.splice(0)) result.reject(this.lifetime.signal.reason);
     }

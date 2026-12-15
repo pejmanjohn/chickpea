@@ -23,6 +23,7 @@ export interface PrivateTurn {
   instructions: string;
   message: string;
   exactReadHistory?: true;
+  onAnswerDelta?(text: string): void;
   reads: readonly PracticeRead[];
   signal: AbortSignal;
 }

@@ -8,6 +8,7 @@ import { isCurrentRequestContinuationMarker, parseModelVisibleCurrentRequestEnve
 import type { AgentMemory } from '../memory/types.ts';
 import { MAX_LINK_RESULT_LENGTH, readProgress, type LinkRequest } from '../sandbox/native/practice-worker.ts';
 import { appliedMemoryReceipt } from '../slack/memory-update-terminal.ts';
+import { SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT, SLACK_STREAM_ANSWER_TOOL_NAME } from '../slack/presentation-intent.ts';
 import { promptMemoryText } from '../slack/web-client-context.ts';
 
 type Command = LinkRequest['command'];
@@ -260,43 +261,62 @@ export class SlackHarnessTurn {
       reads: bindings.reads, exactReadHistory: true } };
   }
 
-  async step(messages: Message[], signal: AbortSignal): Promise<Step> {
+  async step(messages: Message[], signal: AbortSignal, onDelta?: (delta: string) => void): Promise<Step> {
     if (this.busy) throw new Error('Slack worker already has a step in progress.');
     this.busy = true;
     try {
-      return await this.advance(messages, signal);
+      return await this.advance(messages, signal, onDelta);
     } finally {
       this.busy = false;
     }
   }
 
-  private async advance(messages: Message[], signal: AbortSignal): Promise<Step> {
+  private async advance(messages: Message[], signal: AbortSignal, onDelta?: (delta: string) => void): Promise<Step> {
     signal.throwIfAborted();
     const last = messages.findLastIndex((item) => item.role !== 'system' && !isCurrentRequestContinuationMarker(item));
     let command = messages[last]?.role === 'toolResult' ? await this.result(messages, last, signal) : await this.start(messages);
     const session = this.session;
     if (!session) throw new Error('Missing Slack worker.');
+    // Only Flue's successful declaration can open the next answer to progressive delivery.
+    const declaration = session.completed.at(-1);
+    const stream = declaration?.name === SLACK_STREAM_ANSWER_TOOL_NAME &&
+      declaration.output === JSON.stringify(SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT) ? onDelta : undefined;
+    let permitted: number | undefined;
+    let sent = '';
     for (;;) {
       if (command.kind !== 'poll') await this.authorize(session, signal);
       else this.check(session, signal);
       const event = await send(session.link, command, signal);
       this.check(session, signal);
       if (event.kind === 'running' || event.kind === 'stopping') {
+        if (event.kind === 'running' && event.prefix) {
+          const { seq, text } = event.prefix;
+          if (!stream || seq !== permitted || !text.startsWith(sent)) throw new Error('Unexpected Slack answer prefix.');
+          if (text.length > sent.length) {
+            await this.authorize(session, signal);
+            stream(text.slice(sent.length));
+            sent = text;
+          }
+        }
         await pause(25, undefined, { signal });
         command = { kind: 'poll' };
         continue;
       }
       if (event.kind === 'answer') {
-        if (session.nextSeq === 1) throw new Error('Unexpected Slack answer.');
+        if (session.nextSeq === 1 || (stream && !permitted) || !event.text.startsWith(sent)) {
+          throw new Error('Unexpected Slack answer.');
+        }
         await this.authorize(session, signal);
         session.answered = true;
         return event;
       }
-      if ((event.kind !== 'model' && event.kind !== 'read') || event.seq !== session.nextSeq++) {
+      if (sent || (stream && event.kind === 'read') ||
+          (event.kind !== 'model' && event.kind !== 'read') || event.seq !== session.nextSeq++) {
         throw new Error('Slack worker ended or lost its place.');
       }
       if (event.kind === 'model') {
-        command = { kind: 'permit', seq: event.seq };
+        if (stream) permitted = event.seq;
+        command = { kind: 'permit', seq: event.seq, ...(stream ? { streamAnswer: true } : {}) };
         continue;
       }
       const name = session.bindings.tools.get(event.name);

@@ -65,6 +65,34 @@ test('the worker holds each model or read for a matching receipt across coordina
   assert.deepEqual(events, ['launch', 'request', 'received']);
 });
 
+test('an explicit answer permit exposes a bounded prefix and leaves the full final answer intact', async () => {
+  for (const stream of [false, true]) {
+    const paragraph = 'a'.repeat(16_383);
+    const final = paragraph + '📦 ready.';
+    const first = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const stopped = Promise.withResolvers<void>();
+    const { send } = setup(async (turn, permit) => {
+      turn.onAnswerDelta!('before permission');
+      await permit();
+      turn.onAnswerDelta!(paragraph + '📦');
+      turn.onAnswerDelta!(' ready.');
+      first.resolve();
+      await release.promise;
+      return final;
+    }, async () => { stopped.resolve(); return true; });
+    await send(start);
+    await send({ kind: 'permit', seq: 1, ...(stream ? { streamAnswer: true } : {}) });
+    await first.promise;
+    const current = await send(poll);
+    release.resolve();
+    await stopped.promise;
+    assert.deepEqual(await send(poll), { kind: 'answer', text: final });
+    assert.equal(current.kind, 'running');
+    assert.deepEqual(current.prefix, stream ? { seq: 1, text: paragraph } : undefined);
+  }
+});
+
 test('a missing launch cannot be filled by a late start after a poll, cancellation or expiry', async () => {
   let launches = 0;
   for (const command of [poll, { kind: 'stop' }, start]) {

@@ -5,6 +5,7 @@ import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 
 import { PracticeWorker } from '../../../src/sandbox/native/practice-worker.ts';
@@ -54,7 +55,7 @@ function historyFile(home, message, completed) {
   return { file, messages };
 }
 
-function reply(res, call, answer) {
+async function reply(res, call, answer, stream) {
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   const send = (type, fields) => res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...fields }) + '\n\n');
   send('message_start', { message: {
@@ -64,7 +65,12 @@ function reply(res, call, answer) {
   send('content_block_start', { index: 0, content_block: answer
     ? { type: 'text', text: '' } : { type: 'tool_use', id: call.id, name: toolName(call.name), input: {} } });
   send('content_block_delta', { index: 0, delta: answer
-    ? { type: 'text_delta', text: answer } : { type: 'input_json_delta', partial_json: JSON.stringify(call.args) } });
+    ? { type: 'text_delta', text: stream?.prefix ?? answer } : { type: 'input_json_delta', partial_json: JSON.stringify(call.args) } });
+  if (stream) {
+    assert.ok(answer.startsWith(stream.prefix));
+    if (!await stream.hold()) return;
+    send('content_block_delta', { index: 0, delta: { type: 'text_delta', text: answer.slice(stream.prefix.length) } });
+  }
   send('content_block_stop', { index: 0 });
   send('message_delta', {
     delta: { stop_reason: answer ? 'end_turn' : 'tool_use', stop_sequence: null }, usage: { output_tokens: 6 },
@@ -112,6 +118,8 @@ export async function withClaudeWorker(binary, hostId, options, run) {
   const cli = realpathSync(binary);
   const path = '/' + randomUUID();
   const steps = options.mounted ?? [lookup];
+  const stopAtTool = !!(options.beforeRead || options.refresh);
+  const interrupted = stopAtTool || !!options.stream?.interrupt;
   const calls = [];
   const outputs = [];
   const permits = [];
@@ -188,11 +196,11 @@ export async function withClaudeWorker(binary, hostId, options, run) {
       assert.deepEqual(result.content, [{ type: 'text', text: outputs[i] }]);
     }
     const step = steps[calls.length];
-    if (!step) return reply(res, undefined, typeof options.answer === 'function' ? options.answer(body) : options.answer);
+    if (!step) return reply(res, undefined, typeof options.answer === 'function' ? options.answer(body) : options.answer, options.stream);
     const call = { name: step.name, args: typeof step.args === 'function' ? step.args(body) : step.args, id: 'toolu_' + randomUUID() };
     assert.ok(turn.reads.some(({ name }) => name === call.name));
     calls.push(call);
-    reply(res, call);
+    return reply(res, call);
   }
   const server = createServer((req, res) => {
     handle(req, res).catch((error) => {
@@ -229,13 +237,30 @@ export async function withClaudeWorker(binary, hostId, options, run) {
         '--bare', '--no-session-persistence', '--strict-mcp-config', '--mcp-config', JSON.stringify(config),
         '--permission-mode', 'dontAsk', '--tools', '', '--allowedTools', ...allowed, '--model', model,
         ...(history ? ['--resume', history.file] : []),
-        '--output-format', 'json', '--max-turns', String(steps.length + 1), '--system-prompt', turn.instructions, '--print',
+        '--output-format', options.mounted ? 'stream-json' : 'json',
+        ...(options.mounted ? ['--verbose', '--include-partial-messages'] : []),
+        '--max-turns', String(steps.length + 1), '--system-prompt', turn.instructions, '--print',
       ], isolated);
       child = operation.child;
       closed = new Promise((resolve) => child.once('close', (code, signal) => resolve([code, signal])));
+      let result;
+      if (options.mounted) {
+        createInterface({ input: child.stdout }).on('line', (line) => {
+          try {
+            const message = JSON.parse(line);
+            if (message.type === 'result') result = message;
+            if (message.type !== 'stream_event' || message.parent_tool_use_id != null) return;
+            const event = message.event;
+            if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') turn.onAnswerDelta(event.delta.text);
+          } catch (error) {
+            errors.push(error);
+          }
+        });
+      }
       child.stdin.end(history ? continuation : turn.message);
       try {
-        const result = JSON.parse((await operation).stdout);
+        const { stdout } = await operation;
+        if (!options.mounted) result = JSON.parse(stdout);
         assert.equal(result.is_error, false);
         return result.result;
       } catch (error) {
@@ -245,7 +270,7 @@ export async function withClaudeWorker(binary, hostId, options, run) {
     },
     stop,
     async erase() {
-      assert.deepEqual(await closed, options.beforeRead || options.refresh ? [null, 'SIGKILL'] : [0, null]);
+      assert.deepEqual(await closed, interrupted ? [null, 'SIGKILL'] : [0, null]);
       rmSync(home, { recursive: true, force: true });
       erased = true;
     },
@@ -265,13 +290,12 @@ export async function withClaudeWorker(binary, hostId, options, run) {
       return response;
     }).catch((error) => { throw errors[0] ?? error; });
     if (errors.length) throw errors[0];
-    const interrupted = !!(options.beforeRead || options.refresh);
-    assert.deepEqual(permits, Array.from({ length: steps.length + (interrupted ? 0 : 1) }, (_, i) => 2 * i + 1));
+    assert.deepEqual(permits, Array.from({ length: steps.length + (stopAtTool ? 0 : 1) }, (_, i) => 2 * i + 1));
     assert.equal(arrivals, permits.length);
     assert.equal(killed, interrupted);
     const actions = commands.filter((c) => c !== 'poll');
-    if (interrupted) assert.match(actions.join(' '), /^start permit (stop )+erase$/);
-    else assert.deepEqual(actions, ['start', ...steps.flatMap(() => ['permit', 'result']), 'permit', 'erase']);
+    if (stopAtTool) assert.match(actions.join(' '), /^start permit (stop )+erase$/);
+    else assert.deepEqual(actions, ['start', ...steps.flatMap(() => ['permit', 'result']), 'permit', ...(interrupted ? ['stop'] : []), 'erase']);
     assert.ok(erased);
     assert.ok(!existsSync(home));
     return row;

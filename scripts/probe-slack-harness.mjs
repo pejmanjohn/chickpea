@@ -1,12 +1,12 @@
 // npm_config_offline=true DO_NOT_TRACK=1 npm run verify:host -- -- node --import tsx scripts/probe-slack-harness.mjs
-// On macOS, append --claude /path/to/claude for the sandboxed Claude Code turn.
+// Add --capabilities or --streaming for the full tool roster. On macOS append --claude /path/to/claude.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHmac, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { isDeepStrictEqual, promisify } from 'node:util';
 
-import { createProvider, fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools, normalizeContext } from '@earendil-works/pi-ai';
+import { createAssistantMessageEventStream, createProvider, fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools, normalizeContext } from '@earendil-works/pi-ai';
 import { instrument } from '@flue/runtime';
 import { start } from '@flue/runtime/node';
 import { Hono } from 'hono';
@@ -22,7 +22,7 @@ import { mcpToolDeclaredRead } from '../src/config/mcp-tool-policy.ts';
 import { registeredPiProvider } from '../src/config/pi-provider-registry.ts';
 import { noteAgentAuthoringActivation } from '../src/management/workspace-change-tools.ts';
 import { isActiveConnectionActor, projectEffectiveMcpConnections, resolveEffectiveConnectionAccounts } from '../src/connections/runtime.ts';
-import { memoryToolPolicyInterceptor, observeMemoryToolPolicy } from '../src/memory/tool-policy.ts';
+import { isCurrentRequestContinuationMarker, memoryToolPolicyInterceptor, observeMemoryToolPolicy } from '../src/memory/tool-policy.ts';
 import { decorateAttachmentProviderStreams } from '../src/slack/attachment-model-context.ts';
 import { observeSlackAnswerStep, slackToolBoundaryFoldInterceptor } from '../src/slack/follow-up-fold.ts';
 import { observePresentationToolPolicy, presentationToolPolicyInterceptor } from '../src/slack/presentation-tool-policy.ts';
@@ -42,12 +42,14 @@ import { containers, eraseContainers, stopContainers } from './fixtures/coding-w
 import { claudeEngine, secondOrder, withClaudeWorker } from './fixtures/coding-workers/private-claude.mjs';
 import { raw } from './fixtures/coding-workers/private-orders.mjs';
 import { capabilities } from './fixtures/coding-workers/slack-capabilities.mjs';
+import { streaming } from './fixtures/coding-workers/slack-streaming.mjs';
 
 const args = process.argv.slice(2);
-const full = args[0] === '--capabilities';
+const progressive = args[0] === '--streaming';
+const full = progressive || args[0] === '--capabilities';
 if (full) args.shift();
 const claude = args[0] === '--claude' ? args[1] : undefined;
-if (args.length) assert.ok(claude && args.length === 2, 'Use [--capabilities] [--claude /path/to/claude]');
+if (args.length) assert.ok(claude && args.length === 2, 'Use [--capabilities | --streaming] [--claude /path/to/claude]');
 const directory = mkdtempSync('/tmp/chickpea-slack-harness-');
 const seconds = Math.floor(Date.now() / 1000) - 60;
 let tick = 0;
@@ -222,6 +224,34 @@ function openWorker(mount, observation, route, expiresAt) {
   };
 }
 
+// Preserve the native answer boundaries. Flue and the Slack presenter decide what is safe to show.
+function declaredAnswer(route, selected, messages, signal) {
+  const stream = createAssistantMessageEventStream();
+  let text = '';
+  const base = { ...fauxAssistantMessage([]), api: selected.api, provider: selected.provider, model: selected.id };
+  const message = () => ({ ...base, content: [{ type: 'text', text }] });
+  const append = (delta) => {
+    if (!delta) return;
+    text += delta;
+    stream.push({ type: 'text_delta', contentIndex: 0, delta, partial: message() });
+  };
+  stream.push({ type: 'start', partial: base });
+  stream.push({ type: 'text_start', contentIndex: 0, partial: message() });
+  void route.worker.step(messages, signal, append).then((event) => {
+    assert.equal(event.kind, 'answer');
+    assert.ok(event.text.startsWith(text));
+    append(event.text.slice(text.length));
+    stream.push({ type: 'text_end', contentIndex: 0, content: text, partial: message() });
+    stream.push({ type: 'done', reason: 'stop', message: message() });
+  }).catch((error) => {
+    if (signal.aborted) route.aborted = true;
+    else route.error = error;
+    const reason = signal.aborted ? 'aborted' : 'error';
+    stream.push({ type: 'error', reason, error: { ...base, stopReason: reason, errorMessage: error.message } });
+  });
+  return stream;
+}
+
 async function scenario(lane, mount, orders) {
   await provision(lane);
   const pi = registeredPiProvider('local-stub');
@@ -266,6 +296,10 @@ async function scenario(lane, mount, orders) {
       const { instructions, message } = slackHarnessPrompt(messages, active.target.turnJobId);
       const prompt = normalizeContext({ systemPrompt: instructions, messages: [{ role: 'user', content: message, timestamp: Date.now() }] });
       return pi.streamSimple(selected, prompt, { signal: options.signal });
+    }
+    const last = messages.findLast((item) => item.role !== 'system' && !isCurrentRequestContinuationMarker(item));
+    if (last?.role === 'toolResult' && last.toolName === 'stream_answer') {
+      return declaredAnswer(route, selected, messages, options.signal);
     }
     const bridge = fauxProvider({ provider: pi.id, models: [model], tokensPerSecond: 100_000 });
     bridge.setResponses([async () => {
@@ -562,6 +596,7 @@ async function scenario(lane, mount, orders) {
   }
 
   try {
+    if (progressive) return await streaming({ lane, timestamp, routes, deliver, claude });
     if (full) return await capabilities({ lane, timestamp, routes, deliver, signed, claude, orders });
     await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: earlier, expectedRevision: 0 });
     const root = await say(null, OWNER, question, 'pi', firstAnswer);

@@ -154,6 +154,28 @@ test('Codex reserves room for full read results only when the coordinator checks
     { ...turn, exactReadHistory: true }), 'answer');
 });
 
+test('Codex forwards deltas only for the current final-answer item', async () => {
+  const parts: string[] = [];
+  const turn: PrivateTurn = {
+    signal: AbortSignal.timeout(10_000), message: 'Orders?', model: 'openai/gpt-5.4', instructions: 'Read only.',
+    effort: undefined, reads: [], onAnswerDelta: (text) => parts.push(text),
+  };
+  const began = (id: string, phase: string) => ({
+    method: 'item/started', params: { ...ids, item: { type: 'agentMessage', id, phase } },
+  });
+  const delta = (itemId: string, text: string, turnId = ids.turnId) => ({
+    method: 'item/agentMessage/delta', params: { ...ids, turnId, itemId, delta: text },
+  });
+  const events = [
+    began('draft', 'commentary'), delta('draft', 'draft text'), began('final', 'final_answer'),
+    delta('draft', 'late commentary'), delta('final', 'different turn', 'other'), delta('final', 'ans'),
+    delta('final', 'wer'), { ...answer, params: { ...ids, item: { ...answer.params.item, id: 'final' } } },
+    delta('final', 'after completion'),
+  ];
+  assert.equal(await executeCodexPracticeTurn(appServer(events), '/workspace', turn), 'answer');
+  assert.deepEqual(parts, ['ans', 'wer']);
+});
+
 test('Codex rejects foreign, forged and interactive requests even when a final answer follows', async () => {
   const turn: PrivateTurn = {
     signal: AbortSignal.timeout(10_000), message: 'Orders?', model: 'openai/gpt-5.4', instructions: 'Read only.',

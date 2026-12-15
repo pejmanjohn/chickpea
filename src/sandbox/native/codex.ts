@@ -76,6 +76,7 @@ async function start(
   let turnId: string | undefined;
   let usage: ChickpeaResponseMetadata['usage'] | undefined;
   let text: string | undefined;
+  let answerId: string | undefined;
   let closed = false;
   const seenCalls = new Set<string>();
   const inFlight = new Set<string | number>();
@@ -152,6 +153,10 @@ async function start(
       return close({ state: 'completed', text, ...(usage ? { reportedUsage: usage } : {}) });
     }
     if (!turnId || p.turnId !== turnId) return;
+    if (msg.method === 'item/agentMessage/delta' && answerId && p.itemId === answerId && typeof p.delta === 'string') {
+      practice?.onAnswerDelta?.(p.delta);
+      return;
+    }
     if (msg.method === 'thread/tokenUsage/updated') {
       const tokenUsage = v.parse(v.object({ total: v.unknown() }), p.tokenUsage);
       usage = codexUsage(tokenUsage.total);
@@ -160,9 +165,14 @@ async function start(
     const item = v.parse(itemShape, p.item);
     if (practice && !['userMessage', 'agentMessage', 'reasoning', 'dynamicToolCall'].includes(item.type)) return lost();
     if (msg.method === 'item/started') {
+      if (practice && item.type === 'agentMessage' && item.phase === 'final_answer') {
+        const parsed = v.safeParse(identity, p.item);
+        answerId = parsed.success ? parsed.output.id : undefined;
+      }
       if (item.type === 'commandExecution') coding?.progress('bash');
       if (item.type === 'fileChange') coding?.progress('edit');
     } else if (item.type === 'agentMessage' && (practice ? item.phase === 'final_answer' : item.phase !== 'commentary')) {
+      answerId = undefined;
       text = item.text;
     }
   }
