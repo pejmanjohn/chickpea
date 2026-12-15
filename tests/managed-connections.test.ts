@@ -689,7 +689,13 @@ test('managed invocation rechecks Chickpea authority and the live capability cei
         arguments: { query: 'is:unread', oversized: true },
         usage,
       }),
-      /result exceeded Chickpea\u2019s size limit/,
+      // The model reads this message as the call's result: how big, the limit, and what to ask instead.
+      {
+        name: 'ManagedProviderRequestError',
+        message: 'Managed connection result exceeded Chickpea\u2019s size limit: it was 280,012 bytes, ' +
+          'and one call can return at most 262,144, so none of it was kept. ' +
+          'Ask for less: fewer results per page, fewer fields, or a narrower range.',
+      },
     );
     assert.deepEqual(calls, ['gmail.messages.search', 'gmail.messages.search']);
 

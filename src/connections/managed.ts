@@ -666,7 +666,10 @@ export async function invokeManagedConnectionCapability(input: {
         'validation_failed',
         serialized === undefined
           ? 'Managed connection provider returned an invalid result'
-          : 'Managed connection result exceeded Chickpea’s size limit',
+          // The model reads this as the call's result: what happened, by how much, and what to do.
+          : `Managed connection result exceeded Chickpea’s size limit: it was ${resultBytes!.toLocaleString('en-US')} bytes, ` +
+            `and one call can return at most ${resultLimit.toLocaleString('en-US')}, so none of it was kept. ` +
+            'Ask for less: fewer results per page, fewer fields, or a narrower range.',
         {
           ...(result.providerTool ? { providerTool: result.providerTool } : {}),
           ...(result.providerVersion ? { providerVersion: result.providerVersion } : {}),

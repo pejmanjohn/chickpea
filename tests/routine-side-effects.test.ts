@@ -62,6 +62,8 @@ test('a refusal that sent nothing wrote nothing; a request that did not complete
     { id: 'c3', tool: 'connection_request', input: { url: URL, method: 'POST' }, output: { ok: false, sent: false, reason: 'failed' } },
     { id: 'c4', tool: 'connection_request', input: { url: URL, method: 'POST' }, output: { ok: false, status: 500, response: 'boom' } },
     { id: 'c5', tool: 'connection_request', input: { url: URL, method: 'POST' }, output: { ok: true, status: 201 } },
+    // The service answered, but with more than Chickpea reads: whether the write took is not known.
+    { id: 'c6', tool: 'connection_request', input: { url: URL, method: 'POST' }, output: { ok: false, reason: 'response_too_large', message: 'x' } },
   ]);
   assert.deepEqual(verdicts(steps), [
     ['connection_request', 'refused', 'not_allowed', 'no'],
@@ -69,8 +71,9 @@ test('a refusal that sent nothing wrote nothing; a request that did not complete
     ['connection_request', 'failed', 'failed', 'unknown'],
     ['connection_request', 'failed', 'failed', 'unknown'],
     ['connection_request', 'ok', undefined, 'yes'],
+    ['connection_request', 'failed', 'failed', 'unknown'],
   ]);
-  assert.deepEqual(summary, { confirmedWrites: 1, uncertainWrites: 2, categories: ['other'], uncertainCategories: ['other'] });
+  assert.deepEqual(summary, { confirmedWrites: 1, uncertainWrites: 3, categories: ['other'], uncertainCategories: ['other'] });
 });
 
 test('the steps with wrote yes or unknown are exactly the calls the tracker counts, and a read never appears as a step', async () => {

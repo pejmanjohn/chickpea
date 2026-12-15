@@ -797,6 +797,24 @@ test('the text block\'s excerpt ends a code span early, so the tag it held is es
   assert.match(text, /`&lt;b onmouseover=x>h\n…the full answer is in the structured result\./);
 });
 
+test('the text block\'s step list says when an ok step\'s response was cut, so it never reads as a clean success', () => {
+  const why = 'The response was cut: the Agent got the first 48,000 of 254,301 characters, and the rest was not kept.';
+  const text = practiceText({
+    status: 'answered', runToken: 'tr_x', agent: 'Ops', question: 'Q?', reply: 'Done.', nextStep: 'Next.', note: PRACTICE_NOTE,
+    steps: [
+      { kind: 'tool', service: 'Support API', tool: 'connection_request', outcome: 'ok', why },
+      { kind: 'tool', service: 'Support API', tool: 'connection_request', outcome: 'ok' },
+      { kind: 'tool', service: 'Support API', tool: 'connection_request', outcome: 'failed', why: 'The service answered with HTTP status 400.' },
+    ],
+  } as never);
+  assert.ok(text.includes([
+    'What it did:',
+    `1. Support API: connection_request (ok. ${why})`,
+    '2. Support API: connection_request (ok)',
+    '3. Support API: connection_request (failed)',
+  ].join('\n')), text);
+});
+
 test('the text block quotes the answer, and a tab-indented fence opens no code behind the quote mark', () => {
   // Behind `> ` the tab is two columns, so its line opens a fence, the next line closes it, and the tag would be HTML.
   const { reply } = practiceReply('\t```\n```\n<b onmouseover=x>hi</b>\n```');

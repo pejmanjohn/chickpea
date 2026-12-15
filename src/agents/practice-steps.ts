@@ -298,8 +298,23 @@ function requestOutcome(output: unknown): Pick<PracticeStep, 'outcome' | 'why' |
     if (shown.reason === 'failed') return { outcome: 'failed', why: 'The request didn\'t complete: a network error or a timeout.', result };
     return { outcome: 'refused', why: 'The connection doesn\'t allow that request.', result };
   }
+  if (shown.reason === 'response_too_large') {
+    return { outcome: 'failed', why: 'The service\'s response was too large for Chickpea to read, so the Agent got none of it.', result };
+  }
   if (shown.ok === false && typeof shown.status === 'number') {
     return { outcome: 'failed', why: `The service answered with HTTP status ${shown.status}.`, result };
+  }
+  // The step's result is cut again for the caller, so `why` says what the Agent itself got.
+  if (shown.responseTruncated === true && typeof shown.response === 'string' && typeof shown.responseChars === 'number') {
+    const count = (value: number) => value.toLocaleString('en-US');
+    const rest = typeof shown.savedTo === 'string'
+      ? 'the whole response was saved to a file in its sandbox for it to read'
+      : 'the rest was not kept';
+    return {
+      outcome: 'ok',
+      why: `The response was cut: the Agent got the first ${count(shown.response.length)} of ${count(shown.responseChars)} characters, and ${rest}.`,
+      result,
+    };
   }
   return { outcome: 'ok', result };
 }
