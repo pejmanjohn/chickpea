@@ -450,6 +450,25 @@ test('a cut response past the save bounds, or with no sandbox, says the rest was
   assert.deepEqual(logs.map(({ saved }) => saved), [false, ...Array(MAX_SAVED_RESPONSES_CHARS / MAX_SAVED_RESPONSE_CHARS).fill(true), false]);
 });
 
+test('the turn\'s save bound holds across the tools Flue builds for each model call', async () => {
+  const sandbox = await turnSandbox();
+  const logs: ConnectionRequestLogEvent[] = [];
+  const text = () => new Response('x'.repeat(MAX_SAVED_RESPONSE_CHARS), { headers: { 'content-type': 'text/plain' } });
+  await withStubbedNetwork(text, async () => {
+    // One tool per model call, as the agent function renders it, all over the turn's one sandbox.
+    for (let call = 0; call < MAX_SAVED_RESPONSES_CHARS / MAX_SAVED_RESPONSE_CHARS; call += 1) {
+      const saved = await requestTool([ASANA_ENTRY], logs, undefined, sandbox)({ url: 'https://app.asana.com/api/1.0/page' });
+      assert.equal(typeof saved.savedTo, 'string');
+    }
+    const over = await requestTool([ASANA_ENTRY], logs, undefined, sandbox)({ url: 'https://app.asana.com/api/1.0/page' });
+    assert.equal(over.savedTo, undefined);
+    assert.match(over.hint, /Chickpea didn't keep the rest\./);
+    // Another turn's sandbox starts its own count.
+    const next = await requestTool([ASANA_ENTRY], logs, undefined, await turnSandbox())({ url: 'https://app.asana.com/api/1.0/page' });
+    assert.equal(typeof next.savedTo, 'string');
+  });
+});
+
 test('a response over the fetch limit is too large, not a network failure', async () => {
   const logs: ConnectionRequestLogEvent[] = [];
   const run = requestTool([ASANA_ENTRY], logs);

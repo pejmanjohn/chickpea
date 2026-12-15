@@ -32,6 +32,12 @@ export const MAX_SAVED_RESPONSES_CHARS = 8_000_000;
 export const MAX_CONNECTION_RESPONSE_BYTES = 10 * 1024 * 1024;
 /** Where in the sandbox a cut response is saved, by its tool call. */
 const SAVED_RESPONSES_DIR = 'connection-responses';
+/**
+ * How much a turn has saved, by its sandbox. Flue builds the tool again
+ * before every model call, so a count kept in the tool would start over at
+ * each one; the sandbox lasts the turn.
+ */
+const savedChars = new WeakMap<object, number>();
 export const MAX_CONNECTION_REQUEST_BODY_BYTES = 256 * 1024;
 const MAX_URL_CHARS = 2048;
 const MAX_QUERY_KEYS = 50;
@@ -163,20 +169,24 @@ type RefusalReason =
 
 export function createConnectionRequestTool(options: ConnectionRequestToolOptions) {
   const log = options.log ?? ((event) => console.info('[chickpea] connection_request', event));
-  // The tool is built for one turn, as its sandbox is.
-  let savedChars = 0;
   const save = async (sandbox: () => SavingSandbox, toolCallId: string, whole: SavedText) => {
-    if (savedChars + whole.text.length > MAX_SAVED_RESPONSES_CHARS) return undefined;
-    savedChars += whole.text.length;
+    const size = whole.text.length;
+    let env: SavingSandbox;
     try {
-      const env = sandbox();
+      env = sandbox();
+    } catch {
+      return undefined;
+    }
+    if ((savedChars.get(env) ?? 0) + size > MAX_SAVED_RESPONSES_CHARS) return undefined;
+    savedChars.set(env, (savedChars.get(env) ?? 0) + size);
+    try {
       const path = env.resolvePath(`${SAVED_RESPONSES_DIR}/${toolCallId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80)}.${whole.json ? 'json' : 'txt'}`);
       await env.writeFile(path, whole.text);
       let lines = 1;
       for (let at = whole.text.indexOf('\n'); at !== -1; at = whole.text.indexOf('\n', at + 1)) lines += 1;
       return { path, lines };
     } catch {
-      savedChars -= whole.text.length;
+      savedChars.set(env, (savedChars.get(env) ?? 0) - size);
       return undefined;
     }
   };
