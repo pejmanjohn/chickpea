@@ -146,6 +146,20 @@ test('a worker gets only an approved tool and the result of its own call', async
   assert.deepEqual(sent[2], { kind: 'result', seq: 2, output: 'blue' });
 });
 
+test('a Slack step can spend only one permit and the next step must earn a new one', async () => {
+  const first = { kind: 'model', seq: 1 } as const;
+  const duplicate = harness([first, { kind: 'model', seq: 2 }]);
+  await assert.rejects(duplicate.turn.step([system, question], signal), /second Slack model request/);
+  assert.equal(duplicate.sent.filter((command) => command.kind === 'permit').length, 1);
+  await duplicate.turn.close();
+  for (const next of [{ kind: 'answer', text: 'Wrong' } as const, { ...read, seq: 3, callId: 'another' }]) {
+    const { turn } = harness([first, read, next]);
+    await turn.step([system, question], signal);
+    await assert.rejects(turn.step([system, question, call(), result], signal), /Unexpected Slack/);
+    await turn.close();
+  }
+});
+
 test('only an acknowledged declaration releases new text from its own authorized permit', async () => {
   const name = 'stream_answer';
   const messages = [{ ...system, toolsAdded: [{ ...tool, name }] }, question];

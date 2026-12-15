@@ -16,7 +16,7 @@ type Command = LinkRequest['command'];
 type ToolBinding = { name: string; alias: string };
 type ToolCall = { name: string; callId: string; args: Record<string, unknown> };
 export type CompletedSlackTool = ToolCall & { output: string };
-type Step =
+export type SlackHarnessStep =
   | { kind: 'answer'; text: string }
   | ({ kind: 'tool' } & ToolCall);
 
@@ -288,7 +288,7 @@ export class SlackHarnessTurn {
       reads: bindings.reads, exactReadHistory: true } };
   }
 
-  async step(messages: Message[], signal: AbortSignal, onDelta?: (delta: string) => void): Promise<Step> {
+  async step(messages: Message[], signal: AbortSignal, onDelta?: (delta: string) => void): Promise<SlackHarnessStep> {
     if (this.busy) throw new Error('Slack worker already has a step in progress.');
     this.busy = true;
     try {
@@ -298,7 +298,7 @@ export class SlackHarnessTurn {
     }
   }
 
-  private async advance(messages: Message[], signal: AbortSignal, onDelta?: (delta: string) => void): Promise<Step> {
+  private async advance(messages: Message[], signal: AbortSignal, onDelta?: (delta: string) => void): Promise<SlackHarnessStep> {
     signal.throwIfAborted();
     const last = messages.findLastIndex((item) => item.role !== 'system' && !isCurrentRequestContinuationMarker(item));
     let command = messages[last]?.role === 'toolResult' ? await this.result(messages, last, signal) : await this.start(messages, signal);
@@ -330,7 +330,7 @@ export class SlackHarnessTurn {
         continue;
       }
       if (event.kind === 'answer') {
-        if (session.nextSeq === 1 || (stream && !permitted) || !event.text.startsWith(sent)) {
+        if (!permitted || !event.text.startsWith(sent)) {
           throw new Error('Unexpected Slack answer.');
         }
         await this.authorize(session, signal);
@@ -342,7 +342,9 @@ export class SlackHarnessTurn {
         throw new Error('Slack worker ended or lost its place.');
       }
       if (event.kind === 'model') {
-        if (stream) permitted = event.seq;
+        // Each Flue step accounts for one provider request, including on a fresh worker.
+        if (permitted) throw new Error('Unexpected second Slack model request.');
+        permitted = event.seq;
         command = { kind: 'permit', seq: event.seq, ...(stream ? { streamAnswer: true } : {}) };
         continue;
       }
@@ -350,7 +352,7 @@ export class SlackHarnessTurn {
       const { seq, args } = event;
       // An MCP client need not expose the provider's call id.
       const callId = event.callId ?? session.link.job.submissionId + '_' + seq;
-      if (seq === 1 || !name || this.calls.has(callId)) throw new Error('Unexpected Slack tool.');
+      if (!permitted || !name || this.calls.has(callId)) throw new Error('Unexpected Slack tool.');
       await this.authorize(session, signal);
       this.calls.add(callId);
       session.pending = { seq, name, callId, args: structuredClone(args) };

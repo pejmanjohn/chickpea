@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as pause } from 'node:timers/promises';
 import { SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT } from '../../../src/slack/presentation-intent.ts';
-import { finalAnswer, tokens } from '../../../tests/helpers/practice-responses.ts';
+import { finalAnswer } from '../../../tests/helpers/practice-responses.ts';
 import { MEMBER, OWNER, PUBLIC_CHANNEL as channel, TEAM } from '../../../tests/helpers/web-chat-lane.ts';
 import { withClaudeWorker } from './private-claude.mjs';
 
@@ -11,23 +11,25 @@ const prefix = opening + '\n\n';
 const rest = 'Check the packing list before releasing the truck. On Tuesday the crew moves to the west dock.';
 const answer = prefix + rest;
 
-async function codexResponse(seq, write, hold) {
-  const item = finalAnswer(answer);
-  const response = { id: 'resp_slack', model: 'gpt-5.4' };
-  const part = { item_id: item.id, output_index: 0, content_index: 0 };
+export async function codexResponse(seq, write, item, usage, hold) {
+  const response = { id: 'resp_' + randomUUID(), model: 'gpt-5.4' };
   const send = (type, fields) => write({ seq, chunk: Buffer.from('data: ' + JSON.stringify({ type, ...fields }) + '\n\n').toString('base64') });
   write({ httpStatus: 200, seq });
   send('response.created', { response: { ...response, status: 'in_progress' } });
-  send('response.output_item.added', { item: { ...item, content: [] }, output_index: 0 });
-  send('response.content_part.added', { ...part, part: { type: 'output_text', text: '' } });
-  send('response.output_text.delta', { ...part, delta: prefix });
-  if (!await hold()) return;
-  send('response.output_text.delta', { ...part, delta: rest });
-  send('response.output_text.done', { ...part, text: answer });
-  send('response.content_part.done', { ...part, part: item.content[0] });
+  send('response.output_item.added', { item: hold ? { ...item, content: [] } : item, output_index: 0 });
+  if (hold) {
+    const part = { item_id: item.id, output_index: 0, content_index: 0 };
+    send('response.content_part.added', { ...part, part: { type: 'output_text', text: '' } });
+    send('response.output_text.delta', { ...part, delta: prefix });
+    if (!await hold()) return;
+    send('response.output_text.delta', { ...part, delta: rest });
+    send('response.output_text.done', { ...part, text: answer });
+    send('response.content_part.done', { ...part, part: item.content[0] });
+  }
   send('response.output_item.done', { item, output_index: 0 });
-  send('response.completed', { response: { ...response, status: 'completed', output: [item], usage: tokens } });
+  send('response.completed', { response: { ...response, status: 'completed', output: [item], usage } });
   write({ seq, done: true });
+  return { id: response.id, usage };
 }
 
 async function streamTurn({ lane, timestamp, routes, deliver }, binary, interrupt = false) {
@@ -52,21 +54,22 @@ async function streamTurn({ lane, timestamp, routes, deliver }, binary, interrup
     }
     return true;
   }
-  route.respond = (body, seq, write) => {
+  route.respond = (body) => {
     route.requests.push(body);
     if (route.requests.length === 1) {
       assert.ok(body.tools.some((tool) => tool.name === 'stream_answer'));
       return { type: 'function_call', id: 'fc_stream', call_id: 'call_stream', name: 'stream_answer', arguments: '{}' };
     }
-    return codexResponse(seq, write, hold);
+    route.hold = hold;
+    return finalAnswer(answer);
   };
   if (binary) {
     const hostId = randomUUID();
     await withClaudeWorker(binary, hostId, {
       mounted: [{ name: 'stream_answer', args: {} }], answer, stream: { prefix, hold, interrupt },
       inspect: (text) => route.requests.push(JSON.parse(text)),
-    }, async (exchange) => {
-      route.claude = { hostId, exchange };
+    }, async (exchange, reports) => {
+      route.claude = { hostId, exchange, reports };
       await deliver(event);
     });
   } else await deliver(event);

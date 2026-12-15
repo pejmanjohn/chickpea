@@ -52,7 +52,9 @@ export type PracticeModelRequest = {
 export type RequestRejection = 'bytes' | 'body' | 'settings' | 'authority' | 'step' | 'opening' | 'history'
   | 'outcome' | 'retry_limit' | 'changed_retry';
 
-export async function practiceModelRequest(request: Request): Promise<PracticeModelRequest | RequestRejection> {
+export async function practiceModelRequest(request: Request, options?: {
+  slackTools: readonly { name: string; description: string; inputSchema: Record<string, unknown> }[];
+}): Promise<PracticeModelRequest | RequestRejection> {
   const oversized = new Error('Practice request too large.');
   let input: unknown;
   try {
@@ -67,6 +69,15 @@ export async function practiceModelRequest(request: Request): Promise<PracticeMo
     const body = v.parse(requestBody, input, { abortEarly: true });
     const tools = body.tools.filter((entry) => entry.type === 'function');
     const names = new Set(tools.map((entry) => entry.name));
+    if (options) {
+      // Codex omits schema constraints such as pattern and minLength. Flue owns the Slack definitions.
+      if (tools.length !== options.slackTools.length || names.size !== tools.length) return 'settings';
+      for (const [index, entry] of tools.entries()) {
+        const expected = options.slackTools[index]!;
+        if (entry.name !== expected.name || entry.description !== expected.description) return 'settings';
+        entry.parameters = expected.inputSchema;
+      }
+    }
     if (body.input.some((item) => item.type === 'function_call' && !names.has(item.name))) {
       return 'settings';
     }

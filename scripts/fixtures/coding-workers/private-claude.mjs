@@ -56,11 +56,13 @@ function historyFile(home, message, completed) {
 }
 
 async function reply(res, call, answer, stream) {
+  const id = 'msg_' + randomUUID();
+  const usage = { input_tokens: 40, output_tokens: 6 };
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   const send = (type, fields) => res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...fields }) + '\n\n');
   send('message_start', { message: {
-    id: 'msg_' + randomUUID(), type: 'message', role: 'assistant', model, content: [],
-    stop_reason: null, stop_sequence: null, usage: { input_tokens: 40, output_tokens: 1 },
+    id, type: 'message', role: 'assistant', model, content: [],
+    stop_reason: null, stop_sequence: null, usage: { input_tokens: usage.input_tokens, output_tokens: 1 },
   } });
   send('content_block_start', { index: 0, content_block: answer
     ? { type: 'text', text: '' } : { type: 'tool_use', id: call.id, name: toolName(call.name), input: {} } });
@@ -73,10 +75,11 @@ async function reply(res, call, answer, stream) {
   }
   send('content_block_stop', { index: 0 });
   send('message_delta', {
-    delta: { stop_reason: answer ? 'end_turn' : 'tool_use', stop_sequence: null }, usage: { output_tokens: 6 },
+    delta: { stop_reason: answer ? 'end_turn' : 'tool_use', stop_sequence: null }, usage: { output_tokens: usage.output_tokens },
   });
   send('message_stop', {});
   res.end();
+  return { id, usage };
 }
 
 async function serveTools(reads, call, body, res) {
@@ -123,6 +126,7 @@ export async function withClaudeWorker(binary, hostId, options, run) {
   const calls = [];
   const outputs = [];
   const permits = [];
+  const reports = new Map();
   const commands = [];
   const errors = [];
   let arrivals = 0;
@@ -144,7 +148,8 @@ export async function withClaudeWorker(binary, hostId, options, run) {
     const body = JSON.parse(text);
     if (route === path) return serveTools(turn.reads, calls.at(-1), body, res);
     assert.equal(route, '/v1/messages');
-    permits.push(await permit());
+    const seq = await permit();
+    permits.push(seq);
     assertNoPracticeKey(body);
     for (const value of [raw, MCP_SECRET_REF]) assert.ok(!text.includes(value));
     // Only a verbatim workspace tool result may include the synthetic server address.
@@ -196,11 +201,16 @@ export async function withClaudeWorker(binary, hostId, options, run) {
       assert.deepEqual(result.content, [{ type: 'text', text: outputs[i] }]);
     }
     const step = steps[calls.length];
-    if (!step) return reply(res, undefined, typeof options.answer === 'function' ? options.answer(body) : options.answer, options.stream);
-    const call = { name: step.name, args: typeof step.args === 'function' ? step.args(body) : step.args, id: 'toolu_' + randomUUID() };
-    assert.ok(turn.reads.some(({ name }) => name === call.name));
-    calls.push(call);
-    return reply(res, call);
+    if (step) {
+      const call = { name: step.name, args: typeof step.args === 'function' ? step.args(body) : step.args, id: 'toolu_' + randomUUID() };
+      assert.ok(turn.reads.some(({ name }) => name === call.name));
+      calls.push(call);
+      reports.set(seq, await reply(res, call));
+    } else {
+      const answer = typeof options.answer === 'function' ? options.answer(body) : options.answer;
+      const report = await reply(res, undefined, answer, options.stream);
+      if (report) reports.set(seq, report);
+    }
   }
   const server = createServer((req, res) => {
     handle(req, res).catch((error) => {
@@ -288,7 +298,7 @@ export async function withClaudeWorker(binary, hostId, options, run) {
         await options.beforeRead?.();
       }
       return response;
-    }).catch((error) => { throw errors[0] ?? error; });
+    }, reports).catch((error) => { throw errors[0] ?? error; });
     if (errors.length) throw errors[0];
     assert.deepEqual(permits, Array.from({ length: steps.length + (stopAtTool ? 0 : 1) }, (_, i) => 2 * i + 1));
     assert.equal(arrivals, permits.length);

@@ -21,10 +21,10 @@ async function refreshedClaude(binary, route, steps, run) {
     : { mounted: steps.slice(0, draft), answer: steps[draft].draft };
   const replacement = { ...common, mounted: steps.slice(draft === -1 ? 1 : draft + 1), answer: route.answer };
   route.harness = 'claude-code';
-  await withClaudeWorker(binary, hostId, { ...common, ...initial }, async (exchange) => {
-    route.claude = { hostId, exchange };
-    await withClaudeWorker(binary, next, replacement, async (exchange) => {
-      route.replacement = { hostId: next, exchange, restore(completed) { replacement.completed = completed; } };
+  await withClaudeWorker(binary, hostId, { ...common, ...initial }, async (exchange, reports) => {
+    route.claude = { hostId, exchange, reports };
+    await withClaudeWorker(binary, next, replacement, async (exchange, reports) => {
+      route.replacement = { hostId: next, exchange, reports, restore(completed) { replacement.completed = completed; } };
       await run();
       if (route.error) throw route.error;
     });
@@ -203,8 +203,8 @@ export async function capabilities({ lane, timestamp, routes, deliver, signed, c
     const ts = timestamp();
     const turn = { harness: 'claude-code', answer, commands: [], events: [], requests: [], workspaceOutputs: new Set() };
     await withClaudeWorker(claude, hostId, { mounted: [mounted], answer, inspect: (wire) => turn.requests.push(JSON.parse(wire)) },
-      async (exchange) => {
-        turn.claude = { hostId, exchange };
+      async (exchange, reports) => {
+        turn.claude = { hostId, exchange, reports };
         routes.set('msg:' + channel + ':' + ts, turn);
         await deliver({ type: 'message', channel, channel_type: 'channel', user: OWNER, ts, thread_ts: root, text });
         if (turn.error) throw turn.error;

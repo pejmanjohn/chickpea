@@ -1,12 +1,13 @@
 // npm_config_offline=true DO_NOT_TRACK=1 npm run verify:host -- -- node --import tsx scripts/probe-slack-harness.mjs
 // Add --capabilities or --streaming for the full tool roster. On macOS append --claude /path/to/claude.
+// --provider-check rehearses two bounded Responses requests over loopback only.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHmac, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { isDeepStrictEqual, promisify } from 'node:util';
 
-import { createAssistantMessageEventStream, createProvider, fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools, normalizeContext } from '@earendil-works/pi-ai';
+import { createProvider, fauxAssistantMessage, fauxProvider, getCurrentTools, normalizeContext } from '@earendil-works/pi-ai';
 import { instrument } from '@flue/runtime';
 import { start } from '@flue/runtime/node';
 import { Hono } from 'hono';
@@ -14,15 +15,16 @@ import { Hono } from 'hono';
 import { modelAccessInterceptor } from '../src/agents/model-access-lookup.ts';
 import { compileMcpConnections } from '../src/agents/runtime-plan.ts';
 import { SlackHarnessTurn, slackHarnessPrompt, slackMemoryCurrent } from '../src/agents/slack-harness.ts';
+import { slackHarnessStream } from '../src/agents/slack-harness-stream.ts';
 import { ChickpeaSlack } from '../src/agents/slack-thread.ts';
 import { readStagedSlackTurnInput } from '../src/agents/turn-input.ts';
 import { channel } from '../src/channels/slack.ts';
-import { currentModelRequestPurpose, observeModelAccess } from '../src/config/model-access.ts';
+import { configureModelRequestRecorder, currentModelRequestPurpose, modelAccessRequest, observeModelAccess } from '../src/config/model-access.ts';
 import { mcpToolDeclaredRead } from '../src/config/mcp-tool-policy.ts';
 import { registeredPiProvider } from '../src/config/pi-provider-registry.ts';
 import { noteAgentAuthoringActivation } from '../src/management/workspace-change-tools.ts';
 import { isActiveConnectionActor, projectEffectiveMcpConnections, resolveEffectiveConnectionAccounts } from '../src/connections/runtime.ts';
-import { isCurrentRequestContinuationMarker, memoryToolPolicyInterceptor, observeMemoryToolPolicy } from '../src/memory/tool-policy.ts';
+import { memoryToolPolicyInterceptor, observeMemoryToolPolicy } from '../src/memory/tool-policy.ts';
 import { decorateAttachmentProviderStreams } from '../src/slack/attachment-model-context.ts';
 import { observeSlackAnswerStep, slackToolBoundaryFoldInterceptor } from '../src/slack/follow-up-fold.ts';
 import { observePresentationToolPolicy, presentationToolPolicyInterceptor } from '../src/slack/presentation-tool-policy.ts';
@@ -30,8 +32,10 @@ import { resolveSlackInstallationExecutionContext } from '../src/slack/installat
 import { setNodeTurnRelayWakeDefaults, startNodeTurnRelay, stopNodeTurnRelay } from '../src/slack/node-turn-relay.ts';
 import { runTurn } from '../src/slack/run-turn.ts';
 import { AGENT_FAILURE_TEXT } from '../src/slack/web-client-presenter.ts';
+import { practiceToolsDigest } from '../src/state/linked-practice-driver.ts';
+import { practiceModelRequest } from '../src/state/practice-model-request.ts';
 import { currentFlueObservationContext, workModelInvocationInterceptor } from '../src/work/model-invocation.ts';
-import { finalAnswer } from '../tests/helpers/practice-responses.ts';
+import { finalAnswer, tokens } from '../tests/helpers/practice-responses.ts';
 import { ORDER_READ, NATIVE_READ } from '../tests/helpers/private-practice.ts';
 import { installStubMcpServer } from '../tests/helpers/stub-mcp-server.ts';
 import { MCP_ACCOUNT, MCP_TOOLS, MCP_URL } from '../tests/helpers/test-run-lane.ts';
@@ -42,12 +46,14 @@ import { containers, eraseContainers, stopContainers } from './fixtures/coding-w
 import { claudeEngine, secondOrder, withClaudeWorker } from './fixtures/coding-workers/private-claude.mjs';
 import { raw } from './fixtures/coding-workers/private-orders.mjs';
 import { capabilities } from './fixtures/coding-workers/slack-capabilities.mjs';
-import { streaming } from './fixtures/coding-workers/slack-streaming.mjs';
+import { codexResponse, streaming } from './fixtures/coding-workers/slack-streaming.mjs';
 
 const args = process.argv.slice(2);
 const progressive = args[0] === '--streaming';
-const full = progressive || args[0] === '--capabilities';
+const rehearsal = args[0] === '--provider-check';
+const full = rehearsal || progressive || args[0] === '--capabilities';
 if (full) args.shift();
+if (rehearsal) assert.equal(args.length, 0, 'The Slack provider rehearsal is offline only.');
 const claude = args[0] === '--claude' ? args[1] : undefined;
 if (args.length) assert.ok(claude && args.length === 2, 'Use [--capabilities | --streaming] [--claude /path/to/claude]');
 const directory = mkdtempSync('/tmp/chickpea-slack-harness-');
@@ -173,9 +179,10 @@ function openWorker(mount, observation, route, expiresAt) {
     generation: 1, expiresAt: expiresAt ?? Date.now() + (full ? 90_000 : 30_000),
   };
   if (!route.claude) jobs.add(job.submissionId);
+  const reports = endpoint?.reports ?? new Map();
+  route.launchReports.push(reports);
   const options = {
     question: route.text,
-    slack: route.respond,
     workspaceOutputs: route.workspaceOutputs,
     async proxy(body, seq) {
       route.requests.push(body);
@@ -202,6 +209,20 @@ function openWorker(mount, observation, route, expiresAt) {
       return finalAnswer(route.late?.at === 'draft' && route.requests.length === 2 ? draft : route.answer);
     },
   };
+  const respond = route.respond ?? options.proxy;
+  options.slack = async (body, seq, write) => {
+    let item;
+    try { item = await respond(body, seq); }
+    catch (error) {
+      route.error ??= error;
+      throw error;
+    }
+    if (!item || item.httpStatus) return item;
+    // Cross Flue's threshold (32,768 less a reserve of 2,048) only on this final native answer.
+    const usage = route.mode === 'textOnly' ? { ...tokens, input_tokens: 31_000, total_tokens: 31_004 } : tokens;
+    const completed = await codexResponse(seq, write, item, usage, route.hold);
+    if (completed) reports.set(seq, completed);
+  };
   let exchange = endpoint?.exchange;
   const started = Date.now();
   const trace = (kind) => {
@@ -211,6 +232,12 @@ function openWorker(mount, observation, route, expiresAt) {
     job,
     restore: endpoint ? endpoint.restore : (completed) => { options.completed = completed; },
     exchange(request) {
+      if (request.command.kind === 'start' && rehearsal) route.tools = request.command.turn.reads;
+      if (request.command.kind === 'permit') {
+        const { seq } = request.command;
+        assert.equal(route.report, undefined, 'Two permits for one Slack step');
+        route.report = () => reports.get(seq);
+      }
       exchange ??= codexEndpoint(mount, job.hostId, (event) => {
         trace(event);
         route.events.push(event);
@@ -224,36 +251,105 @@ function openWorker(mount, observation, route, expiresAt) {
   };
 }
 
-// Preserve the native answer boundaries. Flue and the Slack presenter decide what is safe to show.
-function declaredAnswer(route, selected, messages, signal) {
-  const stream = createAssistantMessageEventStream();
-  let text = '';
-  const base = { ...fauxAssistantMessage([]), api: selected.api, provider: selected.provider, model: selected.id };
-  const message = () => ({ ...base, content: [{ type: 'text', text }] });
-  const append = (delta) => {
-    if (!delta) return;
-    text += delta;
-    stream.push({ type: 'text_delta', contentIndex: 0, delta, partial: message() });
+const dispatchDate = '2027-03-' + String(10 + Math.floor(Math.random() * 19));
+const order = JSON.stringify({ order: '44', ships: dispatchDate, internal: raw });
+
+async function rehearseProvider(lane) {
+  const ts = timestamp();
+  const channel = PUBLIC_CHANNEL;
+  const event = { type: 'message', channel, channel_type: 'channel', user: OWNER, ts,
+    text: '<!subteam^SSPROUT|@sprout> Look up order 44 in Orders. Reply with only its shipping date in YYYY-MM-DD format.' };
+  const route = { harness: 'codex', commands: [], events: [], requests: [] };
+  routes.set('msg:' + channel + ':' + ts, route);
+  const call = 'call_' + randomUUID();
+  let name;
+  route.respond = async (body) => {
+    const parsed = await practiceModelRequest(new Request('http://127.0.0.1/model', {
+      method: 'POST', body: JSON.stringify({ ...body, max_output_tokens: 2048 }),
+    }), { slackTools: route.tools });
+    assert.notEqual(typeof parsed, 'string', 'Rejected provider request: ' + String(parsed));
+    assert.equal(parsed.toolsDigest, practiceToolsDigest(route.tools));
+    assert.ok(parsed.requestBytes <= 112 * 1024);
+    const sent = JSON.parse(parsed.wire);
+    assert.equal(sent.model, 'gpt-5.4');
+    assert.equal(sent.store, false);
+    assert.equal(sent.parallel_tool_calls, false);
+    assert.equal(sent.max_output_tokens, 2048);
+    assert.equal(sent.tools.length, route.mounted.length);
+    assert.ok(sent.tools.every((tool) => tool.type === 'function'));
+    assert.deepEqual(sent.tools.map(({ name, description, parameters }) => ({ name, description, inputSchema: parameters })), route.tools);
+    assert.ok(!parsed.wire.includes(MCP_URL) && !parsed.wire.includes('refund_order'));
+    const n = route.requests.push(sent);
+    console.log('Offline Responses request', { n, functions: sent.tools.length, bytes: parsed.requestBytes });
+    if (n === 1) {
+      assert.ok(!parsed.wire.includes(dispatchDate) && !parsed.wire.includes(raw));
+      name = sent.tools.find((tool) => tool.name.endsWith('__lookup_order')).name;
+      return { type: 'function_call', id: 'fc_order', status: 'completed', call_id: call, name, arguments: '{"order":"44"}' };
+    }
+    assert.equal(n, 2);
+    assert.deepEqual(sent.input.slice(0, -2), route.requests[0].input);
+    const [asked, result] = sent.input.slice(-2);
+    assert.deepEqual([asked.type, asked.call_id, asked.name, JSON.parse(asked.arguments)], ['function_call', call, name, { order: '44' }]);
+    assert.deepEqual([result.type, result.call_id, result.output], ['function_call_output', call, order]);
+    return finalAnswer(JSON.parse(result.output).ships);
   };
-  stream.push({ type: 'start', partial: base });
-  stream.push({ type: 'text_start', contentIndex: 0, partial: message() });
-  void route.worker.step(messages, signal, append).then((event) => {
-    assert.equal(event.kind, 'answer');
-    assert.ok(event.text.startsWith(text));
-    append(event.text.slice(text.length));
-    stream.push({ type: 'text_end', contentIndex: 0, content: text, partial: message() });
-    stream.push({ type: 'done', reason: 'stop', message: message() });
-  }).catch((error) => {
-    if (signal.aborted) route.aborted = true;
-    else route.error = error;
-    const reason = signal.aborted ? 'aborted' : 'error';
-    stream.push({ type: 'error', reason, error: { ...base, stopReason: reason, errorMessage: error.message } });
-  });
-  return stream;
+  await deliver(event);
+  if (route.error) throw route.error;
+  await deliver(event);
+  assert.equal(route.requests.length, 2);
+  assert.deepEqual(orders.calls, [MCP_TOOLS.read]);
+  assert.deepEqual(route.commands, ['start', 'permit', 'result', 'permit', 'erase']);
+  assert.deepEqual(lane.slack.finals().map((reply) => [reply.threadTs, reply.text]), [[ts, dispatchDate]]);
+  const rows = await lane.stores.config.listSlackPublicContext(TEAM, channel, ts);
+  assert.deepEqual(rows.map((row) => row.text), [event.text, dispatchDate]);
+  assert.ok(!JSON.stringify(lane.slack.wireLog).includes(raw));
+  assert.deepEqual(await lane.stores.slackState.listPendingTurns(), []);
+  console.log('PASS offline Slack provider rehearsal and replay');
+}
+
+function reportedUsage({ input_tokens, output_tokens, input_tokens_details, output_tokens_details }) {
+  const cacheRead = input_tokens_details?.cached_tokens ?? 0;
+  return {
+    input: input_tokens - cacheRead, output: output_tokens, cacheRead, cacheWrite: 0, totalTokens: input_tokens + output_tokens,
+    ...(output_tokens_details ? { reasoning: output_tokens_details.reasoning_tokens } : {}),
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+}
+
+function checkReports(lane) {
+  const ids = new Set();
+  let interrupted = 0;
+  let refused = 0;
+  for (const route of routes.values()) {
+    if (!route.worker) continue;
+    const reports = route.launchReports.flatMap((launch) => [...launch.values()]);
+    const failed = route.mode === 'withdraw' || route.mode === 'loss' || route.aborted;
+    const rows = lane.db.all(`SELECT outcome, provider_response_id AS id, input_tokens AS input, output_tokens AS output,
+      cache_read_tokens AS cached, output_tokens_reasoning AS reasoning
+      FROM usage_model_requests WHERE run_id = ? AND purpose = 'reply' ORDER BY rowid`, route.submission);
+    if (failed) {
+      const outcome = route.aborted ? 'stopped' : 'error';
+      assert.deepEqual({ ...rows.pop() }, { outcome, id: null, input: 0, output: 0, cached: 0, reasoning: null });
+      if (route.mode === 'withdraw') refused++;
+      else interrupted++;
+    }
+    assert.equal(reports.length, route.requests.length - Number(!!route.aborted || route.mode === 'loss'));
+    assert.equal(rows.length, reports.length);
+    for (const [i, { id, usage }] of reports.entries()) {
+      assert.ok(!ids.has(id));
+      ids.add(id);
+      const cached = usage.input_tokens_details?.cached_tokens ?? 0;
+      assert.deepEqual({ ...rows[i] }, { outcome: 'completed', id, input: usage.input_tokens - cached, output: usage.output_tokens,
+        cached, reasoning: usage.output_tokens_details?.reasoning_tokens ?? null });
+    }
+  }
+  assert.ok(ids.size);
+  console.log('Native Slack usage', { reports: ids.size, interrupted, refused });
 }
 
 async function scenario(lane, mount, orders) {
   await provision(lane);
+  configureModelRequestRecorder((record) => lane.stores.usage.recordModelRequest(record));
   const pi = registeredPiProvider('local-stub');
   const stub = pi.getModels()[0];
   const model = full ? { ...stub, contextWindow: 262_144 } : stub;
@@ -274,6 +370,7 @@ async function scenario(lane, mount, orders) {
       return local.provider.streamSimple(selected, { messages }, options);
     }
     if (purpose === 'compaction') {
+      assert.equal(route.mode, 'textOnly');
       // Flue's summary request can include private reads. Each reply already
       // receives its bounded Slack history, so discard the prefix locally.
       if (JSON.stringify(messages).includes(raw)) discarded.set(route.instance, route.submission);
@@ -297,12 +394,8 @@ async function scenario(lane, mount, orders) {
       const prompt = normalizeContext({ systemPrompt: instructions, messages: [{ role: 'user', content: message, timestamp: Date.now() }] });
       return pi.streamSimple(selected, prompt, { signal: options.signal });
     }
-    const last = messages.findLast((item) => item.role !== 'system' && !isCurrentRequestContinuationMarker(item));
-    if (last?.role === 'toolResult' && last.toolName === 'stream_answer') {
-      return declaredAnswer(route, selected, messages, options.signal);
-    }
-    const bridge = fauxProvider({ provider: pi.id, models: [model], tokensPerSecond: 100_000 });
-    bridge.setResponses([async () => {
+    const request = modelAccessRequest(pi.id, selected, options);
+    return request.send((sent) => slackHarnessStream(sent, options.signal, async (append, record) => {
       try {
         if (route.mode === 'withdraw' && messages.at(-1).role === 'toolResult') {
           assert.equal(messages.at(-1).content[0].text, raw);
@@ -311,19 +404,20 @@ async function scenario(lane, mount, orders) {
           await config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision);
           route.revoked = true;
         }
-        const event = await route.worker.step(messages, options.signal);
-        if (event.kind === 'answer') return fauxAssistantMessage(event.text);
-        return fauxAssistantMessage(fauxToolCall(event.name, event.args, { id: event.callId }), { stopReason: 'toolUse' });
+        return await route.worker.step(messages, options.signal, append);
       } catch (error) {
         if (options.signal.aborted) route.aborted = true;
         else {
           console.error('Worker step failed', { commands: route.commands, events: route.events });
-          route.error = error;
+          route.error ??= error;
         }
         throw error;
+      } finally {
+        const report = route.report?.();
+        delete route.report;
+        if (report) record({ responseId: report.id, usage: reportedUsage(report.usage) });
       }
-    }]);
-    return bridge.provider.streamSimple(selected, { messages }, options);
+    }));
   }
   const provider = createProvider({ id: pi.id, auth: pi.auth, models: [model],
     api: decorateAttachmentProviderStreams({ stream, streamSimple: stream }) });
@@ -337,6 +431,7 @@ async function scenario(lane, mount, orders) {
     route.instance = context.instanceId;
     route.runId = observation.target.workCorrelation.runId;
     if (route.harness !== 'pi') {
+      route.launchReports = [];
       const { runtimePlan } = readStagedSlackTurnInput(observation.target.turnJobId);
       const grants = runtimePlan.mcpConnections;
       assert.deepEqual(grants.map(({ id, allowedTools }) => [id, allowedTools]),
@@ -596,6 +691,7 @@ async function scenario(lane, mount, orders) {
   }
 
   try {
+    if (rehearsal) return await rehearseProvider(lane);
     if (progressive) return await streaming({ lane, timestamp, routes, deliver, claude });
     if (full) return await capabilities({ lane, timestamp, routes, deliver, signed, claude, orders });
     await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: earlier, expectedRevision: 0 });
@@ -613,7 +709,7 @@ async function scenario(lane, mount, orders) {
       const requests = [];
       const answer = 'Order 43 is ready on Thursday.';
       await withClaudeWorker(claude, hostId, { answer, inspect: (text) => requests.push(JSON.parse(text)) },
-        (exchange) => say(root, OWNER, 'And order 43?', 'claude-code', answer, { endpoint: { hostId, requests, exchange } }));
+        (exchange, reports) => say(root, OWNER, 'And order 43?', 'claude-code', answer, { endpoint: { hostId, requests, exchange, reports } }));
     }
     await say(root, OWNER, 'Summarize that for me.', 'pi', summary);
     await revise(root, 'Summarize that for me.');
@@ -649,6 +745,10 @@ const orders = installStubMcpServer(MCP_URL, Object.values(MCP_TOOLS), {
   },
   inputSchema: { type: 'object', properties: { order: { type: 'string' } }, required: ['order'] },
   answer(args) {
+    if (rehearsal) {
+      assert.deepEqual(args, { order: '44' });
+      return order;
+    }
     if (isDeepStrictEqual(args, { order: '43' })) return secondOrder;
     assert.deepEqual(args, { order: '42' });
     return raw;
@@ -661,7 +761,10 @@ globalThis.fetch = (input, init) => {
 };
 try {
   const mount = prepareCodex(directory);
-  await withLane((lane) => scenario(lane, mount, orders), timestamp);
+  await withLane(async (lane) => {
+    await scenario(lane, mount, orders);
+    checkReports(lane);
+  }, timestamp);
   for (const id of jobs) assert.deepEqual(containers(id), []);
 } finally {
   globalThis.fetch = originalFetch;
