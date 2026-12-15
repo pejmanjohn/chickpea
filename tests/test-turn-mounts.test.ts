@@ -4,7 +4,6 @@
  * Cloudflare target or an environment flag, rather than a plan key, does not
  * show here; the lane and staging checks cover Cloudflare-target mounts.
  */
-import { ROUTINE_LIMITS } from '../src/routines/limits.ts';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 
@@ -80,6 +79,7 @@ import { ROUTINE_RESULT_DATA_NAME } from '../src/agents/routine-execution-data.t
 import { ROUTINE_UNREAD_SOURCE_INSTRUCTION } from '../src/agents/routine-result.ts';
 import { previewFraming } from '../src/management/mcp-v5/schedule-preview.ts';
 import { createSlackTurnInput, parseSlackTurnInput } from '../src/agents/turn-input.ts';
+import { ROUTINE_LIMITS } from '../src/routines/limits.ts';
 
 const MCP_TOOL = (name: string) => `mcp__connection_test_mcp__${name}`;
 

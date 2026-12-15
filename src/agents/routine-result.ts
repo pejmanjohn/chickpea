@@ -37,7 +37,7 @@ export function useRoutineResult(): void {
   });
   useTool({
     name: 'submit_routine_result',
-    description: 'Submit the one final result for this routine occurrence. message is its post; each entry of moreMessages is one more separate post, in order.',
+    description: 'Submit the one final result for this routine occurrence. message is its post. Only when the instructions ask for separate posts, each entry of moreMessages is one more post, in order.',
     input: RoutineModelResultSchema,
     output: v.string(),
     run: ({ data: result }) => {
