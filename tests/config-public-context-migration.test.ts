@@ -19,6 +19,7 @@ test('an existing extension marker still upgrades retained context before writes
     // Simulate the pre-change table while retaining the already-installed
     // extension marker and data: table creation now takes its early return.
     db.exec('ALTER TABLE config_slack_public_context DROP COLUMN content_version_ts');
+    db.exec('ALTER TABLE config_slack_public_context DROP COLUMN deleted');
     assert.equal(db.all('PRAGMA table_info(config_slack_public_context)').some((row) => row.name === 'content_version_ts'), false);
 
     const upgraded = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
@@ -42,5 +43,40 @@ test('an existing extension marker still upgrades retained context before writes
       exec: () => { assert.fail('attach must not execute schema DDL'); },
     }, agentRoutineDeletion, { agents: [] });
     assert.deepEqual(attached.listSlackPublicContext(input.workspaceId, input.channelId, input.rootTs), edited);
+    attached.deleteSlackPublicContextMessage(input.workspaceId, input.channelId, input.rootTs, input.messageTs);
+    attached.putSlackPublicContext(input);
+    assert.deepEqual(attached.listSlackPublicContext(input.workspaceId, input.channelId, input.rootTs), edited.slice(1));
+  } finally { db.close(); }
+});
+
+test('deleting a recorded reply clears its contents and prevents replay and reseeding after reopen', () => {
+  const db = openStateDb(':memory:');
+  try {
+    const store = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
+    const key = ['T1', 'C1', '100.1', '101.1'] as const;
+    const input = {
+      workspaceId: key[0], channelId: key[1], rootTs: key[2], messageTs: key[3], role: 'app' as const,
+      text: 'Private', authorName: 'Orders', authorId: 'B_ORDERS', contentVersionTs: '102.1', gapBeforeTs: '101.0',
+      files: [{ name: 'order.pdf' }], fileRefs: [{ id: 'F_ORDER', name: 'order.pdf', sizeBytes: 10 }],
+      images: [{ id: 'F_IMAGE', name: 'label.png', sizeBytes: 20, mimeType: 'image/png' }],
+    };
+    const original = store.putSlackPublicContext(input);
+    assert.equal(store.deleteSlackPublicContextMessage(...key), true);
+    assert.equal(store.deleteSlackPublicContextMessage(...key), false);
+    assert.equal(store.deleteSlackPublicContextMessage('T1', 'C1', '100.1', '103.1'), false);
+    const reopened = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
+    assert.equal(reopened.seedSlackPublicContext([input]), 0);
+    reopened.putSlackPublicContext({ ...input, contentVersionTs: '108.1' });
+    assert.deepEqual(reopened.listSlackPublicContext('T1', 'C1', '100.1'), []);
+    assert.deepEqual(db.all('SELECT * FROM config_slack_public_context').map((row) => ({ ...row })), [{
+      workspace_id: 'T1', channel_id: 'C1', root_ts: '100.1', message_ts: '101.1',
+      role: 'human', text: '', agent_id: null, content_version_ts: null, author_kind: null,
+      author_id: null, author_name: null, files_json: null, images_json: null, file_refs_json: null,
+      gap_before_ts: null, updated_at: original.updatedAt, deleted: 1,
+    }]);
+    reopened.putSlackPublicContext({ ...input, channelId: 'C2' });
+    assert.equal(reopened.listSlackPublicContext('T1', 'C2', '100.1')[0]?.text, input.text);
+    reopened.deleteSlackPublicContextRoot('T1', 'C1', '100.1');
+    assert.equal(reopened.seedSlackPublicContext([input]), 1);
   } finally { db.close(); }
 });

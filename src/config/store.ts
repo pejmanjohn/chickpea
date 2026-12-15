@@ -718,6 +718,7 @@ export class ConfigStoreLogic {
       // Existing installs already carry the extension marker. Their column
       // upgrades must run after the marker-guarded table creation path too.
       addColumnIfMissing(this.db, 'config_slack_public_context', 'content_version_ts', 'TEXT');
+      addColumnIfMissing(this.db, 'config_slack_public_context', 'deleted', 'INTEGER');
       // Thread-record authorship: additive and nullable, so older code that
       // never reads them keeps working (an app row reads as a human row there).
       for (const column of ['author_kind', 'author_id', 'author_name', 'files_json', 'images_json', 'gap_before_ts', 'file_refs_json']) {
@@ -1836,7 +1837,7 @@ export class ConfigStoreLogic {
     this.pruneExpiredSlackPublicContext(now);
     const rows = this.db.all(
       `SELECT * FROM config_slack_public_context
-       WHERE workspace_id = ? AND channel_id = ? AND root_ts = ?
+       WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND deleted IS NULL
        ORDER BY CAST(message_ts AS REAL), message_ts`,
       workspaceId,
       channelId,
@@ -1861,7 +1862,7 @@ export class ConfigStoreLogic {
          AND CAST(message_ts AS REAL) <= ?
          AND root_ts IN (
            SELECT root_ts FROM config_slack_public_context
-           WHERE workspace_id = ? AND channel_id = ?
+           WHERE workspace_id = ? AND channel_id = ? AND deleted IS NULL
            GROUP BY root_ts HAVING MAX(updated_at) >= ?
          )
        ORDER BY CAST(message_ts AS REAL) DESC, message_ts DESC LIMIT ?`,
@@ -1889,7 +1890,7 @@ export class ConfigStoreLogic {
          AND CAST(message_ts AS REAL) >= ?
          AND root_ts IN (
            SELECT root_ts FROM config_slack_public_context
-           WHERE workspace_id = ? AND channel_id = ?
+           WHERE workspace_id = ? AND channel_id = ? AND deleted IS NULL
            GROUP BY root_ts HAVING MAX(updated_at) >= ?
          )
        GROUP BY agent_id
@@ -1932,7 +1933,8 @@ export class ConfigStoreLogic {
         file_refs_json = COALESCE(excluded.file_refs_json, config_slack_public_context.file_refs_json),
         gap_before_ts = COALESCE(config_slack_public_context.gap_before_ts, excluded.gap_before_ts),
         updated_at = excluded.updated_at
-      WHERE (config_slack_public_context.role <> 'agent' OR excluded.role = 'agent') AND
+      WHERE config_slack_public_context.deleted IS NULL AND
+        (config_slack_public_context.role <> 'agent' OR excluded.role = 'agent') AND
         (excluded.role = 'agent' OR config_slack_public_context.content_version_ts IS NULL OR
          (excluded.content_version_ts IS NOT NULL AND
           CAST(excluded.content_version_ts AS REAL) >= CAST(config_slack_public_context.content_version_ts AS REAL)))`,
@@ -2056,9 +2058,14 @@ export class ConfigStoreLogic {
     rootTs: string,
     messageTs: string,
   ): boolean {
+    // Slack can redeliver the original after the delete. Keep its key under the
+    // same thread bound and expiry so neither an upsert nor a seed revives it.
     return this.db.run(
-      `DELETE FROM config_slack_public_context
-       WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts = ?`,
+      `UPDATE config_slack_public_context
+       SET deleted = 1, role = 'human', text = '', agent_id = NULL, content_version_ts = NULL,
+           author_kind = NULL, author_id = NULL, author_name = NULL, files_json = NULL,
+           images_json = NULL, file_refs_json = NULL, gap_before_ts = NULL
+       WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts = ? AND deleted IS NULL`,
       workspaceId,
       channelId,
       rootTs,
@@ -3869,6 +3876,7 @@ export class ConfigStoreLogic {
         file_refs_json TEXT,
         gap_before_ts TEXT,
         updated_at INTEGER NOT NULL,
+        deleted INTEGER,
         PRIMARY KEY (workspace_id, channel_id, root_ts, message_ts)
       )`,
     );
