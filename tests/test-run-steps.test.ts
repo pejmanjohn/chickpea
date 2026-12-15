@@ -147,7 +147,7 @@ test('each cut result is also kept whole, first step first, until the run\'s 400
 
 test('each input its line changed is also kept whole, redacted and without what the line leaves out, until the run\'s 200,000 characters are spent', () => {
   // A plan's arguments, long past the line's 200 characters, with a key the Agent copied into them.
-  const promotions = Array.from({ length: 8 }, (_, index) => ({ exam: `EXAM${index}`, code: 'SALE20', start: '2026-12-15' }));
+  const promotions = Array.from({ length: 8 }, (_, index) => ({ sku: `SKU${index}`, percentOff: 20, start: '2026-12-15' }));
   const { steps: [planned, short], inputs } = steps([
     { toolName: 'mcp__conn_probe_7f3__probe_search', input: { promotions, token: KEY }, output: 'planned' },
     { toolName: 'mcp__conn_probe_7f3__probe_search', input: { q: 'refunds' }, output: 'ok' },
