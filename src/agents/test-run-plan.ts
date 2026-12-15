@@ -1,7 +1,9 @@
 /**
  * A test run's plan (V5): the Agent a direct message from the caller runs,
  * from the parts `resolveAgentRunPlan` resolves for them, narrowed to reads
- * and to writes the service can check without making.
+ * and to writes the service can check without making. Its repositories and
+ * coding workspace are the Agent's own, reached read-only
+ * (runtimePlanRepositoryAccess).
  * Only admission compiles one, so nothing at Worker startup imports this.
  */
 import { compileRuntimePlan, RUNTIME_PLAN_SCHEMA_VERSION, type RuntimePlanV2 } from './runtime-plan.ts';
@@ -29,12 +31,13 @@ export interface TestRunConversation {
 export function compileTestRunPlan(parts: AgentRunPlanParts, test: TestRunConversation): RuntimePlanV2 {
   const { handoffContext: _handoff, threadGuest: _guest, ...assignment } = parts.assignment;
   return compileRuntimePlan({
-    assignment: { ...assignment, agent: { ...assignment.agent, repositories: [] } },
+    assignment,
     ...(test.installation ? { installation: test.installation } : {}),
     instructions: test.instructions,
     memoryEpoch: test.memoryEpoch,
     runtimeModel: parts.runtimeModel,
     ...(parts.runtimeModelRoute ? { runtimeModelRoute: parts.runtimeModelRoute } : {}),
+    ...(parts.codingWorkspace ? { codingWorkspace: true, codingModel: parts.codingWorkspace.codingModel } : {}),
     webSearch: parts.webSearch,
     effectiveConnections: parts.connections.flatMap(practiceOnly),
     ...(parts.teamReconnects ? { teamReconnects: parts.teamReconnects } : {}),

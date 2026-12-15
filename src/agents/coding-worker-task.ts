@@ -40,7 +40,7 @@ import type {
   CodingWorkerUsageRecord,
   WorkspaceMilestoneRecord,
 } from '../slack/coding-worker-run.ts';
-import { runtimePlanWorkspaceConversationKey, type RuntimePlanV2 } from './runtime-plan.ts';
+import { runtimePlanRepositoryAccess, runtimePlanWorkspaceConversationKey, type RuntimePlanV2 } from './runtime-plan.ts';
 
 export { CHICKPEA_SUBMISSION_DURABILITY } from './submission-durability.ts';
 
@@ -73,13 +73,24 @@ export function createRuntimePlanCodingTools(input: RuntimePlanWorkspaceTaskTool
   roster: WorkspaceRoster;
   taskRunning: (workspaceId: string) => boolean;
 }) {
+  const workspaceTools = createWorkspaceTools({ resolve: input.resolve, roster: input.roster, taskRunning: input.taskRunning });
+  if (!runtimePlanCodingTasks(input.plan)) return workspaceTools;
   const options = runtimePlanWorkspaceTaskOptions(input);
   return [
-    ...createWorkspaceTools({ resolve: input.resolve, roster: input.roster, taskRunning: input.taskRunning }),
+    ...workspaceTools,
     createWorkspaceTaskTool(options),
     createWorkspaceTaskResumeTool(options),
     createWorkspaceTaskSteerTool(options),
   ];
+}
+
+/**
+ * Whether a run may hand work to a coding worker: its tools, their
+ * instruction and the check that waits on them. A test run may not, since a
+ * worker pushes, and it reads code only (runtimePlanRepositoryAccess).
+ */
+export function runtimePlanCodingTasks(plan: Pick<RuntimePlanV2, 'conversation'>): boolean {
+  return runtimePlanRepositoryAccess(plan) === 'write';
 }
 
 /** The would-stop check for coding tasks a coordinator running `plan` left running. */

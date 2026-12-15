@@ -533,14 +533,14 @@ test('X2: a turn mints only through its own installation\'s bindings, whatever i
     { id: 'repo_b', installationId: GITHUB_B, accountLogin: 'acme-b', fullName: 'acme-b/secret', enabled: true },
     { id: 'repo_a', installationId: GITHUB_B, accountLogin: 'acme-a', fullName: 'acme-a/turn-app', enabled: true },
   ];
-  const access = await resolveRepositoryAccess(grants, env as never);
+  const access = await resolveRepositoryAccess(grants, env as never, 'write');
   assert.deepEqual(access.grants.map(({ id }) => id), ['repo_a']);
   assert.deepEqual(mints(fetched), [GITHUB_A], 'B\'s installation is never minted');
   assert.deepEqual(JSON.parse(fetched[0]!.body!).repositories, ['turn-app']);
   assert.ok(access.connectors.every((connector) => connector.pathPrefixes.every((prefix) => !prefix.includes('acme-b'))));
   // Only B's account: governed, and nothing minted.
   fetched.length = 0;
-  const none = await resolveRepositoryAccess(grants.slice(0, 2), env as never);
+  const none = await resolveRepositoryAccess(grants.slice(0, 2), env as never, 'write');
   assert.deepEqual(none, { grants: [], connectors: [], credentialMode: 'app', governsGithubHosts: true });
   assert.deepEqual(fetched, []);
 });
@@ -584,7 +584,7 @@ test('a coding task\'s mint GitHub answers 404, in its turn or its Sandbox\'s eg
   const { TAG_STATE } = onCloudflare(t);
   const grant = { id: 'repo_a', installationId: GITHUB_A, accountLogin: 'acme-a', fullName: 'acme-a/coding-app', enabled: true };
   let port = platform(t);
-  const turn = await resolveRepositoryAccess([grant], hostedEnv(INSTALLATION_A, { TAG_STATE }) as never);
+  const turn = await resolveRepositoryAccess([grant], hostedEnv(INSTALLATION_A, { TAG_STATE }) as never, 'write');
   assert.deepEqual(turn.grants, []);
   assert.deepEqual(port.gone, [[INSTALLATION_A, GITHUB_A]]);
 

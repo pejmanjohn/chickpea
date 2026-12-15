@@ -186,7 +186,7 @@ const ran: string[] = [];
 
 function FeeProbe() {
   useModel(`${ANTHROPIC_COMPAT_PROVIDER_ID}/${SCRIPTED_MODEL}`);
-  for (const name of ['read_slack_channel', 'read_slack_thread']) {
+  for (const name of ['read_slack_channel', 'read_slack_thread', 'workspace_exec']) {
     useTool({
       name,
       description: `The synthetic ${name}.`,
@@ -1152,7 +1152,7 @@ test('the shell posts the task row only when its plan\'s repository grant minted
         mint === 'failed'
           ? async () => new Response('failed', { status: 500 })
           : async () => Response.json({ token: 'installation-token', expires_at: new Date(Date.now() + 3_600_000).toISOString() }),
-        () => resolveRepositoryAccess([grant]),
+        () => resolveRepositoryAccess([grant], undefined, 'write'),
       );
       assert.equal(access.grants.length, mint === 'failed' ? 0 : 1);
       const modelAccess = createModelAccessInterceptor({
@@ -1289,5 +1289,21 @@ test('a practice run makes as many calls as a direct message would, and pays the
   script();
   assert.deepEqual(await slackTurn('test-turn-as-a-dm'), { text: 'done' });
   assert.deepEqual(practiced, tiers(posts), 'the same fees as a direct message making the same calls');
+  assert.deepEqual(practiced, ['chat:posted', 'task:posted']);
+});
+
+test('a practice run that runs a command in its coding workspace pays the task fee a direct message would', { timeout: 20_000 }, async (t) => {
+  const posts = hostedPort(t);
+  testTurnInterceptors(t);
+  const script = () => scriptedProvider([callsTools('workspace_exec'), answers]);
+  script();
+  ran.length = 0;
+  assert.equal(await testTurnReply('test-turn-workspace'), 'done');
+  assert.deepEqual(ran, ['workspace_exec']);
+  const practiced = tiers(posts);
+  posts.length = 0;
+  script();
+  assert.deepEqual(await slackTurn('test-turn-workspace-as-a-dm'), { text: 'done' });
+  assert.deepEqual(practiced, tiers(posts), 'the same fees as a direct message');
   assert.deepEqual(practiced, ['chat:posted', 'task:posted']);
 });

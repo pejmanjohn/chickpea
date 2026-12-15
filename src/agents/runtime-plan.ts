@@ -95,6 +95,17 @@ export type RuntimePlanSurface = 'channel_thread' | 'direct_message' | 'test';
  */
 export type RuntimePlanSandboxMode = 'bash';
 
+/**
+ * How a run may reach its repositories. A test run reads them only, which
+ * its surface decides; its plan also says so, as `sandbox.repositoryAccess`,
+ * so a release from before test runs could read code refuses the plan.
+ */
+export type RuntimePlanRepositoryAccess = 'read' | 'write';
+
+export function runtimePlanRepositoryAccess(plan: Pick<RuntimePlanV2, 'conversation'>): RuntimePlanRepositoryAccess {
+  return plan.conversation.surface === 'test' ? 'read' : 'write';
+}
+
 export interface RuntimePlanConversationV2 {
   workspaceId: string;
   channelId: string;
@@ -323,9 +334,10 @@ export interface RuntimePlanV2 {
   /**
    * The Agent's own environment, always `bash`. A stored V2/V3 plan admitted
    * with an attached container reads as `bash` with the coding-workspace
-   * capability (see `parseRuntimePlanV2`).
+   * capability (see `parseRuntimePlanV2`). `repositoryAccess` marks a test
+   * run that reaches repositories or a coding workspace.
    */
-  sandbox: { mode: RuntimePlanSandboxMode };
+  sandbox: { mode: RuntimePlanSandboxMode; repositoryAccess?: 'read' };
   artifactDestination: {
     kind: 'slack_conversation';
     channelId: string;
@@ -550,6 +562,7 @@ export function compileRuntimePlan(
       }))
       .sort(compareBy('id'))
     : [];
+  const repositories = compileRepositories(input.assignment.agent.repositories);
   const planWithoutRevision: Omit<RuntimePlanV2, 'harnessRevision'> = {
     schemaVersion,
     continuityPolicy: input.continuityPolicy ?? DEFAULT_CONTINUITY_POLICY,
@@ -623,8 +636,13 @@ export function compileRuntimePlan(
     ...(managedConnections.length > 0
       ? { managedConnections }
       : {}),
-    repositories: compileRepositories(input.assignment.agent.repositories),
-    sandbox: { mode: 'bash' },
+    repositories,
+    sandbox: {
+      mode: 'bash',
+      ...(conversation.surface === 'test' && (repositories.length > 0 || input.codingWorkspace)
+        ? { repositoryAccess: 'read' as const }
+        : {}),
+    },
     artifactDestination: {
       kind: 'slack_conversation',
       channelId: conversation.channelId,
@@ -1232,7 +1250,7 @@ export function parseRuntimePlanV2(
       128,
     );
   const repositories = arrayOf(record.repositories, 'repositories', parseRepository, 256);
-  const sandboxRecord = exactRecord(record.sandbox, 'sandbox', ['mode']);
+  const sandboxRecord = exactRecord(record.sandbox, 'sandbox', ['mode', 'repositoryAccess'], ['repositoryAccess']);
   const storedSandboxMode = oneOf(
     sandboxRecord.mode,
     'sandbox.mode',
@@ -1249,7 +1267,16 @@ export function parseRuntimePlanV2(
   if (attachedContainer && codingWorkspace) {
     throw new Error('Runtime plan codingWorkspace requires the virtual sandbox.');
   }
-  const sandbox = { mode: 'bash' as const };
+  if (sandboxRecord.repositoryAccess !== undefined && (sandboxRecord.repositoryAccess !== 'read' || !test)) {
+    throw new Error('Runtime plan sandbox.repositoryAccess is read, and only on a test run.');
+  }
+  if (test && (attachedContainer || ((repositories.length > 0 || codingWorkspace) && sandboxRecord.repositoryAccess !== 'read'))) {
+    throw new Error('Runtime plan V5 reaches code only read-only, and says so.');
+  }
+  const sandbox: RuntimePlanV2['sandbox'] = {
+    mode: 'bash',
+    ...(sandboxRecord.repositoryAccess === 'read' ? { repositoryAccess: 'read' as const } : {}),
+  };
   const artifactRecord = exactRecord(
     record.artifactDestination,
     'artifactDestination',
@@ -1373,11 +1400,10 @@ const TEST_RUN_FORBIDDEN: ReadonlyArray<readonly [string, (plan: RuntimePlanV2) 
   ['an unknown caller', ({ actorMembershipId }) => !actorMembershipId],
   ['a front desk', ({ frontDesk }) => frontDesk],
   ['handoff context', ({ handoffContext }) => handoffContext],
-  ['a coding workspace', ({ codingWorkspace }) => codingWorkspace],
+  // Repositories and a coding workspace are read-only on a test run (runtimePlanRepositoryAccess).
   // Website logins need a browser, so they are refused with it.
   ['a browser', ({ browserCapability }) => browserCapability],
   ['an image model', ({ imageCapability }) => imageCapability?.filled],
-  ['repositories', ({ repositories }) => repositories.length],
   ['connection selections', ({ connectionSelections }) => connectionSelections],
   ['connection authorizations', ({ connectionAuthorizations }) => connectionAuthorizations?.length],
   ['connection choices', ({ connectionChoices }) => connectionChoices?.length],

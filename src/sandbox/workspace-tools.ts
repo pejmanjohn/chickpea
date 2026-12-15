@@ -40,7 +40,8 @@ export const WORKSPACE_TASK_TOOL_NAME = 'workspace_task';
 export const WORKSPACE_TASK_RESUME_TOOL_NAME = 'workspace_task_resume';
 export const WORKSPACE_TASK_STEER_TOOL_NAME = 'workspace_task_steer';
 
-export const WORKSPACE_TOOL_NAMES = [
+/** The tools that act in the workspace themselves, which a test run mounts; the rest hand work to a coding worker. */
+export const WORKSPACE_DIRECT_TOOL_NAMES = [
   WORKSPACE_OPEN_TOOL_NAME,
   WORKSPACE_LIST_TOOL_NAME,
   WORKSPACE_CLOSE_TOOL_NAME,
@@ -48,6 +49,10 @@ export const WORKSPACE_TOOL_NAMES = [
   WORKSPACE_READ_TOOL_NAME,
   WORKSPACE_WRITE_TOOL_NAME,
   WORKSPACE_LIST_FILES_TOOL_NAME,
+] as const;
+
+export const WORKSPACE_TOOL_NAMES = [
+  ...WORKSPACE_DIRECT_TOOL_NAMES,
   WORKSPACE_TASK_TOOL_NAME,
   WORKSPACE_TASK_RESUME_TOOL_NAME,
   WORKSPACE_TASK_STEER_TOOL_NAME,

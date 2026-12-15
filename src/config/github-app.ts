@@ -700,9 +700,10 @@ export async function createInstallationToken(
 /**
  * Runtime-only token cache. Keeping it outside createInstallationToken avoids
  * reusing an admin enumeration token (minted with different permissions) for
- * an agent turn. Runtime callers always supply the fixed repository permission
- * cap; the cache key follows GitHub's repository down-scope, while an omitted
- * repository set intentionally collapses all installation-wide requests.
+ * an agent turn. The cache key follows GitHub's repository down-scope and the
+ * permissions asked for, so a practice run's read-only token and a Slack
+ * turn's write token are never shared; an omitted repository set
+ * intentionally collapses all installation-wide requests.
  * Serving many installations, the mint gate runs before the cache, and the
  * key carries the installation served, so an unbound GitHub installation
  * never reaches a cached token.
@@ -727,6 +728,7 @@ export async function getCachedInstallationToken(
     platform?.installationId,
     installationId,
     options.repositories,
+    options.permissions,
   );
   const cached = installationTokenCache.get(cacheKey);
   if (cached) {
@@ -800,10 +802,13 @@ function installationTokenCacheKey(
   scope: string | undefined,
   installationId: number,
   repositories: string[] | undefined,
+  permissions: Record<string, string> | undefined,
 ): string {
   const repositorySet =
     repositories === undefined ? null : [...new Set(repositories)].sort();
-  return JSON.stringify(['app', appId, scope ?? null, installationId, repositorySet]);
+  const permissionSet =
+    permissions === undefined ? null : Object.entries(permissions).sort(([left], [right]) => left.localeCompare(right));
+  return JSON.stringify(['app', appId, scope ?? null, installationId, repositorySet, permissionSet]);
 }
 
 async function currentAppJwt(

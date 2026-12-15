@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 
-import { resolveRepositoryAccess } from '../src/agents/slack-thread.ts';
+import type { RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
+import { resolveRepositoryAccess, resolveSandboxScopedRepositoryAccess } from '../src/agents/slack-thread.ts';
 import { createConnectorScopedBash, DEFAULT_EGRESS_POLICY, type ConnectorFetchResult } from '../src/config/egress.ts';
 import { configureHostedGithub, resetHostedGithubForTests } from '../src/config/hosted-github.ts';
 import { configureInstallationAdmission, resetInstallationAdmissionForTests } from '../src/config/installation-admission.ts';
@@ -10,7 +11,7 @@ import { scopeInstallationEnv, splitInstallationObjectName } from '../src/config
 import { SqliteSettingsStore, type SettingsPatch } from '../src/config/settings-store.ts';
 import type { RepositoryGrant } from '../src/config/types.ts';
 import type { SandboxEgressContext } from '../src/sandbox/cloudflare-policy.ts';
-import { decideSandboxEgress } from '../src/sandbox/egress-handler.ts';
+import { decideSandboxEgress, REPOSITORY_READ_PERMISSIONS } from '../src/sandbox/egress-handler.ts';
 import { githubSandboxOutbound, SANDBOX_BLOCKED_STATUS, type SandboxEgressStub } from '../src/sandbox/egress-outbound.ts';
 import {
   admitGithubRequest,
@@ -126,8 +127,8 @@ async function hosted(t: TestContext, seeds: Record<string, Record<string, strin
     /** From now on the state store fails every read and write of the GitHub counts. */
     breakCounts() { countsBroken = true; },
     env: (installationId: string) => scopeInstallationEnv({ ...HOSTED, TAG_STATE } as Record<string, unknown>, { installationId }),
-    egressEnv: (installationId: string) => egressEnv({ ...HOSTED, TAG_STATE }, {
-      installationId, turnId: 'turn_1', policy: { grants: [installationId === INSTALLATION_A ? GRANT_A : GRANT_B], mode: 'app' },
+    egressEnv: (installationId: string, mode: 'app' | 'app_read' = 'app') => egressEnv({ ...HOSTED, TAG_STATE }, {
+      installationId, turnId: 'turn_1', policy: { grants: [installationId === INSTALLATION_A ? GRANT_A : GRANT_B], mode },
     }),
   };
 }
@@ -204,9 +205,16 @@ function github(t: TestContext, answer: (request: Sent) => Response = () => new 
   return sent;
 }
 
-/** An Agent's Worker-side bash with the installation's repository connectors. */
-async function agentBash(env: Record<string, unknown>, grants: RepositoryGrant[]) {
-  const access = await resolveRepositoryAccess(grants, env as never);
+/** A plan's conversation on a surface: only the surface decides its repository access. */
+const onSurface = (surface: RuntimePlanV2['conversation']['surface']): Pick<RuntimePlanV2, 'conversation'> => ({
+  conversation: { workspaceId: 'T0SURFACE', channelId: 'D0SURFACE', threadTs: 'test', surface, continuityKey: 'agent_surface' },
+});
+
+/** An Agent's Worker-side bash with the installation's repository connectors, as a run on `surface` resolves them. */
+async function agentBash(env: Record<string, unknown>, grants: RepositoryGrant[], surface: RuntimePlanV2['conversation']['surface'] = 'direct_message') {
+  const access = await resolveSandboxScopedRepositoryAccess({
+    plan: onSurface(surface), repositories: grants, env: env as never, unavailableFallback: false,
+  });
   assert.ok(access.connectors.length > 0, 'the turn has repository connectors');
   const sandbox = await createConnectorScopedBash(DEFAULT_EGRESS_POLICY, true, access.connectors).createSandbox({} as never);
   return {
@@ -383,6 +391,114 @@ test('bash: connectors salvaged per repository after a stale grant are gated too
   await deployment.store(INSTALLATION_A).setSetting(GITHUB_WRITES_KEY, spentWrites(GITHUB_WRITES_PER_WINDOW));
   assert.equal((await bash.curl(`-X POST https://api.github.com/repos/acme-a/salvage-two/issues -d '{}'`)).status, 429);
   assert.equal(sent.length, 0);
+});
+
+// --- A practice run reads only, on both paths --------------------------------
+
+/**
+ * Mints answered with a token named for what it may do, so a request shows
+ * the token it carries whichever test minted it first: the process caches
+ * tokens across tests.
+ */
+function namedTokens(t: TestContext): unknown[] {
+  const minted: unknown[] = [];
+  const inner = globalThis.fetch;
+  globalThis.fetch = (async (input: Request | string | URL, init?: RequestInit) => {
+    const request = input instanceof Request ? input : new Request(String(input), init);
+    if (/^\/app\/installations\/\d+\/access_tokens$/.test(new URL(request.url).pathname)) {
+      const { permissions } = await request.json() as { permissions: Record<string, string> };
+      minted.push(permissions);
+      const kind = Object.values(permissions).every((level) => level === 'read') ? 'read' : 'write';
+      return Response.json({ token: `${kind}-token-${minted.length}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() });
+    }
+    return inner(request);
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = inner; });
+  return minted;
+}
+
+/** The kind of token a forwarded GitHub request carried, in either header form. */
+function tokenKind({ headers }: Sent): string | undefined {
+  const authorization = headers.get('Authorization') ?? '';
+  const token = authorization.startsWith('Basic ')
+    ? atob(authorization.slice('Basic '.length)).split(':')[1]
+    : authorization.slice('Bearer '.length);
+  return /^(read|write)-token-/.exec(token ?? '')?.[1] ?? (token === 'installation-token' ? 'write' : undefined);
+}
+
+test('practice container egress forwards only reads, with a read-only token, and spends no write budget', async (t) => {
+  const deployment = await hosted(t);
+  const sent = github(t);
+  const minted = namedTokens(t);
+  const egress = (method: string, url: string, headers: Record<string, string> = {}) => githubSandboxOutbound(
+    new Request(url, { method, headers, ...(method === 'GET' || method === 'HEAD' ? {} : { body: 'x' }) }),
+    deployment.egressEnv(INSTALLATION_A, 'app_read'), { containerId: 'do_a' },
+  );
+  const reads: Array<[string, string]> = [
+    ['GET', READ],
+    ['GET', 'https://github.com/acme-a/app.git/info/refs?service=git-upload-pack'],
+    ['POST', 'https://github.com/acme-a/app.git/git-upload-pack'],
+  ];
+  for (const [method, url] of reads) assert.equal((await egress(method, url)).status, 200, `${method} ${url}`);
+  const refused: Array<[string, string, Record<string, string>?]> = [
+    ['POST', 'https://github.com/acme-a/app.git/git-receive-pack'],
+    ['GET', 'https://github.com/acme-a/app.git/info/refs?service=git-receive-pack'],
+    ['POST', 'https://api.github.com/repos/acme-a/app/issues'],
+    ['PATCH', 'https://api.github.com/repos/acme-a/app/issues/1'],
+    ['PUT', 'https://api.github.com/repos/acme-a/app/contents/README.md'],
+    ['POST', 'https://api.github.com/repos/acme-a/app/pulls'],
+    ['GET', 'https://api.github.com/repos/acme-a/app/issues/1', { 'X-HTTP-Method-Override': 'PATCH' }],
+    ['POST', 'https://github.com/acme-a/app.git/info/lfs/objects/batch'],
+  ];
+  for (const [method, url, headers] of refused) {
+    assert.equal((await egress(method, url, headers)).status, SANDBOX_BLOCKED_STATUS, `${method} ${url}`);
+  }
+  assert.deepEqual(sent.map(({ method, url }) => [method, url]), reads, 'only the reads left');
+  assert.deepEqual(sent.map(tokenKind), ['read', 'read', 'read'], 'each with a read-only token');
+  assert.ok(minted.every((permissions) => JSON.stringify(permissions) === JSON.stringify(REPOSITORY_READ_PERMISSIONS)));
+  assert.equal(await stored(deployment.store(INSTALLATION_A)), undefined, 'no write was counted');
+
+  // A Slack turn's container on the same installation keeps its writes, with a write token.
+  assert.equal((await githubSandboxOutbound(new Request('https://github.com/acme-a/app.git/git-receive-pack', { method: 'POST', body: 'pack' }),
+    deployment.egressEnv(INSTALLATION_A), { containerId: 'do_a' })).status, 200);
+  assert.equal(tokenKind(sent.at(-1)!), 'write', 'a write token, never the cached read one');
+  assert.equal((await stored(deployment.store(INSTALLATION_A)))?.writes.length, 1);
+});
+
+test('practice bash sends GitHub reads and refuses every write before it leaves', async (t) => {
+  const deployment = await hosted(t);
+  const sent = github(t);
+  namedTokens(t);
+  const bash = await agentBash(deployment.env(INSTALLATION_A), [GRANT_A], 'test');
+  assert.equal(bash.access.credentialMode, 'app_read', 'its coding workspace would get read-only egress too');
+  assert.equal((await bash.curl(READ)).status, 200);
+  assert.equal((await bash.curl(`-I ${READ}`)).status, 200, 'HEAD reads');
+  assert.equal((await bash.curl('-X POST https://github.com/acme-a/app.git/git-upload-pack -d want')).status, 200, 'a Git fetch reads');
+  for (const write of [
+    ISSUE,
+    PULL,
+    `-X PATCH https://api.github.com/repos/acme-a/app/issues/1 -d '{"state":"closed"}'`,
+    `-X PUT https://api.github.com/repos/acme-a/app/contents/README.md -d '{}'`,
+    `-X DELETE https://api.github.com/repos/acme-a/app/git/refs/heads/main`,
+    `-H 'X-HTTP-Method-Override: PATCH' https://api.github.com/repos/acme-a/app/issues/1`,
+    `'https://api.github.com/repos/acme-a/app/issues/1?_method=PATCH'`,
+    `'https://github.com/acme-a/app.git/info/refs?service=git-receive-pack'`,
+    `-X POST https://github.com/acme-a/app.git/git-receive-pack -d pack`,
+  ]) {
+    const result = await bash.exec(write);
+    assert.notEqual(result.exitCode, 0, `${write} is refused`);
+  }
+  assert.deepEqual(sent.map(({ method }) => method), ['GET', 'HEAD', 'POST'], 'nothing but the reads left');
+  assert.deepEqual(sent.map(tokenKind), ['read', 'read', 'read'], 'each with a read-only token');
+  assert.equal(await stored(deployment.store(INSTALLATION_A)), undefined, 'no write was counted');
+
+  // Every other surface's bash on the same installation keeps its write token.
+  for (const surface of ['direct_message', 'channel_thread'] as const) {
+    const slack = await agentBash(deployment.env(INSTALLATION_A), [GRANT_A], surface);
+    assert.equal(slack.access.credentialMode, 'app', surface);
+    assert.equal((await slack.curl(ISSUE)).status, 200, surface);
+    assert.equal(tokenKind(sent.at(-1)!), 'write', surface);
+  }
 });
 
 // --- One budget across both paths ----------------------------------------------
@@ -803,7 +919,7 @@ test('a rate-limited mint is not retried, per repository or otherwise', async (t
     { ...GRANT_A, id: 'mint_2', fullName: 'acme-a/mint-two' },
   ];
   t.mock.method(console, 'warn', () => {});
-  const access = await resolveRepositoryAccess(grants, env as never);
+  const access = await resolveRepositoryAccess(grants, env as never, 'write');
   assert.deepEqual(access.connectors, []);
   assert.equal(mints.length, 1, 'one mint, no salvage');
 });
@@ -817,7 +933,7 @@ test('standalone: bash connectors carry no gate, writes are not counted and GitH
   const sent = github(t, () => answer());
   await withEnv({ GITHUB_APP_ID: 'standalone-app-77', GITHUB_APP_PRIVATE_KEY: PRIVATE_KEY, CHICKPEA_TENANCY: undefined }, async () => {
     const env = { TAG_STATE };
-    const access = await resolveRepositoryAccess([GRANT_A], env as never);
+    const access = await resolveRepositoryAccess([GRANT_A], env as never, 'write');
     assert.ok(access.connectors.length > 0);
     assert.ok(access.connectors.every((connector) => connector.forward === undefined), 'no gate');
     const sandbox = await createConnectorScopedBash(DEFAULT_EGRESS_POLICY, true, access.connectors).createSandbox({} as never);

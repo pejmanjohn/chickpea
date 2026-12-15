@@ -9,6 +9,7 @@ import {
 import type { RepositoryGrant } from '../src/config/types.ts';
 import {
   decideSandboxEgress,
+  githubRequestEffect,
   REPOSITORY_PERMISSIONS,
   resolveRepositoryInstallationScope,
   type SandboxEgressDecision,
@@ -440,4 +441,60 @@ test('sandbox egress rejects unsupported methods, plaintext URLs, and URL creden
       input.url,
     );
   }
+});
+
+test('a practice run\'s egress passes only what surely reads: fetches and API reads, never a push, a write or a registry upload', () => {
+  const grants = [repositoryGrant()];
+  const decide = (method: string, url: string, headers?: Record<string, string>) => decideSandboxEgress({
+    url, method, grants, allowedHosts: ['registry.npmjs.org'], readOnly: true,
+    ...(headers ? { headers: new Headers(headers) } : {}),
+  });
+  const allowed: Array<[string, string]> = [
+    ['GET', 'https://api.github.com/repos/Acme/Alpha/contents/src/index.ts'],
+    ['GET', 'https://api.github.com/repos/Acme/Alpha/issues?state=open'],
+    ['GET', 'https://github.com/Acme/Alpha.git/info/refs?service=git-upload-pack'],
+    ['POST', 'https://github.com/Acme/Alpha.git/git-upload-pack'],
+    ['GET', 'https://api.github.com/search/code?q=parseOrder+repo:Acme/Alpha'],
+    ['GET', 'https://registry.npmjs.org/left-pad'],
+    ['HEAD', 'https://registry.npmjs.org/left-pad'],
+  ];
+  for (const [method, url] of allowed) {
+    const decision = decide(method, url);
+    assert.equal(decision.allowed, true, `${method} ${url}`);
+    if (decision.allowed && decision.kind === 'github') assert.equal(decision.effect, 'read', `${method} ${url} reads`);
+  }
+  const denied: Array<[string, string, Record<string, string>?]> = [
+    ['POST', 'https://github.com/Acme/Alpha.git/git-receive-pack'],
+    ['GET', 'https://github.com/Acme/Alpha.git/info/refs?service=git-receive-pack'],
+    ['GET', 'https://github.com/Acme/Alpha.git/info/refs?service=git-rec%65ive-pack'],
+    ['GET', 'https://github.com/Acme/Alpha/info/refs?service=GIT-RECEIVE-PACK'],
+    ['POST', 'https://api.github.com/repos/Acme/Alpha/issues/1/comments'],
+    ['PATCH', 'https://api.github.com/repos/Acme/Alpha/issues/1'],
+    ['PUT', 'https://api.github.com/repos/Acme/Alpha/contents/README.md'],
+    ['POST', 'https://api.github.com/repos/Acme/Alpha/pulls'],
+    ['POST', 'https://api.github.com/repos/Acme/Alpha/git/refs'],
+    ['GET', 'https://api.github.com/repos/Acme/Alpha/issues/1', { 'X-HTTP-Method-Override': 'PATCH' }],
+    ['GET', 'https://api.github.com/repos/Acme/Alpha/issues/1?_method=DELETE'],
+    ['POST', 'https://github.com/Acme/Alpha.git/git-upload-pack?_method=PUT'],
+    ['POST', 'https://github.com/Acme/Alpha.git/info/lfs/objects/batch'],
+    ['POST', 'https://registry.npmjs.org/-/v1/login'],
+    ['PUT', 'https://registry.npmjs.org/left-pad'],
+  ];
+  for (const [method, url, headers] of denied) {
+    assert.equal(decide(method, url, headers).allowed, false, `${method} ${url} ${JSON.stringify(headers ?? {})}`);
+  }
+  assert.deepEqual(decide('POST', 'https://api.github.com/repos/Acme/Alpha/issues'),
+    { allowed: false, reason: 'read-only', repositories: ['Acme/Alpha'] });
+
+  // Without readOnly, a Slack turn's container keeps every write it had.
+  for (const [method, url] of [
+    ['POST', 'https://github.com/Acme/Alpha.git/git-receive-pack'],
+    ['POST', 'https://api.github.com/repos/Acme/Alpha/pulls'],
+    ['POST', 'https://registry.npmjs.org/-/v1/login'],
+  ] as const) {
+    const host = new URL(url).hostname;
+    assert.equal(decideSandboxEgress({ url, method, grants, allowedHosts: host === 'registry.npmjs.org' ? [host] : [] }).allowed, true, `${method} ${url}`);
+  }
+  assert.equal(githubRequestEffect(new URL('https://api.github.com/repos/Acme/Alpha'), 'HEAD', undefined), 'read');
+  assert.equal(githubRequestEffect(new URL('https://api.github.com/repos/Acme/Alpha'), 'HEAD', new Headers({ 'X-HTTP-Method-Override': 'POST' })), 'write');
 });

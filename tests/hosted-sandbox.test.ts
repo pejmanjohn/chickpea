@@ -284,6 +284,21 @@ test('hosted registry egress reads its installation and allowlist from the Sandb
   assert.deepEqual(fetched, [NPM]);
 });
 
+test('a practice run\'s container reaches its registries only to read', async (t) => {
+  admitted(t);
+  const fetched = withFetch(t);
+  const registry = (mode: 'app' | 'app_read', method: string) => packageRegistrySandboxOutbound(
+    new Request(NPM, { method, ...(method === 'POST' ? { body: '{}' } : {}) }),
+    egressEnv(HOSTED, { installationId: INSTALLATION_A, turnId: 'turn_a', policy: { grants: [], mode, packageRegistryHosts: ['registry.npmjs.org'] } }).env,
+    { containerId: 'do_a' },
+  );
+  assert.equal((await registry('app_read', 'GET')).status, 200);
+  assert.equal((await registry('app_read', 'HEAD')).status, 200);
+  assert.equal((await registry('app_read', 'POST')).status, SANDBOX_BLOCKED_STATUS);
+  assert.equal((await registry('app', 'POST')).status, 200, 'a Slack turn\'s container keeps POST');
+  assert.equal(fetched.length, 3);
+});
+
 test('hosted egress fails closed when the Sandbox names no installation or has no turn policy', async (t) => {
   const fetched = withFetch(t);
   const unnamed = egressEnv(HOSTED, { turnId: 'turn_a', policy: policy(['registry.npmjs.org']) });

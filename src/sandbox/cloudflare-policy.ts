@@ -10,7 +10,16 @@ const SANDBOX_EGRESS_POLICY_STORAGE_KEY = 'chickpea.sandbox.egress-policy.v2';
 const SANDBOX_TURN_ID_STORAGE_KEY = 'chickpea.sandbox.turn-id.v1';
 const SANDBOX_TURN_PROGRESS_STORAGE_KEY = 'chickpea.sandbox.turn-progress.v1';
 
-export type SandboxCredentialMode = 'app';
+/**
+ * How a turn's container reaches its repositories: `app` with the GitHub
+ * App's write token, `app_read` (a practice run) with a read-only token and
+ * only requests that surely read, and only GET and HEAD to the registries. A
+ * release before `app_read` reads a policy that names it as empty: it denies
+ * all GitHub egress, while its registry handler keeps its usual methods.
+ */
+export type SandboxCredentialMode = 'app' | 'app_read';
+
+const SANDBOX_CREDENTIAL_MODES: ReadonlySet<unknown> = new Set<SandboxCredentialMode>(['app', 'app_read']);
 
 export interface SandboxEgressPolicy {
   grants: RepositoryGrant[];
@@ -142,19 +151,19 @@ export class SandboxPolicyState {
   }
 }
 
-/** Bind stored policy to the sole supported live credential mode. */
+/** Bind stored policy to the live GitHub connection: both credential modes mint through the App. */
 export function sandboxEgressGrantsForMode(
   policy: SandboxEgressPolicy,
-  currentMode: SandboxCredentialMode | 'none',
+  liveMode: 'app' | 'none',
 ): RepositoryGrant[] | undefined {
-  if (policy.mode !== currentMode) return undefined;
+  if (policy.mode === null || liveMode !== 'app') return undefined;
   return validEnabledRepositoryGrants(policy.grants);
 }
 
 function isSandboxEgressPolicy(value: unknown): value is SandboxEgressPolicy {
   if (typeof value !== 'object' || value === null) return false;
   const candidate = value as Partial<SandboxEgressPolicy>;
-  if (candidate.mode !== null && candidate.mode !== 'app') {
+  if (candidate.mode !== null && !SANDBOX_CREDENTIAL_MODES.has(candidate.mode)) {
     return false;
   }
   return (
