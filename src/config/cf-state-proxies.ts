@@ -340,6 +340,7 @@ import {
 import type {
   ListRoutineReportDateDeliveriesInput,
   ReconcileRoutineDeliveryInput,
+  RecordRoutineDeliveryPostInput,
   ReleaseRoutineDeliveryInput,
   RoutineDayPostRpcRequest,
   RoutineDayPostRpcResponse,
@@ -3207,6 +3208,10 @@ export class CfRoutineStore implements RoutineStore {
   }
   async releaseDelivery(input: ReleaseRoutineDeliveryInput): Promise<RoutineRun> {
     return this.requiredRun(await this.dayPost({ kind: 'release_delivery', input }));
+  }
+  // No fallback: a store on older code rejects it, and the post it records reads back as unknown.
+  async recordDeliveryPost(input: RecordRoutineDeliveryPostInput): Promise<RoutineRun> {
+    return this.requiredRun(await this.dayPost({ kind: 'record_delivery_post', input }));
   }
   async getRecoveryDelivery(
     occurrenceId: string,

@@ -109,7 +109,12 @@ export interface TestRunResult {
   /** A failure Chickpea credited back, as a direct message's is. */
   creditedBack?: true;
   /** A schedule preview's one result, as its scheduled run's result tool took it. */
-  routineResult?: { outcome: 'succeeded' | 'no_op'; message: string; changeKey?: string | undefined };
+  routineResult?: {
+    outcome: 'succeeded' | 'no_op';
+    message: string;
+    moreMessages?: string[] | undefined;
+    changeKey?: string | undefined;
+  };
   /** What a schedule preview ran, in the schedule's place: `ran` names a direct message only. */
   previewRan?: Omit<PracticeRan, 'place'> & { place: 'channel' | 'dm' };
   /** What a schedule preview read that its real run may be refused, known at admission. */

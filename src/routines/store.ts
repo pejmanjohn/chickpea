@@ -31,6 +31,7 @@ import type {
 import type {
   ListRoutineReportDateDeliveriesInput,
   ReconcileRoutineDeliveryInput,
+  RecordRoutineDeliveryPostInput,
   ReleaseRoutineDeliveryInput,
   RoutineDeliveryClaim,
   RoutineReportDateDelivery,
@@ -83,6 +84,7 @@ import {
   type RoutineConfirmationDraft,
   type RoutineDefinition,
   type RoutineDefinitionContent,
+  type RoutineDeliveryPosts,
   type RoutineDestination,
   type RoutineDueClaimBatch,
   type RoutineMaintenanceResult,
@@ -304,6 +306,7 @@ interface RunRow {
   notice_delivery_status?: NonNullable<RoutineRun['noticeDeliveryStatus']> | null; notice_kind?: RoutineRun['noticeKind'];
   notice_delivery_lease_until?: number | null; notice_delivery_channel_id?: string | null;
   notice_delivery_message_ts?: string | null; delivery_attempts?: number | null; delivery_thread_ts?: string | null;
+  delivery_posts_json?: string | null;
 }
 
 interface AdmissionRow {
@@ -2472,6 +2475,10 @@ export class RoutineStoreLogic {
     return (await import('./day-post-store.ts')).releaseDelivery(this, input);
   }
 
+  async recordDeliveryPost(input: RecordRoutineDeliveryPostInput): Promise<RoutineRun> {
+    return (await import('./day-post-store.ts')).recordDeliveryPost(this, input);
+  }
+
   getRecoveryDelivery(occurrenceId: string): RoutineRecoveryDelivery | undefined {
     if (!isOpaqueRoutineId(occurrenceId)) {
       throw routineError('routine_recovery_delivery_invalid', 'Routine recovery delivery is invalid.');
@@ -2781,6 +2788,7 @@ export class RoutineStoreLogic {
       ['notice_delivery_status', "TEXT NOT NULL DEFAULT 'none'"], ['notice_delivery_lease_until', 'INTEGER'],
       ['notice_delivery_channel_id', 'TEXT'], ['notice_delivery_message_ts', 'TEXT'], ['notice_kind', 'TEXT'],
       ['delivery_attempts', 'INTEGER NOT NULL DEFAULT 0'], ['delivery_thread_ts', 'TEXT'],
+      ['delivery_posts_json', 'TEXT'],
     ] as const) {
       addColumnIfMissing(this.db, 'routine_runs', name, definition);
     }
@@ -4321,6 +4329,9 @@ function validateAgentSettlement(settlement: RecordRoutineAgentSettlementInput['
     (result !== undefined && (
       !['succeeded', 'no_op'].includes(result.status) ||
       typeof result.message !== 'string' || result.message.length > 16_000 ||
+      (result.moreMessages !== undefined && (
+        !Array.isArray(result.moreMessages) || result.moreMessages.length >= ROUTINE_LIMITS.maxPostsPerRun ||
+        !result.moreMessages.every((text) => typeof text === 'string' && text.length > 0 && text.length <= 16_000))) ||
       (result.changeKeyHash !== null && !/^[a-f0-9]{64}$/.test(result.changeKeyHash)) ||
       typeof result.suppressedAsNoOp !== 'boolean' ||
       !Number.isSafeInteger(result.toolCallCount) || result.toolCallCount < 0 ||
@@ -4618,8 +4629,9 @@ function rowToRun(row: RunRow): RoutineRun {
     toolCallCount: row.tool_call_count,
     deliveryStatus: row.delivery_status,
     deliveryLeaseUntil: row.delivery_lease_until,
-    deliveryChannelId: row.delivery_channel_id,
-    deliveryMessageTs: row.delivery_message_ts,
+    deliveryChannelId: row.delivery_channel_id ?? postsOf(row)?.channelId ?? null,
+    // A run with several posts shows its first once it is in Slack, whatever became of the rest.
+    deliveryMessageTs: row.delivery_message_ts ?? postsOf(row)?.posted[0] ?? null,
     changeKeyHash: row.change_key_hash,
     baselineChangeKeyHash: row.baseline_change_key_hash,
     suppressedAsNoOp: row.suppressed_as_no_op === 1,
@@ -4637,7 +4649,12 @@ function rowToRun(row: RunRow): RoutineRun {
     noticeDeliveryChannelId: row.notice_delivery_channel_id ?? null,
     noticeDeliveryMessageTs: row.notice_delivery_message_ts ?? null,
     deliveryAttempts: row.delivery_attempts ?? 0, deliveryThreadTs: row.delivery_thread_ts ?? null,
+    ...(row.delivery_posts_json ? { deliveryPosts: postsOf(row)! } : {}),
   };
+}
+
+function postsOf(row: Pick<RunRow, 'delivery_posts_json'>): RoutineDeliveryPosts | undefined {
+  return row.delivery_posts_json ? JSON.parse(row.delivery_posts_json) as RoutineDeliveryPosts : undefined;
 }
 
 function rowToAdmission(row: AdmissionRow): RoutineAdmissionAttempt {

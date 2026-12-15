@@ -179,6 +179,8 @@ interface Harness {
   leasesFor: string[];
   /** Thread record writes: each post's thread root, and each thread routed to the Agent. */
   records: { contexts: Array<{ rootTs: string; messageTs: string }>; routes: number };
+  /** Each wait delivery asked for: between a run's posts, and before a rate-limited retry. */
+  sleeps: number[];
   /** The run's live access as it was admitted. */
   access(): RoutineRuntimeAccess;
   /** One observer: its own agent read, which replies when `finish` is called, unless `immediate`. */
@@ -260,6 +262,7 @@ async function harness(t: TestContext, suffix: string, options: {
   const leaseScript: Harness['leaseScript'] = [];
   const leasesFor: string[] = [];
   const records: Harness['records'] = { contexts: [], routes: 0 };
+  const sleeps: number[] = [];
   const nextLease = async () => {
     const next = leaseScript.shift() ?? true;
     if (next instanceof Error) throw next;
@@ -296,6 +299,7 @@ async function harness(t: TestContext, suffix: string, options: {
     };
     const outcome = executeRoutineOccurrence({ env: {}, store, occurrenceId: created.id, attempt: admission.attempt }, {
       now: () => clock.at,
+      sleep: async (delayMs) => { sleeps.push(delayMs); },
       settingsStore: settings,
       usageRecordingEnabled: true,
       usageStore: usage,
@@ -345,7 +349,7 @@ async function harness(t: TestContext, suffix: string, options: {
 
   return {
     store, settings, usage, slack, clock, routine, attempt: admission.attempt, dispatches, reads, prompts,
-    persistenceErrors, accessScript, leaseScript, leasesFor, records, access: baseAccess, observe,
+    persistenceErrors, accessScript, leaseScript, leasesFor, records, sleeps, access: baseAccess, observe,
     run: created,
     execute: (options) => observe(options).outcome,
     current: async () => (await store.getRun(created.id))!,
@@ -1419,4 +1423,88 @@ test('a routine store on the previous build answers each recovery method as that
     resultStatus: 'delivery_unknown', deliveryStatus: 'unknown', confirmedWrites: 0, uncertainWrites: 0, effectCategories: [],
     scheduleState: 'active', nextRecoveryStep: 'next_run_scheduled', at,
   }), /Unexpected routine state response/);
+});
+
+// Several posts from one run: each finding is its own post, and a post whose
+// outcome went unknown is settled before the rest go, so none posts twice.
+const FINDINGS = [BRIEF, `${BRIEF} Finding two.`, `${BRIEF} Finding three.`];
+const findingsReply = () => reply({ moreMessages: FINDINGS.slice(1) });
+
+test('a run with three findings posts three top-level messages, each starting a thread routed to its Agent', async (t) => {
+  const h = await harness(t, 'three_posts');
+  assert.equal(await h.execute({ reply: findingsReply }), 'completed');
+  const briefs = h.slack.briefs();
+  assert.deepEqual(briefs.map(({ text }) => text.split('\n')[0]), FINDINGS, 'each finding is its own post, in order');
+  assert.deepEqual(briefs.map(({ thread_ts }) => thread_ts), [undefined, undefined, undefined]);
+  assert.deepEqual(briefs.map(({ metadata }) => metadata?.event_payload?.post), [undefined, '1', '2'],
+    'the first post carries the metadata a single post always had');
+  assert.equal(h.records.routes, 3, 'a reply under any of them reaches the Agent');
+  assert.deepEqual(h.records.contexts.map(({ rootTs, messageTs }) => rootTs === messageTs), [true, true, true]);
+  const run = await h.current();
+  assert.deepEqual([run.status, run.deliveryStatus, run.deliveryMessageTs], ['succeeded', 'delivered', briefs[0]!.ts]);
+  assert.deepEqual(run.deliveryPosts?.posted, briefs.map(({ ts }) => ts));
+  assert.deepEqual(h.sleeps, [ROUTINE_LIMITS.postSpacingMs, ROUTINE_LIMITS.postSpacingMs], 'posts are paced');
+  assert.equal(h.slack.notices().length, 0);
+});
+
+test('a one-message result keeps no record of several posts and waits for nothing', async (t) => {
+  const h = await harness(t, 'one_post');
+  assert.equal(await h.execute(), 'completed');
+  await assertDeliveredOnce(h);
+  const run = await h.current();
+  assert.equal(run.deliveryPosts, undefined);
+  assert.equal(h.slack.briefs()[0]!.metadata?.event_payload?.post, undefined);
+  assert.deepEqual(h.sleeps, []);
+});
+
+test('a later post whose acknowledgement was lost is read back, and only the posts after it go', async (t) => {
+  const h = await harness(t, 'lost_second');
+  h.slack.postModes.push('ok', 'accepted_lost');
+  assert.equal(await h.execute({ reply: findingsReply }), 'resumable');
+  let run = await h.current();
+  assert.deepEqual([run.deliveryStatus, run.deliveryPosts?.posted.length], ['unknown', 1]);
+  assert.equal(run.deliveryMessageTs, h.slack.briefs()[0]!.ts, 'the first post shows while the rest settle');
+  h.clock.at += SETTLED + 30_000;
+  assert.equal(await h.execute({ reply: findingsReply }), 'completed');
+  run = await h.current();
+  assert.deepEqual(h.slack.briefs().map(({ text }) => text.split('\n')[0]), FINDINGS, 'no finding posted twice');
+  assert.deepEqual([run.status, run.deliveryStatus], ['succeeded', 'delivered']);
+  assert.deepEqual(run.deliveryPosts?.posted, h.slack.briefs().map(({ ts }) => ts));
+  assert.equal(h.records.routes, 3);
+  assert.deepEqual(await recoverySteps(h), ['delivery:ack_lost:deferred', 'readback:ack_lost:reconciled', 'delivery:completed:recovered']);
+});
+
+test('a later post that may still land is not called absent before its claim ends; then only it posts again', async (t) => {
+  const h = await harness(t, 'late_second');
+  h.slack.postModes.push('ok', 'dropped');
+  assert.equal(await h.execute({ reply: findingsReply }), 'resumable');
+  const claimedAt = (await h.current()).deliveryLeaseUntil! - ROUTINE_LIMITS.deliveryLeaseMs;
+  h.clock.at = claimedAt + 90_000;
+  assert.equal(await h.execute({ reply: findingsReply }), 'resumable', 'a post sent late in the claim could still land');
+  assert.equal(h.slack.calls.posts, 2, 'nothing posted while it could');
+  h.clock.at = claimedAt + ROUTINE_LIMITS.deliveryLeaseMs + 30_000;
+  assert.equal(await h.execute({ reply: findingsReply }), 'completed');
+  assert.deepEqual(h.slack.briefs().map(({ text }) => text.split('\n')[0]), FINDINGS);
+  assert.equal(h.slack.calls.posts, 4, 'the dropped post went once more, then the last');
+  assert.equal((await h.current()).deliveryStatus, 'delivered');
+});
+
+test('a run that stops after some of its posts says how many went out', async (t) => {
+  const h = await harness(t, 'partial_notice');
+  h.slack.postModes.push('ok', 'dropped');
+  assert.equal(await h.execute({ reply: findingsReply }), 'resumable');
+  h.slack.reads.failing = true;
+  h.clock.at = await pastWindow(h);
+  assert.equal(await h.execute({ reply: findingsReply }), 'completed');
+  const run = await h.current();
+  assert.deepEqual([run.status, run.failureClass, run.deliveryMessageTs], ['failed', 'delivery_unknown', h.slack.briefs()[0]!.ts]);
+  assert.match(h.slack.notices()[0]!.text, /1 of its 3 posts went out before it stopped\. I finished the report/);
+});
+
+test("a schedule that posts in a saved thread makes each post a separate reply there", async (t) => {
+  const h = await harness(t, 'thread_posts', { destination: { kind: 'channel', channelId: CHANNEL, threadTs: SAVED_THREAD } });
+  assert.equal(await h.execute({ reply: findingsReply }), 'completed');
+  assert.deepEqual(h.slack.briefs().map(({ thread_ts }) => thread_ts), [SAVED_THREAD, SAVED_THREAD, SAVED_THREAD]);
+  assert.equal(h.records.routes, 0, 'the thread already belongs to the conversation');
+  assert.equal((await h.current()).deliveryStatus, 'delivered');
 });

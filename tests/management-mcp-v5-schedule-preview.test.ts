@@ -403,6 +403,20 @@ test('the verdict is the real run\'s: no_op, unchanged, a reply under that day\'
   assert.equal(h.slack.posts.length, 2, 'only the two real runs posted');
 });
 
+// Defect caught: a preview that shows one of a run's several posts, or lists posts for a run that makes one.
+test('a preview of a run with several posts shows each, in order; its first is the post', async (t) => {
+  const h = await harness(t, 'preview-posts');
+  const routine = await h.schedule();
+  h.settles({ outcome: 'succeeded', message: POST, moreMessages: [' Second finding. ', 'Third finding.'] });
+  const preview = await h.preview(routine.id, 'key_posts');
+  assert.deepEqual([preview.verdict, preview.post, preview.posts], ['would_post', { text: POST },
+    [{ text: POST }, { text: 'Second finding.' }, { text: 'Third finding.' }]]);
+  h.clock.advance(3 * MINUTE);
+  h.settles({ outcome: 'succeeded', message: POST });
+  const single = await h.preview(routine.id, 'key_single');
+  assert.deepEqual([single.verdict, single.posts], ['would_post', undefined]);
+});
+
 // Defect caught: a client that polls starts a second run, or a running preview can't be read without its key.
 test('a preview still going returns its key, and the same key reads it once done without running it again', async (t) => {
   const h = await harness(t, 'preview-running');
