@@ -772,7 +772,8 @@ test('a press turn with a checked Google Ads write mounts it, and is told after 
     assert.ok(namesOf(pressed!).includes('google_ads_schedule_promotions'));
     assert.ok(namesOf(pressed!).includes('update_card'));
     const system = systemOf(pressed!);
-    const order = [testTurnFraming(REQUESTER), CHECKED_CHANGES_FRAMING, PRESSED_CARD_FRAMING].map((part) => system.indexOf(part));
+    const order = [testTurnFraming(REQUESTER, false, practiceCodeAccess(plan)), CHECKED_CHANGES_FRAMING, PRESSED_CARD_FRAMING]
+      .map((part) => system.indexOf(part));
     assert.ok(order.every((at, index) => at >= 0 && (index === 0 || at > order[index - 1]!)), 'framing, then checks, then the press');
     const [plain] = await runTestTurn(await testPlan(lane), ASK);
     assert.ok(!systemOf(plain!).includes(CHECKED_CHANGES_FRAMING), 'no checked tool, no word of checks');
