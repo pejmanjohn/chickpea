@@ -1053,8 +1053,7 @@ export class ConnectionAccountService {
     if (!source.policy.signIn?.signedBy) {
       return new ManagedConnectionConflictError('Reconnect that sign-in before another Agent uses it');
     }
-    const issued = source.policy.signIn?.accessLane ?? signInGroupAccessLane(connector, input.group);
-    if (!laneCovers(issued, input.needed)) {
+    if (!laneCovers(issuedAccessLane(connector, source, input.group), input.needed)) {
       return new ManagedConnectionConflictError('That sign-in does not cover the access this Agent needs');
     }
     // The sign-in's own signer stands in for the actor: it is their account that would back both kinds.
@@ -1511,8 +1510,10 @@ export class ConnectionAccountService {
 
   /**
    * Choose what one Agent may do with a ready managed connection: one or more
-   * of the capabilities the account allows and the catalog still offers. The
-   * account's ceiling and the sign-in it shares with other Agents stay as they are.
+   * of the catalog capabilities its sign-in covers (choosableCapabilities). One
+   * the account does not list yet joins its ceiling first, as
+   * addManagedCapabilities does; on a personal connection only its owner widens
+   * the ceiling. The sign-in it shares with other Agents stays as it is.
    */
   async setManagedCapabilities(input: {
     principal: AuthPrincipal;
@@ -1528,19 +1529,35 @@ export class ConnectionAccountService {
         !connector || connector.providerId !== account.providerId) {
       throw new ManagedCapabilityChoiceError('unavailable');
     }
-    const offered = new Set(connector.capabilities
-      .map(({ id }) => id)
-      .filter((id) => policy.allowedCapabilities.includes(id)));
+    const offered = new Set(choosableCapabilities(connector, account, await this.signInGroup(account)));
     const chosen = [...new Set(input.allowedCapabilities)];
     if (chosen.length === 0) throw new ManagedCapabilityChoiceError('empty');
     if (chosen.some((capability) => !offered.has(capability))) {
       throw new ManagedCapabilityChoiceError('not_allowed');
     }
+    const added = chosen.filter((capability) => !policy.allowedCapabilities.includes(capability));
+    if (added.length > 0 && account.ownerKind === 'member' &&
+        account.ownerMembershipId !== input.principal.membershipId) {
+      throw new AuthorizationError();
+    }
     if (resourceConstraintsUnreadable(binding)) throw new ManagedCapabilityChoiceError('unavailable');
     // As setAgentPages does, the account revision orders this choice against a
     // reconnect or resource change, and the binding is written only as it was read.
     // A file the Agent creates moves the binding too, so a lost write reads it again.
-    const updatedAccount = await this.dependencies.config.putConnectionAccount(account, input.expectedRevision);
+    // The ceiling widens first: an Agent uses only what its binding lists too.
+    const updatedAccount = await this.dependencies.config.putConnectionAccount(added.length === 0 ? account : {
+      ...account,
+      policy: { ...policy, allowedCapabilities: [...policy.allowedCapabilities, ...added] },
+    }, input.expectedRevision);
+    if (added.length > 0) {
+      console.info(JSON.stringify({
+        event: 'chickpea.managed_connection.capabilities_added',
+        connectionAccountId: account.id,
+        agentId: input.agentId,
+        actorMembershipId: input.principal.membershipId,
+        capabilities: added,
+      }));
+    }
     let current: AgentConnectionBinding | undefined = binding;
     for (let attempt = 1; current?.agentId === binding.agentId && current.enabled && attempt <= 3; attempt += 1) {
       if (resourceConstraintsUnreadable(current)) throw new ManagedCapabilityChoiceError('unavailable');
@@ -1781,6 +1798,19 @@ export class ConnectionAccountService {
         }));
       }
     }
+  }
+
+  /** For each managed account in the workspace, by id, what Admin's tool editor offers on it (choosableCapabilities). */
+  async managedCapabilityChoices(workspaceId: string): Promise<Map<string, string[]>> {
+    const accounts = await this.dependencies.config.listConnectionAccounts(workspaceId);
+    const groups = new Map(signInGroups(accounts).flatMap((group) => group.map(({ id }) => [id, group] as const)));
+    const choices = new Map<string, string[]>();
+    for (const account of accounts) {
+      const connector = account.policy.kind === 'managed' ? this.catalog().connector(account.policy.toolkit) : undefined;
+      if (connector?.providerId !== account.providerId) continue;
+      choices.set(account.id, choosableCapabilities(connector, account, groups.get(account.id) ?? [account]));
+    }
+    return choices;
   }
 
   /** The auth-config lane a new sign-in for this managed account must use; see signInGroupAccessLane. */
@@ -2141,6 +2171,35 @@ function signInGroupAccessLane(
 
 function laneCovers(issued: ManagedAccessLane, needed: ManagedAccessLane): boolean {
   return issued === 'write' || needed === 'read';
+}
+
+/** The lane an account's credential was issued on; a sign-in saved before that was recorded had the lane its group needs. */
+function issuedAccessLane(
+  connector: ManagedConnectorHeader,
+  account: ConnectionAccount,
+  group: readonly ConnectionAccount[],
+): ManagedAccessLane {
+  return (account.policy.kind === 'managed' ? account.policy.signIn?.accessLane : undefined) ??
+    signInGroupAccessLane(connector, group);
+}
+
+/**
+ * What Admin's tool editor may give an Agent on a managed account: every
+ * capability the catalog lists now whose lane the account's credential covers,
+ * in catalog order. Composio issues each credential from the auth config for
+ * its toolkit and lane, and that config alone sets the scopes: signing in again
+ * on the lane grants nothing more, so a capability catalogued since needs no
+ * new sign-in.
+ */
+function choosableCapabilities(
+  connector: ManagedConnectorHeader,
+  account: ConnectionAccount,
+  group: readonly ConnectionAccount[],
+): string[] {
+  const issued = issuedAccessLane(connector, account, group);
+  return connector.capabilities
+    .filter(({ accessLane }) => laneCovers(issued, accessLane))
+    .map(({ id }) => id);
 }
 
 /**
