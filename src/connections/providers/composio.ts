@@ -222,6 +222,27 @@ export interface ComposioCapability {
     input: Record<string, unknown>,
     read: (tool: string, arguments_: Record<string, unknown>) => Promise<Record<string, unknown>>,
   ): Promise<void>;
+  /**
+   * A capability that makes several calls runs here instead of one dispatch of `tool`, with the
+   * input `arguments` accepted. It makes at most one write.
+   */
+  run?(input: Record<string, unknown>, calls: ComposioCalls): Promise<{ data: Record<string, unknown>; logId?: string }>;
+}
+
+export interface ComposioAnswer {
+  data: Record<string, unknown>;
+  error?: string | null | undefined;
+  successful?: boolean | undefined;
+  logId?: string | undefined;
+}
+
+export interface ComposioCalls {
+  /** A read. Before the write it rechecks authority like every call before dispatch; after it, it is a readback. A refused read throws. */
+  read(tool: string, arguments_: Record<string, unknown>): Promise<Record<string, unknown>>;
+  /** The capability's write. From here a timeout or 5xx is ambiguous. Returns Composio's whole answer, refused or not. */
+  write(tool: string, arguments_: Record<string, unknown>): Promise<ComposioAnswer>;
+  /** The failure the provider reports for a refused answer when nothing more specific reads from it. */
+  refused(answer: ComposioAnswer): Promise<ManagedProviderRequestError>;
 }
 
 /**
@@ -1554,6 +1575,9 @@ async function composioCapability(id: string): Promise<ComposioCapability | unde
   if (id === 'ads.budgets.changes') {
     return (await import('./composio/google-ads-changes.ts')).GOOGLE_ADS_BUDGET_CHANGES;
   }
+  if (id.startsWith('ads.promotions.')) {
+    return (await import('./composio/google-ads-promotions.ts')).GOOGLE_ADS_PROMOTION_CAPABILITIES[id];
+  }
   const toolkit = MANAGED_CONNECTOR_CATALOG.capability(id)?.connectorToolkit;
   const manifest = toolkit ? (await connectorDetail(toolkit)?.load())?.manifest : undefined;
   if (!manifest) return undefined;
@@ -1624,6 +1648,8 @@ const AMBIGUOUS_WRITE_CAPABILITIES = new Set([
   'ads.ads.create_paused',
   'ads.ads.pause',
   'ads.ads.enable',
+  'ads.promotions.schedule',
+  'ads.promotions.unschedule',
   'youtube.playlists.create',
   'youtube.playlists.update',
   'youtube.playlist_items.add',
@@ -2272,6 +2298,54 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
             definiteFailure: true,
           },
         );
+      }
+      if (capability.run) {
+        const refused = async (answer: ComposioAnswer) => {
+          const providerStatus = reportedProviderStatus(answer.data);
+          return new ManagedProviderRequestError(
+            'provider_unavailable',
+            reportedFailureMessage(providerStatus, await reportedFailureReason(answer.error, apiKey)),
+            {
+              providerTool: capability.tool,
+              providerVersion,
+              remoteCallCount,
+              providerToolCallCount,
+              capabilityToolDispatched,
+              definiteFailure: true,
+              ...(providerStatus === undefined ? {} : { providerStatus }),
+              ...(answer.logId ? { providerLogId: answer.logId } : {}),
+            },
+          );
+        };
+        const call = (tool: string, arguments_: Record<string, unknown>) => executeComposioTool(client, input.policy, {
+          toolkit: capability.toolkit, version: providerVersion, tool, arguments: arguments_, signal,
+        });
+        const ran = await capability.run(executionArguments, {
+          read: async (tool, arguments_) => {
+            const answer = await call(tool, arguments_);
+            if (answer.successful === false || answer.error) throw await refused(answer);
+            return answer.data;
+          },
+          write: (tool, arguments_) => {
+            dispatchingCapability = true;
+            return call(tool, arguments_);
+          },
+          refused,
+        }).catch((error: unknown) => {
+          if (error instanceof ManagedProviderRequestError) {
+            error.metadata.providerTool ??= capability.tool;
+            error.metadata.providerVersion ??= providerVersion;
+          }
+          throw error;
+        });
+        return {
+          data: ran.data,
+          ...(ran.logId ? { logId: ran.logId } : {}),
+          providerTool: capability.tool,
+          providerVersion,
+          remoteCallCount,
+          providerToolCallCount,
+        };
       }
       dispatchingCapability = true;
       let result: {
