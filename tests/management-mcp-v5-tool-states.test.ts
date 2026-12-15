@@ -268,8 +268,8 @@ test('check_agent names a granted tool its server doesn\'t list now, changes not
   drift.tools = Array.from({ length: MAX_MCP_TOOLS }, (_, index) => `tool_${index}`);
   const long = (structured(await call('check_agent', { agentId: AGENT })).checks as Array<Record<string, any>>)
     .find(({ connectionId }) => connectionId === 'drift')!;
-  assert.deepEqual([long.status, long.detail], ['ok', `Answered and listed ${MAX_MCP_TOOLS} tools.`],
-    'a listing that may have stopped before a granted tool says nothing of it');
+  assert.deepEqual([long.status, long.detail], ['ok', `Answered and listed ${MAX_MCP_TOOLS} tools; this Agent may call 3.`],
+    'a listing that may have stopped before a granted tool names none of them, and counts the 3 it grants');
 
   drift.tools = ['drift_delta'];
   const none = (structured(await call('check_agent', { agentId: AGENT })).checks as Array<Record<string, any>>)

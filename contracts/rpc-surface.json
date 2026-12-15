@@ -14130,6 +14130,9 @@
         "provider": "string",
         "replacement": "boolean",
         "repositoryId?": "string",
+        "requestedTools?": {
+          "array": "string"
+        },
         "targetId": "string",
         "targetLabel": "string"
       }

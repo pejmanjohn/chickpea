@@ -1020,7 +1020,8 @@ async function readSetupStatus(
   // connect_service's owner is a hint when the person picked on the page: a finished link's receipt says which.
   const { receipt } = result;
   const picked = receipt && 'kind' in receipt && receipt.kind === 'connector_connected' ? receipt.ownerKind : target.ownerKind;
-  const { connection, avatarUrl, hasFirstAsk, host, keySaved } = await setupConnection(deps, context, { ...target, ...picked ? { ownerKind: picked } : {} });
+  const { connection, avatarUrl, hasFirstAsk, host, keySaved, owner, server } =
+    await setupConnection(deps, context, { ...target, ...picked ? { ownerKind: picked } : {} });
   const linkStatus = SETUP_STATUS[result.status];
   const status = !target.replacement && connection?.status === 'ready' &&
     FINISHED_ELSEWHERE.has(linkStatus) && result.failureCode !== 'tool_access_review_required' ? 'done' : linkStatus;
@@ -1046,6 +1047,15 @@ async function readSetupStatus(
   const notFound = status === 'done' && connection?.kind === 'custom_mcp'
     ? await deps.service.setupToolsNotFound(context, setupToken)
     : [];
+  // What the person chose on the page or in Admin that the coding agent didn't ask for, so it keeps their choice.
+  const chosen = status === 'done' && connection
+    ? (await import('./setup-choices.ts')).doneSetupChoices(result, {
+        connection,
+        ...owner ? { owner } : {},
+        ...server ? { server } : {},
+        notFound,
+      })
+    : undefined;
   return {
     status,
     what: target.targetLabel,
@@ -1066,6 +1076,7 @@ async function readSetupStatus(
     ...(notFound.length > 0 && connection
       ? { toolsNotFound: { tools: notFound, nextStep: addToolsNote(connection.name, notFound) } }
       : {}),
+    ...(chosen ? { chosen } : {}),
   };
 }
 
@@ -1084,7 +1095,17 @@ async function setupConnection(
   deps: FiveZeroDeps,
   context: ManagementActorContext,
   target: ManagementSetupPublicStatus['target'],
-): Promise<{ connection?: SetupStatus['connection']; avatarUrl?: string; hasFirstAsk?: true; host?: string; keySaved?: true }> {
+): Promise<{
+  connection?: SetupStatus['connection'];
+  avatarUrl?: string;
+  hasFirstAsk?: true;
+  host?: string;
+  keySaved?: true;
+  /** Its account's owner, as get_agent shows it. */
+  owner?: 'team' | 'member';
+  /** An MCP server's: the tools it allows and the ones its server lists, and its tool limits. */
+  server?: Pick<McpConnectionConfig, 'allowedTools' | 'toolPolicies' | 'url' | 'presetId'> & { listed: string[] };
+}> {
   if (!target.agentId || !CONNECTION_TARGETS.has(target.kind)) return {};
   const agent = await agentConnectionsOf(deps, context, target.agentId);
   if (!agent) return {};
@@ -1101,12 +1122,26 @@ async function setupConnection(
   const host = row && connectionHost(agent, row.connectionId);
   const keySaved = row && row.status === 'waiting_for_setup' && agent.connections?.some(({ id, providerId, savedKeyNotInUse }) =>
     savedKeyNotInUse && (id === row!.connectionId || providerId === row!.connectionId));
+  const mcp = row && agent.mcpServers.find(({ id }) => id === row!.connectionId);
+  const listed = mcp && agent.connectionStatus.find(({ kind, id }) => kind === 'mcp' && id === mcp.id)?.discoveredTools;
   return {
     ...row ? { connection: { connectionId: row.connectionId, name: row.name, kind: row.kind, status: row.status } } : {},
     ...agentAvatar(deps, agent.config),
     ...agent.hasFirstAsk ? { hasFirstAsk: true as const } : {},
     ...host ? { host } : {},
     ...keySaved ? { keySaved: true as const } : {},
+    ...row?.owner ? { owner: row.owner } : {},
+    ...mcp
+      ? {
+          server: {
+            allowedTools: mcp.allowedTools,
+            ...mcp.toolPolicies ? { toolPolicies: mcp.toolPolicies } : {},
+            url: mcp.url,
+            ...mcp.presetId ? { presetId: mcp.presetId } : {},
+            listed: (listed ?? []).map(({ name }) => name),
+          },
+        }
+      : {},
   };
 }
 

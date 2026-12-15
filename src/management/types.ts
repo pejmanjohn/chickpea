@@ -593,6 +593,14 @@ export interface ManagementSetupTarget {
    */
   checkPath?: string;
   form?: 'slack';
+  /**
+   * An MCP connection's link: the tools its connection allowed when the link
+   * was made. [] names none, which a new connection's first listing takes as
+   * every tool its server lists. get_setup_status compares them with the
+   * tools it allows once the link is done. A link made before this was
+   * recorded has none.
+   */
+  requestedTools?: string[];
 }
 
 export interface ManagementSetupReceipt {
