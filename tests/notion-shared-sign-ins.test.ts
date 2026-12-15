@@ -276,7 +276,7 @@ test('an Admin adds another Agent to the team\'s Notion sign-in without signing 
         },
       }),
     });
-    await composio.execute({ policy: effective.policy, capability: 'notion.pages.markdown', arguments: { pageId: PAGES[0]!.id } });
+    await composio.execute({ mode: 'apply', policy: effective.policy, capability: 'notion.pages.markdown', arguments: { pageId: PAGES[0]!.id } });
     assert.deepEqual(dispatched, ['ca_team'], 'the joined Agent calls Notion through the shared credential');
   } finally {
     notion.close();

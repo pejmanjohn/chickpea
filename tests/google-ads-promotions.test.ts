@@ -4,7 +4,9 @@ import * as v from 'valibot';
 
 import type { ConnectionAccountManagedPolicy } from '../src/config/types.ts';
 import { ManagedProviderRequestError } from '../src/connections/managed-errors.ts';
+import { MANAGED_CONNECTOR_CATALOG } from '../src/connections/catalog/index.ts';
 import { ComposioManagedConnectionProvider } from '../src/connections/providers/composio.ts';
+import { GOOGLE_ADS_PROMOTION_CAPABILITIES } from '../src/connections/providers/composio/google-ads-promotions.ts';
 import { accountToday, googleAdsRefusals } from '../src/connections/providers/composio/google-ads-promotion-plan.ts';
 import { COMPOSIO_TOOLKIT_VERSIONS } from '../src/connections/providers/composio/versions.ts';
 import { loadManagedCapability } from './helpers/managed-tools.ts';
@@ -71,14 +73,21 @@ class FakeGoogleAds {
       }
       return { data: { results: this.search(String(arguments_.query)) }, successful: true };
     }
+    if (tool.startsWith('GOOGLEADS_MUTATE_')) {
+      assert.equal(arguments_.partial_failure, false);
+      // Google's answers on 12-14: validate_only returns no results; an applied mutation names its resource.
+      return arguments_.validate_only === true
+        ? { data: { results: [], successful_count: 0, total_operations_count: 1 }, successful: true }
+        : { data: { results: [{ resourceName: `customers/${CUSTOMER}/campaigns/1001` }] }, successful: true };
+    }
     if (tool !== BATCH) throw new Error(`Synthetic Composio has no tool ${tool}`);
     assert.equal(arguments_.partial_failure, false);
-    assert.equal(arguments_.validate_only, false);
+    assert.equal(typeof arguments_.validate_only, 'boolean');
     assert.equal(arguments_.response_content_type, 'MUTABLE_RESOURCE');
     const injected = this.nextBatch;
     this.nextBatch = undefined;
     if (injected instanceof Error) throw injected;
-    return injected ?? this.apply(arguments_.mutate_operations as Data[]);
+    return injected ?? this.apply(arguments_.mutate_operations as Data[], arguments_.validate_only === false);
   }
 
   private assetRow(id: string): Record<string, unknown> {
@@ -134,7 +143,8 @@ class FakeGoogleAds {
     throw new Error(`Synthetic Google Ads cannot answer ${query}`);
   }
 
-  private apply(operations: Data[]): Answer {
+  /** Google's validate_only: every operation checked as it would apply, nothing kept, and no results. */
+  private apply(operations: Data[], commit: boolean): Answer {
     const links = this.links.map((link) => ({ ...link }));
     const assets = new Map(this.assets);
     const temporary = new Map<string, string>();
@@ -178,6 +188,7 @@ class FakeGoogleAds {
         throw new Error('Synthetic Google Ads cannot apply this operation');
       }
     }
+    if (!commit) return { data: { mutate_operation_responses: [] }, successful: true, logId: 'log_check' };
     this.links = links;
     this.assets = assets;
     this.nextAssetId = nextAssetId;
@@ -237,13 +248,14 @@ function promotions(t: TestContext, account: FakeGoogleAds, now = NOW) {
       },
     }),
   });
-  const call = async (capability: string, arguments_: Record<string, unknown>): Promise<Data> => (await provider.execute({
+  const call = async (capability: string, arguments_: Record<string, unknown>, mode?: 'check'): Promise<Data> => (await provider.execute({
     policy: POLICY,
-    capability: `ads.promotions.${capability}`,
+    capability: capability.includes('.') ? capability : `ads.promotions.${capability}`,
     arguments: { customerHandle: 'customer_synthetic', ...arguments_ },
+    mode: mode ?? 'apply',
   })).data;
-  const failure = (capability: string, arguments_: Record<string, unknown>) =>
-    call(capability, arguments_).then(
+  const failure = (capability: string, arguments_: Record<string, unknown>, mode?: 'check') =>
+    call(capability, arguments_, mode).then(
       () => assert.fail('expected a failure'),
       (error: unknown) => {
         assert.ok(error instanceof ManagedProviderRequestError, String(error));
@@ -610,6 +622,12 @@ test('a timeout or 5xx after the batch is dispatched is ambiguous, and before it
   const before = await promotions(t, reads).failure('schedule', { promotions: [WINTER], planId });
   assert.equal(before.code, 'provider_unavailable');
   assert.equal(before.metadata.capabilityToolDispatched, false);
+
+  // A check applies nothing, so one whose answer is lost changed nothing either.
+  account.nextBatch = Object.assign(new Error('gateway failed after forwarding'), { status: 502 });
+  const checked = await failure('schedule', { promotions: [WINTER], planId }, 'check');
+  assert.equal(checked.code, 'provider_unavailable');
+  assert.equal(checked.metadata.capabilityToolDispatched, true);
 });
 
 test('promotion input is refused before any call, and against the account before any write', async (t) => {
@@ -724,6 +742,234 @@ test('unschedule takes one promotion off its campaigns in one batch, leaves paus
   t.mock.timers.reset();
   const notPromotion = await promotions(t, new FakeGoogleAds()).failure('unschedule', { assetId: '999' });
   assert.match(notPromotion.message, /Asset 999 is not a promotion in this account/);
+});
+
+// Defect caught: a check that applies, reads back, or skips the exits a real schedule takes before writing.
+test('in a check, schedule sends the planned batch as validate_only, changes nothing, reads nothing back, and keeps its exits', async (t) => {
+  const account = new FakeGoogleAds().campaign('1001').campaign('1002').promotion('501', ENDED).link('1001', '501');
+  const { call } = promotions(t, account);
+  const input = { promotions: [WINTER] };
+  const { planId } = await call('plan', input);
+  const before = account.calls.length;
+
+  const checked = await call('schedule', { ...input, planId }, 'check');
+  assert.equal(checked.status, 'checked');
+  assert.equal(checked.applied, false);
+  assert.equal(checked.message, 'Google Ads checked these changes and would accept them. Nothing was changed, because this is a practice run.');
+  assert.equal(checked.planId, planId);
+  assert.equal(checked.plan.summary.linksToAdd, 2);
+  const made = account.calls.slice(before);
+  assert.equal(made.at(-1)?.tool, BATCH, 'the batch is the last call: no readback');
+  assert.deepEqual(account.writes().map(({ arguments: arguments_ }) => [arguments_.validate_only, arguments_.partial_failure]), [[true, false]]);
+  assert.deepEqual([account.shown('1001'), account.shown('1002'), [...account.assets.keys()]], [['501'], [], ['501']]);
+
+  assert.equal((await call('schedule', { ...input, planId: 'plan_000000000000000000000000' }, 'check')).status, 'plan_changed');
+  const full = new FakeGoogleAds().campaign('1001');
+  for (let id = 1; id <= 20; id += 1) full.promotion(String(100 + id), { ...ENDED, promotionTarget: `Old ${id}`, endDate: '2027-03-01' }).link('1001', String(100 + id));
+  t.mock.timers.reset();
+  const atLimit = promotions(t, full);
+  const blocked = { promotions: [sale(1, ['1001'])] };
+  assert.equal((await atLimit.call('schedule', { ...blocked, planId: (await atLimit.call('plan', blocked)).planId }, 'check')).status, 'blocked');
+  const shownAlready = new FakeGoogleAds().campaign('1001').campaign('1002').promotion('601', WINTER_ASSET).link('1001', '601').link('1002', '601');
+  t.mock.timers.reset();
+  const done = promotions(t, shownAlready);
+  assert.equal((await done.call('schedule', { ...input, planId: (await done.call('plan', input)).planId }, 'check')).status, 'already_scheduled');
+  assert.equal(full.writes().length + shownAlready.writes().length, 0);
+  assert.equal(account.writes().length, 1);
+});
+
+// Defect caught: a refused check reported as something other than the refusal a real schedule gets.
+test('a check Google refuses fails with the error a real schedule would, and applies nothing', async (t) => {
+  const account = new FakeGoogleAds().campaign('1001').campaign('1002');
+  const { call, failure } = promotions(t, account);
+  const input = { promotions: [WINTER] };
+  const { planId } = await call('plan', input);
+  const refusal = () => googleRefusal(2, { resourceCountLimitExceededError: 'RESOURCE_LIMIT' }, {
+    trigger: { stringValue: 'ENABLED_PROMOTION_ASSET_LINKS_PER_CAMPAIGN' },
+    details: { resourceCountDetails: { limit: 20, limitType: 'PROMOTION_CAMPAIGN_ASSETS_PER_CAMPAIGN', existingCount: 20 } },
+  });
+  account.nextBatch = refusal();
+  const real = await failure('schedule', { ...input, planId });
+  account.nextBatch = refusal();
+  const checked = await failure('schedule', { ...input, planId }, 'check');
+  assert.deepEqual([checked.code, checked.message, checked.metadata.definiteFailure], [real.code, real.message, real.metadata.definiteFailure]);
+  assert.deepEqual(account.writes().map(({ arguments: arguments_ }) => arguments_.validate_only), [false, true]);
+  assert.deepEqual([...account.assets.keys()], []);
+});
+
+test('in a check, unschedule sends its removals as validate_only, keeps every link, and reads nothing back', async (t) => {
+  const account = new FakeGoogleAds().campaign('1001').campaign('1002').promotion('951', WINTER_ASSET).link('1001', '951').link('1002', '951');
+  const { call } = promotions(t, account);
+  const checked = await call('unschedule', { assetId: '951' }, 'check');
+  assert.deepEqual(checked, {
+    status: 'checked', applied: false,
+    message: 'Google Ads checked taking this promotion off 2 campaigns and would accept it. Nothing was changed, because this is a practice run.',
+    assetId: '951', promotionTarget: 'Winter sale', removedFrom: ['1001', '1002'], notLinked: [],
+  });
+  assert.equal(account.calls.at(-1)?.tool, BATCH, 'the batch is the last call: no readback');
+  assert.deepEqual(account.writes().map(({ arguments: arguments_ }) => arguments_.validate_only), [true]);
+  assert.deepEqual([account.shown('1001'), account.shown('1002')], [['951'], ['951']]);
+  assert.equal((await call('unschedule', { assetId: '951', campaignIds: ['1003'] }, 'check')).status, 'nothing_to_unschedule');
+  assert.equal(account.writes().length, 1);
+});
+
+/** An input for each write a check covers; the test fails when the catalog checks one this table lacks. */
+const CHECK_INPUTS: Record<string, Record<string, unknown>> = {
+  'ads.campaigns.create_paused': { name: 'Paused campaign', campaignBudgetId: '888', containsEuPoliticalAdvertising: false },
+  'ads.campaigns.rename': { campaignId: '1001', name: 'Renamed campaign' },
+  'ads.campaigns.pause': { campaignId: '1001' },
+  'ads.campaigns.enable': { campaignId: '1001' },
+  'ads.budgets.create': { name: 'Daily budget', amountMicros: 25_000_000, currencyCode: 'USD' },
+  'ads.budgets.update_amount': { campaignBudgetId: '888', amountMicros: 25_000_000, currencyCode: 'USD' },
+  'ads.ad_groups.create_paused': { campaignId: '1001', name: 'Paused ad group' },
+  'ads.ad_groups.rename': { adGroupId: '999', name: 'Renamed ad group' },
+  'ads.ad_groups.pause': { adGroupId: '999' },
+  'ads.ad_groups.enable': { adGroupId: '999' },
+  'ads.keywords.create_paused': { adGroupId: '999', text: 'winter boots', matchType: 'PHRASE' },
+  'ads.keywords.pause': { adGroupId: '999', criterionId: '555' },
+  'ads.keywords.enable': { adGroupId: '999', criterionId: '555' },
+  'ads.ads.create_paused': {
+    adGroupId: '999', finalUrls: ['https://example.com/winter'], headlines: ['Winter', 'Boots', 'Sale'], descriptions: ['Warm boots.', 'Free returns.'],
+  },
+  'ads.ads.pause': { adGroupId: '999', adId: '444' },
+  'ads.ads.enable': { adGroupId: '999', adId: '444' },
+  'ads.promotions.schedule': { promotions: [WINTER] },
+  'ads.promotions.unschedule': { assetId: '951' },
+};
+
+// Defect caught: a checked write that sends validate_only false in a check, or true in Slack, or applies in a check.
+test('every write the catalog checks sends only validate_only calls in a check and real ones in Slack', async (t) => {
+  const checked = MANAGED_CONNECTOR_CATALOG.list().flatMap(({ capabilities }) => capabilities.filter(({ check }) => check).map(({ id }) => id));
+  assert.deepEqual(Object.keys(CHECK_INPUTS).sort(), [...checked].sort());
+  for (const mode of ['check', 'apply'] as const) {
+    for (const capability of checked) {
+      const account = new FakeGoogleAds().campaign('1001').campaign('1002').promotion('951', ENDED).link('1001', '951');
+      t.mock.timers.reset();
+      const { call } = promotions(t, account);
+      const input = CHECK_INPUTS[capability]!;
+      const planned = capability === 'ads.promotions.schedule' ? { planId: (await call('plan', input)).planId } : {};
+      const reads = account.calls.length;
+      const result = await call(capability, { ...input, ...planned }, mode === 'check' ? 'check' : undefined);
+      const sent = account.calls.slice(reads).filter(({ tool }) => tool !== GAQL);
+      assert.equal(sent.length, 1, capability);
+      assert.deepEqual(sent.map(({ arguments: arguments_ }) => [arguments_.validate_only, arguments_.partial_failure]),
+        [[mode === 'check', false]], `${capability} in ${mode}`);
+      if (mode === 'check') {
+        assert.equal(result.status, 'checked', capability);
+        assert.equal(result.applied, false, capability);
+        assert.deepEqual([account.shown('1001'), account.shown('1002')], [['951'], []], capability);
+      }
+    }
+  }
+});
+
+// Defect caught: a check reported as changing nothing when the service's answer shows it applied, or a check sent at a pin no one measured.
+test('a check whose answer shows applied results is ambiguous, and a toolkit pin other than the measured one sends no check', async (t) => {
+  const account = new FakeGoogleAds().campaign('1001').campaign('1002').promotion('951', ENDED).link('1001', '951');
+  const { call, failure } = promotions(t, account);
+  const execute = account.execute.bind(account);
+  // Composio ignoring validate_only: Google applies the change and names what it made.
+  account.execute = (tool, arguments_) => tool.startsWith('GOOGLEADS_MUTATE_')
+    ? { data: { results: [{ resourceName: `customers/${CUSTOMER}/campaigns/1001` }] }, successful: true }
+    : tool === BATCH
+      ? { data: { mutate_operation_responses: [{ campaign_asset_result: { resource_name: linkName('1002', '951') } }] }, successful: true }
+      : execute(tool, arguments_);
+  const { planId } = await call('plan', { promotions: [WINTER] });
+  for (const [capability, input] of [
+    ['ads.campaigns.pause', { campaignId: '1001' }],
+    ['schedule', { promotions: [WINTER], planId }],
+    ['unschedule', { assetId: '951' }],
+  ] as const) {
+    const applied = await failure(capability, input, 'check');
+    assert.equal(applied.code, 'ambiguous', capability);
+    assert.match(applied.message, /^The service answered this check as if it had made the change, so it may have\./);
+  }
+  // An accepted answer that shows no empty result list, counts a success, or carries an error beside results proves nothing.
+  for (const answer of [
+    { data: {}, successful: true },
+    { data: { results: [], successful_count: 1, total_operations_count: 1 }, successful: true },
+    { data: { data: { results: [{ resourceName: `customers/${CUSTOMER}/campaigns/1001` }] }, results: [] }, successful: true },
+    { data: { results: [{ resourceName: `customers/${CUSTOMER}/campaigns/1001` }] }, error: 'Synthetic error' },
+  ]) {
+    account.execute = (tool, arguments_) => tool.startsWith('GOOGLEADS_MUTATE_') ? answer : execute(tool, arguments_);
+    const unproven = await failure('ads.campaigns.pause', { campaignId: '1001' }, 'check');
+    assert.equal(unproven.code, 'ambiguous', JSON.stringify(answer));
+  }
+  account.execute = execute;
+  assert.equal((await call('ads.campaigns.pause', { campaignId: '1001' })).successful, true, 'in Slack the same answer is a success');
+
+  const versions = COMPOSIO_TOOLKIT_VERSIONS as unknown as Record<string, string>;
+  const pinned = versions.googleads!;
+  versions.googleads = '20270101_00';
+  try {
+    const before = account.calls.length;
+    const unmeasured = await failure('ads.campaigns.pause', { campaignId: '1001' }, 'check');
+    assert.equal(unmeasured.code, 'validation_failed');
+    assert.match(unmeasured.message, /has not confirmed that this service's checks change nothing at its current version/);
+    assert.equal(account.calls.length, before, 'nothing was sent');
+  } finally {
+    versions.googleads = pinned;
+  }
+});
+
+// Defect caught: a capability that forgets its check, or a lookup that reaches a write tool, sending a real write from a practice run.
+test('in a check, a call that would make the change is refused before it leaves, whoever sends it', async (t) => {
+  const account = new FakeGoogleAds().campaign('1001').campaign('1002').promotion('951', ENDED).link('1001', '951');
+  const { failure, call } = promotions(t, account);
+  const schedule = GOOGLE_ADS_PROMOTION_CAPABILITIES['ads.promotions.schedule']!;
+  const real = { customer_id: CUSTOMER, mutate_operations: [], response_content_type: 'MUTABLE_RESOURCE' };
+  const run = schedule.run!;
+  try {
+    for (const sent of [{ ...real, validate_only: false, partial_failure: false }, { ...real, validate_only: true, partial_failure: true }, { ...real }]) {
+      schedule.run = async (_input, calls) => {
+        await calls.write(BATCH, sent);
+        return { data: {} };
+      };
+      const refused = await failure('schedule', { promotions: [WINTER], planId: 'plan_000000000000000000000000' }, 'check');
+      assert.equal(refused.code, 'validation_failed');
+      assert.match(refused.message, /^A practice run only checks this change, and this call would make it, so Chickpea sent nothing$/);
+      assert.equal(refused.metadata.remoteCallCount, 0);
+      assert.equal(refused.metadata.capabilityToolDispatched, false);
+    }
+  } finally {
+    schedule.run = run;
+  }
+  const unschedule = GOOGLE_ADS_PROMOTION_CAPABILITIES['ads.promotions.unschedule']!;
+  unschedule.beforeDispatch = async (_input, read) => {
+    await read('GOOGLEADS_MUTATE_CAMPAIGNS', { customer_id: CUSTOMER, operations: [], validate_only: false, partial_failure: false });
+  };
+  try {
+    const refused = await failure('unschedule', { assetId: '951' }, 'check');
+    assert.equal(refused.code, 'validation_failed');
+    assert.match(refused.message, /only checks this change/);
+  } finally {
+    delete unschedule.beforeDispatch;
+  }
+  assert.deepEqual(account.calls, []);
+  // The session seam (a client without direct tool execution) passes the same gate.
+  const sessionCalls: string[] = [];
+  const sessions = new ComposioManagedConnectionProvider({
+    apiKey: 'test-key',
+    createClient: async () => ({
+      sessions: { async create() {
+        return { async execute(tool: string) { sessionCalls.push(tool); return { data: {}, successful: true }; } };
+      } },
+    }),
+  });
+  unschedule.beforeDispatch = async (_input, read) => {
+    await read('GOOGLEADS_MUTATE_CAMPAIGNS', { customer_id: CUSTOMER, operations: [], validate_only: false, partial_failure: false });
+  };
+  try {
+    await assert.rejects(sessions.execute({
+      policy: POLICY, capability: 'ads.promotions.unschedule', arguments: { customerHandle: 'customer_synthetic', assetId: '951' }, mode: 'check',
+    }), /only checks this change/);
+  } finally {
+    delete unschedule.beforeDispatch;
+  }
+  assert.deepEqual(sessionCalls, []);
+  const report = await call('report', {}, 'check');
+  assert.deepEqual(report.promotions.map(({ assetId }: Data) => assetId), ['951'], 'a read in a practice run reads as in Slack');
+  assert.ok(account.calls.length > 0 && account.calls.every(({ tool }) => tool === GAQL));
 });
 
 test('Google refusals read codes, indexes, counts, and retry delays from either casing, once each', () => {

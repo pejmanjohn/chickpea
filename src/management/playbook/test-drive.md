@@ -1,6 +1,6 @@
 # Test drive an Agent
 
-Practice the Agent on the person's test questions, judge each answer, and fix one thing at a time until the answers do what the person expects. A practice run asks the Agent a question as a direct message would, with only its read tools. It posts and changes nothing, and the Agent remembers nothing from it.
+Practice the Agent on the person's test questions, judge each answer, and fix one thing at a time until the answers do what the person expects. A practice run asks the Agent a question as a direct message would, with only reads and checks. It posts and changes nothing, and the Agent keeps no memory of it.
 
 <!-- include: rules -->
 

@@ -72,7 +72,7 @@ for (const boundary of ['quota', 'client', 'preflight', 'session'] as const) {
         async recordConnectorUsage(record: Record<string, unknown>) { records.push(record); },
         async releaseConnectorQuota(reservation: { bucket: string }) { releases.push(reservation.bucket); },
       } as unknown as UsageStore;
-      const invocation = invokeManagedConnectionCapability({ config, identity,
+      const invocation = invokeManagedConnectionCapability({ mode: 'apply', config, identity,
         providers: createManagedConnectionProviderRegistry([provider]), usage,
         workspaceId: 'T', agentId: 'agent', actorMembershipId: 'm', connectionAccountId: 'a',
         capability: 'youtube.playlists.create', arguments: { channelHandle: 'ch', title: 'Test', privacyStatus: 'private' },
@@ -137,7 +137,7 @@ for (const boundary of ['staging-request', 'upload', 'write'] as const) {
     });
     const bytes = new Uint8Array(16);
     bytes.set([0, 0, 0, 16, 0x66, 0x74, 0x79, 0x70]);
-    const invocation = provider.execute({
+    const invocation = provider.execute({ mode: 'apply',
       policy: { kind: 'managed', adapterId: 'composio', toolkit: 'youtube', principalRef: 'u', accountRef: 'a',
         allowedCapabilities: ['youtube.videos.upload'], resourceConstraints: {
           channelIds: [{ handle: 'ch', label: 'Channel', providerRef: 'UCfake' }],
@@ -205,7 +205,7 @@ test('a Notion page choice that changes during a request denies the rest of it',
     },
   };
 
-  await assert.rejects(invokeManagedConnectionCapability({ config, identity,
+  await assert.rejects(invokeManagedConnectionCapability({ mode: 'apply', config, identity,
     providers: createManagedConnectionProviderRegistry([provider]),
     workspaceId: 'T', agentId: 'agent', actorMembershipId: 'm', connectionAccountId: 'a',
     capability: 'notion.pages.get', arguments: { pageId: before },

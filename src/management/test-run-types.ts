@@ -38,6 +38,8 @@ export interface PracticeStep {
   result?: { data: string; size: number; truncated: boolean };
   /** A connection request's method, for a follow-up's Read line; no result shows it. */
   method?: string;
+  /** A change the Agent would have made in Slack, which the service checked and did not make. From the catalog, never the output. */
+  checked?: true;
 }
 
 /**
@@ -98,6 +100,8 @@ export interface TestRunResult {
   /** Each connection left out, as its own field: `off` says the same in a sentence a result's fit can cut. */
   leftOut?: PracticeLeftOut[];
   available?: Array<{ service: string; tools: string[] }>;
+  /** The tools that change things and run here as checks, by service. */
+  checked?: Array<{ service: string; tools: string[] }>;
   fixes?: PracticeFix[];
   reply?: string;
   replyTruncated?: true;
@@ -206,7 +210,7 @@ export interface TestRunAdmissionRequest extends PracticeAsk {
   /** The compiled plan's digest without what each compile makes anew. */
   planDigest: string;
   /** What admission knows of the run, kept beside its outcome. */
-  admitted: Pick<TestRunResult, 'ran' | 'partial' | 'off' | 'leftOut' | 'available' | 'fixes' | 'previewRan' | 'previewGaps'>;
+  admitted: Pick<TestRunResult, 'ran' | 'partial' | 'off' | 'leftOut' | 'available' | 'checked' | 'fixes' | 'previewRan' | 'previewGaps'>;
   /** A press in place of the question; the lifecycle settles it (practice-press.ts) into `pressed` before admission. */
   press?: PracticePress;
   /**

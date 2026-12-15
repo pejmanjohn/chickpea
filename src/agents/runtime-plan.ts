@@ -78,6 +78,7 @@ import {
 } from '../activity/semantic.ts';
 import {
   MANAGED_CONNECTOR_CATALOG,
+  practiceUse,
   semanticDescriptorForManagedCapability,
 } from '../connections/catalog/index.ts';
 
@@ -1383,8 +1384,9 @@ const TEST_RUN_FORBIDDEN: ReadonlyArray<readonly [string, (plan: RuntimePlanV2) 
   // Parsing sees only what is listed; the test run compile and every call check that it is a read (mcpToolDeclaredRead).
   ['an MCP tool not listed as a read', ({ mcpConnections }) => mcpConnections.some(({ allowedTools, readOnlyTools }) =>
     allowedTools.some((tool) => !readOnlyTools?.includes(tool)))],
-  ['a connector capability that writes', ({ managedConnections }) => managedConnections?.some(({ allowedCapabilities }) =>
-    allowedCapabilities.some((id) => MANAGED_CONNECTOR_CATALOG.capability(id)?.effect !== 'read'))],
+  // A write the service checks without making runs in a test run only as that check (practiceUse).
+  ['a connector capability that writes without a check', ({ managedConnections }) => managedConnections?.some(({ allowedCapabilities }) =>
+    allowedCapabilities.some((id) => practiceUse(MANAGED_CONNECTOR_CATALOG.capability(id)) === undefined))],
 ];
 
 function assertTestRunPlan(plan: RuntimePlanV2): void {

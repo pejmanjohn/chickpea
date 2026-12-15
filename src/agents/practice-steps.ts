@@ -6,7 +6,7 @@
  * a service by the name an Admin gave it.
  */
 import { CONNECTION_REQUEST_METHODS, CONNECTION_REQUEST_TOOL_NAME } from '../connections/request-tool.ts';
-import { MANAGED_CONNECTOR_CATALOG } from '../connections/catalog/index.ts';
+import { MANAGED_CONNECTOR_CATALOG, practiceUse } from '../connections/catalog/index.ts';
 import { matchesEgressPrefix } from '../config/egress.ts';
 import type { PracticeKeptInput, PracticeKeptResult, PracticeStep } from '../management/test-run-types.ts';
 import { redactCredentialLikeContent } from '../security/content-validation.ts';
@@ -185,10 +185,18 @@ function skillStep(plan: RuntimePlanV2, call: PracticeToolCall): PracticeStep {
 function toolStep(plan: RuntimePlanV2, call: PracticeToolCall): PracticeStep {
   const { service, tool } = stepNames(plan, call);
   const input = inputLine(call);
-  const named = { kind: 'tool' as const, ...service ? { service: practiceLine(service) } : {}, tool: practiceLine(tool), ...input ? { input } : {} };
+  const checked = ranAsCheck(plan, call.toolName);
+  const named = {
+    kind: 'tool' as const, ...service ? { service: practiceLine(service) } : {}, tool: practiceLine(tool), ...input ? { input } : {},
+    ...checked ? { checked: true as const } : {},
+  };
   if (call.toolName === CONNECTION_REQUEST_TOOL_NAME) {
     const requested = { ...named, method: requestMethod(call.input) };
     return { ...requested, ...call.error !== undefined ? errorOutcome(call.error) : requestOutcome(call.output) };
+  }
+  // Any error lands here: the service's refusal, Chickpea's own, or a check that never ran (a timeout, an expired sign-in).
+  if (checked && call.error !== undefined) {
+    return { ...named, outcome: 'failed', why: 'This change did not pass its check; the result says what refused it or what went wrong.', result: raw(call.error) };
   }
   if (call.error !== undefined) return { ...named, ...errorOutcome(call.error) };
   const result = raw(asText(call.output));
@@ -284,6 +292,19 @@ export function readService(plan: StepNamePlan, { toolName, input }: Pick<Practi
   if (!capability || !plan.managedConnections?.some(({ toolkit, allowedCapabilities }) =>
     toolkit === capability.connectorToolkit && allowedCapabilities.includes(capability.id))) return undefined;
   return MANAGED_CONNECTOR_CATALOG.connector(capability.connectorToolkit)?.label;
+}
+
+/**
+ * Whether a call ran as a check: a test run's call of a catalog write the
+ * plan keeps because the service checks it (practiceUse). The catalog and
+ * the plan say so, never what the tool answered.
+ */
+function ranAsCheck(plan: RuntimePlanV2, toolName: string): boolean {
+  const capability = MANAGED_CONNECTOR_CATALOG.capabilityForToolName(toolName);
+  return practiceUse(capability) === 'check' &&
+    (plan.managedConnections ?? []).some(({ toolkit, allowedCapabilities }) =>
+      toolkit === capability!.connectorToolkit && allowedCapabilities.includes(capability!.id)) &&
+    plan.conversation.surface === 'test';
 }
 
 /** A request's connection is named by the step's service, and its headers never leave. */

@@ -70,15 +70,16 @@ type Stage =
   /** practice_agent is out, or with `retry`, due again on the next tick. */
   | { kind: 'asking'; failures?: number; heldSince?: number; retry?: true }
   /** get_practice_run is out, or with `retry`, due again on the next tick. */
-  | { kind: 'running'; runToken: string; ask: string; failures?: number; retry?: true }
+  | { kind: 'running'; runToken: string; ask: string; checks?: true; failures?: number; retry?: true }
   /**
+   * `checks`: the run could check changes without making them.
    * `version`: the Agent's version the run ran. `before`: on Try it again,
    * the answer to the same question from another version, once read;
    * `reading` holds the run's token while that read is out. A fix for a
    * connection the run left out acts as a stopped run's does.
    */
   | {
-      kind: 'answered'; ask: string; reply: string; read: string[]; version?: string;
+      kind: 'answered'; ask: string; reply: string; read: string[]; checks?: true; version?: string;
       before?: string; reading?: string; leftOut: LeftOut[]; acted?: Acted;
     }
   /**
@@ -335,6 +336,7 @@ type Run = {
   version?: string;
   before?: { runToken: string; agentVersion: string };
   leftOut: LeftOut[];
+  checks?: true;
 };
 
 /** Where a run stands, from practice_agent or get_practice_run. */
@@ -347,6 +349,7 @@ function settled(view: FirstAnswer, run: Run, now: number): Next<FirstAnswer> {
         : undefined;
       const stage: Stage = {
         kind: 'answered', ask: run.ask, reply: run.reply ?? '', read: run.read ?? [], leftOut: run.leftOut,
+        ...run.checks ? { checks: true } : {},
         ...run.version === undefined ? {} : { version: run.version },
         ...reading ? { reading } : {},
       };
@@ -360,7 +363,7 @@ function settled(view: FirstAnswer, run: Run, now: number): Next<FirstAnswer> {
         ran(view, 'but it did not finish answering'));
     case 'running': {
       if (now - view.startedAt >= GIVE_UP_MS) return slow(view, run.runToken);
-      const stage: Stage = { kind: 'running', runToken: run.runToken, ask: run.ask };
+      const stage: Stage = { kind: 'running', runToken: run.runToken, ask: run.ask, ...run.checks ? { checks: true } : {} };
       const same = view.stage.kind === 'running' && view.stage.runToken === run.runToken && !view.stage.retry && !view.stage.failures;
       // get_practice_run waits up to 20 s for the run, so the card asks again at once.
       return {
@@ -584,6 +587,7 @@ function testRun(value: unknown): Run | undefined {
       ? { before: { runToken: value.before.runToken, agentVersion: value.before.agentVersion } }
       : {},
     leftOut: leftOutOf(value.leftOut),
+    ...Array.isArray(value.checked) && value.checked.length > 0 ? { checks: true } : {},
   };
 }
 
@@ -616,6 +620,9 @@ function didNotFinish(view: FirstAnswer): string {
 
 const RUNNING_LINE = 'A practice run: it makes only read requests and sends nothing to Slack.';
 const ANSWERED_LINE = 'A practice run: it made only read requests and sent nothing to Slack.';
+/** When the run could check changes without making them (practice_agent's `checked`). */
+const CHECKING_LINE = 'A practice run: it makes only read requests and checks that change nothing, and sends nothing to Slack.';
+const CHECKED_LINE = 'A practice run: it made only read requests and checks that change nothing, and sent nothing to Slack.';
 
 /**
  * The heading follows what the card shows: the first answer, the answer
@@ -643,10 +650,10 @@ export function presentFirstAnswer(view: FirstAnswer): Omit<Presentation<FirstAn
       return { ...head, announce: `${title}. ${step}.`, subtitle: [{ text: RUNNING_LINE }], blocks: [{ kind: 'steps', steps: [{ label: step, state: 'now' }] }], buttons: [] };
     }
     case 'running':
-      return answering(view, stage.ask);
+      return answering(view, stage.ask, stage.checks);
     case 'answered': {
       // While the earlier answer is read, the card still shows it answering: Before and After come together.
-      if (stage.reading) return answering(view, stage.ask);
+      if (stage.reading) return answering(view, stage.ask, stage.checks);
       const panes = panesOf(view, stage);
       // A left-out connection's fix takes the second place. On Try it again the save's Undo keeps it while
       // the card holds one, and the fix leaves once the person acts on it.
@@ -657,7 +664,7 @@ export function presentFirstAnswer(view: FirstAnswer): Omit<Presentation<FirstAn
       return {
         ...head,
         announce: `${title}. It answered.`,
-        subtitle: [{ text: ANSWERED_LINE }],
+        subtitle: [{ text: stage.checks ? CHECKED_LINE : ANSWERED_LINE }],
         blocks: [
           askedLine(stage.ask),
           panes,
@@ -723,7 +730,7 @@ function panesOf(view: FirstAnswer, shown: Shown): Block<FirstAnswerAction> {
   return { kind: 'panes', panes: [...promised ? [{ label: 'What we promised', text: promised }] : [], { label: 'What it answered', text: answer }] };
 }
 
-function answering(view: FirstAnswer, ask: string): Omit<Presentation<FirstAnswerAction>, 'busy' | 'error'> {
+function answering(view: FirstAnswer, ask: string, checks: true | undefined): Omit<Presentation<FirstAnswerAction>, 'busy' | 'error'> {
   const { tested } = view;
   const title = titleOf(view);
   return {
@@ -731,7 +738,7 @@ function answering(view: FirstAnswer, ask: string): Omit<Presentation<FirstAnswe
     avatarUrl: tested.avatarUrl,
     title,
     announce: `${title}. ${tested.name} is answering.`,
-    subtitle: [{ text: RUNNING_LINE }],
+    subtitle: [{ text: checks ? CHECKING_LINE : RUNNING_LINE }],
     blocks: [askedLine(ask), { kind: 'steps', steps: [{ label: `${tested.name} is answering`, state: 'now' }] }],
     buttons: [],
   };

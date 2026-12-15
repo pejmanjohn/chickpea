@@ -81,6 +81,9 @@ test('a turn\'s line names what it read and how each call went, never what it re
   assert.equal(practiceDigest(STEPS), 'Read: triage (skill, ok); Probe Board (probe_board_search, ok, 2 times); ' +
     'Release API (POST, refused); Release API (GET, ok); the web (web_search, failed); bash (ok).');
   assert.equal(practiceDigest([]), 'Read: nothing.');
+  // Defect caught: a change that ran as a check quoted to the next turn as a plain call, as if the change were made.
+  assert.equal(practiceDigest([{ kind: 'tool', service: 'Google Ads', tool: 'google_ads_pause_campaign', outcome: 'ok', checked: true }]),
+    'Read: Google Ads (google_ads_pause_campaign, checked, not made, ok).');
   // A turn with more calls than its 25 listed steps counts the rest.
   assert.equal(practiceDigest(STEPS.slice(1, 2), 7), 'Read: Probe Board (probe_board_search, ok); …and 7 more calls.');
   assert.equal(practiceDigest(STEPS.slice(1, 2), 1), 'Read: Probe Board (probe_board_search, ok); …and 1 more call.');

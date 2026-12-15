@@ -197,7 +197,7 @@ async function notionWorkspace() {
       error instanceof ManagedProviderRequestError && error.code === 'provider_unavailable');
     const reads = await Promise.all(PAGES.map(async (page) => {
       try {
-        await notion.execute({ policy, capability: 'notion.pages.markdown', arguments: { pageId: page.id } });
+        await notion.execute({ mode: 'apply', policy, capability: 'notion.pages.markdown', arguments: { pageId: page.id } });
         return [page.title];
       } catch (error) {
         if (unreachable(error)) return [];

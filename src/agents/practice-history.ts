@@ -90,7 +90,8 @@ function quoted(text: string): string {
 export function practiceDigest(steps: readonly PracticeStep[], moreSteps = 0): string {
   const entries = new Map<string, { what: string[]; times: number }>();
   for (const step of steps) {
-    const what = [...digestNames(step), step.outcome];
+    // A change that ran as a check is named as one: the turn made no change, and its line must not read as if it had.
+    const what = [...digestNames(step), ...step.checked ? ['checked, not made'] : [], step.outcome];
     const key = what.join('\u0000');
     const entry = entries.get(key);
     if (entry) entry.times += 1;

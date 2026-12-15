@@ -17,7 +17,7 @@ type Out<T extends z.ZodType> = z.infer<T>;
 type Service = Out<typeof schemas.getServiceOutput>;
 type Capability = NonNullable<Service['capabilities']>[number];
 /** A reviewed connector (BugSnag, Meta Ads) is marked by Chickpea's review, so its practice step is Admin's. */
-type Described = Omit<Service, 'service' | 'name' | 'description' | 'account' | 'nextStep'> & { reviewed?: true };
+type Described = Omit<Service, 'service' | 'name' | 'description' | 'account' | 'nextStep'> & { reviewed?: true; checks?: true };
 
 const READ_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD']);
 
@@ -28,6 +28,8 @@ const PRACTICE: Readonly<Record<Service['practice'], string>> = {
   get_only: 'A practice run sends it only GET and HEAD requests.',
 };
 
+/** After a managed service's practice line, when its changes run in a practice run as checks (catalog `check`). */
+const CHECKED_PRACTICE = 'Its changes run there only as checks, which change nothing.';
 const REVIEWED_PRACTICE = 'Its tools are listed once someone connects it, and a practice run leaves it out until they are chosen on the Agent\'s page in Admin; it then uses the ones Chickpea knows only read.';
 /** Who marks a connection's tools, for a member: only an Owner or Admin changes a team account. */
 const MEMBER_MARKS = 'The person can mark the tools of their own account; only an Owner or Admin marks a team account\'s.';
@@ -48,7 +50,8 @@ export async function getService(
   const owner = member
     ? 'the person connects their own account on Chickpea\'s page (only an Owner or Admin connects a team one)'
     : 'the person picks Personal or Team on Chickpea\'s page';
-  const practice = described.reviewed ? REVIEWED_PRACTICE : PRACTICE[described.practice];
+  const practice = described.reviewed ? REVIEWED_PRACTICE
+    : `${PRACTICE[described.practice]}${described.checks ? ` ${CHECKED_PRACTICE}` : ''}`;
   return {
     service: preset.id,
     name: preset.name,
@@ -74,8 +77,9 @@ function describe(preset: ConnectorCatalogPreset): Described {
       signIn: composioHeader(preset.managedToolkit)?.auth.mode === 'api_key' ? 'key' : 'oauth',
       capabilities,
       capabilitiesKnown: 'now',
-      // A practice run keeps a managed connection's read capabilities (test-run-plan.ts).
+      // A practice run keeps a managed connection's reads, and its writes with a check (test-run-plan.ts).
       practice: capabilities.some(({ does }) => does === 'read') ? 'reads_ready' : 'not_in_practice',
+      ...MANAGED_CONNECTOR_CATALOG.capabilities(preset.managedToolkit, 'write').some(({ check }) => check) ? { checks: true as const } : {},
     };
   }
   if (preset.url !== undefined && preset.auth) {

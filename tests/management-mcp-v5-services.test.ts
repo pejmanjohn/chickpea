@@ -123,6 +123,10 @@ test('a managed service lists its tools now, its writes as write with what they 
   ]);
   assert.match(gmail.nextStep, /connect_service with service gmail and an agentId connects it; the person picks Personal or Team on Chickpea's page\./);
   assert.match(gmail.nextStep, /practice run can use its read actions/);
+  assert.doesNotMatch(gmail.nextStep, /only as checks/, 'Gmail has no write a practice run can check');
+  const ads = service(await call('get_service', { service: 'google-ads' }));
+  assert.equal(ads.practice, 'reads_ready');
+  assert.match(ads.nextStep, /A practice run can use its read actions\. Its changes run there only as checks, which change nothing\./);
   const raw = JSON.stringify(gmail);
   assert.equal(raw.includes('gmail.messages.send'), false, 'no capability ID');
   assertNoInternals(raw, f);

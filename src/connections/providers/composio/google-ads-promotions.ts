@@ -1,6 +1,6 @@
 import { isRecord } from '../../../security/content-validation.ts';
 import { ManagedProviderRequestError } from '../../managed-errors.ts';
-import type { ComposioAnswer, ComposioCalls, ComposioCapability } from '../composio.ts';
+import type { ComposioAnswer, ComposioCallContext, ComposioCalls, ComposioCapability } from '../composio.ts';
 import {
   PROMOTION_LINK_LIMIT,
   PromotionRefusal,
@@ -127,15 +127,22 @@ export const promotionQueries = {
     `${campaignIds ? ` AND campaign.id IN (${idList(campaignIds)})` : ''} LIMIT ${UNSCHEDULE_LINK_LIMIT}`,
 };
 
-export function batchArguments(customerId: string, operations: PlannedOperation[]): Record<string, unknown> {
+/** In a check, Google validates the whole batch and applies none of it (validate_only). */
+export function batchArguments(
+  customerId: string,
+  operations: PlannedOperation[],
+  context: ComposioCallContext,
+): Record<string, unknown> {
   return {
     customer_id: customerId,
     mutate_operations: operations.map(({ payload }) => payload),
     partial_failure: false,
-    validate_only: false,
+    validate_only: context.mode === 'check',
     response_content_type: 'MUTABLE_RESOURCE',
   };
 }
+
+const CHECKED = 'Nothing was changed, because this is a practice run.';
 
 function refusal(message: string): ManagedProviderRequestError {
   return new ManagedProviderRequestError('validation_failed', message, {
@@ -297,6 +304,7 @@ async function snapshotPlan(request: PromotionPlanRequest, calls: ComposioCalls)
 async function runSchedule(
   input: Record<string, unknown>,
   calls: ComposioCalls,
+  context: ComposioCallContext,
 ): Promise<{ data: Record<string, unknown>; logId?: string }> {
   const request = normalizePlanRequest(input);
   const approved = normalizePlanId(input.planId);
@@ -317,8 +325,17 @@ async function runSchedule(
   if (plan.summary.blocked) {
     return { data: { status: 'blocked', message: `Nothing was written. ${plan.summary.text}`, plan } };
   }
-  const answer = await calls.write(BATCH, batchArguments(request.customerId, operations));
+  const answer = await calls.write(BATCH, batchArguments(request.customerId, operations, context));
   await requireAccepted(answer, operations, calls);
+  if (context.mode === 'check') {
+    return { data: {
+      status: 'checked',
+      applied: false,
+      message: `Google Ads checked these changes and would accept them. ${CHECKED}`,
+      planId: plan.planId,
+      plan,
+    }, ...answer.logId ? { logId: answer.logId } : {} };
+  }
   const responses = mutateResponses(answer);
   const created = new Map<number, string>();
   effects.forEach((effect, index) => {
@@ -456,6 +473,7 @@ function unscheduleRequest(input: Record<string, unknown>) {
 async function runUnschedule(
   input: Record<string, unknown>,
   calls: ComposioCalls,
+  context: ComposioCallContext,
 ): Promise<{ data: Record<string, unknown>; logId?: string }> {
   const { customerId, assetId, campaignIds } = unscheduleRequest(input);
   const [assetRows, linkRows] = await Promise.all([
@@ -480,8 +498,16 @@ async function runUnschedule(
   }
   const operations = links.map((link) =>
     removeLink(link.resourceName, `removing promotion ${assetId} from campaign ${link.campaignId}`));
-  const answer = await calls.write(BATCH, batchArguments(customerId, operations));
+  const answer = await calls.write(BATCH, batchArguments(customerId, operations, context));
   await requireAccepted(answer, operations, calls);
+  if (context.mode === 'check') {
+    return { data: {
+      status: 'checked',
+      applied: false,
+      message: `Google Ads checked taking this promotion off ${count(removedFrom.length, 'campaign')} and would accept it. ${CHECKED}`,
+      assetId, promotionTarget, removedFrom, notLinked,
+    }, ...answer.logId ? { logId: answer.logId } : {} };
+  }
   const mismatches: string[] = [];
   try {
     const shown = linkFacts(

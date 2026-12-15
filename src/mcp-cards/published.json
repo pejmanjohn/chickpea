@@ -27,7 +27,7 @@
     },
     {
       "version": 17,
-      "sha256": "ad9415b835dfa520b9f1387fb9d34fcd66ff1a8116bb6a1318acaafce61378ba",
+      "sha256": "dc09622fb94ada6927f45250a4809ca4b2c73f4793e007389f23bdb8bd6fbb5d",
       "released": false
     }
   ],
@@ -56,6 +56,11 @@
       "version": 14,
       "sha256": "3f9ce88fbd8942a51e084aa54437f6856ff3715e4224b9eab2eb8359719cd8d5",
       "released": true
+    },
+    {
+      "version": 15,
+      "sha256": "ebbf4ce6380cecd4ccc3c6ff6f1c162b414c67adf3434219c932fd2e67f5fb8f",
+      "released": false
     }
   ],
   "health-card": [
@@ -88,7 +93,7 @@
     },
     {
       "version": 3,
-      "sha256": "b4fdbc8798c06fe0beab18e11f498edb7d3aeb76e5dc2a030965eb58abbd1d4a",
+      "sha256": "7f2c5a9436dc63d6a46767aa19fceced5a9e26b35603326ca531f82fd16c29d8",
       "released": false
     }
   ]
