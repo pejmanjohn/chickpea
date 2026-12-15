@@ -16,6 +16,7 @@ import {
   createConnectionRequestTool,
   planAllowsConnectionRequests,
 } from '../../connections/request-tool.ts';
+import { managedCapabilityChoicesOf } from '../../connections/store.ts';
 import type { EffectiveConnectionAccount } from '../../connections/types.ts';
 import { agentMemoryPromptBlock } from '../../memory/runtime.ts';
 import { ADVISORY_MEMORY_FINAL_CHECK } from '../../slack/web-client-context.ts';
@@ -257,6 +258,7 @@ async function connectionTools(
     stores.config.listAgentConnectionBindings(agent.id),
   ]);
   const mounted = new Map(effective.map((connection) => [connection.account.id, connection]));
+  const offered = managedCapabilityChoicesOf(accounts, MANAGED_CONNECTOR_CATALOG);
   const handle = connectionHandles(reading);
   const own = (providerId: string, policy?: ConnectionAccountPolicy) =>
     `${person.you ? 'Your' : 'Their'} own ${serviceName(providerId, policy)}`;
@@ -269,7 +271,7 @@ async function connectionTools(
     const connection = mounted.get(account.id);
     if (account.ownerKind === 'member' && !person.you) {
       // Connected: its tools mount, unnamed (`*`), and the budget and the count take them in.
-      const mounted = connection ? await mountedGroup(plan, connection, account.id) : undefined;
+      const mounted = connection ? await mountedGroup(plan, connection, account.id, offered.get(account.id)) : undefined;
       if (connection && mounted) functions += mountedFunctions(connection, mounted);
       groups.push({
         group: own(account.providerId, account.policy),
@@ -283,7 +285,7 @@ async function connectionTools(
       continue;
     }
     const group = connection
-      ? await mountedGroup(plan, connection, handle(account))
+      ? await mountedGroup(plan, connection, handle(account), offered.get(account.id))
       : unmountedGroup(account, binding, handle(account));
     if (connection) functions += mountedFunctions(connection, group);
     groups.push(group);
@@ -326,7 +328,17 @@ function connectionHandles(reading: AgentRunReading): (account: ConnectionAccoun
   return (account) => lanes.find((id) => id === account.id) ?? lanes.find((id) => id === account.providerId) ?? account.id;
 }
 
-async function mountedGroup(plan: RuntimePlanV2, connection: EffectiveConnectionAccount, connectionId: string): Promise<ToolGroup> {
+/**
+ * `offered`: a managed account's capabilities its sign-in covers
+ * (managedCapabilityChoicesOf), which update_connection addTools adds;
+ * undefined when the catalog can't say, for an account its connector doesn't match.
+ */
+async function mountedGroup(
+  plan: RuntimePlanV2,
+  connection: EffectiveConnectionAccount,
+  connectionId: string,
+  offered?: readonly string[],
+): Promise<ToolGroup> {
   const { account, policy } = connection;
   const base = { group: account.label, connectionId };
   if (policy.kind === 'api') {
@@ -365,6 +377,11 @@ async function mountedGroup(plan: RuntimePlanV2, connection: EffectiveConnection
   const detail = await MANAGED_CONNECTOR_CATALOG.detail(policy.toolkit)?.load().catch(() => undefined);
   const capabilities = detail?.connector.capabilities ?? [];
   const mountedCapabilities = capabilities.filter(({ id }) => chosen.has(id));
+  const unchosen = MANAGED_CONNECTOR_CATALOG.capabilities(policy.toolkit, 'write').filter(({ id }) => !chosen.has(id));
+  // The ones addTools adds come first, as get_agent's availableTools lists them.
+  const ranked = [...unchosen.filter(({ id }) => offered?.includes(id)), ...unchosen.filter(({ id }) => !offered?.includes(id))];
+  const reason = ({ id, accessLane }: (typeof unchosen)[number]): Reason => offered?.includes(id) ? ADDABLE
+    : offered && accessLane === 'write' ? NEEDS_WRITE_SIGN_IN : NOT_INCLUDED;
   return {
     ...base,
     tools: [...chosen].map((id) => MANAGED_CONNECTOR_CATALOG.capability(id)?.toolName ?? id),
@@ -373,13 +390,17 @@ async function mountedGroup(plan: RuntimePlanV2, connection: EffectiveConnection
       description: capability.description,
       input_schema: capability.input,
     }), 0),
-    missing: missingTools(
-      MANAGED_CONNECTOR_CATALOG.capabilities(policy.toolkit, 'write')
-        .filter(({ id }) => !chosen.has(id)).map(({ toolName }) => toolName),
-      { why: 'not_chosen', detail: 'The service offers it, but this Agent\'s connection does not include it.' },
-    ),
+    missing: ranked.slice(0, MISSING_LIMIT).map((capability) => ({ tool: capability.toolName, ...reason(capability) })),
   };
 }
+
+const NOT_INCLUDED: Reason = { why: 'not_chosen', detail: 'The service offers it, but this Agent\'s connection does not include it.' };
+const ADDABLE: Reason = { why: 'not_chosen', detail: `${NOT_INCLUDED.detail} update_connection addTools adds it.` };
+const NEEDS_WRITE_SIGN_IN: Reason = {
+  why: 'not_chosen',
+  detail: 'It changes things, and this connection was signed in to read only, so update_connection can\'t add it. ' +
+    'A new sign-in that makes changes can: remove_connection, then connect_service.',
+};
 
 function unmountedGroup(account: ConnectionAccount, binding: AgentConnectionBinding, connectionId: string): ToolGroup {
   const why: Reason = !binding.enabled
