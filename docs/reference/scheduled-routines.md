@@ -19,6 +19,7 @@ This division deliberately uses Flue for durable Agent tool execution and struct
 - Scheduled work is not available in group DMs. `!routines` commands do not run there, and `manage_scheduled_work` refuses with `Scheduling in group DMs is not supported.`
 - One-time and recurring results return to the stored origin thread. Repeated recurring failures pause the work and produce one content-free notice at the DM root so failure cannot remain invisible.
 - In a Channel, a run now on a day the schedule already posted replies in that day's thread, and an unchanged result posts nothing. A schedule saved to a thread or a DM posts every result as before.
+- A run can post up to 10 separate messages, for example one per finding, when its task or its Agent's instructions ask for separate posts. Each goes where a single post would go. In a Channel, each is its own message with its own thread, and a reply under any of them reaches the Agent. In a thread or a DM, each is a separate reply. Files, cards and buttons go with the first. A run that finds nothing posts nothing.
 
 ## Acknowledgements and recovery
 

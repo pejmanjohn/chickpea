@@ -81,6 +81,7 @@ import { ROUTINE_RESULT_DATA_NAME } from '../src/agents/routine-execution-data.t
 import { ROUTINE_UNREAD_SOURCE_INSTRUCTION } from '../src/agents/routine-result.ts';
 import { previewFraming } from '../src/management/mcp-v5/schedule-preview.ts';
 import { createSlackTurnInput, parseSlackTurnInput } from '../src/agents/turn-input.ts';
+import { ROUTINE_LIMITS } from '../src/routines/limits.ts';
 
 const MCP_TOOL = (name: string) => `mcp__connection_test_mcp__${name}`;
 
@@ -785,7 +786,10 @@ test('a schedule preview mounts the scheduled run\'s result tool and ends with i
   await withTestRunLane(async (lane) => {
     const plan = await testPlan(lane);
     const framing = previewFraming('Ada Lovelace');
-    const result = { outcome: 'succeeded', message: 'Synthetic Search A spent 40% of its budget.', changeKey: 'spend-200' };
+    const result = {
+      outcome: 'succeeded', message: 'Synthetic Search A spent 40% of its budget.',
+      moreMessages: ['Synthetic Search B is on pace.'], changeKey: 'spend-200',
+    };
     const faux = fauxProvider({ models: [{ id: 'test-run' }] });
     const seen: Context[] = [];
     faux.setResponses([(context: Context) => {
@@ -804,6 +808,9 @@ test('a schedule preview mounts the scheduled run\'s result tool and ends with i
     }
     assert.equal(seen.length, 1, 'the result ends the run');
     assert.deepEqual(namesOf(seen[0]!).sort(), [...TEST_TURN_TOOLS, 'submit_routine_result'].sort());
+    const tool = toolsOf(seen[0]!).find(({ name }) => name === 'submit_routine_result');
+    assert.equal((tool?.parameters as { properties: Record<string, { maxItems?: number }> }).properties.moreMessages?.maxItems,
+      ROUTINE_LIMITS.maxPostsPerRun - 1, 'it offers more posts, as many as the limit allows after the first');
     const system = systemOf(seen[0]!);
     const last = PART_SEPARATOR + framing + PART_SEPARATOR;
     assert.ok(system.slice(system.indexOf(last) + last.length).startsWith('## Available Skills'), 'its framing is the last instruction');
