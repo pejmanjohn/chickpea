@@ -128,6 +128,32 @@ test('a BugSnag tool is added as Admin\'s compile grants it, and one without a r
     'Chickpea\'s review doesn\'t accept bugsnag_update_error\'s inputs now.');
 });
 
+// Each check Meta's grant had now guards BugSnag's too: the binding's ceiling, a grant a refresh would drop, and stored limits.
+test('a BugSnag add refuses a tool outside the binding\'s ceiling, one a refresh would drop, and a stored limit the compile would change', async () => {
+  const schema = { propertyNames: ['projectId', 'errorId', 'operation'], accountFields: [], ambiguous: false, fingerprint: 'd'.repeat(64) };
+  const tools = ['bugsnag_list_errors', 'bugsnag_get_error', 'bugsnag_update_error'].map((name) => ({ name, inputSchema: schema }));
+  const bugsnag = (policy: Partial<ConnectionAccountMcpPolicy>, ceiling: string[] = []) => {
+    const built = entry({
+      presetId: 'bugsnag', url: 'https://bugsnag.mcp.smartbear.com/mcp', discoveredTools: tools,
+      allowedTools: ['bugsnag_list_errors'], toolPolicies: { bugsnag_list_errors: { effect: 'write' } }, ...policy,
+    });
+    built.account.label = 'BugSnag';
+    built.binding.allowedCapabilities = ceiling;
+    return built;
+  };
+  const add = (built: AgentConnectionEntry) => refusal(reviewedToolsPolicy({ entry: built, change: { addTools: ['bugsnag_update_error'] }, now: NOW, list: never }));
+
+  assert.match(await add(bugsnag({}, ['bugsnag_list_errors', 'bugsnag_get_error'])),
+    /^bugsnag_update_error is outside the tools BugSnag was connected with\./);
+  // Granted but missing from the stored listing: a refresh would drop it, so adding refuses rather than keep it quietly.
+  assert.equal(await add(bugsnag({ allowedTools: ['bugsnag_list_errors', 'bugsnag_retired'], toolPolicies: {
+    bugsnag_list_errors: { effect: 'write' }, bugsnag_retired: { effect: 'read' },
+  } })), 'bugsnag_retired would be removed by refreshing BugSnag, so nothing was changed: BugSnag doesn\'t list bugsnag_retired now.');
+  // bugsnag_list_errors has no readOnlyHint here, so BugSnag's compile marks it a write; a stored read mark would change.
+  assert.equal(await add(bugsnag({ toolPolicies: { bugsnag_list_errors: { effect: 'read' } } })),
+    'Nothing changed: BugSnag\'s limits on bugsnag_list_errors were saved in a form a new grant can\'t keep as they are. Choose the tool on the Agent\'s page in Admin.');
+});
+
 // Defect caught: a tool Meta listed twice was granted twice, and the runtime then withheld it with nothing said.
 test('a refresh drops a granted tool Meta lists twice and names it; a removed view names the tool it reads', async () => {
   const stored = entry();
