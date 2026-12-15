@@ -13,7 +13,7 @@ import { Hono } from 'hono';
 
 import { modelAccessInterceptor } from '../src/agents/model-access-lookup.ts';
 import { compileMcpConnections } from '../src/agents/runtime-plan.ts';
-import { SlackHarnessTurn, slackHarnessPrompt } from '../src/agents/slack-harness.ts';
+import { SlackHarnessTurn, slackHarnessPrompt, slackMemoryCurrent } from '../src/agents/slack-harness.ts';
 import { ChickpeaSlack } from '../src/agents/slack-thread.ts';
 import { readStagedSlackTurnInput } from '../src/agents/turn-input.ts';
 import { channel } from '../src/channels/slack.ts';
@@ -140,7 +140,7 @@ async function provision(lane) {
   });
 }
 
-async function authorize(lane, observation) {
+async function authorize(lane, observation, saved) {
   const { target, instanceId, submissionId } = observation;
   const { config, slackState } = lane.stores;
   const live = await slackState.matchFlueObservation(instanceId, submissionId);
@@ -150,7 +150,7 @@ async function authorize(lane, observation) {
   const agent = await config.getAgent(AGENT);
   if (plan.conversation.workspaceId !== TEAM || plan.agentId !== AGENT || !agent.enabled || agent.lifecycle !== 'active' ||
       agent.revision !== plan.configurationRevision.agent || !plan.actorMembershipId ||
-      (await lane.stores.memory.getAgentMemory(AGENT)).revision + 1 !== plan.memoryEpoch ||
+      !slackMemoryCurrent(plan.memoryEpoch, await lane.stores.memory.getAgentMemory(AGENT), saved) ||
       !await isActiveConnectionActor({ identity: lane.stores.identity, workspaceId: TEAM,
         actorMembershipId: plan.actorMembershipId })) return false;
   const accounts = await resolveEffectiveConnectionAccounts({
@@ -310,7 +310,7 @@ async function scenario(lane, mount, orders) {
       route.worker = new SlackHarnessTurn({
         turnJobId: observation.target.turnJobId,
         tools: full ? 'mounted' : grants.map(() => ({ name: ORDER_READ, alias: NATIVE_READ })),
-        authorize: () => authorize(lane, observation),
+        authorize: (saved) => authorize(lane, observation, saved),
         open: (expiresAt) => openWorker(mount, observation, route, expiresAt),
       });
     }

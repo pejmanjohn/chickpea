@@ -78,6 +78,29 @@ export async function capabilities({ lane, timestamp, routes, deliver, signed, c
     };
     return signed('interactions', new URLSearchParams({ payload: JSON.stringify(payload) }).toString(), 'application/x-www-form-urlencoded');
   }
+  const note = 'Use the silver calendar for outbound deliveries & pickups.';
+  const saveTs = timestamp();
+  const save = register(saveTs, 'I will use the silver calendar for outbound deliveries.', [
+    { name: 'inspect_memory', args: { agentId: AGENT } },
+    { name: 'update_agent_memory', args: (body) => {
+      const inspected = JSON.parse(JSON.parse(resultText(body)));
+      assert.equal(inspected.ok, true);
+      assert.equal(inspected.result.revision, 0);
+      assert.equal(inspected.result.body, '');
+      return { expectedRevision: inspected.result.revision, body: note };
+    } },
+  ]);
+  const event = { type: 'message', channel, channel_type: 'channel', user: OWNER, ts: saveTs, text: mention + 'Remember: ' + note };
+  await deliver(event);
+  const savedMemory = await lane.stores.memory.getAgentMemory(AGENT);
+  check(save);
+  assert.equal(savedMemory.revision, 1);
+  assert.equal(savedMemory.body, note);
+  assert.equal(save.requests.length, 3);
+  assert.equal((await history(saveTs)).at(-1).text, save.answer);
+  await deliver(event);
+  assert.deepEqual(await lane.stores.memory.getAgentMemory(AGENT), savedMemory);
+  console.log('PASS memory save, confirmation and replay');
   const root = timestamp();
   const mark = lane.slack.wireLog.length;
   const route = register(root, 'Choose a dock for delivery.', [
@@ -86,6 +109,7 @@ export async function capabilities({ lane, timestamp, routes, deliver, signed, c
   ]);
   await deliver({ type: 'message', channel, channel_type: 'channel', user: OWNER, ts: root, text: mention + 'Check order 42 and let me choose a dock.' });
   check(route);
+  assert.ok(JSON.stringify(route.requests[0].input).includes('silver calendar'));
   assert.deepEqual(orders.calls, [MCP_TOOLS.read]);
   assert.equal(route.requests.length, 3);
   assert.equal(route.requests[1].input.at(-1).output, raw);
@@ -134,6 +158,32 @@ export async function capabilities({ lane, timestamp, routes, deliver, signed, c
   assert.deepEqual(await lane.stores.slackState.listPendingTurns(), []);
   console.log('PASS requester-only card and follow-up');
 
+  const forgetTs = timestamp();
+  const forget = register(forgetTs, 'I cleared my saved notes.', [
+    { name: 'inspect_memory', args: { agentId: AGENT } },
+    { name: 'update_agent_memory', args: { expectedRevision: 1, body: '' } },
+  ]);
+  const clear = { type: 'message', channel, channel_type: 'channel', user: OWNER, ts: forgetTs,
+    text: mention + 'Forget all of your saved Agent memory.' };
+  await deliver(clear);
+  const cleared = await lane.stores.memory.getAgentMemory(AGENT);
+  assert.deepEqual(cleared, { agentId: AGENT, revision: 2, body: '' });
+  check(forget);
+  assert.equal(forget.requests.length, 3);
+  assert.ok(JSON.stringify(forget.requests[1]).includes('silver calendar'));
+  assert.ok(!JSON.stringify(forget.requests[2]).includes('silver calendar'));
+  const replayed = forget.requests[2].input.filter((item) => item.type === 'function_call_output');
+  assert.deepEqual(replayed.map((item) => item.call_id), ['call_1']);
+  const receipt = JSON.parse(replayed[0].output);
+  assert.equal(receipt.revision, 2);
+  assert.deepEqual(Object.keys(receipt).sort(), ['operationId', 'revision']);
+  assert.ok(receipt.operationId);
+  assert.deepEqual(forget.commands, ['start', 'permit', 'result', 'permit', 'stop', 'erase', 'start', 'permit', 'erase']);
+  assert.equal((await history(forgetTs)).at(-1).text, forget.answer);
+  await deliver(clear);
+  assert.deepEqual(await lane.stores.memory.getAgentMemory(AGENT), cleared);
+  console.log('PASS clear memory without repeating the old note');
+
   async function viaClaude(text, mounted, answer) {
     const hostId = randomUUID();
     const ts = timestamp();
@@ -151,6 +201,7 @@ export async function capabilities({ lane, timestamp, routes, deliver, signed, c
     assert.equal(opening.tools.length, turn.mounted.length);
     assert.ok(!opening.tools.some(({ name }) => name.includes('refund_order')));
     assert.match(opening.messages[0].content[0].text, /Answered your question .*: East/);
+    assert.ok(!JSON.stringify(opening).includes('silver calendar'));
     return { opening, returned };
   }
 

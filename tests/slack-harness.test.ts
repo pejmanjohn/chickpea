@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { fauxAssistantMessage, fauxToolCall, type Message, type ToolResultMessage, type UserMessage } from '@earendil-works/pi-ai';
 
-import { SlackHarnessTurn, slackHarnessPrompt, type CompletedSlackTool } from '../src/agents/slack-harness.ts';
+import { SlackHarnessTurn, slackHarnessPrompt, slackMemoryCurrent, type CompletedSlackTool } from '../src/agents/slack-harness.ts';
+import type { AgentMemory } from '../src/memory/types.ts';
 import { CHICKPEA_SLACK_AGENT_NAME } from '../src/agents/names.ts';
 import { bindCurrentRequestConversation, memoryToolPolicyInterceptor, serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { PracticeWorker, type LinkProgress, type LinkRequest } from '../src/sandbox/native/practice-worker.ts';
@@ -27,7 +28,7 @@ const call = (order = '42') => fauxAssistantMessage(fauxToolCall(tool.name, { or
 
 function harness(
   progress: (LinkProgress | Promise<LinkProgress>)[],
-  authorize = async () => true,
+  authorize: (saved?: AgentMemory) => Promise<boolean> = async () => true,
   stop = (): LinkProgress => ({ kind: 'stopped' }),
   tools: ConstructorParameters<typeof SlackHarnessTurn>[0]['tools'] = [{ name: tool.name, alias: 'lookup' }],
 ) {
@@ -124,6 +125,44 @@ test('a worker cannot invoke a tool absent from the selected set', async () => {
   await assert.rejects(turn.step([{ ...system, toolsAdded: [tool, { ...tool, name: 'write' }] }, question], signal), /Unexpected Slack tool/);
   await turn.close();
   assert.deepEqual(sent.map(({ kind }) => kind), ['start', 'permit', 'stop', 'erase']);
+});
+
+test('only the inspected Agent and a matching applied save can advance the admitted memory revision', async () => {
+  for (const mode of ['saved', 'changed', 'other body', 'other Agent', 'wrong revision', 'conflict', 'malformed', 'other tool']) {
+    const own = { agentId: 'a', revision: 1, body: 'Keep the note.' };
+    let current = { agentId: 'a', revision: 0, body: '' };
+    const inspect = mode === 'other tool' ? 'lookup' : 'inspect_memory';
+    const inspectArgs = { agentId: 'a' };
+    const saveArgs = { expectedRevision: 0, body: own.body };
+    const write = 'update_agent_memory';
+    const { turn, sent } = harness([
+      { kind: 'model', seq: 1 }, { kind: 'read', seq: 2, name: inspect, callId: 'read', args: inspectArgs },
+      { kind: 'model', seq: 3 }, { kind: 'read', seq: 4, name: write, callId: 'save', args: saveArgs },
+      { kind: 'model', seq: 5 }, { kind: 'answer', text: 'Saved.' },
+    ], async (saved) => slackMemoryCurrent(1, current, saved), undefined, 'mounted');
+    const messages: Message[] = [{ ...system, toolsAdded: [inspect, write].map((name) => ({ ...tool, name })) }, question];
+    const finish = (name: string, id: string, args: typeof inspectArgs | typeof saveArgs, value: unknown) => {
+      const text = value === null ? 'invalid' : JSON.stringify(JSON.stringify({ ok: true, result: value }));
+      messages.push(fauxAssistantMessage(fauxToolCall(name, args, { id }), { stopReason: 'toolUse' }),
+        { ...result, toolName: name, toolCallId: id, content: [{ type: 'text', text }] });
+    };
+    await turn.step(messages, signal);
+    finish(inspect, 'read', inspectArgs, current);
+    await turn.step(messages, signal);
+    current = mode === 'changed' ? { ...own, revision: 2 } : mode === 'other body' ? { ...own, body: 'Other.' } : own;
+    finish(write, 'save', saveArgs, mode === 'malformed' ? null : {
+      operationId: 'operation', status: 'completed', outcomes: [{
+        operationKind: write, disposition: mode === 'conflict' ? 'conflict' : 'applied',
+        changed: [{ kind: 'memory', id: mode === 'other Agent' ? 'b' : 'a', revision: mode === 'wrong revision' ? 2 : 1 }],
+      }],
+    });
+    const next = turn.step(messages, signal);
+    if (mode === 'saved') assert.deepEqual(await next, { kind: 'answer', text: 'Saved.' });
+    else await assert.rejects(next, /access ended/);
+    await turn.close();
+    assert.deepEqual(sent.slice(4).map(({ kind }) => kind),
+      mode === 'saved' ? ['result', 'permit', 'erase'] : ['stop', 'erase']);
+  }
 });
 
 test('a mounted Slack page over the link limit reaches the replacement intact', async () => {
