@@ -51,6 +51,17 @@ export interface PracticeKeptResult {
   data: string;
 }
 
+/**
+ * A listed step's input as the Agent sent it, when its one line changed it:
+ * after the step's exclusions and redaction, whole or up to the run's total,
+ * and how long it is whole. Kept as a result is, never in the run's result.
+ */
+export interface PracticeKeptInput {
+  step: number;
+  data: string;
+  size: number;
+}
+
 /** What a run ran: the version handle get_agent returns, never a revision or an internal ID. */
 interface PracticeRan {
   agentVersion: string;
@@ -253,7 +264,13 @@ export interface TestRunModelAccessBinding {
 }
 
 export type TestRunSettlement =
-  | { status: 'answered'; result: TestRunResult; results?: PracticeKeptResult[]; terminal: RecordUsageTerminalInput }
+  | {
+      status: 'answered';
+      result: TestRunResult;
+      results?: PracticeKeptResult[];
+      inputs?: PracticeKeptInput[];
+      terminal: RecordUsageTerminalInput;
+    }
   | { status: 'failed'; failure: TestRunFailure; result?: TestRunResult; terminal: RecordUsageTerminalInput };
 
 /** What a run's caller learns of it: never its instance, submission, plan or IDs. */
@@ -286,8 +303,13 @@ export interface TestRunView {
  * conversation, so no caller supplies an earlier turn.
  */
 export interface TestRunStartRequest {
-  /** `coordinateToken`: the plan's, which names the run's Channel stand-in. */
-  run: Omit<TestRunAdmissionRequest, 'instanceId' | 'planJson'> & { coordinateToken: string };
+  /**
+   * `coordinateToken`: the plan's, which names the run's Channel stand-in.
+   * `requesterTimezone`: the caller's time zone from their Slack profile,
+   * when it is a valid one: the message gives the time it was asked in it,
+   * as a direct message's request does, or in UTC, saying so, without one.
+   */
+  run: Omit<TestRunAdmissionRequest, 'instanceId' | 'planJson'> & { coordinateToken: string; requesterTimezone?: string };
   /** The test agent's creation data (agents/test-turn.ts), but for what only the store sets. */
   initialData: { runtimePlan: unknown } & Record<string, unknown>;
   /** A schedule preview's message, its scheduled run's prompt, sent in place of the question. */
@@ -311,15 +333,21 @@ export interface TestRunStepQuery extends TestRunQuery {
   /** From 1, as the run's steps are listed. */
   step: number;
   offset: number;
+  /** Its input in place of its result. A store from before it kept inputs reads the result, and says no `part`. */
+  part?: 'input';
 }
 
 /**
- * What the store kept of a step's result beyond its excerpt: at most
- * `PRACTICE_STEP_READ_CHARS` from the offset, and how long all it kept is.
+ * What the store kept of a step's result beyond its excerpt, or of its input
+ * beyond its line: at most `PRACTICE_STEP_READ_CHARS` from the offset, and
+ * how long all it kept is.
  */
 export interface TestRunStepResult {
   data: string;
   kept: number;
+  /** An input's read: the input, and its length whole. A result's has neither; its step holds its size. */
+  part?: 'input';
+  size?: number;
 }
 
 /** A key names a run only for the same ask: any other reads as no run. */
@@ -356,7 +384,10 @@ export interface TestRunStore {
   observe(query: TestRunQuery): Promise<TestRunView | undefined>;
   /** The caller's practice runs of one Agent they can still read, newest first, as they stand. */
   list(query: PracticeRunsQuery): Promise<PracticeRunListing[]>;
-  /** What the store kept of one step's cut result, while the caller can read the run; none past its excerpt is undefined. */
+  /**
+   * What the store kept of one step's cut result, or with `part`, of its
+   * input its line changed, while the caller can read the run; none is undefined.
+   */
   stepResult(query: TestRunStepQuery): Promise<TestRunStepResult | undefined>;
 }
 

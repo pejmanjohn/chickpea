@@ -163,7 +163,7 @@ const EXEMPT: ReadonlyArray<{ reason: string; tables: readonly string[] }> = [
   },
   {
     reason: 'Agent editor practice runs, not a conversation; their text is erased an hour after the run settles.',
-    tables: ['management_test_runs', 'management_test_run_results'],
+    tables: ['management_test_runs', 'management_test_run_results', 'management_test_run_inputs'],
   },
   {
     reason: "Maps a conversation's continuity key to its Flue instance, no text; step 3's transcript erase reads " +

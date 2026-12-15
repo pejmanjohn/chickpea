@@ -8,7 +8,7 @@
 import { CONNECTION_REQUEST_METHODS, CONNECTION_REQUEST_TOOL_NAME } from '../connections/request-tool.ts';
 import { MANAGED_CONNECTOR_CATALOG } from '../connections/catalog/index.ts';
 import { matchesEgressPrefix } from '../config/egress.ts';
-import type { PracticeKeptResult, PracticeStep } from '../management/test-run-types.ts';
+import type { PracticeKeptInput, PracticeKeptResult, PracticeStep } from '../management/test-run-types.ts';
 import { redactCredentialLikeContent } from '../security/content-validation.ts';
 import { READ_WEB_PAGE_TOOL_NAME, WEB_SEARCH_TOOL_NAME } from '../web/names.ts';
 import { skillDisplayName, type RuntimePlanV2 } from './runtime-plan.ts';
@@ -26,6 +26,13 @@ export const PRACTICE_RESULT_CHARS = 1_500;
  * later one keeps only its excerpt.
  */
 export const PRACTICE_KEPT_RESULTS_CHARS = 400_000;
+/**
+ * What the store keeps of a run's inputs beyond their lines, in characters,
+ * all its steps together: each input its line changed kept whole, first step
+ * first, until this is spent. The input that spends it keeps its start; a
+ * later one keeps none, and its size says so.
+ */
+export const PRACTICE_KEPT_INPUTS_CHARS = 200_000;
 /** A step's input, `why`, or an `off` line. */
 export const PRACTICE_LINE_CHARS = 200;
 /** A service's or connection's name, wherever a result shows it: a connection's label can be 160 characters, and each step repeats it. */
@@ -53,35 +60,59 @@ interface PracticeSteps {
   skills: string[];
   /** More of each cut result than its excerpt, for the store to keep beside the run. */
   results?: PracticeKeptResult[];
+  /** Each input its line changed, as the Agent sent it, for the store to keep beside the run. */
+  inputs?: PracticeKeptInput[];
 }
 
 /**
  * Every call of the run, in order: a skill load as a skill, anything else as
  * a tool. The first 25 are listed, each result cut to the run's bound, and
  * the rest are counted. Each listed result that was cut is also kept as the
- * Agent read it, within the run's total, for get_practice_run to read by step.
+ * Agent read it, within the run's total, for get_practice_run to read by step,
+ * and so is each listed input its one line changed, as the Agent sent it.
  */
 export function practiceSteps(plan: RuntimePlanV2, calls: readonly PracticeToolCall[]): PracticeSteps {
   const read = new Set<string>();
   const skills = new Set<string>();
   const steps: PracticeStep[] = [];
+  const sent: Array<string | undefined> = [];
   for (const call of calls) {
     const step = call.toolName === ACTIVATE_SKILL_TOOL_NAME ? skillStep(plan, call) : toolStep(plan, call);
     if (step.outcome === 'ok' && step.kind === 'skill') skills.add(step.tool);
     const service = step.kind === 'tool' ? readService(plan, call) : undefined;
     if (step.outcome === 'ok' && service) read.add(service);
-    if (steps.length < PRACTICE_STEPS) steps.push(step);
+    if (steps.length < PRACTICE_STEPS) {
+      steps.push(step);
+      sent.push(step.input === undefined ? undefined : inputText(call));
+    }
   }
   const more = calls.length - steps.length;
   const listed = bounded(steps);
   const results = keptResults(steps, listed);
+  const inputs = keptInputs(sent, listed);
   return {
     steps: listed,
     read: [...read],
     skills: [...skills],
     ...more > 0 ? { moreSteps: more } : {},
     ...results.length > 0 ? { results } : {},
+    ...inputs.length > 0 ? { inputs } : {},
   };
+}
+
+/**
+ * Each listed input that its line changed, first step first: cut, or with its
+ * spaces or images taken out. Kept whole until the run's total is spent; the
+ * one that spends it keeps its start, and a later one none, each with its size.
+ */
+function keptInputs(sent: ReadonlyArray<string | undefined>, listed: readonly PracticeStep[]): PracticeKeptInput[] {
+  let room = PRACTICE_KEPT_INPUTS_CHARS;
+  return sent.flatMap((whole, index): PracticeKeptInput[] => {
+    if (whole === undefined || whole === listed[index]?.input) return [];
+    const data = whole.slice(0, room).toWellFormed();
+    room -= data.length;
+    return [{ step: index + 1, data, size: whole.length }];
+  });
 }
 
 /**
@@ -256,13 +287,21 @@ export function readService(plan: StepNamePlan, { toolName, input }: Pick<Practi
 }
 
 /** A request's connection is named by the step's service, and its headers never leave. */
-function inputLine({ toolName, input }: PracticeToolCall): string | undefined {
-  if (input === undefined || input === null) return undefined;
-  const shown = toolName === CONNECTION_REQUEST_TOOL_NAME && typeof input === 'object'
+function shownInput({ toolName, input }: PracticeToolCall): unknown {
+  return toolName === CONNECTION_REQUEST_TOOL_NAME && typeof input === 'object' && input !== null
     ? Object.fromEntries(Object.entries(input).filter(([key]) => key !== 'connection' && key !== 'headers'))
     : input;
-  const line = practiceLine(asText(shown));
+}
+
+function inputLine(call: PracticeToolCall): string | undefined {
+  if (call.input === undefined || call.input === null) return undefined;
+  const line = practiceLine(asText(shownInput(call)));
   return line && line !== '{}' ? line : undefined;
+}
+
+/** The input its line shows, whole: what the line leaves out stays out, and no credential is in it. */
+function inputText(call: PracticeToolCall): string {
+  return raw(asText(shownInput(call))).data;
 }
 
 /** Chickpea's own refusals by their sentence; anything else is the tool's failure, with what it said. */

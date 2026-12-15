@@ -330,7 +330,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   get_practice_run: tool({
     title: 'Get a practice run',
-    description: 'Where one practice run stands, by the runToken practice_agent returned, with its answer and what it read once it has them. With step, more of that step\'s raw result, 20,000 characters at a time from offset. Waits up to 20 seconds. Only your own runs, until an hour after each ends. Reads only; changes nothing.',
+    description: 'Where one practice run stands, by the runToken practice_agent returned, and its answer and steps once it has them. With step, more of that step\'s raw result, or with part input its arguments, 20,000 characters at a time. Waits up to 20 seconds, or waitSeconds up to 25: while it runs, call again at once. Only your own runs, for an hour after each ends. Reads only; changes nothing.',
     input: schemas.getPracticeRunInput,
     output: schemas.practiceRunOutput,
     cardCalls: true,

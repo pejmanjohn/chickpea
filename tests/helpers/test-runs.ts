@@ -67,6 +67,8 @@ export function startRequest(
     /** The conversation the question continues; a first question's own is minted. */
     practiceId?: string;
     planDigest?: string;
+    /** The caller's Slack profile timezone, which the message gives the time in. */
+    requesterTimezone?: string;
   } = {},
 ): TestRunStartRequest {
   sequence += 1;
@@ -90,6 +92,7 @@ export function startRequest(
       question,
       questionDigest: practiceQuestionDigest(organizationId, question),
       planDigest: options.planDigest ?? 'plan_digest_unchanged',
+      ...(options.requesterTimezone ? { requesterTimezone: options.requesterTimezone } : {}),
       admitted: { off: ['Posting, files and images in Slack'] },
       usage: TestRunUsageRecorder.admission({
         testRunId, startedAt: options.at ?? Date.now(), workspaceId: TEST_RUN_WORKSPACE, agentId: ASSIGNMENT.agentId,

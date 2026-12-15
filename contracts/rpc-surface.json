@@ -24658,6 +24658,7 @@
             },
             "question": "string",
             "questionDigest": "string",
+            "requesterTimezone?": "string",
             "runToken": "string",
             "testRunId": "string",
             "usage": "#AdmitUsageOperationInput"
@@ -24712,6 +24713,7 @@
         "actorMembershipId": "string",
         "offset": "number",
         "organizationId": "string",
+        "part?": "\"input\"",
         "runToken": "string",
         "step": "number"
       }
@@ -24719,7 +24721,9 @@
     "TestRunStepResult": {
       "object": {
         "data": "string",
-        "kept": "number"
+        "kept": "number",
+        "part?": "\"input\"",
+        "size?": "number"
       }
     },
     "TestRunView": {

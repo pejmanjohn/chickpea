@@ -28,7 +28,7 @@ const TestTurnDataSchema = v.strictObject({
   memoryBlock: v.optional(v.pipe(v.string(), v.minLength(1), v.maxBytes(MAX_MEMORY_BLOCK_BYTES))),
   requester: v.strictObject({
     name: v.pipe(v.string(), v.minLength(1), v.maxLength(200)),
-    timezone: v.pipe(v.string(), v.check((zone) => localTime(zone, 0) !== undefined, 'unknown timezone')),
+    timezone: v.pipe(v.string(), v.check(knownTimezone, 'unknown timezone')),
     askedAt: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
   }),
   /** Set by the state store alone: the message quotes earlier turns of the practice conversation. */
@@ -122,11 +122,15 @@ export function testTurnSystemBase(kind: AgentKind): string {
     .flatMap(([part, text]) => TEST_TURN_OMITTED_PARTS.has(part) ? [] : [text]).join(PART_SEPARATOR);
 }
 
-/** The last instruction: what this run is, and whether the message quotes earlier turns. */
-export function testTurnFraming({ name, timezone, askedAt }: TestTurnInitialData['requester'], followUp = false): string {
+/**
+ * The last instruction: what this run is, and whether the message quotes
+ * earlier turns. The message gives the time it was asked, as a direct
+ * message's request does (agents/practice-history.ts).
+ */
+export function testTurnFraming({ name }: Pick<TestTurnInitialData['requester'], 'name'>, followUp = false): string {
   return `This is a practice run, not a Slack conversation. ${name} sent this question from an app they connected to ` +
-    `Chickpea, to see how you answer. Your answer goes back to them there and is not posted anywhere. It is ` +
-    `${localTime(timezone, askedAt)} in their timezone, ${timezone}.\n\nAnswer as you would in a direct message from them, ` +
+    'Chickpea, to see how you answer. Your answer goes back to them there and is not posted anywhere.' +
+    '\n\nAnswer as you would in a direct message from them, ' +
     'and read what you need the way you normally would, Slack included. Only tools that read are available here, and ' +
     'the components a reply carries: a table, cards, a chart, details, a question, next steps or a form, which they see ' +
     'as Slack would show them, with nothing to press yet. Nothing can send, post, create, change, delete or remember ' +
@@ -144,16 +148,13 @@ export const PRESSED_CARD_FRAMING = 'A message that says a button was pressed on
   'practice run, as they would in Slack. Act on it as far as reading goes, say in one sentence what you would do for real, and show ' +
   'that outcome on the card with update_card, as you would in Slack; the person sees the card change. Nothing is actually changed.';
 
-/** "Monday, 9 November 2026, 14:05"; undefined for an unknown timezone. */
-function localTime(timezone: string, at: number): string | undefined {
+/** Whether Intl knows the timezone. */
+function knownTimezone(timezone: string): boolean {
   try {
-    const part = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
-      timeZone: timezone, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
-      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-    }).formatToParts(at).map(({ type, value }) => [type, value]));
-    return `${part.weekday}, ${part.day} ${part.month} ${part.year}, ${part.hour}:${part.minute}`;
+    new Intl.DateTimeFormat('en-GB', { timeZone: timezone });
+    return true;
   } catch {
-    return undefined;
+    return false;
   }
 }
 

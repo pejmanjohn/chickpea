@@ -47,12 +47,21 @@ function usageOf(installation: HostedInstallation, operationId: string) {
   return { status: detail.operation.status, billingRunId: detail.measurements.at(-1)?.billingRunId ?? null };
 }
 
-test('a run is admitted and dispatched in one call, as a plain message keyed by the run, and its alarm armed', async () => {
+test('a run is admitted and dispatched in one call, as a message keyed by the run with the time asked in the caller\'s timezone, and its alarm armed', async () => {
   const context = setup('inst_lifecycle_start');
-  const { request, instanceId, row } = await started(context);
+  const { request, instanceId, row } = await started(context, { requesterTimezone: 'Asia/Tokyo' });
   assert.deepEqual(context.instances.on(instanceId), ['dispatch']);
   assert.deepEqual(context.instances.dispatched, [{
-    message: request.run.question, initialData: request.initialData, idempotencyKey: request.run.testRunId,
+    message: [
+      'Trusted current-request time (host-provided):',
+      'Friday 2027-01-15 21:00 Asia/Tokyo',
+      'Resolve relative dates from this current coordinate, not a date mentioned in older Slack context.',
+      '',
+      'Question:',
+      request.run.question,
+    ].join('\n'),
+    initialData: request.initialData,
+    idempotencyKey: request.run.testRunId,
   }]);
   assert.equal(row().status, 'running');
   assert.equal(row().submissionId, 'sub_1');
@@ -603,6 +612,12 @@ test('a follow-up is dispatched with its conversation\'s earlier turns from the 
     '> Northwind is overdue.',
     'Read: Probe Board (probe_board_search, ok).',
     '',
+    // No Slack profile timezone: UTC, said to be UTC, as a direct message's request says it.
+    'Trusted current-request time (host-provided):',
+    'Friday 2027-01-15 12:00 UTC',
+    'No requester profile timezone was available; this coordinate is explicitly UTC.',
+    'Resolve relative dates from this current coordinate, not a date mentioned in older Slack context.',
+    '',
     'New question:',
     'And last week?',
   ].join('\n'));
@@ -612,7 +627,17 @@ test('a follow-up is dispatched with its conversation\'s earlier turns from the 
   const fresh = startRequest(context.installation, { at: context.clock.now(), question: 'A new one?' });
   await context.lifecycle.start({ ...fresh, initialData: { ...fresh.initialData, quotesEarlierTurns: true } });
   assert.deepEqual(context.instances.dispatched.at(-1), {
-    message: 'A new one?', initialData: fresh.initialData, idempotencyKey: fresh.run.testRunId,
+    message: [
+      'Trusted current-request time (host-provided):',
+      'Friday 2027-01-15 12:00 UTC',
+      'No requester profile timezone was available; this coordinate is explicitly UTC.',
+      'Resolve relative dates from this current coordinate, not a date mentioned in older Slack context.',
+      '',
+      'Question:',
+      'A new one?',
+    ].join('\n'),
+    initialData: fresh.initialData,
+    idempotencyKey: fresh.run.testRunId,
   }, 'a first question quotes nothing, and its creation data says nothing of earlier turns');
 
   const ended = startRequest(context.installation, { at: context.clock.now(), practiceId, actorMembershipId: 'membership_other', question: 'Theirs?' });
