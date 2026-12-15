@@ -12,6 +12,7 @@ import { creationPlanAgentExtension } from './cloudflare-extension.ts';
 import { CHICKPEA_SUBMISSION_DURABILITY } from './submission-durability.ts';
 import { MAX_MEMORY_BLOCK_BYTES } from './turn-input.ts';
 import type { AgentKind } from '../config/types.ts';
+import { MANAGED_CONNECTOR_CATALOG, practiceUse } from '../connections/catalog/index.ts';
 import { practicePrincipal } from '../slack/run-principal.ts';
 import { SLACK_TABLE_PRESENTATION_DATA_NAME, SlackTablePresentationSchema } from '../slack/table-presentation.ts';
 import type { CapturedCardStore } from '../slack/ui/captured-card-store.ts';
@@ -110,6 +111,7 @@ export function ChickpeaTestTurn({ id }: AgentProps) {
   if (memoryBlock) useInstruction(`${memoryBlock}\n\n${ADVISORY_MEMORY_FINAL_CHECK}`);
   if (routine) useRoutineResult();
   useInstruction(routine ?? testTurnFraming(requester, quotesEarlierTurns === true));
+  if (runsChecks(plan)) useInstruction(CHECKED_CHANGES_FRAMING);
   if (hasCards) useInstruction(PRESSED_CARD_FRAMING);
   return testTurnSystemBase(slackAgentKind(plan.agentId));
 }
@@ -143,10 +145,22 @@ export function testTurnFraming({ name }: Pick<TestTurnInitialData['requester'],
       : 'There are no earlier messages.');
 }
 
+/** Whether the plan mounts a write that runs as a check (practiceUse). */
+function runsChecks(plan: RuntimePlanV2): boolean {
+  return (plan.managedConnections ?? []).some(({ allowedCapabilities }) =>
+    allowedCapabilities.some((id) => practiceUse(MANAGED_CONNECTOR_CATALOG.capability(id)) === 'check'));
+}
+
+/** After a practice run's or a preview's framing, when a tool that changes things runs here as a check. */
+export const CHECKED_CHANGES_FRAMING = 'One exception: a tool here that changes things in a service runs as a check. The service validates ' +
+  'the change and makes none, and the tool answers with status checked. Call it only when you would in Slack, so ask first wherever ' +
+  'you would ask first, and say plainly that the change was checked, not made.';
+
 /** After the framing, when the conversation has cards a press can reach: what a press is here, and what to do about it. */
 export const PRESSED_CARD_FRAMING = 'A message that says a button was pressed on one of your earlier cards is the person pressing it in this ' +
-  'practice run, as they would in Slack. Act on it as far as reading goes, say in one sentence what you would do for real, and show ' +
-  'that outcome on the card with update_card, as you would in Slack; the person sees the card change. Nothing is actually changed.';
+  'practice run, as they would in Slack. Act on it as you would in Slack: reads run, and a change runs only where a tool can check it. ' +
+  'Say in one sentence what you would do for real, or what the check found, and show that outcome on the card with update_card, as you ' +
+  'would in Slack; the person sees the card change. Nothing is actually changed.';
 
 /** Whether Intl knows the timezone. */
 function knownTimezone(timezone: string): boolean {

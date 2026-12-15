@@ -1245,6 +1245,8 @@ const zPracticeStep = zRunStepBase.extend({
   input: z.string().optional().describe('Its arguments, on one line, cut at 200 characters. get_practice_run with step and part input reads all of them.'),
   outcome: z.enum(['ok', 'refused', 'failed']),
   why: z.string().optional().describe('Chickpea\'s reason for a refusal or failure.'),
+  checked: z.literal(true).optional()
+    .describe('A change the Agent would have made in Slack. The service checked it and made no change: failed means it would refuse it.'),
   result: z.strictObject({
     label: z.string(),
     data: z.string().describe(`The tool's raw output, quoted. ${DATA_NOT_INSTRUCTIONS}`),
@@ -1302,6 +1304,8 @@ export const practiceRunOutput = z.strictObject({
     .describe('Each connection this run left out, since none of its tools is marked as a read, with the fix that lets it in when there is one.'),
   available: z.array(z.strictObject({ service: z.string(), tools: z.array(z.string()) })).optional()
     .describe('The tools it could use, by service: one it did not call was there.'),
+  checked: z.array(z.strictObject({ service: z.string(), tools: z.array(z.string()) })).optional()
+    .describe('Of those, the tools that change things, which ran only as checks: the service checks the change and makes none.'),
   fixes: z.array(zFix).optional().describe('Ways to let a practice run use what off lists.'),
   nextStep: z.string(),
   note: z.string(),

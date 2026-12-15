@@ -32,6 +32,7 @@ import {
 } from '../src/agents/slack-thread.ts';
 import { compileTestRunPlan } from '../src/agents/test-run-plan.ts';
 import {
+  CHECKED_CHANGES_FRAMING,
   ChickpeaTestTurn,
   PRESSED_CARD_FRAMING,
   TEST_TURN_OMITTED_PARTS,
@@ -716,6 +717,65 @@ test('a test run plan mounts no connector capability that writes, even one its p
   };
   assert.deepEqual(await mounted('test'), ['gmail_search_messages']);
   assert.deepEqual(await mounted('direct_message'), ['gmail_search_messages', 'gmail_send_message']);
+});
+
+// Defect caught: a write family that reaches practice without a check, or a checked write left out of it.
+test('the only connector writes a test run mounts are the catalog writes their service can check', async () => {
+  const connectors = MANAGED_CONNECTOR_CATALOG.list();
+  const plan = {
+    actorMembershipId: 'membership_x', agentId: 'agent_test_run', skills: [],
+    conversation: { workspaceId: WORKSPACE, channelId: 'test_abcdefghijklmnopqrst234567', threadTs: 'test', surface: 'test' },
+    managedConnections: connectors.map(({ toolkit, capabilities }) => ({
+      id: `connection_${toolkit}`, providerId: toolkit, adapterId: 'composio', toolkit, allowedCapabilities: capabilities.map(({ id }) => id),
+    })),
+  } as unknown as RuntimePlanV2;
+  function EveryCapabilityProbe() {
+    useModel('faux/test-run');
+    for (const tool of useManagedConnectionTools(plan, async () => undefined)) useTool(tool);
+    return 'Answer.';
+  }
+  const [context] = await run(EveryCapabilityProbe, 'test-turn-managed-every-capability', { message: ASK });
+  const mountedWrites = namesOf(context!).filter((name) => {
+    const capability = MANAGED_CONNECTOR_CATALOG.capabilityForToolName(name);
+    return capability !== undefined && capability.effect !== 'read';
+  });
+  const checked = connectors.flatMap(({ capabilities }) => capabilities.filter(({ check }) => check).map(({ toolName }) => toolName));
+  assert.ok(checked.length >= 18);
+  assert.deepEqual(mountedWrites.sort(), checked.sort());
+});
+
+// Defect caught: a press turn not told a checked change may run, told so with no checked tool, or a checked tool not mounted.
+test('a press turn with a checked Google Ads write mounts it, and is told after its framing that a change runs only as a check', async () => {
+  await withTestRunLane(async (lane) => {
+    const parts = await renderableParts(lane);
+    const plan = compileTestRunPlan({
+      ...parts,
+      connections: parts.connections.map((connection) => connection.policy.kind === 'managed'
+        ? { ...connection, policy: { ...connection.policy, toolkit: 'googleads', allowedCapabilities: ['ads.promotions.plan', 'ads.promotions.schedule'] } }
+        : connection),
+    }, {
+      workspaceId: WORKSPACE, actorMembershipId: lane.actorMembershipId, testRunId: 'testrun_checks',
+      coordinateToken: 'abcdefghijklmnopqrst234567', instructions: 'Schedule the promotions people approve.', memoryEpoch: 1,
+    });
+    const captured = [{
+      id: 'c'.repeat(32), namespace: 'ui', workspaceId: plan.conversation.workspaceId, channelId: plan.conversation.channelId, threadTs: '',
+      conversationThreadTs: '', conversationKind: 'im', agentId: plan.agentId, turnJobId: 'practice:earlier', requesterUserId: SLACK_USER,
+      spec: { kind: 'cards', cards: { cards: [{ title: 'Winter sale', actions: [{ label: 'Schedule in Google Ads' }, { label: 'Dismiss' }] }] } },
+      cardSettlements: { 0: { pick: { slot: 1, byUserId: SLACK_USER, at: Date.now() } } },
+      status: 'resolved', createdAt: Date.now(), updatedAt: Date.now(), expiresAt: Date.now() + 60_000,
+    }];
+    const [pressed] = await run(ChickpeaTestTurn, ChickpeaTestTurn.agentName!, {
+      message: 'Pressed "Schedule in Google Ads" on the card "Winter sale" (cards cccccccc, card 1).',
+      initialData: { runtimePlan: plan, requester: REQUESTER, slack: SLACK, captured },
+    });
+    assert.ok(namesOf(pressed!).includes('google_ads_schedule_promotions'));
+    assert.ok(namesOf(pressed!).includes('update_card'));
+    const system = systemOf(pressed!);
+    const order = [testTurnFraming(REQUESTER), CHECKED_CHANGES_FRAMING, PRESSED_CARD_FRAMING].map((part) => system.indexOf(part));
+    assert.ok(order.every((at, index) => at >= 0 && (index === 0 || at > order[index - 1]!)), 'framing, then checks, then the press');
+    const [plain] = await runTestTurn(await testPlan(lane), ASK);
+    assert.ok(!systemOf(plain!).includes(CHECKED_CHANGES_FRAMING), 'no checked tool, no word of checks');
+  });
 });
 
 // Defect caught: a preview with no result tool or framed as a direct message, its result lost, or a practice run given the tool.

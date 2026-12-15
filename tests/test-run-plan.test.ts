@@ -10,7 +10,7 @@ import {
   runtimePlanUsesPersonalAccess,
   type RuntimePlanV2,
 } from '../src/agents/runtime-plan.ts';
-import { compileTestRunPlan, type TestRunConversation } from '../src/agents/test-run-plan.ts';
+import { compileTestRunPlan, untestableConnections, type TestRunConversation } from '../src/agents/test-run-plan.ts';
 import {
   registerFrozenOpenRouterRuntimeModelRoute,
   type FrozenOpenRouterLiveModelRoute,
@@ -204,6 +204,30 @@ test('a connector with no read capability drops out of a test run', async () => 
     }, testConversation(lane));
     assert.equal(plan.managedConnections, undefined);
     assert.equal(plan.connectionAccountIds?.includes(MANAGED_ACCOUNT), false);
+  });
+});
+
+// Defect caught: a checked Google Ads write narrowed away, an unchecked write kept, or a checks-only connection left out.
+test('a write the service can check stays in a test run, one it cannot is dropped, and checks alone keep a connection', async () => {
+  await withTestRunLane(async (lane) => {
+    const parts = await lane.parts();
+    const managed = (toolkit: string, allowedCapabilities: string[]) => ({
+      ...parts,
+      connections: parts.connections.map((connection) => connection.policy.kind === 'managed'
+        ? { ...connection, policy: { ...connection.policy, toolkit, allowedCapabilities } }
+        : connection),
+    });
+    const capabilities = (candidate: AgentRunPlanParts) =>
+      compileTestRunPlan(candidate, testConversation(lane)).managedConnections?.map(({ allowedCapabilities }) => allowedCapabilities);
+    const ads = ['ads.campaigns.pause', 'ads.campaigns.report', 'ads.promotions.schedule'];
+    assert.deepEqual(capabilities(managed('googleads', ads)), [ads]);
+    assert.deepEqual(capabilities(managed('gmail', [MANAGED_READ, MANAGED_WRITE])), [[MANAGED_READ]]);
+    const checksOnly = managed('googleads', ['ads.promotions.schedule']);
+    assert.deepEqual(capabilities(checksOnly), [['ads.promotions.schedule']]);
+    assert.deepEqual(untestableConnections(checksOnly.connections), []);
+    assert.equal(untestableConnections(managed('gmail', [MANAGED_WRITE]).connections).length, 1);
+    const plan = compileTestRunPlan(managed('googleads', ads), testConversation(lane));
+    assert.deepEqual(parseRuntimePlanV2(structuredClone(plan)).managedConnections, plan.managedConnections);
   });
 });
 

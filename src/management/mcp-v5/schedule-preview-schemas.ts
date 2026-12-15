@@ -50,6 +50,7 @@ export const previewScheduleOutput = z.strictObject({
     tool: practiceStep.tool,
     service: practiceStep.service,
     outcome: practiceStep.outcome,
+    checked: practiceStep.checked,
   })).describe('Its tool calls, in order, at most 25.'),
   gaps: z.array(z.string())
     .describe('In plain words: whether the schedule is off or paused, each read that failed or was refused, what its real run ' +

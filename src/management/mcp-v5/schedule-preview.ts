@@ -35,6 +35,7 @@ import type { previewScheduleInput, previewScheduleOutput } from './schedule-pre
 import {
   charged,
   practiceAvailable,
+  practiceChecked,
   practiceOff,
   practicePlanDigest,
   practiceSlackFacts,
@@ -59,6 +60,8 @@ type Schedules = Pick<RoutineStore, 'getRoutine' | 'listReportDateDeliveries'>;
 type Schedule = Awaited<ReturnType<typeof readSchedule>>['schedule'];
 
 export const PREVIEW_NOTE = 'A preview: it made only read requests, posted nothing and changed nothing.';
+/** The note of a preview that could check changes without making them. */
+export const PREVIEW_CHECKED_NOTE = 'A preview: it made only read requests and checks that change nothing, posted nothing and changed nothing.';
 export const NO_RESULT_GAP = 'The Agent didn\'t finish with a result.';
 const RESULT_TOOL = 'submit_routine_result';
 /** practiceOff's first line names a direct message's posting; a preview's run posts with more. */
@@ -163,6 +166,7 @@ export async function previewSchedule(
     instructions: routineInstructions(routine, access),
     memoryEpoch: prompt.memoryEpoch,
   });
+  const checked = practiceChecked(plan);
   const { speakerBotUserId: _directMessageBot, ...facts } = practiceSlackFacts({
     workspaceId: routine.workspaceId, slackUserId: access.actorSlackUserId!, agent, question: routine.taskText,
     instructions: plan.instructions, memoryBlock: prompt.memoryPromptBlock,
@@ -199,6 +203,7 @@ export async function previewSchedule(
         ...(routine.destination.kind === 'channel' && access.channelShared ? { previewGaps: [SHARED_CHANNEL_GAP] } : {}),
         off: [PREVIEW_SLACK_OFF, ...practiceOff(parts, untestable).slice(1)],
         available: practiceAvailable(plan),
+        ...(checked.length > 0 ? { checked } : {}),
       },
       usage: TestRunUsageRecorder.admission({
         testRunId,
@@ -361,8 +366,8 @@ async function previewOutput(view: TestRunView, facts: {
     ...judged.verdict,
     // Only a post carries components, as in the real run (routines/execution.ts): a run that posts nothing leaves its buttons unposted.
     ...(judged.verdict && judged.verdict.verdict !== 'would_post_nothing' && result.components?.length ? { components: result.components } : {}),
-    toolsUsed: steps.flatMap(({ kind, tool, service, outcome }, index) => kind === 'tool' && tool !== RESULT_TOOL
-      ? [{ step: index + 1, tool, ...(service ? { service } : {}), outcome }]
+    toolsUsed: steps.flatMap(({ kind, tool, service, outcome, checked }, index) => kind === 'tool' && tool !== RESULT_TOOL
+      ? [{ step: index + 1, tool, ...(service ? { service } : {}), outcome, ...(checked ? { checked } : {}) }]
       : []),
     gaps,
     ...(ran ? {
@@ -376,7 +381,7 @@ async function previewOutput(view: TestRunView, facts: {
       usage: { seconds: Math.max(0, Math.round((view.settledAt - view.createdAt) / 1_000)), charged: charged(view) },
     } : {}),
     nextStep: nextStepOf(status),
-    note: PREVIEW_NOTE,
+    note: result.checked?.length ? PREVIEW_CHECKED_NOTE : PREVIEW_NOTE,
   };
 }
 

@@ -31,7 +31,7 @@ import { isMcpToolReviewRequired } from '../../config/mcp-access.ts';
 import { mcpServerSaysWrites, mcpToolDeclaredRead } from '../../config/mcp-tool-policy.ts';
 import { agentAppIsLive, type CustomAgentConfig } from '../../config/types.ts';
 import { resolveModelCredentialAttribution } from '../../config/model-credential-refs.ts';
-import { MANAGED_CONNECTOR_CATALOG } from '../../connections/catalog/index.ts';
+import { MANAGED_CONNECTOR_CATALOG, practiceUse } from '../../connections/catalog/index.ts';
 import { CONNECTION_REQUEST_TOOL_NAME } from '../../connections/request-tool.ts';
 import type { EffectiveConnectionAccount } from '../../connections/types.ts';
 import { agentMemoryPromptBlock } from '../../memory/runtime.ts';
@@ -61,6 +61,12 @@ type ListOutput = z.infer<typeof schemas.listPracticeRunsOutput>;
 
 /** What every result says of the run, whatever its status. */
 export const PRACTICE_NOTE = 'A practice run: it made only read requests and sent nothing to Slack.';
+/** The note of a run that could check changes without making them (`checked`). */
+export const PRACTICE_CHECKED_NOTE = 'A practice run: it made only read requests and checks that change nothing, and sent nothing to Slack.';
+
+function practiceNote({ checked }: Pick<TestRunResult, 'checked'>): string {
+  return checked?.length ? PRACTICE_CHECKED_NOTE : PRACTICE_NOTE;
+}
 
 export { PREVIEW_PRACTICE_ID_PREFIX };
 
@@ -444,6 +450,7 @@ async function resolvePracticeRun(
     instructions: slackTenantInstructions(admitted),
     memoryEpoch: Math.max(1, (memory?.revision ?? 0) + 1),
   });
+  const checked = practiceChecked(plan);
   const askedAt = Date.now();
   const initialData: TestTurnInitialData = {
     runtimePlan: plan,
@@ -483,6 +490,7 @@ async function resolvePracticeRun(
         off: practiceOff(parts, untestable),
         ...(leftOut.length > 0 ? { leftOut: leftOut.slice(0, OFF_LINES) } : {}),
         available: practiceAvailable(plan),
+        ...(checked.length > 0 ? { checked } : {}),
         ...(fixes.length > 0 ? { fixes } : {}),
       },
       usage: TestRunUsageRecorder.admission({
@@ -569,8 +577,9 @@ export function practiceOff(parts: AgentRunPlanParts, untestable: readonly Effec
       const writes = policy.allowedTools.filter((tool) => !mcpToolDeclaredRead(policy, tool));
       if (writes.length > 0) lines.push(`${name}: ${writes.join(', ')} (not marked as a read)`);
     } else if (policy.kind === 'managed') {
-      const writes = policy.allowedCapabilities.filter((id) => MANAGED_CONNECTOR_CATALOG.capability(id)?.effect !== 'read');
-      if (writes.length > 0) lines.push(`${name}: ${writes.length} ${writes.length === 1 ? 'tool' : 'tools'} that change things`);
+      // A write that runs as a check is in `checked`, not here.
+      const writes = policy.allowedCapabilities.filter((id) => practiceUse(MANAGED_CONNECTOR_CATALOG.capability(id)) === undefined);
+      if (writes.length > 0) lines.push(`${name}: ${writes.length} ${writes.length === 1 ? 'tool that changes' : 'tools that change'} things`);
     } else if (policy.allowedMethods.some((method) => method !== 'GET' && method !== 'HEAD')) {
       lines.push(`${name}: requests that change things`);
     }
@@ -596,6 +605,17 @@ export function practiceAvailable(plan: RuntimePlanV2): Array<{ service: string;
     const shown = tools.slice(0, room).map(practiceLine);
     room -= shown.length;
     return shown.length > 0 ? [{ service: practiceLine(service), tools: shown }] : [];
+  });
+}
+
+/** The narrowed plan's tools that change things and run only as checks, by service, names only. */
+export function practiceChecked(plan: RuntimePlanV2): Array<{ service: string; tools: string[] }> {
+  return (plan.managedConnections ?? []).flatMap(({ toolkit, allowedCapabilities }) => {
+    const tools = allowedCapabilities.flatMap((id) => {
+      const capability = MANAGED_CONNECTOR_CATALOG.capability(id);
+      return practiceUse(capability) === 'check' ? [practiceLine(capability!.toolName)] : [];
+    });
+    return tools.length > 0 ? [{ service: practiceLine(MANAGED_CONNECTOR_CATALOG.connector(toolkit)?.label ?? toolkit), tools }] : [];
   });
 }
 
@@ -710,9 +730,10 @@ function practiceResult({ view, agentName, question }: Asked): PracticeOutput {
     ...(result.off?.length ? { off: result.off } : {}),
     ...(result.leftOut?.length ? { leftOut: result.leftOut } : {}),
     ...(result.available?.length ? { available: result.available.map(({ service, tools }) => ({ service: practiceName(service), tools })) } : {}),
+    ...(result.checked?.length ? { checked: result.checked.map(({ service, tools }) => ({ service: practiceName(service), tools })) } : {}),
     ...(result.fixes?.length ? { fixes: result.fixes } : {}),
     nextStep: preview && status === 'answered' ? previewNextStep(cut, inputCut, result) : nextStepOf(status, result, view.turn, cut, inputCut),
-    note: PRACTICE_NOTE,
+    note: practiceNote(result),
   });
   // A result the fit cuts says so as well as one its excerpt cut, and so does an input the fit shortens or drops.
   const inputCut = steps.some(({ input }) => input !== undefined && lineCut(input));
@@ -817,7 +838,7 @@ function stepPart(
         ...(kept < size ? { kept } : {}),
       },
       nextStep: stepNextStep(step, nextOffset, kept, size, part.input),
-      note: PRACTICE_NOTE,
+      note: practiceNote(view.result ?? {}),
     };
   };
   let asked = { question };
