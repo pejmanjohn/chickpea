@@ -600,9 +600,9 @@ export function practiceAvailable(plan: RuntimePlanV2): Array<{ service: string;
  * they change things, or that allows none, has none update_connection would
  * mark: a custom one's tools are chosen in Admin first, and a catalog one
  * gets no fix, since Admin chooses no catalog service's tools. A managed
- * service's read tools, or a reviewed connector's (Bugsnag or Meta Ads, added
- * by URL too), are chosen on the Agent's page in Admin, and update_connection
- * refuses a reviewed one.
+ * service's tools, and a reviewed connector's (Bugsnag or Meta Ads, added by
+ * URL too), are marked by its catalog or its review, never by
+ * update_connection, so their fix opens the Agent's page in Admin.
  */
 async function practiceFix(
   deps: FiveZeroDeps,

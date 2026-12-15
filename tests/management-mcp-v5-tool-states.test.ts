@@ -247,6 +247,13 @@ test('a catalog service takes no addTools or refreshTools and says what does; a 
     /^drift_alpha, drift_beta, drift_gamma would be removed by refreshing Drift, so nothing was changed:/);
   assert.equal(reviewed.drift.listings.length, 1, 'a stale listing is read again first');
   assert.equal((await reviewed.stored()).revision, before.revision, 'nothing was written');
+  // refreshTools reaches the review too, as Admin's Refresh tools does, and says what it removed.
+  const refreshed = structured(await reviewed.update({ refreshTools: true }));
+  assert.equal(refreshed.summary, 'Listed the server\'s tools again.');
+  assert.match(refreshed.warnings?.[0] ?? '', /^Refreshing Drift removed drift_alpha, drift_beta, drift_gamma from the tools the Agent may use:/);
+  assert.equal(reviewed.drift.listings.length, 2);
+  const after = await reviewed.stored();
+  assert.deepEqual(after.policy.kind === 'mcp' ? after.policy.allowedTools : undefined, []);
 });
 
 // Defect caught: check_agent called a tool the server dropped working, or wrote the listing it made.

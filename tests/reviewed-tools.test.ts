@@ -106,6 +106,26 @@ test('a BugSnag tool is added as Admin\'s compile grants it, and one without a r
   });
   assert.equal(await refusal(reviewedToolsPolicy({ entry: bugsnag, change: { addTools: ['bugsnag_unlisted_schema'] }, now: NOW, list: never })),
     'Nothing changed: Reconnect BugSnag to refresh its tools before choosing access.');
+
+  // A refresh lists BugSnag again and drops a granted tool whose inputs changed, naming it; the rest keep their grant.
+  const granted = entry({
+    presetId: 'bugsnag', url: 'https://bugsnag.mcp.smartbear.com/mcp', discoveredTools,
+    allowedTools: ['bugsnag_list_errors', 'bugsnag_update_error'],
+    toolPolicies: {
+      bugsnag_list_errors: { effect: 'read' },
+      bugsnag_update_error: { effect: 'write', argumentConstraints: { operation: [...BUGSNAG_ERROR_OPERATIONS] } },
+    },
+  });
+  granted.account.label = 'BugSnag';
+  const changed = async (): Promise<ManagedMcpListing> => ({ ok: true, listing: { total: 2, tools: [
+    { name: 'bugsnag_list_errors', readOnlyHint: true, inputSchema: schema },
+    { name: 'bugsnag_update_error', inputSchema: { ...schema, fingerprint: 'c'.repeat(64) } },
+  ] } });
+  const { policy: refreshed, note } = await reviewedToolsPolicy({ entry: granted, change: { refresh: true }, now: NOW, list: changed });
+  assert.deepEqual(refreshed.allowedTools, ['bugsnag_list_errors']);
+  assert.deepEqual(refreshed.toolPolicies, { bugsnag_list_errors: { effect: 'read' } });
+  assert.equal(note, 'Refreshing BugSnag removed bugsnag_update_error from the tools the Agent may use: ' +
+    'Chickpea\'s review doesn\'t accept bugsnag_update_error\'s inputs now.');
 });
 
 // Defect caught: a tool Meta listed twice was granted twice, and the runtime then withheld it with nothing said.

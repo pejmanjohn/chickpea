@@ -1623,13 +1623,7 @@ export class ConnectionAccountService {
       ...account,
       policy: { ...account.policy, allowedCapabilities },
     }, account.revision);
-    const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(binding, {
-      ...binding,
-      allowedCapabilities: [...new Set([...binding.allowedCapabilities, ...asked])],
-    });
-    if (!updatedBinding) {
-      throw new ConnectionAccountRevisionConflictError(account.id, account.revision, updatedAccount.revision);
-    }
+    // Logged once the ceiling widens, as setManagedCapabilities does, so a binding write lost after it is still seen.
     console.info(JSON.stringify({
       event: 'chickpea.managed_connection.capabilities_added',
       connectionAccountId: account.id,
@@ -1637,6 +1631,13 @@ export class ConnectionAccountService {
       actorMembershipId: input.principal.membershipId,
       capabilities: added,
     }));
+    const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(binding, {
+      ...binding,
+      allowedCapabilities: [...new Set([...binding.allowedCapabilities, ...asked])],
+    });
+    if (!updatedBinding) {
+      throw new ConnectionAccountRevisionConflictError(account.id, account.revision, updatedAccount.revision);
+    }
     return added;
   }
 
