@@ -1575,6 +1575,9 @@ async function composioCapability(id: string): Promise<ComposioCapability | unde
   if (id === 'ads.budgets.changes') {
     return (await import('./composio/google-ads-changes.ts')).GOOGLE_ADS_BUDGET_CHANGES;
   }
+  if (id.startsWith('ads.promotions.')) {
+    return (await import('./composio/google-ads-promotions.ts')).GOOGLE_ADS_PROMOTION_CAPABILITIES[id];
+  }
   const toolkit = MANAGED_CONNECTOR_CATALOG.capability(id)?.connectorToolkit;
   const manifest = toolkit ? (await connectorDetail(toolkit)?.load())?.manifest : undefined;
   if (!manifest) return undefined;
@@ -1645,6 +1648,8 @@ const AMBIGUOUS_WRITE_CAPABILITIES = new Set([
   'ads.ads.create_paused',
   'ads.ads.pause',
   'ads.ads.enable',
+  'ads.promotions.schedule',
+  'ads.promotions.unschedule',
   'youtube.playlists.create',
   'youtube.playlists.update',
   'youtube.playlist_items.add',

@@ -139,6 +139,71 @@ const AdSchema = v.strictObject({
   adId: AdsId,
 });
 
+/** Google's writable PromotionExtensionOccasion values. */
+export const GOOGLE_ADS_PROMOTION_OCCASIONS = [
+  'NEW_YEARS', 'CHINESE_NEW_YEAR', 'VALENTINES_DAY', 'EASTER', 'MOTHERS_DAY', 'FATHERS_DAY', 'LABOR_DAY',
+  'BACK_TO_SCHOOL', 'HALLOWEEN', 'BLACK_FRIDAY', 'CYBER_MONDAY', 'CHRISTMAS', 'BOXING_DAY', 'INDEPENDENCE_DAY',
+  'NATIONAL_DAY', 'END_OF_SEASON', 'WINTER_SALE', 'SUMMER_SALE', 'FALL_SALE', 'SPRING_SALE', 'RAMADAN',
+  'EID_AL_FITR', 'EID_AL_ADHA', 'SINGLES_DAY', 'WOMENS_DAY', 'HOLI', 'PARENTS_DAY', 'ST_NICHOLAS_DAY',
+  'CARNIVAL', 'EPIPHANY', 'ROSH_HASHANAH', 'PASSOVER', 'HANUKKAH', 'DIWALI', 'NAVRATRI', 'SONGKRAN', 'YEAR_END_GIFT',
+] as const;
+const PromotionCampaignIds = v.pipe(
+  v.array(CampaignId), v.minLength(1), v.maxLength(50),
+  v.check((ids) => new Set(ids).size === ids.length, 'Google Ads campaignIds must be unique'),
+);
+const PromotionDate = (description: string) => v.pipe(DateString, v.description(description));
+const PromotionSchema = v.pipe(v.strictObject({
+  promotionTarget: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(20),
+    v.description('What is on offer, as the ad shows it, up to 20 characters, such as "Winter sale".')),
+  percentOff: v.optional(v.pipe(v.number(), v.gtValue(0), v.maxValue(100),
+    v.check((percent) => Math.abs(percent * 100 - Math.round(percent * 100)) < 1e-6, 'percentOff allows two decimals'),
+    v.description('Percent off: 20 means 20 percent, at most two decimals. Give this or moneyOff.'))),
+  moneyOff: v.optional(v.pipe(v.strictObject({
+    amountMicros: v.pipe(v.number(), v.integer(), v.minValue(10_000), v.maxValue(10_000_000_000_000), v.multipleOf(10_000)),
+    currencyCode: CurrencyCode,
+  }), v.description('Amount off in micros (5 USD is 5000000) in the account\'s currency. Give this or percentOff.'))),
+  promotionCode: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(15),
+    v.description('A code the shopper enters, up to 15 characters.'))),
+  occasion: v.optional(v.picklist(GOOGLE_ADS_PROMOTION_OCCASIONS)),
+  startDate: PromotionDate('First day the ad shows it, in the account\'s time zone.'),
+  endDate: PromotionDate('Last day the ad shows it, in the account\'s time zone; not before today there.'),
+  redemptionStartDate: v.optional(PromotionDate('First day the offer can be redeemed; defaults to startDate.')),
+  redemptionEndDate: v.optional(PromotionDate('Last day the offer can be redeemed; defaults to endDate.')),
+  finalUrl: v.pipe(v.string(), v.maxLength(2_048), v.url(), v.startsWith('https://'),
+    v.check((url) => !/^https:\/\/[^/?#]*@/.test(url), 'finalUrl must not carry a user name or password'),
+    v.description('The landing page, https only.')),
+  languageCode: v.optional(v.pipe(v.string(), v.regex(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/),
+    v.description('The ad language, such as "en".'))),
+  campaignIds: v.pipe(PromotionCampaignIds, v.description('Exact campaign IDs to show it on, up to 50.')),
+}), v.check((promotion) => (promotion.percentOff === undefined) !== (promotion.moneyOff === undefined),
+  'Give exactly one of percentOff and moneyOff'),
+v.check((promotion) => boundedDateRange(promotion.startDate, promotion.endDate, Number.POSITIVE_INFINITY),
+  'Promotion dates must be real dates, with endDate not before startDate'),
+v.check((promotion) => boundedDateRange(
+  promotion.redemptionStartDate ?? promotion.startDate, promotion.redemptionEndDate ?? promotion.endDate,
+  Number.POSITIVE_INFINITY,
+), 'Redemption dates must be real dates, with the redemption start not after its end'));
+const PromotionPlanFields = {
+  customerHandle: ResourceHandle,
+  promotions: v.pipe(v.array(PromotionSchema), v.minLength(1), v.maxLength(20)),
+  includePausedCampaigns: v.optional(v.pipe(v.boolean(),
+    v.description('Also add to paused campaigns named here. Without it, paused campaigns are listed and left alone.'))),
+};
+const PromotionPlanSchema = v.strictObject(PromotionPlanFields);
+const PromotionScheduleSchema = v.strictObject({
+  ...PromotionPlanFields,
+  planId: v.pipe(v.string(), v.regex(/^plan_[0-9a-f]{24}$/), v.description('The planId of the plan the person approved.')),
+});
+const PromotionReportSchema = v.strictObject({
+  customerHandle: ResourceHandle,
+  campaignIds: v.optional(v.pipe(PromotionCampaignIds, v.description('Report only these campaigns, up to 50.'))),
+});
+const PromotionUnscheduleSchema = v.strictObject({
+  customerHandle: ResourceHandle,
+  assetId: v.pipe(CampaignId, v.description('The promotion\'s assetId, from the report or a schedule result.')),
+  campaignIds: v.optional(v.pipe(PromotionCampaignIds, v.description('Only these campaigns; all of them when absent.'))),
+});
+
 export const MANAGED_GOOGLE_ADS_CONNECTORS: readonly ManagedConnectorDefinition[] = [{
   id: 'google-ads',
   toolkit: 'googleads',
@@ -146,7 +211,7 @@ export const MANAGED_GOOGLE_ADS_CONNECTORS: readonly ManagedConnectorDefinition[
   label: 'Google Ads',
   description: 'Analyze and manage campaigns for explicitly selected client accounts.',
   securityDescription:
-    'Google sign-in opens through Composio managed OAuth. An Admin must select one or more client customer accounts before Agents receive tools. Chickpea never receives the Google Ads developer token. Reports are structured rather than free-form GAQL; billing, access administration, conversion upload, delete, bulk, and raw mutation tools are absent.',
+    'Google sign-in opens through Composio managed OAuth. An Admin must select one or more client customer accounts before Agents receive tools. Chickpea never receives the Google Ads developer token. Reports are structured rather than free-form GAQL, and promotions are scheduled only from a plan on explicit campaign IDs. Billing, access administration, conversion upload, delete, and raw mutation tools are absent; the only removal takes a promotion off a campaign.',
   resources: [{
     key: 'customerIds',
     label: 'Google Ads client accounts',
@@ -180,6 +245,10 @@ export const MANAGED_GOOGLE_ADS_CONNECTORS: readonly ManagedConnectorDefinition[
     write('ads.ads.create_paused', 'google_ads_create_paused_responsive_search_ad', 'Create one paused responsive Search ad with bounded copy and URLs.', AdCreateSchema, 'reversible_write', 'create a paused Google Ads responsive search ad'),
     write('ads.ads.pause', 'google_ads_pause_ad', 'Pause one ad.', AdSchema, 'reversible_write', 'pause a Google Ads ad'),
     write('ads.ads.enable', 'google_ads_enable_ad', 'Enable one ad so it may be published and serve.', AdSchema, 'external_publish', 'enable a Google Ads ad that may be published'),
+    read('ads.promotions.report', 'google_ads_report_promotions', 'Report promotions on a selected client account: those live, scheduled, undated, or ended in the last 30 days, each with the campaigns where it is enabled, and, per campaign, enabled promotions against Google\'s limit of 20; paused ones do not count. Includes the account\'s time zone and today\'s date there.', PromotionReportSchema),
+    read('ads.promotions.plan', 'google_ads_plan_promotions', 'Plan up to 20 promotions on explicit campaign IDs and show exactly what scheduling would do, without changing anything. Reuses an identical promotion or creates one only when a campaign needs it, skips campaigns that already show it, and retires promotions that already ended from each campaign it adds to. Show the person the summary and get their approval of this planId before scheduling. A campaign that would go over Google\'s limit of 20 blocks the plan.', PromotionPlanSchema),
+    write('ads.promotions.schedule', 'google_ads_schedule_promotions', 'Schedule promotions exactly as a plan the person approved: pass the same promotions and that plan\'s planId. If anything changed since, nothing is written and the new plan comes back for approval. Applies every change in one all-or-nothing request, including retiring ended promotions on the campaigns it adds to, then reads Google Ads back and returns the verified result. Running it again after success changes nothing.', PromotionScheduleSchema, 'external_publish', 'schedule Google Ads promotions on campaigns and retire ended ones there'),
+    write('ads.promotions.unschedule', 'google_ads_unschedule_promotion', 'Undo a promotion scheduled by mistake: take one promotion off all its campaigns, or off the campaign IDs given, then read Google Ads back to confirm. Paused promotions stay. Scheduling the same promotion again restores it.', PromotionUnscheduleSchema, 'reversible_write', 'take a Google Ads promotion off campaigns'),
   ],
 }] as const;
 
