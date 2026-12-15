@@ -20218,7 +20218,8 @@
         },
         "sandbox": {
           "object": {
-            "mode": "\"bash\""
+            "mode": "\"bash\"",
+            "repositoryAccess?": "\"read\""
           }
         },
         "schemaVersion": {
@@ -20314,6 +20315,12 @@
         "stopped": "boolean"
       }
     },
+    "SandboxCredentialMode": {
+      "union": [
+        "\"app\"",
+        "\"app_read\""
+      ]
+    },
     "SandboxEgressContext": {
       "object": {
         "installationId?": "string",
@@ -20329,6 +20336,7 @@
         "mode": {
           "union": [
             "\"app\"",
+            "\"app_read\"",
             "null"
           ]
         },
@@ -20342,7 +20350,7 @@
         "grants": {
           "array": "#RepositoryGrant"
         },
-        "mode": "\"app\"",
+        "mode": "#SandboxCredentialMode",
         "packageRegistryHosts?": {
           "array": "string"
         }
@@ -23885,8 +23893,8 @@
       "object": {
         "args": {
           "union": [
-            "#ManagementRoutineInspectionInput",
             "#PreviewWorkspaceRecipeInput",
+            "#ManagementRoutineInspectionInput",
             {
               "object": {
                 "action": "#ManageAgentSkillAction",

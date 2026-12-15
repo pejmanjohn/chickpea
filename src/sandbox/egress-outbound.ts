@@ -79,8 +79,8 @@ export async function githubSandboxOutbound(
     if (!capturedTurnId) return denySandboxOutbound();
     const policy = context.policy;
     if (!policy.mode) return denySandboxOutbound();
-    // A practice run's container: only requests that surely read, with a read-only token.
-    const readOnly = policy.mode === 'app_read';
+    // Only a Slack turn's container writes; a practice run's, or any mode this release doesn't know, reads.
+    const readOnly = policy.mode !== 'app';
 
     // Credential-free preflight: validate the stored App-bound policy before
     // loading the private key.

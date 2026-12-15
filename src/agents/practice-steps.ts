@@ -12,6 +12,7 @@ import type { PracticeKeptInput, PracticeKeptResult, PracticeStep } from '../man
 import { redactCredentialLikeContent } from '../security/content-validation.ts';
 import { READ_WEB_PAGE_TOOL_NAME, WEB_SEARCH_TOOL_NAME } from '../web/names.ts';
 import { WORKSPACE_DIRECT_TOOL_NAMES } from '../sandbox/workspace-tools.ts';
+import { GITHUB_READ_ONLY_REFUSAL } from './practice-code-framing.ts';
 import { skillDisplayName, type RuntimePlanV2 } from './runtime-plan.ts';
 import { slackRunToolNames } from './slack-run-capabilities.ts';
 
@@ -45,6 +46,9 @@ const ACTIVATE_SKILL_TOOL_NAME = 'activate_skill';
 /** A practice run reads code through these, read-only, as GitHub. */
 const GITHUB = 'GitHub';
 const CODE_TOOLS: ReadonlySet<string> = new Set(WORKSPACE_DIRECT_TOOL_NAMES);
+/** The container's egress answers a refused request with 520, which Git and curl print. */
+const WORKSPACE_EGRESS_REFUSAL = /\b520\b|Origin is disallowed/;
+const GITHUB_WRITE_REFUSED = 'A practice run only reads GitHub, so Chickpea refused this request.';
 
 /** One tool call of the run, as its settled history holds it: an output, or the error the Agent saw. */
 export interface PracticeToolCall {
@@ -208,6 +212,9 @@ function toolStep(plan: RuntimePlanV2, call: PracticeToolCall): PracticeStep {
     return { ...named, ...webOutcome(call.toolName, call.output), result };
   }
   if (CODE_TOOLS.has(call.toolName)) return { ...named, service: GITHUB, ...workspaceOutcome(call.output), result };
+  if (call.toolName === 'bash' && result.data.includes(GITHUB_READ_ONLY_REFUSAL)) {
+    return { ...named, outcome: 'refused', why: GITHUB_WRITE_REFUSED, result };
+  }
   return { ...named, outcome: 'ok', result };
 }
 
@@ -219,16 +226,18 @@ function codeService({ toolName, input }: PracticeToolCall): string | undefined 
 }
 
 /**
- * A workspace tool answers a refusal, and a command its own exit code, as its
- * output: a refused push or a failed command is a failed step.
+ * A workspace tool answers a refusal as its output. A command that exits
+ * non-zero is a read like any other (grep finding nothing exits 1), unless
+ * what it printed is egress refusing it: a push or other write to GitHub.
  */
 function workspaceOutcome(output: unknown): Pick<PracticeStep, 'outcome' | 'why'> {
   const said = parsedObject(output);
   if (said?.ok === false) {
     return { outcome: 'failed', why: typeof said.message === 'string' ? practiceLine(said.message) : 'The workspace refused this call.' };
   }
-  if (typeof said?.exitCode === 'number' && said.exitCode !== 0) {
-    return { outcome: 'failed', why: `The command exited with code ${said.exitCode}.` };
+  if (typeof said?.exitCode === 'number' && said.exitCode !== 0 &&
+      WORKSPACE_EGRESS_REFUSAL.test(`${String(said.stdout ?? '')}\n${String(said.stderr ?? '')}`)) {
+    return { outcome: 'refused', why: GITHUB_WRITE_REFUSED };
   }
   return { outcome: 'ok' };
 }

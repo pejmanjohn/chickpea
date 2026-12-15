@@ -13,8 +13,9 @@ const SANDBOX_TURN_PROGRESS_STORAGE_KEY = 'chickpea.sandbox.turn-progress.v1';
 /**
  * How a turn's container reaches its repositories: `app` with the GitHub
  * App's write token, `app_read` (a practice run) with a read-only token and
- * only requests that surely read. A release before `app_read` reads a policy
- * that names it as empty, and so denies everything.
+ * only requests that surely read, and only GET and HEAD to the registries. A
+ * release before `app_read` reads a policy that names it as empty: it denies
+ * all GitHub egress, while its registry handler keeps its usual methods.
  */
 export type SandboxCredentialMode = 'app' | 'app_read';
 

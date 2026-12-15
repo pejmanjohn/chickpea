@@ -74,8 +74,7 @@ export function createRuntimePlanCodingTools(input: RuntimePlanWorkspaceTaskTool
   taskRunning: (workspaceId: string) => boolean;
 }) {
   const workspaceTools = createWorkspaceTools({ resolve: input.resolve, roster: input.roster, taskRunning: input.taskRunning });
-  // A test run reads code only, and a coding worker pushes: it gets the workspace tools alone.
-  if (runtimePlanRepositoryAccess(input.plan) === 'read') return workspaceTools;
+  if (!runtimePlanCodingTasks(input.plan)) return workspaceTools;
   const options = runtimePlanWorkspaceTaskOptions(input);
   return [
     ...workspaceTools,
@@ -83,6 +82,15 @@ export function createRuntimePlanCodingTools(input: RuntimePlanWorkspaceTaskTool
     createWorkspaceTaskResumeTool(options),
     createWorkspaceTaskSteerTool(options),
   ];
+}
+
+/**
+ * Whether a run may hand work to a coding worker: its tools, their
+ * instruction and the check that waits on them. A test run may not, since a
+ * worker pushes, and it reads code only (runtimePlanRepositoryAccess).
+ */
+export function runtimePlanCodingTasks(plan: Pick<RuntimePlanV2, 'conversation'>): boolean {
+  return runtimePlanRepositoryAccess(plan) === 'write';
 }
 
 /** The would-stop check for coding tasks a coordinator running `plan` left running. */

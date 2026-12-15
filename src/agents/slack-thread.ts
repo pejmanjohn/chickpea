@@ -176,9 +176,11 @@ import {
   WORKSPACE_TASK_INSTRUCTION,
   createRuntimePlanCodingTools,
   createRuntimePlanWorkspaceTaskFinishCheck,
+  runtimePlanCodingTasks,
   useWorkspaceTaskFinishGuard,
   workspaceTaskRunning,
 } from './coding-worker-task.ts';
+import { GITHUB_READ_ONLY_REFUSAL } from './practice-code-framing.ts';
 import {
   POST_ARTIFACT_WORKSPACE_INSTRUCTION,
   WEB_CHAT_FILES_INSTRUCTION,
@@ -385,11 +387,12 @@ export interface ResolvedApiConnectionForTurn {
   policy: ApiConnectionConfig;
 }
 
+/** A plan's repository access this turn: read-only on a test run, whoever calls (runtimePlanRepositoryAccess). */
 export async function resolveSandboxScopedRepositoryAccess(input: {
+  plan: Pick<RuntimePlanV2, 'conversation'>;
   repositories: readonly RepositoryGrant[];
   env?: PlatformEnv;
   unavailableFallback: boolean;
-  access: RuntimePlanRepositoryAccess;
   resolve?: typeof resolveRepositoryAccess;
 }): Promise<ResolvedRepositoryAccess> {
   if (input.unavailableFallback) {
@@ -399,7 +402,7 @@ export async function resolveSandboxScopedRepositoryAccess(input: {
       governsGithubHosts: input.repositories.some((grant) => grant.enabled),
     };
   }
-  return (input.resolve ?? resolveRepositoryAccess)(input.repositories, input.env, input.access);
+  return (input.resolve ?? resolveRepositoryAccess)(input.repositories, input.env, runtimePlanRepositoryAccess(input.plan));
 }
 
 type ActorIdentity = Parameters<typeof isActiveConnectionActor>[0]['identity'];
@@ -432,8 +435,8 @@ export interface ApiConnectionResolutionDependencies {
  */
 export async function resolveRepositoryAccess(
   repositories: readonly RepositoryGrant[] | undefined,
-  env?: PlatformEnv,
-  access: RuntimePlanRepositoryAccess = 'write',
+  env: PlatformEnv | undefined,
+  access: RuntimePlanRepositoryAccess,
 ): Promise<ResolvedRepositoryAccess> {
   const configured = (repositories ?? []).filter((grant) => grant.enabled);
   // Defense in depth against rows persisted before (or around) schema
@@ -622,7 +625,7 @@ function repositoryConnectors(
 function readOnlyGithubForward(gate: ConnectorForward | undefined): ConnectorForward {
   return async (request, send) => {
     if (!githubRequestReads(new URL(request.url), request.method, request.headers)) {
-      const error = new Error(`This run only reads GitHub, so ${request.method} ${request.url} was not sent.`);
+      const error = new Error(`${GITHUB_READ_ONLY_REFUSAL} ${request.method} ${request.url} was not sent.`);
       error.name = 'BlockedUrlError';
       throw error;
     }
@@ -1439,8 +1442,7 @@ export function useRuntimePlanAgent(
         () => setWorkspaceRosterSeeded(true),
       ),
   );
-  // A test run reads code only: no coding worker, which pushes (createRuntimePlanCodingTools).
-  const codingTasks = runtimePlanRepositoryAccess(plan) === 'write';
+  const codingTasks = runtimePlanCodingTasks(plan);
   const resolveWorkspace = runtimePlanWorkspaceResolver(plan, {
     ...(options.sandboxConversationKey ? { sandboxConversationKey: options.sandboxConversationKey } : {}),
     release: options.releaseCodingWorkspace === true,
@@ -1874,10 +1876,10 @@ async function createRuntimePlanWorkspace(
       repositoryGrants: repositories,
     }) !== 'available') return undefined;
     const access = await resolveSandboxScopedRepositoryAccess({
+      plan,
       repositories,
       ...(env ? { env } : {}),
       unavailableFallback: false,
-      access: runtimePlanRepositoryAccess(plan),
     });
     const session = await createCloudflareWorkspaceSession({
       env,
@@ -1988,10 +1990,10 @@ export async function resolveRuntimePlanBashRepositoryAccess(
     }).unavailableFallback;
   }
   return resolveSandboxScopedRepositoryAccess({
+    plan,
     repositories,
     ...(env ? { env } : {}),
     unavailableFallback,
-    access: runtimePlanRepositoryAccess(plan),
   });
 }
 

@@ -21,6 +21,9 @@ export function practiceOffList(code: PracticeCodeAccess): string {
 
 const NO_GITHUB_CHANGES = 'nothing can push, open a branch or pull request, or change anything on GitHub';
 
+/** How the repository shell's refusal of a GitHub write begins, as the Agent and the practice steps read it. */
+export const GITHUB_READ_ONLY_REFUSAL = 'This run only reads GitHub, so';
+
 /** The sentence after the framing's list, with a space before it, or nothing for an Agent without code. */
 export function practiceCodeSentence(code: PracticeCodeAccess): string {
   if (code === 'workspace') {

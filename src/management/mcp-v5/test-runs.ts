@@ -593,17 +593,17 @@ export function practiceAvailable(plan: RuntimePlanV2): Array<{ service: string;
     { service: WEB, tools: [READ_WEB_PAGE_TOOL_NAME, ...plan.webSearch ? [WEB_SEARCH_TOOL_NAME] : []] },
     // A client is never told a removed 4.x tool's name, such as channel discovery's; update_card needs a card someone pressed.
     { service: SLACK, tools: slackRunToolNames('practice').filter((tool) => !removedTool(tool) && tool !== SLACK_UPDATE_CARD_TOOL_NAME) },
+    // Ahead of the connections, so the cap never drops it: the test-drive guide waits longer when it lists the workspace.
+    {
+      service: 'GitHub (read-only)',
+      tools: [...plan.codingWorkspace ? WORKSPACE_DIRECT_TOOL_NAMES : [], ...plan.repositories.length > 0 ? ['bash'] : []],
+    },
     ...plan.mcpConnections.map(({ displayName, allowedTools }) => ({ service: displayName ?? 'An MCP connection', tools: allowedTools })),
     ...plan.apiConnections.map(({ displayName }) => ({ service: displayName ?? 'An API connection', tools: [CONNECTION_REQUEST_TOOL_NAME] })),
     ...(plan.managedConnections ?? []).map(({ toolkit, allowedCapabilities }) => ({
       service: MANAGED_CONNECTOR_CATALOG.connector(toolkit)?.label ?? toolkit,
       tools: allowedCapabilities.flatMap((id) => MANAGED_CONNECTOR_CATALOG.capability(id)?.toolName ?? []),
     })),
-    // The Agent's repositories, read through its shell and, when it has one, its coding workspace.
-    {
-      service: 'GitHub (read-only)',
-      tools: [...plan.codingWorkspace ? WORKSPACE_DIRECT_TOOL_NAMES : [], ...plan.repositories.length > 0 ? ['bash'] : []],
-    },
   ];
   let room = AVAILABLE_TOOLS;
   return services.flatMap(({ service, tools }) => {

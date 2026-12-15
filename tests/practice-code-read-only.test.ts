@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { createRuntimePlanCodingTools } from '../src/agents/coding-worker-task.ts';
+import { createRuntimePlanCodingTools, runtimePlanCodingTasks } from '../src/agents/coding-worker-task.ts';
 import { practiceCodeAccess } from '../src/agents/practice-code-framing.ts';
 import { practiceSteps } from '../src/agents/practice-steps.ts';
 import { compileAgentRunPlan } from '../src/agents/run-plan-resolution.ts';
@@ -71,6 +71,8 @@ test('a practice run mounts the workspace tools and none that hand work to a cod
     const { practice, slack } = await plans(lane);
     assert.deepEqual(codingToolNames(practice).sort(), allowed.sort());
     assert.deepEqual(codingToolNames(slack).sort(), [...WORKSPACE_TOOL_NAMES].sort());
+    // The same answer gates the delegation instruction and the check that waits on a running task.
+    assert.deepEqual([runtimePlanCodingTasks(practice), runtimePlanCodingTasks(slack)], [false, true]);
   });
 });
 
@@ -110,8 +112,10 @@ test('a practice run lists its code as GitHub, read-only, and leaves out only ch
   await withTestRunLane(async (lane) => {
     const parts = await lane.parts();
     const { practice } = await plans(lane);
-    const github = practiceAvailable(practice).find(({ service }) => service === 'GitHub (read-only)');
-    assert.deepEqual(github?.tools, [...WORKSPACE_DIRECT_TOOL_NAMES, 'bash']);
+    const available = practiceAvailable(practice);
+    assert.deepEqual(available.map(({ service }) => service).slice(0, 3), ['the web', 'Slack', 'GitHub (read-only)'],
+      'ahead of the connections, so the tool cap never drops it');
+    assert.deepEqual(available[2]?.tools, [...WORKSPACE_DIRECT_TOOL_NAMES, 'bash']);
     const off = practiceOff(parts, []);
     assert.ok(off.includes('Changes on GitHub: pushes, branches, pull requests and coding tasks'));
     assert.ok(!off.includes('Coding workspaces'));
@@ -123,13 +127,15 @@ test('a practice run lists its code as GitHub, read-only, and leaves out only ch
   });
 });
 
-test('practice steps show each workspace call as GitHub: a command, its output, and a refused push as failed', async () => {
+test('practice steps show each workspace call as GitHub, a search that finds nothing as a read, and a refused write as refused', async () => {
+  const refused = 'A practice run only reads GitHub, so Chickpea refused this request.';
   await withTestRunLane(async (lane) => {
     const { practice } = await plans(lane);
     const steps = practiceSteps(practice, [
       { toolName: 'workspace_open', input: {}, output: { ok: true, workspace: 'main' } },
       { toolName: 'workspace_exec', input: { command: 'git clone https://github.com/acme/orders.git' },
         output: { ok: true, exitCode: 0, stdout: 'Cloning into \'orders\'...', stderr: '' } },
+      { toolName: 'workspace_exec', input: { command: 'grep -rn parseRefund src' }, output: { ok: true, exitCode: 1, stdout: '', stderr: '' } },
       { toolName: 'workspace_exec', input: { command: 'git push origin HEAD' },
         output: { ok: true, exitCode: 128, stdout: '', stderr: 'fatal: unable to access: The requested URL returned error: 520' } },
       { toolName: 'workspace_open', input: { workspace: 'web' }, output: { ok: false, reason: 'workspace_limit', message: 'Two workspaces are open.' } },
@@ -137,19 +143,24 @@ test('practice steps show each workspace call as GitHub: a command, its output, 
     assert.deepEqual(steps.steps.map(({ service, tool, outcome, why }) => ({ service, tool, outcome, why })), [
       { service: 'GitHub', tool: 'workspace_open', outcome: 'ok', why: undefined },
       { service: 'GitHub', tool: 'workspace_exec', outcome: 'ok', why: undefined },
-      { service: 'GitHub', tool: 'workspace_exec', outcome: 'failed', why: 'The command exited with code 128.' },
+      { service: 'GitHub', tool: 'workspace_exec', outcome: 'ok', why: undefined },
+      { service: 'GitHub', tool: 'workspace_exec', outcome: 'refused', why: refused },
       { service: 'GitHub', tool: 'workspace_open', outcome: 'failed', why: 'Two workspaces are open.' },
     ]);
     assert.match(steps.steps[1]!.input ?? '', /git clone/);
-    assert.match(steps.steps[2]!.result?.data ?? '', /error: 520/);
+    assert.match(steps.steps[3]!.result?.data ?? '', /error: 520/);
     assert.deepEqual(steps.read, ['GitHub']);
 
-    // The shell counts as a GitHub read only when its command names GitHub.
+    // The shell counts as a GitHub read only when its command names GitHub, and its refusal is a refused step.
     const shell = practiceSteps(practice, [
       { toolName: 'bash', input: { command: 'echo hi' }, output: 'hi' },
       { toolName: 'bash', input: { command: 'curl -s https://api.github.com/repos/acme/orders/issues' }, output: '[]' },
+      { toolName: 'bash', input: { command: 'curl -s -X POST https://api.github.com/repos/acme/orders/issues' },
+        output: 'curl: This run only reads GitHub, so POST https://api.github.com/repos/acme/orders/issues was not sent.' },
     ]);
     assert.deepEqual(shell.read, ['GitHub']);
+    assert.deepEqual(shell.steps.map(({ outcome, why }) => ({ outcome, why })),
+      [{ outcome: 'ok', why: undefined }, { outcome: 'ok', why: undefined }, { outcome: 'refused', why: refused }]);
     assert.deepEqual(practiceSteps(practice, [{ toolName: 'bash', input: { command: 'echo hi' }, output: 'hi' }]).read, []);
   });
 });

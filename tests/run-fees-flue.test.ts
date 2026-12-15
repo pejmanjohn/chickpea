@@ -1152,7 +1152,7 @@ test('the shell posts the task row only when its plan\'s repository grant minted
         mint === 'failed'
           ? async () => new Response('failed', { status: 500 })
           : async () => Response.json({ token: 'installation-token', expires_at: new Date(Date.now() + 3_600_000).toISOString() }),
-        () => resolveRepositoryAccess([grant]),
+        () => resolveRepositoryAccess([grant], undefined, 'write'),
       );
       assert.equal(access.grants.length, mint === 'failed' ? 0 : 1);
       const modelAccess = createModelAccessInterceptor({
