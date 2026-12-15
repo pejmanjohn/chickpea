@@ -16,9 +16,12 @@ async function refreshedClaude(binary, route, steps, run) {
   const hostId = randomUUID();
   const next = randomUUID();
   const common = { inspect: (text) => route.requests.push(JSON.parse(text)), workspaceOutputs: route.workspaceOutputs };
-  const replacement = { ...common, mounted: steps.slice(1), answer: route.answer };
+  const draft = steps.findIndex((step) => step.draft);
+  const initial = draft === -1 ? { mounted: steps.slice(0, 1), refresh: true }
+    : { mounted: steps.slice(0, draft), answer: steps[draft].draft };
+  const replacement = { ...common, mounted: steps.slice(draft === -1 ? 1 : draft + 1), answer: route.answer };
   route.harness = 'claude-code';
-  await withClaudeWorker(binary, hostId, { ...common, mounted: steps.slice(0, 1), refresh: true }, async (exchange) => {
+  await withClaudeWorker(binary, hostId, { ...common, ...initial }, async (exchange) => {
     route.claude = { hostId, exchange };
     await withClaudeWorker(binary, next, replacement, async (exchange) => {
       route.replacement = { hostId: next, exchange, restore(completed) { replacement.completed = completed; } };
@@ -26,6 +29,11 @@ async function refreshedClaude(binary, route, steps, run) {
       if (route.error) throw route.error;
     });
   });
+  if (draft !== -1) {
+    assert.equal(replacement.completed, undefined);
+    assert.deepEqual(route.commands.slice(0, 8), ['start', 'permit', 'result', 'permit', 'result', 'permit', 'erase', 'start']);
+    return;
+  }
   assert.deepEqual(route.commands.slice(0, 5), ['start', 'permit', 'stop', 'erase', 'start']);
   assert.equal(replacement.completed.length, 1);
   const [call] = replacement.completed;
@@ -47,6 +55,7 @@ export async function capabilities({ lane, timestamp, routes, deliver, signed, c
       route.requests.push(body);
       const step = steps[n];
       if (!step) return finalAnswer(typeof answer === 'function' ? answer(body) : answer);
+      if (step.draft) return finalAnswer(step.draft);
       const tool = body.tools.find(({ name }) => step.name instanceof RegExp ? step.name.test(name) : name === step.name);
       assert.ok(tool, String(step.name));
       const args = typeof step.args === 'function' ? step.args(body) : step.args;
@@ -78,6 +87,11 @@ export async function capabilities({ lane, timestamp, routes, deliver, signed, c
     };
     return signed('interactions', new URLSearchParams({ payload: JSON.stringify(payload) }).toString(), 'application/x-www-form-urlencoded');
   }
+  const files = { lane, timestamp, register, deliver, check, mention, resultText };
+  const refresh = (route, steps, run) => refreshedClaude(claude, route, steps, run);
+  await slackFiles(files, { refused: true });
+  await slackFiles(files, { repair: true });
+  if (claude) await slackFiles(files, { repair: true, refresh });
   const note = 'Use the silver calendar for outbound deliveries & pickups.';
   const saveTs = timestamp();
   const save = register(saveTs, 'I will use the silver calendar for outbound deliveries.', [
@@ -333,12 +347,11 @@ export async function capabilities({ lane, timestamp, routes, deliver, signed, c
     assert.deepEqual(await lane.stores.config.getAgent(AGENT), after);
     console.log('PASS workspace change', decision, edit.harness);
   }
-  const files = { lane, timestamp, register, deliver, check, mention, resultText };
   if (claude) {
     await change('Approve', claude);
-    await slackFiles(files, true, (route, steps, run) => refreshedClaude(claude, route, steps, run));
+    await slackFiles(files, { paged: true, refresh });
   }
-  for (const paged of [true, false]) await slackFiles(files, paged);
+  for (const paged of [true, false]) await slackFiles(files, { paged });
   await change('Approve');
   await change('Cancel');
 }

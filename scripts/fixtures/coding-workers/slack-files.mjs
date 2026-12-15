@@ -13,8 +13,8 @@ function page(body, index) {
   return JSON.parse(JSON.parse(output));
 }
 
-export async function slackFiles({ lane, timestamp, register, deliver, check, mention, resultText }, paged, refresh) {
-  const suffix = refresh ? '03' : paged ? '02' : '01';
+export async function slackFiles({ lane, timestamp, register, deliver, check, mention, resultText }, { paged, refresh, repair, refused }) {
+  const suffix = randomUUID().slice(0, 8).toUpperCase();
   const file = { id: 'F0ORDERS' + suffix, name: 'deliveries.csv', mimetype: 'text/csv', filetype: 'csv' };
   const download = 'https://files.slack.com/files-pri/' + TEAM + '-' + file.id + '/' + file.name;
   const outputId = 'F0REPORT' + suffix;
@@ -24,11 +24,18 @@ export async function slackFiles({ lane, timestamp, register, deliver, check, me
   const header = 'city,dock,crates,private\n';
   const rows = paged ? ('Other,west,0,'.padEnd(49_999 - header.length, 'x') + '🚚\n' + 'Other,west,0,none\n'.repeat(900)) : '';
   const source = header + rows + 'Montréal,east,42,' + marker + '\n';
+  const draft = 'The unchecked report is ready in the sandbox.';
+  const document = { path: '/home/user/' + filename, filename };
   const steps = [
     { name: 'read_slack_file', args: { file: 'file:1' } },
     ...(paged ? [{ name: 'read_slack_file', args: (body) => ({ file: 'file:1', offset: page(body, 0).nextOffset }) }] : []),
-    { name: 'write', args: { path: '/home/user/' + filename, content: report } },
-    { name: 'post_artifact', args: { path: '/home/user/' + filename, filename } },
+    { name: 'write', args: { path: document.path, content: report } },
+    ...(repair ? [{ draft }, { name: 'glob', args: { pattern: '*.txt' } },
+      { name: 'complete_file_delivery', args: (body) => {
+        assert.ok(resultText(body).includes(filename));
+        return { files: [document] };
+      } }]
+      : [{ name: 'post_artifact', args: document }]),
   ];
   const route = register(root, 'I attached the dock report.', steps);
   route.analysis = [];
@@ -78,6 +85,7 @@ export async function slackFiles({ lane, timestamp, register, deliver, check, me
       assert.equal(fields.has('channel_id'), false);
       assert.deepEqual(JSON.parse(fields.get('files')).map(({ id }) => id), [outputId]);
       transfers.push('complete');
+      if (refused) return Response.json({ ok: false, error: 'missing_scope', needed: 'files:write' });
       return Response.json({ ok: true, files: [{ id: outputId, permalink, size: Buffer.byteLength(report) }] });
     } catch (error) {
       errors.push(error);
@@ -98,7 +106,7 @@ export async function slackFiles({ lane, timestamp, register, deliver, check, me
   const opening = JSON.stringify(route.requests[0]);
   assert.ok(opening.includes('file:1') && !opening.includes(marker));
   assert.ok(opening.includes(paged ? 'attachment_character_limit_exceeded' : route.observations));
-  assert.equal(route.requests.length, paged ? 5 : 4);
+  assert.equal(route.requests.length, steps.length + 1);
   const read = page(route.requests[1], 0);
   assert.equal(read.nextOffset, paged ? 49_999 : undefined);
   const rest = paged ? page(route.requests[2], 1) : undefined;
@@ -107,29 +115,56 @@ export async function slackFiles({ lane, timestamp, register, deliver, check, me
   assert.deepEqual(transfers, ['metadata', 'download', 'metadata', 'download', 'ticket', 'bytes', 'complete']);
   const writes = lane.slack.wireLog.slice(mark).filter(({ method }) => method.startsWith('chat.'));
   assert.ok(!JSON.stringify(writes).includes(marker));
-  assert.deepEqual(writes.map(({ method, ok }) => [method, ok]), [['chat.postMessage', true]]);
+  const receipt = JSON.parse(resultText(route.requests.at(-1)));
+  const ledger = await lane.stores.config.listSlackPublicContext(TEAM, channel, root);
+  assert.equal(ledger.length, 2);
+  assert.ok(!JSON.stringify(ledger).includes(marker));
+  if (refused) {
+    assert.deepEqual(receipt, { attached: false, reason: 'missing-scope' });
+    const finals = lane.slack.finals().filter((entry) => entry.threadTs === root);
+    assert.equal(finals.length, 1);
+    const [final] = finals;
+    assert.match(final.text, /couldn't attach dock-report.txt because this workspace does not permit uploads/);
+    assert.ok(final.text.includes(report.trim()));
+    assert.equal(ledger.at(-1).text, final.text);
+    assert.deepEqual(writes.map(({ method, ok }) => [method, ok]), [['chat.startStream', true], ['chat.stopStream', true]]);
+    assert.ok(!JSON.stringify(writes).includes(permalink) && !JSON.stringify(writes).includes(route.answer));
+  } else {
+    assert.deepEqual(writes.map(({ method, ok }) => [method, ok]), [['chat.postMessage', true]]);
+    const link = '<' + permalink + '|' + filename + '>';
+    assert.equal(writes[0].body.text, route.answer + '\n\n' + link);
+    assert.equal(writes[0].body.blocks[1].text.text, link);
+  }
   const { body } = writes[0];
   assert.equal(body.channel, channel);
   assert.equal(body.thread_ts, root);
   assert.equal(body.username, 'Sprout');
   assert.match(body.icon_url, /\/agent_sprout\/avatar\/\d+$/);
-  const link = '<' + permalink + '|' + filename + '>';
-  assert.equal(body.text, route.answer + '\n\n' + link);
-  assert.equal(body.blocks[1].text.text, link);
-  assert.equal(body.blocks.at(-1).elements[0].text,
+  assert.equal(writes.at(-1).body.blocks.at(-1).elements[0].text,
     'Sprout | local-stub/web-chat-e2e | <https://chickpea.example/admin/agents/agent_sprout|Configure>');
-  assert.deepEqual(JSON.parse(resultText(route.requests.at(-1))),
-    { attached: true, filename, byteLength: Buffer.byteLength(report) });
-  const ledger = await lane.stores.config.listSlackPublicContext(TEAM, channel, root);
-  assert.equal(ledger.length, 2);
-  assert.ok(!JSON.stringify(ledger).includes(marker));
+  const expected = { attached: true, filename, byteLength: Buffer.byteLength(report) };
+  if (repair) {
+    const resumed = route.requests[3];
+    const input = resumed.input ?? resumed.messages;
+    assert.ok(JSON.stringify(input).includes('<slack_file_delivery_check '));
+    assert.ok(!JSON.stringify(input).includes(draft));
+    assert.ok(!JSON.stringify(input).includes(marker));
+    assert.ok(input.every((item) => ['developer', 'user'].includes(item.role)));
+    assert.ok(resumed.tools.every(({ name }) => ['message_user', 'glob', 'grep', 'read', 'complete_file_delivery',
+      'post_artifact', 'stream_answer', 'present_table'].includes(name.replace(/^mcp__practice__/, ''))));
+    assert.equal(receipt.checked, true);
+    assert.deepEqual(receipt.files, [expected]);
+  } else if (!refused) assert.deepEqual(receipt, expected);
   const followUp = timestamp();
-  const next = register(followUp, 'I attached an east dock report.');
+  const next = register(followUp, refused ? 'The upload was refused.' : 'I attached an east dock report.');
   await deliver({ type: 'message', channel, channel_type: 'channel', user: OWNER, ts: followUp,
     thread_ts: root, text: 'What did you attach?' });
   check(next);
   assert.equal(next.instance, route.instance);
   const carried = JSON.stringify(next.requests[0].input);
-  assert.ok(carried.includes(route.answer) && !carried.includes(marker));
-  console.log('PASS Slack attachment, report, replay and follow-up', route.harness, { pages: paged ? 2 : 1, bytes: Buffer.byteLength(source) });
+  assert.ok(!carried.includes(marker) && !carried.includes(draft));
+  if (refused) assert.ok(carried.includes("couldn't attach") && !carried.includes(route.answer));
+  else assert.ok(carried.includes(route.answer));
+  console.log(refused ? 'PASS refused upload' : repair ? 'PASS missing export repaired' : 'PASS Slack attachment, report, replay and follow-up',
+    route.harness, { pages: paged ? 2 : 1, bytes: Buffer.byteLength(source) });
 }

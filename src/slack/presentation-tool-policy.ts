@@ -96,7 +96,7 @@ export class SlackInteractiveComponentLimitError extends Error {
 }
 
 const ROUTINE_RESULT_TOOL_NAME = 'submit_routine_result';
-const FILE_REPAIR_TOOLS = new Set([
+export const FILE_REPAIR_TOOLS: ReadonlySet<string> = new Set([
   'read', 'glob', 'grep', 'post_artifact', 'complete_file_delivery', ROUTINE_RESULT_TOOL_NAME,
   SLACK_STREAM_ANSWER_TOOL_NAME, SLACK_PRESENT_TABLE_TOOL_NAME,
 ]);

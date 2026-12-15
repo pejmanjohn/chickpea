@@ -4,11 +4,12 @@ import { getCurrentSystemPrompt, getCurrentTools, type Message } from '@earendil
 import * as v from 'valibot';
 
 import { agentMemoryPromptBlock } from '../memory/runtime.ts';
-import { isCurrentRequestContinuationMarker, parseModelVisibleCurrentRequestEnvelope } from '../memory/tool-policy.ts';
+import { isCurrentRequestContinuationMarker, parseModelVisibleCurrentRequestEnvelope, type CurrentRequestEnvelope } from '../memory/tool-policy.ts';
 import type { AgentMemory } from '../memory/types.ts';
 import { MAX_LINK_RESULT_LENGTH, readProgress, type LinkRequest } from '../sandbox/native/practice-worker.ts';
 import { appliedMemoryReceipt } from '../slack/memory-update-terminal.ts';
 import { SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT, SLACK_STREAM_ANSWER_TOOL_NAME } from '../slack/presentation-intent.ts';
+import { FILE_REPAIR_TOOLS } from '../slack/presentation-tool-policy.ts';
 import { promptMemoryText } from '../slack/web-client-context.ts';
 
 type Command = LinkRequest['command'];
@@ -42,6 +43,7 @@ interface Session {
   completedBytes: number;
   saved?: AgentMemory;
   replacementMessage?: string;
+  fileCheck?: string;
   nextSeq: number;
   pending?: ToolCall & { seq: number };
   answered: boolean;
@@ -79,8 +81,8 @@ function confirmedSave(completed: readonly CompletedSlackTool[], write: Complete
 }
 
 // Codex reserves mcp__ and message_user. Reserve cp_ for generated aliases.
-function bindTools(messages: Message[], selection: SlackSubmission['tools']) {
-  const mounted = getCurrentTools(messages);
+function bindTools(messages: Message[], selection: SlackSubmission['tools'], fileCheck?: string) {
+  const mounted = getCurrentTools(messages).filter((tool) => !fileCheck || FILE_REPAIR_TOOLS.has(tool.name));
   const bindings = selection === 'mounted' ? mounted.map(({ name }, index) => ({
     name,
     alias: /^[A-Za-z0-9_-]{1,64}$/.test(name) && !/^(mcp__|cp_|message_user$)/.test(name)
@@ -134,26 +136,37 @@ function text(content: string | { type: string; text?: string }[]) {
 /** runTurn supplies bounded visible history. Keep only this job's Slack signals, including late corrections. */
 export function slackHarnessPrompt(messages: Message[], turnJobId: string) {
   const signals: string[] = [];
-  let attachment: ReturnType<typeof parseModelVisibleCurrentRequestEnvelope>;
+  let attachment: CurrentRequestEnvelope | undefined;
+  let check: { message: string; request: CurrentRequestEnvelope } | undefined;
   for (let i = messages.length - 1; i >= 0; i--) {
     const item = messages[i]!;
     if (item.role !== 'user') {
-      if (!signals.length) throw new Error('Expected a fresh Slack request.');
+      if (!signals.length && !check) throw new Error('Expected a fresh Slack request.');
       continue;
     }
     if (isCurrentRequestContinuationMarker(item)) continue;
     const message = text(item.content);
     const header = message.split('\n', 1)[0]!;
     if (!header.includes(` turnJobId="${turnJobId}"`)) break;
+    if (header.startsWith('<slack_file_delivery_check ')) {
+      const request = parseModelVisibleCurrentRequestEnvelope(message);
+      if (signals.length || check || !request) throw new Error('Invalid Slack file check.');
+      check = { message, request };
+      continue;
+    }
     const file = header.startsWith('<slack_attachment_context ');
     if (!file && !header.startsWith('<slack_message ')) break;
     const request = parseModelVisibleCurrentRequestEnvelope(message);
     if (!request || (attachment && (file || !isDeepStrictEqual(attachment, request)))) throw new Error('Invalid Slack turn.');
+    if (check && !signals.length && !isDeepStrictEqual(check.request, request)) throw new Error('Mismatched Slack file check.');
     attachment = file ? request : undefined;
     signals.push(message);
   }
   if (!signals.length || attachment) throw new Error('Expected the current Slack turn.');
-  return { instructions: getCurrentSystemPrompt(messages), message: signals.reverse().join('\n\n') };
+  return {
+    instructions: getCurrentSystemPrompt(messages), message: signals.reverse().join('\n\n'),
+    ...(check ? { fileCheck: check.message } : {}),
+  };
 }
 
 /** Only Flue runs the Slack Agent's tools. A late Slack message supersedes the native draft. */
@@ -176,8 +189,18 @@ export class SlackHarnessTurn {
     if (!allowed) throw new Error('Slack turn access ended.');
   }
 
-  private async start(messages: Message[]): Promise<Command> {
+  private async start(messages: Message[], signal: AbortSignal): Promise<Command> {
     const prompt = slackHarnessPrompt(messages, this.submission.turnJobId);
+    if (prompt.fileCheck) {
+      const session = this.session;
+      if (this.submission.tools !== 'mounted' || !session?.answered || session.fileCheck ||
+          !session.completed.length || session.prompt !== prompt.message) throw new Error('Unexpected Slack file check.');
+      // The sandbox still holds the file. A fresh export step can locate it without the old draft or tool transcript.
+      session.completed = [];
+      session.fileCheck = prompt.fileCheck;
+      session.replacementMessage = (session.replacementMessage ?? session.prompt) + '\n\n' + prompt.fileCheck;
+      return this.refresh(session, bindTools(messages, 'mounted', session.fileCheck), messages, signal);
+    }
     if (this.session && !prompt.message.startsWith(this.session.prompt + '\n\n')) {
       throw new Error('Expected a new Slack follow-up.');
     }
@@ -204,13 +227,14 @@ export class SlackHarnessTurn {
       throw new Error('Missing or mismatched Slack tool result.');
     }
     const lastUser = messages.findLastIndex((item, i) => i < index && item.role === 'user' && !isCurrentRequestContinuationMarker(item));
-    if (slackHarnessPrompt(messages.slice(0, lastUser + 1), this.submission.turnJobId).message !== session.prompt) {
+    const prompt = slackHarnessPrompt(messages.slice(0, lastUser + 1), this.submission.turnJobId);
+    if (prompt.message !== session.prompt || prompt.fileCheck !== session.fileCheck) {
       throw new Error('Slack request changed during a tool call.');
     }
     const output = text(result.content);
     delete session.pending;
     if (this.submission.tools === 'mounted') {
-      const bindings = bindTools(messages, 'mounted');
+      const bindings = bindTools(messages, 'mounted', session.fileCheck);
       const { name, callId, args } = pending;
       const completed = { name, callId, args, output };
       const save = name === 'update_agent_memory' ? confirmedSave(session.completed, completed) : undefined;
@@ -250,13 +274,16 @@ export class SlackHarnessTurn {
     if (Date.now() >= previous.expiresAt) throw new Error('Slack worker expired.');
     const link = this.submission.open(previous.expiresAt);
     const { job } = link;
-    if (!link.restore || job.instanceId !== previous.instanceId || job.harness !== previous.harness || job.model !== previous.model ||
+    if (job.instanceId !== previous.instanceId || job.harness !== previous.harness || job.model !== previous.model ||
         job.fundingId !== previous.fundingId || job.expiresAt > previous.expiresAt || job.submissionId === previous.submissionId) {
       throw new Error('Unexpected Slack replacement.');
     }
-    this.session = { ...session, link, bindings, nextSeq: 1 };
+    this.session = { ...session, link, bindings, nextSeq: 1, answered: false };
     await this.authorize(this.session, signal);
-    link.restore(completed);
+    if (completed.length) {
+      if (!link.restore) throw new Error('Unexpected Slack replacement.');
+      link.restore(completed);
+    }
     return { kind: 'start', turn: { instructions: getCurrentSystemPrompt(messages), message: session.replacementMessage ?? session.prompt,
       reads: bindings.reads, exactReadHistory: true } };
   }
@@ -274,7 +301,7 @@ export class SlackHarnessTurn {
   private async advance(messages: Message[], signal: AbortSignal, onDelta?: (delta: string) => void): Promise<Step> {
     signal.throwIfAborted();
     const last = messages.findLastIndex((item) => item.role !== 'system' && !isCurrentRequestContinuationMarker(item));
-    let command = messages[last]?.role === 'toolResult' ? await this.result(messages, last, signal) : await this.start(messages);
+    let command = messages[last]?.role === 'toolResult' ? await this.result(messages, last, signal) : await this.start(messages, signal);
     const session = this.session;
     if (!session) throw new Error('Missing Slack worker.');
     // Only Flue's successful declaration can open the next answer to progressive delivery.

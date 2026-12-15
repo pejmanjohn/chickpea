@@ -88,6 +88,51 @@ test('attachment evidence needs its original Slack message and the host-bound co
   );
 });
 
+test('a file check can resume only its answered request, once, with the export tools and no prior transcript', async () => {
+  const check = (channel = 'C1', memoryInfluenced = false) => user(
+    `<slack_file_delivery_check type="slack.file_delivery_check" turnJobId="${turnJobId}" workspaceId="T1" channelId="${channel}" boundThreadTs="123.000001" originalType="slack.message" slackUserId="U1" messageTs="123.000001">\n` +
+    'Check the files.\n' + serializeCurrentRequestEnvelope('What color?', memoryInfluenced, 'U1', '123.000001', { schemaVersion: 2 }) +
+    '\n</slack_file_delivery_check>');
+  const toolsAdded = ['write', 'glob', 'complete_file_delivery', 'bash', 'mcp__orders'].map((name) => ({ ...tool, name }));
+  const messages = [{ ...system, toolsAdded }, question];
+  const write = { path: 'report.txt', content: 'earlier body' };
+  const reply = fauxAssistantMessage(fauxToolCall('write', write, { id: 'call' }), { stopReason: 'toolUse' });
+  const written = [...messages, reply, { ...result, toolName: 'write' }];
+  const draft = [...written, fauxAssistantMessage('unposted draft')];
+  const resuming = [...draft, check()];
+  const { turn, sent, restores } = harness([
+    { kind: 'model', seq: 1 }, { ...read, name: 'write', args: write },
+    { kind: 'model', seq: 3 }, { kind: 'answer', text: 'unposted draft' },
+    { kind: 'model', seq: 1 }, { kind: 'answer', text: 'checked' },
+  ], undefined, undefined, 'mounted');
+  await assert.rejects(turn.step(resuming, signal), /file check/);
+  await memoryToolPolicyInterceptor(
+    { type: 'agent', operationId: 'export', operationKind: 'prompt' },
+    { agentName: CHICKPEA_SLACK_AGENT_NAME, submissionId: 'export' }, async () => {
+      bindCurrentRequestConversation({ workspaceId: 'T1', channelId: 'C1', threadTs: '123.000001' });
+      await assert.rejects(turn.step(resuming, signal), /file check/);
+      assert.equal(sent.length, 0);
+      await turn.step(messages, signal);
+      await assert.rejects(turn.step(resuming, signal), /file check/);
+      await turn.step(written, signal);
+      for (const invalid of [
+        [...draft, check('C2')], [...draft, check('C1', true)], [...resuming, check()],
+        [messages[0]!, request('Different question'), reply, result, check()],
+      ]) {
+        await assert.rejects(turn.step(invalid, signal), /file check/);
+      }
+      assert.deepEqual(await turn.step(resuming, signal), { kind: 'answer', text: 'checked' });
+      await assert.rejects(turn.step(resuming, signal), /file check/);
+      await turn.close();
+    },
+  );
+  assert.deepEqual(sent.map(({ kind }) => kind), ['start', 'permit', 'result', 'permit', 'erase', 'start', 'permit', 'erase']);
+  assert.ok(sent[5]?.kind === 'start');
+  assert.deepEqual(sent[5].turn.reads.map(({ name }) => name), ['glob', 'complete_file_delivery']);
+  assert.equal(sent[5].turn.message, question.content + '\n\n' + check().content);
+  assert.deepEqual(restores, []);
+});
+
 test('a worker gets only an approved tool and the result of its own call', async () => {
   const { turn, sent } = harness([{ kind: 'model', seq: 1 }, read, { kind: 'model', seq: 3 }, { kind: 'answer', text: 'Blue' }]);
   const messages = [{ ...system, toolsAdded: [tool, { ...tool, name: 'write' }] }, question];
