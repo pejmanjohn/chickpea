@@ -101,6 +101,24 @@ test('each refusal and failure has Chickpea\'s own sentence; what the service sa
   assert.deepEqual(failed.read, [], 'a failed call read nothing');
 });
 
+test('a cut response is an ok step that says how much the Agent got and whether the rest was saved; one too large to read failed', () => {
+  const request = (output: Record<string, unknown>) => steps([{
+    toolName: 'connection_request', input: { url: 'https://api.release.example/v1/releases' }, output,
+  }]);
+  const cut = { ok: true, status: 200, response: 'x'.repeat(48_000), responseTruncated: true, responseChars: 254_301 };
+  const saved = request({ ...cut, savedTo: '/home/user/connection-responses/call_1.json', hint: 'Cut: …' });
+  assert.deepEqual([saved.steps[0]!.outcome, saved.steps[0]!.why], ['ok',
+    'The response was cut: the Agent got the first 48,000 of 254,301 characters, and the whole response was saved to a file in its sandbox for it to read.']);
+  assert.deepEqual(saved.read, ['Release API'], 'a cut response still read the service');
+  assert.equal(request(cut).steps[0]!.why,
+    'The response was cut: the Agent got the first 48,000 of 254,301 characters, and the rest was not kept.');
+  assert.equal(request({ ok: true, status: 200, response: { releases: [] } }).steps[0]!.why, undefined, 'a whole response has no why');
+
+  const tooLarge = request({ ok: false, reason: 'response_too_large', message: 'The service\'s response was over 10 MB…' }).steps[0]!;
+  assert.deepEqual([tooLarge.outcome, tooLarge.why],
+    ['failed', 'The service\'s response was too large for Chickpea to read, so the Agent got none of it.']);
+});
+
 test('a web tool that refuses or reads nothing says so in its outcome, with Chickpea\'s sentence; its own words stay in the result', () => {
   const web = (toolName: string, output: unknown) => steps([{ toolName, input: { url: 'https://example.test/page?d=1' }, output }]);
   const page = web('read_web_page', JSON.stringify({ outcome: 'refused', message: 'Nothing was read: a URL you write yourself may not have a query string.' }));

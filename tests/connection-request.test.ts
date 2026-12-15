@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { FlueEventContext, FlueObservation } from '@flue/runtime';
+import { bash, createReadTool, type FlueEventContext, type FlueObservation, type Sandbox } from '@flue/runtime';
+import { Bash, InMemoryFs } from 'just-bash';
 import * as v from 'valibot';
 
 import { runtimePlanAllowsConnectionRequests } from '../src/agents/slack-thread.ts';
@@ -14,7 +15,10 @@ import {
   CONNECTION_REQUEST_TOOL_NAME,
   createConnectionRequestTool,
   MAX_CONNECTION_REQUEST_BODY_BYTES,
+  MAX_CONNECTION_RESPONSE_BYTES,
   MAX_CONNECTION_RESPONSE_CHARS,
+  MAX_SAVED_RESPONSE_CHARS,
+  MAX_SAVED_RESPONSES_CHARS,
   planConnectionSendsSavedKey,
   type ConnectionRequestLogEvent,
 } from '../src/connections/request-tool.ts';
@@ -98,6 +102,7 @@ function requestTool(
   entries: Entry[] | (() => Promise<ConnectionAccess>),
   logs: ConnectionRequestLogEvent[] = [],
   onCredentialRejected?: (connectionId: string) => Promise<string | undefined>,
+  sandbox?: Sandbox,
 ) {
   const tool = createConnectionRequestTool({
     agentId: 'agent_support',
@@ -105,15 +110,23 @@ function requestTool(
     log: (event) => logs.push(event),
     ...(onCredentialRejected ? { onCredentialRejected } : {}),
   });
+  let calls = 0;
   return async (data: Record<string, unknown>): Promise<any> => {
     const parsed = v.parse(tool.input as v.GenericSchema, data);
     const result = await (tool.run as (context: unknown) => Promise<{ output: unknown }>)({
       data: parsed,
-      toolCallId: 'call_1',
+      toolCallId: `call_${++calls}`,
       log: { info() {}, warn() {}, error() {} },
+      // Flue's harness throws for a sandbox the agent never declared.
+      harness: { get sandbox() { if (!sandbox) throw new Error('no sandbox'); return sandbox; } },
     });
     return JSON.parse(JSON.stringify(result.output));
   };
+}
+
+/** A sandbox as a runtime plan's turn gets one: just-bash over an empty in-memory filesystem. */
+async function turnSandbox(): Promise<Sandbox> {
+  return await bash(() => new Bash({ fs: new InMemoryFs() })).createSandbox!({ id: 'connection-request' } as never) as Sandbox;
 }
 
 /** Run inside a managed submission whose model input has (or lacks) the current-request envelope. */
@@ -310,7 +323,15 @@ test('responses are bounded, redacted, and summarized when binary', async () => 
     assert.equal(truncated.responseTruncated, true);
     assert.equal(typeof truncated.response, 'string');
     assert.equal(truncated.response.length, MAX_CONNECTION_RESPONSE_CHARS);
-    assert.match(truncated.hint, /paginate/);
+    const whole = JSON.stringify({ data: long }).length;
+    assert.equal(truncated.responseChars, whole);
+    // No sandbox here, so nothing is saved, and the hint says to ask for less.
+    assert.equal(truncated.savedTo, undefined);
+    assert.equal(
+      truncated.hint,
+      `Cut: this is only the first 48,000 of ${whole.toLocaleString('en-US')} characters, so don't answer as if it were all of it. ` +
+        'Chickpea didn\'t keep the rest. Ask the service for less, such as fewer records per page or fewer fields, and follow its next-page cursor or link to read it all.',
+    );
     const text = await run({ url: 'https://app.asana.com/api/1.0/text' });
     assert.doesNotMatch(text.response, new RegExp(TOKEN));
     const binary = await run({ url: 'https://app.asana.com/api/1.0/file.png' });
@@ -319,6 +340,134 @@ test('responses are bounded, redacted, and summarized when binary', async () => 
       { binary: true, byteLength: 4, contentType: 'image/png', response: undefined },
     );
   });
+});
+
+/** A list a service pages, about 5,000 characters a record: 50 of them is about 250,000 characters. */
+function chats(count: number) {
+  return {
+    chats: Array.from({ length: count }, (_, index) => ({ id: `chat_${index + 1}`, topic: `Topic ${index + 1}`, transcript: `line ${index + 1} `.repeat(500) })),
+    next_cursor: 'page_2',
+  };
+}
+
+test('a cut response says how much the Agent got, and saves the whole of it for the Agent to read in order', async () => {
+  const sandbox = await turnSandbox();
+  const logs: ConnectionRequestLogEvent[] = [];
+  const run = requestTool([ASANA_ENTRY], logs, undefined, sandbox);
+  const body = chats(50);
+  const sent = JSON.stringify(body);
+  await withStubbedNetwork(() => Response.json(body), async () => {
+    const result = await run({ url: 'https://app.asana.com/api/1.0/chats', query: { limit: 50 } });
+    assert.equal(result.ok, true);
+    assert.equal(result.responseTruncated, true);
+    assert.equal(result.response, sent.slice(0, MAX_CONNECTION_RESPONSE_CHARS));
+    assert.equal(result.responseChars, sent.length);
+    const path = '/home/user/connection-responses/call_1.json';
+    assert.equal(result.savedTo, path);
+    const lines = JSON.stringify(body, null, 2).split('\n').length;
+    assert.equal(
+      result.hint,
+      `Cut: this is only the first 48,000 of ${sent.length.toLocaleString('en-US')} characters, so don't answer as if it were all of it. ` +
+        `The whole response is saved at ${path} (${lines.toLocaleString('en-US')} lines of indented JSON). ` +
+        'Read the rest there before you answer: read with offset and limit, grep, or jq in bash. ' +
+        'Or ask the service for less, such as fewer records per page or fewer fields.',
+    );
+
+    // The Agent's own read tool pages through the file, first line to last, and gets every record back.
+    const read = createReadTool(sandbox);
+    const pages: string[] = [];
+    for (let offset = 1; offset <= lines; offset += 40) {
+      const page = await read.execute(`read_${offset}`, { path, offset, limit: 40 }) as { content: Array<{ text: string }> };
+      pages.push(page.content[0]!.text);
+    }
+    assert.deepEqual(JSON.parse(pages.join('\n')), body);
+    // And jq counts and picks the records without reading them all.
+    assert.equal((await sandbox.exec(`jq '.chats | length' ${path}`)).stdout, '50\n');
+    assert.equal((await sandbox.exec(`jq -r '.next_cursor' ${path}`)).stdout, 'page_2\n');
+  });
+  assert.deepEqual(
+    { truncated: logs.at(-1)!.truncated, saved: logs.at(-1)!.saved, responseBytes: logs.at(-1)!.responseBytes },
+    { truncated: true, saved: true, responseBytes: sent.length },
+  );
+});
+
+test('a response that fits is unchanged, and nothing is saved for it', async () => {
+  const sandbox = await turnSandbox();
+  const logs: ConnectionRequestLogEvent[] = [];
+  const run = requestTool([ASANA_ENTRY], logs, undefined, sandbox);
+  const body = chats(5);
+  await withStubbedNetwork((request) => request.url.includes('/text')
+    ? new Response('a line of text', { headers: { 'content-type': 'text/plain' } })
+    : Response.json(body), async () => {
+    const json = await run({ url: 'https://app.asana.com/api/1.0/chats' });
+    assert.deepEqual(json.response, body);
+    const text = await run({ url: 'https://app.asana.com/api/1.0/text' });
+    assert.equal(text.response, 'a line of text');
+    for (const result of [json, text]) {
+      for (const key of ['responseTruncated', 'responseChars', 'savedTo', 'hint']) assert.equal(result[key], undefined, key);
+    }
+  });
+  assert.equal(await sandbox.exists('/home/user/connection-responses'), false);
+  assert.deepEqual(logs.map(({ truncated, saved }) => ({ truncated, saved })), [{ truncated: false, saved: undefined }, { truncated: false, saved: undefined }]);
+});
+
+test('a saved response is redacted like the part the Agent reads', async () => {
+  const sandbox = await turnSandbox();
+  const run = requestTool([ASANA_ENTRY], [], undefined, sandbox);
+  // The credential sits past the cut, so only the saved file holds it, in a JSON string with an escape.
+  const body = { ...chats(20), echoed: `Bearer ${TOKEN}`, escaped: `Bearer ${TOKEN.replace('-', '\\u002d')}` };
+  await withStubbedNetwork(() => new Response(JSON.stringify(body).replace('\\\\u002d', '\\u002d'), {
+    headers: { 'content-type': 'application/json' },
+  }), async () => {
+    const result = await run({ url: 'https://app.asana.com/api/1.0/chats' });
+    const saved = await sandbox.readFile(result.savedTo);
+    assert.doesNotMatch(saved, new RegExp(TOKEN));
+    assert.match(saved, /"echoed": "\[credential redacted\]"/);
+    assert.match(saved, /"escaped": "\[credential redacted\]"/);
+  });
+});
+
+test('a cut response past the save bounds, or with no sandbox, says the rest was not kept', async () => {
+  const sandbox = await turnSandbox();
+  const logs: ConnectionRequestLogEvent[] = [];
+  const run = requestTool([ASANA_ENTRY], logs, undefined, sandbox);
+  const text = (chars: number) => new Response('x'.repeat(chars), { headers: { 'content-type': 'text/plain' } });
+  await withStubbedNetwork((request) => text(request.url.includes('/huge') ? MAX_SAVED_RESPONSE_CHARS + 1 : MAX_SAVED_RESPONSE_CHARS), async () => {
+    const huge = await run({ url: 'https://app.asana.com/api/1.0/huge' });
+    assert.equal(huge.savedTo, undefined);
+    assert.match(huge.hint, /^Cut: this is only the first 48,000 of 2,000,001 characters.* Chickpea didn't keep the rest\./);
+    // A turn saves up to its bound in all; the response that would pass it is not saved.
+    const fits = MAX_SAVED_RESPONSES_CHARS / MAX_SAVED_RESPONSE_CHARS;
+    for (let index = 0; index < fits; index += 1) {
+      const saved = await run({ url: 'https://app.asana.com/api/1.0/page' });
+      assert.match(saved.savedTo, /^\/home\/user\/connection-responses\/call_\d+\.txt$/);
+      assert.match(saved.hint, /lines\)\. Read the rest there before you answer: read with offset and limit, grep, or bash\./);
+    }
+    const over = await run({ url: 'https://app.asana.com/api/1.0/page' });
+    assert.equal(over.savedTo, undefined);
+    assert.match(over.hint, /Chickpea didn't keep the rest\./);
+  });
+  assert.deepEqual(logs.map(({ saved }) => saved), [false, ...Array(MAX_SAVED_RESPONSES_CHARS / MAX_SAVED_RESPONSE_CHARS).fill(true), false]);
+});
+
+test('a response over the fetch limit is too large, not a network failure', async () => {
+  const logs: ConnectionRequestLogEvent[] = [];
+  const run = requestTool([ASANA_ENTRY], logs);
+  await withStubbedNetwork(() => new Response(new Uint8Array(MAX_CONNECTION_RESPONSE_BYTES + 1), {
+    headers: { 'content-type': 'application/json' },
+  }), async () => {
+    const read = await run({ url: 'https://app.asana.com/api/1.0/export' });
+    assert.deepEqual(read, {
+      ok: false,
+      reason: 'response_too_large',
+      message: 'The service\'s response was over 10 MB, the most Chickpea reads from one request, so none of it was kept. ' +
+        'Ask for less: fewer records per page, fewer fields, or a narrower range.',
+    });
+    const write = await inSubmission(true, () => run({ method: 'POST', url: 'https://app.asana.com/api/1.0/export', json: {} }));
+    assert.equal(write.reason, 'response_too_large');
+    assert.match(write.message, / Check whether the change took effect before you retry it\.$/);
+  });
+  assert.deepEqual(logs.map(({ refusal }) => refusal), ['response_too_large', 'response_too_large']);
 });
 
 test('a network failure is reported with a static message', async () => {

@@ -1,4 +1,4 @@
-import { defineTool, type JsonValue } from '@flue/runtime';
+import { defineTool, type JsonValue, type Sandbox } from '@flue/runtime';
 import * as v from 'valibot';
 
 import { matchesEgressPrefix, type ConnectionScopedFetch } from '../config/egress.ts';
@@ -10,6 +10,7 @@ import {
   connectionRefusal,
   readConnectionResponse,
   redactConnectionText,
+  type ConnectionResponse,
 } from './response.ts';
 
 export const CONNECTION_REQUEST_TOOL_NAME = 'connection_request';
@@ -20,6 +21,17 @@ export const CONNECTION_REQUEST_TIMEOUT_MS = 60_000;
 const CONNECTION_REQUEST_TOOL_TIMEOUT_MS = 90_000;
 /** How much of the service's response the model reads back. */
 export const MAX_CONNECTION_RESPONSE_CHARS = 48_000;
+/**
+ * A response cut at that bound is saved whole to the turn's sandbox when it
+ * is at most this long, and while the turn has saved less than the second
+ * bound in all, so the Agent can read the rest with its file tools.
+ */
+export const MAX_SAVED_RESPONSE_CHARS = 2_000_000;
+export const MAX_SAVED_RESPONSES_CHARS = 8_000_000;
+/** The most of a response the connection fetch reads: just-bash's default `maxResponseSize`, which it keeps. */
+export const MAX_CONNECTION_RESPONSE_BYTES = 10 * 1024 * 1024;
+/** Where in the sandbox a cut response is saved, by its tool call. */
+const SAVED_RESPONSES_DIR = 'connection-responses';
 export const MAX_CONNECTION_REQUEST_BODY_BYTES = 256 * 1024;
 const MAX_URL_CHARS = 2048;
 const MAX_QUERY_KEYS = 50;
@@ -97,6 +109,8 @@ export interface ConnectionRequestLogEvent {
   durationMs: number;
   responseBytes?: number;
   truncated?: boolean;
+  /** For a cut response: whether it was saved whole to the sandbox. */
+  saved?: boolean;
   refusal?: string;
 }
 
@@ -105,7 +119,8 @@ const DESCRIPTION = [
   "Chickpea adds the connection's credential, so never send authorization headers, cookies, or API keys.",
   '`url` is the full https URL; it must be on a host, path prefix, and method the connection allows. Put query parameters in `url` or in `query`.',
   'Send a JSON body with `json`, or a text body with `body`. Omit `connection` when only one connection matches the URL.',
-  'Returns `ok`, `status`, and the response (parsed JSON when it fits). A result with ok: false did not succeed: report the reason or the service error rather than claiming success.',
+  'Returns `ok`, `status`, and the response (parsed JSON when it fits). A response over 48,000 characters is cut: `hint` says how much you got and where the whole response is saved in the sandbox for your file tools.',
+  'A result with ok: false did not succeed: report the reason or the service error rather than claiming success.',
   'Files cannot be sent through this tool; use attach_file_to_connection for those.',
 ].join(' ');
 
@@ -148,12 +163,30 @@ type RefusalReason =
 
 export function createConnectionRequestTool(options: ConnectionRequestToolOptions) {
   const log = options.log ?? ((event) => console.info('[chickpea] connection_request', event));
+  // The tool is built for one turn, as its sandbox is.
+  let savedChars = 0;
+  const save = async (sandbox: () => SavingSandbox, toolCallId: string, whole: SavedText) => {
+    if (savedChars + whole.text.length > MAX_SAVED_RESPONSES_CHARS) return undefined;
+    savedChars += whole.text.length;
+    try {
+      const env = sandbox();
+      const path = env.resolvePath(`${SAVED_RESPONSES_DIR}/${toolCallId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80)}.${whole.json ? 'json' : 'txt'}`);
+      await env.writeFile(path, whole.text);
+      let lines = 1;
+      for (let at = whole.text.indexOf('\n'); at !== -1; at = whole.text.indexOf('\n', at + 1)) lines += 1;
+      return { path, lines };
+    } catch {
+      savedChars -= whole.text.length;
+      return undefined;
+    }
+  };
   return defineTool({
     name: CONNECTION_REQUEST_TOOL_NAME,
     description: DESCRIPTION,
     input: INPUT,
     timeoutMs: CONNECTION_REQUEST_TOOL_TIMEOUT_MS,
-    async run({ data }) {
+    harness: true,
+    async run({ data, harness, toolCallId }) {
       const started = Date.now();
       const method: Method = data.method ?? 'GET';
       let connectionId: string | undefined;
@@ -280,6 +313,27 @@ export function createConnectionRequestTool(options: ConnectionRequestToolOption
             return refuse('token_unavailable', `Nothing was sent: Chickpea couldn't get a token for ${connection.displayName}. ${found.summary} ${found.nextStep}`);
           }
         }
+        if (error instanceof Error && error.name === 'ResponseTooLargeError') {
+          // The service answered, so the result never says `sent: false`; the log names why nothing came back.
+          log({
+            agentId: options.agentId,
+            connectionId: connection.id,
+            method,
+            host: target.host,
+            pathname: target.pathname,
+            durationMs: Date.now() - started,
+            refusal: 'response_too_large',
+          });
+          return {
+            output: {
+              ok: false,
+              reason: 'response_too_large',
+              message: `The service's response was over ${(MAX_CONNECTION_RESPONSE_BYTES / 1024 / 1024).toLocaleString('en-US')} MB, ` +
+                'the most Chickpea reads from one request, so none of it was kept. Ask for less: fewer records per page, fewer fields, or a narrower range.' +
+                (READ_METHODS.has(method) ? '' : ' Check whether the change took effect before you retry it.'),
+            },
+          };
+        }
         const reason = connectionFetchFailureReason(error);
         if (reason === 'method_not_allowed') {
           return refuse(reason, `The ${connection.displayName} connection does not allow ${method} requests to that URL.`);
@@ -290,12 +344,14 @@ export function createConnectionRequestTool(options: ConnectionRequestToolOption
         return refuse(reason, 'The request did not complete (network error or timeout). Nothing is known about whether a write took effect; check before retrying.');
       }
 
-      const response = readConnectionResponse(result.body, result.headers['content-type'], scoped.secrets, {
+      const { shown: response, whole } = readConnectionResponse(result.body, result.headers['content-type'], scoped.secrets, {
         maxChars: MAX_CONNECTION_RESPONSE_CHARS,
         summarizeBinary: true,
         clean: scoped.clean,
+        whole: { maxChars: MAX_SAVED_RESPONSE_CHARS },
       });
       const truncated = response.responseTruncated === true;
+      const saved = whole ? await save(() => harness.sandbox, toolCallId, whole) : undefined;
       const echoedHeaders: Record<string, string> = {};
       for (const name of ECHOED_RESPONSE_HEADERS) {
         const value = result.headers[name];
@@ -311,6 +367,7 @@ export function createConnectionRequestTool(options: ConnectionRequestToolOption
         durationMs: Date.now() - started,
         responseBytes: result.body.byteLength,
         truncated,
+        ...(truncated ? { saved: saved !== undefined } : {}),
       });
       const connectionHealth = result.status === 401
         ? await options.onCredentialRejected?.(connection.id).catch(() => undefined)
@@ -328,14 +385,28 @@ export function createConnectionRequestTool(options: ConnectionRequestToolOption
             ? { note: 'The service redirected the request; Chickpea does not follow redirects for writes, so check whether it took effect.' }
             : {}),
           ...response,
-          ...(truncated
-            ? { hint: 'Narrow the request (fields/opt_fields, limit, page size) or paginate; the connection skill describes this service\'s cursor.' }
-            : {}),
+          ...(saved ? { savedTo: saved.path } : {}),
+          ...(truncated ? { hint: cutHint(response.responseChars as number, saved, whole?.json === true) } : {}),
           ...(connectionHealth ? { connectionHealth } : {}),
         } as JsonValue,
       };
     },
   });
+}
+
+type SavingSandbox = Pick<Sandbox, 'resolvePath' | 'writeFile'>;
+type SavedText = NonNullable<ConnectionResponse['whole']>;
+
+/** Beside a cut response: how much the model got, and how it reads the rest. */
+function cutHint(total: number, saved: { path: string; lines: number } | undefined, json: boolean): string {
+  const count = (value: number) => value.toLocaleString('en-US');
+  const cut = `Cut: this is only the first ${count(MAX_CONNECTION_RESPONSE_CHARS)} of ${count(total)} characters, so don't answer as if it were all of it.`;
+  if (!saved) {
+    return `${cut} Chickpea didn't keep the rest. Ask the service for less, such as fewer records per page or fewer fields, and follow its next-page cursor or link to read it all.`;
+  }
+  return `${cut} The whole response is saved at ${saved.path} (${count(saved.lines)} lines${json ? ' of indented JSON' : ''}). ` +
+    `Read the rest there before you answer: read with offset and limit, grep, or ${json ? 'jq in bash' : 'bash'}. ` +
+    'Or ask the service for less, such as fewer records per page or fewer fields.';
 }
 
 type Selection =

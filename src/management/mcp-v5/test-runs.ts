@@ -887,8 +887,9 @@ export function practiceText(output: PracticeOutput): string {
     if (excerpt.length < output.reply.length) lines.push(PRACTICE_TEXT_REPLY_REST);
   }
   if (output.steps?.length) {
+    // An ok step's why is a cut response, which would otherwise read as a clean success.
     lines.push('', 'What it did:', ...output.steps.map((step, index) =>
-      `${index + 1}. ${step.kind === 'skill' ? 'Skill' : step.service ?? 'Chickpea'}: ${step.tool} (${step.outcome})`));
+      `${index + 1}. ${step.kind === 'skill' ? 'Skill' : step.service ?? 'Chickpea'}: ${step.tool} (${step.outcome}${step.outcome === 'ok' && step.why ? `. ${step.why}` : ''})`));
   }
   if (output.moreSteps) lines.push(`…and ${output.moreSteps} more ${output.moreSteps === 1 ? 'call' : 'calls'}.`);
   if (output.components?.length) {
