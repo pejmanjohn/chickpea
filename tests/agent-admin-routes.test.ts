@@ -5149,6 +5149,160 @@ test('an Agent chooses which tools of a managed connection it uses, within the a
   }
 });
 
+test('Admin grants a tool catalogued after the sign-in when the sign-in\'s lane covers it', async (t) => {
+  const logged: Array<Record<string, unknown>> = [];
+  t.mock.method(console, 'info', (message: unknown) => {
+    if (typeof message === 'string' && message.includes('"chickpea.managed_connection.')) logged.push(JSON.parse(message));
+  });
+  const capability = (id: string, accessLane: 'read' | 'write') => ({
+    id: `tools_fixture.${id}`,
+    connectorToolkit: 'tools_fixture',
+    accessLane,
+    effect: accessLane === 'read' ? 'read' as const : 'reversible_write' as const,
+    toolName: `tools_fixture_${id}`,
+    description: `Fixture ${id}.`,
+    input: v.strictObject({}),
+    maxResultBytes: 16_384,
+    ...(accessLane === 'write' ? { sideEffectLabel: `Changes ${id}` } : {}),
+  });
+  const connector: ManagedConnectorDefinition = {
+    id: 'tools-fixture',
+    toolkit: 'tools_fixture',
+    providerId: 'google',
+    label: 'Tools fixture',
+    description: 'Test-only connector whose catalog grew after its accounts signed in.',
+    securityDescription: 'Only chosen tools are available.',
+    capabilities: [
+      capability('report', 'read'), capability('edit', 'write'),
+      capability('publish', 'write'), capability('summary', 'read'),
+    ],
+  };
+  const fixture = harness(new FakeTransport(), {
+    managedConnectorCatalog: createManagedConnectorCatalog([connector]),
+  });
+  try {
+    await createAgent(fixture.app);
+    await fixture.store.ensureWorkspaceInstallation({
+      workspaceId: 'T_TEST', teamId: 'T_TEST', transportMode: 'direct',
+      defaultAgentId: 'agent_support',
+    });
+    const connect = async (input: {
+      id: string;
+      owner?: string;
+      accessLane: 'read' | 'write';
+      ceiling: string[];
+    }) => {
+      const account = await fixture.store.putConnectionAccount({
+        id: input.id,
+        workspaceId: 'T_TEST',
+        ownerKind: input.owner ? 'member' : 'team',
+        ...(input.owner ? { ownerMembershipId: input.owner } : {}),
+        createdByMembershipId: input.owner ?? 'membership_test_owner',
+        providerId: 'google',
+        label: 'Tools fixture',
+        policy: {
+          kind: 'managed', adapterId: 'composio', toolkit: connector.toolkit,
+          principalRef: input.owner ? `chickpea:membership:${input.owner}` : 'chickpea:organization:T_TEST',
+          accountRef: `ca_${input.id}`,
+          allowedCapabilities: input.ceiling,
+          signIn: { accessLane: input.accessLane, signedBy: input.owner ?? 'membership_test_owner' },
+        },
+        secretRefId: `secret_${input.id}`,
+        lifecycle: 'ready',
+      }, 0);
+      await fixture.store.putAgentConnectionBinding({
+        agentId: 'agent_support',
+        connectionAccountId: account.id,
+        providerId: 'google',
+        allowedCapabilities: input.ceiling,
+        resourceConstraints: {},
+        enabled: true,
+      });
+      return account;
+    };
+    const writer = await connect({
+      id: 'connection_tools_write', accessLane: 'write', ceiling: ['tools_fixture.report', 'tools_fixture.edit'],
+    });
+    const reader = await connect({
+      id: 'connection_tools_read', owner: 'membership_test_owner', accessLane: 'read',
+      ceiling: ['tools_fixture.report'],
+    });
+    const othersWriter = await connect({
+      id: 'connection_tools_others', owner: 'membership_member', accessLane: 'write',
+      ceiling: ['tools_fixture.report', 'tools_fixture.edit'],
+    });
+    const stored = async (id: string) => ({
+      ceiling: (await fixture.store.listConnectionAccounts('T_TEST'))
+        .flatMap((account) => account.id === id && account.policy.kind === 'managed'
+          ? [account.policy.allowedCapabilities] : [])[0],
+      binding: (await fixture.store.getAgentConnectionBindingForAccount(id))?.allowedCapabilities,
+    });
+    const save = (id: string, expectedRevision: number, allowedCapabilities: string[]) => fixture.app.request(
+      `http://localhost/admin/api/agents/agent_support/connections/${id}/managed/capabilities`,
+      { method: 'PUT', headers: auth(), body: JSON.stringify({ expectedRevision, allowedCapabilities }) },
+    );
+
+    const listed = await fixture.app.request(
+      'http://localhost/admin/api/agents/agent_support/connections?workspaceId=T_TEST',
+      { headers: auth() },
+    );
+    assert.equal(listed.status, 200, await listed.clone().text());
+    const { attached } = await listed.json() as {
+      attached: Array<{ account: { id: string }; choosableCapabilities?: string[] }>;
+    };
+    assert.deepEqual(
+      Object.fromEntries(attached.map(({ account, choosableCapabilities }) => [account.id, choosableCapabilities])),
+      {
+        connection_tools_write: [
+          'tools_fixture.report', 'tools_fixture.edit', 'tools_fixture.publish', 'tools_fixture.summary',
+        ],
+        connection_tools_read: ['tools_fixture.report', 'tools_fixture.summary'],
+      },
+    );
+
+    for (const allowedCapabilities of [['tools_fixture.report', 'tools_fixture.publish'], ['tools_fixture.unknown']]) {
+      const refused = await save(reader.id, reader.revision, allowedCapabilities);
+      assert.equal(refused.status, 400, await refused.clone().text());
+      assert.equal((await refused.json() as { error: string }).error, 'invalid_tool_selection');
+    }
+    assert.deepEqual(await stored(reader.id), {
+      ceiling: ['tools_fixture.report'], binding: ['tools_fixture.report'],
+    });
+    const unknown = await save(writer.id, writer.revision, ['tools_fixture.report', 'tools_fixture.unknown']);
+    assert.equal(unknown.status, 400, await unknown.clone().text());
+    const othersWidened = await save(othersWriter.id, othersWriter.revision, ['tools_fixture.publish']);
+    assert.equal(othersWidened.status, 403, await othersWidened.clone().text());
+    assert.deepEqual(await stored(othersWriter.id), {
+      ceiling: ['tools_fixture.report', 'tools_fixture.edit'],
+      binding: ['tools_fixture.report', 'tools_fixture.edit'],
+    });
+    assert.deepEqual(logged, []);
+
+    const granted = await save(writer.id, writer.revision, ['tools_fixture.edit', 'tools_fixture.publish']);
+    assert.equal(granted.status, 200, await granted.clone().text());
+    assert.deepEqual(await stored(writer.id), {
+      ceiling: ['tools_fixture.report', 'tools_fixture.edit', 'tools_fixture.publish'],
+      binding: ['tools_fixture.edit', 'tools_fixture.publish'],
+    });
+    assert.deepEqual(logged, [{
+      event: 'chickpea.managed_connection.capabilities_added',
+      connectionAccountId: writer.id,
+      agentId: 'agent_support',
+      actorMembershipId: 'membership_test_owner',
+      capabilities: ['tools_fixture.publish'],
+    }]);
+
+    const readGranted = await save(reader.id, reader.revision, ['tools_fixture.summary']);
+    assert.equal(readGranted.status, 200, await readGranted.clone().text());
+    assert.deepEqual(await stored(reader.id), {
+      ceiling: ['tools_fixture.report', 'tools_fixture.summary'], binding: ['tools_fixture.summary'],
+    });
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
 test('an owner reconciles malformed managed authorization state before retrying', async (t) => {
   const errors: string[] = [];
   const cleanedRemoteAccounts: string[] = [];
