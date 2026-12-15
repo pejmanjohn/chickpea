@@ -25,6 +25,7 @@ import {
   routineExecutionInstructions,
   routineTurn,
 } from '../src/routines/prompt.ts';
+import { ROUTINE_LIMITS } from '../src/routines/limits.ts';
 import { RoutineRuntimeError } from '../src/routines/runtime.ts';
 import { prepareRoutineDayPost, ROUTINE_DAY_POST_INSTRUCTION } from '../src/routines/day-post.ts';
 import type { RoutineDefinition, RoutineRun, RoutineStore } from '../src/routines/types.ts';
@@ -288,6 +289,38 @@ test('no-op is first-class and invalid/oversized output fails closed', () => {
   ]) {
     assert.throws(
       () => normalizeRoutineModelResult(result, run, routine),
+      (error: unknown) => error instanceof RoutineRuntimeError && error.failureClass === 'result_invalid',
+    );
+  }
+});
+
+test('a result with several posts keeps each, in order, under the same limits, and one change key covers them', () => {
+  const posting = { outputPolicy: 'post' } as RoutineDefinition;
+  assert.deepEqual(
+    normalizeRoutineModelResult({ outcome: 'succeeded', message: ' First. ', moreMessages: ['Second.', '  ', 'Third. '] }, run, posting),
+    { status: 'succeeded', message: 'First.', moreMessages: ['Second.', 'Third.'], changeKeyHash: null, suppressedAsNoOp: false },
+    'a blank entry is no post',
+  );
+  assert.deepEqual(
+    normalizeRoutineModelResult({ outcome: 'succeeded', message: '', moreMessages: ['Only.'] }, run, posting),
+    { status: 'succeeded', message: 'Only.', changeKeyHash: null, suppressedAsNoOp: false },
+    'the first post that remains is the message',
+  );
+  assert.equal(
+    normalizeRoutineModelResult({ outcome: 'succeeded', message: 'One.', moreMessages: ['Two.'], changeKey: 'same' }, run, routine).status,
+    'no_op',
+    'an unchanged key posts none of them',
+  );
+  assert.deepEqual(
+    normalizeRoutineModelResult({ outcome: 'no_op', message: '', moreMessages: ['Ignored.'] }, run, posting),
+    { status: 'no_op', message: '', changeKeyHash: null, suppressedAsNoOp: true },
+  );
+  const ten = Array.from({ length: ROUTINE_LIMITS.maxPostsPerRun - 1 }, (_, index) => `Post ${index + 2}.`);
+  assert.equal(normalizeRoutineModelResult({ outcome: 'succeeded', message: 'Post 1.', moreMessages: ten }, run, posting)
+    .moreMessages?.length, ROUTINE_LIMITS.maxPostsPerRun - 1);
+  for (const moreMessages of [[...ten, 'One too many.'], ['x'.repeat(4_001)]]) {
+    assert.throws(
+      () => normalizeRoutineModelResult({ outcome: 'succeeded', message: 'Post 1.', moreMessages }, run, posting),
       (error: unknown) => error instanceof RoutineRuntimeError && error.failureClass === 'result_invalid',
     );
   }

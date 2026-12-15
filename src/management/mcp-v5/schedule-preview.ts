@@ -52,7 +52,7 @@ import { readSchedule } from './writes.ts';
 
 type Input = z.output<typeof previewScheduleInput>;
 type Output = z.output<typeof previewScheduleOutput>;
-type Verdict = Pick<Output, 'verdict' | 'why' | 'post' | 'replyTo' | 'changeKey'>;
+type Verdict = Pick<Output, 'verdict' | 'why' | 'post' | 'posts' | 'replyTo' | 'changeKey'>;
 /** What the real run would do with a result, and what a preview can't tell of it. */
 type Judged = { verdict?: Verdict; gap?: string };
 type Schedules = Pick<RoutineStore, 'getRoutine' | 'listReportDateDeliveries'>;
@@ -407,18 +407,20 @@ async function verdictOf(
   }
   const results = await dayResults(schedules, run, routine, routineReportDay(routine.timezone, at));
   const posted = results.filter(({ deliveryStatus }) => deliveryStatus === 'delivered');
-  const latest = posted.findLast(({ changeKeyHash }) => changeKeyHash !== null)?.changeKeyHash;
-  if (normalized.changeKeyHash !== null && normalized.changeKeyHash === latest) {
+  const latest = posted.findLast(({ changeKeyHash, partial }) => changeKeyHash !== null || partial);
+  if (normalized.changeKeyHash !== null && normalized.changeKeyHash === latest?.changeKeyHash) {
     return { verdict: { verdict: 'would_post_nothing', why: 'same_as_todays_post', ...changeKey } };
   }
-  const post = { text: practiceReply(normalized.message).reply };
+  const [post, ...more] = [normalized.message, ...normalized.moreMessages ?? []]
+    .map((text) => ({ text: practiceReply(text).reply }));
+  const posts = more.length ? { post: post!, posts: [post!, ...more] } : { post: post! };
   const dayPost = posted.find(({ deliveryMessageTs }) => deliveryMessageTs)?.deliveryMessageTs;
   if (dayPost) {
     const link = slackUrl(routine.channelId, dayPost, null);
-    return { verdict: { verdict: 'would_reply_in_thread', post, replyTo: { messageTs: dayPost, ...(link ? { link } : {}) }, ...changeKey } };
+    return { verdict: { verdict: 'would_reply_in_thread', ...posts, replyTo: { messageTs: dayPost, ...(link ? { link } : {}) }, ...changeKey } };
   }
   return {
-    verdict: { verdict: 'would_post', post, ...changeKey },
+    verdict: { verdict: 'would_post', ...posts, ...changeKey },
     // Its real run reads Slack first, and posts nothing when it still can't tell.
     ...(results.length > 0 ? { gap: 'Chickpea can\'t tell yet whether an earlier post today reached Slack. Its real run checks first, and posts nothing if it still can\'t tell.' } : {}),
   };

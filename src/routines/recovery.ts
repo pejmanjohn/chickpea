@@ -128,18 +128,25 @@ export async function deliverSavedResult(
     });
   }
   if (run.deliveryStatus === 'unknown') {
+    // Of a run with several posts, only the one after those already in Slack can be in doubt.
+    const post = run.deliveryPosts?.posted.length ?? 0;
     const found = await readBackOwnPost(resultDeliveryInput(prepared, settlement, prepared.access, submissionId), routineSlackClient(prepared.access))
       .catch(() => 'unavailable' as const);
     if (typeof found === 'object') {
+      const threadTs = found.dayThreadTs ?? prepared.routine.destination.threadTs;
       // The post is in Slack: its receipt is kept whatever live access says now.
       run = prepared.run = await store.reconcileDelivery({
         occurrenceId: run.id, at: clock(), outcome: 'delivered', channelId: prepared.routine.channelId, messageTs: found.messageTs,
+        ...(threadTs ? { threadTs } : {}),
       });
-      await reconcileRoutineResult(prepared, settlement, submissionId, found);
+      await reconcileRoutineResult(prepared, settlement, submissionId, found, post);
       await recordRecovery(store, run, 'readback', 'ack_lost', 'reconciled', clock());
-      return { kind: 'delivered', recovered: true };
-    }
-    if (found === 'absent' && (run.deliveryAttempts ?? 0) < ROUTINE_LIMITS.maxDeliveryAttempts && open()) {
+      if (run.deliveryStatus === 'delivered') return { kind: 'delivered', recovered: true };
+      // An overlapping attempt settled this post first and holds, or lost, the claim for the rest: it settles the run.
+      if (run.deliveryStatus !== 'none') return { kind: 'resumable' };
+      // Posts after it are still to come: the run claims again and posts them.
+      recovered = true;
+    } else if (found === 'absent' && (run.deliveryAttempts ?? 0) < ROUTINE_LIMITS.maxDeliveryAttempts && open()) {
       try {
         run = prepared.run = await store.resetUnpostedDelivery({ occurrenceId: run.id, at: clock() });
       } catch {
@@ -246,6 +253,7 @@ function resultDeliveryInput(
   return {
     store: prepared.store, run: prepared.run, routine: prepared.routine,
     access, message: settlement.result.message,
+    ...(settlement.result.moreMessages?.length ? { moreMessages: settlement.result.moreMessages } : {}),
     changeKeyHash: settlement.result.changeKeyHash,
     ...(settlement.result.artifacts ? { artifacts: settlement.result.artifacts } : {}),
     ...(settlement.result.components
@@ -256,6 +264,7 @@ function resultDeliveryInput(
     beforePost: () => postDeliveryTaskFee(prepared, submissionId),
     readBack: prepared.dayPost,
     now: prepared.clock,
+    ...(prepared.sleep ? { sleep: prepared.sleep } : {}),
   };
 }
 
@@ -263,14 +272,16 @@ function resultDeliveryInput(
  * Settle a result the run's read back found in Slack after its acknowledgement
  * was lost, as its post would have: its thread record, under the thread it
  * actually replied in, and, only if live access still allows the run to
- * deliver, its thread route and its components' surfaces. Best effort; the
- * post stands either way.
+ * deliver, its thread route and, on its first post, its components'
+ * surfaces. Best effort; the post stands either way.
  */
 async function reconcileRoutineResult(
   prepared: PreparedExecution,
   settlement: Extract<RoutineAgentSettlementV1, { outcome: 'completed' }>,
   submissionId: string | undefined,
   found: RoutineFoundPost,
+  /** Which of the run's posts it is, from 0. */
+  index: number,
 ): Promise<void> {
   try {
     const input = resultDeliveryInput(prepared, settlement, prepared.access, submissionId);
@@ -282,13 +293,15 @@ async function reconcileRoutineResult(
     }, input.access.config.agentId, {
       channelId: input.routine.channelId,
       messageTs: found.messageTs,
-      text: canonicalSlackReplyText(input.message, 'markdown'),
-      ...recordedArtifactFiles(completedFiles),
+      ...(index === 0
+        ? { text: canonicalSlackReplyText(input.message, 'markdown'), ...recordedArtifactFiles(completedFiles) }
+        : { text: canonicalSlackReplyText(input.moreMessages![index - 1]!, 'markdown') }),
     });
     // Its thread routes and its buttons post as live access allows now, never as the run's first access.
     const authorization = await authorizeDelivery(prepared);
     if (authorization.kind !== 'authorized') return;
     await routeRoutineThread(input.threadRecord, input.routine, authorization.access.config.agent, { messageTs: found.messageTs, threadTs });
+    if (index > 0) return;
     await routineAfterDelivered(input, post, message).afterDelivered?.({
       messageTs: found.messageTs,
       client: routineSlackClient(authorization.access),

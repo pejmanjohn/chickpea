@@ -27,6 +27,10 @@ export const ROUTINE_LIMITS = {
   recoveryDeliveryUnknownAfterMs: 24 * 60 * 60 * 1_000,
   deliveryRateLimitMaxRetries: 1,
   deliveryRateLimitMaxRetryAfterMs: 30 * 1_000,
+  // A brake on a run gone wrong, not a design cap. Paced at Slack's per-channel
+  // post rate, ten posts take about ten seconds of the two-minute delivery lease.
+  maxPostsPerRun: 10,
+  postSpacingMs: 1_000,
   confirmationTtlMs: 15 * 60 * 1_000,
   confirmationPurgeDelayMs: 24 * 60 * 60 * 1_000,
   occurrenceDeadlineMs: 15 * 60 * 1_000,

@@ -366,6 +366,25 @@ export interface RoutineRun {
   noticeKind?: RoutineNoticeKind | null;
   deliveryAttempts?: number;
   deliveryThreadTs?: string | null;
+  /** A run with more than one post: those Slack confirmed so far. Absent for one post. */
+  deliveryPosts?: RoutineDeliveryPosts;
+}
+
+/**
+ * The posts of a run with several, in order. Posts go one at a time, so only
+ * the post at `posted.length` can be in doubt.
+ */
+export interface RoutineDeliveryPosts {
+  channelId: string;
+  /** The thread the first post went in; every later post goes there too. */
+  threadTs?: string;
+  posted: string[];
+}
+
+/** How many posts a run's settled result makes: its message and each of its more messages. */
+export function routinePostCount(run: Pick<RoutineRun, 'flueAgentSettlement'>): number {
+  const settlement = run.flueAgentSettlement;
+  return 1 + (settlement?.outcome === 'completed' ? settlement.result.moreMessages?.length ?? 0 : 0);
 }
 
 export interface CreateRoutineOccurrenceInput {
@@ -480,6 +499,8 @@ export interface RoutineAgentUsageV1 {
 interface RoutineAgentCompletedResultV1 {
   status: 'succeeded' | 'no_op';
   message: string;
+  /** Each posted on its own after `message`; earlier builds never write it. */
+  moreMessages?: string[];
   changeKeyHash: string | null;
   suppressedAsNoOp: boolean;
   toolCallCount: number;
