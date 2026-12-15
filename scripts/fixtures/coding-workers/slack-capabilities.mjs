@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { AGENT_AUTHORING_GUIDE_VERSION } from '../../../src/management/agent-authoring/index.ts';
 import { SLACK_ASK_USER_ACKNOWLEDGEMENT } from '../../../src/slack/ui/interactive-tools.ts';
 import { finalAnswer } from '../../../tests/helpers/practice-responses.ts';
 import { AGENT, MEMBER, OWNER, PUBLIC_CHANNEL as channel, TEAM } from '../../../tests/helpers/web-chat-lane.ts';
 import { MCP_TOOLS } from '../../../tests/helpers/test-run-lane.ts';
+import { withClaudeWorker } from './private-claude.mjs';
 import { raw } from './private-orders.mjs';
 import { slackFiles } from './slack-files.mjs';
 
 const mention = '<!subteam^SSPROUT|@sprout> ';
 const question = 'Which dock should we use?';
 
-export async function capabilities({ lane, timestamp, routes, deliver, signed, orders }) {
+export async function capabilities({ lane, timestamp, routes, deliver, signed, claude, orders }) {
   const history = (root) => lane.stores.config.listSlackPublicContext(TEAM, channel, root);
   const wire = (mark) => lane.slack.wireLog.slice(mark);
   function register(ts, answer, steps = []) {
@@ -30,6 +32,8 @@ export async function capabilities({ lane, timestamp, routes, deliver, signed, o
   }
   function check(route) {
     if (route.error) throw route.error;
+    assert.equal(route.events.filter((event) => event === 'request').length, route.requests.length);
+    assert.equal(route.events.filter((event) => event === 'launch').length, route.events.filter((event) => event === 'erase').length);
     const names = route.requests[0].tools.map(({ name }) => name);
     assert.equal(names[0], 'message_user');
     assert.equal(new Set(names).size, names.length);
@@ -50,7 +54,6 @@ export async function capabilities({ lane, timestamp, routes, deliver, signed, o
     };
     return signed('interactions', new URLSearchParams({ payload: JSON.stringify(payload) }).toString(), 'application/x-www-form-urlencoded');
   }
-  for (const paged of [true, false]) await slackFiles({ lane, timestamp, register, deliver, check, mention }, paged);
   const root = timestamp();
   const mark = lane.slack.wireLog.length;
   const route = register(root, 'Choose a dock for delivery.', [
@@ -107,6 +110,86 @@ export async function capabilities({ lane, timestamp, routes, deliver, signed, o
   assert.deepEqual(await lane.stores.slackState.listPendingTurns(), []);
   console.log('PASS requester-only card and follow-up');
 
+  async function viaClaude(text, mounted, answer) {
+    const hostId = randomUUID();
+    const ts = timestamp();
+    const turn = { harness: 'claude-code', answer, commands: [], events: [], requests: [], workspaceOutputs: new Set() };
+    await withClaudeWorker(claude, hostId, { mounted, answer, inspect: (wire) => turn.requests.push(JSON.parse(wire)) },
+      async (exchange) => {
+        turn.claude = { hostId, exchange };
+        routes.set('msg:' + channel + ':' + ts, turn);
+        await deliver({ type: 'message', channel, channel_type: 'channel', user: OWNER, ts, thread_ts: root, text });
+        if (turn.error) throw turn.error;
+      });
+    assert.equal(turn.instance, route.instance);
+    assert.equal(turn.requests.length, 2);
+    const [opening, returned] = turn.requests;
+    assert.equal(opening.tools.length, turn.mounted.length);
+    assert.ok(!opening.tools.some(({ name }) => name.includes('refund_order')));
+    assert.match(opening.messages[0].content[0].text, /Answered your question .*: East/);
+    return { opening, returned };
+  }
+
+  if (claude) {
+    const mark = lane.slack.wireLog.length;
+    const question = 'When should the truck arrive?';
+    const { opening, returned } = await viaClaude('Let me choose a morning or afternoon arrival.', {
+      name: 'ask_user', args: { question, options: [{ label: 'AM' }, { label: 'PM' }], answerFrom: 'requester' },
+    }, 'Choose an arrival window.');
+    assert.ok(returned.messages.at(-1).content[0].content[0].text.includes(SLACK_ASK_USER_ACKNOWLEDGEMENT));
+    const cards = wire(mark).filter((entry) => entry.method === 'chat.postMessage' && entry.ok);
+    assert.equal(cards.length, 1);
+    const [card] = cards;
+    assert.equal(card.body.thread_ts, root);
+    assert.equal(card.body.username, 'Sprout');
+    const selected = timestamp();
+    const reply = register(selected, 'I will use the east dock in the afternoon.');
+    await click(card, 'PM', OWNER, selected);
+    check(reply);
+    assert.equal(reply.instance, route.instance);
+    const message = JSON.stringify(reply.requests[0].input);
+    assert.match(message, /Answered your question .*: East/);
+    assert.match(message, /Answered your question .*: PM/);
+    assert.ok(!message.includes(raw));
+    const saved = await history(root);
+    assert.equal(saved.at(-1).text, reply.answer);
+    assert.deepEqual(wire(mark).filter(({ method }) => method === 'chat.update').map(({ body }) => [body.ts, body.text]),
+      [[card.responseTs, question + ' Answered: PM.']]);
+    await click(card, 'PM', OWNER, selected);
+    assert.deepEqual(await history(root), saved);
+    assert.deepEqual(orders.calls, [MCP_TOOLS.read]);
+    console.log('PASS Codex to Claude Code card to Codex', { tools: opening.tools.length });
+
+    const before = lane.slack.wireLog.length;
+    const rows = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((day, i) => [day, 7 - i]);
+    const caption = 'East dock afternoon arrivals';
+    const answer = 'Monday has the most arrivals.';
+    const table = await viaClaude('Show the afternoon arrivals as a sortable table. ' + JSON.stringify(rows), {
+      name: 'present_table', args: { caption, presentation: 'explore', rows,
+        columns: [{ header: 'Day' }, { header: 'Trucks', type: 'number' }] },
+    }, answer);
+    assert.ok(table.opening.messages[0].content[0].text.includes(reply.answer));
+    const posts = wire(before).filter(({ method, ok }) => method.startsWith('chat.') && ok);
+    assert.deepEqual(posts.map(({ method }) => method), ['chat.startStream', 'chat.stopStream']);
+    const [start, stop] = posts;
+    assert.equal(start.body.channel, channel);
+    assert.equal(start.body.thread_ts, root);
+    assert.equal(start.body.username, 'Sprout');
+    assert.equal(start.body.chunks[0].text, answer);
+    assert.equal(stop.body.ts, start.responseTs);
+    assert.equal(stop.body.channel, channel);
+    assert.deepEqual(stop.body.blocks.map(({ type }) => type), ['data_table', 'context']);
+    const [block, footer] = stop.body.blocks;
+    assert.equal(block.caption, caption);
+    assert.deepEqual(block.rows[0].map((cell) => cell.text), ['Day', 'Trucks']);
+    assert.deepEqual(block.rows.slice(1), rows.map(([day, count]) =>
+      [{ type: 'raw_text', text: day }, { type: 'raw_number', value: count, text: String(count) }]));
+    assert.match(footer.elements[0].text, /^Sprout \| local-stub\/web-chat-e2e \| /);
+    console.log('PASS Claude Code sortable table with typed numbers');
+  }
+
+  for (const paged of [true, false]) await slackFiles({ lane, timestamp, register, deliver, check, mention }, paged);
+
   async function change(decision) {
     const ts = timestamp();
     const before = await lane.stores.config.getAgent(AGENT);
@@ -143,6 +226,9 @@ export async function capabilities({ lane, timestamp, routes, deliver, signed, o
     assert.deepEqual(await lane.stores.config.getAgent(AGENT), before);
     const buttons = wire(mark).find((e) => e.method === 'chat.postMessage' && e.body.blocks.some((b) => b.type === 'actions'));
     assert.equal(buttons.body.thread_ts, ts);
+    const preview = wire(mark).find((e) => e.method === 'chat.startStream');
+    assert.equal(preview.body.chunks.map((part) => part.text).join(''), proposal.presentation.slack);
+    assert.ok(!preview.body.chunks.some((part) => part.text.includes(proposal.proposalId)));
     await click(buttons, 'Approve', MEMBER);
     assert.equal((await stored()).status, 'pending');
     const pressed = timestamp();

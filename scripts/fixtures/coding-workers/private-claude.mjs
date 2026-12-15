@@ -16,8 +16,8 @@ import { raw } from './private-orders.mjs';
 const model = 'claude-sonnet-4-6';
 export const claudeEngine = { harness: 'claude-code', model: 'anthropic/' + model, fundingId: 'fixture-paired' };
 export const secondOrder = 'fixture-order-detail-' + randomUUID();
-const tool = 'mcp__practice__' + NATIVE_READ;
-const invocation = 'toolu_order_43';
+const toolName = (name) => 'mcp__practice__' + name;
+const lookup = { name: NATIVE_READ, args: { order: '43' } };
 const profile = `(version 1)
 (deny default)
 (import "dyld-support.sb")
@@ -29,7 +29,7 @@ const profile = `(version 1)
 (allow sysctl-read)
 (allow network-outbound (remote tcp (param "SERVER")))`;
 
-function reply(res, answer) {
+function reply(res, call, answer) {
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   const send = (type, fields) => res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...fields }) + '\n\n');
   send('message_start', { message: {
@@ -37,9 +37,9 @@ function reply(res, answer) {
     stop_reason: null, stop_sequence: null, usage: { input_tokens: 40, output_tokens: 1 },
   } });
   send('content_block_start', { index: 0, content_block: answer
-    ? { type: 'text', text: '' } : { type: 'tool_use', id: invocation, name: tool, input: {} } });
+    ? { type: 'text', text: '' } : { type: 'tool_use', id: call.id, name: toolName(call.name), input: {} } });
   send('content_block_delta', { index: 0, delta: answer
-    ? { type: 'text_delta', text: answer } : { type: 'input_json_delta', partial_json: '{"order":"43"}' } });
+    ? { type: 'text_delta', text: answer } : { type: 'input_json_delta', partial_json: JSON.stringify(call.args) } });
   send('content_block_stop', { index: 0 });
   send('message_delta', {
     delta: { stop_reason: answer ? 'end_turn' : 'tool_use', stop_sequence: null }, usage: { output_tokens: 6 },
@@ -48,7 +48,7 @@ function reply(res, answer) {
   res.end();
 }
 
-async function serveRead(read, body, res) {
+async function serveTools(reads, call, body, res) {
   const { id, method, params } = body;
   if (method === 'server/discover') {
     return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
@@ -61,12 +61,13 @@ async function serveRead(read, body, res) {
     result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} },
       serverInfo: { name: 'practice', version: '1.0' } };
   } else if (method === 'tools/list') {
-    const { name, description, inputSchema } = read;
-    result = { tools: [{ name, description, inputSchema }] };
+    result = { tools: reads.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) };
   } else {
     assert.equal(method, 'tools/call');
-    assert.equal(params.name, read.name);
-    assert.deepEqual(params.arguments, { order: '43' });
+    assert.equal(params.name, call.name);
+    assert.deepEqual(params.arguments, call.args);
+    const read = reads.find(({ name }) => name === params.name);
+    assert.ok(read);
     result = { content: [{ type: 'text', text: await read.call(params.arguments) }] };
   }
   res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id, result }));
@@ -85,6 +86,7 @@ export async function withClaudeWorker(binary, hostId, options, run) {
   assert.equal(process.platform, 'darwin');
   const cli = realpathSync(binary);
   const path = '/' + randomUUID();
+  const call = { ...(options.mounted ?? lookup), id: 'toolu_' + randomUUID() };
   const permits = [];
   const commands = [];
   const errors = [];
@@ -95,6 +97,7 @@ export async function withClaudeWorker(binary, hostId, options, run) {
   let closed;
   let erased = false;
   let killed = false;
+  let output;
   async function handle(req, res) {
     const route = req.url.split('?')[0];
     if (route === '/v1/messages') arrivals++;
@@ -104,14 +107,18 @@ export async function withClaudeWorker(binary, hostId, options, run) {
     let text = '';
     for await (const chunk of req) text += chunk;
     const body = JSON.parse(text);
-    if (route === path) return serveRead(turn.reads[0], body, res);
+    if (route === path) return serveTools(turn.reads, call, body, res);
     assert.equal(route, '/v1/messages');
     permits.push(await permit());
     assertNoPracticeKey(body);
     for (const value of [raw, MCP_URL, MCP_SECRET_REF]) assert.ok(!text.includes(value));
     assert.equal(body.model, model);
     assert.equal(body.stream, true);
-    assert.deepEqual(body.tools.map(({ name }) => name), [tool]);
+    assert.deepEqual(body.tools.map(({ name }) => name).sort(), turn.reads.map(({ name }) => toolName(name)).sort());
+    for (const read of turn.reads) {
+      const tool = body.tools.find(({ name }) => name === toolName(read.name));
+      assert.deepEqual(tool.input_schema, read.inputSchema, read.name);
+    }
     assert.ok(body.system.some((part) => part.text === turn.instructions));
     assert.equal(body.messages[0].role, 'user');
     options.inspect(text);
@@ -120,18 +127,21 @@ export async function withClaudeWorker(binary, hostId, options, run) {
       assert.equal(body.messages[0].content.length, 1);
       assert.ok(body.messages[0].content[0].text === turn.message);
       assert.ok(!text.includes(secondOrder));
-      return reply(res);
+      return reply(res, call);
     }
     assert.equal(permits.length, 2);
     assert.equal(body.messages.length, 3);
     // The CLI replays the same user text as a string after the tool call.
     assert.ok(body.messages[0].content === turn.message);
-    assert.deepEqual(body.messages[1].content[0].input, { order: '43' });
-    assert.equal(body.messages[1].content[0].id, invocation);
+    assert.deepEqual(body.messages[1].content[0].input, call.args);
+    assert.equal(body.messages[1].content[0].name, toolName(call.name));
+    assert.equal(body.messages[1].content[0].id, call.id);
     const result = body.messages.at(-1).content.find((part) => part.type === 'tool_result');
-    assert.equal(result.tool_use_id, invocation);
-    assert.deepEqual(result.content, [{ type: 'text', text: secondOrder }]);
-    reply(res, options.answer);
+    assert.equal(result.tool_use_id, call.id);
+    assert.ok(output);
+    if (!options.mounted) assert.equal(output, secondOrder);
+    assert.deepEqual(result.content, [{ type: 'text', text: output }]);
+    reply(res, call, options.answer);
   }
   const server = createServer((req, res) => {
     handle(req, res).catch((error) => {
@@ -160,11 +170,13 @@ export async function withClaudeWorker(binary, hostId, options, run) {
     async execute(input, requestPermit) {
       turn = input;
       permit = requestPermit;
-      assert.deepEqual(turn.reads.map(({ name }) => name), [NATIVE_READ]);
+      if (!options.mounted) assert.deepEqual(turn.reads.map(({ name }) => name), [NATIVE_READ]);
+      assert.ok(turn.reads.some(({ name }) => name === call.name));
+      const allowed = turn.reads.map(({ name }) => toolName(name));
       const config = { mcpServers: { practice: { type: 'http', url: url + path } } };
       const operation = promisify(execFile)('/usr/bin/sandbox-exec', [...args,
         '--bare', '--no-session-persistence', '--strict-mcp-config', '--mcp-config', JSON.stringify(config),
-        '--permission-mode', 'dontAsk', '--tools', '', '--allowedTools', tool, '--model', model,
+        '--permission-mode', 'dontAsk', '--tools', '', '--allowedTools', ...allowed, '--model', model,
         '--output-format', 'json', '--max-turns', '2', '--system-prompt', turn.instructions, '--print',
       ], isolated);
       child = operation.child;
@@ -191,6 +203,7 @@ export async function withClaudeWorker(binary, hostId, options, run) {
     const row = await run(async (message) => {
       commands.push(message.command.kind);
       assertNoPracticeKey(message);
+      if (message.command.kind === 'result') output = message.command.output;
       const response = await worker.receive(message);
       if (response.progress.kind === 'read') {
         assert.equal(child.exitCode, null);
