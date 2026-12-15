@@ -162,11 +162,13 @@ async function authorize(lane, observation) {
 }
 
 // A mounted turn may start several Docker processes. Share one worker lifetime across them.
-function openWorker(mount, observation, route, expiresAt = Date.now() + (full ? 90_000 : 30_000)) {
+function openWorker(mount, observation, route, expiresAt) {
+  const endpoint = expiresAt ? route.replacement : route.claude;
+  if (route.claude) assert.ok(endpoint, 'Missing replacement Claude Code worker');
   const job = {
-    ...(route.claude ? claudeEngine : engine), hostId: route.claude?.hostId ?? randomUUID(),
+    ...(endpoint ? claudeEngine : engine), hostId: endpoint?.hostId ?? randomUUID(),
     instanceId: observation.instanceId, submissionId: randomUUID(),
-    generation: 1, expiresAt,
+    generation: 1, expiresAt: expiresAt ?? Date.now() + (full ? 90_000 : 30_000),
   };
   if (!route.claude) jobs.add(job.submissionId);
   const options = {
@@ -198,14 +200,14 @@ function openWorker(mount, observation, route, expiresAt = Date.now() + (full ? 
       return finalAnswer(route.late?.at === 'draft' && route.requests.length === 2 ? draft : route.answer);
     },
   };
-  let exchange = route.claude?.exchange;
+  let exchange = endpoint?.exchange;
   const started = Date.now();
   const trace = (kind) => {
     if (process.env.SLACK_HARNESS_TRACE) console.log('worker', job.submissionId.slice(0, 8), Date.now() - started, kind);
   };
   return {
     job,
-    ...(!route.claude && { restore(completed) { options.completed = completed; } }),
+    restore: endpoint ? endpoint.restore : (completed) => { options.completed = completed; },
     exchange(request) {
       exchange ??= codexEndpoint(mount, job.hostId, (event) => {
         trace(event);

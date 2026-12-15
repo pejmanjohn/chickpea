@@ -6,27 +6,31 @@ const upload = 'https://uploads.slack.test/offline';
 const filename = 'dock-report.txt';
 const report = 'Montréal, east dock: 42 crates.\n';
 
-function page(body, id) {
-  const result = body.input.find((item) => item.type === 'function_call_output' && item.call_id === id);
-  return JSON.parse(JSON.parse(result.output));
+function page(body, index) {
+  const output = body.input
+    ? body.input.find((item) => item.type === 'function_call_output' && item.call_id === 'call_' + index).output
+    : body.messages.filter(({ content }) => content[0].type === 'tool_result')[index].content[0].content[0].text;
+  return JSON.parse(JSON.parse(output));
 }
 
-export async function slackFiles({ lane, timestamp, register, deliver, check, mention }, paged) {
-  const file = { id: paged ? 'F0ORDERS02' : 'F0ORDERS01', name: 'deliveries.csv', mimetype: 'text/csv', filetype: 'csv' };
+export async function slackFiles({ lane, timestamp, register, deliver, check, mention, resultText }, paged, refresh) {
+  const suffix = refresh ? '03' : paged ? '02' : '01';
+  const file = { id: 'F0ORDERS' + suffix, name: 'deliveries.csv', mimetype: 'text/csv', filetype: 'csv' };
   const download = 'https://files.slack.com/files-pri/' + TEAM + '-' + file.id + '/' + file.name;
-  const outputId = paged ? 'F0REPORT02' : 'F0REPORT01';
+  const outputId = 'F0REPORT' + suffix;
   const permalink = 'https://fixture.slack.com/files/' + BOT + '/' + outputId + '/' + filename;
   const root = timestamp();
   const marker = randomUUID();
   const header = 'city,dock,crates,private\n';
   const rows = paged ? ('Other,west,0,'.padEnd(49_999 - header.length, 'x') + '🚚\n' + 'Other,west,0,none\n'.repeat(900)) : '';
   const source = header + rows + 'Montréal,east,42,' + marker + '\n';
-  const route = register(root, 'I attached the dock report.', [
+  const steps = [
     { name: 'read_slack_file', args: { file: 'file:1' } },
-    ...(paged ? [{ name: 'read_slack_file', args: (body) => ({ file: 'file:1', offset: page(body, 'call_0').nextOffset }) }] : []),
+    ...(paged ? [{ name: 'read_slack_file', args: (body) => ({ file: 'file:1', offset: page(body, 0).nextOffset }) }] : []),
     { name: 'write', args: { path: '/home/user/' + filename, content: report } },
     { name: 'post_artifact', args: { path: '/home/user/' + filename, filename } },
-  ]);
+  ];
+  const route = register(root, 'I attached the dock report.', steps);
   route.analysis = [];
   route.observations = 'The shipment sheet contains a row for an east dock.';
   const event = { type: 'message', subtype: 'file_share', channel, channel_type: 'channel', user: OWNER, ts: root,
@@ -81,22 +85,23 @@ export async function slackFiles({ lane, timestamp, register, deliver, check, me
     }
   };
   try {
-    await deliver(event);
+    if (refresh) await refresh(route, steps, () => deliver(event));
+    else await deliver(event);
     await deliver(event);
   } finally {
     globalThis.fetch = original;
   }
   if (errors.length) throw errors[0];
-  check(route);
+  if (!refresh) check(route);
   assert.equal(route.analysis.length, paged ? 0 : 1);
   assert.equal(JSON.stringify(route.analysis).includes(marker), !paged);
   const opening = JSON.stringify(route.requests[0]);
   assert.ok(opening.includes('file:1') && !opening.includes(marker));
   assert.ok(opening.includes(paged ? 'attachment_character_limit_exceeded' : route.observations));
   assert.equal(route.requests.length, paged ? 5 : 4);
-  const read = page(route.requests[1], 'call_0');
+  const read = page(route.requests[1], 0);
   assert.equal(read.nextOffset, paged ? 49_999 : undefined);
-  const rest = paged ? page(route.requests[2], 'call_1') : undefined;
+  const rest = paged ? page(route.requests[2], 1) : undefined;
   assert.equal(rest?.nextOffset, undefined);
   assert.equal(read.text + (rest?.text ?? ''), source);
   assert.deepEqual(transfers, ['metadata', 'download', 'metadata', 'download', 'ticket', 'bytes', 'complete']);
@@ -113,7 +118,7 @@ export async function slackFiles({ lane, timestamp, register, deliver, check, me
   assert.equal(body.blocks[1].text.text, link);
   assert.equal(body.blocks.at(-1).elements[0].text,
     'Sprout | local-stub/web-chat-e2e | <https://chickpea.example/admin/agents/agent_sprout|Configure>');
-  assert.deepEqual(JSON.parse(route.requests.at(-1).input.at(-1).output),
+  assert.deepEqual(JSON.parse(resultText(route.requests.at(-1))),
     { attached: true, filename, byteLength: Buffer.byteLength(report) });
   const ledger = await lane.stores.config.listSlackPublicContext(TEAM, channel, root);
   assert.equal(ledger.length, 2);
@@ -126,5 +131,5 @@ export async function slackFiles({ lane, timestamp, register, deliver, check, me
   assert.equal(next.instance, route.instance);
   const carried = JSON.stringify(next.requests[0].input);
   assert.ok(carried.includes(route.answer) && !carried.includes(marker));
-  console.log('PASS Slack attachment, report, replay and follow-up', { pages: paged ? 2 : 1, bytes: Buffer.byteLength(source) });
+  console.log('PASS Slack attachment, report, replay and follow-up', route.harness, { pages: paged ? 2 : 1, bytes: Buffer.byteLength(source) });
 }

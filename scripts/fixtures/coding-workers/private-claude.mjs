@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { promisify } from 'node:util';
 
@@ -18,6 +18,7 @@ export const claudeEngine = { harness: 'claude-code', model: 'anthropic/' + mode
 export const secondOrder = 'fixture-order-detail-' + randomUUID();
 const toolName = (name) => 'mcp__practice__' + name;
 const lookup = { name: NATIVE_READ, args: { order: '43' } };
+const continuation = 'Continue the same Slack request using the completed tool results above.';
 const profile = `(version 1)
 (deny default)
 (import "dyld-support.sb")
@@ -28,6 +29,30 @@ const profile = `(version 1)
 (allow file-read* file-write* (subpath (param "HOME")) (literal "/dev/null"))
 (allow sysctl-read)
 (allow network-outbound (remote tcp (param "SERVER")))`;
+
+// Streamed stdin starts a model request before the last tool result has arrived.
+// Resume only the host-confirmed calls in this launch's disposable home.
+function historyFile(home, message, completed) {
+  const messages = [{ role: 'user', content: message }];
+  for (const { name, callId, args, output } of completed) {
+    messages.push(
+      { role: 'assistant', content: [{ type: 'tool_use', id: callId, name: toolName(name), input: args }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: callId, content: [{ type: 'text', text: output }] }] },
+    );
+  }
+  const sessionId = randomUUID();
+  const file = home + '/' + sessionId + '.jsonl';
+  let parentUuid = null;
+  const lines = messages.map((message) => {
+    const uuid = randomUUID();
+    const line = JSON.stringify({ sessionId, uuid, parentUuid, type: message.role, message,
+      timestamp: new Date().toISOString(), cwd: home, isSidechain: false, version: '2.1.335' });
+    parentUuid = uuid;
+    return line;
+  });
+  writeFileSync(file, lines.join('\n') + '\n', { mode: 0o600, flag: 'wx' });
+  return { file, messages };
+}
 
 function reply(res, call, answer) {
   res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -86,7 +111,9 @@ export async function withClaudeWorker(binary, hostId, options, run) {
   assert.equal(process.platform, 'darwin');
   const cli = realpathSync(binary);
   const path = '/' + randomUUID();
-  const call = { ...(options.mounted ?? lookup), id: 'toolu_' + randomUUID() };
+  const steps = options.mounted ?? [lookup];
+  const calls = [];
+  const outputs = [];
   const permits = [];
   const commands = [];
   const errors = [];
@@ -97,7 +124,7 @@ export async function withClaudeWorker(binary, hostId, options, run) {
   let closed;
   let erased = false;
   let killed = false;
-  let output;
+  let history;
   async function handle(req, res) {
     const route = req.url.split('?')[0];
     if (route === '/v1/messages') arrivals++;
@@ -107,41 +134,65 @@ export async function withClaudeWorker(binary, hostId, options, run) {
     let text = '';
     for await (const chunk of req) text += chunk;
     const body = JSON.parse(text);
-    if (route === path) return serveTools(turn.reads, call, body, res);
+    if (route === path) return serveTools(turn.reads, calls.at(-1), body, res);
     assert.equal(route, '/v1/messages');
     permits.push(await permit());
     assertNoPracticeKey(body);
-    for (const value of [raw, MCP_URL, MCP_SECRET_REF]) assert.ok(!text.includes(value));
+    for (const value of [raw, MCP_SECRET_REF]) assert.ok(!text.includes(value));
+    // Only a verbatim workspace tool result may include the synthetic server address.
+    const workspaceResults = new Set(body.messages.flatMap(({ content }) => Array.isArray(content)
+      ? content.filter((part) => part.type === 'tool_result' && options.workspaceOutputs?.has(part.content[0]?.text))
+      : []));
+    assert.ok(!JSON.stringify(body, (_, value) => workspaceResults.has(value) ? null : value).includes(MCP_URL));
     assert.equal(body.model, model);
     assert.equal(body.stream, true);
     assert.deepEqual(body.tools.map(({ name }) => name).sort(), turn.reads.map(({ name }) => toolName(name)).sort());
     for (const read of turn.reads) {
       const tool = body.tools.find(({ name }) => name === toolName(read.name));
-      assert.deepEqual(tool.input_schema, read.inputSchema, read.name);
+      // The pinned CLI renders the ellipsis in the authoring schema's example URL as three dots.
+      const schema = JSON.stringify(read.inputSchema, (key, value) =>
+        key === 'description' && typeof value === 'string' ? value.replace('mcp.example.com/s/…/mcp', 'mcp.example.com/s/.../mcp') : value);
+      assert.deepEqual(tool.input_schema, JSON.parse(schema), read.name);
     }
     assert.ok(body.system.some((part) => part.text === turn.instructions));
-    assert.equal(body.messages[0].role, 'user');
     options.inspect(text);
-    if (permits.length === 1) {
-      assert.equal(body.messages.length, 1);
-      assert.equal(body.messages[0].content.length, 1);
-      assert.ok(body.messages[0].content[0].text === turn.message);
-      assert.ok(!text.includes(secondOrder));
-      return reply(res, call);
+    if (history) {
+      if (permits.length === 1) rmSync(history.file);
+      assert.deepEqual(body.messages.slice(0, history.messages.length), history.messages);
+      assert.deepEqual(body.messages[history.messages.length], { role: 'assistant', content: [{ type: 'text', text: 'No response requested.' }] });
     }
-    assert.equal(permits.length, 2);
-    assert.equal(body.messages.length, 3);
-    // The CLI replays the same user text as a string after the tool call.
-    assert.ok(body.messages[0].content === turn.message);
-    assert.deepEqual(body.messages[1].content[0].input, call.args);
-    assert.equal(body.messages[1].content[0].name, toolName(call.name));
-    assert.equal(body.messages[1].content[0].id, call.id);
-    const result = body.messages.at(-1).content.find((part) => part.type === 'tool_result');
-    assert.equal(result.tool_use_id, call.id);
-    assert.ok(output);
-    if (!options.mounted) assert.equal(output, secondOrder);
-    assert.deepEqual(result.content, [{ type: 'text', text: output }]);
-    reply(res, call, options.answer);
+    const messages = body.messages.slice(history ? history.messages.length + 1 : 0);
+    assert.equal(messages[0].role, 'user');
+    const prompt = history ? continuation : turn.message;
+    assert.equal(messages.length, 1 + 2 * calls.length);
+    if (!calls.length) {
+      assert.equal(messages[0].content.length, 1);
+      assert.equal(messages[0].content[0].text, prompt);
+      assert.ok(!text.includes(secondOrder));
+    } else {
+      // The CLI replays the same user text as a string after the tool call.
+      assert.equal(messages[0].content, prompt);
+    }
+    assert.equal(outputs.length, calls.length);
+    for (const [i, call] of calls.entries()) {
+      const use = messages[2 * i + 1].content[0];
+      assert.equal(use.type, 'tool_use');
+      assert.deepEqual(use.input, call.args);
+      assert.equal(use.name, toolName(call.name));
+      assert.equal(use.id, call.id);
+      const result = messages[2 * i + 2].content[0];
+      assert.equal(result.type, 'tool_result');
+      assert.equal(result.tool_use_id, call.id);
+      assert.ok(outputs[i]);
+      if (!options.mounted) assert.equal(outputs[i], secondOrder);
+      assert.deepEqual(result.content, [{ type: 'text', text: outputs[i] }]);
+    }
+    const step = steps[calls.length];
+    if (!step) return reply(res, undefined, typeof options.answer === 'function' ? options.answer(body) : options.answer);
+    const call = { name: step.name, args: typeof step.args === 'function' ? step.args(body) : step.args, id: 'toolu_' + randomUUID() };
+    assert.ok(turn.reads.some(({ name }) => name === call.name));
+    calls.push(call);
+    reply(res, call);
   }
   const server = createServer((req, res) => {
     handle(req, res).catch((error) => {
@@ -171,17 +222,18 @@ export async function withClaudeWorker(binary, hostId, options, run) {
       turn = input;
       permit = requestPermit;
       if (!options.mounted) assert.deepEqual(turn.reads.map(({ name }) => name), [NATIVE_READ]);
-      assert.ok(turn.reads.some(({ name }) => name === call.name));
+      if (options.completed) history = historyFile(home, turn.message, options.completed);
       const allowed = turn.reads.map(({ name }) => toolName(name));
       const config = { mcpServers: { practice: { type: 'http', url: url + path } } };
       const operation = promisify(execFile)('/usr/bin/sandbox-exec', [...args,
         '--bare', '--no-session-persistence', '--strict-mcp-config', '--mcp-config', JSON.stringify(config),
         '--permission-mode', 'dontAsk', '--tools', '', '--allowedTools', ...allowed, '--model', model,
-        '--output-format', 'json', '--max-turns', '2', '--system-prompt', turn.instructions, '--print',
+        ...(history ? ['--resume', history.file] : []),
+        '--output-format', 'json', '--max-turns', String(steps.length + 1), '--system-prompt', turn.instructions, '--print',
       ], isolated);
       child = operation.child;
       closed = new Promise((resolve) => child.once('close', (code, signal) => resolve([code, signal])));
-      child.stdin.end(turn.message);
+      child.stdin.end(history ? continuation : turn.message);
       try {
         const result = JSON.parse((await operation).stdout);
         assert.equal(result.is_error, false);
@@ -193,7 +245,7 @@ export async function withClaudeWorker(binary, hostId, options, run) {
     },
     stop,
     async erase() {
-      assert.deepEqual(await closed, options.beforeRead ? [null, 'SIGKILL'] : [0, null]);
+      assert.deepEqual(await closed, options.beforeRead || options.refresh ? [null, 'SIGKILL'] : [0, null]);
       rmSync(home, { recursive: true, force: true });
       erased = true;
     },
@@ -203,7 +255,7 @@ export async function withClaudeWorker(binary, hostId, options, run) {
     const row = await run(async (message) => {
       commands.push(message.command.kind);
       assertNoPracticeKey(message);
-      if (message.command.kind === 'result') output = message.command.output;
+      if (message.command.kind === 'result') outputs.push(message.command.output);
       const response = await worker.receive(message);
       if (response.progress.kind === 'read') {
         assert.equal(child.exitCode, null);
@@ -213,12 +265,13 @@ export async function withClaudeWorker(binary, hostId, options, run) {
       return response;
     }).catch((error) => { throw errors[0] ?? error; });
     if (errors.length) throw errors[0];
-    assert.deepEqual(permits, options.beforeRead ? [1] : [1, 3]);
+    const interrupted = !!(options.beforeRead || options.refresh);
+    assert.deepEqual(permits, Array.from({ length: steps.length + (interrupted ? 0 : 1) }, (_, i) => 2 * i + 1));
     assert.equal(arrivals, permits.length);
-    assert.equal(killed, !!options.beforeRead);
+    assert.equal(killed, interrupted);
     const actions = commands.filter((c) => c !== 'poll');
-    if (options.beforeRead) assert.match(actions.join(' '), /^start permit (stop )+erase$/);
-    else assert.deepEqual(actions, ['start', 'permit', 'result', 'permit', 'erase']);
+    if (interrupted) assert.match(actions.join(' '), /^start permit (stop )+erase$/);
+    else assert.deepEqual(actions, ['start', ...steps.flatMap(() => ['permit', 'result']), 'permit', 'erase']);
     assert.ok(erased);
     assert.ok(!existsSync(home));
     return row;

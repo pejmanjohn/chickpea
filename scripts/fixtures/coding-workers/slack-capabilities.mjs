@@ -12,6 +12,30 @@ import { slackFiles } from './slack-files.mjs';
 const mention = '<!subteam^SSPROUT|@sprout> ';
 const question = 'Which dock should we use?';
 
+async function refreshedClaude(binary, route, steps, run) {
+  const hostId = randomUUID();
+  const next = randomUUID();
+  const common = { inspect: (text) => route.requests.push(JSON.parse(text)), workspaceOutputs: route.workspaceOutputs };
+  const replacement = { ...common, mounted: steps.slice(1), answer: route.answer };
+  route.harness = 'claude-code';
+  await withClaudeWorker(binary, hostId, { ...common, mounted: steps.slice(0, 1), refresh: true }, async (exchange) => {
+    route.claude = { hostId, exchange };
+    await withClaudeWorker(binary, next, replacement, async (exchange) => {
+      route.replacement = { hostId: next, exchange, restore(completed) { replacement.completed = completed; } };
+      await run();
+      if (route.error) throw route.error;
+    });
+  });
+  assert.deepEqual(route.commands.slice(0, 5), ['start', 'permit', 'stop', 'erase', 'start']);
+  assert.equal(replacement.completed.length, 1);
+  const [call] = replacement.completed;
+  assert.equal(call.name, steps[0].name);
+  assert.deepEqual(call.args, steps[0].args);
+  assert.equal(route.requests[1].messages[0].content, route.requests[0].messages[0].content[0].text);
+}
+
+const resultText = (body) => body.input ? body.input.at(-1).output : body.messages.at(-1).content[0].content[0].text;
+
 export async function capabilities({ lane, timestamp, routes, deliver, signed, claude, orders }) {
   const history = (root) => lane.stores.config.listSlackPublicContext(TEAM, channel, root);
   const wire = (mark) => lane.slack.wireLog.slice(mark);
@@ -114,7 +138,7 @@ export async function capabilities({ lane, timestamp, routes, deliver, signed, c
     const hostId = randomUUID();
     const ts = timestamp();
     const turn = { harness: 'claude-code', answer, commands: [], events: [], requests: [], workspaceOutputs: new Set() };
-    await withClaudeWorker(claude, hostId, { mounted, answer, inspect: (wire) => turn.requests.push(JSON.parse(wire)) },
+    await withClaudeWorker(claude, hostId, { mounted: [mounted], answer, inspect: (wire) => turn.requests.push(JSON.parse(wire)) },
       async (exchange) => {
         turn.claude = { hostId, exchange };
         routes.set('msg:' + channel + ':' + ts, turn);
@@ -188,38 +212,44 @@ export async function capabilities({ lane, timestamp, routes, deliver, signed, c
     console.log('PASS Claude Code sortable table with typed numbers');
   }
 
-  for (const paged of [true, false]) await slackFiles({ lane, timestamp, register, deliver, check, mention }, paged);
-
-  async function change(decision) {
+  async function change(decision, binary) {
     const ts = timestamp();
     const before = await lane.stores.config.getAgent(AGENT);
-    const instructions = decision === 'Approve' ? 'Help the team plan shipments.' : 'Schedule dock pickups.';
+    const instructions = binary ? 'Coordinate the shipping team.' :
+      decision === 'Approve' ? 'Help the team plan shipments.' : 'Schedule dock pickups.';
     const mark = lane.slack.wireLog.length;
     let proposal;
-    const edit = register(ts, (body) => {
-      const result = JSON.parse(JSON.parse(body.input.at(-1).output));
-      assert.equal(result.ok, true);
-      proposal = result.result;
-      return proposal.presentation.slack;
-    }, [
+    const steps = [
       { name: 'activate_skill', args: { name: 'agent-authoring' } },
       { name: 'inspect_workspace', args: {} },
       { name: 'propose_workspace_changes', args: {
-        idempotencyKey: 'describe-' + decision, guideVersion: AGENT_AUTHORING_GUIDE_VERSION, authoringReason: 'agent_edit',
+        idempotencyKey: 'edit-' + ts, guideVersion: AGENT_AUTHORING_GUIDE_VERSION, authoringReason: 'agent_edit',
         operations: [{ itemId: 'instructions', kind: 'update_agent', agentId: AGENT, expectedRevision: before.revision,
           patch: { instructions } }],
       } },
-    ]);
-    await deliver({ type: 'message', channel, channel_type: 'channel', user: OWNER, ts,
+    ];
+    const edit = register(ts, (body) => {
+      const result = JSON.parse(JSON.parse(resultText(body)));
+      assert.equal(result.ok, true);
+      proposal = result.result;
+      return proposal.presentation.slack;
+    }, steps);
+    const submit = () => deliver({ type: 'message', channel, channel_type: 'channel', user: OWNER, ts,
       text: mention + 'Change your instructions to: ' + instructions });
-    check(edit);
+    if (binary) await refreshedClaude(binary, edit, steps, submit);
+    else {
+      await submit();
+      check(edit);
+    }
     assert.equal(edit.requests.length, 4);
     const [opening, resumed] = edit.requests;
-    assert.ok(!opening.tools.some((t) => t.name === 'propose_workspace_changes'));
-    assert.ok(resumed.tools.some((t) => t.name === 'propose_workspace_changes'));
-    assert.deepEqual(resumed.input.filter((i) => i.type === 'function_call_output').map((i) => [i.call_id, i.output]),
+    const proposalTool = binary ? 'mcp__practice__propose_workspace_changes' : 'propose_workspace_changes';
+    assert.ok(!opening.tools.some((t) => t.name === proposalTool));
+    assert.ok(resumed.tools.some((t) => t.name === proposalTool));
+    if (binary) assert.equal(resumed.messages[2].content[0].content[0].text, edit.guide);
+    else assert.deepEqual(resumed.input.filter((i) => i.type === 'function_call_output').map((i) => [i.call_id, i.output]),
       [['call_0', edit.guide]]);
-    assert.deepEqual(edit.requests.slice(2).map((body) => body.input.at(-1).output), [...edit.workspaceOutputs]);
+    assert.deepEqual(edit.requests.slice(2).map(resultText), [...edit.workspaceOutputs]);
     assert.ok(proposal?.proposalId);
     const stored = () => lane.stores.management.getChangeSetProposal(proposal.proposalId);
     assert.equal((await stored()).status, 'pending');
@@ -250,8 +280,14 @@ export async function capabilities({ lane, timestamp, routes, deliver, signed, c
     await click(buttons, 'Approve', OWNER);
     assert.deepEqual(await stored(), settled);
     assert.deepEqual(await lane.stores.config.getAgent(AGENT), after);
-    console.log('PASS workspace change', decision);
+    console.log('PASS workspace change', decision, edit.harness);
   }
+  const files = { lane, timestamp, register, deliver, check, mention, resultText };
+  if (claude) {
+    await change('Approve', claude);
+    await slackFiles(files, true, (route, steps, run) => refreshedClaude(claude, route, steps, run));
+  }
+  for (const paged of [true, false]) await slackFiles(files, paged);
   await change('Approve');
   await change('Cancel');
 }
