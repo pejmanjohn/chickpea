@@ -12,6 +12,7 @@ import { sandboxEgressGrantsForMode, type SandboxEgressContext } from './cloudfl
 import {
   decideSandboxEgress,
   REPOSITORY_PERMISSIONS,
+  REPOSITORY_READ_PERMISSIONS,
   resolveRepositoryInstallationScope,
 } from './egress-handler.ts';
 import { githubAuthorizationHeader } from './github-auth.ts';
@@ -78,16 +79,20 @@ export async function githubSandboxOutbound(
     if (!capturedTurnId) return denySandboxOutbound();
     const policy = context.policy;
     if (!policy.mode) return denySandboxOutbound();
+    // A practice run's container: only requests that surely read, with a read-only token.
+    const readOnly = policy.mode === 'app_read';
 
     // Credential-free preflight: validate the stored App-bound policy before
     // loading the private key.
-    const preflightGrants = sandboxEgressGrantsForMode(policy, policy.mode);
+    const preflightGrants = sandboxEgressGrantsForMode(policy, 'app');
     if (!preflightGrants) return denySandboxOutbound();
     const preflightDecision = decideSandboxEgress({
       url: request.url,
       method: request.method,
+      headers: request.headers,
       grants: preflightGrants,
       allowedHosts: [],
+      readOnly,
     });
     if (!preflightDecision.allowed || preflightDecision.kind !== 'github') {
       return denySandboxOutbound();
@@ -108,6 +113,7 @@ export async function githubSandboxOutbound(
       headers: request.headers,
       grants,
       allowedHosts: [],
+      readOnly,
     });
     if (!decision.allowed || decision.kind !== 'github') {
       return denySandboxOutbound();
@@ -136,7 +142,7 @@ export async function githubSandboxOutbound(
         ...(installation.repositories
           ? { repositories: installation.repositories }
           : {}),
-        permissions: REPOSITORY_PERMISSIONS,
+        permissions: readOnly ? REPOSITORY_READ_PERMISSIONS : REPOSITORY_PERMISSIONS,
       },
     );
 
@@ -187,6 +193,7 @@ export async function packageRegistrySandboxOutbound(
       method: request.method,
       grants: [],
       allowedHosts,
+      readOnly: context.policy.mode === 'app_read',
     });
     if (!decision.allowed || decision.kind !== 'package-registry') {
       return denySandboxOutbound();

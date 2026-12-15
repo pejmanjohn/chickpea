@@ -108,6 +108,57 @@ test('legacy stored non-App policy is rejected fail closed', async () => {
   });
 });
 
+test('a practice run\'s read-only policy round-trips, and binds to the live App connection only', async () => {
+  const storage = new MemoryPolicyStorage();
+  const state = new SandboxPolicyState(storage);
+  await state.configureEgress({ mode: 'app_read', grants: [grant()] }, 'turn-practice');
+  const policy = await state.getEgressPolicy();
+  assert.equal(policy.mode, 'app_read');
+  assert.deepEqual(sandboxEgressGrantsForMode(policy, 'app'), [grant()]);
+  assert.equal(sandboxEgressGrantsForMode(policy, 'none'), undefined);
+  assert.equal(sandboxEgressGrantsForMode({ ...policy, mode: null }, 'app'), undefined);
+
+  // A release before read-only practice reads the stored policy as empty, so its egress denies everything.
+  const stored = await storage.get<unknown>('chickpea.sandbox.egress-policy.v2');
+  assert.equal(isSandboxEgressPolicyBeforeAppRead(stored), false);
+  assert.equal(isSandboxEgressPolicyBeforeAppRead({ ...(stored as object), mode: 'app' }), true, 'the fixture reads an App policy');
+});
+
+/**
+ * `isSandboxEgressPolicy` as every release before `app_read` shipped it
+ * (src/sandbox/cloudflare-policy.ts at 70c1930f0), kept as a fixture:
+ * getEgressPolicy returns an empty policy for whatever it refuses.
+ */
+function isSandboxEgressPolicyBeforeAppRead(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as { mode?: unknown; grants?: unknown; packageRegistryHosts?: unknown };
+  if (candidate.mode !== null && candidate.mode !== 'app') {
+    return false;
+  }
+  return (
+    Array.isArray(candidate.grants) &&
+    candidate.grants.every(isRepositoryGrantBeforeAppRead) &&
+    (candidate.packageRegistryHosts === undefined ||
+      (Array.isArray(candidate.packageRegistryHosts) &&
+        candidate.packageRegistryHosts.every((host) => typeof host === 'string')))
+  );
+}
+
+function isRepositoryGrantBeforeAppRead(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as Partial<RepositoryGrant>;
+  return (
+    typeof candidate.id === 'string' &&
+    (typeof candidate.installationId === 'number' ||
+      candidate.installationId === null) &&
+    typeof candidate.accountLogin === 'string' &&
+    typeof candidate.fullName === 'string' &&
+    (candidate.allRepos === undefined ||
+      typeof candidate.allRepos === 'boolean') &&
+    typeof candidate.enabled === 'boolean'
+  );
+}
+
 test('pull request progress rejects a stale captured turn id', async () => {
   const state = new SandboxPolicyState(new MemoryPolicyStorage());
   await state.prepareTurn('turn-current');
