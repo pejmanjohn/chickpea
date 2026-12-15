@@ -3335,8 +3335,8 @@ export async function processSlackEvent(
     threadRoutes.set(key, route);
     return route;
   };
-  // Nothing was posted in a web conversation: a person's message enters the thread record only with its accepted admission.
-  if (!ask && installation.runtimeContract === 'chickpea-v1' && payload.event.type === 'message' && !isWebConversationId(payload.event.channel)) {
+  // A card click is a synthetic message. Only admission can say whether the person answered.
+  if (!ask && !ui && installation.runtimeContract === 'chickpea-v1' && payload.event.type === 'message' && !isWebConversationId(payload.event.channel)) {
     await recordAgentThreadMessage(stores.config, payload.team_id, payload.event, {
       ...(installation.botUserId ? { botUserId: installation.botUserId } : {}),
       siblingBotUserIds: tenantBots,

@@ -139,6 +139,7 @@ export async function commitTurnAdmission(input: {
 
   // A web conversation admits through its own store method, which the legacy claim path never reaches.
   const webTurn = isWebConversationId(turn.channelId);
+  const recordHumanMessage = typedByPerson || (ui !== undefined && !webTurn);
   if (webTurn && !(admissionTruth.eligible && modelReadyForCanonicalAdmission)) return NOT_ADMITTED;
   // A click resolves its surface inside canonical admission, atomically with
   // its TurnJob; it never takes the legacy claim path that could not.
@@ -496,7 +497,7 @@ export async function commitTurnAdmission(input: {
     if (midRunReceipt && slackClient) {
       await addMidRunReaction({ client: slackClient, state, jobId: job.id, receipt: midRunReceipt });
     }
-    if (typedByPerson) {
+    if (recordHumanMessage) {
       await recordAcceptedMessage(stores.config, turn, assignment, input.admission.files);
     }
     if (ask?.kind === 'takeover') ask.outcome = 'admitted';
@@ -538,7 +539,7 @@ export async function commitTurnAdmission(input: {
   if (midRunReceipt && slackClient) {
     await addMidRunReaction({ client: slackClient, state, jobId: msgKey, receipt: midRunReceipt });
   }
-  if (typedByPerson) {
+  if (recordHumanMessage) {
     await recordAcceptedMessage(stores.config, turn, assignment, input.admission.files);
   }
   if (ask?.kind === 'takeover') ask.outcome = 'admitted';

@@ -457,12 +457,15 @@ test('an option labelled Approve answers the question and never stamps an approv
 
 test('requester-only questions refuse others privately; thread questions record who answered for whom', async () => withFixture(async (f) => {
   const mine = await f.surface({ namespace: 'ui', spec: question() });
+  const history = () => f.stores.config.listSlackPublicContext('T1', 'C1', THREAD_TS);
+  const before = await history();
   await f.click(mine.id, {
     userId: 'U2', actionId: uiActionId('ui', 'question', 1), blockId: uiBlockId('ui', mine.id, 1), value: uiValue(mine.id, 1),
   });
   assert.equal(f.jobs.length, 1);
   assert.match(f.ephemerals().at(-1)!, /Only <@U1> can answer this/);
   assert.equal((await f.read(mine.id))?.status, 'open');
+  assert.deepEqual(await history(), before, 'a rejected choice cannot become a thread message');
 
   const shared = await f.surface({ namespace: 'ui', spec: question({ answerFrom: 'thread' }) });
   await f.click(shared.id, {
@@ -473,6 +476,13 @@ test('requester-only questions refuse others privately; thread questions record 
   const turn = f.jobs.at(-1)!.turn;
   assert.equal(turn.userId, 'U2');
   assert.match(turn.text, /for <@U1> .*: Both$/);
+  await f.click(shared.id, {
+    userId: 'U2', actionId: uiActionId('ui', 'question', 1), blockId: uiBlockId('ui', shared.id, 1),
+    value: uiValue(shared.id, 1), actionTs: '3002.600000',
+  });
+  assert.equal(f.jobs.length, 2);
+  assert.deepEqual((await history()).slice(before.length).map((row) => [row.messageTs, row.authorId, row.text]),
+    [[turn.messageTs, 'U2', turn.text]]);
   assert.match(JSON.stringify(f.updates().at(-1)!.blocks), /answered by <@U2> for <@U1>/);
 }));
 
