@@ -1529,6 +1529,10 @@ export class ConnectionAccountService {
         !connector || connector.providerId !== account.providerId) {
       throw new ManagedCapabilityChoiceError('unavailable');
     }
+    // What the sign-in covers is read from this revision, so the save writes only over it.
+    if (account.revision !== input.expectedRevision) {
+      throw new ConnectionAccountRevisionConflictError(account.id, input.expectedRevision, account.revision);
+    }
     const offered = new Set(choosableCapabilities(connector, account, await this.signInGroup(account)));
     const chosen = [...new Set(input.allowedCapabilities)];
     if (chosen.length === 0) throw new ManagedCapabilityChoiceError('empty');
@@ -1545,10 +1549,11 @@ export class ConnectionAccountService {
     // reconnect or resource change, and the binding is written only as it was read.
     // A file the Agent creates moves the binding too, so a lost write reads it again.
     // The ceiling widens first: an Agent uses only what its binding lists too.
-    const updatedAccount = await this.dependencies.config.putConnectionAccount(added.length === 0 ? account : {
-      ...account,
-      policy: { ...policy, allowedCapabilities: [...policy.allowedCapabilities, ...added] },
-    }, input.expectedRevision);
+    const allowedCapabilities = [...policy.allowedCapabilities, ...added];
+    const updatedAccount = await this.dependencies.config.putConnectionAccount(
+      { ...account, policy: { ...account.policy, allowedCapabilities } },
+      input.expectedRevision,
+    );
     if (added.length > 0) {
       console.info(JSON.stringify({
         event: 'chickpea.managed_connection.capabilities_added',

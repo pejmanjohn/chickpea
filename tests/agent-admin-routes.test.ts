@@ -5189,7 +5189,8 @@ test('Admin grants a tool catalogued after the sign-in when the sign-in\'s lane 
     const connect = async (input: {
       id: string;
       owner?: string;
-      accessLane: 'read' | 'write';
+      /** Absent for a sign-in saved before its lane was recorded. */
+      accessLane?: 'read' | 'write';
       ceiling: string[];
     }) => {
       const account = await fixture.store.putConnectionAccount({
@@ -5205,7 +5206,9 @@ test('Admin grants a tool catalogued after the sign-in when the sign-in\'s lane 
           principalRef: input.owner ? `chickpea:membership:${input.owner}` : 'chickpea:organization:T_TEST',
           accountRef: `ca_${input.id}`,
           allowedCapabilities: input.ceiling,
-          signIn: { accessLane: input.accessLane, signedBy: input.owner ?? 'membership_test_owner' },
+          ...(input.accessLane
+            ? { signIn: { accessLane: input.accessLane, signedBy: input.owner ?? 'membership_test_owner' } }
+            : {}),
         },
         secretRefId: `secret_${input.id}`,
         lifecycle: 'ready',
@@ -5230,6 +5233,12 @@ test('Admin grants a tool catalogued after the sign-in when the sign-in\'s lane 
     const othersWriter = await connect({
       id: 'connection_tools_others', owner: 'membership_member', accessLane: 'write',
       ceiling: ['tools_fixture.report', 'tools_fixture.edit'],
+    });
+    const legacyWriter = await connect({
+      id: 'connection_tools_legacy', ceiling: ['tools_fixture.report', 'tools_fixture.edit'],
+    });
+    const readsOnWriteSignIn = await connect({
+      id: 'connection_tools_reads', accessLane: 'write', ceiling: ['tools_fixture.report'],
     });
     const stored = async (id: string) => ({
       ceiling: (await fixture.store.listConnectionAccounts('T_TEST'))
@@ -5257,6 +5266,12 @@ test('Admin grants a tool catalogued after the sign-in when the sign-in\'s lane 
           'tools_fixture.report', 'tools_fixture.edit', 'tools_fixture.publish', 'tools_fixture.summary',
         ],
         connection_tools_read: ['tools_fixture.report', 'tools_fixture.summary'],
+        connection_tools_legacy: [
+          'tools_fixture.report', 'tools_fixture.edit', 'tools_fixture.publish', 'tools_fixture.summary',
+        ],
+        connection_tools_reads: [
+          'tools_fixture.report', 'tools_fixture.edit', 'tools_fixture.publish', 'tools_fixture.summary',
+        ],
       },
     );
 
@@ -5276,6 +5291,13 @@ test('Admin grants a tool catalogued after the sign-in when the sign-in\'s lane 
       ceiling: ['tools_fixture.report', 'tools_fixture.edit'],
       binding: ['tools_fixture.report', 'tools_fixture.edit'],
     });
+    const stale = await save(writer.id, writer.revision + 1, ['tools_fixture.publish']);
+    assert.equal(stale.status, 409, await stale.clone().text());
+    assert.equal((await stale.json() as { error: string }).error, 'revision_conflict');
+    assert.deepEqual(await stored(writer.id), {
+      ceiling: ['tools_fixture.report', 'tools_fixture.edit'],
+      binding: ['tools_fixture.report', 'tools_fixture.edit'],
+    });
     assert.deepEqual(logged, []);
 
     const granted = await save(writer.id, writer.revision, ['tools_fixture.edit', 'tools_fixture.publish']);
@@ -5291,6 +5313,12 @@ test('Admin grants a tool catalogued after the sign-in when the sign-in\'s lane 
       actorMembershipId: 'membership_test_owner',
       capabilities: ['tools_fixture.publish'],
     }]);
+
+    for (const account of [legacyWriter, readsOnWriteSignIn]) {
+      const widened = await save(account.id, account.revision, ['tools_fixture.report', 'tools_fixture.publish']);
+      assert.equal(widened.status, 200, await widened.clone().text());
+      assert.deepEqual((await stored(account.id)).binding, ['tools_fixture.report', 'tools_fixture.publish']);
+    }
 
     const readGranted = await save(reader.id, reader.revision, ['tools_fixture.summary']);
     assert.equal(readGranted.status, 200, await readGranted.clone().text());
