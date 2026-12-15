@@ -155,7 +155,7 @@ const PromotionDate = (description: string) => v.pipe(DateString, v.description(
 const PromotionSchema = v.pipe(v.strictObject({
   promotionTarget: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(20),
     v.description('What is on offer, as the ad shows it, up to 20 characters, such as "Winter sale".')),
-  percentOff: v.optional(v.pipe(v.number(), v.gtValue(0), v.maxValue(100),
+  percentOff: v.optional(v.pipe(v.number(), v.minValue(0.01), v.maxValue(100),
     v.check((percent) => Math.abs(percent * 100 - Math.round(percent * 100)) < 1e-6, 'percentOff allows two decimals'),
     v.description('Percent off: 20 means 20 percent, at most two decimals. Give this or moneyOff.'))),
   moneyOff: v.optional(v.pipe(v.strictObject({

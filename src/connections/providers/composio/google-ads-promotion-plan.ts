@@ -142,7 +142,6 @@ export class PromotionRefusal extends Error {
   readonly name = 'PromotionRefusal';
 }
 
-
 export function normalizePlanRequest(input: Record<string, unknown>): PromotionPlanRequest {
   const customerId = googleAdsCustomerId(input.customerId);
   if (!Array.isArray(input.promotions) || input.promotions.length < 1 || input.promotions.length > 20) {
@@ -226,8 +225,8 @@ function boundedText(value: unknown, name: string, maximum: number): string {
 
 function percentDiscount(value: unknown, at: string): Discount {
   const percent = typeof value === 'number' ? value : Number.NaN;
-  if (!(percent > 0 && percent <= 100) || Math.abs(percent * 100 - Math.round(percent * 100)) > 1e-6) {
-    throw new Error(`${at} percentOff must be above 0 and at most 100, with at most two decimals`);
+  if (!(percent >= 0.01 && percent <= 100) || Math.abs(percent * 100 - Math.round(percent * 100)) > 1e-6) {
+    throw new Error(`${at} percentOff must be from 0.01 to 100, with at most two decimals`);
   }
   return { kind: 'percent', percentOffMicros: Math.round(percent * 10_000) };
 }
@@ -272,17 +271,16 @@ function httpsUrl(value: unknown, at: string): string {
   return value as string;
 }
 
-export function calendarDate(value: unknown, name: string): string {
+function calendarDate(value: unknown, name: string): string {
   if (!isCalendarDate(value)) throw new Error(`${name} must be a real date as YYYY-MM-DD`);
   return value;
 }
 
-function isCalendarDate(value: unknown): value is string {
+export function isCalendarDate(value: unknown): value is string {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const time = Date.parse(`${value}T00:00:00Z`);
   return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value;
 }
-
 
 export function promotionIdentity(fields: PromotionFields): PromotionIdentity {
   const { discount } = fields;
@@ -349,7 +347,6 @@ export function promotionTiming(asset: Pick<PromotionAssetFact, 'startDate' | 'e
   if (asset.startDate && asset.startDate > today) return 'scheduled';
   return 'live';
 }
-
 
 export interface PlannedPromotions {
   plan: PromotionPlan;
@@ -611,14 +608,13 @@ function planWarnings(promotions: PromotionPlan['promotions']): string[] {
   return warnings.length > 50 ? [...warnings.slice(0, 50), `${warnings.length - 50} more like these.`] : warnings;
 }
 
-function count(value: number, noun: string): string {
+export function count(value: number, noun: string): string {
   return `${value} ${noun}${value === 1 ? '' : 's'}`;
 }
 
 export function compareIds(left: string, right: string): number {
   return left.length - right.length || (left < right ? -1 : left > right ? 1 : 0);
 }
-
 
 export interface GoogleAdsRefusal {
   /** The index into the request's operations, when Google names one. */

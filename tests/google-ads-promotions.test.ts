@@ -475,6 +475,21 @@ test('schedule sends one batch, removals then creations with temporary IDs then 
   assert.equal(account.writes().length, 1);
 });
 
+test('schedule does not call a promotion already scheduled when its campaigns cannot take it', async (t) => {
+  const account = new FakeGoogleAds().campaign('1001').campaign('1002');
+  const { call } = promotions(t, account);
+  const { planId } = await call('plan', { promotions: [WINTER] });
+  account.campaigns.set('1001', { name: 'Synthetic campaign 1001', status: 'PAUSED' });
+  account.campaigns.delete('1002');
+
+  const result = await call('schedule', { promotions: [WINTER], planId });
+  assert.equal(result.status, 'nothing_to_schedule');
+  assert.match(result.message, /^Nothing would change: every named campaign either shows its promotion already or cannot take it/);
+  assert.deepEqual(result.plan.promotions[0].cannotUse,
+    [{ campaignId: '1001', reason: 'paused' }, { campaignId: '1002', reason: 'not_found' }]);
+  assert.equal(account.writes().length, 0);
+});
+
 test('a refused batch names the failing promotion and campaign, applies nothing, and never echoes Google free text', async (t) => {
   const account = new FakeGoogleAds().campaign('1001').campaign('1002');
   const { call, failure } = promotions(t, account);
@@ -596,6 +611,7 @@ test('promotion input is refused before any call, and against the account before
     { promotionTarget: 'x'.repeat(21) },
     { percentOff: 12.345 },
     { percentOff: 0 },
+    { percentOff: 5e-9 },
     { percentOff: 101 },
     { moneyOff: { amountMicros: 5_000_000, currencyCode: 'USD' } },
     { percentOff: undefined },

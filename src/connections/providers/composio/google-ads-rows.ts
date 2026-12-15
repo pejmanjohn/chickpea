@@ -16,7 +16,7 @@ const GOOGLE_ADS_QUERY_DETAILS = new Set(
   ['fieldMask', 'requestId', 'queryResourceConsumption'].flatMap((name) => [name, snakeCase(name)]),
 );
 
-export function googleAdsResultLists(value: unknown, depth = 0): unknown[][] {
+function googleAdsResultLists(value: unknown, depth = 0): unknown[][] {
   if (depth > 6) return [];
   if (Array.isArray(value)) return value.flatMap((entry) => googleAdsResultLists(entry, depth + 1));
   if (!isRecord(value)) return [];

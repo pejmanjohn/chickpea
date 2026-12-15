@@ -6,10 +6,11 @@ import {
   PromotionRefusal,
   accountToday,
   addDays,
-  calendarDate,
   compareIds,
+  count,
   googleAdsCustomerId,
   googleAdsRefusals,
+  isCalendarDate,
   normalizeCampaignIds,
   normalizePlanId,
   normalizePlanRequest,
@@ -92,7 +93,6 @@ export const GOOGLE_ADS_PROMOTION_CAPABILITIES: Readonly<Record<string, Composio
   },
 };
 
-
 export function gaqlArguments(customerId: string, query: string): Record<string, unknown> {
   return { customer_id: customerId, query, summary_row_setting: 'NO_SUMMARY_ROW' };
 }
@@ -136,7 +136,6 @@ export function batchArguments(customerId: string, operations: PlannedOperation[
     response_content_type: 'MUTABLE_RESOURCE',
   };
 }
-
 
 function refusal(message: string): ManagedProviderRequestError {
   return new ManagedProviderRequestError('validation_failed', message, {
@@ -226,11 +225,8 @@ export function promotionAssetFact(row: Record<string, unknown>): PromotionAsset
   for (const name of ['startDate', 'endDate', 'redemptionStartDate', 'redemptionEndDate'] as const) {
     const value = googleAdsString(promotion, name);
     if (value === undefined) continue;
-    try {
-      dates[name] = calendarDate(value, name);
-    } catch {
-      unreadableDate = true;
-    }
+    if (isCalendarDate(value)) dates[name] = value;
+    else unreadableDate = true;
   }
   const discount = percentOffMicros !== undefined && amountMicros === undefined
     ? { kind: 'percent' as const, percentOffMicros }
@@ -258,7 +254,6 @@ function definedEntries<T extends Record<string, unknown>>(entries: T): { [K in 
   return Object.fromEntries(Object.entries(entries).filter(([, value]) => value !== undefined)) as
     { [K in keyof T]?: Exclude<T[K], undefined> };
 }
-
 
 async function readSnapshot(calls: ComposioCalls, request: PromotionPlanRequest): Promise<PromotionSnapshot> {
   const { customerId } = request;
@@ -299,7 +294,6 @@ async function snapshotPlan(request: PromotionPlanRequest, calls: ComposioCalls)
   }
 }
 
-
 async function runSchedule(
   input: Record<string, unknown>,
   calls: ComposioCalls,
@@ -309,7 +303,8 @@ async function runSchedule(
   const { plan, operations, effects } = await snapshotPlan(request, calls);
   // Before the plan ID: a rerun after success finds a new snapshot with nothing left to write.
   if (plan.summary.nothingToDo) {
-    return { data: { status: 'already_scheduled', message: plan.summary.text, plan } };
+    const shownEverywhere = plan.promotions.every(({ cannotUse }) => cannotUse.length === 0);
+    return { data: { status: shownEverywhere ? 'already_scheduled' : 'nothing_to_schedule', message: plan.summary.text, plan } };
   }
   if (plan.planId !== approved) {
     return { data: {
@@ -448,11 +443,6 @@ function mutateResponses(answer: ComposioAnswer): Array<Record<string, unknown> 
   return Array.isArray(responses) ? responses.map((entry) => isRecord(entry) ? entry : undefined) : [];
 }
 
-function count(value: number, noun: string): string {
-  return `${value} ${noun}${value === 1 ? '' : 's'}`;
-}
-
-
 function unscheduleRequest(input: Record<string, unknown>) {
   const assetId = input.assetId;
   if (typeof assetId !== 'string' || !/^[1-9]\d{0,19}$/.test(assetId)) throw new Error('assetId is invalid');
@@ -519,7 +509,6 @@ async function runUnschedule(
       assetId, promotionTarget, removedFrom, notLinked,
     }, ...logId };
 }
-
 
 function reportRequest(input: Record<string, unknown>) {
   return {
