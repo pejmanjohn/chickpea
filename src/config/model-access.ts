@@ -393,6 +393,10 @@ export function currentModelAccessRunId(): string | undefined {
   return cells.getStore()?.attribution.runId;
 }
 
+export function currentModelRequestPurpose(): ModelRequestPurpose | undefined {
+  return cells.getStore()?.purpose;
+}
+
 /** A stateless call runs inside an explicit grant, resolved once. */
 export async function withModelAccess<T>(
   grant: ModelAccessGrant,

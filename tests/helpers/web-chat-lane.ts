@@ -145,7 +145,7 @@ function instanceUid(n: number): string {
  * to a Flue handle whose reply a test writes, with the tools the Agent would
  * call running as they do on Node.
  */
-export async function withLane(run: (lane: Lane) => Promise<void>): Promise<void> {
+export async function withLane(run: (lane: Lane) => Promise<void>, timestamp?: () => string): Promise<void> {
   const directory = mkdtempSync(join(tmpdir(), 'chickpea-web-chat-e2e-'));
   const slack = new FakeSlackBackend({
     slack: {
@@ -157,7 +157,7 @@ export async function withLane(run: (lane: Lane) => Promise<void>): Promise<void
       historyMessages: [],
       repliesPages: [{ messages: [] }],
     },
-  });
+  }, timestamp);
   const listener = await slack.listen();
   const env: Record<string, string> = {
     ...ENV,

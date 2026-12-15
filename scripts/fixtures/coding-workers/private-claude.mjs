@@ -73,10 +73,17 @@ async function serveRead(read, body, res) {
 }
 
 export async function withClaude(binary, placement, owner, options, run) {
-  assert.equal(process.platform, 'darwin');
-  const cli = realpathSync(binary);
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const hostId = placement.hosts.pair(owner, publicKey, Date.now() + 60_000);
+  return withClaudeWorker(binary, hostId, options, async (exchange) => {
+    await placement.hosts.connect(hostId, async (challenge) => sign(null, Buffer.from(challenge), privateKey), exchange);
+    return run({ kind: 'paired', hostId });
+  });
+}
+
+export async function withClaudeWorker(binary, hostId, options, run) {
+  assert.equal(process.platform, 'darwin');
+  const cli = realpathSync(binary);
   const path = '/' + randomUUID();
   const permits = [];
   const commands = [];
@@ -181,19 +188,17 @@ export async function withClaude(binary, placement, owner, options, run) {
   });
   try {
     assert.equal(execFileSync('/usr/bin/sandbox-exec', [...args, '--version'], isolated).trim(), '2.1.335 (Claude Code)');
-    await placement.hosts.connect(hostId, async (challenge) => sign(null, Buffer.from(challenge), privateKey),
-      async (message) => {
-        commands.push(message.command.kind);
-        assertNoPracticeKey(message);
-        const response = await worker.receive(message);
-        if (response.progress.kind === 'read') {
-          assert.equal(child.exitCode, null);
-          assert.equal(child.signalCode, null);
-          await options.beforeRead?.();
-        }
-        return response;
-      });
-    const row = await run({ kind: 'paired', hostId }).catch((error) => { throw errors[0] ?? error; });
+    const row = await run(async (message) => {
+      commands.push(message.command.kind);
+      assertNoPracticeKey(message);
+      const response = await worker.receive(message);
+      if (response.progress.kind === 'read') {
+        assert.equal(child.exitCode, null);
+        assert.equal(child.signalCode, null);
+        await options.beforeRead?.();
+      }
+      return response;
+    }).catch((error) => { throw errors[0] ?? error; });
     if (errors.length) throw errors[0];
     assert.deepEqual(permits, options.beforeRead ? [1] : [1, 3]);
     assert.equal(arrivals, permits.length);

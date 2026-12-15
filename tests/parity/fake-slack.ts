@@ -86,6 +86,7 @@ export interface FakeSlackBehaviorConfig {
   rejectSetStatus?: boolean;
   rejectStartStream?: boolean;
   failStopStreamOnce?: boolean;
+  rejectClosedStream?: boolean;
   /**
    * Make conversations.history AND conversations.replies return `{ ok:false }`
    * so the product's WebClient throws during hydration. Exercises the
@@ -255,6 +256,7 @@ export class FakeSlackBackend {
   private rejectSetStatus: boolean;
   private rejectStartStream: boolean;
   private failStopStreamOnce: boolean;
+  private rejectClosedStream: boolean;
   private failConversationReads: boolean;
   private failFinalDeliveryOnce: boolean;
   private identity: Required<FakeSlackIdentityConfig>;
@@ -283,9 +285,8 @@ export class FakeSlackBackend {
     date_update: number;
   }> = [];
   private oauth: FakeSlackOAuthConfig | undefined;
-  private readonly repliesPages: RepliesPage[];
+  private repliesPages: RepliesPage[];
   private readonly historyMessages: unknown[];
-  private readonly cursorToIndex = new Map<string, number>();
 
   private tsCounter = 0;
   private stopStreamCalls = 0;
@@ -297,11 +298,12 @@ export class FakeSlackBackend {
   private finalPostFailedOnce = false;
   private servers: Server[] = [];
 
-  constructor(config: FakeSlackBackendConfig = {}) {
+  constructor(config: FakeSlackBackendConfig = {}, private readonly timestamp?: () => string) {
     const slack = config.slack ?? {};
     this.rejectSetStatus = slack.rejectSetStatus ?? false;
     this.rejectStartStream = slack.rejectStartStream ?? false;
     this.failStopStreamOnce = slack.failStopStreamOnce ?? false;
+    this.rejectClosedStream = slack.rejectClosedStream ?? false;
     this.failConversationReads = slack.failConversationReads ?? false;
     this.failFinalDeliveryOnce = slack.failFinalDeliveryOnce ?? false;
     this.identity = {
@@ -332,12 +334,6 @@ export class FakeSlackBackend {
     this.providerDelayMs = config.provider?.delayMs ?? 0;
     this.providerDelaySpreadMs = config.provider?.delaySpreadMs ?? 0;
     this.clef = { delayMs: config.clef?.delayMs ?? 0, answer: config.clef?.answer ?? 'uncertain' };
-
-    this.repliesPages.forEach((page, index) => {
-      if (page.next_cursor) {
-        this.cursorToIndex.set(page.next_cursor, index + 1);
-      }
-    });
   }
 
   /** fetch-compatible function that routes into the shared core. */
@@ -558,8 +554,14 @@ export class FakeSlackBackend {
       if (config.slack.failStopStreamOnce !== undefined) {
         this.failStopStreamOnce = config.slack.failStopStreamOnce;
       }
+      if (config.slack.rejectClosedStream !== undefined) {
+        this.rejectClosedStream = config.slack.rejectClosedStream;
+      }
       if (config.slack.failConversationReads !== undefined) {
         this.failConversationReads = config.slack.failConversationReads;
+      }
+      if (config.slack.repliesPages !== undefined) {
+        this.repliesPages = config.slack.repliesPages;
       }
       if (config.slack.failFinalDeliveryOnce !== undefined) {
         this.failFinalDeliveryOnce = config.slack.failFinalDeliveryOnce;
@@ -1002,6 +1004,10 @@ export class FakeSlackBackend {
       case 'chat.appendStream':
         return { ok: true, channel: body.channel, ts: body.ts };
       case 'chat.stopStream':
+        if (this.rejectClosedStream && this.wireLog.some((entry) => entry.method === method && entry.ok &&
+            entry.body.channel === body.channel && entry.body.ts === body.ts)) {
+          return { ok: false, error: 'message_not_in_streaming_state' };
+        }
         if (this.failStopStreamOnce && this.stopStreamCalls === 0) {
           this.stopStreamCalls += 1;
           return { ok: false, error: 'timeout' };
@@ -1234,7 +1240,7 @@ export class FakeSlackBackend {
 
   private repliesResponse(body: Record<string, unknown>): Record<string, unknown> {
     const cursor = body.cursor ? String(body.cursor) : undefined;
-    const index = cursor ? (this.cursorToIndex.get(cursor) ?? 0) : 0;
+    const index = cursor ? this.repliesPages.findIndex((page) => page.next_cursor === cursor) + 1 : 0;
     const page = this.repliesPages[index] ?? { messages: [] };
     return {
       ok: true,
@@ -1427,6 +1433,7 @@ export class FakeSlackBackend {
   }
 
   private nextTs(): string {
+    if (this.timestamp) return this.timestamp();
     this.tsCounter += 1;
     return `1990000000.${String(this.tsCounter).padStart(6, '0')}`;
   }
