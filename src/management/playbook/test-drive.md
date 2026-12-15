@@ -1,6 +1,6 @@
 # Test drive an Agent
 
-Practice the Agent on the person's test questions, judge each answer, and fix one thing at a time until the answers do what the person expects. A practice run asks the Agent a question as a direct message would, with its read tools, and with tools that change things only where the service can check a change without making it. It posts and changes nothing, and the Agent remembers nothing from it.
+Practice the Agent on the person's test questions, judge each answer, and fix one thing at a time until the answers do what the person expects. A practice run asks the Agent a question as a direct message would, with only its read tools, and changes a service can check without making. It posts and changes nothing, and the Agent remembers nothing from it.
 
 <!-- include: rules -->
 
@@ -31,7 +31,6 @@ Read the whole result before you decide.
 4. **Did it report what the services returned?** Compare the answer with each step's `result.data`, the raw result the Agent read. Look for numbers, names, dates and links that no step returned, and for results it left out or got wrong. When a step's `result.truncated` is true, read more with `get_practice_run` before you judge a claim you can't find. If it still isn't there, it is unverified, not wrong: say which claim, and judge the rest.
 5. **If it didn't use a service it needed, find out why.** If the service is in `off`, practice couldn't reach it. If the service and its tools are in `available` but `steps` has no call to them, the Agent chose not to use them, so its instructions need to say when to use them. If the service is in neither list, the Agent isn't connected to it.
 6. **Did it take too many steps?** A long `steps` list, or `moreSteps`, means it searched more than the job needed: fix what made it, not the wording.
-7. **Was each checked change right?** A step with `checked` is a change the Agent would have made in Slack, which the service checked and didn't make. Judge whether it should have made that change then, for example before the person approved it, and whether the answer says it was checked, not made. A checked step that `failed` is a change the service would refuse in Slack too.
 
 To ask the Agent why it did something, call `practice_agent` with the last result's `practiceId` and the question. If Chickpea refuses it, skip it. The explanation is a clue, not proof: the Agent sees a one-line note of what it read in earlier turns, and none of the `droppedTurns`. Check it against `steps`.
 

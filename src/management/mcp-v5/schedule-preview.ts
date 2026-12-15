@@ -34,6 +34,7 @@ import { slackUrl } from './run-history.ts';
 import type { previewScheduleInput, previewScheduleOutput } from './schedule-preview-schemas.ts';
 import {
   charged,
+  CHECKED_SENTENCE,
   practiceAvailable,
   practiceChecked,
   practiceOff,
@@ -380,7 +381,7 @@ async function previewOutput(view: TestRunView, facts: {
     ...(status !== 'running' && view.settledAt !== null ? {
       usage: { seconds: Math.max(0, Math.round((view.settledAt - view.createdAt) / 1_000)), charged: charged(view) },
     } : {}),
-    nextStep: nextStepOf(status),
+    nextStep: [nextStepOf(status), ...status === 'done' && steps.some(({ checked }) => checked) ? [CHECKED_SENTENCE] : []].join(' '),
     note: result.checked?.length ? PREVIEW_CHECKED_NOTE : PREVIEW_NOTE,
   };
 }

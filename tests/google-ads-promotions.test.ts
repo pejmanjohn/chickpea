@@ -622,6 +622,12 @@ test('a timeout or 5xx after the batch is dispatched is ambiguous, and before it
   const before = await promotions(t, reads).failure('schedule', { promotions: [WINTER], planId });
   assert.equal(before.code, 'provider_unavailable');
   assert.equal(before.metadata.capabilityToolDispatched, false);
+
+  // A check applies nothing, so one whose answer is lost changed nothing either.
+  account.nextBatch = Object.assign(new Error('gateway failed after forwarding'), { status: 502 });
+  const checked = await failure('schedule', { promotions: [WINTER], planId }, 'check');
+  assert.equal(checked.code, 'provider_unavailable');
+  assert.equal(checked.metadata.capabilityToolDispatched, true);
 });
 
 test('promotion input is refused before any call, and against the account before any write', async (t) => {
