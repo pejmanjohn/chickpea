@@ -150,7 +150,7 @@ test('a step is checked by the catalog and the plan, never by what a tool answer
     ['google_ads_report_campaigns', 'ok', undefined],
     ['google_ads_schedule_promotions', 'failed', true],
   ]);
-  assert.equal(steps[3]!.why, 'The service checked this change and refused it; what it said is in the result.');
+  assert.equal(steps[3]!.why, 'This change did not pass its check; the result says what refused it or what went wrong.');
   assert.equal(steps[3]!.result?.data, refusal);
   const slack = { ...plan, conversation: { surface: 'direct_message' } } as RuntimePlanV2;
   assert.equal(practiceSteps(slack, calls.slice(0, 1)).steps[0]!.checked, undefined);

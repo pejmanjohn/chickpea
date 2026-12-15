@@ -194,8 +194,9 @@ function toolStep(plan: RuntimePlanV2, call: PracticeToolCall): PracticeStep {
     const requested = { ...named, method: requestMethod(call.input) };
     return { ...requested, ...call.error !== undefined ? errorOutcome(call.error) : requestOutcome(call.output) };
   }
+  // Any error lands here: the service's refusal, Chickpea's own, or a check that never ran (a timeout, an expired sign-in).
   if (checked && call.error !== undefined) {
-    return { ...named, outcome: 'failed', why: 'The service checked this change and refused it; what it said is in the result.', result: raw(call.error) };
+    return { ...named, outcome: 'failed', why: 'This change did not pass its check; the result says what refused it or what went wrong.', result: raw(call.error) };
   }
   if (call.error !== undefined) return { ...named, ...errorOutcome(call.error) };
   const result = raw(asText(call.output));

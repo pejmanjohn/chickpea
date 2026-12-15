@@ -154,7 +154,8 @@ function runsChecks(plan: RuntimePlanV2): boolean {
 /** After a practice run's or a preview's framing, when a tool that changes things runs here as a check. */
 export const CHECKED_CHANGES_FRAMING = 'One exception: a tool here that changes things in a service runs as a check. The service validates ' +
   'the change and makes none, and the tool answers with status checked. Call it only when you would in Slack, so ask first wherever ' +
-  'you would ask first, and say plainly that the change was checked, not made.';
+  'you would ask first, and say plainly that the change was checked, not made. A check creates nothing, so it gives no new ID: ' +
+  'never make one up for a later step, and say instead what you would do next in Slack.';
 
 /** After the framing, when the conversation has cards a press can reach: what a press is here, and what to do about it. */
 export const PRESSED_CARD_FRAMING = 'A message that says a button was pressed on one of your earlier cards is the person pressing it in this ' +
