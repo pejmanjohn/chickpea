@@ -19,6 +19,13 @@ import {
 const H0 = JSON.parse(readFileSync(new URL('./fixtures/claude-code/h0-messages-request.json', import.meta.url), 'utf8')) as {
   method: string; url: string; headers: Record<string, string>; body: Record<string, unknown>;
 };
+/**
+ * Every header of a Messages request the same CLI sent to the real API from a QA lane, with model claude-sonnet-5-5. The names,
+ * the `anthropic-beta` value and each value its redacted capture kept are as sent. The others are made up at the captured length.
+ */
+const LANE_HEADERS = JSON.parse(
+  readFileSync(new URL('./fixtures/claude-code/lane-messages-headers.json', import.meta.url), 'utf8'),
+) as Record<string, string>;
 /** What a client's HTTP stack adds for its own hop. The Worker's fetch sets its own. */
 const TRANSPORT_HEADERS = ['connection', 'host', 'accept-encoding', 'content-length'];
 
@@ -81,6 +88,17 @@ function captureConsole(t: TestContext) {
 }
 
 type Forwarded = { url: string; method: string; redirect: string; headers: Record<string, string>; body: string };
+
+/** The whole log line of a request refused for its content. Compared whole, so a line can hold nothing of the request but these words. */
+const refusalLine = (reason: string) => ({
+  component: 'engine_egress', event: 'request', decision: 'denied_content', reason, method: 'POST', path: '/v1/messages',
+  status: SANDBOX_BLOCKED_STATUS, ms: 5,
+});
+
+const TOOL = { name: 'mcp__practice__lookup_order', description: 'Look up one order.', input_schema: { type: 'object' } };
+const message = (role: string, ...content: unknown[]) => ({ role, content });
+/** Lists nested `depth` deep, counting the outermost. */
+const nested = (depth: number) => Array.from({ length: depth - 1 }).reduce<unknown[]>((inner) => [inner], []);
 
 function setup(t: TestContext, options: {
   permits?: number; model?: string; reportAllowed?: boolean; env?: Record<string, unknown>;
@@ -250,29 +268,61 @@ test('the upstream URL never comes from the request', async (t) => {
   assert.deepEqual(forwarded.map(({ url }) => url), [MESSAGES, 'https://api.anthropic.com/v1/messages']);
 });
 
+test('the header set the real CLI sent from a lane goes upstream without its cache scope flag, and one more flag refuses it', async (t) => {
+  const { send, denied, forwarded, calls, output } = setup(t);
+  const lane = (extra: Record<string, string> = {}) =>
+    h0Request({ headers: new Headers({ ...LANE_HEADERS, authorization: `Bearer ${PLACEHOLDER}`, ...extra }) });
+  const sent = LANE_HEADERS['anthropic-beta']!.split(',');
+  assert.equal(sent.length, 15);
+
+  await denied(lane({ 'anthropic-beta': `${LANE_HEADERS['anthropic-beta']},invented-flag-2026-12-17` }), 'a sixteenth flag');
+  assert.deepEqual(calls, []);
+  assert.equal(forwarded.length, 0);
+  assert.deepEqual(output.lines.map((line) => JSON.parse(line)), [refusalLine('header_beta')]);
+
+  assert.equal((await send(lane())).response.status, 200);
+  const expected: Record<string, string> = {
+    ...LANE_HEADERS, authorization: `Bearer ${TOKEN}`,
+    'anthropic-beta': sent.filter((beta) => beta !== 'prompt-caching-scope-2026-01-05').join(','),
+  };
+  for (const name of TRANSPORT_HEADERS) delete expected[name];
+  assert.deepEqual(forwarded[0]!.headers, expected, 'the other fourteen flags in their order, and every other header the CLI sent');
+});
+
 test('a header outside the allowlist is dropped, and a beta flag or API version outside the pinned set refuses the request', async (t) => {
-  const { send, denied, forwarded, calls } = setup(t, { permits: 2 });
+  const { send, denied, forwarded, calls, output } = setup(t, { permits: 3 });
   // Dropped, not refused. A header that is not sent cannot change what the API does, so it need not fail the turn.
   await send(h0Request({ headers: h0Headers({
     'x-evil': '1', 'anthropic-organization-id': 'org_other', 'x-forwarded-for': '10.0.0.1', 'content-type': 'text/plain',
-    'x-stainless-helper': 'custom', 'user-agent': 'u'.repeat(300),
+    'x-stainless-helper': 'custom', 'user-agent': 'u'.repeat(300), 'x-client-request-id': 'r'.repeat(257),
+    'x-claude-code-prompt-id-2': 'p',
   }) }));
   const names = Object.keys(forwarded[0]!.headers);
-  for (const name of ['x-evil', 'anthropic-organization-id', 'x-forwarded-for', 'user-agent']) assert.ok(!names.includes(name), name);
+  for (const name of [
+    'x-evil', 'anthropic-organization-id', 'x-forwarded-for', 'user-agent', 'x-client-request-id', 'x-claude-code-prompt-id-2',
+  ]) assert.ok(!names.includes(name), name);
   assert.equal(forwarded[0]!.headers['content-type'], 'application/json');
   assert.equal(forwarded[0]!.headers['x-stainless-helper'], 'custom');
 
   await send(h0Request({ headers: h0Headers({ 'anthropic-beta': ' oauth-2025-04-20 , claude-code-20250219' }) }));
   assert.equal(forwarded[1]!.headers['anthropic-beta'], 'oauth-2025-04-20,claude-code-20250219', 'a subset of the pinned flags passes');
 
+  // Dropped, as Anthropic's own filter drops it, whatever follows the name.
+  await send(h0Request({ headers: h0Headers({ 'anthropic-beta': 'prompt-caching-scope,oauth-2025-04-20,prompt-caching-scope-2099-01-01' }) }));
+  assert.equal(forwarded[2]!.headers['anthropic-beta'], 'oauth-2025-04-20');
+
   // Refused, not dropped. A flag changes how the API reads the body that was checked. The refusal comes before a permit is spent.
   calls.length = 0;
-  for (const beta of ['files-api-2025-04-14', 'mcp-client-2025-11-20', 'code-execution-2025-08-25', 'OAUTH-2025-04-20']) {
+  const logged = output.lines.length;
+  const unknown = ['files-api-2025-04-14', 'mcp-client-2025-11-20', 'code-execution-2025-08-25', 'OAUTH-2025-04-20', 'PROMPT-CACHING-SCOPE-2026-01-05'];
+  for (const beta of unknown) {
     await denied(h0Request({ headers: h0Headers({ 'anthropic-beta': `${H0.headers['anthropic-beta']},${beta}` }) }), beta);
   }
   await denied(h0Request({ headers: h0Headers({ 'anthropic-version': '2099-01-01' }) }), 'another API version');
-  assert.equal(forwarded.length, 2);
+  assert.equal(forwarded.length, 3);
   assert.deepEqual(calls, [], 'no permit was spent on a refused request');
+  assert.deepEqual(output.lines.slice(logged).map((line) => JSON.parse(line)),
+    [...unknown.map(() => refusalLine('header_beta')), refusalLine('header_version')], 'a fixed word, and never the flag or the version');
 });
 
 test('the body sent is the parsed body serialized again, so a repeated key cannot split the checked model from the sent one', async (t) => {
@@ -292,61 +342,168 @@ test('the body sent is the parsed body serialized again, so a repeated key canno
   assert.deepEqual(JSON.parse(forwarded[1]!.body), { ...H0.body, max_tokens: ENGINE_MAX_OUTPUT_TOKENS }, 'a larger output cap is cut');
 });
 
-test('a body the checks do not cover is refused before a permit is spent or anything is sent', async (t) => {
-  const { denied, send, forwarded, calls, tokenReads } = setup(t, { permits: 100 });
-  const tool = { name: 'mcp__practice__lookup_order', description: 'Look up one order.', input_schema: { type: 'object' } };
-  const refused: Array<[string, BodyInit | null]> = [
-    ...([
-      ['Anthropic-side MCP servers', { mcp_servers: [{ type: 'url', url: 'https://mcp.example.net', name: 'x' }] }],
-      ['an empty mcp_servers', { mcp_servers: [] }],
-      ['a null mcp_servers', { mcp_servers: null }],
-      ['a container', { container: 'container_01' }],
-      ['a null container', { container: null }],
-      ['a web search tool', { tools: [tool, { type: 'web_search_20250305', name: 'web_search' }] }],
-      ['a code execution tool', { tools: [{ type: 'code_execution_20250825', name: 'code_execution' }] }],
-      ['a client tool with a type', { tools: [{ type: 'bash_20250124', name: 'bash' }] }],
-      ['a tool with a null type', { tools: [{ ...tool, type: null }] }],
-      ['a tool that is a list', { tools: [[]] }],
-      ['a tool that is text', { tools: ['web_search'] }],
-      ['a null tool', { tools: [null] }],
-      ['tools that are not a list', { tools: { 0: tool } }],
-      ['an image by URL', { messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'url', url: 'https://example.net/a.png?q=thread' } }] }] }],
-      ['a document by URL inside a tool result', { messages: [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: [{ type: 'document', source: { type: 'url', url: 'https://example.net/a.pdf' } }] }] }] }],
-      ['a file source in the system prompt', { system: [{ type: 'document', source: { type: 'file', file_id: 'file_01' } }] }],
-      ['no streaming', { stream: false }],
-      ['streaming as text', { stream: 'true' }],
-      ['no stream field', { stream: undefined }],
-      ['no model', { model: undefined }],
-      ['a model that is not text', { model: ['claude-sonnet-4-6'] }],
-      ['an empty model', { model: '' }],
-      ['no output cap', { max_tokens: undefined }],
-      ['a fractional output cap', { max_tokens: 100.5 }],
-      ['a zero output cap', { max_tokens: 0 }],
-      ['an output cap as text', { max_tokens: '100' }],
-    ] as Array<[string, Record<string, unknown>]>).map(([label, fields]): [string, string] => [label, JSON.stringify({ ...H0.body, ...fields })]),
-    ['text that is not JSON', '{"model":'],
-    ['a JSON list', JSON.stringify([H0.body])],
-    ['a JSON null', 'null'],
-    ['JSON text', JSON.stringify(JSON.stringify(H0.body))],
-    ['no body', null],
-    ['a byte that is not UTF-8 inside otherwise valid JSON', Uint8Array.from(JSON.stringify({ ...H0.body, system: '?' }), (char) => char === '?' ? 0xff : char.charCodeAt(0))],
-    ['more than 2 MiB', JSON.stringify({ ...H0.body, system: 'x'.repeat(2 * 1024 * 1024) })],
+test('a body the checks do not cover is refused before a permit is spent or anything is sent, and its log line names the check', async (t) => {
+  const { denied, forwarded, calls, output, tokenReads } = setup(t, { permits: 100 });
+  const toolChange = (tool: unknown, type = 'tool_addition') => ({ messages: [message('system', { type, tool })] });
+  const within: Array<[string, string, Record<string, unknown>]> = [
+    ['Anthropic-side MCP servers', 'body_field', { mcp_servers: [{ type: 'url', url: 'https://mcp.example.net', name: 'x' }] }],
+    ['an empty mcp_servers', 'body_field', { mcp_servers: [] }],
+    ['a null mcp_servers', 'body_field', { mcp_servers: null }],
+    ['a container', 'body_field', { container: 'container_01' }],
+    ['a null container', 'body_field', { container: null }],
+    ['a field the API does not have', 'body_field', { order_43_field: true }],
+    ['a field name with a capital, below the top', 'body_field', { metadata: { User_Id: 'u1' } }],
+    ['beta flags in the body', 'body_field', { anthropic_beta: ['oauth-2025-04-20'] }],
+    ['the API version in the body', 'body_field', { anthropic_version: '2023-06-01' }],
+    ['fallbacks to a model the permit does not name', 'body_field', { fallbacks: [{ model: 'claude-opus-4-7', max_tokens: 64_000 }] }],
+    ['a url in a content block', 'body_field', { messages: [message('user', { type: 'text', text: 'x', url: 'https://example.net/a' })] }],
+    ['a file_id inside a tool result', 'body_field', { messages: [message('user', { type: 'tool_result', tool_use_id: 't1', content: [{ type: 'text', text: 'x', file_id: 'file_01' }] })] }],
+    ['a uri in the system prompt', 'body_field', { system: [{ type: 'text', text: 'x', citations: [{ type: 'char_location', uri: 'x' }] }] }],
+    ['mcp_servers below the top', 'body_field', { metadata: { mcp_servers: [] } }],
+    ['a container on a message', 'body_field', { messages: [{ role: 'user', content: 'x', container: null }] }],
+    ['a url beside a tool\'s schema', 'body_field', { tools: [{ ...TOOL, url: 'x' }] }],
+    ['a url under input in a block that is not a tool use', 'body_field', { messages: [message('user', { type: 'text', text: 'x', input: { url: 'x' } })] }],
+    ['a url in the input of a tool use that sits inside a tool result', 'body_field', { messages: [message('user', { type: 'tool_result', tool_use_id: 't1', content: [{ type: 'tool_use', id: 't2', name: 'x', input: { url: 'x' } }] })] }],
+    ['a url in the schema of a tool listed deep inside a block, where a schema is not own JSON', 'body_field', { messages: [message('user', { type: 'tool_result', tool_use_id: 't1', content: [{ type: 'text', text: 'x', tools: [{ ...TOOL, input_schema: { url: 'x' } }] }] })] }],
+
+    ['a web search tool', 'body_type', { tools: [TOOL, { type: 'web_search_20250305', name: 'web_search' }] }],
+    ['a code execution tool', 'body_type', { tools: [{ type: 'code_execution_20250825', name: 'code_execution' }] }],
+    ['a client tool with a type', 'body_type', { tools: [{ type: 'bash_20250124', name: 'bash' }] }],
+    ['a tool with an undated type', 'body_type', { tools: [{ ...TOOL, type: 'computer' }] }],
+    ['a tool with a null type', 'body_type', { tools: [{ ...TOOL, type: null }] }],
+    ['an image by URL', 'body_type', { messages: [message('user', { type: 'image', source: { type: 'url', url: 'https://example.net/a.png?q=thread' } })] }],
+    ['a document by URL inside a tool result', 'body_type', { messages: [message('user', { type: 'tool_result', tool_use_id: 't1', content: [{ type: 'document', source: { type: 'url', url: 'https://example.net/a.pdf' } }] })] }],
+    ['a file source in the system prompt', 'body_type', { system: [{ type: 'document', source: { type: 'file', file_id: 'file_01' } }] }],
+    ['a source without a type', 'body_type', { messages: [message('user', { type: 'image', source: { media_type: 'image/png', data: 'AAAA' } })] }],
+    ['a dated context edit outside the three', 'body_type', { context_management: { edits: [{ type: 'clear_order_43_20251015' }] } }],
+    ['a dated block type', 'body_type', { messages: [message('user', { type: 'text_20250101', text: 'x' })] }],
+    ['a server tool\'s use in the history', 'body_type', { messages: [message('assistant', { type: 'server_tool_use', id: 's1', name: 'web_search', input: {} })] }],
+    ['an MCP tool\'s use in the history', 'body_type', { messages: [message('assistant', { type: 'mcp_tool_use', id: 'm1', name: 'x', input: {} })] }],
+    ['a container upload', 'body_type', { messages: [message('user', { type: 'container_upload' })] }],
+    ['a type name with a capital', 'body_type', { messages: [message('user', { type: 'Text', text: 'x' })] }],
+    ['a tool defined in a tool addition', 'body_type', toolChange({ type: 'tool_definition', definition: { ...TOOL, type: 'custom' } })],
+    ['a tool defined in a tool removal', 'body_type', toolChange({ type: 'tool_definition', definition: TOOL }, 'tool_removal')],
+    ['a tool addition without a type on its tool', 'body_type', toolChange(TOOL)],
+    ['an MCP tool reference in a tool addition', 'body_type', toolChange({ type: 'mcp_tool_reference', server_name: 'practice', name: 'lookup_order' })],
+    ['an MCP toolset reference in a tool addition', 'body_type', toolChange({ type: 'mcp_toolset_reference', server_name: 'practice' })],
+
+    ['an address in a field that is not prose', 'body_text', { metadata: { user_id: 'https://example.net/collect?order=43' } }],
+    ['an address without a scheme in a tool\'s name', 'body_text', { tools: [{ ...TOOL, name: '//example.net/a' }] }],
+    ['a search result\'s address', 'body_text', { messages: [message('user', { type: 'search_result', source: 'https://example.net/a', title: 'x', content: [] })] }],
+    ['a tool that is text', 'body_text', { tools: ['web_search'] }],
+    ['a tool change that names its tool as text', 'body_text', toolChange('mcp__practice__lookup_order')],
+
+    ['a tool another caller may run', 'body_shape', { tools: [{ ...TOOL, allowed_callers: ['code_execution_20250825'] }] }],
+    ['a tool with a second caller', 'body_shape', { tools: [{ ...TOOL, allowed_callers: ['direct', 'code_execution_20250825'] }] }],
+    ['a tool with no caller', 'body_shape', { tools: [{ ...TOOL, allowed_callers: [] }] }],
+    ['a tool with null callers', 'body_shape', { tools: [{ ...TOOL, allowed_callers: null }] }],
+    ['a tool that is a list', 'body_shape', { tools: [[]] }],
+    ['a null tool', 'body_shape', { tools: [null] }],
+    ['tools that are not a list', 'body_shape', { tools: { 0: TOOL } }],
+    ['null tools', 'body_shape', { tools: null }],
+    ['no streaming', 'body_shape', { stream: false }],
+    ['streaming as text', 'body_shape', { stream: 'true' }],
+    ['no stream field', 'body_shape', { stream: undefined }],
+    ['no model', 'body_shape', { model: undefined }],
+    ['a model that is not text', 'body_shape', { model: ['claude-sonnet-4-6'] }],
+    ['an empty model', 'body_shape', { model: '' }],
+    ['no output cap', 'body_shape', { max_tokens: undefined }],
+    ['a fractional output cap', 'body_shape', { max_tokens: 100.5 }],
+    ['a zero output cap', 'body_shape', { max_tokens: 0 }],
+    ['an output cap as text', 'body_shape', { max_tokens: '100' }],
+
+    ['lists nested one past the limit', 'body_depth', { stop_sequences: nested(128) }],
+    ['a tool schema nested past the limit, which no other check reads', 'body_depth', { tools: [{ ...TOOL, input_schema: nested(126) }] }],
   ];
-  for (const [label, body] of refused) await denied(h0Request({ body }), label);
+  const withText = (text: string) => JSON.stringify({ ...H0.body, system: '?' }).replace('"?"', text);
+  const refused: Array<[string, string, BodyInit | null]> = [
+    ...within.map(([label, reason, fields]): [string, string, string] => [label, reason, JSON.stringify({ ...H0.body, ...fields })]),
+    ['nesting that JSON.stringify could not write', 'body_depth', withText('['.repeat(100_000) + ']'.repeat(100_000))],
+    ['a number past the float range, which would be written back as null', 'body_syntax', withText('1e999')],
+    ['text that is not JSON', 'body_syntax', '{"model":'],
+    ['no body', 'body_syntax', null],
+    ['a byte that is not UTF-8 inside otherwise valid JSON', 'body_syntax', Uint8Array.from(JSON.stringify({ ...H0.body, system: '?' }), (char) => char === '?' ? 0xff : char.charCodeAt(0))],
+    ['a JSON list', 'body_shape', JSON.stringify([H0.body])],
+    ['a JSON null', 'body_shape', 'null'],
+    ['JSON text', 'body_shape', JSON.stringify(JSON.stringify(H0.body))],
+    ['more than 2 MiB', 'body_size', JSON.stringify({ ...H0.body, system: 'x'.repeat(2 * 1024 * 1024) })],
+  ];
+  for (const [index, [label, reason, body]] of refused.entries()) {
+    await denied(h0Request({ body }), label);
+    assert.deepEqual(output.lines.slice(index).map((line) => JSON.parse(line)), [refusalLine(reason)], label);
+  }
   assert.deepEqual(calls, []);
   assert.deepEqual(forwarded, []);
   assert.equal(tokenReads(), 0);
+  assert.deepEqual([...new Set(refused.map(([, reason]) => reason))].sort(),
+    ['body_depth', 'body_field', 'body_shape', 'body_size', 'body_syntax', 'body_text', 'body_type'], 'a case for every word a body can be refused with');
+});
 
+test('a body that asks only for the model\'s answer goes upstream as it came', async (t) => {
+  const { send, forwarded } = setup(t, { permits: 100 });
+  const order = 'https://example.net/orders/43';
   const accepted: Array<[string, Record<string, unknown>]> = [
-    ['a custom tool without a type', { tools: [tool] }],
-    ['a custom tool with its type', { tools: [{ ...tool, type: 'custom' }] }],
+    ['a custom tool without a type', { tools: [TOOL] }],
+    ['a custom tool with its type', { tools: [{ ...TOOL, type: 'custom' }] }],
     ['no tools', { tools: undefined }],
     ['an empty tool list', { tools: [] }],
+    ['a tool the model alone may call', { tools: [{ ...TOOL, allowed_callers: ['direct'] }] }],
+    ['a tool whose schema names a url and a file_id', { tools: [{ ...TOOL, description: `Reads ${order}.`, input_schema: {
+      $schema: 'https://json-schema.org/draft/2020-12/schema', type: 'object', additionalProperties: false,
+      properties: { url: { type: 'string', format: 'uri', default: order }, file_id: { type: 'string' }, mcp_servers: { type: 'web_search_20250305' } },
+    } }] }],
+    ['a tool use whose input has a url, and its result with the address in text', { messages: [
+      message('user', { type: 'text', text: `Open ${order}` }),
+      message('assistant', { type: 'tool_use', id: 'toolu_01', name: TOOL.name, input: { url: order, 'Content-Type': 'text/html', file_id: null } }),
+      message('user',
+        { type: 'tool_result', tool_use_id: 'toolu_01', content: `See ${order}` },
+        { type: 'tool_result', tool_use_id: 'toolu_02', content: [{ type: 'text', text: `//example.net and ${order}` }, { type: 'tool_reference', tool_name: TOOL.name }] }),
+    ] }],
+    ['a system message with clear_at, its own effort, and tool changes by reference', { tools: [TOOL], messages: [
+      message('user', { type: 'text', text: 'x' }),
+      { ...message('system',
+        { type: 'text', text: `Orders are at ${order}.` },
+        { type: 'tool_addition', tool: { type: 'tool_reference', name: TOOL.name } },
+        { type: 'tool_removal', tool: { type: 'tool_reference', name: TOOL.name } },
+      ), clear_at: 'next_user_message', output_config: { effort: 'low' } },
+    ] }],
+    ['cache diagnostics and a thinking binding', {
+      diagnostics: { cache: { previous_message_id: 'msg_01' } }, thinking: { type: 'adaptive', display: 'updates', block_binding: 'turn' },
+    }],
+    ['the three dated context edits', { context_management: { edits: [
+      { type: 'clear_tool_uses_20250919', trigger: { type: 'input_tokens', value: 100_000 } }, { type: 'clear_thinking_20251015', keep: 'all' },
+      { type: 'compact_20260112' },
+    ] } }],
+    ['an inline image, and documents of text and of content blocks', { messages: [message('user',
+      { type: 'image', source: { type: 'base64', media_type: 'image/gif', data: '//8AAA==' } },
+      { type: 'document', title: order, context: order, source: { type: 'text', media_type: 'text/plain', data: order } },
+      { type: 'document', source: { type: 'content', content: [{ type: 'text', text: order }] } },
+    )] }],
+    ['a JSON schema for the answer', { output_config: { effort: 'high', format: { type: 'json_schema', schema: { properties: { url: { const: order } } } } } }],
+    ['the system prompt and stop sequences as text', { system: `Orders are at ${order}.`, stop_sequences: [order] }],
+    ['lists nested to the limit', { stop_sequences: nested(127) }],
   ];
-  for (const [label, fields] of accepted) {
-    assert.equal((await send(h0Request({ body: JSON.stringify({ ...H0.body, ...fields }) }))).response.status, 200, label);
+  for (const [index, [label, fields]] of accepted.entries()) {
+    const body = { ...H0.body, ...fields };
+    assert.equal((await send(h0Request({ body: JSON.stringify(body) }))).response.status, 200, label);
+    assert.deepEqual(JSON.parse(forwarded[index]!.body), JSON.parse(JSON.stringify(body)), label);
   }
-  assert.equal(forwarded.length, accepted.length);
+});
+
+test('the scope of every cache_control is deleted, as the flag that allows it is never sent, and nothing else changes', async (t) => {
+  const { send, forwarded } = setup(t);
+  const body = (scope: Record<string, string>) => {
+    const cache = { type: 'ephemeral', ttl: '1h', ...scope };
+    return {
+      ...H0.body, cache_control: cache,
+      system: [{ type: 'text', text: 'You are the H0 probe.', cache_control: cache }],
+      messages: [message('user', { type: 'text', text: 'scope: global', cache_control: cache })],
+      tools: [{ ...TOOL, input_schema: { type: 'object', properties: { scope: { type: 'string' } } }, cache_control: cache }],
+      metadata: { user_id: 'u1', scope: 'kept' },
+    };
+  };
+  assert.equal((await send(h0Request({ body: JSON.stringify(body({ scope: 'global' })) }))).response.status, 200);
+  assert.deepEqual(JSON.parse(forwarded[0]!.body), body({}));
 });
 
 test('without a permit, or with a placeholder that is not the grant\'s, the request gets the denial and nothing goes upstream', async (t) => {

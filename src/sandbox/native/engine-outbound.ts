@@ -29,15 +29,29 @@ const REFUSED_HEADERS = ['x-api-key', 'cookie', 'proxy-authorization'];
 /** With `x-stainless-*`, `anthropic-version` and `anthropic-beta`, every header the pinned CLI sends that means anything upstream. */
 const FORWARDED_HEADERS = new Set([
   'accept', 'user-agent', 'x-app', 'x-claude-code-session-id', 'anthropic-dangerous-direct-browser-access',
+  'x-claude-1p-request-class', 'x-claude-code-prompt-id', 'x-claude-code-request-class', 'x-claude-code-sandy-plover',
+  'x-client-request-id',
 ]);
 const FORWARDED_HEADER_PREFIX = 'x-stainless-';
 const ANTHROPIC_VERSION = '2023-06-01';
-/** A beta flag changes how the API reads the body, so one outside the pinned CLI's set refuses the request. */
+/**
+ * A beta flag changes how the API reads the body, so one outside this set refuses the request. Anthropic's own
+ * request filter passes each of these. `tool-provenance` is undocumented and is here on that filter's word alone.
+ */
 const ANTHROPIC_BETAS = new Set([
   'claude-code-20250219', 'oauth-2025-04-20', 'interleaved-thinking-2025-05-14', 'context-management-2025-06-27',
   'thinking-token-count-2026-05-13', 'effort-2025-11-24', 'thinking-display-updates-2026-08-18', 'extended-cache-ttl-2025-04-11',
+  'cache-diagnosis-2026-04-07', 'mid-conversation-system-clear-at-2026-08-21', 'thinking-binding-controls-2026-08-01',
+  'per-turn-control-2026-07-01', 'mid-conversation-tool-changes-2026-07-01', 'tool-provenance-2026-10-26',
 ]);
+/** Left out and not refused, as Anthropic's filter does. The API refuses a `cache_control.scope` without it, so the body check deletes each one. */
+const DROPPED_BETA_PREFIX = 'prompt-caching-scope';
 const RESPONSE_HEADERS = ['content-type', 'request-id'];
+
+/** Which check refused a request's content. The log line carries one of these words and nothing the container chose. */
+type Refusal =
+  | 'header_version' | 'header_beta'
+  | 'body_size' | 'body_syntax' | 'body_depth' | 'body_shape' | 'body_field' | 'body_type' | 'body_text';
 
 const NOT_FOUND_BODY = '{"type":"error","error":{"type":"not_found_error","message":"Not found."}}';
 const UPSTREAM_ERROR_BODY = '{"type":"error","error":{"type":"api_error","message":"The model request failed."}}';
@@ -70,11 +84,13 @@ export function decideEngineEgress(input: { method: string; url: string; headers
   return DENY;
 }
 
-/** The headers passed upstream, without the bearer. Undefined refuses the request. */
-function forwardedHeaders(headers: Headers): Headers | undefined {
+/** The headers passed upstream, without the bearer, or why the request is refused. */
+function forwardedHeaders(headers: Headers): Headers | Refusal {
   const version = headers.get('anthropic-version');
-  const betas = (headers.get('anthropic-beta') ?? '').split(',').map((value) => value.trim()).filter(Boolean);
-  if ((version !== null && version !== ANTHROPIC_VERSION) || betas.some((value) => !ANTHROPIC_BETAS.has(value))) return undefined;
+  if (version !== null && version !== ANTHROPIC_VERSION) return 'header_version';
+  const betas = (headers.get('anthropic-beta') ?? '').split(',').map((value) => value.trim())
+    .filter((value) => value !== '' && !value.startsWith(DROPPED_BETA_PREFIX));
+  if (betas.some((value) => !ANTHROPIC_BETAS.has(value))) return 'header_beta';
   const forwarded = new Headers({ 'content-type': 'application/json' });
   if (version) forwarded.set('anthropic-version', version);
   if (betas.length) forwarded.set('anthropic-beta', betas.join(','));
@@ -89,42 +105,129 @@ function forwardedHeaders(headers: Headers): Headers | undefined {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/** A tool the CLI runs itself. A typed tool runs on Anthropic's side, with the owner's account. */
-const isCustomTool = (tool: unknown) => isRecord(tool) && (!Object.hasOwn(tool, 'type') || tool.type === 'custom');
+/**
+ * What a Messages body may ask for: the model's answer, and nothing that runs or fetches on Anthropic's side
+ * with the owner's account. The tables and `policyRefusal` port `checked`, `_check` and `_check_part` of the
+ * request filter in Anthropic's claude-security plugin, the reference. Where a line differs from it, the line
+ * is stricter and says so.
+ */
 
-/** A block whose source is not inline, such as an image by URL, is fetched on Anthropic's side with the owner's account. */
-function fetchesRemotely(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(fetchesRemotely);
-  if (!isRecord(value)) return false;
-  const { source } = value;
-  if (isRecord(source) && source.type !== 'base64' && source.type !== 'text') return true;
-  return Object.values(value).some(fetchesRemotely);
+/** The fields of the body itself. */
+const BODY_FIELDS = new Set([
+  'cache_control', 'compaction', 'context_management', 'diagnostics', 'inference_geo', 'max_tokens', 'messages', 'metadata',
+  'model', 'output_config', 'output_format', 'safeguards', 'service_tier', 'speed', 'stop_sequences', 'stream', 'system',
+  'temperature', 'thinking', 'tool_choice', 'tools', 'top_k', 'top_p',
+  // Stricter than the reference: no `anthropic_beta` or `anthropic_version`, which this handler takes from headers only.
+  // Stricter than the reference: no `fallbacks`, whose entries name models and output caps that the permit and the cap do not cover.
+]);
+/** Fields that name something outside the request. Below the body's own fields they pass only inside the caller's own JSON. */
+const NEVER_FIELDS = new Set(['container', 'file_id', 'mcp_servers', 'uri', 'url']);
+/** Fields that hold prose, where an address is content and not something to fetch. */
+const TEXT_FIELDS = new Set([
+  'cited_text', 'content', 'context', 'data', 'description', 'document_title', 'signature', 'stop_sequences', 'system', 'text',
+  'thinking', 'title',
+]);
+/** Where the caller's own JSON sits, as `place type field`: a schema or a tool's input. The field and text rules stop there. */
+const OWN_JSON = new Set([
+  '.messages.content tool_use input',
+  '.output_config.format json_schema schema',
+  '.output_format json_schema schema',
+  '.safeguards dangerous_tool_use classifier_context',
+  '.tools custom input_schema',
+]);
+const LONGEST_OWN_JSON_PLACE = Math.max(...Array.from(OWN_JSON, (entry) => entry.indexOf(' ')));
+const NAME = /^[a-z0-9_]{1,80}$/;
+/** Type names that reach out: a URL, a file, MCP, a container, a server tool, or any dated name but three context edits. */
+const REACHING_TYPE = /^(?:url|file|mcp.*|.*container.*|server_tool.*|(?!(?:clear_tool_uses|clear_thinking|compact)_\d{8}$).*_\d{8})$/;
+/** The only types an object in these fields may have. */
+const FIELD_TYPES = new Map([
+  ['definition', new Set(['custom'])],
+  ['source', new Set(['base64', 'content', 'text'])],
+  // Stricter than the reference: no `tool_definition`, and so no definition's schema in OWN_JSON. A tool change names its tool.
+  ['tool', new Set(['tool_reference'])],
+  ['tools', new Set(['custom'])],
+]);
+/** Fields that hold tools. An object without a `type` is `custom` there and `none` elsewhere, and text there is refused. */
+const TOOL_FIELDS = new Set(['definition', 'tool', 'tools']);
+/** Deeper than any request the CLI builds, and far short of the nesting at which JSON.stringify runs out of stack. */
+const MAX_BODY_DEPTH = 128;
+
+/** What JSON.parse takes that cannot be walked, or written back as read: nesting past the limit, or a number too large to hold. */
+function limitRefusal(value: unknown, depth: number): Refusal | undefined {
+  if (typeof value === 'number') return Number.isFinite(value) ? undefined : 'body_syntax';
+  if (typeof value !== 'object' || value === null) return undefined;
+  if (depth === MAX_BODY_DEPTH) return 'body_depth';
+  for (const inner of Object.values(value)) {
+    const refusal = limitRefusal(inner, depth + 1);
+    if (refusal) return refusal;
+  }
+  return undefined;
 }
 
 /**
- * The model the body names and the body to send. It is the parsed value
- * serialized again, so the API reads exactly what was checked: of a repeated
- * key only the value the parser kept.
+ * Why a value of the body does not pass, if it does not. `place` names the fields from the body down to the
+ * value, and a list has the place of its field. Deletes the `scope` of every `cache_control` it passes.
  */
-function checkedMessagesBody(bytes: Uint8Array): { model: string; body: string } | undefined {
+function policyRefusal(value: unknown, place: string): Refusal | undefined {
+  const field = place.slice(place.lastIndexOf('.') + 1);
+  if (typeof value === 'string') {
+    const address = value.includes('://') || value.startsWith('//');
+    return TOOL_FIELDS.has(field) || (address && !TEXT_FIELDS.has(field)) ? 'body_text' : undefined;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const refusal = policyRefusal(item, place);
+      if (refusal) return refusal;
+    }
+    return undefined;
+  }
+  if (!isRecord(value)) return undefined;
+
+  // Own properties only: a `type` that is present and null is refused, and nothing is read from a prototype.
+  const kind = Object.hasOwn(value, 'type') ? value.type : TOOL_FIELDS.has(field) ? 'custom' : 'none';
+  if (typeof kind !== 'string' || !NAME.test(kind) || REACHING_TYPE.test(kind)) return 'body_type';
+  if (FIELD_TYPES.get(field)?.has(kind) === false) return 'body_type';
+  // For another caller the API adds a tool of its own that runs code.
+  const callers = Object.hasOwn(value, 'allowed_callers') ? value.allowed_callers : ['direct'];
+  if (!Array.isArray(callers) || callers.length !== 1 || callers[0] !== 'direct') return 'body_shape';
+  if (field === 'cache_control') delete value.scope;
+  for (const [name, inner] of Object.entries(value)) {
+    if (!NAME.test(name) || (place === '' ? !BODY_FIELDS.has(name) : NEVER_FIELDS.has(name))) return 'body_field';
+    if (name === 'tools' && !Array.isArray(inner)) return 'body_shape';
+    if (OWN_JSON.has(`${place} ${kind} ${name}`)) continue;
+    // Below a place longer than any in OWN_JSON only the last field matters. Cutting the rest keeps a body of long, deep names
+    // cheap to check. `*` is in no name, so a cut place is neither the body's own nor one in OWN_JSON.
+    const refusal = policyRefusal(inner, `${place.length > LONGEST_OWN_JSON_PLACE ? '*' : place}.${name}`);
+    if (refusal) return refusal;
+  }
+  return undefined;
+}
+
+/**
+ * The model the body names and the body to send, or why the request is refused. The body is the parsed value
+ * serialized again, so the API reads exactly what was checked: of a repeated key only the value the parser kept.
+ */
+function checkedMessagesBody(bytes: Uint8Array): { model: string; body: string } | Refusal {
   let parsed: unknown;
   try {
     parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   } catch {
-    return undefined;
+    return 'body_syntax';
   }
-  if (!isRecord(parsed)) return undefined;
+  if (!isRecord(parsed)) return 'body_shape';
+  const refusal = limitRefusal(parsed, 0) ?? policyRefusal(parsed, '');
+  if (refusal) return refusal;
   const { stream, model, tools, max_tokens: maxTokens } = parsed;
-  if (stream !== true || typeof model !== 'string' || model === '') return undefined;
-  if (Object.hasOwn(parsed, 'mcp_servers') || Object.hasOwn(parsed, 'container')) return undefined;
-  if (tools !== undefined && !(Array.isArray(tools) && tools.every(isCustomTool))) return undefined;
-  if (fetchesRemotely(parsed.messages) || fetchesRemotely(parsed.system)) return undefined;
-  if (typeof maxTokens !== 'number' || !Number.isSafeInteger(maxTokens) || maxTokens < 1) return undefined;
+  if (stream !== true || typeof model !== 'string' || model === '') return 'body_shape';
+  // Stricter than the reference, which lets a null or a list stand where a tool goes.
+  if (Array.isArray(tools) && !tools.every(isRecord)) return 'body_shape';
+  if (typeof maxTokens !== 'number' || !Number.isSafeInteger(maxTokens) || maxTokens < 1) return 'body_shape';
   return { model, body: JSON.stringify({ ...parsed, max_tokens: Math.min(maxTokens, ENGINE_MAX_OUTPUT_TOKENS) }) };
 }
 
+/** The body's bytes, none for a request without one. Undefined when it is over the cap. */
 async function readCapped(body: ReadableStream<Uint8Array> | null): Promise<Uint8Array | undefined> {
-  if (!body) return undefined;
+  if (!body) return new Uint8Array(0);
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -232,14 +335,13 @@ interface EngineEgressStub {
   engineEgress(call: EngineEgressCall): Promise<EngineEgressResult>;
 }
 
-type Outcome = {
-  response: Response;
-  decision: 'forwarded' | 'upstream_refused' | 'local' | 'denied_request' | 'denied_content' | 'denied_grant' | 'failed';
-  seq?: number;
-  requestId?: string;
-};
+type Outcome = { response: Response; seq?: number; requestId?: string } & (
+  | { decision: 'forwarded' | 'upstream_refused' | 'local' | 'denied_request' | 'denied_grant' | 'failed' }
+  | { decision: 'denied_content'; reason: Refusal }
+);
 
-const denied = (decision: Outcome['decision']): Outcome => ({ response: denySandboxOutbound(), decision });
+const denied = (decision: 'denied_request' | 'denied_grant' | 'failed'): Outcome => ({ response: denySandboxOutbound(), decision });
+const refused = (reason: Refusal): Outcome => ({ response: denySandboxOutbound(), decision: 'denied_content', reason });
 
 function json(status: number, body: string, retryAfter?: string | null): Response {
   return new Response(body, {
@@ -264,9 +366,11 @@ async function answer(
   }
 
   const headers = forwardedHeaders(request.headers);
-  const bytes = headers && await readCapped(request.body);
-  const checked = bytes && checkedMessagesBody(bytes);
-  if (!headers || !checked) return denied('denied_content');
+  if (typeof headers === 'string') return refused(headers);
+  const bytes = await readCapped(request.body);
+  if (!bytes) return refused('body_size');
+  const checked = checkedMessagesBody(bytes);
+  if (typeof checked === 'string') return refused(checked);
   const spend = await stub.engineEgress({ op: 'spend', placeholder, model: checked.model });
   if (!spend.allow) return denied('denied_grant');
 
@@ -334,6 +438,7 @@ export function engineOutbound(deps: EngineOutboundDeps): SandboxOutboundHandler
     // One line per request, made of fixed words, numbers and Anthropic's own request ID. It never holds a header value or a body.
     console.log(JSON.stringify({
       component: 'engine_egress', event: 'request', decision: outcome.decision,
+      ...(outcome.decision === 'denied_content' ? { reason: outcome.reason } : {}),
       method: LOGGED_METHODS.has(request.method) ? request.method : 'other', path: loggedPath(request.url),
       status: outcome.response.status, seq: outcome.seq, requestId: outcome.requestId, ms: deps.now() - began,
     }));
