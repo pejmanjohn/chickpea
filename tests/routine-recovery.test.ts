@@ -1612,3 +1612,40 @@ test("an attempt that outlives its lease while posting a later post's buttons le
   assert.deepEqual(h.slack.briefs().map(({ text }) => text.split('\n')[0]), FINDINGS, 'no finding posted twice');
   assert.equal((await h.current()).deliveryStatus, 'delivered');
 });
+
+test("an attempt that outlives its lease before it places its post leaves the next attempt's claim alone", async (t) => {
+  const h = await harness(t, 'stale_place');
+  // The first claim posts one finding and gives itself back, so the saved result has posts still to go.
+  let lapsed = false;
+  h.slack.hooks.onPost = async () => {
+    if (!lapsed) h.clock.at += ROUTINE_LIMITS.deliveryLeaseMs - 5_000;
+    lapsed = true;
+    return 'ok';
+  };
+  assert.equal(await h.execute({ reply: findingsReply }), 'resumable');
+  h.clock.at += 1_000;
+  // This attempt claims, then its read of the run stalls past its lease and fails. By then the sweep has called
+  // its outcome unknown, a read back has found nothing, and the next attempt holds the claim.
+  let next: number | undefined;
+  const stalling = new Proxy(h.store, {
+    get(store, key) {
+      if (key !== 'getRun' || next) return Reflect.get(store, key, store);
+      return async (id: string) => {
+        h.clock.at += ROUTINE_LIMITS.deliveryLeaseMs + 21_000;
+        await store.recordDelivery({ occurrenceId: id, outcome: 'unknown', at: h.clock.at });
+        await store.resetUnpostedDelivery({ occurrenceId: id, at: h.clock.at });
+        next = h.clock.at + ROUTINE_LIMITS.deliveryLeaseMs;
+        assert.equal(await store.claimDelivery({ occurrenceId: id, at: h.clock.at, leaseUntil: next }), 'claimed');
+        throw new Error('the store dropped the read');
+      };
+    },
+  });
+  await assert.rejects(claimRoutinePost({
+    store: stalling, run: await h.current(), routine: h.routine, access: h.access(), changeKeyHash: null,
+    approvedOutput: FINDINGS[0]!,
+    morePosts: FINDINGS.slice(1).map((text) => ({ rendered: { text, blocks: [] }, text })),
+    now: () => h.clock.at,
+  }, h.slack.client), /dropped the read/);
+  const run = await h.current();
+  assert.deepEqual([run.deliveryStatus, run.deliveryLeaseUntil], ['leased', next], "the next attempt's claim stands");
+});
