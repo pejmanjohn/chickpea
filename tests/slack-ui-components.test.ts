@@ -8,9 +8,13 @@ import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { SqliteSlackStateStore } from '../src/slack/claim-store.ts';
 import { resultFromAgentReply } from '../src/slack/flue-dispatch.ts';
 import {
+  bindPostedComponents,
   observePresentationToolPolicy,
+  POST_COMPONENT_RULES,
   presentationToolPolicyInterceptor,
   replyDisplayHistory,
+  replySurfaceHistory,
+  replyTableHistory,
   SlackAnswerOnlyToolDeniedError,
   SlackInteractiveComponentLimitError,
   SlackPresentationToolUnavailableError,
@@ -24,7 +28,9 @@ import {
   createAskUserTool,
   createOfferActionsTool,
   interactiveSurfaceScope,
+  parseScheduledSurface,
   SLACK_INTERACTIVE_QUESTION_DATA_NAME,
+  type ScheduledSurfacePart,
 } from '../src/slack/ui/interactive-tools.ts';
 import {
   SLACK_PRESENTATION_GUIDE,
@@ -243,11 +249,11 @@ test('ask_user and offer_actions record one pending surface per turn and teach o
   };
   const recorded: string[] = [];
   const askTool = createAskUserTool({ store: async () => state, scope, onRecorded: (q) => recorded.push(q) });
-  await assert.rejects(askTool.run({ data: { question: 'Pick', options: [{ label: 'A' }] } }), /2–25 options/);
-  const first = await askTool.run({ data: { question: 'Which env?', options: [{ label: 'Staging' }, { label: 'Prod' }] } });
+  await assert.rejects(askTool.run({ data: { question: 'Pick', options: [{ label: 'A' }] }, toolCallId: 'a0' }), /2–25 options/);
+  const first = await askTool.run({ data: { question: 'Which env?', options: [{ label: 'Staging' }, { label: 'Prod' }] }, toolCallId: 'a1' });
   assert.match(first.output, /End your reply now/);
   // A retried attempt of the same turn replaces the never-posted surface.
-  await askTool.run({ data: { question: 'Which environment?', options: [{ label: 'Staging' }, { label: 'Prod' }] } });
+  await askTool.run({ data: { question: 'Which environment?', options: [{ label: 'Staging' }, { label: 'Prod' }] }, toolCallId: 'a2' });
   const listed = await state.executeUiSurface!({ kind: 'list_turn_surfaces', turnJobId: scope.turnJobId });
   assert.equal(listed.kind === 'surfaces' && listed.surfaces.length, 1);
   const only = listed.kind === 'surfaces' ? listed.surfaces[0]! : undefined;
@@ -256,7 +262,7 @@ test('ask_user and offer_actions record one pending surface per turn and teach o
   // Once posted, the surface is fixed.
   await state.executeUiSurface!({ kind: 'bind_surface_message', id: only!.id, messageTs: '2.000001' });
   const offer = createOfferActionsTool({ store: async () => state, scope });
-  await assert.rejects(offer.run({ data: { actions: [{ label: 'Draft it' }] } }), /already posted its buttons/);
+  await assert.rejects(offer.run({ data: { actions: [{ label: 'Draft it' }] }, toolCallId: 'o1' }), /already posted its buttons/);
   state.close();
 });
 
@@ -462,6 +468,16 @@ test('policy: the reply\'s accepted display components are rebuilt from the dura
         { type: 'toolCall', id: 'd1', name: 'present_details', arguments: { title: 'Method', markdown: 'x' } },
       ] } as never,
       { role: 'toolResult', toolCallId: 'd1', toolName: 'present_details', isError: false, content: [] } as never,
+      { role: 'assistant', content: [
+        { type: 'toolCall', id: 'o1', name: 'offer_actions', arguments: { actions: [{ label: 'Ignore' }], post: 2 } },
+        { type: 'toolCall', id: 'o2', name: 'offer_actions', arguments: { actions: [{ label: 'Ignore' }], post: 3 } },
+        { type: 'toolCall', id: 'q1', name: 'ask_user', arguments: { question: 'Escalate it?', post: 1 } },
+        { type: 'toolCall', id: 't1', name: SLACK_PRESENT_TABLE_TOOL_NAME, arguments: { caption: 'Errors', post: 3 } },
+      ] } as never,
+      { role: 'toolResult', toolCallId: 'o1', toolName: 'offer_actions', isError: false, content: [] } as never,
+      { role: 'toolResult', toolCallId: 'o2', toolName: 'offer_actions', isError: true, content: [] } as never,
+      { role: 'toolResult', toolCallId: 'q1', toolName: 'ask_user', isError: false, content: [] } as never,
+      { role: 'toolResult', toolCallId: 't1', toolName: SLACK_PRESENT_TABLE_TOOL_NAME, isError: false, content: [] } as never,
     ];
     observePresentationToolPolicy({
       type: 'turn_request', purpose: 'agent', request: { input: { messages } },
@@ -470,6 +486,81 @@ test('policy: the reply\'s accepted display components are rebuilt from the dura
       { toolCallId: 'c1', kind: 'chart', spec: chart },
       { toolCallId: 'd1', kind: 'details', spec: { title: 'Method', markdown: 'x' } },
     ]);
+    assert.deepEqual(replySurfaceHistory(), [
+      { toolCallId: 'o1', part: { kind: 'actions', actions: { actions: [{ label: 'Ignore' }] }, post: 2 } },
+      { toolCallId: 'q1', part: { kind: 'question', question: { question: 'Escalate it?' } } },
+    ], 'surfaces as their tools write them, a first post naming none');
+    assert.deepEqual(replyTableHistory(), [{ toolCallId: 't1', part: { caption: 'Errors', post: 3 } }]);
   });
   assert.deepEqual(replyDisplayHistory(), [], 'history belongs to its submission');
+  assert.deepEqual(replySurfaceHistory(), []);
+  assert.deepEqual(replyTableHistory(), []);
+});
+
+test('policy: where each component names its post, each post holds one question, next steps or form, and a question ends only its post', async () => {
+  const routine = { ...EXECUTION_CONTEXT, agentName: CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME } satisfies FlueExecutionContext;
+  // A scheduled run binds its posts on every render, before any tool runs.
+  const run = <T>(body: () => Promise<T>) => presentationToolPolicyInterceptor(
+    { type: 'agent', operationId: 'submission_posts_policy', operationKind: 'prompt' }, routine,
+    async () => { bindPostedComponents(); return body(); },
+  );
+  const recorded: ScheduledSurfacePart[] = [];
+  const sink = { scheduled: (part: ScheduledSurfacePart) => { recorded.push(part); }, posts: POST_COMPONENT_RULES };
+  const tools = { offer_actions: createOfferActionsTool(sink), ask_user: createAskUserTool(sink) };
+  const actions = { actions: [{ label: 'Ignore' }] };
+  const question = { question: 'Escalate it?', options: [{ label: 'Escalate' }, { label: 'Wait' }] };
+  const call = async (name: keyof typeof tools, id: string, data: object): Promise<string> => {
+    const tool = tools[name] as unknown as { run(context: { data: object }): Promise<{ output: string }> };
+    return (await presentationToolPolicyInterceptor({ type: 'tool', toolName: name, toolCallId: id }, routine, () => tool.run({ data }))).output;
+  };
+  const other = (toolName: string, id: string) =>
+    presentationToolPolicyInterceptor({ type: 'tool', toolName, toolCallId: id }, routine, async () => 'ran');
+  await run(async () => {
+    assert.equal(await call('offer_actions', 'o1', actions),
+      'Buttons recorded under post 1. Do not list them again in prose. Finish by calling submit_routine_result.');
+    assert.equal(await call('offer_actions', 'o2', { ...actions, post: 2 }),
+      'Buttons recorded under post 2. Do not list them again in prose. Finish by calling submit_routine_result.');
+    assert.match(await call('offer_actions', 'o3', { ...actions, post: 3 }), /^Buttons recorded under post 3\./);
+    await assert.rejects(call('offer_actions', 'o4', { ...actions, post: 2 }), /^Error: Post 2 already has its question, next steps or form/);
+    await assert.rejects(call('ask_user', 'a1', question), (error: Error) =>
+      /^Post 1 already has its question, next steps or form/.test(error.message) && !/ now/.test(error.message),
+    'the first post refuses as the others do, without telling the run to stop');
+    assert.match(await call('ask_user', 'a2', { ...question, post: 4 }),
+      /^Question recorded, as buttons under post 4\. In post 4's text, moreMessages\[2\], write at most one short lead-in sentence/);
+    await assert.rejects(presentationToolPolicyInterceptor({ type: 'tool', toolName: 'present_chart', toolCallId: 'c1' }, routine,
+      async () => POST_COMPONENT_RULES.admit(4, false)), /^Error: Post 4 ends with its question/);
+    assert.match(await call('offer_actions', 'o5', { ...actions, post: 5 }), /^Buttons recorded under post 5/, 'a question ends only its own post');
+    await assert.rejects(other('search_tickets', 's1'), SlackQuestionPostedToolDeniedError, 'nothing but components and the result follows a question');
+    assert.equal(await other('submit_routine_result', 'r1'), 'ran');
+  });
+  assert.deepEqual(recorded.map(({ kind, post }) => [kind, post]),
+    [['actions', undefined], ['actions', 2], ['actions', 3], ['question', 4], ['actions', 5]]);
+  assert.ok(!('post' in recorded[0]!), "a first post's surface is the one a one-post run writes");
+  assert.deepEqual(parseScheduledSurface(recorded)?.kind, 'actions');
+  assert.deepEqual(parseScheduledSurface(recorded, 4)?.kind, 'question');
+  assert.equal(parseScheduledSurface(recorded, 6), undefined);
+  assert.equal(parseScheduledSurface([{ ...recorded[0]!, post: 2 }]), undefined, 'a part naming a later post never rides in the first');
+
+  // A restarted attempt reads which posts already have theirs from the transcript.
+  await run(async () => {
+    const messages: LlmMessage[] = [
+      { role: 'user', content: 'Run the saved task.' },
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'o2', name: 'offer_actions', arguments: { ...actions, post: 2 } }] } as never,
+      { role: 'toolResult', toolCallId: 'o2', toolName: 'offer_actions', isError: false, content: [] } as never,
+    ];
+    observePresentationToolPolicy({
+      type: 'turn_request', purpose: 'agent', request: { input: { messages } },
+    } as unknown as FlueObservation, { agentName: CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME } as unknown as FlueEventContext);
+    await assert.rejects(call('offer_actions', 'o6', { ...actions, post: 2 }), /Post 2 already has/);
+    assert.match(await call('offer_actions', 'o7', actions), /^Buttons recorded under post 1\./);
+  });
+});
+
+test("a reply's interactive tools take no post", () => {
+  const live = { store: async () => ({}) as never, scope: {} as never };
+  for (const tool of [createAskUserTool(live), createOfferActionsTool(live)]) {
+    assert.ok(!('post' in tool.input.entries), `${tool.name} takes no post in a reply`);
+  }
+  const posted = createOfferActionsTool({ scheduled: () => {}, posts: POST_COMPONENT_RULES });
+  assert.ok('post' in posted.input.entries);
 });

@@ -509,6 +509,13 @@ interface RoutineAgentCompletedResultV1 {
   artifacts?: SlackArtifactReceipt[];
   /** Added with scheduled posts' cards and buttons; earlier builds never write it. */
   components?: RoutineResultComponentsV1;
+  /**
+   * Each later post's components, aligned with `moreMessages`: entry i goes
+   * with post i + 2, null for one with none, with no trailing null. Absent
+   * when no later post has any. Earlier builds never write it, and post
+   * later posts as text.
+   */
+  moreComponents?: Array<RoutineResultComponentsV1 | null>;
   completeness?: 'complete' | 'partial';
 }
 

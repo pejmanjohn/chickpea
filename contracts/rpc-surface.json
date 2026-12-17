@@ -17044,6 +17044,7 @@
     },
     "ReleaseRoutineDeliveryInput": {
       "object": {
+        "leaseUntil?": "number",
         "occurrenceId": "string"
       }
     },
@@ -17544,6 +17545,14 @@
         },
         "components?": "#RoutineResultComponentsV1",
         "message": "string",
+        "moreComponents?": {
+          "array": {
+            "union": [
+              "#RoutineResultComponentsV1",
+              "null"
+            ]
+          }
+        },
         "moreMessages?": {
           "array": "string"
         },
@@ -24855,6 +24864,7 @@
                   "\"table\""
                 ]
               },
+              "post?": "number",
               "press?": {
                 "object": {
                   "answer?": "string",

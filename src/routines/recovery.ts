@@ -11,8 +11,7 @@ import { getSlackStateStore, type PlatformEnv } from '../config/state-backend.ts
 import { withCreditedBack } from '../usage/run-settlement.ts';
 import { isCredentialKeyringUnavailable } from '../slack/credential-keyring.ts';
 import { isRetryableDependencyFailure } from '../slack/transport/types.ts';
-import { canonicalSlackReplyText } from '../slack/message-format.ts';
-import { recordedArtifactFiles } from '../slack/public-context.ts';
+import type { SlackStateStore } from '../slack/claim-store.ts';
 import type { ShadowWorkLifecycle } from '../work/lifecycle.ts';
 import { parseRoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
 import { readBackOwnPost, RoutineDeliverySupersededError, type RoutineFoundPost } from './day-post.ts';
@@ -22,9 +21,8 @@ import {
   deliverRoutineResult,
   recordRoutinePost,
   routeRoutineThread,
-  routineAfterDelivered,
   routineDeliveryFailure,
-  routineResultPost,
+  routineReadBackPost,
   RoutineDeliveryBusyError,
   RoutineDeliveryDeferredError,
   routineSlackClient,
@@ -256,9 +254,7 @@ function resultDeliveryInput(
     ...(settlement.result.moreMessages?.length ? { moreMessages: settlement.result.moreMessages } : {}),
     changeKeyHash: settlement.result.changeKeyHash,
     ...(settlement.result.artifacts ? { artifacts: settlement.result.artifacts } : {}),
-    ...(settlement.result.components
-      ? { components: { value: settlement.result.components, state: () => getSlackStateStore(prepared.env) } }
-      : {}),
+    ...settledComponents(settlement.result, () => getSlackStateStore(prepared.env)),
     threadRecord: prepared.threadRecord,
     ...(respeak ? { respeak } : {}),
     beforePost: () => postDeliveryTaskFee(prepared, submissionId),
@@ -269,11 +265,31 @@ function resultDeliveryInput(
 }
 
 /**
+ * The settled result's components as delivery takes them. A settlement is
+ * stored data, so moreComponents is read with a check: anything but a list
+ * leaves the later posts their text.
+ */
+function settledComponents(
+  result: Extract<RoutineAgentSettlementV1, { outcome: 'completed' }>['result'],
+  state: () => SlackStateStore,
+): Pick<Parameters<typeof deliverRoutineResult>[0], 'components'> {
+  const more = Array.isArray(result.moreComponents) ? result.moreComponents : undefined;
+  if (!result.components && !more) return {};
+  return {
+    components: {
+      ...(result.components ? { value: result.components } : {}),
+      ...(more ? { more } : {}),
+      state,
+    },
+  };
+}
+
+/**
  * Settle a result the run's read back found in Slack after its acknowledgement
  * was lost, as its post would have: its thread record, under the thread it
  * actually replied in, and, only if live access still allows the run to
- * deliver, its thread route and, on its first post, its components'
- * surfaces. Best effort; the post stands either way.
+ * deliver, its thread route and its components' surfaces. Best effort; the
+ * post stands either way.
  */
 async function reconcileRoutineResult(
   prepared: PreparedExecution,
@@ -285,7 +301,7 @@ async function reconcileRoutineResult(
 ): Promise<void> {
   try {
     const input = resultDeliveryInput(prepared, settlement, prepared.access, submissionId);
-    const { message, completedFiles, post } = await routineResultPost(input);
+    const { afterDelivered, ...recorded } = await routineReadBackPost(input, index);
     const threadTs = found.dayThreadTs ?? input.routine.destination.threadTs;
     await recordRoutinePost(input.threadRecord, {
       workspaceId: input.routine.workspaceId,
@@ -293,16 +309,13 @@ async function reconcileRoutineResult(
     }, input.access.config.agentId, {
       channelId: input.routine.channelId,
       messageTs: found.messageTs,
-      ...(index === 0
-        ? { text: canonicalSlackReplyText(input.message, 'markdown'), ...recordedArtifactFiles(completedFiles) }
-        : { text: canonicalSlackReplyText(input.moreMessages![index - 1]!, 'markdown') }),
+      ...recorded,
     });
     // Its thread routes and its buttons post as live access allows now, never as the run's first access.
     const authorization = await authorizeDelivery(prepared);
     if (authorization.kind !== 'authorized') return;
     await routeRoutineThread(input.threadRecord, input.routine, authorization.access.config.agent, { messageTs: found.messageTs, threadTs });
-    if (index > 0) return;
-    await routineAfterDelivered(input, post, message).afterDelivered?.({
+    await afterDelivered?.({
       messageTs: found.messageTs,
       client: routineSlackClient(authorization.access),
       access: authorization.access,

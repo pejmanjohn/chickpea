@@ -1,9 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
 
 import type { TurnInputSql } from '../../src/agents/turn-input.ts';
+import { CLOUDFLARE_LIKE_PATTERN_BYTES } from '../../src/state/node-state-db.ts';
 
 export function sqlStorage(): TurnInputSql & { db: DatabaseSync } {
   const db = new DatabaseSync(':memory:');
+  db.limits.likePatternLength = CLOUDFLARE_LIKE_PATTERN_BYTES;
   return {
     db,
     exec(query: string, ...bindings: unknown[]) {

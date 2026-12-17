@@ -12,7 +12,7 @@ import {
   ROUTINE_RESULT_DATA_NAME,
   type RoutineExecutionInitialData,
 } from '../agents/routine-execution-data.ts';
-import { RoutineModelResultSchema } from '../agents/routine-result.ts';
+import { RoutineModelResultSchema, routinePostNumbers } from '../agents/routine-result.ts';
 import {
   compileAgentRunPlan,
   resolveAgentRunPlan,
@@ -1294,13 +1294,13 @@ async function routineResult(reply: AgentReply, run: RoutineRun, routine: Routin
   }
   // Only a post carries components: a run that posts nothing leaves its buttons unposted.
   const components = normalized.status === 'succeeded'
-    ? (await import('./post-components.ts')).routineResultComponents(reply.data)
-    : undefined;
+    ? (await import('./post-components.ts')).placeRoutineResultComponents(reply.data, routinePostNumbers(parsed.output))
+    : {};
   return {
     ...normalized,
     message: resolveFileDeliveryText(normalized.message, reply.data[FILE_DELIVERY_DATA_NAME]),
     ...(artifacts.length > 0 && normalized.status === 'succeeded' ? { artifacts } : {}),
-    ...(components ? { components } : {}),
+    ...components,
   };
 }
 

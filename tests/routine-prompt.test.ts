@@ -25,6 +25,7 @@ import {
   routineExecutionInstructions,
   routineTurn,
 } from '../src/routines/prompt.ts';
+import { routinePostNumbers } from '../src/agents/routine-result.ts';
 import { ROUTINE_LIMITS } from '../src/routines/limits.ts';
 import { RoutineRuntimeError } from '../src/routines/runtime.ts';
 import { prepareRoutineDayPost, ROUTINE_DAY_POST_INSTRUCTION } from '../src/routines/day-post.ts';
@@ -51,6 +52,7 @@ test('the unattended prompt offers separate posts only when the task asks for th
     assert.match(line, /^Only when the saved task or Agent instructions ask for separate posts/);
     assert.match(line, new RegExp(`at most ${ROUTINE_LIMITS.maxPostsPerRun} in all`));
     assert.match(line, /Otherwise return one message and omit moreMessages/);
+    assert.match(line, /Files go with the first; each card, chart, table or button goes with the post its tool's post field names, or the first when it names none\./);
   }
 });
 
@@ -324,6 +326,9 @@ test('a result with several posts keeps each, in order, under the same limits, a
     normalizeRoutineModelResult({ outcome: 'no_op', message: '', moreMessages: ['Ignored.'] }, run, posting),
     { status: 'no_op', message: '', changeKeyHash: null, suppressedAsNoOp: true },
   );
+  assert.deepEqual(routinePostNumbers({ message: ' First. ', moreMessages: ['Second.', '  ', 'Third. '] }), [1, 2, 4],
+    'a post keeps the number the run gave it, so its components follow it past a blank one');
+  assert.deepEqual(routinePostNumbers({ message: '', moreMessages: ['Only.'] }), [2]);
   const ten = Array.from({ length: ROUTINE_LIMITS.maxPostsPerRun - 1 }, (_, index) => `Post ${index + 2}.`);
   assert.equal(normalizeRoutineModelResult({ outcome: 'succeeded', message: 'Post 1.', moreMessages: ten }, run, posting)
     .moreMessages?.length, ROUTINE_LIMITS.maxPostsPerRun - 1);

@@ -9,9 +9,11 @@ import {
   appendSlackTableToRenderedMessage,
   createSlackPresentTableTool,
   parseSlackTablePresentation,
+  parseSlackTablePresentations,
   renderSlackTablePresentation,
   SLACK_PRESENT_TABLE_INSTRUCTION,
   type SlackTablePresentation,
+  type SlackTablePresentationPart,
 } from '../src/slack/table-presentation.ts';
 
 const staticPayrollTable: SlackTablePresentation = {
@@ -228,14 +230,52 @@ test('table cells redact credentials and provide readable notification fallback'
 });
 
 test('present_table records exactly one normalized table and then locks', () => {
-  const recorded: SlackTablePresentation[] = [];
+  const recorded: Array<SlackTablePresentationPart | SlackTablePresentationPart[]> = [];
   const tool = createSlackPresentTableTool((presentation) => recorded.push(presentation));
 
-  assert.deepEqual(tool.run({ data: staticPayrollTable }), {
+  assert.deepEqual(tool.run({ data: staticPayrollTable, toolCallId: 't1' }), {
     output: 'Table recorded. Finish with one or two sentences of takeaway; do not name the rows again.',
   });
-  assert.equal(recorded.length, 1);
-  assert.throws(() => tool.run({ data: staticPayrollTable }), /Only one native Slack table/);
+  assert.deepEqual(recorded, [staticPayrollTable]);
+  assert.throws(() => tool.run({ data: staticPayrollTable, toolCallId: 't2' }), /Only one native Slack table/);
+});
+
+test('where a result makes several posts, present_table records one table a post, and writes every post\'s each time', () => {
+  const recorded: Array<SlackTablePresentationPart | SlackTablePresentationPart[]> = [];
+  const rules = { admit: () => {}, note: () => {} };
+  const tool = createSlackPresentTableTool((presentation) => recorded.push(presentation), rules);
+  assert.deepEqual(tool.run({ data: staticPayrollTable, toolCallId: 't1' }), {
+    output: 'Table recorded. Finish with one or two sentences of takeaway; do not name the rows again.',
+  });
+  assert.match(tool.run({ data: { ...staticPayrollTable, post: 2 }, toolCallId: 't2' }).output, /^Table recorded under post 2\. In that post's text/);
+  assert.throws(() => tool.run({ data: { ...staticPayrollTable, post: 2 }, toolCallId: 't3' }), /one native Slack table may be presented in each post/);
+  assert.throws(() => tool.run({ data: staticPayrollTable, toolCallId: 't4' }), /one native Slack table may be presented in an answer/);
+  assert.deepEqual(recorded, [staticPayrollTable, [staticPayrollTable, { ...staticPayrollTable, post: 2 }]],
+    "a first post's table alone is the one a one-post run writes; once a later post has one, each write is the run's list");
+  // Flue keeps a data part's latest write.
+  const data = [recorded.at(-1)];
+  assert.deepEqual(parseSlackTablePresentations(data), [staticPayrollTable]);
+  assert.deepEqual(parseSlackTablePresentations(data, 2), [staticPayrollTable]);
+  assert.deepEqual(parseSlackTablePresentations(data, 3), []);
+  assert.ok(!('post' in createSlackPresentTableTool(() => {}).input.entries), "a reply's table takes no post");
+  assert.throws(() => parseSlackTablePresentation({ ...staticPayrollTable, post: 2 }), /invalid/,
+    'the strict table an older reader parses refuses a later post\'s');
+
+  const writes: Array<SlackTablePresentationPart | SlackTablePresentationPart[]> = [];
+  const later = createSlackPresentTableTool((presentation) => writes.push(presentation), rules,
+    () => [{ toolCallId: 'earlier', part: { ...staticPayrollTable, post: 3 } }]);
+  assert.throws(() => later.run({ data: { ...staticPayrollTable, post: 3 }, toolCallId: 't5' }), /each post/,
+    'a table an earlier model turn recorded still holds its post');
+  later.run({ data: staticPayrollTable, toolCallId: 't6' });
+  assert.deepEqual(writes, [[{ ...staticPayrollTable, post: 3 }, staticPayrollTable]], 'and stays in the write');
+
+  // Flue passes a provider's tool call ids through, and some repeat one in a later model turn.
+  const repeated: Array<SlackTablePresentationPart | SlackTablePresentationPart[]> = [];
+  const sameId = createSlackPresentTableTool((presentation) => repeated.push(presentation), rules,
+    () => [{ toolCallId: 'call_0', part: staticPayrollTable }]);
+  sameId.run({ data: { ...staticPayrollTable, post: 2 }, toolCallId: 'call_0' });
+  assert.deepEqual(repeated, [[staticPayrollTable, { ...staticPayrollTable, post: 2 }]],
+    "a call that repeats an earlier turn's id still writes its own post's table");
 });
 
 test('selection guidance explicitly covers no table, Markdown, static, explore, and artifacts', () => {

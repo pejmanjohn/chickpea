@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-import { resolveStateDbPath } from '../state/node-state-db.ts';
+import { CLOUDFLARE_LIKE_PATTERN_BYTES, resolveStateDbPath } from '../state/node-state-db.ts';
 import type {
   BetterAuthDatabaseBackend,
   BetterAuthMcpOAuthClient,
@@ -45,6 +45,8 @@ export class NodeBetterAuthBackend implements BetterAuthDatabaseBackend {
     migrationsDirectory = pathDefaultMigrations(),
   ) {
     this.database = new DatabaseSync(path, { timeout: 5_000 });
+    // As D1 does, so an auth query that fails on Cloudflare fails here too.
+    this.database.limits.likePatternLength = CLOUDFLARE_LIKE_PATTERN_BYTES;
     this.database.exec('PRAGMA foreign_keys = ON;');
     this.database.exec('PRAGMA busy_timeout = 5000;');
     if (path !== ':memory:') this.database.exec('PRAGMA journal_mode = WAL;');

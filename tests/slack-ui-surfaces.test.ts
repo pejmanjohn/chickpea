@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
-import { openStateDb } from '../src/state/node-state-db.ts';
+import { NodeStateDb, openStateDb } from '../src/state/node-state-db.ts';
 import { cardButtonIndex } from '../src/slack/ui/card-set.ts';
 import { parseGatewayFrameText } from '../src/slack/gateway/protocol.ts';
 import { checkSlackBlocks } from '../src/slack/ui/block-kit-limits.ts';
@@ -137,6 +138,29 @@ test('a thread\'s surfaces are listed newest first, and by the TurnJob id a pres
   assert.deepEqual(store.listForThread(scope, 20, 'occurrence:runX1').map(({ id }) => id), [decoy.id]);
   assert.deepEqual(store.listForThread(scope, 20, 'occurrence:run%'), []);
   assert.deepEqual(store.listForThread(scope, 20, 'run_1'), [], 'the whole id, not a part of one');
+});
+
+// Defect caught: the press filter bound the TurnJob id inside a LIKE pattern, and a Durable Object's SQLite refuses a
+// pattern over 50 bytes, so there a press under a web chat's or a schedule's run id threw instead of listing its cards.
+test('a press is found by a TurnJob id of any length on a store with a Durable Object\'s SQLite limits', () => {
+  const store = new UiSurfaceStoreLogic(new NodeStateDb(new DatabaseSync(':memory:', { limits: { likePatternLength: 50 } })), () => NOW);
+  const scope = { workspaceId: 'T1', channelId: 'C1', threadTs: '1.000001', agentId: 'agent_a' };
+  const pressed = (id: string, turnJobId: string) => {
+    const surface = store.put(record({
+      id, namespace: 'ui', expiresAt: NOW + 60_000,
+      spec: { kind: 'cards', cards: { cards: [{ title: 'A', actions: [{ label: 'Go' }] }] } },
+    }));
+    assert.equal(store.claim({ surfaceId: id, resolution: { byUserId: 'U1', at: NOW, choice: cardButtonIndex(0, 1), turnJobId } }, 'ui').claimed, true);
+    return surface.id;
+  };
+  const webRun = 'msg:Dweb_abcdefghijklmnop:1793440000.000100';
+  const scheduleRun = 'occurrence:0f8b6c1e-2d3a-4b5c-8d7e-9f0a1b2c3d4e';
+  const web = pressed('a'.repeat(32), webRun);
+  const schedule = pressed('b'.repeat(32), scheduleRun);
+
+  assert.deepEqual(store.listForThread(scope, 20, webRun).map(({ id }) => id), [web]);
+  assert.deepEqual(store.listForThread(scope, 20, scheduleRun).map(({ id }) => id), [schedule]);
+  assert.deepEqual(store.listForThread(scope, 20, webRun.slice(0, -1)), [], 'the whole id, not a part of one');
 });
 
 // ── rendering and the limits checker ──────────────────────────────────────

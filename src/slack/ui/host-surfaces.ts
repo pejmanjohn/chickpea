@@ -7,6 +7,7 @@ import type { IdentityStore } from '../../identity/types.ts';
 import { resolveHostSlackManagementProposal } from '../../management/slack-approval.ts';
 import type { ManagementStore } from '../../management/store.ts';
 import type { SlackStateStore } from '../claim-store.ts';
+import { slackPlatformErrorCode } from '../errors.ts';
 import { conversationThreadTs, slackConversationKind } from '../thread-key.ts';
 import { slackTimestampUnits } from '../thread-context.ts';
 import type { NormalizedSlackTurn } from '../types.ts';
@@ -333,6 +334,12 @@ export async function deliverInteractiveSurfaces(input: {
   messenger: UiSurfaceMessenger;
   /** The delivered answer text; a question it already states is not repeated. */
   answerText: string;
+  /**
+   * The surfaces to post, as stored, where the turn holds more than this
+   * message's: one post of a scheduled run that makes several. A listing by
+   * turn is capped, and would act on the other posts' too.
+   */
+  own?: readonly UiSurfaceRecord[];
 }): Promise<void> {
   if (!input.state.executeUiSurface) return;
   const state = input.state as SurfaceState;
@@ -349,15 +356,16 @@ export async function deliverInteractiveSurfaces(input: {
   });
   // The supersede spares this turn's own surfaces, so they are read beside it.
   const { channelId } = input.turn;
-  const listing = state.executeUiSurface({ kind: 'list_turn_surfaces', turnJobId: input.turnJobId, channelId });
+  const listing: Promise<readonly UiSurfaceRecord[]> = input.own
+    ? Promise.resolve(input.own)
+    : state.executeUiSurface({ kind: 'list_turn_surfaces', turnJobId: input.turnJobId, channelId })
+      .then((listed) => listed.kind === 'surfaces' ? listed.surfaces : []);
   listing.catch(() => undefined);
   const superseded = await superseding;
   if (superseded.kind === 'surfaces') {
     for (const surface of superseded.surfaces) await redrawUiSurface(input.messenger, surface);
   }
-  const own = await listing;
-  if (own.kind !== 'surfaces') return;
-  for (const surface of own.surfaces) {
+  for (const surface of await listing) {
     if (surface.namespace !== 'ui' || surface.status !== 'pending_delivery' || surface.messageTs ||
         isDisplaySurface(surface.spec)) continue;
     if (surface.threadTs !== input.turn.threadTs || surface.channelId !== channelId) {
@@ -374,7 +382,13 @@ export async function deliverInteractiveSurfaces(input: {
       await uiSurfaceRecord(state, { kind: 'close_surface', id: surface.id, status: 'failed', channelId });
       continue;
     }
-    const messageTs = await input.messenger.post(rendered).catch(() => undefined);
+    const messageTs = await input.messenger.post(rendered).catch((error: unknown) => {
+      // Nothing retries it, and the answer stands without it.
+      console.warn('[chickpea] an interactive card was not posted', JSON.stringify({
+        code: slackPlatformErrorCode(error) ?? (error instanceof Error ? error.name : 'unknown'),
+      }));
+      return undefined;
+    });
     if (messageTs) await uiSurfaceRecord(state, { kind: 'bind_surface_message', id: surface.id, messageTs, channelId });
   }
 }

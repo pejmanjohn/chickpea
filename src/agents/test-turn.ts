@@ -15,7 +15,7 @@ import { MAX_MEMORY_BLOCK_BYTES } from './turn-input.ts';
 import type { AgentKind } from '../config/types.ts';
 import { MANAGED_CONNECTOR_CATALOG, practiceUse } from '../connections/catalog/index.ts';
 import { practicePrincipal } from '../slack/run-principal.ts';
-import { SLACK_TABLE_PRESENTATION_DATA_NAME, SlackTablePresentationSchema } from '../slack/table-presentation.ts';
+import { SLACK_TABLE_PRESENTATION_DATA_NAME, SlackTablePresentationPartSchema } from '../slack/table-presentation.ts';
 import type { CapturedCardStore } from '../slack/ui/captured-card-store.ts';
 import { parseCapturedSurfaces, SLACK_CAPTURED_SURFACES_DATA_NAME } from '../slack/ui/captured-surfaces.ts';
 import { createUpdateCardTool } from '../slack/ui/card-outcome-tool.ts';
@@ -77,7 +77,7 @@ export function ChickpeaTestTurn({ id }: AgentProps) {
   let cardSets: CapturedCardStore | undefined;
   const cardStore = async () => cardSets ??= new (await import('../slack/ui/captured-card-store.ts')).CapturedCardStore(carried, writeCaptured);
   // What the answer would carry in Slack, captured as a scheduled run's result carries it: shown to the caller, posted nowhere.
-  const writeTable = useDataWriter(SLACK_TABLE_PRESENTATION_DATA_NAME, { schema: SlackTablePresentationSchema });
+  const writeTable = useDataWriter(SLACK_TABLE_PRESENTATION_DATA_NAME, { schema: SlackTablePresentationPartSchema });
   const writeDisplay = useDataWriter(SLACK_DISPLAY_COMPONENTS_DATA_NAME, { schema: SlackDisplayComponentsSchema });
   const writeSurface = useDataWriter(SLACK_SCHEDULED_SURFACE_DATA_NAME, { schema: SlackScheduledSurfaceSchema });
   useInstruction(plan.instructions);
@@ -97,6 +97,8 @@ export function ChickpeaTestTurn({ id }: AgentProps) {
             });
             useSlackRunComponents(plan, principal, {
               table: writeTable, display: writeDisplay, scheduledSurface: writeSurface, practiceUpdateCard: hasCards,
+              // A preview's result can make several posts, as its scheduled run's can.
+              ...(routine ? { posts: true } : {}),
             }, resolveAgentPlatformEnv);
             if (hasCards) {
               // The outcome shows on the captured card, as a redraw would show it in Slack.

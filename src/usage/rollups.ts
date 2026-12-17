@@ -1,4 +1,4 @@
-import { isWebConversationId, WEB_CONVERSATION_ID_GLOB } from '../slack/web-conversation-id.ts';
+import { isWebConversationId, webConversationIdSql } from '../slack/web-conversation-id.ts';
 import type { SqlParam } from '../state/state-db.ts';
 import type {
   NormalizedUsageQuery,
@@ -11,7 +11,7 @@ interface UsageWhereClause {
   params: SqlParam[];
 }
 
-const WEB_CHAT = `o.channel_id GLOB '${WEB_CONVERSATION_ID_GLOB}'`;
+const WEB_CHAT = webConversationIdSql('o.channel_id');
 /** A run in a web chat groups and filters as Web chat, the name its activity row carries; a Slack DM as Direct message. */
 const CHANNEL_GROUP = `CASE WHEN ${WEB_CHAT} THEN 'web_chat' WHEN o.conversation_kind = 'direct_message' THEN 'direct_message' ELSE COALESCE(o.channel_id, 'unknown') END`;
 

@@ -22,6 +22,7 @@ import {
   testRunSettlement,
   type SettledAgentSubmission,
 } from '../src/state/test-run-instance.ts';
+import { uiSurfaceId } from '../src/slack/ui/surface.ts';
 import type { UsageMicros } from '../src/usage/usage-display.ts';
 import { acrossStalledReads, cutAgentObject } from './helpers/cut-agent-object.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
@@ -184,6 +185,32 @@ test('a preview that asks a question settles with the question under the post, w
   assert.equal(plain.kind === 'answered' && 'components' in plain, false, 'an answer with none carries no list');
 });
 
+test("a preview of a run with several posts settles each post's components under that post, numbered as its posts are, with the real run's ids", async () => {
+  const ignore = { kind: 'actions', actions: { actions: [{ label: 'Ignore' }] } };
+  const table = {
+    caption: 'Errors by page', presentation: 'static', columns: [{ header: 'Page' }, { header: 'Errors', type: 'number' }],
+    rows: [['Cart', 61], ['Search', 22], ['Home', 9], ['Login', 8], ['Help', 6], ['Blog', 4], ['Docs', 3]],
+  };
+  const settled = await testRunSettlement(answered('', {
+    // A blank second post is no post: the run's third is the second to go out.
+    routineResult: [{ outcome: 'succeeded', message: 'Checkout errors doubled.', moreMessages: [' ', 'Search got slower.'] }],
+    // Flue keeps a data part's latest write, which holds every post's.
+    slackScheduledSurface: [[ignore, { ...ignore, post: 2 }, { ...ignore, post: 3 }]],
+    slackTablePresentation: [[{ ...table, post: 3 }]],
+  }), 'sub_1', undefined, 0, 'preview_1');
+  assert.equal(settled.kind, 'answered');
+  if (settled.kind !== 'answered') return;
+  const ignoreShown = { kind: 'next_steps', shows: 'thread', buttons: [{ label: 'Ignore', opens: 'press' }], state: 'open' };
+  assert.deepEqual(settled.components, [
+    ignoreShown,
+    { kind: 'table', shows: 'post', title: 'Errors by page', post: 2 },
+    { ...ignoreShown, post: 2 },
+  ], "the blank post's buttons go nowhere; the third post's go with the second post out");
+  assert.deepEqual(settled.captured?.map(({ id }) => id), [
+    uiSurfaceId('practice:preview_1', 'interactive'), uiSurfaceId('practice:preview_1', 'post:2:interactive'),
+  ], "a press on a preview's component finds it by the id its real run gives it");
+});
+
 test('a turn that carried a pressed card and showed its outcome settles with that card settled, by you, and the other card still open', async () => {
   const runKey = 'practice:inst_cards';
   const pressedAt = Date.UTC(2026, 11, 9, 9, 30);
@@ -194,7 +221,7 @@ test('a turn that carried a pressed card and showed its outcome settles with tha
     cardSettlements: { 1: { pick: { slot: 5, byUserId: 'U1', at: pressedAt }, outcome: { tone: 'done', text: 'Left at $25/day', at: pressedAt + 20_000, shown: true } } },
     status: 'open', createdAt: pressedAt - 60_000, updatedAt: pressedAt + 20_000, expiresAt: pressedAt + 7 * 24 * 60 * 60_000,
   };
-  const settled = await testRunSettlement(answered('Left Brand as it is.', { slackCapturedSurfaces: [[captured]] }), 'sub_1', undefined, pressedAt + 30_000);
+  const settled = await testRunSettlement(answered('Left Brand as it is.', { slackCapturedSurfaces: [[captured]] }), 'sub_1', undefined, pressedAt + 60_000);
   assert.equal(settled.kind, 'answered');
   if (settled.kind !== 'answered') return;
   const [cards] = settled.components!;

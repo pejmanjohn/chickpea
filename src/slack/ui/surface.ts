@@ -214,9 +214,18 @@ export function uiSurfaceId(turnJobId: string, slot: string): string {
   return sha256HexNode(`chickpea.ui-surface.v1\n${turnJobId}\n${slot}`).slice(0, 32);
 }
 
+/**
+ * A slot on one of a scheduled run's posts. The first keeps a reply's own
+ * slots, so its ids are a one-post run's; each later post has its own, under
+ * the same turn, so posts sharing a thread never supersede each other.
+ */
+export function postSurfaceSlot(post: number, slot: string): string {
+  return post > 1 ? `post:${post}:${slot}` : slot;
+}
+
 /** A reply's display components, one slot each in call order. */
-export function displaySurfaceId(turnJobId: string, index: number): string {
-  return uiSurfaceId(turnJobId, `display:${index}`);
+export function displaySurfaceId(turnJobId: string, index: number, post = 1): string {
+  return uiSurfaceId(turnJobId, postSurfaceSlot(post, `display:${index}`));
 }
 
 /** How a card set is named to the model: "cards 1a2b3c4d". */

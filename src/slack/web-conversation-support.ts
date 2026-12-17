@@ -1,6 +1,6 @@
 import type { SlackInteractionProgress, SlackInteractionProgressPatch } from '../config/state-rpc.ts';
 import type { RunnerTurnJobView } from './turn-jobs.ts';
-import { isWebConversationId, WEB_CONVERSATION_ID_GLOB, webConversationIdsIn } from './web-conversation-id.ts';
+import { isWebConversationId, webConversationIdsIn } from './web-conversation-id.ts';
 
 /**
  * A build's web conversation level. A consumer compares its own build's level
@@ -71,9 +71,6 @@ export function webTurnSupport(
   if (!webTurnAwaitsSupport(job.turn.channelId, level)) return 'supported';
   return webWaitOpen(job, now) ? 'awaited' : 'abandoned';
 }
-
-/** A SQLite GLOB of the conversations this build runs nothing in. */
-export const UNSUPPORTED_CHANNEL_GLOB = BUILD_WEB_CONVERSATION_LEVEL < WEB_TURN_NEEDS_LEVEL ? WEB_CONVERSATION_ID_GLOB : '';
 
 /** True while a turn is within its wait. */
 export function webWaitOpen(job: { enqueuedAt?: number }, now: number): boolean {

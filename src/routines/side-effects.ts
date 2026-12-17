@@ -12,6 +12,7 @@
 import type { ConversationStreamChunk } from '@flue/runtime';
 
 import { practiceName, readService, stepNames, type StepNamePlan } from '../agents/practice-steps.ts';
+import { mountedMcpToolPrefix } from '../config/mcp-tool-name.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import { MANAGED_CONNECTOR_CATALOG } from '../connections/catalog/index.ts';
 import { CONNECTION_REQUEST_TOOL_NAME } from '../connections/request-tool.ts';
@@ -306,7 +307,7 @@ function mcpToolNames(plan: ToolPlan, list: 'readOnlyTools' | 'writeTools'): Rea
     const tools: unknown = connection[list];
     if (typeof connection.id !== 'string' || !Array.isArray(tools)) continue;
     for (const tool of tools) {
-      if (typeof tool === 'string') names.add(`mcp__${mcpToolNamePart(connection.id)}__${tool}`);
+      if (typeof tool === 'string') names.add(`${mountedMcpToolPrefix(connection.id)}${tool}`);
     }
   }
   return names;
@@ -320,11 +321,6 @@ function toolCategory(toolName: string): string {
   return toolName.startsWith('mcp__') ? 'mcp'
     : MANAGED_CONNECTOR_CATALOG.capabilityForToolName(toolName) ? 'connector'
     : 'other';
-}
-
-/** Flue names MCP tools `mcp__<server>__<tool>` with a sanitized server id (activity/status.ts). */
-function mcpToolNamePart(value: string): string {
-  return value.replace(/[^A-Za-z0-9_-]/g, '_').replace(/^_+|_+$/g, '') || 'unnamed';
 }
 
 /** The method a request asked for: GET when it named none, as the tool defaults; a `request` the tool knows not is no read. */

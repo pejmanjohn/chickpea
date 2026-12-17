@@ -226,7 +226,7 @@ function appendDeliveryPost(
 
 /** End a claim with nothing posted, as for a same-day result that changed nothing. */
 export function releaseDelivery(store: DayPostStore, input: ReleaseRoutineDeliveryInput): RoutineRun {
-  if (!isOpaqueRoutineId(input.occurrenceId)) {
+  if (!isOpaqueRoutineId(input.occurrenceId) || (input.leaseUntil !== undefined && !Number.isSafeInteger(input.leaseUntil))) {
     throw invalid('routine_delivery_invalid', 'Routine delivery release is invalid.');
   }
   return store.db.transaction(() => {
@@ -235,6 +235,7 @@ export function releaseDelivery(store: DayPostStore, input: ReleaseRoutineDelive
     if (run.deliveryStatus !== 'leased') {
       throw invalid('routine_delivery_superseded', 'Routine delivery was superseded.');
     }
+    if (input.leaseUntil !== undefined && run.deliveryLeaseUntil !== input.leaseUntil) return run;
     store.db.run(
       `UPDATE routine_runs SET delivery_status = 'none', delivery_lease_until = NULL
        WHERE id = ? AND delivery_status = 'leased'`,
