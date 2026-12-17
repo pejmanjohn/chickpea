@@ -247,7 +247,7 @@ export async function routineReadBackPost(input: Parameters<typeof deliverRoutin
 }
 
 /** The result's text, files, footer and components as its post carries them. */
-export async function routineResultPost(input: Parameters<typeof deliverRoutineResult>[0]) {
+async function routineResultPost(input: Parameters<typeof deliverRoutineResult>[0]) {
   const files = selectDeliverableArtifacts(input.artifacts, {
     workspaceId: input.routine.workspaceId,
     agentId: input.access.config.agentId,
@@ -268,7 +268,7 @@ export async function routineResultPost(input: Parameters<typeof deliverRoutineR
 }
 
 /** Once the post exists, the surfaces of its buttons and forms are recorded under it. */
-export function routineAfterDelivered(
+function routineAfterDelivered(
   input: Parameters<typeof deliverRoutineResult>[0],
   post: RoutinePostComponents | undefined,
   message: string,
@@ -512,11 +512,10 @@ async function postClaimedRoutineMessage(
   let content = postAt(index).rendered;
   let textOnly = postAt(index).textOnly;
   const payloadFor = (access: RoutineRuntimeAccess) => {
-    const body = content;
     return {
       channel: input.routine.channelId,
       ...(threadTs() ? { thread_ts: threadTs() } : {}),
-      ...(typeof body === 'string' ? { text: body } : body),
+      ...(typeof content === 'string' ? { text: content } : content),
       ...routinePersona(access),
       unfurl_links: index === 0 && input.unfurlArtifacts === true,
       unfurl_media: index === 0 && input.unfurlArtifacts === true,
@@ -536,7 +535,10 @@ async function postClaimedRoutineMessage(
   });
 
   const releaseUnposted = async (safeFailureCode: string) => {
-    await input.store.releaseDelivery({ occurrenceId: input.run.id }).catch(() => undefined);
+    // Past its lease the claim may be another attempt's, so only this claim is given back.
+    await input.store.releaseDelivery({
+      occurrenceId: input.run.id, leaseUntil: claimedAt + ROUTINE_LIMITS.deliveryLeaseMs,
+    }).catch(() => undefined);
     await lifecycle?.afterDelivery({ attemptId: workAttemptId, outcome: 'failed', safeFailureCode });
   };
   const rejectDelivery = async (failureClass: RoutineDeliveryFailureClass): Promise<never> => {

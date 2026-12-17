@@ -1584,3 +1584,31 @@ test('an attempt whose read back another attempt already settled leaves the run 
   assert.deepEqual(h.slack.briefs().map(({ text }) => text.split('\n')[0]), FINDINGS);
   assert.deepEqual([run.status, run.deliveryStatus, run.deliveryPosts?.posted.length], ['succeeded', 'delivered', 3]);
 });
+
+test("an attempt that outlives its lease while posting a later post's buttons leaves the next attempt's claim alone", async (t) => {
+  const h = await harness(t, 'stale_release');
+  const takingOver = deferred();
+  const lastFindingInFlight = deferred();
+  let next: Promise<string> | undefined;
+  let lastFindingPosts = 0;
+  h.slack.hooks.onPost = async ({ text, threadTs }) => {
+    if (text.includes('Raise the daily budget') && threadTs && !next) {
+      // The first attempt's lease ends while it posts post 2's question, and a later heartbeat takes the run over.
+      h.clock.at += ROUTINE_LIMITS.deliveryLeaseMs + 21_000;
+      next = h.execute();
+      await Promise.race([takingOver.promise, next]);
+    }
+    if (text.startsWith(FINDINGS[2]!) && ++lastFindingPosts === 1) {
+      takingOver.resolve();
+      await lastFindingInFlight.promise;
+    }
+    return 'ok';
+  };
+  await h.execute({ reply: findingsAsking });
+  lastFindingInFlight.resolve();
+  assert.equal(await next, 'completed', 'the attempt that took over keeps its claim and settles the run');
+  h.clock.at += ROUTINE_LIMITS.deliveryLeaseMs + 60_000;
+  await h.execute();
+  assert.deepEqual(h.slack.briefs().map(({ text }) => text.split('\n')[0]), FINDINGS, 'no finding posted twice');
+  assert.equal((await h.current()).deliveryStatus, 'delivered');
+});

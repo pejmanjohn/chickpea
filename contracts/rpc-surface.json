@@ -16703,6 +16703,7 @@
     },
     "ReleaseRoutineDeliveryInput": {
       "object": {
+        "leaseUntil?": "number",
         "occurrenceId": "string"
       }
     },

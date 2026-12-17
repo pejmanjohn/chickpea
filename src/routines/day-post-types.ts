@@ -60,6 +60,12 @@ export interface RecordRoutineDeliveryPostInput {
 
 export interface ReleaseRoutineDeliveryInput {
   occurrenceId: string;
+  /**
+   * The lease of the claim giving itself back, so an attempt that outlived
+   * it never releases a later attempt's claim. Absent, the current claim is
+   * released; an older store ignores it and does the same.
+   */
+  leaseUntil?: number;
 }
 
 /** The store's report-date methods, which load their side on first use (day-post-store.ts). */
