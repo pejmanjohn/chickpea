@@ -3221,14 +3221,18 @@ function turnEnvelopeBuilder(
 /**
  * The thread instance's previous turn, if this turn continues its transcript.
  * A failed read degrades to a full bounded context: repeating rows the
- * transcript holds is harmless; omitting ones it lacks is not.
+ * transcript holds is harmless; omitting ones it lacks is not. A native
+ * engine starts fresh each turn.
  */
 async function readThreadContinuation(
   options: Pick<RunTurnOptions, 'getThreadContinuation' | 'replayText'>,
   decision: FrozenRuntimePlanDecision | undefined,
   turn: NormalizedSlackTurn,
 ): Promise<SlackThreadContinuation | undefined> {
-  if (!decision || !options.getThreadContinuation || options.replayText !== undefined) return undefined;
+  if (
+    !decision || !options.getThreadContinuation || options.replayText !== undefined ||
+    decision.runtimePlan.runtimeModelRoute?.source === 'native_engine'
+  ) return undefined;
   try {
     return await options.getThreadContinuation(
       decision.runtimePlan.conversation.continuityKey,

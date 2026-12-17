@@ -6,6 +6,7 @@ import { after, before, test } from 'node:test';
 
 import type { WebClient } from '@slack/web-api';
 
+import { engineRuntimeModel } from '../src/agents/engine-route.ts';
 import { compileRuntimePlanV2, deriveRuntimePlanInstanceId } from '../src/agents/runtime-plan.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
@@ -276,6 +277,43 @@ function frozenPlan(personal: boolean): NonNullable<RunTurnOptions['runtimePlanD
   });
   return { runtimePlan, instanceId: deriveRuntimePlanInstanceId(runtimePlan) };
 }
+
+/** A frozen plan for the head whose Agent runs its Anthropic model in a native engine. */
+function nativePlan(): NonNullable<RunTurnOptions['runtimePlanDecision']> {
+  const model = 'anthropic/claude-sonnet-4-6';
+  const route = { agentId: assignment.agentId, engine: 'claude-code', ownerMembershipId: 'mem_requester' } as const;
+  const runtimePlan = compileRuntimePlanV2({
+    turn: threadTurn(), assignment: { ...assignment, model }, instructions: 'Answer directly.', memoryEpoch: 1,
+    ...engineRuntimeModel(route, model),
+  });
+  return { runtimePlan, instanceId: deriveRuntimePlanInstanceId(runtimePlan) };
+}
+
+// Defect caught: a native engine, whose CLI starts each turn with no
+// transcript, being sent only the rows after the thread's previous turn; or a
+// Pi turn losing its watermark.
+test('a native engine turn reads the whole bounded thread every turn; a Pi turn continues its transcript', async () => {
+  for (const [label, decision, continues] of [['Pi', frozenPlan(false), true], ['native', nativePlan(), false]] as const) {
+    const h = await harness(threadTurn());
+    try {
+      const continuationReads: unknown[][] = [];
+      const [prompt] = await promptOf(h, {
+        runtimePlanDecision: decision,
+        // The thread's previous turn answered the root.
+        getThreadContinuation: async (...args) => {
+          continuationReads.push(args);
+          return { messageTs: ROOT_TS, slackUserId: 'U_LEAD' };
+        },
+      });
+      assert.equal(continuationReads.length, continues ? 1 : 0, `${label}: continuation read`);
+      assert.equal(occurrences(prompt!, 'Launch is Thursday.'), continues ? 0 : 1, `${label}: the row before the previous turn`);
+      assert.equal(occurrences(prompt!, 'Posted after the request.'), 0, label);
+      assert.equal(occurrences(prompt!, 'Draft the launch email.'), 1, label);
+    } finally {
+      h.close();
+    }
+  }
+});
 
 test('a teammate\'s follow-up joins the request when the run uses only the Agent\'s shared connections', async () => {
   const h = await harness(threadTurn());
