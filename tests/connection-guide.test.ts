@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { createMcpConnection } from '@flue/runtime';
+
 import {
   buildRuntimePlanActivityContext,
   compileRuntimePlanV2,
@@ -8,6 +10,7 @@ import {
   type RuntimePlanV2,
 } from '../src/agents/runtime-plan.ts';
 import { runtimePlanSkills } from '../src/agents/slack-thread.ts';
+import { resolveRuntimePlanMcpConnections } from '../src/config/profile-mcp.ts';
 import type {
   AgentConnectionBinding,
   ConnectionAccount,
@@ -154,9 +157,51 @@ test('an MCP connection guide names its server and tools', () => {
   assert.match(skill!.instructions, /Search by project key, for example SCN\./);
   const scope = skill!.instructions.split('## Your connection')[1] ?? '';
   assert.match(scope, /https:\/\/mcp\.tracker\.example\/mcp/);
-  assert.match(scope, /`search_issues`/);
+  assert.match(scope, /`mcp__connection_00000000000000000000000000000005__search_issues`/);
   assert.doesNotMatch(scope, /file_issue/, 'only the tools this Agent may call');
   assert.doesNotMatch(skill!.instructions, /connection_request/);
+});
+
+/** A fake MCP server that lists `names`, for Flue to adapt as it does a real one. */
+function listingFetch(names: readonly string[]): typeof fetch {
+  return async (input, init) => {
+    const request = new Request(input, init);
+    if (request.method === 'GET') return new Response(null, { status: 405 });
+    const rpc = await request.json() as { id?: number; method?: string; params?: { protocolVersion?: string } };
+    if (rpc.method === 'notifications/initialized') return new Response(null, { status: 202 });
+    const result = rpc.method === 'initialize'
+      ? { protocolVersion: rpc.params?.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fake', version: '1' } }
+      : { tools: names.map((name) => ({ name, inputSchema: { type: 'object', properties: {} } })) };
+    return Response.json({ jsonrpc: '2.0', id: rpc.id ?? 1, result });
+  };
+}
+
+test('an MCP connection guide lists each tool under the name Flue mounts it by', async () => {
+  const desk: Seed = {
+    id: 'support.desk',
+    label: 'Support Desk',
+    policy: {
+      kind: 'mcp', url: 'https://mcp.desk.example/mcp', transport: 'streamable-http', authMode: 'none',
+      headerNames: [], discoveredTools: [{ name: 'search_tickets' }, { name: 'orders.lookup' }, { name: 'close_ticket' }],
+      allowedTools: ['search_tickets', 'orders.lookup'], guide: 'Call search_tickets with a customer email.',
+    },
+  };
+  const plan = compile([desk]);
+  const [definition] = resolveRuntimePlanMcpConnections(plan.agentId, plan.mcpConnections);
+  assert.ok(definition);
+  // Chickpea's own fetch narrows the server's listing to the plan's tools; this one starts there.
+  const connection = await createMcpConnection({
+    name: definition.name, url: definition.url, fetch: listingFetch(plan.mcpConnections[0]!.allowedTools),
+  });
+  const mounted = connection.tools.map(({ name }) => name).sort();
+  await connection.close();
+  assert.deepEqual(mounted, ['mcp__support_desk__orders_lookup', 'mcp__support_desk__search_tickets']);
+
+  const [skill] = skillsOf(plan);
+  const scope = skill!.instructions.split('## Your connection')[1] ?? '';
+  const listed = /^- Tools: (.*)$/m.exec(scope)?.[1]?.split(', ').map((name) => name.replace(/^`|`$/g, '')).sort();
+  assert.deepEqual(listed, mounted, 'a bare name is a tool the model cannot call');
+  assert.match(scope, /Call these tools by the full names/);
 });
 
 test('the guide is frozen into the plan: it survives a reread and a changed guide is a new revision', () => {
