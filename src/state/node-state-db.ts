@@ -5,14 +5,24 @@ import { DatabaseSync } from 'node:sqlite';
 import type { SqlParam, StateDb } from './state-db.ts';
 
 /**
+ * The longest LIKE or GLOB pattern, in bytes, that a Durable Object's SQLite
+ * and D1 run. A longer one, literal or bound, throws "LIKE or GLOB pattern too
+ * complex" there.
+ */
+export const CLOUDFLARE_LIKE_PATTERN_BYTES = 50;
+
+/**
  * Node backend for the StateDb mini-interface, over `node:sqlite`'s
  * synchronous API. Statements are prepared per call rather than cached: every
  * store call is a handful of statements against a local file, and skipping the
  * cache keeps this adapter shaped exactly like the Durable Object one (which
- * has no prepared statements at all).
+ * has no prepared statements at all). It refuses the LIKE and GLOB patterns a
+ * Durable Object refuses, so a query that fails on Cloudflare fails here too.
  */
 export class NodeStateDb implements StateDb {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly db: DatabaseSync) {
+    db.limits.likePatternLength = CLOUDFLARE_LIKE_PATTERN_BYTES;
+  }
 
   run(sql: string, ...params: SqlParam[]): { changes: number } {
     const result = this.db.prepare(sql).run(...params);
