@@ -53,6 +53,7 @@ export function parseEngineRoutes(raw: unknown): readonly EngineRoute[] {
 let offlineLane: PlatformEnv | undefined;
 
 export function useOfflineEngineLaneForTests(env: PlatformEnv | undefined): void {
+  if (isCloudflareTarget()) throw new Error('The offline engine lane is for tests.');
   offlineLane = env;
 }
 

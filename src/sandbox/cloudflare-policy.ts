@@ -75,7 +75,7 @@ export class SandboxPolicyState {
 
   async prepareTurn(turnId: string): Promise<void> {
     const previousTurnId = await this.getTurnId();
-    if (previousTurnId === ENGINE_HOST_TURN_ID) throw new Error('An engine host opens no workspace turn.');
+    if (previousTurnId === ENGINE_HOST_TURN_ID || turnId === ENGINE_HOST_TURN_ID) throw new Error('An engine host opens no workspace turn.');
     // The same turn preparing again is a replayed activation (a retried
     // coordinator re-acquiring its workspace while its worker still runs).
     // The stored policy is that turn's own, and configureEgress replaces it

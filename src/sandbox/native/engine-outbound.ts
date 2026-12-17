@@ -92,6 +92,15 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 /** A tool the CLI runs itself. A typed tool runs on Anthropic's side, with the owner's account. */
 const isCustomTool = (tool: unknown) => isRecord(tool) && (!Object.hasOwn(tool, 'type') || tool.type === 'custom');
 
+/** A block whose source is not inline, such as an image by URL, is fetched on Anthropic's side with the owner's account. */
+function fetchesRemotely(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(fetchesRemotely);
+  if (!isRecord(value)) return false;
+  const { source } = value;
+  if (isRecord(source) && source.type !== 'base64' && source.type !== 'text') return true;
+  return Object.values(value).some(fetchesRemotely);
+}
+
 /**
  * The model the body names and the body to send. It is the parsed value
  * serialized again, so the API reads exactly what was checked: of a repeated
@@ -109,6 +118,7 @@ function checkedMessagesBody(bytes: Uint8Array): { model: string; body: string }
   if (stream !== true || typeof model !== 'string' || model === '') return undefined;
   if (Object.hasOwn(parsed, 'mcp_servers') || Object.hasOwn(parsed, 'container')) return undefined;
   if (tools !== undefined && !(Array.isArray(tools) && tools.every(isCustomTool))) return undefined;
+  if (fetchesRemotely(parsed.messages) || fetchesRemotely(parsed.system)) return undefined;
   if (typeof maxTokens !== 'number' || !Number.isSafeInteger(maxTokens) || maxTokens < 1) return undefined;
   return { model, body: JSON.stringify({ ...parsed, max_tokens: Math.min(maxTokens, ENGINE_MAX_OUTPUT_TOKENS) }) };
 }
