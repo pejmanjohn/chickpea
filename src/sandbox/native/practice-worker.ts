@@ -27,7 +27,7 @@ const command = v.variant('kind', [
   v.strictObject({ kind: v.literal('stop') }),
   v.strictObject({ kind: v.literal('erase') }),
 ]);
-const request = v.strictObject({ job: identity, command });
+export const linkRequest = v.strictObject({ job: identity, command });
 const progress = v.variant('kind', [
   v.strictObject({ kind: v.literal('attached') }),
   v.strictObject({ kind: v.literal('running'), prefix: v.exactOptional(v.strictObject({
@@ -42,7 +42,7 @@ const progress = v.variant('kind', [
 ]);
 const response = v.strictObject({ job: identity, progress });
 
-export type LinkRequest = v.InferOutput<typeof request>;
+export type LinkRequest = v.InferOutput<typeof linkRequest>;
 export type LinkProgress = v.InferOutput<typeof progress>;
 
 function sameJob(a: PracticeJob, b: PracticeJob) {
@@ -84,7 +84,7 @@ export class PracticeWorker {
   constructor(private readonly route: PracticeRoute, private readonly execution: WorkerExecution) {}
 
   async receive(raw: unknown) {
-    const { job, command } = v.parse(request, raw);
+    const { job, command } = v.parse(linkRequest, raw);
     const { hostId, model, harness, fundingId } = this.route;
     if (job.hostId !== hostId || job.model !== model || job.harness !== harness || job.fundingId !== fundingId ||
         (this.owner && (!sameJob(job, this.owner) || job.generation < this.owner.generation))) {

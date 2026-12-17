@@ -1,0 +1,175 @@
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createServer, type IncomingMessage } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import * as v from 'valibot';
+
+import type { PracticeJob } from '../../state/native-practice-port.ts';
+import { claudeCodeExecution } from './claude-code.ts';
+import {
+  daemonRequest, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER,
+  type DaemonError, type DaemonHealth, type DaemonReply, type DaemonRequest, type EngineLaunch,
+} from './daemon-protocol.ts';
+import { PracticeWorker, type LinkRequest, type WorkerExecution } from './practice-worker.ts';
+
+const HARNESS = 'claude-code';
+const MAX_BODY = 4 * 1024 * 1024;
+const HOLD_INTERVAL_MS = 10;
+
+export interface DaemonOptions {
+  boot: string;
+  key: string;
+  execution(launch: EngineLaunch): WorkerExecution;
+}
+
+export interface DaemonInput {
+  method: string;
+  path: string;
+  key: string | undefined;
+  body: string;
+}
+
+export interface DaemonOutput {
+  status: number;
+  body?: DaemonHealth | DaemonReply;
+}
+
+type Session = { job: PracticeJob; worker: PracticeWorker; last?: string };
+type Reply = Awaited<ReturnType<PracticeWorker['receive']>>;
+
+const digest = (value: string) => createHash('sha256').update(value).digest();
+const settled = (kind: string) => kind === 'answer' || kind === 'stopped' || kind === 'erased';
+
+/** Request handler of the in-container engine daemon. One session at a time, keyed by the link submission id. */
+export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Promise<DaemonOutput> {
+  const { boot } = options;
+  const key = digest(options.key);
+  let session: Session | undefined;
+  let starting = Promise.resolve();
+
+  const ok = (reply: unknown): DaemonOutput => ({ status: 200, body: { v: ENGINE_DAEMON_PROTOCOL, boot, ok: true, reply } });
+  const refuse = (error: DaemonError): DaemonOutput => ({ status: 200, body: { v: ENGINE_DAEMON_PROTOCOL, boot, ok: false, error } });
+
+  async function receive(current: Session, request: LinkRequest): Promise<Reply> {
+    const reply = await current.worker.receive(request);
+    if (request.job.generation > current.job.generation) current.job = request.job;
+    return reply;
+  }
+
+  async function release(current: Session) {
+    const poll = { job: current.job, command: { kind: 'poll' as const } };
+    const { progress } = await current.worker.receive(poll);
+    if (progress.kind === 'erased') return true;
+    if (!settled(progress.kind)) return false;
+    const erase = await current.worker.receive({ job: current.job, command: { kind: 'erase' } });
+    return erase.progress.kind === 'erased';
+  }
+
+  async function start(launch: EngineLaunch, request: LinkRequest): Promise<DaemonOutput> {
+    const { job } = request;
+    if (job.harness !== HARNESS) return refuse('invalid');
+    if (session?.job.submissionId === job.submissionId) return ok(await receive(session, request));
+    if (session && !await release(session).catch(() => false)) return refuse('busy');
+    const { hostId, harness, model, fundingId } = job;
+    session = { job, worker: new PracticeWorker({ hostId, harness, model, fundingId }, options.execution(launch)) };
+    return ok(await receive(session, request));
+  }
+
+  async function command(holdMs: number, request: LinkRequest): Promise<DaemonOutput> {
+    const current = session;
+    if (!current || current.job.submissionId !== request.job.submissionId) return refuse('foreign');
+    let reply = await receive(current, request);
+    if (request.command.kind === 'poll' && holdMs > 0) {
+      const deadline = Date.now() + holdMs;
+      while (JSON.stringify(reply.progress) === current.last && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, HOLD_INTERVAL_MS));
+        reply = await receive(current, request);
+      }
+    }
+    current.last = JSON.stringify(reply.progress);
+    return ok(reply);
+  }
+
+  async function link(body: string): Promise<DaemonOutput> {
+    let message: DaemonRequest;
+    try {
+      message = v.parse(daemonRequest, JSON.parse(body));
+    } catch {
+      return refuse('invalid');
+    }
+    if (message.kind === 'command') return command(message.holdMs, message.request).catch(() => refuse('invalid'));
+    const previous = starting;
+    const turn = Promise.withResolvers<void>();
+    starting = turn.promise;
+    await previous;
+    try {
+      return await start(message.launch, message.request);
+    } catch {
+      return refuse('internal');
+    } finally {
+      turn.resolve();
+    }
+  }
+
+  return async ({ method, path, key: presented, body }) => {
+    if (method === 'GET' && path === '/health') {
+      return { status: 200, body: { ok: true, boot, protocol: ENGINE_DAEMON_PROTOCOL } };
+    }
+    if (path !== '/link') return { status: 404 };
+    if (method !== 'POST') return { status: 405 };
+    if (presented === undefined || !timingSafeEqual(digest(presented), key)) return { status: 401 };
+    return link(body);
+  };
+}
+
+async function readBody(req: IncomingMessage) {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > MAX_BODY) return undefined;
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+export function serveEngineDaemon(handle: (input: DaemonInput) => Promise<DaemonOutput>, host: string, port: number) {
+  return createServer((req, res) => {
+    void (async () => {
+      const body = await readBody(req);
+      if (body === undefined) return res.writeHead(413).end();
+      const header = req.headers[ENGINE_KEY_HEADER];
+      const { status, body: reply } = await handle({
+        method: req.method ?? '', path: req.url ?? '', key: typeof header === 'string' ? header : undefined, body,
+      });
+      if (reply === undefined) return res.writeHead(status).end();
+      res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(reply));
+    })().catch(() => {
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    });
+  }).listen(port, host);
+}
+
+const CLAUDE_BINARY = '/opt/chickpea/engine/claude/claude';
+const CONTAINER_CA = '/etc/cloudflare/certs/cloudflare-containers-ca.crt';
+const ENGINE_UID = 1000;
+
+function main(argv: readonly string[]) {
+  const key = process.env.CHICKPEA_ENGINE_KEY;
+  delete process.env.CHICKPEA_ENGINE_KEY;
+  if (!key || key.length < 32) throw new Error('CHICKPEA_ENGINE_KEY must hold at least 32 characters.');
+  const fixture = argv[0] === '--fixture-messages-url' ? argv[1] : undefined;
+  if (argv.length && !fixture) throw new Error('Unknown daemon arguments.');
+  // containerFetch reaches the container's interface, not its loopback.
+  serveEngineDaemon(engineDaemon({
+    boot: randomUUID(), key,
+    execution: (launch) => claudeCodeExecution({
+      binary: CLAUDE_BINARY, home: join(tmpdir(), 'chickpea-engine-' + randomUUID()), ...launch,
+      uid: ENGINE_UID, gid: ENGINE_UID, caFile: CONTAINER_CA, ...(fixture ? { fixtureMessagesUrl: fixture } : {}),
+    }),
+  }), '0.0.0.0', ENGINE_DAEMON_PORT);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv.slice(2));
