@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
@@ -48,7 +49,7 @@ import {
   WEB_TURN_NEEDS_LEVEL,
   webTurnAwaitsSupport,
 } from '../src/slack/web-conversation-support.ts';
-import { openStateDb } from '../src/state/node-state-db.ts';
+import { NodeStateDb, openStateDb } from '../src/state/node-state-db.ts';
 import { opaqueId } from '../src/work/admission.ts';
 import { DurableRunDriver } from '../src/work/driver.ts';
 import { WorkStoreLogic } from '../src/work/store.ts';
@@ -588,6 +589,30 @@ test('the state store hands a web turn to no runner below the level it needs, an
   assert.deepEqual(begin('turn_web'), { status: 'error', executor: 'alarm' },
     'the runner settles its job from the ended row, with no job to run');
   assert.equal(begin('turn_slack').job?.id, 'turn_slack');
+});
+
+// Defect caught: markError told a web turn from a Slack one with a GLOB pattern longer than a Durable Object's SQLite
+// runs, so there every job that exhausted its attempts threw before it was marked, and stayed pending.
+test('a job that exhausted its attempts ends as an error on a store with a Durable Object\'s SQLite limits, and only a web turn\'s cleanup is closed', (t) => {
+  const db = new NodeStateDb(new DatabaseSync(':memory:', { limits: { likePatternLength: 50 } }));
+  t.after(() => db.close());
+  const turns = new TurnJobStoreLogic(db, () => 1_940_000_000_000);
+  const exhausted = (id: string, channelId: string) => {
+    turns.enqueueInTransaction({
+      id, evtKey: `evt:${id}`, msgKey: `msg:${id}`,
+      turn: { ...dm(channelId), eventId: `Ev_${id}` }, assignment: assignment(channelId),
+    });
+    turns.recordSlackInteractionProgress(id, {
+      acknowledgment: { channelId, messageTs: '1793440000.000100', name: 'eyes', created: true, cleanup: 'pending' },
+    });
+    turns.markError(id);
+    return turns.runnerView(id).status;
+  };
+
+  assert.equal(exhausted('turn_web', WEB_CHANNEL), 'error');
+  assert.equal(turns.hasPendingSlackInteractionCleanup(), false, 'a web turn owes Slack no cleanup');
+  assert.equal(exhausted('turn_slack', SLACK_CHANNEL), 'error');
+  assert.equal(turns.hasPendingSlackInteractionCleanup(), true, 'a Slack turn still owes its reaction\'s removal');
 });
 
 /**
