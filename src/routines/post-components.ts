@@ -173,10 +173,14 @@ export async function recordRoutinePostSurfaces(input: {
   const { workspaceId, channelId, destination } = input.routine;
   const threadTs = destination.threadTs ?? input.threadTs ?? input.messageTs;
   try {
+    // The run's other posts keep theirs under the same turn, so this post's are handed on as stored here.
+    const own: UiSurfaceRecord[] = [];
     for (const surface of input.surfaces) {
-      await state.executeUiSurface({ kind: 'put_surface', record: { ...surface, threadTs, conversationThreadTs: threadTs } });
+      const stored = await state.executeUiSurface({ kind: 'put_surface', record: { ...surface, threadTs, conversationThreadTs: threadTs } });
       if (isDisplaySurface(surface.spec)) {
         await state.executeUiSurface({ kind: 'bind_surface_message', id: surface.id, messageTs: input.messageTs });
+      } else if (stored.kind === 'surface' && stored.surface) {
+        own.push(stored.surface);
       }
     }
     await deliverInteractiveSurfaces({
@@ -186,6 +190,7 @@ export async function recordRoutinePostSurfaces(input: {
       state,
       messenger: input.messenger(threadTs),
       answerText: input.answerText,
+      own,
     });
   } catch (error) {
     console.warn('[chickpea] scheduled post surfaces were not recorded', JSON.stringify({

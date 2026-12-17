@@ -101,12 +101,14 @@ interface SlackPost {
  * The routine's Slack, answering like Slack: a reply needs a thread that
  * exists, an Agent app's token takes no persona, a channel the bot is not in
  * refuses the post, and blocks it will not draw refuse it with the code
- * `refuseBlocks` names.
+ * `refuseBlocks` names. A message `unconfirmed` picks is taken, but its
+ * answer comes back without its ts.
  */
 function routineSlack(options: {
   refusePosts?: string;
   notInChannel?: string;
   refuseBlocks?: (blocks: Array<Record<string, unknown>>) => string | undefined;
+  unconfirmed?: (post: SlackPost) => boolean;
 } = {}) {
   const posts: SlackPost[] = [];
   /** Posts Slack refused because the bot is not in the Channel, by token. */
@@ -137,14 +139,15 @@ function routineSlack(options: {
       }
       const ts = `1796000100.${String(next += 1).padStart(6, '0')}`;
       known.add(ts);
-      posts.push({
+      const post: SlackPost = {
         token, channel: params.get('channel')!, ts, ...(thread ? { thread_ts: thread } : {}),
         ...(params.has('text') ? { text: params.get('text')! } : {}),
         blocks,
         ...(params.has('username') ? { username: params.get('username')! } : {}),
         ...(params.has('icon_url') ? { icon_url: params.get('icon_url')! } : {}),
-      });
-      return answer({ ok: true, channel: params.get('channel'), ts });
+      };
+      posts.push(post);
+      return answer({ ok: true, channel: params.get('channel'), ...(options.unconfirmed?.(post) ? {} : { ts }) });
     }
     return answer({ ok: true, messages: [], members: [], channel: { id: CHANNEL } });
   };
@@ -866,3 +869,51 @@ test('a blank message gives its components to no post, and the first post that g
   assert.equal(await f.surface(interactiveId('rrun_blank', 2)), undefined);
   assert.equal(slack.posts.filter((post) => questionBlocks(post).length > 0).length, 0);
 }));
+
+const buttonsOf = (posts: SlackPost[]) => posts.filter((post) => post.blocks.some((block) => block.type === 'actions'));
+
+test('ten posts that each carry details, cards and buttons all get their buttons, each under its own post', async () => withFixture(async (f) => {
+  const slack = routineSlack();
+  const posts = Array.from({ length: ROUTINE_LIMITS.maxPostsPerRun }, (_, index) => index + 1);
+  const named = <T extends object>(part: T, post: number) => post > 1 ? onPost(part, post) : part;
+  const run = await runOccurrence(f, {
+    id: 'rrun_ten', slack, sleeps: [],
+    data: {
+      [ROUTINE_RESULT_DATA_NAME]: [{ outcome: 'succeeded', message: 'Finding 1', moreMessages: posts.slice(1).map((post) => `Finding ${post}`) }],
+      [SLACK_DISPLAY_COMPONENTS_DATA_NAME]: [posts.flatMap((post) => [named({ kind: 'details', spec: DETAILS }, post), named({ kind: 'cards', spec: CARDS }, post)])],
+      [SLACK_SCHEDULED_SURFACE_DATA_NAME]: posts.map((post) => named(IGNORE, post)),
+    },
+  });
+  assert.equal(run.status, 'succeeded');
+  const tops = slack.posts.filter((post) => !post.thread_ts);
+  assert.equal(tops.length, posts.length);
+  const surfaces = await Promise.all(posts.map((post) => f.surface(interactiveId('rrun_ten', post))));
+  // The run keeps thirty surfaces under one turn, more than a listing by turn returns.
+  assert.deepEqual(surfaces.map((surface) => [surface?.status, surface?.threadTs]), tops.map(({ ts }) => ['open', ts]));
+  assert.deepEqual(buttonsOf(slack.posts).map(({ ts }) => ts), surfaces.map((surface) => surface?.messageTs));
+}));
+
+for (const threadTs of [undefined, SAVED_THREAD]) {
+  test(`buttons Slack took without confirming stay as they are when the next post goes out ${threadTs ? 'in the same thread' : 'in its own thread'}`, async () => withFixture(async (f) => {
+    if (threadTs) {
+      // The conversation a schedule was saved from is the Agent's.
+      await f.stores.config.putAgentThreadRoute({
+        workspaceId: TEAM, channelId: CHANNEL, threadTs, agentId: AGENT.id, agentGeneration: AGENT.revision, ownerIncarnation: 1,
+      }, 0);
+    }
+    let unconfirmed = 0;
+    const slack = routineSlack({ unconfirmed: (post) => buttonsOf([post]).length > 0 && (unconfirmed += 1) === 1 });
+    await runOccurrence(f, {
+      id: 'rrun_unconfirmed', slack, sleeps: [], ...(threadTs ? { threadTs } : {}),
+      data: findings({ [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [IGNORE, onPost(IGNORE, 2), onPost(IGNORE, 3)] }),
+    });
+    const first = (await f.surface(interactiveId('rrun_unconfirmed', 1)))!;
+    assert.deepEqual([first.status, first.messageTs], ['pending_delivery', undefined], 'a later post leaves them open');
+    const buttons = buttonsOf(slack.posts);
+    assert.equal(buttons.length, 3, 'and never posts them again');
+    // As after a one-post run: the press itself says which message they are.
+    await f.click({ ...first, messageTs: buttons[0]!.ts }, { userId: OTHER, actionId: uiActionId('ui', 'actions', 0) });
+    assert.equal(f.jobs.length, 1, 'a press on them is admitted');
+    assert.equal((await f.surface(first.id))?.status, 'resolved');
+  }));
+}
