@@ -182,8 +182,8 @@ test('an MCP connection guide lists each tool under the name Flue mounts it by',
     label: 'Support Desk',
     policy: {
       kind: 'mcp', url: 'https://mcp.desk.example/mcp', transport: 'streamable-http', authMode: 'none',
-      headerNames: [], discoveredTools: [{ name: 'search_tickets' }, { name: 'orders.lookup' }, { name: 'close_ticket' }],
-      allowedTools: ['search_tickets', 'orders.lookup'], guide: 'Call search_tickets with a customer email.',
+      headerNames: [], discoveredTools: [{ name: 'search_tickets' }, { name: 'orders.lookup' }, { name: '_internal.audit_' }, { name: 'close_ticket' }],
+      allowedTools: ['search_tickets', 'orders.lookup', '_internal.audit_'], guide: 'Call search_tickets with a customer email.',
     },
   };
   const plan = compile([desk]);
@@ -195,7 +195,7 @@ test('an MCP connection guide lists each tool under the name Flue mounts it by',
   });
   const mounted = connection.tools.map(({ name }) => name).sort();
   await connection.close();
-  assert.deepEqual(mounted, ['mcp__support_desk__orders_lookup', 'mcp__support_desk__search_tickets']);
+  assert.deepEqual(mounted, ['mcp__support_desk__internal_audit', 'mcp__support_desk__orders_lookup', 'mcp__support_desk__search_tickets']);
 
   const [skill] = skillsOf(plan);
   const scope = skill!.instructions.split('## Your connection')[1] ?? '';
