@@ -142,13 +142,6 @@ export function parseScheduledSurface(value: unknown, post: ComponentPost = 1): 
   }
 }
 
-export const SCHEDULED_ASK_USER_ACKNOWLEDGEMENT =
-  'Question recorded. Chickpea posts it as buttons under this run\'s message. Finish now by calling submit_routine_result: in message, at most one short lead-in sentence, and do not list the options. The answer arrives later as a reply in the thread.';
-export const SCHEDULED_REQUEST_FORM_ACKNOWLEDGEMENT =
-  'Form recorded. Chickpea posts it under this run\'s message. Finish now by calling submit_routine_result: in message, at most one short lead-in sentence, and do not list the fields. The answers arrive later as a reply in the thread.';
-export const SCHEDULED_OFFER_ACTIONS_ACKNOWLEDGEMENT =
-  'Buttons recorded under this run\'s message. Do not list them again in prose. Finish by calling submit_routine_result.';
-
 type SurfaceStore = Pick<SlackStateStore, 'executeUiSurface'>;
 
 /**
@@ -185,8 +178,8 @@ async function sinkSurface(
   sink.posts?.note(post, toolName);
 }
 
-function acknowledgement(sink: SurfaceSink, live: string, scheduled: string, captured: string): string {
-  return 'scheduled' in sink ? scheduled : 'captured' in sink ? captured : live;
+function acknowledgement(sink: SurfaceSink, live: string, captured: string): string {
+  return 'captured' in sink ? captured : live;
 }
 
 /**
@@ -277,9 +270,9 @@ export function createAskUserTool(input: SurfaceSink & {
       await sinkSurface(input, { kind: 'question', question }, post, SLACK_ASK_USER_TOOL_NAME, toolCallId);
       input.onRecorded?.(question.question);
       return {
-        output: input.posts
+        output: input.posts || 'scheduled' in input
           ? postAcknowledgement(input, 'question', post)
-          : acknowledgement(input, SLACK_ASK_USER_ACKNOWLEDGEMENT, SCHEDULED_ASK_USER_ACKNOWLEDGEMENT, CAPTURED_ASK_USER_ACKNOWLEDGEMENT),
+          : acknowledgement(input, SLACK_ASK_USER_ACKNOWLEDGEMENT, CAPTURED_ASK_USER_ACKNOWLEDGEMENT),
       };
     }),
   };
@@ -295,9 +288,9 @@ export function createOfferActionsTool(input: SurfaceSink) {
       const actions = validateOfferActions(data);
       await sinkSurface(input, { kind: 'actions', actions }, post, SLACK_OFFER_ACTIONS_TOOL_NAME, toolCallId);
       return {
-        output: input.posts
+        output: input.posts || 'scheduled' in input
           ? postAcknowledgement(input, 'actions', post)
-          : acknowledgement(input, SLACK_OFFER_ACTIONS_ACKNOWLEDGEMENT, SCHEDULED_OFFER_ACTIONS_ACKNOWLEDGEMENT, CAPTURED_OFFER_ACTIONS_ACKNOWLEDGEMENT),
+          : acknowledgement(input, SLACK_OFFER_ACTIONS_ACKNOWLEDGEMENT, CAPTURED_OFFER_ACTIONS_ACKNOWLEDGEMENT),
       };
     }),
   };
@@ -317,9 +310,9 @@ export function createRequestFormTool(input: SurfaceSink & {
       await sinkSurface(input, { kind: 'form', form }, post, SLACK_REQUEST_FORM_TOOL_NAME, toolCallId);
       input.onRecorded?.(form.title);
       return {
-        output: input.posts
+        output: input.posts || 'scheduled' in input
           ? postAcknowledgement(input, 'form', post)
-          : acknowledgement(input, SLACK_REQUEST_FORM_ACKNOWLEDGEMENT, SCHEDULED_REQUEST_FORM_ACKNOWLEDGEMENT, CAPTURED_REQUEST_FORM_ACKNOWLEDGEMENT),
+          : acknowledgement(input, SLACK_REQUEST_FORM_ACKNOWLEDGEMENT, CAPTURED_REQUEST_FORM_ACKNOWLEDGEMENT),
       };
     }),
   };
