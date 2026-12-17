@@ -4927,6 +4927,12 @@
             "#FrozenOpenRouterLiveModelRoute",
             {
               "object": {
+                "engine": "\"claude-code\"",
+                "source": "\"native_engine\""
+              }
+            },
+            {
+              "object": {
                 "source": "\"chatgpt_plan\""
               }
             }
@@ -7658,6 +7664,12 @@
           "union": [
             "#FrozenHostedCatalogModelRoute",
             "#FrozenOpenRouterLiveModelRoute",
+            {
+              "object": {
+                "engine": "\"claude-code\"",
+                "source": "\"native_engine\""
+              }
+            },
             {
               "object": {
                 "source": "\"chatgpt_plan\""
@@ -20278,6 +20290,12 @@
             "#FrozenOpenRouterLiveModelRoute",
             {
               "object": {
+                "engine": "\"claude-code\"",
+                "source": "\"native_engine\""
+              }
+            },
+            {
+              "object": {
                 "source": "\"chatgpt_plan\""
               }
             }
@@ -20538,6 +20556,12 @@
           "union": [
             "#FrozenHostedCatalogModelRoute",
             "#FrozenOpenRouterLiveModelRoute",
+            {
+              "object": {
+                "engine": "\"claude-code\"",
+                "source": "\"native_engine\""
+              }
+            },
             {
               "object": {
                 "source": "\"chatgpt_plan\""
