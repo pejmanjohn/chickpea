@@ -478,13 +478,13 @@ export class UiSurfaceStoreLogic {
     const rows = this.db.all(
       `SELECT * FROM ui_surfaces
        WHERE workspace_id = ? AND channel_id = ? AND thread_ts = ? AND agent_id = ?
-         ${pressedBy === undefined ? '' : "AND resolution_json LIKE ? ESCAPE '!'"}
+         ${pressedBy === undefined ? '' : 'AND instr(resolution_json, ?) > 0'}
        ORDER BY created_at DESC, id LIMIT ?`,
       scope.workspaceId,
       scope.channelId,
       scope.threadTs,
       scope.agentId,
-      ...(pressedBy === undefined ? [] : [`%${JSON.stringify({ turnJobId: pressedBy }).slice(1, -1).replace(/[!%_]/g, '!$&')}%`]),
+      ...(pressedBy === undefined ? [] : [JSON.stringify({ turnJobId: pressedBy }).slice(1, -1)]),
       Math.max(1, Math.min(50, limit)),
     ) as unknown as UiSurfaceRow[];
     return decodeAll(rows, scope.channelId);
