@@ -8,6 +8,7 @@
 import { CONNECTION_REQUEST_METHODS, CONNECTION_REQUEST_TOOL_NAME } from '../connections/request-tool.ts';
 import { MANAGED_CONNECTOR_CATALOG, practiceUse } from '../connections/catalog/index.ts';
 import { matchesEgressPrefix } from '../config/egress.ts';
+import { mcpToolNamePart, mountedMcpToolPrefix } from '../config/mcp-tool-name.ts';
 import type { PracticeKeptInput, PracticeKeptResult, PracticeStep } from '../management/test-run-types.ts';
 import { redactCredentialLikeContent } from '../security/content-validation.ts';
 import { READ_WEB_PAGE_TOOL_NAME, WEB_SEARCH_TOOL_NAME } from '../web/names.ts';
@@ -296,8 +297,8 @@ export function stepNames(plan: StepNamePlan, call: Pick<PracticeToolCall, 'tool
   const { toolName: name } = call;
   if (name.startsWith('mcp__')) {
     // Flue names an MCP tool `mcp__<server>__<tool>`, each part sanitized; the server part is a connection's ID.
-    const connection = (plan.mcpConnections ?? []).find(({ id }) => name.startsWith(`mcp__${mcpToolNamePart(id)}__`));
-    const part = connection ? name.slice(`mcp__${mcpToolNamePart(connection.id)}__`.length) : name.split('__').slice(2).join('__');
+    const connection = (plan.mcpConnections ?? []).find(({ id }) => name.startsWith(mountedMcpToolPrefix(id)));
+    const part = connection ? name.slice(mountedMcpToolPrefix(connection.id).length) : name.split('__').slice(2).join('__');
     const tool = connection?.allowedTools.find((allowed) => mcpToolNamePart(allowed) === part) ?? part;
     return { ...connection?.displayName ? { service: connection.displayName } : {}, tool: tool || 'an MCP tool' };
   }
@@ -315,7 +316,7 @@ export function readService(plan: StepNamePlan, { toolName, input }: Pick<Practi
   // Every Slack tool any run mounts: a run never calls a tool it did not mount.
   if (slackRunToolNames('message').includes(toolName)) return 'Slack';
   if (toolName.startsWith('mcp__')) {
-    return (plan.mcpConnections ?? []).find(({ id }) => toolName.startsWith(`mcp__${mcpToolNamePart(id)}__`))?.displayName;
+    return (plan.mcpConnections ?? []).find(({ id }) => toolName.startsWith(mountedMcpToolPrefix(id)))?.displayName;
   }
   if (toolName === CONNECTION_REQUEST_TOOL_NAME) {
     const url = typeof input === 'object' && input !== null ? (input as { url?: unknown }).url : undefined;
@@ -448,10 +449,6 @@ function asText(value: unknown): string {
   } catch {
     return String(value);
   }
-}
-
-function mcpToolNamePart(value: string): string {
-  return value.replace(/[^A-Za-z0-9_-]/g, '_').replace(/^_+|_+$/g, '') || 'unnamed';
 }
 
 /**

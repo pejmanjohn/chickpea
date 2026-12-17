@@ -1,3 +1,4 @@
+import { mountedMcpToolName } from './mcp-tool-name.ts';
 import type { RepositoryGrant, SkillConfig } from './types.ts';
 
 export interface ConnectorSkillScope {
@@ -58,6 +59,9 @@ const API_REQUEST_AUTH = [
 
 const MCP_AUTOMATIC_AUTH =
   "Call this service with its MCP tools. Authentication is handled automatically by the workspace's connection; never ask the user for a token.";
+
+const MCP_MOUNTED_NAMES =
+  'Call these tools by the full names listed here. The notes above may use shorter names for the same tools.';
 
 const API_REQUEST_ERRORS = [
   '## Errors and connection restrictions',
@@ -563,7 +567,9 @@ function mcpGuideSkill(scope: McpConnectorSkillScope): SkillConfig[] {
       '## Your connection',
       '',
       `- Server: ${inlineValues([scope.url])}`,
-      `- Tools: ${inlineValues(scope.allowedTools)}`,
+      `- Tools: ${inlineValues(scope.allowedTools.map((tool) => mountedMcpToolName(scope.id, tool)))}`,
+      '',
+      MCP_MOUNTED_NAMES,
     ].join('\n'),
     enabled: true,
   }];

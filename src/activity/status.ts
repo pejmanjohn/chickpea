@@ -1,4 +1,5 @@
 import { matchesEgressPrefix } from '../config/egress.ts';
+import { mcpToolNamePart } from '../config/mcp-tool-name.ts';
 import {
   extractCurlRequests,
   parseShellCommands,
@@ -368,10 +369,6 @@ function mcpConnectionForTool(
   if (!serverId) return undefined;
   const [match, extra] = [...context.mcpConnections].filter(([id]) => mcpToolNamePart(id) === serverId);
   return match && !extra ? { id: match[0], displayName: match[1] } : undefined;
-}
-
-function mcpToolNamePart(value: string): string {
-  return value.replace(/[^A-Za-z0-9_-]/g, '_').replace(/^_+|_+$/g, '') || 'unnamed';
 }
 
 function cloneSemanticDescriptor(
