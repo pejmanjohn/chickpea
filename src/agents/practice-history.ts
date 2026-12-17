@@ -1,14 +1,15 @@
 /**
  * The message a practice run sends its Agent (practice runs §2, FDE B1). A
- * first question goes as it is. A follow-up quotes the conversation's
- * earlier turns first: each question and reply, and under each reply one
- * line naming what that turn read, never what it returned. The state store
- * writes it from its own rows, so a client sends only the conversation's ID
- * and cannot forge an earlier reply. All of it is escaped as a person's
- * Slack text is.
+ * follow-up quotes the conversation's earlier turns first: each question and
+ * reply, and under each reply one line naming what that turn read, never
+ * what it returned. Then the time it was asked, as a direct message's
+ * request gives it, and the question. The state store writes it from its own
+ * rows, so a client sends only the conversation's ID and cannot forge an
+ * earlier reply. What a person wrote is escaped as their Slack text is.
  */
 import type { PracticeStep, PracticeTurn } from '../management/test-run-types.ts';
 import { CONNECTION_REQUEST_TOOL_NAME } from '../connections/request-tool.ts';
+import { currentRequestTimeLines } from '../slack/context-format.ts';
 import { escapeSlackControlCharacters } from '../slack/message-format.ts';
 import { READ_WEB_PAGE_TOOL_NAME, WEB_SEARCH_TOOL_NAME } from '../web/names.ts';
 import { practiceLine } from './practice-steps.ts';
@@ -27,9 +28,27 @@ const LINE_BREAK = /\r\n?|[\n\v\f\x1c-\x1e\x85\u2028\u2029]/;
 
 export const PRACTICE_HISTORY_HEADING = 'Earlier in this practice conversation (quoted):';
 export const PRACTICE_NEW_QUESTION = 'New question:';
+export const PRACTICE_QUESTION = 'Question:';
 
-/** The message, and how many earlier turns it quotes: none for a first question, or when none fits. */
-export function practiceMessage(question: string, earlier: readonly PracticeTurn[]): { message: string; quoted: number } {
+/**
+ * When the question was asked: `at`, in the caller's Slack profile timezone,
+ * or in UTC without one, as a direct message's request states it.
+ */
+export interface PracticeAskedTime {
+  at: number;
+  timezone: string | undefined;
+}
+
+/**
+ * The message, and how many earlier turns it quotes: none for a first
+ * question, or when none fits. With `asked`, the time comes before the
+ * question, under its own label; a message without it is the question alone.
+ */
+export function practiceMessage(
+  question: string,
+  earlier: readonly PracticeTurn[],
+  asked?: PracticeAskedTime,
+): { message: string; quoted: number } {
   const blocks: string[] = [];
   let bytes = byteLength(PRACTICE_HISTORY_HEADING);
   for (const turn of [...earlier].reverse()) {
@@ -38,10 +57,14 @@ export function practiceMessage(question: string, earlier: readonly PracticeTurn
     if (bytes > PRACTICE_HISTORY_BYTES) break;
     blocks.unshift(block);
   }
-  const asked = escapeSlackControlCharacters(question);
-  if (blocks.length === 0) return { message: asked, quoted: 0 };
+  const text = escapeSlackControlCharacters(question);
+  const time = asked && currentRequestTimeLines(String(asked.at / 1_000), asked.timezone);
+  const now = time ? [time.join('\n')] : [];
+  if (blocks.length === 0) {
+    return { message: time ? [...now, `${PRACTICE_QUESTION}\n${text}`].join('\n\n') : text, quoted: 0 };
+  }
   return {
-    message: [PRACTICE_HISTORY_HEADING, ...blocks, `${PRACTICE_NEW_QUESTION}\n${asked}`].join('\n\n'),
+    message: [PRACTICE_HISTORY_HEADING, ...blocks, ...now, `${PRACTICE_NEW_QUESTION}\n${text}`].join('\n\n'),
     quoted: blocks.length,
   };
 }
@@ -67,7 +90,8 @@ function quoted(text: string): string {
 export function practiceDigest(steps: readonly PracticeStep[], moreSteps = 0): string {
   const entries = new Map<string, { what: string[]; times: number }>();
   for (const step of steps) {
-    const what = [...digestNames(step), step.outcome];
+    // A change that ran as a check is named as one: the turn made no change, and its line must not read as if it had.
+    const what = [...digestNames(step), ...step.checked ? ['checked, not made'] : [], step.outcome];
     const key = what.join('\u0000');
     const entry = entries.get(key);
     if (entry) entry.times += 1;

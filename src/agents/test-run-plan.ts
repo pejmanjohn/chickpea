@@ -1,13 +1,16 @@
 /**
  * A test run's plan (V5): the Agent a direct message from the caller runs,
- * from the parts `resolveAgentRunPlan` resolves for them, narrowed to reads.
+ * from the parts `resolveAgentRunPlan` resolves for them, narrowed to reads
+ * and to writes the service can check without making. Its repositories and
+ * coding workspace are the Agent's own, reached read-only
+ * (runtimePlanRepositoryAccess).
  * Only admission compiles one, so nothing at Worker startup imports this.
  */
 import { compileRuntimePlan, RUNTIME_PLAN_SCHEMA_VERSION, type RuntimePlanV2 } from './runtime-plan.ts';
 import type { AgentRunPlanParts } from './run-plan-resolution.ts';
 import type { InstallationOwnership } from '../config/installation-scope.ts';
 import { mcpToolDeclaredRead } from '../config/mcp-tool-policy.ts';
-import { MANAGED_CONNECTOR_CATALOG } from '../connections/catalog/index.ts';
+import { MANAGED_CONNECTOR_CATALOG, practiceUse } from '../connections/catalog/index.ts';
 import type { EffectiveConnectionAccount } from '../connections/types.ts';
 import { opaqueId } from '../work/admission.ts';
 
@@ -28,14 +31,15 @@ export interface TestRunConversation {
 export function compileTestRunPlan(parts: AgentRunPlanParts, test: TestRunConversation): RuntimePlanV2 {
   const { handoffContext: _handoff, threadGuest: _guest, ...assignment } = parts.assignment;
   return compileRuntimePlan({
-    assignment: { ...assignment, agent: { ...assignment.agent, repositories: [] } },
+    assignment,
     ...(test.installation ? { installation: test.installation } : {}),
     instructions: test.instructions,
     memoryEpoch: test.memoryEpoch,
     runtimeModel: parts.runtimeModel,
     ...(parts.runtimeModelRoute ? { runtimeModelRoute: parts.runtimeModelRoute } : {}),
+    ...(parts.codingWorkspace ? { codingWorkspace: true, codingModel: parts.codingWorkspace.codingModel } : {}),
     webSearch: parts.webSearch,
-    effectiveConnections: parts.connections.flatMap(readsOnly),
+    effectiveConnections: parts.connections.flatMap(practiceOnly),
     ...(parts.teamReconnects ? { teamReconnects: parts.teamReconnects } : {}),
     ...(parts.personalReconnects ? { personalReconnects: parts.personalReconnects } : {}),
   }, {
@@ -51,19 +55,21 @@ export function compileTestRunPlan(parts: AgentRunPlanParts, test: TestRunConver
   });
 }
 
-/** The caller's connections a test run cannot read through at all; a run leaves each out and lists it with its fix. */
+/** The caller's connections a test run cannot use at all; a run leaves each out and lists it with its fix. */
 export function untestableConnections(connections: readonly EffectiveConnectionAccount[]): EffectiveConnectionAccount[] {
-  return connections.filter((connection) => readsOnly(connection).length === 0);
+  return connections.filter((connection) => practiceOnly(connection).length === 0);
 }
 
 /**
  * A connection as a test run may use it, or none when it has nothing that
- * reads. An MCP tool counts when a person marked it a read, or no one marked
- * it and its server says it only reads (mcpToolDeclaredRead); the run checks
- * that again at every call. An API connection keeps its methods; on a
- * test run its egress scopes and `connection_request` allow only GET and HEAD.
+ * reads or checks. An MCP tool counts when a person marked it a read, or no
+ * one marked it and its server says it only reads (mcpToolDeclaredRead); the
+ * run checks that again at every call. A managed capability counts when it
+ * reads, or writes with a check (practiceUse), which the run calls only as a
+ * check. An API connection keeps its methods; on a test run its egress scopes
+ * and `connection_request` allow only GET and HEAD.
  */
-function readsOnly(connection: EffectiveConnectionAccount): EffectiveConnectionAccount[] {
+function practiceOnly(connection: EffectiveConnectionAccount): EffectiveConnectionAccount[] {
   const { policy } = connection;
   if (policy.kind === 'mcp') {
     const allowedTools = policy.allowedTools.filter((tool) => mcpToolDeclaredRead(policy, tool));
@@ -71,7 +77,7 @@ function readsOnly(connection: EffectiveConnectionAccount): EffectiveConnectionA
   }
   if (policy.kind === 'managed') {
     const allowedCapabilities = policy.allowedCapabilities
-      .filter((id) => MANAGED_CONNECTOR_CATALOG.capability(id)?.effect === 'read');
+      .filter((id) => practiceUse(MANAGED_CONNECTOR_CATALOG.capability(id)) !== undefined);
     return allowedCapabilities.length > 0 ? [{ ...connection, policy: { ...policy, allowedCapabilities } }] : [];
   }
   return [connection];

@@ -1378,7 +1378,7 @@ test('manifest execution sends validated arguments at the pinned version and bou
   const large = { cards: Array.from({ length: 400 }, (_, index) => ({ id: index, desc: 'x'.repeat(2_000) })) };
   const provider = recordingProvider(large, calls);
 
-  const result = await provider.execute({
+  const result = await provider.execute({ mode: 'apply',
     policy: FRESHDESK_POLICY,
     capability: 'freshdesk.add_note_to_ticket',
     arguments: { ticket_id: 42, body: 'Printer fixed.' },
@@ -1395,7 +1395,7 @@ test('manifest execution sends validated arguments at the pinned version and bou
   assert.ok(new TextEncoder().encode(JSON.stringify(result.data)).byteLength <= 65_536);
 
   await assert.rejects(
-    provider.execute({
+    provider.execute({ mode: 'apply',
       policy: FRESHDESK_POLICY,
       capability: 'freshdesk.add_note_to_ticket',
       arguments: { body: 'No ticket' },
@@ -1417,7 +1417,7 @@ test('a write that times out after dispatch is reported as possibly completed', 
   });
 
   await assert.rejects(
-    provider.execute({
+    provider.execute({ mode: 'apply',
       policy: FRESHDESK_POLICY,
       capability: 'freshdesk.add_note_to_ticket',
       arguments: { ticket_id: 42, body: 'Printer fixed.' },
@@ -1722,18 +1722,18 @@ test('moving a card to a list on another board is rejected before the write disp
 
   await assert.rejects(
     boardProvider({ card: 'board_a', list: 'board_b' }, calls)
-      .execute({ policy: CARD_POLICY, capability: 'trello.update_cards_by_id_card', arguments: MOVE }),
+      .execute({ mode: 'apply', policy: CARD_POLICY, capability: 'trello.update_cards_by_id_card', arguments: MOVE }),
     rejectedBeforeDispatch,
   );
   assert.deepEqual(calls.sort(), ['TRELLO_GET_CARDS_BY_ID_CARD', 'TRELLO_GET_LISTS_BOARD_BY_ID_LIST']);
 
   calls.length = 0;
   await boardProvider({ card: 'board_a', list: 'board_a' }, calls)
-    .execute({ policy: CARD_POLICY, capability: 'trello.update_cards_by_id_card', arguments: MOVE });
+    .execute({ mode: 'apply', policy: CARD_POLICY, capability: 'trello.update_cards_by_id_card', arguments: MOVE });
   assert.equal(calls.at(-1), 'TRELLO_UPDATE_CARDS_BY_ID_CARD');
 
   calls.length = 0;
-  await boardProvider({ card: 'board_a', list: 'board_b' }, calls).execute({
+  await boardProvider({ card: 'board_a', list: 'board_b' }, calls).execute({ mode: 'apply',
     policy: CARD_POLICY,
     capability: 'trello.update_cards_by_id_card',
     arguments: { idCard: 'c'.repeat(24), name: 'Renamed' },
@@ -1757,7 +1757,7 @@ test('a list move fails closed when the card lookup is empty, shaped differently
   for (const [name, card, list] of cases) {
     const calls: string[] = [];
     await assert.rejects(
-      cardLookupProvider(card, list, calls).execute({
+      cardLookupProvider(card, list, calls).execute({ mode: 'apply',
         policy: CARD_POLICY,
         capability: 'trello.update_cards_by_id_card',
         arguments: MOVE,

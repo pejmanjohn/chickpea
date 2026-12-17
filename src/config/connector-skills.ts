@@ -65,7 +65,8 @@ const API_REQUEST_ERRORS = [
   "- A result with `ok: false` and a `status` is the service's answer: read its error message in `response`. A `401` or `403` means the connection's credential is invalid or expired, or its scope does not permit the operation; tell the user to update it in the admin under **Profiles → Connections**, and never ask them to paste a token into chat.",
   "- A result with `sent: false` was refused before it reached the service. `method_not_allowed` and `url_not_allowed` mean the operator limited this connection's methods or paths: explain the restriction and do not retry with another method, host, or URL. `ambiguous_connection` lists the connections to choose from with `connection`. `write_not_allowed` means changes cannot be made from this response.",
   '- `failed` means the request did not complete. For a write, check whether it took effect before retrying.',
-  '- `responseTruncated: true` means the response was cut off: request fewer fields or a smaller page and paginate.',
+  '- `responseTruncated: true` means the response was cut off, and `hint` says how much you got. When `savedTo` names a file, the whole response is there: read the rest with your file tools before answering. Otherwise request fewer fields or a smaller page and paginate.',
+  '- `response_too_large` means the service answered with more than Chickpea reads, and none of it was kept: request fewer fields or a smaller page.',
   '- Before choosing a recipe, check **Your connection** for the methods and paths actually allowed. A recipe does not override those restrictions.',
 ].join('\n');
 

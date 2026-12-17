@@ -519,18 +519,20 @@ for (const [name, data] of [
   ['cards whose buttons only open links', { [SLACK_DISPLAY_COMPONENTS_DATA_NAME]: [[{ kind: 'cards', spec: LINK_CARDS }]] }],
   ['next steps that only open links', { [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [LINK_STEPS] }],
 ] as Array<[string, Record<string, unknown[]>]>) {
-  test(`a top-level scheduled post with ${name} has no button to press, so a reply in its thread reaches no Agent`, async () => withFixture(async (f) => {
+  test(`a top-level scheduled post with ${name} roots a thread its Agent owns, so a reply typed under it reaches the Agent`, async () => withFixture(async (f) => {
     const slack = routineSlack();
     const run = await runOccurrence(f, { id: 'rrun_plain', slack, data: { ...result('succeeded'), ...data } });
     assert.equal(run.status, 'succeeded');
     const post = slack.posts[0]!;
-    await f.reply(post.ts, OTHER, 'Why did spend jump at 8?');
-    assert.equal(f.jobs.length, 0, 'nobody addressed the Agent');
-    assert.equal(await f.stores.config.getAgentThreadRoute(TEAM, CHANNEL, post.ts), undefined);
+    assert.equal((await f.stores.config.getAgentThreadRoute(TEAM, CHANNEL, post.ts))?.agentId, AGENT.id);
+    await f.reply(post.ts, OTHER, 'FYI the spring sale ended a day early, so spend will drop.');
+    assert.equal(f.jobs.length, 1, 'a reply under the Agent\'s own post reaches it');
+    assert.equal(f.jobs[0]!.assignment.agentId, AGENT.id);
+    assert.equal(f.jobs[0]!.turn.threadTs, post.ts);
   }));
 }
 
-test('a scheduled post in its saved thread puts its question in that thread', async () => withFixture(async (f) => {
+test('a scheduled post in its saved thread puts its question in that thread, and leaves who owns that thread alone', async () => withFixture(async (f) => {
   const slack = routineSlack();
   await runOccurrence(f, { id: 'rrun_saved', slack, threadTs: SAVED_THREAD, data: { ...result('succeeded'), [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [QUESTION] } });
   const [post, card] = slack.posts as [SlackPost, SlackPost];
@@ -539,6 +541,7 @@ test('a scheduled post in its saved thread puts its question in that thread', as
   const surface = await f.surface(uiSurfaceId('occurrence:rrun_saved', INTERACTIVE_SURFACE_SLOT));
   assert.equal(surface?.threadTs, SAVED_THREAD);
   assert.equal(surface?.messageTs, card.ts);
+  assert.equal(await f.stores.config.getAgentThreadRoute(TEAM, CHANNEL, SAVED_THREAD), undefined);
 }));
 
 test("an Agent with its own Slack app posts the result and its buttons as its own bot, with no persona", async () => withFixture(async (f) => {
@@ -598,7 +601,7 @@ test('a post Slack refuses for its blocks posts once more as its text alone, and
   assert.match(post.text ?? '', /Spend by hour\n6am 40, 7am 71, 8am 92/, 'what the refused chart said still reaches the Channel');
   assert.equal(run.deliveryMessageTs, post.ts, 'the receipt is the post that stands');
   assert.deepEqual(await f.turnSurfaces('occurrence:rrun_chart_refused'), []);
-  assert.equal(await f.stores.config.getAgentThreadRoute(TEAM, CHANNEL, post.ts), undefined);
+  assert.equal((await f.stores.config.getAgentThreadRoute(TEAM, CHANNEL, post.ts))?.agentId, AGENT.id, 'the post that stands owns its thread');
 
   // A question under it was never refused: it still posts, under the text.
   const asking = routineSlack({ refuseBlocks: refuseCharts });

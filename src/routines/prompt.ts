@@ -38,6 +38,8 @@ export interface PreparedRoutinePrompt {
 interface NormalizedRoutineResult {
   status: 'succeeded' | 'no_op';
   message: string;
+  /** Posted after `message`, each on its own; absent for one post. */
+  moreMessages?: string[];
   changeKeyHash: string | null;
   suppressedAsNoOp: boolean;
   completeness?: 'partial';
@@ -69,6 +71,7 @@ export function routineExecutionInstructions(
     direct
       ? 'Return outcome="no_op" when nothing should be posted. Otherwise return outcome="succeeded", a concise thread-visible message, and a stable non-secret changeKey when the routine posts only on change.'
       : 'Return outcome="no_op" when nothing should be posted. Otherwise return outcome="succeeded", a concise channel-visible message, and a stable non-secret changeKey when the routine posts only on change.',
+    `Only when the saved task or Agent instructions ask for separate posts, such as one per finding, return the first in message and each further one in moreMessages, at most ${ROUTINE_LIMITS.maxPostsPerRun} in all; when there are more, put the rest together in the last. Otherwise return one message and omit moreMessages. Chickpea posts each as its own message where message goes, in order. Files, cards and buttons go with the first. One changeKey covers them all.`,
   ];
 }
 
@@ -215,10 +218,13 @@ export function normalizeRoutineModelResult(
   run: RoutineRun,
   routine: RoutineDefinition,
 ): NormalizedRoutineResult {
-  const message = result.message.trim();
+  // A blank entry is no post; the first that remains is the run's message.
+  const [message = '', ...moreMessages] = [result.message, ...result.moreMessages ?? []]
+    .map((text) => text.trim()).filter(Boolean);
   if (
-    [...message].length > 4_000 ||
-    new TextEncoder().encode(message).byteLength > 16_000 ||
+    moreMessages.length >= ROUTINE_LIMITS.maxPostsPerRun ||
+    [message, ...moreMessages].some((text) =>
+      [...text].length > 4_000 || new TextEncoder().encode(text).byteLength > 16_000) ||
     (result.outcome === 'succeeded' && !message)
   ) {
     throw new RoutineRuntimeError('result_invalid', 'The routine result was not safe to deliver.');
@@ -244,6 +250,7 @@ export function normalizeRoutineModelResult(
   return {
     status: 'succeeded',
     message,
+    ...(moreMessages.length ? { moreMessages } : {}),
     changeKeyHash,
     suppressedAsNoOp: false,
     ...(result.completeness === 'partial' ? { completeness: 'partial' as const } : {}),

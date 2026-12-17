@@ -26,6 +26,7 @@ import type {
   ManagedConnectionProvider,
   ManagedConnectionValidationResult,
   ManagedGoogleFileFinder,
+  ManagedInvocationMode,
   ManagedPageListing,
 } from '../managed.ts';
 import {
@@ -210,10 +211,16 @@ interface ComposioManagedConnectionProviderOptions {
   }) => Promise<ComposioConnectedAccount>;
 }
 
+/** Whether a capability's calls apply, as in Slack, or check, as in a practice run (ManagedInvocationMode). */
+export interface ComposioCallContext {
+  mode: ManagedInvocationMode;
+}
+
 export interface ComposioCapability {
   toolkit: string;
   tool: string;
-  arguments(input: Record<string, unknown>): Record<string, unknown>;
+  /** In a check, a write's arguments ask the service to check the change and make none. */
+  arguments(input: Record<string, unknown>, context?: ComposioCallContext): Record<string, unknown>;
   sanitize(
     data: Record<string, unknown>,
     input: Record<string, unknown>,
@@ -222,6 +229,31 @@ export interface ComposioCapability {
     input: Record<string, unknown>,
     read: (tool: string, arguments_: Record<string, unknown>) => Promise<Record<string, unknown>>,
   ): Promise<void>;
+  /**
+   * A capability that makes several calls runs here instead of one dispatch of `tool`, with the
+   * input `arguments` accepted. It makes at most one write, and in a check sends it as one.
+   */
+  run?(
+    input: Record<string, unknown>,
+    calls: ComposioCalls,
+    context: ComposioCallContext,
+  ): Promise<{ data: Record<string, unknown>; logId?: string }>;
+}
+
+export interface ComposioAnswer {
+  data: Record<string, unknown>;
+  error?: string | null | undefined;
+  successful?: boolean | undefined;
+  logId?: string | undefined;
+}
+
+export interface ComposioCalls {
+  /** A read. Before the write it rechecks authority like every call before dispatch; after it, it is a readback. A refused read throws. */
+  read(tool: string, arguments_: Record<string, unknown>): Promise<Record<string, unknown>>;
+  /** The capability's write. From here a timeout or 5xx is ambiguous. Returns Composio's whole answer, refused or not. */
+  write(tool: string, arguments_: Record<string, unknown>): Promise<ComposioAnswer>;
+  /** The failure the provider reports for a refused answer when nothing more specific reads from it. */
+  refused(answer: ComposioAnswer): Promise<ManagedProviderRequestError>;
 }
 
 /**
@@ -1126,7 +1158,7 @@ const COMPOSIO_CAPABILITIES: Readonly<Record<string, ComposioCapability>> = {
   'ads.campaigns.create_paused': {
     toolkit: 'googleads',
     tool: 'GOOGLEADS_MUTATE_CAMPAIGNS',
-    arguments: (input) => {
+    arguments: (input, context) => {
       const customerId = requiredGoogleAdsId(input.customerId, 'customerId');
       const start = optionalString(input.startDate, 'startDate', 10);
       const end = optionalString(input.endDate, 'endDate', 10);
@@ -1146,7 +1178,7 @@ const COMPOSIO_CAPABILITIES: Readonly<Record<string, ComposioCapability>> = {
           ...(start ? { start_date_time: `${start} 00:00:00` } : {}),
           ...(end ? { end_date_time: `${end} 23:59:59` } : {}),
         },
-      }]);
+      }], context);
     },
     sanitize: projectGoogleAdsMutation,
   },
@@ -1156,7 +1188,7 @@ const COMPOSIO_CAPABILITIES: Readonly<Record<string, ComposioCapability>> = {
   'ads.budgets.create': {
     toolkit: 'googleads',
     tool: 'GOOGLEADS_MUTATE_CAMPAIGN_BUDGETS',
-    arguments: (input) => {
+    arguments: (input, context) => {
       requiredCurrencyCode(input.currencyCode);
       return googleAdsMutationArguments(
         requiredGoogleAdsId(input.customerId, 'customerId'),
@@ -1167,6 +1199,7 @@ const COMPOSIO_CAPABILITIES: Readonly<Record<string, ComposioCapability>> = {
           period: 'DAILY',
           explicitly_shared: false,
         } }],
+        context,
       );
     },
     sanitize: projectGoogleAdsMutation,
@@ -1174,7 +1207,7 @@ const COMPOSIO_CAPABILITIES: Readonly<Record<string, ComposioCapability>> = {
   'ads.budgets.update_amount': {
     toolkit: 'googleads',
     tool: 'GOOGLEADS_MUTATE_CAMPAIGN_BUDGETS',
-    arguments: (input) => {
+    arguments: (input, context) => {
       requiredCurrencyCode(input.currencyCode);
       const customerId = requiredGoogleAdsId(input.customerId, 'customerId');
       return googleAdsMutationArguments(customerId, [{
@@ -1185,14 +1218,14 @@ const COMPOSIO_CAPABILITIES: Readonly<Record<string, ComposioCapability>> = {
           amount_micros: requiredGoogleAdsAmount(input.amountMicros),
         },
         update_mask: 'amount_micros',
-      }]);
+      }], context);
     },
     sanitize: projectGoogleAdsMutation,
   },
   'ads.ad_groups.create_paused': {
     toolkit: 'googleads',
     tool: 'GOOGLEADS_MUTATE_AD_GROUPS',
-    arguments: (input) => {
+    arguments: (input, context) => {
       const customerId = requiredGoogleAdsId(input.customerId, 'customerId');
       return googleAdsMutationArguments(customerId, [{ create: {
         name: requiredString(input.name, 'name', 128),
@@ -1201,7 +1234,7 @@ const COMPOSIO_CAPABILITIES: Readonly<Record<string, ComposioCapability>> = {
         campaign: googleAdsResourceName(
           customerId, 'campaigns', input.campaignId, 'campaignId',
         ),
-      } }]);
+      } }], context);
     },
     sanitize: projectGoogleAdsMutation,
   },
@@ -1211,7 +1244,7 @@ const COMPOSIO_CAPABILITIES: Readonly<Record<string, ComposioCapability>> = {
   'ads.keywords.create_paused': {
     toolkit: 'googleads',
     tool: 'GOOGLEADS_MUTATE_AD_GROUP_CRITERIA',
-    arguments: (input) => {
+    arguments: (input, context) => {
       const customerId = requiredGoogleAdsId(input.customerId, 'customerId');
       return googleAdsMutationArguments(customerId, [{ create: {
         ad_group: googleAdsResourceName(
@@ -1226,7 +1259,7 @@ const COMPOSIO_CAPABILITIES: Readonly<Record<string, ComposioCapability>> = {
         ...(input.cpcBidMicros === undefined
           ? {}
           : { cpc_bid_micros: requiredGoogleAdsAmount(input.cpcBidMicros) }),
-      } }]);
+      } }], context);
     },
     sanitize: projectGoogleAdsMutation,
   },
@@ -1235,7 +1268,7 @@ const COMPOSIO_CAPABILITIES: Readonly<Record<string, ComposioCapability>> = {
   'ads.ads.create_paused': {
     toolkit: 'googleads',
     tool: 'GOOGLEADS_MUTATE_AD_GROUP_ADS',
-    arguments: (input) => {
+    arguments: (input, context) => {
       const customerId = requiredGoogleAdsId(input.customerId, 'customerId');
       return googleAdsMutationArguments(customerId, [{ create: {
         ad_group: googleAdsResourceName(
@@ -1249,7 +1282,7 @@ const COMPOSIO_CAPABILITIES: Readonly<Record<string, ComposioCapability>> = {
             descriptions: googleAdsTextAssets(input.descriptions, 'descriptions', 4, 90),
           },
         },
-      } }]);
+      } }], context);
     },
     sanitize: projectGoogleAdsMutation,
   },
@@ -1554,6 +1587,9 @@ async function composioCapability(id: string): Promise<ComposioCapability | unde
   if (id === 'ads.budgets.changes') {
     return (await import('./composio/google-ads-changes.ts')).GOOGLE_ADS_BUDGET_CHANGES;
   }
+  if (id.startsWith('ads.promotions.')) {
+    return (await import('./composio/google-ads-promotions.ts')).GOOGLE_ADS_PROMOTION_CAPABILITIES[id];
+  }
   const toolkit = MANAGED_CONNECTOR_CATALOG.capability(id)?.connectorToolkit;
   const manifest = toolkit ? (await connectorDetail(toolkit)?.load())?.manifest : undefined;
   if (!manifest) return undefined;
@@ -1563,6 +1599,119 @@ async function composioCapability(id: string): Promise<ComposioCapability | unde
     manifestCapabilities.set(manifest, compiled);
   }
   return compiled[id];
+}
+
+/** A write tool a check may dispatch: the service validates the change and applies none. */
+interface ComposioCheckTool {
+  /** The toolkit version at which a check was measured to change nothing; any other pin sends no check. */
+  measuredAt: string;
+  /** Whether these arguments make the call a check. */
+  sends(arguments_: Record<string, unknown>): boolean;
+  /** Whether an accepted answer shows that nothing was applied. */
+  appliedNothing(data: Record<string, unknown>): boolean;
+}
+
+/**
+ * Measured on 2026-12-14 at googleads 20261211_00 (Google Ads API v26): every
+ * Google Ads write Chickpea sends passed validate_only and answered with no
+ * results, a single mutation as `results: []` and a batch as
+ * `mutate_operation_responses: []`.
+ */
+const GOOGLE_ADS_VALIDATE_ONLY: ComposioCheckTool = {
+  measuredAt: '20261211_00',
+  sends: (arguments_) => arguments_.validate_only === true && arguments_.partial_failure === false,
+  appliedNothing: (data) => {
+    const levels = [data, isRecord(data.data) ? data.data : {}];
+    const lists = levels.flatMap((level) => GOOGLE_ADS_RESULT_LISTS.map((key) => level[key]));
+    // Positive evidence: an empty result list where Google puts one, and no level reporting a result or a failure.
+    return lists.some((value) => Array.isArray(value) && value.length === 0) &&
+      lists.every((value) => value === undefined || Array.isArray(value) && value.length === 0) &&
+      levels.every((level) => [level.successful_count, level.successfulCount].every((count) => count === undefined || count === 0) &&
+        !reportsPartialFailure(level.partial_failure_error) && !reportsPartialFailure(level.partialFailureError));
+  },
+};
+
+/** Where Google Ads lists what a mutation made: one entry per applied operation. */
+const GOOGLE_ADS_RESULT_LISTS = ['results', 'mutate_operation_responses', 'mutateOperationResponses'] as const;
+
+/** The write tools a check may dispatch, by Composio tool. A Map, so no inherited property answers for a tool. */
+const COMPOSIO_CHECK_TOOLS: ReadonlyMap<string, ComposioCheckTool> = new Map([
+  'GOOGLEADS_MUTATE_CAMPAIGNS', 'GOOGLEADS_MUTATE_CAMPAIGN_BUDGETS', 'GOOGLEADS_MUTATE_AD_GROUPS',
+  'GOOGLEADS_MUTATE_AD_GROUP_CRITERIA', 'GOOGLEADS_MUTATE_AD_GROUP_ADS', 'GOOGLEADS_BATCH_MUTATE',
+].map((tool) => [tool, GOOGLE_ADS_VALIDATE_ONLY]));
+
+const toolkitReadTools = new Map<string, Promise<ReadonlySet<string>>>();
+
+/** The tools of a toolkit's read capabilities that none of its writes dispatches. */
+function readToolsOf(toolkit: string): Promise<ReadonlySet<string>> {
+  let tools = toolkitReadTools.get(toolkit);
+  if (!tools) {
+    const loading = Promise.all((MANAGED_CONNECTOR_CATALOG.connector(toolkit)?.capabilities ?? [])
+      .map(async ({ id, effect }) => ({ effect, tool: (await composioCapability(id))?.tool })))
+      .then((capabilities) => {
+        const writes = new Set(capabilities.flatMap(({ effect, tool }) => effect !== 'read' && tool ? [tool] : []));
+        return new Set(capabilities.flatMap(({ effect, tool }) => effect === 'read' && tool && !writes.has(tool) ? [tool] : []));
+      });
+    void loading.catch(() => toolkitReadTools.delete(toolkit));
+    toolkitReadTools.set(toolkit, tools = loading);
+  }
+  return tools;
+}
+
+/** Admits one call of a write's check, and returns the check whose answer it must verify; undefined for a read. */
+type CheckGate = (tool: string, arguments_: unknown) => ComposioCheckTool | undefined;
+
+/**
+ * Every call a write's check makes passes here before it leaves: a read tool
+ * of its toolkit, or a COMPOSIO_CHECK_TOOLS call whose arguments make it a
+ * check, at the toolkit version it was measured on. Anything else is refused
+ * with nothing sent, so a capability that forgets its check, a lookup that
+ * reaches a write tool, or a pin no one measured fails closed.
+ */
+async function checkGate(toolkit: string): Promise<CheckGate> {
+  const reads = await readToolsOf(toolkit);
+  const version = requireToolkitVersion(toolkit);
+  return (tool, arguments_) => {
+    if (reads.has(tool)) return undefined;
+    const check = COMPOSIO_CHECK_TOOLS.get(tool);
+    if (check && check.measuredAt !== version) {
+      throw new ManagedProviderRequestError('validation_failed',
+        'Chickpea has not confirmed that this service\'s checks change nothing at its current version, so it sent nothing',
+        { remoteCallCount: 0, providerToolCallCount: 0, capabilityToolDispatched: false, definiteFailure: true });
+    }
+    if (check && isRecord(arguments_) && check.sends(arguments_)) return check;
+    throw new ManagedProviderRequestError('validation_failed',
+      'A practice run only checks this change, and this call would make it, so Chickpea sent nothing',
+      { remoteCallCount: 0, providerToolCallCount: 0, capabilityToolDispatched: false, definiteFailure: true });
+  };
+}
+
+/**
+ * A check's answer, unless the service accepted it without showing that
+ * nothing applied: then the change may have applied. Only an answer marked
+ * failed is a refusal; one that carries an error is checked like any other.
+ */
+function checkedAnswer<T extends ComposioAnswer>(check: ComposioCheckTool | undefined, answer: T): T {
+  if (check && answer.successful !== false && !check.appliedNothing(isRecord(answer.data) ? answer.data : {})) {
+    throw new ManagedProviderRequestError('ambiguous',
+      'The service answered this check as if it had made the change, so it may have. Read the current state before trying again.',
+      { remoteCallCount: 0, providerToolCallCount: 0, capabilityToolDispatched: true });
+  }
+  return answer;
+}
+
+/** What a single-call write's check answers the Agent with in place of the service's result. */
+function checkedResult(toolkit: string, arguments_: Record<string, unknown>): Record<string, unknown> {
+  const service = MANAGED_CONNECTOR_CATALOG.connector(toolkit)?.label ?? 'The service';
+  const operations = Array.isArray(arguments_.operations) ? arguments_.operations : [];
+  const creates = operations.some((operation) => isRecord(operation) && operation.create !== undefined);
+  return {
+    status: 'checked',
+    applied: false,
+    operations: operations.length || 1,
+    message: `${service} checked ${operations.length > 1 ? 'these changes and would accept them' : 'this change and would accept it'}. ` +
+      `Nothing was changed, because this is a practice run.${creates ? ' Nothing was created, so there is no new ID.' : ''}`,
+  };
 }
 
 /** Every manifest write, and these written here, may have completed when it times out. */
@@ -1624,6 +1773,8 @@ const AMBIGUOUS_WRITE_CAPABILITIES = new Set([
   'ads.ads.create_paused',
   'ads.ads.pause',
   'ads.ads.enable',
+  'ads.promotions.schedule',
+  'ads.promotions.unschedule',
   'youtube.playlists.create',
   'youtube.playlists.update',
   'youtube.playlist_items.add',
@@ -2079,7 +2230,7 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
   async execute(input: ManagedConnectionExecutionInput): Promise<ManagedConnectionExecutionResult> {
     try {
       const result = await this.executeCapability(input);
-      recordExecution(input.policy, input.capability, result.logId);
+      recordExecution(input.policy, input.capability, input.mode, result.logId);
       return result;
     } catch (error) {
       recordExecutionFailure(input.policy, input.capability, error);
@@ -2108,6 +2259,9 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
         { remoteCallCount: 0, providerToolCallCount: 0, capabilityToolDispatched: false },
       );
     }
+    const context: ComposioCallContext = { mode: input.mode };
+    // A write in a check, whose every call checkGate admits. A read's calls, its lookups included, run as in Slack.
+    const checking = context.mode === 'check' && MANAGED_CONNECTOR_CATALOG.capability(input.capability)?.effect !== 'read';
     let executionArguments: Record<string, unknown>;
     let toolArguments: Record<string, unknown> | undefined;
     let providerVersion: string;
@@ -2150,7 +2304,7 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
       validateManagedResourceMetadata(input.policy, input.capability, executionArguments);
       toolArguments = input.capability === 'youtube.videos.upload'
         ? undefined
-        : capability.arguments(executionArguments);
+        : capability.arguments(executionArguments, context);
       providerVersion = requireToolkitVersion(capability.toolkit);
       signal = boundedSignal(input.signal);
     } catch (error) {
@@ -2171,8 +2325,11 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
     let providerToolCallCount = 0;
     let capabilityToolDispatched = false;
     let dispatchingCapability = false;
+    // A check applies nothing, so one that timed out changed nothing either.
+    const ambiguous = context.mode !== 'check' && ambiguousWrite(input.capability);
     try {
       const rawClient = await this.client(apiKey);
+      const admit = checking ? await checkGate(capability.toolkit) : undefined;
       const beforeCall = async (toolCall: boolean): Promise<void> => {
         // Readback after an accepted write must finish even if authority changed.
         if (!capabilityToolDispatched) await input.revalidateAuthority?.();
@@ -2182,20 +2339,27 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
       const client: ComposioClientLike = {
         ...rawClient,
         ...(rawClient.tools ? { tools: { execute: async (...args: Parameters<NonNullable<ComposioClientLike['tools']>['execute']>) => {
+          const check = admit?.(args[0], args[1].arguments);
           await beforeCall(true);
           if (dispatchingCapability) capabilityToolDispatched = true;
-          return rawClient.tools!.execute(...args);
+          return checkedAnswer(check, await rawClient.tools!.execute(...args));
         } } } : {}),
         sessions: { create: async (...args) => {
           await beforeCall(false);
           const session = await rawClient.sessions.create(...args);
           return { execute: async (...executionArgs) => {
+            const check = admit?.(executionArgs[0], executionArgs[1]);
             await beforeCall(true);
             if (dispatchingCapability) capabilityToolDispatched = true;
-            return session.execute(...executionArgs);
+            return checkedAnswer(check, await session.execute(...executionArgs));
           } };
         } },
       };
+      // Staging sends a file before any gated call, so a check refuses an upload before anything leaves.
+      if (checking && input.capability === 'youtube.videos.upload') {
+        throw new ManagedProviderRequestError('validation_failed', 'A practice run cannot upload a file, so Chickpea sent nothing',
+          { remoteCallCount: 0, providerToolCallCount: 0, capabilityToolDispatched: false, definiteFailure: true });
+      }
       // Validate the exact publishing identity before staging customer bytes
       // into Composio. Ambiguous Brand-channel credentials must fail without
       // the artifact leaving Chickpea's invocation sandbox.
@@ -2221,7 +2385,7 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
         toolArguments = capability.arguments({
           ...executionArguments,
           [MANAGED_ARTIFACT_ARGUMENT]: staged,
-        });
+        }, context);
       }
       if (!toolArguments) throw new Error('Composio capability arguments are unavailable');
       let notionGate: ReturnType<typeof notionScopeGate> | undefined;
@@ -2272,6 +2436,54 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
             definiteFailure: true,
           },
         );
+      }
+      if (capability.run) {
+        const refused = async (answer: ComposioAnswer) => {
+          const providerStatus = reportedProviderStatus(answer.data);
+          return new ManagedProviderRequestError(
+            'provider_unavailable',
+            reportedFailureMessage(providerStatus, await reportedFailureReason(answer.error, apiKey)),
+            {
+              providerTool: capability.tool,
+              providerVersion,
+              remoteCallCount,
+              providerToolCallCount,
+              capabilityToolDispatched,
+              definiteFailure: true,
+              ...(providerStatus === undefined ? {} : { providerStatus }),
+              ...(answer.logId ? { providerLogId: answer.logId } : {}),
+            },
+          );
+        };
+        const call = (tool: string, arguments_: Record<string, unknown>) => executeComposioTool(client, input.policy, {
+          toolkit: capability.toolkit, version: providerVersion, tool, arguments: arguments_, signal,
+        });
+        const ran = await capability.run(executionArguments, {
+          read: async (tool, arguments_) => {
+            const answer = await call(tool, arguments_);
+            if (answer.successful === false || answer.error) throw await refused(answer);
+            return answer.data;
+          },
+          write: (tool, arguments_) => {
+            dispatchingCapability = true;
+            return call(tool, arguments_);
+          },
+          refused,
+        }, context).catch((error: unknown) => {
+          if (error instanceof ManagedProviderRequestError) {
+            error.metadata.providerTool ??= capability.tool;
+            error.metadata.providerVersion ??= providerVersion;
+          }
+          throw error;
+        });
+        return {
+          data: ran.data,
+          ...(ran.logId ? { logId: ran.logId } : {}),
+          providerTool: capability.tool,
+          providerVersion,
+          remoteCallCount,
+          providerToolCallCount,
+        };
       }
       dispatchingCapability = true;
       let result: {
@@ -2333,10 +2545,30 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
         );
       }
       if (result.error) throw new Error('remote execution failed');
-      let sanitizedData = capability.sanitize(
-        notionGate ? await notionGate.after(result.data) : result.data,
-        executionArguments,
-      );
+      if (checking) {
+        return {
+          data: checkedResult(capability.toolkit, toolArguments),
+          ...(result.logId ? { logId: result.logId } : {}),
+          providerTool: capability.tool,
+          providerVersion,
+          remoteCallCount,
+          providerToolCallCount,
+        };
+      }
+      let sanitizedData: Record<string, unknown>;
+      try {
+        sanitizedData = capability.sanitize(
+          notionGate ? await notionGate.after(result.data) : result.data,
+          executionArguments,
+        );
+      } catch (error) {
+        if (error instanceof ManagedProviderRequestError) {
+          error.metadata.providerTool ??= capability.tool;
+          error.metadata.providerVersion ??= providerVersion;
+          if (result.logId) error.metadata.providerLogId ??= result.logId;
+        }
+        throw error;
+      }
       if (capability.toolkit === 'youtube' && YOUTUBE_WRITE_CAPABILITIES.has(input.capability)) {
         const verification = await verifyYouTubeWrite({
           client,
@@ -2402,7 +2634,7 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
         if (error.code === 'provider_unavailable' &&
             error.metadata.capabilityToolDispatched === true &&
             error.metadata.definiteFailure !== true &&
-            ambiguousWrite(input.capability)) {
+            ambiguous) {
           throw ambiguousManagedWriteFailure(
             capability.tool,
             providerVersion,
@@ -2411,8 +2643,7 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
         }
         throw error;
       }
-      if (signal.aborted && capabilityToolDispatched &&
-          ambiguousWrite(input.capability)) {
+      if (signal.aborted && capabilityToolDispatched && ambiguous) {
         throw new ManagedProviderRequestError('ambiguous',
           'Composio managed write timed out and may have completed; verify before retrying',
           {
@@ -2443,7 +2674,7 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
           },
         );
       }
-      if (capabilityToolDispatched && ambiguousWrite(input.capability) &&
+      if (capabilityToolDispatched && ambiguous &&
           (httpStatus === undefined || httpStatus >= 500)) {
         throw ambiguousManagedWriteFailure(capability.tool, providerVersion, {
           remoteCallCount,
@@ -4638,13 +4869,13 @@ function googleAdsCampaignUpdate(
   field: 'name' | 'status',
   fixedValue?: string,
 ): ComposioCapability {
-  // Composio googleads 20260721_00 intentionally exposes asymmetric mutate
+  // Composio googleads 20261211_00 intentionally exposes asymmetric mutate
   // envelopes: campaigns require operation_type and omit update_mask, while
   // ad groups infer both the operation and changed fields from `update`.
   return {
     toolkit: 'googleads',
     tool: 'GOOGLEADS_MUTATE_CAMPAIGNS',
-    arguments: (input) => {
+    arguments: (input, context) => {
       const customerId = requiredGoogleAdsId(input.customerId, 'customerId');
       const value = fixedValue ?? requiredString(input.name, 'name', 128);
       return googleAdsMutationArguments(customerId, [{
@@ -4655,7 +4886,7 @@ function googleAdsCampaignUpdate(
           ),
           [field]: value,
         },
-      }]);
+      }], context);
     },
     sanitize: projectGoogleAdsMutation,
   };
@@ -4668,7 +4899,7 @@ function googleAdsAdGroupUpdate(
   return {
     toolkit: 'googleads',
     tool: 'GOOGLEADS_MUTATE_AD_GROUPS',
-    arguments: (input) => {
+    arguments: (input, context) => {
       const customerId = requiredGoogleAdsId(input.customerId, 'customerId');
       const value = fixedValue ?? requiredString(input.name, 'name', 128);
       return googleAdsMutationArguments(customerId, [{ update: {
@@ -4676,7 +4907,7 @@ function googleAdsAdGroupUpdate(
           customerId, 'adGroups', input.adGroupId, 'adGroupId',
         ),
         [field]: value,
-      } }]);
+      } }], context);
     },
     sanitize: projectGoogleAdsMutation,
   };
@@ -4686,7 +4917,7 @@ function googleAdsKeywordUpdate(status: 'PAUSED' | 'ENABLED'): ComposioCapabilit
   return {
     toolkit: 'googleads',
     tool: 'GOOGLEADS_MUTATE_AD_GROUP_CRITERIA',
-    arguments: (input) => {
+    arguments: (input, context) => {
       const customerId = requiredGoogleAdsId(input.customerId, 'customerId');
       const adGroupId = requiredGoogleAdsId(input.adGroupId, 'adGroupId');
       const criterionId = requiredGoogleAdsId(input.criterionId, 'criterionId');
@@ -4696,7 +4927,7 @@ function googleAdsKeywordUpdate(status: 'PAUSED' | 'ENABLED'): ComposioCapabilit
           status,
         },
         update_mask: 'status',
-      }]);
+      }], context);
     },
     sanitize: projectGoogleAdsMutation,
   };
@@ -4706,7 +4937,7 @@ function googleAdsAdUpdate(status: 'PAUSED' | 'ENABLED'): ComposioCapability {
   return {
     toolkit: 'googleads',
     tool: 'GOOGLEADS_MUTATE_AD_GROUP_ADS',
-    arguments: (input) => {
+    arguments: (input, context) => {
       const customerId = requiredGoogleAdsId(input.customerId, 'customerId');
       const adGroupId = requiredGoogleAdsId(input.adGroupId, 'adGroupId');
       const adId = requiredGoogleAdsId(input.adId, 'adId');
@@ -4716,20 +4947,22 @@ function googleAdsAdUpdate(status: 'PAUSED' | 'ENABLED'): ComposioCapability {
           status,
         },
         update_mask: 'status',
-      }]);
+      }], context);
     },
     sanitize: projectGoogleAdsMutation,
   };
 }
 
+/** In a check, Google validates the operations and applies none (validate_only), the call COMPOSIO_CHECK_TOOLS admits. */
 function googleAdsMutationArguments(
   customerId: string,
   operations: Record<string, unknown>[],
+  context: ComposioCallContext | undefined,
 ): Record<string, unknown> {
   return {
     customer_id: customerId,
     operations,
-    validate_only: false,
+    validate_only: context?.mode === 'check',
     partial_failure: false,
   };
 }
@@ -4870,8 +5103,43 @@ function projectGoogleAdsSafeValue(value: unknown, depth: number): unknown {
 }
 
 function projectGoogleAdsMutation(data: Record<string, unknown>): Record<string, unknown> {
+  const failures = [data, isRecord(data.data) ? data.data : {}]
+    .flatMap((level) => [level.partial_failure_error, level.partialFailureError])
+    .filter(reportsPartialFailure);
+  if (failures.length > 0) {
+    // Composio calls a partly refused request successful, and the refused operations may sit
+    // beside applied ones, so the outcome is unknown rather than failed.
+    const codes = [...new Set(failures.flatMap((failure) => isRecord(failure) ? googleAdsErrorCodes(failure) : []))]
+      .slice(0, 5);
+    throw new ManagedProviderRequestError(
+      'ambiguous',
+      `Google Ads refused part of this request${codes.length ? ` (${codes.join(', ')})` : ''}; ` +
+        'other operations in it may have applied. Read the current state before retrying.',
+      { remoteCallCount: 0, providerToolCallCount: 0, capabilityToolDispatched: true },
+    );
+  }
   const projected = projectGoogleAdsResult(data);
   return { successful: data.successful !== false, result: projected };
+}
+
+function reportsPartialFailure(value: unknown): boolean {
+  if (value === undefined || value === null || value === '') return false;
+  if (Array.isArray(value)) return value.length > 0;
+  return !isRecord(value) || Object.keys(value).length > 0;
+}
+
+/** Google's error enum values, such as RESOURCE_NOT_FOUND; never its free text, which can echo the request. */
+function googleAdsErrorCodes(failure: Record<string, unknown>): string[] {
+  const codes = new Set<string>();
+  for (const detail of Array.isArray(failure.details) ? failure.details : []) {
+    for (const error of isRecord(detail) && Array.isArray(detail.errors) ? detail.errors : []) {
+      const code = isRecord(error) ? error.error_code ?? error.errorCode : undefined;
+      for (const value of isRecord(code) ? Object.values(code) : []) {
+        if (typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(value)) codes.add(value);
+      }
+    }
+  }
+  return [...codes];
 }
 
 function projectYouTubeResult(data: Record<string, unknown>): Record<string, unknown> {
@@ -5813,6 +6081,7 @@ function copyStringArray(
 function recordExecution(
   policy: ConnectionAccountManagedPolicy,
   capability: string,
+  mode: ManagedInvocationMode,
   logId: string | undefined,
 ): void {
   console.log(JSON.stringify({
@@ -5820,6 +6089,7 @@ function recordExecution(
     adapterId: policy.adapterId,
     toolkit: policy.toolkit,
     capability,
+    ...(mode === 'check' ? { mode } : {}),
     ...(logId ? { providerLogId: logId } : {}),
   }));
 }

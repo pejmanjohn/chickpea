@@ -12,6 +12,7 @@ import type { CreditBackReason, PlatformFundingRefusal } from '../config/platfor
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type {
   TestRunAdmissionRequest,
+  PracticeKeptInput,
   PracticeKeptResult,
   PracticeRunListing,
   PracticeRunsQuery,
@@ -78,6 +79,8 @@ export type TestRunInstanceSettlement =
       captured?: NonNullable<TestRunResult['captured']>;
       /** More of each cut result than its excerpt, kept beside the run. */
       results?: PracticeKeptResult[];
+      /** Each input its line changed, as the Agent sent it, kept beside the run. */
+      inputs?: PracticeKeptInput[];
       metadata?: ChickpeaResponseMetadata;
       routineResult?: NonNullable<TestRunResult['routineResult']>;
     }
@@ -210,9 +213,9 @@ export class TestRunLifecycle {
         return { kind: 'repeat', run: { ...this.view(admission.row), repeat: true } };
     }
     const { row } = admission;
-    // A press's question is the host's text, written by the store.
+    // A press's question is the host's text, written by the store. The message gives the time it was asked, as a direct message's request does.
     const { message, quoted } = request.message === undefined
-      ? practiceMessage(row.question ?? run.question, admission.earlier)
+      ? practiceMessage(row.question ?? run.question, admission.earlier, { at, timezone: run.requesterTimezone })
       : { message: request.message, quoted: 0 };
     // Before any wait, so the run is still admitted: the result says how many turns its Agent never saw.
     const dropped = admission.expired + admission.earlier.length - quoted;
@@ -421,11 +424,12 @@ export class TestRunLifecycle {
     mode: TestRunStepMode,
   ): Promise<void> {
     if (settled.kind === 'answered') {
-      const { kind: _kind, metadata, results, ...result } = settled;
+      const { kind: _kind, metadata, results, inputs, ...result } = settled;
       await this.write(row, {
         status: 'answered',
         result,
         ...(results ? { results } : {}),
+        ...(inputs ? { inputs } : {}),
         terminal: this.terminal(row, { status: 'answered', ...(metadata ? { metadata } : {}) }, now),
       }, null);
       return;

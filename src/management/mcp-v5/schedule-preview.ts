@@ -13,6 +13,7 @@ import type { z } from 'zod';
 import { practiceReply } from '../../agents/practice-steps.ts';
 import { resolveAgentRunPlan } from '../../agents/run-plan-resolution.ts';
 import { compileTestRunPlan, untestableConnections } from '../../agents/test-run-plan.ts';
+import { practiceCodeAccess, practiceCodeSentence, practiceOffList, type PracticeCodeAccess } from '../../agents/practice-code-framing.ts';
 import type { TestTurnInitialData } from '../../agents/test-turn.ts';
 import { resolvedAssignmentFromEffectiveConfig } from '../../config/effective-config.ts';
 import { installationOwnershipOf } from '../../config/installation-scope.ts';
@@ -34,7 +35,9 @@ import { slackUrl } from './run-history.ts';
 import type { previewScheduleInput, previewScheduleOutput } from './schedule-preview-schemas.ts';
 import {
   charged,
+  CHECKED_SENTENCE,
   practiceAvailable,
+  practiceChecked,
   practiceOff,
   practicePlanDigest,
   practiceSlackFacts,
@@ -52,13 +55,15 @@ import { readSchedule } from './writes.ts';
 
 type Input = z.output<typeof previewScheduleInput>;
 type Output = z.output<typeof previewScheduleOutput>;
-type Verdict = Pick<Output, 'verdict' | 'why' | 'post' | 'replyTo' | 'changeKey'>;
+type Verdict = Pick<Output, 'verdict' | 'why' | 'post' | 'posts' | 'replyTo' | 'changeKey'>;
 /** What the real run would do with a result, and what a preview can't tell of it. */
 type Judged = { verdict?: Verdict; gap?: string };
 type Schedules = Pick<RoutineStore, 'getRoutine' | 'listReportDateDeliveries'>;
 type Schedule = Awaited<ReturnType<typeof readSchedule>>['schedule'];
 
 export const PREVIEW_NOTE = 'A preview: it made only read requests, posted nothing and changed nothing.';
+/** The note of a preview that could check changes without making them. */
+export const PREVIEW_CHECKED_NOTE = 'A preview: it made only read requests and checks that change nothing, posted nothing and changed nothing.';
 export const NO_RESULT_GAP = 'The Agent didn\'t finish with a result.';
 const RESULT_TOOL = 'submit_routine_result';
 /** practiceOff's first line names a direct message's posting; a preview's run posts with more. */
@@ -145,7 +150,6 @@ export async function previewSchedule(
     env,
     settings: stores.settings,
     roles: stores.config,
-    decideCodingWorkspace: async () => ({ capability: 'unavailable', unavailableFallback: false }),
   });
   const dayPost = await prepareRoutineDayPost({ env, store: schedules, run, routine, access, now: timing.now });
   const prompt = await prepareRoutinePrompt(run, routine, access, env, undefined, seams.prompt, dayPost).catch(cannotRun);
@@ -163,6 +167,7 @@ export async function previewSchedule(
     instructions: routineInstructions(routine, access),
     memoryEpoch: prompt.memoryEpoch,
   });
+  const checked = practiceChecked(plan);
   const { speakerBotUserId: _directMessageBot, ...facts } = practiceSlackFacts({
     workspaceId: routine.workspaceId, slackUserId: access.actorSlackUserId!, agent, question: routine.taskText,
     instructions: plan.instructions, memoryBlock: prompt.memoryPromptBlock,
@@ -171,7 +176,7 @@ export async function previewSchedule(
     runtimePlan: plan,
     requester: { name: reading.person.name ?? 'The person', timezone: validTimezone(routine.timezone), askedAt: run.scheduledFor },
     slack: { ...facts, ...(access.speaker?.kind === 'own_bot' ? { speakerBotUserId: access.speaker.botUserId } : {}) },
-    routine: previewFraming(reading.person.name),
+    routine: previewFraming(reading.person.name, practiceCodeAccess(plan)),
   };
   const started = await store.start({
     run: {
@@ -199,6 +204,7 @@ export async function previewSchedule(
         ...(routine.destination.kind === 'channel' && access.channelShared ? { previewGaps: [SHARED_CHANNEL_GAP] } : {}),
         off: [PREVIEW_SLACK_OFF, ...practiceOff(parts, untestable).slice(1)],
         available: practiceAvailable(plan),
+        ...(checked.length > 0 ? { checked } : {}),
       },
       usage: TestRunUsageRecorder.admission({
         testRunId,
@@ -314,16 +320,15 @@ function routineInstructions(routine: RoutineDefinition, access: RoutineRuntimeA
 }
 
 /** The last instruction, in place of a practice run's: what this run is, and what it cannot do. */
-export function previewFraming(name: string | undefined): string {
+export function previewFraming(name: string | undefined, code: PracticeCodeAccess = 'none'): string {
   return `This is a preview of one run of a saved schedule, not a real run. ${name ?? 'The person'}, whom the schedule runs ` +
     'as, asked for it from an app they connected to Chickpea, to see what the schedule would post. Chickpea shows them ' +
     'your result and posts nothing.\n\nRun the saved task as its real run would, and read what you need the way you ' +
     'normally would, Slack included. Only tools that read are available here, and the components a post carries: a ' +
     'table, cards, a chart, details, a question, next steps or a form, which they see as the post would show them. ' +
-    'Nothing can send, post, create, change, delete or remember anything, and files, images, the browser and coding ' +
-    'workspaces are off. If the ' +
-    'task needs one of those, do the reading part, then say in your result what you would have done. Finish by calling ' +
-    `${RESULT_TOOL}, as the real run would. Don't mention this preview otherwise.`;
+    `Nothing can send, post, create, change, delete or remember anything, and ${practiceOffList(code)}. If the ` +
+    'task needs one of those, do the reading part, then say in your result what you would have done.' +
+    `${practiceCodeSentence(code)} Finish by calling ${RESULT_TOOL}, as the real run would. Don't mention this preview otherwise.`;
 }
 
 /** The run as the caller reads it, with what its real run would post, judged as it stands now. */
@@ -361,8 +366,8 @@ async function previewOutput(view: TestRunView, facts: {
     ...judged.verdict,
     // Only a post carries components, as in the real run (routines/execution.ts): a run that posts nothing leaves its buttons unposted.
     ...(judged.verdict && judged.verdict.verdict !== 'would_post_nothing' && result.components?.length ? { components: result.components } : {}),
-    toolsUsed: steps.flatMap(({ kind, tool, service, outcome }, index) => kind === 'tool' && tool !== RESULT_TOOL
-      ? [{ step: index + 1, tool, ...(service ? { service } : {}), outcome }]
+    toolsUsed: steps.flatMap(({ kind, tool, service, outcome, checked }, index) => kind === 'tool' && tool !== RESULT_TOOL
+      ? [{ step: index + 1, tool, ...(service ? { service } : {}), outcome, ...(checked ? { checked } : {}) }]
       : []),
     gaps,
     ...(ran ? {
@@ -375,8 +380,8 @@ async function previewOutput(view: TestRunView, facts: {
     ...(status !== 'running' && view.settledAt !== null ? {
       usage: { seconds: Math.max(0, Math.round((view.settledAt - view.createdAt) / 1_000)), charged: charged(view) },
     } : {}),
-    nextStep: nextStepOf(status),
-    note: PREVIEW_NOTE,
+    nextStep: [nextStepOf(status), ...status === 'done' && steps.some(({ checked }) => checked) ? [CHECKED_SENTENCE] : []].join(' '),
+    note: result.checked?.length ? PREVIEW_CHECKED_NOTE : PREVIEW_NOTE,
   };
 }
 
@@ -407,18 +412,20 @@ async function verdictOf(
   }
   const results = await dayResults(schedules, run, routine, routineReportDay(routine.timezone, at));
   const posted = results.filter(({ deliveryStatus }) => deliveryStatus === 'delivered');
-  const latest = posted.findLast(({ changeKeyHash }) => changeKeyHash !== null)?.changeKeyHash;
-  if (normalized.changeKeyHash !== null && normalized.changeKeyHash === latest) {
+  const latest = posted.findLast(({ changeKeyHash, partial }) => changeKeyHash !== null || partial);
+  if (normalized.changeKeyHash !== null && normalized.changeKeyHash === latest?.changeKeyHash) {
     return { verdict: { verdict: 'would_post_nothing', why: 'same_as_todays_post', ...changeKey } };
   }
-  const post = { text: practiceReply(normalized.message).reply };
+  const [post, ...more] = [normalized.message, ...normalized.moreMessages ?? []]
+    .map((text) => ({ text: practiceReply(text).reply }));
+  const posts = more.length ? { post: post!, posts: [post!, ...more] } : { post: post! };
   const dayPost = posted.find(({ deliveryMessageTs }) => deliveryMessageTs)?.deliveryMessageTs;
   if (dayPost) {
     const link = slackUrl(routine.channelId, dayPost, null);
-    return { verdict: { verdict: 'would_reply_in_thread', post, replyTo: { messageTs: dayPost, ...(link ? { link } : {}) }, ...changeKey } };
+    return { verdict: { verdict: 'would_reply_in_thread', ...posts, replyTo: { messageTs: dayPost, ...(link ? { link } : {}) }, ...changeKey } };
   }
   return {
-    verdict: { verdict: 'would_post', post, ...changeKey },
+    verdict: { verdict: 'would_post', ...posts, ...changeKey },
     // Its real run reads Slack first, and posts nothing when it still can't tell.
     ...(results.length > 0 ? { gap: 'Chickpea can\'t tell yet whether an earlier post today reached Slack. Its real run checks first, and posts nothing if it still can\'t tell.' } : {}),
   };

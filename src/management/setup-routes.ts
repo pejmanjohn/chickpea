@@ -145,7 +145,7 @@ import {
 import type { IdentityStore } from '../identity/types.ts';
 import { markConnectionAccountReady } from './connection-credential.ts';
 import { checkMcpListing, withListing } from './mcp-listing.ts';
-import { askAgainOnPage } from './tools-not-found.ts';
+import { askAgainOnPage, setupRequestedTools } from './tools-not-found.ts';
 import type { TypedKeyCheck, TypedKeySave } from './typed-key.ts';
 import type { UsageStore } from '../usage/types.ts';
 import { MANAGED_CONNECTOR_CATALOG, type ManagedConnectorCatalog } from '../connections/catalog/index.ts';
@@ -4530,14 +4530,15 @@ function checkScopeOf(policy: ConnectionAccountApiPolicy): ApiConnectionScope {
 }
 
 /**
- * The tools a finished MCP key setup asked for that its key's first listing
- * didn't reach, so the grant dropped them (toolsPastFirstListing). None for a
- * sign-in: its link's scopes are OAuth scopes, not tools.
+ * The tools a finished MCP setup asked for that its first listing didn't
+ * reach, so the grant dropped them (toolsPastFirstListing). None for a
+ * sign-in link made before it recorded its tools (setupRequestedTools).
  */
 async function setupToolsNotFound(setup: ManagementSetupRecord, dependencies: SetupDependencies): Promise<string[]> {
-  if (setup.action !== 'mcp_credentials') return [];
+  const requested = setupRequestedTools(setup);
+  if (!requested) return [];
   const entry = await setupConnectionEntry(setup, dependencies);
-  return entry?.account.policy.kind === 'mcp' ? toolsPastFirstListing(setup.scopes, entry.account.policy) : [];
+  return entry?.account.policy.kind === 'mcp' ? toolsPastFirstListing(requested, entry.account.policy) : [];
 }
 
 async function terminalPage(

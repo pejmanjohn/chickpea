@@ -554,7 +554,7 @@ test('createScopedFetch holds unmatched (open-mode) hosts to the base method set
 
 test('repository access fails closed without a GitHub App and rejects malformed legacy grants', async () => {
   await withGithubSettings({}, async () => {
-    const disconnected = await resolveRepositoryAccess([repositoryGrant()]);
+    const disconnected = await resolveRepositoryAccess([repositoryGrant()], undefined, 'write');
     assert.deepEqual(disconnected, { grants: [], connectors: [], governsGithubHosts: true });
 
     // A malformed persisted name (dot segment) must never become a URL
@@ -562,14 +562,14 @@ test('repository access fails closed without a GitHub App and rejects malformed 
     // The grant is dropped at runtime, but grants still govern the hosts.
     const malformed = await resolveRepositoryAccess([
       repositoryGrant({ id: 'dotdot', installationId: null, fullName: 'Acme/..' }),
-    ]);
+    ], undefined, 'write');
     assert.deepEqual(malformed, { grants: [], connectors: [], governsGithubHosts: true });
 
-    const absent = await resolveRepositoryAccess([]);
+    const absent = await resolveRepositoryAccess([], undefined, 'write');
     assert.deepEqual(absent, { grants: [], connectors: [], governsGithubHosts: false });
     // Snapshots persisted before repository grants existed rehydrate without
     // the field at all — the resolver must treat that exactly like [].
-    const legacy = await resolveRepositoryAccess(undefined);
+    const legacy = await resolveRepositoryAccess(undefined, undefined, 'write');
     assert.deepEqual(legacy, { grants: [], connectors: [], governsGithubHosts: false });
     assert.equal(
       buildEgressPlan({ mode: 'off', domains: [] }, { cloudflare: false }, absent.connectors)
@@ -620,7 +620,7 @@ test('App repository access groups grants, uses short sorted names, and caps per
           }),
         ];
 
-        const access = await resolveRepositoryAccess(grants);
+        const access = await resolveRepositoryAccess(grants, undefined, 'write');
 
         assert.deepEqual(access.grants, grants);
         assert.deepEqual(
@@ -744,7 +744,7 @@ test('an App token mint failure logs and omits only that installation for the tu
           installationId: 50_004,
           fullName: 'Acme/Skipped',
         });
-        const access = await resolveRepositoryAccess([kept, skipped]);
+        const access = await resolveRepositoryAccess([kept, skipped], undefined, 'write');
 
         assert.deepEqual(access.grants, [kept]);
         assert.equal(access.connectors.length, 3);
@@ -760,7 +760,7 @@ test('an App token mint failure logs and omits only that installation for the tu
         const wipedOut = await resolveRepositoryAccess([
           repositoryGrant({ id: 'cold-a', installationId: 60_001, fullName: 'Acme/ColdA' }),
           repositoryGrant({ id: 'cold-b', installationId: 60_002, fullName: 'Acme/ColdB' }),
-        ]);
+        ], undefined, 'write');
         assert.deepEqual(wipedOut.grants, []);
         assert.deepEqual(wipedOut.connectors, []);
         assert.equal(wipedOut.governsGithubHosts, true);
@@ -806,7 +806,7 @@ test('a stale grant is isolated per-repo instead of disabling its installation',
           installationId: 70_001,
           fullName: 'Acme/Deleted',
         });
-        const access = await resolveRepositoryAccess([healthy, stale]);
+        const access = await resolveRepositoryAccess([healthy, stale], undefined, 'write');
 
         assert.deepEqual(access.grants, [healthy]);
         assert.equal(access.governsGithubHosts, true);
@@ -828,7 +828,7 @@ test('a stale grant is isolated per-repo instead of disabling its installation',
         const outage = await resolveRepositoryAccess([
           repositoryGrant({ id: 'o-a', installationId: 71_001, fullName: 'Acme/OutA' }),
           repositoryGrant({ id: 'o-b', installationId: 71_001, fullName: 'Acme/OutB' }),
-        ]);
+        ], undefined, 'write');
         assert.deepEqual(outage.grants, []);
         assert.equal(outage.governsGithubHosts, true);
         assert.equal(outageMints, 1, 'a 503 must trigger exactly one grouped mint');
@@ -892,7 +892,7 @@ test('the repos scope refuses denied Actions endpoints while keeping rerun and c
         expires_at: new Date(Date.now() + 60 * 60 * 1_000).toISOString(),
       });
     try {
-    const access = await resolveRepositoryAccess([repositoryGrant()]);
+    const access = await resolveRepositoryAccess([repositoryGrant()], undefined, 'write');
     const reposScope = access.connectors.find((connector) =>
       connector.pathPrefixes.some((prefix) => prefix.startsWith('/repos/')),
     );

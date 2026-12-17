@@ -27,6 +27,11 @@ export interface ManagedCapabilityDefinition {
   semantic?: ManagedCapabilitySemanticOverride;
   /** Human-readable change summary, required on non-read capabilities. No runtime gate reads it. */
   sideEffectLabel?: string;
+  /**
+   * A write the provider can check without making: the service validates the
+   * request and applies nothing. A practice run calls it only that way.
+   */
+  check?: 'validate_only';
   /** Conservative provider quota reservation made before remote dispatch. */
   quota?: readonly {
     bucket: string;

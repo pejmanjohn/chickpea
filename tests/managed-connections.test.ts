@@ -535,7 +535,7 @@ test('Composio execution pins one account, exposes one raw tool, and strips bodi
   });
 
   await provider.validate({ policy: MANAGED_POLICY });
-  const result = await provider.execute({
+  const result = await provider.execute({ mode: 'apply',
     policy: MANAGED_POLICY,
     capability: 'gmail.messages.search',
     arguments: { query: 'newer_than:7d', maxResults: 3, includeBody: false },
@@ -661,6 +661,7 @@ test('managed invocation rechecks Chickpea authority and the live capability cei
     assert.equal(account.lifecycle, 'ready');
 
     const result = await invokeManagedConnectionCapability({
+      mode: 'apply',
       config,
       identity: activeIdentity(),
       providers,
@@ -678,6 +679,7 @@ test('managed invocation rechecks Chickpea authority and the live capability cei
 
     await assert.rejects(
       invokeManagedConnectionCapability({
+        mode: 'apply',
         config,
         identity: activeIdentity(),
         providers,
@@ -689,12 +691,19 @@ test('managed invocation rechecks Chickpea authority and the live capability cei
         arguments: { query: 'is:unread', oversized: true },
         usage,
       }),
-      /result exceeded Chickpea\u2019s size limit/,
+      // The model reads this message as the call's result: how big, the limit, and what to ask instead.
+      {
+        name: 'ManagedProviderRequestError',
+        message: 'Managed connection result exceeded Chickpea\u2019s size limit: it was 280,012 bytes, ' +
+          'and one call can return at most 262,144, so none of it was kept. ' +
+          'Ask for less: fewer results per page, fewer fields, or a narrower range.',
+      },
     );
     assert.deepEqual(calls, ['gmail.messages.search', 'gmail.messages.search']);
 
     await assert.rejects(
       invokeManagedConnectionCapability({
+        mode: 'apply',
         config,
         identity: activeIdentity(),
         providers,
@@ -714,6 +723,7 @@ test('managed invocation rechecks Chickpea authority and the live capability cei
 
     await assert.rejects(
       invokeManagedConnectionCapability({
+        mode: 'apply',
         config,
         identity: activeIdentity(),
         providers,
@@ -739,6 +749,7 @@ test('managed invocation rechecks Chickpea authority and the live capability cei
     ]) {
       await assert.rejects(
         invokeManagedConnectionCapability({
+          mode: 'apply',
           config,
           identity: activeIdentity(),
           providers,
@@ -2211,6 +2222,7 @@ test('legacy lineage is adopted only after successful concurrent execution', asy
     validateCalls = 0;
 
     await assert.rejects(invokeManagedConnectionCapability({
+      mode: 'apply',
       config, identity: activeIdentity(), providers,
       workspaceId: 'T_MANAGED', agentId: 'agent_legacy_lineage',
       actorMembershipId: 'membership_alice', connectionAccountId: account.id,
@@ -2244,6 +2256,7 @@ test('legacy lineage is adopted only after successful concurrent execution', asy
       },
     });
     const completedDuringStoreOutage = await invokeManagedConnectionCapability({
+      mode: 'apply',
       config: unavailableAdoptionStore, identity: activeIdentity(), providers,
       workspaceId: 'T_MANAGED', agentId: 'agent_legacy_lineage',
       actorMembershipId: 'membership_alice', connectionAccountId: account.id,
@@ -2257,6 +2270,7 @@ test('legacy lineage is adopted only after successful concurrent execution', asy
     assert.equal(stillUnverified.policy.providerLineage, undefined);
 
     await Promise.all([0, 1].map(() => invokeManagedConnectionCapability({
+      mode: 'apply',
       config, identity: activeIdentity(), providers,
       workspaceId: 'T_MANAGED', agentId: 'agent_legacy_lineage',
       actorMembershipId: 'membership_alice', connectionAccountId: account.id,
@@ -2323,6 +2337,7 @@ test('execution blocks stale provider lineage before remote account validation o
     validateCalls = 0;
 
     await assert.rejects(invokeManagedConnectionCapability({
+      mode: 'apply',
       config, identity: activeIdentity(), providers,
       workspaceId: 'T_MANAGED', agentId: 'agent_stale_lineage',
       actorMembershipId: 'membership_alice', connectionAccountId: account.id,
@@ -2399,6 +2414,7 @@ test('an unreadable deployment generation fails closed without demoting connecte
     });
 
     await assert.rejects(invokeManagedConnectionCapability({
+      mode: 'apply',
       config, identity: activeIdentity(), providers: unavailableProviders,
       workspaceId: 'T_MANAGED', agentId: 'agent_unreadable_generation',
       actorMembershipId: 'membership_alice', connectionAccountId: account.id,
@@ -2463,6 +2479,7 @@ test('a transient provider execution failure does not demote a healthy local acc
     transient = true;
 
     await assert.rejects(invokeManagedConnectionCapability({
+      mode: 'apply',
       config, identity: activeIdentity(), providers,
       workspaceId: 'T_MANAGED', agentId: 'agent_transient_preflight',
       actorMembershipId: 'membership_alice', connectionAccountId: account.id,
@@ -2517,6 +2534,7 @@ test('an execution-time authorization failure demotes the account and pauses sch
 
     await assert.rejects(
       invokeManagedConnectionCapability({
+        mode: 'apply',
         config,
         identity: activeIdentity(),
         providers,
@@ -2587,6 +2605,7 @@ test('an expiry demotion store failure preserves the actionable authorization er
     });
 
     await assert.rejects(invokeManagedConnectionCapability({
+      mode: 'apply',
       config,
       identity: activeIdentity(),
       providers,
@@ -2704,6 +2723,7 @@ test('a removal Composio fails stays fail closed, even when a person asked for i
     assert.deepEqual(schedule?.connectionPauseAccountIds, [account.id]);
     await assert.rejects(
       invokeManagedConnectionCapability({
+        mode: 'apply',
         config,
         identity: activeIdentity(),
         providers,
@@ -3154,6 +3174,7 @@ test('YouTube quota exhaustion blocks the provider before dispatch', async () =>
     });
 
     await assert.rejects(invokeManagedConnectionCapability({
+      mode: 'apply',
       config,
       identity: activeIdentity(),
       providers,
@@ -3261,6 +3282,7 @@ test('pre-dispatch validation releases only provably unused YouTube quota bucket
       resourceConstraints: { channelIds: ['channel_chickpea'] },
     });
     const invoke = () => invokeManagedConnectionCapability({
+      mode: 'apply',
       config,
       identity: activeIdentity(),
       providers,
@@ -3280,6 +3302,7 @@ test('pre-dispatch validation releases only provably unused YouTube quota bucket
       error instanceof ManagedProviderRequestError && error.code === 'validation_failed');
     assert.deepEqual((await invoke()).data, { recovered: true });
     const upload = () => invokeManagedConnectionCapability({
+      mode: 'apply',
       config,
       identity: activeIdentity(),
       providers,

@@ -172,7 +172,7 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
       '/mcp/open', '/mcp/bearer', '/mcp/x-api-key', '/mcp/insufficient-scope', '/mcp/drift', '/mcp/injected',
       '/mcp/revocable', '/mcp/revocable-header', '/mcp/bad-pattern', '/mcp/modern-only', '/mcp/many', '/mcp/many-v2',
       '/mcp/url-secret/<secret>', `/mcp/url-secret-query?${QUERY_KEY_PARAM}=<secret>`, '/mcp/sse-only/sse',
-      ...OAUTH_VARIANTS.map((variant) => `/mcp/oauth-${variant}`), '/mcp/oauth-scoped',
+      ...OAUTH_VARIANTS.map((variant) => `/mcp/oauth-${variant}`), '/mcp/oauth-scoped', '/mcp/oauth-many',
     ],
     rest: [
       '/rest/bearer/v1/me', '/rest/x-api-key/v1/me', '/rest/query-key/v1/me', '/rest/basic/v1/me',
@@ -286,6 +286,18 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
   }
   app.get('/.well-known/oauth-authorization-server', (c) =>
     c.json(authorizationServerMetadata(new URL(c.req.url).origin, 'legacy')));
+
+  // /mcp/many's 100 tools behind a sign-in, through the dcr issuer: a sign-in's first listing that stops with
+  // pages unread.
+  app.all('/mcp/oauth-many', async (c) => {
+    if (c.req.header('authorization') === `Bearer ${GAUNTLET.accessToken}`) return (await manyServer()).fetch(c.req.raw);
+    const metadata = `${new URL(c.req.url).origin}/.well-known/oauth-protected-resource/mcp/oauth-many`;
+    return c.json({ error: 'invalid_token', error_description: 'Sign in first.' }, 401, { 'www-authenticate': `Bearer resource_metadata="${metadata}"` });
+  });
+  app.get('/.well-known/oauth-protected-resource/mcp/oauth-many', (c) => {
+    const origin = new URL(c.req.url).origin;
+    return c.json({ resource: `${origin}/mcp/oauth-many`, authorization_servers: [`${origin}/oauth/dcr`], bearer_methods_supported: ['header'] });
+  });
 
   // OAuth whose tokens carry the scopes the sign-in asked for, notes:read by
   // default. scoped_write needs notes:write; without it the server answers 403

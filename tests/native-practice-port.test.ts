@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { practiceMessage } from '../src/agents/practice-history.ts';
 import { TEST_RUN_VISIBLE_MS } from '../src/management/test-runs.ts';
 import { NativePracticePort, type PracticeDriver, type PracticeJob } from '../src/state/native-practice-port.ts';
 import { TestRunLifecycle, TEST_RUN_ABORT_AFTER_MS, TEST_RUN_FORCED_ERASE_MS, type TestRunDispatch } from '../src/state/test-run-lifecycle.ts';
@@ -29,7 +30,9 @@ async function fixture(run: (context: Awaited<ReturnType<typeof setup>>) => Prom
 function setup(installation: ReturnType<typeof hostedInstallation>, request: Awaited<ReturnType<typeof privateQuestion>>) {
   const { db, stores, env } = installation;
   const { testRunId } = request.run;
-  const dispatch: TestRunDispatch = { message: question, initialData: request.initialData, idempotencyKey: testRunId };
+  const askedAt = Date.now();
+  const { message } = practiceMessage(question, [], { at: askedAt, timezone: undefined });
+  const dispatch: TestRunDispatch = { message, initialData: request.initialData, idempotencyKey: testRunId };
   const started = Promise.withResolvers<PracticeJob>();
   const reply = Promise.withResolvers<string>();
   const launches: string[] = [];
@@ -60,7 +63,7 @@ function setup(installation: ReturnType<typeof hostedInstallation>, request: Awa
     return { port, lifecycle };
   }
   async function start() {
-    const { lifecycle } = open();
+    const { lifecycle } = open(driver, () => askedAt);
     assert.equal((await lifecycle.start(request)).kind, 'admitted');
     assert.equal(row().status, 'running');
     return Promise.race([started.promise, Promise.all(tasks).then(() => assert.fail('No launch'))]);

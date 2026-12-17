@@ -6,11 +6,13 @@
  * a service by the name an Admin gave it.
  */
 import { CONNECTION_REQUEST_METHODS, CONNECTION_REQUEST_TOOL_NAME } from '../connections/request-tool.ts';
-import { MANAGED_CONNECTOR_CATALOG } from '../connections/catalog/index.ts';
+import { MANAGED_CONNECTOR_CATALOG, practiceUse } from '../connections/catalog/index.ts';
 import { matchesEgressPrefix } from '../config/egress.ts';
-import type { PracticeKeptResult, PracticeStep } from '../management/test-run-types.ts';
+import type { PracticeKeptInput, PracticeKeptResult, PracticeStep } from '../management/test-run-types.ts';
 import { redactCredentialLikeContent } from '../security/content-validation.ts';
 import { READ_WEB_PAGE_TOOL_NAME, WEB_SEARCH_TOOL_NAME } from '../web/names.ts';
+import { WORKSPACE_DIRECT_TOOL_NAMES } from '../sandbox/workspace-tools.ts';
+import { GITHUB_READ_ONLY_REFUSAL } from './practice-code-framing.ts';
 import { skillDisplayName, type RuntimePlanV2 } from './runtime-plan.ts';
 import { slackRunToolNames } from './slack-run-capabilities.ts';
 
@@ -26,6 +28,13 @@ export const PRACTICE_RESULT_CHARS = 1_500;
  * later one keeps only its excerpt.
  */
 export const PRACTICE_KEPT_RESULTS_CHARS = 400_000;
+/**
+ * What the store keeps of a run's inputs beyond their lines, in characters,
+ * all its steps together: each input its line changed kept whole, first step
+ * first, until this is spent. The input that spends it keeps its start; a
+ * later one keeps none, and its size says so.
+ */
+export const PRACTICE_KEPT_INPUTS_CHARS = 200_000;
 /** A step's input, `why`, or an `off` line. */
 export const PRACTICE_LINE_CHARS = 200;
 /** A service's or connection's name, wherever a result shows it: a connection's label can be 160 characters, and each step repeats it. */
@@ -34,6 +43,12 @@ const PRACTICE_NAME_CHARS = 60;
 const PRACTICE_STEPS = 25;
 
 const ACTIVATE_SKILL_TOOL_NAME = 'activate_skill';
+/** A practice run reads code through these, read-only, as GitHub. */
+const GITHUB = 'GitHub';
+const CODE_TOOLS: ReadonlySet<string> = new Set(WORKSPACE_DIRECT_TOOL_NAMES);
+/** The container's egress answers a refused request with 520, which Git and curl print. */
+const WORKSPACE_EGRESS_REFUSAL = /\b520\b|Origin is disallowed/;
+const GITHUB_WRITE_REFUSED = 'A practice run only reads GitHub, so Chickpea refused this request.';
 
 /** One tool call of the run, as its settled history holds it: an output, or the error the Agent saw. */
 export interface PracticeToolCall {
@@ -53,35 +68,59 @@ interface PracticeSteps {
   skills: string[];
   /** More of each cut result than its excerpt, for the store to keep beside the run. */
   results?: PracticeKeptResult[];
+  /** Each input its line changed, as the Agent sent it, for the store to keep beside the run. */
+  inputs?: PracticeKeptInput[];
 }
 
 /**
  * Every call of the run, in order: a skill load as a skill, anything else as
  * a tool. The first 25 are listed, each result cut to the run's bound, and
  * the rest are counted. Each listed result that was cut is also kept as the
- * Agent read it, within the run's total, for get_practice_run to read by step.
+ * Agent read it, within the run's total, for get_practice_run to read by step,
+ * and so is each listed input its one line changed, as the Agent sent it.
  */
 export function practiceSteps(plan: RuntimePlanV2, calls: readonly PracticeToolCall[]): PracticeSteps {
   const read = new Set<string>();
   const skills = new Set<string>();
   const steps: PracticeStep[] = [];
+  const sent: Array<string | undefined> = [];
   for (const call of calls) {
     const step = call.toolName === ACTIVATE_SKILL_TOOL_NAME ? skillStep(plan, call) : toolStep(plan, call);
     if (step.outcome === 'ok' && step.kind === 'skill') skills.add(step.tool);
-    const service = step.kind === 'tool' ? readService(plan, call) : undefined;
+    const service = step.kind === 'tool' ? readService(plan, call) ?? codeService(call) : undefined;
     if (step.outcome === 'ok' && service) read.add(service);
-    if (steps.length < PRACTICE_STEPS) steps.push(step);
+    if (steps.length < PRACTICE_STEPS) {
+      steps.push(step);
+      sent.push(step.input === undefined ? undefined : inputText(call));
+    }
   }
   const more = calls.length - steps.length;
   const listed = bounded(steps);
   const results = keptResults(steps, listed);
+  const inputs = keptInputs(sent, listed);
   return {
     steps: listed,
     read: [...read],
     skills: [...skills],
     ...more > 0 ? { moreSteps: more } : {},
     ...results.length > 0 ? { results } : {},
+    ...inputs.length > 0 ? { inputs } : {},
   };
+}
+
+/**
+ * Each listed input that its line changed, first step first: cut, or with its
+ * spaces or images taken out. Kept whole until the run's total is spent; the
+ * one that spends it keeps its start, and a later one none, each with its size.
+ */
+function keptInputs(sent: ReadonlyArray<string | undefined>, listed: readonly PracticeStep[]): PracticeKeptInput[] {
+  let room = PRACTICE_KEPT_INPUTS_CHARS;
+  return sent.flatMap((whole, index): PracticeKeptInput[] => {
+    if (whole === undefined || whole === listed[index]?.input) return [];
+    const data = whole.slice(0, room).toWellFormed();
+    room -= data.length;
+    return [{ step: index + 1, data, size: whole.length }];
+  });
 }
 
 /**
@@ -154,17 +193,53 @@ function skillStep(plan: RuntimePlanV2, call: PracticeToolCall): PracticeStep {
 function toolStep(plan: RuntimePlanV2, call: PracticeToolCall): PracticeStep {
   const { service, tool } = stepNames(plan, call);
   const input = inputLine(call);
-  const named = { kind: 'tool' as const, ...service ? { service: practiceLine(service) } : {}, tool: practiceLine(tool), ...input ? { input } : {} };
+  const checked = ranAsCheck(plan, call.toolName);
+  const named = {
+    kind: 'tool' as const, ...service ? { service: practiceLine(service) } : {}, tool: practiceLine(tool), ...input ? { input } : {},
+    ...checked ? { checked: true as const } : {},
+  };
   if (call.toolName === CONNECTION_REQUEST_TOOL_NAME) {
     const requested = { ...named, method: requestMethod(call.input) };
     return { ...requested, ...call.error !== undefined ? errorOutcome(call.error) : requestOutcome(call.output) };
+  }
+  // Any error lands here: the service's refusal, Chickpea's own, or a check that never ran (a timeout, an expired sign-in).
+  if (checked && call.error !== undefined) {
+    return { ...named, outcome: 'failed', why: 'This change did not pass its check; the result says what refused it or what went wrong.', result: raw(call.error) };
   }
   if (call.error !== undefined) return { ...named, ...errorOutcome(call.error) };
   const result = raw(asText(call.output));
   if (call.toolName === READ_WEB_PAGE_TOOL_NAME || call.toolName === WEB_SEARCH_TOOL_NAME) {
     return { ...named, ...webOutcome(call.toolName, call.output), result };
   }
+  if (CODE_TOOLS.has(call.toolName)) return { ...named, service: GITHUB, ...workspaceOutcome(call.output), result };
+  if (call.toolName === 'bash' && result.data.includes(GITHUB_READ_ONLY_REFUSAL)) {
+    return { ...named, outcome: 'refused', why: GITHUB_WRITE_REFUSED, result };
+  }
   return { ...named, outcome: 'ok', result };
+}
+
+/** GitHub, for a workspace call, or a shell command that names it: the code a practice run reads. */
+function codeService({ toolName, input }: PracticeToolCall): string | undefined {
+  if (CODE_TOOLS.has(toolName)) return GITHUB;
+  const command = (input as { command?: unknown } | null | undefined)?.command;
+  return toolName === 'bash' && typeof command === 'string' && /\bgithub\.com\b/i.test(command) ? GITHUB : undefined;
+}
+
+/**
+ * A workspace tool answers a refusal as its output. A command that exits
+ * non-zero is a read like any other (grep finding nothing exits 1), unless
+ * what it printed is egress refusing it: a push or other write to GitHub.
+ */
+function workspaceOutcome(output: unknown): Pick<PracticeStep, 'outcome' | 'why'> {
+  const said = parsedObject(output);
+  if (said?.ok === false) {
+    return { outcome: 'failed', why: typeof said.message === 'string' ? practiceLine(said.message) : 'The workspace refused this call.' };
+  }
+  if (typeof said?.exitCode === 'number' && said.exitCode !== 0 &&
+      WORKSPACE_EGRESS_REFUSAL.test(`${String(said.stdout ?? '')}\n${String(said.stderr ?? '')}`)) {
+    return { outcome: 'refused', why: GITHUB_WRITE_REFUSED };
+  }
+  return { outcome: 'ok' };
 }
 
 /**
@@ -255,14 +330,35 @@ export function readService(plan: StepNamePlan, { toolName, input }: Pick<Practi
   return MANAGED_CONNECTOR_CATALOG.connector(capability.connectorToolkit)?.label;
 }
 
+/**
+ * Whether a call ran as a check: a test run's call of a catalog write the
+ * plan keeps because the service checks it (practiceUse). The catalog and
+ * the plan say so, never what the tool answered.
+ */
+function ranAsCheck(plan: RuntimePlanV2, toolName: string): boolean {
+  const capability = MANAGED_CONNECTOR_CATALOG.capabilityForToolName(toolName);
+  return practiceUse(capability) === 'check' &&
+    (plan.managedConnections ?? []).some(({ toolkit, allowedCapabilities }) =>
+      toolkit === capability!.connectorToolkit && allowedCapabilities.includes(capability!.id)) &&
+    plan.conversation.surface === 'test';
+}
+
 /** A request's connection is named by the step's service, and its headers never leave. */
-function inputLine({ toolName, input }: PracticeToolCall): string | undefined {
-  if (input === undefined || input === null) return undefined;
-  const shown = toolName === CONNECTION_REQUEST_TOOL_NAME && typeof input === 'object'
+function shownInput({ toolName, input }: PracticeToolCall): unknown {
+  return toolName === CONNECTION_REQUEST_TOOL_NAME && typeof input === 'object' && input !== null
     ? Object.fromEntries(Object.entries(input).filter(([key]) => key !== 'connection' && key !== 'headers'))
     : input;
-  const line = practiceLine(asText(shown));
+}
+
+function inputLine(call: PracticeToolCall): string | undefined {
+  if (call.input === undefined || call.input === null) return undefined;
+  const line = practiceLine(asText(shownInput(call)));
   return line && line !== '{}' ? line : undefined;
+}
+
+/** The input its line shows, whole: what the line leaves out stays out, and no credential is in it. */
+function inputText(call: PracticeToolCall): string {
+  return raw(asText(shownInput(call))).data;
 }
 
 /** Chickpea's own refusals by their sentence; anything else is the tool's failure, with what it said. */
@@ -298,8 +394,23 @@ function requestOutcome(output: unknown): Pick<PracticeStep, 'outcome' | 'why' |
     if (shown.reason === 'failed') return { outcome: 'failed', why: 'The request didn\'t complete: a network error or a timeout.', result };
     return { outcome: 'refused', why: 'The connection doesn\'t allow that request.', result };
   }
+  if (shown.reason === 'response_too_large') {
+    return { outcome: 'failed', why: 'The service\'s response was too large for Chickpea to read, so the Agent got none of it.', result };
+  }
   if (shown.ok === false && typeof shown.status === 'number') {
     return { outcome: 'failed', why: `The service answered with HTTP status ${shown.status}.`, result };
+  }
+  // The step's result is cut again for the caller, so `why` says what the Agent itself got.
+  if (shown.responseTruncated === true && typeof shown.response === 'string' && typeof shown.responseChars === 'number') {
+    const count = (value: number) => value.toLocaleString('en-US');
+    const rest = typeof shown.savedTo === 'string'
+      ? 'the whole response was saved to a file in its sandbox for it to read'
+      : 'the rest was not kept';
+    return {
+      outcome: 'ok',
+      why: `The response was cut: the Agent got the first ${count(shown.response.length)} of ${count(shown.responseChars)} characters, and ${rest}.`,
+      result,
+    };
   }
   return { outcome: 'ok', result };
 }

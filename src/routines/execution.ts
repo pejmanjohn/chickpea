@@ -162,6 +162,8 @@ interface RoutineExecutionDependencies {
   resolveCredential?: typeof resolveModelCredentialAttribution;
   handle?: AgentInstanceHandle;
   now?: () => number;
+  /** The waits between a run's posts and before a rate-limited retry; production sleeps. */
+  sleep?: (delayMs: number) => Promise<void>;
   usageRecordingEnabled?: boolean;
   usageStore?: UsageStore;
   settingsStore?: SettingsStore;
@@ -186,6 +188,7 @@ export interface PreparedExecution {
   turn: NormalizedSlackTurn;
   settings: SettingsStore;
   clock: () => number;
+  sleep?: (delayMs: number) => Promise<void>;
   /** The memory delivery lease against `access`, for a run without its prompt. */
   prepareMemoryLease(access: RoutineRuntimeAccess): Promise<() => Promise<boolean>>;
   envelope: RoutineAgentDispatchEnvelope;
@@ -767,6 +770,7 @@ async function prepareExecution(
     turn: prompt?.turn ?? routineTurn(run, input.routine, access),
     settings: settingsStore,
     clock: now,
+    ...(dependencies.sleep ? { sleep: dependencies.sleep } : {}),
     prepareMemoryLease: (current) => (dependencies.prepareMemoryLease ?? prepareRoutineMemoryLease)(
       run, input.routine, current, input.env,
     ),

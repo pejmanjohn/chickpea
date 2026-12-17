@@ -277,11 +277,14 @@ export class ManagedResourceSelectionError extends Error {
   }
 }
 
-/** Why an Agent's choice of managed capabilities was refused. `admin_only`: a write, which only Admin's tool editor chooses. */
+/**
+ * Why an Agent's choice of managed capabilities was refused. `read_sign_in`:
+ * a write, on an account whose sign-in was issued to read only.
+ */
 export class ManagedCapabilityChoiceError extends Error {
   readonly name = 'ManagedCapabilityChoiceError';
 
-  constructor(readonly code: 'unavailable' | 'empty' | 'not_allowed' | 'admin_only') {
+  constructor(readonly code: 'unavailable' | 'empty' | 'not_allowed' | 'read_sign_in') {
     super(`Managed capability choice refused: ${code}`);
   }
 }
@@ -1053,8 +1056,7 @@ export class ConnectionAccountService {
     if (!source.policy.signIn?.signedBy) {
       return new ManagedConnectionConflictError('Reconnect that sign-in before another Agent uses it');
     }
-    const issued = source.policy.signIn?.accessLane ?? signInGroupAccessLane(connector, input.group);
-    if (!laneCovers(issued, input.needed)) {
+    if (!laneCovers(issuedAccessLane(connector, source, input.group), input.needed)) {
       return new ManagedConnectionConflictError('That sign-in does not cover the access this Agent needs');
     }
     // The sign-in's own signer stands in for the actor: it is their account that would back both kinds.
@@ -1511,8 +1513,10 @@ export class ConnectionAccountService {
 
   /**
    * Choose what one Agent may do with a ready managed connection: one or more
-   * of the capabilities the account allows and the catalog still offers. The
-   * account's ceiling and the sign-in it shares with other Agents stay as they are.
+   * of the catalog capabilities its sign-in covers (choosableCapabilities). One
+   * the account does not list yet joins its ceiling first, as
+   * addManagedCapabilities does; on a personal connection only its owner widens
+   * the ceiling. The sign-in it shares with other Agents stays as it is.
    */
   async setManagedCapabilities(input: {
     principal: AuthPrincipal;
@@ -1522,25 +1526,46 @@ export class ConnectionAccountService {
     allowedCapabilities: readonly string[];
   }): Promise<{ account: ConnectionAccount; binding: AgentConnectionBinding }> {
     const { account, binding } = await this.requireAgentOwnedAccount(input);
-    const policy = account.policy;
-    const connector = policy.kind === 'managed' ? this.catalog().connector(policy.toolkit) : undefined;
-    if (policy.kind !== 'managed' || account.lifecycle !== 'ready' || !binding.enabled ||
+    const connector = account.policy.kind === 'managed' ? this.catalog().connector(account.policy.toolkit) : undefined;
+    if (account.policy.kind !== 'managed' || account.lifecycle !== 'ready' || !binding.enabled ||
         !connector || connector.providerId !== account.providerId) {
       throw new ManagedCapabilityChoiceError('unavailable');
     }
-    const offered = new Set(connector.capabilities
-      .map(({ id }) => id)
-      .filter((id) => policy.allowedCapabilities.includes(id)));
+    const ceiling = account.policy.allowedCapabilities;
+    // What the sign-in covers is read from this revision, so the save writes only over it.
+    if (account.revision !== input.expectedRevision) {
+      throw new ConnectionAccountRevisionConflictError(account.id, input.expectedRevision, account.revision);
+    }
+    const offered = new Set(choosableCapabilities(connector, account, await this.signInGroup(account)));
     const chosen = [...new Set(input.allowedCapabilities)];
     if (chosen.length === 0) throw new ManagedCapabilityChoiceError('empty');
     if (chosen.some((capability) => !offered.has(capability))) {
       throw new ManagedCapabilityChoiceError('not_allowed');
     }
+    const added = chosen.filter((capability) => !ceiling.includes(capability));
+    if (added.length > 0 && account.ownerKind === 'member' &&
+        account.ownerMembershipId !== input.principal.membershipId) {
+      throw new AuthorizationError();
+    }
     if (resourceConstraintsUnreadable(binding)) throw new ManagedCapabilityChoiceError('unavailable');
     // As setAgentPages does, the account revision orders this choice against a
     // reconnect or resource change, and the binding is written only as it was read.
     // A file the Agent creates moves the binding too, so a lost write reads it again.
-    const updatedAccount = await this.dependencies.config.putConnectionAccount(account, input.expectedRevision);
+    // The ceiling widens first: an Agent uses only what its binding lists too.
+    const allowedCapabilities = [...ceiling, ...added];
+    const updatedAccount = await this.dependencies.config.putConnectionAccount(
+      { ...account, policy: { ...account.policy, allowedCapabilities } },
+      input.expectedRevision,
+    );
+    if (added.length > 0) {
+      console.info(JSON.stringify({
+        event: 'chickpea.managed_connection.capabilities_added',
+        connectionAccountId: account.id,
+        agentId: input.agentId,
+        actorMembershipId: input.principal.membershipId,
+        capabilities: added,
+      }));
+    }
     let current: AgentConnectionBinding | undefined = binding;
     for (let attempt = 1; current?.agentId === binding.agentId && current.enabled && attempt <= 3; attempt += 1) {
       if (resourceConstraintsUnreadable(current)) throw new ManagedCapabilityChoiceError('unavailable');
@@ -1555,13 +1580,15 @@ export class ConnectionAccountService {
   }
 
   /**
-   * Add catalog read capabilities to one Agent's ready managed connection:
-   * to the account's ceiling and to this Agent's binding.
+   * Add catalog capabilities to one Agent's ready managed connection: to the
+   * account's ceiling and to this Agent's binding. As in Admin's tool editor,
+   * each must be one its sign-in covers (choosableCapabilities), so a write
+   * needs a sign-in issued for writing.
    * The actor needs the authority Admin's tool editor needs, and for a
    * personal connection must be its owner, since this widens what its sign-in
-   * is used for. A write is refused on any sign-in: writes stay with Admin.
-   * Its chosen resources and every other account and binding stay as they
-   * are. Returns the ones added; one both already list is left as it is.
+   * is used for. Its chosen resources and every other account and binding
+   * stay as they are. Returns the ones added; one both already list is left
+   * as it is.
    */
   async addManagedCapabilities(input: {
     principal: AuthPrincipal;
@@ -1579,10 +1606,11 @@ export class ConnectionAccountService {
       throw new ManagedCapabilityChoiceError('unavailable');
     }
     const asked = [...new Set(input.capabilities)];
-    const catalogued = new Map(connector.capabilities.map((capability) => [capability.id, capability]));
+    const catalogued = new Set(connector.capabilities.map(({ id }) => id));
     if (asked.length === 0) throw new ManagedCapabilityChoiceError('empty');
     if (asked.some((id) => !catalogued.has(id))) throw new ManagedCapabilityChoiceError('not_allowed');
-    if (asked.some((id) => catalogued.get(id)!.accessLane === 'write')) throw new ManagedCapabilityChoiceError('admin_only');
+    const covered = new Set(choosableCapabilities(connector, account, await this.signInGroup(account)));
+    if (asked.some((id) => !covered.has(id))) throw new ManagedCapabilityChoiceError('read_sign_in');
     if (resourceConstraintsUnreadable(binding)) throw new ManagedCapabilityChoiceError('unavailable');
     const ceiling = account.policy.allowedCapabilities;
     const added = asked.filter((id) => !ceiling.includes(id) || !binding.allowedCapabilities.includes(id));
@@ -1595,13 +1623,7 @@ export class ConnectionAccountService {
       ...account,
       policy: { ...account.policy, allowedCapabilities },
     }, account.revision);
-    const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(binding, {
-      ...binding,
-      allowedCapabilities: [...new Set([...binding.allowedCapabilities, ...asked])],
-    });
-    if (!updatedBinding) {
-      throw new ConnectionAccountRevisionConflictError(account.id, account.revision, updatedAccount.revision);
-    }
+    // Logged once the ceiling widens, as setManagedCapabilities does, so a binding write lost after it is still seen.
     console.info(JSON.stringify({
       event: 'chickpea.managed_connection.capabilities_added',
       connectionAccountId: account.id,
@@ -1609,6 +1631,13 @@ export class ConnectionAccountService {
       actorMembershipId: input.principal.membershipId,
       capabilities: added,
     }));
+    const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(binding, {
+      ...binding,
+      allowedCapabilities: [...new Set([...binding.allowedCapabilities, ...asked])],
+    });
+    if (!updatedBinding) {
+      throw new ConnectionAccountRevisionConflictError(account.id, account.revision, updatedAccount.revision);
+    }
     return added;
   }
 
@@ -1781,6 +1810,11 @@ export class ConnectionAccountService {
         }));
       }
     }
+  }
+
+  /** For each managed account in the workspace, by id, what Admin's tool editor offers on it (choosableCapabilities). */
+  async managedCapabilityChoices(workspaceId: string): Promise<Map<string, string[]>> {
+    return managedCapabilityChoicesOf(await this.dependencies.config.listConnectionAccounts(workspaceId), this.catalog());
   }
 
   /** The auth-config lane a new sign-in for this managed account must use; see signInGroupAccessLane. */
@@ -2141,6 +2175,54 @@ function signInGroupAccessLane(
 
 function laneCovers(issued: ManagedAccessLane, needed: ManagedAccessLane): boolean {
   return issued === 'write' || needed === 'read';
+}
+
+/** The lane an account's credential was issued on; a sign-in saved before that was recorded had the lane its group needs. */
+function issuedAccessLane(
+  connector: ManagedConnectorHeader,
+  account: ConnectionAccount,
+  group: readonly ConnectionAccount[],
+): ManagedAccessLane {
+  return (account.policy.kind === 'managed' ? account.policy.signIn?.accessLane : undefined) ??
+    signInGroupAccessLane(connector, group);
+}
+
+/**
+ * For each managed account among one workspace's `accounts`, by id, what its
+ * sign-in covers (choosableCapabilities): what Admin's tool editor offers and
+ * the plugin's addTools adds.
+ */
+export function managedCapabilityChoicesOf(
+  accounts: readonly ConnectionAccount[],
+  catalog: ManagedConnectorCatalog,
+): Map<string, string[]> {
+  const groups = new Map(signInGroups(accounts).flatMap((group) => group.map(({ id }) => [id, group] as const)));
+  const choices = new Map<string, string[]>();
+  for (const account of accounts) {
+    const connector = account.policy.kind === 'managed' ? catalog.connector(account.policy.toolkit) : undefined;
+    if (connector?.providerId !== account.providerId) continue;
+    choices.set(account.id, choosableCapabilities(connector, account, groups.get(account.id) ?? [account]));
+  }
+  return choices;
+}
+
+/**
+ * What Admin's tool editor and the plugin's addTools may give an Agent on a
+ * managed account: every capability the catalog lists now whose lane the
+ * account's credential covers, in catalog order. Composio issues each
+ * credential from the auth config for its toolkit and lane, and that config
+ * alone sets the scopes: signing in again on the lane grants nothing more, so
+ * a capability catalogued since needs no new sign-in.
+ */
+function choosableCapabilities(
+  connector: ManagedConnectorHeader,
+  account: ConnectionAccount,
+  group: readonly ConnectionAccount[],
+): string[] {
+  const issued = issuedAccessLane(connector, account, group);
+  return connector.capabilities
+    .filter(({ accessLane }) => laneCovers(issued, accessLane))
+    .map(({ id }) => id);
 }
 
 /**

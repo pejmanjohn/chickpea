@@ -660,11 +660,12 @@ function isReadBackUnavailable(error: unknown): boolean {
     "Chickpea could not confirm whether today's earlier post from this schedule reached Slack, so it did not post this result.";
 }
 
-function completedSettlement(at: number): RoutineAgentSettlementV1 {
+function completedSettlement(at: number, moreMessages?: readonly string[]): RoutineAgentSettlementV1 {
   return {
     schemaVersion: 1, outcome: 'completed', settledAt: at,
     result: {
       status: 'succeeded', message: 'Daily brief', changeKeyHash: null, suppressedAsNoOp: false, toolCallCount: 0,
+      ...(moreMessages?.length ? { moreMessages: [...moreMessages] } : {}),
       usage: {
         requestedModel: 'openai/test', returnedModel: null, inputTokens: 1, outputTokens: 1, totalTokens: 2,
         cacheReadTokens: 0, cacheWriteTokens: 0, completeness: 'complete',
@@ -672,6 +673,173 @@ function completedSettlement(at: number): RoutineAgentSettlementV1 {
     },
   } as RoutineAgentSettlementV1;
 }
+
+test('a same-day run now replies under the first of an earlier run\'s several posts', async () => {
+  const h = await harness();
+  const findings = await h.run();
+  await h.deliver(findings, 'Finding one', 'k1', { moreMessages: ['Finding two', 'Finding three'] });
+  await h.settle(findings, 'succeeded');
+  const [first] = h.slack.messages();
+  assert.deepEqual(h.slack.posts().map((post) => post.thread_ts), [undefined, undefined, undefined]);
+
+  h.at(MORNING + 2 * HOUR);
+  const correction = await h.run('run_now');
+  assert.equal((await h.prepare(correction)).instruction, ROUTINE_DAY_POST_INSTRUCTION);
+  await h.deliver(correction, 'Correction one', 'k2', { moreMessages: ['Correction two'] });
+  assert.deepEqual(h.slack.posts().slice(3).map((post) => post.thread_ts), [first!.ts, first!.ts],
+    'each of its posts is a separate reply in that thread');
+  assert.deepEqual(h.slack.posts().slice(3).map((post) => JSON.parse(post.metadata!).event_payload.post), [undefined, '1']);
+});
+
+test('a run whose claim lapsed after its first post posts the rest where the first went, without placing them again', async () => {
+  const h = await harness();
+  const brief = await h.run();
+  const top = await h.deliver(brief, 'Daily brief', 'k1');
+  await h.settle(brief, 'succeeded');
+
+  h.at(MORNING + HOUR);
+  const findings = await h.run('run_now');
+  const more = { moreMessages: ['Finding two', 'Finding three'] };
+  await assert.rejects(h.deliver(findings, 'Finding one', 'k2', {
+    ...more,
+    // The wait before its second post outlasts the claim, which is given back with the first recorded.
+    sleep: async () => h.at(h.now() + ROUTINE_LIMITS.deliveryLeaseMs),
+  }), (error: unknown) => error instanceof Error && error.name === 'RoutineDeliveryDeferredError');
+  let run = (await h.store.getRun(findings.id))!;
+  assert.deepEqual([run.deliveryStatus, run.deliveryPosts?.posted.length, run.deliveryPosts?.threadTs], ['none', 1, top?.messageTs]);
+  const before = h.slack.posts().length;
+
+  h.at(h.now() + 60_000);
+  await h.deliver(findings, 'Finding one', 'k2', more);
+  assert.deepEqual(h.slack.posts().slice(before).map((post) => [post.text?.split('\n')[0], post.thread_ts]),
+    [['Finding two', top?.messageTs], ['Finding three', top?.messageTs]]);
+  assert.equal(h.slack.reads().length, 0, 'a resumed claim reads nothing back');
+  run = (await h.store.getRun(findings.id))!;
+  assert.deepEqual([run.deliveryStatus, run.deliveryPosts?.posted.length, run.deliveryAttempts], ['delivered', 3, 0]);
+});
+
+test('the store keeps a run\'s posts in order: a repeated write changes nothing, a skipped one is refused, and the last delivers', async () => {
+  const h = await harness();
+  const run = await h.run();
+  await h.complete(run, ['Two', 'Three']);
+  const day = routineReportDay(PACIFIC, MORNING);
+  const ts = ['1796400000.000100', '1796400001.000100', '1796400002.000100'];
+  const post = (index: number, messageTs = ts[index]!) => h.store.recordDeliveryPost({
+    occurrenceId: run.id, at: MORNING, index, channelId: CHANNEL, messageTs, changeKeyHash: hashRoutineValue('k1'),
+  });
+  const refused = (error: unknown) => error instanceof Error && (error as { code?: string }).code === 'routine_delivery_superseded';
+  assert.equal(await h.store.claimDelivery({ occurrenceId: run.id, at: MORNING, leaseUntil: MORNING + 60_000, reportDay: day }), 'claimed');
+  let current = await post(0);
+  assert.deepEqual([current.deliveryStatus, current.deliveryPosts?.posted, current.deliveryAttempts], ['leased', [ts[0]], 1],
+    'the claim posting the next post is that post\'s first attempt');
+  assert.deepEqual(await post(0), current, 'a write repeated after a lost answer changes nothing');
+  await assert.rejects(post(2), refused, 'a post is never recorded ahead of the one before it');
+  await post(1);
+  const listed = await h.store.listReportDateDeliveries({ routineId: h.routine.id, channelId: CHANNEL, day });
+  assert.deepEqual(listed.map(({ deliveryStatus, deliveryMessageTs }) => [deliveryStatus, deliveryMessageTs]), [['delivered', ts[0]]],
+    'its first post is the day\'s post while the rest are still going');
+
+  await h.store.recordDelivery({ occurrenceId: run.id, outcome: 'unknown', at: MORNING, failureClass: 'delivery_unknown' });
+  await assert.rejects(post(2), refused, 'a post in doubt is settled by its read back, not recorded blind');
+  current = await h.store.reconcileDelivery({ occurrenceId: run.id, at: MORNING, outcome: 'delivered', channelId: CHANNEL, messageTs: ts[2]! });
+  assert.deepEqual([current.deliveryStatus, current.deliveryMessageTs, current.deliveryPosts?.posted], ['delivered', ts[0], ts]);
+});
+
+test('a post a read back settled twice is kept once, and the run still posts the one after it', async () => {
+  const h = await harness();
+  const run = await h.run();
+  await h.complete(run, ['Two', 'Three']);
+  const day = routineReportDay(PACIFIC, MORNING);
+  const ts = ['1796400000.000100', '1796400001.000100', '1796400002.000100'];
+  const claim = () => h.store.claimDelivery({ occurrenceId: run.id, at: MORNING, leaseUntil: MORNING + 60_000, reportDay: day });
+  const found = (messageTs: string) => h.store.reconcileDelivery({ occurrenceId: run.id, at: MORNING, outcome: 'delivered', channelId: CHANNEL, messageTs });
+  await claim();
+  await h.store.recordDeliveryPost({ occurrenceId: run.id, at: MORNING, index: 0, channelId: CHANNEL, messageTs: ts[0]!, changeKeyHash: null });
+  await h.store.recordDelivery({ occurrenceId: run.id, outcome: 'unknown', at: MORNING, failureClass: 'delivery_unknown' });
+  assert.equal((await found(ts[1]!)).deliveryStatus, 'none', 'the first attempt to read it back settles it');
+  assert.equal(await claim(), 'claimed');
+  const again = await found(ts[1]!);
+  assert.deepEqual([again.deliveryStatus, again.deliveryPosts?.posted], ['leased', ts.slice(0, 2)], 'the overlapping attempt changes nothing');
+  await assert.rejects(found(ts[2]!), (error: unknown) => (error as { code?: string }).code === 'routine_delivery_superseded',
+    'a post the claim may be posting is never settled from a read back');
+  const done = await h.store.recordDeliveryPost({ occurrenceId: run.id, at: MORNING, index: 2, channelId: CHANNEL, messageTs: ts[2]!, changeKeyHash: null });
+  assert.deepEqual([done.deliveryStatus, done.deliveryPosts?.posted], ['delivered', ts]);
+});
+
+test('a run that stopped partway keeps no change key, so a same-day run with the same result still posts', async () => {
+  const h = await harness();
+  const partial = await h.run();
+  await h.store.recordAgentSettlement({ occurrenceId: partial.id, settlement: {
+    ...completedSettlement(MORNING, ['Finding two', 'Finding three']),
+    result: { ...(completedSettlement(MORNING, ['Finding two', 'Finding three']) as { result: object }).result, changeKeyHash: hashRoutineValue('k1') },
+  } as RoutineAgentSettlementV1 });
+  await assert.rejects(h.deliver(partial, 'Finding one', 'k1', {
+    moreMessages: ['Finding two', 'Finding three'],
+    sleep: async () => h.at(h.now() + ROUTINE_LIMITS.deliveryLeaseMs),
+  }), (error: unknown) => error instanceof Error && error.name === 'RoutineDeliveryDeferredError');
+  await h.settle(partial, 'failed', 'internal_error', 'k1');
+  const listed = await h.store.listReportDateDeliveries({ routineId: h.routine.id, channelId: CHANNEL, day: routineReportDay(PACIFIC, MORNING) });
+  assert.deepEqual(listed.map(({ deliveryStatus, changeKeyHash }) => [deliveryStatus, changeKeyHash]), [['delivered', null]]);
+  assert.equal((await h.store.getRoutine(h.routine.id))?.lastChangeKeyHash, null);
+
+  h.at(MORNING + HOUR);
+  const rerun = await h.run('run_now');
+  const before = h.slack.posts().length;
+  assert.ok(await h.deliver(rerun, 'Finding one', 'k1'), 'the same result posts again rather than lose the findings that never went out');
+  assert.equal(h.slack.posts()[before]?.thread_ts, h.slack.messages()[0]?.ts, 'under the first post, as the day\'s post');
+});
+
+test('a post whose record answered with an error but was kept is not posted again: the rest follow', async () => {
+  const h = await harness();
+  const run = await h.run();
+  const lostAnswer = new Proxy(h.store, {
+    get(target, key, receiver) {
+      if (key !== 'recordDeliveryPost') return Reflect.get(target, key, receiver);
+      return async (input: Parameters<typeof target.recordDeliveryPost>[0]) => {
+        await target.recordDeliveryPost(input);
+        if (input.index === 1) throw new Error('the store answered after it wrote');
+        return target.getRun(input.occurrenceId);
+      };
+    },
+  });
+  await h.deliver(run, 'Finding one', 'k1', { moreMessages: ['Finding two', 'Finding three'], store: lostAnswer });
+  assert.deepEqual(h.slack.posts().map((post) => post.text?.split('\n')[0]), ['Finding one', 'Finding two', 'Finding three']);
+  assert.equal((await h.store.getRun(run.id))?.deliveryStatus, 'delivered');
+});
+
+test('a result that matches an earlier post still posts when a run that stopped partway came after it', async () => {
+  const h = await harness();
+  const full = await h.run();
+  await h.deliver(full, 'Daily brief', 'k1');
+  await h.settle(full, 'succeeded', undefined, 'k1');
+
+  h.at(MORNING + HOUR);
+  const partial = await h.run('run_now');
+  await assert.rejects(h.deliver(partial, 'Finding one', 'k2', {
+    moreMessages: ['Finding two'],
+    sleep: async () => h.at(h.now() + ROUTINE_LIMITS.deliveryLeaseMs),
+  }), (error: unknown) => error instanceof Error && error.name === 'RoutineDeliveryDeferredError');
+  await h.settle(partial, 'failed', 'internal_error', 'k2');
+
+  h.at(MORNING + 2 * HOUR);
+  const again = await h.run('run_now');
+  assert.ok(await h.deliver(again, 'Daily brief', 'k1'), 'the latest result is the partial one, which nothing matches');
+});
+
+test('a run now that finds an earlier run\'s first post, with the rest never sent, posts its own result', async () => {
+  const h = await harness();
+  const first = await h.run();
+  h.slack.failNextPost('landed');
+  await assert.rejects(h.deliver(first, 'Finding one', 'k1', { moreMessages: ['Finding two', 'Finding three'] }), isDeliveryUnknown);
+  await h.settle(first, 'failed', 'delivery_unknown', 'k1');
+  const landed = h.slack.messages()[0]!;
+
+  h.at(MORNING + HOUR);
+  const retry = await h.run('run_now');
+  assert.ok(await h.deliver(retry, 'Finding one', 'k1'), 'the same key does not match a run that posted 1 of its 3');
+  assert.equal(h.slack.posts().at(-1)?.thread_ts, landed.ts, 'under the post it found, the day\'s post');
+  assert.equal((await h.store.getRun(first.id))?.deliveryPosts?.posted.length, 1);
+});
 
 /** One daily schedule in Los Angeles over the real store, posting to a Slack fake. */
 async function harness(destination?: RoutineDestination) {
@@ -695,9 +863,9 @@ async function harness(destination?: RoutineDestination) {
   const slack = fakeSlack(() => clock);
   let runs = 0;
   /** A result run's settlement, which delivery finds it by, as the run's execution records before it posts. */
-  const complete = async (run: RoutineRun) => {
+  const complete = async (run: RoutineRun, moreMessages?: readonly string[]) => {
     if ((await store.getRun(run.id))?.flueAgentSettlement) return;
-    await store.recordAgentSettlement({ occurrenceId: run.id, settlement: completedSettlement(clock) });
+    await store.recordAgentSettlement({ occurrenceId: run.id, settlement: completedSettlement(clock, moreMessages) });
   };
   return {
     store, routine, slack, complete,
@@ -725,10 +893,10 @@ async function harness(destination?: RoutineDestination) {
       return (await store.getRun(runId))!;
     },
     async deliver(run: RoutineRun, message: string, changeKey: string, extra: Partial<Parameters<typeof deliverRoutineResult>[0]> = {}) {
-      await complete(run);
+      await complete(run, extra.moreMessages);
       return deliverRoutineResult({
-        store, run, routine, access: ACCESS, message, changeKeyHash: hashRoutineValue(changeKey), now: () => clock,
-        threadRecord: THREAD_RECORD, ...extra,
+        store, run: (await store.getRun(run.id))!, routine, access: ACCESS, message, changeKeyHash: hashRoutineValue(changeKey),
+        now: () => clock, sleep: async () => {}, threadRecord: THREAD_RECORD, ...extra,
       }, slack.client);
     },
     async notice(run: RoutineRun, at: RoutineDefinition = routine) {

@@ -28,36 +28,59 @@ export function redactConnectionText(text: string, secrets: readonly string[]): 
 
 const TEXT_CONTENT_TYPE = /^text\/|json|xml|csv|javascript|x-www-form-urlencoded/i;
 
+export interface ConnectionResponse {
+  /** What the tool's result carries. */
+  shown: Record<string, JsonValue>;
+  /**
+   * Asked for with `whole`: all of a text response that `shown` cut and that
+   * is at most `whole.maxChars` long, redacted. JSON is indented, so it reads
+   * line by line.
+   */
+  whole?: { text: string; json: boolean };
+}
+
 /**
  * The part of a connection's response the model reads back: parsed JSON when
- * it is JSON and fits, otherwise bounded text. Truncated JSON is returned as
- * text, never as a partial parse.
+ * it is JSON and fits, otherwise text. Text over `maxChars` is cut there, and
+ * `responseChars` says how long it was. Cut JSON is returned as text, never
+ * as a partial parse.
  */
 export function readConnectionResponse(
   body: Uint8Array,
   contentType: string | undefined,
   secrets: readonly string[],
-  options: { maxChars: number; summarizeBinary?: boolean; clean?: ((text: string) => string) | undefined },
-): Record<string, JsonValue> {
-  if (body.byteLength === 0) return {};
+  options: {
+    maxChars: number;
+    summarizeBinary?: boolean;
+    clean?: ((text: string) => string) | undefined;
+    whole?: { maxChars: number };
+  },
+): ConnectionResponse {
+  if (body.byteLength === 0) return { shown: {} };
   if (options.summarizeBinary && contentType && !TEXT_CONTENT_TYPE.test(contentType)) {
-    return { binary: true, byteLength: body.byteLength, contentType };
+    return { shown: { binary: true, byteLength: body.byteLength, contentType } };
   }
-  const decoded = new TextDecoder().decode(body.subarray(0, options.maxChars * 4));
-  const text = redactConnectionText(options.clean ? options.clean(decoded) : decoded, secrets);
-  const truncated = body.byteLength > options.maxChars * 4 || text.length > options.maxChars;
-  if (!truncated && /json/i.test(contentType ?? '')) {
-    try {
-      // The parse decodes JSON escapes, so redact again.
-      return { response: redactJson(JSON.parse(text) as JsonValue, (value) => redactConnectionText(options.clean ? options.clean(value) : value, secrets)) };
-    } catch {
-      // Fall through to text.
-    }
+  const redact = (text: string) => redactConnectionText(options.clean ? options.clean(text) : text, secrets);
+  const text = redact(new TextDecoder().decode(body));
+  const json = /json/i.test(contentType ?? '');
+  if (text.length <= options.maxChars) {
+    const parsed = json ? parseRedactedJson(text, redact) : undefined;
+    return { shown: { response: parsed ? parsed.value : text } };
   }
-  return {
-    response: text.slice(0, options.maxChars),
-    ...(truncated ? { responseTruncated: true } : {}),
-  };
+  const shown = { response: text.slice(0, options.maxChars), responseTruncated: true, responseChars: text.length };
+  if (!options.whole || text.length > options.whole.maxChars) return { shown };
+  // Nesting too deep for redaction leaves the text as it came; anything redaction walked prints.
+  const parsed = json ? parseRedactedJson(text, redact) : undefined;
+  return { shown, whole: parsed ? { text: JSON.stringify(parsed.value, null, 2), json: true } : { text, json: false } };
+}
+
+/** The parse decodes JSON escapes, so each string is redacted again. */
+function parseRedactedJson(text: string, redact: (text: string) => string): { value: JsonValue } | undefined {
+  try {
+    return { value: redactJson(JSON.parse(text) as JsonValue, redact) };
+  } catch {
+    return undefined;
+  }
 }
 
 function redactJson(value: JsonValue, redact: (text: string) => string): JsonValue {

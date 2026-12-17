@@ -343,7 +343,7 @@ function answered(toolName: string, output: unknown): Answer {
   const record = output && typeof output === 'object' && !Array.isArray(output) ? output as Record<string, unknown> : undefined;
   if (toolName === CONNECTION_REQUEST_TOOL_NAME) {
     if (record?.sent === false) return record.reason === 'failed' ? 'uncertain' : 'not_allowed';
-    if (record?.ok === false && typeof record.status === 'number') return 'uncertain';
+    if (record?.ok === false && (typeof record.status === 'number' || record.reason === 'response_too_large')) return 'uncertain';
     return 'executed';
   }
   if (!record) return 'executed';

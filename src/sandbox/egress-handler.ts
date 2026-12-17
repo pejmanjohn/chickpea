@@ -17,7 +17,17 @@ export const REPOSITORY_PERMISSIONS = {
   actions: 'write',
 } as const;
 
+/** A practice run's token: the same repositories, read-only, so GitHub refuses any write too. */
+export const REPOSITORY_READ_PERMISSIONS = {
+  contents: 'read',
+  pull_requests: 'read',
+  issues: 'read',
+  metadata: 'read',
+  actions: 'read',
+} as const;
+
 const PACKAGE_REGISTRY_METHODS = new Set(['GET', 'HEAD', 'POST']);
+const READ_METHODS = new Set(['GET', 'HEAD']);
 const REPOSITORY_METHOD_SET = new Set<string>(REPOSITORY_METHODS);
 const PACKAGE_REGISTRY_HOST_SET = new Set<string>(SANDBOX_PACKAGE_REGISTRY_HOSTS);
 
@@ -52,7 +62,8 @@ export type SandboxEgressDecision =
         | 'repository-required'
         | 'repository-denied'
         | 'endpoint-denied'
-        | 'code-search-denied';
+        | 'code-search-denied'
+        | 'read-only';
       repositories: string[];
     };
 
@@ -63,6 +74,8 @@ interface SandboxEgressInput {
   headers?: Headers;
   grants: readonly RepositoryGrant[];
   allowedHosts: readonly string[];
+  /** A practice run's egress: only requests that surely read pass, on GitHub and the registries. */
+  readOnly?: boolean;
 }
 
 /** Git's fetch protocol, exactly as Git sends it: the only GitHub POST that surely reads. */
@@ -175,18 +188,16 @@ export function decideSandboxEgress(input: SandboxEgressInput): SandboxEgressDec
     if (!PACKAGE_REGISTRY_HOST_SET.has(host) || !allowedHosts.has(host)) {
       return denied('host-denied');
     }
-    if (!PACKAGE_REGISTRY_METHODS.has(method)) return denied('method-denied');
+    if (!(input.readOnly ? READ_METHODS : PACKAGE_REGISTRY_METHODS).has(method)) return denied('method-denied');
     return { allowed: true, kind: 'package-registry', repositories: [] };
   }
 
   if (!REPOSITORY_METHOD_SET.has(method)) return denied('method-denied');
   const grants = validEnabledRepositoryGrants(input.grants);
-  const github = (repositories: string[]): SandboxEgressDecision => ({
-    allowed: true,
-    kind: 'github',
-    repositories,
-    effect: githubRequestEffect(url, method, input.headers),
-  });
+  const github = (repositories: string[]): SandboxEgressDecision => {
+    if (input.readOnly && !githubRequestReads(url, method, input.headers)) return denied('read-only', repositories);
+    return { allowed: true, kind: 'github', repositories, effect: githubRequestEffect(url, method, input.headers) };
+  };
   if (host === 'github.com') {
     const repository = githubRepositoryFromPath(url.pathname);
     if (!repository) return denied('repository-required');
@@ -229,7 +240,7 @@ export function decideSandboxEgress(input: SandboxEgressInput): SandboxEgressDec
 export function githubRequestEffect(url: URL, method: string, headers: Headers | undefined): GithubRequestEffect {
   const overridden = overridesMethod(url, headers?.keys() ?? []);
   if (!overridden) {
-    if (method === 'GET') return 'read';
+    if (READ_METHODS.has(method)) return 'read';
     if (
       method === 'POST' && url.hostname === 'github.com' && url.search === '' &&
       GIT_UPLOAD_PACK_PATH.test(url.pathname)
@@ -243,6 +254,25 @@ export function githubRequestEffect(url: URL, method: string, headers: Headers |
   }
   pathname = pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '').toLowerCase();
   return PULL_REQUEST_CREATE_PATH.test(pathname) ? 'pull_request' : 'write';
+}
+
+/**
+ * Whether a GitHub request surely changes nothing, as a practice run's
+ * repository shell and container egress both judge it: a read, by
+ * githubRequestEffect, that names no push. Git asks for the push service by
+ * a GET to `info/refs?service=git-receive-pack`, so the name is refused
+ * anywhere in the path or query, raw or decoded.
+ */
+export function githubRequestReads(url: URL, method: string, headers: Headers | undefined): boolean {
+  let path: string;
+  try {
+    path = decodeURIComponent(url.pathname);
+  } catch {
+    return false;
+  }
+  const named = [path, url.search, ...[...url.searchParams].flat()];
+  return !named.some((part) => part.toLowerCase().includes('git-receive-pack')) &&
+    githubRequestEffect(url, method, headers) === 'read';
 }
 
 function denied(

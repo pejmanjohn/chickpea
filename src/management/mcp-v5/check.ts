@@ -392,9 +392,11 @@ function listingCheck(
   metaAds: boolean,
 ): Check {
   const count = tools.length;
-  const offered = metaAds ? metaAdsOfferedTools(tools) : tools;
-  const missing = metaAds || count < MAX_MCP_TOOLS ? allowed.filter((name) => !offered.some((tool) => tool.name === name)) : [];
-  if (missing.length === 0) return { ...base, status: 'ok', detail: `Answered and listed ${count} tools.` };
+  const missing = unlistedAllowedTools(allowed, tools, metaAds);
+  if (missing.length === 0) {
+    const mayCall = allowed.length === count ? '' : `; this Agent may call ${allowed.length}`;
+    return { ...base, status: 'ok', detail: `Answered and listed ${count} ${count === 1 ? 'tool' : 'tools'}${mayCall}.` };
+  }
   const names = missing.join(', ');
   const lists = `Lists ${count} ${count === 1 ? 'tool' : 'tools'}`;
   if (missing.length < allowed.length) {
@@ -405,6 +407,17 @@ function listingCheck(
     status: 'failing',
     detail: `${lists}; none of them is one this Agent may use (${names}), so it can't use ${base.name} now.`,
   }, agentAdminFix(deps, reading, 'Choose its tools in Admin'));
+}
+
+/**
+ * The allowed tools a listing left out, when it read to the server's last
+ * page: discovery reads on until it keeps MAX_MCP_TOOLS, so a shorter
+ * listing is the whole one. Meta Ads' is read to its end, and offers
+ * Chickpea's views of the tools it lists.
+ */
+function unlistedAllowedTools(allowed: readonly string[], tools: readonly McpConnectionToolInfo[], metaAds: boolean): string[] {
+  const offered = metaAds ? metaAdsOfferedTools(tools) : tools;
+  return metaAds || tools.length < MAX_MCP_TOOLS ? allowed.filter((name) => !offered.some((tool) => tool.name === name)) : [];
 }
 
 /**
@@ -491,13 +504,19 @@ export async function testConnection(
       : total === MAX_MCP_TOOLS ? ', the most Chickpea keeps from one server' : '';
     const { matches } = outcome;
     const found = matches === undefined ? '' : ` ${searchSentence(matches.length, outcome)}`;
+    const server = agent.mcpServers.find(({ id }) => id === row.connectionId);
+    // The tools this Agent may call: its allowed ones, less any the listing shows the server no longer has.
+    const allowed = server?.allowedTools ?? [];
+    const mayCall = allowed.length - unlistedAllowedTools(allowed, outcome.tools, isMetaAdsMcpConnection({ url: server?.url, presetId: server?.presetId })).length;
     return {
       connection,
       works: true,
       tools: { total, names: outcome.tools.slice(0, MAX_MCP_TOOLS).map(({ name }) => name) },
       ...(outcome.total === undefined ? {} : { toolsOnServer: { total: outcome.total, ...(outcome.more ? { more: true as const } : {}) } }),
+      ...(server ? { toolsAllowed: { total: mayCall } } : {}),
       ...(matches === undefined ? {} : { matches }),
-      summary: `${row.name} ${mcpAnswered(agent.mcpServers.find(({ id }) => id === row.connectionId))} and listed ${total} ${total === 1 ? 'tool' : 'tools'}${listed}.${found}`,
+      summary: `${row.name} ${mcpAnswered(server)} and listed ${total} ${total === 1 ? 'tool' : 'tools'}${listed}.${
+        server && mayCall !== total ? ` This Agent may call ${mayCall} of them.` : ''}${found}`,
     };
   }
   const sent = 'url' in outcome && outcome.url

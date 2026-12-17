@@ -2,10 +2,10 @@ import type { WebClient } from '@slack/web-api';
 
 import { serializeCurrentRequestEnvelope, type ProgressiveStreamingMode } from '../memory/tool-policy.ts';
 import {
+  currentRequestTimeLines,
   formatSlackContextRows,
   SLACK_CONTEXT_CONTINUATION_MARKER,
   slackContextWindowLabel,
-  slackLocalContextTime,
 } from './context-format.ts';
 import {
   compareSlackTs,
@@ -683,18 +683,8 @@ export function assembleSlackPrompt(
     parts.push('', options.continuityNote);
   }
   const followUps = options.followUps ?? [];
-  const currentTime = slackLocalContextTime(newestRequestTs(turn, followUps), contextTimezone);
-  if (currentTime) {
-    parts.push(
-      '',
-      'Trusted current-request time (host-provided):',
-      `${currentTime.weekday} ${currentTime.date} ${currentTime.time} ${currentTime.timezone}`,
-      ...(turn.requesterTimezone
-        ? []
-        : ['No requester profile timezone was available; this coordinate is explicitly UTC.']),
-      'Resolve relative dates from this current coordinate, not a date mentioned in older Slack context.',
-    );
-  }
+  const currentTime = currentRequestTimeLines(newestRequestTs(turn, followUps), turn.requesterTimezone);
+  if (currentTime) parts.push('', ...currentTime);
   parts.push(
     '',
     'Slack shows replies longer than about 10,000 characters as a first message plus up to three follow-ups; long answers are fine, and for very long material offer to cover it in sections.',

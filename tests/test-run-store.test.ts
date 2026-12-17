@@ -13,7 +13,7 @@ import {
 } from '../src/management/test-runs.ts';
 import { displaySurfaceId, type UiSurfaceRecord } from '../src/slack/ui/surface.ts';
 import { pressCaptured } from '../src/management/practice-press.ts';
-import type { PracticeKeptResult, PracticePress, PracticeStep, TestRunAdmission, TestRunAdmissionRequest } from '../src/management/test-run-types.ts';
+import type { PracticeKeptInput, PracticeKeptResult, PracticePress, PracticeStep, TestRunAdmission, TestRunAdmissionRequest } from '../src/management/test-run-types.ts';
 import { TestRunUsageRecorder } from '../src/usage/test-run-usage.ts';
 import { hostedInstallation, type HostedInstallation } from './helpers/installation-objects.ts';
 import { startRequest } from './helpers/test-runs.ts';
@@ -150,6 +150,22 @@ test('a store that held the one-run lock loses it when it starts on this version
   assert.equal(store.admit(admission(installation, { actorMembershipId: 'membership_bo' }), NOON).kind, 'admitted');
 });
 
+test('a store from before inputs were kept gains their table when it starts on this version, and its runs read as they did', () => {
+  const installation = hostedInstallation('inst_test_store_inputs_upgrade');
+  const store = testRuns(installation);
+  const request = admission(installation);
+  store.admit(request, NOON);
+  answerWith(installation, request.testRunId, 'Read it.', [], NOON + 1_000, { results: [{ step: 1, data: 'kept whole' }] });
+  // As an older version left it: the run and its kept result, and no inputs table.
+  installation.db.exec('DROP TABLE management_test_run_inputs');
+  installTestRunSchema(installation.db);
+  const query = { organizationId: request.organizationId, actorMembershipId: request.actorMembershipId, runToken: request.runToken, step: 1, offset: 0 };
+  assert.deepEqual(store.stepResult(query, NOON + 2_000), { data: 'kept whole', kept: 10 });
+  assert.equal(store.stepResult({ ...query, part: 'input' }, NOON + 2_000), undefined, 'it kept no input, so the line stands in');
+  store.eraseExpired(NOON + 1_000 + AN_HOUR);
+  assert.equal(Number(installation.db.get('SELECT COUNT(*) AS n FROM management_test_run_results')!.n), 0, 'and goes at its hour');
+});
+
 test('an older Worker version\'s one-run lock reads as in progress, never as an error', () => {
   const installation = hostedInstallation('inst_test_store_old_lock');
   installation.db.exec(`CREATE UNIQUE INDEX management_test_runs_live_idx
@@ -261,6 +277,41 @@ test('a step\'s cut result is kept beside its run: only its caller reads it, by 
     ...{ results: [{ step: 1, data: whole }] },
   } as Parameters<typeof store.settle>[1]), true);
   assert.equal(kept(), 1);
+});
+
+test('a step\'s input its line changed is kept beside its run: only its caller reads it, by step, offset and part, and it goes at the run\'s hour', () => {
+  const installation = hostedInstallation('inst_test_store_inputs');
+  const store = testRuns(installation);
+  const kept = () => Number(installation.db.get('SELECT COUNT(*) AS n FROM management_test_run_inputs')!.n);
+  const request = admission(installation);
+  store.admit(request, NOON);
+  const query = { organizationId: request.organizationId, actorMembershipId: request.actorMembershipId, runToken: request.runToken };
+  const read = (at: number, step = 2, offset = 0, who: Partial<typeof query> = {}) =>
+    store.stepResult({ ...query, ...who, step, offset, part: 'input' }, at);
+  const whole = '{"promotions":['.padEnd(30_000, 'x');
+  const settled = NOON + 10_000;
+  answerWith(installation, request.testRunId, 'Planned.', [], settled, {
+    results: [{ step: 2, data: 'the result' }], inputs: [{ step: 2, data: whole, size: 30_000 }, { step: 3, data: 'abc', size: 90_000 }],
+  });
+  assert.deepEqual(read(NOON + 20_000), { data: whole.slice(0, PRACTICE_STEP_READ_CHARS), kept: 30_000, part: 'input', size: 30_000 });
+  assert.deepEqual(read(NOON + 20_000, 2, 20_000), { data: whole.slice(20_000), kept: 30_000, part: 'input', size: 30_000 });
+  assert.deepEqual(read(NOON + 20_000, 3), { data: 'abc', kept: 3, part: 'input', size: 90_000 }, 'the start of one the total cut, with its size');
+  assert.equal(read(NOON + 20_000, 1), undefined, 'a step it kept no input of');
+  // The result read is as it was: no part, no size.
+  assert.deepEqual(store.stepResult({ ...query, step: 2, offset: 0 }, NOON + 20_000), { data: 'the result', kept: 10 });
+  // Another person's run, or another workspace's, reads as none.
+  assert.equal(read(NOON + 20_000, 2, 0, { actorMembershipId: 'membership_other' }), undefined);
+  assert.equal(read(NOON + 20_000, 2, 0, { organizationId: 'org_other' }), undefined);
+  // At the run's hour it reads as none, and the next erase takes it with the run's text.
+  assert.equal(read(settled + AN_HOUR), undefined);
+  store.eraseExpired(settled + AN_HOUR - 1);
+  assert.equal(kept(), 2, 'kept for the hour');
+  store.eraseExpired(settled + AN_HOUR);
+  assert.equal(kept(), 0, 'gone with the run\'s text');
+  // None outlives a run: one whose run is gone goes at the next erase.
+  installation.db.run("INSERT INTO management_test_run_inputs (test_run_id, step, data, size) VALUES ('testrun_gone', 1, 'left', 4)");
+  store.eraseExpired(NOON);
+  assert.equal(kept(), 0);
 });
 
 test('the model-access binding takes the first submission by compare-and-set and grants only a live run with its plan', () => {
@@ -447,13 +498,14 @@ function answerWith(
   reply: string,
   steps: PracticeStep[] = [],
   at?: number,
-  extra: { moreSteps?: number; results?: PracticeKeptResult[] } = {},
+  extra: { moreSteps?: number; results?: PracticeKeptResult[]; inputs?: PracticeKeptInput[] } = {},
 ): void {
   const row = installation.stores.testRuns.get(testRunId)!;
   const recorder = new TestRunUsageRecorder(installation.stores.usage.getOperation(row.usageOperationId)!.operation);
-  const { results, moreSteps } = extra;
+  const { results, inputs, moreSteps } = extra;
   assert.equal(installation.stores.testRuns.settle(testRunId, {
     status: 'answered', result: { reply, read: [], steps, ...moreSteps ? { moreSteps } : {} }, ...results ? { results } : {},
+    ...inputs ? { inputs } : {},
     terminal: recorder.completed(undefined, at ?? row.createdAt, row.submissionId),
   }), true);
 }

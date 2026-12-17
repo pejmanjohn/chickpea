@@ -82,6 +82,7 @@ test('a Google choice that changes during a request lets growth through and deni
     },
   };
   const invoke = () => invokeManagedConnectionCapability({
+    mode: 'apply',
     config, identity: IDENTITY, providers: createManagedConnectionProviderRegistry([provider]),
     workspaceId: 'T', agentId: 'agent', actorMembershipId: 'm', connectionAccountId: 'a',
     capability: 'sheets.values.get', arguments: { spreadsheetId: BUDGET, range: 'A1' },
@@ -142,6 +143,7 @@ function invoke(
   arguments_: Record<string, unknown>,
 ) {
   return invokeManagedConnectionCapability({
+    mode: 'apply',
     config, identity: IDENTITY, providers,
     workspaceId: 'T', agentId: 'agent', actorMembershipId: 'm', connectionAccountId: 'a',
     capability, arguments: arguments_,

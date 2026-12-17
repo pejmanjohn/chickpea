@@ -14130,6 +14130,9 @@
         "provider": "string",
         "replacement": "boolean",
         "repositoryId?": "string",
+        "requestedTools?": {
+          "array": "string"
+        },
         "targetId": "string",
         "targetLabel": "string"
       }
@@ -15575,6 +15578,7 @@
     },
     "PracticeStep": {
       "object": {
+        "checked?": "true",
         "input?": "string",
         "kind": {
           "union": [
@@ -16130,7 +16134,8 @@
             "\"delivered\"",
             "\"failed\""
           ]
-        }
+        },
+        "threadTs?": "string"
       }
     },
     "RecordBoardOutboxDeliveryInput": {
@@ -16360,6 +16365,22 @@
             "\"unknown\""
           ]
         }
+      }
+    },
+    "RecordRoutineDeliveryPostInput": {
+      "object": {
+        "at": "number",
+        "changeKeyHash": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "channelId": "string",
+        "index": "number",
+        "messageTs": "string",
+        "occurrenceId": "string",
+        "threadTs?": "string"
       }
     },
     "RecordRoutineNoticeDeliveryInput": {
@@ -17182,6 +17203,9 @@
         },
         "components?": "#RoutineResultComponentsV1",
         "message": "string",
+        "moreMessages?": {
+          "array": "string"
+        },
         "status": {
           "union": [
             "\"no_op\"",
@@ -17417,6 +17441,12 @@
             "input": "#ReleaseRoutineDeliveryInput",
             "kind": "\"release_delivery\""
           }
+        },
+        {
+          "object": {
+            "input": "#RecordRoutineDeliveryPostInput",
+            "kind": "\"record_delivery_post\""
+          }
         }
       ]
     },
@@ -17573,6 +17603,15 @@
         "taskText": "string",
         "timezone": "string",
         "triggerKind": "#RoutineTriggerKind"
+      }
+    },
+    "RoutineDeliveryPosts": {
+      "object": {
+        "channelId": "string",
+        "posted": {
+          "array": "string"
+        },
+        "threadTs?": "string"
       }
     },
     "RoutineDestination": {
@@ -17972,6 +18011,7 @@
             "\"unknown\""
           ]
         },
+        "partial?": "true",
         "runId": "string",
         "scheduledFor": "number",
         "triggerSource": {
@@ -18746,6 +18786,7 @@
             "string"
           ]
         },
+        "deliveryPosts?": "#RoutineDeliveryPosts",
         "deliveryStatus": {
           "union": [
             "\"delivered\"",
@@ -20177,7 +20218,8 @@
         },
         "sandbox": {
           "object": {
-            "mode": "\"bash\""
+            "mode": "\"bash\"",
+            "repositoryAccess?": "\"read\""
           }
         },
         "schemaVersion": {
@@ -20273,6 +20315,12 @@
         "stopped": "boolean"
       }
     },
+    "SandboxCredentialMode": {
+      "union": [
+        "\"app\"",
+        "\"app_read\""
+      ]
+    },
     "SandboxEgressContext": {
       "object": {
         "installationId?": "string",
@@ -20288,6 +20336,7 @@
         "mode": {
           "union": [
             "\"app\"",
+            "\"app_read\"",
             "null"
           ]
         },
@@ -20301,7 +20350,7 @@
         "grants": {
           "array": "#RepositoryGrant"
         },
-        "mode": "\"app\"",
+        "mode": "#SandboxCredentialMode",
         "packageRegistryHosts?": {
           "array": "string"
         }
@@ -23844,8 +23893,8 @@
       "object": {
         "args": {
           "union": [
-            "#ManagementRoutineInspectionInput",
             "#PreviewWorkspaceRecipeInput",
+            "#ManagementRoutineInspectionInput",
             {
               "object": {
                 "action": "#ManageAgentSkillAction",
@@ -24357,6 +24406,16 @@
         "captured?": {
           "array": "#UiSurfaceRecord"
         },
+        "checked?": {
+          "array": {
+            "object": {
+              "service": "string",
+              "tools": {
+                "array": "string"
+              }
+            }
+          }
+        },
         "components?": {
           "array": {
             "object": {
@@ -24521,6 +24580,9 @@
           "object": {
             "changeKey?": "string",
             "message": "string",
+            "moreMessages?": {
+              "array": "string"
+            },
             "outcome": {
               "union": [
                 "\"no_op\"",
@@ -24552,6 +24614,16 @@
             "admitted": {
               "object": {
                 "available?": {
+                  "array": {
+                    "object": {
+                      "service": "string",
+                      "tools": {
+                        "array": "string"
+                      }
+                    }
+                  }
+                },
+                "checked?": {
                   "array": {
                     "object": {
                       "service": "string",
@@ -24615,6 +24687,7 @@
             },
             "question": "string",
             "questionDigest": "string",
+            "requesterTimezone?": "string",
             "runToken": "string",
             "testRunId": "string",
             "usage": "#AdmitUsageOperationInput"
@@ -24669,6 +24742,7 @@
         "actorMembershipId": "string",
         "offset": "number",
         "organizationId": "string",
+        "part?": "\"input\"",
         "runToken": "string",
         "step": "number"
       }
@@ -24676,7 +24750,9 @@
     "TestRunStepResult": {
       "object": {
         "data": "string",
-        "kept": "number"
+        "kept": "number",
+        "part?": "\"input\"",
+        "size?": "number"
       }
     },
     "TestRunView": {

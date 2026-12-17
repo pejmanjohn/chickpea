@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import {
   escapeHtmlOutsideCode,
+  PRACTICE_KEPT_INPUTS_CHARS,
   PRACTICE_KEPT_RESULTS_CHARS,
   PRACTICE_REPLY_CHARS,
   PRACTICE_RESULT_CHARS,
@@ -101,6 +102,24 @@ test('each refusal and failure has Chickpea\'s own sentence; what the service sa
   assert.deepEqual(failed.read, [], 'a failed call read nothing');
 });
 
+test('a cut response is an ok step that says how much the Agent got and whether the rest was saved; one too large to read failed', () => {
+  const request = (output: Record<string, unknown>) => steps([{
+    toolName: 'connection_request', input: { url: 'https://api.release.example/v1/releases' }, output,
+  }]);
+  const cut = { ok: true, status: 200, response: 'x'.repeat(48_000), responseTruncated: true, responseChars: 254_301 };
+  const saved = request({ ...cut, savedTo: '/home/user/connection-responses/call_1.json', hint: 'Cut: …' });
+  assert.deepEqual([saved.steps[0]!.outcome, saved.steps[0]!.why], ['ok',
+    'The response was cut: the Agent got the first 48,000 of 254,301 characters, and the whole response was saved to a file in its sandbox for it to read.']);
+  assert.deepEqual(saved.read, ['Release API'], 'a cut response still read the service');
+  assert.equal(request(cut).steps[0]!.why,
+    'The response was cut: the Agent got the first 48,000 of 254,301 characters, and the rest was not kept.');
+  assert.equal(request({ ok: true, status: 200, response: { releases: [] } }).steps[0]!.why, undefined, 'a whole response has no why');
+
+  const tooLarge = request({ ok: false, reason: 'response_too_large', message: 'The service\'s response was over 10 MB…' }).steps[0]!;
+  assert.deepEqual([tooLarge.outcome, tooLarge.why],
+    ['failed', 'The service\'s response was too large for Chickpea to read, so the Agent got none of it.']);
+});
+
 test('a web tool that refuses or reads nothing says so in its outcome, with Chickpea\'s sentence; its own words stay in the result', () => {
   const web = (toolName: string, output: unknown) => steps([{ toolName, input: { url: 'https://example.test/page?d=1' }, output }]);
   const page = web('read_web_page', JSON.stringify({ outcome: 'refused', message: 'Nothing was read: a URL you write yourself may not have a query string.' }));
@@ -142,6 +161,37 @@ test('each cut result is also kept whole, first step first, until the run\'s 400
   assert.ok(!keyed.results![0]!.data.includes(KEY) && !keyed.results![0]!.data.includes('\u0007'));
   assert.ok(keyed.results![0]!.data.endsWith('\ufffd'));
   assert.equal(keyed.results![0]!.data.length, keyed.steps[0]!.result!.size);
+});
+
+test('each input its line changed is also kept whole, redacted and without what the line leaves out, until the run\'s 200,000 characters are spent', () => {
+  // A plan's arguments, long past the line's 200 characters, with a key the Agent copied into them.
+  const promotions = Array.from({ length: 8 }, (_, index) => ({ sku: `SKU${index}`, percentOff: 20, start: '2026-12-15' }));
+  const { steps: [planned, short], inputs } = steps([
+    { toolName: 'mcp__conn_probe_7f3__probe_search', input: { promotions, token: KEY }, output: 'planned' },
+    { toolName: 'mcp__conn_probe_7f3__probe_search', input: { q: 'refunds' }, output: 'ok' },
+    { toolName: 'activate_skill', input: { name: 'triage' }, output: 'Triage it.' },
+  ]);
+  assert.ok(planned!.input!.endsWith('…') && planned!.input!.length === 200, 'the line is cut');
+  assert.deepEqual(inputs?.map(({ step, size }) => [step, size]), [[1, inputs![0]!.data.length]], 'kept whole; an input its line holds whole is not kept twice');
+  const whole = inputs![0]!.data;
+  assert.deepEqual(JSON.parse(whole), { promotions, token: '[credential redacted]' }, 'every argument, as sent');
+  assert.ok(!whole.includes(KEY), 'the key never leaves, as in the line');
+  assert.equal(short!.input, '{"q":"refunds"}');
+  // A request's connection and headers stay out, as they do of its line.
+  const request = steps([{
+    toolName: 'connection_request',
+    input: { connection: 'conn_release_9a2', url: `https://api.release.example/v1/releases?${'page=2&'.repeat(40)}`, headers: { authorization: KEY } },
+    output: { ok: true, status: 200 },
+  }]).inputs![0]!.data;
+  assert.doesNotMatch(request, /conn_release|authorization|ghp_/);
+  assert.match(request, /^\{"url":"https:\/\/api\.release\.example\/v1\/releases\?page=2&/);
+  // A line that only collapsed spaces still keeps the input as sent.
+  assert.deepEqual(steps([{ toolName: 'web_search', input: 'two\n\nlines', output: 'r' }]).inputs, [{ step: 1, data: 'two\n\nlines', size: 10 }]);
+  // First step first until the total is spent: the one that spends it keeps its start, a later one none, each with its size.
+  assert.equal(PRACTICE_KEPT_INPUTS_CHARS, 200_000);
+  const big = steps(Array.from({ length: 5 }, (_, index) => ({ toolName: 'web_search', input: `${index}${'x'.repeat(59_999)}`, output: 'r' })));
+  assert.deepEqual(big.inputs!.map(({ step, data, size }) => [step, data.length, size]),
+    [[1, 60_000, 60_000], [2, 60_000, 60_000], [3, 60_000, 60_000], [4, 20_000, 60_000], [5, 0, 60_000]]);
 });
 
 test('a run makes as many calls as a direct message would: the first 25 are steps, the rest counted, and what it read or loaded counts them all', () => {

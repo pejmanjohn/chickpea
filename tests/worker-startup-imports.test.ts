@@ -86,6 +86,9 @@ const LAZY_MODULES: Record<string, string> = {
   'src/connections/google-file-picker.ts': "Admin's Google file picker (connections/store.ts, admin/routes.ts)",
   'src/connections/providers/composio/google-file-finder.ts': "Admin's Google file picker asking Google (connections/providers/composio.ts)",
   'src/connections/providers/composio/google-ads-changes.ts': "a Google Ads budget-change report's first call (connections/providers/composio.ts)",
+  'src/connections/providers/composio/google-ads-promotions.ts': "a Google Ads promotion tool's first call (connections/providers/composio.ts)",
+  'src/connections/providers/composio/google-ads-promotion-plan.ts': "a Google Ads promotion tool's first call (connections/providers/composio/google-ads-promotions.ts)",
+  'src/connections/providers/composio/google-ads-rows.ts': "a Google Ads budget-change or promotion call's first read (connections/providers/composio/google-ads-changes.ts, google-ads-promotions.ts)",
   'src/admin/usage-report.ts': "a hosted Usage report or activity page (admin/usage-api.ts)",
   'src/admin/routes.ts': "Admin's first request (app.ts)",
   'src/management/setup-routes.ts': "a setup link's or Admin's first request (app.ts, admin/routes.ts)",
@@ -139,7 +142,7 @@ const LAZY_MODULES: Record<string, string> = {
  * down when a change moves modules behind import(). scripts/worker-closure.mjs
  * holds the built artifact to the growth rule alone.
  */
-const STARTUP_SOURCE_CEILING_BYTES = 10_856_742 + 64 * 1024;
+const STARTUP_SOURCE_CEILING_BYTES = 10_939_623 + 64 * 1024;
 
 function isModule(node: string, module: string): boolean {
   return node === module || node.startsWith(module + '/');

@@ -21,7 +21,7 @@ import { RoutineDeliveryBusyError, type ClaimedRoutineMessageInput } from './del
 import { ROUTINE_LIMITS } from './limits.ts';
 import { routineReportDay } from './report-date.ts';
 import { RoutineRuntimeError, type RoutineRuntimeAccess } from './runtime.ts';
-import type { RoutineDefinition, RoutineRun, RoutineStore } from './types.ts';
+import { routinePostCount, type RoutineDefinition, type RoutineRun, type RoutineStore } from './types.ts';
 
 export const ROUTINE_DAY_POST_INSTRUCTION =
   "Today's post from this schedule already exists in this channel. Chickpea posts this result as a reply in its thread, so write only what changed since then or the requested correction.";
@@ -31,6 +31,8 @@ const SCHEDULED_POST_EVENT_TYPE = 'chickpea_scheduled_post';
 const READ_BACK_MARGIN_MS = 60_000;
 /** An attempt's last try starts within one rate-limit wait (30 s) and times out after 10 s. */
 const READ_BACK_SETTLE_MS = 60_000;
+/** A run's later post may start any time before its lease ends, and every try stops there. */
+const LATER_POST_SETTLE_MS = 20_000;
 const READ_BACK_MAX_PAGES = 2;
 const READ_BACK_PAGE_LIMIT = 200;
 
@@ -64,6 +66,8 @@ export interface RoutinePostPlace {
   claimedAt: number;
   /** Today's posts this one replies under, earliest first; empty for the top level or the saved thread. */
   dayThreads: readonly string[];
+  /** The run's posts Slack already confirmed: this claim posts the rest, where the first went. */
+  posted: number;
   metadata: {
     event_type: string;
     /** `notice` marks a notice, which never settles whether the run's result posted. */
@@ -157,6 +161,28 @@ export async function claimRoutinePost(
     );
   }
   const release = () => input.store.releaseDelivery({ occurrenceId: input.run.id });
+  const metadata = {
+    event_type: SCHEDULED_POST_EVENT_TYPE,
+    event_payload: { schedule_id: input.routine.id, run_id: input.run.id, report_date: day.reportDate },
+  };
+  // A run that already posted some of its posts posts the rest where its first went, and settles nothing again.
+  // Read under the claim, which no other attempt can move.
+  let posts: RoutineRun['deliveryPosts'];
+  try {
+    posts = input.morePosts?.length ? (await input.store.getRun(input.run.id))?.deliveryPosts : undefined;
+  } catch (error) {
+    await release().catch(() => undefined);
+    throw error;
+  }
+  if (posts?.posted.length) {
+    const saved = input.routine.destination.threadTs;
+    return {
+      claimedAt,
+      dayThreads: posts.threadTs && posts.threadTs !== saved ? [posts.threadTs] : [],
+      posted: posts.posted.length,
+      metadata,
+    };
+  }
   let dayThreads: string[] | 'unchanged' | 'unconfirmed';
   try {
     dayThreads = await placeRoutinePost(input, client, day);
@@ -177,14 +203,7 @@ export async function claimRoutinePost(
     });
     throw new RoutineRuntimeError('delivery_unknown', READ_BACK_UNAVAILABLE_ERROR);
   }
-  return {
-    claimedAt,
-    dayThreads,
-    metadata: {
-      event_type: SCHEDULED_POST_EVENT_TYPE,
-      event_payload: { schedule_id: input.routine.id, run_id: input.run.id, report_date: day.reportDate },
-    },
-  };
+  return { claimedAt, dayThreads, posted: 0, metadata };
 }
 
 /**
@@ -214,6 +233,7 @@ async function claimRoutineNotice(
   return {
     claimedAt,
     dayThreads: Array.isArray(dayThreads) ? dayThreads : [],
+    posted: 0,
     metadata: {
       event_type: SCHEDULED_POST_EVENT_TYPE,
       event_payload: {
@@ -254,14 +274,20 @@ async function placeRoutinePost(
       if (!reset) await store.reconcileDelivery({ occurrenceId: entry.runId, at: now(), outcome: 'failed' });
       continue;
     }
-    await store.reconcileDelivery({
+    const settled = await store.reconcileDelivery({
       occurrenceId: entry.runId, at: now(), outcome: 'delivered', channelId: routine.channelId, messageTs: found.messageTs,
     });
-    posted.push({ ...entry, deliveryStatus: 'delivered', deliveryMessageTs: found.messageTs });
+    // A run with several posts that is still short of them is partial, as the listing would say.
+    const partial = (settled.deliveryPosts?.posted.length ?? 1) < routinePostCount(settled);
+    posted.push({
+      ...entry, deliveryStatus: 'delivered', deliveryMessageTs: found.messageTs,
+      ...(partial ? { changeKeyHash: null, partial: true as const } : {}),
+    });
     break;
   }
-  const latestChangeKey = posted.findLast((entry) => entry.changeKeyHash !== null)?.changeKeyHash;
-  if (!input.notice && input.changeKeyHash !== null && input.changeKeyHash === latestChangeKey) return 'unchanged';
+  // A partial run's result is the latest and carries no key, so nothing matches it.
+  const latest = posted.findLast((entry) => entry.changeKeyHash !== null || entry.partial);
+  if (!input.notice && input.changeKeyHash !== null && input.changeKeyHash === latest?.changeKeyHash) return 'unchanged';
   return posted.flatMap(({ deliveryMessageTs }) => deliveryMessageTs ? [deliveryMessageTs] : []);
 }
 
@@ -305,9 +331,15 @@ export async function readBackOwnPost(
 ): Promise<RoutineFoundPost | 'absent' | 'unavailable'> {
   const day = routineReportDay(input.routine.timezone, input.run.scheduledFor);
   const saved = input.run.deliveryThreadTs ?? input.routine.destination.threadTs;
+  // Of a run with several posts, the one in doubt, where its first went.
+  const posts = input.run.deliveryPosts;
+  const post = posts?.posted.length ?? 0;
   let threads: string[] = [];
   let topLevel = true;
-  if (saved) {
+  if (posts && post) {
+    threads = posts.threadTs ? [posts.threadTs] : [];
+    topLevel = !saved;
+  } else if (saved) {
     threads = [saved];
     topLevel = false;
   } else {
@@ -324,7 +356,7 @@ export async function readBackOwnPost(
     deliveryMessageTs: null,
     deliveryLeaseUntil: input.run.deliveryLeaseUntil,
     changeKeyHash: null,
-  }, day.reportDate, { threads, topLevel });
+  }, day.reportDate, { threads, topLevel }, post);
   if (typeof found === 'string') return found;
   // Found under one of today's posts; a saved thread is the routine's own destination.
   return !saved && found.thread ? { messageTs: found.messageTs, dayThreadTs: found.thread } : { messageTs: found.messageTs };
@@ -346,6 +378,8 @@ async function readBackScheduledPost(
   entry: RoutineReportDateDelivery,
   reportDate: string,
   places: { threads: readonly string[]; topLevel: boolean } = { threads: [], topLevel: true },
+  /** Which of the run's posts: 0, the first, carries no number. */
+  post = 0,
 ): Promise<{ messageTs: string; thread?: string } | 'absent' | 'unavailable'> {
   const now = input.now ?? Date.now;
   let source: 'context' | 'history' | 'replies' = 'context';
@@ -360,9 +394,12 @@ async function readBackScheduledPost(
   const claimedAt = entry.deliveryLeaseUntil - ROUTINE_LIMITS.deliveryLeaseMs;
   const from = claimedAt - READ_BACK_MARGIN_MS;
   const to = entry.deliveryLeaseUntil + READ_BACK_MARGIN_MS;
-  const settled = (at: number) => at >= claimedAt + READ_BACK_SETTLE_MS;
+  const settledAt = post ? entry.deliveryLeaseUntil + LATER_POST_SETTLE_MS : claimedAt + READ_BACK_SETTLE_MS;
+  const settled = (at: number) => at >= settledAt;
   const self = await postingIdentity(input);
-  const payload = { schedule_id: input.routine.id, run_id: entry.runId, report_date: reportDate };
+  const payload: ScheduledPostPayload = {
+    schedule_id: input.routine.id, run_id: entry.runId, report_date: reportDate, ...(post ? { post: String(post) } : {}),
+  };
 
   // The context read saw the top level only.
   const reads = places.topLevel ? input.readBack?.contextReads ?? [] : [];
@@ -439,6 +476,14 @@ async function postingIdentity(input: ReadBackInput): Promise<PostingIdentity> {
   };
 }
 
+/** A scheduled post's metadata: a run's later posts carry their number, from 1. */
+interface ScheduledPostPayload {
+  schedule_id: string;
+  run_id: string;
+  report_date: string;
+  post?: string;
+}
+
 interface SlackHistoryRow {
   ts?: unknown;
   user?: unknown;
@@ -454,7 +499,7 @@ interface SlackHistoryRow {
 function scheduledPostIn(
   rows: readonly unknown[],
   self: PostingIdentity,
-  payload: Record<string, string>,
+  payload: ScheduledPostPayload,
 ): string | 'unavailable' | undefined {
   let undetermined = false;
   for (const row of rows) {
@@ -462,6 +507,7 @@ function scheduledPostIn(
     if (typeof message.ts !== 'string' || !message.ts ||
         message.metadata?.event_type !== SCHEDULED_POST_EVENT_TYPE ||
         message.metadata.event_payload?.notice !== undefined ||
+        message.metadata.event_payload?.post !== payload.post ||
         !Object.entries(payload).every(([key, value]) => message.metadata?.event_payload?.[key] === value)) continue;
     const ours = postedBy(message, self);
     if (ours) return message.ts;

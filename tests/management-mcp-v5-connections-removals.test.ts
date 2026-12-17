@@ -1175,12 +1175,15 @@ test('a reviewed catalog connector lists no tools to mark, and update_connection
     .find(({ connectionId }) => connectionId === 'bugsnag')!;
   assert.deepEqual(row, {
     connectionId: 'bugsnag', name: 'BugSnag', kind: 'service', owner: 'team', status: 'ready',
-    // U7b-4: next says which tools it has and where they are chosen, and marks none.
+    // U7b-4: next says which tools it has and how to add or list them again (#1010), and marks none.
     reviewedTools: {
       allowedTools: ['list_errors'],
-      nextStep: 'Chickpea hasn\'t listed BugSnag\'s tools in the last day. Its tools are chosen, and listed again with Refresh tools, on the Agent\'s page in Admin.',
+      nextStep: 'Chickpea hasn\'t listed BugSnag\'s tools in the last day, so a tool it added since may be missing here. ' +
+        'update_connection addTools adds one once the person agrees: it lists the service again when needed, keeps every tool the Agent has, ' +
+        'and on Meta Ads limits the new one to the same ad accounts. refreshTools lists the service again and removes tools it no longer ' +
+        'lists or whose inputs Chickpea\'s review no longer accepts, so tell the person that before it runs.',
     },
-  }, 'its tools are chosen on the Agent\'s page in Admin, where Chickpea\'s review marks them');
+  }, 'Chickpea\'s review marks its tools');
   const before = await version(call, 'agent_research');
   const refused = errorOf(await call('update_connection', {
     agentId: 'agent_research', connectionId: 'bugsnag', version: before, changes: { readTools: ['list_errors'] }, idempotencyKey: 'reviewed',

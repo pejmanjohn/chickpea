@@ -241,6 +241,18 @@ export function semanticDescriptorForManagedTool(
   return capability ? semanticDescriptorForManagedCapability(capability.id) : undefined;
 }
 
+/**
+ * How a practice run may call a capability: a read as it would in Slack, a
+ * write with `check` as a check that changes nothing, and any other write not
+ * at all.
+ */
+export function practiceUse(
+  capability: Pick<ManagedCapabilityHeader, 'effect' | 'check'> | undefined,
+): 'read' | 'check' | undefined {
+  if (capability?.effect === 'read') return 'read';
+  return capability?.check ? 'check' : undefined;
+}
+
 /** The auth-config lane a credential needs for these capabilities: write when any of them writes. */
 export function managedAccessLane(
   connector: ManagedConnectorHeader,
@@ -327,7 +339,8 @@ function validateConnector(definition: ManagedConnectorHeader): ManagedConnector
         capability.effect !== 'read' && (
           !capability.sideEffectLabel?.trim() || capability.sideEffectLabel.length > 240 ||
           capability.sideEffectLabel !== capability.sideEffectLabel.trim()
-        )) {
+        ) ||
+        capability.check !== undefined && (capability.effect === 'read' || capability.check !== 'validate_only')) {
       throw new Error(`Managed connector ${toolkit} has an invalid capability`);
     }
     if (capability.semantic !== undefined &&

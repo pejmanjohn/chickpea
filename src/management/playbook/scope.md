@@ -36,8 +36,9 @@ Cover the job the person cares about most first. Then add a question where the d
 A practice run only reads, in a direct message. Mark each test that practice can't fully check, and say how the person can check it in Slack instead:
 
 - A post on a schedule: practice asks as a direct message does. Once the schedule is saved, a preview shows its post, and posts nothing.
-- A change in a service, such as creating or sending something: the Agent only says what it would do.
-- An answer that depends on the thread it's asked in, a website login, a code repository or making images.
+- A change in a service, such as creating or sending something: the Agent says what it would do, or checks it where the service can, such as Google Ads, and makes nothing.
+- Changing code: a push, a branch or a pull request. Practice reads the Agent's repositories and can run code in its coding workspace, but changes nothing on GitHub.
+- An answer that depends on the thread it's asked in, a website login or making images.
 
 ## 5. Keep them
 

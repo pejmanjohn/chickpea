@@ -3,6 +3,17 @@
  * first listing didn't reach (toolsPastFirstListing): the grant dropped them,
  * and adding one again by name reads further through the server to find it.
  */
+import type { ManagementSetupRecord } from './types.ts';
+
+/**
+ * The tools an MCP setup link asked for: a key link's scopes, or a sign-in
+ * link's requestedTools, since its scopes are OAuth scopes. Undefined for any
+ * other link, and for a sign-in link made before it recorded them.
+ */
+export function setupRequestedTools(setup: Pick<ManagementSetupRecord, 'action' | 'scopes' | 'target'>): readonly string[] | undefined {
+  if (setup.action === 'mcp_credentials') return setup.scopes;
+  return setup.action === 'mcp_oauth' ? setup.target.requestedTools : undefined;
+}
 
 function phrase(tools: readonly string[]) {
   const one = tools.length === 1;

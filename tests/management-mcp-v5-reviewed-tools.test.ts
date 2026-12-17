@@ -5,7 +5,7 @@ import { createMcpHandler } from '@modelcontextprotocol/server';
 
 import type { McpAuthenticatedPrincipal } from '../src/auth/mcp-oauth-routes.ts';
 import { connectionAccountOAuthRef } from '../src/config/api-oauth.ts';
-import { BUGSNAG_MCP_SERVER_URL } from '../src/config/bugsnag-policy.ts';
+import { BUGSNAG_ERROR_OPERATIONS, BUGSNAG_MCP_SERVER_URL } from '../src/config/bugsnag-policy.ts';
 import { mcpOAuthSettingKeys } from '../src/config/mcp-oauth.ts';
 import {
   META_ADS_OAUTH_DEFAULT_SCOPE,
@@ -22,7 +22,13 @@ import { listManagedMcpTools, testManagedConnection } from '../src/management/di
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
 import { reviewedToolsView } from '../src/management/reviewed-tools.ts';
 import type { ManagementSetupPublicStatus } from '../src/management/types.ts';
-import { createFixtureAgent, createManagementAdapterFixture, FIXTURE_NOW, ownerMcpContext } from './helpers/management-adapter-fixture.ts';
+import {
+  createFixtureAgent,
+  createManagementAdapterFixture,
+  FIXTURE_NOW,
+  ownerMcpContext,
+  ownerSlackDmContext,
+} from './helpers/management-adapter-fixture.ts';
 import { META_LIVE_NAMES, metaDiscoveredTool, metaToolSchema } from './helpers/meta-ads-live-tools.ts';
 
 /**
@@ -221,8 +227,9 @@ test('get_agent gives an older Meta grant its reviewed tools, accounts, access l
   assert.deepEqual(reviewed.allowedTools, [...READS, ...WRITES.slice(0, 3)]);
   assert.equal(reviewed.accessLevel, 'reporting_and_editing');
   assert.deepEqual(reviewed.approvedAccountIds, ACCOUNTS);
-  assert.equal(reviewed.availableTools, undefined, 'every read Meta listed is granted; the activity reader was never listed');
-  assert.deepEqual(reviewed.unavailableTools, [{ name: 'ads_delete_custom_audience', reason: 'admin_only' }]);
+  assert.deepEqual(reviewed.availableTools, [{ name: 'ads_delete_custom_audience' }],
+    'an editing sign-in offers its ungranted write; the activity reader was never listed');
+  assert.equal(reviewed.unavailableTools, undefined);
   assert.equal(reviewed.blockedTools, undefined, 'each granted tool is callable');
   assert.ok(!JSON.stringify(reviewed).includes(ACTIVITY));
   assert.match(reviewed.nextStep, /^Chickpea hasn't listed Meta Ads' tools in the last day/);
@@ -263,7 +270,8 @@ test('addTools lists Meta again and adds the activity reader, keeping every gran
   const reviewed = (await h.row()).reviewedTools;
   assert.ok(reviewed.allowedTools.includes(ACTIVITY));
   assert.equal(reviewed.blockedTools, undefined, 'the reader and every prior grant are callable');
-  assert.deepEqual(reviewed.availableTools, [{ name: VIEW, title: 'Budget history' }], 'its budget view is offered now its source is listed');
+  assert.deepEqual(reviewed.availableTools, [{ name: 'ads_delete_custom_audience' }, { name: VIEW, title: 'Budget history' }],
+    'its budget view is offered now its source is listed');
   // Slack keeps choosing a reviewed connector's tools in Admin (C5): there the view reads admin_only.
   const slack = (await h.f.service.inspectWorkspace(ownerMcpContext(h.f))).agents.find(({ id }) => id === AGENT)!
     .connectionStatus.find(({ kind }) => kind === 'mcp')!;
@@ -306,7 +314,7 @@ test('at runtime the added reader reaches Meta on an approved account and is ref
   assert.equal(sent.length, 1, 'another account is refused before any request');
 });
 
-// Defect caught (B4, R3): the plugin granting a tool that changes ads, or a BugSnag tool on its server's word.
+// Defect caught (B4): the plugin granting a tool that changes ads on a Reporting sign-in, or one outside Meta's review.
 test('each tool the plugin can\'t add reads apart, and addTools refuses it without listing or writing', async (t) => {
   const incompatible = 'ads_insights_industry_benchmark';
   const stored = [
@@ -324,8 +332,9 @@ test('each tool the plugin can\'t add reads apart, and addTools refuses it witho
   ]);
   const revision = (await h.stored()).revision;
   const writes = errorOf(await h.update({ addTools: ['ads_update_entity'] }), 'invalid_input');
-  assert.equal(writes.message, 'ads_update_entity changes ads. Choose tools that change ads on the Agent\'s page in Admin.');
+  assert.equal(writes.message, 'ads_update_entity changes ads, and Meta Ads is signed in with Reporting access only, so nothing changed.');
   assert.match(writes.nextStep, /Reporting and editing access/);
+  assert.match(writes.nextStep, /update_connection addTools adds it\.$/);
   assert.match(writes.fix.url, /\/agents\/agent_paid_ads$/);
   const unreviewed = errorOf(await h.update({ addTools: [UNREVIEWED] }), 'invalid_input');
   assert.equal(unreviewed.message, `Chickpea hasn't reviewed ${UNREVIEWED}, so it can't be added.`);
@@ -334,28 +343,74 @@ test('each tool the plugin can\'t add reads apart, and addTools refuses it witho
   const changed = errorOf(await h.update({ addTools: [incompatible] }), 'invalid_input');
   assert.equal(changed.message, `Meta Ads changed the inputs of ${incompatible} in a way Chickpea's review doesn't accept, so it can't be added yet.`);
   assert.equal((await h.stored()).revision, revision, 'nothing was written');
+});
 
-  // On an editing sign-in a write is still Admin's.
-  const editing = await harness(t, 'apart-editing', { editing: true });
-  const refused = errorOf(await editing.update({ addTools: ['ads_delete_custom_audience'] }), 'invalid_input');
-  assert.equal(refused.message, 'ads_delete_custom_audience changes ads. Choose tools that change ads on the Agent\'s page in Admin.');
-
-  // Every BugSnag tool is Admin's, one its server marks read-only too (R3).
-  const bugsnag = await harness(t, 'apart-bugsnag', {
-    presetId: 'bugsnag',
-    stored: [{ name: 'bugsnag_list_errors', readOnlyHint: true }, { name: 'bugsnag_update_error' }],
-    granted: [],
-    policy: { url: BUGSNAG_MCP_SERVER_URL, allowedTools: [], toolPolicies: {} },
-  });
-  const tools = (await bugsnag.row()).reviewedTools;
-  assert.deepEqual(tools.unavailableTools, [
-    { name: 'bugsnag_list_errors', reason: 'admin_only' }, { name: 'bugsnag_update_error', reason: 'admin_only' },
-  ]);
-  assert.equal(tools.accessLevel, undefined);
-  for (const changes of [{ addTools: ['bugsnag_list_errors'] }, { refreshTools: true }]) {
-    assert.match(errorOf(await bugsnag.update(changes), 'invalid_input').message, /^Chickpea's review chooses BugSnag's tools on the Agent's page in Admin/);
+// The maintainer's 2026-12-15 ruling: on a sign-in with editing access, the plugin adds a tool that changes ads, as Admin does.
+test('on an editing sign-in addTools adds a tool that changes ads, limited to the same ad accounts', async (t) => {
+  const h = await harness(t, 'write', { editing: true });
+  h.meta.tools = [...STORED];
+  // Slack still grants no reviewed tool (C5): there the write reads admin_only.
+  const slack = (await h.f.service.inspectWorkspace(ownerMcpContext(h.f))).agents.find(({ id }) => id === AGENT)!
+    .connectionStatus.find(({ kind }) => kind === 'mcp')!;
+  assert.deepEqual(slack.unavailableTools, [{ name: 'ads_delete_custom_audience', reason: 'admin_only' }]);
+  const before = policyOf(await h.stored());
+  const result = structured(await h.update({ addTools: ['ads_delete_custom_audience'] }));
+  assert.equal(result.status, 'done', JSON.stringify(result));
+  assert.equal(result.summary, 'Added ads_delete_custom_audience to the tools the Agent may use.');
+  const after = policyOf(await h.stored());
+  assert.deepEqual(after.allowedTools, [...before.allowedTools, 'ads_delete_custom_audience']);
+  // Admin's compile of the same choice: the write limited to the ad accounts the granted tools have.
+  const admin = compileMetaAdsToolAccess({ discoveredTools: after.discoveredTools, requestedTools: after.allowedTools, approvedAccountIds: ACCOUNTS });
+  assert.deepEqual(after.toolPolicies, admin.toolPolicies);
+  assert.equal(after.toolPolicies!.ads_delete_custom_audience?.effect, 'write');
+  for (const name of before.allowedTools) {
+    assert.equal(canonicalJson(after.toolPolicies![name]), canonicalJson(before.toolPolicies![name]), `${name} keeps its limit byte for byte`);
   }
-  assert.equal(bugsnag.meta.listings, 0);
+  assert.equal(after.oauthScope, META_ADS_OAUTH_MANAGEMENT_SCOPE);
+  const reviewed = (await h.row()).reviewedTools;
+  assert.ok(reviewed.allowedTools.includes('ads_delete_custom_audience'));
+  assert.equal(reviewed.blockedTools, undefined, 'the Agent can call it');
+});
+
+const BUGSNAG_SCHEMA = { propertyNames: ['projectId', 'errorId', 'operation'], accountFields: [], ambiguous: false, fingerprint: 'b'.repeat(64) };
+const BUGSNAG_TOOLS = [
+  { name: 'bugsnag_list_errors', readOnlyHint: true, inputSchema: BUGSNAG_SCHEMA },
+  { name: 'bugsnag_get_error', readOnlyHint: true, inputSchema: BUGSNAG_SCHEMA },
+  { name: 'bugsnag_update_error', inputSchema: BUGSNAG_SCHEMA },
+];
+
+/** A BugSnag connection listed at the fixture's clock, granted its list tool. */
+function bugsnagHarness(t: TestContext, suffix: string) {
+  return harness(t, suffix, {
+    presetId: 'bugsnag', stored: BUGSNAG_TOOLS, granted: [],
+    policy: {
+      url: BUGSNAG_MCP_SERVER_URL, allowedTools: ['bugsnag_list_errors'], toolPolicies: { bugsnag_list_errors: { effect: 'read' } },
+      toolsListed: { at: FIXTURE_NOW, total: BUGSNAG_TOOLS.length },
+    },
+  });
+}
+
+// The maintainer's 2026-12-15 ruling: BugSnag's tools are the plugin's to add, as Admin compiles them, never on the server's hint.
+test('get_agent offers BugSnag\'s tools and addTools adds a read and a write as Admin compiles them', async (t) => {
+  const h = await bugsnagHarness(t, 'bugsnag');
+  const tools = (await h.row()).reviewedTools;
+  assert.deepEqual(tools.availableTools, [{ name: 'bugsnag_get_error' }, { name: 'bugsnag_update_error' }]);
+  assert.equal(tools.unavailableTools, undefined);
+  assert.equal(tools.accessLevel, undefined);
+
+  const result = structured(await h.update({ addTools: ['bugsnag_get_error', 'bugsnag_update_error'] }));
+  assert.equal(result.status, 'done', JSON.stringify(result));
+  assert.equal(h.meta.listings, 0, 'a fresh listing that holds both tools lists nothing');
+  const after = policyOf(await h.stored());
+  assert.deepEqual(after.allowedTools, ['bugsnag_list_errors', 'bugsnag_get_error', 'bugsnag_update_error']);
+  assert.deepEqual(after.toolPolicies, {
+    bugsnag_list_errors: { effect: 'read' },
+    bugsnag_get_error: { effect: 'read' },
+    bugsnag_update_error: { effect: 'write', argumentConstraints: { operation: [...BUGSNAG_ERROR_OPERATIONS] } },
+  });
+  const reviewed = (await h.row()).reviewedTools;
+  assert.equal(reviewed.availableTools, undefined, 'nothing left to add');
+  assert.equal(reviewed.blockedTools, undefined, 'the Agent can call each one');
 });
 
 // Defect caught (B3): adding a tool silently removed one the refresh no longer accepted.
@@ -476,25 +531,32 @@ test('a Meta connection that changes while Meta is listed keeps what it has: the
   assert.equal(after.toolsListed, undefined, 'the listing was not stored');
 });
 
-// Defect caught (security review L2): only the plugin's layer kept a reviewed refresh to Meta Ads; the service took it for BugSnag.
-test('the service refuses a reviewed change on a connector other than Meta Ads, whatever builds the operation', async (t) => {
-  const h = await harness(t, 'service-lock', {
-    presetId: 'bugsnag', stored: [{ name: 'bugsnag_list_errors', readOnlyHint: true }], granted: [],
-    policy: { url: BUGSNAG_MCP_SERVER_URL, allowedTools: ['bugsnag_list_errors'], toolPolicies: { bugsnag_list_errors: { effect: 'read' } } },
-  });
-  const context = ownerMcpContext(h.f);
-  const agent = (await h.f.service.inspectWorkspace(context)).agents.find(({ id }) => id === AGENT)!;
+// Defect caught (security review L2): only the plugin's layer kept a reviewed change out of a door that doesn't grant it.
+test('the service refuses a reviewed change from Slack, whatever builds the operation, and takes it from the plugin', async (t) => {
+  const h = await bugsnagHarness(t, 'service-lock');
+  const operations = async (context: ReturnType<typeof ownerMcpContext>) => {
+    const agent = (await h.f.service.inspectWorkspace(context)).agents.find(({ id }) => id === AGENT)!;
+    return [{
+      itemId: 'add', kind: 'update_agent' as const, agentId: AGENT, expectedRevision: agent.revision,
+      patch: { mcpServers: agent.mcpServers }, reviewedTools: { connectionId: agent.mcpServers[0]!.id, addTools: ['bugsnag_update_error'] },
+    }];
+  };
   const before = await h.stored();
-  const applied = await h.f.service.applyWorkspaceChanges({
-    context, idempotencyKey: 'service-lock',
-    operations: [{
-      itemId: 'refresh', kind: 'update_agent', agentId: AGENT, expectedRevision: agent.revision,
-      patch: { mcpServers: agent.mcpServers }, reviewedTools: { connectionId: agent.mcpServers[0]!.id, refresh: true },
-    }],
-  });
-  const outcome = 'outcomes' in applied ? applied.outcomes[0] : undefined;
-  assert.equal(outcome?.disposition, 'failed', JSON.stringify(applied));
+  const slack = ownerSlackDmContext(h.f);
+  const proposed = await h.f.service.applyWorkspaceChanges({ context: slack, idempotencyKey: 'service-lock-slack', operations: await operations(slack) });
+  const proposalId = 'outcomes' in proposed ? proposed.outcomes[0]?.proposalId : undefined;
+  assert.ok(proposalId, JSON.stringify(proposed));
+  // The requester approves in Slack, and the approved change still reaches the service's guard.
+  const approver = { ...slack, origin: { ...slack.origin, approvedProposalId: proposalId } } as typeof slack;
+  const fromSlack = await h.f.service.confirmWorkspaceChange({ context: approver, proposalId });
+  const outcome = 'outcomes' in fromSlack ? fromSlack.outcomes[0] : undefined;
+  assert.equal(outcome?.disposition, 'failed', JSON.stringify(fromSlack));
   assert.equal(outcome?.warning, 'BugSnag\'s tools are chosen, and listed again, on the Agent\'s page in Admin.');
   assert.equal(h.meta.listings, 0);
   assert.equal((await h.stored()).revision, before.revision);
+
+  const plugin = ownerMcpContext(h.f);
+  const fromPlugin = await h.f.service.applyWorkspaceChanges({ context: plugin, idempotencyKey: 'service-lock-plugin', operations: await operations(plugin) });
+  assert.equal('outcomes' in fromPlugin ? fromPlugin.outcomes[0]?.disposition : undefined, 'applied', JSON.stringify(fromPlugin));
+  assert.ok(policyOf(await h.stored()).allowedTools.includes('bugsnag_update_error'));
 });

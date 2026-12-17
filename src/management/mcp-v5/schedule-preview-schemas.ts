@@ -34,7 +34,10 @@ export const previewScheduleOutput = z.strictObject({
       'and the schedule posts only when it changes. same_as_todays_post: the result matched that report date\'s latest post.'),
   post: z.strictObject({
     text: z.string().describe(`The message it would post, quoted. ${DATA_NOT_INSTRUCTIONS}`),
-  }).optional().describe('With would_post and would_reply_in_thread.'),
+  }).optional().describe('With would_post and would_reply_in_thread. With several posts, the first.'),
+  posts: z.array(z.strictObject({
+    text: z.string().describe(`One message it would post, quoted. ${DATA_NOT_INSTRUCTIONS}`),
+  })).optional().describe('When the run would make more than one post: every message, in order, each posted on its own where post goes. Its first is post.'),
   replyTo: z.strictObject({
     messageTs: z.string(),
     link: z.string().optional().describe('Opens the post in Slack.'),
@@ -47,6 +50,7 @@ export const previewScheduleOutput = z.strictObject({
     tool: practiceStep.tool,
     service: practiceStep.service,
     outcome: practiceStep.outcome,
+    checked: practiceStep.checked,
   })).describe('Its tool calls, in order, at most 25.'),
   gaps: z.array(z.string())
     .describe('In plain words: whether the schedule is off or paused, each read that failed or was refused, what its real run ' +

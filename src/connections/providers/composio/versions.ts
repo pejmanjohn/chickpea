@@ -12,7 +12,7 @@ export const COMPOSIO_TOOLKIT_VERSIONS = {
   google_analytics: '20260721_00',
   hubspot: '20260817_00',
   gong: '20260721_00',
-  googleads: '20260721_00',
+  googleads: '20261211_00',
   youtube: '20260721_00',
 } as const;
 

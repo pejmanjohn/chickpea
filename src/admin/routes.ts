@@ -9557,8 +9557,9 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       if (!canEditAgent(principal, agent)) throw new AuthorizationError();
       const organization = await identity(c).getOrganization();
       if (organization?.slackTeamId !== workspaceId) throw new AuthorizationError();
-      const [views, bindings, providerContext, details] = await Promise.all([
+      const [views, choices, bindings, providerContext, details] = await Promise.all([
         connectionAccounts(c).listViews(workspaceId),
+        connectionAccounts(c).managedCapabilityChoices(workspaceId),
         store(c).listAgentConnectionBindings(agent.id),
         resolvedManagedProviderContext(c),
         // Every connector's tool descriptions, which load per toolkit.
@@ -9605,7 +9606,9 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
               account.ownerMembershipId !== principal.membershipId) return [];
           const choosesFiles = account.policy.kind === 'managed' &&
             managedCatalog.connector(account.policy.toolkit)?.reach === 'googleFiles';
+          const choosable = choices.get(account.id);
           return [{ account, binding: toAgentConnectionBindingView(binding),
+            ...(choosable ? { choosableCapabilities: choosable } : {}),
             ...pageViews.get(account.id),
             ...(choosesFiles ? googleFileSummary(binding) : {}),
             ...(account.policy.kind === 'mcp' && isMetaAdsMcpConnection(account.policy) ? {

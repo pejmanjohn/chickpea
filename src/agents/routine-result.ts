@@ -7,11 +7,14 @@
 import { useDataWriter, useInstruction, useTool } from '@flue/runtime';
 import * as v from 'valibot';
 
+import { ROUTINE_LIMITS } from '../routines/limits.ts';
 import { ROUTINE_RESULT_DATA_NAME } from './routine-execution-data.ts';
 
 export const RoutineModelResultSchema = v.strictObject({
   outcome: v.picklist(['succeeded', 'no_op']),
   message: v.string(),
+  /** Each posted on its own after `message`, in order. */
+  moreMessages: v.optional(v.pipe(v.array(v.string()), v.maxLength(ROUTINE_LIMITS.maxPostsPerRun - 1))),
   changeKey: v.optional(v.string()),
   /** `partial` when a source the task names was unavailable and the message says so. Omitted means complete. */
   completeness: v.optional(v.picklist(['complete', 'partial'])),
@@ -34,7 +37,7 @@ export function useRoutineResult(): void {
   });
   useTool({
     name: 'submit_routine_result',
-    description: 'Submit the one final result for this routine occurrence.',
+    description: 'Submit the one final result for this routine occurrence. message is its post. Only when the instructions ask for separate posts, each entry of moreMessages is one more post, in order.',
     input: RoutineModelResultSchema,
     output: v.string(),
     run: ({ data: result }) => {

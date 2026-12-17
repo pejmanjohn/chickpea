@@ -7,10 +7,12 @@ import {
   deriveRuntimePlanInstanceId,
   parseRuntimePlanV2,
   RUNTIME_PLAN_SCHEMA_VERSION,
+  runtimePlanRepositoryAccess,
   runtimePlanUsesPersonalAccess,
   type RuntimePlanV2,
 } from '../src/agents/runtime-plan.ts';
-import { compileTestRunPlan, type TestRunConversation } from '../src/agents/test-run-plan.ts';
+import { parseTestTurnInitialData } from '../src/agents/test-turn.ts';
+import { compileTestRunPlan, untestableConnections, type TestRunConversation } from '../src/agents/test-run-plan.ts';
 import {
   registerFrozenOpenRouterRuntimeModelRoute,
   type FrozenOpenRouterLiveModelRoute,
@@ -127,11 +129,18 @@ test('a test run compiles the same Agent as V5 on its own coordinate, narrowed t
       [{ id: MANAGED_ACCOUNT, allowedCapabilities: [MANAGED_READ] }]);
     assert.deepEqual(plan.apiConnections[0]?.allowedMethods, ['GET', 'POST'], 'GET-only is enforced at the tool');
     assert.deepEqual(plan.connectionAccountIds, [API_ACCOUNT, MANAGED_ACCOUNT, MCP_ACCOUNT].sort());
-    for (const absent of ['frontDesk', 'handoffContext', 'codingWorkspace', 'browserCapability', 'websiteLogins',
+    for (const absent of ['frontDesk', 'handoffContext', 'browserCapability', 'websiteLogins',
       'imageCapability', 'connectionSelections'] as const) {
       assert.equal(plan[absent], undefined, absent);
     }
-    assert.deepEqual([plan.repositories, plan.connectionAuthorizations, plan.connectionChoices], [[], [], []]);
+    assert.deepEqual([plan.connectionAuthorizations, plan.connectionChoices], [[], []]);
+    // The Agent's code, as a direct message reaches it, marked read-only for a release that would refuse it.
+    assert.deepEqual([plan.repositories, plan.codingWorkspace], [slack.repositories, slack.codingWorkspace]);
+    assert.ok(plan.repositories.length > 0 && plan.codingWorkspace);
+    assert.deepEqual(plan.sandbox, { mode: 'bash', repositoryAccess: 'read' });
+    assert.deepEqual(slack.sandbox, { mode: 'bash' }, 'a Slack turn carries no marker');
+    assert.equal(runtimePlanRepositoryAccess(plan), 'read');
+    assert.equal(runtimePlanRepositoryAccess(slack), 'write');
     assert.equal(runtimePlanUsesPersonalAccess(plan), false);
     assert.deepEqual(parseRuntimePlanV2(JSON.parse(JSON.stringify(plan))), plan, 'the plan round-trips');
   }));
@@ -207,6 +216,30 @@ test('a connector with no read capability drops out of a test run', async () => 
   });
 });
 
+// Defect caught: a checked Google Ads write narrowed away, an unchecked write kept, or a checks-only connection left out.
+test('a write the service can check stays in a test run, one it cannot is dropped, and checks alone keep a connection', async () => {
+  await withTestRunLane(async (lane) => {
+    const parts = await lane.parts();
+    const managed = (toolkit: string, allowedCapabilities: string[]) => ({
+      ...parts,
+      connections: parts.connections.map((connection) => connection.policy.kind === 'managed'
+        ? { ...connection, policy: { ...connection.policy, toolkit, allowedCapabilities } }
+        : connection),
+    });
+    const capabilities = (candidate: AgentRunPlanParts) =>
+      compileTestRunPlan(candidate, testConversation(lane)).managedConnections?.map(({ allowedCapabilities }) => allowedCapabilities);
+    const ads = ['ads.campaigns.pause', 'ads.campaigns.report', 'ads.promotions.schedule'];
+    assert.deepEqual(capabilities(managed('googleads', ads)), [ads]);
+    assert.deepEqual(capabilities(managed('gmail', [MANAGED_READ, MANAGED_WRITE])), [[MANAGED_READ]]);
+    const checksOnly = managed('googleads', ['ads.promotions.schedule']);
+    assert.deepEqual(capabilities(checksOnly), [['ads.promotions.schedule']]);
+    assert.deepEqual(untestableConnections(checksOnly.connections), []);
+    assert.equal(untestableConnections(managed('gmail', [MANAGED_WRITE]).connections).length, 1);
+    const plan = compileTestRunPlan(managed('googleads', ads), testConversation(lane));
+    assert.deepEqual(parseRuntimePlanV2(structuredClone(plan)).managedConnections, plan.managedConnections);
+  });
+});
+
 test('V5 parsing refuses a test run plan that could write, post or reach Slack', async () => {
   await withTestRunLane(async (lane) => {
     const plan = compileTestRunPlan(await lane.parts(), testConversation(lane));
@@ -217,14 +250,12 @@ test('V5 parsing refuses a test run plan that could write, post or reach Slack',
       ['an unknown caller', (p) => { delete p.actorMembershipId; }, /an unknown caller/],
       ['a front desk', (p) => { p.frontDesk = { agents: [{ id: 'agent_x', name: 'X' }] }; }, /a front desk/],
       ['handoff context', (p) => { p.handoffContext = [{ messageTs: '1793430000.000100', role: 'human', text: 'Hi.' }]; }, /handoff context/],
-      ['a coding workspace', (p) => { p.codingWorkspace = { available: true }; }, /a coding workspace/],
       ['a browser', (p) => { p.browserCapability = { provider: 'browserbase' }; }, /a browser/],
       ['website logins', (p) => {
         p.browserCapability = { provider: 'browserbase' };
         p.websiteLogins = [{ id: `wl_${'a'.repeat(32)}`, host: 'a.example', label: 'A', level: 'act', method: 'handoff' }];
       }, /a browser/],
       ['an image model', (p) => { p.imageCapability = { role: 'image', filled: true, acceptsImageInput: false }; }, /an image model/],
-      ['a repository', (p) => { p.repositories = [{ id: 'repo_x', fullName: 'acme/x' }]; }, /repositories/],
       ['a connection selection', (p) => { p.connectionSelections = [{ group: 'g', providerId: 'p', accountId: 'a' }]; }, /connection selections/],
       ['a connection authorization', (p) => {
         p.connectionAuthorizations = [{ providerId: 'sentry', templateAccountId: 't', accounts: [] }];
@@ -258,6 +289,46 @@ test('V5 parsing refuses a test run plan that could write, post or reach Slack',
       change(candidate);
       assert.throws(() => parseRuntimePlanV2(candidate), expected, name);
     }
+  });
+});
+
+test('a test run reaches code only read-only and says so, and only a test run may say so', async () => {
+  await withTestRunLane(async (lane) => {
+    const parts = await lane.parts();
+    const plan = compileTestRunPlan(parts, testConversation(lane));
+    const unmarked = (change: (p: Record<string, unknown>) => void) => {
+      const candidate = structuredClone(plan) as unknown as Record<string, unknown>;
+      candidate.sandbox = { mode: 'bash' };
+      change(candidate);
+      return candidate;
+    };
+    assert.throws(() => parseRuntimePlanV2(unmarked(() => {})), /reaches code only read-only/, 'repositories and a workspace');
+    assert.throws(() => parseRuntimePlanV2(unmarked((p) => { delete p.codingWorkspace; })), /reaches code only read-only/, 'repositories');
+    assert.throws(() => parseRuntimePlanV2(unmarked((p) => { p.repositories = []; })), /reaches code only read-only/, 'a workspace');
+    const { codingWorkspace: _attached, ...planWithoutWorkspace } = plan;
+    assert.throws(() => parseRuntimePlanV2({ ...planWithoutWorkspace, sandbox: { mode: 'cloudflare' } }), /reaches code only read-only/,
+      'an attached container, which a test run never had');
+    assert.throws(() => parseRuntimePlanV2({ ...plan, sandbox: { mode: 'bash', repositoryAccess: 'write' } }), /repositoryAccess is read/);
+
+    // The initial data a test turn receives carries it.
+    const received = parseTestTurnInitialData({
+      runtimePlan: JSON.parse(JSON.stringify(plan)), requester: { name: 'Ada', timezone: 'UTC', askedAt: 0 },
+    });
+    assert.deepEqual(received.runtimePlan.sandbox, { mode: 'bash', repositoryAccess: 'read' });
+    assert.ok(received.runtimePlan.repositories.length > 0);
+
+    // A workspace alone is marked too; without code, a test run's plan is as it was.
+    const noRepositories = { ...parts.assignment, agent: { ...parts.assignment.agent, repositories: [] } };
+    const workspaceOnly = compileTestRunPlan({ ...parts, assignment: noRepositories }, testConversation(lane));
+    assert.deepEqual([workspaceOnly.repositories, workspaceOnly.sandbox], [[], { mode: 'bash', repositoryAccess: 'read' }]);
+    const { codingWorkspace: _workspace, ...withoutWorkspace } = parts;
+    const plain = compileTestRunPlan({ ...withoutWorkspace, assignment: noRepositories }, testConversation(lane));
+    assert.deepEqual([plain.codingWorkspace, plain.sandbox], [undefined, { mode: 'bash' }]);
+
+    // A Slack plan never carries the marker.
+    const slack = compileAgentRunPlan(parts, { turn: lane.turn, instructions: 'Answer.', memoryEpoch: 1 });
+    const marked = { ...slack, sandbox: { mode: 'bash', repositoryAccess: 'read' } };
+    assert.throws(() => parseRuntimePlanV2(marked), /repositoryAccess is read, and only on a test run/);
   });
 });
 

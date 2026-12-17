@@ -9,7 +9,7 @@ import { escapeSlackControlCharacters } from '../slack/message-format.ts';
 import { CREDITED_BACK_TEXT } from '../usage/run-settlement.ts';
 import { formatScheduledTime } from './delivery.ts';
 import type { RoutineNoticeKind } from './recovery-types.ts';
-import type { RoutineDefinition, RoutineFailureClass, RoutineRun } from './types.ts';
+import { routinePostCount, type RoutineDefinition, type RoutineFailureClass, type RoutineRun } from './types.ts';
 
 const MISSED = new Set<RoutineFailureClass>([
   'deadline_exceeded', 'slack_rate_limited', 'internal_error', 'workflow_interrupted', 'admission_unknown',
@@ -45,6 +45,10 @@ export function routineNoticeCopy(
   const reported = run.flueAgentSettlement?.outcome === 'completed';
   const bare = credit ? publicError.slice(0, publicError.length - CREDITED_BACK_TEXT.length).trimEnd() : publicError;
   const blocker = failure ? blockerCopy(failure, direct, bare) : undefined;
+  // A run with several posts may stop after some went out: running it again would repeat those.
+  const sent = run.deliveryPosts?.posted.length ?? 0;
+  const lines = (heading: string, body: string) => noticeLines(heading,
+    sent ? `${sent} of its ${routinePostCount(run)} posts went out before it stopped. ${body}` : body);
   if (blocker) {
     const state = routine.state === 'disabled' ? 'is turned off' : routine.state === 'paused' ? 'is paused' : 'needs attention';
     return {
@@ -149,6 +153,6 @@ function pausedCopy(reason: string | null | undefined, here: string): string {
   }
 }
 
-function lines(header: string, body: string): string {
+function noticeLines(header: string, body: string): string {
   return [header, '', body.trim().replace(/\s+$/, '')].join('\n');
 }

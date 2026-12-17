@@ -19,6 +19,7 @@ import { currentFlueObservationContext } from '../work/model-invocation.ts';
 import type { Loaded } from '../runtime/on-demand.ts';
 import {
   managedCapabilityDefinition,
+  practiceUse,
   requireConnectorDetails,
   type ConnectorDetail,
 } from './catalog/index.ts';
@@ -31,14 +32,15 @@ import {
   invokeManagedConnectionCapability,
   resolveDefaultManagedConnectionProviderRegistry,
   type ManagedConnectionProviderRegistry,
+  type ManagedInvocationMode,
 } from './managed.ts';
 
 type ManagedToolConnection = ManagedConnectionDeclaration | RuntimePlanManagedConnectionV2;
 type PlatformEnvResolver = () => Promise<PlatformEnv | undefined>;
 
 interface ManagedToolContext {
-  /** A test run's: only read capabilities mount. */
-  readsOnly?: boolean;
+  /** A test run's is `check`: a read mounts, a write only with a check, and each call runs that way. */
+  mode: ManagedInvocationMode;
   workspaceId: string;
   agentId: string;
   actorMembershipId: string;
@@ -85,7 +87,7 @@ interface ManagedToolInput {
   ) => Promise<ManagedConnectionProviderRegistry>;
   stores?: ManagedToolStores;
   usageCorrelation?: ManagedToolUsageCorrelation;
-  readsOnly?: boolean;
+  mode: ManagedInvocationMode;
 }
 
 export const MANAGED_CONNECTION_RESULT_INSTRUCTION =
@@ -105,7 +107,7 @@ export function createManagedConnectionTools(input: {
   let environmentPromise: Promise<PlatformEnv | undefined> | undefined;
   let runtimePromise: Promise<ManagedToolRuntime> | undefined;
   const context: ManagedToolContext = {
-    ...(input.readsOnly ? { readsOnly: true } : {}),
+    mode: input.mode,
     workspaceId: input.workspaceId,
     agentId: input.agentId,
     actorMembershipId: input.actorMembershipId,
@@ -211,7 +213,8 @@ export function useManagedConnectionTools(
       ...reservedToolNames,
     ],
     ...(usageCorrelation ? { usageCorrelation } : {}),
-    ...(plan.conversation.surface === 'test' ? { readsOnly: true } : {}),
+    // From the plan alone: a test run's surface, which no tool input reaches.
+    mode: plan.conversation.surface === 'test' ? 'check' : 'apply',
   });
 }
 
@@ -248,7 +251,7 @@ function createCapabilityTool(
 ): ToolDefinition | undefined {
   const definition = managedCapabilityDefinition(detail, capability);
   if (!definition || definition.connectorToolkit !== connection.toolkit) return undefined;
-  if (context.readsOnly && definition.effect !== 'read') return undefined;
+  if (context.mode === 'check' && !practiceUse(definition)) return undefined;
   if (definition.artifact) {
     const artifact = definition.artifact;
     return defineTool({
@@ -346,6 +349,7 @@ async function execute(
     connectionAccountId: connection.id,
     capability,
     arguments: arguments_,
+    mode: context.mode,
     usage,
     ...(usageCorrelation
       ? { correlation: usageCorrelation }

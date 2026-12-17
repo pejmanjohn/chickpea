@@ -179,7 +179,7 @@ export type ManagementOperation =
       listMcpTools?: { connectionId: string };
       /**
        * Server-set: a reviewed connector's tools, changed through its review
-       * as update_connection does it (Meta Ads read tools only): list
+       * as update_connection does it (what Admin may grant): list
        * it again (`refresh`), or add `addTools`. The edit's patch leaves the
        * connection as it is.
        */
@@ -593,6 +593,14 @@ export interface ManagementSetupTarget {
    */
   checkPath?: string;
   form?: 'slack';
+  /**
+   * An MCP connection's link: the tools its connection allowed when the link
+   * was made. [] names none, which a new connection's first listing takes as
+   * every tool its server lists. get_setup_status compares them with the
+   * tools it allows once the link is done. A link made before this was
+   * recorded has none.
+   */
+  requestedTools?: string[];
 }
 
 export interface ManagementSetupReceipt {

@@ -262,7 +262,7 @@ import type { SlackMember } from '../slack/transport/types.ts';
 import { approvedNewKeyedApiConnections, CONNECTION_APPROVAL_WINDOW_MS } from './connection-approval.ts';
 import type { IssuedSetup, SetupDelivery } from './slack-key-setup.ts';
 import { isConnectionSetup, setupWakeAgent } from './setup-wake.ts';
-import { askAgainInstruction } from './tools-not-found.ts';
+import { askAgainInstruction, setupRequestedTools } from './tools-not-found.ts';
 import type { SavedKeyCheckInput, SavedKeyCheckResult } from './saved-key-check.ts';
 import type { ConnectionReasonCode } from '../connections/connection-reason.ts';
 import {
@@ -2928,10 +2928,10 @@ export class WorkspaceManagementService {
   }
 
   /**
-   * The tools a requester's finished MCP key link asked for that
-   * the key's first listing didn't reach, so the grant dropped them
-   * (toolsPastFirstListing). Empty for any other link: a sign-in link's
-   * scopes are OAuth scopes, not tools.
+   * The tools a requester's finished MCP link asked for that its
+   * first listing didn't reach, so the grant dropped them
+   * (toolsPastFirstListing). Empty for any other link, and for a sign-in
+   * link made before it recorded its tools.
    */
   async setupToolsNotFound(
     context: ApplyWorkspaceChangesInput['context'],
@@ -2942,12 +2942,13 @@ export class WorkspaceManagementService {
     if (!result || !('setupOperationId' in result)) return [];
     const setup = await this.stores.management.getSetup(setupToken, this.now());
     const connectionId = setup?.target.connectionId;
-    if (setup?.status !== 'completed' || setup.action !== 'mcp_credentials' || !connectionId) return [];
+    const requested = setup && setupRequestedTools(setup);
+    if (setup?.status !== 'completed' || !requested || !connectionId) return [];
     const actor = await this.requireLiveActor(context);
     const workspaceIds = connectionWorkspaceIds(actor, await this.stores.identity.getOrganization());
     const account = (await Promise.all(workspaceIds.map((id) => this.stores.config.listConnectionAccounts(id))))
       .flat().find(({ id }) => id === connectionId);
-    return account?.policy.kind === 'mcp' ? toolsPastFirstListing(setup.scopes, account.policy) : [];
+    return account?.policy.kind === 'mcp' ? toolsPastFirstListing(requested, account.policy) : [];
   }
 
   /** Slack's turn budget arrives from its tools; any other door takes from the member's window. */
@@ -5256,6 +5257,7 @@ export class WorkspaceManagementService {
           ...target,
           provider: policy.presetId ?? account.label,
           formFields: oauth ? [] : [mcpCredentialField(policy)],
+          requestedTools: [...policy.allowedTools],
         },
         scopes: stepUp?.scopes ?? (oauth ? scopeTokens(policy.oauthScope) : [...policy.allowedTools]),
         ...(stepUp ? { stepUp: stepUp.challenged ? 'challenged' as const : 'unchallenged' as const } : {}),
@@ -6077,8 +6079,8 @@ export class WorkspaceManagementService {
     writes: AgentConnectionWrite[],
   ): Promise<{ writes: AgentConnectionWrite[]; note?: string }> {
     const { account } = entry;
-    // The plugin's door is Meta Ads only (B4, R3); Admin's Refresh tools calls the review itself.
-    if (account.policy.kind !== 'mcp' || !isMetaAdsMcpConnection(account.policy)) {
+    // The plugin grants what Admin may; Slack grants no reviewed tool. Admin's Refresh tools calls the review itself.
+    if (actor.origin.kind !== 'mcp') {
       throw new AgentWriteRuleError(`${account.label}'s tools are chosen, and listed again, on the Agent's page in Admin.`);
     }
     if (writes.some((write) => write.kind !== 'create' && write.entry.account.id === account.id)) {

@@ -668,6 +668,34 @@ test('getCachedInstallationToken isolates recreated Apps with the same installat
   assert.equal(newTokenCached.token, newToken.token);
 });
 
+test('getCachedInstallationToken never hands a read-only mint a write token, or the reverse', async () => {
+  const { pkcs8 } = rsaKeys();
+  const conn: GithubConnection = { mode: 'app', appId: 'permission-app', privateKeyPem: pkcs8 };
+  const minted: unknown[] = [];
+  const fetchImpl: typeof fetch = async (_url, init) => {
+    minted.push(JSON.parse(String(init?.body)).permissions);
+    return Response.json({
+      token: `permission-token-${minted.length}`,
+      expires_at: new Date(Date.now() + 60 * 60 * 1_000).toISOString(),
+    });
+  };
+  const mint = (installationId: number, permissions: Record<string, string>) =>
+    getCachedInstallationToken(conn, installationId, { repositories: ['alpha'], permissions }, fetchImpl);
+
+  const WRITE = { contents: 'write', pull_requests: 'write', metadata: 'read' };
+  const READ = { contents: 'read', pull_requests: 'read', metadata: 'read' };
+  const write = await mint(9_201, WRITE);
+  const read = await mint(9_201, READ);
+  const readFirst = await mint(9_202, READ);
+  const writeAfter = await mint(9_202, WRITE);
+  const readReordered = await mint(9_201, { metadata: 'read', pull_requests: 'read', contents: 'read' });
+
+  assert.deepEqual(minted, [WRITE, READ, READ, WRITE]);
+  assert.notEqual(read.token, write.token);
+  assert.notEqual(writeAfter.token, readFirst.token);
+  assert.equal(readReordered.token, read.token, 'the same permissions in another order share one token');
+});
+
 test('getGithubConnection ignores a legacy stored github.pat value', async () => {
   const settings = new SqliteSettingsStore(':memory:');
   try {

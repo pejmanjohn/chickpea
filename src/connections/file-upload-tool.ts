@@ -176,7 +176,7 @@ export function createAttachFileToConnectionTool(options: AttachFileToConnection
       const response = readConnectionResponse(result.body, result.headers['content-type'], connection.secrets, {
         maxChars: MAX_UPLOAD_RESPONSE_CHARS,
         clean: connection.clean,
-      });
+      }).shown;
       return {
         output: {
           ok,

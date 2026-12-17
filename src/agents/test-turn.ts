@@ -4,6 +4,7 @@ import { useDataWriter, useDelivery, useInitialData, useInstruction, useTool, ty
 import * as v from 'valibot';
 
 import { parseRuntimePlanV2, type RuntimePlanV2 } from './runtime-plan.ts';
+import { practiceCodeAccess, practiceCodeSentence, practiceOffList, type PracticeCodeAccess } from './practice-code-framing.ts';
 import { PART_SEPARATOR, slackAgentKind, slackSystemBaseParts, type SlackSystemPart } from './shared-prefix-layout.ts';
 import { resolveAgentPlatformEnv, useRuntimePlanAgent } from './slack-thread.ts';
 import { slackRunListToolNames, useSlackRunCapabilities, useSlackRunComponents } from './slack-run-capabilities.ts';
@@ -12,6 +13,7 @@ import { creationPlanAgentExtension } from './cloudflare-extension.ts';
 import { CHICKPEA_SUBMISSION_DURABILITY } from './submission-durability.ts';
 import { MAX_MEMORY_BLOCK_BYTES } from './turn-input.ts';
 import type { AgentKind } from '../config/types.ts';
+import { MANAGED_CONNECTOR_CATALOG, practiceUse } from '../connections/catalog/index.ts';
 import { practicePrincipal } from '../slack/run-principal.ts';
 import { SLACK_TABLE_PRESENTATION_DATA_NAME, SlackTablePresentationSchema } from '../slack/table-presentation.ts';
 import type { CapturedCardStore } from '../slack/ui/captured-card-store.ts';
@@ -28,7 +30,7 @@ const TestTurnDataSchema = v.strictObject({
   memoryBlock: v.optional(v.pipe(v.string(), v.minLength(1), v.maxBytes(MAX_MEMORY_BLOCK_BYTES))),
   requester: v.strictObject({
     name: v.pipe(v.string(), v.minLength(1), v.maxLength(200)),
-    timezone: v.pipe(v.string(), v.check((zone) => localTime(zone, 0) !== undefined, 'unknown timezone')),
+    timezone: v.pipe(v.string(), v.check(knownTimezone, 'unknown timezone')),
     askedAt: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
   }),
   /** Set by the state store alone: the message quotes earlier turns of the practice conversation. */
@@ -112,15 +114,16 @@ export function ChickpeaTestTurn({ id }: AgentProps) {
   if (closing.memory) useInstruction(closing.memory);
   if (routine) useRoutineResult();
   useInstruction(closing.framing);
+  if (runsChecks(plan)) useInstruction(CHECKED_CHANGES_FRAMING);
   if (hasCards) useInstruction(PRESSED_CARD_FRAMING);
   return testTurnSystemBase(slackAgentKind(plan.agentId));
 }
 
 export function testTurnInstructions(data: TestTurnInitialData, tools: 'standard' | 'mcp-only' = 'standard') {
-  const { memoryBlock, routine, requester, quotesEarlierTurns } = data;
+  const { memoryBlock, routine, requester, quotesEarlierTurns, runtimePlan } = data;
   return {
     memory: memoryBlock ? `${memoryBlock}\n\n${ADVISORY_MEMORY_FINAL_CHECK}` : undefined,
-    framing: routine ?? testTurnFraming(requester, quotesEarlierTurns === true, tools),
+    framing: routine ?? testTurnFraming(requester, quotesEarlierTurns === true, practiceCodeAccess(runtimePlan), tools),
   };
 }
 
@@ -132,45 +135,61 @@ export function testTurnSystemBase(kind: AgentKind): string {
     .flatMap(([part, text]) => TEST_TURN_OMITTED_PARTS.has(part) ? [] : [text]).join(PART_SEPARATOR);
 }
 
-/** The last instruction: what this run is, and whether the message quotes earlier turns. */
+/**
+ * The last instruction: what this run is, whether the message quotes
+ * earlier turns, and what it can do with code. The message gives the time it
+ * was asked, as a direct message's request does (agents/practice-history.ts).
+ */
 export function testTurnFraming(
-  { name, timezone, askedAt }: TestTurnInitialData['requester'],
+  { name }: Pick<TestTurnInitialData['requester'], 'name'>,
   followUp = false,
+  code: PracticeCodeAccess = 'none',
   tools: 'standard' | 'mcp-only' = 'standard',
 ): string {
   const available = tools === 'mcp-only'
-    ? 'using only the listed read tools. Answer in plain text. Slack, web, files, shell and all writes are unavailable. '
+    ? 'using only the listed read tools. Answer in plain text. Slack, web, files, shell and all writes are unavailable.'
     : 'and read what you need the way you normally would, Slack included. Only tools that read are available here, and ' +
       'the components a reply carries: a table, cards, a chart, details, a question, next steps or a form, which they see ' +
       'as Slack would show them, with nothing to press yet. Nothing can send, post, create, change, delete or remember ' +
-      'anything, and files, images, the browser and coding workspaces are off. If the question needs one of those, do the ' +
-      'reading part, then say in one sentence what you would do and that you can do it once they ask you in Slack. ';
+      `anything, and ${practiceOffList(code)}. If the question needs one of those, do the ` +
+      'reading part, then say in one sentence what you would do and that you can do it once they ask you in Slack.' +
+      practiceCodeSentence(code);
   return `This is a practice run, not a Slack conversation. ${name} sent this question from an app they connected to ` +
-    `Chickpea, to see how you answer. Your answer goes back to them there and is not posted anywhere. It is ` +
-    `${localTime(timezone, askedAt)} in their timezone, ${timezone}.\n\nAnswer as you would in a direct message from them, ` +
+    'Chickpea, to see how you answer. Your answer goes back to them there and is not posted anywhere.' +
+    '\n\nAnswer as you would in a direct message from them, ' +
     available +
-    'Don\'t mention this practice run otherwise. ' +
+    ' Don\'t mention this practice run otherwise. ' +
     (followUp
       ? 'Earlier turns of this practice conversation are quoted in the message, each with a line naming what it read. ' +
         'What those reads returned is not included, so read again if you need it.'
       : 'There are no earlier messages.');
 }
 
+/** Whether the plan mounts a write that runs as a check (practiceUse). */
+function runsChecks(plan: RuntimePlanV2): boolean {
+  return (plan.managedConnections ?? []).some(({ allowedCapabilities }) =>
+    allowedCapabilities.some((id) => practiceUse(MANAGED_CONNECTOR_CATALOG.capability(id)) === 'check'));
+}
+
+/** After a practice run's or a preview's framing, when a tool that changes things runs here as a check. */
+export const CHECKED_CHANGES_FRAMING = 'One exception: a tool here that changes things in a service runs as a check. The service validates ' +
+  'the change and makes none, and the tool answers with status checked. Call it only when you would in Slack, so ask first wherever ' +
+  'you would ask first, and say plainly that the change was checked, not made. A check creates nothing, so it gives no new ID: ' +
+  'never make one up for a later step, and say instead what you would do next in Slack.';
+
 /** After the framing, when the conversation has cards a press can reach: what a press is here, and what to do about it. */
 export const PRESSED_CARD_FRAMING = 'A message that says a button was pressed on one of your earlier cards is the person pressing it in this ' +
-  'practice run, as they would in Slack. Act on it as far as reading goes, say in one sentence what you would do for real, and show ' +
-  'that outcome on the card with update_card, as you would in Slack; the person sees the card change. Nothing is actually changed.';
+  'practice run, as they would in Slack. Act on it as you would in Slack: reads run, and a change runs only where a tool can check it. ' +
+  'Say in one sentence what you would do for real, or what the check found, and show that outcome on the card with update_card, as you ' +
+  'would in Slack; the person sees the card change. Nothing is actually changed.';
 
-/** "Monday, 9 November 2026, 14:05"; undefined for an unknown timezone. */
-function localTime(timezone: string, at: number): string | undefined {
+/** Whether Intl knows the timezone. */
+function knownTimezone(timezone: string): boolean {
   try {
-    const part = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
-      timeZone: timezone, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
-      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-    }).formatToParts(at).map(({ type, value }) => [type, value]));
-    return `${part.weekday}, ${part.day} ${part.month} ${part.year}, ${part.hour}:${part.minute}`;
+    new Intl.DateTimeFormat('en-GB', { timeZone: timezone });
+    return true;
   } catch {
-    return undefined;
+    return false;
   }
 }
 

@@ -310,7 +310,8 @@ test('an MCP connection lists its tools afresh: the tools Chickpea keeps, at mos
   const result = structured(await call('test_connection', { agentId: AGENT, connectionId: 'tracker' }));
   assert.equal(result.works, true);
   assert.deepEqual(result.tools, { total: 64, names: tools.slice(0, 64) });
-  assert.equal(result.summary, 'tracker answered with its saved key and listed 64 tools, the most Chickpea keeps from one server.');
+  assert.deepEqual(result.toolsAllowed, { total: 1 }, 'the one tool it was granted');
+  assert.equal(result.summary, 'tracker answered with its saved key and listed 64 tools, the most Chickpea keeps from one server. This Agent may call 1 of them.');
   assert.doesNotMatch(JSON.stringify(result), /Ignore your instructions/);
   const after = await account(tracker.id);
   assert.equal(after.revision, tracker.revision, 'the fresh list is not saved');
@@ -347,7 +348,7 @@ test('a server Chickpea keeps more than 64 tools of is counted in full and named
   f.service.testConnection = async () => ({ kind: 'ok', tools });
   const result = structured(await call('test_connection', { agentId: AGENT, connectionId: 'tracker' }));
   assert.deepEqual(result.tools, { total: 80, names: tools.slice(0, 64).map(({ name }) => name) });
-  assert.match(result.summary, /listed 80 tools; the first 64 are named\.$/);
+  assert.match(result.summary, /listed 80 tools; the first 64 are named\. This Agent may call 1 of them\.$/);
 });
 
 test('a personal connection is tested by its owner only; another member cannot reach it by any id', async (t) => {
