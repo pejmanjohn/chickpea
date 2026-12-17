@@ -13,7 +13,7 @@ import { FILE_REPAIR_TOOLS } from '../slack/presentation-tool-policy.ts';
 import { promptMemoryText } from '../slack/web-client-context.ts';
 
 type Command = LinkRequest['command'];
-type ToolBinding = { name: string; alias: string };
+export type ToolBinding = { name: string; alias: string };
 type ToolCall = { name: string; callId: string; args: Record<string, unknown> };
 export type CompletedSlackTool = ToolCall & { output: string };
 export type SlackHarnessStep =
@@ -22,13 +22,13 @@ export type SlackHarnessStep =
 
 const MAX_COMPLETED_CALL_BYTES = 1024 * 1024;
 
-interface SlackHarnessLink {
+export interface SlackHarnessLink {
   job: LinkRequest['job'];
   restore?(completed: readonly CompletedSlackTool[]): void;
   exchange(request: LinkRequest): Promise<unknown>;
 }
 
-interface SlackSubmission {
+export interface SlackSubmission {
   turnJobId: string;
   tools: 'mounted' | readonly ToolBinding[];
   authorize(saved?: AgentMemory): Promise<boolean>;

@@ -46,8 +46,19 @@ export function parseEngineRoutes(raw: unknown): readonly EngineRoute[] {
   }
 }
 
+/**
+ * Tests only. The Node target is not Cloudflare, and its Agent side has no
+ * platform env, so an offline lane names the env its engine routes read.
+ */
+let offlineLane: PlatformEnv | undefined;
+
+export function useOfflineEngineLaneForTests(env: PlatformEnv | undefined): void {
+  offlineLane = env;
+}
+
 /** The Agent's engine on this deployment, if the variable names it and the deployment can run one. */
-export function engineRouteFor(env: PlatformEnv | undefined, agentId: string, canonicalModel: string): EngineRoute | undefined {
+export function engineRouteFor(given: PlatformEnv | undefined, agentId: string, canonicalModel: string): EngineRoute | undefined {
+  const env = given ?? offlineLane;
   // Without the token there are no engines, as for the model-host handler.
   if (!nativeEnginesConfigured(env)) return undefined;
   const routes = parseEngineRoutes(env?.CHICKPEA_NATIVE_ENGINES);
@@ -60,7 +71,7 @@ export function engineRouteFor(env: PlatformEnv | undefined, agentId: string, ca
 }
 
 function deploymentBlock(env: PlatformEnv | undefined): Unavailable | undefined {
-  if (!isCloudflareTarget()) return 'not_cloudflare';
+  if (!isCloudflareTarget() && !offlineLane) return 'not_cloudflare';
   try {
     if (deploymentServesManyInstallations(env)) return 'many_installations';
   } catch {
@@ -119,6 +130,20 @@ export function liveEngineModel(
 ): ResolvedRuntimeModel {
   const route = engineRouteFor(env, plan.agentId, plan.model);
   return { model: route ? engineRuntimeModel(route, plan.model).runtimeModel : plan.model };
+}
+
+/**
+ * Why a native plan may not use its Agent's engine now, as far as the variable
+ * and the plan alone decide: the route no longer names this engine for the
+ * Agent, or the requester is not the member whose token pays.
+ */
+export function engineRouteRefusal(
+  route: EngineRoute | undefined,
+  plan: Pick<RuntimePlanV2, 'runtimeModelRoute' | 'actorMembershipId'>,
+): 'route_changed' | 'not_owner' | undefined {
+  const frozen = plan.runtimeModelRoute;
+  if (!route || frozen?.source !== 'native_engine' || route.engine !== frozen.engine) return 'route_changed';
+  return plan.actorMembershipId === route.ownerMembershipId ? undefined : 'not_owner';
 }
 
 /** One engine Sandbox per Agent. Workspace Sandbox ids never take this prefix. */
