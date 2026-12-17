@@ -11,10 +11,11 @@ import { parseRoutineExecutionInitialData } from '../src/agents/routine-executio
 import { CfRoutineStore, FreshTagStateStubs, isStateStoreDisconnect } from '../src/config/cf-state-proxies.ts';
 import type { EffectiveSlackConfig } from '../src/config/effective-config.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
-import { closeNodeStateStores } from '../src/config/state-backend.ts';
+import { closeNodeStateStores, getSlackStateStore } from '../src/config/state-backend.ts';
 import type { TagStateRpc } from '../src/config/state-rpc.ts';
 import type { EffectiveConnectionAccount } from '../src/connections/types.ts';
-import { SLACK_SCHEDULED_SURFACE_DATA_NAME } from '../src/slack/ui/interactive-tools.ts';
+import { INTERACTIVE_SURFACE_SLOT, SLACK_SCHEDULED_SURFACE_DATA_NAME } from '../src/slack/ui/interactive-tools.ts';
+import { postSurfaceSlot, uiSurfaceId } from '../src/slack/ui/surface.ts';
 import type { StateDb } from '../src/state/state-db.ts';
 import { RoutineAdmissionController } from '../src/routines/admission.ts';
 import { claimRoutinePost, readBackOwnPost, RoutineDeliverySupersededError } from '../src/routines/day-post.ts';
@@ -1505,6 +1506,52 @@ test('a run that stops after some of its posts says how many went out', async (t
   assert.deepEqual([run.status, run.failureClass, run.deliveryMessageTs], ['failed', 'delivery_unknown', h.slack.briefs()[0]!.ts]);
   assert.match(h.slack.notices()[0]!.text, /1 of its 3 posts went out before it stopped\. I finished the report/);
 });
+
+const RAISE = { kind: 'question', question: { question: 'Raise the daily budget to $120?', options: [{ label: 'Raise to $120' }, { label: 'Keep $100' }] } };
+/** Three findings, the second asking its own question. */
+const findingsAsking = () => {
+  const findings = findingsReply();
+  return { ...findings, data: { ...findings.data, [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [{ ...RAISE, post: 2 }] } };
+};
+const surfaceOf = async (id: string) => {
+  const response = await getSlackStateStore().executeUiSurface!({ kind: 'get_surface', id });
+  return response.kind === 'surface' ? response.surface ?? undefined : undefined;
+};
+
+test('a later post read back after its acknowledgement was lost posts its own question under it, once', async (t) => {
+  const h = await harness(t, 'lost_second_question');
+  h.slack.postModes.push('ok', 'accepted_lost');
+  assert.equal(await h.execute({ reply: findingsAsking }), 'resumable');
+  assert.equal(h.slack.cards().length, 0, 'nothing posts under a post still in doubt');
+  h.clock.at += SETTLED + 30_000;
+  assert.equal(await h.execute(), 'completed');
+  const briefs = h.slack.briefs();
+  assert.deepEqual(briefs.map(({ text }) => text.split('\n')[0]), FINDINGS, 'no finding posted twice');
+  assert.deepEqual(h.slack.cards().map(({ thread_ts }) => thread_ts), [briefs[1]!.ts], "its question posts once, in post 2's thread");
+  const surface = await surfaceOf(uiSurfaceId(`occurrence:${h.run.id}`, postSurfaceSlot(2, INTERACTIVE_SURFACE_SLOT)));
+  assert.deepEqual([surface?.status, surface?.threadTs, surface?.messageTs], ['open', briefs[1]!.ts, h.slack.cards()[0]!.ts]);
+  assert.deepEqual(await recoverySteps(h), ['delivery:ack_lost:deferred', 'readback:ack_lost:reconciled', 'delivery:completed:recovered']);
+});
+
+for (const [build, stored] of [
+  ['before later posts had components', () => undefined],
+  ['that saved them as anything but a list', (saved: unknown[]) => ({ ...saved })],
+] as const) {
+  test(`a settlement from a build ${build} leaves its later posts their text`, async (t) => {
+    const h = await harness(t, `older_settlement_${build.length}`);
+    h.slack.postModes.push('ok', 'accepted_lost');
+    assert.equal(await h.execute({ reply: findingsAsking }), 'resumable');
+    const saved = (await h.current()).flueAgentSettlement as unknown as { result: Record<string, unknown> };
+    assert.ok(Array.isArray(saved.result.moreComponents), 'this build saved the later posts\' components');
+    const older = { ...saved, result: { ...saved.result, moreComponents: stored(saved.result.moreComponents as unknown[]) } };
+    dbOf(h).run('UPDATE routine_runs SET flue_agent_settlement_json = ? WHERE id = ?', JSON.stringify(older), h.run.id);
+    h.clock.at += SETTLED + 30_000;
+    assert.equal(await h.execute(), 'completed');
+    assert.deepEqual(h.slack.briefs().map(({ text }) => text.split('\n')[0]), FINDINGS);
+    assert.deepEqual(h.slack.cards(), [], 'no question moves to another post, and none posts');
+    assert.equal((await h.current()).deliveryStatus, 'delivered');
+  });
+}
 
 test("a schedule that posts in a saved thread makes each post a separate reply there", async (t) => {
   const h = await harness(t, 'thread_posts', { destination: { kind: 'channel', channelId: CHANNEL, threadTs: SAVED_THREAD } });

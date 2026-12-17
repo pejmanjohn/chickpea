@@ -170,8 +170,16 @@ export async function deliverRoutineResult(
     now?: () => number;
     sleep?: (delayMs: number) => Promise<void>;
     fileTransport?: SlackFileTransport;
-    /** The run's cards, chart, details, table and buttons, and the store their surfaces are kept in. */
-    components?: { value: RoutineResultComponentsV1; state: () => SlackStateStore };
+    /**
+     * The run's cards, chart, details, table and buttons: the first post's,
+     * each later post's aligned with `moreMessages`, and the store their
+     * surfaces are kept in.
+     */
+    components?: {
+      value?: RoutineResultComponentsV1;
+      more?: ReadonlyArray<RoutineResultComponentsV1 | null>;
+      state: () => SlackStateStore;
+    };
     beforePost?: () => Promise<void>;
     readBack?: RoutineReadBack;
     retryRateLimited?: boolean;
@@ -200,12 +208,42 @@ export async function deliverRoutineResult(
       : {}),
     ...routineAfterDelivered(input, post, message),
     ...(input.moreMessages?.length
-      ? { morePosts: input.moreMessages.map((text) => ({
-          rendered: renderRoutineDelivery(text, footer),
-          text: canonicalSlackReplyText(text, 'markdown'),
-        })) }
+      ? { morePosts: await Promise.all(input.moreMessages.map((text, index) => routineMorePost(input, text, footer, index + 2))) }
       : {}),
   }, rendered, client);
+}
+
+/** A post after the first: its text with the scheduled footer, and its own components, as the first carries its own. */
+async function routineMorePost(
+  input: Parameters<typeof deliverRoutineResult>[0],
+  text: string,
+  footer: SlackReplyFooter,
+  post: number,
+): Promise<RoutineMorePost> {
+  const value = input.components?.more?.[post - 2];
+  const components = value ? await routinePostComponents(input, value, text, false, post) : undefined;
+  const extras = components?.extras;
+  return {
+    rendered: renderRoutineDelivery(text, footer, extras),
+    text: canonicalSlackReplyText(text, 'markdown'),
+    ...(extras
+      ? { textOnly: renderRoutineDelivery(extras.fallbackText ? `${text}\n\n${extras.fallbackText}` : text, footer) }
+      : {}),
+    ...routineAfterDelivered(input, components, text),
+  };
+}
+
+/** The post the run makes at `index`, from 0, as read back after its acknowledgement was lost. */
+export async function routineReadBackPost(input: Parameters<typeof deliverRoutineResult>[0], index: number) {
+  if (index === 0) {
+    const { message, completedFiles, post } = await routineResultPost(input);
+    return {
+      text: canonicalSlackReplyText(input.message, 'markdown'), ...recordedArtifactFiles(completedFiles),
+      ...routineAfterDelivered(input, post, message),
+    };
+  }
+  const { text, afterDelivered } = await routineMorePost(input, input.moreMessages![index - 1]!, routineReplyFooter(input.access, input.routine), index + 1);
+  return { text, ...(afterDelivered ? { afterDelivered } : {}) };
 }
 
 /** The result's text, files, footer and components as its post carries them. */
@@ -224,7 +262,8 @@ export async function routineResultPost(input: Parameters<typeof deliverRoutineR
     ? `${ARTIFACT_UNDELIVERED_NOTE}\n\n${input.message}`
     : input.message;
   const footer = routineReplyFooter(input.access, input.routine);
-  const post = await routinePostComponents(input, message, completedFiles.length > 0);
+  const value = input.components?.value;
+  const post = value ? await routinePostComponents(input, value, message, completedFiles.length > 0) : undefined;
   return { message, completedFiles, footer, post };
 }
 
@@ -241,6 +280,10 @@ export function routineAfterDelivered(
             // A post Slack refused carried the display components; what posts under it still stands.
             const surfaces = posted.textOnly ? post.surfaces.filter(({ spec }) => !isDisplaySurface(spec)) : post.surfaces;
             if (!surfaces.length) return;
+            // In a run of several posts, a post's buttons are one more message to pace.
+            const pace = input.moreMessages?.length
+              ? () => (input.sleep ?? sleep)(ROUTINE_LIMITS.postSpacingMs)
+              : undefined;
             await (await import('./post-components.ts')).recordRoutinePostSurfaces({
               state: surfaceState(),
               run: input.run,
@@ -249,7 +292,7 @@ export function routineAfterDelivered(
               surfaces,
               messageTs: posted.messageTs,
               ...(posted.dayThreadTs ? { threadTs: posted.dayThreadTs } : {}),
-              messenger: (threadTs) => routineSurfaceMessenger(posted, input.routine.channelId, threadTs),
+              messenger: (threadTs) => routineSurfaceMessenger(posted, input.routine.channelId, threadTs, pace),
               answerText: message,
             });
           },
@@ -258,20 +301,22 @@ export function routineAfterDelivered(
 }
 
 /**
- * The post's components, when the run has a runs-as member to answer its
+ * One post's components, when the run has a runs-as member to answer its
  * questions. A component that cannot be compiled leaves the post its text.
  */
 async function routinePostComponents(
   input: Parameters<typeof deliverRoutineResult>[0],
+  components: RoutineResultComponentsV1,
   message: string,
   withFiles: boolean,
+  post = 1,
 ): Promise<RoutinePostComponents | undefined> {
   const requesterUserId = input.access.actorSlackUserId;
-  if (!input.components || !requesterUserId) return undefined;
+  if (!requesterUserId) return undefined;
   const { prepareRoutinePostComponents } = await import('./post-components.ts');
   try {
     return prepareRoutinePostComponents({
-      components: input.components.value,
+      components,
       run: input.run,
       routine: input.routine,
       agentId: input.access.config.agentId,
@@ -279,6 +324,7 @@ async function routinePostComponents(
       message,
       withFiles,
       now: (input.now ?? Date.now)(),
+      post,
     });
   } catch {
     console.warn('[chickpea] scheduled post components were not compiled; the post carries its text');
@@ -286,10 +332,16 @@ async function routinePostComponents(
   }
 }
 
-/** Posts in the post's thread, and edits there, as the bot and persona that posted it. */
-function routineSurfaceMessenger(posted: RoutinePosted, channel: string, threadTs: string): UiSurfaceMessenger {
+/** Posts in the post's thread, and edits there, as the bot and persona that posted it; `pace` waits before each post. */
+function routineSurfaceMessenger(
+  posted: RoutinePosted,
+  channel: string,
+  threadTs: string,
+  pace?: () => Promise<void>,
+): UiSurfaceMessenger {
   return {
     async post(rendered) {
+      await pace?.();
       const response = await posted.client.chat.postMessage({
         channel,
         thread_ts: threadTs,
@@ -388,10 +440,14 @@ export interface ClaimedRoutineMessageInput {
   sleep?: (delayMs: number) => Promise<void>;
 }
 
-/** A post after a run's first: its text with the scheduled footer, and that text for the thread record. */
+/** A post after a run's first: its text with the scheduled footer and its components, and that text for the thread record. */
 export interface RoutineMorePost {
   rendered: RenderedSlackMessage;
   text: string;
+  /** As the first post's: the post without its components, sent once in its place when Slack refuses its content for good. */
+  textOnly?: RenderedSlackMessage;
+  /** As the first post's: once Slack confirmed it. It must not throw. */
+  afterDelivered?: (posted: RoutinePosted) => Promise<void>;
 }
 
 /** A post Slack confirmed, with the client and access that posted it. */
@@ -445,14 +501,18 @@ async function postClaimedRoutineMessage(
   const { claimedAt } = place;
   const now = input.now ?? Date.now;
   const more = input.morePosts ?? [];
-  let content = message;
-  let textOnly = input.textOnly;
   const dayThreads = [...place.dayThreads];
   const threadTs = () => dayThreads[0] ?? input.routine.destination.threadTs;
-  // The run's post this claim is posting: its first carries the files and components.
+  // The run's post this claim is posting: its first carries the files and the Work ledger's attempt.
   let index = place.posted;
+  const postAt = (at: number): Pick<RoutineMorePost, 'textOnly' | 'afterDelivered'> & { rendered: string | RenderedSlackMessage } =>
+    at === 0
+      ? { rendered: message, ...(input.textOnly ? { textOnly: input.textOnly } : {}), ...(input.afterDelivered ? { afterDelivered: input.afterDelivered } : {}) }
+      : more[at - 1]!;
+  let content = postAt(index).rendered;
+  let textOnly = postAt(index).textOnly;
   const payloadFor = (access: RoutineRuntimeAccess) => {
-    const body = index === 0 ? content : more[index - 1]!.rendered;
+    const body = content;
     return {
       channel: input.routine.channelId,
       ...(threadTs() ? { thread_ts: threadTs() } : {}),
@@ -502,6 +562,7 @@ async function postClaimedRoutineMessage(
   for (; index <= more.length; index += 1) {
     if (index > place.posted) {
       await (input.sleep ?? sleep)(ROUTINE_LIMITS.postSpacingMs);
+      ({ rendered: content, textOnly } = postAt(index));
       payload = payloadFor(postedAs);
     }
     let response: ChatPostMessageResponse;
@@ -537,7 +598,7 @@ async function postClaimedRoutineMessage(
           postedAs = fresh;
           continue;
         }
-        if (index === 0 && textOnly && definiteContentRejection(error)) {
+        if (textOnly && definiteContentRejection(error)) {
           // Nothing was posted, so the text alone goes once under the same claim.
           console.warn('[chickpea] Slack refused a scheduled post for its content; posting its text alone', JSON.stringify({
             code: slackPlatformErrorCode(error) ?? slackErrorCode(error),
@@ -593,13 +654,11 @@ async function postClaimedRoutineMessage(
       });
       await routeRoutineThread(input.threadRecord, input.routine, postedAs.config.agent, { messageTs, threadTs: threadTs() });
     }
-    if (index === 0) {
-      lifecycle = undefined;
-      await input.afterDelivered?.({
-        messageTs, client: poster, access: postedAs, textOnly: content !== message,
-        ...(dayThreads[0] ? { dayThreadTs: dayThreads[0] } : {}),
-      });
-    }
+    if (index === 0) lifecycle = undefined;
+    await postAt(index).afterDelivered?.({
+      messageTs, client: poster, access: postedAs, textOnly: content !== postAt(index).rendered,
+      ...(dayThreads[0] ? { dayThreadTs: dayThreads[0] } : {}),
+    });
   }
   return receipt!;
 }
