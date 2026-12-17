@@ -20323,6 +20323,7 @@
     },
     "SandboxEgressContext": {
       "object": {
+        "engine?": "true",
         "installationId?": "string",
         "policy": "#SandboxEgressPolicy",
         "turnId?": "string"
