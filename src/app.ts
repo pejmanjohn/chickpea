@@ -54,6 +54,7 @@ import { currentFlueObservationContext, workModelInvocationInterceptor } from '.
 import { ModelStepMarks } from './observability/runtime-latency.ts';
 import { readStagedSlackObservationTarget } from './agents/turn-input.ts';
 import { modelAccessInterceptor } from './agents/model-access-lookup.ts';
+import { nativeEngineInterceptor } from './agents/native-engine-gate.ts';
 import { runFeeInterceptor } from './config/run-fee-interceptor.ts';
 import { observeModelAccess } from './config/model-access.ts';
 import { workspaceRegistryInterceptor } from './sandbox/workspace-registry.ts';
@@ -187,6 +188,15 @@ instrument({
   key: Symbol.for('chickpea.model-access'),
   interceptor: modelAccessInterceptor,
   observe: observeModelAccess,
+  dispose() {},
+});
+
+// Registered after the two above, so it runs inside them. A native engine's
+// turn needs the attempt's TurnJob and its model access.
+instrument({
+  key: Symbol.for('chickpea.native-engine'),
+  interceptor: nativeEngineInterceptor,
+  observe() {},
   dispose() {},
 });
 

@@ -469,7 +469,7 @@ export async function stageSlackTurnInputOnAgentObject(
   await stub.chickpeaStageTurnInput(json, Date.now());
 }
 
-type CloudflareContextReader = () => { storage: { sql: TurnInputSql } };
+type CloudflareContextReader = () => { storage: { sql: TurnInputSql }; env?: unknown };
 let cloudflareContext: CloudflareContextReader | undefined;
 if (isCloudflareTarget()) {
   // Loaded once at module evaluation so a render can read synchronously. The
@@ -482,6 +482,15 @@ if (isCloudflareTarget()) {
 
 export function useAgentObjectStorageForTests(reader: CloudflareContextReader | undefined): void {
   cloudflareContext = reader;
+}
+
+/** The agent object's env, read without awaiting. Undefined off Cloudflare and outside an agent object, where the reader throws. */
+export function agentObjectEnv(): unknown {
+  try {
+    return isCloudflareTarget() ? cloudflareContext?.().env : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function readStagedSlackObservationTarget(

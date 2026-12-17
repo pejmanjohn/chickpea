@@ -1,0 +1,151 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+import {
+  createAssistantMessageEventStream, createProvider,
+  type Api, type AssistantMessage, type AssistantMessageEventStream, type Model, type StreamFunction, type Usage,
+} from '@earendil-works/pi-ai';
+import type { FlueExecutionInterceptor } from '@flue/runtime';
+
+import { currentModelRequestPurpose } from '../config/model-access.ts';
+import { registeredPiProvider, registerPiProvider } from '../config/pi-provider-registry.ts';
+import type { PlatformEnv } from '../config/state-backend.ts';
+import { nativeEnginesConfigured } from '../sandbox/egress-outbound.ts';
+import type { EngineReport } from '../sandbox/native/engine-grant.ts';
+import { NATIVE_ENGINE_NAMES } from '../slack/message-format.ts';
+import { currentFlueObservationContext } from '../work/model-invocation.ts';
+import type { NativeEngineId } from './engine-route.ts';
+import { openEngineTurn, type EngineTurn, type OpenEngineTurn } from './engine-turn.ts';
+import { CHICKPEA_SLACK_AGENT_NAME } from './names.ts';
+import { slackHarnessStream } from './slack-harness-stream.ts';
+import { agentObjectEnv, readStagedSlackTurnInput, type SlackTurnInput } from './turn-input.ts';
+
+/**
+ * A native engine as a Pi provider. Flue asks it for each model step of a
+ * Slack turn whose plan froze the engine's route, and it answers with one
+ * step of the engine's own CLI. The interceptor binds the turn's engine to the
+ * agent operation, so the provider serves only a turn that opened one.
+ */
+
+/** Flue's summary request can hold tool results. Every reply already gets the bounded thread, so none is sent. */
+export const TRANSCRIPT_OMITTED_NOTICE = 'Earlier transcript omitted. Use the current Slack thread context.';
+/** Nothing is sent to this address. The engine's CLI makes the model requests. */
+const ENGINE_BASE_URL = 'https://native-engine.invalid';
+const NO_USAGE: Usage = {
+  input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+};
+
+const turns = new AsyncLocalStorage<EngineTurn>();
+const registered = new Map<NativeEngineId, Map<string, Model<'anthropic-messages'>>>();
+
+/** Runs `operation` as the agent operation of `turn`. */
+export function withEngineTurn<T>(turn: EngineTurn, operation: () => Promise<T>): Promise<T> {
+  return turns.run(turn, operation);
+}
+
+/** Registers the engine's provider with this model. Its limits are the Anthropic model's, and it has no price. */
+export function registerNativeEngineModel(engine: NativeEngineId, modelId: string): void {
+  const models = registered.get(engine) ?? new Map<string, Model<'anthropic-messages'>>();
+  if (models.has(modelId)) return;
+  const anthropic = registeredPiProvider('anthropic')?.getModels().find(({ id }) => id === modelId);
+  models.set(modelId, {
+    id: modelId, name: anthropic?.name ?? modelId, provider: engine, api: 'anthropic-messages', baseUrl: ENGINE_BASE_URL,
+    reasoning: anthropic?.reasoning ?? false, input: ['text'],
+    contextWindow: anthropic?.contextWindow ?? 200_000, maxTokens: anthropic?.maxTokens ?? 32_000,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  });
+  registered.set(engine, models);
+  const name = NATIVE_ENGINE_NAMES[engine];
+  registerPiProvider(createProvider({
+    id: engine, name, auth: { apiKey: { name, resolve: async () => ({ auth: {} }) } },
+    models: [...models.values()], api: { stream: engineStep, streamSimple: engineStep },
+  }));
+}
+
+function message(model: Model<Api>): AssistantMessage {
+  return {
+    role: 'assistant', api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(),
+    stopReason: 'stop', content: [], usage: NO_USAGE,
+  };
+}
+
+function answered(model: Model<Api>, text: string): AssistantMessageEventStream {
+  const stream = createAssistantMessageEventStream();
+  const final: AssistantMessage = { ...message(model), content: [{ type: 'text', text }] };
+  stream.push({ type: 'start', partial: message(model) });
+  stream.push({ type: 'text_start', contentIndex: 0, partial: final });
+  stream.push({ type: 'text_delta', contentIndex: 0, delta: text, partial: final });
+  stream.push({ type: 'text_end', contentIndex: 0, content: text, partial: final });
+  stream.push({ type: 'done', reason: 'stop', message: final });
+  stream.end();
+  return stream;
+}
+
+function refused(model: Model<Api>): AssistantMessageEventStream {
+  const stream = createAssistantMessageEventStream();
+  stream.push({ type: 'error', reason: 'error', error: {
+    ...message(model), stopReason: 'error', errorMessage: 'The native engine does not answer this request.',
+  } });
+  stream.end();
+  return stream;
+}
+
+function reportedUsage({ usage: { input, output, cacheRead, cacheWrite } }: EngineReport): Usage {
+  return { ...NO_USAGE, input, output, cacheRead, cacheWrite, totalTokens: input + output + cacheRead + cacheWrite };
+}
+
+/** One model request by its purpose. Only a reply reaches the engine. */
+const engineStep: StreamFunction = (model, context, options) => {
+  const purpose = currentModelRequestPurpose();
+  if (purpose === 'compaction') return answered(model, TRANSCRIPT_OMITTED_NOTICE);
+  const turn = turns.getStore();
+  if (purpose !== 'reply' || !turn) return refused(model);
+  const signal = options?.signal ?? new AbortController().signal;
+  return slackHarnessStream(model, signal, async (append, record) => {
+    try {
+      return await turn.harness.step(context.messages, signal, append);
+    } finally {
+      const report = turn.takeReport();
+      if (report) record({ responseId: report.responseId, usage: reportedUsage(report) });
+    }
+  });
+};
+
+export interface EngineInterceptorDependencies {
+  /** The Agent object's env. */
+  env(): unknown;
+  staged(turnJobId: string): SlackTurnInput | undefined;
+  open(input: OpenEngineTurn): EngineTurn;
+}
+
+/**
+ * Opens one engine turn around each agent operation of the Slack Agent whose
+ * staged plan froze an engine's route. It reads nothing where no engine is
+ * configured, and nothing but the staged plan for a Pi turn.
+ */
+export function createNativeEngineInterceptor(given: Partial<EngineInterceptorDependencies> = {}): FlueExecutionInterceptor {
+  const { env = agentObjectEnv, staged = readStagedSlackTurnInput, open = openEngineTurn } = given;
+  return async (operation, context, next) => {
+    const platformEnv = env();
+    if (!nativeEnginesConfigured(platformEnv)) return next();
+    // An operation nested in the turn's own shares its engine.
+    if (operation.type !== 'agent' || context.agentName !== CHICKPEA_SLACK_AGENT_NAME || turns.getStore()) return next();
+    const observed = currentFlueObservationContext();
+    const { instanceId, submissionId } = context;
+    if (!observed?.target || !instanceId || !submissionId) return next();
+    const { turnJobId } = observed.target;
+    const plan = staged(turnJobId)?.runtimePlan;
+    const route = plan?.runtimeModelRoute;
+    if (!plan?.runtimeModel || route?.source !== 'native_engine') return next();
+    // The render resolves the model at once, so its provider exists before the render does.
+    registerNativeEngineModel(route.engine, plan.runtimeModel.slice(route.engine.length + 1));
+    const turn = open({ env: platformEnv as PlatformEnv, plan, turnJobId, instanceId, submissionId });
+    try {
+      return await withEngineTurn(turn, next);
+    } finally {
+      await turn.close();
+    }
+  };
+}
+
+export const engineTurnInterceptor = createNativeEngineInterceptor();

@@ -1414,7 +1414,9 @@ export function useRuntimePlanAgent(
   }, !filesUnavailable);
   const followUps = useSlackFollowUpFold({
     instanceId: id,
-    blocked: () => fileCompletion.unresolved() || fileCompletion.state().repairRequested,
+    // A native engine launches once per turn, for the turn's requester, so a later message waits for its own turn.
+    blocked: () => plan.runtimeModelRoute?.source === 'native_engine' ||
+      fileCompletion.unresolved() || fileCompletion.state().repairRequested,
     fold: async (request) => getSlackStateStore(await resolveAgentPlatformEnv()).foldTurn?.(request),
     answerRelease: async () => answerReleaseSetting(await resolveAgentPlatformEnv()),
   });

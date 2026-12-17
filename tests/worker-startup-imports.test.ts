@@ -136,6 +136,12 @@ const LAZY_MODULES: Record<string, string> = {
   'src/sandbox/native/engine-grant.ts': "a native engine's link or egress call on its Sandbox (cloudflare.ts)",
   'src/agents/engine-route.ts':
     "a Slack turn's plan freeze where native engines are configured, or a native plan's render (slack/run-turn.ts, agents/slack-thread.ts)",
+  'src/agents/native-engine-provider.ts':
+    "an agent operation where native engines are configured (agents/native-engine-gate.ts)",
+  'src/agents/engine-turn.ts': "a native plan's Slack turn (agents/native-engine-provider.ts)",
+  'src/sandbox/native/engine-host.ts': "a native plan's Slack turn (agents/engine-turn.ts)",
+  'src/agents/slack-harness.ts': "a native plan's Slack turn (agents/engine-turn.ts)",
+  'src/agents/slack-harness-stream.ts': "a native plan's model step (agents/native-engine-provider.ts)",
 };
 
 /**
