@@ -189,6 +189,39 @@ export function onPost<T extends object>(part: T, post: ComponentPost): T & { po
   return post > 1 ? { ...part, post } : part;
 }
 
+/** Earlier model turns' parts (the transcript), then this closure's own, once each. */
+export function mergeRecorded<T extends { toolCallId: string }>(earlier: readonly T[], own: readonly T[]): T[] {
+  const seen = new Set(earlier.map(({ toolCallId }) => toolCallId));
+  return [...earlier, ...own.filter(({ toolCallId }) => !seen.has(toolCallId))];
+}
+
+export type RecordedPart<T> = { toolCallId: string; part: T };
+
+/** A data part: one part, or a run's list (postPartWriter). */
+export const partOrList = <T extends v.GenericSchema>(part: T) =>
+  v.union([part, v.pipe(v.array(part), v.maxLength(ROUTINE_LIMITS.maxPostsPerRun))]);
+
+/**
+ * A write replaces the data part, so each carries every post's tables or
+ * surfaces. A one-post run's is the part alone, as before; an older reader
+ * rejects a list, so it drops later posts' rather than misplace them.
+ */
+export function postPartWriter<T extends object>(
+  write: (value: T | T[]) => void,
+  history: () => readonly RecordedPart<T>[] = () => [],
+) {
+  const own: RecordedPart<T>[] = [];
+  const recorded = () => mergeRecorded(history(), own);
+  return {
+    recorded,
+    record: (part: T, toolCallId: string): void => {
+      own.push({ toolCallId, part });
+      const parts = recorded().map(({ part }) => part);
+      write(parts.some((part) => componentPost(part) !== 1) ? parts : parts.at(-1)!);
+    },
+  };
+}
+
 export type AskUserInput = v.InferOutput<typeof AskUserSchema>;
 export type OfferActionsInput = v.InferOutput<typeof OfferActionsSchema>;
 export type PresentCardsInput = v.InferOutput<typeof PresentCardsSchema>;

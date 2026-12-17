@@ -17,7 +17,9 @@ import { SLACK_CREATE_CHANNEL_INSTRUCTION, useSlackCreateChannelTool } from '../
 import { SLACK_GROUP_DM_INSTRUCTION, useSlackGroupDmTool } from '../slack/group-dm/tools.ts';
 import { SLACK_LIST_TOOL_NAMES, SLACK_LISTS_INSTRUCTION, useSlackListsTools } from '../slack/lists/tools.ts';
 import { SLACK_READ_TOOL_NAMES, SLACK_READING_INSTRUCTION, useSlackReadingTools } from '../slack/reading/tools.ts';
-import { bindPostedComponents, POST_COMPONENT_RULES, replyDisplayHistory } from '../slack/presentation-tool-policy.ts';
+import {
+  bindPostedComponents, POST_COMPONENT_RULES, replyDisplayHistory, replySurfaceHistory, replyTableHistory,
+} from '../slack/presentation-tool-policy.ts';
 import { principalManagementSignal, type SlackRunOrigin, type SlackRunPrincipal } from '../slack/run-principal.ts';
 import {
   createSlackPresentTableTool,
@@ -32,9 +34,11 @@ import {
   createRequestFormTool,
   interactiveSurfaceScope,
   type ScheduledSurfacePart,
+  type ScheduledSurfaceSink,
   type SlackInteractiveQuestion,
 } from '../slack/ui/interactive-tools.ts';
 import {
+  postPartWriter,
   SLACK_ASK_USER_TOOL_NAME,
   SLACK_OFFER_ACTIONS_TOOL_NAME,
   SLACK_PRESENT_CARDS_TOOL_NAME,
@@ -263,12 +267,12 @@ export function useSlackRunCapabilities(
 
 /** Where a run's components record what they show; a component whose writer is absent stays unmounted. */
 export interface SlackRunComponentWriters {
-  table: (presentation: SlackTablePresentationPart) => void;
+  table: (presentation: SlackTablePresentationPart | SlackTablePresentationPart[]) => void;
   display?: (parts: SlackDisplayComponentPart[]) => void;
   /** Lets an empty live reply fall back to the question it asked. */
   question?: (record: SlackInteractiveQuestion) => void;
   /** A scheduled run's ask_user, offer_actions or request_form, posted under its result. */
-  scheduledSurface?: (part: ScheduledSurfacePart) => void;
+  scheduledSurface?: (part: ScheduledSurfacePart | ScheduledSurfacePart[]) => void;
   /** A practice turn that mounts update_card itself, over the cards it carries (agents/test-turn.ts); a first practice turn does not. */
   practiceUpdateCard?: boolean;
   /** A run that ends with submit_routine_result, whose result can make several posts: each component names its post. */
@@ -293,9 +297,10 @@ export function useSlackRunComponents(
   if (principal && !slackRunAdmits('display', principal.origin)) return;
   if (writers.posts) bindPostedComponents();
   const posts = writers.posts ? POST_COMPONENT_RULES : undefined;
-  useTool(createSlackPresentTableTool(writers.table, posts));
+  useTool(createSlackPresentTableTool(writers.table, posts, posts && replyTableHistory));
   const clicks = principal && slackRunAdmits('interactive', principal.origin)
-    ? interactiveTarget(plan, principal, writers.scheduledSurface, resolveEnv)
+    ? interactiveTarget(plan, principal, writers.scheduledSurface &&
+      postPartWriter(writers.scheduledSurface, posts && replySurfaceHistory).record, resolveEnv)
     : undefined;
   if (writers.display) {
     const display = createDisplayTools(writers.display, {
@@ -335,7 +340,7 @@ export function useSlackRunComponents(
 function interactiveTarget(
   plan: RuntimePlanV2,
   principal: SlackRunPrincipal,
-  scheduledSurface: SlackRunComponentWriters['scheduledSurface'],
+  scheduledSurface: ScheduledSurfaceSink | undefined,
   resolveEnv: () => Promise<PlatformEnv | undefined>,
 ) {
   const store = async () => getSlackStateStore(await resolveEnv());

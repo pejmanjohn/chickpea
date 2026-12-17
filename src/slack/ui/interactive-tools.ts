@@ -7,6 +7,7 @@ import {
   componentPost,
   OfferActionsSchema,
   onPost,
+  partOrList,
   RequestFormSchema,
   withComponentPost,
   SLACK_REQUEST_FORM_TOOL_NAME,
@@ -108,21 +109,26 @@ export type InteractiveSurfaceSpec = QuestionSurfaceSpec | ActionsSurfaceSpec | 
  */
 export const SLACK_SCHEDULED_SURFACE_DATA_NAME = 'slackScheduledSurface';
 const surfacePost = v.optional(ComponentPostSchema);
-export const SlackScheduledSurfaceSchema = v.variant('kind', [
+const SurfacePartSchema = v.variant('kind', [
   v.strictObject({ kind: v.literal('question'), question: v.unknown(), post: surfacePost }),
   v.strictObject({ kind: v.literal('actions'), actions: v.unknown(), post: surfacePost }),
   v.strictObject({ kind: v.literal('form'), form: v.unknown(), post: surfacePost }),
 ]);
+export const SlackScheduledSurfaceSchema = partOrList(SurfacePartSchema);
 /** A recorded surface: what the tool showed, and the post it goes with from the second. */
 export type ScheduledSurfacePart = InteractiveSurfaceSpec & { post?: ComponentPost };
+/** The policy rebuilds a run's surfaces by it. */
+export const SURFACE_TOOL_KINDS: Readonly<Record<string, InteractiveSurfaceSpec['kind']>> = {
+  [SLACK_ASK_USER_TOOL_NAME]: 'question', [SLACK_OFFER_ACTIONS_TOOL_NAME]: 'actions', [SLACK_REQUEST_FORM_TOOL_NAME]: 'form',
+};
 
 /**
  * The last surface the run recorded for `post`, validated again under the
  * tools' rules; undefined when it fails. A reply's is its first post's.
  */
 export function parseScheduledSurface(value: unknown, post: ComponentPost = 1): InteractiveSurfaceSpec | undefined {
-  const last = (Array.isArray(value) ? value : [value]).findLast((part) => componentPost(part) === post);
-  const parsed = v.safeParse(SlackScheduledSurfaceSchema, last);
+  const last = (Array.isArray(value) ? value : [value]).flat().findLast((part) => componentPost(part) === post);
+  const parsed = v.safeParse(SurfacePartSchema, last);
   if (!parsed.success) return undefined;
   const surface = parsed.output;
   try {
@@ -152,9 +158,9 @@ type SurfaceStore = Pick<SlackStateStore, 'executeUiSurface'>;
  */
 type SurfaceSink = (
   | { store: () => Promise<SurfaceStore>; scope: InteractiveSurfaceScope }
-  | { scheduled: (part: ScheduledSurfacePart) => void }
+  | { scheduled: ScheduledSurfaceSink }
   /** A practice run's: shown to the caller as Slack would show it, posted nowhere, pressed by nobody. */
-  | { captured: (part: ScheduledSurfacePart) => void }
+  | { captured: ScheduledSurfaceSink }
 ) & {
   /** A run that ends with submit_routine_result: each surface names its post, one a post. */
   posts?: ComponentPostRules;
@@ -167,10 +173,14 @@ export const CAPTURED_REQUEST_FORM_ACKNOWLEDGEMENT =
 export const CAPTURED_OFFER_ACTIONS_ACKNOWLEDGEMENT =
   'Buttons recorded. The person sees them as Slack would show them under your answer. Do not list them again in prose.';
 
-async function sinkSurface(sink: SurfaceSink, spec: InteractiveSurfaceSpec, post: ComponentPost, toolName: string): Promise<void> {
+export type ScheduledSurfaceSink = (part: ScheduledSurfacePart, toolCallId: string) => void;
+
+async function sinkSurface(
+  sink: SurfaceSink, spec: InteractiveSurfaceSpec, post: ComponentPost, toolName: string, toolCallId: string,
+): Promise<void> {
   sink.posts?.admit(post, true);
-  if ('scheduled' in sink) sink.scheduled(onPost(spec, post));
-  else if ('captured' in sink) sink.captured(onPost(spec, post));
+  if ('scheduled' in sink) sink.scheduled(onPost(spec, post), toolCallId);
+  else if ('captured' in sink) sink.captured(onPost(spec, post), toolCallId);
   else await recordSurface(await sink.store(), sink.scope, spec);
   sink.posts?.note(post, toolName);
 }
@@ -262,9 +272,9 @@ export function createAskUserTool(input: SurfaceSink & {
     description: describe(SLACK_ASK_USER_TOOL_NAME),
     input: input.posts ? withComponentPost(AskUserSchema) : AskUserSchema,
     output: v.string(),
-    run: ({ data: { post = 1, ...data } }: { data: Posted<AskUserInput> }) => teaching(async () => {
+    run: ({ data: { post = 1, ...data }, toolCallId }: { data: Posted<AskUserInput>; toolCallId: string }) => teaching(async () => {
       const question = validateAskUser(data);
-      await sinkSurface(input, { kind: 'question', question }, post, SLACK_ASK_USER_TOOL_NAME);
+      await sinkSurface(input, { kind: 'question', question }, post, SLACK_ASK_USER_TOOL_NAME, toolCallId);
       input.onRecorded?.(question.question);
       return {
         output: input.posts
@@ -281,9 +291,9 @@ export function createOfferActionsTool(input: SurfaceSink) {
     description: describe(SLACK_OFFER_ACTIONS_TOOL_NAME),
     input: input.posts ? withComponentPost(OfferActionsSchema) : OfferActionsSchema,
     output: v.string(),
-    run: ({ data: { post = 1, ...data } }: { data: Posted<OfferActionsInput> }) => teaching(async () => {
+    run: ({ data: { post = 1, ...data }, toolCallId }: { data: Posted<OfferActionsInput>; toolCallId: string }) => teaching(async () => {
       const actions = validateOfferActions(data);
-      await sinkSurface(input, { kind: 'actions', actions }, post, SLACK_OFFER_ACTIONS_TOOL_NAME);
+      await sinkSurface(input, { kind: 'actions', actions }, post, SLACK_OFFER_ACTIONS_TOOL_NAME, toolCallId);
       return {
         output: input.posts
           ? postAcknowledgement(input, 'actions', post)
@@ -302,9 +312,9 @@ export function createRequestFormTool(input: SurfaceSink & {
     description: describe(SLACK_REQUEST_FORM_TOOL_NAME),
     input: input.posts ? withComponentPost(RequestFormSchema) : RequestFormSchema,
     output: v.string(),
-    run: ({ data: { post = 1, ...data } }: { data: Posted<RequestFormInput> }) => teaching(async () => {
+    run: ({ data: { post = 1, ...data }, toolCallId }: { data: Posted<RequestFormInput>; toolCallId: string }) => teaching(async () => {
       const form = validateRequestForm(data);
-      await sinkSurface(input, { kind: 'form', form }, post, SLACK_REQUEST_FORM_TOOL_NAME);
+      await sinkSurface(input, { kind: 'form', form }, post, SLACK_REQUEST_FORM_TOOL_NAME, toolCallId);
       input.onRecorded?.(form.title);
       return {
         output: input.posts

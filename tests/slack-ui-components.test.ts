@@ -13,6 +13,8 @@ import {
   POST_COMPONENT_RULES,
   presentationToolPolicyInterceptor,
   replyDisplayHistory,
+  replySurfaceHistory,
+  replyTableHistory,
   SlackAnswerOnlyToolDeniedError,
   SlackInteractiveComponentLimitError,
   SlackPresentationToolUnavailableError,
@@ -247,11 +249,11 @@ test('ask_user and offer_actions record one pending surface per turn and teach o
   };
   const recorded: string[] = [];
   const askTool = createAskUserTool({ store: async () => state, scope, onRecorded: (q) => recorded.push(q) });
-  await assert.rejects(askTool.run({ data: { question: 'Pick', options: [{ label: 'A' }] } }), /2–25 options/);
-  const first = await askTool.run({ data: { question: 'Which env?', options: [{ label: 'Staging' }, { label: 'Prod' }] } });
+  await assert.rejects(askTool.run({ data: { question: 'Pick', options: [{ label: 'A' }] }, toolCallId: 'a0' }), /2–25 options/);
+  const first = await askTool.run({ data: { question: 'Which env?', options: [{ label: 'Staging' }, { label: 'Prod' }] }, toolCallId: 'a1' });
   assert.match(first.output, /End your reply now/);
   // A retried attempt of the same turn replaces the never-posted surface.
-  await askTool.run({ data: { question: 'Which environment?', options: [{ label: 'Staging' }, { label: 'Prod' }] } });
+  await askTool.run({ data: { question: 'Which environment?', options: [{ label: 'Staging' }, { label: 'Prod' }] }, toolCallId: 'a2' });
   const listed = await state.executeUiSurface!({ kind: 'list_turn_surfaces', turnJobId: scope.turnJobId });
   assert.equal(listed.kind === 'surfaces' && listed.surfaces.length, 1);
   const only = listed.kind === 'surfaces' ? listed.surfaces[0]! : undefined;
@@ -260,7 +262,7 @@ test('ask_user and offer_actions record one pending surface per turn and teach o
   // Once posted, the surface is fixed.
   await state.executeUiSurface!({ kind: 'bind_surface_message', id: only!.id, messageTs: '2.000001' });
   const offer = createOfferActionsTool({ store: async () => state, scope });
-  await assert.rejects(offer.run({ data: { actions: [{ label: 'Draft it' }] } }), /already posted its buttons/);
+  await assert.rejects(offer.run({ data: { actions: [{ label: 'Draft it' }] }, toolCallId: 'o1' }), /already posted its buttons/);
   state.close();
 });
 
@@ -466,6 +468,16 @@ test('policy: the reply\'s accepted display components are rebuilt from the dura
         { type: 'toolCall', id: 'd1', name: 'present_details', arguments: { title: 'Method', markdown: 'x' } },
       ] } as never,
       { role: 'toolResult', toolCallId: 'd1', toolName: 'present_details', isError: false, content: [] } as never,
+      { role: 'assistant', content: [
+        { type: 'toolCall', id: 'o1', name: 'offer_actions', arguments: { actions: [{ label: 'Ignore' }], post: 2 } },
+        { type: 'toolCall', id: 'o2', name: 'offer_actions', arguments: { actions: [{ label: 'Ignore' }], post: 3 } },
+        { type: 'toolCall', id: 'q1', name: 'ask_user', arguments: { question: 'Escalate it?', post: 1 } },
+        { type: 'toolCall', id: 't1', name: SLACK_PRESENT_TABLE_TOOL_NAME, arguments: { caption: 'Errors', post: 3 } },
+      ] } as never,
+      { role: 'toolResult', toolCallId: 'o1', toolName: 'offer_actions', isError: false, content: [] } as never,
+      { role: 'toolResult', toolCallId: 'o2', toolName: 'offer_actions', isError: true, content: [] } as never,
+      { role: 'toolResult', toolCallId: 'q1', toolName: 'ask_user', isError: false, content: [] } as never,
+      { role: 'toolResult', toolCallId: 't1', toolName: SLACK_PRESENT_TABLE_TOOL_NAME, isError: false, content: [] } as never,
     ];
     observePresentationToolPolicy({
       type: 'turn_request', purpose: 'agent', request: { input: { messages } },
@@ -474,8 +486,15 @@ test('policy: the reply\'s accepted display components are rebuilt from the dura
       { toolCallId: 'c1', kind: 'chart', spec: chart },
       { toolCallId: 'd1', kind: 'details', spec: { title: 'Method', markdown: 'x' } },
     ]);
+    assert.deepEqual(replySurfaceHistory(), [
+      { toolCallId: 'o1', part: { kind: 'actions', actions: { actions: [{ label: 'Ignore' }] }, post: 2 } },
+      { toolCallId: 'q1', part: { kind: 'question', question: { question: 'Escalate it?' } } },
+    ], 'surfaces as their tools write them, a first post naming none');
+    assert.deepEqual(replyTableHistory(), [{ toolCallId: 't1', part: { caption: 'Errors', post: 3 } }]);
   });
   assert.deepEqual(replyDisplayHistory(), [], 'history belongs to its submission');
+  assert.deepEqual(replySurfaceHistory(), []);
+  assert.deepEqual(replyTableHistory(), []);
 });
 
 test('policy: where each component names its post, each post holds one question, next steps or form, and a question ends only its post', async () => {

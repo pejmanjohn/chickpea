@@ -29,7 +29,7 @@ import { startedWithoutPerson, slackManagementOrigin } from '../src/management/s
 import { invokeSlackWorkspaceManagementTool, slackManagementRoutingInstruction } from '../src/management/slack-tools.ts';
 import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { scheduleSignalMessageTs } from '../src/routines/schedule-signal.ts';
-import { routineResultComponents } from '../src/routines/post-components.ts';
+import { placeRoutineResultComponents, routineResultComponents } from '../src/routines/post-components.ts';
 import { SLACK_CANVASES_INSTRUCTION } from '../src/slack/canvases/tools.ts';
 import { SLACK_CREATE_CHANNEL_INSTRUCTION } from '../src/slack/channel-creation/tools.ts';
 import { SLACK_GROUP_DM_INSTRUCTION } from '../src/slack/group-dm/tools.ts';
@@ -52,6 +52,8 @@ import {
   type SlackSchedulePrincipal,
 } from '../src/slack/run-principal.ts';
 import { observePresentationToolPolicy, presentationToolPolicyInterceptor } from '../src/slack/presentation-tool-policy.ts';
+import { SLACK_TABLE_PRESENTATION_DATA_NAME } from '../src/slack/table-presentation.ts';
+import { SLACK_SCHEDULED_SURFACE_DATA_NAME } from '../src/slack/ui/interactive-tools.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { withEnv } from './helpers/env.ts';
 import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
@@ -306,46 +308,98 @@ test('a scheduled run mounts the display and button tools, with the presentation
   });
 });
 
+/** One model step that calls each tool, in one batch. */
+const toolCalls = (...calls: Array<[string, Parameters<typeof fauxToolCall>[1]]>) =>
+  fauxAssistantMessage(calls.map(([name, args]) => fauxToolCall(name, args)), { stopReason: 'toolUse' });
+
+/** A scheduled run on the real runtime and presentation policy, its model scripted: its reply, and each tool's output. */
+async function scheduledRun(responses: Parameters<ReturnType<typeof fauxProvider>['setResponses']>[0]) {
+  const dispose = instrument({ interceptor: presentationToolPolicyInterceptor, observe: observePresentationToolPolicy, dispose() {} });
+  const faux = fauxProvider({ models: [{ id: 'schedule-parity' }] });
+  faux.setResponses(responses);
+  const flue = await start({
+    agents: [{ agent: ChickpeaRoutineExecution, name: ChickpeaRoutineExecution.agentName! }], providers: [faux.provider],
+  });
+  try {
+    const handle = init(ChickpeaRoutineExecution, { id: `schedule-parity-${probes += 1}` });
+    const outputs = new Map<string, string>();
+    const reply = await handle.read(await handle.dispatch({
+      message: scheduleSignal(), initialData: { runtimePlan: plan(), requestedModel: MODEL },
+    } as Parameters<typeof handle.dispatch>[0]), {
+      onEvent: (event) => {
+        if (event.type === 'tool-output') outputs.set(event.toolCallId, JSON.stringify(event.output));
+        if (event.type === 'tool-output-error') outputs.set(event.toolCallId, `error: ${event.errorText}`);
+      },
+    });
+    const results = [...outputs.values()];
+    assert.ok(results.every((output) => !output.startsWith('error')), results.join('\n'));
+    return { reply, results };
+  } finally {
+    await flue.stop();
+    await dispose();
+  }
+}
+
 test('a scheduled run that asks with buttons still submits its result, and is told to', async () => {
   await withAgentStores(async () => {
-    const dispose = instrument({ interceptor: presentationToolPolicyInterceptor, observe: observePresentationToolPolicy, dispose() {} });
-    const faux = fauxProvider({ models: [{ id: 'schedule-parity' }] });
-    const call = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
-      fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: 'toolUse' });
-    faux.setResponses([
-      call('present_cards', { cards: [{ title: 'Spring sale', body: '118% of pace', actions: [{ label: 'Pause it' }] }] }),
-      call('ask_user', { question: 'Raise the daily budget to $120?', options: [{ label: 'Raise to $120' }, { label: 'Keep $100' }] }),
-      call('submit_routine_result', { outcome: 'succeeded', message: 'Spend reached 92% of the daily budget.' }),
+    const { reply, results } = await scheduledRun([
+      toolCalls(['present_cards', { cards: [{ title: 'Spring sale', body: '118% of pace', actions: [{ label: 'Pause it' }] }] }]),
+      toolCalls(['ask_user', { question: 'Raise the daily budget to $120?', options: [{ label: 'Raise to $120' }, { label: 'Keep $100' }] }]),
+      toolCalls(['submit_routine_result', { outcome: 'succeeded', message: 'Spend reached 92% of the daily budget.' }]),
     ]);
-    const flue = await start({
-      agents: [{ agent: ChickpeaRoutineExecution, name: ChickpeaRoutineExecution.agentName! }], providers: [faux.provider],
-    });
-    try {
-      const handle = init(ChickpeaRoutineExecution, { id: `schedule-parity-${probes += 1}` });
-      const outputs = new Map<string, string>();
-      const reply = await handle.read(await handle.dispatch({
-        message: scheduleSignal(), initialData: { runtimePlan: plan(), requestedModel: MODEL },
-      } as Parameters<typeof handle.dispatch>[0]), {
-        onEvent: (event) => {
-          if (event.type === 'tool-output') outputs.set(event.toolCallId, JSON.stringify(event.output));
-          if (event.type === 'tool-output-error') outputs.set(event.toolCallId, `error: ${event.errorText}`);
-        },
-      });
-      const results = [...outputs.values()];
-      assert.ok(results.every((output) => !output.startsWith('error')), results.join('\n'));
-      const asked = results.find((output) => output.includes('Question recorded, as buttons under post 1.'));
-      assert.ok(asked?.includes('Finish by calling submit_routine_result.'), 'ask_user tells the run to finish with its result');
-      assert.ok(!asked?.includes('now'), 'and not to stop before another post has its own');
-      assert.ok(!results.some((output) => output.includes('End your reply now')));
-      assert.equal((reply.data[ROUTINE_RESULT_DATA_NAME] as unknown[]).length, 1, 'the result was submitted after the question');
-      const components = routineResultComponents(reply.data);
-      assert.equal(components?.interactive?.kind, 'question');
-      assert.equal(components?.interactive?.kind === 'question' && components.interactive.question.answerFrom, 'requester');
-      assert.deepEqual(components?.display?.map(({ kind }) => kind), ['cards']);
-    } finally {
-      await flue.stop();
-      await dispose();
-    }
+    const asked = results.find((output) => output.includes('Question recorded, as buttons under post 1.'));
+    assert.ok(asked?.includes('Finish by calling submit_routine_result.'), 'ask_user tells the run to finish with its result');
+    assert.ok(!asked?.includes('now'), 'and not to stop before another post has its own');
+    assert.ok(!results.some((output) => output.includes('End your reply now')));
+    assert.equal((reply.data[ROUTINE_RESULT_DATA_NAME] as unknown[]).length, 1, 'the result was submitted after the question');
+    const components = routineResultComponents(reply.data);
+    assert.equal(components?.interactive?.kind, 'question');
+    assert.equal(components?.interactive?.kind === 'question' && components.interactive.question.answerFrom, 'requester');
+    assert.deepEqual(components?.display?.map(({ kind }) => kind), ['cards']);
+  });
+});
+
+const ignore = (post?: number) => ({ actions: [{ label: `Ignore ${post ?? 1}` }], ...(post ? { post } : {}) });
+const errorsTable = (caption: string, post?: number) => ({
+  caption, presentation: 'static', columns: [{ header: 'Page' }, { header: 'Errors', type: 'number' }],
+  rows: [['Cart', 61], ['Search', 22], ['Home', 9], ['Login', 8], ['Help', 6], ['Blog', 4], ['Docs', 3]],
+  ...(post ? { post } : {}),
+});
+
+test("a scheduled run's posts each keep their buttons and table, called in one batch or in later model turns", async () => {
+  await withAgentStores(async () => {
+    const { reply } = await scheduledRun([
+      toolCalls(['offer_actions', ignore()], ['offer_actions', ignore(2)]),
+      toolCalls(
+        ['present_table', errorsTable('Errors for finding 1')],
+        ['present_table', errorsTable('Errors for finding 3', 3)],
+        ['offer_actions', ignore(3)],
+      ),
+      toolCalls(['submit_routine_result', { outcome: 'succeeded', message: 'Finding 1.', moreMessages: ['Finding 2.', 'Finding 3.'] }]),
+    ]);
+    const placed = placeRoutineResultComponents(reply.data, [1, 2, 3]);
+    assert.deepEqual([placed.components, ...placed.moreComponents ?? []].map((components) => [
+      components?.interactive?.kind === 'actions' ? components.interactive.actions.actions.map(({ label }) => label) : undefined,
+      components?.table?.caption,
+    ]), [
+      [['Ignore 1'], 'Errors for finding 1'],
+      [['Ignore 2'], undefined],
+      [['Ignore 3'], 'Errors for finding 3'],
+    ]);
+  });
+});
+
+test('a one-post scheduled run writes its buttons and table as it did before posts were named', async () => {
+  await withAgentStores(async () => {
+    const { reply } = await scheduledRun([
+      toolCalls(['offer_actions', ignore()]),
+      toolCalls(['present_table', errorsTable('Errors by page')]),
+      toolCalls(['submit_routine_result', { outcome: 'succeeded', message: 'Checkout errors doubled.' }]),
+    ]);
+    assert.equal(JSON.stringify(reply.data[SLACK_SCHEDULED_SURFACE_DATA_NAME]), '[{"kind":"actions","actions":{"actions":[{"label":"Ignore 1"}]}}]');
+    assert.equal(JSON.stringify(reply.data[SLACK_TABLE_PRESENTATION_DATA_NAME]), '[{"caption":"Errors by page","presentation":"static",' +
+      '"columns":[{"header":"Page"},{"header":"Errors","type":"number"}],' +
+      '"rows":[["Cart",61],["Search",22],["Home",9],["Login",8],["Help",6],["Blog",4],["Docs",3]]}]');
   });
 });
 

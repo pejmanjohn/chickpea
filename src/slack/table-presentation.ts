@@ -12,10 +12,13 @@ import {
   ComponentPostSchema,
   componentPost,
   onPost,
+  partOrList,
+  postPartWriter,
   withComponentPost,
   type ComponentPost,
   type ComponentPostRules,
   type Posted,
+  type RecordedPart,
 } from './ui/presentation-tools.ts';
 
 export const SLACK_PRESENT_TABLE_TOOL_NAME = 'present_table';
@@ -62,11 +65,12 @@ export const SlackTablePresentationSchema = v.strictObject({
 });
 
 /** A recorded table, naming the post it goes with from the second. */
-export const SlackTablePresentationPartSchema = v.strictObject({
+const PostedTableSchema = v.strictObject({
   ...SlackTablePresentationSchema.entries,
   post: v.optional(ComponentPostSchema),
 });
-export type SlackTablePresentationPart = v.InferOutput<typeof SlackTablePresentationPartSchema>;
+export type SlackTablePresentationPart = v.InferOutput<typeof PostedTableSchema>;
+export const SlackTablePresentationPartSchema = partOrList(PostedTableSchema);
 
 type SlackTableCell = string | number;
 type SlackTableColumn = v.InferOutput<typeof SlackTableColumnSchema>;
@@ -112,27 +116,26 @@ export interface RenderedSlackTablePresentation {
 }
 
 export function createSlackPresentTableTool(
-  writePresentation: (presentation: SlackTablePresentationPart) => void,
+  writePresentation: (presentation: SlackTablePresentationPart | SlackTablePresentationPart[]) => void,
   /** A run that ends with submit_routine_result: each table names its post, one a post. */
   posts?: ComponentPostRules,
+  history?: () => readonly RecordedPart<SlackTablePresentationPart>[],
 ) {
-  const recorded = new Set<number>();
+  const tables = postPartWriter(writePresentation, history);
   return {
     name: SLACK_PRESENT_TABLE_TOOL_NAME,
     description:
       'Present at least seven verified structured rows as a Slack-native static or explorable table. Use Markdown instead for six or fewer rows; never use this for one record.',
     input: posts ? withComponentPost(SlackTablePresentationSchema) : SlackTablePresentationSchema,
     output: v.string(),
-    run: ({ data: { post = 1, ...data } }: { data: Posted<SlackTablePresentation> }) => {
+    run: ({ data: { post = 1, ...data }, toolCallId }: { data: Posted<SlackTablePresentation>; toolCallId: string }) => {
       posts?.admit(post, false);
-      if (recorded.has(post)) {
+      if (tables.recorded().some(({ part }) => componentPost(part) === post)) {
         throw new Error(post > 1
           ? 'Only one native Slack table may be presented in each post.'
           : 'Only one native Slack table may be presented in an answer.');
       }
-      const presentation = parseSlackTablePresentation(data);
-      writePresentation(onPost(presentation, post));
-      recorded.add(post);
+      tables.record(onPost(parseSlackTablePresentation(data), post), toolCallId);
       return {
         output: post > 1
           ? `Table recorded under post ${post}. In that post's text, give one or two sentences of takeaway; do not name the rows again.`
@@ -211,7 +214,7 @@ export function parseSlackTablePresentations(value: unknown, post: ComponentPost
   if (!Array.isArray(value)) {
     throw new Error('A Slack answer may contain at most one native table presentation.');
   }
-  const own = value.filter((part) => componentPost(part) === post);
+  const own = value.flat().filter((part) => componentPost(part) === post);
   if (own.length > 1) {
     throw new Error('A Slack answer may contain at most one native table presentation.');
   }

@@ -22,7 +22,7 @@ import {
 } from '../memory/tool-policy.ts';
 import { FRONT_DESK_TOOL_NAME } from './front-desk.ts';
 import { SLACK_STREAM_ANSWER_TOOL_NAME } from './presentation-intent.ts';
-import { SLACK_PRESENT_TABLE_TOOL_NAME } from './table-presentation.ts';
+import { SLACK_PRESENT_TABLE_TOOL_NAME, type SlackTablePresentationPart } from './table-presentation.ts';
 import {
   componentPost,
   onPost,
@@ -30,8 +30,10 @@ import {
   SLACK_OFFER_ACTIONS_TOOL_NAME,
   SLACK_REQUEST_FORM_TOOL_NAME,
   type ComponentPostRules,
+  type RecordedPart,
 } from './ui/presentation-tools.ts';
 import { DISPLAY_TOOL_KINDS, type RecordedDisplayComponent } from './ui/display-tools.ts';
+import { SURFACE_TOOL_KINDS, type ScheduledSurfacePart } from './ui/interactive-tools.ts';
 
 interface PresentationToolPolicyState {
   envelope?: CurrentRequestEnvelope;
@@ -54,6 +56,9 @@ interface PresentationToolPolicyState {
   fileDeliveryRepairing?: () => boolean;
   /** Display components this reply's transcript shows as accepted, in call order. */
   displayComponents?: RecordedDisplayComponent[];
+  /** Its interactive surfaces and tables, likewise. */
+  surfaces?: RecordedPart<ScheduledSurfacePart>[];
+  tables?: RecordedPart<SlackTablePresentationPart>[];
   /**
    * Each component names the post it goes with (a scheduled run, its
    * preview): the tools hold the one-per-reply rules per post instead.
@@ -351,6 +356,8 @@ export function observePresentationToolPolicy(
   for (const post of current.interactivePosts ?? []) (active.interactivePosts ??= new Set()).add(post);
   for (const post of current.questionPosts ?? []) (active.questionPosts ??= new Set()).add(post);
   active.displayComponents = current.displayComponents;
+  active.surfaces = current.surfaces;
+  active.tables = current.tables;
 }
 
 /**
@@ -363,6 +370,10 @@ export function replyDisplayHistory(): readonly RecordedDisplayComponent[] {
   return submissionPolicy.getStore()?.displayComponents ?? [];
 }
 
+/** Its surfaces and tables, likewise (postPartWriter). */
+export const replySurfaceHistory = () => submissionPolicy.getStore()?.surfaces ?? [];
+export const replyTableHistory = () => submissionPolicy.getStore()?.tables ?? [];
+
 function currentResponsePolicy(messages: readonly LlmMessage[]): {
   envelope?: CurrentRequestEnvelope;
   successfulDeclaration: boolean;
@@ -372,6 +383,8 @@ function currentResponsePolicy(messages: readonly LlmMessage[]): {
   interactiveUsed?: boolean;
   questionAsked?: boolean;
   displayComponents: RecordedDisplayComponent[];
+  surfaces: RecordedPart<ScheduledSurfacePart>[];
+  tables: RecordedPart<SlackTablePresentationPart>[];
   interactivePosts?: Set<number>;
   questionPosts?: Set<number>;
 } {
@@ -392,14 +405,19 @@ function currentResponsePolicy(messages: readonly LlmMessage[]): {
       artifactDeliveryAttempted: false,
       draftReplacementAttempted: false,
       displayComponents: [],
+      surfaces: [],
+      tables: [],
     };
   }
 
   const declaredCalls = new Set<string>();
   /** Each presentation call, by id, with the post it named. */
   const presentationCalls = new Map<string, number>();
-  const displayCalls = new Map<string, Omit<RecordedDisplayComponent, 'toolCallId'>>();
+  /** What each records once it succeeds. */
+  const records = new Map<string, () => void>();
   const displayComponents: RecordedDisplayComponent[] = [];
+  const surfaces: RecordedPart<ScheduledSurfacePart>[] = [];
+  const tables: RecordedPart<SlackTablePresentationPart>[] = [];
   const interactivePosts = new Set<number>();
   const questionPosts = new Set<number>();
   let presented = false;
@@ -421,13 +439,14 @@ function currentResponsePolicy(messages: readonly LlmMessage[]): {
           declaredCalls.add(content.id);
         }
         if (content.type === 'toolCall' && PRESENTATION_TOOL_NAMES.has(content.name)) {
+          const { id: toolCallId, name, arguments: { post: _post, ...spec } } = content;
           const post = componentPost(content.arguments) ?? 1;
-          presentationCalls.set(content.id, post);
-          const kind = DISPLAY_TOOL_KINDS[content.name];
-          if (kind) {
-            const { post: _post, ...spec } = content.arguments;
-            displayCalls.set(content.id, onPost({ kind, spec }, post));
-          }
+          presentationCalls.set(toolCallId, post);
+          const kind = DISPLAY_TOOL_KINDS[name];
+          const surface = SURFACE_TOOL_KINDS[name];
+          records.set(toolCallId, kind ? () => displayComponents.push({ toolCallId, ...onPost({ kind, spec }, post) })
+            : surface ? () => surfaces.push({ toolCallId, part: onPost({ kind: surface, [surface]: spec } as unknown as ScheduledSurfacePart, post) })
+            : () => tables.push({ toolCallId, part: onPost(spec as SlackTablePresentationPart, post) }));
         }
       }
       continue;
@@ -437,8 +456,7 @@ function currentResponsePolicy(messages: readonly LlmMessage[]): {
       : undefined;
     if (message.role === 'toolResult' && presentedPost !== undefined) {
       presented = true;
-      const display = displayCalls.get(message.toolCallId);
-      if (display) displayComponents.push({ toolCallId: message.toolCallId, ...display });
+      records.get(message.toolCallId)?.();
       if (INTERACTIVE_TOOL_NAMES.has(message.toolName)) {
         interactiveUsed = true;
         interactivePosts.add(presentedPost);
@@ -468,6 +486,8 @@ function currentResponsePolicy(messages: readonly LlmMessage[]): {
     artifactDeliveryAttempted,
     draftReplacementAttempted,
     displayComponents,
+    surfaces,
+    tables,
   };
 }
 

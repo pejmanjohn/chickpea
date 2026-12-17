@@ -302,7 +302,7 @@ export async function withLane(run: (lane: Lane) => Promise<void>): Promise<void
               ...sink,
               redraw: (surface) => redrawCardSetAsAgent(undefined, messagePrincipal(signal), surface),
             });
-        return (await tool.run({ data: data as never })).output;
+        return (await tool.run({ data: data as never, toolCallId: 'call_web_chat' })).output;
       },
       };
     };
