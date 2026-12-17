@@ -22,13 +22,18 @@ import {
 } from '../memory/tool-policy.ts';
 import { FRONT_DESK_TOOL_NAME } from './front-desk.ts';
 import { SLACK_STREAM_ANSWER_TOOL_NAME } from './presentation-intent.ts';
-import { SLACK_PRESENT_TABLE_TOOL_NAME } from './table-presentation.ts';
+import { SLACK_PRESENT_TABLE_TOOL_NAME, type SlackTablePresentationPart } from './table-presentation.ts';
 import {
+  componentPost,
+  onPost,
   SLACK_ASK_USER_TOOL_NAME,
   SLACK_OFFER_ACTIONS_TOOL_NAME,
   SLACK_REQUEST_FORM_TOOL_NAME,
+  type ComponentPostRules,
+  type RecordedPart,
 } from './ui/presentation-tools.ts';
 import { DISPLAY_TOOL_KINDS, type RecordedDisplayComponent } from './ui/display-tools.ts';
+import { SURFACE_TOOL_KINDS, type ScheduledSurfacePart } from './ui/interactive-tools.ts';
 
 interface PresentationToolPolicyState {
   envelope?: CurrentRequestEnvelope;
@@ -51,6 +56,18 @@ interface PresentationToolPolicyState {
   fileDeliveryRepairing?: () => boolean;
   /** Display components this reply's transcript shows as accepted, in call order. */
   displayComponents?: RecordedDisplayComponent[];
+  /** Its interactive surfaces and tables, likewise. */
+  surfaces?: RecordedPart<ScheduledSurfacePart>[];
+  tables?: RecordedPart<SlackTablePresentationPart>[];
+  /**
+   * Each component names the post it goes with (a scheduled run, its
+   * preview): the tools hold the one-per-reply rules per post instead.
+   */
+  posts?: true;
+  /** Posts with their question, next steps or form. */
+  interactivePosts?: Set<number>;
+  /** Posts a question or form ended. */
+  questionPosts?: Set<number>;
 }
 
 /** Interactive components: at most one per reply; ask_user ends the reply. */
@@ -127,6 +144,41 @@ export function bindFileDeliveryCheck(pending: () => boolean, attempted?: () => 
   }
 }
 
+/** Bound on every render of a run whose components name their post. */
+export function bindPostedComponents(): void {
+  const active = submissionPolicy.getStore();
+  if (active) active.posts = true;
+}
+
+/**
+ * Where components name their post, refuse one its post can no longer take,
+ * as the interceptor refuses one a reply can no longer take: nothing more on
+ * a post after its question, and one question, next steps or form a post.
+ * Neither tells the run to stop: another post may still need its own.
+ * Elsewhere it does nothing.
+ */
+function admitPostComponent(post: number, interactive: boolean): void {
+  const active = submissionPolicy.getStore();
+  if (!active?.posts) return;
+  if (active.questionPosts?.has(post)) {
+    throw new Error(`Post ${post} ends with its question, so add nothing more to it.`);
+  }
+  if (interactive && active.interactivePosts?.has(post)) {
+    throw new Error(`Post ${post} already has its question, next steps or form; use at most one of ask_user, request_form or offer_actions per post.`);
+  }
+}
+
+/** Once an interactive component is recorded for its post. */
+function notePostComponent(post: number, toolName: string): void {
+  const active = submissionPolicy.getStore();
+  if (!active?.posts) return;
+  (active.interactivePosts ??= new Set()).add(post);
+  if (REPLY_ENDING_TOOL_NAMES.has(toolName)) (active.questionPosts ??= new Set()).add(post);
+}
+
+/** What a run whose components name their post hands its component tools. */
+export const POST_COMPONENT_RULES: ComponentPostRules = { admit: admitPostComponent, note: notePostComponent };
+
 export class SlackAnswerOnlyToolDeniedError extends Error {
   constructor(routine?: boolean) {
     super(
@@ -198,10 +250,11 @@ export const presentationToolPolicyInterceptor: FlueExecutionInterceptor = async
     return result;
   }
 
+  // Where components name their post, the tool knows its post and admits it (admitPostComponent).
   if (operation.toolName === SLACK_PRESENT_TABLE_TOOL_NAME || DISPLAY_TOOL_NAMES.has(operation.toolName)) {
     assertFileDeliveryChecked(active);
-    if (active.questionAsked) throw new SlackQuestionPostedToolDeniedError(active.routine);
-    if (active.answerOnly) throw new SlackAnswerOnlyToolDeniedError(active.routine);
+    if (!active.posts && active.questionAsked) throw new SlackQuestionPostedToolDeniedError(active.routine);
+    if (!active.posts && active.answerOnly) throw new SlackAnswerOnlyToolDeniedError(active.routine);
     const result = await next();
     assertFileDeliveryChecked(active);
     active.presented = true;
@@ -210,9 +263,11 @@ export const presentationToolPolicyInterceptor: FlueExecutionInterceptor = async
 
   if (INTERACTIVE_TOOL_NAMES.has(operation.toolName)) {
     assertFileDeliveryChecked(active);
-    if (active.questionAsked) throw new SlackQuestionPostedToolDeniedError(active.routine);
-    if (active.answerOnly) throw new SlackAnswerOnlyToolDeniedError(active.routine);
-    if (active.interactiveUsed) throw new SlackInteractiveComponentLimitError(active.routine);
+    if (!active.posts) {
+      if (active.questionAsked) throw new SlackQuestionPostedToolDeniedError(active.routine);
+      if (active.answerOnly) throw new SlackAnswerOnlyToolDeniedError(active.routine);
+      if (active.interactiveUsed) throw new SlackInteractiveComponentLimitError(active.routine);
+    }
     const result = await next();
     assertFileDeliveryChecked(active);
     active.interactiveUsed = true;
@@ -280,15 +335,14 @@ export function observePresentationToolPolicy(
   if (
     observation.type !== 'turn_request' ||
     observation.purpose !== 'agent' ||
-    !MANAGED_SUBMISSION_AGENT_NAMES.some((name) => name === context.agentName) ||
-    // A test run presents nothing, and its ask carries no host envelope.
-    context.agentName === CHICKPEA_TEST_TURN_AGENT_NAME
+    !MANAGED_SUBMISSION_AGENT_NAMES.some((name) => name === context.agentName)
   ) return;
   const active = submissionPolicy.getStore();
   if (!active) return;
 
   const current = currentResponsePolicy(observation.request.input.messages);
-  if (current.envelope) active.envelope = current.envelope;
+  // A test run's ask carries no host envelope, whatever its text says; its components are rebuilt as a reply's are.
+  if (current.envelope && context.agentName !== CHICKPEA_TEST_TURN_AGENT_NAME) active.envelope = current.envelope;
   else delete active.envelope;
   if (current.successfulDeclaration) active.answerOnly = true;
   if (current.presented) active.presented = true;
@@ -299,7 +353,11 @@ export function observePresentationToolPolicy(
   }
   if (current.artifactDeliveryAttempted) active.artifactDeliveryAttempted = true;
   if (current.draftReplacementAttempted) active.draftReplacementAttempted = true;
+  for (const post of current.interactivePosts ?? []) (active.interactivePosts ??= new Set()).add(post);
+  for (const post of current.questionPosts ?? []) (active.questionPosts ??= new Set()).add(post);
   active.displayComponents = current.displayComponents;
+  active.surfaces = current.surfaces;
+  active.tables = current.tables;
 }
 
 /**
@@ -312,6 +370,10 @@ export function replyDisplayHistory(): readonly RecordedDisplayComponent[] {
   return submissionPolicy.getStore()?.displayComponents ?? [];
 }
 
+/** Its surfaces and tables, likewise (postPartWriter). */
+export const replySurfaceHistory = () => submissionPolicy.getStore()?.surfaces ?? [];
+export const replyTableHistory = () => submissionPolicy.getStore()?.tables ?? [];
+
 function currentResponsePolicy(messages: readonly LlmMessage[]): {
   envelope?: CurrentRequestEnvelope;
   successfulDeclaration: boolean;
@@ -321,6 +383,10 @@ function currentResponsePolicy(messages: readonly LlmMessage[]): {
   interactiveUsed?: boolean;
   questionAsked?: boolean;
   displayComponents: RecordedDisplayComponent[];
+  surfaces: RecordedPart<ScheduledSurfacePart>[];
+  tables: RecordedPart<SlackTablePresentationPart>[];
+  interactivePosts?: Set<number>;
+  questionPosts?: Set<number>;
 } {
   let newestUserIndex = -1;
   let envelope: CurrentRequestEnvelope | undefined;
@@ -339,13 +405,21 @@ function currentResponsePolicy(messages: readonly LlmMessage[]): {
       artifactDeliveryAttempted: false,
       draftReplacementAttempted: false,
       displayComponents: [],
+      surfaces: [],
+      tables: [],
     };
   }
 
   const declaredCalls = new Set<string>();
-  const presentationCalls = new Set<string>();
-  const displayCalls = new Map<string, Pick<RecordedDisplayComponent, 'kind' | 'spec'>>();
+  /** Each presentation call, by id, with the post it named. */
+  const presentationCalls = new Map<string, number>();
+  /** What each records once it succeeds. */
+  const records = new Map<string, () => void>();
   const displayComponents: RecordedDisplayComponent[] = [];
+  const surfaces: RecordedPart<ScheduledSurfacePart>[] = [];
+  const tables: RecordedPart<SlackTablePresentationPart>[] = [];
+  const interactivePosts = new Set<number>();
+  const questionPosts = new Set<number>();
   let presented = false;
   let interactiveUsed = false;
   let questionAsked = false;
@@ -365,20 +439,32 @@ function currentResponsePolicy(messages: readonly LlmMessage[]): {
           declaredCalls.add(content.id);
         }
         if (content.type === 'toolCall' && PRESENTATION_TOOL_NAMES.has(content.name)) {
-          presentationCalls.add(content.id);
-          const kind = DISPLAY_TOOL_KINDS[content.name];
-          if (kind) displayCalls.set(content.id, { kind, spec: content.arguments });
+          const { id: toolCallId, name, arguments: { post: _post, ...spec } } = content;
+          const post = componentPost(content.arguments) ?? 1;
+          presentationCalls.set(toolCallId, post);
+          const kind = DISPLAY_TOOL_KINDS[name];
+          const surface = SURFACE_TOOL_KINDS[name];
+          records.set(toolCallId, kind ? () => displayComponents.push({ toolCallId, ...onPost({ kind, spec }, post) })
+            : surface ? () => surfaces.push({ toolCallId, part: onPost({ kind: surface, [surface]: spec } as unknown as ScheduledSurfacePart, post) })
+            : () => tables.push({ toolCallId, part: onPost(spec as SlackTablePresentationPart, post) }));
         }
       }
       continue;
     }
-    if (message.role === 'toolResult' && message.isError === false &&
-        presentationCalls.has(message.toolCallId)) {
+    const presentedPost = message.role === 'toolResult' && message.isError === false
+      ? presentationCalls.get(message.toolCallId)
+      : undefined;
+    if (message.role === 'toolResult' && presentedPost !== undefined) {
       presented = true;
-      const display = displayCalls.get(message.toolCallId);
-      if (display) displayComponents.push({ toolCallId: message.toolCallId, ...display });
-      if (INTERACTIVE_TOOL_NAMES.has(message.toolName)) interactiveUsed = true;
-      if (REPLY_ENDING_TOOL_NAMES.has(message.toolName)) questionAsked = true;
+      records.get(message.toolCallId)?.();
+      if (INTERACTIVE_TOOL_NAMES.has(message.toolName)) {
+        interactiveUsed = true;
+        interactivePosts.add(presentedPost);
+      }
+      if (REPLY_ENDING_TOOL_NAMES.has(message.toolName)) {
+        questionAsked = true;
+        questionPosts.add(presentedPost);
+      }
     }
     if (
       message.role === 'toolResult' &&
@@ -394,10 +480,14 @@ function currentResponsePolicy(messages: readonly LlmMessage[]): {
     ...(presented ? { presented } : {}),
     ...(interactiveUsed ? { interactiveUsed } : {}),
     ...(questionAsked ? { questionAsked } : {}),
+    ...(interactivePosts.size ? { interactivePosts } : {}),
+    ...(questionPosts.size ? { questionPosts } : {}),
     successfulDeclaration,
     artifactDeliveryAttempted,
     draftReplacementAttempted,
     displayComponents,
+    surfaces,
+    tables,
   };
 }
 

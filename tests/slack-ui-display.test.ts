@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import * as v from 'valibot';
+
 import { SqliteSlackStateStore } from '../src/slack/claim-store.ts';
 import { resultFromAgentReply } from '../src/slack/flue-dispatch.ts';
 import { renderSlackReplyPart, renderSlackReplyTable } from '../src/slack/reply-continuations.ts';
@@ -20,7 +22,9 @@ import {
 } from '../src/slack/ui/presentation-tools.ts';
 import { cardRequestButtonAt } from '../src/slack/ui/card-set.ts';
 import { renderCards, renderChart, renderDetails } from '../src/slack/ui/render-display.ts';
-import { parseUiControl, uiActionId, uiBlockId, uiValue, type DisplaySurfaceSpec } from '../src/slack/ui/surface.ts';
+import {
+  cardSetRef, displaySurfaceId, parseUiControl, uiActionId, uiBlockId, uiValue, type DisplaySurfaceSpec,
+} from '../src/slack/ui/surface.ts';
 
 const SURFACE = 'a'.repeat(32);
 
@@ -347,4 +351,45 @@ test('display tools recreated mid-reply keep the components the transcript alrea
     history: () => [{ toolCallId: 'c1', kind: 'cards', spec: { cards: [{ title: 'Ada' }] } }],
   });
   assert.throws(() => withCards.cards.run({ data: { cards: [{ title: 'Bo' }] }, toolCallId: 'c2' }), /once per reply/);
+});
+
+test('where a result makes several posts, each post holds two display components and one card set, named by its own slot', () => {
+  const writes: SlackDisplayComponentPart[][] = [];
+  const runKey = 'occurrence:rrun_posts';
+  const tools = createDisplayTools((parts) => writes.push(parts), { posts: { admit: () => {}, note: () => {} }, turnJobId: runKey, updateCard: true });
+  const chart = { title: 'Latency', type: 'line' as const, categories: ['Mon', 'Tue'], series: [{ name: 'p95', values: [120, 130] }] };
+  const details = { title: 'Sources', markdown: 'Billing export.' };
+  assert.match(tools.cards.run({ data: { cards: [{ title: 'Ada' }] }, toolCallId: 'c1' }).output,
+    new RegExp(`^Cards recorded under your answer as cards ${cardSetRef(displaySurfaceId(runKey, 0))}; 1 more display component allowed\\. `));
+  const laterCards = cardSetRef(displaySurfaceId(runKey, 0, 2));
+  assert.notEqual(laterCards, cardSetRef(displaySurfaceId(runKey, 0)));
+  assert.match(tools.cards.run({ data: { cards: [{ title: 'Bo' }], post: 2 }, toolCallId: 'c2' }).output,
+    new RegExp(`^Cards recorded under post 2 as cards ${laterCards}; 1 more display component allowed in that post\\. Don't repeat its contents in prose\\. After you act`));
+  tools.chart.run({ data: { ...chart, post: 2 }, toolCallId: 'c3' });
+  assert.throws(() => tools.details.run({ data: { ...details, post: 2 }, toolCallId: 'c4' }), /^Error: Post 2 already has two display components/);
+  tools.cards.run({ data: { cards: [{ title: 'Cy' }], post: 3 }, toolCallId: 'c5' });
+  assert.throws(() => tools.cards.run({ data: { cards: [{ title: 'Di' }], post: 3 }, toolCallId: 'c6' }), /once per post/);
+  assert.match(tools.details.run({ data: details, toolCallId: 'c7' }).output, /^Details recorded under your answer\. Don't repeat/,
+    'the first post still had room for one');
+  const last = writes.at(-1)!;
+  assert.deepEqual(last.map(({ kind, post }) => [kind, post]),
+    [['cards', undefined], ['cards', 2], ['chart', 2], ['cards', 3], ['details', undefined]]);
+  assert.deepEqual(Object.keys(last[0]!), ['kind', 'spec'], "a first post's part is the one a one-post run writes");
+  assert.deepEqual(parseDisplayComponents([last]).map(({ kind }) => kind), ['cards', 'details']);
+  assert.deepEqual(parseDisplayComponents([last], 2).map(({ kind }) => kind), ['cards', 'chart']);
+  assert.deepEqual(parseDisplayComponents([last], 3).map(({ kind }) => kind), ['cards']);
+  assert.deepEqual(parseDisplayComponents([last], 4), []);
+});
+
+test("a reply's display tools take no post, and a part naming a later post never rides in the first", () => {
+  const live = createDisplayTools(() => undefined);
+  for (const tool of [live.cards, live.chart, live.details]) {
+    assert.ok(!('post' in tool.input.entries), `${tool.name} takes no post in a reply`);
+  }
+  assert.equal(v.safeParse(live.cards.input, { cards: [{ title: 'Ada' }], post: 2 }).success, false);
+  const posted = createDisplayTools(() => undefined, { posts: { admit: () => {}, note: () => {} } });
+  assert.equal(v.safeParse(posted.cards.input, { cards: [{ title: 'Ada' }], post: 10 }).success, true);
+  assert.equal(v.safeParse(posted.cards.input, { cards: [{ title: 'Ada' }], post: 11 }).success, false);
+  assert.equal(v.safeParse(posted.cards.input, { cards: [{ title: 'Ada' }], post: 0 }).success, false);
+  assert.deepEqual(parseDisplayComponents([[{ kind: 'cards', spec: { cards: [{ title: 'Ada' }] }, post: 2 }]]), []);
 });

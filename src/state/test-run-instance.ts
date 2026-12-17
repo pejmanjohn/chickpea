@@ -9,12 +9,12 @@ import * as v from 'valibot';
 
 import { CHICKPEA_TEST_TURN_AGENT_NAME } from '../agents/names.ts';
 import { ROUTINE_RESULT_DATA_NAME } from '../agents/routine-execution-data.ts';
-import { RoutineModelResultSchema } from '../agents/routine-result.ts';
+import { RoutineModelResultSchema, routinePostNumbers } from '../agents/routine-result.ts';
 import { parseRuntimePlanV2, type RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import { practiceReply, practiceSteps, type PracticeToolCall } from '../agents/practice-steps.ts';
 import { capturedComponents } from '../management/mcp-v5/run-components.ts';
 import { parseCapturedSurfaces, SLACK_CAPTURED_SURFACES_DATA_NAME } from '../slack/ui/captured-surfaces.ts';
-import { displaySurfaceId, UI_SURFACE_TTL_MS, uiSurfaceId, type UiSurfaceRecord, type UiSurfaceSpec } from '../slack/ui/surface.ts';
+import { displaySurfaceId, postSurfaceSlot, UI_SURFACE_TTL_MS, uiSurfaceId, type UiSurfaceRecord, type UiSurfaceSpec } from '../slack/ui/surface.ts';
 import { installationRefusesWork } from '../config/installation-admission.ts';
 import { CREDITS_EXHAUSTED_CODE } from '../config/platform-funding.ts';
 import {
@@ -35,7 +35,7 @@ import {
 import { classifyFlueRunFailure } from '../slack/agent-failure.ts';
 import { withSlackDateFallbacks } from '../slack/message-format.ts';
 import { parseSlackTablePresentations, SLACK_TABLE_PRESENTATION_DATA_NAME } from '../slack/table-presentation.ts';
-import { parseDisplayComponents, SLACK_DISPLAY_COMPONENTS_DATA_NAME } from '../slack/ui/display-tools.ts';
+import { MAX_DISPLAY_COMPONENTS, parseDisplayComponents, SLACK_DISPLAY_COMPONENTS_DATA_NAME } from '../slack/ui/display-tools.ts';
 import { parseScheduledSurface, SLACK_SCHEDULED_SURFACE_DATA_NAME } from '../slack/ui/interactive-tools.ts';
 import { CHICKPEA_RESPONSE_METADATA_KEY, parseChickpeaResponseMetadata } from '../usage/response-metadata.ts';
 import { creditBackFailedRun, creditBackReason, hostedRun, planFunding } from '../usage/run-settlement.ts';
@@ -135,7 +135,7 @@ export async function testRunSettlement(
   const routineResult = submittedRoutineResult(reply?.data[ROUTINE_RESULT_DATA_NAME]);
   if (settled.outcome === 'completed' && (text || routineResult)) {
     const metadata = parseChickpeaResponseMetadata(reply?.metadata?.[CHICKPEA_RESPONSE_METADATA_KEY]);
-    const { components, captured } = await repliedComponents(reply?.data ?? {}, plan, `practice:${instanceId}`, now, carried);
+    const { components, captured } = await repliedComponents(reply?.data ?? {}, plan, `practice:${instanceId}`, now, carried, routineResult);
     return {
       kind: 'answered',
       ...practiceReply(text),
@@ -205,7 +205,9 @@ function submissionToolCalls(history: AgentConversationSnapshot, submissionId: s
 /**
  * The components the run's answer would carry, read from the reply's data as
  * a scheduled run's result is read (routines/post-components.ts): each
- * validated again under the tools' rules, and one that fails is left out.
+ * validated again under the tools' rules, and one that fails is left out. A
+ * preview's go with the posts its result makes, a blank post's with none,
+ * under the ids the real run gives each post's.
  */
 async function repliedComponents(
   data: Readonly<Record<string, readonly unknown[] | undefined>>,
@@ -213,18 +215,22 @@ async function repliedComponents(
   runKey: string,
   now: number,
   admitted: readonly UiSurfaceRecord[],
+  routineResult?: TestRunResult['routineResult'],
 ): Promise<{ components: NonNullable<TestRunResult['components']>; captured: UiSurfaceRecord[] }> {
-  let table;
-  try {
-    table = parseSlackTablePresentations(data[SLACK_TABLE_PRESENTATION_DATA_NAME])[0];
-  } catch {
-    // A table Slack would not take is no part of the answer.
-  }
   // The conversation's earlier components, as this turn left them (an outcome written to its data), else as admitted; then this answer's own.
   const written = data[SLACK_CAPTURED_SURFACES_DATA_NAME];
   const carried = written === undefined ? admitted : parseCapturedSurfaces(written);
-  const display = parseDisplayComponents(data[SLACK_DISPLAY_COMPONENTS_DATA_NAME]);
-  const interactive = parseScheduledSurface(data[SLACK_SCHEDULED_SURFACE_DATA_NAME]);
+  // Each post the answer makes, from 1, with the post the run named for it.
+  const posts = (routineResult ? routinePostNumbers(routineResult) : [1]).map((named, index) => ({ post: index + 1, named }));
+  const tables = posts.flatMap(({ post, named }) => {
+    try {
+      const table = parseSlackTablePresentations(data[SLACK_TABLE_PRESENTATION_DATA_NAME], named)[0];
+      return table ? [{ table, post }] : [];
+    } catch {
+      // A table Slack would not take is no part of the answer.
+      return [];
+    }
+  });
   const surface = (spec: UiSurfaceSpec, id: string, order: number): UiSurfaceRecord => ({
     id,
     namespace: 'ui',
@@ -243,12 +249,21 @@ async function repliedComponents(
     updatedAt: now,
     expiresAt: now + UI_SURFACE_TTL_MS,
   });
-  const own = [
-    ...display.map((spec, index) => surface(spec, displaySurfaceId(runKey, index), index)),
-    ...(interactive ? [surface(interactive, uiSurfaceId(runKey, 'interactive'), display.length)] : []),
-  ];
-  const captured = [...carried, ...own];
-  return { components: await capturedComponents({ surfaces: captured, table, now }), captured };
+  const onPosts = posts.map(({ post, named }) => {
+    const display = parseDisplayComponents(data[SLACK_DISPLAY_COMPONENTS_DATA_NAME], named);
+    const interactive = parseScheduledSurface(data[SLACK_SCHEDULED_SURFACE_DATA_NAME], named);
+    const at = (post - 1) * (MAX_DISPLAY_COMPONENTS + 1);
+    return {
+      post,
+      surfaces: [
+        ...display.map((spec, index) => surface(spec, displaySurfaceId(runKey, index, post), at + index)),
+        ...(interactive ? [surface(interactive, uiSurfaceId(runKey, postSurfaceSlot(post, 'interactive')), at + display.length)] : []),
+      ],
+    };
+  });
+  const captured = [...carried, ...onPosts.flatMap(({ surfaces }) => surfaces)];
+  const later = new Map(onPosts.flatMap(({ post, surfaces }) => post > 1 ? surfaces.map(({ id }) => [id, post] as const) : []));
+  return { components: await capturedComponents({ surfaces: captured, tables, posts: later, now }), captured };
 }
 
 /** The one valid result submitted, as a scheduled run requires it (routines/execution.ts); none otherwise. */

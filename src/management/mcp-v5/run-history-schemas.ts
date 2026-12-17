@@ -87,6 +87,8 @@ export const zRunComponent = z.strictObject({
   buttons: z.array(zRunButton).optional().describe('A question\'s options, the next steps offered, or a form\'s Submit.'),
   state: z.enum(RUN_COMPONENT_STATES).optional().describe('For a question, next steps or form: open, pressed (answered), expired or closed.'),
   press: zRunPress.optional().describe('The answer a question, next step or form got.'),
+  post: z.number().int().min(2).optional()
+    .describe('In a schedule preview whose run makes several posts: the post it goes with, numbered as in posts. Absent for the first post.'),
 });
 
 export const zRunComponents = z.union([

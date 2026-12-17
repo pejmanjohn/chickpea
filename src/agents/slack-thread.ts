@@ -260,8 +260,7 @@ import { KEY_SETUP_TOOL_DATA_NAME } from '../slack/ui/surface.ts';
 import {
   SLACK_PRESENT_TABLE_TOOL_NAME,
   SLACK_TABLE_PRESENTATION_DATA_NAME,
-  SlackTablePresentationSchema,
-  type SlackTablePresentation,
+  SlackTablePresentationPartSchema,
 } from '../slack/table-presentation.ts';
 import {
   SLACK_AGENT_CREATION_TERMINAL_DATA_NAME,
@@ -299,7 +298,9 @@ import { SLACK_READ_TOOL_NAMES } from '../slack/reading/tools.ts';
 import { SLACK_GROUP_DM_TOOL_NAME } from '../slack/group-dm/tools.ts';
 import { SLACK_CREATE_CHANNEL_TOOL_NAME } from '../slack/channel-creation/tools.ts';
 import { messagePrincipal, turnSpeakerSource, type SlackSchedulePrincipal } from '../slack/run-principal.ts';
-import { slackRunListToolNames, useSlackRunCapabilities, useSlackRunComponents } from './slack-run-capabilities.ts';
+import {
+  slackRunListToolNames, useSlackRunCapabilities, useSlackRunComponents, type SlackRunComponentWriters,
+} from './slack-run-capabilities.ts';
 import {
   parseSlackManagementSignal,
   useWorkspaceManagementSlackTools,
@@ -940,7 +941,7 @@ export function ChickpeaSlack({ id }: AgentProps) {
   const currentRequest = parseCurrentRequestEnvelope(delivery.body);
   const presentationIntent = slackPresentationIntentCapability(currentRequest);
   const writeTablePresentation = useDataWriter(SLACK_TABLE_PRESENTATION_DATA_NAME, {
-    schema: SlackTablePresentationSchema,
+    schema: SlackTablePresentationPartSchema,
   });
   const writeAgentCreationTerminal = useDataWriter(SLACK_AGENT_CREATION_TERMINAL_DATA_NAME, {
     schema: SlackAgentCreationTerminalIntentSchema,
@@ -1059,7 +1060,7 @@ export function useChickpeaSlackRuntimeCapabilities(
   plan: RuntimePlanV2,
   id: string,
   presentationIntent: ReturnType<typeof slackPresentationIntentCapability>,
-  writeTablePresentation: (presentation: SlackTablePresentation) => void,
+  writeTablePresentation: SlackRunComponentWriters['table'],
   writeAgentCreationTerminal: (intent: SlackAgentCreationTerminalIntent) => void,
   managementEnabled: boolean,
   writeMemoryUpdate?: (receipt: SlackMemoryUpdate) => void,

@@ -11,10 +11,11 @@ import { parseRoutineExecutionInitialData } from '../src/agents/routine-executio
 import { CfRoutineStore, FreshTagStateStubs, isStateStoreDisconnect } from '../src/config/cf-state-proxies.ts';
 import type { EffectiveSlackConfig } from '../src/config/effective-config.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
-import { closeNodeStateStores } from '../src/config/state-backend.ts';
+import { closeNodeStateStores, getSlackStateStore } from '../src/config/state-backend.ts';
 import type { TagStateRpc } from '../src/config/state-rpc.ts';
 import type { EffectiveConnectionAccount } from '../src/connections/types.ts';
-import { SLACK_SCHEDULED_SURFACE_DATA_NAME } from '../src/slack/ui/interactive-tools.ts';
+import { INTERACTIVE_SURFACE_SLOT, SLACK_SCHEDULED_SURFACE_DATA_NAME } from '../src/slack/ui/interactive-tools.ts';
+import { postSurfaceSlot, uiSurfaceId } from '../src/slack/ui/surface.ts';
 import type { StateDb } from '../src/state/state-db.ts';
 import { RoutineAdmissionController } from '../src/routines/admission.ts';
 import { claimRoutinePost, readBackOwnPost, RoutineDeliverySupersededError } from '../src/routines/day-post.ts';
@@ -1506,6 +1507,52 @@ test('a run that stops after some of its posts says how many went out', async (t
   assert.match(h.slack.notices()[0]!.text, /1 of its 3 posts went out before it stopped\. I finished the report/);
 });
 
+const RAISE = { kind: 'question', question: { question: 'Raise the daily budget to $120?', options: [{ label: 'Raise to $120' }, { label: 'Keep $100' }] } };
+/** Three findings, the second asking its own question. */
+const findingsAsking = () => {
+  const findings = findingsReply();
+  return { ...findings, data: { ...findings.data, [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [{ ...RAISE, post: 2 }] } };
+};
+const surfaceOf = async (id: string) => {
+  const response = await getSlackStateStore().executeUiSurface!({ kind: 'get_surface', id });
+  return response.kind === 'surface' ? response.surface ?? undefined : undefined;
+};
+
+test('a later post read back after its acknowledgement was lost posts its own question under it, once', async (t) => {
+  const h = await harness(t, 'lost_second_question');
+  h.slack.postModes.push('ok', 'accepted_lost');
+  assert.equal(await h.execute({ reply: findingsAsking }), 'resumable');
+  assert.equal(h.slack.cards().length, 0, 'nothing posts under a post still in doubt');
+  h.clock.at += SETTLED + 30_000;
+  assert.equal(await h.execute(), 'completed');
+  const briefs = h.slack.briefs();
+  assert.deepEqual(briefs.map(({ text }) => text.split('\n')[0]), FINDINGS, 'no finding posted twice');
+  assert.deepEqual(h.slack.cards().map(({ thread_ts }) => thread_ts), [briefs[1]!.ts], "its question posts once, in post 2's thread");
+  const surface = await surfaceOf(uiSurfaceId(`occurrence:${h.run.id}`, postSurfaceSlot(2, INTERACTIVE_SURFACE_SLOT)));
+  assert.deepEqual([surface?.status, surface?.threadTs, surface?.messageTs], ['open', briefs[1]!.ts, h.slack.cards()[0]!.ts]);
+  assert.deepEqual(await recoverySteps(h), ['delivery:ack_lost:deferred', 'readback:ack_lost:reconciled', 'delivery:completed:recovered']);
+});
+
+for (const [build, stored] of [
+  ['before later posts had components', () => undefined],
+  ['that saved them as anything but a list', (saved: unknown[]) => ({ ...saved })],
+] as const) {
+  test(`a settlement from a build ${build} leaves its later posts their text`, async (t) => {
+    const h = await harness(t, `older_settlement_${build.length}`);
+    h.slack.postModes.push('ok', 'accepted_lost');
+    assert.equal(await h.execute({ reply: findingsAsking }), 'resumable');
+    const saved = (await h.current()).flueAgentSettlement as unknown as { result: Record<string, unknown> };
+    assert.ok(Array.isArray(saved.result.moreComponents), 'this build saved the later posts\' components');
+    const older = { ...saved, result: { ...saved.result, moreComponents: stored(saved.result.moreComponents as unknown[]) } };
+    dbOf(h).run('UPDATE routine_runs SET flue_agent_settlement_json = ? WHERE id = ?', JSON.stringify(older), h.run.id);
+    h.clock.at += SETTLED + 30_000;
+    assert.equal(await h.execute(), 'completed');
+    assert.deepEqual(h.slack.briefs().map(({ text }) => text.split('\n')[0]), FINDINGS);
+    assert.deepEqual(h.slack.cards(), [], 'no question moves to another post, and none posts');
+    assert.equal((await h.current()).deliveryStatus, 'delivered');
+  });
+}
+
 test("a schedule that posts in a saved thread makes each post a separate reply there", async (t) => {
   const h = await harness(t, 'thread_posts', { destination: { kind: 'channel', channelId: CHANNEL, threadTs: SAVED_THREAD } });
   assert.equal(await h.execute({ reply: findingsReply }), 'completed');
@@ -1536,4 +1583,97 @@ test('an attempt whose read back another attempt already settled leaves the run 
   run = await h.current();
   assert.deepEqual(h.slack.briefs().map(({ text }) => text.split('\n')[0]), FINDINGS);
   assert.deepEqual([run.status, run.deliveryStatus, run.deliveryPosts?.posted.length], ['succeeded', 'delivered', 3]);
+});
+
+test("an attempt that outlives its lease while posting a later post's buttons leaves the next attempt's claim alone", async (t) => {
+  const h = await harness(t, 'stale_release');
+  const takingOver = deferred();
+  const lastFindingInFlight = deferred();
+  let next: Promise<string> | undefined;
+  let lastFindingPosts = 0;
+  h.slack.hooks.onPost = async ({ text, threadTs }) => {
+    if (text.includes('Raise the daily budget') && threadTs && !next) {
+      // The first attempt's lease ends while it posts post 2's question, and a later heartbeat takes the run over.
+      h.clock.at += ROUTINE_LIMITS.deliveryLeaseMs + 21_000;
+      next = h.execute();
+      await Promise.race([takingOver.promise, next]);
+    }
+    if (text.startsWith(FINDINGS[2]!) && ++lastFindingPosts === 1) {
+      takingOver.resolve();
+      await lastFindingInFlight.promise;
+    }
+    return 'ok';
+  };
+  await h.execute({ reply: findingsAsking });
+  lastFindingInFlight.resolve();
+  assert.equal(await next, 'completed', 'the attempt that took over keeps its claim and settles the run');
+  h.clock.at += ROUTINE_LIMITS.deliveryLeaseMs + 60_000;
+  await h.execute();
+  assert.deepEqual(h.slack.briefs().map(({ text }) => text.split('\n')[0]), FINDINGS, 'no finding posted twice');
+  assert.equal((await h.current()).deliveryStatus, 'delivered');
+});
+
+test("an attempt that outlives its lease before it places its post leaves the next attempt's claim alone", async (t) => {
+  const h = await harness(t, 'stale_place');
+  // The first claim posts one finding and gives itself back, so the saved result has posts still to go.
+  let lapsed = false;
+  h.slack.hooks.onPost = async () => {
+    if (!lapsed) h.clock.at += ROUTINE_LIMITS.deliveryLeaseMs - 5_000;
+    lapsed = true;
+    return 'ok';
+  };
+  assert.equal(await h.execute({ reply: findingsReply }), 'resumable');
+  h.clock.at += 1_000;
+  // This attempt claims, then its read of the run stalls past its lease and fails. By then the sweep has called
+  // its outcome unknown, a read back has found nothing, and the next attempt holds the claim.
+  let next: number | undefined;
+  const stalling = new Proxy(h.store, {
+    get(store, key) {
+      if (key !== 'getRun' || next) return Reflect.get(store, key, store);
+      return async (id: string) => {
+        h.clock.at += ROUTINE_LIMITS.deliveryLeaseMs + 21_000;
+        await store.recordDelivery({ occurrenceId: id, outcome: 'unknown', at: h.clock.at });
+        await store.resetUnpostedDelivery({ occurrenceId: id, at: h.clock.at });
+        next = h.clock.at + ROUTINE_LIMITS.deliveryLeaseMs;
+        assert.equal(await store.claimDelivery({ occurrenceId: id, at: h.clock.at, leaseUntil: next }), 'claimed');
+        throw new Error('the store dropped the read');
+      };
+    },
+  });
+  await assert.rejects(claimRoutinePost({
+    store: stalling, run: await h.current(), routine: h.routine, access: h.access(), changeKeyHash: null,
+    approvedOutput: FINDINGS[0]!,
+    morePosts: FINDINGS.slice(1).map((text) => ({ rendered: { text, blocks: [] }, text })),
+    now: () => h.clock.at,
+  }, h.slack.client), /dropped the read/);
+  const run = await h.current();
+  assert.deepEqual([run.deliveryStatus, run.deliveryLeaseUntil], ['leased', next], "the next attempt's claim stands");
+});
+
+test('an attempt that wakes past the delivery window while another holds the claim leaves the run to that one', async (t) => {
+  const h = await harness(t, 'stale_past_window');
+  const takingOver = deferred();
+  const lastFindingInFlight = deferred();
+  let next: Promise<string> | undefined;
+  let lastFindingPosts = 0;
+  h.slack.hooks.onPost = async ({ text, threadTs }) => {
+    if (text.includes('Raise the daily budget') && threadTs && !next) {
+      h.clock.at += ROUTINE_LIMITS.deliveryLeaseMs + 21_000;
+      next = h.execute();
+      await Promise.race([takingOver.promise, next]);
+      h.clock.at = await pastWindow(h);
+    }
+    if (text.startsWith(FINDINGS[2]!) && ++lastFindingPosts === 1) {
+      takingOver.resolve();
+      await lastFindingInFlight.promise;
+    }
+    return 'ok';
+  };
+  assert.equal(await h.execute({ reply: findingsAsking }), 'resumable', 'it neither fails the run nor gives notice');
+  lastFindingInFlight.resolve();
+  assert.equal(await next, 'completed');
+  assert.deepEqual(h.slack.briefs().map(({ text }) => text.split('\n')[0]), FINDINGS, 'no finding posted twice');
+  assert.equal(h.slack.notices().length, 0, 'no failure notice');
+  const run = await h.current();
+  assert.deepEqual([run.status, run.deliveryStatus], ['succeeded', 'delivered']);
 });

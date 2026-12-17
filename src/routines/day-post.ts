@@ -141,10 +141,11 @@ export async function claimRoutinePost(
   const day = routineReportDay(input.routine.timezone, input.run.scheduledFor);
   const claimedAt = (input.now ?? Date.now)();
   if (input.notice) return claimRoutineNotice(input, client, day, claimedAt);
+  const leaseUntil = claimedAt + ROUTINE_LIMITS.deliveryLeaseMs;
   const claimed = await input.store.claimDelivery({
     occurrenceId: input.run.id,
     at: claimedAt,
-    leaseUntil: claimedAt + ROUTINE_LIMITS.deliveryLeaseMs,
+    leaseUntil,
     reportDay: { from: day.from, to: day.to },
     ...(input.routine.destination.threadTs ? { threadTs: input.routine.destination.threadTs } : {}),
   });
@@ -160,7 +161,8 @@ export async function claimRoutinePost(
       'The routine result already has a delivery attempt that requires inspection.',
     );
   }
-  const release = () => input.store.releaseDelivery({ occurrenceId: input.run.id });
+  // Placing the post reads Slack and the store; past its lease the claim may be another attempt's, so only this claim is given back.
+  const release = () => input.store.releaseDelivery({ occurrenceId: input.run.id, leaseUntil });
   const metadata = {
     event_type: SCHEDULED_POST_EVENT_TYPE,
     event_payload: { schedule_id: input.routine.id, run_id: input.run.id, report_date: day.reportDate },

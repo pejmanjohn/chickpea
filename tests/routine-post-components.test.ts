@@ -20,6 +20,8 @@ import { closeNodeStateStores, resolveStores, type AppStores } from '../src/conf
 import { SqliteConfigStore } from '../src/config/store.ts';
 import type { CustomAgentConfig } from '../src/config/types.ts';
 import { executeRoutineOccurrence } from '../src/routines/execution.ts';
+import { ROUTINE_LIMITS } from '../src/routines/limits.ts';
+import { placeRoutineResultComponents, routineResultComponents } from '../src/routines/post-components.ts';
 import { routineDestinationBindingDigest } from '../src/routines/ids.ts';
 import { prepareRoutinePrompt } from '../src/routines/prompt.ts';
 import type { RoutineRuntimeAccess } from '../src/routines/runtime.ts';
@@ -35,6 +37,7 @@ import { INTERACTIVE_SURFACE_SLOT, SLACK_SCHEDULED_SURFACE_DATA_NAME } from '../
 import { formFieldActionId, formFieldBlockId } from '../src/slack/ui/render-form.ts';
 import {
   displaySurfaceId,
+  postSurfaceSlot,
   uiActionId,
   uiBlockId,
   uiSurfaceId,
@@ -98,12 +101,14 @@ interface SlackPost {
  * The routine's Slack, answering like Slack: a reply needs a thread that
  * exists, an Agent app's token takes no persona, a channel the bot is not in
  * refuses the post, and blocks it will not draw refuse it with the code
- * `refuseBlocks` names.
+ * `refuseBlocks` names. A message `unconfirmed` picks is taken, but its
+ * answer comes back without its ts.
  */
 function routineSlack(options: {
   refusePosts?: string;
   notInChannel?: string;
   refuseBlocks?: (blocks: Array<Record<string, unknown>>) => string | undefined;
+  unconfirmed?: (post: SlackPost) => boolean;
 } = {}) {
   const posts: SlackPost[] = [];
   /** Posts Slack refused because the bot is not in the Channel, by token. */
@@ -134,14 +139,15 @@ function routineSlack(options: {
       }
       const ts = `1796000100.${String(next += 1).padStart(6, '0')}`;
       known.add(ts);
-      posts.push({
+      const post: SlackPost = {
         token, channel: params.get('channel')!, ts, ...(thread ? { thread_ts: thread } : {}),
         ...(params.has('text') ? { text: params.get('text')! } : {}),
         blocks,
         ...(params.has('username') ? { username: params.get('username')! } : {}),
         ...(params.has('icon_url') ? { icon_url: params.get('icon_url')! } : {}),
-      });
-      return answer({ ok: true, channel: params.get('channel'), ts });
+      };
+      posts.push(post);
+      return answer({ ok: true, channel: params.get('channel'), ...(options.unconfirmed?.(post) ? {} : { ts }) });
     }
     return answer({ ok: true, messages: [], members: [], channel: { id: CHANNEL } });
   };
@@ -275,6 +281,8 @@ async function runOccurrence(f: Fixture, input: {
   respoken?: Partial<RoutineRuntimeAccess>;
   /** A schedule in the runs-as member's DM with the Agent, posting in its thread there. */
   direct?: boolean;
+  /** Each wait delivery asked for, none of which is waited. */
+  sleeps?: number[];
 }): Promise<RoutineRun> {
   // A DM schedule runs once its Agent's schedule reference binds it, which lives beside it in one database.
   const dir = input.direct ? mkdtempSync(join(tmpdir(), 'chickpea-routine-post-components-')) : undefined;
@@ -338,6 +346,7 @@ async function runOccurrence(f: Fixture, input: {
       { env: {}, store, occurrenceId: run.id, attempt: attempt.attempt },
       {
         now: () => DUE_AT + 1_000,
+        sleep: async (delayMs) => { input.sleeps?.push(delayMs); },
         usageRecordingEnabled: false,
         threadRecord: f.stores.config,
         resolveCredential: async () => null,
@@ -380,8 +389,13 @@ const questionBlocks = (post: SlackPost) => post.blocks.filter((block) =>
 
 test('a scheduled run that asks with buttons posts its result, then one message with the question under it', async () => withFixture(async (f) => {
   const slack = routineSlack();
-  const run = await runOccurrence(f, { id: 'rrun_ask', slack, data: { ...result('succeeded'), [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [QUESTION] } });
+  const sleeps: number[] = [];
+  const run = await runOccurrence(f, { id: 'rrun_ask', slack, sleeps, data: { ...result('succeeded'), [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [QUESTION] } });
   assert.equal(run.status, 'succeeded');
+  assert.deepEqual(sleeps, [], 'a one-post run waits for nothing, its buttons included');
+  const settled = run.flueAgentSettlement?.outcome === 'completed' ? run.flueAgentSettlement.result : undefined;
+  assert.deepEqual(settled?.components, routineResultComponents({ [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [QUESTION] }));
+  assert.ok(settled && !('moreComponents' in settled), 'a one-post run settles what it always did');
   assert.equal(slack.posts.length, 2);
   const [post, card] = slack.posts as [SlackPost, SlackPost];
   assert.equal(post.thread_ts, undefined, 'the result is a new message in the Channel');
@@ -721,3 +735,185 @@ test('a DM schedule posts its question in its DM thread, and a click there is a 
   assert.deepEqual(turn.uiResponse, { surfaceId: surface.id, namespace: 'ui', kind: 'question', choice: 0, values: ['0'] });
   assert.equal((await f.surface(surface.id))?.status, 'resolved');
 }));
+
+// Several posts from one run: each tool names the post its component goes with.
+const onPost = <T extends object>(part: T, post: number) => ({ ...part, post });
+const IGNORE = { kind: 'actions', actions: { actions: [{ label: 'Ignore' }] } };
+
+test("a run's components go with the posts its result makes: a blank post's go nowhere, and each later post keeps its own", () => {
+  const warnings: unknown[][] = [];
+  const warn = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(args); };
+  try {
+    const data = {
+      [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [[onPost(IGNORE, 2), onPost(NEXT_STEPS, 3), onPost(QUESTION, 5)]],
+      [SLACK_DISPLAY_COMPONENTS_DATA_NAME]: [[{ kind: 'chart', spec: CHART, post: 3 }]],
+    };
+    // A blank message is no post: the run's post 2 is the first to go out, then its post 3.
+    const placed = placeRoutineResultComponents(data, [2, 3]);
+    assert.deepEqual(placed.components, { interactive: { kind: 'actions', actions: { actions: [{ label: 'Ignore' }] } } });
+    assert.deepEqual(placed.moreComponents?.map((components) => [components?.display?.map(({ kind }) => kind), components?.interactive?.kind]),
+      [[['chart'], 'actions']]);
+    assert.equal(warnings.length, 1, 'the question on a post the result does not make is dropped');
+    assert.equal(warnings[0]![1], JSON.stringify({ dropped: 1, posts: 2 }), 'counts only, no content');
+
+    assert.deepEqual(placeRoutineResultComponents({ [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [[onPost(IGNORE, 3)]] }, [1, 2, 3]).moreComponents?.map(Boolean),
+      [false, true], 'a later post with none holds its place');
+    assert.deepEqual(Object.keys(placeRoutineResultComponents({ [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [[onPost(IGNORE, 2)]] }, [1, 2, 3])),
+      ['moreComponents'], 'nothing for the first post, and no trailing post with none');
+    const single = { [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [QUESTION], [SLACK_TABLE_PRESENTATION_DATA_NAME]: [TABLE] };
+    assert.deepEqual(placeRoutineResultComponents(single, [1]), { components: routineResultComponents(single) },
+      'a one-post run settles what it always did');
+  } finally {
+    console.warn = warn;
+  }
+});
+
+const FINDINGS = ['Checkout errors doubled overnight.', 'Search got slower after the deploy.', 'Signups dipped on mobile.'];
+/** A run that returns one post per finding, with `data` its components. */
+const findings = (data: Record<string, unknown[]> = {}) => ({
+  [ROUTINE_RESULT_DATA_NAME]: [{ outcome: 'succeeded', message: FINDINGS[0], moreMessages: FINDINGS.slice(1) }],
+  ...data,
+});
+const firstLine = (post: SlackPost) => post.text?.split('\n')[0];
+const interactiveId = (run: string, post: number) => uiSurfaceId(`occurrence:${run}`, postSurfaceSlot(post, INTERACTIVE_SURFACE_SLOT));
+
+test("three top-level posts each carry their own buttons in their own thread, and a press on the second answers in the second's thread", async () => withFixture(async (f) => {
+  const slack = routineSlack();
+  const sleeps: number[] = [];
+  const run = await runOccurrence(f, {
+    id: 'rrun_three', slack, sleeps,
+    data: findings({ [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [[IGNORE, onPost(IGNORE, 2), onPost(IGNORE, 3)]] }),
+  });
+  assert.equal(run.status, 'succeeded');
+  assert.deepEqual(slack.posts.map((post) => post.thread_ts ? 'buttons' : firstLine(post)),
+    [FINDINGS[0], 'buttons', FINDINGS[1], 'buttons', FINDINGS[2], 'buttons'], 'each post, then its buttons');
+  assert.deepEqual(sleeps, Array(5).fill(ROUTINE_LIMITS.postSpacingMs), 'every message after the first waits one spacing');
+  const tops = slack.posts.filter((post) => !post.thread_ts);
+  assert.equal(interactiveId('rrun_three', 1), uiSurfaceId('occurrence:rrun_three', INTERACTIVE_SURFACE_SLOT), "the first post's id is a one-post run's");
+  const ids = [1, 2, 3].map((post) => interactiveId('rrun_three', post));
+  assert.equal(new Set(ids).size, 3);
+  for (const [index, id] of ids.entries()) {
+    const surface = await f.surface(id);
+    assert.deepEqual([surface?.status, surface?.threadTs], ['open', tops[index]!.ts], `post ${index + 1}'s buttons sit in its own thread`);
+    assert.equal(slack.posts.find((post) => post.ts === surface?.messageTs)?.thread_ts, tops[index]!.ts);
+  }
+
+  const second = (await f.surface(ids[1]!))!;
+  await f.click(second, { userId: OTHER, actionId: uiActionId('ui', 'actions', 0) });
+  assert.equal(f.jobs.length, 1, 'the press is admitted');
+  assert.equal(f.jobs[0]!.assignment.agentId, AGENT.id);
+  assert.equal(f.jobs[0]!.turn.threadTs, tops[1]!.ts, "a turn in the second post's thread");
+  assert.equal(f.jobs[0]!.turn.uiResponse?.surfaceId, second.id);
+  assert.match(f.jobs[0]!.turn.text, /^Pressed the suggested next step "Ignore"/);
+  assert.deepEqual(await Promise.all([ids[0]!, ids[2]!].map(async (id) => (await f.surface(id))?.status)), ['open', 'open']);
+}));
+
+test("posts that share a saved thread keep each other's buttons open there", async () => withFixture(async (f) => {
+  // The conversation a schedule was saved from is the Agent's.
+  await f.stores.config.putAgentThreadRoute({
+    workspaceId: TEAM, channelId: CHANNEL, threadTs: SAVED_THREAD, agentId: AGENT.id, agentGeneration: AGENT.revision, ownerIncarnation: 1,
+  }, 0);
+  const slack = routineSlack();
+  await runOccurrence(f, {
+    id: 'rrun_shared', slack, sleeps: [], threadTs: SAVED_THREAD,
+    data: findings({ [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [[IGNORE, onPost(IGNORE, 2), onPost(IGNORE, 3)]] }),
+  });
+  assert.ok(slack.posts.every((post) => post.thread_ts === SAVED_THREAD));
+  const surfaces = await Promise.all([1, 2, 3].map((post) => f.surface(interactiveId('rrun_shared', post))));
+  assert.deepEqual(surfaces.map((surface) => [surface?.status, surface?.threadTs]), Array(3).fill(['open', SAVED_THREAD]),
+    'a later post never supersedes an earlier one');
+  assert.equal(new Set(surfaces.map((surface) => surface?.messageTs)).size, 3);
+  await f.click(surfaces[2]!, { userId: OTHER, actionId: uiActionId('ui', 'actions', 0) });
+  assert.equal(f.jobs[0]!.turn.threadTs, SAVED_THREAD, 'a press lands in the shared thread');
+}));
+
+test("a later post Slack refuses for its blocks goes once as its own text, records no display surface, and still posts its buttons", async () => withFixture(async (f) => {
+  const slack = routineSlack({ refuseBlocks: refuseCharts });
+  const run = await runOccurrence(f, {
+    id: 'rrun_second_refused', slack, sleeps: [],
+    data: findings({
+      [SLACK_DISPLAY_COMPONENTS_DATA_NAME]: [[{ kind: 'details', spec: DETAILS }, { kind: 'chart', spec: CHART, post: 2 }]],
+      [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [[onPost(IGNORE, 2)]],
+    }),
+  });
+  assert.deepEqual([run.status, run.deliveryStatus], ['succeeded', 'delivered']);
+  assert.equal(slack.refusedBlocks.length, 1, 'Slack refused the second post once');
+  const tops = slack.posts.filter((post) => !post.thread_ts);
+  assert.deepEqual(tops.map(firstLine), FINDINGS);
+  assert.ok(JSON.stringify(tops[0]!.blocks).includes('How pace is computed'), 'the first post keeps its own details');
+  assert.deepEqual(blockTypes(tops[1]!), ['markdown', 'context'], 'the second post as its text alone');
+  assert.match(tops[1]!.text ?? '', /Spend by hour\n6am 40, 7am 71, 8am 92/, 'with what its refused chart said');
+  assert.equal(await f.surface(displaySurfaceId('occurrence:rrun_second_refused', 0, 2)), undefined, 'no surface for the refused chart');
+  const buttons = await f.surface(interactiveId('rrun_second_refused', 2));
+  assert.deepEqual([buttons?.status, buttons?.threadTs], ['open', tops[1]!.ts], 'its buttons still post under it');
+  assert.equal((await f.surface(displaySurfaceId('occurrence:rrun_second_refused', 0)))?.messageTs, tops[0]!.ts);
+}));
+
+test('a blank message gives its components to no post, and the first post that goes out carries the second post\'s', async () => withFixture(async (f) => {
+  const slack = routineSlack();
+  const run = await runOccurrence(f, {
+    id: 'rrun_blank', slack, sleeps: [],
+    data: {
+      [ROUTINE_RESULT_DATA_NAME]: [{ outcome: 'succeeded', message: ' ', moreMessages: FINDINGS.slice(1) }],
+      [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [[QUESTION, onPost(IGNORE, 2), onPost(IGNORE, 4)]],
+    },
+  });
+  const settled = run.flueAgentSettlement?.outcome === 'completed' ? run.flueAgentSettlement.result : undefined;
+  assert.deepEqual([settled?.message, settled?.moreMessages], [FINDINGS[1], [FINDINGS[2]]]);
+  assert.equal(settled?.components?.interactive?.kind, 'actions', "the run's post 2 is the first to go out");
+  assert.ok(settled && !('moreComponents' in settled), 'nothing for the last post; the blank post\'s question and post 4\'s buttons are gone');
+  const tops = slack.posts.filter((post) => !post.thread_ts);
+  assert.deepEqual(tops.map(firstLine), FINDINGS.slice(1));
+  assert.equal((await f.surface(interactiveId('rrun_blank', 1)))?.threadTs, tops[0]!.ts);
+  assert.equal(await f.surface(interactiveId('rrun_blank', 2)), undefined);
+  assert.equal(slack.posts.filter((post) => questionBlocks(post).length > 0).length, 0);
+}));
+
+const buttonsOf = (posts: SlackPost[]) => posts.filter((post) => post.blocks.some((block) => block.type === 'actions'));
+
+test('ten posts that each carry details, cards and buttons all get their buttons, each under its own post', async () => withFixture(async (f) => {
+  const slack = routineSlack();
+  const posts = Array.from({ length: ROUTINE_LIMITS.maxPostsPerRun }, (_, index) => index + 1);
+  const named = <T extends object>(part: T, post: number) => post > 1 ? onPost(part, post) : part;
+  const run = await runOccurrence(f, {
+    id: 'rrun_ten', slack, sleeps: [],
+    data: {
+      [ROUTINE_RESULT_DATA_NAME]: [{ outcome: 'succeeded', message: 'Finding 1', moreMessages: posts.slice(1).map((post) => `Finding ${post}`) }],
+      [SLACK_DISPLAY_COMPONENTS_DATA_NAME]: [posts.flatMap((post) => [named({ kind: 'details', spec: DETAILS }, post), named({ kind: 'cards', spec: CARDS }, post)])],
+      [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [posts.map((post) => named(IGNORE, post))],
+    },
+  });
+  assert.equal(run.status, 'succeeded');
+  const tops = slack.posts.filter((post) => !post.thread_ts);
+  assert.equal(tops.length, posts.length);
+  const surfaces = await Promise.all(posts.map((post) => f.surface(interactiveId('rrun_ten', post))));
+  // The run keeps thirty surfaces under one turn, more than a listing by turn returns.
+  assert.deepEqual(surfaces.map((surface) => [surface?.status, surface?.threadTs]), tops.map(({ ts }) => ['open', ts]));
+  assert.deepEqual(buttonsOf(slack.posts).map(({ ts }) => ts), surfaces.map((surface) => surface?.messageTs));
+}));
+
+for (const threadTs of [undefined, SAVED_THREAD]) {
+  test(`buttons Slack took without confirming stay as they are when the next post goes out ${threadTs ? 'in the same thread' : 'in its own thread'}`, async () => withFixture(async (f) => {
+    if (threadTs) {
+      // The conversation a schedule was saved from is the Agent's.
+      await f.stores.config.putAgentThreadRoute({
+        workspaceId: TEAM, channelId: CHANNEL, threadTs, agentId: AGENT.id, agentGeneration: AGENT.revision, ownerIncarnation: 1,
+      }, 0);
+    }
+    let unconfirmed = 0;
+    const slack = routineSlack({ unconfirmed: (post) => buttonsOf([post]).length > 0 && (unconfirmed += 1) === 1 });
+    await runOccurrence(f, {
+      id: 'rrun_unconfirmed', slack, sleeps: [], ...(threadTs ? { threadTs } : {}),
+      data: findings({ [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [[IGNORE, onPost(IGNORE, 2), onPost(IGNORE, 3)]] }),
+    });
+    const first = (await f.surface(interactiveId('rrun_unconfirmed', 1)))!;
+    assert.deepEqual([first.status, first.messageTs], ['pending_delivery', undefined], 'a later post leaves them open');
+    const buttons = buttonsOf(slack.posts);
+    assert.equal(buttons.length, 3, 'and never posts them again');
+    // As after a one-post run: the press itself says which message they are.
+    await f.click({ ...first, messageTs: buttons[0]!.ts }, { userId: OTHER, actionId: uiActionId('ui', 'actions', 0) });
+    assert.equal(f.jobs.length, 1, 'a press on them is admitted');
+    assert.equal((await f.surface(first.id))?.status, 'resolved');
+  }));
+}

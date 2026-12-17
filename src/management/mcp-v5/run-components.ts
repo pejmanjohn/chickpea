@@ -64,21 +64,32 @@ export async function runComponents(surfaces: readonly RunSurface[], reader: Com
 /**
  * The components a practice run or schedule preview captured, as a real run
  * in that place would have posted them: every one open, nothing pressed. A
- * table is not a surface in a real run, so it appears only here.
+ * table is not a surface in a real run, so it appears only here. A preview
+ * whose run makes several posts lists each post's in turn, a later post's
+ * naming it.
  */
 export async function capturedComponents(input: {
   /** The conversation's surfaces as they stand, with any press or outcome on them. */
   surfaces: readonly RunSurface[];
-  table?: SlackTablePresentation | undefined;
+  /** Each post's table, its post from 1. */
+  tables?: ReadonlyArray<{ table: SlackTablePresentation; post: number }>;
+  /** The post a later post's surface goes with, by its id; any other goes with the first. */
+  posts?: ReadonlyMap<string, number>;
   now: number;
 }): Promise<RunComponent[]> {
   // The one person who can press in a practice run is its caller.
   const reader: ComponentReader = { now: input.now, who: async () => ({ you: true }), runId: async () => undefined };
-  const components = await runComponents(input.surfaces, reader);
-  const table: RunComponent[] = input.table
-    ? [{ kind: 'table', shows: 'post', ...(input.table.caption ? { title: quote(input.table.caption, CUT.title) } : {}) }]
-    : [];
-  return [...table, ...components];
+  const postOf = (surface: RunSurface) => input.posts?.get(surface.id) ?? 1;
+  const tables = input.tables ?? [];
+  const posts = [...new Set([1, ...input.surfaces.map(postOf), ...tables.map(({ post }) => post)])].sort((a, b) => a - b);
+  const listed: RunComponent[] = [];
+  for (const post of posts) {
+    const table = tables.filter((entry) => entry.post === post).map(({ table: { caption } }): RunComponent =>
+      ({ kind: 'table', shows: 'post', ...(caption ? { title: quote(caption, CUT.title) } : {}) }));
+    const components = await runComponents(input.surfaces.filter((surface) => postOf(surface) === post), reader);
+    listed.push(...[...table, ...components].map((component) => post > 1 ? { ...component, post } : component));
+  }
+  return listed;
 }
 
 async function componentOf(surface: RunSurface, reader: ComponentReader): Promise<RunComponent> {
