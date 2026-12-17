@@ -17,6 +17,15 @@ export type WebConversationRefusal = 'channel_not_found' | 'web_conversation_ref
 /** The same ids as a SQLite GLOB pattern. */
 export const WEB_CONVERSATION_ID_GLOB = `Dweb_${'[a-z2-7]'.repeat(16)}`;
 
+/**
+ * `isWebConversationId` as a SQLite condition on `column`. A Durable Object's
+ * SQLite refuses a LIKE or GLOB pattern over 50 bytes, and
+ * `WEB_CONVERSATION_ID_GLOB` is 133, so the test is three short ones.
+ */
+export function webConversationIdSql(column: string): string {
+  return `(length(${column}) = 21 AND ${column} GLOB 'Dweb_*' AND ${column} NOT GLOB 'Dweb_*[^a-z2-7]*')`;
+}
+
 export function isWebConversationId(value: unknown): value is string {
   return typeof value === 'string' && value.length === 21 && WEB_CONVERSATION_ID.test(value);
 }
