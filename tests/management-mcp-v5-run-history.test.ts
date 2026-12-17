@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 
 import { createMcpHandler } from '@modelcontextprotocol/server';
@@ -24,7 +25,9 @@ import { RUN_HISTORY_RESULT_BYTES } from '../src/management/mcp-v5/run-history.t
 import { getAgentRunOutput, listAgentRunsOutput } from '../src/management/mcp-v5/run-history-schemas.ts';
 import type { RunHistorySources } from '../src/management/run-history-sources.ts';
 import type { SlackChannel } from '../src/slack/transport/types.ts';
-import { SqliteUsageStore } from '../src/usage/store.ts';
+import { promisify } from '../src/state/async-facade.ts';
+import { NodeStateDb } from '../src/state/node-state-db.ts';
+import { SqliteUsageStore, UsageStoreLogic } from '../src/usage/store.ts';
 import type { UsageStore } from '../src/usage/types.ts';
 import {
   createFixtureAgent,
@@ -1847,4 +1850,32 @@ test('a web chat run shows its own person Web chat and a link to the Agent\'s pa
   assert.equal(withheld.reply.text, undefined);
   assert.deepEqual(withheld.where, { kind: 'web_chat' });
   assert.ok(mine.operationId);
+});
+
+/** A usage store whose SQLite refuses what a Durable Object's refuses: a LIKE or GLOB pattern over 50 bytes. */
+function durableObjectUsage(): UsageStore {
+  const db = new NodeStateDb(new DatabaseSync(':memory:', { limits: { likePatternLength: 50 } }));
+  return promisify(new UsageStoreLogic(db), { close: () => db.close() });
+}
+
+// Defect caught: usage told a web chat from a Slack conversation with a GLOB pattern longer than a Durable Object's SQLite
+// runs, so every read that files runs by channel threw there, and get_agent_run answered temporarily_unavailable.
+test('a run opens on a store with a Durable Object\'s SQLite limits: a web chat\'s ask and reply, and a Slack DM\'s', async (t) => {
+  const w = await world(t, 'web-chat-do-limits', { ...shared(), usage: durableObjectUsage() });
+  await sharedAgent(w, 'all_workspace_members');
+  const WEB = 'Dweb_abcdefghijklmnop';
+  await w.run({ conversation: 'direct_message', channelId: 'D_OWNER', requester: 'owner', ask: 'Which plan is live?', reply: 'The spring plan.' });
+  await w.run({ conversation: 'direct_message', channelId: WEB, requester: 'owner', ask: `Summarize ${WEB} so far.`, reply: 'Two requests, both answered.' });
+
+  const [dm, web] = (await list(w)).runs;
+  assert.deepEqual([dm!.where, web!.where], [{ kind: 'your_dm' }, { kind: 'web_chat' }]);
+  const opened = structured(await w.call('get_agent_run', { runId: web!.runId })) as Record<string, any>;
+  assert.deepEqual([opened.outcome, opened.ask.text, opened.reply.text], ['answered', 'Summarize this chat so far.', 'Two requests, both answered.']);
+  assert.match(opened.adminUrl, /\?chat=open$/);
+  const slack = structured(await w.call('get_agent_run', { runId: dm!.runId })) as Record<string, any>;
+  assert.deepEqual([slack.ask.text, slack.reply.text], ['Which plan is live?', 'The spring plan.']);
+
+  const now = Date.now();
+  const { groups } = await w.share.usage.summarize({ from: now - 60 * MINUTE, to: now, groupBy: 'channel' });
+  assert.deepEqual(groups.map(({ key, label }) => [key, label]).sort(), [['direct_message', 'Direct message'], ['web_chat', 'Web chat']]);
 });

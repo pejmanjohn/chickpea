@@ -63,7 +63,7 @@ import type { SlackInteractionIntent } from './interaction-intent.ts';
 import type { SlackRunSpeaker } from './installation-execution.ts';
 import type { SlackSpeaker } from './speaker.ts';
 import { webConversationIsDmShaped } from './conversation-kind.ts';
-import { isWebConversationId, namesWebConversation, refuseWebCoordinates, WEB_CONVERSATION_ID_GLOB } from './web-conversation-id.ts';
+import { isWebConversationId, namesWebConversation, refuseWebCoordinates, webConversationIdSql } from './web-conversation-id.ts';
 import { webTurnAwaitsSupport } from './web-conversation-support.ts';
 import { conversationThreadTs, slackAgentThreadKey, slackConversationKind } from './thread-key.ts';
 import { runtimePlanGuestSandboxKey } from '../sandbox/thread-key.ts';
@@ -3012,9 +3012,8 @@ export class TurnJobStoreLogic {
     // A web turn ended here owes Slack no cleanup: its conversation is Chickpea's own.
     this.db.run(
       `UPDATE turn_jobs SET progress_json = REPLACE(progress_json, '"cleanup":"pending"', '"cleanup":"done"')
-       WHERE id = ? AND json_extract(turn_json, '$.channelId') GLOB ?`,
+       WHERE id = ? AND ${webConversationIdSql("json_extract(turn_json, '$.channelId')")}`,
       id,
-      WEB_CONVERSATION_ID_GLOB,
     );
     this.recordTerminalStatus(id, 'error');
     this.db.run("UPDATE turn_jobs SET delivered = 1, status = 'error' WHERE id = ?", id);
