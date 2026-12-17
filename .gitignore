@@ -54,6 +54,7 @@ docs/design/*
 !docs/design/sign-in-admission.md
 !docs/design/agent-web-chat.md
 !docs/design/agent-recipes.md
+!docs/design/schedule-run-visibility.md
 !docs/design/agent-first-admin-prototype/
 !docs/design/agent-first-admin-prototype/**
 !docs/runbooks/
