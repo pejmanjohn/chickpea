@@ -3,7 +3,7 @@ import type { SlackStateStore } from '../slack/claim-store.ts';
 import { renderSlackReplyTable, type RenderedSlackReplyExtras } from '../slack/reply-continuations.ts';
 import { routineOccurrenceRunKey } from './schedule-signal.ts';
 import { parseSlackTablePresentations, SLACK_TABLE_PRESENTATION_DATA_NAME } from '../slack/table-presentation.ts';
-import { parseDisplayComponents, SLACK_DISPLAY_COMPONENTS_DATA_NAME } from '../slack/ui/display-tools.ts';
+import { MAX_DISPLAY_COMPONENTS, parseDisplayComponents, SLACK_DISPLAY_COMPONENTS_DATA_NAME } from '../slack/ui/display-tools.ts';
 import { deliverInteractiveSurfaces, renderDisplayComponents, type UiSurfaceMessenger } from '../slack/ui/host-surfaces.ts';
 import {
   INTERACTIVE_SURFACE_SLOT,
@@ -13,30 +13,59 @@ import {
 import {
   displaySurfaceId,
   isDisplaySurface,
+  postSurfaceSlot,
   UI_SURFACE_TTL_MS,
   uiSurfaceId,
   type UiSurfaceRecord,
   type UiSurfaceSpec,
 } from '../slack/ui/surface.ts';
+import type { ComponentPost } from '../slack/ui/presentation-tools.ts';
+import { ROUTINE_LIMITS } from './limits.ts';
 import type { RoutineDefinition, RoutineResultComponentsV1, RoutineRun } from './types.ts';
 
-/** The components a scheduled run recorded beside its result, validated again; undefined when it recorded none. */
-export function routineResultComponents(
-  data: Readonly<Record<string, readonly unknown[] | undefined>>,
-): RoutineResultComponentsV1 | undefined {
-  const display = parseDisplayComponents(data[SLACK_DISPLAY_COMPONENTS_DATA_NAME]);
+type RunData = Readonly<Record<string, readonly unknown[] | undefined>>;
+
+/** The components a scheduled run recorded beside its result for one of its posts, validated again; undefined when it recorded none. */
+export function routineResultComponents(data: RunData, post: ComponentPost = 1): RoutineResultComponentsV1 | undefined {
+  const display = parseDisplayComponents(data[SLACK_DISPLAY_COMPONENTS_DATA_NAME], post);
   let table;
   try {
-    table = parseSlackTablePresentations(data[SLACK_TABLE_PRESENTATION_DATA_NAME])[0];
+    table = parseSlackTablePresentations(data[SLACK_TABLE_PRESENTATION_DATA_NAME], post)[0];
   } catch {
     // The post stands on its text without a table Slack would not take.
   }
-  const interactive = parseScheduledSurface(data[SLACK_SCHEDULED_SURFACE_DATA_NAME]);
+  const interactive = parseScheduledSurface(data[SLACK_SCHEDULED_SURFACE_DATA_NAME], post);
   if (!display.length && !table && !interactive) return undefined;
   return {
     ...(display.length ? { display } : {}),
     ...(table ? { table } : {}),
     ...(interactive ? { interactive } : {}),
+  };
+}
+
+/**
+ * The components a run recorded, on the posts its result makes. `posts` are
+ * the post numbers the run gave that remain once blank ones are dropped, in
+ * order, so a component goes with the post it named wherever that post now
+ * falls. A component on a blank post, or on a post the result did not
+ * return, is dropped.
+ */
+export function placeRoutineResultComponents(data: RunData, posts: readonly ComponentPost[]): {
+  components?: RoutineResultComponentsV1;
+  moreComponents?: Array<RoutineResultComponentsV1 | null>;
+} {
+  const named = Array.from({ length: ROUTINE_LIMITS.maxPostsPerRun }, (_, index) => routineResultComponents(data, index + 1));
+  const [first, ...more] = posts.map((post) => named[post - 1] ?? null);
+  while (more.length && more.at(-1) === null) more.pop();
+  const dropped = named.filter((components, index) => components && !posts.includes(index + 1)).length;
+  if (dropped) {
+    console.warn('[chickpea] scheduled post components named a post the result does not make', JSON.stringify({
+      dropped, posts: posts.length,
+    }));
+  }
+  return {
+    ...(first ? { components: first } : {}),
+    ...(more.length ? { moreComponents: more } : {}),
   };
 }
 
@@ -67,8 +96,13 @@ export function prepareRoutinePostComponents(input: {
   message: string;
   withFiles: boolean;
   now: number;
+  /** Which of the run's posts carries them, from 1. */
+  post?: number;
 }): RoutinePostComponents {
   const runKey = routineOccurrenceRunKey(input.run.id);
+  const post = input.post ?? 1;
+  // Listing sorts by creation time, so a later post's components list after an earlier post's.
+  const at = input.now + (post - 1) * MAX_DISPLAY_COMPONENTS;
   const record = (id: string, spec: UiSurfaceSpec, createdAt: number): UiSurfaceRecord => ({
     id,
     namespace: 'ui',
@@ -88,7 +122,7 @@ export function prepareRoutinePostComponents(input: {
   });
   const display = (input.components.display ?? []).flatMap((spec, index) => {
     // Slots keep call order: listing sorts by creation time.
-    const surface = record(displaySurfaceId(runKey, index), spec, input.now + index);
+    const surface = record(displaySurfaceId(runKey, index, post), spec, at + index);
     const rendered = renderDisplayComponents([surface]);
     return rendered ? [{ surface, rendered }] : [];
   });
@@ -108,7 +142,7 @@ export function prepareRoutinePostComponents(input: {
     ...(extras ? { extras } : {}),
     surfaces: [
       ...(input.withFiles ? [] : display.map(({ surface }) => surface)),
-      ...(interactive ? [record(uiSurfaceId(runKey, INTERACTIVE_SURFACE_SLOT), interactive, input.now)] : []),
+      ...(interactive ? [record(uiSurfaceId(runKey, postSurfaceSlot(post, INTERACTIVE_SURFACE_SLOT)), interactive, at)] : []),
     ],
   };
 }

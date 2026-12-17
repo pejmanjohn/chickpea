@@ -71,7 +71,7 @@ export function routineExecutionInstructions(
     direct
       ? 'Return outcome="no_op" when nothing should be posted. Otherwise return outcome="succeeded", a concise thread-visible message, and a stable non-secret changeKey when the routine posts only on change.'
       : 'Return outcome="no_op" when nothing should be posted. Otherwise return outcome="succeeded", a concise channel-visible message, and a stable non-secret changeKey when the routine posts only on change.',
-    `Only when the saved task or Agent instructions ask for separate posts, such as one per finding, return the first in message and each further one in moreMessages, at most ${ROUTINE_LIMITS.maxPostsPerRun} in all; when there are more, put the rest together in the last. Otherwise return one message and omit moreMessages. Chickpea posts each as its own message where message goes, in order. Files, cards and buttons go with the first. One changeKey covers them all.`,
+    `Only when the saved task or Agent instructions ask for separate posts, such as one per finding, return the first in message and each further one in moreMessages, at most ${ROUTINE_LIMITS.maxPostsPerRun} in all; when there are more, put the rest together in the last. Otherwise return one message and omit moreMessages. Chickpea posts each as its own message where message goes, in order. Files go with the first; each card, chart, table or button goes with the post its tool's post field names, or the first when it names none. One changeKey covers them all.`,
   ];
 }
 
@@ -213,14 +213,19 @@ function requiredRoutineBotToken(access: RoutineRuntimeAccess): string {
   return access.botToken;
 }
 
+/** The posts a result makes, by the number the run gave each (1 is message), in order: a blank entry is no post. */
+export function routinePostNumbers(result: Pick<RoutineModelResult, 'message' | 'moreMessages'>): number[] {
+  return [result.message, ...result.moreMessages ?? []].flatMap((text, index) => text.trim() ? [index + 1] : []);
+}
+
 export function normalizeRoutineModelResult(
   result: RoutineModelResult,
   run: RoutineRun,
   routine: RoutineDefinition,
 ): NormalizedRoutineResult {
-  // A blank entry is no post; the first that remains is the run's message.
-  const [message = '', ...moreMessages] = [result.message, ...result.moreMessages ?? []]
-    .map((text) => text.trim()).filter(Boolean);
+  // The first post that remains is the run's message.
+  const texts = [result.message, ...result.moreMessages ?? []];
+  const [message = '', ...moreMessages] = routinePostNumbers(result).map((post) => texts[post - 1]!.trim());
   if (
     moreMessages.length >= ROUTINE_LIMITS.maxPostsPerRun ||
     [message, ...moreMessages].some((text) =>

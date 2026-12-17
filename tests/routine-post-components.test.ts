@@ -20,6 +20,7 @@ import { closeNodeStateStores, resolveStores, type AppStores } from '../src/conf
 import { SqliteConfigStore } from '../src/config/store.ts';
 import type { CustomAgentConfig } from '../src/config/types.ts';
 import { executeRoutineOccurrence } from '../src/routines/execution.ts';
+import { placeRoutineResultComponents, routineResultComponents } from '../src/routines/post-components.ts';
 import { routineDestinationBindingDigest } from '../src/routines/ids.ts';
 import { prepareRoutinePrompt } from '../src/routines/prompt.ts';
 import type { RoutineRuntimeAccess } from '../src/routines/runtime.ts';
@@ -721,3 +722,36 @@ test('a DM schedule posts its question in its DM thread, and a click there is a 
   assert.deepEqual(turn.uiResponse, { surfaceId: surface.id, namespace: 'ui', kind: 'question', choice: 0, values: ['0'] });
   assert.equal((await f.surface(surface.id))?.status, 'resolved');
 }));
+
+// Several posts from one run: each tool names the post its component goes with.
+const onPost = <T extends object>(part: T, post: number) => ({ ...part, post });
+const IGNORE = { kind: 'actions', actions: { actions: [{ label: 'Ignore' }] } };
+
+test("a run's components go with the posts its result makes: a blank post's go nowhere, and each later post keeps its own", () => {
+  const warnings: unknown[][] = [];
+  const warn = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(args); };
+  try {
+    const data = {
+      [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [onPost(IGNORE, 2), onPost(NEXT_STEPS, 3), onPost(QUESTION, 5)],
+      [SLACK_DISPLAY_COMPONENTS_DATA_NAME]: [[{ kind: 'chart', spec: CHART, post: 3 }]],
+    };
+    // A blank message is no post: the run's post 2 is the first to go out, then its post 3.
+    const placed = placeRoutineResultComponents(data, [2, 3]);
+    assert.deepEqual(placed.components, { interactive: { kind: 'actions', actions: { actions: [{ label: 'Ignore' }] } } });
+    assert.deepEqual(placed.moreComponents?.map((components) => [components?.display?.map(({ kind }) => kind), components?.interactive?.kind]),
+      [[['chart'], 'actions']]);
+    assert.equal(warnings.length, 1, 'the question on a post the result does not make is dropped');
+    assert.equal(warnings[0]![1], JSON.stringify({ dropped: 1, posts: 2 }), 'counts only, no content');
+
+    assert.deepEqual(placeRoutineResultComponents({ [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [onPost(IGNORE, 3)] }, [1, 2, 3]).moreComponents?.map(Boolean),
+      [false, true], 'a later post with none holds its place');
+    assert.deepEqual(Object.keys(placeRoutineResultComponents({ [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [onPost(IGNORE, 2)] }, [1, 2, 3])),
+      ['moreComponents'], 'nothing for the first post, and no trailing post with none');
+    const single = { [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [QUESTION], [SLACK_TABLE_PRESENTATION_DATA_NAME]: [TABLE] };
+    assert.deepEqual(placeRoutineResultComponents(single, [1]), { components: routineResultComponents(single) },
+      'a one-post run settles what it always did');
+  } finally {
+    console.warn = warn;
+  }
+});
