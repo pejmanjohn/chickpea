@@ -40,6 +40,7 @@ import { runThreadRunnerAlarm, type ThreadRunnerLoopDeps } from '../src/slack/th
 import { executeTurnJob, type TurnExecutionPorts } from '../src/slack/turn-executor.ts';
 import { TurnJobStoreLogic, type PendingTurnJob, type RunnerTurnJobView } from '../src/slack/turn-jobs.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
+import { isWebConversationId, webConversationIdSql } from '../src/slack/web-conversation-id.ts';
 import { installationWebConversationLevel } from '../src/slack/web-conversation-report.ts';
 import {
   BUILD_WEB_CONVERSATION_LEVEL,
@@ -589,6 +590,28 @@ test('the state store hands a web turn to no runner below the level it needs, an
   assert.deepEqual(begin('turn_web'), { status: 'error', executor: 'alarm' },
     'the runner settles its job from the ended row, with no job to run');
   assert.equal(begin('turn_slack').job?.id, 'turn_slack');
+});
+
+// Defect caught: the SQL test for a web conversation id drifts from isWebConversationId (a wildcard, a case, a length or
+// a non-ASCII character read differently), so Usage and markError file a conversation the rest of Chickpea does not.
+test('the SQL condition for a web conversation id agrees with isWebConversationId, in a WHERE clause and in a CASE', () => {
+  const db = new DatabaseSync(':memory:', { limits: { likePatternLength: 50 } });
+  const where = db.prepare(`SELECT 1 AS web WHERE ${webConversationIdSql('?1')}`);
+  const cased = db.prepare(`SELECT CASE WHEN ${webConversationIdSql('?1')} THEN 1 ELSE 0 END AS web`);
+  const tail = 'abcdefghijklmnop';
+  const ids = [
+    WEB_CHANNEL, 'Dweb_zzzzzzzzzzzz2347', SLACK_CHANNEL, null, '', 'Dweb_',
+    `Dweb_${tail.slice(1)}`, `Dweb_${tail}a`, `xDweb_${tail.slice(1)}`, `dweb_${tail}`, `DWEB_${tail}`,
+    ...['A', 'Z', '0', '1', '8', '9', '_', '*', '?', '[', ']', '^', '-', '%', ' ', 'é', '\u{1F600}'].flatMap((odd) => [
+      `Dweb_${odd}${tail.slice(1)}`, `Dweb_${tail.slice(1)}${odd}`, `Dweb_${tail.slice(0, 7)}${odd}${tail.slice(8)}`,
+    ]),
+  ];
+  for (const id of ids) {
+    const expected = isWebConversationId(id);
+    assert.equal(where.get(id) !== undefined, expected, `WHERE: ${JSON.stringify(id)}`);
+    assert.equal((cased.get(id) as { web: number }).web === 1, expected, `CASE: ${JSON.stringify(id)}`);
+  }
+  db.close();
 });
 
 // Defect caught: markError told a web turn from a Slack one with a GLOB pattern longer than a Durable Object's SQLite
