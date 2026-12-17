@@ -333,15 +333,14 @@ export function observePresentationToolPolicy(
   if (
     observation.type !== 'turn_request' ||
     observation.purpose !== 'agent' ||
-    !MANAGED_SUBMISSION_AGENT_NAMES.some((name) => name === context.agentName) ||
-    // A test run presents nothing, and its ask carries no host envelope.
-    context.agentName === CHICKPEA_TEST_TURN_AGENT_NAME
+    !MANAGED_SUBMISSION_AGENT_NAMES.some((name) => name === context.agentName)
   ) return;
   const active = submissionPolicy.getStore();
   if (!active) return;
 
   const current = currentResponsePolicy(observation.request.input.messages);
-  if (current.envelope) active.envelope = current.envelope;
+  // A test run's ask carries no host envelope, whatever its text says; its components are rebuilt as a reply's are.
+  if (current.envelope && context.agentName !== CHICKPEA_TEST_TURN_AGENT_NAME) active.envelope = current.envelope;
   else delete active.envelope;
   if (current.successfulDeclaration) active.answerOnly = true;
   if (current.presented) active.presented = true;
