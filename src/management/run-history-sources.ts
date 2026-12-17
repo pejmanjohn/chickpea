@@ -28,8 +28,9 @@ export interface RunHistorySources {
   threadRecord(workspaceId: string, channelId: string, rootTs: string): Promise<SlackPublicContextEntry[]>;
   /**
    * Where a schedule run posted, from the schedule's own run record, or
-   * undefined. For a Channel schedule run with no ledger row (Cloud), this is
-   * the record that it posted into its Channel.
+   * undefined when that record names no post. For a Channel schedule run with
+   * no ledger row (Cloud), this is the record that it posted into its
+   * Channel; with no post, its schedule's Channel stands in.
    */
   schedulePost(routineRunId: string): Promise<{ channelId: string; messageTs: string } | undefined>;
   /**
@@ -43,7 +44,11 @@ export interface RunHistorySources {
   turnSurfaces(turnJobId: string): Promise<UiSurfaceRecord[]>;
   messageSurfaces(workspaceId: string, channelId: string, messageTs: string): Promise<UiSurfaceRecord[]>;
   threadSurfaces(scope: CardSetScope, pressedBy?: string): Promise<UiSurfaceRecord[]>;
-  /** For list_schedule_runs: a schedule, its runs, and the results of one of its report dates. */
+  /**
+   * For list_schedule_runs: a schedule, its runs, and the results of one of
+   * its report dates. Run history reads the schedule too, for where a run
+   * that posted nothing was set to post.
+   */
   schedules: Pick<RoutineStore, 'getRoutine' | 'listRuns' | 'listReportDateDeliveries'>;
   /**
    * What the bill says each run cost, where this deployment has one to read;

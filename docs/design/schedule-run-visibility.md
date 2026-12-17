@@ -63,9 +63,9 @@ hidden. A run is never shown because of a Channel it did not run in.
 
 The test is the run record, not the outcome: a run whose record names no post.
 That covers `posted_nothing` for any reason, a run that failed or was stopped
-before it posted, and a run that is still running. A failed run whose failure
-notice was posted already falls under case 1. A run whose record names a post
-in another Channel stays hidden.
+before it posted, and a run that is still running. A failed run whose record
+names a post, such as its failure notice, already falls under case 1. A run
+whose record names a post in another Channel stays hidden.
 
 ## Access table
 
@@ -97,8 +97,9 @@ does not change.
 
 The cost for a page of N runs (10 by default, 50 at most) is N usage reads,
 at most N run record reads, and one read each of the schedule, the Channel in
-Slack, and for a member the Channels they are in. A read that fails leaves
-that receipt without `agentRunId`.
+Slack, and for a member the Channels they are in. If one of these reads
+fails, the page still lists its runs, and none of them carries an
+`agentRunId`.
 
 ## Defaults
 
