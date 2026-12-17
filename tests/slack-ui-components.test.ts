@@ -8,7 +8,9 @@ import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { SqliteSlackStateStore } from '../src/slack/claim-store.ts';
 import { resultFromAgentReply } from '../src/slack/flue-dispatch.ts';
 import {
+  bindPostedComponents,
   observePresentationToolPolicy,
+  POST_COMPONENT_RULES,
   presentationToolPolicyInterceptor,
   replyDisplayHistory,
   SlackAnswerOnlyToolDeniedError,
@@ -24,7 +26,10 @@ import {
   createAskUserTool,
   createOfferActionsTool,
   interactiveSurfaceScope,
+  parseScheduledSurface,
+  SCHEDULED_OFFER_ACTIONS_ACKNOWLEDGEMENT,
   SLACK_INTERACTIVE_QUESTION_DATA_NAME,
+  type ScheduledSurfacePart,
 } from '../src/slack/ui/interactive-tools.ts';
 import {
   SLACK_PRESENTATION_GUIDE,
@@ -472,4 +477,71 @@ test('policy: the reply\'s accepted display components are rebuilt from the dura
     ]);
   });
   assert.deepEqual(replyDisplayHistory(), [], 'history belongs to its submission');
+});
+
+test('policy: where each component names its post, each post holds one question, next steps or form, and a question ends only its post', async () => {
+  const routine = { ...EXECUTION_CONTEXT, agentName: CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME } satisfies FlueExecutionContext;
+  // A scheduled run binds its posts on every render, before any tool runs.
+  const run = <T>(body: () => Promise<T>) => presentationToolPolicyInterceptor(
+    { type: 'agent', operationId: 'submission_posts_policy', operationKind: 'prompt' }, routine,
+    async () => { bindPostedComponents(); return body(); },
+  );
+  const recorded: ScheduledSurfacePart[] = [];
+  const sink = { scheduled: (part: ScheduledSurfacePart) => { recorded.push(part); }, posts: POST_COMPONENT_RULES };
+  const tools = { offer_actions: createOfferActionsTool(sink), ask_user: createAskUserTool(sink) };
+  const actions = { actions: [{ label: 'Ignore' }] };
+  const question = { question: 'Escalate it?', options: [{ label: 'Escalate' }, { label: 'Wait' }] };
+  const call = async (name: keyof typeof tools, id: string, data: object): Promise<string> => {
+    const tool = tools[name] as unknown as { run(context: { data: object }): Promise<{ output: string }> };
+    return (await presentationToolPolicyInterceptor({ type: 'tool', toolName: name, toolCallId: id }, routine, () => tool.run({ data }))).output;
+  };
+  const other = (toolName: string, id: string) =>
+    presentationToolPolicyInterceptor({ type: 'tool', toolName, toolCallId: id }, routine, async () => 'ran');
+  await run(async () => {
+    assert.equal(await call('offer_actions', 'o1', actions), SCHEDULED_OFFER_ACTIONS_ACKNOWLEDGEMENT, "the first post's acknowledgement is unchanged");
+    assert.equal(await call('offer_actions', 'o2', { ...actions, post: 2 }),
+      'Buttons recorded under post 2. Do not list them again in prose. Finish by calling submit_routine_result.');
+    assert.match(await call('offer_actions', 'o3', { ...actions, post: 3 }), /^Buttons recorded under post 3\./);
+    await assert.rejects(call('offer_actions', 'o4', { ...actions, post: 2 }), /^Error: Post 2 already has its question, next steps or form/);
+    await assert.rejects(call('ask_user', 'a1', question), (error: Error) =>
+      error instanceof SlackInteractiveComponentLimitError && /Call submit_routine_result now/.test(error.message),
+    'the first post refuses as a one-post run always has');
+    assert.match(await call('ask_user', 'a2', { ...question, post: 4 }),
+      /^Question recorded, as buttons under post 4\. In post 4's text, moreMessages\[2\], write at most one short lead-in sentence/);
+    await assert.rejects(presentationToolPolicyInterceptor({ type: 'tool', toolName: 'present_chart', toolCallId: 'c1' }, routine,
+      async () => POST_COMPONENT_RULES.admit(4, false)), /^Error: Post 4 ends with its question/);
+    assert.match(await call('offer_actions', 'o5', { ...actions, post: 5 }), /^Buttons recorded under post 5/, 'a question ends only its own post');
+    await assert.rejects(other('search_tickets', 's1'), SlackQuestionPostedToolDeniedError, 'nothing but components and the result follows a question');
+    assert.equal(await other('submit_routine_result', 'r1'), 'ran');
+  });
+  assert.deepEqual(recorded.map(({ kind, post }) => [kind, post]),
+    [['actions', undefined], ['actions', 2], ['actions', 3], ['question', 4], ['actions', 5]]);
+  assert.ok(!('post' in recorded[0]!), "a first post's surface is the one a one-post run writes");
+  assert.deepEqual(parseScheduledSurface(recorded)?.kind, 'actions');
+  assert.deepEqual(parseScheduledSurface(recorded, 4)?.kind, 'question');
+  assert.equal(parseScheduledSurface(recorded, 6), undefined);
+  assert.equal(parseScheduledSurface([{ ...recorded[0]!, post: 2 }]), undefined, 'a part naming a later post never rides in the first');
+
+  // A restarted attempt reads which posts already have theirs from the transcript.
+  await run(async () => {
+    const messages: LlmMessage[] = [
+      { role: 'user', content: 'Run the saved task.' },
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'o2', name: 'offer_actions', arguments: { ...actions, post: 2 } }] } as never,
+      { role: 'toolResult', toolCallId: 'o2', toolName: 'offer_actions', isError: false, content: [] } as never,
+    ];
+    observePresentationToolPolicy({
+      type: 'turn_request', purpose: 'agent', request: { input: { messages } },
+    } as unknown as FlueObservation, { agentName: CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME } as unknown as FlueEventContext);
+    await assert.rejects(call('offer_actions', 'o6', { ...actions, post: 2 }), /Post 2 already has/);
+    assert.equal(await call('offer_actions', 'o7', actions), SCHEDULED_OFFER_ACTIONS_ACKNOWLEDGEMENT);
+  });
+});
+
+test("a reply's interactive tools take no post", () => {
+  const live = { store: async () => ({}) as never, scope: {} as never };
+  for (const tool of [createAskUserTool(live), createOfferActionsTool(live)]) {
+    assert.ok(!('post' in tool.input.entries), `${tool.name} takes no post in a reply`);
+  }
+  const posted = createOfferActionsTool({ scheduled: () => {}, posts: POST_COMPONENT_RULES });
+  assert.ok('post' in posted.input.entries);
 });

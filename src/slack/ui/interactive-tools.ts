@@ -3,8 +3,12 @@ import * as v from 'valibot';
 import type { SlackStateStore } from '../claim-store.ts';
 import {
   AskUserSchema,
+  ComponentPostSchema,
+  componentPost,
   OfferActionsSchema,
+  onPost,
   RequestFormSchema,
+  withComponentPost,
   SLACK_REQUEST_FORM_TOOL_NAME,
   validateRequestForm,
   type RequestFormInput,
@@ -15,7 +19,10 @@ import {
   validateAskUser,
   validateOfferActions,
   type AskUserInput,
+  type ComponentPost,
+  type ComponentPostRules,
   type OfferActionsInput,
+  type Posted,
 } from './presentation-tools.ts';
 import {
   UI_SURFACE_TTL_MS,
@@ -100,15 +107,21 @@ export type InteractiveSurfaceSpec = QuestionSurfaceSpec | ActionsSurfaceSpec | 
  * host records it once the post has a message to sit under.
  */
 export const SLACK_SCHEDULED_SURFACE_DATA_NAME = 'slackScheduledSurface';
+const post = v.optional(ComponentPostSchema);
 export const SlackScheduledSurfaceSchema = v.variant('kind', [
-  v.strictObject({ kind: v.literal('question'), question: v.unknown() }),
-  v.strictObject({ kind: v.literal('actions'), actions: v.unknown() }),
-  v.strictObject({ kind: v.literal('form'), form: v.unknown() }),
+  v.strictObject({ kind: v.literal('question'), question: v.unknown(), post }),
+  v.strictObject({ kind: v.literal('actions'), actions: v.unknown(), post }),
+  v.strictObject({ kind: v.literal('form'), form: v.unknown(), post }),
 ]);
+/** A recorded surface: what the tool showed, and the post it goes with from the second. */
+export type ScheduledSurfacePart = InteractiveSurfaceSpec & { post?: ComponentPost };
 
-/** The run's last recorded surface, validated again under the tools' rules; undefined when none passes. */
-export function parseScheduledSurface(value: unknown): InteractiveSurfaceSpec | undefined {
-  const last = Array.isArray(value) ? value.at(-1) : value;
+/**
+ * The last surface the run recorded for `post`, validated again under the
+ * tools' rules; undefined when it fails. A reply's is its first post's.
+ */
+export function parseScheduledSurface(value: unknown, post: ComponentPost = 1): InteractiveSurfaceSpec | undefined {
+  const last = (Array.isArray(value) ? value : [value]).findLast((part) => componentPost(part) === post);
   const parsed = v.safeParse(SlackScheduledSurfaceSchema, last);
   if (!parsed.success) return undefined;
   const surface = parsed.output;
@@ -137,11 +150,15 @@ type SurfaceStore = Pick<SlackStateStore, 'executeUiSurface'>;
  * bound to the turn's coordinates; or a scheduled run's data, recorded by the
  * host once the run's post exists.
  */
-type SurfaceSink =
+type SurfaceSink = (
   | { store: () => Promise<SurfaceStore>; scope: InteractiveSurfaceScope }
-  | { scheduled: (spec: InteractiveSurfaceSpec) => void }
+  | { scheduled: (part: ScheduledSurfacePart) => void }
   /** A practice run's: shown to the caller as Slack would show it, posted nowhere, pressed by nobody. */
-  | { captured: (spec: InteractiveSurfaceSpec) => void };
+  | { captured: (part: ScheduledSurfacePart) => void }
+) & {
+  /** A run that ends with submit_routine_result: each surface names its post, one a post. */
+  posts?: ComponentPostRules;
+};
 
 export const CAPTURED_ASK_USER_ACKNOWLEDGEMENT =
   'Question recorded. The person sees it as the buttons Slack would post under your answer; nobody can press them in this practice run. End your answer now: at most one short lead-in sentence, and do not list the options.';
@@ -150,14 +167,36 @@ export const CAPTURED_REQUEST_FORM_ACKNOWLEDGEMENT =
 export const CAPTURED_OFFER_ACTIONS_ACKNOWLEDGEMENT =
   'Buttons recorded. The person sees them as Slack would show them under your answer. Do not list them again in prose.';
 
-async function sinkSurface(sink: SurfaceSink, spec: InteractiveSurfaceSpec): Promise<void> {
-  if ('scheduled' in sink) sink.scheduled(spec);
-  else if ('captured' in sink) sink.captured(spec);
+async function sinkSurface(sink: SurfaceSink, spec: InteractiveSurfaceSpec, post: ComponentPost, toolName: string): Promise<void> {
+  sink.posts?.admit(post, true);
+  if ('scheduled' in sink) sink.scheduled(onPost(spec, post));
+  else if ('captured' in sink) sink.captured(onPost(spec, post));
   else await recordSurface(await sink.store(), sink.scope, spec);
+  sink.posts?.note(post, toolName);
 }
 
 function acknowledgement(sink: SurfaceSink, live: string, scheduled: string, captured: string): string {
   return 'scheduled' in sink ? scheduled : 'captured' in sink ? captured : live;
+}
+
+/**
+ * A later post's acknowledgement. The first post's says "this run's message"
+ * or "your answer", which a later post is not, and where its lead-in goes.
+ */
+function laterPostAcknowledgement(sink: SurfaceSink, kind: InteractiveSurfaceSpec['kind'], post: ComponentPost): string {
+  const captured = 'captured' in sink;
+  const text = `In post ${post}'s text, moreMessages[${post - 2}], write at most one short lead-in sentence`;
+  const finish = 'Finish by calling submit_routine_result.';
+  switch (kind) {
+    case 'question':
+      return `Question recorded, as buttons under post ${post}. ${text}, and do not list the options. ${captured
+        ? 'Nobody can press them in this practice run.' : 'The answer arrives later as a reply in the thread.'} ${finish}`;
+    case 'form':
+      return `Form recorded under post ${post}. ${text}, and do not list the fields. ${captured
+        ? 'Nobody can fill it in this practice run.' : 'The answers arrive later as a reply in the thread.'} ${finish}`;
+    case 'actions':
+      return `Buttons recorded under post ${post}. Do not list them again in prose. ${finish}`;
+  }
 }
 
 /**
@@ -218,13 +257,17 @@ export function createAskUserTool(input: SurfaceSink & {
   return {
     name: SLACK_ASK_USER_TOOL_NAME,
     description: describe(SLACK_ASK_USER_TOOL_NAME),
-    input: AskUserSchema,
+    input: input.posts ? withComponentPost(AskUserSchema) : AskUserSchema,
     output: v.string(),
-    run: ({ data }: { data: AskUserInput }) => teaching(async () => {
+    run: ({ data: { post = 1, ...data } }: { data: Posted<AskUserInput> }) => teaching(async () => {
       const question = validateAskUser(data);
-      await sinkSurface(input, { kind: 'question', question });
+      await sinkSurface(input, { kind: 'question', question }, post, SLACK_ASK_USER_TOOL_NAME);
       input.onRecorded?.(question.question);
-      return { output: acknowledgement(input, SLACK_ASK_USER_ACKNOWLEDGEMENT, SCHEDULED_ASK_USER_ACKNOWLEDGEMENT, CAPTURED_ASK_USER_ACKNOWLEDGEMENT) };
+      return {
+        output: post > 1
+          ? laterPostAcknowledgement(input, 'question', post)
+          : acknowledgement(input, SLACK_ASK_USER_ACKNOWLEDGEMENT, SCHEDULED_ASK_USER_ACKNOWLEDGEMENT, CAPTURED_ASK_USER_ACKNOWLEDGEMENT),
+      };
     }),
   };
 }
@@ -233,12 +276,16 @@ export function createOfferActionsTool(input: SurfaceSink) {
   return {
     name: SLACK_OFFER_ACTIONS_TOOL_NAME,
     description: describe(SLACK_OFFER_ACTIONS_TOOL_NAME),
-    input: OfferActionsSchema,
+    input: input.posts ? withComponentPost(OfferActionsSchema) : OfferActionsSchema,
     output: v.string(),
-    run: ({ data }: { data: OfferActionsInput }) => teaching(async () => {
+    run: ({ data: { post = 1, ...data } }: { data: Posted<OfferActionsInput> }) => teaching(async () => {
       const actions = validateOfferActions(data);
-      await sinkSurface(input, { kind: 'actions', actions });
-      return { output: acknowledgement(input, SLACK_OFFER_ACTIONS_ACKNOWLEDGEMENT, SCHEDULED_OFFER_ACTIONS_ACKNOWLEDGEMENT, CAPTURED_OFFER_ACTIONS_ACKNOWLEDGEMENT) };
+      await sinkSurface(input, { kind: 'actions', actions }, post, SLACK_OFFER_ACTIONS_TOOL_NAME);
+      return {
+        output: post > 1
+          ? laterPostAcknowledgement(input, 'actions', post)
+          : acknowledgement(input, SLACK_OFFER_ACTIONS_ACKNOWLEDGEMENT, SCHEDULED_OFFER_ACTIONS_ACKNOWLEDGEMENT, CAPTURED_OFFER_ACTIONS_ACKNOWLEDGEMENT),
+      };
     }),
   };
 }
@@ -250,13 +297,17 @@ export function createRequestFormTool(input: SurfaceSink & {
   return {
     name: SLACK_REQUEST_FORM_TOOL_NAME,
     description: describe(SLACK_REQUEST_FORM_TOOL_NAME),
-    input: RequestFormSchema,
+    input: input.posts ? withComponentPost(RequestFormSchema) : RequestFormSchema,
     output: v.string(),
-    run: ({ data }: { data: RequestFormInput }) => teaching(async () => {
+    run: ({ data: { post = 1, ...data } }: { data: Posted<RequestFormInput> }) => teaching(async () => {
       const form = validateRequestForm(data);
-      await sinkSurface(input, { kind: 'form', form });
+      await sinkSurface(input, { kind: 'form', form }, post, SLACK_REQUEST_FORM_TOOL_NAME);
       input.onRecorded?.(form.title);
-      return { output: acknowledgement(input, SLACK_REQUEST_FORM_ACKNOWLEDGEMENT, SCHEDULED_REQUEST_FORM_ACKNOWLEDGEMENT, CAPTURED_REQUEST_FORM_ACKNOWLEDGEMENT) };
+      return {
+        output: post > 1
+          ? laterPostAcknowledgement(input, 'form', post)
+          : acknowledgement(input, SLACK_REQUEST_FORM_ACKNOWLEDGEMENT, SCHEDULED_REQUEST_FORM_ACKNOWLEDGEMENT, CAPTURED_REQUEST_FORM_ACKNOWLEDGEMENT),
+      };
     }),
   };
 }

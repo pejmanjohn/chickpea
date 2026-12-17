@@ -253,6 +253,9 @@ test('a test run mounts exactly the Slack read families and the components, neve
     const plan = await testPlan(lane);
     const [context] = await runTestTurn(plan, ASK);
     assert.deepEqual(namesOf(context!).filter((name) => slackFamilyTools.has(name)).sort(), [...SLACK_READ_TOOLS, ...COMPONENT_TOOLS].sort());
+    for (const tool of toolsOf(context!).filter(({ name }) => COMPONENT_TOOLS.includes(name))) {
+      assert.ok(!('post' in (tool.parameters as { properties: object }).properties), `${tool.name} names no post in a practice run`);
+    }
     const system = systemOf(context!);
     const declared = /Native Slack Lists action tools mounted for this turn \(closed set\): (\[[^\n]+?\])\./.exec(system);
     assert.deepEqual(JSON.parse(declared?.[1] ?? 'null'), ['read_slack_list', 'read_slack_list_item']);
@@ -811,6 +814,11 @@ test('a schedule preview mounts the scheduled run\'s result tool and ends with i
     const tool = toolsOf(seen[0]!).find(({ name }) => name === 'submit_routine_result');
     assert.equal((tool?.parameters as { properties: Record<string, { maxItems?: number }> }).properties.moreMessages?.maxItems,
       ROUTINE_LIMITS.maxPostsPerRun - 1, 'it offers more posts, as many as the limit allows after the first');
+    for (const component of toolsOf(seen[0]!).filter(({ name }) => COMPONENT_TOOLS.includes(name))) {
+      const post = (component.parameters as { properties: Record<string, { minimum?: number; maximum?: number }> }).properties.post;
+      assert.deepEqual([post?.minimum, post?.maximum], [1, ROUTINE_LIMITS.maxPostsPerRun], `${component.name} names the post it goes with`);
+    }
+    assert.match(systemOf(seen[0]!), /Use at most one of ask_user, request_form or offer_actions per post/);
     const system = systemOf(seen[0]!);
     const last = PART_SEPARATOR + framing + PART_SEPARATOR;
     assert.ok(system.slice(system.indexOf(last) + last.length).startsWith('## Available Skills'), 'its framing is the last instruction');

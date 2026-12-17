@@ -9,9 +9,11 @@ import {
   appendSlackTableToRenderedMessage,
   createSlackPresentTableTool,
   parseSlackTablePresentation,
+  parseSlackTablePresentations,
   renderSlackTablePresentation,
   SLACK_PRESENT_TABLE_INSTRUCTION,
   type SlackTablePresentation,
+  type SlackTablePresentationPart,
 } from '../src/slack/table-presentation.ts';
 
 const staticPayrollTable: SlackTablePresentation = {
@@ -236,6 +238,25 @@ test('present_table records exactly one normalized table and then locks', () => 
   });
   assert.equal(recorded.length, 1);
   assert.throws(() => tool.run({ data: staticPayrollTable }), /Only one native Slack table/);
+});
+
+test('where a result makes several posts, present_table records one table a post, and names a later post', () => {
+  const recorded: SlackTablePresentationPart[] = [];
+  const tool = createSlackPresentTableTool((presentation) => recorded.push(presentation), { admit: () => {}, note: () => {} });
+  assert.deepEqual(tool.run({ data: staticPayrollTable }), {
+    output: 'Table recorded. Finish with one or two sentences of takeaway; do not name the rows again.',
+  });
+  assert.match(tool.run({ data: { ...staticPayrollTable, post: 2 } }).output, /^Table recorded under post 2\. In that post's text/);
+  assert.throws(() => tool.run({ data: { ...staticPayrollTable, post: 2 } }), /one native Slack table may be presented in each post/);
+  assert.throws(() => tool.run({ data: staticPayrollTable }), /one native Slack table may be presented in an answer/);
+  assert.ok(!('post' in recorded[0]!), "a first post's table is the one a one-post run writes");
+  assert.equal(recorded[1]!.post, 2);
+  assert.deepEqual(parseSlackTablePresentations(recorded), [staticPayrollTable]);
+  assert.deepEqual(parseSlackTablePresentations(recorded, 2), [staticPayrollTable]);
+  assert.deepEqual(parseSlackTablePresentations(recorded, 3), []);
+  assert.ok(!('post' in createSlackPresentTableTool(() => {}).input.entries), "a reply's table takes no post");
+  assert.throws(() => parseSlackTablePresentation({ ...staticPayrollTable, post: 2 }), /invalid/,
+    'the strict table an older reader parses refuses a later post\'s');
 });
 
 test('selection guidance explicitly covers no table, Markdown, static, explore, and artifacts', () => {
