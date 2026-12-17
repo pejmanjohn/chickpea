@@ -220,7 +220,7 @@ test('a turn that carried a pressed card and showed its outcome settles with tha
     cardSettlements: { 1: { pick: { slot: 5, byUserId: 'U1', at: pressedAt }, outcome: { tone: 'done', text: 'Left at $25/day', at: pressedAt + 20_000, shown: true } } },
     status: 'open', createdAt: pressedAt - 60_000, updatedAt: pressedAt + 20_000, expiresAt: pressedAt + 7 * 24 * 60 * 60_000,
   };
-  const settled = await testRunSettlement(answered('Left Brand as it is.', { slackCapturedSurfaces: [[captured]] }), 'sub_1', undefined);
+  const settled = await testRunSettlement(answered('Left Brand as it is.', { slackCapturedSurfaces: [[captured]] }), 'sub_1', undefined, pressedAt + 60_000);
   assert.equal(settled.kind, 'answered');
   if (settled.kind !== 'answered') return;
   const [cards] = settled.components!;
