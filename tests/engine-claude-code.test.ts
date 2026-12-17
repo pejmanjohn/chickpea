@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import type { PrivateTurn } from '../src/agents/native-practice.ts';
 import { claudeCodeExecution, type ClaudeCodeLaunch } from '../src/sandbox/native/claude-code.ts';
+import { claudeCodeLaunches, ENGINE_HOMES_DIR } from '../src/sandbox/native/daemon.ts';
 import { PracticeWorker, readProgress, type LinkProgress } from '../src/sandbox/native/practice-worker.ts';
+import { WORKSPACE_DIR } from '../src/sandbox/workspace-lifecycle.ts';
 
 const FAKE_CLI = fileURLToPath(new URL('./fixtures/claude-code/fake-cli.mjs', import.meta.url));
 const placeholder = 'sk-ant-oat01-cpe-' + 'ab'.repeat(16);
@@ -23,7 +26,7 @@ const ENV_KEYS = [
 const WRAPPER_KEYS = new Set(['PWD', 'SHLVL', '__CF_USER_TEXT_ENCODING']);
 
 type Report = {
-  argv: string[]; env: Record<string, string>; systemPrompt: string; allowed: string[]; stdin: string;
+  argv: string[]; env: Record<string, string>; cwd: string; systemPrompt: string; allowed: string[]; stdin: string;
   mcp: { method: string; status: number; body?: { error?: unknown } }[]; get: number;
   calls: unknown[]; helper?: number;
 };
@@ -198,4 +201,91 @@ test('a model outside the anthropic route is refused before anything is created'
   };
   await assert.rejects(execution.execute(turn, async () => 1), /Unsupported/);
   assert.ok(!existsSync(fake.launch.home));
+});
+
+test('each launch gets a new home that holds its HOME, TMPDIR, config and working directory, and nothing an earlier launch or boot left', async () => {
+  using fake = fakeLaunch('answer');
+  const homes = join(dirname(fake.launch.home), 'homes');
+  mkdirSync(join(homes, 'left-by-an-earlier-boot'), { recursive: true });
+  writeFileSync(join(homes, 'left-by-an-earlier-boot', 'system-prompt.md'), 'an earlier prompt');
+  const { binary, uid, gid, caFile } = fake.launch;
+
+  const launches = claudeCodeLaunches(homes, { binary, uid, gid, caFile });
+  assert.deepEqual(readdirSync(homes), [], 'the daemon starts with no home');
+
+  mkdirSync(join(homes, 'left-by-a-launch-never-erased'));
+  const execution = launches({ placeholder, maxModelRequests: 4 });
+  assert.deepEqual(readdirSync(homes), [], 'a launch starts with no other home');
+
+  const turn: PrivateTurn = {
+    model: 'anthropic/claude-sonnet-4-6', effort: undefined, instructions, message, signal: new AbortController().signal,
+    reads: reads.map((read) => ({ ...read, call: async () => 'shipped' })),
+  };
+  assert.equal(await execution.execute(turn, async () => 1), 'Order 43: shipped');
+  const [name, ...others] = readdirSync(homes);
+  assert.deepEqual(others, []);
+  const home = join(homes, name!);
+  const report = fake.report()!;
+  assert.equal(report.env.HOME, home);
+  assert.equal(report.env.TMPDIR, home);
+  assert.equal(report.env.CLAUDE_CONFIG_DIR, join(home, '.claude'));
+  assert.equal(report.cwd, realpathSync(home));
+  assert.equal(await execution.stop(), true);
+
+  launches({ placeholder, maxModelRequests: 4 });
+  assert.deepEqual(readdirSync(homes), [], 'the next launch removes a home whose erase never came');
+});
+
+test('the homes are outside the directory the Sandbox object checkpoints', () => {
+  assert.ok(isAbsolute(ENGINE_HOMES_DIR));
+  assert.ok(!`${ENGINE_HOMES_DIR}/`.startsWith(`${WORKSPACE_DIR}/`), `${ENGINE_HOMES_DIR} is under ${WORKSPACE_DIR}`);
+});
+
+test('a turn through the driver writes none of its content to the daemon\'s stdout or stderr', async () => {
+  using fake = fakeLaunch('answer');
+  const written: string[] = [];
+  const streams = [process.stdout, process.stderr] as const;
+  const originals = streams.map((stream) => stream.write);
+  streams.forEach((stream, index) => {
+    stream.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => {
+      written.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+      return Reflect.apply(originals[index]!, stream, [chunk, ...rest]) as boolean;
+    }) as typeof stream.write;
+  });
+  try {
+    const turn: PrivateTurn = {
+      model: 'anthropic/claude-sonnet-4-6', effort: undefined, signal: new AbortController().signal,
+      instructions: 'zqx-instructions-71', message: 'zqx-message-72',
+      reads: reads.map((read) => ({ ...read, call: async () => 'zqx-result-73' })),
+    };
+    const execution = claudeCodeExecution(fake.launch);
+    assert.equal(await execution.execute(turn, async () => 1), 'Order 43: zqx-result-73');
+    await execution.stop();
+    await execution.erase();
+  } finally {
+    streams.forEach((stream, index) => { stream.write = originals[index]!; });
+  }
+  const output = written.join('');
+  for (const content of ['zqx-instructions-71', 'zqx-message-72', 'zqx-result-73', placeholder]) {
+    assert.ok(!output.includes(content), 'turn content reached the daemon\'s output');
+  }
+});
+
+test('a fatal error ends the daemon without printing its message', () => {
+  const daemon = new URL('../src/sandbox/native/daemon.ts', import.meta.url).href;
+  const run = (quiet: boolean, failure: string) => spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+    import { endQuietlyOnFatalError } from ${JSON.stringify(daemon)};
+    if (${quiet}) endQuietlyOnFatalError();
+    ${failure}
+    setTimeout(() => {}, 5000);
+  `], { cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8' });
+  for (const failure of [
+    "setTimeout(() => { throw new Error('zqx-fatal-74 quotes a tool result'); }, 0);",
+    "Promise.reject(new Error('zqx-fatal-74 quotes a tool result'));",
+  ]) {
+    assert.match(run(false, failure).stderr, /zqx-fatal-74/, 'Node prints an uncaught error by default');
+    const quiet = run(true, failure);
+    assert.equal(quiet.status, 1);
+    assert.equal(quiet.stdout + quiet.stderr, '');
+  }
 });

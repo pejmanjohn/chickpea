@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 
 const [mode, reportFile, ...argv] = process.argv.slice(2);
-const report = { argv, env: { ...process.env }, mcp: [], calls: [] };
+const report = { argv, env: { ...process.env }, cwd: process.cwd(), mcp: [], calls: [] };
 const save = () => {
   writeFileSync(reportFile + '.tmp', JSON.stringify(report));
   renameSync(reportFile + '.tmp', reportFile);
@@ -34,6 +34,8 @@ report.systemPrompt = readFileSync(flags.get('--system-prompt-file'), 'utf8');
 report.allowed = allowed;
 report.stdin = readFileSync(0, 'utf8');
 save();
+// A CLI can quote its input in a warning. The driver must not pass that on.
+process.stderr.write('warning: prompt was ' + report.stdin + '\n');
 
 const url = JSON.parse(flags.get('--mcp-config')).mcpServers.practice.url;
 let rpcId = 0;

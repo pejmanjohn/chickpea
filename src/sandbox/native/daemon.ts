@@ -1,12 +1,12 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { mkdirSync, rmSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as v from 'valibot';
 
 import type { PracticeJob } from '../../state/native-practice-port.ts';
-import { claudeCodeExecution } from './claude-code.ts';
+import { claudeCodeExecution, type ClaudeCodeLaunch } from './claude-code.ts';
 import {
   daemonRequest, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER,
   type DaemonError, type DaemonHealth, type DaemonReply, type DaemonRequest, type EngineLaunch,
@@ -155,6 +155,42 @@ export function serveEngineDaemon(handle: (input: DaemonInput) => Promise<Daemon
 const CLAUDE_BINARY = '/opt/chickpea/engine/claude/claude';
 const CONTAINER_CA = '/etc/cloudflare/certs/cloudflare-containers-ca.crt';
 const ENGINE_UID = 1000;
+/**
+ * Where each launch gets its home. A fixed path, not the process's TMPDIR,
+ * so it is never under /workspace, which the Sandbox object checkpoints.
+ */
+export const ENGINE_HOMES_DIR = '/tmp/chickpea-engine';
+
+/**
+ * The daemon's launches: each in a new home under `homes`. A home holds a
+ * turn's prompt, so whatever an earlier boot or launch left there is removed
+ * when the daemon starts and before every launch. A launch is created only
+ * once the session before it is erased, so no CLI still runs in one.
+ */
+export function claudeCodeLaunches(
+  homes: string,
+  options: Omit<ClaudeCodeLaunch, 'home' | keyof EngineLaunch>,
+): (launch: EngineLaunch) => WorkerExecution {
+  const clear = () => {
+    rmSync(homes, { recursive: true, force: true });
+    // The CLI's user passes through to its own home and lists nothing.
+    mkdirSync(homes, { recursive: true, mode: 0o711 });
+  };
+  clear();
+  return (launch) => {
+    clear();
+    return claudeCodeExecution({ ...options, ...launch, home: join(homes, randomUUID()) });
+  };
+}
+
+/**
+ * An uncaught error's message can quote a request or a tool result, so the
+ * process ends without printing it. Node raises an unhandled rejection as an
+ * uncaught exception too.
+ */
+export function endQuietlyOnFatalError(target: Pick<NodeJS.Process, 'on' | 'exit'> = process) {
+  target.on('uncaughtException', () => target.exit(1));
+}
 
 function main(argv: readonly string[]) {
   const key = process.env.CHICKPEA_ENGINE_KEY;
@@ -162,12 +198,13 @@ function main(argv: readonly string[]) {
   if (!key || key.length < 32) throw new Error('CHICKPEA_ENGINE_KEY must hold at least 32 characters.');
   const fixture = argv[0] === '--fixture-messages-url' ? argv[1] : undefined;
   if (argv.length && !fixture) throw new Error('Unknown daemon arguments.');
+  endQuietlyOnFatalError();
   // containerFetch reaches the container's interface, not its loopback.
   serveEngineDaemon(engineDaemon({
     boot: randomUUID(), key,
-    execution: (launch) => claudeCodeExecution({
-      binary: CLAUDE_BINARY, home: join(tmpdir(), 'chickpea-engine-' + randomUUID()), ...launch,
-      uid: ENGINE_UID, gid: ENGINE_UID, caFile: CONTAINER_CA, ...(fixture ? { fixtureMessagesUrl: fixture } : {}),
+    execution: claudeCodeLaunches(ENGINE_HOMES_DIR, {
+      binary: CLAUDE_BINARY, uid: ENGINE_UID, gid: ENGINE_UID, caFile: CONTAINER_CA,
+      ...(fixture ? { fixtureMessagesUrl: fixture } : {}),
     }),
   }), '0.0.0.0', ENGINE_DAEMON_PORT);
 }
