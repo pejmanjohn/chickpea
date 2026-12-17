@@ -194,8 +194,9 @@ test("a preview of a run with several posts settles each post's components under
   const settled = await testRunSettlement(answered('', {
     // A blank second post is no post: the run's third is the second to go out.
     routineResult: [{ outcome: 'succeeded', message: 'Checkout errors doubled.', moreMessages: [' ', 'Search got slower.'] }],
-    slackScheduledSurface: [ignore, { ...ignore, post: 2 }, { ...ignore, post: 3 }],
-    slackTablePresentation: [{ ...table, post: 3 }],
+    // Flue keeps a data part's latest write, which holds every post's.
+    slackScheduledSurface: [[ignore, { ...ignore, post: 2 }, { ...ignore, post: 3 }]],
+    slackTablePresentation: [[{ ...table, post: 3 }]],
   }), 'sub_1', undefined, 0, 'preview_1');
   assert.equal(settled.kind, 'answered');
   if (settled.kind !== 'answered') return;

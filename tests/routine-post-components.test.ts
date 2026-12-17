@@ -746,7 +746,7 @@ test("a run's components go with the posts its result makes: a blank post's go n
   console.warn = (...args: unknown[]) => { warnings.push(args); };
   try {
     const data = {
-      [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [onPost(IGNORE, 2), onPost(NEXT_STEPS, 3), onPost(QUESTION, 5)],
+      [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [[onPost(IGNORE, 2), onPost(NEXT_STEPS, 3), onPost(QUESTION, 5)]],
       [SLACK_DISPLAY_COMPONENTS_DATA_NAME]: [[{ kind: 'chart', spec: CHART, post: 3 }]],
     };
     // A blank message is no post: the run's post 2 is the first to go out, then its post 3.
@@ -757,9 +757,9 @@ test("a run's components go with the posts its result makes: a blank post's go n
     assert.equal(warnings.length, 1, 'the question on a post the result does not make is dropped');
     assert.equal(warnings[0]![1], JSON.stringify({ dropped: 1, posts: 2 }), 'counts only, no content');
 
-    assert.deepEqual(placeRoutineResultComponents({ [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [onPost(IGNORE, 3)] }, [1, 2, 3]).moreComponents?.map(Boolean),
+    assert.deepEqual(placeRoutineResultComponents({ [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [[onPost(IGNORE, 3)]] }, [1, 2, 3]).moreComponents?.map(Boolean),
       [false, true], 'a later post with none holds its place');
-    assert.deepEqual(Object.keys(placeRoutineResultComponents({ [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [onPost(IGNORE, 2)] }, [1, 2, 3])),
+    assert.deepEqual(Object.keys(placeRoutineResultComponents({ [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [[onPost(IGNORE, 2)]] }, [1, 2, 3])),
       ['moreComponents'], 'nothing for the first post, and no trailing post with none');
     const single = { [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [QUESTION], [SLACK_TABLE_PRESENTATION_DATA_NAME]: [TABLE] };
     assert.deepEqual(placeRoutineResultComponents(single, [1]), { components: routineResultComponents(single) },
@@ -783,7 +783,7 @@ test("three top-level posts each carry their own buttons in their own thread, an
   const sleeps: number[] = [];
   const run = await runOccurrence(f, {
     id: 'rrun_three', slack, sleeps,
-    data: findings({ [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [IGNORE, onPost(IGNORE, 2), onPost(IGNORE, 3)] }),
+    data: findings({ [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [[IGNORE, onPost(IGNORE, 2), onPost(IGNORE, 3)]] }),
   });
   assert.equal(run.status, 'succeeded');
   assert.deepEqual(slack.posts.map((post) => post.thread_ts ? 'buttons' : firstLine(post)),
@@ -817,7 +817,7 @@ test("posts that share a saved thread keep each other's buttons open there", asy
   const slack = routineSlack();
   await runOccurrence(f, {
     id: 'rrun_shared', slack, sleeps: [], threadTs: SAVED_THREAD,
-    data: findings({ [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [IGNORE, onPost(IGNORE, 2), onPost(IGNORE, 3)] }),
+    data: findings({ [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [[IGNORE, onPost(IGNORE, 2), onPost(IGNORE, 3)]] }),
   });
   assert.ok(slack.posts.every((post) => post.thread_ts === SAVED_THREAD));
   const surfaces = await Promise.all([1, 2, 3].map((post) => f.surface(interactiveId('rrun_shared', post))));
@@ -834,7 +834,7 @@ test("a later post Slack refuses for its blocks goes once as its own text, recor
     id: 'rrun_second_refused', slack, sleeps: [],
     data: findings({
       [SLACK_DISPLAY_COMPONENTS_DATA_NAME]: [[{ kind: 'details', spec: DETAILS }, { kind: 'chart', spec: CHART, post: 2 }]],
-      [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [onPost(IGNORE, 2)],
+      [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [[onPost(IGNORE, 2)]],
     }),
   });
   assert.deepEqual([run.status, run.deliveryStatus], ['succeeded', 'delivered']);
@@ -856,7 +856,7 @@ test('a blank message gives its components to no post, and the first post that g
     id: 'rrun_blank', slack, sleeps: [],
     data: {
       [ROUTINE_RESULT_DATA_NAME]: [{ outcome: 'succeeded', message: ' ', moreMessages: FINDINGS.slice(1) }],
-      [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [QUESTION, onPost(IGNORE, 2), onPost(IGNORE, 4)],
+      [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [[QUESTION, onPost(IGNORE, 2), onPost(IGNORE, 4)]],
     },
   });
   const settled = run.flueAgentSettlement?.outcome === 'completed' ? run.flueAgentSettlement.result : undefined;
@@ -881,7 +881,7 @@ test('ten posts that each carry details, cards and buttons all get their buttons
     data: {
       [ROUTINE_RESULT_DATA_NAME]: [{ outcome: 'succeeded', message: 'Finding 1', moreMessages: posts.slice(1).map((post) => `Finding ${post}`) }],
       [SLACK_DISPLAY_COMPONENTS_DATA_NAME]: [posts.flatMap((post) => [named({ kind: 'details', spec: DETAILS }, post), named({ kind: 'cards', spec: CARDS }, post)])],
-      [SLACK_SCHEDULED_SURFACE_DATA_NAME]: posts.map((post) => named(IGNORE, post)),
+      [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [posts.map((post) => named(IGNORE, post))],
     },
   });
   assert.equal(run.status, 'succeeded');
@@ -905,7 +905,7 @@ for (const threadTs of [undefined, SAVED_THREAD]) {
     const slack = routineSlack({ unconfirmed: (post) => buttonsOf([post]).length > 0 && (unconfirmed += 1) === 1 });
     await runOccurrence(f, {
       id: 'rrun_unconfirmed', slack, sleeps: [], ...(threadTs ? { threadTs } : {}),
-      data: findings({ [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [IGNORE, onPost(IGNORE, 2), onPost(IGNORE, 3)] }),
+      data: findings({ [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [[IGNORE, onPost(IGNORE, 2), onPost(IGNORE, 3)]] }),
     });
     const first = (await f.surface(interactiveId('rrun_unconfirmed', 1)))!;
     assert.deepEqual([first.status, first.messageTs], ['pending_delivery', undefined], 'a later post leaves them open');
