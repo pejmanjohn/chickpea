@@ -675,6 +675,274 @@
           "params": [],
           "returns": "void"
         },
+        "engineEgress": {
+          "params": [
+            {
+              "name": "call",
+              "type": {
+                "union": [
+                  {
+                    "object": {
+                      "model": "string",
+                      "op": "\"spend\"",
+                      "placeholder": "string"
+                    }
+                  },
+                  {
+                    "object": {
+                      "op": "\"check\"",
+                      "placeholder": "string"
+                    }
+                  },
+                  {
+                    "object": {
+                      "op": "\"report\"",
+                      "placeholder": "string",
+                      "report": {
+                        "object": {
+                          "responseId": "string",
+                          "seq": "number",
+                          "state": {
+                            "union": [
+                              "\"final\"",
+                              "\"started\""
+                            ]
+                          },
+                          "usage": {
+                            "object": {
+                              "cacheRead": "number",
+                              "cacheWrite": "number",
+                              "input": "number",
+                              "output": "number"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "returns": "#EngineEgressResult"
+        },
+        "engineLink": {
+          "params": [
+            {
+              "name": "call",
+              "type": {
+                "union": [
+                  {
+                    "object": {
+                      "linkSubmissionId": "string",
+                      "op": "\"release\""
+                    }
+                  },
+                  {
+                    "object": {
+                      "op": "\"exchange\"",
+                      "request": {
+                        "object": {
+                          "command": {
+                            "union": [
+                              {
+                                "object": {
+                                  "kind": "\"attach\""
+                                }
+                              },
+                              {
+                                "object": {
+                                  "kind": "\"erase\""
+                                }
+                              },
+                              {
+                                "object": {
+                                  "kind": "\"permit\"",
+                                  "seq": "number",
+                                  "streamAnswer?": "true"
+                                }
+                              },
+                              {
+                                "object": {
+                                  "kind": "\"poll\""
+                                }
+                              },
+                              {
+                                "object": {
+                                  "kind": "\"result\"",
+                                  "output": "string",
+                                  "seq": "number"
+                                }
+                              },
+                              {
+                                "object": {
+                                  "kind": "\"start\"",
+                                  "turn": {
+                                    "object": {
+                                      "effort?": {
+                                        "union": [
+                                          "\"high\"",
+                                          "\"low\"",
+                                          "\"max\"",
+                                          "\"medium\"",
+                                          "\"xhigh\""
+                                        ]
+                                      },
+                                      "exactReadHistory?": "true",
+                                      "instructions": "string",
+                                      "message": "string",
+                                      "reads": {
+                                        "array": {
+                                          "object": {
+                                            "description": "string",
+                                            "inputSchema": {
+                                              "object": {},
+                                              "index": "unknown"
+                                            },
+                                            "name": "string"
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              {
+                                "object": {
+                                  "kind": "\"stop\""
+                                }
+                              }
+                            ]
+                          },
+                          "job": {
+                            "object": {
+                              "expiresAt": "number",
+                              "fundingId": "string",
+                              "generation": "number",
+                              "harness": "string",
+                              "hostId": "string",
+                              "instanceId": "string",
+                              "model": "string",
+                              "submissionId": "string"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "object": {
+                      "op": "\"prepare\""
+                    }
+                  },
+                  {
+                    "object": {
+                      "op": "\"start\"",
+                      "request": {
+                        "object": {
+                          "command": {
+                            "union": [
+                              {
+                                "object": {
+                                  "kind": "\"attach\""
+                                }
+                              },
+                              {
+                                "object": {
+                                  "kind": "\"erase\""
+                                }
+                              },
+                              {
+                                "object": {
+                                  "kind": "\"permit\"",
+                                  "seq": "number",
+                                  "streamAnswer?": "true"
+                                }
+                              },
+                              {
+                                "object": {
+                                  "kind": "\"poll\""
+                                }
+                              },
+                              {
+                                "object": {
+                                  "kind": "\"result\"",
+                                  "output": "string",
+                                  "seq": "number"
+                                }
+                              },
+                              {
+                                "object": {
+                                  "kind": "\"start\"",
+                                  "turn": {
+                                    "object": {
+                                      "effort?": {
+                                        "union": [
+                                          "\"high\"",
+                                          "\"low\"",
+                                          "\"max\"",
+                                          "\"medium\"",
+                                          "\"xhigh\""
+                                        ]
+                                      },
+                                      "exactReadHistory?": "true",
+                                      "instructions": "string",
+                                      "message": "string",
+                                      "reads": {
+                                        "array": {
+                                          "object": {
+                                            "description": "string",
+                                            "inputSchema": {
+                                              "object": {},
+                                              "index": "unknown"
+                                            },
+                                            "name": "string"
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              {
+                                "object": {
+                                  "kind": "\"stop\""
+                                }
+                              }
+                            ]
+                          },
+                          "job": {
+                            "object": {
+                              "expiresAt": "number",
+                              "fundingId": "string",
+                              "generation": "number",
+                              "harness": "string",
+                              "hostId": "string",
+                              "instanceId": "string",
+                              "model": "string",
+                              "submissionId": "string"
+                            }
+                          }
+                        }
+                      },
+                      "turn": {
+                        "object": {
+                          "agentId": "string",
+                          "apiModel": "string",
+                          "flueSubmissionId": "string",
+                          "instanceId": "string",
+                          "ownerMembershipId": "string",
+                          "turnJobId": "string"
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "returns": "#EngineLinkResult"
+        },
         "getEgressPolicy": {
           "params": [],
           "returns": "#SandboxEgressPolicy"
@@ -8781,6 +9049,67 @@
         "key": "string",
         "revision": "string"
       }
+    },
+    "EngineEgressResult": {
+      "union": [
+        {
+          "object": {
+            "allow": "false"
+          }
+        },
+        {
+          "object": {
+            "allow": "true",
+            "seq": "number"
+          }
+        }
+      ]
+    },
+    "EngineLinkRefusal": {
+      "union": [
+        "\"busy\"",
+        "\"expired\"",
+        "\"lost\"",
+        "\"no_grant\"",
+        "\"role_conflict\"",
+        "\"unavailable\""
+      ]
+    },
+    "EngineLinkResult": {
+      "union": [
+        {
+          "object": {
+            "ok": "false",
+            "reason": "#EngineLinkRefusal"
+          }
+        },
+        {
+          "object": {
+            "ok": "true",
+            "reply?": "unknown",
+            "report?": {
+              "object": {
+                "responseId": "string",
+                "seq": "number",
+                "state": {
+                  "union": [
+                    "\"final\"",
+                    "\"started\""
+                  ]
+                },
+                "usage": {
+                  "object": {
+                    "cacheRead": "number",
+                    "cacheWrite": "number",
+                    "input": "number",
+                    "output": "number"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
     },
     "EnsureAuthControlInput": {
       "object": {
@@ -23894,8 +24223,8 @@
       "object": {
         "args": {
           "union": [
-            "#PreviewWorkspaceRecipeInput",
             "#ManagementRoutineInspectionInput",
+            "#PreviewWorkspaceRecipeInput",
             {
               "object": {
                 "action": "#ManageAgentSkillAction",

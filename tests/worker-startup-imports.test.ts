@@ -132,6 +132,8 @@ const LAZY_MODULES: Record<string, string> = {
   'src/web-chat/turn-fence.ts': "a web turn's admission, dispatch or repair (channels/slack-admission.ts, channels/slack-admission-commit.ts, slack/web-conversation-binding.ts, the repair drains)",
   'src/web-chat/access.ts': "the chat rule, decided for a web turn (web-chat/turn-fence.ts)",
   'src/web-chat/store.ts': "a web conversation's first read or write (slack/claim-store.ts, state/tag-state-stores.ts, config/state-backend.ts)",
+  'src/sandbox/native/engine-outbound.ts': "a native engine's request to the model host, on a lane that runs engines (sandbox/egress-outbound.ts)",
+  'src/sandbox/native/engine-grant.ts': "a native engine's link or egress call on its Sandbox (cloudflare.ts)",
 };
 
 /**

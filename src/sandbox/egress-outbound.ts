@@ -61,9 +61,9 @@ export interface SandboxEgressStub {
   recordPullRequestProgress(pullRequest: TurnPullRequestProgress, capturedTurnId: string): Promise<boolean>;
 }
 
-interface SandboxEgressNamespace {
+interface SandboxEgressNamespace<Stub> {
   idFromString(id: string): unknown;
-  get(id: unknown): SandboxEgressStub;
+  get(id: unknown): Stub;
 }
 
 export const SANDBOX_BLOCKED_STATUS = 520;
@@ -206,6 +206,31 @@ export async function packageRegistrySandboxOutbound(
   }
 }
 
+/** Whether this deployment runs native engines at all, which takes the lane variable and the owner's token. */
+export function nativeEnginesConfigured(env: unknown): boolean {
+  const { CHICKPEA_NATIVE_ENGINES: engines, CHICKPEA_ENGINE_CLAUDE_TOKEN: token } = (env ?? {}) as Record<string, unknown>;
+  return typeof engines === 'string' && engines !== '' && typeof token === 'string' && token !== '';
+}
+
+/**
+ * The model host, for a native engine's CLI (native/engine-outbound.ts).
+ * Without the variable and the token this is the catch-all's denial. No
+ * Sandbox is asked and no engine code loads.
+ */
+export async function engineModelSandboxOutbound(
+  request: Request,
+  rawEnv: unknown,
+  ctx: SandboxOutboundContext,
+): Promise<Response> {
+  try {
+    if (!nativeEnginesConfigured(rawEnv)) return denySandboxOutbound();
+    const { engineModelOutbound } = await import('./native/engine-outbound.ts');
+    return await engineModelOutbound(request, rawEnv, ctx);
+  } catch {
+    return denySandboxOutbound();
+  }
+}
+
 export function denySandboxOutbound(): Response {
   return new Response('Origin is disallowed', { status: SANDBOX_BLOCKED_STATUS });
 }
@@ -223,6 +248,7 @@ async function egressScope(
   const platformEnv = sandboxPlatformEnv(rawEnv);
   const stub = platformEnv.SANDBOX.get(platformEnv.SANDBOX.idFromString(ctx.containerId));
   const context = await stub.egressContext();
+  if (context.engine) throw new Error('An engine host reaches no registry and no GitHub.');
   if (deploymentTenancy(platformEnv) === 'standalone') {
     if (context.installationId !== undefined) throw new Error('A standalone Sandbox names no installation.');
     return { env: platformEnv, stub, context };
@@ -238,11 +264,14 @@ async function egressScope(
   };
 }
 
-function sandboxPlatformEnv(value: unknown): PlatformEnv & { SANDBOX: SandboxEgressNamespace } {
+/** `Stub` names the Sandbox methods the caller uses; the binding's class is this deployment's own. */
+export function sandboxPlatformEnv<Stub = SandboxEgressStub>(
+  value: unknown,
+): PlatformEnv & { SANDBOX: SandboxEgressNamespace<Stub> } {
   if (typeof value !== 'object' || value === null) {
     throw new Error('Sandbox Worker environment is unavailable');
   }
-  const workerEnv = value as Partial<PlatformEnv & { SANDBOX: SandboxEgressNamespace }>;
+  const workerEnv = value as Partial<PlatformEnv & { SANDBOX: SandboxEgressNamespace<Stub> }>;
   if (
     !workerEnv.SANDBOX ||
     typeof workerEnv.SANDBOX.idFromString !== 'function' ||
@@ -250,7 +279,7 @@ function sandboxPlatformEnv(value: unknown): PlatformEnv & { SANDBOX: SandboxEgr
   ) {
     throw new Error('SANDBOX Durable Object binding is unavailable');
   }
-  return workerEnv as PlatformEnv & { SANDBOX: SandboxEgressNamespace };
+  return workerEnv as PlatformEnv & { SANDBOX: SandboxEgressNamespace<Stub> };
 }
 
 async function recordPullRequestProgress(
