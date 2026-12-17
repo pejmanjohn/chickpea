@@ -189,12 +189,6 @@ export function onPost<T extends object>(part: T, post: ComponentPost): T & { po
   return post > 1 ? { ...part, post } : part;
 }
 
-/** Earlier model turns' parts (the transcript), then this closure's own, once each. */
-export function mergeRecorded<T extends { toolCallId: string }>(earlier: readonly T[], own: readonly T[]): T[] {
-  const seen = new Set(earlier.map(({ toolCallId }) => toolCallId));
-  return [...earlier, ...own.filter(({ toolCallId }) => !seen.has(toolCallId))];
-}
-
 export type RecordedPart<T> = { toolCallId: string; part: T };
 
 /** A data part: one part, or a run's list (postPartWriter). */
@@ -204,14 +198,23 @@ export const partOrList = <T extends v.GenericSchema>(part: T) =>
 /**
  * A write replaces the data part, so each carries every post's tables or
  * surfaces. A one-post run's is the part alone, as before; an older reader
- * rejects a list, so it drops later posts' rather than misplace them.
+ * rejects a list, so it drops the run's rather than misplace them.
  */
 export function postPartWriter<T extends object>(
   write: (value: T | T[]) => void,
   history: () => readonly RecordedPart<T>[] = () => [],
 ) {
   const own: RecordedPart<T>[] = [];
-  const recorded = () => mergeRecorded(history(), own);
+  /**
+   * Earlier model turns' parts (the transcript), then this closure's own,
+   * once each. A call the transcript already shows has its id and its post:
+   * a provider may repeat an id in a later model turn.
+   */
+  const recorded = () => {
+    const earlier = history();
+    return [...earlier, ...own.filter((mine) => !earlier.some((seen) =>
+      seen.toolCallId === mine.toolCallId && componentPost(seen.part) === componentPost(mine.part)))];
+  };
   return {
     recorded,
     record: (part: T, toolCallId: string): void => {

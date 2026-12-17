@@ -17,7 +17,6 @@ import {
   validatePresentChart,
   validatePresentDetails,
   withComponentPost,
-  mergeRecorded,
   onPost,
   type Posted,
   type PresentCardsInput,
@@ -147,7 +146,12 @@ export function createDisplayTools(
 ) {
   /** This closure's own calls: the ones the transcript cannot show yet. */
   const written: RecordedDisplayComponent[] = [];
-  const recorded = () => mergeRecorded(options.history?.() ?? [], written);
+  /** Earlier turns first (the transcript), then this closure's own, once each. */
+  const recorded = (): RecordedDisplayComponent[] => {
+    const earlier = options.history?.() ?? [];
+    const seen = new Set(earlier.map((component) => component.toolCallId));
+    return [...earlier, ...written.filter((component) => !seen.has(component.toolCallId))];
+  };
   const record = (kind: DisplayKind, spec: unknown, toolCallId: string, post: ComponentPost = 1): { output: string } => {
     options.posts?.admit(post, false);
     const all = recorded();

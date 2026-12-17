@@ -268,6 +268,14 @@ test('where a result makes several posts, present_table records one table a post
     'a table an earlier model turn recorded still holds its post');
   later.run({ data: staticPayrollTable, toolCallId: 't6' });
   assert.deepEqual(writes, [[{ ...staticPayrollTable, post: 3 }, staticPayrollTable]], 'and stays in the write');
+
+  // Flue passes a provider's tool call ids through, and some repeat one in a later model turn.
+  const repeated: Array<SlackTablePresentationPart | SlackTablePresentationPart[]> = [];
+  const sameId = createSlackPresentTableTool((presentation) => repeated.push(presentation), rules,
+    () => [{ toolCallId: 'call_0', part: staticPayrollTable }]);
+  sameId.run({ data: { ...staticPayrollTable, post: 2 }, toolCallId: 'call_0' });
+  assert.deepEqual(repeated, [[staticPayrollTable, { ...staticPayrollTable, post: 2 }]],
+    "a call that repeats an earlier turn's id still writes its own post's table");
 });
 
 test('selection guidance explicitly covers no table, Markdown, static, explore, and artifacts', () => {
