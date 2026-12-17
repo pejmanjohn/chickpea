@@ -2019,11 +2019,16 @@ export function parseRuntimePlanModelCredential(value: unknown): RuntimePlanMode
 }
 
 function parseFrozenRuntimeModelRoute(value: unknown): FrozenRuntimeModelRoute {
-  if ((value as { source?: unknown } | null)?.source === 'chatgpt_plan') {
+  const source = (value as { source?: unknown } | null)?.source;
+  if (source === 'chatgpt_plan') {
     exactRecord(value, 'runtimeModelRoute', ['source']);
-    return { source: 'chatgpt_plan' };
+    return { source };
   }
-  if ((value as { source?: unknown } | null)?.source === 'openrouter_live_catalog') {
+  if (source === 'native_engine') {
+    const { engine } = exactRecord(value, 'runtimeModelRoute', ['source', 'engine']);
+    return { source, engine: oneOf(engine, 'runtimeModelRoute.engine', ['claude-code'] as const) };
+  }
+  if (source === 'openrouter_live_catalog') {
     return parseFrozenOpenRouterLiveModelRoute(value);
   }
   const record = exactRecord(value, 'runtimeModelRoute', [

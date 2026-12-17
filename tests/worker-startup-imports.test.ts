@@ -134,6 +134,8 @@ const LAZY_MODULES: Record<string, string> = {
   'src/web-chat/store.ts': "a web conversation's first read or write (slack/claim-store.ts, state/tag-state-stores.ts, config/state-backend.ts)",
   'src/sandbox/native/engine-outbound.ts': "a native engine's request to the model host, on a lane that runs engines (sandbox/egress-outbound.ts)",
   'src/sandbox/native/engine-grant.ts': "a native engine's link or egress call on its Sandbox (cloudflare.ts)",
+  'src/agents/engine-route.ts':
+    "a Slack turn's plan freeze where native engines are configured, or a native plan's render (slack/run-turn.ts, agents/slack-thread.ts)",
 };
 
 /**

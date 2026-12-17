@@ -73,7 +73,8 @@ export interface ResolvedRuntimeModel {
 export type FrozenRuntimeModelRoute =
   | FrozenHostedCatalogModelRoute
   | FrozenOpenRouterLiveModelRoute
-  | { source: 'chatgpt_plan' };
+  | { source: 'chatgpt_plan' }
+  | { source: 'native_engine'; engine: 'claude-code' };
 
 export interface FrozenHostedCatalogModelRoute {
   source: 'hosted_catalog';
@@ -183,11 +184,7 @@ export function registerFrozenRuntimeModelRoute(
   route: FrozenRuntimeModelRoute | undefined,
 ): void {
   if (!route) return;
-  if (route.source === 'chatgpt_plan') {
-    if (!canonicalModel.startsWith('openai/') || runtimeModel !== `${CHATGPT_PLAN_PROVIDER}/${canonicalModel.slice(7)}`) throw new Error('ChatGPT model route does not match.');
-    registerChatgptPlanModel(canonicalModel.slice(7));
-    return;
-  }
+  if (route.source === 'chatgpt_plan' || route.source === 'native_engine') return validateFrozenRuntimeModelRoute(canonicalModel, runtimeModel, route);
   if (route.source === 'openrouter_live_catalog') {
     registerFrozenOpenRouterRuntimeModelRoute(canonicalModel, runtimeModel, route);
     return;
@@ -242,6 +239,10 @@ export function validateFrozenRuntimeModelRoute(
   }
   if (route.source === 'openrouter_live_catalog') {
     frozenOpenRouterRuntimeModel(canonicalModel, runtimeModel, route);
+    return;
+  }
+  if (route.source === 'native_engine') {
+    if (!/^anthropic\/./.test(canonicalModel) || runtimeModel !== `${route.engine}/${canonicalModel.slice(10)}`) throw new Error('Engine model route does not match.');
     return;
   }
   materializeFrozenRuntimeModelRoute(canonicalModel, runtimeModel, route);
