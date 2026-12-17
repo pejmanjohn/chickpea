@@ -30,9 +30,11 @@ either of two cases:
 The other two conditions then apply as they do to every Channel run. A run
 that passes is shown as a schedule run. Its words stay unquoted, as today.
 
-The reasoning for case 1 carries over. Slack never turns a private Channel
-public, so a Channel that is public now was public when the run ran. A run
-that posted nothing showed nothing in the Channel.
+The reasoning for case 1 carries over. A Channel that is public now is taken
+as public when the run ran. That is wrong only when someone converted the
+Channel from private to public in between, which a Workspace Owner or an Org
+Admin can do; see Residual risk. A run that posted nothing showed nothing in
+the Channel.
 
 ### Which Channel is compared
 
@@ -63,9 +65,10 @@ hidden. A run is never shown because of a Channel it did not run in.
 
 The test is the run record, not the outcome: a run whose record names no post.
 That covers `posted_nothing` for any reason, a run that failed or was stopped
-before it posted, and a run that is still running. A failed run whose record
-names a post, such as its failure notice, already falls under case 1. A run
-whose record names a post in another Channel stays hidden.
+before it posted, and a run that is still running. A failure notice is kept
+apart from the run's post (`noticeDelivery*`), so a run that failed and sent
+only its notice falls under case 2. A run whose record names a post in another
+Channel stays hidden.
 
 ## Access table
 
@@ -132,3 +135,14 @@ A run record that was lost, or whose post Slack never confirmed, reads as a
 run with no post. Such a run is then shown under case 2 where case 1 would
 have shown it had the post been recorded. It can only have posted in its
 schedule's Channel, which is the Channel checked.
+
+A Workspace Owner or an Org Admin can convert a private Channel to public, and
+it keeps its ID. Runs from before the conversion then pass the public-now
+check, and anyone who may see the Channel can open them. That was already true
+of posted runs under case 1. This change extends it to runs that posted
+nothing. What opens is metadata only: when the run ran, its outcome, duration
+and model, the names of its write tools and of the services it read, and its
+cost for Owners and Admins. No words, Slack link or card. The conversion itself
+already exposes the Channel's whole history. Closing this needs the Channel's
+privacy recorded on each run when it runs, so that both cases can require
+"public at run time".

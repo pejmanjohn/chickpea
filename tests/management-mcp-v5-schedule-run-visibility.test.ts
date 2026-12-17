@@ -26,6 +26,7 @@ import { authorityFixture, createAgent, grant, NOW, type Person } from './helper
  */
 
 const HOUR = 60 * 60_000;
+const DAY = 24 * HOUR;
 const BRIEFS = 'C_BRIEFS';
 const ELSEWHERE = 'C_ELSEWHERE';
 const AGENT = 'agent_research';
@@ -57,7 +58,14 @@ const THREAD_RECORD = {
  * it. Slack's word on each Channel, the Channels the Member is in, and the
  * ledger's record of a run are the test's to change.
  */
+const clocked = new WeakSet<TestContext>();
+
 async function harness(t: TestContext, suffix: string) {
+  // Runs start at the fixture's NOW, and run history's 90-day window reads the clock: hold the clock there.
+  if (!clocked.has(t)) {
+    clocked.add(t);
+    t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  }
   let fixture: Awaited<ReturnType<typeof authorityFixture>> | undefined;
   const usage = new SqliteUsageStore(':memory:');
   const channels: Record<string, Omit<SlackChannel, 'id'>> = { [BRIEFS]: { ...PUBLIC }, [ELSEWHERE]: { ...PUBLIC, name: 'elsewhere' } };
@@ -447,4 +455,16 @@ test('a run with no usage record is listed with no agentRunId', async (t) => {
   assert.equal(agentRunId, undefined);
   assert.deepEqual([receipt.outcome, receipt.why], ['posted_nothing', 'no_op']);
   assert.match(receipts.get(recorded.id)!.agentRunId!, /^run1_/);
+});
+
+// Defect caught: a schedule run older than run history's 90 days handed out or opened, now that
+// list_schedule_runs and get_agent_run share one verdict.
+test('a schedule run past the 90-day history window is neither handed out nor opened', async (t) => {
+  const h = await harness(t, 'visibility-window');
+  const routine = await h.channelSchedule();
+  const run = await h.run(routine, 'posted_nothing');
+  const agentRunId = await handleWhileOpen(h, routine, run);
+  t.mock.timers.setTime(NOW + 92 * DAY);
+  assert.equal((await h.receipts(h.owner, routine)).get(run.id)?.agentRunId, undefined);
+  await refused(h.owner, agentRunId, 'a run past the window stays closed');
 });

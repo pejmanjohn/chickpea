@@ -121,8 +121,10 @@ interface Facts {
    * Whether the run's conversation was public when it ran: the ledger's
    * record of it, or for a schedule run with no ledger row (a Channel
    * schedule on Cloud) that the run was in this Channel (`ranHere`), which
-   * Slack's word now then covers, since Slack never turns a private Channel
-   * public. Undefined with neither.
+   * Slack's word now then covers: a Channel public now is taken as public
+   * then, wrong only after a private-to-public conversion
+   * (docs/design/schedule-run-visibility.md, Residual risk). Undefined with
+   * neither.
    */
   publicThen: boolean | undefined;
   /** Slack's word on the Channel now; undefined when Slack cannot say. */
