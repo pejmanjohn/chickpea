@@ -149,25 +149,22 @@ export function bindPostedComponents(): void {
  * Where components name their post, refuse one its post can no longer take,
  * as the interceptor refuses one a reply can no longer take: nothing more on
  * a post after its question, and one question, next steps or form a post.
- * The first post refuses as a reply always has. Elsewhere it does nothing.
+ * Neither tells the run to stop: another post may still need its own.
+ * Elsewhere it does nothing.
  */
-export function admitPostComponent(post: number, interactive: boolean): void {
+function admitPostComponent(post: number, interactive: boolean): void {
   const active = submissionPolicy.getStore();
   if (!active?.posts) return;
   if (active.questionPosts?.has(post)) {
-    throw post > 1
-      ? new Error(`Post ${post} ends with its question, so add nothing more to it.`)
-      : new SlackQuestionPostedToolDeniedError(active.routine);
+    throw new Error(`Post ${post} ends with its question, so add nothing more to it.`);
   }
   if (interactive && active.interactivePosts?.has(post)) {
-    throw post > 1
-      ? new Error(`Post ${post} already has its question, next steps or form; use at most one of ask_user, request_form or offer_actions per post.`)
-      : new SlackInteractiveComponentLimitError(active.routine);
+    throw new Error(`Post ${post} already has its question, next steps or form; use at most one of ask_user, request_form or offer_actions per post.`);
   }
 }
 
 /** Once an interactive component is recorded for its post. */
-export function notePostComponent(post: number, toolName: string): void {
+function notePostComponent(post: number, toolName: string): void {
   const active = submissionPolicy.getStore();
   if (!active?.posts) return;
   (active.interactivePosts ??= new Set()).add(post);

@@ -27,7 +27,6 @@ import {
   createOfferActionsTool,
   interactiveSurfaceScope,
   parseScheduledSurface,
-  SCHEDULED_OFFER_ACTIONS_ACKNOWLEDGEMENT,
   SLACK_INTERACTIVE_QUESTION_DATA_NAME,
   type ScheduledSurfacePart,
 } from '../src/slack/ui/interactive-tools.ts';
@@ -498,14 +497,15 @@ test('policy: where each component names its post, each post holds one question,
   const other = (toolName: string, id: string) =>
     presentationToolPolicyInterceptor({ type: 'tool', toolName, toolCallId: id }, routine, async () => 'ran');
   await run(async () => {
-    assert.equal(await call('offer_actions', 'o1', actions), SCHEDULED_OFFER_ACTIONS_ACKNOWLEDGEMENT, "the first post's acknowledgement is unchanged");
+    assert.equal(await call('offer_actions', 'o1', actions),
+      'Buttons recorded under post 1. Do not list them again in prose. Finish by calling submit_routine_result.');
     assert.equal(await call('offer_actions', 'o2', { ...actions, post: 2 }),
       'Buttons recorded under post 2. Do not list them again in prose. Finish by calling submit_routine_result.');
     assert.match(await call('offer_actions', 'o3', { ...actions, post: 3 }), /^Buttons recorded under post 3\./);
     await assert.rejects(call('offer_actions', 'o4', { ...actions, post: 2 }), /^Error: Post 2 already has its question, next steps or form/);
     await assert.rejects(call('ask_user', 'a1', question), (error: Error) =>
-      error instanceof SlackInteractiveComponentLimitError && /Call submit_routine_result now/.test(error.message),
-    'the first post refuses as a one-post run always has');
+      /^Post 1 already has its question, next steps or form/.test(error.message) && !/ now/.test(error.message),
+    'the first post refuses as the others do, without telling the run to stop');
     assert.match(await call('ask_user', 'a2', { ...question, post: 4 }),
       /^Question recorded, as buttons under post 4\. In post 4's text, moreMessages\[2\], write at most one short lead-in sentence/);
     await assert.rejects(presentationToolPolicyInterceptor({ type: 'tool', toolName: 'present_chart', toolCallId: 'c1' }, routine,
@@ -533,7 +533,7 @@ test('policy: where each component names its post, each post holds one question,
       type: 'turn_request', purpose: 'agent', request: { input: { messages } },
     } as unknown as FlueObservation, { agentName: CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME } as unknown as FlueEventContext);
     await assert.rejects(call('offer_actions', 'o6', { ...actions, post: 2 }), /Post 2 already has/);
-    assert.equal(await call('offer_actions', 'o7', actions), SCHEDULED_OFFER_ACTIONS_ACKNOWLEDGEMENT);
+    assert.match(await call('offer_actions', 'o7', actions), /^Buttons recorded under post 1\./);
   });
 });
 

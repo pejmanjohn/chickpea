@@ -52,7 +52,6 @@ import {
   type SlackSchedulePrincipal,
 } from '../src/slack/run-principal.ts';
 import { observePresentationToolPolicy, presentationToolPolicyInterceptor } from '../src/slack/presentation-tool-policy.ts';
-import { SCHEDULED_ASK_USER_ACKNOWLEDGEMENT } from '../src/slack/ui/interactive-tools.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { withEnv } from './helpers/env.ts';
 import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
@@ -334,7 +333,9 @@ test('a scheduled run that asks with buttons still submits its result, and is to
       });
       const results = [...outputs.values()];
       assert.ok(results.every((output) => !output.startsWith('error')), results.join('\n'));
-      assert.ok(results.some((output) => output.includes(SCHEDULED_ASK_USER_ACKNOWLEDGEMENT)), 'ask_user tells the run to finish with its result');
+      const asked = results.find((output) => output.includes('Question recorded, as buttons under post 1.'));
+      assert.ok(asked?.includes('Finish by calling submit_routine_result.'), 'ask_user tells the run to finish with its result');
+      assert.ok(!asked?.includes('now'), 'and not to stop before another post has its own');
       assert.ok(!results.some((output) => output.includes('End your reply now')));
       assert.equal((reply.data[ROUTINE_RESULT_DATA_NAME] as unknown[]).length, 1, 'the result was submitted after the question');
       const components = routineResultComponents(reply.data);

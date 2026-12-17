@@ -107,11 +107,11 @@ export type InteractiveSurfaceSpec = QuestionSurfaceSpec | ActionsSurfaceSpec | 
  * host records it once the post has a message to sit under.
  */
 export const SLACK_SCHEDULED_SURFACE_DATA_NAME = 'slackScheduledSurface';
-const post = v.optional(ComponentPostSchema);
+const surfacePost = v.optional(ComponentPostSchema);
 export const SlackScheduledSurfaceSchema = v.variant('kind', [
-  v.strictObject({ kind: v.literal('question'), question: v.unknown(), post }),
-  v.strictObject({ kind: v.literal('actions'), actions: v.unknown(), post }),
-  v.strictObject({ kind: v.literal('form'), form: v.unknown(), post }),
+  v.strictObject({ kind: v.literal('question'), question: v.unknown(), post: surfacePost }),
+  v.strictObject({ kind: v.literal('actions'), actions: v.unknown(), post: surfacePost }),
+  v.strictObject({ kind: v.literal('form'), form: v.unknown(), post: surfacePost }),
 ]);
 /** A recorded surface: what the tool showed, and the post it goes with from the second. */
 export type ScheduledSurfacePart = InteractiveSurfaceSpec & { post?: ComponentPost };
@@ -180,12 +180,15 @@ function acknowledgement(sink: SurfaceSink, live: string, scheduled: string, cap
 }
 
 /**
- * A later post's acknowledgement. The first post's says "this run's message"
- * or "your answer", which a later post is not, and where its lead-in goes.
+ * The acknowledgement where components name their post: it names the post
+ * and where its lead-in goes, and never tells the run to stop, since another
+ * post may still need its own.
  */
-function laterPostAcknowledgement(sink: SurfaceSink, kind: InteractiveSurfaceSpec['kind'], post: ComponentPost): string {
+function postAcknowledgement(sink: SurfaceSink, kind: InteractiveSurfaceSpec['kind'], post: ComponentPost): string {
   const captured = 'captured' in sink;
-  const text = `In post ${post}'s text, moreMessages[${post - 2}], write at most one short lead-in sentence`;
+  const text = post > 1
+    ? `In post ${post}'s text, moreMessages[${post - 2}], write at most one short lead-in sentence`
+    : 'In message, write at most one short lead-in sentence';
   const finish = 'Finish by calling submit_routine_result.';
   switch (kind) {
     case 'question':
@@ -264,8 +267,8 @@ export function createAskUserTool(input: SurfaceSink & {
       await sinkSurface(input, { kind: 'question', question }, post, SLACK_ASK_USER_TOOL_NAME);
       input.onRecorded?.(question.question);
       return {
-        output: post > 1
-          ? laterPostAcknowledgement(input, 'question', post)
+        output: input.posts
+          ? postAcknowledgement(input, 'question', post)
           : acknowledgement(input, SLACK_ASK_USER_ACKNOWLEDGEMENT, SCHEDULED_ASK_USER_ACKNOWLEDGEMENT, CAPTURED_ASK_USER_ACKNOWLEDGEMENT),
       };
     }),
@@ -282,8 +285,8 @@ export function createOfferActionsTool(input: SurfaceSink) {
       const actions = validateOfferActions(data);
       await sinkSurface(input, { kind: 'actions', actions }, post, SLACK_OFFER_ACTIONS_TOOL_NAME);
       return {
-        output: post > 1
-          ? laterPostAcknowledgement(input, 'actions', post)
+        output: input.posts
+          ? postAcknowledgement(input, 'actions', post)
           : acknowledgement(input, SLACK_OFFER_ACTIONS_ACKNOWLEDGEMENT, SCHEDULED_OFFER_ACTIONS_ACKNOWLEDGEMENT, CAPTURED_OFFER_ACTIONS_ACKNOWLEDGEMENT),
       };
     }),
@@ -304,8 +307,8 @@ export function createRequestFormTool(input: SurfaceSink & {
       await sinkSurface(input, { kind: 'form', form }, post, SLACK_REQUEST_FORM_TOOL_NAME);
       input.onRecorded?.(form.title);
       return {
-        output: post > 1
-          ? laterPostAcknowledgement(input, 'form', post)
+        output: input.posts
+          ? postAcknowledgement(input, 'form', post)
           : acknowledgement(input, SLACK_REQUEST_FORM_ACKNOWLEDGEMENT, SCHEDULED_REQUEST_FORM_ACKNOWLEDGEMENT, CAPTURED_REQUEST_FORM_ACKNOWLEDGEMENT),
       };
     }),
