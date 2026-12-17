@@ -206,9 +206,11 @@ export async function packageRegistrySandboxOutbound(
   }
 }
 
+export const NATIVE_ENGINE_TOKEN_ENV = 'NATIVE_ENGINE_CLAUDE_TOKEN';
+
 /** Whether this deployment runs native engines at all, which takes the lane variable and the owner's token. */
 export function nativeEnginesConfigured(env: unknown): boolean {
-  const { CHICKPEA_NATIVE_ENGINES: engines, CHICKPEA_ENGINE_CLAUDE_TOKEN: token } = (env ?? {}) as Record<string, unknown>;
+  const { CHICKPEA_NATIVE_ENGINES: engines, [NATIVE_ENGINE_TOKEN_ENV]: token } = (env ?? {}) as Record<string, unknown>;
   return typeof engines === 'string' && engines !== '' && typeof token === 'string' && token !== '';
 }
 

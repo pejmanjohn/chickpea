@@ -11,6 +11,7 @@ import {
 import { compileRuntimePlanV2, parseRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import type { PlatformEnv } from '../src/config/state-backend.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
+import { NATIVE_ENGINE_TOKEN_ENV } from '../src/sandbox/egress-outbound.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 
@@ -23,7 +24,7 @@ function laneEnv(overrides: Record<string, unknown> = {}): PlatformEnv {
   return {
     SANDBOX: {},
     CHICKPEA_NATIVE_ENGINES: JSON.stringify([ROUTE]),
-    CHICKPEA_ENGINE_CLAUDE_TOKEN: 'sk-ant-oat01-test-not-a-token',
+    [NATIVE_ENGINE_TOKEN_ENV]: 'sk-ant-oat01-test-not-a-token',
     ...overrides,
   };
 }
@@ -89,8 +90,8 @@ test('a route needs every precondition; any one missing gives none', async () =>
       ['no variable', laneEnv({ CHICKPEA_NATIVE_ENGINES: undefined }), AGENT, MODEL],
       ['empty variable', laneEnv({ CHICKPEA_NATIVE_ENGINES: '' }), AGENT, MODEL],
       ['malformed variable', laneEnv({ CHICKPEA_NATIVE_ENGINES: 'claude-code' }), AGENT, MODEL],
-      ['no token', laneEnv({ CHICKPEA_ENGINE_CLAUDE_TOKEN: undefined }), AGENT, MODEL],
-      ['empty token', laneEnv({ CHICKPEA_ENGINE_CLAUDE_TOKEN: '' }), AGENT, MODEL],
+      ['no token', laneEnv({ [NATIVE_ENGINE_TOKEN_ENV]: undefined }), AGENT, MODEL],
+      ['empty token', laneEnv({ [NATIVE_ENGINE_TOKEN_ENV]: '' }), AGENT, MODEL],
       ['no Sandbox binding', laneEnv({ SANDBOX: undefined }), AGENT, MODEL],
       ['serving many installations', laneEnv({ CHICKPEA_TENANCY: 'installation' }), AGENT, MODEL],
       ['malformed tenancy', laneEnv({ CHICKPEA_TENANCY: 'many' }), AGENT, MODEL],

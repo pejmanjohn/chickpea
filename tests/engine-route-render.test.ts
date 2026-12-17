@@ -5,6 +5,7 @@ import { engineRuntimeModel } from '../src/agents/engine-route.ts';
 import { compileRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { prepareRuntimePlanModel } from '../src/agents/slack-thread.ts';
 import type { CustomAgentConfig, ResolvedAssignment } from '../src/config/types.ts';
+import { NATIVE_ENGINE_TOKEN_ENV } from '../src/sandbox/egress-outbound.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 
@@ -53,11 +54,11 @@ const engines = (agentId: string, owner = OWNER) =>
   JSON.stringify([{ agentId, engine: 'claude-code', ownerMembershipId: owner }]);
 
 const VARIABLES: ReadonlyArray<[string, Record<string, string>]> = [
-  ['present and the same', { CHICKPEA_NATIVE_ENGINES: engines(AGENT_ID), CHICKPEA_ENGINE_CLAUDE_TOKEN: 'sk-ant-oat01-test' }],
+  ['present and the same', { CHICKPEA_NATIVE_ENGINES: engines(AGENT_ID), [NATIVE_ENGINE_TOKEN_ENV]: 'sk-ant-oat01-test' }],
   ['absent', {}],
-  ['changed to another Agent', { CHICKPEA_NATIVE_ENGINES: engines('agent_other'), CHICKPEA_ENGINE_CLAUDE_TOKEN: 'sk-ant-oat01-test' }],
+  ['changed to another Agent', { CHICKPEA_NATIVE_ENGINES: engines('agent_other'), [NATIVE_ENGINE_TOKEN_ENV]: 'sk-ant-oat01-test' }],
   ['changed owner', {
-    CHICKPEA_NATIVE_ENGINES: engines(AGENT_ID, 'membership_other'), CHICKPEA_ENGINE_CLAUDE_TOKEN: 'sk-ant-oat01-test',
+    CHICKPEA_NATIVE_ENGINES: engines(AGENT_ID, 'membership_other'), [NATIVE_ENGINE_TOKEN_ENV]: 'sk-ant-oat01-test',
   }],
 ];
 

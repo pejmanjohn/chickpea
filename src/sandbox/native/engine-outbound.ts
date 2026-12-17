@@ -1,7 +1,7 @@
 import * as v from 'valibot';
 
 import { deploymentTenancy } from '../../config/installation-scope.ts';
-import { denySandboxOutbound, sandboxPlatformEnv, type SandboxOutboundHandler } from '../egress-outbound.ts';
+import { denySandboxOutbound, NATIVE_ENGINE_TOKEN_ENV, sandboxPlatformEnv, type SandboxOutboundHandler } from '../egress-outbound.ts';
 import { enginePlaceholder } from './daemon-protocol.ts';
 import type { EngineEgressCall, EngineEgressResult, EngineReport } from './engine-grant.ts';
 
@@ -261,7 +261,7 @@ async function answer(
   if (!spend.allow) return denied('denied_grant');
 
   // The owner's token is read here and nowhere earlier, after every check has passed and a permit is spent.
-  const token = env.CHICKPEA_ENGINE_CLAUDE_TOKEN;
+  const token = env[NATIVE_ENGINE_TOKEN_ENV];
   if (typeof token !== 'string' || token === '') return denied('failed');
   headers.set('authorization', `Bearer ${token}`);
   // The request's signal ends the upstream call when the CLI is gone, as after a Stop.

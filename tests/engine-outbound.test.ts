@@ -4,8 +4,8 @@ import { test, type TestContext } from 'node:test';
 
 import { SandboxPolicyState, type SandboxPolicyStorage } from '../src/sandbox/cloudflare-policy.ts';
 import {
-  denySandboxOutbound, engineModelSandboxOutbound, githubSandboxOutbound, packageRegistrySandboxOutbound,
-  SANDBOX_BLOCKED_STATUS, type SandboxEgressStub,
+  denySandboxOutbound, engineModelSandboxOutbound, githubSandboxOutbound, NATIVE_ENGINE_TOKEN_ENV,
+  packageRegistrySandboxOutbound, SANDBOX_BLOCKED_STATUS, type SandboxEgressStub,
 } from '../src/sandbox/egress-outbound.ts';
 import type { EngineEgressCall, EngineEgressResult } from '../src/sandbox/native/engine-grant.ts';
 import {
@@ -112,7 +112,7 @@ function setup(t: TestContext, options: {
     },
     ...options.env,
   };
-  Object.defineProperty(env, 'CHICKPEA_ENGINE_CLAUDE_TOKEN', { enumerable: true, get: () => { tokenReads += 1; return TOKEN; } });
+  Object.defineProperty(env, NATIVE_ENGINE_TOKEN_ENV, { enumerable: true, get: () => { tokenReads += 1; return TOKEN; } });
   let clock = 1_000;
   const handler = engineOutbound({
     now: () => (clock += 5),
@@ -477,9 +477,9 @@ test('without the lane variable or the token the model host is the catch-all den
   const engines = '[{"agentId":"agent_a","engine":"claude-code","ownerMembershipId":"member_owner"}]';
   const catchAll = denySandboxOutbound();
   for (const env of [
-    { SANDBOX }, { SANDBOX, CHICKPEA_ENGINE_CLAUDE_TOKEN: TOKEN }, { SANDBOX, CHICKPEA_NATIVE_ENGINES: engines },
-    { SANDBOX, CHICKPEA_NATIVE_ENGINES: '', CHICKPEA_ENGINE_CLAUDE_TOKEN: TOKEN },
-    { SANDBOX, CHICKPEA_NATIVE_ENGINES: engines, CHICKPEA_ENGINE_CLAUDE_TOKEN: '' }, undefined,
+    { SANDBOX }, { SANDBOX, [NATIVE_ENGINE_TOKEN_ENV]: TOKEN }, { SANDBOX, CHICKPEA_NATIVE_ENGINES: engines },
+    { SANDBOX, CHICKPEA_NATIVE_ENGINES: '', [NATIVE_ENGINE_TOKEN_ENV]: TOKEN },
+    { SANDBOX, CHICKPEA_NATIVE_ENGINES: engines, [NATIVE_ENGINE_TOKEN_ENV]: '' }, undefined,
   ]) {
     const response = await engineModelSandboxOutbound(h0Request(), env, { containerId: 'do_workspace' });
     assert.equal(response.status, catchAll.status);
@@ -491,7 +491,7 @@ test('without the lane variable or the token the model host is the catch-all den
 
   // With both present the same entry point reaches the engine handler, which asks the container's Sandbox.
   const response = await engineModelSandboxOutbound(h0Request(),
-    { SANDBOX, CHICKPEA_NATIVE_ENGINES: engines, CHICKPEA_ENGINE_CLAUDE_TOKEN: TOKEN }, { containerId: 'do_workspace' });
+    { SANDBOX, CHICKPEA_NATIVE_ENGINES: engines, [NATIVE_ENGINE_TOKEN_ENV]: TOKEN }, { containerId: 'do_workspace' });
   assert.equal(response.status, SANDBOX_BLOCKED_STATUS);
   assert.equal(asked, 2);
 });

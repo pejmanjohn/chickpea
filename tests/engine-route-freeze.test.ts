@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { resolveAgentRunPlan, type AgentRunPlanRequest } from '../src/agents/run-plan-resolution.ts';
 import { parseRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import type { PlatformEnv } from '../src/config/state-backend.ts';
+import { NATIVE_ENGINE_TOKEN_ENV } from '../src/sandbox/egress-outbound.ts';
 import { freezeRuntimePlanForTurn } from '../src/slack/run-turn.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 import legacyFixture from './fixtures/runtime-plan/v0.1.26-attached-container.json' with { type: 'json' };
@@ -45,7 +46,7 @@ const sha256 = (value: unknown) => createHash('sha256').update(JSON.stringify(va
 const ENGINES = JSON.stringify([
   { agentId: UNREADY_AGENT, engine: 'claude-code', ownerMembershipId: 'membership_alice' },
 ]);
-const ENGINE_LANE = { SANDBOX: {}, CHICKPEA_NATIVE_ENGINES: ENGINES, CHICKPEA_ENGINE_CLAUDE_TOKEN: 'sk-ant-oat01-test' };
+const ENGINE_LANE = { SANDBOX: {}, CHICKPEA_NATIVE_ENGINES: ENGINES, [NATIVE_ENGINE_TOKEN_ENV]: 'sk-ant-oat01-test' };
 
 interface Frozen {
   request?: AgentRunPlanRequest;

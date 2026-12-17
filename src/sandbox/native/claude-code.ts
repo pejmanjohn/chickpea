@@ -14,7 +14,7 @@ export interface ClaudeCodeLaunch {
   uid: number;
   gid: number;
   caFile: string;
-  /** Test fixtures only: a loopback Messages server in place of api.anthropic.com. */
+  /** Test fixtures only: a loopback Messages server in place of the model host. */
   fixtureMessagesUrl?: string;
   spawn?: typeof nodeSpawn;
 }
