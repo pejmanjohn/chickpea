@@ -10,6 +10,7 @@ import { extname, join, posix } from 'node:path';
 import { NODE_BASELINE, NODE_ENGINE } from './node-version.mjs';
 import { validateReleaseManifest } from './release-manifest.mjs';
 import { additiveMigrationFindings, isMigrationSource } from './additive-migrations.mjs';
+import { engineDaemonFindings } from './engine-daemon-bundle.mjs';
 import { lockfileIntegrityReport } from './lockfile-integrity.mjs';
 import { QA_LANES } from './qa-lanes.mjs';
 
@@ -1158,6 +1159,7 @@ export function inspectSource({ root, revision = 'HEAD', workingTree = false, ke
       .map((name) => `${name}: package-lock entry has no integrity hash`));
     check('package metadata', () => packageMetadataFindings(state.treeRoot));
     check('sandbox base image', () => sandboxDockerfileFindings(state.contents));
+    check('engine daemon block', () => engineDaemonFindings(state.contents.get(sandboxDockerfilePath)?.toString('utf8'), state.treeRoot, root));
     check('authentication export contract', () => authExportContractFindings(state.treeRoot));
     check('npm pack manifest', () => packManifestFindings(state.treeRoot, state.entries));
     return finish(state, checks, keepScratch);
