@@ -7,6 +7,7 @@ import type { IdentityStore } from '../../identity/types.ts';
 import { resolveHostSlackManagementProposal } from '../../management/slack-approval.ts';
 import type { ManagementStore } from '../../management/store.ts';
 import type { SlackStateStore } from '../claim-store.ts';
+import { slackPlatformErrorCode } from '../errors.ts';
 import { conversationThreadTs, slackConversationKind } from '../thread-key.ts';
 import { slackTimestampUnits } from '../thread-context.ts';
 import type { NormalizedSlackTurn } from '../types.ts';
@@ -381,7 +382,13 @@ export async function deliverInteractiveSurfaces(input: {
       await uiSurfaceRecord(state, { kind: 'close_surface', id: surface.id, status: 'failed', channelId });
       continue;
     }
-    const messageTs = await input.messenger.post(rendered).catch(() => undefined);
+    const messageTs = await input.messenger.post(rendered).catch((error: unknown) => {
+      // Nothing retries it, and the answer stands without it.
+      console.warn('[chickpea] an interactive card was not posted', JSON.stringify({
+        code: slackPlatformErrorCode(error) ?? (error instanceof Error ? error.name : 'unknown'),
+      }));
+      return undefined;
+    });
     if (messageTs) await uiSurfaceRecord(state, { kind: 'bind_surface_message', id: surface.id, messageTs, channelId });
   }
 }
