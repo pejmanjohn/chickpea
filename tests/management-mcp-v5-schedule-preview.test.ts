@@ -683,4 +683,12 @@ test('a preview with ask_user returns the question as a component under the post
   assert.deepEqual(preview.components, [question]);
   assert.ok(!preview.gaps.some((gap) => /buttons|forms/.test(gap)), JSON.stringify(preview.gaps));
   assert.equal(h.slack.posts.length, 0, 'nothing posted');
+
+  // A run of several posts: each component says which post it goes with, past the first.
+  h.clock.advance(3 * MINUTE);
+  const several = answered({ outcome: 'succeeded', message: POST, moreMessages: ['Second finding.'] });
+  h.instances.settleEvery = { ...(several as Extract<TestRunInstanceSettlement, { kind: 'answered' }>), components: [question, { ...question, post: 2 }] };
+  const posted = await h.preview(routine.id, 'key_components_posts');
+  assert.deepEqual(posted.components, [question, { ...question, post: 2 }]);
+  assert.deepEqual(posted.posts?.map(({ text }) => text), [POST, 'Second finding.']);
 });

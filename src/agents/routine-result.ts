@@ -22,6 +22,11 @@ export const RoutineModelResultSchema = v.strictObject({
 
 export type RoutineModelResult = v.InferOutput<typeof RoutineModelResultSchema>;
 
+/** The posts a result makes, by the number the run gave each (1 is message), in order: a blank entry is no post. */
+export function routinePostNumbers(result: Pick<RoutineModelResult, 'message' | 'moreMessages'>): number[] {
+  return [result.message, ...result.moreMessages ?? []].flatMap((text, index) => text.trim() ? [index + 1] : []);
+}
+
 /** A scheduled report is read without anyone checking it first, so a gap must read as a gap. */
 export const ROUTINE_UNREAD_SOURCE_INSTRUCTION =
   'When the saved task names a source, such as a Slack List, channel, canvas, document or connected service, and you could not read it or did not read it, report that source as unknown and say why. Never report an unread source as empty, as having nothing due, or as having nothing to report. ' +

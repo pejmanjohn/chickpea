@@ -1,6 +1,6 @@
 import type { WebClient } from '@slack/web-api';
 
-import type { RoutineModelResult } from '../agents/routine-result.ts';
+import { routinePostNumbers, type RoutineModelResult } from '../agents/routine-result.ts';
 import { getConfigStore, getSlackStateStore, type PlatformEnv } from '../config/state-backend.ts';
 import { assembleRetainedSlackContext } from '../slack/public-context.ts';
 import { resolvedAssignmentFromEffectiveConfig } from '../config/effective-config.ts';
@@ -211,11 +211,6 @@ function requiredRoutineBotToken(access: RoutineRuntimeAccess): string {
     'The Slack connection is unavailable for this routine.',
   );
   return access.botToken;
-}
-
-/** The posts a result makes, by the number the run gave each (1 is message), in order: a blank entry is no post. */
-export function routinePostNumbers(result: Pick<RoutineModelResult, 'message' | 'moreMessages'>): number[] {
-  return [result.message, ...result.moreMessages ?? []].flatMap((text, index) => text.trim() ? [index + 1] : []);
 }
 
 export function normalizeRoutineModelResult(

@@ -23,9 +23,9 @@ import {
   normalizeRoutineModelResult,
   prepareRoutinePrompt,
   routineExecutionInstructions,
-  routinePostNumbers,
   routineTurn,
 } from '../src/routines/prompt.ts';
+import { routinePostNumbers } from '../src/agents/routine-result.ts';
 import { ROUTINE_LIMITS } from '../src/routines/limits.ts';
 import { RoutineRuntimeError } from '../src/routines/runtime.ts';
 import { prepareRoutineDayPost, ROUTINE_DAY_POST_INSTRUCTION } from '../src/routines/day-post.ts';

@@ -22,6 +22,7 @@ import {
   testRunSettlement,
   type SettledAgentSubmission,
 } from '../src/state/test-run-instance.ts';
+import { uiSurfaceId } from '../src/slack/ui/surface.ts';
 import type { UsageMicros } from '../src/usage/usage-display.ts';
 import { acrossStalledReads, cutAgentObject } from './helpers/cut-agent-object.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
@@ -182,6 +183,31 @@ test('a preview that asks a question settles with the question under the post, w
   ]);
   const plain = await testRunSettlement(answered('No components.'), 'sub_1', undefined);
   assert.equal(plain.kind === 'answered' && 'components' in plain, false, 'an answer with none carries no list');
+});
+
+test("a preview of a run with several posts settles each post's components under that post, numbered as its posts are, with the real run's ids", async () => {
+  const ignore = { kind: 'actions', actions: { actions: [{ label: 'Ignore' }] } };
+  const table = {
+    caption: 'Errors by page', presentation: 'static', columns: [{ header: 'Page' }, { header: 'Errors', type: 'number' }],
+    rows: [['Cart', 61], ['Search', 22], ['Home', 9], ['Login', 8], ['Help', 6], ['Blog', 4], ['Docs', 3]],
+  };
+  const settled = await testRunSettlement(answered('', {
+    // A blank second post is no post: the run's third is the second to go out.
+    routineResult: [{ outcome: 'succeeded', message: 'Checkout errors doubled.', moreMessages: [' ', 'Search got slower.'] }],
+    slackScheduledSurface: [ignore, { ...ignore, post: 2 }, { ...ignore, post: 3 }],
+    slackTablePresentation: [{ ...table, post: 3 }],
+  }), 'sub_1', undefined, 0, 'preview_1');
+  assert.equal(settled.kind, 'answered');
+  if (settled.kind !== 'answered') return;
+  const ignoreShown = { kind: 'next_steps', shows: 'thread', buttons: [{ label: 'Ignore', opens: 'press' }], state: 'open' };
+  assert.deepEqual(settled.components, [
+    ignoreShown,
+    { kind: 'table', shows: 'post', title: 'Errors by page', post: 2 },
+    { ...ignoreShown, post: 2 },
+  ], "the blank post's buttons go nowhere; the third post's go with the second post out");
+  assert.deepEqual(settled.captured?.map(({ id }) => id), [
+    uiSurfaceId('practice:preview_1', 'interactive'), uiSurfaceId('practice:preview_1', 'post:2:interactive'),
+  ], "a press on a preview's component finds it by the id its real run gives it");
 });
 
 test('a turn that carried a pressed card and showed its outcome settles with that card settled, by you, and the other card still open', async () => {
