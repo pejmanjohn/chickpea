@@ -536,10 +536,13 @@ async function postClaimedRoutineMessage(
 
   const releaseUnposted = async (safeFailureCode: string) => {
     // Past its lease the claim may be another attempt's, so only this claim is given back.
-    await input.store.releaseDelivery({
-      occurrenceId: input.run.id, leaseUntil: claimedAt + ROUTINE_LIMITS.deliveryLeaseMs,
-    }).catch(() => undefined);
+    const leaseUntil = claimedAt + ROUTINE_LIMITS.deliveryLeaseMs;
+    const after = await input.store.releaseDelivery({ occurrenceId: input.run.id, leaseUntil }).catch(() => undefined);
     await lifecycle?.afterDelivery({ attemptId: workAttemptId, outcome: 'failed', safeFailureCode });
+    // That attempt settles the run, so this one must not fail it.
+    if (after?.deliveryStatus === 'leased' && after.deliveryLeaseUntil !== leaseUntil) {
+      throw new (await import('./day-post.ts')).RoutineDeliverySupersededError();
+    }
   };
   const rejectDelivery = async (failureClass: RoutineDeliveryFailureClass): Promise<never> => {
     const outcome = failureClass === 'delivery_unknown' ? 'unknown' : 'failed';

@@ -1649,3 +1649,31 @@ test("an attempt that outlives its lease before it places its post leaves the ne
   const run = await h.current();
   assert.deepEqual([run.deliveryStatus, run.deliveryLeaseUntil], ['leased', next], "the next attempt's claim stands");
 });
+
+test('an attempt that wakes past the delivery window while another holds the claim leaves the run to that one', async (t) => {
+  const h = await harness(t, 'stale_past_window');
+  const takingOver = deferred();
+  const lastFindingInFlight = deferred();
+  let next: Promise<string> | undefined;
+  let lastFindingPosts = 0;
+  h.slack.hooks.onPost = async ({ text, threadTs }) => {
+    if (text.includes('Raise the daily budget') && threadTs && !next) {
+      h.clock.at += ROUTINE_LIMITS.deliveryLeaseMs + 21_000;
+      next = h.execute();
+      await Promise.race([takingOver.promise, next]);
+      h.clock.at = await pastWindow(h);
+    }
+    if (text.startsWith(FINDINGS[2]!) && ++lastFindingPosts === 1) {
+      takingOver.resolve();
+      await lastFindingInFlight.promise;
+    }
+    return 'ok';
+  };
+  assert.equal(await h.execute({ reply: findingsAsking }), 'resumable', 'it neither fails the run nor gives notice');
+  lastFindingInFlight.resolve();
+  assert.equal(await next, 'completed');
+  assert.deepEqual(h.slack.briefs().map(({ text }) => text.split('\n')[0]), FINDINGS, 'no finding posted twice');
+  assert.equal(h.slack.notices().length, 0, 'no failure notice');
+  const run = await h.current();
+  assert.deepEqual([run.status, run.deliveryStatus], ['succeeded', 'delivered']);
+});
