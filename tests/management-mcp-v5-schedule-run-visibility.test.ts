@@ -156,6 +156,8 @@ async function harness(t: TestContext, suffix: string) {
       agentId?: string;
       runsAs?: Person;
       ranIn?: string;
+      /** The Channel the run's own record names its post in, when not the schedule's. */
+      postedIn?: string;
       /** The run's canonical id, for a run the ledger has a row for. */
       canonicalRunId?: string;
       recordUsage?: boolean;
@@ -200,7 +202,10 @@ async function harness(t: TestContext, suffix: string) {
       await store.recordAgentSettlement({ occurrenceId: runId, settlement: settled(at, ends === 'posted' ? 'succeeded' : 'no_op') });
       if (ends === 'posted') {
         await deliverRoutineResult({
-          store, run: (await store.getRun(runId))!, routine, access: ACCESS, message: 'Daily brief',
+          store, run: (await store.getRun(runId))!, access: ACCESS, message: 'Daily brief',
+          routine: options.postedIn
+            ? { ...routine, channelId: options.postedIn, destination: { kind: 'channel', channelId: options.postedIn } }
+            : routine,
           changeKeyHash: null, now: () => at, threadRecord: THREAD_RECORD,
         }, slack);
       }
@@ -385,6 +390,19 @@ test('a run with no post is hidden when its schedule posts elsewhere than the ru
   assert.notEqual(confirmed.isError, true, JSON.stringify(confirmed));
   assert.notEqual((await h.f.routines.getRoutine(routine.id))?.deletedAt, null);
   await refused(h.owner, stayed, 'a deleted schedule is set to post nowhere');
+});
+
+// Defect caught: a run whose own record names a post in another Channel shown because its schedule's Channel
+// matches, the schedule standing in for a record that disagrees.
+test('a run whose record names a post in another Channel stays hidden, though its schedule posts in the run\'s Channel', async (t) => {
+  const h = await harness(t, 'visibility-posted-elsewhere');
+  const routine = await h.channelSchedule();
+  const elsewhere = await h.run(routine, 'posted', { postedIn: ELSEWHERE });
+  const here = await h.run(routine, 'posted');
+  assert.equal((await h.f.routines.getRun(elsewhere.id))?.deliveryChannelId, ELSEWHERE);
+  const receipts = await h.receipts(h.owner, routine);
+  assert.equal(receipts.get(elsewhere.id)!.agentRunId, undefined);
+  assert.match(receipts.get(here.id)!.agentRunId!, /^run1_/);
 });
 
 // Defect caught: the Channel rule reaching a DM schedule, so its person loses it or an Owner gains it.

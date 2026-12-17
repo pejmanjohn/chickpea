@@ -239,7 +239,7 @@ function runNotFound(): never {
   fail('not_found', 'That run is gone, or you can\'t see it.', { nextStep: 'Call list_agent_runs again for current runIds.' });
 }
 
-/** The verdict on each run of one Agent, reading each fact at most once a call. */
+/** The verdict on each run of Agents the caller all can, or all cannot, change (`editor`), reading each fact at most once a call. */
 function judge(found: Access, editor: boolean) {
   const caller = { ...found.caller, editor };
   const visibility = new Map<string, boolean>();
