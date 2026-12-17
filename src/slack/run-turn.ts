@@ -79,6 +79,7 @@ import {
 import { replyFooterModelLabel } from './message-format.ts';
 import { createMidRunReplyHandler } from './midrun-reply.ts';
 import { isSandboxDisconnect } from '../sandbox/reconnect.ts';
+import { nativeEnginesConfigured } from '../sandbox/egress-outbound.ts';
 import { isStateStoreDisconnect } from '../config/cf-state-proxies.ts';
 import {
   agentFailureText,
@@ -3252,6 +3253,7 @@ export async function freezeRuntimePlanForTurn(input: {
   memoryEpoch: Promise<number>;
   persist?: (candidate: RuntimePlanV2) => FrozenRuntimePlanDecision | Promise<FrozenRuntimePlanDecision>;
   getBoundRuntimePlan?: RunTurnOptions['getBoundRuntimePlan'];
+  resolveRunPlan?: typeof resolveAgentRunPlan;
 }): Promise<{
   decision: FrozenRuntimePlanDecision;
   unavailableFallback: boolean;
@@ -3272,9 +3274,11 @@ export async function freezeRuntimePlanForTurn(input: {
   if (!canonicalModel) {
     throw new Error('Runtime plan compilation requires a frozen model.');
   }
+  const engine = nativeEnginesConfigured(input.platformEnv) && (await import('../agents/engine-route.ts'))
+    .engineRunPlanOptions(input.platformEnv, input.assignment.agentId, canonicalModel);
   // Everything no message decides, beside the thread's previous plan.
   const [parts, previous] = await Promise.all([
-    resolveAgentRunPlan({
+    (input.resolveRunPlan ?? resolveAgentRunPlan)({
       assignment: input.assignment,
       model: canonicalModel,
       workspaceId: input.turn.workspaceId,
@@ -3284,6 +3288,7 @@ export async function freezeRuntimePlanForTurn(input: {
       env: input.platformEnv,
       settings: input.settingsStore ?? getSettingsStore(input.platformEnv),
       roles: configStore,
+      ...engine,
     }),
     input.turn.actorMembershipId
       ? input.getBoundRuntimePlan?.(

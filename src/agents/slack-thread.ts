@@ -2035,11 +2035,13 @@ async function prepareRuntimePlanModelOnce(
   // billing lane immediately before the call, then verify that it still
   // matches the secret-free internal route frozen when the turn was admitted.
   // Only non-secret routing settings come from the turn envelope.
-  const resolved = await withTurnSettings(turn, settings, (turnSettings) =>
-    resolveRuntimeModel(plan.agentId, plan.model, {
-      settings: turnSettings,
-      ...(env ? { env } : {}),
-    }));
+  const resolved = plan.runtimeModelRoute?.source === 'native_engine'
+    ? (await import('./engine-route.ts')).liveEngineModel(env, plan)
+    : await withTurnSettings(turn, settings, (turnSettings) =>
+      resolveRuntimeModel(plan.agentId, plan.model, {
+        settings: turnSettings,
+        ...(env ? { env } : {}),
+      }));
   if (plan.runtimeModel && resolved.model !== plan.runtimeModel) {
     throw new Error('Runtime model route changed after this Slack turn was admitted.');
   }
