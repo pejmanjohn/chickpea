@@ -928,17 +928,21 @@ export const NATIVE_ENGINE_NAMES = { 'claude-code': 'Claude Code' } as const;
  * The footer's model label. A turn in which a coding worker ran names the
  * model that did the code work too, as attribution: "<agent> · coding: <coding>".
  * It stays the Agent's model alone when no worker ran or both models match.
+ * A turn whose frozen plan runs the model in a native engine names the
+ * engine: "<agent> · via <engine>".
  */
 export function replyFooterModelLabel(input: {
   agentModel: string | undefined;
   codingModel?: string;
   codingWorkerRan: boolean;
+  engine?: keyof typeof NATIVE_ENGINE_NAMES;
 }): string | undefined {
-  const { agentModel, codingModel } = input;
-  if (!agentModel || !input.codingWorkerRan || !codingModel || codingModel === agentModel) {
-    return agentModel;
+  const { agentModel, codingModel, engine } = input;
+  const label = agentModel && engine ? `${agentModel} · via ${NATIVE_ENGINE_NAMES[engine]}` : agentModel;
+  if (!label || !input.codingWorkerRan || !codingModel || codingModel === agentModel) {
+    return label;
   }
-  return `${agentModel} · coding: ${codingModel}`;
+  return `${label} · coding: ${codingModel}`;
 }
 
 export function renderSlackReplyFooterBlock(footer: SlackReplyFooter): SlackContextBlock {

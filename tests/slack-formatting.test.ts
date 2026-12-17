@@ -1181,3 +1181,29 @@ test('the footer names the coding model only when a coding worker ran on a diffe
     `Analyst | ${agentModel} · coding: ${codingModel}`,
   );
 });
+
+// Defect caught: a reply answered by Claude Code on a person's subscription
+// shown as an ordinary API-key reply, or a Pi reply gaining the suffix.
+test('the footer names the native engine of a plan that froze one, and nothing else changes', () => {
+  const agentModel = 'anthropic/claude-sonnet-4-6';
+  const label = replyFooterModelLabel({ agentModel, codingWorkerRan: false, engine: 'claude-code' });
+  assert.equal(label, 'anthropic/claude-sonnet-4-6 · via Claude Code');
+  assert.equal(
+    renderSlackReplyFooterBlock({ agentName: 'Sprout', agentId: 'agent_sprout', modelLabel: label, includeConfigureLink: false })
+      .elements[0]?.text,
+    'Sprout | anthropic/claude-sonnet-4-6 · via Claude Code',
+  );
+  assert.equal(replyFooterModelLabel({ agentModel: undefined, codingWorkerRan: false, engine: 'claude-code' }), undefined);
+  // Without an engine every label is the one it was.
+  for (const input of [
+    { agentModel, codingWorkerRan: false },
+    { agentModel, codingModel: 'openai/gpt-5.6-sol', codingWorkerRan: false },
+    { agentModel, codingModel: agentModel, codingWorkerRan: true },
+  ]) {
+    assert.equal(replyFooterModelLabel(input), agentModel);
+  }
+  assert.equal(
+    replyFooterModelLabel({ agentModel, codingModel: 'openai/gpt-5.6-sol', codingWorkerRan: true }),
+    'anthropic/claude-sonnet-4-6 · coding: openai/gpt-5.6-sol',
+  );
+});
