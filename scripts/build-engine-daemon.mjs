@@ -1,33 +1,18 @@
 #!/usr/bin/env node
-/**
- * Bundles the in-container engine daemon and writes it into the Dockerfile's
- * generated block. The deploy builds the image from a context holding only the
- * Dockerfile, so the bundle travels inside it.
- *
- *   npm run engine-daemon:build                    # rewrite the Dockerfile block
- *   npm run engine-daemon:build -- --out FILE      # also write the bundle to FILE
- */
-import { readFileSync, writeFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { copyFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { engineDaemonFindings, stageEngineImage } from './lib/engine-daemon-bundle.mjs';
 
-import { bundleEngineDaemon, engineDaemonBlock, withEngineDaemonBlock } from './lib/engine-daemon-bundle.mjs';
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const args = process.argv.slice(2);
-const out = args[0] === '--out' ? args[1] : undefined;
-if (args.length && (!out || args.length !== 2)) {
-  console.error('Usage: npm run engine-daemon:build -- [--out FILE]');
-  process.exit(2);
+const root = join(import.meta.dirname, '..');
+const [option, value, ...extra] = process.argv.slice(2);
+if (option !== undefined && (!['--out', '--check'].includes(option) || !value || extra.length)) {
+  throw new Error('Usage: npm run engine-daemon:build -- [--out FILE | --check DIRECTORY]');
 }
-
-const bundle = bundleEngineDaemon(ROOT);
-const dockerfilePath = path.join(ROOT, 'Dockerfile');
-const dockerfile = withEngineDaemonBlock(readFileSync(dockerfilePath, 'utf8'), engineDaemonBlock(bundle));
-if (dockerfile === undefined) {
-  console.error('Dockerfile needs exactly one engine daemon block between its BEGIN and END markers.');
-  process.exit(1);
+if (option === '--check') {
+  const findings = engineDaemonFindings(root, root, value);
+  if (findings.length) throw new Error(findings.join('\n'));
+} else {
+  const context = stageEngineImage(root);
+  if (option === '--out') copyFileSync(join(context, 'daemon.mjs'), value);
+  console.log(context);
 }
-writeFileSync(dockerfilePath, dockerfile);
-if (out) writeFileSync(out, bundle);
-console.log(`Engine daemon: ${bundle.length} bytes.`);

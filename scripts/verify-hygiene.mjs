@@ -17,7 +17,7 @@
  * scripts/lane-browser.mjs), release manifest and version agreement, additive-only
  * migrations against the commit the candidate builds on, lockfile
  * integrity hashes, package metadata, the coding-sandbox base image pinned by
- * digest at the SDK's version, the Dockerfile's engine daemon block against a fresh
+ * digest at the SDK's version, the pinned engine image and a fresh
  * bundle of src/sandbox/native/daemon.ts, the authentication export contract,
  * and the npm pack manifest.
  * Exit 1 on any finding, 2 on a usage or structural error.
