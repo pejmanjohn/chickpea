@@ -245,7 +245,7 @@ async function uploadSecret(directory, token, run, signals) {
   }
 }
 
-async function deleteCompanion({ api, name, account, run, print }) {
+async function deleteCompanion({ api, name, account, run, print, sleep }) {
   const appName = name + '-app';
   const servicePath = '/workers/services/' + name;
   async function images() {
@@ -276,8 +276,14 @@ async function deleteCompanion({ api, name, account, run, print }) {
     failure = error;
   }
   try {
-    const remaining = { name, exists: Boolean(await api(servicePath, 'GET', { missing: 'cleanup' })),
-      application: (await application(api, name))?.name ?? null, images: await images() };
+    let remaining;
+    // The registry listing can trail a successful image delete by about a minute.
+    for (let retry = 0; ; retry++) {
+      remaining = { name, exists: Boolean(await api(servicePath, 'GET', { missing: 'cleanup' })),
+        application: (await application(api, name))?.name ?? null, images: await images() };
+      if (failure || remaining.exists || remaining.application || !remaining.images.length || retry === 12) break;
+      await sleep(10_000);
+    }
     print(remaining);
     requireState(!remaining.exists && !remaining.application && !remaining.images.length, 'Companion resources remain.');
   } catch (error) {
@@ -492,7 +498,7 @@ export async function nativeEngineCommand(args, {
       }
       print({ name, ...result });
     } else if (command === 'delete') {
-      await deleteCompanion({ api, name, account, run, print });
+      await deleteCompanion({ api, name, account, run, print, sleep: ms => sleep(ms, undefined, { signal: interruption }) });
     } else {
       const before = await inspect(api, name, repository);
       requireState(!before.application || before.exists, 'Delete the orphan companion application before deploying.');

@@ -72,7 +72,7 @@ function harness(t: TestContext) {
       logpush: false, placement: {}, tags: [], tail_consumers: [], usage_model: runtime.usage_model } as Record<string, unknown>,
     containers: containers() as ReturnType<typeof containers> | undefined,
     exists: true, app: true, wrongId: false, keepApp: false, name, appName: app, policy: 'durable_object', namespace: id,
-    tags: [tag], repo: app, exposed: false, bound: false, leftover: false, ended: false, rotated: false,
+    tags: [tag], listingLags: 0, repo: app, exposed: false, bound: false, leftover: false, ended: false, rotated: false,
     version: registration.servingVersion, nonce: 'nonce', vars, failUpload: false, failPush: false,
     configPath: '', context: '', upload: '', uploadedValue: '', clock: now,
   };
@@ -98,7 +98,11 @@ function harness(t: TestContext) {
   } });
   const tools = {
     signals, holdUntil: () => state.sharedEnd,
-    sleep: async () => { events.push('poll'); state.lag = false; },
+    sleep: async () => {
+      events.push('poll');
+      state.lag = false;
+      if (state.listingLags > 0 && --state.listingLags === 0) state.tags = [];
+    },
     beginMain: async () => ({
       recheck: () => events.push('main fence'),
       complete: (version: string) => events.push('receipt ' + version),
@@ -209,7 +213,7 @@ function harness(t: TestContext) {
         return { status: 0, stdout: JSON.stringify(state.tags.length ? [{ name: state.repo, tags: state.tags }] : []) };
       } else if (command[2] === 'delete') {
         mutations.push(command[3]!);
-        state.tags = state.tags.filter(value => app + ':' + value !== command[3]);
+        if (!state.listingLags) state.tags = state.tags.filter(value => app + ':' + value !== command[3]);
       } else assert.fail('unexpected child');
       return { status: 0, stdout: token };
     },
@@ -485,6 +489,24 @@ test('delete removes the exact application, Worker and tags even when the parked
   assert.deepEqual(h.mutations, ['/containers/applications/' + id, '/workers/services/' + name + '?force=false', app + ':' + tag]);
   assert.deepEqual(h.calls, [auth, list, ['containers', 'images', 'delete', app + ':' + tag, '--skip-confirmation'], list]);
   assert.deepEqual(h.output, [{ name, exists: false, application: null, images: [] }]);
+});
+
+// Catches a delete that reports leftovers because the registry listing trails the image delete.
+test('delete waits for a trailing image listing before reporting what remains', async t => {
+  const h = harness(t);
+  h.state.listingLags = 2;
+  await h.run('delete');
+  assert.equal(h.events.filter(event => event === 'poll').length, 2);
+  assert.deepEqual(h.output, [{ name, exists: false, application: null, images: [] }]);
+});
+
+// Catches an image that never leaves the listing being reported as a clean delete.
+test('delete stops waiting after a bounded number of listings and reports the image that remains', async t => {
+  const h = harness(t);
+  h.state.listingLags = 99;
+  await assert.rejects(h.run('delete'), /resources remain/);
+  assert.equal(h.events.filter(event => event === 'poll').length, 12);
+  assert.deepEqual(h.output, [{ name, exists: false, application: null, images: [app + ':' + tag] }]);
 });
 
 test('a delete that leaves the application behind reports the remaining resources and stops before Worker removal', async t => {
