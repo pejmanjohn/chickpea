@@ -49,19 +49,19 @@ export async function listScheduleRuns(deps: FiveZeroDeps, input: Input): Promis
     limit: input.limit ?? SCHEDULE_RUNS_PAGE.default,
     ...(day ? { before: day.to } : {}),
   })).filter(({ scheduledFor }) => !day || (scheduledFor >= day.from && scheduledFor < day.to));
-  const [posts, handle] = await Promise.all([
+  const [posts, handles] = await Promise.all([
     dayPosts(store, routine, schedule.timezone, runs),
-    // A schedule run's usage operation is its own id; the handle opens it in get_agent_run.
-    runHandles(deps).catch(() => undefined),
+    // A schedule run's usage operation is its own id. Only a run get_agent_run opens for this caller gets a handle.
+    runHandles(deps, runs.map(({ id }) => id)).catch(() => undefined),
   ]);
   const label = snapshot.channels.find(({ channelId }) => channelId === schedule.channelId)?.label;
   return {
     schedule: { scheduleId: schedule.id, timezone: schedule.timezone, where: scheduleWhere(schedule, label) },
-    runs: await Promise.all(runs.map(async (run) => {
+    runs: runs.map((run) => {
       const reportDate = routineReportDate(schedule.timezone, run.scheduledFor);
-      const agentRunId = handle ? await handle(run.id) : undefined;
+      const agentRunId = handles?.get(run.id);
       return { ...receipt(run, reportDate, routine, posts.get(reportDate)), ...(agentRunId ? { agentRunId } : {}) };
-    })),
+    }),
   };
 }
 

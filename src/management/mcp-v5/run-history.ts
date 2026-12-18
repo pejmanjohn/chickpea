@@ -11,6 +11,7 @@ import { UI_SURFACE_TTL_MS, type UiSurfaceRecord } from '../../slack/ui/surface.
 import type { UsageOperation, UsageOperationDetail, UsageRunHistoryScope } from '../../usage/types.ts';
 import { usageChannelKey } from '../../usage/rollups.ts';
 import { formatUsageDollars, type UsageMicros } from '../../usage/usage-display.ts';
+import type { RoutineDefinition } from '../../routines/types.ts';
 import type { RunCharge, RunHistorySources } from '../run-history-sources.ts';
 import { agentLinks, agentNotFound, readWorkspace, slackDirectory, type FiveZeroDeps } from './reads.ts';
 import { fail } from './conventions.ts';
@@ -119,9 +120,11 @@ interface Facts {
   /**
    * Whether the run's conversation was public when it ran: the ledger's
    * record of it, or for a schedule run with no ledger row (a Channel
-   * schedule on Cloud) that the schedule's own run record posted into this
-   * Channel, which Slack's word now then covers, since Slack never turns a
-   * private Channel public. Undefined with neither.
+   * schedule on Cloud) that the run was in this Channel (`ranHere`), which
+   * Slack's word now then covers: a Channel public now is taken as public
+   * then, wrong only after a private-to-public conversion
+   * (docs/design/schedule-run-visibility.md, Residual risk). Undefined with
+   * neither.
    */
   publicThen: boolean | undefined;
   /** Slack's word on the Channel now; undefined when Slack cannot say. */
@@ -238,7 +241,7 @@ function runNotFound(): never {
   fail('not_found', 'That run is gone, or you can\'t see it.', { nextStep: 'Call list_agent_runs again for current runIds.' });
 }
 
-/** The verdict on each run of one Agent, reading each fact at most once a call. */
+/** The verdict on each run of Agents the caller all can, or all cannot, change (`editor`), reading each fact at most once a call. */
 function judge(found: Access, editor: boolean) {
   const caller = { ...found.caller, editor };
   const visibility = new Map<string, boolean>();
@@ -246,6 +249,12 @@ function judge(found: Access, editor: boolean) {
   const channel = (channelId: string) => {
     let read = channels.get(channelId);
     if (!read) channels.set(channelId, read = found.history.slackChannel(channelId));
+    return read;
+  };
+  const schedules = new Map<string, Promise<RoutineDefinition | undefined>>();
+  const schedule = (routineId: string) => {
+    let read = schedules.get(routineId);
+    if (!read) schedules.set(routineId, read = found.history.sources.schedules.getRoutine(routineId));
     return read;
   };
   const chats = new Map<string, Promise<boolean>>();
@@ -268,7 +277,7 @@ function judge(found: Access, editor: boolean) {
       }
       const publicThen = await Promise.all(runs.map(async (run) => {
         const recorded = run.runId ? visibility.get(run.runId) : undefined;
-        return recorded ?? await postedHere(found.history.sources, run);
+        return recorded ?? await ranHere(found.history.sources, run, schedule);
       }));
       const member = !editor && publicThen.some((value) => value === true) ? await found.memberChannels() : undefined;
       return Promise.all(runs.map(async (run, index) => {
@@ -287,15 +296,29 @@ function judge(found: Access, editor: boolean) {
 }
 
 /**
- * For a Channel schedule run with no ledger row: whether the schedule's own
- * run record (what list_schedule_runs reads) says it posted into the run's
- * Channel. Undefined for any other run, and for a schedule run that posted
- * elsewhere or nowhere.
+ * For a Channel schedule run with no ledger row: whether two records agree
+ * it was in the run's Channel. Its own run record (what list_schedule_runs
+ * reads) says it posted there; or that record names no post, and its
+ * schedule, which keeps its Channel for life, still posts there
+ * (docs/design/schedule-run-visibility.md). Undefined for any other run, a
+ * run that posted elsewhere, a schedule that is deleted or posts elsewhere,
+ * and a record that cannot be read.
  */
-async function postedHere(sources: RunHistorySources, run: UsageOperation): Promise<true | undefined> {
+async function ranHere(
+  sources: RunHistorySources,
+  run: UsageOperation,
+  schedule: (routineId: string) => Promise<RoutineDefinition | undefined>,
+): Promise<true | undefined> {
   if (run.operationKind !== 'routine_run' || run.conversationKind !== 'named_channel' || !run.routineRunId || !run.channelId) return undefined;
-  const post = await sources.schedulePost(run.routineRunId).catch(() => undefined);
-  return post?.channelId === run.channelId ? true : undefined;
+  try {
+    const post = await sources.schedulePost(run.routineRunId);
+    if (post) return post.channelId === run.channelId ? true : undefined;
+    const set = run.routineId ? await schedule(run.routineId) : undefined;
+    return set && set.deletedAt === null && set.workspaceId === run.workspaceId &&
+      set.destination.kind === 'channel' && set.destination.channelId === run.channelId ? true : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // list_agent_runs.
@@ -577,20 +600,10 @@ export async function getAgentRun(deps: FiveZeroDeps, input: GetInput): Promise<
     ? await openRunHandle(found.sealer, input.runId)
     : await operationAtMessage(found, input.slackUrl!, now);
   if (operationId === undefined) runNotFound();
-  const detail = await found.history.sources.usage.getOperation(operationId);
-  if (!detail) runNotFound();
+  const [opened] = await openRuns(found, [operationId], now);
+  if (!opened) runNotFound();
+  const { detail, agent, seen, caller } = opened;
   const run = detail.operation;
-  if (!run.agentId || (run.operationKind !== 'interactive_turn' && run.operationKind !== 'routine_run') ||
-      run.startedAt < now - RUN_HISTORY_DAYS * DAY_MS) {
-    runNotFound();
-  }
-  // The Agent check runs again on every call: a runId outlives the access it was listed under.
-  const agent = found.agents.get(run.agentId);
-  if (!agent) runNotFound();
-  const verdicts = judge(found, agent.editor);
-  const [seen] = await verdicts.seen([run]);
-  if (!seen?.shown) runNotFound();
-  const { caller } = verdicts;
   const reader = await componentReader(found, caller, seen.where, now);
   const unquoted = seen.where.kind === 'schedule' || seen.withheld === true;
   const web = seen.where.kind === 'web_chat';
@@ -611,7 +624,7 @@ export async function getAgentRun(deps: FiveZeroDeps, input: GetInput): Promise<
   const startedBy: RunStartedBy = press?.startedBy ?? { kind: seen.where.kind === 'schedule' ? 'schedule' : 'message' };
   const output: GetOutput = {
     runId: input.runId ?? await found.sealer.seal('run', JSON.stringify({ operationId: run.operationId })),
-    agent: { agentId: run.agentId, name: agent.name },
+    agent: { agentId: agent.agentId, name: agent.name },
     when: new Date(run.startedAt).toISOString(),
     where: seen.where,
     outcome: outcomeOf(run),
@@ -633,6 +646,45 @@ export async function getAgentRun(deps: FiveZeroDeps, input: GetInput): Promise<
     note: NOTE,
   };
   return fittedRun(output);
+}
+
+/** A run get_agent_run shows this caller. */
+interface OpenedRun {
+  detail: UsageOperationDetail;
+  agent: { agentId: string; name: string };
+  seen: Extract<Seen, { shown: true }>;
+  caller: Caller;
+}
+
+/**
+ * Each operation as get_agent_run would open it for this caller, or
+ * undefined where it answers not_found. list_schedule_runs asks the same, so
+ * it hands out no runId that would not open.
+ */
+async function openRuns(found: Access, operationIds: readonly string[], now: number): Promise<Array<OpenedRun | undefined>> {
+  const read = await Promise.all(operationIds.map(async (operationId) => {
+    const detail = await found.history.sources.usage.getOperation(operationId);
+    const run = detail?.operation;
+    if (!detail || !run?.agentId || (run.operationKind !== 'interactive_turn' && run.operationKind !== 'routine_run') ||
+        run.startedAt < now - RUN_HISTORY_DAYS * DAY_MS) {
+      return undefined;
+    }
+    // The Agent check runs again on every call: a runId outlives the access it was listed under.
+    const agent = found.agents.get(run.agentId);
+    return agent && { detail, agent: { agentId: run.agentId, ...agent } };
+  }));
+  const opened: Array<OpenedRun | undefined> = read.map(() => undefined);
+  for (const editor of [true, false]) {
+    const at = read.flatMap((entry, index) => entry?.agent.editor === editor ? [index] : []);
+    if (at.length === 0) continue;
+    const verdicts = judge(found, editor);
+    const verdict = await verdicts.seen(at.map((index) => read[index]!.detail.operation));
+    for (const [position, index] of at.entries()) {
+      const seen = verdict[position]!;
+      if (seen.shown) opened[index] = { ...read[index]!, seen, caller: verdicts.caller };
+    }
+  }
+  return opened;
 }
 
 async function openRunHandle(sealer: Sealer, handle: string): Promise<string | undefined> {
@@ -788,13 +840,17 @@ async function stepsOf(sources: RunHistorySources, run: UsageOperation): Promise
   };
 }
 
-/** Run handles for list_schedule_runs, sealed as list_agent_runs seals them. */
-export async function runHandles(deps: FiveZeroDeps): Promise<((operationId: string) => Promise<string>) | undefined> {
-  const { context, snapshot } = await readWorkspace(deps);
-  const history = await deps.service.runHistory(context);
-  if (!history) return undefined;
-  const sealer = await sealerFor(history.sources, snapshot.organizationId);
-  return (operationId) => sealer.seal('run', JSON.stringify({ operationId }));
+/**
+ * Run handles for list_schedule_runs, sealed as list_agent_runs seals them:
+ * one for each operation get_agent_run would open for this caller now, and
+ * none for the rest.
+ */
+export async function runHandles(deps: FiveZeroDeps, operationIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
+  const found = await access(deps);
+  const opened = await openRuns(found, operationIds, Date.now());
+  return new Map(await Promise.all(operationIds.flatMap((operationId, index) => opened[index]
+    ? [found.sealer.seal('run', JSON.stringify({ operationId })).then((handle) => [operationId, handle] as const)]
+    : [])));
 }
 
 /**
