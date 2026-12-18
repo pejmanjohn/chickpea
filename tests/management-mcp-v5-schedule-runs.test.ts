@@ -372,9 +372,8 @@ test('each run says whether it posted, replied in the day\'s thread, posted noth
     channelId: CHANNEL, messageTs: top!.ts, link: `https://slack.com/archives/${CHANNEL}/p${top!.ts.replace('.', '')}`,
   });
   assert.equal(runs.get(brief.id)!.outcome, 'posted');
-  const { agentRunId, ...correctionReceipt } = runs.get(correction.id)!;
-  assert.match(agentRunId, /^run1_/, 'every receipt opens in get_agent_run');
-  assert.deepEqual(correctionReceipt, {
+  // This harness records no usage for a Channel run, so no receipt carries an agentRunId: get_agent_run could not open it.
+  assert.deepEqual(runs.get(correction.id), {
     runId: correction.id, trigger: 'run_now', scheduledFor: new Date(day(10)).toISOString(), reportDate: '2027-01-15',
     outcome: 'replied_in_thread',
     post: {
@@ -392,9 +391,7 @@ test('each run says whether it posted, replied in the day\'s thread, posted noth
     ['uncertain', '2027-01-16', undefined]);
   assert.ok(runs.get(unconfirmed.id)!.problem);
   assert.equal(lost?.thread_ts, undefined);
-  const { agentRunId: runningHandle, ...runningReceipt } = runs.get(running.id)!;
-  assert.match(runningHandle, /^run1_/);
-  assert.deepEqual(runningReceipt, {
+  assert.deepEqual(runs.get(running.id), {
     runId: running.id, trigger: 'run_now', scheduledFor: new Date(day(34)).toISOString(), reportDate: '2027-01-16',
     outcome: 'running',
   });
@@ -450,9 +447,8 @@ test('a person reads their own direct-message schedule, and anyone else gets not
   assert.deepEqual(theirs, unknown, 'an Owner learns nothing of another person\'s DM schedule');
   assert.ok(!JSON.stringify(theirs).includes(run.id));
 
-  // The receipt's agentRunId opens the run in get_agent_run, once the usage ledger has its record.
-  const [receipt] = mine.runs as Receipt[];
-  assert.match(receipt!.agentRunId, /^run1_[A-Za-z0-9_-]+$/, 'a sealed run handle, never the routine run id');
+  // The receipt carries an agentRunId once the usage ledger has the run's record, and it opens the run in get_agent_run.
+  assert.equal(mine.runs[0].agentRunId, undefined, 'no handle for a run get_agent_run has no record of');
   await h.usage.admitOperation({
     operationId: run.id, operationKind: 'routine_run', sourceId: run.id, startedAt: MIDNIGHT + 9 * HOUR,
     installationId: 'standalone', workspaceId: h.f.workspaceId, agentId: AGENT, agentLabel: 'Research',
@@ -461,6 +457,8 @@ test('a person reads their own direct-message schedule, and anyone else gets not
     requesterMembershipId: h.f.member.membership.id, executionPrincipalId: AGENT,
     requestedProvider: 'openai', requestedModel: 'test', credentialRefId: null, credentialVersion: null,
   });
+  const [receipt] = structured(await h.member('list_schedule_runs', { scheduleId: routine.id })).runs as Receipt[];
+  assert.match(receipt!.agentRunId, /^run1_[A-Za-z0-9_-]+$/, 'a sealed run handle, never the routine run id');
   const read = await h.member('get_agent_run', { runId: receipt!.agentRunId });
   assert.notEqual(read.isError, true, JSON.stringify(read));
   const opened = read.structuredContent!;
