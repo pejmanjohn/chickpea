@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 
-import { engineDaemon, sweepEngineUser, type DaemonOutput } from '../src/sandbox/native/daemon.ts';
+import { engineDaemon, runsAs, sweepEngineUser, type DaemonOutput } from '../src/sandbox/native/daemon.ts';
 import { ENGINE_DAEMON_PROTOCOL, type EngineLaunch } from '../src/sandbox/native/daemon-protocol.ts';
 import { readProgress, type WorkerExecution } from '../src/sandbox/native/practice-worker.ts';
 
@@ -214,6 +214,17 @@ test('the sweep rejects unsafe identities before signalling anything', () => {
   assert.throws(() => sweep('linux', 0, 0), /root engine/);
   assert.throws(() => sweep('linux', 501, 501), /daemon user/);
   assert.deepEqual(signals, []);
+});
+
+test('the sweep counts a process of the engine user that can still run, and never a zombie or another user\'s process', () => {
+  const status = (state: string, uid: number) => `Name:\tsleep\nState:\t${state}\nTgid:\t52\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\nGid:\t${uid}\n`;
+  assert.equal(runsAs(status('S (sleeping)', 1000), 1000), true);
+  assert.equal(runsAs(status('R (running)', 1000), 1000), true);
+  assert.equal(runsAs(status('T (stopped)', 1000), 1000), true, 'a stopped process can be continued');
+  assert.equal(runsAs(status('Z (zombie)', 1000), 1000), false, 'a zombie cannot be killed, so counting it would refuse every later launch');
+  assert.equal(runsAs(status('S (sleeping)', 0), 1000), false);
+  assert.equal(runsAs(status('S (sleeping)', 10000), 1000), false);
+  assert.throws(() => runsAs('Name:\tsleep\nState:\tS (sleeping)\n', 1000), /Missing process owner/);
 });
 
 test('a sweep checks again after signalling and refuses persistent survivors in bounded attempts', () => {

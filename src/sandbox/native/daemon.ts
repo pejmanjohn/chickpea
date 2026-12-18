@@ -212,15 +212,22 @@ export function sweepEngineUser(
   return scan()?.length === 0;
 }
 
+/**
+ * Whether a `/proc/<pid>/status` text is a process of `uid` that can still run. A zombie holds no memory and no
+ * descriptor and takes no signal, and an init that never reaps would keep it for the container's life.
+ */
+export function runsAs(status: string, uid: number): boolean {
+  const owner = /^Uid:\s+(\d+)/m.exec(status)?.[1];
+  if (!owner) throw new Error('Missing process owner.');
+  return Number(owner) === uid && !/^State:\s+Z\b/m.test(status);
+}
+
 function engineProcesses() {
   let incomplete = false;
   const pids = readdirSync('/proc').filter((pid) => {
     if (!/^[1-9]\d*$/.test(pid)) return false;
     try {
-      const status = readFileSync(`/proc/${pid}/status`, 'utf8');
-      const uid = /^Uid:\s+(\d+)/m.exec(status)?.[1];
-      if (!uid) throw new Error('Missing process owner.');
-      return Number(uid) === ENGINE_UID;
+      return runsAs(readFileSync(`/proc/${pid}/status`, 'utf8'), ENGINE_UID);
     } catch (error) {
       const { code } = error as NodeJS.ErrnoException;
       if (code !== 'ENOENT' && code !== 'ESRCH') throw error;
