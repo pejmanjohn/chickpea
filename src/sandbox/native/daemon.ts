@@ -222,7 +222,8 @@ function engineProcesses() {
       if (!uid) throw new Error('Missing process owner.');
       return Number(uid) === ENGINE_UID;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      const { code } = error as NodeJS.ErrnoException;
+      if (code !== 'ENOENT' && code !== 'ESRCH') throw error;
       // A vanished parent may have forked after the directory listing.
       incomplete = true;
       return false;
