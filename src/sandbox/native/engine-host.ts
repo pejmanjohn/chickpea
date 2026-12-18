@@ -56,6 +56,8 @@ export function engineHost(
     reconnectingSandboxStub(() => sandboxStub<EngineSandbox>(env, id, ENGINE_SANDBOX_OPTIONS));
   const opened: string[] = [];
   let prepared: Promise<EngineLinkResult> | undefined;
+  let spent = 0;
+  let accounted = 0;
   let permit: number | undefined;
   let report: EngineReport | undefined;
 
@@ -103,6 +105,8 @@ export function engineHost(
             console.warn({ event: 'chickpea.native_engine.link_refused', command: command.kind, reason: result.reason });
             throw new EngineLinkRefused(result.reason);
           }
+          if (result.spent === undefined) throw new EngineLinkRefused('unavailable');
+          spent = Math.max(spent, result.spent);
           // The Sandbox attaches its newest report to every answer. Only this step's request counts.
           if (result.report?.seq === permit) report = result.report;
           return result.reply;
@@ -114,6 +118,9 @@ export function engineHost(
       const taken = report;
       report = undefined;
       permit = undefined;
+      // A tool step can close without a spend, but its permit can still be spent after it closes.
+      if (spent > accounted + (taken ? 1 : 0)) throw new Error('Unreported model request.');
+      accounted = spent;
       return taken;
     },
 

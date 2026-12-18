@@ -385,7 +385,8 @@ test('a usage report is stored for a spent permit and returned with the next exc
   const attached = async () => {
     const result = await link({ op: 'exchange', request: { job, command: { kind: 'attach' } } });
     assert.equal(result.ok, true, JSON.stringify(result));
-    return (result as Extract<EngineLinkResult, { ok: true }>).report;
+    assert.equal(result.spent, 1, 'the count arrives even before the report');
+    return result.report;
   };
 
   await progress(job, { kind: 'permit', seq: 1 });
@@ -465,6 +466,7 @@ test('a replacement launch takes over its turn\'s grant with a new placeholder, 
 
   clock.now += 60_000;
   const second = await replaced(first.job);
+  assert.equal(second.result.ok && second.result.spent, 1, 'the turn count survives a replacement');
   assert.equal(second.result.ok && second.result.report, undefined, 'the replaced launch\'s report answers no permit of this one');
   assert.notEqual(second.placeholder, first.placeholder);
   assert.deepEqual(grant(), {

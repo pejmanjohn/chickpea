@@ -179,7 +179,7 @@ if (mode === 'memory') {
   const tool = requested === undefined ? tools[0] : tools.find(({ name }) => name === requested);
   if (!tool) process.exit(2);
   const calls = [use(tool.name, { order: '43' })];
-  if (mode === 'two-calls') calls.push(use(tool.name, { order: '44' }, 'toolu_fake_2'));
+  if (mode === 'two-calls' || mode === 'late-spend') calls.push(use(tool.name, { order: '44' }, 'toolu_fake_2'));
   print({ type: 'assistant', message: { content: calls } });
   if (mode === 'stop-mid-read') startHelper();
   let output;

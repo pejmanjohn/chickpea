@@ -104,7 +104,7 @@ type EngineJob = EngineGrant['job'];
 
 export type EngineLinkRefusal = 'role_conflict' | 'busy' | 'no_grant' | 'expired' | 'lost' | 'unavailable' | 'launch_limit';
 export type EngineLinkResult =
-  | { ok: true; reply?: unknown; report?: EngineReport }
+  | { ok: true; reply?: unknown; spent?: number; report?: EngineReport }
   | { ok: false; reason: EngineLinkRefusal };
 export type EngineEgressResult = { allow: true; seq: number } | { allow: false };
 
@@ -296,8 +296,8 @@ export class EngineSandboxState {
     if (reply?.boot !== daemon.boot) return refuse('lost');
     if (!reply.ok) return refuse(DAEMON_REFUSALS[reply.error]);
     const current = (await this.read())?.grant;
-    const newest = current?.job.submissionId === message.request.job.submissionId ? current.report : undefined;
-    return { ok: true, reply: reply.reply, ...(newest ? { report: newest } : {}) };
+    if (current?.job.submissionId !== message.request.job.submissionId) return refuse('no_grant');
+    return { ok: true, reply: reply.reply, spent: current.spent, ...(current.report ? { report: current.report } : {}) };
   }
 
   /** The boot of the daemon that accepts `key`. A link request it cannot parse costs it nothing and proves the key. */

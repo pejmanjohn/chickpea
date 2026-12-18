@@ -212,6 +212,9 @@ async function engineSandboxStandIn(enabled: () => boolean) {
       if (command?.kind === 'result' && command.reads) {
         seen.launches.at(-1)!.resultReads = command.reads.map(({ name }) => name);
       }
+      if (seen.mode === 'late-spend' && command?.kind === 'result' && command.seq === 4) {
+        await modelRequest(seen.launches.at(-1)!.placeholder, MODEL_ID);
+      }
       const result = await state.link(call);
       if (call.op === 'start' && call.replaces && result.ok) {
         const previous = seen.launches.at(-2)!;
@@ -740,6 +743,15 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.deepEqual(turn.replyRows, [
             first, { ...first, id: null, input: 0, output: 0, cached: 0, written: 0 }, usageOf(turn.reports[1]!),
           ], 'the step between requests has zero usage and no response id');
+        });
+
+        await t.test('a late request followed by a legitimate answer ends in the failure notice', async () => {
+          orders.answers.push('shipped', 'ships Friday');
+          const turn = await say({ user: OWNER, text: 'Check orders 43 and 44.', mode: 'late-spend' });
+          assert.deepEqual(turn.reports.map(({ seq }) => seq), [1, 3, 5]);
+          assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);
+          assert.equal(turn.replyRows.at(-1)!.outcome, 'error');
+          assert.equal(standIn.grant(), undefined);
         });
 
         await t.test('replacing memory resumes only the save receipt under a new grant placeholder', async () => {

@@ -64,7 +64,7 @@ test('a link names the Agent\'s engine Sandbox, the owner whose token pays and t
 // for one turn, or a start sent to a Sandbox that refused to become an engine.
 test('the first command waits for the daemon, and a Sandbox that cannot host an engine gets no start', async () => {
   const ready = Promise.withResolvers<EngineLinkResult>();
-  const up = stand((call) => call.op === 'prepare' ? ready.promise : { ok: true, reply: 'started' });
+  const up = stand((call) => call.op === 'prepare' ? ready.promise : { ok: true, spent: 0, reply: 'started' });
   up.host.prepare();
   const link = up.host.open(turn);
   const started = link.exchange({ job: link.job, command: { kind: 'start', turn: startTurn } });
@@ -116,7 +116,7 @@ test('every refusal, and a Sandbox that cannot be reached, fails the command tha
 // would refuse, or a command sent under another link's job.
 test('an accepted command carries the link\'s request to the Sandbox and returns the daemon\'s reply as it came', async () => {
   const reply = { job: { any: 'shape' }, progress: { kind: 'running' } };
-  const { host, calls } = stand(() => ({ ok: true, reply }));
+  const { host, calls } = stand(() => ({ ok: true, spent: 0, reply }));
   const link = host.open(turn);
   assert.equal(await link.exchange({ job: link.job, command: { kind: 'poll' } }), reply);
   assert.deepEqual(calls, [{ op: 'exchange', request: { job: link.job, command: { kind: 'poll' } } }]);
@@ -127,7 +127,9 @@ test('an accepted command carries the link\'s request to the Sandbox and returns
 // the report from before the message finished.
 test('a step takes the report of the request it permitted, as last stored, and only once', async () => {
   let attached: EngineReport | undefined;
-  const { host } = stand(() => ({ ok: true, reply: {}, ...(attached ? { report: attached } : {}) }));
+  const { host } = stand(() => ({
+    ok: true, reply: {}, spent: attached ? (attached.seq === 1 ? 1 : 2) : 0, ...(attached ? { report: attached } : {}),
+  }));
   const link = host.open(turn);
   const send = (command: LinkRequest['command']) => link.exchange({ job: link.job, command });
 
@@ -203,7 +205,7 @@ test('release waits no longer than the 6 s cleanup deadline for a Sandbox that n
 });
 
 test('a replacement start names the previous link and restores only its own calls, including on replay', async () => {
-  const { host, calls } = stand(() => ({ ok: true }));
+  const { host, calls } = stand(() => ({ ok: true, spent: 0 }));
   const first = host.open(turn);
   assert.equal(first.retool, true);
   assert.equal(first.maxResultLength, MAX_ENGINE_RESULT_LENGTH);
@@ -222,4 +224,35 @@ test('a replacement start names the previous link and restores only its own call
     replacement, replacement,
     { op: 'start', turn, request: { job: third.job, command }, replaces: second.job.submissionId, restore: [] },
   ]);
+});
+
+for (const nextRequest of [false, true]) {
+  test(`a spend after its tool step closed fails the next step ${nextRequest ? 'with' : 'without'} its own request`, async () => {
+    let spent = 0;
+    let newest: EngineReport | undefined;
+    const { host } = stand(() => ({ ok: true, reply: {}, spent, ...(newest ? { report: newest } : {}) }));
+    const link = host.open(turn);
+    const send = (command: LinkRequest['command']) => link.exchange({ job: link.job, command });
+
+    await send({ kind: 'permit', seq: 3 });
+    await send({ kind: 'poll' });
+    assert.equal(host.takeReport(), undefined, 'another call from the same response needs no request');
+
+    spent++;
+    newest = report(3);
+    await send({ kind: 'result', seq: 4, output: 'shipped' });
+    await send({ kind: 'permit', seq: 5 });
+    if (nextRequest) {
+      spent++;
+      newest = report(5);
+    }
+    await send({ kind: 'poll' });
+    assert.throws(() => host.takeReport(), /unreported model request/i);
+  });
+}
+
+test('a link reply without the grant count cannot certify a step', async () => {
+  const { host } = stand(() => ({ ok: true, reply: {} }));
+  const link = host.open(turn);
+  await assert.rejects(link.exchange({ job: link.job, command: { kind: 'poll' } }), EngineLinkRefused);
 });
