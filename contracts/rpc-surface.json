@@ -747,6 +747,26 @@
                             "union": [
                               {
                                 "object": {
+                                  "error?": "true",
+                                  "kind": "\"result\"",
+                                  "output": "string",
+                                  "reads?": {
+                                    "array": {
+                                      "object": {
+                                        "description": "string",
+                                        "inputSchema": {
+                                          "object": {},
+                                          "index": "unknown"
+                                        },
+                                        "name": "string"
+                                      }
+                                    }
+                                  },
+                                  "seq": "number"
+                                }
+                              },
+                              {
+                                "object": {
                                   "kind": "\"attach\""
                                 }
                               },
@@ -765,13 +785,6 @@
                               {
                                 "object": {
                                   "kind": "\"poll\""
-                                }
-                              },
-                              {
-                                "object": {
-                                  "kind": "\"result\"",
-                                  "output": "string",
-                                  "seq": "number"
                                 }
                               },
                               {
@@ -844,6 +857,26 @@
                             "union": [
                               {
                                 "object": {
+                                  "error?": "true",
+                                  "kind": "\"result\"",
+                                  "output": "string",
+                                  "reads?": {
+                                    "array": {
+                                      "object": {
+                                        "description": "string",
+                                        "inputSchema": {
+                                          "object": {},
+                                          "index": "unknown"
+                                        },
+                                        "name": "string"
+                                      }
+                                    }
+                                  },
+                                  "seq": "number"
+                                }
+                              },
+                              {
+                                "object": {
                                   "kind": "\"attach\""
                                 }
                               },
@@ -862,13 +895,6 @@
                               {
                                 "object": {
                                   "kind": "\"poll\""
-                                }
-                              },
-                              {
-                                "object": {
-                                  "kind": "\"result\"",
-                                  "output": "string",
-                                  "seq": "number"
                                 }
                               },
                               {

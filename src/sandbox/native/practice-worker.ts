@@ -6,6 +6,8 @@ import type { PracticeJob, PracticeRoute } from '../../state/native-practice-por
 
 const positive = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
 export const MAX_LINK_RESULT_LENGTH = 32_000;
+/** The schema's bound. A worker takes more than MAX_LINK_RESULT_LENGTH only when it is built to. */
+export const MAX_ENGINE_RESULT_LENGTH = 128_000;
 // Repeated polls carry a bounded snapshot. The terminal answer supplies any remainder.
 const MAX_PREFIX = 16_384;
 const name = v.pipe(v.string(), v.nonEmpty());
@@ -13,17 +15,22 @@ const identity = v.strictObject({
   hostId: name, harness: name, model: name, fundingId: name, instanceId: name,
   submissionId: v.pipe(v.string(), v.uuid()), generation: positive, expiresAt: positive,
 });
+const reads = v.array(v.strictObject({ name, description: v.string(), inputSchema: v.record(v.string(), v.unknown()) }));
 const projection = v.strictObject({
   instructions: v.string(), message: v.string(), effort: v.exactOptional(v.picklist(MODEL_EFFORTS)),
-  exactReadHistory: v.exactOptional(v.literal(true)),
-  reads: v.array(v.strictObject({ name, description: v.string(), inputSchema: v.record(v.string(), v.unknown()) })),
+  exactReadHistory: v.exactOptional(v.literal(true)), reads,
 });
 const command = v.variant('kind', [
   v.strictObject({ kind: v.literal('start'), turn: projection }),
   v.strictObject({ kind: v.literal('attach') }),
   v.strictObject({ kind: v.literal('poll') }),
   v.strictObject({ kind: v.literal('permit'), seq: positive, streamAnswer: v.exactOptional(v.literal(true)) }),
-  v.strictObject({ kind: v.literal('result'), seq: positive, output: v.pipe(name, v.maxLength(MAX_LINK_RESULT_LENGTH)) }),
+  v.strictObject({
+    kind: v.literal('result'), seq: positive, output: v.pipe(name, v.maxLength(MAX_ENGINE_RESULT_LENGTH)),
+    error: v.exactOptional(v.literal(true)),
+    /** The turn's tool list from this result on. */
+    reads: v.exactOptional(reads),
+  }),
   v.strictObject({ kind: v.literal('stop') }),
   v.strictObject({ kind: v.literal('erase') }),
 ]);
@@ -56,11 +63,21 @@ export function readProgress(job: PracticeJob, raw: unknown): LinkProgress {
   return reply.progress;
 }
 
+/** What a read's `call` rejects with for an error result. The text stays out of `message`, which a log may print. */
+export class ToolFailure extends Error {
+  constructor(readonly output: string) {
+    super('The tool call failed.');
+    this.name = 'ToolFailure';
+  }
+}
+
 export interface WorkerExecution {
   execute(turn: PrivateTurn, requestPermit: () => Promise<number>): Promise<string>;
   /** Idempotent for this job, including when an earlier stop has yet to return. */
   stop(): Promise<boolean>;
   erase(): Promise<void>;
+  /** Replaces the turn's tool list. Without it the worker refuses a result that carries one. */
+  retool?(reads: PrivateTurn['reads']): void;
 }
 
 type Pending = {
@@ -81,10 +98,18 @@ export class PracticeWorker {
   private timer?: ReturnType<typeof setTimeout>;
   private stopping: Promise<void> | undefined;
 
-  constructor(private readonly route: PracticeRoute, private readonly execution: WorkerExecution) {}
+  constructor(
+    private readonly route: PracticeRoute,
+    private readonly execution: WorkerExecution,
+    private readonly limits: { maxResultLength?: number; maxLaunchMs?: number } = {},
+  ) {}
 
   async receive(raw: unknown) {
     const { job, command } = v.parse(linkRequest, raw);
+    if (command.kind === 'result' && (command.output.length > (this.limits.maxResultLength ?? MAX_LINK_RESULT_LENGTH) ||
+        (command.reads && !this.execution.retool))) {
+      throw new Error('Unsupported practice result.');
+    }
     const { hostId, model, harness, fundingId } = this.route;
     if (job.hostId !== hostId || job.model !== model || job.harness !== harness || job.fundingId !== fundingId ||
         (this.owner && (!sameJob(job, this.owner) || job.generation < this.owner.generation))) {
@@ -94,7 +119,7 @@ export class PracticeWorker {
     this.owner = job;
     if (first && command.kind === 'start' && job.generation === 1 && Date.now() < job.expiresAt) {
       this.state = { kind: 'running' };
-      this.timer = setTimeout(() => void this.finish(), Math.min(90_000, job.expiresAt - Date.now()));
+      this.timer = setTimeout(() => void this.finish(), Math.min(this.limits.maxLaunchMs ?? 90_000, job.expiresAt - Date.now()));
       void this.run(command.turn, job.model);
     }
     if (command.kind === 'attach') return { job, progress: { kind: 'attached' } };
@@ -108,9 +133,11 @@ export class PracticeWorker {
       const head = this.pending[0];
       if (head && head.event.seq === command.seq) {
         if ((head.event.kind === 'model') !== (command.kind === 'permit')) throw new Error('Wrong practice response.');
+        if (command.kind === 'result' && command.reads) this.execution.retool?.(this.bind(command.reads));
         this.pending.shift();
         if (command.kind === 'permit' && command.streamAnswer) this.prefix = { seq: command.seq, text: '' };
-        head.result.resolve(command.kind === 'result' ? command.output : '');
+        if (command.kind === 'result' && command.error) head.result.reject(new ToolFailure(command.output));
+        else head.result.resolve(command.kind === 'result' ? command.output : '');
       }
     }
     if (this.owner.generation !== job.generation) throw new Error('Displaced practice coordinator.');
@@ -132,6 +159,14 @@ export class PracticeWorker {
     return result.promise;
   }
 
+  private bind(tools: v.InferOutput<typeof reads>): PrivateTurn['reads'] {
+    return tools.map((tool) => ({
+      ...tool, call: (args, callId) => this.ask({
+        kind: 'read', seq: ++this.sequence, name: tool.name, args, ...(callId ? { callId } : {}),
+      }),
+    }));
+  }
+
   private async run(turn: v.InferOutput<typeof projection>, model: string) {
     let answer: string | undefined;
     try {
@@ -141,11 +176,7 @@ export class PracticeWorker {
           if (!this.prefix || this.prefix.text.length >= MAX_PREFIX) return;
           this.prefix.text += delta.slice(0, MAX_PREFIX - this.prefix.text.length);
         },
-        reads: turn.reads.map((tool) => ({
-          ...tool, call: (args, callId) => this.ask({
-            kind: 'read', seq: ++this.sequence, name: tool.name, args, ...(callId ? { callId } : {}),
-          }),
-        })),
+        reads: this.bind(turn.reads),
       }, async () => {
         const seq = ++this.sequence;
         await this.ask({ kind: 'model', seq });
