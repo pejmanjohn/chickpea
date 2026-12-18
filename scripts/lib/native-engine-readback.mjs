@@ -131,6 +131,16 @@ export async function application(api, name) {
   return apps[0];
 }
 
+function requireObject(field, value) {
+  requireState(value && typeof value === 'object' && !Array.isArray(value), field + ' expected an object, saw ' + observed(value));
+}
+
+function checkDisabled(field, value) {
+  if (value === undefined) return;
+  requireObject(field, value);
+  if (value.enabled !== undefined) expect(field + '.enabled', value.enabled, false);
+}
+
 async function checkExposure(api, name, environment) {
   const base = '/workers/services/' + name + '/environments/' + environment;
   const subdomain = await api(base + '/subdomain');
@@ -141,10 +151,9 @@ async function checkExposure(api, name, environment) {
   expect('public exposure domains.length', list('domains', domains).length, 0);
   const settings = await api('/workers/scripts/' + name + '/settings');
   expect('settings.logpush', settings.logpush, false);
-  expect('settings.observability.enabled', settings.observability?.enabled, false);
-  for (const key of ['logs', 'traces']) {
-    if (settings.observability[key]) expect('settings.observability.' + key + '.enabled', settings.observability[key].enabled, false);
-  }
+  checkDisabled('settings.observability', settings.observability);
+  checkDisabled('settings.observability.logs', settings.observability?.logs);
+  checkDisabled('settings.observability.traces', settings.observability?.traces);
   expect('settings.tail_consumers.length', list('settings.tail_consumers', settings.tail_consumers).length, 0);
   if (settings.streaming_tail_consumers !== undefined) {
     expect('settings.streaming_tail_consumers.length', list('settings.streaming_tail_consumers', settings.streaming_tail_consumers).length, 0);
@@ -178,15 +187,6 @@ export async function inspect(api, name, repository, expected) {
     expect('application.scheduling_policy', app.scheduling_policy, 'durable_object');
     expect('application.durable_objects.namespace_id', app.durable_objects?.namespace_id, engine.namespace_id);
   }
-  const containers = list('resources.script_runtime.containers', resources.script_runtime?.containers);
-  expect('containers.length', containers.length, 1);
-  expect('containers[0].name', containers[0]?.name, name + '-app');
-  expect('containers[0].class_name', containers[0].class_name, 'NativeEngine');
-  const image = containers[0].images?.engine;
-  const field = 'containers[0].images.engine';
-  if (expected) expect(field, image, expected.image);
-  requireState(typeof image === 'string' && image.startsWith(repository + '@'), field + ' expected the claimed repository, saw ' + observed(image));
-  matches(field + ' digest', image.slice(repository.length), /^@sha256:[a-f0-9]{64}$/);
   binding(resources.bindings, secret, 'secret_text');
   const vars = {};
   for (const key of ['CHICKPEA_TENANCY', 'CHICKPEA_NATIVE_ENGINES', 'CHICKPEA_ENGINE_UNTIL']) {
@@ -195,11 +195,27 @@ export async function inspect(api, name, repository, expected) {
   }
   expect('resources.bindings.length', resources.bindings.length, 5);
   expect('CHICKPEA_TENANCY.text', vars.CHICKPEA_TENANCY, 'standalone');
-  if (vars.CHICKPEA_ENGINE_UNTIL === '0') expect('CHICKPEA_NATIVE_ENGINES.text', vars.CHICKPEA_NATIVE_ENGINES, '[]');
+  const parked = vars.CHICKPEA_ENGINE_UNTIL === '0';
+  if (parked) expect('CHICKPEA_NATIVE_ENGINES.text', vars.CHICKPEA_NATIVE_ENGINES, '[]');
   else {
     requireState(engineUntil(vars.CHICKPEA_ENGINE_UNTIL), 'Invalid CHICKPEA_ENGINE_UNTIL.text, saw ' + observed(vars.CHICKPEA_ENGINE_UNTIL));
     expect('CHICKPEA_NATIVE_ENGINES.text', vars.CHICKPEA_NATIVE_ENGINES, engineRoutes(vars.CHICKPEA_NATIVE_ENGINES));
   }
+  const runtime = resources.script_runtime;
+  requireObject('resources.script_runtime', runtime);
+  // The versions created by parking through the API can omit containers.
+  if (expected || !parked || runtime.containers !== undefined) {
+    const containers = list('resources.script_runtime.containers', runtime.containers);
+    expect('containers.length', containers.length, 1);
+    expect('containers[0].name', containers[0]?.name, name + '-app');
+    expect('containers[0].class_name', containers[0].class_name, 'NativeEngine');
+    const image = containers[0].images?.engine;
+    const field = 'containers[0].images.engine';
+    if (expected) expect(field, image, expected.image);
+    requireState(typeof image === 'string' && image.startsWith(repository + '@'), field + ' expected the claimed repository, saw ' + observed(image));
+    matches(field + ' digest', image.slice(repository.length), /^@sha256:[a-f0-9]{64}$/);
+    report.image = image.replace(repository, name + '-app');
+  }
   await checkExposure(api, name, environment);
-  return { ...report, publicRoute: false, vars, image: image.replace(repository, name + '-app') };
+  return { ...report, publicRoute: false, vars };
 }

@@ -27,6 +27,9 @@ const repository = 'registry.cloudflare.com/' + account + '/' + app;
 const digest = 'sha256:' + '1'.repeat(64);
 const image = repository + '@' + digest;
 const shownImage = app + '@' + digest;
+const containers = (engine = image) => [{ name: app, class_name: 'NativeEngine', images: { engine } }];
+const runtime = { migration_tag: 'v1', compatibility_date: '2026-09-30',
+  compatibility_flags: ['nodejs_compat', 'global_fetch_strictly_public'], usage_model: 'standard' };
 const placeholder = 'disabled-parked-native-engine';
 const token = 'fake-private-engine-credential';
 const secret = 'NATIVE_ENGINE_CLAUDE_TOKEN';
@@ -65,7 +68,9 @@ function harness(t: TestContext) {
     sharedEnd: Infinity, buildMs: 0, lateUpload: false, ignoreSignal: false, lost: false, signalStep: 'deploy',
     onlyListed: false, dropped: false, lag: false, missing: false, signal: '', stderr: token, badImage: '', failPark: false, failSettings: false, failDelete: false, duplicate: false,
     otherBinding: false, wrongService: false, routes: vars.CHICKPEA_NATIVE_ENGINES, rotateAfterListing: false,
-    settings: { logpush: false, observability: { enabled: false }, tail_consumers: [] } as Record<string, unknown>,
+    settings: { annotations: {}, compatibility_date: runtime.compatibility_date, compatibility_flags: runtime.compatibility_flags,
+      logpush: false, placement: {}, tags: [], tail_consumers: [], usage_model: runtime.usage_model } as Record<string, unknown>,
+    containers: containers() as ReturnType<typeof containers> | undefined,
     exists: true, app: true, wrongId: false, keepApp: false, name, appName: app, policy: 'durable_object', namespace: id,
     tags: [tag], repo: app, exposed: false, bound: false, leftover: false, ended: false, rotated: false,
     version: registration.servingVersion, nonce: 'nonce', vars, failUpload: false, failPush: false,
@@ -195,6 +200,7 @@ function harness(t: TestContext) {
             images: { engine: { image } }, observability: { logs: { enabled: false } } }],
         });
         state.vars = config.vars;
+        state.containers = containers(state.badImage || image);
         state.exists = state.app = true;
         if (state.changedAfterUpload) state.moved = true;
         if (state.failUpload) return { status: 1, stdout: token, stderr: state.stderr };
@@ -225,6 +231,7 @@ function harness(t: TestContext) {
         if (state.missing) return Response.json({ success: false }, { status: 404 });
         if (state.failPark) return Response.json({ success: false }, { status: 403 });
         state.uploadedValue = placeholder;
+        state.containers = undefined;
         return ok({});
       }
       if (init.method === 'PATCH') {
@@ -238,6 +245,7 @@ function harness(t: TestContext) {
         ] });
         if (state.failSettings) return Response.json({ success: false }, { status: 400 });
         if (!state.dropped) state.vars = inert;
+        state.containers = undefined;
         return ok({});
       }
       if (init.method === 'DELETE') {
@@ -257,7 +265,12 @@ function harness(t: TestContext) {
       if (path === '/workers/services/' + name) return state.exists
         ? ok({ id: state.name, default_environment: { environment: 'production', script: { migration_tag: 'v1' } } })
         : Response.json({ success: false, errors: [{ code: 10090 }] }, { status: 404 });
-      if (path === '/workers/scripts/' + name + '/settings') return ok(state.settings);
+      const companionBindings = [
+        { name: 'ENGINE', type: 'durable_object_namespace', class_name: 'NativeEngine', namespace_id: id, script_name: name },
+        { name: secret, type: 'secret_text', text: token },
+        ...Object.entries(state.vars).map(([key, text]) => ({ type: 'plain_text', name: key, text })),
+      ];
+      if (path === '/workers/scripts/' + name + '/settings') return ok({ ...state.settings, bindings: companionBindings });
       if (path === '/containers/applications/' + id) return ok({ id, name: state.wrongId ? 'other' : app });
       if (path === '/containers/applications?name=' + app) return ok(state.app ? Array(state.duplicate ? 2 : 1).fill({
         id, name: state.appName, scheduling_policy: state.policy, durable_objects: { namespace_id: state.namespace },
@@ -280,12 +293,8 @@ function harness(t: TestContext) {
           return Response.json({ success: false }, { status: 404 });
         }
         if (path === '/workers/scripts/' + worker + '/versions/' + version) return ok({ id: version, resources: {
-          bindings: worker === lane ? mainBindings : [
-            { name: 'ENGINE', type: 'durable_object_namespace', class_name: 'NativeEngine', namespace_id: id, script_name: name },
-            { name: secret, type: 'secret_text', text: token },
-            ...Object.entries(state.vars).map(([key, text]) => ({ type: 'plain_text', name: key, text })),
-          ],
-          script_runtime: { containers: [{ name: app, class_name: 'NativeEngine', images: { engine: state.upload && state.badImage || image } }] },
+          bindings: worker === lane ? mainBindings : companionBindings,
+          script_runtime: { ...runtime, containers: state.containers },
         } });
       }
       const service = '/workers/services/' + name + '/environments/production';
@@ -325,6 +334,29 @@ test('deploy keeps credentials out of children, config, output and image while p
   assert.deepEqual(h.events.slice(0, 2), ['lease', 'idle']);
   assert.ok(h.events.includes('commit'));
   assert.equal(h.events.at(-1), 'close');
+});
+
+test('post-deploy readback does not park when disabled observability or its enabled flag is omitted', async t => {
+  for (const settings of [{}, { observability: { logs: {}, traces: { enabled: false } } }]) {
+    const h = harness(t);
+    h.state.exists = h.state.app = false;
+    Object.assign(h.state.settings, settings);
+    await h.run('deploy');
+    assert.deepEqual(h.output.at(-1), { name, exists: true, application, publicRoute: false, vars, image: shownImage });
+    assert.deepEqual(h.mutations, []);
+  }
+});
+
+test('post-deploy readback names enabled observability, logs or traces and automatically parks', async t => {
+  for (const key of ['', 'logs', 'traces']) {
+    const h = harness(t);
+    h.state.exists = h.state.app = false;
+    h.state.settings.observability = key ? { [key]: { enabled: true } } : { enabled: true };
+    const field = 'settings.observability' + (key ? '.' + key : '') + '.enabled';
+    await assert.rejects(h.run('deploy'), (error: Error) =>
+      error.message.includes(field + ' expected false, saw true.') && error.message.includes('Automatic park succeeded.'));
+    assert.deepEqual(h.state.vars, inert);
+  }
 });
 
 test('bad deadlines, loose permissions and extra secrets cannot reach Wrangler', async t => {
@@ -385,6 +417,27 @@ test('verify reads live vars and policy without treating public exposure as priv
   await assert.rejects(h.run('verify'), /exposure/);
 });
 
+test('verify omits the image when the parked version has no containers entry', async t => {
+  const h = harness(t);
+  await h.run('park');
+  await h.run('verify');
+  assert.deepEqual(h.output.at(-1), { name, exists: true, application, publicRoute: false, vars: inert, mainWorkerSecrets: { [secret]: false } });
+});
+
+test('verify rejects missing containers while the routes are still active after a failed settings update', async t => {
+  const h = harness(t);
+  h.state.failSettings = true;
+  await assert.rejects(h.run('park'), /token was replaced.*HTTP 400/);
+  await assert.rejects(h.run('verify'), /resources\.script_runtime\.containers expected an array, saw missing/);
+});
+
+test('verify still checks the image digest when a parked version includes containers', async t => {
+  const h = harness(t);
+  h.state.vars = inert;
+  h.state.containers = containers(repository + '@latest');
+  await assert.rejects(h.run('verify'), /images\.engine digest/);
+});
+
 test('verify flags a leftover main Worker token by name without disclosing its value', async t => {
   const h = harness(t);
   h.state.leftover = true;
@@ -424,8 +477,10 @@ test('delete never removes a lookalike, an ambiguous application, a still-bound 
   }
 });
 
-test('delete removes the exact application, then Worker, then tags and reports a fresh inventory', async t => {
+test('delete removes the exact application, Worker and tags even when the parked version omits containers', async t => {
   const h = harness(t);
+  h.state.vars = inert;
+  h.state.containers = undefined;
   await h.run('delete');
   assert.deepEqual(h.mutations, ['/containers/applications/' + id, '/workers/services/' + name + '?force=false', app + ':' + tag]);
   assert.deepEqual(h.calls, [auth, list, ['containers', 'images', 'delete', app + ':' + tag, '--skip-confirmation'], list]);
