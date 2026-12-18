@@ -7,7 +7,7 @@ import {
   denySandboxOutbound, engineModelSandboxOutbound, githubSandboxOutbound, NATIVE_ENGINE_TOKEN_ENV,
   packageRegistrySandboxOutbound, SANDBOX_BLOCKED_STATUS, type SandboxEgressStub,
 } from '../src/sandbox/egress-outbound.ts';
-import type { EngineEgressCall, EngineEgressResult } from '../src/sandbox/native/engine-grant.ts';
+import type { EngineEgressCall, EngineEgressResult } from '../src/sandbox/native/engine-contract.ts';
 import {
   decideEngineEgress, ENGINE_MAX_OUTPUT_TOKENS, engineOutbound, usageScanner,
 } from '../src/sandbox/native/engine-outbound.ts';

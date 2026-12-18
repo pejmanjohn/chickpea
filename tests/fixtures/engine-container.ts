@@ -1,0 +1,146 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import type { TestContext } from 'node:test';
+import type { Fetcher } from '@cloudflare/workers-types';
+import { engineSandboxId } from '../../src/sandbox/native/engine-config.ts';
+import { EngineState, type EngineContainer } from '../../src/sandbox/native/engine-container.ts';
+import { EngineStore } from '../../src/sandbox/native/engine-store.ts';
+import type { EngineEgressCall, EngineLinkCall, EngineLinkResult, EngineRecord } from '../../src/sandbox/native/engine-contract.ts';
+import { EngineMemory } from './engine-storage.ts';
+import { engineDaemon, type DaemonInput, type DaemonOutput } from '../../src/sandbox/native/daemon.ts';
+import { ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, type EngineLaunch } from '../../src/sandbox/native/daemon-protocol.ts';
+import { readProgress } from '../../src/sandbox/native/practice-worker.ts';
+
+export function jobFor(expiresAt = Date.now() + 300_000) {
+  return {
+    hostId: String(engineSandboxId(turn.agentId)), harness: 'claude-code', model: 'anthropic/claude-sonnet-4-6', fundingId: turn.ownerMembershipId,
+    instanceId: 'instance', submissionId: String(randomUUID()), generation: 1, expiresAt,
+  };
+}
+export type Job = ReturnType<typeof jobFor>;
+
+export const turn = {
+  turnJobId: 'turnjob_1', instanceId: 'instance', flueSubmissionId: 'flue_1', agentId: 'agent_a',
+  ownerMembershipId: 'member_owner', apiModel: 'claude-sonnet-4-6',
+};
+export const startCommand = {
+  kind: 'start' as const,
+  turn: { instructions: 'Read only.', message: 'Order?', reads: [{ name: 'lookup', description: 'Lookup', inputSchema: {} }] },
+};
+
+export function setup(t: TestContext) {
+  const storage = new EngineMemory();
+  const clock = { now: Date.now() };
+  const calls = {
+    started: [] as Parameters<EngineContainer['start']>[0][], killed: 0, fetched: 0, posted: [] as Array<Record<string, unknown>>,
+    http: [] as Fetcher[], https: [] as Fetcher[], timeout: 0,
+  };
+  const launches: EngineLaunch[] = [];
+  const daemons: Array<{ key: string; handle(input: DaemonInput): Promise<DaemonOutput> }> = [];
+  const jobs = new Map<string, Job>();
+  const state = { running: false, reachable: true, beforeFetch: undefined as ((body: string) => Promise<void>) | undefined };
+
+  function boot(key: string) {
+    const name = randomUUID();
+    daemons.push({ key, handle: engineDaemon({
+      boot: name, key,
+      execution(launch) {
+        launches.push(launch);
+        return {
+          async execute(running, permit) {
+            await permit();
+            const output = await running.reads[0]!.call({ order: '43' }, 'toolu_1');
+            await permit();
+            return 'Order 43: ' + output;
+          },
+          async stop() { return true; },
+          async erase() {},
+        };
+      },
+    }) });
+    state.running = true;
+    state.reachable = true;
+  }
+
+  const api: EngineContainer = {
+    get running() { return state.running; },
+    images: { engine: 'test@sha256:' + 'a'.repeat(64) },
+    start(options) {
+      assert.ok(storage.synced && storage.alarm);
+      calls.started.push(options);
+      boot(options.env.CHICKPEA_ENGINE_KEY);
+    },
+    async inspect() {
+      const last = calls.started.at(-1);
+      return state.running && last ? { image: last.image, labels: last.labels } : null;
+    },
+    async setInactivityTimeout(ms) { calls.timeout = ms; },
+    async interceptAllOutboundHttp(handler) { calls.http.push(handler); },
+    async interceptOutboundHttps(host, handler) { assert.equal(host, '*'); calls.https.push(handler); },
+    async destroy() { calls.killed++; state.running = false; },
+    getTcpPort(port) {
+      return { async fetch(request) {
+        calls.fetched += 1;
+        assert.equal(port, ENGINE_DAEMON_PORT);
+        const daemon = daemons.at(-1);
+        if (!state.running || !state.reachable || !daemon) throw new TypeError('connection refused');
+        const body = await request.text();
+        await state.beforeFetch?.(body);
+        const message = JSON.parse(body) as { request?: { job: Job } };
+        calls.posted.push(message as Record<string, unknown>);
+        if (message.request) jobs.set(message.request.job.submissionId, message.request.job);
+        const output = await daemon.handle({
+          method: request.method, path: new URL(request.url).pathname,
+          key: request.headers.get(ENGINE_KEY_HEADER) ?? undefined, body,
+        });
+        return output.body === undefined ? new Response(null, { status: output.status }) : Response.json(output.body, { status: output.status });
+      } };
+    },
+  };
+  /** Ends every session directly, as the worker's own deadline would, so no worker timer outlives the test. */
+  async function stopSessions() {
+    for (const daemon of daemons) {
+      for (const job of jobs.values()) {
+        const body = JSON.stringify({ v: ENGINE_DAEMON_PROTOCOL, kind: 'command', holdMs: 0, request: { job, command: { kind: 'stop' } } });
+        await daemon.handle({ method: 'POST', path: '/link', key: daemon.key, body });
+      }
+    }
+  }
+
+
+  const container = { api, calls, launches, state, stopSessions, rebootWithSameKey: () => boot(daemons.at(-1)!.key) };
+  const deps = {
+    store: new EngineStore(storage), container: api, outbound: () => ({} as Fetcher),
+    allowed: () => true, until: clock.now + 3_600_000, now: () => clock.now, wait: async (ms: number) => { clock.now += ms; },
+  };
+  let engine = new EngineState(deps);
+  const restart = () => { engine = new EngineState(deps); };
+  t.after(() => container.stopSessions());
+
+  const link = (call: EngineLinkCall) => engine.link(call);
+  const egress = (call: EngineEgressCall) => engine.egress(call);
+  async function progress(job: Job, command: Extract<EngineLinkCall, { op: 'exchange' }>['request']['command']) {
+    const result = await link({ op: 'exchange', request: { job, command } });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    return readProgress(job, (result as Extract<EngineLinkResult, { ok: true }>).reply);
+  }
+  async function started(job = jobFor()) {
+    const result = await link({ op: 'start', turn, request: { job, command: startCommand } });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    return { job, placeholder: container.launches.at(-1)!.placeholder };
+  }
+  /** The turn's next launch in place of `previous`, whose session ends first, as the harness ends it. */
+  async function replaced(previous: Job, job = jobFor(previous.expiresAt)) {
+    await progress(previous, { kind: 'stop' });
+    await progress(previous, { kind: 'erase' });
+    const result = await link({ op: 'start', turn, request: { job, command: startCommand }, replaces: previous.submissionId });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    return { job, placeholder: container.launches.at(-1)!.placeholder, result };
+  }
+
+  const grant = () => {
+    const slot = (storage.value as EngineRecord).slot;
+    return 'grant' in slot ? slot.grant : undefined;
+  };
+  return { storage, deps, restart, container, clock, alarm: () => engine.alarm(), link, egress, progress, started, replaced, grant };
+}

@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { setup, jobFor, turn, startCommand, type Job } from './fixtures/engine-container.ts';
+
+const start = (job = jobFor()) => ({ op: 'start' as const, turn, request: { job, command: startCommand } });
+const release = (first: Job) => ({ op: 'release' as const, first, turn, opened: [first.submissionId] });
+
+test('a racing turn cannot enter during boot, and a completed release never reuses the container or key', async t => {
+  const { link, container } = setup(t);
+  const { calls, state } = container;
+  const gate = Promise.withResolvers<void>();
+  const probing = Promise.withResolvers<void>();
+  state.beforeFetch = async () => { probing.resolve(); await gate.promise; };
+  const first = start();
+  const opening = link(first);
+  await probing.promise;
+  assert.deepEqual(await link(start()), { ok: false, reason: 'busy' });
+  gate.resolve();
+  assert.ok((await opening).ok);
+  assert.equal(calls.started.length, 1);
+  const options = calls.started[0]!;
+  assert.equal(options.enableInternet, false);
+  assert.equal(options.instance, 'standard-1');
+  assert.deepEqual(Object.keys(options.env), ['CHICKPEA_ENGINE_KEY']);
+  assert.equal(calls.timeout, 300_000);
+  assert.equal(calls.http.length, 1);
+  assert.equal(calls.https[0], calls.http[0]);
+  assert.equal((await link(release(jobFor()))).ok, false);
+  assert.equal(calls.killed, 0);
+  assert.ok((await link(release(first.request.job))).ok);
+  assert.equal(calls.killed, 1);
+  assert.ok((await link(start())).ok);
+  assert.notEqual(calls.started[1]?.env.CHICKPEA_ENGINE_KEY, options.env.CHICKPEA_ENGINE_KEY);
+  await link(release(first.request.job));
+  assert.equal(calls.killed, 1);
+});
+
+test('restart authenticates the surviving boot again and loses a dead or replaced daemon without another launch', async t => {
+  for (const loss of ['death', 'changed boot']) {
+    const { started, restart, container, link, progress } = setup(t);
+    const { job } = await started();
+    restart();
+    await progress(job, { kind: 'attach' });
+    assert.equal(container.calls.https.length, 2);
+    if (loss === 'death') container.state.running = false;
+    else container.rebootWithSameKey();
+    restart();
+    assert.deepEqual(await link({ op: 'exchange', request: { job, command: { kind: 'attach' } } }), { ok: false, reason: 'lost' });
+    assert.equal(container.calls.started.length, 1);
+    assert.equal((await link(start(job))).ok, false);
+  }
+});
+
+test('the cutoff bounds the alarm, invalidates unspent permits and tolerates release after expiry', async t => {
+  const { deps, clock, storage, started, progress, link, alarm, container, egress } = setup(t);
+  deps.until = clock.now + 1000;
+  const { job, placeholder } = await started();
+  await progress(job, { kind: 'permit', seq: 1 });
+  assert.equal(storage.alarm, deps.until);
+  await alarm();
+  assert.equal(container.calls.killed, 0);
+  clock.now = deps.until;
+  assert.deepEqual(await egress({ op: 'spend', placeholder, model: turn.apiModel }), { allow: false });
+  await alarm();
+  assert.equal(container.calls.killed, 1);
+  assert.equal(storage.alarm, null);
+  assert.ok((await link(release(job))).ok);
+  assert.equal((await link(start())).ok, false);
+  assert.equal(container.calls.started.length, 1);
+});
+
+test('unconfirmed destruction revokes authority and blocks reuse until cleanup confirms absence', async t => {
+  const { started, link, container, storage, egress, restart, clock, alarm } = setup(t);
+  const { job, placeholder } = await started();
+  const destroy = container.api.destroy;
+  container.api.destroy = async () => {};
+  assert.equal((await link(release(job))).ok, false);
+  assert.ok(storage.alarm);
+  assert.ok(!JSON.stringify(storage.value).includes(placeholder));
+  assert.deepEqual(await egress({ op: 'check', placeholder }), { allow: false });
+  restart();
+  assert.deepEqual(await link(start()), { ok: false, reason: 'busy' });
+  container.api.destroy = destroy;
+  clock.now = storage.alarm;
+  await alarm();
+  assert.ok((await link(start())).ok);
+});
+
+test('a failed intercept, wrong label or unauthenticated daemon cannot receive a turn', async t => {
+  for (const fault of ['http', 'https', 'label', 'key', 'timeout']) {
+    const { container, link } = setup(t);
+    const fail = async () => { throw new Error(); };
+    if (fault === 'http') container.api.interceptAllOutboundHttp = fail;
+    if (fault === 'https') container.api.interceptOutboundHttps = fail;
+    if (fault === 'label') container.api.inspect = async () => container.state.running ? { image: '', labels: {} } : null;
+    if (fault === 'key') container.api.getTcpPort = () => ({ fetch: async () => new Response(null, { status: 401 }) });
+    if (fault === 'timeout') container.api.getTcpPort = () => ({ fetch: fail });
+    assert.equal((await link(start())).ok, false);
+    assert.equal(container.launches.length, 0);
+    assert.equal(container.calls.killed, 1);
+  }
+});
+
+test('wrong route, generation, owner or job lifetime never starts an instance', async t => {
+  const { link, deps, container, clock } = setup(t);
+  for (const change of [{ hostId: 'other' }, { generation: 2 }, { fundingId: 'wrong' }, { expiresAt: clock.now + 605001 }]) {
+    assert.equal((await link(start({ ...jobFor(), ...change }))).ok, false);
+  }
+  deps.allowed = () => false;
+  assert.equal((await link(start())).ok, false);
+  assert.equal(container.calls.started.length, 0);
+});
+
+test('a predecessor release cannot close a replacement and a turn release revokes before destroy', async t => {
+  const { started, replaced, container, link, egress } = setup(t);
+  const first = await started();
+  const second = await replaced(first.job);
+  assert.equal((await link(release(first.job))).ok, false);
+  assert.equal(container.calls.killed, 0);
+  const destroy = container.api.destroy;
+  container.api.destroy = async () => {
+    assert.deepEqual(await egress({ op: 'check', placeholder: second.placeholder }), { allow: false });
+    await destroy();
+  };
+  const close = { ...release(first.job), opened: [first.job.submissionId, second.job.submissionId] };
+  assert.ok((await link(close)).ok);
+  assert.ok((await link(close)).ok);
+  assert.equal(container.calls.killed, 1);
+});

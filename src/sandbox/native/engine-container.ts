@@ -1,0 +1,301 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import type { Fetcher } from '@cloudflare/workers-types';
+import * as v from 'valibot';
+import { daemonReply, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, type DaemonRequest } from './daemon-protocol.ts';
+import {
+  engineEgressCall, engineLinkCall, type EngineEgressCall, type EngineEgressResult, type EngineLinkCall,
+  type EngineLinkRefusal, type EngineLinkResult, type EngineTurnRef, type Live, type Slot, type Start,
+} from './engine-contract.ts';
+import { authorizeEgress, ENGINE_GRANT_MAX_MS, launchGrant, matchesRoute, same, startMessage } from './engine-grant.ts';
+import { deadline, EngineStore } from './engine-store.ts';
+import { readProgress } from './practice-worker.ts';
+
+export interface EngineContainer {
+  readonly running: boolean;
+  readonly images: Readonly<Record<string, string>>;
+  start(options: { image: string; instance: 'standard-1'; enableInternet: false;
+    env: { CHICKPEA_ENGINE_KEY: string }; labels: { epoch: string } }): void;
+  inspect(): Promise<{ image: string; labels: Record<string, string> } | null>;
+  interceptAllOutboundHttp(handler: Fetcher): Promise<void>;
+  interceptOutboundHttps(host: '*', handler: Fetcher): Promise<void>;
+  getTcpPort(port: 4319): { fetch(request: Request): Promise<Response> };
+  setInactivityTimeout(ms: number): Promise<void>;
+  destroy(): Promise<void>;
+}
+
+export interface EngineDeps {
+  container: EngineContainer;
+  store: EngineStore;
+  outbound(): Fetcher;
+  allowed(turn: EngineTurnRef): boolean;
+  until: number;
+  now(): number;
+  wait(ms: number): Promise<void>;
+}
+
+type Release = Extract<EngineLinkCall, { op: 'release' }>;
+type Command = Exclude<EngineLinkCall, Release>;
+const refuse = (reason: EngineLinkRefusal): EngineLinkResult => ({ ok: false, reason });
+const deny = { allow: false } as const;
+const live = (slot: Slot): slot is Live => slot.phase === 'active' || slot.phase === 'starting';
+const RETRY_MS = 5_000;
+
+export class EngineState {
+  private tail = Promise.resolve();
+  private verified: string | undefined;
+
+  constructor(private readonly deps: EngineDeps) {}
+
+  private serial<T>(run: () => Promise<T>) {
+    const result = this.tail.then(run);
+    this.tail = result.then(() => {}, () => {});
+    return result;
+  }
+
+  private valid(slot: Live) {
+    const { now, until, allowed } = this.deps;
+    return now() < Math.min(until, deadline(slot)) && allowed(slot.grant.turn) &&
+      matchesRoute(slot.grant.turn, slot.grant.job);
+  }
+
+  private async current(epoch: string) {
+    const slot = await this.deps.store.read();
+    if (!live(slot) || slot.epoch !== epoch || !this.valid(slot)) throw new Error('Reservation ended.');
+    return slot;
+  }
+
+  async link(raw: EngineLinkCall): Promise<EngineLinkResult> {
+    try {
+      const call = v.parse(engineLinkCall, raw);
+      if (call.op === 'release') return await this.release(call);
+      const { store, now, until, allowed } = this.deps;
+      const { job } = call.request;
+      if (now() >= until || now() >= job.expiresAt) return refuse('expired');
+      if (job.generation !== 1 || job.expiresAt > now() + ENGINE_GRANT_MAX_MS ||
+          Buffer.byteLength(JSON.stringify(call)) > 4 * 1024 * 1024) return refuse('unavailable');
+      if (call.op === 'start' && (!allowed(call.turn) || !matchesRoute(call.turn, job))) return refuse('no_grant');
+      const slot = await store.read();
+      if (slot.phase === 'closing' || (call.op === 'start' && live(slot) && now() < deadline(slot) &&
+        (!same(slot.grant.turn, call.turn) || (!call.replaces && !same(slot.grant.job, job))))) return refuse('busy');
+      return await this.serial(() => this.command(call));
+    } catch {
+      return refuse('unavailable');
+    }
+  }
+
+  async egress(raw: EngineEgressCall): Promise<EngineEgressResult> {
+    const { store, container } = this.deps;
+    try {
+      const call = v.parse(engineEgressCall, raw);
+      const result = await store.change(({ slot }) => {
+        if (slot.phase !== 'active' || this.verified !== slot.epoch || !container.running || !this.valid(slot)) return deny;
+        return authorizeEgress(slot.grant, call);
+      });
+      if (!result.allow) return deny;
+      const slot = await store.read();
+      return slot.phase === 'active' && slot.epoch === this.verified && container.running && this.valid(slot) &&
+        slot.grant.session === 'open' && slot.grant.placeholder === call.placeholder ? result : deny;
+    } catch {
+      return deny;
+    }
+  }
+
+  private async reserve(call: Start) {
+    const { store, container, now, until } = this.deps;
+    const image = container.images.engine;
+    if (!image || !/@sha256:[a-f0-9]{64}$/.test(image)) return refuse('unavailable');
+    const key = randomBytes(32).toString('hex');
+    const epoch = randomUUID();
+    const expiresAt = Math.min(call.request.job.expiresAt, until, now() + ENGINE_GRANT_MAX_MS);
+    const grant = launchGrant(call, key, expiresAt);
+    if (typeof grant === 'string') return refuse(grant);
+    const slot: Live = { phase: 'starting', epoch, image, key, grant, readyBy: now() + 15_000 };
+    return store.change(record => {
+      if (record.slot.phase !== 'idle') return refuse('busy');
+      if (record.slot.last === grant.first.submissionId || !this.valid(slot)) return refuse('no_grant');
+      record.slot = slot;
+      return slot;
+    });
+  }
+
+  private async command(call: Command): Promise<EngineLinkResult> {
+    const { store, container, now } = this.deps;
+    let slot = await store.read();
+    if (slot.phase === 'closing') return refuse('busy');
+    if (live(slot) && !this.valid(slot)) {
+      const expired = same(slot.grant.job, call.request.job);
+      if (!await this.close(slot.epoch)) return refuse('busy');
+      if (expired) return refuse('expired');
+      slot = await store.read();
+    }
+    let fresh = false;
+    if (!live(slot)) {
+      if (call.op !== 'start' || call.replaces) return refuse('no_grant');
+      const reserved = await this.reserve(call);
+      if ('ok' in reserved) return reserved;
+      slot = reserved;
+      fresh = true;
+    }
+    const { epoch } = slot;
+    try {
+      if (this.verified !== epoch) await this.boot(slot, fresh);
+      const active = await this.current(epoch);
+      if (active.phase !== 'active' || !container.running) throw new Error('Lost daemon.');
+      const { job, command } = call.request;
+      const grant = call.op === 'start' ? launchGrant(call, active.key, active.grant.expiresAt, active.grant) : active.grant;
+      if (typeof grant === 'string') return refuse(grant);
+      if (!same(job, grant.job)) return refuse('no_grant');
+      const message: DaemonRequest = call.op === 'start' ? startMessage(call, grant) : {
+        v: ENGINE_DAEMON_PROTOCOL, kind: 'command', holdMs: command.kind === 'poll' ? 2_000 : 0, request: call.request,
+      };
+      if (grant !== active.grant || command.kind === 'permit' || command.kind === 'stop' || command.kind === 'erase') {
+        await store.change(({ slot }) => {
+          if (slot.phase !== 'active' || slot.epoch !== epoch || !this.valid(slot)) throw new Error('Lost grant.');
+          if (grant !== active.grant) slot.grant = grant;
+          if (command.kind === 'permit') slot.grant.permittedSeq = Math.max(slot.grant.permittedSeq, command.seq);
+          if ((command.kind === 'stop' || command.kind === 'erase') && slot.grant.session === 'open') slot.grant.session = 'stopping';
+        });
+      }
+      await this.current(epoch);
+      const reply = await this.post(active.key, message, Math.min(deadline(active), this.deps.until, now() + 8_000));
+      if (!reply?.ok || reply.boot !== active.boot) throw new Error('Lost session.');
+      const progress = readProgress(job, reply.reply);
+      if (progress.kind === 'erased') {
+        await store.change(({ slot }) => {
+          if (slot.phase === 'active' && slot.epoch === epoch && same(slot.grant.job, job)) slot.grant.session = 'erased';
+        });
+      }
+      const current = await this.current(epoch);
+      if (!container.running || !same(current.grant.job, job)) throw new Error('Lost session.');
+      const { spent, report } = current.grant;
+      return { ok: true, reply: reply.reply, spent, ...(report ? { report } : {}) };
+    } catch {
+      await this.close(epoch);
+      return refuse('lost');
+    }
+  }
+
+  private async boot(slot: Live, fresh: boolean) {
+    const { container, store, outbound, now, wait } = this.deps;
+    const { epoch, image, key } = slot;
+    if (image !== container.images.engine) throw new Error('Image changed.');
+    if (fresh) {
+      if (container.running || await container.inspect()) throw new Error('Unclaimed instance.');
+      await this.current(epoch);
+      container.start({ image, instance: 'standard-1', enableInternet: false, env: { CHICKPEA_ENGINE_KEY: key }, labels: { epoch } });
+    }
+    if (!container.running) throw new Error('Lost instance.');
+    await container.setInactivityTimeout(300_000);
+    const handler = outbound();
+    await this.current(epoch);
+    await container.interceptAllOutboundHttp(handler);
+    await this.current(epoch);
+    await container.interceptOutboundHttps('*', handler);
+    const end = Math.min(deadline(slot), this.deps.until, now() + 15_000);
+    while (now() < end && container.running) {
+      await this.current(epoch);
+      const info = await container.inspect();
+      if (!info || info.labels.epoch !== epoch || (info.image && info.image !== image)) break;
+      if (info.image) {
+        await this.current(epoch);
+        const reply = await this.post(key, {}, Math.min(end, now() + 1_000));
+        if (reply) {
+          if (reply.ok || reply.error !== 'invalid' || !v.is(v.pipe(v.string(), v.uuid()), reply.boot) ||
+              (slot.phase === 'active' && slot.boot !== reply.boot)) break;
+          await store.change(record => {
+            if (!live(record.slot) || record.slot.epoch !== epoch || !this.valid(record.slot)) throw new Error('Lost startup.');
+            record.slot = { phase: 'active', epoch, key, image, boot: reply.boot, grant: record.slot.grant };
+          });
+          this.verified = epoch;
+          return;
+        }
+      }
+      await wait(100);
+    }
+    throw new Error('Engine not ready.');
+  }
+
+  private async post(key: string, message: DaemonRequest | Record<string, never>, end: number) {
+    const { container, now } = this.deps;
+    const ms = end - now();
+    if (ms <= 0 || !container.running) throw new Error('Engine not running.');
+    const request = new Request('http://engine-daemon/link', {
+      method: 'POST', headers: { 'content-type': 'application/json', [ENGINE_KEY_HEADER]: key },
+      body: JSON.stringify(message), signal: AbortSignal.timeout(ms),
+    });
+    const response = await container.getTcpPort(ENGINE_DAEMON_PORT).fetch(request).catch(() => undefined);
+    if (!response) return undefined;
+    if (response.status !== 200) {
+      await response.body?.cancel();
+      if (response.status === 401) throw new Error('Rejected daemon key.');
+      return undefined;
+    }
+    return v.parse(daemonReply, await response.json());
+  }
+
+  private async revoke(epoch: string) {
+    return this.deps.store.change(record => {
+      const { slot } = record;
+      if (slot.phase === 'idle' || slot.epoch !== epoch) return false;
+      record.slot = {
+        phase: 'closing', epoch, retryAt: this.deps.now() + RETRY_MS,
+        firstId: live(slot) ? slot.grant.first.submissionId : slot.firstId,
+      };
+      return true;
+    });
+  }
+
+  private async release({ first, opened, turn }: Release): Promise<EngineLinkResult> {
+    const { store } = this.deps;
+    if (!matchesRoute(turn, first) || opened[0] !== first.submissionId) return refuse('no_grant');
+    const epoch = await store.change(record => {
+      const { slot } = record;
+      if (slot.phase === 'idle') {
+        slot.last = first.submissionId;
+        return null;
+      }
+      if (slot.phase === 'closing') return slot.firstId === first.submissionId ? slot.epoch : undefined;
+      if (!same(slot.grant.turn, turn) || !same(slot.grant.first, first) || !opened.includes(slot.grant.job.submissionId)) return undefined;
+      record.slot = { phase: 'closing', epoch: slot.epoch, firstId: first.submissionId, retryAt: this.deps.now() + RETRY_MS };
+      return slot.epoch;
+    });
+    if (epoch === undefined) return refuse('no_grant');
+    if (epoch === null || await this.serial(() => this.destroy(epoch))) return { ok: true };
+    return refuse('unavailable');
+  }
+
+  private async close(epoch: string) {
+    return await this.revoke(epoch) && this.destroy(epoch);
+  }
+
+  private async destroy(epoch: string) {
+    const { store, container } = this.deps;
+    const slot = await store.read();
+    if (slot.phase !== 'closing' || slot.epoch !== epoch) return slot.phase === 'idle';
+    this.verified = undefined;
+    try {
+      if (container.running || await container.inspect()) await container.destroy();
+      if (container.running || await container.inspect() !== null) return false;
+      return await store.change(record => {
+        if (record.slot.phase !== 'closing' || record.slot.epoch !== epoch) return false;
+        record.slot = { phase: 'idle', last: record.slot.firstId };
+        return true;
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  async alarm() {
+    const epoch = await this.deps.store.change(record => {
+      const { slot } = record;
+      if (slot.phase === 'idle' || (live(slot) && this.valid(slot))) return;
+      record.slot = {
+        phase: 'closing', epoch: slot.epoch, retryAt: this.deps.now() + RETRY_MS,
+        firstId: live(slot) ? slot.grant.first.submissionId : slot.firstId,
+      };
+      return slot.epoch;
+    });
+    if (epoch) await this.serial(() => this.destroy(epoch));
+  }
+}

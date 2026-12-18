@@ -536,6 +536,10 @@ const ADDRESSING_SITES: Record<string, { covered: string; sites: readonly string
     covered: "sandbox: the container's own, already recorded when its workspace was opened",
     sites: ['const stub = platformEnv.SANDBOX.get(platformEnv.SANDBOX.idFromString(ctx.containerId));'],
   },
+  'sandbox/native/engine-worker.ts': {
+    covered: "standalone engine: confirms the object's own name after the tenancy check",
+    sites: ['return env.ENGINE.idFromName(engineSandboxId(turn.agentId)).toString() === containerId;'],
+  },
   'sandbox/native/engine-outbound.ts': {
     covered: "sandbox: a native engine's own, standalone only: the handler refuses installation tenancy before this line",
     sites: ['const stub = env.SANDBOX.get(env.SANDBOX.idFromString(containerId));'],

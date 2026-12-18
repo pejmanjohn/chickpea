@@ -8,7 +8,7 @@ import {
   isActiveConnectionActor, projectEffectiveMcpConnections, resolveEffectiveConnectionAccounts,
 } from '../connections/runtime.ts';
 import type { AgentMemory } from '../memory/types.ts';
-import type { EngineReport } from '../sandbox/native/engine-grant.ts';
+import type { EngineReport } from '../sandbox/native/engine-contract.ts';
 import { engineHost, type EngineHost } from '../sandbox/native/engine-host.ts';
 import { engineRouteFor, engineRouteRefusal, type EngineRoute } from './engine-route.ts';
 import { compileMcpConnections, type RuntimePlanV2 } from './runtime-plan.ts';

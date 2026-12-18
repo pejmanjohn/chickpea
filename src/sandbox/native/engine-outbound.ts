@@ -3,7 +3,7 @@ import * as v from 'valibot';
 import { deploymentTenancy } from '../../config/installation-scope.ts';
 import { denySandboxOutbound, NATIVE_ENGINE_TOKEN_ENV, sandboxPlatformEnv, type SandboxOutboundHandler } from '../egress-outbound.ts';
 import { enginePlaceholder } from './daemon-protocol.ts';
-import type { EngineEgressCall, EngineEgressResult, EngineReport } from './engine-grant.ts';
+import type { EngineEgressCall, EngineEgressResult, EngineReport } from './engine-contract.ts';
 
 /**
  * The model host, for a native engine's CLI. The container holds a

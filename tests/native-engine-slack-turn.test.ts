@@ -37,7 +37,7 @@ import { engineDaemon, type DaemonInput, type DaemonOutput } from '../src/sandbo
 import { ENGINE_DAEMON_PORT, ENGINE_KEY_HEADER } from '../src/sandbox/native/daemon-protocol.ts';
 import {
   EngineSandboxState, type EngineContainer, type EngineLinkCall, type EngineReport,
-} from '../src/sandbox/native/engine-grant.ts';
+} from '../src/sandbox/native/engine-legacy.ts';
 import { engineHost, type EngineSandbox } from '../src/sandbox/native/engine-host.ts';
 import { observeSlackAnswerStep, slackToolBoundaryFoldInterceptor } from '../src/slack/follow-up-fold.ts';
 import { resolveSlackInstallationExecutionContext } from '../src/slack/installation-execution.ts';

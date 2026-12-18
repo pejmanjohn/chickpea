@@ -1,0 +1,96 @@
+import * as v from 'valibot';
+import { enginePlaceholder, restoredCalls, restoredFileCheck } from './daemon-protocol.ts';
+import { linkRequest } from './practice-worker.ts';
+
+export const MAX_TURN_MODEL_REQUESTS = 32;
+export const MAX_TURN_LAUNCHES = 3;
+const text = v.pipe(v.string(), v.nonEmpty());
+const count = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
+const job = linkRequest.entries.job;
+
+const turnRef = v.strictObject({
+  turnJobId: text, instanceId: text, flueSubmissionId: text, agentId: text, ownerMembershipId: text,
+  /** The model id the Messages body must name. */
+  apiModel: text,
+});
+
+const report = v.strictObject({
+  /** The permit that let the request through. */
+  seq: v.pipe(count, v.minValue(1)),
+  responseId: v.pipe(v.string(), v.maxLength(128)),
+  state: v.picklist(['started', 'final']),
+  usage: v.strictObject({ input: count, output: count, cacheRead: count, cacheWrite: count }),
+});
+
+export const engineLinkCall = v.variant('op', [
+  v.strictObject({
+    op: v.literal('start'), turn: turnRef,
+    request: v.pipe(linkRequest, v.check(({ command }) => command.kind === 'start')),
+    /** The link submission id of the launch this one replaces, in the same turn. */
+    replaces: v.exactOptional(job.entries.submissionId),
+    restore: v.exactOptional(restoredCalls),
+    restoredFileCheck: v.exactOptional(restoredFileCheck),
+  }),
+  v.strictObject({
+    op: v.literal('exchange'),
+    request: v.pipe(linkRequest, v.check(({ command }) => command.kind !== 'start')),
+  }),
+  v.strictObject({ op: v.literal('release'), turn: turnRef, first: job,
+    opened: v.pipe(v.array(job.entries.submissionId), v.minLength(1), v.maxLength(3)) }),
+]);
+
+export const engineEgressCall = v.variant('op', [
+  v.strictObject({ op: v.literal('check'), placeholder: enginePlaceholder }),
+  v.strictObject({ op: v.literal('spend'), placeholder: enginePlaceholder, model: v.string() }),
+  v.strictObject({ op: v.literal('report'), placeholder: enginePlaceholder, report }),
+]);
+
+const hex = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
+const grant = v.strictObject({
+  first: job, session: v.picklist(['open', 'stopping', 'erased']), launchDigest: hex,
+  turn: turnRef, job, placeholder: enginePlaceholder,
+  /** Set by the turn's first launch. A replacement copies it. */
+  expiresAt: count,
+  launches: v.pipe(count, v.minValue(1), v.maxValue(MAX_TURN_LAUNCHES)),
+  /** This launch's highest permit seq. A list would let a replayed permit count twice. */
+  permittedSeq: count,
+  /** `permittedSeq` at this launch's last spend. A spend needs a newer permit, so unspent permits never add up. */
+  spentSeq: count,
+  /** The turn's Messages requests, over all its launches. */
+  spent: v.pipe(count, v.maxValue(MAX_TURN_MODEL_REQUESTS)),
+  /** This launch's newest usage report. The coordinator reads each one before it permits the next request. */
+  report: v.exactOptional(report),
+});
+
+const epoch = v.pipe(v.string(), v.uuid());
+const live = { epoch, image: text, key: hex, grant };
+export const engineRecord = v.strictObject({
+  version: v.literal(1),
+  slot: v.variant('phase', [
+    v.strictObject({ phase: v.literal('idle'), last: v.exactOptional(job.entries.submissionId) }),
+    v.strictObject({ phase: v.literal('starting'), ...live, readyBy: count }),
+    v.strictObject({ phase: v.literal('active'), ...live, boot: epoch }),
+    v.strictObject({ phase: v.literal('closing'), epoch, firstId: job.entries.submissionId, retryAt: count }),
+  ]),
+});
+
+export type EngineTurnRef = v.InferOutput<typeof turnRef>;
+export type EngineReport = v.InferOutput<typeof report>;
+export type EngineLinkCall = v.InferOutput<typeof engineLinkCall>;
+export type EngineEgressCall = v.InferOutput<typeof engineEgressCall>;
+export type EngineGrant = v.InferOutput<typeof grant>;
+export type EngineJob = EngineGrant['job'];
+export type EngineRecord = v.InferOutput<typeof engineRecord>;
+export type Slot = EngineRecord['slot'];
+export type Live = Extract<Slot, { phase: 'starting' | 'active' }>;
+export type Start = Extract<EngineLinkCall, { op: 'start' }>;
+export type EngineLinkRefusal = 'busy' | 'no_grant' | 'expired' | 'lost' | 'unavailable' | 'launch_limit';
+export type EngineLinkResult =
+  | { ok: true; reply?: unknown; spent?: number; report?: EngineReport }
+  | { ok: false; reason: EngineLinkRefusal };
+export type EngineEgressResult = { allow: true; seq: number } | { allow: false };
+
+export interface EngineRpc {
+  engineLink(call: EngineLinkCall): Promise<EngineLinkResult>;
+  engineEgress(call: EngineEgressCall): Promise<EngineEgressResult>;
+}

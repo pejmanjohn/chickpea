@@ -171,7 +171,7 @@ import type {
   EngineLinkCall,
   EngineLinkResult,
   EngineSandboxState,
-} from './sandbox/native/engine-grant.ts';
+} from './sandbox/native/engine-legacy.ts';
 import { sandboxObjectEnv, sandboxTurnReaders, type SandboxObjectContext } from './sandbox/sandbox-object.ts';
 import { containerStopRecorded, sandboxHostFunctions, type SandboxHostRpc } from './sandbox/sandbox-host.ts';
 import type { SandboxContainerAdmission } from './sandbox/container-lease.ts';
@@ -838,7 +838,7 @@ export class Sandbox extends CloudflareSandbox<PlatformEnv> {
     return this.policyState().recordPullRequestProgress(pullRequest, capturedTurnId);
   }
 
-  /** A native engine's link to the daemon in this container (sandbox/native/engine-grant.ts). */
+  /** A native engine's link to the daemon in this container (sandbox/native/engine-legacy.ts). */
   async engineLink(call: EngineLinkCall): Promise<EngineLinkResult> {
     return (await this.engineState()).link(call);
   }
@@ -851,7 +851,7 @@ export class Sandbox extends CloudflareSandbox<PlatformEnv> {
   private engine: Promise<EngineSandboxState> | undefined;
 
   private engineState(): Promise<EngineSandboxState> {
-    return this.engine ??= import('./sandbox/native/engine-grant.ts').then(({ EngineSandboxState }) => new EngineSandboxState({
+    return this.engine ??= import('./sandbox/native/engine-legacy.ts').then(({ EngineSandboxState }) => new EngineSandboxState({
       enabled: () => nativeEnginesConfigured(this.env),
       storage: this.policyStorage(),
       claimHost: () => this.policyState().claimEngineHost(),

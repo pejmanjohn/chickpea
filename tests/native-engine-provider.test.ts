@@ -18,7 +18,7 @@ import { registerBuiltinPiProvider } from '../src/config/pi-provider.ts';
 import { registeredPiProvider } from '../src/config/pi-provider-registry.ts';
 import type { CustomAgentConfig, ResolvedAssignment } from '../src/config/types.ts';
 import { NATIVE_ENGINE_TOKEN_ENV } from '../src/sandbox/egress-outbound.ts';
-import type { EngineReport } from '../src/sandbox/native/engine-grant.ts';
+import type { EngineReport } from '../src/sandbox/native/engine-contract.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
 import type { ModelRequestPurpose, ModelRequestRecord } from '../src/usage/model-requests.ts';
 import { createWorkModelInvocationInterceptor } from '../src/work/model-invocation.ts';

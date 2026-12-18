@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { engineSandboxId } from '../src/agents/engine-route.ts';
 import {
   ENGINE_TURN_MAX_MS, type EngineLinkCall, type EngineLinkRefusal, type EngineLinkResult, type EngineReport,
-} from '../src/sandbox/native/engine-grant.ts';
+} from '../src/sandbox/native/engine-legacy.ts';
 import { engineHost, EngineLinkRefused } from '../src/sandbox/native/engine-host.ts';
 import { MAX_ENGINE_RESULT_LENGTH, type LinkRequest } from '../src/sandbox/native/practice-worker.ts';
 

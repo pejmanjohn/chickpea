@@ -15,7 +15,7 @@ import type { CustomAgentConfig, McpConnectionConfig, ResolvedAssignment } from 
 import { agentMemoryPromptBlock } from '../src/memory/runtime.ts';
 import { bindCurrentRequestConversation, memoryToolPolicyInterceptor, serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import type { AgentMemory } from '../src/memory/types.ts';
-import type { EngineLinkCall, EngineLinkResult, EngineTurnRef } from '../src/sandbox/native/engine-grant.ts';
+import type { EngineLinkCall, EngineLinkResult, EngineTurnRef } from '../src/sandbox/native/engine-legacy.ts';
 import { engineHost, type EngineHost } from '../src/sandbox/native/engine-host.ts';
 import type { LinkProgress, LinkRequest } from '../src/sandbox/native/practice-worker.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';

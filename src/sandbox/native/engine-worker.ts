@@ -1,0 +1,52 @@
+import type { DurableObjectId, Fetcher } from '@cloudflare/workers-types';
+import { DurableObject, type DurableObjectState } from 'cloudflare:workers';
+import { engineSandboxId, engineUntil, parseEngineRoutes } from './engine-config.ts';
+import { EngineState, type EngineContainer } from './engine-container.ts';
+import type { EngineEgressCall, EngineLinkCall, EngineRpc } from './engine-contract.ts';
+import { EngineStore, type EngineStorage } from './engine-store.ts';
+
+interface CompanionEnv {
+  ENGINE: {
+    idFromName(name: string): DurableObjectId;
+    idFromString(id: string): DurableObjectId;
+    get(id: DurableObjectId): EngineRpc;
+  };
+  CHICKPEA_ENGINE_UNTIL: string;
+  CHICKPEA_NATIVE_ENGINES: string;
+  CHICKPEA_TENANCY: string;
+  NATIVE_ENGINE_CLAUDE_TOKEN?: string;
+}
+
+interface EngineContext extends DurableObjectState {
+  container: EngineContainer;
+  storage: DurableObjectState['storage'] & EngineStorage;
+  exports: { EngineOutbound(options: { props: { containerId: string } }): Fetcher };
+}
+
+export class NativeEngine extends DurableObject<CompanionEnv> implements EngineRpc {
+  readonly #state: EngineState;
+
+  constructor(ctx: EngineContext, env: CompanionEnv) {
+    super(ctx, env);
+    const containerId = ctx.id.toString();
+    const routes = parseEngineRoutes(env.CHICKPEA_NATIVE_ENGINES);
+    this.#state = new EngineState({
+      store: new EngineStore(ctx.storage), container: ctx.container,
+      outbound: () => ctx.exports.EngineOutbound({ props: { containerId } }),
+      until: engineUntil(env.CHICKPEA_ENGINE_UNTIL), now: Date.now,
+      wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
+      allowed(turn) {
+        if (env.CHICKPEA_TENANCY !== 'standalone' || !routes.some(route =>
+          route.agentId === turn.agentId && route.ownerMembershipId === turn.ownerMembershipId)) return false;
+        return env.ENGINE.idFromName(engineSandboxId(turn.agentId)).toString() === containerId;
+      },
+    });
+    if (ctx.container?.running) ctx.blockConcurrencyWhile(() => ctx.container.setInactivityTimeout(300_000));
+  }
+
+  engineLink(call: EngineLinkCall) { return this.#state.link(call); }
+  engineEgress(call: EngineEgressCall) { return this.#state.egress(call); }
+  alarm() { return this.#state.alarm(); }
+}
+
+export default { fetch: () => new Response(null, { status: 404 }) };

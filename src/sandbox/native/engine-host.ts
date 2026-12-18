@@ -9,7 +9,7 @@ import type { RestoredFileCheck } from './daemon-protocol.ts';
 import {
   ENGINE_TURN_MAX_MS,
   type EngineLinkCall, type EngineLinkRefusal, type EngineLinkResult, type EngineReport, type EngineTurnRef,
-} from './engine-grant.ts';
+} from './engine-legacy.ts';
 import { MAX_ENGINE_RESULT_LENGTH } from './practice-worker.ts';
 
 /**
