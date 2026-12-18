@@ -4401,9 +4401,9 @@
       '<div class="onboarding-progress" aria-hidden="true"><i></i></div></section>';
   }
 
-  // A keyless provider is listed only where its runtime is already set up,
-  // since there is nothing to configure for it here.
   function onboardingProviderHtml() {
+    // A keyless provider is listed only where its runtime is already set up,
+    // since there is nothing to configure for it here.
     var providers = ONBOARDING_PROVIDERS.filter(function (provider) {
       return !provider.keyless || onboardingProviderConfigured(provider.id);
     });
