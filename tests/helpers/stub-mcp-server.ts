@@ -22,7 +22,7 @@ export function installStubMcpServer(url: string, tools: readonly string[], fixt
   description?: string;
   toolStream?: 'complete' | 'interrupted' | undefined;
   onRequest?(method: string, authorization: string | undefined): Promise<401 | 403 | 307 | void>;
-  answer(args: unknown): string;
+  answer(args: unknown): string | Error;
 }): StubMcpServer {
   const origin = new URL(url).origin;
   const original = https.request;
@@ -43,7 +43,9 @@ export function installStubMcpServer(url: string, tools: readonly string[], fixt
         };
       case 'tools/call':
         calls.push(String(message.params?.name));
-        return { content: [{ type: 'text', text: fixture?.answer(message.params?.arguments) ?? 'stub answer' }] };
+        const result = fixture?.answer(message.params?.arguments) ?? 'stub answer';
+        if (result instanceof Error) return { isError: true, content: [{ type: 'text', text: result.message }] };
+        return { content: [{ type: 'text', text: result }] };
       default:
         return {};
     }

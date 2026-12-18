@@ -2,10 +2,12 @@
 // argv: <mode> <report file> [tool name] <CLI arguments...>. The report records what the CLI received.
 import { spawn } from 'node:child_process';
 import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+import { Readable } from 'node:stream';
 
 const [mode, reportFile, ...argv] = process.argv.slice(2);
 const requested = argv[0]?.startsWith('--') ? undefined : argv.shift();
-const report = { argv, env: { ...process.env }, cwd: process.cwd(), mcp: [], calls: [] };
+const report = { pid: process.pid, argv, env: { ...process.env }, cwd: process.cwd(), mcp: [], calls: [] };
 const save = () => {
   writeFileSync(reportFile + '.tmp', JSON.stringify(report));
   renameSync(reportFile + '.tmp', reportFile);
@@ -49,10 +51,27 @@ async function rpc(method, params, notify = false) {
   const response = await fetch(url, {
     method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify(body),
   });
-  const text = await response.text();
-  report.mcp.push({ method, status: response.status, body: text ? JSON.parse(text) : undefined });
+  let reply;
+  if (response.headers.get('content-type')?.startsWith('text/event-stream')) {
+    const lines = createInterface({ input: Readable.fromWeb(response.body) });
+    for await (const line of lines) {
+      if (!line.startsWith('data: ')) continue;
+      const event = JSON.parse(line.slice(6));
+      if (event.method === 'notifications/tools/list_changed') {
+        const { result } = await rpc('tools/list');
+        report.refreshed = result.tools.map(({ name }) => name);
+      } else if (event.id === body.id) {
+        reply = event;
+        break;
+      }
+    }
+  } else {
+    const text = await response.text();
+    if (text) reply = JSON.parse(text);
+  }
+  report.mcp.push({ method, status: response.status, body: reply });
   save();
-  return text ? JSON.parse(text) : undefined;
+  return reply;
 }
 
 const session = 'fake-session';
@@ -79,25 +98,96 @@ if (mode === 'is-error') {
   process.exit(0);
 }
 
-delta('Let me ');
-delta('check.');
-delta('sub-agent text', 'toolu_parent');
-const tool = requested === undefined ? tools[0] : tools.find(({ name }) => name === requested);
-if (!tool) process.exit(2);
-const toolUseId = 'toolu_fake_1';
-const call = () => rpc('tools/call', { name: tool.name, arguments: { order: '43' }, _meta: { 'claudecode/toolUseId': toolUseId } });
-print({ type: 'assistant', message: { content: [{ type: 'tool_use', id: toolUseId, name: 'mcp__chickpea__' + tool.name, input: { order: '43' } }] } });
-if (mode === 'stop-mid-read') {
-  report.helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }).pid;
-  save();
-  await call().catch(() => {});
-  await new Promise(() => setInterval(() => {}, 1000));
+async function modelRequest(stream = false) {
+  if (!process.env.ANTHROPIC_BASE_URL) return;
+  const response = await fetch(process.env.ANTHROPIC_BASE_URL + '/v1/messages', {
+    method: 'POST', body: JSON.stringify({ placeholder: process.env.CLAUDE_CODE_OAUTH_TOKEN, model: flags.get('--model') }),
+  });
+  if (!response.ok) process.exit(2);
+  if (!stream) return response.text();
+  let text = '';
+  for await (const line of createInterface({ input: Readable.fromWeb(response.body) })) {
+    const part = JSON.parse(line);
+    delta(part);
+    text += part;
+  }
+  return text;
 }
-report.calls = [await call()];
-save();
-const output = report.calls[0].result.content[0].text;
-print({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: toolUseId, content: [{ type: 'text', text: output }] }] } });
-delta('Order 43: ');
-delta(output);
-print({ type: 'assistant', message: { content: [{ type: 'text', text: 'Order 43: ' + output }] } });
-print({ type: 'result', subtype: 'success', is_error: false, result: 'Order 43: ' + output, session_id: session });
+
+function use(name, input, id = 'toolu_fake_1') {
+  return { type: 'tool_use', id, name: 'mcp__chickpea__' + name, input };
+}
+
+async function call({ id, name, input }) {
+  const reply = await rpc('tools/call', {
+    name: name.slice('mcp__chickpea__'.length), arguments: input, _meta: { 'claudecode/toolUseId': id },
+  });
+  report.calls.push(reply);
+  save();
+  print({ type: 'user', message: { content: [{
+    type: 'tool_result', tool_use_id: id, ...(reply.result.isError ? { is_error: true } : {}), content: reply.result.content,
+  }] } });
+  return reply.result.content[0].text;
+}
+
+async function singleCall(request) {
+  print({ type: 'assistant', message: { content: [request] } });
+  return call(request);
+}
+
+function startHelper() {
+  const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  helper.unref();
+  process.on('exit', () => helper.kill());
+  report.helper = helper.pid;
+  save();
+}
+
+function answer(text) {
+  print({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+  print({ type: 'result', subtype: 'success', is_error: false, result: text, session_id: session });
+}
+
+await modelRequest();
+if (mode === 'memory') {
+  if (report.resume) {
+    delta('I saved the new hours.');
+    answer('I saved the new hours.');
+  } else {
+    const inspect = use('inspect_memory', { agentId: 'agent_sprout' });
+    const { result: { revision } } = JSON.parse(JSON.parse(await singleCall(inspect)));
+    await modelRequest();
+    const save = use('update_agent_memory', { expectedRevision: revision, body: 'The warehouse opens at nine.' }, 'toolu_save');
+    await singleCall(save);
+  }
+} else if (mode === 'stream' || mode === 'stop-stream') {
+  if (mode === 'stop-stream') startHelper();
+  await singleCall(use('stream_answer', {}));
+  answer(await modelRequest(true));
+} else if (mode === 'large-result') {
+  const page = await singleCall(use(requested, { order: '43' }));
+  await modelRequest();
+  answer(page.trimEnd().split('\n').at(-1));
+} else if (mode === 'activate') {
+  await singleCall(use('activate_skill', { name: 'agent-authoring' }));
+  await modelRequest();
+  answer('I can propose workspace changes.');
+} else {
+  delta('Let me ');
+  delta('check.');
+  delta('sub-agent text', 'toolu_parent');
+  const tool = requested === undefined ? tools[0] : tools.find(({ name }) => name === requested);
+  if (!tool) process.exit(2);
+  const calls = [use(tool.name, { order: '43' })];
+  if (mode === 'two-calls') calls.push(use(tool.name, { order: '44' }, 'toolu_fake_2'));
+  print({ type: 'assistant', message: { content: calls } });
+  if (mode === 'stop-mid-read') startHelper();
+  let output;
+  for (const request of calls) output = await call(request);
+  await modelRequest();
+  if (mode === 'stop-mid-read') await new Promise(() => setInterval(() => {}, 1000));
+  const prefix = 'Order ' + calls.at(-1).input.order + ': ';
+  delta(prefix);
+  delta(output);
+  answer(prefix + output);
+}

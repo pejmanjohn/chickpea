@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHmac, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { json } from 'node:stream/consumers';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -53,9 +56,8 @@ import { AGENT, MEMBER, OWNER, PUBLIC_CHANNEL, TEAM, withLane, type Lane } from 
  *
  * The engine Sandbox is a stand-in made of the real parts: EngineSandboxState
  * holds the grant, engineDaemon is the daemon, and claudeCodeExecution drives
- * the fake CLI as its binary. The fake CLI sends no model request, so the
- * stand-in spends each permit and stores its usage report where the model-host
- * handler would, through the state's `egress`.
+ * the fake CLI as its binary. The loopback Messages server spends and
+ * reports through the state's `egress` for each actual request.
  *
  * Three things here are the lane's and not the product's. The offline lane
  * seam lets the Node target hold an engine route. The interceptor is given the
@@ -70,6 +72,13 @@ const OWNER_TOKEN = 'sk-ant-oat01-the-owners-subscription-token';
 const READ = `mcp__${MCP_ACCOUNT}__${MCP_TOOLS.read}`;
 const PI_FOOTER = `Sprout | ${AGENT_MODEL} | <https://chickpea.example/admin/agents/agent_sprout|Configure>`;
 const ENGINE_FOOTER = `Sprout | ${AGENT_MODEL} · via Claude Code | <https://chickpea.example/admin/agents/agent_sprout|Configure>`;
+const PARAGRAPH = [
+  'Start by checking the shipping label against the order, including the apartment number and postal code.',
+  'If the address is correct, look up the tracking number on the carrier’s site and check when the package was last scanned.',
+  'A scan at the local depot means the parcel is still with the carrier. A delivery scan usually includes a photo or a short note.',
+  'That detail can tell you whether the driver left it at another entrance or with a neighbor.',
+].join(' ');
+const ENDING = 'If you still cannot find the parcel, contact the carrier with your tracking number.';
 const ENGINE_RECORD = 'chickpea.sandbox.engine.v1';
 
 const seconds = Math.floor(Date.now() / 1000) - 60;
@@ -85,11 +94,21 @@ class MemoryStorage implements SandboxPolicyStorage {
 interface Launch {
   mode: string;
   placeholder: string;
-  report(): { stdin: string; systemPrompt: string; allowed: string[]; listed: string[]; env: Record<string, string>; helper?: number };
+  spent?: number;
+  previousAllowed?: boolean;
+  resultReads?: string[];
+  report(): {
+    pid: number;
+    argv: string[];
+    refreshed?: string[];
+    resume?: { path: string; lines: { message: { role: string; content: unknown } }[] };
+    calls: { result: { isError?: boolean; content: { text: string }[] } }[];
+    stdin: string; systemPrompt: string; allowed: string[]; listed: string[]; env: Record<string, string>; helper?: number;
+  };
 }
 
 /** The Agent's engine Sandbox and its container. */
-function engineSandboxStandIn(enabled: () => boolean) {
+async function engineSandboxStandIn(enabled: () => boolean) {
   const directory = mkdtempSync(join(tmpdir(), 'chickpea-engine-stand-in-'));
   const storage = new MemoryStorage();
   const policy = new SandboxPolicyState(storage);
@@ -99,9 +118,9 @@ function engineSandboxStandIn(enabled: () => boolean) {
     onWaiting: undefined as (() => void) | undefined,
     /** The next launch's fake CLI mode. */
     mode: 'answer',
+    continueAnswer: undefined as Promise<void> | undefined,
   };
   let daemon: { handle(input: DaemonInput): Promise<DaemonOutput> } | undefined;
-  let apiModel = '';
 
   const container: EngineContainer = {
     running: () => daemon !== undefined,
@@ -131,7 +150,7 @@ function engineSandboxStandIn(enabled: () => boolean) {
             report: () => JSON.parse(readFileSync(reportFile, 'utf8')),
           });
           return claudeCodeExecution({
-            ...launch, binary, home: join(home, 'home'), uid: process.getuid!(), gid: process.getgid!(),
+            ...launch, fixtureMessagesUrl, binary, home: join(home, 'home'), uid: process.getuid!(), gid: process.getgid!(),
             caFile: '/etc/cloudflare/certs/cloudflare-containers-ca.crt',
           });
         },
@@ -145,38 +164,71 @@ function engineSandboxStandIn(enabled: () => boolean) {
     randomBytes: (length) => crypto.getRandomValues(new Uint8Array(length)),
   });
 
-  /** The model request a permit lets the CLI make, counted as the model-host handler counts it. */
-  async function modelRequest(seq: number) {
-    const { placeholder, mode } = seen.launches.at(-1)!;
-    const spent = await state.egress({ op: 'spend', placeholder, model: apiModel });
-    assert.deepEqual(spent, { allow: true, seq }, 'the permit covers one model request');
+  async function modelRequest(placeholder: string, model: string) {
+    const spent = await state.egress({ op: 'spend', placeholder, model });
+    if (!spent.allow) return;
+    const { seq } = spent;
+    const launch = seen.launches.at(-1)!;
+    launch.spent = grant()!.spent;
     const request = seen.reports.length + 1;
-    // The stop-mid-read CLI never finishes its second message.
-    const cut = mode === 'stop-mid-read' && seq > 1;
+    const cut = (launch.mode === 'stop-mid-read' || launch.mode === 'stop-stream') && seq > 1;
     const report: EngineReport = {
       seq, responseId: `msg_stand_in_${request}`, state: cut ? 'started' : 'final',
       usage: { input: 1_000 + request, output: cut ? 0 : 20 + request, cacheRead: 300, cacheWrite: 40 },
     };
-    assert.deepEqual(await state.egress({ op: 'report', placeholder, report }), { allow: true, seq });
+    const recorded = await state.egress({ op: 'report', placeholder, report });
+    if (!recorded.allow || recorded.seq !== seq) return;
     seen.reports.push(report);
+    return report;
   }
+
+  function grant() {
+    return (storage.values.get(ENGINE_RECORD) as { grant?: { spent: number } } | undefined)?.grant;
+  }
+
+  const messages = createServer(async (req, res) => {
+    if (req.method !== 'POST' || req.url !== '/v1/messages') return res.writeHead(404).end();
+    const body = await json(req) as { placeholder: string; model: string };
+    const report = await modelRequest(body.placeholder, body.model);
+    if (!report) return res.writeHead(403).end();
+    if (seen.continueAnswer && report.seq > 1) {
+      res.write(JSON.stringify(PARAGRAPH + '\n\n') + '\n');
+      await seen.continueAnswer;
+      if (res.destroyed) return;
+      res.write(JSON.stringify(ENDING) + '\n');
+    }
+    res.end();
+  });
+  messages.listen(0, '127.0.0.1');
+  await once(messages, 'listening');
+  const address = messages.address();
+  assert.ok(address && typeof address === 'object');
+  const fixtureMessagesUrl = `http://127.0.0.1:${address.port}`;
 
   const sandbox: EngineSandbox = {
     async engineLink(call: EngineLinkCall) {
       const command = call.op === 'exchange' ? call.request.command : undefined;
       if (command?.kind !== 'poll') seen.link.push(command?.kind ?? call.op);
-      if (call.op === 'start') apiModel = call.turn.apiModel;
+      if (command?.kind === 'result' && command.reads) {
+        seen.launches.at(-1)!.resultReads = command.reads.map(({ name }) => name);
+      }
       const result = await state.link(call);
-      if (command?.kind === 'permit' && result.ok) await modelRequest(command.seq);
+      if (call.op === 'start' && call.replaces && result.ok) {
+        const previous = seen.launches.at(-2)!;
+        seen.launches.at(-1)!.previousAllowed = (await state.egress({ op: 'check', placeholder: previous.placeholder })).allow;
+      }
       if (command?.kind === 'poll' && result.ok && result.report?.state === 'started') seen.onWaiting?.();
       return result;
     },
   };
   return {
     sandbox, seen, state,
-    grant: () => (storage.values.get(ENGINE_RECORD) as { grant?: unknown } | undefined)?.grant,
+    grant,
     hosted: () => storage.values.has(ENGINE_RECORD),
-    close: () => rmSync(directory, { recursive: true, force: true }),
+    close() {
+      messages.close();
+      rmSync(directory, { recursive: true, force: true });
+    },
   };
 }
 
@@ -296,7 +348,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
   // The Pi turns and the judge need the installation's Anthropic key to be present. The stand-in provider never sends it.
   process.env.ANTHROPIC_API_KEY = 'sk-ant-api03-offline-not-a-key';
   const orders = {
-    answers: [] as string[],
+    answers: [] as (string | Error)[],
     during: undefined as (() => Promise<void>) | undefined,
   };
   const mcp = installStubMcpServer(MCP_URL, Object.values(MCP_TOOLS), {
@@ -330,7 +382,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
   };
 
   let laneEnv: PlatformEnv | undefined;
-  const standIn = engineSandboxStandIn(() => nativeEnginesConfigured(laneEnv));
+  const standIn = await engineSandboxStandIn(() => nativeEnginesConfigured(laneEnv));
   try {
     await withLane(async (lane) => {
       await provision(lane);
@@ -380,8 +432,9 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
 
       /** One Slack message to the Agent and everything its turn left behind. */
       async function say(input: {
-        user: string; text: string; thread?: string; during?: (root: string) => Promise<void>;
+        user: string; text: string; thread?: string; mode?: string; during?: (root: string) => Promise<void>;
       }) {
+        standIn.seen.mode = input.mode ?? 'answer';
         const ts = timestamp();
         const root = input.thread ?? ts;
         const mark = lane.slack.wireLog.length;
@@ -433,6 +486,57 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           engineEvents: engineEvents.slice(events),
         };
       }
+
+      async function streamedTurn(mode: 'stream' | 'stop-stream') {
+        const mark = lane.slack.wireLog.length;
+        const visible = Promise.withResolvers<void>();
+        const deadline = Promise.withResolvers<never>();
+        const finish = Promise.withResolvers<void>();
+        standIn.seen.continueAnswer = finish.promise;
+        const log = lane.slack.wireLog;
+        const push = log.push;
+        log.push = (...entries) => {
+          const length = push.apply(log, entries);
+          queueMicrotask(() => {
+            const text = lane.wire(mark)
+              .filter(({ ok, method }) => ok && (method === 'chat.startStream' || method === 'chat.appendStream'))
+              .flatMap(({ body }) => (body.chunks ?? []) as { type: string; text?: string }[])
+              .filter(({ type }) => type === 'markdown_text').map(({ text }) => text).join('');
+            if (text === PARAGRAPH) visible.resolve();
+          });
+          return length;
+        };
+        let waitingFor = 'Slack did not receive the first paragraph while the CLI waited.';
+        const timer = setTimeout(() => deadline.reject(new Error(waitingFor)), 10_000);
+        const turn = say({ user: OWNER, text: 'How do I find a missing parcel?', mode });
+        try {
+          await Promise.race([
+            visible.promise, deadline.promise, turn.then(() => assert.fail('the turn ended before Slack received the paragraph')),
+          ]);
+          const start = lane.wire(mark).find(({ method }) => method === 'chat.startStream');
+          assert.ok(start?.ok && start.responseTs, 'Slack opened the stream');
+          assert.ok(!lane.sentToSlack(mark).includes('chat.stopStream'), 'the stream is still open');
+          const { pid, helper } = standIn.seen.launches.at(-1)!.report();
+          assert.ok(alive(pid), 'the CLI is still running when Slack holds the first paragraph');
+          if (mode === 'stop-stream') {
+            assert.ok(helper && alive(helper) && alive(-pid), 'the CLI has a live process group including a helper');
+            waitingFor = 'Stop did not end the turn while the CLI waited.';
+            await deliver({
+              type: 'agent_session_stopped', channel: PUBLIC_CHANNEL, thread_ts: start.body.thread_ts, user: OWNER,
+              event_ts: timestamp(), streaming_message_ts: [start.responseTs],
+            });
+            await Promise.race([turn, deadline.promise]);
+          }
+        } finally {
+          clearTimeout(timer);
+          log.push = push;
+          finish.resolve();
+          standIn.seen.continueAnswer = undefined;
+          await turn;
+        }
+        return turn;
+      }
+
       const usageOf = (report: EngineReport) => ({
         provider: 'claude-code', model: MODEL_ID, purpose: 'reply', funding: 'customer',
         outcome: report.state === 'final' ? 'completed' : 'stopped', id: report.responseId,
@@ -590,12 +694,11 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         });
 
         await t.test('Stop while the engine is waiting: the turn ends as a stopped turn, and the engine is stopped, erased and released', async () => {
-          standIn.seen.mode = 'stop-mid-read';
           orders.answers.push('held at customs');
           const waiting = Promise.withResolvers<void>();
           standIn.seen.onWaiting = () => waiting.resolve();
           const turn = await say({
-            user: OWNER, text: 'Where is order 43 now?',
+            user: OWNER, text: 'Where is order 43 now?', mode: 'stop-mid-read',
             async during(root) {
               await waiting.promise;
               const press = {
@@ -606,7 +709,6 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
               await deliver(press);
             },
           });
-          standIn.seen.mode = 'answer';
           standIn.seen.onWaiting = undefined;
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, `Stopped by <@${OWNER}>.`]]);
           assert.deepEqual(turn.link, ['prepare', 'start', 'permit', 'result', 'permit', 'stop', 'erase', 'release']);
@@ -619,6 +721,114 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           const posted = lane.slack.wireLog.length;
           await new Promise((resolve) => setTimeout(resolve, 300));
           assert.equal(lane.slack.wireLog.length, posted, 'nothing is posted after the stop');
+        });
+
+        await t.test('two calls in one response: an error reaches the CLI and the second call needs no model request', async () => {
+          orders.answers.push(new Error('Order 43 is unavailable.'), 'ships Friday');
+          const turn = await say({ user: OWNER, text: 'Check orders 43 and 44.', mode: 'two-calls' });
+          assert.deepEqual(turn.reads, [MCP_TOOLS.read, MCP_TOOLS.read]);
+          assert.deepEqual(turn.link, ['prepare', 'start', 'permit', 'result', 'permit', 'result', 'permit', 'erase', 'release']);
+          assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'Order 44: ships Friday']]);
+          const [launch] = turn.launches;
+          assert.deepEqual(launch!.report().calls.map(({ result }) => result), [
+            { isError: true, content: [{ type: 'text', text: 'Order 43 is unavailable.' }] },
+            { content: [{ type: 'text', text: 'ships Friday' }] },
+          ], 'the first call failed and the second succeeded');
+          assert.equal(launch!.spent, 2, 'the grant counts requests across three permits');
+          assert.deepEqual(turn.reports.map(({ seq }) => seq), [1, 5]);
+          const first = usageOf(turn.reports[0]!);
+          assert.deepEqual(turn.replyRows, [
+            first, { ...first, id: null, input: 0, output: 0, cached: 0, written: 0 }, usageOf(turn.reports[1]!),
+          ], 'the step between requests has zero usage and no response id');
+        });
+
+        await t.test('replacing memory resumes only the save receipt under a new grant placeholder', async () => {
+          const previous = 'The warehouse opens at six.';
+          const body = 'The warehouse opens at nine.';
+          await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: previous, expectedRevision: 0 });
+          const turn = await say({ user: OWNER, text: `Replace the warehouse hours in memory. Remember: ${body}`, mode: 'memory' });
+          assert.equal(turn.launches.length, 2, 'the save replaced the launch');
+          const [first, second] = turn.launches;
+          const original = first!.report().stdin;
+          assert.ok(original.includes(previous));
+          assert.equal(second!.previousAllowed, false, 'the first placeholder is denied while the second grant is live');
+          const { argv, resume } = second!.report();
+          assert.ok(resume, 'the replacement CLI got a session file');
+          assert.equal(argv[argv.indexOf('--resume') + 1], resume.path);
+          assert.ok(!JSON.stringify(resume.lines).includes(previous), 'the removed note never reaches the replacement');
+          const [prompt, ...history] = resume.lines.map(({ message }) => message);
+          assert.deepEqual(prompt, { role: 'user', content: original.replace(previous, body) }, 'the new note replaced the old one');
+          const operationId = lane.db.get(
+            "SELECT operation_id FROM management_requests WHERE status = 'completed' ORDER BY rowid DESC LIMIT 1",
+          )?.operation_id;
+          assert.ok(operationId);
+          assert.deepEqual(history, [
+            { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_save', name: 'mcp__chickpea__update_agent_memory',
+              input: { expectedRevision: 1, body } }] },
+            { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_save',
+              content: [{ type: 'text', text: JSON.stringify({ operationId, revision: 2 }) }] }] },
+          ], 'only the save and its receipt are restored');
+          assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'I saved the new hours.']]);
+          assert.deepEqual(await lane.stores.memory.getAgentMemory(AGENT), { agentId: AGENT, body, revision: 2 });
+        });
+
+        await t.test('activating agent-authoring adds the change tools before the next request in the same launch', async () => {
+          const turn = await say({ user: OWNER, text: 'What can you do with agent-authoring?', mode: 'activate' });
+          assert.equal(turn.launches.length, 1);
+          const [launch] = turn.launches;
+          const { listed, refreshed, calls } = launch!.report();
+          assert.ok(launch!.resultReads, 'the activation result carried the new tool list');
+          assert.deepEqual(refreshed, launch!.resultReads, 'the CLI listed the updated tools before taking the result');
+          assert.deepEqual(refreshed!.filter((name) => !listed.includes(name)).sort(), [
+            'apply_workspace_changes', 'get_operation', 'propose_workspace_changes', 'undo_workspace_change',
+          ]);
+          assert.ok(!calls[0]!.result.isError, 'agent-authoring activated');
+          assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'I can propose workspace changes.']]);
+        });
+
+        await t.test('a declared answer reaches Slack while the CLI is still writing it', async () => {
+          const turn = await streamedTurn('stream');
+          assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, PARAGRAPH + '\n\n' + ENDING]]);
+          assert.deepEqual(turn.replyRows, turn.reports.map(usageOf));
+        });
+
+        await t.test('Stop seals the streamed paragraph, ends the engine and lets the next turn start in the thread', async () => {
+          const turn = await streamedTurn('stop-stream');
+          const { pid, helper } = turn.launches[0]!.report();
+          assert.ok(helper && !alive(helper) && !alive(pid) && !alive(-pid), 'Stop killed the whole CLI process group');
+          assert.equal(standIn.grant(), undefined, 'Stop released the grant');
+          assert.deepEqual(turn.link.slice(-3), ['stop', 'erase', 'release']);
+          const wire = lane.wire(turn.mark);
+          const streamTs = wire.find(({ method }) => method === 'chat.startStream')!.responseTs;
+          const sealed = wire.filter(({ method }) => method === 'chat.stopStream');
+          assert.deepEqual(sealed.map(({ ok, body }) => [ok, body.ts]), [[true, streamTs]]);
+          assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, `${PARAGRAPH}\n\nStopped by <@${OWNER}>.`]],
+            'Stop sealed the same message with the paragraph and the Stop note');
+          assert.deepEqual(turn.turnRow, { status: 'interrupted', ...ENGINE_TURN });
+          assert.deepEqual(turn.reports.map(({ state }) => state), ['final', 'started']);
+          assert.deepEqual(turn.replyRows, turn.reports.map(usageOf), 'one stopped row carries the cut request’s started report');
+          const posted = lane.slack.wireLog.length;
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          assert.equal(lane.slack.wireLog.length, posted, 'nothing is posted for 300 ms after Stop');
+
+          orders.answers.push('at the depot');
+          const next = await say({ user: OWNER, thread: turn.root, text: 'Where is order 43?' });
+          assert.deepEqual(next.engineEvents, [], 'the next turn starts without a busy refusal');
+          assert.equal(next.launches.length, 1);
+          assert.deepEqual(next.finals, [[PUBLIC_CHANNEL, turn.root, 'Order 43: at the depot']]);
+        });
+
+        await t.test('a 50,000-unit tool result reaches the CLI whole in one launch', async () => {
+          const page = Array.from({ length: 5_000 }, (_, i) => 'Item ' + String(i).padStart(4, '0') + '\n').join('');
+          assert.equal(page.length, 50_000);
+          orders.answers.push(page);
+          const turn = await say({ user: OWNER, text: 'What is the last item in order 43?', mode: 'large-result' });
+          assert.equal(turn.launches.length, 1);
+          const { calls } = turn.launches[0]!.report();
+          assert.equal(calls.length, 1);
+          assert.ok(!calls[0]!.result.isError, 'the hosted result limit admits 50,000 units');
+          assert.equal(calls[0]!.result.content[0]!.text, page, 'the CLI received every line of the page');
+          assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'Item 4999']]);
         });
 
         await t.test('the connection is withdrawn between the tool call and the next step: the turn fails closed with no further model step', async () => {
