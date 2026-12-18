@@ -16009,6 +16009,11 @@ test('onboarding skips channel publication, validates a provider, requires a mod
   assert.equal(harness.onboardingProviderContinue()?.disabled, true, 'a blank key turns it off again');
   typeKey('sk-ant-onboarding');
   harness.listeners.click?.({
+    target: actionTarget({ 'data-action': 'onboarding-provider-select', 'data-provider': 'anthropic' }),
+  });
+  assert.match(harness.app.innerHTML, /id="onboarding-provider-key"[^>]* value="sk-ant-onboarding"/, 'choosing the chosen row again keeps the typed key');
+  assert.match(harness.app.innerHTML, /data-action="onboarding-provider-continue">Validate key and continue<\/button>/);
+  harness.listeners.click?.({
     target: actionTarget({ 'data-action': 'onboarding-provider-continue' }),
   });
   assert.match(harness.app.innerHTML, /data-action="onboarding-provider-continue" disabled>Validating&hellip;<\/button>/);

@@ -19167,8 +19167,9 @@
     if (action === "retry-onboarding") { state.onboardingError = ""; render(); loadOnboarding(true); }
     if (action === "onboarding-models-retry") { state.onboardingModelsError = false; render(); refreshData(); }
     if (action === "onboarding-provider-select" && !state.onboardingBusy) {
-      state.onboardingProviderSelected = target.getAttribute("data-provider") || "cloudflare";
-      state.onboardingProviderKey = "";
+      var onboardingProviderPicked = target.getAttribute("data-provider") || "cloudflare";
+      if (onboardingProviderPicked !== state.onboardingProviderSelected) state.onboardingProviderKey = "";
+      state.onboardingProviderSelected = onboardingProviderPicked;
       state.onboardingError = "";
       render();
     }
