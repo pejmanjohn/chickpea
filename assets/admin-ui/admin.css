@@ -652,7 +652,7 @@ button, input, textarea, select { font: inherit; }
 .onboarding-brand .brand-wordmark { height: 32px; }
 .onboarding-environment { color: var(--text-3); font-family: var(--mono); font-size: .8125rem; }
 .onboarding-orientation { margin: 48px 0 0; }
-.onboarding-stage { display: flex; flex: 1; flex-direction: column; justify-content: center; padding: 24px 0; }
+.onboarding-stage { display: flex; flex: 1; flex-direction: column; padding: 40px 0 24px; }
 .onboarding-panel { max-width: 640px; width: 100%; }
 .onboarding-eyebrow { color: var(--ember-deep); font-size: .78rem; font-weight: 700; letter-spacing: .12em; margin: 0 0 10px; text-transform: uppercase; }
 .onboarding-title { color: var(--text); font-family: var(--display); font-size: clamp(2.25rem, 3.6vw, 3.3rem); font-weight: 800; letter-spacing: -.01em; line-height: 1.02; margin: 0; text-wrap: balance; }
@@ -856,7 +856,7 @@ button, input, textarea, select { font: inherit; }
   .onboarding-stage { grid-row: 4; }
   .onboarding-orientation { margin: 18px 20px 0; }
   .onboarding-orientation li::before { margin-bottom: 2px; }
-  .onboarding-stage { justify-content: flex-start; padding: 22px 20px 40px; }
+  .onboarding-stage { padding: 22px 20px 40px; }
   .onboarding-environment { display: none; }
   .onboarding-paths { grid-template-columns: minmax(0, 1fr); margin-top: 22px; }
   .onboarding-path { padding: 16px; }
