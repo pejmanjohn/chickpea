@@ -9,7 +9,7 @@ export const QA_LANES = Object.freeze(['amber', 'cobalt', 'violet']);
 
 // Shared imports and each machine's evidence must agree on what identifies an installation.
 export const LANE_INSTALLATION_FIELDS = Object.freeze([
-  'workerName', 'workspaceId', 'authDatabaseId', 'slackAppId', 'botUserId', 'bindingIdentities.TAG_STATE',
+  'workspaceId', 'authDatabaseId', 'slackAppId', 'botUserId', 'bindingIdentities.TAG_STATE',
 ]);
 
 export function isQaLane(value) {
