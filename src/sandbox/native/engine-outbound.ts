@@ -1,7 +1,6 @@
 import * as v from 'valibot';
 
-import { deploymentTenancy } from '../../config/installation-scope.ts';
-import { denySandboxOutbound, NATIVE_ENGINE_TOKEN_ENV, sandboxPlatformEnv, type SandboxOutboundHandler } from '../egress-outbound.ts';
+import { engineUntil } from './engine-config.ts';
 import { enginePlaceholder } from './daemon-protocol.ts';
 import type { EngineEgressCall, EngineEgressResult, EngineReport } from './engine-contract.ts';
 
@@ -343,9 +342,20 @@ export function usageScanner(onReport: (report: UsageReport) => Promise<void>): 
   });
 }
 
-/** The Sandbox method the handler asks: the container's own object, found from an ID the platform sets. */
-interface EngineEgressStub {
-  engineEgress(call: EngineEgressCall): Promise<EngineEgressResult>;
+interface OutboundEnv {
+  ENGINE: {
+    idFromString(id: string): { toString(): string };
+    get(id: { toString(): string }): { engineEgress(call: EngineEgressCall): Promise<EngineEgressResult> };
+  };
+  CHICKPEA_TENANCY: string;
+  CHICKPEA_ENGINE_UNTIL: string;
+  NATIVE_ENGINE_CLAUDE_TOKEN?: string;
+}
+
+function owner(props: unknown) {
+  if (!isRecord(props) || Object.getPrototypeOf(props) !== Object.prototype || Reflect.ownKeys(props).length !== 1) return;
+  const id: unknown = Object.getOwnPropertyDescriptor(props, 'containerId')?.value;
+  return typeof id === 'string' && /^[a-f0-9]{64}$/.test(id) ? id : undefined;
 }
 
 type Counted = Partial<Record<typeof LIMIT_FIELDS[number], string>>;
@@ -383,8 +393,8 @@ type Outcome = { response: Response; seq?: number; requestId?: string; limits?: 
   | { decision: 'denied_content'; reason: Refusal }
 );
 
-const denied = (decision: 'denied_request' | 'denied_grant' | 'failed'): Outcome => ({ response: denySandboxOutbound(), decision });
-const refused = (reason: Refusal): Outcome => ({ response: denySandboxOutbound(), decision: 'denied_content', reason });
+const denied = (decision: 'denied_request' | 'denied_grant' | 'failed'): Outcome => ({ response: new Response('Origin is disallowed', { status: 520 }), decision });
+const refused = (reason: Refusal): Outcome => ({ response: new Response('Origin is disallowed', { status: 520 }), decision: 'denied_content', reason });
 
 function json(status: number, body: string, retryAfter?: string | null): Response {
   return new Response(body, {
@@ -393,15 +403,18 @@ function json(status: number, body: string, retryAfter?: string | null): Respons
 }
 
 async function answer(
-  request: Request, rawEnv: unknown, containerId: string, deps: EngineOutboundDeps,
+  request: Request, rawEnv: unknown, props: unknown, deps: EngineOutboundDeps,
 ): Promise<Outcome> {
-  const env = sandboxPlatformEnv<EngineEgressStub>(rawEnv);
-  // An engine route exists only on a standalone deployment, so no installation's Sandbox is ever asked.
-  if (deploymentTenancy(env) !== 'standalone') return denied('denied_request');
+  const containerId = owner(props);
+  const env = rawEnv as OutboundEnv;
+  const until = engineUntil(env.CHICKPEA_ENGINE_UNTIL);
+  if (!containerId || env.CHICKPEA_TENANCY !== 'standalone' || Date.now() >= until) return denied('denied_request');
   const decision = decideEngineEgress({ method: request.method, url: request.url, headers: request.headers });
   if (decision.kind === 'deny') return denied('denied_request');
   const { placeholder } = decision;
-  const stub = env.SANDBOX.get(env.SANDBOX.idFromString(containerId));
+  const id = env.ENGINE.idFromString(containerId);
+  if (id.toString() !== containerId) return denied('denied_request');
+  const stub = env.ENGINE.get(id);
 
   if (decision.kind === 'local') {
     const check = await stub.engineEgress({ op: 'check', placeholder });
@@ -418,8 +431,9 @@ async function answer(
   if (!spend.allow) return denied('denied_grant');
 
   // The owner's token is read here and nowhere earlier, after every check has passed and a permit is spent.
-  const token = env[NATIVE_ENGINE_TOKEN_ENV];
-  if (typeof token !== 'string' || token === '') return denied('failed');
+  if (Date.now() >= until || request.signal.aborted) return denied('denied_grant');
+  const token = env.NATIVE_ENGINE_CLAUDE_TOKEN;
+  if (typeof token !== 'string' || !token.trim()) return denied('failed');
   headers.set('authorization', `Bearer ${token}`);
   // The request's signal ends the upstream call when the CLI is gone, as after a Stop.
   const upstream = await deps.fetch(decision.beta ? MESSAGES_URL + BETA_QUERY : MESSAGES_URL, {
@@ -462,7 +476,7 @@ const LOGGED_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD',
 /** The path without its query, or `other` for one that could carry content into the log. */
 function loggedPath(url: string): string {
   const { pathname } = new URL(url);
-  return /^[a-z0-9/_.-]{1,64}$/.test(pathname) ? pathname : 'other';
+  return pathname === '/v1/messages' || pathname === '/api/claude_code/policy_limits' ? pathname : 'other';
 }
 
 export interface EngineOutboundDeps {
@@ -470,12 +484,12 @@ export interface EngineOutboundDeps {
   now(): number;
 }
 
-export function engineOutbound(deps: EngineOutboundDeps): SandboxOutboundHandler {
-  return async (request, rawEnv, ctx) => {
+export function engineOutbound(deps: EngineOutboundDeps) {
+  return async (request: Request, rawEnv: unknown, props: unknown) => {
     const began = deps.now();
     let outcome: Outcome;
     try {
-      outcome = await answer(request, rawEnv, ctx.containerId, deps);
+      outcome = await answer(request, rawEnv, props, deps);
     } catch {
       outcome = denied('failed');
     }
@@ -492,7 +506,7 @@ export function engineOutbound(deps: EngineOutboundDeps): SandboxOutboundHandler
   };
 }
 
-export const engineModelOutbound: SandboxOutboundHandler = engineOutbound({
+export const engineModelOutbound = engineOutbound({
   fetch: (input, init) => fetch(input, init),
   now: Date.now,
 });

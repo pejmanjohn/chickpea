@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { test } from 'node:test';
+
+import type { EngineRpc } from '../src/sandbox/native/engine-contract.ts';
+import { jobFor, setup, startCommand, turn } from './fixtures/engine-container.ts';
+import { reachable } from './helpers/import-graph.ts';
+
+const hooks = registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier !== 'cloudflare:workers') return next(specifier, context);
+    const source = 'export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }' +
+      'export class WorkerEntrypoint extends DurableObject {}';
+    return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(source) };
+  },
+});
+const { NativeEngine, EngineOutbound, default: worker } = await import('../src/sandbox/native/engine-worker.ts');
+hooks.deregister();
+
+test('the companion exposes only the two engine RPCs and alarm, no public service or Sandbox SDK', () => {
+  assert.deepEqual(Object.getOwnPropertyNames(NativeEngine.prototype).sort(), ['alarm', 'constructor', 'engineEgress', 'engineLink']);
+  assert.equal(worker.fetch().status, 404);
+  assert.equal(reachable(['src/sandbox/native/engine-worker.ts'], true).has('@cloudflare/sandbox'), false);
+});
+
+test('both intercepts reach the owning object and deny spoofed hosts, tenancy and a mismatched namespace', async t => {
+  const { container, storage } = setup(t);
+  const owner = 'a'.repeat(64);
+  let objectId = owner;
+  let tokenReads = 0;
+  const opened: string[] = [];
+  const env = {
+    CHICKPEA_TENANCY: 'standalone',
+    CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
+    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: turn.agentId, ownerMembershipId: turn.ownerMembershipId, engine: 'claude-code' }]),
+    get NATIVE_ENGINE_CLAUDE_TOKEN() { tokenReads++; return 'sk-ant-oat01-cpe-' + 'b'.repeat(32); },
+    ENGINE: {
+      idFromName: () => objectId,
+      idFromString: (id: string) => id,
+      get(id: string) { opened.push(id); return rpc; },
+    },
+  };
+  const ctx = {
+    id: owner, container: container.api, storage,
+    exports: { EngineOutbound({ props }: { props: unknown }) {
+      assert.deepEqual(props, { containerId: owner });
+      return Reflect.construct(EngineOutbound, [{ props }, env]);
+    } },
+  };
+  const rpc: EngineRpc = new NativeEngine(ctx as never, env as never);
+  const job = jobFor();
+  const call = { op: 'start' as const, turn, request: { job, command: startCommand } };
+  env.CHICKPEA_TENANCY = 'installation';
+  assert.equal((await rpc.engineLink(call)).ok, false);
+  env.CHICKPEA_TENANCY = 'standalone';
+  objectId = 'b'.repeat(64);
+  assert.equal((await rpc.engineLink(call)).ok, false);
+  assert.equal(container.calls.started.length, 0);
+  objectId = owner;
+  assert.ok((await rpc.engineLink(call)).ok);
+  const headers = { authorization: 'Bearer ' + container.launches[0]!.placeholder, 'x-container-id': 'b'.repeat(64) };
+  const http = container.calls.http[0]! as unknown as InstanceType<typeof EngineOutbound>;
+  const https = container.calls.https[0]! as unknown as InstanceType<typeof EngineOutbound>;
+  assert.equal((await http.fetch(new Request('http://api.anthropic.com/api/settings', { headers }))).status, 520);
+  assert.equal((await https.fetch(new Request('https://api.github.com/api/settings', { headers }))).status, 520);
+  assert.equal((await https.fetch(new Request('https://api.anthropic.com/api/settings', { headers }))).status, 404);
+  assert.deepEqual(opened, [owner]);
+  assert.equal(tokenReads, 0);
+});

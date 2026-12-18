@@ -541,8 +541,8 @@ const ADDRESSING_SITES: Record<string, { covered: string; sites: readonly string
     sites: ['return env.ENGINE.idFromName(engineSandboxId(turn.agentId)).toString() === containerId;'],
   },
   'sandbox/native/engine-outbound.ts': {
-    covered: "sandbox: a native engine's own, standalone only: the handler refuses installation tenancy before this line",
-    sites: ['const stub = env.SANDBOX.get(env.SANDBOX.idFromString(containerId));'],
+    covered: "standalone engine only, addressed by the intercepted container ID",
+    sites: ['const id = env.ENGINE.idFromString(containerId);'],
   },
   'sandbox/hosted-limits.ts': {
     covered: "sandbox: a lease's key is the Sandbox's own ID, which it wrote into its installation's store",

@@ -1,8 +1,9 @@
 import type { DurableObjectId, Fetcher } from '@cloudflare/workers-types';
-import { DurableObject, type DurableObjectState } from 'cloudflare:workers';
+import { DurableObject, type DurableObjectState, WorkerEntrypoint } from 'cloudflare:workers';
 import { engineSandboxId, engineUntil, parseEngineRoutes } from './engine-config.ts';
 import { EngineState, type EngineContainer } from './engine-container.ts';
 import type { EngineEgressCall, EngineLinkCall, EngineRpc } from './engine-contract.ts';
+import { engineModelOutbound } from './engine-outbound.ts';
 import { EngineStore, type EngineStorage } from './engine-store.ts';
 
 interface CompanionEnv {
@@ -47,6 +48,14 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
   engineLink(call: EngineLinkCall) { return this.#state.link(call); }
   engineEgress(call: EngineEgressCall) { return this.#state.egress(call); }
   alarm() { return this.#state.alarm(); }
+}
+
+export class EngineOutbound extends WorkerEntrypoint<CompanionEnv> {
+  declare protected readonly ctx: { props: unknown };
+
+  fetch(request: Request) {
+    return engineModelOutbound(request, this.env, this.ctx.props);
+  }
 }
 
 export default { fetch: () => new Response(null, { status: 404 }) };

@@ -4,7 +4,7 @@ import { test, type TestContext } from 'node:test';
 
 import { SandboxPolicyState, type SandboxPolicyStorage } from '../src/sandbox/cloudflare-policy.ts';
 import {
-  denySandboxOutbound, engineModelSandboxOutbound, githubSandboxOutbound, NATIVE_ENGINE_TOKEN_ENV,
+  githubSandboxOutbound,
   packageRegistrySandboxOutbound, SANDBOX_BLOCKED_STATUS, type SandboxEgressStub,
 } from '../src/sandbox/egress-outbound.ts';
 import type { EngineEgressCall, EngineEgressResult } from '../src/sandbox/native/engine-contract.ts';
@@ -30,7 +30,8 @@ const LANE_HEADERS = JSON.parse(
 const TRANSPORT_HEADERS = ['connection', 'host', 'accept-encoding', 'content-length'];
 
 const PLACEHOLDER = 'sk-ant-oat01-cpe-' + '5e'.repeat(16);
-const TOKEN = 'sk-ant-oat01-' + 'OwnerSubscriptionToken'.repeat(4);
+const TOKEN = 'sk-ant-oat01-cpe-' + 'b1'.repeat(16);
+const OWNER = 'a'.repeat(64);
 const MESSAGES = 'https://api.anthropic.com/v1/messages?beta=true';
 const SEQ = 7;
 
@@ -124,13 +125,14 @@ function setup(t: TestContext, options: {
   };
   const env = {
     CHICKPEA_NATIVE_ENGINES: '[{"agentId":"agent_a","engine":"claude-code","ownerMembershipId":"member_owner"}]',
-    SANDBOX: {
-      idFromString: (id: string) => ({ id }),
+    CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000), CHICKPEA_TENANCY: 'standalone',
+    ENGINE: {
+      idFromString: (id: string) => ({ id, toString: () => id }),
       get: (id: { id: string }) => { opened.push(id.id); return stub; },
     },
     ...options.env,
   };
-  Object.defineProperty(env, NATIVE_ENGINE_TOKEN_ENV, { enumerable: true, get: () => { tokenReads += 1; return TOKEN; } });
+  Object.defineProperty(env, 'NATIVE_ENGINE_CLAUDE_TOKEN', { enumerable: true, get: () => { tokenReads += 1; return TOKEN; } });
   let clock = 1_000;
   const handler = engineOutbound({
     now: () => (clock += 5),
@@ -149,7 +151,7 @@ function setup(t: TestContext, options: {
   });
   /** One request through the handler. Its response body is read and checked for credentials. */
   async function send(request: Request) {
-    const response = await handler(request, env, { containerId: 'do_engine' });
+    const response = await handler(request, env, { containerId: OWNER });
     const text = await response.text();
     output.clean(text, 'a response body');
     return { response, text };
@@ -166,7 +168,7 @@ test('only the two request shapes of the pinned CLI are allowed, on the exact ho
   const messages = { kind: 'messages', placeholder: PLACEHOLDER, beta: true };
   const local = { kind: 'local', placeholder: PLACEHOLDER };
   const deny = { kind: 'deny' };
-  const real = 'sk-ant-oat01-' + 'Xq7_-b'.repeat(16);
+  const real = 'invalid-bearer';
   type Row = [string, { method?: string; url?: string; headers?: Headers }, unknown];
   const rows: Row[] = [
     ['the request H0 captured', {}, messages],
@@ -249,7 +251,7 @@ test('the captured request goes upstream rebuilt: a constant URL, the CLI\'s own
   assert.equal(response.status, 200);
   assert.deepEqual(Object.fromEntries(response.headers), { 'content-type': 'text/event-stream', 'request-id': 'req_011' });
   assert.equal(text, STREAM);
-  assert.deepEqual(opened, ['do_engine'], 'the container\'s own Sandbox, by the ID the platform set');
+  assert.deepEqual(opened, [OWNER], 'the container\'s own Sandbox, by the ID the platform set');
   assert.deepEqual(calls, [
     { op: 'spend', placeholder: PLACEHOLDER, model: 'claude-sonnet-4-6' },
     { op: 'report', placeholder: PLACEHOLDER, report: { ...STARTED, seq: SEQ } },
@@ -651,7 +653,7 @@ test('a throw anywhere is the denial', async (t) => {
   assert.equal(network.output.requests()[0]!.decision, 'failed');
 
   const broken = setup(t);
-  broken.env.SANDBOX.get = () => { throw new Error('SANDBOX binding is unavailable'); };
+  broken.env.ENGINE.get = () => { throw new Error('SANDBOX binding is unavailable'); };
   await broken.denied(h0Request());
   assert.deepEqual(broken.forwarded, []);
 
@@ -677,36 +679,33 @@ test('a request the CLI abandons ends the upstream call', async (t) => {
 
 test('a usage report that cannot be stored cuts the stream before the CLI sees the end of the message', async (t) => {
   const { handler, env, calls } = setup(t, { reportAllowed: false });
-  const response = await handler(h0Request(), env, { containerId: 'do_engine' });
+  const response = await handler(h0Request(), env, { containerId: OWNER });
   assert.equal(response.status, 200);
   await assert.rejects(response.text(), /usage was stored/);
   assert.deepEqual(calls.map(({ op }) => op), ['spend', 'report']);
 });
 
-test('without the lane variable or the token the model host is the catch-all denial and no Sandbox is asked', async (t) => {
-  const output = captureConsole(t);
-  let asked = 0;
-  const SANDBOX = { idFromString: () => { asked += 1; return {}; }, get: () => { asked += 1; throw new Error('asked'); } };
-  const engines = '[{"agentId":"agent_a","engine":"claude-code","ownerMembershipId":"member_owner"}]';
-  const catchAll = denySandboxOutbound();
-  for (const env of [
-    { SANDBOX }, { SANDBOX, [NATIVE_ENGINE_TOKEN_ENV]: TOKEN }, { SANDBOX, CHICKPEA_NATIVE_ENGINES: engines },
-    { SANDBOX, CHICKPEA_NATIVE_ENGINES: '', [NATIVE_ENGINE_TOKEN_ENV]: TOKEN },
-    { SANDBOX, CHICKPEA_NATIVE_ENGINES: engines, [NATIVE_ENGINE_TOKEN_ENV]: '' }, undefined,
-  ]) {
-    const response = await engineModelSandboxOutbound(h0Request(), env, { containerId: 'do_workspace' });
-    assert.equal(response.status, catchAll.status);
-    assert.deepEqual(Object.fromEntries(response.headers), Object.fromEntries(catchAll.headers));
-    assert.equal(await response.text(), 'Origin is disallowed');
+test('hostile props and expired companions cannot address an engine or read the token', async t => {
+  const { env, handler, opened, tokenReads, forwarded } = setup(t);
+  for (const props of [null, {}, { containerId: 'invalid' }, { containerId: OWNER, extra: true },
+    Object.create({ containerId: OWNER }), { get containerId() { return OWNER; } }]) {
+    assert.equal((await handler(h0Request(), env, props)).status, SANDBOX_BLOCKED_STATUS);
   }
-  assert.equal(asked, 0);
-  assert.deepEqual(output.lines, [], 'the default path logs nothing new');
+  env.CHICKPEA_ENGINE_UNTIL = '0';
+  assert.equal((await handler(h0Request(), env, { containerId: OWNER })).status, SANDBOX_BLOCKED_STATUS);
+  assert.deepEqual(opened, []);
+  assert.equal(tokenReads(), 0);
+  assert.deepEqual(forwarded, []);
+});
 
-  // With both present the same entry point reaches the engine handler, which asks the container's Sandbox.
-  const response = await engineModelSandboxOutbound(h0Request(),
-    { SANDBOX, CHICKPEA_NATIVE_ENGINES: engines, [NATIVE_ENGINE_TOKEN_ENV]: TOKEN }, { containerId: 'do_workspace' });
-  assert.equal(response.status, SANDBOX_BLOCKED_STATUS);
-  assert.equal(asked, 2);
+test('a racing pair spends once, reads the secret once and never follows the caller to another host', async t => {
+  const { send, denied, tokenReads, forwarded, output } = setup(t);
+  await denied(h0Request({ url: 'https://example.net/private-name' }));
+  assert.ok(!output.lines.join('').includes('private-name'));
+  const pair = await Promise.all([send(h0Request()), send(h0Request())]);
+  assert.deepEqual(pair.map(r => r.response.status).sort(), [200, SANDBOX_BLOCKED_STATUS]);
+  assert.equal(tokenReads(), 1);
+  assert.equal(forwarded.length, 1);
 });
 
 class MemoryStorage implements SandboxPolicyStorage {
@@ -739,8 +738,8 @@ test('an engine host reaches no package registry and no GitHub, where a Sandbox 
   const policy = new SandboxPolicyState(new MemoryStorage());
   assert.equal(await policy.claimEngineHost(), true);
   const engine = sandbox(policy);
-  assert.equal((await packageRegistrySandboxOutbound(npm(), engine.env, { containerId: 'do_engine' })).status, SANDBOX_BLOCKED_STATUS);
-  assert.equal((await githubSandboxOutbound(github(), engine.env, { containerId: 'do_engine' })).status, SANDBOX_BLOCKED_STATUS);
+  assert.equal((await packageRegistrySandboxOutbound(npm(), engine.env, { containerId: OWNER })).status, SANDBOX_BLOCKED_STATUS);
+  assert.equal((await githubSandboxOutbound(github(), engine.env, { containerId: OWNER })).status, SANDBOX_BLOCKED_STATUS);
   assert.deepEqual(engine.calls, ['egressContext', 'egressContext'], 'one call each, as for a workspace');
   assert.deepEqual(fetched, ['https://registry.npmjs.org/left-pad']);
 });
