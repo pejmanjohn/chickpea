@@ -58,8 +58,6 @@ const ALLOWED = new Map<string, string>([
   ['src/openai-subscription/provider.ts', SUBSCRIPTION_LANE],
   ['src/openai-subscription/images-client.ts', SUBSCRIPTION_LANE],
   ['src/chatgpt-plan/protocol.ts', CHATGPT_PLAN_LANE],
-  ['src/cloudflare.ts',
-    'Names the model host only to route a Sandbox container\'s requests for it to the native engine handler; sends nothing.'],
   ['src/sandbox/native/engine-outbound.ts',
     'Native engine lane: sends a granted Claude Code request with its owner\'s subscription token, not a model key, ' +
     'so it is never funded by credits; only a standalone deployment that sets the engine variable and token reaches it.'],
