@@ -14,6 +14,7 @@ import {
   createStepWindow,
   deployIntentSummary,
   describeLeaseFailure,
+  laneHoldUntil,
   openLaneDeployWindow,
   requireLaneLease,
   runPinnedDeployInWindow,
@@ -166,6 +167,22 @@ test('the guarded deploy refuses without a live shared lease, and runs as before
     code: 'AMBIGUOUS_ENVIRONMENT_AUTHORITY',
     details: { lane: 'amber', holder: { hostname: 'elsewhere', worktree: '/work/elsewhere' }, next: 'npm run env -- release amber, then npm run env -- sync' },
   }), /elsewhere \/work\/elsewhere holds amber\. .*Then run npm run env -- release amber, then npm run env -- sync\. .*release --force/u);
+});
+
+test('companion windows cannot replace or settle a pending main intent or shorten a longer hold', context => {
+  const w = leased(context);
+  w.db.exec(`UPDATE lanes SET expires_at = unixepoch() + 7200, intent = '{"main":true}'`);
+  const end = Number(w.row().expires_at) * 1000;
+  assert.equal(laneHoldUntil(w.input), end);
+  assert.equal(w.row().op, 'acquire');
+  for (const action of ['abort', 'commit']) {
+    const window = openLaneDeployWindow({ ...w.input, intent: {}, preserveIntent: true });
+    assert.equal(w.row().intent, '{"main":true}');
+    window[action](null);
+    assert.deepEqual([w.row().intent, w.row().phase, laneHoldUntil(w.input)], ['{"main":true}', 'idle', end]);
+  }
+  w.takeOver();
+  assert.throws(() => laneHoldUntil(w.input), lostLease);
 });
 
 test('one checkpoint before the first mutation opens a window over the whole mutating phase', (context) => {

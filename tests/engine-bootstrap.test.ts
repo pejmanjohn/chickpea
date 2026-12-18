@@ -62,6 +62,16 @@ test('an unreadable executable during the uid transition does not reject a subse
   }, path => path.endsWith('/stat') ? '11 (exec) ' + '0 '.repeat(19) + '2' : status.join('\n'));
 });
 
+test('a timed out executable check must not retry into a successful privilege proof', async () => {
+  const timeout = Object.assign(new Error('timed out'), { status: null });
+  let attempts = 0;
+  await assert.rejects(verifyCli(11, path => {
+    if (path === '/proc/11/exe' && ++attempts === 1) throw timeout;
+    return 'same';
+  }, path => path.endsWith('/stat') ? '11 (exec) ' + '0 '.repeat(19) + '2' : status.join('\n')), timeout);
+  assert.equal(attempts, 1);
+});
+
 test('a changed executable or recycled PID across the parent status read invalidates the proof', async () => {
   const stat = '11 (exec) ' + '0 '.repeat(19);
   const read = (path: string) => path.endsWith('/stat') ? stat + '2' : status.join('\n');

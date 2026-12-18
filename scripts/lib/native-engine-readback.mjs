@@ -18,6 +18,7 @@ function observed(value) {
 }
 
 function expect(field, value, expected) {
+  if (field === 'CHICKPEA_NATIVE_ENGINES.text' && value !== expected) throw new CompanionError(field + ' mismatch.');
   if (value !== expected) throw new CompanionError(`${field} expected ${observed(expected)}, saw ${observed(value)}.`);
 }
 

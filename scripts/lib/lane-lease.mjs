@@ -112,22 +112,22 @@ export const leaseSql = Object.freeze({
       + `expires_at = max(expires_at, ${now} + min(${sqlSeconds(seconds, 'seconds')}, ${HOLD_CAP}))`,
       held(lease));
   },
-  checkpoint({ steps, intent, ...lease }, now = DEFAULT_NOW_SQL) {
+  checkpoint({ steps, intent, preserveIntent = false, ...lease }, now = DEFAULT_NOW_SQL) {
     now = nowSql(now);
     if (!Array.isArray(steps) || steps.length === 0 || new Set(steps).size !== steps.length
       || steps.some((step) => !LANE_STEPS.includes(step))) throw invalid('steps');
     if (!isRecord(intent)) throw invalid('intent');
     const window = steps.map((step) => policy(`window_${step}_s`)).join(' + ');
     return transition(now, 'checkpoint',
-      `renewed_at = ${now}, progress_at = ${now}, phase = 'mutating', intent = ${sqlJson(intent)}, `
+      `renewed_at = ${now}, progress_at = ${now}, phase = 'mutating', intent = ${preserveIntent ? 'intent' : sqlJson(intent)}, `
       + `expires_at = max(expires_at, ${now} + ${window})`,
       `${held(lease)} AND ${now} < expires_at + ${GRACE}`, 'holder', `, ${window} AS window_seconds`);
   },
-  commit({ receipt, ...lease }, now = DEFAULT_NOW_SQL) {
+  commit({ receipt, preserveIntent = false, ...lease }, now = DEFAULT_NOW_SQL) {
     now = nowSql(now);
     if (receipt !== null && !isRecord(receipt)) throw invalid('receipt');
     return transition(now, 'commit',
-      `receipt = COALESCE(${sqlJson(receipt)}, receipt), intent = NULL, phase = 'idle', renewed_at = ${now}, `
+      `receipt = COALESCE(${sqlJson(receipt)}, receipt), intent = ${preserveIntent ? 'intent' : 'NULL'}, phase = 'idle', renewed_at = ${now}, `
       + `expires_at = ${renewedExpiry(now, 'progress_at')}`,
       held(lease));
   },

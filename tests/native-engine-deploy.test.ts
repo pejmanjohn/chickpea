@@ -4,15 +4,16 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { test, type TestContext } from 'node:test';
 
 // @ts-expect-error Deployment tooling is JavaScript.
-import { mainSecretMutation, nativeEngineCommand } from '../scripts/native-engine-deploy.mjs';
+import { mainSecretMutation, nativeEngineCommand, runChild } from '../scripts/native-engine-deploy.mjs';
 // @ts-expect-error Deployment tooling is JavaScript.
 import { beginEnvironmentDeployment, completeEnvironmentDeployment, preflightEnvironmentMutation, readEnvironmentDeployReceipt } from '../scripts/lib/environment-preflight.mjs';
 // @ts-expect-error Deployment tooling is JavaScript.
 import { assertLiveEnvironmentClaim, claimEnvironment } from '../scripts/lib/environment-registry.mjs';
-import { authority, fixture, git, localContract } from './environment-preflight.fixture.ts';
+import { authority, DEAD_PID, fixture, git, localContract } from './environment-preflight.fixture.ts';
 import { jobFor, setup, startCommand, turn } from './fixtures/engine-container.ts';
 
 const now = 1_800_000_000_000;
@@ -61,7 +62,8 @@ function harness(t: TestContext) {
   };
   const state = {
     expiresAt: now + 2 * 86_400_000, remaining: 86_400_000, moved: false, changedAfterUpload: false,
-    signal: '', stderr: token, badImage: '', failPark: false, failSettings: false, failDelete: false, duplicate: false,
+    sharedEnd: Infinity, buildMs: 0, lateUpload: false, ignoreSignal: false, lost: false, signalStep: 'deploy',
+    onlyListed: false, dropped: false, lag: false, missing: false, signal: '', stderr: token, badImage: '', failPark: false, failSettings: false, failDelete: false, duplicate: false,
     otherBinding: false, wrongService: false, routes: vars.CHICKPEA_NATIVE_ENGINES, rotateAfterListing: false,
     settings: { logpush: false, observability: { enabled: false }, tail_consumers: [] } as Record<string, unknown>,
     exists: true, app: true, wrongId: false, keepApp: false, name, appName: app, policy: 'durable_object', namespace: id,
@@ -84,26 +86,30 @@ function harness(t: TestContext) {
     commit(receipt: unknown) { assert.equal(receipt, null); events.push('commit'); },
     abort() { events.push('close'); },
   };
-  const signals = Object.assign(new EventEmitter(), { exit(code: number) {
-    assert.equal(existsSync(state.upload), false);
-    throw new Error('signal exit ' + code);
+  const exited = Promise.withResolvers<number>();
+  const signals = Object.assign(new EventEmitter(), { exitCode: 0, exit(code: number) {
+    signals.emit('exit', code);
+    exited.resolve(code);
   } });
   const tools = {
-    signals,
+    signals, holdUntil: () => state.sharedEnd,
+    sleep: async () => { events.push('poll'); state.lag = false; },
     beginMain: async () => ({
       recheck: () => events.push('main fence'),
       complete: (version: string) => events.push('receipt ' + version),
     }),
     env, now: () => state.clock, print: (value: unknown) => output.push(value),
     claim: (_target: string, options: { ownerHeadMayMove: boolean }) => {
+      if (state.lost) throw new Error('CLAIM_OWNER_MISMATCH');
       if (state.moved && !options.ownerHeadMayMove) throw new Error('CLAIM_REVISION_MISMATCH');
       return { claim: { leaseNonce: state.nonce, claimedRevision: 'head', target: 'cobalt', expiresAt: new Date(state.expiresAt).toISOString() }, registration };
     },
     lease: () => events.push('lease'), checkIdle: (_target: string, options: { ownerHeadMayMove: boolean }) => {
       if (state.moved && !options.ownerHeadMayMove) throw new Error('CLAIM_REVISION_MISMATCH');
+      if (existsSync(join(directory, 'deploy-intent.json'))) throw new Error('UNRESOLVED_VERIFIER_INTENT');
       events.push('idle');
     },
-    openWindow: (options: unknown) => {
+    openWindow: (options: { preserveIntent: boolean }) => {
       if (!state.leftover) assert.ok(existsSync(join(directory, 'target.lock')));
       events.push(options);
       return window;
@@ -116,7 +122,7 @@ function harness(t: TestContext) {
       if (state.moved) throw new Error('QA_SOURCE_BEHIND_MAIN');
       assert.equal(candidate, 'candidate');
     },
-    async child(binary: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; stdio: string[] }, active: unknown) {
+    async child(binary: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; stdio: string[] }, active: unknown, interruption: AbortSignal) {
       const configPath = join(options.cwd, 'wrangler.json');
       assert.ok(!configPath.startsWith(process.cwd() + '/'));
       assert.equal(binary, process.execPath);
@@ -134,6 +140,29 @@ function harness(t: TestContext) {
       const command = args.slice(1, -2);
       calls.push(command);
       if (command[0] !== 'deploy') assert.deepEqual(config, command[0] === 'whoami' ? { name } : { name, account_id: account });
+      if (state.signal && command.includes(state.signalStep)) {
+        const fake = Object.assign(new EventEmitter(), { pid: 42, stdout: new PassThrough(), stderr: new PassThrough() });
+        const result = runChild(binary, args, options, undefined, interruption, {
+          start: (_bin: string, _args: string[], opts: { detached: boolean }) => { assert.ok(opts.detached); return fake; },
+          graceMs: state.ignoreSignal ? 5 : 5000,
+          kill: (pid: number, signal: string) => {
+            assert.equal(pid, -fake.pid);
+            events.push(signal);
+            if (state.ignoreSignal && signal !== 'SIGKILL') return;
+            setImmediate(() => {
+              if (state.lateUpload) state.uploadedValue = token;
+              events.push('child closed');
+              fake.emit('close', state.lateUpload ? 0 : null, signal);
+            });
+          },
+        });
+        if (command[0] === 'deploy') {
+          state.upload = command[2]!;
+          assert.ok(existsSync(state.upload));
+        }
+        signals.emit(state.signal);
+        return result;
+      }
       if (command[0] === 'whoami') return { status: 0, stdout: JSON.stringify({ accounts: [{ id: account }] }) };
       if (command[0] === 'auth') return { status: 0, stdout: JSON.stringify({ type: 'oauth', token: 'fake-cloudflare' }) };
       assert.equal(active, command[2] === 'list' ? undefined : window);
@@ -143,6 +172,7 @@ function harness(t: TestContext) {
         for (const entry of readdirSync(state.context)) assert.ok(!readFileSync(join(state.context, entry)).includes(token));
         if (state.rotated) state.nonce = 'changed';
       } else if (command[1] === 'push') {
+        state.clock += state.buildMs;
         return { status: 0, stdout: tag + ': digest: ' + digest + ' size: 123\nPushed image: ' +
           (state.failPush ? repository + '-wrong' : repository) + ':' + tag + '\n' };
       } else if (command[0] === 'deploy') {
@@ -158,7 +188,7 @@ function harness(t: TestContext) {
           observability: { enabled: false, logs: { enabled: false, invocation_logs: false }, traces: { enabled: false } },
           logpush: false, tail_consumers: [], streaming_tail_consumers: [], upload_source_maps: false,
           vars: { ...vars, CHICKPEA_ENGINE_UNTIL: String(Math.min(Number(env.CHICKPEA_ENGINE_UNTIL), state.expiresAt,
-            now + state.remaining, now + 86_400_000)) },
+            state.sharedEnd, state.clock + 86_400_000)) },
           durable_objects: { bindings: [{ name: 'ENGINE', class_name: 'NativeEngine' }] },
           migrations: [{ tag: 'v1', new_sqlite_classes: ['NativeEngine'] }],
           containers: [{ name: app, class_name: 'NativeEngine', scheduling_policy: 'durable_object',
@@ -166,7 +196,6 @@ function harness(t: TestContext) {
         });
         state.vars = config.vars;
         state.exists = state.app = true;
-        if (state.signal) signals.emit(state.signal);
         if (state.changedAfterUpload) state.moved = true;
         if (state.failUpload) return { status: 1, stdout: token, stderr: state.stderr };
       } else if (command[2] === 'list') {
@@ -189,6 +218,11 @@ function harness(t: TestContext) {
         mutations.push(path);
         assert.equal(path, '/workers/scripts/' + name + '/secrets');
         assert.deepEqual(JSON.parse(String(init.body)), { name: secret, type: 'secret_text', text: placeholder });
+        if (state.signal) {
+          assert.equal(events.at(-1), 'child closed');
+          assert.equal(existsSync(state.upload), false);
+        }
+        if (state.missing) return Response.json({ success: false }, { status: 404 });
         if (state.failPark) return Response.json({ success: false }, { status: 403 });
         state.uploadedValue = placeholder;
         return ok({});
@@ -203,7 +237,7 @@ function harness(t: TestContext) {
           ...Object.entries(inert).map(([name, text]) => ({ name, type: 'plain_text', text })),
         ] });
         if (state.failSettings) return Response.json({ success: false }, { status: 400 });
-        state.vars = inert;
+        if (!state.dropped) state.vars = inert;
         return ok({});
       }
       if (init.method === 'DELETE') {
@@ -228,10 +262,11 @@ function harness(t: TestContext) {
       if (path === '/containers/applications?name=' + app) return ok(state.app ? Array(state.duplicate ? 2 : 1).fill({
         id, name: state.appName, scheduling_policy: state.policy, durable_objects: { namespace_id: state.namespace },
       }) : []);
+      if (path === '/workers/scripts/' + lane + '/secrets') return ok(state.onlyListed ? [{ name: secret }] : []);
       const mainBindings = [
         { type: 'd1', id: 'db', name: 'AUTH_DB' },
         { name: 'TAG_STATE', type: 'durable_object_namespace', class_name: 'TagStateStore', namespace_id: 'state' },
-        ...(state.leftover ? [{ name: secret, type: 'secret_text', text: token }] : []),
+        ...(state.leftover || state.lag ? [{ name: secret, type: 'secret_text', text: token }] : []),
         ...(state.bound ? [{ name: 'ENGINE' }, { name: 'CHICKPEA_NATIVE_ENGINES', type: 'plain_text', text: state.routes }] : []),
         ...(state.otherBinding ? [{ name: 'OTHER', script_name: name }] : []),
         ...(state.wrongService ? [{ name: 'OTHER', service: name }] : []),
@@ -264,12 +299,12 @@ function harness(t: TestContext) {
     assert.ok(!JSON.stringify({ output, calls, events, mutations }).includes(token));
     for (const path of [state.context, state.configPath, state.upload]) if (path) assert.equal(existsSync(path), false);
   });
-  const run = (action: string, ...extra: string[]) => nativeEngineCommand(
-    action === 'deploy' ? [action, '--secrets-file', file, ...extra] : [action, ...extra], tools);
+  const run = (action: string, ...extra: string[]) => Promise.race([exited.promise, nativeEngineCommand(
+    action === 'deploy' ? [action, '--secrets-file', file, ...extra] : [action, ...extra], tools)]);
   return { run, file, directory, signals, env, state, calls, events, output, mutations, registration };
 }
 
-test('plan cannot open a mutation window, contact the provider, stage files or need the private token', async t => {
+test('plan reads the hold without opening a mutation window, calling Worker APIs, staging files or needing the private token', async t => {
   const h = harness(t);
   rmSync(h.file);
   await h.run('plan');
@@ -406,12 +441,13 @@ test('a delete that leaves the application behind reports the remaining resource
   assert.ok(!h.events.includes('commit'));
 });
 
-test('a moved HEAD, unreachable remote, stale admission and broken companion readback cannot strand park or delete', async t => {
+test('moved HEAD and broken readback cannot prevent token replacement or deletion but must not report verified parking', async t => {
   const h = harness(t);
   Object.assign(h.state, { moved: true, exposed: true, name: 'malformed', namespace: 'different', settings: {} });
   await assert.rejects(h.run('deploy'), /CLAIM_REVISION_MISMATCH/);
-  await h.run('park');
+  await assert.rejects(h.run('park'), /token was replaced.*unconfirmed/);
   assert.equal(h.state.uploadedValue, placeholder);
+  assert.deepEqual(h.output.at(-1), { name, tokenReplaced: true, parked: false });
   await h.run('delete');
   assert.equal(h.state.exists, false);
 });
@@ -438,6 +474,29 @@ test('park revokes the token even when disabling vars fails and reports the part
   assert.equal(h.state.uploadedValue, placeholder);
 });
 
+test('a settings PATCH that silently drops inert vars cannot report parked', async t => {
+  const h = harness(t);
+  h.state.dropped = true;
+  await assert.rejects(h.run('park'), /token was replaced.*unconfirmed.*CHICKPEA_NATIVE_ENGINES/);
+  assert.equal(h.state.uploadedValue, placeholder);
+  assert.deepEqual(h.output.at(-1), { name, tokenReplaced: true, parked: false });
+});
+
+test('a missing Worker after a failed upload must not prompt a futile park retry', async t => {
+  const h = harness(t);
+  Object.assign(h.state, { failUpload: true, missing: true });
+  await assert.rejects(h.run('deploy'), /404.*No companion Worker found.*Verify/);
+});
+
+test('a main secret omitted from version bindings still blocks real upload and appears in verify', async t => {
+  const h = harness(t);
+  h.state.onlyListed = true;
+  await assert.rejects(h.run('deploy'), /remains on main/);
+  assert.deepEqual(h.calls, [auth]);
+  await h.run('verify');
+  assert.match(JSON.stringify(h.output), /"NATIVE_ENGINE_CLAUDE_TOKEN":true/);
+});
+
 test('real deploy refuses a leftover before building, only the fixed inert placeholder rehearses with it present', async t => {
   const h = harness(t);
   h.state.leftover = true;
@@ -449,7 +508,7 @@ test('real deploy refuses a leftover before building, only the fixed inert place
   assert.equal(h.state.leftover, true);
 });
 
-test('remove-main-secret cannot choose another worker or secret and records the updated serving version', async t => {
+test('remove-main-secret refuses other targets and waits out stale readback without a second DELETE', async t => {
   const h = harness(t);
   h.state.leftover = true;
   for (const extra of [['--worker', name], ['--secret', 'OTHER'], ['OTHER']]) {
@@ -462,7 +521,9 @@ test('remove-main-secret cannot choose another worker or secret and records the 
   await assert.rejects(h.run('remove-main-secret'), /main serving version/);
   h.state.version = h.registration.servingVersion;
   assert.deepEqual(h.mutations, []);
+  h.state.lag = true;
   await h.run('remove-main-secret');
+  assert.ok(h.events.includes('poll'));
   assert.deepEqual(h.mutations, ['/workers/scripts/' + lane + '/secrets/' + secret]);
   assert.ok(h.events.includes('receipt updated-main'));
   assert.equal(h.state.leftover, false);
@@ -501,29 +562,71 @@ test('plan and verify reveal only an unfinished private mutation and the next su
   assert.equal(h.output.length, 1);
 });
 
-test('upload signals unlink the private token before exiting with signal status and leave no handlers', async t => {
+test('upload signals must wait for child exit, unlink the token, park and release the header and window before exit', async t => {
   for (const [signal, code] of Object.entries({ SIGINT: 130, SIGTERM: 143, SIGHUP: 129 })) {
     const h = harness(t);
     h.state.signal = signal;
-    await assert.rejects(h.run('deploy'), new RegExp('signal exit ' + code));
-    assert.equal(existsSync(h.state.upload), false);
-    assert.deepEqual(h.signals.eventNames(), []);
+    if (signal === 'SIGHUP') writeFileSync(h.file, JSON.stringify({ [secret]: placeholder }));
+    await assert.rejects(h.run('deploy'), /Interrupted by .*Automatic park succeeded/s);
+    assert.equal(h.signals.exitCode, code);
+    assert.equal(h.state.uploadedValue, placeholder);
+    assert.deepEqual(h.events.slice(-3), [signal, 'child closed', 'close']);
     assert.ok(!h.events.includes('commit'));
+    assert.equal(existsSync(h.state.upload), false);
+    assert.deepEqual(readdirSync(join(h.directory, 'runs')), []);
+    assert.deepEqual(h.signals.eventNames(), []);
+    const status = JSON.parse(readFileSync(join(h.directory, 'native-engine-status.json'), 'utf8'));
+    assert.equal(status.interrupted, signal);
+    assert.equal(status.finishedAt, undefined);
   }
 });
 
-test('expiry never exceeds a day, claim, deploy window or shorter operator deadline', async t => {
-  for (const [requested, claim, available, expected] of [
-    [100_000_000, 110_000_000, 120_000_000, 86_400_000], [3600000, 20000, 30000, 20000],
-    [3600000, 30000, 20000, 20000], [10000, 30000, 20000, 10000],
+test('an upload that completes after SIGTERM cannot overwrite the park or hide a failed park', async t => {
+  for (const failPark of [false, true]) {
+    const h = harness(t);
+    Object.assign(h.state, { signal: 'SIGTERM', lateUpload: true, failPark });
+    await assert.rejects(h.run('deploy'), failPark ? /Automatic park failed.*403.*Run park/ : /Automatic park succeeded/);
+    assert.equal(h.state.uploadedValue, failPark ? token : placeholder);
+    assert.equal(h.signals.exitCode, 143);
+  }
+});
+
+test('a signal before upload escalates an ignored signal without starting an upload or parking', async t => {
+  const h = harness(t);
+  Object.assign(h.state, { signal: 'SIGINT', signalStep: 'build', ignoreSignal: true });
+  await assert.rejects(h.run('deploy'), /Interrupted by SIGINT/);
+  assert.deepEqual(h.events.slice(-4), ['SIGINT', 'SIGKILL', 'child closed', 'close']);
+  assert.equal(h.calls.at(-1)?.[1], 'build');
+  assert.deepEqual(h.mutations, []);
+});
+
+test('plan and deploy report the earliest request, claim or 24 hours after push, independent of window duration', async t => {
+  for (const [requested, claim, shared, build, minutes, bound] of [
+    [1600, 1700, Infinity, 20, 1440, '24 hours'], [60, 30, Infinity, 0, 30, 'lane claim'],
+    [60, 90, 45, 0, 45, 'lane claim'], [60, 90, Infinity, 0, 60, 'requested'], [10, 90, Infinity, 0, 10, 'requested'],
   ] as const) {
     const h = harness(t);
-    h.env.CHICKPEA_ENGINE_UNTIL = String(now + requested);
-    h.state.remaining = available;
-    h.state.expiresAt = now + claim;
-    await h.run('deploy');
-    assert.equal(h.state.vars.CHICKPEA_ENGINE_UNTIL, String(now + expected));
+    h.env.CHICKPEA_ENGINE_UNTIL = String(now + requested * 60_000);
+    Object.assign(h.state, { remaining: 20_000, expiresAt: now + claim * 60_000, sharedEnd: now + shared * 60_000, buildMs: build * 60_000 });
+    for (const command of ['plan', 'deploy']) {
+      await h.run(command);
+      const until = h.state.clock + minutes * 60_000;
+      assert.deepEqual((h.output.shift() as { expiry: unknown }).expiry, { iso: new Date(until).toISOString(), minutesFromNow: minutes, bound });
+      if (command === 'deploy') assert.equal(h.state.vars.CHICKPEA_ENGINE_UNTIL, String(until));
+    }
   }
+});
+
+test('a short hold or a build leaving under ten minutes refuses before upload with renewal instructions', async t => {
+  const h = harness(t);
+  h.state.expiresAt = now + 599_999;
+  await assert.rejects(h.run('plan'), /Renew the hold/);
+  await assert.rejects(h.run('deploy'), /Renew the hold/);
+  h.state.expiresAt = now + 900_000;
+  h.state.buildMs = 300_001;
+  await assert.rejects(h.run('deploy'), /Renew the hold/);
+  assert.equal(h.calls.at(-1)?.[1], 'push');
+  assert.equal(h.state.upload, '');
 });
 
 test('Wrangler stderr retains the cause without the token, auth credentials, bearer strings or encoded copies', async t => {
@@ -573,31 +676,67 @@ test('an orphan application is removed by exact name and id without needing a Wo
   assert.equal(h.state.app, false);
 });
 
-test('losing the target lock race leaves no orphan recovery header', async t => {
+test('park alone bypasses a pending main intent and stale lock without clearing either or mutating main', async t => {
+  const h = harness(t);
+  const intent = join(h.directory, 'deploy-intent.json');
+  const lock = join(h.directory, 'target.lock');
+  writeFileSync(intent, 'pending', { mode: 0o600 });
+  for (const action of ['deploy', 'delete', 'remove-main-secret']) await assert.rejects(h.run(action), /UNRESOLVED/);
+  await h.run('park');
+  assert.deepEqual(h.output[0], { pendingMainIntent: true, targetLock: 'clear' });
+  assert.equal(readFileSync(intent, 'utf8'), 'pending');
+  rmSync(intent);
+  const owner = JSON.stringify({ runId: 'other', pid: DEAD_PID, host: 'test', startedAt: new Date(now).toISOString() });
+  writeFileSync(lock, owner, { mode: 0o600 });
+  try {
+    await h.run('park');
+    assert.deepEqual(h.output.at(-2), { pendingMainIntent: false, targetLock: 'stale' });
+    assert.equal(readFileSync(lock, 'utf8'), owner);
+    assert.deepEqual(h.mutations, Array(2).fill(['/workers/scripts/' + name + '/secrets', '/workers/scripts/' + name + '/settings']).flat());
+    assert.ok(h.events.some(event => typeof event === 'object' && event && 'preserveIntent' in event && event.preserveIntent));
+  } finally { rmSync(lock); }
+});
+
+test('a foreign claim blocks park before any child or write and prints the documented wait-claim command', async t => {
+  const h = harness(t);
+  h.state.lost = true;
+  await assert.rejects(h.run('park'), /CLAIM_OWNER_MISMATCH.*npm run env -- wait-claim cobalt --timeout-ms 0 --poll-ms 1000 --worktree/);
+  assert.deepEqual([h.calls, h.mutations, h.events], [[], [], []]);
+});
+
+test('deploy losing the target lock race leaves no orphan recovery header', async t => {
   const h = harness(t);
   const lock = join(h.directory, 'target.lock');
   writeFileSync(lock, '{}', { mode: 0o600 });
   try {
-    await assert.rejects(h.run('park'), /LOCK/);
+    await assert.rejects(h.run('deploy'), /LOCK/);
     assert.deepEqual(readdirSync(join(h.directory, 'runs')), []);
   } finally {
     rmSync(lock);
   }
 });
 
-test('a secret-only activation retains the prior stamp and advances the main receipt under the existing claim', async t => {
+test('remove-main-secret rejects a missing receipt or mismatched branch stamp before accepting the stamped activation', async t => {
   const f = fixture();
   t.after(() => rmSync(f.parent, { recursive: true, force: true }));
   claimEnvironment('amber', f.options);
   let activeVersion = 'version-amber';
   let deploymentMetadata: unknown = null;
   const options = { ...f.options, localContract: localContract(), observeAuthority: async () => authority('amber', { activeVersion, deploymentMetadata }) };
+  const initial = assertLiveEnvironmentClaim('amber', options).registration;
+  await assert.rejects(mainSecretMutation('amber', initial, options), /DEPLOY_RECEIPT_MISSING/);
   const preflight = await preflightEnvironmentMutation('amber', options);
   const mutationLease = beginEnvironmentDeployment(preflight, options);
   deploymentMetadata = preflight.deploymentMetadata;
   activeVersion = 'version-unbound';
   const before = await completeEnvironmentDeployment(preflight, { ...options, deployedVersion: activeVersion, mutationLease });
   const { registration } = assertLiveEnvironmentClaim('amber', options);
+  await assert.rejects(mainSecretMutation('amber', { ...registration, servingVersion: 'other' }, options), /Deploy unbound main/);
+  const dirty = join(f.worktree, 'uncommitted');
+  writeFileSync(dirty, 'unstamped');
+  await assert.rejects(mainSecretMutation('amber', registration, options), /Deploy unbound main from this branch/);
+  assert.equal(existsSync(join(registration.evidenceRoot, 'deploy-intent.json')), false);
+  rmSync(dirty);
   const mutation = await mainSecretMutation('amber', registration, options);
   mutation.recheck();
   activeVersion = 'version-clean';
@@ -619,6 +758,16 @@ test('the real ownership check accepts a moved branch tip for cleanup and still 
   assert.equal(assertLiveEnvironmentClaim('amber', options).claim.claimedRevision, f.revision);
   rmSync(join(f.worktree, '.chickpea-environment'));
   assert.throws(() => assertLiveEnvironmentClaim('amber', options), /MARKER/);
+});
+
+test('a parked route mismatch never prints owner or agent identifiers', async t => {
+  const h = harness(t);
+  h.state.vars = { ...vars, CHICKPEA_ENGINE_UNTIL: '0' };
+  await assert.rejects(h.run('verify'), (error: Error) => {
+    assert.match(error.message, /CHICKPEA_NATIVE_ENGINES.text/);
+    assert.doesNotMatch(error.message, /member_owner|agent_a/);
+    return true;
+  });
 });
 
 test('an unrecognized readback value never prints a token even in the wrong field', async t => {

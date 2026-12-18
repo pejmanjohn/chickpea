@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { isAbsolute, join, resolve, sep } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, stripVTControlCharacters } from 'node:util';
 
@@ -12,8 +13,8 @@ import { engineUntil } from '../src/sandbox/native/engine-config.ts';
 import { stageEngineImage } from './lib/engine-daemon-bundle.mjs';
 import { assertEnvironmentReleaseAllowed, beginEnvironmentDeployment, completeEnvironmentDeployment,
   preflightEnvironmentMutation, readEnvironmentDeployReceipt, recheckEnvironmentMutationAuthority } from './lib/environment-preflight.mjs';
-import { assertLiveEnvironmentClaim, assertSafeEvidenceRoot } from './lib/environment-registry.mjs';
-import { openLaneDeployWindow, requireLaneLease } from './lib/lane-deploy-window.mjs';
+import { assertLiveEnvironmentClaim, assertSafeEvidenceRoot, readEnvironmentTargetLockStatus } from './lib/environment-registry.mjs';
+import { laneHoldUntil, openLaneDeployWindow, requireLaneLease } from './lib/lane-deploy-window.mjs';
 import { assertEngineInputs, companionName, engineRoutes } from './lib/native-engine-profile.mjs';
 import { application, checkLane, cloudflare, CompanionError, currentVersion, inspect, requireState, secret } from './lib/native-engine-readback.mjs';
 import { inheritedHostChecks } from './lib/verification-host.mjs';
@@ -35,13 +36,18 @@ Teardown: park, deploy main from this branch without CHICKPEA_DEPLOY_NATIVE_ENGI
 then delete from this branch. Only then switch to a named branch at origin/main, restamp and restore the lane.
 Token custody and resource or secret deletion require the maintainer's grant.`;
 
-function activeVars(env, now, expiresAt, window) {
+function activeVars(env, now, expiresAt, sharedEnd = Infinity) {
   const requested = engineUntil(env.CHICKPEA_ENGINE_UNTIL);
-  requireState(requested > now, 'Set CHICKPEA_ENGINE_UNTIL to a future epoch in milliseconds.');
-  const until = Math.min(requested, now + day, Date.parse(expiresAt), now + Math.floor(window?.remainingMs() ?? day));
-  requireState(until > now, 'The lane claim or deployment window has expired.');
-  return { CHICKPEA_TENANCY: 'standalone', CHICKPEA_NATIVE_ENGINES: engineRoutes(env.CHICKPEA_NATIVE_ENGINES),
+  requireState(requested > 0, 'Set CHICKPEA_ENGINE_UNTIL to a future epoch in milliseconds.');
+  const claimEnd = Math.min(Date.parse(expiresAt), sharedEnd);
+  const until = Math.min(requested, now + day, claimEnd);
+  requireState(until - now >= 600_000,
+    'Less than 10 minutes remain. Renew the hold and set CHICKPEA_ENGINE_UNTIL to a future epoch at least 10 minutes away.');
+  const expiry = { iso: new Date(until).toISOString(), minutesFromNow: Math.floor((until - now) / 60_000),
+    bound: until === claimEnd ? 'lane claim' : until === requested ? 'requested' : '24 hours' };
+  const vars = { CHICKPEA_TENANCY: 'standalone', CHICKPEA_NATIVE_ENGINES: engineRoutes(env.CHICKPEA_NATIVE_ENGINES),
     CHICKPEA_ENGINE_UNTIL: String(until) };
+  return { vars, expiry };
 }
 
 function planSecret(file) {
@@ -88,12 +94,41 @@ function lockLane(registration) {
     rmSync(header, { force: true });
     throw error;
   }
-  return () => releaseOwnedTargetLock(file, owner, header);
+  return () => {
+    releaseOwnedTargetLock(file, owner, header);
+    rmSync(header, { force: true });
+  };
 }
 
-function runChild(command, args, options, window) {
+export function runChild(command, args, options, window, interruption, {
+  start = spawn, kill = process.kill, graceMs = 5000,
+} = {}) {
   return new Promise((accept, reject) => {
-    const child = spawn(command, args, options);
+    // Wrangler's launcher spawns the uploader. Signal just their private process group.
+    const child = start(command, args, { ...options, detached: true });
+    let escalate, timeout;
+    function forward(signal) {
+      if (!(child.pid > 1)) return;
+      try { kill(-child.pid, signal); } catch (error) {
+        if (error.code !== 'ESRCH') child.kill(signal);
+      }
+    }
+    function stop() {
+      forward(interruption.reason);
+      escalate = setTimeout(() => forward('SIGKILL'), graceMs);
+      timeout = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        child.unref();
+        reject(new CompanionError('Child exit unconfirmed after SIGKILL. Check for a late upload.'));
+      }, graceMs + 2000);
+    }
+    function done() {
+      clearTimeout(escalate);
+      clearTimeout(timeout);
+      interruption.removeEventListener('abort', stop);
+    }
+    interruption.addEventListener('abort', stop, { once: true });
     window?.watch(child);
     let output = '';
     child.stdout.setEncoding('utf8').on('data', chunk => { output = (output + chunk).slice(-2_000_000); });
@@ -101,8 +136,12 @@ function runChild(command, args, options, window) {
     child.stderr.setEncoding('utf8').on('data', chunk => {
       if (stderr !== null) stderr = stderr.length + chunk.length > 128_000 ? null : stderr + chunk;
     });
-    child.once('error', reject);
-    child.once('close', (status, signal) => accept({ status, signal, stdout: output, stderr }));
+    child.once('error', error => {
+      if (child.pid) return;
+      done();
+      reject(error);
+    });
+    child.once('close', (status, signal) => { done(); accept({ status, signal, stdout: output, stderr }); });
   });
 }
 
@@ -180,18 +219,22 @@ async function park(api, name) {
   } catch (error) {
     throw new CompanionError('The token was replaced, but disabling the routes and deadline failed. ' + reason(error));
   }
+  try {
+    const { resources } = await currentVersion(api, name);
+    for (const [key, value] of Object.entries(inert)) {
+      const matches = resources.bindings.filter(item => item.name === key);
+      requireState(matches.length === 1 && matches[0].type === 'plain_text' && matches[0].text === value,
+        'Could not confirm parked ' + key + '.');
+    }
+  } catch (error) {
+    return { tokenReplaced: true, parked: false, readbackError: reason(error) };
+  }
+  return { tokenReplaced: true, parked: true, vars: inert };
 }
 
 async function uploadSecret(directory, token, run, signals) {
   const file = join(directory, 'secrets.json');
   const cleanup = () => rmSync(file, { force: true });
-  const handlers = Object.entries({ SIGINT: 130, SIGHUP: 129, SIGTERM: 143 }).map(([signal, code]) => {
-    const stop = () => {
-      try { cleanup(); } finally { signals.exit(code); }
-    };
-    signals.once(signal, stop);
-    return [signal, stop];
-  });
   signals.once('exit', cleanup);
   try {
     writePrivateJson(file, { [secret]: token });
@@ -199,7 +242,6 @@ async function uploadSecret(directory, token, run, signals) {
   } finally {
     cleanup();
     signals.off('exit', cleanup);
-    for (const [signal, stop] of handlers) signals.off(signal, stop);
   }
 }
 
@@ -270,7 +312,7 @@ export async function nativeEngineCommand(args, {
   env = process.env, now = Date.now, print = value => console.log(JSON.stringify(value, null, 2)),
   claim = assertLiveEnvironmentClaim, checkIdle = assertEnvironmentReleaseAllowed, lease = requireLaneLease, openWindow = openLaneDeployWindow,
   admit = admitQaCandidate, recheck = recheckQaCandidate, child = runChild, fetchImpl = fetch, signals = process,
-  beginMain = mainSecretMutation,
+  beginMain = mainSecretMutation, holdUntil = laneHoldUntil, sleep = wait,
 } = {}) {
   const [command, flag, file] = args;
   if (command === '--help' && args.length === 1) return print(usage);
@@ -283,7 +325,15 @@ export async function nativeEngineCommand(args, {
   assertEngineInputs(env);
   const target = env.CHICKPEA_DEPLOY_TARGET;
   const worktree = { worktreePath: root, ownerHeadMayMove: !deploy && !remove };
-  const authority = claim(target, worktree);
+  const reclaim = 'Stop cleanup. From the owning worktree run npm run env -- wait-claim ' + target
+    + ' --timeout-ms 0 --poll-ms 1000 --worktree "$(pwd -P)"';
+  function owned(action) {
+    try { return action(); } catch (error) {
+      if (command !== 'park' || !/^(amber|cobalt|violet)$/.test(target)) throw error;
+      throw new CompanionError(reason(error) + '. ' + reclaim);
+    }
+  }
+  const authority = owned(() => claim(target, worktree));
   const { registration } = authority;
   const name = companionName(env, authority);
   const evidence = assertSafeEvidenceRoot(registration.evidenceRoot);
@@ -291,17 +341,18 @@ export async function nativeEngineCommand(args, {
   const statusPath = join(evidence, 'native-engine-status.json');
   if (!mutating) interrupted(statusPath, name, print);
   const appName = name + '-app';
-  const requested = plan || deploy ? activeVars(env, now(), authority.claim.expiresAt) : inert;
+  const lane = { target, ...worktree };
+  const sharedEnd = plan ? holdUntil(lane) : undefined;
+  const requested = plan || deploy ? activeVars(env, now(), authority.claim.expiresAt, sharedEnd) : undefined;
   if (plan) {
-    print({ name, application: appName, scheduling_policy: 'durable_object', publicRoute: false, vars: requested,
-      steps: ['Check the claimed account and lane', 'Cap the deadline at the deployment window', 'Build and push the staged engine image',
+    print({ name, application: appName, scheduling_policy: 'durable_object', publicRoute: false, ...requested,
+      steps: ['Check the claimed account and lane', 'Build and push the staged engine image', 'Recompute expiry against the request, 24 hours and the lane claim',
         'Deploy by digest with a private secrets file', 'Verify the serving companion'] });
     return;
   }
   const token = deploy ? planSecret(file) : undefined;
-  if (deploy) requireState(!Object.values(requested).some(value => value.includes(token)), 'Do not supply the companion secret in variables.');
-  const lane = { target, ...worktree };
-  if (mutating) lease(lane);
+  if (deploy) requireState(!Object.values(requested.vars).some(value => value.includes(token)), 'Do not supply the companion secret in variables.');
+  if (mutating) owned(() => lease(lane));
   const admission = deploy ? admit(root) : undefined;
   const temp = realpathSync(tmpdir());
   requireState(temp !== root && !temp.startsWith(root + sep), 'Select a temporary directory outside the checkout.');
@@ -312,10 +363,26 @@ export async function nativeEngineCommand(args, {
   const sensitive = [token, env.CLOUDFLARE_API_TOKEN];
   let parking = command === 'park';
   let uploading = false;
+  const status = { command, name, CHICKPEA_ENGINE_UNTIL: '0', startedAt: now() };
+  const controller = new AbortController();
+  const interruption = controller.signal;
+  const handlers = mutating ? Object.entries({ SIGINT: 130, SIGHUP: 129, SIGTERM: 143 }).map(([signal, code]) => {
+    const stop = () => {
+      if (interruption.aborted) return;
+      signals.exitCode = code;
+      controller.abort(signal);
+    };
+    signals.on(signal, stop);
+    return [signal, stop];
+  }) : [];
+  function checkInterrupted() {
+    requireState(!interruption.aborted, 'Interrupted by ' + interruption.reason + '.');
+  }
   function fence() {
     if (!mutating) return;
-    const current = claim(target, parking ? { ...worktree, ownerHeadMayMove: true } : worktree);
-    requireState(current.claim.leaseNonce === authority.claim.leaseNonce, 'The lane lease nonce changed.');
+    if (!parking) checkInterrupted();
+    const current = owned(() => claim(target, parking ? { ...worktree, ownerHeadMayMove: true } : worktree));
+    requireState(current.claim.leaseNonce === authority.claim.leaseNonce, 'The lane lease nonce changed.' + (parking ? ' ' + reclaim : ''));
     requireState(companionName(env, current) === name, 'The claimed companion name changed.');
     requireState(current.registration.servingVersion === registration.servingVersion, 'The registered main Worker version changed.');
     if (mainMutation) mainMutation.recheck();
@@ -327,6 +394,7 @@ export async function nativeEngineCommand(args, {
     requireState(!window?.ended(), 'The lane deployment window ended.');
   }
   async function run(argv, inventory = false) {
+    checkInterrupted();
     if (!inventory) fence();
     const childEnv = childEnvironment(env, account);
     if (deploy) requireState(!Object.values(childEnv).some(value => value.includes(token)),
@@ -334,7 +402,8 @@ export async function nativeEngineCommand(args, {
     if (argv[0] === 'deploy') uploading = true;
     const result = await child(process.execPath, [wrangler, ...argv, '--config', configPath], {
       cwd: directory, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'],
-    }, inventory ? undefined : window);
+    }, inventory ? undefined : window, interruption);
+    checkInterrupted();
     if (result.error || result.status !== 0) {
       const step = argv[0] === 'containers' ? argv.slice(0, argv[1] === 'images' ? 3 : 2).join(' ') : argv[0];
       const detail = scrub(result.stderr ?? 'No bounded stderr available.', sensitive, true).slice(0, 2000);
@@ -343,7 +412,13 @@ export async function nativeEngineCommand(args, {
     return result.stdout;
   }
   try {
-    if (mutating) {
+    if (parking) {
+      const pendingMainIntent = existsSync(join(evidence, 'deploy-intent.json'));
+      const { status: targetLock } = readEnvironmentTargetLockStatus(evidence, { host: hostname() });
+      if (pendingMainIntent || targetLock !== 'clear') print({ pendingMainIntent, targetLock });
+      requireState(targetLock !== 'live', 'TARGET_LOCK_LIVE');
+      if (targetLock === 'clear') unlock = lockLane(registration);
+    } else if (mutating) {
       checkIdle(target, worktree);
       if (!remove) unlock = lockLane(registration);
     }
@@ -360,7 +435,13 @@ export async function nativeEngineCommand(args, {
     const api = cloudflare(account, auth, fetchImpl, fence);
     sensitive.push(auth.token);
     const main = await checkLane(api, registration, command);
-    const leftover = main.some(item => item.name === secret);
+    checkInterrupted();
+    let leftover = main.some(item => item.name === secret);
+    if (deploy || command === 'verify') {
+      const secrets = await api('/workers/scripts/' + registration.workerName + '/secrets');
+      requireState(Array.isArray(secrets) && secrets.every(item => typeof item?.name === 'string'), 'Invalid main secret inventory.');
+      leftover ||= secrets.some(item => item.name === secret);
+    }
     const mainWorkerSecrets = { [secret]: leftover };
     const repository = 'registry.cloudflare.com/' + account + '/' + appName;
     if (command === 'verify') {
@@ -384,30 +465,45 @@ export async function nativeEngineCommand(args, {
         'Only the exact NATIVE_ENGINE_CLAUDE_TOKEN secret_text binding can be removed.');
       mainMutation = await beginMain(target, registration, worktree);
     }
-    window = openWindow({ ...lane, intent: { claimNonce: authority.claim.leaseNonce,
+    checkInterrupted();
+    // Companion changes never publish or settle a main deployment intent.
+    window = owned(() => openWindow({ ...lane, preserveIntent: !remove, intent: { claimNonce: authority.claim.leaseNonce,
       sourceRevision: authority.claim.claimedRevision, schemaGeneration: registration.schemaGeneration,
       priorServingVersion: registration.servingVersion, priorSchemaGeneration: registration.schemaGeneration,
-      setupFlowUnprovenSince: null } });
-    const vars = deploy ? activeVars(requested, now(), authority.claim.expiresAt, window) : inert;
-    const status = { command, name, CHICKPEA_ENGINE_UNTIL: vars.CHICKPEA_ENGINE_UNTIL, startedAt: now() };
+      setupFlowUnprovenSince: null } }));
     writePrivateJson(statusPath, status);
     if (remove) {
       await api('/workers/scripts/' + registration.workerName + '/secrets/' + secret, 'DELETE');
-      const after = await currentVersion(api, registration.workerName);
+      let after = await currentVersion(api, registration.workerName);
+      for (let retry = 0; retry < 4 && after.resources.bindings.some(item => item.name === secret); retry++) {
+        await sleep(5000, undefined, { signal: interruption });
+        fence();
+        after = await currentVersion(api, registration.workerName);
+      }
       requireState(!after.resources.bindings.some(item => item.name === secret), secret + ' is still present on main.');
       fence();
       await mainMutation.complete(after.id, window);
       print({ mainWorkerSecrets: { [secret]: false } });
     } else if (parking) {
-      await park(api, name);
-      print({ name, parked: true, vars: inert });
+      const result = await park(api, name);
+      if (!result.parked) {
+        print({ name, tokenReplaced: true, parked: false });
+        throw new CompanionError('The token was replaced but parked settings are unconfirmed. ' + result.readbackError);
+      }
+      print({ name, ...result });
     } else if (command === 'delete') {
       await deleteCompanion({ api, name, account, run, print });
     } else {
       const before = await inspect(api, name, repository);
       requireState(!before.application || before.exists, 'Delete the orphan companion application before deploying.');
       const image = await buildImage(run, appName, repository, now);
-      requireState(now() < Number(vars.CHICKPEA_ENGINE_UNTIL), 'CHICKPEA_ENGINE_UNTIL expired during the image build.');
+      const end = holdUntil(lane);
+      const current = claim(target, worktree);
+      const { vars, expiry } = activeVars(env, now(), current.claim.expiresAt, end);
+      requireState(!vars.CHICKPEA_ENGINE_UNTIL.includes(token), 'Do not supply the companion secret in variables.');
+      status.CHICKPEA_ENGINE_UNTIL = vars.CHICKPEA_ENGINE_UNTIL;
+      writePrivateJson(statusPath, status);
+      print({ expiry });
       writePrivateJson(configPath, configFor(name, account, vars, image));
       let report;
       try {
@@ -420,24 +516,29 @@ export async function nativeEngineCommand(args, {
         parking = true;
         let outcome;
         try {
-          await park(api, name);
-          outcome = 'Automatic park succeeded.';
+          const result = await park(api, name);
+          outcome = result.parked ? 'Automatic park succeeded.'
+            : 'Automatic park failed verification. The token was replaced. ' + result.readbackError + ' Verify immediately.';
         } catch (failure) {
-          outcome = 'Automatic park failed. ' + reason(failure) + ' Run park immediately.';
+          outcome = 'Automatic park failed. ' + reason(failure)
+            + (/^PUT .* returned HTTP 404/.test(reason(failure)) ? ' No companion Worker found. Verify before retrying.' : ' Run park immediately.');
         }
         throw new CompanionError(reason(error) + '\n' + outcome);
       }
       print(report);
     }
+    checkInterrupted();
     if (!remove && !deploy) {
       fence();
       window?.commit(null);
     }
     writePrivateJson(statusPath, { ...status, finishedAt: now() });
   } catch (error) {
+    if (interruption.aborted) writePrivateJson(statusPath, { ...status, interrupted: interruption.reason });
     const recovery = mainMutation ? ' Run npm run env -- reconciliation ' + target + ' before retrying.' : '';
     throw new CompanionError(scrub(reason(error), sensitive) + recovery);
   } finally {
+    for (const [signal, stop] of handlers) signals.off(signal, stop);
     window?.abort();
     rmSync(directory, { recursive: true, force: true });
     unlock?.();
@@ -451,7 +552,7 @@ export async function runCompanionCli(args) {
     await nativeEngineCommand(args, { print: value => console.log(typeof value === 'string' ? value : JSON.stringify(value, null, 2)) });
   } catch (error) {
     console.error(reason(error));
-    process.exitCode = 1;
+    process.exitCode ||= 1;
   }
 }
 

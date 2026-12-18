@@ -12,12 +12,12 @@ const key = 'k'.repeat(40);
 const launch = { placeholder: 'sk-ant-oat01-cpe-' + '0f'.repeat(16), maxModelRequests: 4 };
 const turn = { instructions: 'Read only.', message: 'Order?', reads: [{ name: 'lookup', description: 'Lookup', inputSchema: {} }] };
 
-test('the daemon leaves neither IPv4 nor IPv6 available to a second listener', async () => {
+test('the daemon blocks wildcard binds and Linux loopback binds on both IP families', async () => {
   await using daemon = serveEngineDaemon(async () => ({ status: 404 }), 0);
   await once(daemon, 'listening');
   const address = daemon.address();
   assert.ok(address && typeof address === 'object');
-  for (const host of ['0.0.0.0', '::']) {
+  for (const host of ['0.0.0.0', '::', ...(process.platform === 'linux' ? ['127.0.0.1', '::1'] : [])]) {
     await using other = createServer();
     other.listen({ host, port: address.port, ipv6Only: host === '::' });
     await assert.rejects(once(other, 'listening'), { code: 'EADDRINUSE' });
