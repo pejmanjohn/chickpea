@@ -2140,6 +2140,38 @@ test('a managed reconnect link shows its account\'s owner and access, locked', a
   }
 });
 
+test('a signer can upgrade a read connection without replacing its binding or granting tools', async () => {
+  const reads = ['hubspot.contacts.search'];
+  const h = await managedReconnectHarness('upgrade-read', reads,
+    { toolkit: 'hubspot', connector: 'HubSpot', lifecycle: 'ready' });
+  try {
+    const cookie = (await exchange(h.app, h.setupId)).headers.get('set-cookie')!.split(';')[0]!;
+    const page = await h.app.request(`http://localhost/setup/${h.setupId}`, { headers: { cookie } });
+    const upgrade = formInputs(await page.text()).find(({ name }) => name === 'upgradeToWrite');
+    await h.settings.setSetting('slack.teamName', 'Acme <West>');
+    const named = await h.app.request(`http://localhost/setup/${h.setupId}?team=other`, { headers: { cookie } });
+    assert.match(await named.text(), /Sales in Acme &lt;West&gt;/);
+    assert.deepEqual(upgrade, { type: 'checkbox', name: 'upgradeToWrite', value: '1', checked: false, disabled: false });
+    const started = await authorize(h.app, h.setupId, cookie, { ownerKind: 'team', access: 'read', upgradeToWrite: '1' });
+    assert.equal(started.status, 200, await started.clone().text());
+    assert.deepEqual(h.authorized, [reads]);
+    assert.deepEqual(await h.config.listConnectionAccounts(h.owner.user.slackTeamId), [h.account]);
+    const poll = await h.app.request(`http://localhost/setup/${h.setupId}/managed/poll`, {
+      method: 'POST', headers: { origin: 'http://localhost', cookie, 'content-type': 'application/json' }, body: '{}',
+    });
+    assert.equal(poll.status, 200, await poll.clone().text());
+    const accounts = await h.config.listConnectionAccounts(h.owner.user.slackTeamId);
+    assert.deepEqual(accounts.map(({ id }) => id), [h.account.id]);
+    const policy = accounts[0]!.policy;
+    assert.equal(policy.kind, 'managed');
+    assert.equal(policy.signIn?.accessLane, 'write');
+    assert.deepEqual(policy.allowedCapabilities, reads);
+    assert.deepEqual(await h.config.listAgentConnectionBindings(h.agent.id), [h.binding]);
+  } finally {
+    h.close();
+  }
+});
+
 test('a managed reconnect link refuses a post that names another owner or access', async () => {
   for (const [capabilities, access, other] of [
     [['hubspot.contacts.search'], 'read', 'write'],

@@ -10039,6 +10039,12 @@ test('a read-only managed sign-in offers only its read tools and shows a refused
     expectedRevision: 7, allowedCapabilities: ['ads.keywords.report', 'ads.campaigns.report'],
   });
   assert.match(editor(), /role="alert">This connection changed\. Reload it before saving tool access\./);
+  assert.match(editor(), /Sign in with write access/);
+  click({ target: actionTarget({ 'data-action': 'managed-upgrade', 'data-connection-id': 'connection_ads_read' }) });
+  await flushAsync();
+  assert.deepEqual(harness.managedAuthorizationPosts, [{
+    agentId: 'agent_conn', body: { workspaceId: 'T_DESIGN', connectionAccountId: 'connection_ads_read', access: 'write' },
+  }]);
 });
 
 test('a Member edits tools on their own managed connection and not on a team one', async () => {

@@ -22,6 +22,7 @@ import type { AuthPrincipal } from '../auth/types.ts';
 import { actualBodyLimit } from '../security/request-body-limit.ts';
 // Setup origins never come from a forwarded header.
 import { strictRequestOrigin as requestOrigin } from '../http/request-origin.ts';
+import { SLACK_SETTING_KEYS } from '../slack/credentials.ts';
 import {
   AgentConnectionCredentialConflictError,
   AgentRevisionConflictError,
@@ -690,16 +691,20 @@ export function createManagementSetupRoutes(
           return c.redirect(`/setup/${encodeURIComponent(setupId)}`, 303);
         }
         if (setup.status !== 'pending') return genericDenied(c);
-        const selection = managedSetupSelection(setup, fields, dependencies.catalog);
+        const upgrade = fields.upgradeToWrite === '1';
+        if (upgrade && (!setup.target.replacement || !setup.target.connectionId || fields.access !== 'read')) {
+          throw new ManagedAuthorizationError('invalid');
+        }
+        const selection = managedSetupSelection(setup, upgrade ? { ...fields, access: 'write' } : fields, dependencies.catalog);
         const workspaceId = await setupWorkspaceId(setup, dependencies.identity);
         if (!workspaceId || !selection) {
           throw new ManagedAuthorizationError('invalid');
         }
         if (setup.target.replacement && setup.target.connectionId) {
-          // A reconnect keeps its account's owner and access, so the page locks both.
+          // Only the separate, opt-in upgrade may widen the provider sign-in.
           const reconnecting = await reconnectAccount(setup, dependencies);
           if (!reconnecting || selection.ownerKind !== reconnecting.ownerKind ||
-              selection.accessLane !== managedAccountAccessLane(
+              fields.access !== managedAccountAccessLane(
                 reconnecting,
                 setup.target.provider,
                 dependencies.catalog,
@@ -1005,11 +1010,9 @@ export function createManagementSetupRoutes(
                   completedByUserId: principal.userId,
                   completedByMembershipId: principal.membershipId,
                   ownerKind: account.ownerKind,
-                  accessLane: managedAccountAccessLane(
-                    account,
-                    setup.target.provider,
-                    dependencies.catalog,
-                  ),
+                  accessLane: account.policy.kind === 'managed' && account.policy.signIn
+                    ? account.policy.signIn.accessLane
+                    : managedAccountAccessLane(account, setup.target.provider, dependencies.catalog),
                 },
                 dependencies,
                 options,
@@ -1740,6 +1743,7 @@ async function managedConnectionPageInput(
       setup,
       agent,
       writeAvailable,
+      workspaceName: (await dependencies.settings.getSetting(SLACK_SETTING_KEYS.teamName))?.trim(),
       ...(sharedSignIn ? { sharedSignIn } : {}),
       ...(reusable ? { reusable } : {}),
       ...(reconnecting
@@ -1834,6 +1838,7 @@ async function catalogConnectionPageInput(
     return {
       setup,
       agent,
+      workspaceName: (await dependencies.settings.getSetting(SLACK_SETTING_KEYS.teamName))?.trim(),
       ...(reconnecting
         ? {
             locked: {

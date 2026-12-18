@@ -199,10 +199,8 @@ function addsLogged(t: TestContext): string[] {
   return lines;
 }
 
-/** What a write on a read sign-in is told: a reconnect keeps its lane, so only a new sign-in adds a write. */
-const NEW_WRITE_SIGN_IN = (tools: string) => `reconnect_service keeps its read-only sign-in, so it can't add ${tools}. ` +
-  'A new sign-in that makes changes can: remove_connection removes Google Ads · Team, then connect_service connects Google Ads again. ' +
-  'Schedules that use it pause, so ask the person first.';
+const NEW_WRITE_SIGN_IN = 'Ask before calling reconnect_service. Have the person select Allow write access and sign in again. ' +
+  'Then read get_agent and use update_connection with addTools for only the agreed tools.';
 /** Every Google Ads write, in catalog order. */
 const WRITES = MANAGED_CONNECTOR_CATALOG.connector('googleads')!.capabilities.filter(({ accessLane }) => accessLane === 'write');
 
@@ -319,15 +317,14 @@ test('addTools refuses an unknown tool, a write on a read sign-in, a connection 
   assert.equal(unknown.nextStep, `Add only a tool get_agent lists in this connection's availableTools: ${REPORT}.`);
   await unchanged();
 
-  // A read sign-in covers no write, and a reconnect keeps its lane.
   assert.deepEqual((await adsRow(call)).availableTools, [{ name: REPORT }], 'a read sign-in offers no write');
   const write = errorOf(await add([REPORT, 'google_ads_schedule_promotions'], 'write'), 'invalid_input');
   assert.equal(write.message,
     'google_ads_schedule_promotions changes things in Google Ads, and Google Ads · Team was signed in to read only, so nothing changed.');
-  assert.equal(write.nextStep, NEW_WRITE_SIGN_IN('this tool'));
+  assert.equal(write.nextStep, NEW_WRITE_SIGN_IN);
   const writes = errorOf(await add(['google_ads_schedule_promotions', 'google_ads_unschedule_promotion'], 'writes'), 'invalid_input');
   assert.match(writes.message, /^google_ads_schedule_promotions, google_ads_unschedule_promotion change things in Google Ads,/);
-  assert.equal(writes.nextStep, NEW_WRITE_SIGN_IN('these tools'));
+  assert.equal(writes.nextStep, NEW_WRITE_SIGN_IN);
   await unchanged();
 
   const stale = errorOf(await call('update_connection', {

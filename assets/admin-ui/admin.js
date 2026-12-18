@@ -7397,7 +7397,7 @@
     });
   }
 
-  function reconnectManagedConnection(accountId, tab) {
+  function reconnectManagedConnection(accountId, tab, upgradeToWrite) {
     var agentId = state.profileDraft && state.profileDraft.id;
     if (!agentId || !accountId) {
       closeManagedAuthorizationTab(tab);
@@ -7413,8 +7413,10 @@
           connectionAccountDisplayName(entry.account)
         )
       : { label: "Managed connector", mode: "connect", selection: "" };
+    var request = { workspaceId: state.agentConnections.workspaceId, connectionAccountId: accountId };
+    if (upgradeToWrite) request.access = "write";
     startManagedAuthorization(
-      { workspaceId: state.agentConnections.workspaceId, connectionAccountId: accountId },
+      request,
       start.label,
       { mode: start.mode, selection: start.selection, tab: tab }
     );
@@ -10775,7 +10777,11 @@
     return '<div class="skill-form"><h3>Choose tools</h3><p class="hint">Choose what this Agent can do with this account.</p>' +
       toolSelectionControlsHtml("managed-tools", selectedCount, choices.length, editor.busy) + list +
       (catalogWrites && !groups.some(function (group) { return group.label === "Write tools"; })
-        ? '<p class="hint">This account is connected for reading only, so tools that change data are not listed.</p>' : '') +
+        ? '<p class="hint">This account is connected for reading only, so tools that change data are not listed.</p>' +
+          (managedConnectorLaneReady(descriptor, "write")
+            ? '<p class="hint">Sign in again, then choose which tools can make changes. Current tools and schedules stay in place.' +
+              (entry.sharedWithOtherAgents ? ' This updates the sign-in for every Agent that shares it.' : '') + '</p>' +
+              '<button type="button" class="btn btn-soft btn-sm" data-action="managed-upgrade" data-connection-id="' + esc(entry.account.id) + '"' + disabled + '>Sign in with write access</button>' : '') : '') +
       (selectedCount ? '' : '<p class="hint">Choose at least one tool. To stop this Agent from using the account, disconnect it.</p>') +
       (editor.error ? '<div class="err" role="alert">' + esc(editor.error) + '</div>' : '') +
       '<div class="skill-form-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="managed-tools-cancel"' + disabled + '>Cancel</button>' +
@@ -19406,6 +19412,7 @@
     if (action === "connection-account-oauth-start") { startConnectionAccountOAuth(target.getAttribute("data-connection-id") || "", false); }
     if (action === "connection-account-mcp-oauth-start") { startConnectionAccountOAuth(target.getAttribute("data-connection-id") || "", false, "mcp", target.getAttribute("data-oauth-scope") || ""); }
     if (action === "connection-account-managed-reconnect") { reconnectManagedConnection(target.getAttribute("data-connection-id") || ""); }
+    if (action === "managed-upgrade") { reconnectManagedConnection(target.getAttribute("data-connection-id") || "", null, true); }
     if (action === "connection-inventory-reconnect") {
       reconnectSettingsConnectionAccount(
         target.getAttribute("data-connection-id") || "",

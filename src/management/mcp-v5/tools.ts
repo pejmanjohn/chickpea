@@ -517,7 +517,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   reconnect_service: tool({
     title: 'Reconnect a service',
-    description: 'Get a Chickpea setup link that signs one of an Agent\'s connections in again or replaces its saved key, by its connectionId from get_agent: for one that needs attention, or to change what a service shares with it. Never ask for the key. Each call makes a new link.',
+    description: 'Get a new setup link to sign in again or replace a key, by connectionId from get_agent. To upgrade a read-only service, have the person select Allow write access. The Agent keeps its tools and schedules. Use update_connection to add agreed tools afterward. Never ask for a key.',
     input: schemas.reconnectServiceInput,
     output: schemas.connectServiceOutput,
     write: writeHints({ destructive: true, idempotent: false }),

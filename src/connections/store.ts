@@ -1818,11 +1818,17 @@ export class ConnectionAccountService {
   }
 
   /** The auth-config lane a new sign-in for this managed account must use; see signInGroupAccessLane. */
-  async signInAccessLane(account: ConnectionAccount): Promise<ManagedAccessLane> {
+  async signInAccessLane(account: ConnectionAccount, requested?: ManagedAccessLane): Promise<ManagedAccessLane> {
     const connector = account.policy.kind === 'managed'
       ? this.catalog().connector(account.policy.toolkit)
       : undefined;
     if (!connector) throw new Error('Managed connection connector is unavailable');
+    if (requested === 'write') {
+      if (!connector.capabilities.some(({ accessLane }) => accessLane === 'write')) {
+        throw new ManagedCapabilityChoiceError('not_allowed');
+      }
+      return 'write';
+    }
     return signInGroupAccessLane(connector, await this.signInGroup(account));
   }
 

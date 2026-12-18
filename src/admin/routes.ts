@@ -1731,6 +1731,7 @@ const managedAuthorizationStartSchema = v.union([
   }),
   v.strictObject({
     workspaceId: v.pipe(v.string(), v.trim(), v.regex(/^[A-Z0-9_]{2,32}$/)),
+    access: v.optional(v.literal('write')),
     connectionAccountId: v.pipe(
       v.string(),
       v.trim(),
@@ -3929,7 +3930,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     authResponseHeaders(c);
     const context = await slackAdmissionContext(c).catch(() => undefined);
     if (!context) return c.notFound();
-    return c.html(renderSlackSignInPage(safeSlackLoginDestination(c.req.query('destination'))), 401);
+    const workspace = await slackWorkspaceDescriptor(c).catch(() => undefined);
+    return c.html(renderSlackSignInPage(safeSlackLoginDestination(c.req.query('destination')), workspace?.teamName), 401);
   });
   app.post('/auth/slack/oidc/start', async (c) => {
     authResponseHeaders(c);
@@ -5530,13 +5532,13 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         ? [...replacementPolicy.allowedCapabilities]
         : managedCatalog.capabilities(
             connector.toolkit,
-            'access' in parsed.output ? parsed.output.access : 'read',
+            parsed.output.access ?? 'read',
           ).map(({ id }) => id);
       const providerContext = await resolvedManagedProviderContext(c);
       authorizationProviders = providerContext.providers;
       const provider = providerContext.providers.get('composio');
       const accessLane = replacement && replacementPolicy
-        ? await connectionAccounts(c, providerContext.providers).signInAccessLane(replacement.account)
+        ? await connectionAccounts(c, providerContext.providers).signInAccessLane(replacement.account, parsed.output.access)
         : managedAccessLane(connector, capabilities);
       if (!provider?.authorize || managedProviderAvailability(provider, {
         toolkit: connector.toolkit,

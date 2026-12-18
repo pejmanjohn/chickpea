@@ -671,7 +671,8 @@ test('an MCP reconnect signs the same managed account in again, and an unknown a
   assert.deepEqual(h.woken, []);
   const status = await getSetupStatus({ service: h.service, context: async () => context }, { setupToken: setupId });
   assert.equal(status.status, 'done');
-  assert.equal(status.chosen, undefined, 'the page locked the owner and access, so it reports neither');
+  assert.equal(status.chosen?.access, 'read');
+  assert.equal(status.chosen?.owner, undefined);
 
   h.failClientLookup();
   const success = await h.page(setupId);

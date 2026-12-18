@@ -822,6 +822,24 @@ test('Slack-only sign-in uses a narrow nonce cookie and restores the safe Admin 
   }
 });
 
+test('Slack sign-in identifies the installed workspace even if the URL names another', async (t) => {
+  const identity = new SqliteIdentityStore(':memory:', { now: () => NOW });
+  const settings = new SqliteSettingsStore(':memory:');
+  t.after(() => { identity.close(); settings.close(); });
+  await identity.ensureOrganization({ displayName: 'Chickpea', slackTeamId: 'TACME' });
+  await settings.setSetting('slack.teamName', 'Acme <West>');
+  const app = createAdminRoutes({
+    identity, settings, slackAdmissionService: {} as SlackAdmissionService,
+    slackCredentials: { state: identity, keyring: generateCredentialKeyring('key_v1') },
+    authSecret: Buffer.alloc(32, 5).toString('base64url'),
+  });
+  const response = await app.request(`${ORIGIN}/auth/slack/sign-in?team=other`);
+  assert.equal(response.status, 401);
+  const html = await response.text();
+  assert.match(html, /Sign in with your Slack account for Acme &lt;West&gt;/);
+  assert.doesNotMatch(html, /TACME|<West>|for other/);
+});
+
 test('wrong-account login clears callback authority and returns a non-disclosing Slack retry page', async () => {
   const identity = new SqliteIdentityStore(':memory:', { now: () => NOW });
   await identity.ensureOrganization({ displayName: 'Acme', slackTeamId: 'TACME' });

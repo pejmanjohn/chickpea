@@ -181,9 +181,8 @@ function refused(
   if (error instanceof ManagedCapabilityChoiceError && error.code === 'read_sign_in') {
     const writes = asked.filter(({ accessLane }) => accessLane === 'write').map(({ toolName }) => toolName);
     fail('invalid_input', `${writes.join(', ')} ${writes.length === 1 ? 'changes' : 'change'} things in ${connector.label}, and ${row.name} was signed in to read only, so nothing changed.`, {
-      nextStep: `reconnect_service keeps its read-only sign-in, so it can't add ${writes.length === 1 ? 'this tool' : 'these tools'}. ` +
-        `A new sign-in that makes changes can: remove_connection removes ${row.name}, then connect_service connects ${connector.label} again. ` +
-        'Schedules that use it pause, so ask the person first.',
+      nextStep: 'Ask before calling reconnect_service. Have the person select Allow write access and sign in again. ' +
+        'Then read get_agent and use update_connection with addTools for only the agreed tools.',
     });
   }
   if (error instanceof ConnectionAccountRevisionConflictError || error instanceof ManagedSignInGroupConflictError ||

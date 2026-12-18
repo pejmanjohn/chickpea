@@ -44,7 +44,7 @@ Close with what's connected and whose it is (`owner` in `get_agent`), what the A
 
 ## Other connection jobs
 
-**Sign in again, or replace a key.** `connect_service` refuses a service the Agent already has. When a key stopped working or should change, or a service should share more, call `reconnect_service` with `agentId` and the `connectionId`. On its page they sign in again or enter the new key. A working key stays until a new one passes Chickpea's check. Then wait and test as in steps 3 to 5.
+**Sign in again or replace a key.** Call `reconnect_service` with `agentId` and `connectionId`. A working key stays until its replacement passes. For writes on a read-only service, ask first. Have them select **Allow write access** and sign in. Wait, read `get_agent`, then add only the agreed tools with `addTools`. Test as above.
 
 **A model provider key.** Only an Owner or Admin can add one. Call `connect_model_provider` with its `provider`, and give the person its `setup.url` the same way.
 
