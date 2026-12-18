@@ -213,12 +213,13 @@ test('a replacement start names the previous link and restores only its own call
   await first.exchange({ job: first.job, command });
   const second = host.open(turn, first.job.expiresAt);
   const restore = [{ name: 'save', callId: 'note', args: { body: 'Blue.' }, output: 'Denied.', error: true as const }];
-  second.restore!(restore);
+  const restoredFileCheck = { previousAnswer: 'Denied.', continuation: 'Check files.' };
+  second.restore!(restore, restoredFileCheck);
   await second.exchange({ job: second.job, command });
   await second.exchange({ job: second.job, command });
   const third = host.open(turn, second.job.expiresAt);
   await third.exchange({ job: third.job, command });
-  const replacement = { op: 'start', turn, request: { job: second.job, command }, replaces: first.job.submissionId, restore };
+  const replacement = { op: 'start', turn, request: { job: second.job, command }, replaces: first.job.submissionId, restore, restoredFileCheck };
   assert.deepEqual(calls, [
     { op: 'prepare' }, { op: 'start', turn, request: { job: first.job, command } },
     replacement, replacement,

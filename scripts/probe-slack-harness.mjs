@@ -236,7 +236,7 @@ function openWorker(mount, observation, route, expiresAt, reason) {
   };
   return {
     job,
-    restore(completed) {
+    restore(completed, fileCheck) {
       if (reason === 'memory') {
         assert.equal(completed.at(-1).name, 'update_agent_memory');
         for (const call of completed.slice(0, -1)) {
@@ -244,7 +244,7 @@ function openWorker(mount, observation, route, expiresAt, reason) {
           assert.match(call.output, /arguments and output withheld/);
         }
       }
-      if (endpoint) endpoint.restore(completed);
+      if (endpoint) endpoint.restore(completed, fileCheck);
       else options.completed = completed;
     },
     exchange(request) {
@@ -447,6 +447,7 @@ async function scenario(lane, mount, orders) {
         route.mode === 'textOnly' ? [] : [[MCP_ACCOUNT, [MCP_TOOLS.read]]]);
       route.worker = new SlackHarnessTurn({
         turnJobId: observation.target.turnJobId,
+        freshFileCheck: route.harness === 'codex',
         tools: full ? 'mounted' : grants.map(() => ({ name: ORDER_READ, alias: NATIVE_READ })),
         authorize: (saved) => authorize(lane, observation, saved),
         open: (expiresAt, reason) => openWorker(mount, observation, route, expiresAt, reason),

@@ -24,13 +24,17 @@ async function refreshedClaude(binary, route, steps, run) {
   await withClaudeWorker(binary, hostId, { ...common, ...initial }, async (exchange, reports) => {
     route.claude = { hostId, exchange, reports };
     await withClaudeWorker(binary, next, replacement, async (exchange, reports) => {
-      route.replacement = { hostId: next, exchange, reports, restore(completed) { replacement.completed = completed; } };
+      route.replacement = {
+        hostId: next, exchange, reports,
+        restore(completed, fileCheck) { Object.assign(replacement, { completed, fileCheck }); },
+      };
       await run();
       if (route.error) throw route.error;
     });
   });
   if (draft !== -1) {
-    assert.equal(replacement.completed, undefined);
+    assert.deepEqual(replacement.completed.map(({ name }) => name), steps.slice(0, draft).map(({ name }) => name));
+    assert.equal(replacement.fileCheck.previousAnswer, steps[draft].draft);
     assert.deepEqual(route.commands.slice(0, 8), ['start', 'permit', 'result', 'permit', 'result', 'permit', 'erase', 'start']);
     return;
   }

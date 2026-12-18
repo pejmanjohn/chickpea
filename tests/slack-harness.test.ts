@@ -10,6 +10,7 @@ import { promptMemoryText } from '../src/slack/web-client-context.ts';
 import type { AgentMemory } from '../src/memory/types.ts';
 import { CHICKPEA_SLACK_AGENT_NAME } from '../src/agents/names.ts';
 import { bindCurrentRequestConversation, memoryToolPolicyInterceptor, serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
+import type { RestoredFileCheck } from '../src/sandbox/native/daemon-protocol.ts';
 import { PracticeWorker, type LinkProgress, type LinkRequest } from '../src/sandbox/native/practice-worker.ts';
 import { SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT } from '../src/slack/presentation-intent.ts';
 
@@ -37,19 +38,21 @@ function harness(
   tools: ConstructorParameters<typeof SlackHarnessTurn>[0]['tools'] = [{ name: tool.name, alias: 'lookup' }],
   capabilities: Pick<SlackHarnessLink, 'maxResultLength' | 'retool'> = {},
   reserved?: RegExp,
+  freshFileCheck = false,
 ) {
   const sent: LinkRequest['command'][] = [];
   const reasons: (string | undefined)[] = [];
   const restores: (readonly CompletedSlackTool[])[] = [];
+  const checks: (RestoredFileCheck | undefined)[] = [];
   const turn = new SlackHarnessTurn({
-    turnJobId, tools, authorize, ...(reserved ? { reserved } : {}),
+    turnJobId, tools, authorize, freshFileCheck, ...(reserved ? { reserved } : {}),
     open(expiresAt, reason) {
       reasons.push(reason);
       return {
         ...capabilities,
         job: { hostId: 'host', harness: 'codex', instanceId: 'thread', submissionId: randomUUID(),
           generation: 1, fundingId: 'offline', model: 'fixture', expiresAt: expiresAt ?? Date.now() + 30_000 },
-        restore(completed) { restores.push(completed); },
+        restore(completed, check) { restores.push(completed); checks.push(check); },
         async exchange({ job, command }) {
           sent.push(command);
           if (command.kind === 'stop') return { job, progress: stop() };
@@ -59,7 +62,7 @@ function harness(
       };
     },
   });
-  return { turn, sent, restores, reasons };
+  return { turn, sent, restores, reasons, checks };
 }
 
 test('Slack signals survive Flue roster changes without carrying prior tool results into a new launch', () => {
@@ -98,50 +101,119 @@ test('attachment evidence needs its original Slack message and the host-bound co
   );
 });
 
-test('a file check can resume only its answered request, once, with the export tools and no prior transcript', async () => {
-  const check = (channel = 'C1', memoryInfluenced = false) => user(
+function fileCheck(body = 'What color?', channel = 'C1', memoryInfluenced = false) {
+  return user(
     `<slack_file_delivery_check type="slack.file_delivery_check" turnJobId="${turnJobId}" workspaceId="T1" channelId="${channel}" boundThreadTs="123.000001" originalType="slack.message" slackUserId="U1" messageTs="123.000001">\n` +
-    'Check the files.\n' + serializeCurrentRequestEnvelope('What color?', memoryInfluenced, 'U1', '123.000001', { schemaVersion: 2 }) +
+    'Check the files.\n' + serializeCurrentRequestEnvelope(body, memoryInfluenced, 'U1', '123.000001', { schemaVersion: 2 }) +
     '\n</slack_file_delivery_check>');
+}
+
+function withConversation(run: () => Promise<void>) {
+  return memoryToolPolicyInterceptor(
+    { type: 'agent', operationId: 'export', operationKind: 'prompt' },
+    { agentName: CHICKPEA_SLACK_AGENT_NAME, submissionId: 'export' }, async () => {
+      bindCurrentRequestConversation({ workspaceId: 'T1', channelId: 'C1', threadTs: '123.000001' });
+      await run();
+    },
+  );
+}
+
+test('a file check resumes only its answered request, once, with its calls, answer and current mounted tools', async () => {
   const toolsAdded = ['write', 'glob', 'complete_file_delivery', 'bash', 'mcp__orders'].map((name) => ({ ...tool, name }));
   const messages = [{ ...system, toolsAdded }, question];
   const write = { path: 'report.txt', content: 'earlier body' };
   const reply = fauxAssistantMessage(fauxToolCall('write', write, { id: 'call' }), { stopReason: 'toolUse' });
   const written = [...messages, reply, { ...result, toolName: 'write' }];
   const draft = [...written, fauxAssistantMessage('unposted draft')];
-  const resuming = [...draft, check()];
-  const { turn, sent, restores, reasons } = harness([
+  const resuming = [...draft, fileCheck()];
+  const { turn, sent, restores, reasons, checks } = harness([
     { kind: 'model', seq: 1 }, { ...read, name: 'write', args: write },
     { kind: 'model', seq: 3 }, { kind: 'answer', text: 'unposted draft' },
     { kind: 'model', seq: 1 }, { kind: 'answer', text: 'checked' },
-  ], undefined, undefined, 'mounted');
+  ], undefined, undefined, 'mounted', {}, /^cp_/);
   await assert.rejects(turn.step(resuming, signal), /file check/);
-  await memoryToolPolicyInterceptor(
-    { type: 'agent', operationId: 'export', operationKind: 'prompt' },
-    { agentName: CHICKPEA_SLACK_AGENT_NAME, submissionId: 'export' }, async () => {
-      bindCurrentRequestConversation({ workspaceId: 'T1', channelId: 'C1', threadTs: '123.000001' });
-      await assert.rejects(turn.step(resuming, signal), /file check/);
-      assert.equal(sent.length, 0);
-      await turn.step(messages, signal);
-      await assert.rejects(turn.step(resuming, signal), /file check/);
-      await turn.step(written, signal);
-      for (const invalid of [
-        [...draft, check('C2')], [...draft, check('C1', true)], [...resuming, check()],
-        [messages[0]!, request('Different question'), reply, result, check()],
-      ]) {
-        await assert.rejects(turn.step(invalid, signal), /file check/);
-      }
-      assert.deepEqual(await turn.step(resuming, signal), { kind: 'answer', text: 'checked' });
-      await assert.rejects(turn.step(resuming, signal), /file check/);
-      await turn.close();
-    },
-  );
+  await withConversation(async () => {
+    await assert.rejects(turn.step(resuming, signal), /file check/);
+    assert.equal(sent.length, 0);
+    await turn.step(messages, signal);
+    await assert.rejects(turn.step(resuming, signal), /file check/);
+    await turn.step(written, signal);
+    for (const invalid of [
+      [...draft, fileCheck('What color?', 'C2')], [...draft, fileCheck('What color?', 'C1', true)], [...resuming, fileCheck()],
+      [messages[0]!, request('Different question'), reply, result, fileCheck()],
+    ]) {
+      await assert.rejects(turn.step(invalid, signal), /file check/);
+    }
+    assert.deepEqual(await turn.step(resuming, signal), { kind: 'answer', text: 'checked' });
+    await assert.rejects(turn.step(resuming, signal), /file check/);
+    await turn.close();
+  });
   assert.deepEqual(sent.map(({ kind }) => kind), ['start', 'permit', 'result', 'permit', 'erase', 'start', 'permit', 'erase']);
   assert.ok(sent[5]?.kind === 'start');
-  assert.deepEqual(sent[5].turn.reads.map(({ name }) => name), ['glob', 'complete_file_delivery']);
-  assert.equal(sent[5].turn.message, question.content + '\n\n' + check().content);
-  assert.deepEqual(restores, []);
+  assert.deepEqual(sent[5].turn.reads.map(({ name }) => name), toolsAdded.map(({ name }) => name));
+  assert.equal(sent[5].turn.message, question.content);
+  assert.deepEqual(restores, [[{ name: 'write', callId: 'call', args: write, output: 'blue' }]]);
+  assert.deepEqual(checks, [{ previousAnswer: 'unposted draft', continuation: fileCheck().content }]);
   assert.deepEqual(reasons, [undefined, 'file_check']);
+});
+
+test('a file check keeps up to 64 calls, including unmounted tools, and up to 128,000 answer units', async () => {
+  await withConversation(async () => {
+    for (const [count, size] of [[64, 128_000], [65, 1], [1, 128_001]] as const) {
+      const progress: LinkProgress[] = [];
+      const { turn, sent, restores, checks } = harness(progress, undefined, undefined, 'mounted');
+      const messages: Message[] = [system, question];
+      for (let i = 0; i < count; i++) {
+        const id = 'call_' + i;
+        progress.push({ kind: 'model', seq: 2 * i + 1 }, { ...read, name: tool.name, seq: 2 * i + 2, callId: id });
+        await turn.step(messages, signal);
+        messages.push(fauxAssistantMessage(fauxToolCall(tool.name, { order: '42' }, { id }), { stopReason: 'toolUse' }),
+          { ...result, toolCallId: id, isError: i === 0 });
+      }
+      const text = '文'.repeat(size);
+      progress.push({ kind: 'model', seq: 2 * count + 1 }, { kind: 'answer', text },
+        { kind: 'model', seq: 1 }, { kind: 'answer', text: 'done' });
+      await turn.step(messages, signal);
+      messages.push(fauxAssistantMessage(text), { role: 'system', timestamp: 1, content: '',
+        toolsRemoved: [{ name: tool.name }], toolsAdded: [{ ...tool, name: 'bash' }] }, fileCheck());
+      const next = turn.step(messages, signal);
+      if (count > 64 || size > 128_000) {
+        await assert.rejects(next, count > 64 ? /history limit/ : /answer limit/);
+        assert.deepEqual(restores, []);
+        assert.equal(sent.filter(({ kind }) => kind === 'start').length, 1);
+      } else {
+        assert.deepEqual(await next, { kind: 'answer', text: 'done' });
+        assert.deepEqual(checks, [{ previousAnswer: text, continuation: fileCheck().content }]);
+        assert.deepEqual(restores[0], Array.from({ length: count }, (_, i): CompletedSlackTool => ({
+          name: tool.name, callId: 'call_' + i, args: read.args, output: 'blue', ...(i === 0 ? { error: true } : {}),
+        })));
+        const start = sent.findLast(({ kind }) => kind === 'start');
+        assert.ok(start?.kind === 'start');
+        assert.deepEqual(start.turn.reads.map(({ name }) => name), ['bash']);
+      }
+      await turn.close();
+    }
+  });
+});
+
+test('the Codex lab can still start a fresh export without the transcript', async () => {
+  const { turn, sent, restores } = harness([
+    { kind: 'model', seq: 1 }, { ...read, name: tool.name },
+    { kind: 'model', seq: 3 }, { kind: 'answer', text: 'draft' },
+    { kind: 'model', seq: 1 }, { kind: 'answer', text: 'done' },
+  ], undefined, undefined, 'mounted', {}, undefined, true);
+  const messages = [{ ...system, toolsAdded: [tool, { ...tool, name: 'glob' }] }, question];
+  await turn.step(messages, signal);
+  await turn.step([...messages, call(), result], signal);
+  await withConversation(async () => {
+    await turn.step([...messages, call(), result, fauxAssistantMessage('draft'), fileCheck()], signal);
+  });
+  const start = sent[5];
+  assert.ok(start?.kind === 'start');
+  assert.deepEqual(start.turn.reads.map(({ name }) => name), ['glob']);
+  assert.equal(start.turn.message, question.content + '\n\n' + fileCheck().content);
+  assert.deepEqual(restores, []);
+  await turn.close();
 });
 
 test('a worker gets only an approved tool and the result of its own call', async () => {
@@ -280,6 +352,11 @@ async function replacingSave(posts: number) {
   seq = 0;
   return {
     ...setup, args,
+    async checkFiles() {
+      messages.push(fauxAssistantMessage('Saved.'), fileCheck(block));
+      progress.push({ kind: 'model', seq: 1 }, { kind: 'answer', text: 'done' });
+      await withConversation(async () => { await step(); });
+    },
     answer() {
       progress.push({ kind: 'model', seq: ++seq }, { kind: 'answer', text: 'Saved.' });
       return step();
@@ -293,7 +370,7 @@ async function replacingSave(posts: number) {
 }
 
 test('replacing memory restores earlier posts, failures and inspections without their arguments or output', async () => {
-  const { turn, sent, restores, args, answer } = await replacingSave(2);
+  const { turn, sent, restores, checks, args, answer, checkFiles } = await replacingSave(2);
   await answer();
   assert.deepEqual(restores, [[
     { name: 'post_message', callId: 'post0', args: {}, output: withheld },
@@ -301,10 +378,16 @@ test('replacing memory restores earlier posts, failures and inspections without 
     { name: 'inspect_memory', callId: 'inspect', args: {}, output: withheld },
     { name: 'update_agent_memory', callId: 'save', args, output: JSON.stringify({ operationId: 'op', revision: 1 }) },
   ]]);
+  assert.equal(checks.length, 1);
+  assert.equal(checks[0], undefined);
+  await checkFiles();
+  assert.deepEqual(restores[1], restores[0]);
+  assert.equal(checks[1]?.previousAnswer, 'Saved.');
   const starts = sent.filter(({ kind }) => kind === 'start');
-  assert.equal(starts.length, 2);
+  assert.equal(starts.length, 3);
+  assert.deepEqual(starts[2], starts[1]);
   assert.match(JSON.stringify(starts[1]), /New note/);
-  assert.doesNotMatch(JSON.stringify([starts[1], restores]), /Private old memory|Private argument|Private output/);
+  assert.doesNotMatch(JSON.stringify([starts[1], restores, checks]), /Private old memory|Private argument|Private output/);
   await turn.close();
 });
 

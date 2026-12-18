@@ -95,6 +95,7 @@ interface Launch {
   mode: string;
   placeholder: string;
   spent?: number;
+  grantLaunches?: number;
   previousAllowed?: boolean;
   resultReads?: string[];
   report(): {
@@ -170,6 +171,7 @@ async function engineSandboxStandIn(enabled: () => boolean) {
     const { seq } = spent;
     const launch = seen.launches.at(-1)!;
     launch.spent = grant()!.spent;
+    launch.grantLaunches = grant()!.launches;
     const request = seen.reports.length + 1;
     const cut = (launch.mode === 'stop-mid-read' || launch.mode === 'stop-stream') && seq > 1;
     const report: EngineReport = {
@@ -183,7 +185,7 @@ async function engineSandboxStandIn(enabled: () => boolean) {
   }
 
   function grant() {
-    return (storage.values.get(ENGINE_RECORD) as { grant?: { spent: number } } | undefined)?.grant;
+    return (storage.values.get(ENGINE_RECORD) as { grant?: { spent: number; launches: number } } | undefined)?.grant;
   }
 
   const messages = createServer(async (req, res) => {
@@ -751,6 +753,32 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.deepEqual(turn.reports.map(({ seq }) => seq), [1, 3, 5]);
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);
           assert.equal(turn.replyRows.at(-1)!.outcome, 'error');
+          assert.equal(standIn.grant(), undefined);
+        });
+
+        await t.test('unchecked shell work resumes the call, output and draft before the file check and posts only the new answer', async () => {
+          const turn = await say({ user: OWNER, text: 'Run printf finished and tell me the output.', mode: 'file-check' });
+          assert.deepEqual(turn.launches.map((launch) => launch.grantLaunches), [1, 2]);
+          const [first, second] = turn.launches.map((launch) => launch.report());
+          const output = first!.calls[0]!.result.content[0]!.text;
+          assert.match(output, /finished/);
+          const { argv, resume, stdin, listed } = second!;
+          assert.ok(resume, 'the file check must resume the shell call, its result and the first answer');
+          assert.equal(argv[argv.indexOf('--resume') + 1], resume.path);
+          assert.deepEqual(resume.lines.map(({ message }) => message), [
+            { role: 'user', content: first!.stdin },
+            { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_fake_1', name: 'mcp__chickpea__bash',
+              input: { command: 'printf finished' } }] },
+            { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_fake_1', content: [{ type: 'text', text: output }] }] },
+            { role: 'assistant', content: [{ type: 'text', text: 'It printed finished.' }] },
+          ]);
+          assert.match(stdin, /<slack_file_delivery_check /);
+          assert.ok(listed.includes('bash'));
+          const [repeat, finish] = second!.calls;
+          assert.equal(repeat!.result.isError, true);
+          assert.match(repeat!.result.content[0]!.text, /File delivery repair can only read and export/);
+          assert.ok(!finish!.result.isError);
+          assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'The shell printed finished.']]);
           assert.equal(standIn.grant(), undefined);
         });
 

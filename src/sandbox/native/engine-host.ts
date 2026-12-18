@@ -5,6 +5,7 @@ import type { CompletedSlackTool, SlackHarnessLink } from '../../agents/slack-ha
 import { CLOUDFLARE_SANDBOX_OPTIONS } from '../lifecycle.ts';
 import { reconnectingSandboxStub } from '../reconnect.ts';
 import { sandboxStub } from '../sandbox-object.ts';
+import type { RestoredFileCheck } from './daemon-protocol.ts';
 import {
   ENGINE_TURN_MAX_MS,
   type EngineLinkCall, type EngineLinkRefusal, type EngineLinkResult, type EngineReport, type EngineTurnRef,
@@ -83,17 +84,19 @@ export function engineHost(
         expiresAt: expiresAt ?? Date.now() + ENGINE_TURN_MAX_MS,
       };
       const replaces = opened.at(-1);
-      let restore: CompletedSlackTool[] = [];
+      let history: { restore: CompletedSlackTool[]; restoredFileCheck?: RestoredFileCheck } = { restore: [] };
       opened.push(job.submissionId);
       return {
         job, retool: true, maxResultLength: MAX_ENGINE_RESULT_LENGTH,
-        restore(completed) { restore = [...completed]; },
+        restore(completed, restoredFileCheck) {
+          history = { restore: [...completed], ...(restoredFileCheck ? { restoredFileCheck } : {}) };
+        },
         async exchange(request) {
           const { command } = request;
           let result: EngineLinkResult;
           if (command.kind === 'start') {
             const ready = await prepare();
-            result = ready.ok ? await link({ op: 'start', turn, request, ...(replaces ? { replaces, restore } : {}) }) : ready;
+            result = ready.ok ? await link({ op: 'start', turn, request, ...(replaces ? { replaces, ...history } : {}) }) : ready;
           } else {
             if (command.kind === 'permit') {
               permit = command.seq;

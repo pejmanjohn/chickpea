@@ -32,8 +32,8 @@ const profile = `(version 1)
 (allow network-outbound (remote tcp (param "SERVER")))`;
 
 // Streamed stdin starts a model request before the last tool result has arrived.
-// Resume only the host-confirmed calls in this launch's disposable home.
-function historyFile(home, message, completed) {
+// Resume the host-confirmed calls and, on a file check, the answer they produced.
+function historyFile(home, message, completed, previousAnswer) {
   const messages = [{ role: 'user', content: message }];
   for (const { name, callId, args, output, error } of completed) {
     messages.push(
@@ -41,6 +41,7 @@ function historyFile(home, message, completed) {
       { role: 'user', content: [{ type: 'tool_result', tool_use_id: callId, ...(error ? { is_error: true } : {}), content: [{ type: 'text', text: output }] }] },
     );
   }
+  if (previousAnswer) messages.push({ role: 'assistant', content: [{ type: 'text', text: previousAnswer }] });
   const sessionId = randomUUID();
   const file = home + '/' + sessionId + '.jsonl';
   let parentUuid = null;
@@ -137,6 +138,7 @@ export async function withClaudeWorker(binary, hostId, options, run) {
   let erased = false;
   let killed = false;
   let history;
+  let prompt;
   async function handle(req, res) {
     const route = req.url.split('?')[0];
     if (route === '/v1/messages') arrivals++;
@@ -172,11 +174,12 @@ export async function withClaudeWorker(binary, hostId, options, run) {
     if (history) {
       if (permits.length === 1) rmSync(history.file);
       assert.deepEqual(body.messages.slice(0, history.messages.length), history.messages);
-      assert.deepEqual(body.messages[history.messages.length], { role: 'assistant', content: [{ type: 'text', text: 'No response requested.' }] });
+      if (!options.fileCheck) {
+        assert.deepEqual(body.messages[history.messages.length], { role: 'assistant', content: [{ type: 'text', text: 'No response requested.' }] });
+      }
     }
-    const messages = body.messages.slice(history ? history.messages.length + 1 : 0);
+    const messages = body.messages.slice(history ? history.messages.length + (options.fileCheck ? 0 : 1) : 0);
     assert.equal(messages[0].role, 'user');
-    const prompt = history ? continuation : turn.message;
     assert.equal(messages.length, 1 + 2 * calls.length);
     if (!calls.length) {
       assert.equal(messages[0].content.length, 1);
@@ -240,7 +243,7 @@ export async function withClaudeWorker(binary, hostId, options, run) {
       turn = input;
       permit = requestPermit;
       if (!options.mounted) assert.deepEqual(turn.reads.map(({ name }) => name), [NATIVE_READ]);
-      if (options.completed) history = historyFile(home, turn.message, options.completed);
+      if (options.completed) history = historyFile(home, turn.message, options.completed, options.fileCheck?.previousAnswer);
       const allowed = turn.reads.map(({ name }) => toolName(name));
       const config = { mcpServers: { practice: { type: 'http', url: url + path } } };
       const operation = promisify(execFile)('/usr/bin/sandbox-exec', [...args,
@@ -267,7 +270,8 @@ export async function withClaudeWorker(binary, hostId, options, run) {
           }
         });
       }
-      child.stdin.end(history ? continuation : turn.message);
+      prompt = history ? options.fileCheck?.continuation ?? continuation : turn.message;
+      child.stdin.end(prompt);
       try {
         const { stdout } = await operation;
         if (!options.mounted) result = JSON.parse(stdout);

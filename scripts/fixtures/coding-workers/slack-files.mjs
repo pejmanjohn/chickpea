@@ -147,11 +147,17 @@ export async function slackFiles({ lane, timestamp, register, deliver, check, me
     const resumed = route.requests[3];
     const input = resumed.input ?? resumed.messages;
     assert.ok(JSON.stringify(input).includes('<slack_file_delivery_check '));
-    assert.ok(!JSON.stringify(input).includes(draft));
-    assert.ok(!JSON.stringify(input).includes(marker));
-    assert.ok(input.every((item) => ['developer', 'user'].includes(item.role)));
-    assert.ok(resumed.tools.every(({ name }) => ['message_user', 'glob', 'grep', 'read', 'complete_file_delivery',
-      'post_artifact', 'stream_answer', 'present_table'].includes(name.replace(/^mcp__practice__/, ''))));
+    if (resumed.messages) {
+      assert.ok(JSON.stringify(input).includes(marker));
+      assert.deepEqual(input.at(-2), { role: 'assistant', content: [{ type: 'text', text: draft }] });
+      assert.ok(resumed.tools.some(({ name }) => name === 'mcp__practice__bash'));
+    } else {
+      assert.ok(!JSON.stringify(input).includes(draft));
+      assert.ok(!JSON.stringify(input).includes(marker));
+      assert.ok(input.every((item) => ['developer', 'user'].includes(item.role)));
+      assert.ok(resumed.tools.every(({ name }) => ['message_user', 'glob', 'grep', 'read', 'complete_file_delivery',
+        'post_artifact', 'stream_answer', 'present_table'].includes(name)));
+    }
     assert.equal(receipt.checked, true);
     assert.deepEqual(receipt.files, [expected]);
   } else if (!refused) assert.deepEqual(receipt, expected);

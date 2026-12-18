@@ -4,7 +4,7 @@ import { test, type TestContext } from 'node:test';
 
 import { SandboxPolicyState, type SandboxPolicyStorage } from '../src/sandbox/cloudflare-policy.ts';
 import { engineDaemon, type DaemonInput, type DaemonOutput } from '../src/sandbox/native/daemon.ts';
-import { ENGINE_DAEMON_PORT, ENGINE_KEY_HEADER, type EngineLaunch } from '../src/sandbox/native/daemon-protocol.ts';
+import { ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, type EngineLaunch } from '../src/sandbox/native/daemon-protocol.ts';
 import {
   ENGINE_GRANT_MAX_MS, ENGINE_TURN_MAX_MS, EngineSandboxState,
   type EngineContainer, type EngineEgressCall, type EngineLinkCall, type EngineLinkRefusal, type EngineLinkResult, type EngineReport,
@@ -110,7 +110,7 @@ function fakeContainer() {
   async function stopSessions() {
     for (const daemon of daemons) {
       for (const job of jobs.values()) {
-        const body = JSON.stringify({ v: 2, kind: 'command', holdMs: 0, request: { job, command: { kind: 'stop' } } });
+        const body = JSON.stringify({ v: ENGINE_DAEMON_PROTOCOL, kind: 'command', holdMs: 0, request: { job, command: { kind: 'stop' } } });
         await daemon.handle({ method: 'POST', path: '/link', key: daemon.key, body });
       }
     }
@@ -174,6 +174,20 @@ test('prepare starts the daemon once, without arguments, with its key only in th
   assert.deepEqual(Object.keys(options.env), ['CHICKPEA_ENGINE_KEY']);
   assert.match(options.env.CHICKPEA_ENGINE_KEY!, /^[0-9a-f]{64}$/);
   assert.deepEqual(container.calls.ready, [{ port: 4319, mode: 'http', path: '/health', status: 200, timeout: 15_000, interval: 100 }]);
+});
+
+test('prepare treats a daemon speaking protocol 2 as absent even when its boot matches', async (t) => {
+  const { link, container } = setup(t);
+  assert.deepEqual(await link({ op: 'prepare' }), { ok: true });
+  const fetch = container.api.fetch;
+  container.api.fetch = async (request, port) => {
+    const response = await fetch(request, port);
+    if (container.calls.started.length > 1) return response;
+    return Response.json({ ...await response.json(), v: 2 });
+  };
+  assert.deepEqual(await link({ op: 'prepare' }), { ok: true });
+  assert.deepEqual(container.calls.killed, ['chickpea-engine']);
+  assert.equal(container.calls.started.length, 2);
 });
 
 test('an object that opened a workspace turn never becomes an engine host', async (t) => {
@@ -426,6 +440,9 @@ test('a start needs a prepared host, and a call of the wrong shape is refused be
     { op: 'start', turn, request: { job: { ...job, expiresAt: undefined }, command: startCommand } },
     { op: 'release', linkSubmissionId: 'not-a-uuid' },
     { op: 'start', turn, request: { job, command: startCommand }, replaces: 'not-a-uuid' },
+    { op: 'start', turn, request: { job, command: startCommand }, replaces: randomUUID(),
+      restoredFileCheck: { previousAnswer: 'a'.repeat(128_001), continuation: 'Check files.' },
+      restore: [{ name: 'bash', callId: 'toolu_shell', args: {}, output: 'finished' }] },
     { op: 'start', turn, request: { job, command: startCommand }, restore: Array.from({ length: 65 }, (_, index) => (
       { name: 'lookup', callId: `toolu_${index}`, args: {}, output: 'shipped' })) },
   ];
@@ -590,13 +607,16 @@ test('a stored grant of the earlier shape reads as no daemon and no grant, and t
   assert.equal((await link({ op: 'start', turn, request: { job: jobFor(), command: startCommand } })).ok, true);
 });
 
-test('a replacement forwards its completed calls to the daemon', async (t) => {
-  const { link, started, progress, container } = setup(t);
+test('a replacement forwards its completed calls and previous answer without persisting them on the grant', async (t) => {
+  const { link, started, progress, container, grant } = setup(t);
   const first = await started();
   await progress(first.job, { kind: 'stop' });
   await progress(first.job, { kind: 'erase' });
   const restore = [{ name: 'update_agent_memory', callId: 'toolu_1', args: { body: 'Note' }, output: '{"ok":true}' }];
   const request = { job: jobFor(first.job.expiresAt), command: startCommand };
-  assert.equal((await link({ op: 'start', turn, request, replaces: first.job.submissionId, restore })).ok, true);
+  const restoredFileCheck = { previousAnswer: 'I saved the note.', continuation: 'Check files.' };
+  assert.equal((await link({ op: 'start', turn, request, replaces: first.job.submissionId, restore, restoredFileCheck })).ok, true);
   assert.deepEqual(container.launches.map((launch) => launch.restore), [undefined, restore]);
+  assert.deepEqual(container.launches.map((launch) => launch.fileCheck), [undefined, restoredFileCheck]);
+  assert.doesNotMatch(JSON.stringify(grant()), /saved the note|Check files|toolu_1/);
 });

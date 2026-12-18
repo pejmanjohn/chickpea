@@ -149,7 +149,21 @@ function answer(text) {
 }
 
 await modelRequest();
-if (mode === 'memory') {
+if (mode === 'file-check') {
+  if (report.stdin.includes('<slack_file_delivery_check ')) {
+    if (report.listed.includes('bash')) {
+      await singleCall(use('bash', { command: 'printf repeated' }, 'toolu_repeat'));
+      await modelRequest();
+    }
+    await singleCall(use('complete_file_delivery', { files: [] }, 'toolu_finish'));
+    await modelRequest();
+    answer('The shell printed finished.');
+  } else {
+    await singleCall(use('bash', { command: 'printf finished' }));
+    await modelRequest();
+    answer('It printed finished.');
+  }
+} else if (mode === 'memory') {
   if (report.resume) {
     delta('I saved the new hours.');
     answer('I saved the new hours.');

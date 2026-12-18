@@ -367,7 +367,7 @@ test('a memory replacement preserves earlier calls and the turn refuses a fourth
   await turn.close();
 });
 
-test('the file check starts after erase with only repair tools and no calls', async () => {
+test('the file check starts after erase with the mounted tools and the completed write', async () => {
   const { host, seen, starts, restores } = fakeHost([
     { kind: 'model', seq: 1 }, { kind: 'read', seq: 2, name: 'write', args: {}, callId: 'file' },
     { kind: 'model', seq: 3 }, { kind: 'answer', text: 'Draft' },
@@ -392,8 +392,9 @@ test('the file check starts after erase with only repair tools and no calls', as
   );
   await turn.close();
   assert.deepEqual(seen.sent, ['start', 'permit', 'result', 'permit', 'erase', 'start', 'permit', 'erase']);
-  assert.deepEqual(starts[1]!.turn.reads.map(({ name }) => name), ['glob']);
-  assert.deepEqual(restores, []);
+  assert.deepEqual(starts[1]!.turn.reads.map(({ name }) => name), ['write', 'glob', READ]);
+  assert.equal(starts[1]!.turn.message, starts[0]!.turn.message);
+  assert.deepEqual(restores, [[{ name: 'write', callId: 'file', args: {}, output: 'Written.' }]]);
 });
 
 test('a tool change or a large result cannot replace the engine when the link lacks support', async () => {

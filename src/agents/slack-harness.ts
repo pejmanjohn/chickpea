@@ -6,7 +6,7 @@ import * as v from 'valibot';
 import { agentMemoryPromptBlock } from '../memory/runtime.ts';
 import { isCurrentRequestContinuationMarker, parseModelVisibleCurrentRequestEnvelope, type CurrentRequestEnvelope } from '../memory/tool-policy.ts';
 import type { AgentMemory } from '../memory/types.ts';
-import { MAX_RESTORED_CALLS } from '../sandbox/native/daemon-protocol.ts';
+import { MAX_PREVIOUS_ANSWER_LENGTH, MAX_RESTORED_CALLS, type RestoredFileCheck } from '../sandbox/native/daemon-protocol.ts';
 import { MAX_LINK_RESULT_LENGTH, readProgress, type LinkRequest } from '../sandbox/native/practice-worker.ts';
 import { appliedMemoryReceipt } from '../slack/memory-update-terminal.ts';
 import { SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT, SLACK_STREAM_ANSWER_TOOL_NAME } from '../slack/presentation-intent.ts';
@@ -29,7 +29,7 @@ export interface SlackHarnessLink {
   maxResultLength?: number;
   retool?: true;
   job: LinkRequest['job'];
-  restore?(completed: readonly CompletedSlackTool[]): void;
+  restore?(completed: readonly CompletedSlackTool[], fileCheck?: RestoredFileCheck): void;
   exchange(request: LinkRequest): Promise<unknown>;
 }
 
@@ -37,6 +37,8 @@ export interface SlackSubmission {
   turnJobId: string;
   tools: 'mounted' | readonly ToolBinding[];
   reserved?: RegExp;
+  /** The Codex lab starts a separate export step without a transcript. */
+  freshFileCheck?: boolean;
   authorize(saved?: AgentMemory): Promise<boolean>;
   open(expiresAt?: number, reason?: RelaunchReason): SlackHarnessLink;
 }
@@ -52,7 +54,7 @@ interface Session {
   fileCheck?: string;
   nextSeq: number;
   pending?: ToolCall & { seq: number };
-  answered: boolean;
+  answer: string | undefined;
 }
 
 // Slack management returns a JSON string. Flue serializes that string as the tool's text part.
@@ -95,7 +97,8 @@ function confirmedSave(completed: readonly CompletedSlackTool[], write: Complete
 // Codex reserves mcp__ and message_user. Reserve cp_ for generated aliases.
 function bindTools(messages: Message[], submission: SlackSubmission, fileCheck?: string) {
   const { tools: selection, reserved = /^(mcp__|cp_|message_user$)/ } = submission;
-  const mounted = getCurrentTools(messages).filter((tool) => !fileCheck || FILE_REPAIR_TOOLS.has(tool.name));
+  const mounted = getCurrentTools(messages).filter((tool) =>
+    !fileCheck || !submission.freshFileCheck || FILE_REPAIR_TOOLS.has(tool.name));
   const bindings = selection === 'mounted' ? mounted.map(({ name }, index) => ({
     name,
     alias: /^[A-Za-z0-9_-]{1,64}$/.test(name) && !reserved.test(name)
@@ -206,13 +209,20 @@ export class SlackHarnessTurn {
     const prompt = slackHarnessPrompt(messages, this.submission.turnJobId);
     if (prompt.fileCheck) {
       const session = this.session;
-      if (this.submission.tools !== 'mounted' || !session?.answered || session.fileCheck ||
+      if (this.submission.tools !== 'mounted' || !session?.answer || session.fileCheck ||
           !session.completed.length || session.prompt !== prompt.message) throw new Error('Unexpected Slack file check.');
-      // The sandbox still holds the file. A fresh export step can locate it without the old draft or tool transcript.
-      session.completed = [];
+      if (session.completed.length > MAX_RESTORED_CALLS) throw new Error('Slack tool history limit exceeded.');
       session.fileCheck = prompt.fileCheck;
-      session.replacementMessage = (session.replacementMessage ?? session.prompt) + '\n\n' + prompt.fileCheck;
-      return this.refresh(session, bindTools(messages, this.submission, session.fileCheck), messages, signal, 'file_check');
+      const bindings = bindTools(messages, this.submission, session.fileCheck);
+      if (this.submission.freshFileCheck) {
+        session.completed = [];
+        session.replacementMessage = (session.replacementMessage ?? session.prompt) + '\n\n' + prompt.fileCheck;
+        return this.refresh(session, bindings, messages, signal, 'file_check');
+      }
+      if (session.answer.length > MAX_PREVIOUS_ANSWER_LENGTH) throw new Error('Slack previous answer limit exceeded.');
+      return this.refresh(session, bindings, messages, signal, 'file_check', {
+        previousAnswer: session.answer, continuation: prompt.fileCheck,
+      });
     }
     if (this.session && !prompt.message.startsWith(this.session.prompt + '\n\n')) {
       throw new Error('Expected a new Slack follow-up.');
@@ -221,7 +231,7 @@ export class SlackHarnessTurn {
     await this.close();
     this.session = {
       link: this.submission.open(), prompt: prompt.message, bindings,
-      completed: [], completedBytes: 0, nextSeq: 1, answered: false,
+      completed: [], completedBytes: 0, nextSeq: 1, answer: undefined,
     };
     return { kind: 'start', turn: { ...prompt, reads: bindings.reads, exactReadHistory: true } };
   }
@@ -286,10 +296,12 @@ export class SlackHarnessTurn {
   // Codex fixes tools at thread creation. A skill can add tools, and a Slack file page can exceed a link result.
   private async refresh(
     session: Session, bindings: Session['bindings'], messages: Message[], signal: AbortSignal, reason: RelaunchReason,
+    fileCheck?: RestoredFileCheck,
   ): Promise<Command> {
     const aliases = new Map([...bindings.tools].map(([alias, tool]) => [tool, alias]));
     const completed = session.completed.map((item) => {
-      const alias = aliases.get(item.name);
+      // Flue unmounts some tools during repair. Their calls are history, never new bindings.
+      const alias = aliases.get(item.name) ?? (fileCheck ? item.name : undefined);
       if (!alias) throw new Error('Slack tool withdrawn during the turn.');
       return { ...item, name: alias };
     });
@@ -304,11 +316,11 @@ export class SlackHarnessTurn {
         job.fundingId !== previous.fundingId || job.expiresAt > previous.expiresAt || job.submissionId === previous.submissionId) {
       throw new Error('Unexpected Slack replacement.');
     }
-    this.session = { ...session, link, bindings, nextSeq: 1, answered: false };
+    this.session = { ...session, link, bindings, nextSeq: 1, answer: undefined };
     await this.authorize(this.session, signal);
     if (completed.length) {
       if (!link.restore) throw new Error('Unexpected Slack replacement.');
-      link.restore(completed);
+      link.restore(completed, fileCheck);
     }
     return { kind: 'start', turn: { instructions: getCurrentSystemPrompt(messages), message: session.replacementMessage ?? session.prompt,
       reads: bindings.reads, exactReadHistory: true } };
@@ -363,7 +375,7 @@ export class SlackHarnessTurn {
           throw new Error('Unexpected Slack answer.');
         }
         await this.authorize(session, signal);
-        session.answered = true;
+        session.answer = event.text;
         return event;
       }
       if (sent || (event.kind !== 'model' && event.kind !== 'read') || event.seq !== session.nextSeq++) {
@@ -389,8 +401,8 @@ export class SlackHarnessTurn {
 
   async close() {
     if (!this.session) return;
-    const { link, answered } = this.session;
-    if ((!answered && (await send(link, { kind: 'stop' })).kind !== 'stopped') ||
+    const { link, answer } = this.session;
+    if ((!answer && (await send(link, { kind: 'stop' })).kind !== 'stopped') ||
         (await send(link, { kind: 'erase' })).kind !== 'erased') throw new Error('Slack worker cleanup unconfirmed.');
     delete this.session;
   }

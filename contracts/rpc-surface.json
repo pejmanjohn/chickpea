@@ -966,6 +966,12 @@
                           }
                         }
                       },
+                      "restoredFileCheck?": {
+                        "object": {
+                          "continuation": "string",
+                          "previousAnswer": "string"
+                        }
+                      },
                       "turn": {
                         "object": {
                           "agentId": "string",

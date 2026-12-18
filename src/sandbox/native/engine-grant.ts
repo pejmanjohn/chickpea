@@ -3,7 +3,8 @@ import * as v from 'valibot';
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
 import type { SandboxPolicyStorage } from '../cloudflare-policy.ts';
 import {
-  daemonReply, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS, enginePlaceholder, restoredCalls,
+  daemonReply, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS, enginePlaceholder,
+  restoredCalls, restoredFileCheck,
   type DaemonError, type DaemonReply, type DaemonRequest,
 } from './daemon-protocol.ts';
 import { linkRequest } from './practice-worker.ts';
@@ -58,6 +59,7 @@ const engineLinkCall = v.variant('op', [
     /** The link submission id of the launch this one replaces, in the same turn. */
     replaces: v.exactOptional(job.entries.submissionId),
     restore: v.exactOptional(restoredCalls),
+    restoredFileCheck: v.exactOptional(restoredFileCheck),
   }),
   v.strictObject({
     op: v.literal('exchange'),
@@ -227,7 +229,9 @@ export class EngineSandboxState {
     return { ok: true };
   }
 
-  private async start({ turn, request, replaces, restore }: Extract<EngineLinkCall, { op: 'start' }>): Promise<EngineLinkResult> {
+  private async start(call: Extract<EngineLinkCall, { op: 'start' }>): Promise<EngineLinkResult> {
+    const { turn, request, replaces, restore, restoredFileCheck: fileCheck } = call;
+    if (fileCheck && (!replaces || !restore?.length)) return refuse('unavailable');
     const record = await this.read();
     if (!record?.daemon) return refuse('unavailable');
     const now = this.deps.now();
@@ -260,8 +264,9 @@ export class EngineSandboxState {
       // What the turn has left, for the CLI's own cap. The daemon takes no launch of zero, and the spend count decides each request.
       launch: {
         placeholder: granted.placeholder, maxModelRequests: Math.max(1, MAX_TURN_MODEL_REQUESTS - granted.spent),
-        // Even a file check with no calls must wait for the previous launch's erase.
+        // A replacement must wait for the previous launch to be erased.
         ...(replaces !== undefined || restore ? { restore: restore ?? [] } : {}),
+        ...(fileCheck ? { fileCheck } : {}),
       },
     });
   }

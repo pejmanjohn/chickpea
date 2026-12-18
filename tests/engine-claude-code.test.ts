@@ -355,6 +355,29 @@ test('resume preserves the original message, tool calls and results and deletes 
   assert.ok(!existsSync(path));
 });
 
+test('a file check ends the private session with the previous assistant answer and sends the check on stdin', async () => {
+  using fake = fakeLaunch('answer');
+  const fileCheck = { previousAnswer: 'The order shipped.\nThe save failed.', continuation: 'Check the files.' };
+  const execution = claudeCodeExecution({ ...fake.launch, restore, fileCheck });
+  const present: boolean[] = [];
+  await execution.execute({
+    model: 'anthropic/claude-sonnet-4-6', effort: undefined, instructions, message, signal: new AbortController().signal,
+    reads: reads.map((read) => ({ ...read, call: async () => 'sent' })),
+    onAnswerDelta: () => present.push(existsSync(fake.report()!.resume!.path)),
+  }, async () => 1);
+  const report = fake.report()!;
+  const { path, mode, lines } = report.resume!;
+  assert.equal(report.argv[report.argv.indexOf('--resume') + 1], path);
+  assert.equal(mode, 0o600);
+  assert.equal(lines.length, 6);
+  assert.equal(lines[5]!.parentUuid, lines[4]!.uuid);
+  assert.equal(lines[5]!.type, 'assistant');
+  assert.deepEqual(lines[5]!.message, { role: 'assistant', content: [{ type: 'text', text: fileCheck.previousAnswer }] });
+  assert.equal(report.stdin, fileCheck.continuation);
+  assert.deepEqual(present, [false, false, false, false]);
+  assert.ok(!existsSync(path));
+});
+
 test('a CLI exit without a stream event still removes the resume file', async () => {
   using fake = fakeLaunch('is-error');
   const { start, send, until } = coordinator({ ...fake.launch, restore });

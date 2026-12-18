@@ -4,7 +4,7 @@ import { chownSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
-import type { RestoredCall } from './daemon-protocol.ts';
+import type { RestoredCall, RestoredFileCheck } from './daemon-protocol.ts';
 import { startMcpBridge } from './mcp-bridge.ts';
 import type { WorkerExecution } from './practice-worker.ts';
 
@@ -14,6 +14,7 @@ export interface ClaudeCodeLaunch {
   placeholder: string;
   maxModelRequests: number;
   restore?: readonly RestoredCall[];
+  fileCheck?: RestoredFileCheck;
   uid: number;
   gid: number;
   caFile: string;
@@ -27,7 +28,7 @@ const LOOPBACK_URL = /^http:\/\/127\.0\.0\.1:\d{1,5}$/;
 const TOOL_INSTRUCTION = 'A tool these instructions call X is named mcp__chickpea__X, and you use a tool only by calling it.';
 const CONTINUATION = 'Continue the same Slack request using the completed tool results above.';
 
-function history(home: string, sessionId: string, message: string, calls: readonly RestoredCall[]) {
+function history(home: string, sessionId: string, message: string, calls: readonly RestoredCall[], previousAnswer?: string) {
   let parentUuid: string | null = null;
   function line(role: string, content: unknown) {
     const uuid = randomUUID();
@@ -45,6 +46,7 @@ function history(home: string, sessionId: string, message: string, calls: readon
       type: 'tool_result', tool_use_id: callId, ...(error ? { is_error: true } : {}), content: [{ type: 'text', text: output }],
     }]);
   }
+  if (previousAnswer) body += line('assistant', [{ type: 'text', text: previousAnswer }]);
   return body;
 }
 
@@ -119,7 +121,7 @@ export function claudeCodeExecution(launch: ClaudeCodeLaunch): WorkerExecution {
         if (launch.restore?.length) {
           const sessionId = randomUUID();
           const file = join(home, sessionId + '.jsonl');
-          owned(file, history(home, sessionId, turn.message, launch.restore));
+          owned(file, history(home, sessionId, turn.message, launch.restore, launch.fileCheck?.previousAnswer));
           resume = file;
         }
         const config = { mcpServers: { chickpea: { type: 'http', url: bridge.url } } };
@@ -152,7 +154,7 @@ export function claudeCodeExecution(launch: ClaudeCodeLaunch): WorkerExecution {
         createInterface({ input: cli.stdout }).on('line', (line) => {
           outcome ??= readLine(line, removeHistory, (text) => turn.onAnswerDelta?.(text));
         });
-        cli.stdin.end(resume ? CONTINUATION : turn.message);
+        cli.stdin.end(resume ? launch.fileCheck?.continuation ?? CONTINUATION : turn.message);
         await closed;
         if (cli.exitCode !== 0 || !outcome || !('answer' in outcome)) throw new Error('Claude Code turn did not complete.');
         return outcome.answer;
