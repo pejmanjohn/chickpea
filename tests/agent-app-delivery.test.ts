@@ -2237,6 +2237,26 @@ test("a live app Agent's reply in a Channel its bot is in answers as its own bot
   assert.deepEqual(personaOnAppToken(h), []);
 }));
 
+/** Who added a reaction to one message, by bot token. */
+function reactedBy(h: Harness, ts: string): Array<string | undefined> {
+  return h.calls.filter((call) => call.method === 'reactions.add' && call.body.get('timestamp') === ts).map((call) => call.token);
+}
+
+test("a follow-up Chickpea's app heard while a live app Agent works gets its 👀 from the Agent's own bot", async (t) => withHarness(t, async (h) => {
+  await admitSupportTurn(h, 'C1', '1900003500.000100', '1900003500.000200');
+  const followUp = await admitSupportTurn(h, 'C1', '1900003500.000100', '1900003500.000300');
+  assert.deepEqual(followUp.turn.speaker, { kind: 'own_bot', botUserId: AGENT_BOT_USER });
+  assert.deepEqual(reactedBy(h, '1900003500.000300'), [AGENT_BOT],
+    "Slack removes only the caller's own reaction, so a 👀 from Chickpea's bot would outlive the Agent's run");
+}));
+
+test("a follow-up while an Agent works through Chickpea gets its 👀 from Chickpea's bot", async (t) => withHarness(t, async (h) => {
+  await admitSupportTurn(h, 'C1', '1900003600.000100', '1900003600.000200');
+  const followUp = await admitSupportTurn(h, 'C1', '1900003600.000100', '1900003600.000300');
+  assert.deepEqual(followUp.turn.speaker, { kind: 'chickpea_as_agent' });
+  assert.deepEqual(reactedBy(h, '1900003600.000300'), [MAIN_BOT]);
+}, { notMemberOf: { [AGENT_BOT]: ['C1'] } }));
+
 test('an Agent whose app is not live replies under its own name through Chickpea, not as plain Chickpea', async (t) => withHarness(t, async (h) => {
   const app = { appId: AGENT_APP, clientId: '1.client' };
   const states: Array<[string, () => Promise<void>]> = [
