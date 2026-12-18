@@ -1,3 +1,4 @@
+import { fixtureLauncher } from './fixtures/claude-code/launcher.ts';
 import assert from 'node:assert/strict';
 import { createHmac, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -151,7 +152,7 @@ async function engineSandboxStandIn(enabled: () => boolean) {
             report: () => JSON.parse(readFileSync(reportFile, 'utf8')),
           });
           return claudeCodeExecution({
-            ...launch, sweep: () => true, fixtureMessagesUrl, binary, home: join(home, 'home'), uid: process.getuid!(), gid: process.getgid!(),
+            ...launch, ...fixtureLauncher, sweep: () => true, fixtureMessagesUrl, binary, home: join(home, 'home'), uid: process.getuid!(), gid: process.getgid!(),
             caFile: '/etc/cloudflare/certs/cloudflare-containers-ca.crt',
           });
         },

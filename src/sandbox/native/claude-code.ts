@@ -1,10 +1,11 @@
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chownSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chownSync, closeSync, fchownSync, mkdirSync, openSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 import type { RestoredCall, RestoredFileCheck } from './daemon-protocol.ts';
+import { BUNDLE, DROP, SETPRIV, verifyCli } from './engine-bootstrap.ts';
 import { startMcpBridge } from './mcp-bridge.ts';
 import type { WorkerExecution } from './practice-worker.ts';
 
@@ -22,6 +23,7 @@ export interface ClaudeCodeLaunch {
   /** Test fixtures only: a loopback Messages server in place of the model host. */
   fixtureMessagesUrl?: string;
   spawn?: typeof nodeSpawn;
+  verify?: (pid: number) => Promise<void>;
 }
 
 const LOOPBACK_URL = /^http:\/\/127\.0\.0\.1:\d{1,5}$/;
@@ -93,9 +95,31 @@ export function claudeCodeExecution(launch: ClaudeCodeLaunch): WorkerExecution {
   }
 
   function owned(path: string, write?: string) {
-    if (write === undefined) mkdirSync(path, { mode: 0o700 });
-    else writeFileSync(path, write, { mode: 0o600, flag: 'wx' });
-    chownSync(path, uid, gid);
+    if (write === undefined) {
+      mkdirSync(path, { mode: 0o700 });
+      chownSync(path, uid, gid);
+      return;
+    }
+    const fd = openSync(path, 'wx', 0o600);
+    try {
+      writeFileSync(fd, write);
+      fchownSync(fd, uid, gid);
+    } finally {
+      closeSync(fd);
+    }
+  }
+
+  async function stop() {
+    stopped = true;
+    if (child?.pid !== undefined && running) {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+      }
+    }
+    await closed;
+    return true;
   }
 
   return {
@@ -107,7 +131,6 @@ export function claudeCodeExecution(launch: ClaudeCodeLaunch): WorkerExecution {
       owned(home);
       owned(join(home, '.claude'));
       const systemPrompt = join(home, 'system-prompt.md');
-      owned(systemPrompt, turn.instructions + '\n\n' + TOOL_INSTRUCTION);
       let resume: string | undefined;
       function removeHistory() {
         if (!resume) return;
@@ -115,30 +138,26 @@ export function claudeCodeExecution(launch: ClaudeCodeLaunch): WorkerExecution {
         resume = undefined;
       }
       try {
-        bridge = await startMcpBridge(turn.reads, async () => { await requestPermit(); });
+        bridge = await startMcpBridge([], async () => { await requestPermit(); });
         await requestPermit();
         if (stopped) throw new Error('Claude Code stopped.');
-        if (launch.restore?.length) {
-          const sessionId = randomUUID();
-          const file = join(home, sessionId + '.jsonl');
-          owned(file, history(home, sessionId, turn.message, launch.restore, launch.fileCheck?.previousAnswer));
-          resume = file;
-        }
+        const sessionId = randomUUID();
+        if (launch.restore?.length) resume = join(home, sessionId + '.jsonl');
         const config = { mcpServers: { chickpea: { type: 'http', url: bridge.url } } };
-        const cli = spawn(launch.binary, [
+        const cli = spawn(SETPRIV, [...DROP, launch.binary,
           '--no-session-persistence', '--strict-mcp-config', '--mcp-config', JSON.stringify(config),
           '--permission-mode', 'dontAsk', '--tools', '', '--allowedTools', 'mcp__chickpea', '--model', model,
           ...(resume ? ['--resume', resume] : []),
           '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
           '--max-turns', String(launch.maxModelRequests), '--system-prompt-file', systemPrompt, '--print',
         ], {
-          cwd: home, uid, gid, detached: true,
+          cwd: home, detached: true,
           env: {
             HOME: home, TMPDIR: home, CLAUDE_CONFIG_DIR: join(home, '.claude'),
             PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8',
             CLAUDE_CODE_OAUTH_TOKEN: launch.placeholder,
             CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', ENABLE_TOOL_SEARCH: 'false',
-            CLAUDE_CODE_MAX_RETRIES: '0', MCP_TOOL_TIMEOUT: '600000', NODE_EXTRA_CA_CERTS: launch.caFile,
+            CLAUDE_CODE_MAX_RETRIES: '0', MCP_TOOL_TIMEOUT: '600000', NODE_EXTRA_CA_CERTS: launch.caFile, REQUESTS_CA_BUNDLE: BUNDLE,
             ...(launch.fixtureMessagesUrl ? { ANTHROPIC_BASE_URL: launch.fixtureMessagesUrl } : {}),
           },
         });
@@ -151,6 +170,18 @@ export function claudeCodeExecution(launch: ClaudeCodeLaunch): WorkerExecution {
         let outcome: ReturnType<typeof readLine>;
         cli.stderr.resume();
         cli.stdin.on('error', () => {});
+        try {
+          if (!cli.pid) throw new Error('Engine launch failed.');
+          await (launch.verify ?? verifyCli)(cli.pid);
+          if (stopped || !running) throw new Error('Claude Code stopped.');
+          turn.signal.throwIfAborted();
+          owned(systemPrompt, turn.instructions + '\n\n' + TOOL_INSTRUCTION);
+          if (resume && launch.restore) owned(resume, history(home, sessionId, turn.message, launch.restore, launch.fileCheck?.previousAnswer));
+          bridge.retool(turn.reads);
+        } catch (error) {
+          await stop();
+          throw error;
+        }
         createInterface({ input: cli.stdout }).on('line', (line) => {
           outcome ??= readLine(line, removeHistory, (text) => turn.onAnswerDelta?.(text));
         });
@@ -169,18 +200,7 @@ export function claudeCodeExecution(launch: ClaudeCodeLaunch): WorkerExecution {
       bridge.retool(reads);
     },
 
-    async stop() {
-      stopped = true;
-      if (child?.pid !== undefined && running) {
-        try {
-          process.kill(-child.pid, 'SIGKILL');
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
-        }
-      }
-      await closed;
-      return true;
-    },
+    stop,
 
     async erase() {
       if (running) throw new Error('Claude Code is still running.');

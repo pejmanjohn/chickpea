@@ -1,3 +1,4 @@
+import { fixtureLauncher } from './fixtures/claude-code/launcher.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -20,7 +21,7 @@ const message = 'Where is order 43?';
 const reads = [{ name: 'read_1_lookup', description: 'Look up an order', inputSchema: { type: 'object' } }];
 const ENV_KEYS = [
   'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'CLAUDE_CODE_MAX_RETRIES', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR',
-  'DISABLE_AUTOUPDATER', 'ENABLE_TOOL_SEARCH', 'HOME', 'LANG', 'MCP_TOOL_TIMEOUT', 'NODE_EXTRA_CA_CERTS', 'PATH', 'TMPDIR',
+  'DISABLE_AUTOUPDATER', 'ENABLE_TOOL_SEARCH', 'HOME', 'LANG', 'MCP_TOOL_TIMEOUT', 'NODE_EXTRA_CA_CERTS', 'PATH', 'REQUESTS_CA_BUNDLE', 'TMPDIR',
 ];
 // The fixture's /bin/sh wrapper adds PWD and SHLVL, and macOS adds its text encoding to every process.
 const WRAPPER_KEYS = new Set(['PWD', 'SHLVL', '__CF_USER_TEXT_ENCODING']);
@@ -40,7 +41,7 @@ function fakeLaunch(mode: string) {
   writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${FAKE_CLI}' '${mode}' '${reportFile}' "$@"\n`);
   chmodSync(binary, 0o755);
   const launch: ClaudeCodeLaunch = {
-    binary, sweep: () => true, home: join(dir, 'home'), placeholder, maxModelRequests: 4,
+    ...fixtureLauncher, binary, sweep: () => true, home: join(dir, 'home'), placeholder, maxModelRequests: 4,
     uid: process.getuid!(), gid: process.getgid!(), caFile: '/etc/cloudflare/certs/cloudflare-containers-ca.crt',
   };
   return {
@@ -214,7 +215,7 @@ test('each launch gets a new home that holds its HOME, TMPDIR, config and workin
   writeFileSync(join(homes, 'left-by-an-earlier-boot', 'system-prompt.md'), 'an earlier prompt');
   const { binary, uid, gid, caFile } = fake.launch;
 
-  const launches = claudeCodeLaunches(homes, { binary, uid, gid, caFile, sweep: fake.launch.sweep });
+  const launches = claudeCodeLaunches(homes, { ...fixtureLauncher, binary, uid, gid, caFile, sweep: fake.launch.sweep });
   assert.deepEqual(readdirSync(homes), [], 'the daemon starts with no home');
 
   mkdirSync(join(homes, 'left-by-a-launch-never-erased'));
@@ -417,4 +418,19 @@ test('surviving engine processes prevent both spawn and confirmation of erase', 
   assert.equal(spawned, false);
   assert.ok(!existsSync(fake.launch.home));
   await assert.rejects(execution.erase(), /survived/);
+});
+
+test('a failed privilege proof withholds prompt, history and stdin from the process', async () => {
+  using fake = fakeLaunch('answer');
+  let files: string[] = [];
+  const execution = claudeCodeExecution({ ...fake.launch, restore, async verify() {
+    files = readdirSync(fake.launch.home);
+    throw new Error('Unverified');
+  } });
+  await assert.rejects(execution.execute({
+    model: 'anthropic/claude-sonnet-4-6', effort: undefined, instructions, message, reads: [], signal: new AbortController().signal,
+  }, async () => 1), /Unverified/);
+  assert.deepEqual(files, ['.claude']);
+  assert.equal(fake.report(), undefined);
+  await execution.erase();
 });

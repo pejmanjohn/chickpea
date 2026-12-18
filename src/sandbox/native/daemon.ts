@@ -1,11 +1,12 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as v from 'valibot';
 
+import { checkImage, CLAUDE_BINARY, cleanupArgs, consumeKey, CONTAINER_CA, SETPRIV, trustContainerCA } from './engine-bootstrap.ts';
 import type { PracticeJob } from '../../state/native-practice-port.ts';
 import { claudeCodeExecution, type ClaudeCodeLaunch } from './claude-code.ts';
 import {
@@ -156,8 +157,6 @@ export function serveEngineDaemon(handle: (input: DaemonInput) => Promise<Daemon
   }).listen(port, host);
 }
 
-const CLAUDE_BINARY = '/opt/chickpea/engine/claude/claude';
-const CONTAINER_CA = '/etc/cloudflare/certs/cloudflare-containers-ca.crt';
 const ENGINE_UID = 1000;
 /**
  * Where each launch gets its home. A fixed path, not the process's TMPDIR,
@@ -239,31 +238,27 @@ function engineProcesses() {
   return incomplete ? undefined : pids;
 }
 
-function main(argv: readonly string[]) {
-  const key = process.env.CHICKPEA_ENGINE_KEY;
-  delete process.env.CHICKPEA_ENGINE_KEY;
-  if (!key || key.length < 32) throw new Error('CHICKPEA_ENGINE_KEY must hold at least 32 characters.');
-  const fixture = argv[0] === '--fixture-messages-url' ? argv[1] : undefined;
-  if (argv.length && !fixture) throw new Error('Unknown daemon arguments.');
+async function main() {
   endQuietlyOnFatalError();
-  // containerFetch reaches the container's interface, not its loopback.
+  const key = consumeKey(process.env);
+  checkImage();
+  await trustContainerCA();
   serveEngineDaemon(engineDaemon({
     boot: randomUUID(), key,
     execution: claudeCodeLaunches(ENGINE_HOMES_DIR, {
       binary: CLAUDE_BINARY, uid: ENGINE_UID, gid: ENGINE_UID, caFile: CONTAINER_CA,
       sweep() {
-        if (!existsSync('/container-server/sandbox')) throw new Error('Engine cleanup requires the sandbox image.');
+        checkImage();
         return sweepEngineUser(process.platform, process.getuid?.(), ENGINE_UID, engineProcesses, (pids) => {
           // Signal as the engine user so even a reused pid cannot target a root process.
-          const result = spawnSync('/bin/kill', ['-KILL', ...pids], {
-            uid: ENGINE_UID, gid: ENGINE_UID, env: {}, stdio: 'ignore', timeout: 250, killSignal: 'SIGKILL',
+          const result = spawnSync(SETPRIV, cleanupArgs(pids), {
+            env: {}, stdio: 'ignore', timeout: 250, killSignal: 'SIGKILL',
           });
           if (result.error) throw result.error;
         });
       },
-      ...(fixture ? { fixtureMessagesUrl: fixture } : {}),
     }),
   }), '0.0.0.0', ENGINE_DAEMON_PORT);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv.slice(2));
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) void main();
