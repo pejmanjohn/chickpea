@@ -695,7 +695,8 @@
       // The two subpaths make it read as a pencil rather than a diagonal wedge, and
       // the ink box is symmetric about (8, 8) so it centres in any square treatment.
       pencil: "M10.868 7.565 5.847 12.585 3.016 13.514A.42.42 0 0 1 2.486 12.984L3.415 10.153 8.435 5.132ZM11.645 6.787 13.272 5.161A.9.9 0 0 0 13.272 3.888L12.112 2.728A.9.9 0 0 0 10.839 2.728L9.213 4.355Z",
-      "lock-closed": "M8 1a3.5 3.5 0 0 0-3.5 3.5V7A1.5 1.5 0 0 0 3 8.5v5A1.5 1.5 0 0 0 4.5 15h7a1.5 1.5 0 0 0 1.5-1.5v-5A1.5 1.5 0 0 0 11.5 7V4.5A3.5 3.5 0 0 0 8 1Zm2 6V4.5a2 2 0 1 0-4 0V7h4Z",
+      key: "M14 6a4 4 0 0 1-4.899 3.899l-1.955 1.955a.5.5 0 0 1-.353.146H5v1.5a.5.5 0 0 1-.5.5h-2a.5.5 0 0 1-.5-.5v-2.293a.5.5 0 0 1 .146-.353l3.955-3.955A4 4 0 1 1 14 6Zm-4-2a.75.75 0 0 0 0 1.5.5.5 0 0 1 .5.5.75.75 0 0 0 1.5 0 2 2 0 0 0-2-2Z",
+      "lock-closed": "M8 1a3.5 3.5 0 0 0-3.5 3.5V7A1.5 1.5 0 0 0 3 8.5v5A1.5 1.5 0 0 0 4.5 15h7a1.5 1.5 0 0 0 1.5-1.5v-5A1.5 1.5 0 0 0 11.5 7V4.5A3.5 3.5 0 0 0 8 1Zm2 6H6V4.5a2 2 0 1 1 4 0V7Z",
       repository: "M3 1.5A1.5 1.5 0 0 0 1.5 3v9.25A2.25 2.25 0 0 0 3.75 14.5H14a.75.75 0 0 0 .75-.75V3A1.5 1.5 0 0 0 13.25 1.5H3Zm0 1.5h10.25v8.5H3.75c-.263 0-.516.045-.75.128V3Zm.75 2.25A.75.75 0 0 1 6.5 4.5h4a.75.75 0 0 1 0 1.5h-4a.75.75 0 0 1-.75-.75Z",
       "arrow-path": "M13.836 2.477a.75.75 0 0 1 .75.75v3.182a.75.75 0 0 1-.75.75h-3.182a.75.75 0 0 1 0-1.5h1.37l-.84-.841a4.5 4.5 0 0 0-7.08.932.75.75 0 0 1-1.3-.75 6 6 0 0 1 9.44-1.242l.842.84V3.227a.75.75 0 0 1 .75-.75Zm-.911 7.5A.75.75 0 0 1 13.2 11a6 6 0 0 1-9.44 1.241l-.84-.84v1.372a.75.75 0 0 1-1.5 0V9.591a.75.75 0 0 1 .75-.75H5.35a.75.75 0 0 1 0 1.5H3.98l.841.84a4.5 4.5 0 0 0 7.08-.932.75.75 0 0 1 1.025-.272Z",
       "exclamation-triangle": "M6.701 2.25c.577-1 2.02-1 2.598 0l5.196 9a1.5 1.5 0 0 1-1.299 2.25H2.804a1.5 1.5 0 0 1-1.299-2.25l5.196-9ZM8 5a.75.75 0 0 1 .75.75v2.5a.75.75 0 0 1-1.5 0v-2.5A.75.75 0 0 1 8 5Zm0 6a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z",
@@ -4335,11 +4336,11 @@
   // Key-based providers first; Workers AI last. Nothing is preselected so the
   // keyless option is chosen deliberately rather than by default.
   var ONBOARDING_PROVIDERS = [
-    { id: "openai", name: "OpenAI", keyLabel: "OpenAI API key", sublabel: "Needs API key", description: "Use OpenAI models with a Platform API key." },
-    { id: "anthropic", name: "Anthropic", keyLabel: "Anthropic API key", sublabel: "Needs API key", description: "Use Claude models with an Anthropic API key." },
-    { id: "google", name: "Google Gemini", keyLabel: "Gemini API key", sublabel: "Needs API key", description: "Use Gemini models with a Gemini API key." },
-    { id: "openrouter", name: "OpenRouter", keyLabel: "OpenRouter API key", sublabel: "Needs API key", description: "Use models available through OpenRouter." },
-    { id: "cloudflare", name: "Cloudflare Workers AI", tabName: "Workers AI", keyLabel: "", sublabel: "No key needed", description: "Included with this deployment, no API key. Good for a first try; replies are simpler than the key-based providers." }
+    { id: "openai", name: "OpenAI", summary: "GPT models through the OpenAI API", keyLabel: "OpenAI API key", keyUrl: "https://platform.openai.com/api-keys", keyLinkLabel: "Get a key" },
+    { id: "anthropic", name: "Anthropic", summary: "Claude models through the Anthropic API", keyLabel: "Anthropic API key", keyUrl: "https://platform.claude.com/settings/keys", keyLinkLabel: "Get a key" },
+    { id: "google", name: "Google Gemini", shortName: "Gemini", summary: "Gemini models through the Gemini API", keyLabel: "Gemini API key", keyUrl: "https://aistudio.google.com/apikey", keyLinkLabel: "Get a key in AI Studio" },
+    { id: "openrouter", name: "OpenRouter", summary: "Models from many labs with one key", keyLabel: "OpenRouter API key", keyUrl: "https://openrouter.ai/settings/keys", keyLinkLabel: "Get a key" },
+    { id: "cloudflare", name: "Cloudflare Workers AI", shortName: "Workers AI", summary: "Included with this deployment. Good for a first try; replies are simpler.", keyless: true }
   ];
 
   function onboardingProviderDefinition(id) {
@@ -4401,45 +4402,58 @@
   }
 
   function onboardingProviderHtml() {
+    // A keyless provider is listed only where its runtime is already set up,
+    // since there is nothing to configure for it here.
+    var providers = ONBOARDING_PROVIDERS.filter(function (provider) {
+      return !provider.keyless || onboardingProviderConfigured(provider.id);
+    });
     var selectedId = state.onboardingProviderSelected || initialOnboardingProviderId();
-    var selected = selectedId ? onboardingProviderDefinition(selectedId) : null;
-    var configured = selected ? onboardingProviderConfigured(selected.id) : false;
-    var tabs = ONBOARDING_PROVIDERS.filter(function (provider) {
-      return provider.id !== "cloudflare" || onboardingProviderConfigured("cloudflare");
-    }).map(function (provider) {
-      var active = !!selected && provider.id === selected.id;
-      var ready = onboardingProviderConfigured(provider.id);
-      var status = ready
-        ? '<span class="onboarding-provider-tab-status">' + (provider.id === "cloudflare" ? 'Ready, no key' : 'Ready') + '</span>'
-        : '<span class="onboarding-provider-tab-sub">' + esc(provider.id === "openai" && SELF_HOSTED ? "Needs API key or subscription" : provider.sublabel) + '</span>';
-      return '<button type="button" class="onboarding-provider-tab' + (active ? ' selected' : '') + '" data-action="onboarding-provider-select" data-provider="' + esc(provider.id) + '" aria-pressed="' + String(active) + '">' +
-        onboardingProviderLogoHtml(provider) + '<span class="onboarding-provider-tab-copy"><span>' + esc(provider.tabName || provider.name) + '</span>' + status + '</span></button>';
-    }).join("");
-    var canContinue = !!selected && (configured || (selected.id !== "cloudflare" && !!String(state.onboardingProviderKey || "").trim()));
-    var description = selected && selected.id === "openai" && SELF_HOSTED
-      ? "Use OpenAI models with a Platform API key or ChatGPT subscription."
-      : selected && selected.description;
-    var panel = selected
-      ? '<div class="onboarding-provider-config"><h2>' + (configured ? 'Use ' : 'Connect ') + esc(selected.name) + '</h2><p class="hint">' + esc(description) + '</p>' + onboardingProviderConfigurationHtml(selected, configured) + '</div>'
-      : '<div class="onboarding-provider-config onboarding-provider-config-empty"><p class="hint">Choose the provider you want Chickpea to use. Each option shows the setup it needs.</p></div>';
+    var selected = providers.find(function (provider) { return provider.id === selectedId; }) || null;
+    var configured = !!selected && onboardingProviderConfigured(selected.id);
+    var canContinue = configured || (!!selected && !!String(state.onboardingProviderKey || "").trim());
+    var label = !selected
+      ? "Continue"
+      : configured
+        ? (state.onboardingBusy ? "Continuing&hellip;" : "Continue with " + esc(selected.shortName || selected.name))
+        : (state.onboardingBusy ? "Validating&hellip;" : "Validate key and continue");
     return '<section class="onboarding-panel"><p class="onboarding-eyebrow">' + onboardingStepEyebrow() + '</p>' +
       '<h1 class="onboarding-title">Choose your model provider</h1>' +
-      '<p class="onboarding-lede">Choose a provider, then finish the setup it needs.</p>' +
-      '<div class="onboarding-provider-tabs" role="group" aria-label="Model provider">' + tabs + '</div>' + panel +
+      '<p class="onboarding-lede">Chickpea uses this provider’s models to reply. You can change it later.</p>' +
+      '<div class="onboarding-provider-list" role="group" aria-label="Model provider">' + providers.map(function (provider) {
+        return onboardingProviderRowHtml(provider, provider === selected);
+      }).join("") + '</div>' +
       (state.onboardingError ? '<p class="field-error" role="alert">' + esc(state.onboardingError) + '</p>' : '') +
-      '<div class="onboarding-actions"><button type="button" class="btn btn-primary" data-action="onboarding-provider-continue"' + (!canContinue || state.onboardingBusy ? ' disabled' : '') + '>' + (state.onboardingBusy ? 'Validating&hellip;' : 'Validate and Continue') + '</button></div></section>';
+      '<div class="onboarding-actions"><button type="button" class="btn btn-primary" data-action="onboarding-provider-continue"' + (!canContinue || state.onboardingBusy ? ' disabled' : '') + '>' + label + '</button></div></section>';
   }
 
-  // Hosted, OpenAI is an API key only: no ChatGPT subscription is offered there.
-  function onboardingProviderConfigurationHtml(selected, configured) {
-    var subscriptionSetup = selected.id === "openai" && SELF_HOSTED
-      ? '<div class="onboarding-form-actions"><p class="hint"><strong>Have a ChatGPT subscription?</strong><br>' + (IS_CLOUDFLARE ? 'Connect your plan with a local coding agent, then return here to choose a model.' : 'Sign in to use your plan for chat, then return here to choose a model.') + '</p><a class="btn btn-primary" href="/admin/settings/providers?return=onboarding">' + (IS_CLOUDFLARE ? 'Connect ChatGPT' : 'Connect ChatGPT subscription') + '</a></div>'
+  function onboardingProviderRowHtml(provider, selected) {
+    var ready = onboardingProviderConfigured(provider.id);
+    // Hosted, OpenAI is an API key only: no ChatGPT subscription is offered there.
+    var offersSubscription = provider.id === "openai" && SELF_HOSTED && !ready;
+    var status = ready
+      ? '<span class="onboarding-provider-status is-ready">Ready</span>'
+      : '<span class="onboarding-provider-status">' + icon("key") + 'Needs API key</span>';
+    return (provider.keyless ? '<p class="onboarding-provider-divider">Or try without a key</p>' : '') +
+      '<div class="onboarding-provider-card' + (selected ? ' selected' : '') + '">' +
+      '<button type="button" class="onboarding-provider-row" data-action="onboarding-provider-select" data-provider="' + esc(provider.id) + '" aria-pressed="' + String(selected) + '">' +
+      '<span class="onboarding-provider-radio" aria-hidden="true"></span>' +
+      '<span class="onboarding-provider-tile">' + onboardingProviderLogoHtml(provider) + '</span>' +
+      '<span class="onboarding-provider-copy"><span class="onboarding-provider-name">' + esc(provider.name) + '</span>' +
+      '<span class="onboarding-provider-summary">' + esc(offersSubscription ? "GPT models with an API key or a ChatGPT subscription" : provider.summary) + '</span></span>' +
+      status + '</button>' +
+      (selected && !ready ? onboardingProviderSetupHtml(provider, offersSubscription) : '') + '</div>';
+  }
+
+  function onboardingProviderSetupHtml(provider, offersSubscription) {
+    var subscriptionSetup = offersSubscription
+      ? '<div class="onboarding-provider-subscription"><p class="hint"><strong>Have a ChatGPT subscription?</strong><br>' + (IS_CLOUDFLARE ? 'Connect your plan with a local coding agent, then return here to choose a model.' : 'Sign in to use your plan for chat, then return here to choose a model.') + '</p><a class="btn btn-soft" href="/admin/settings/providers?return=onboarding">' + (IS_CLOUDFLARE ? 'Connect ChatGPT' : 'Connect ChatGPT subscription') + '</a></div>'
       : "";
-    return subscriptionSetup + (configured
-      ? '<p class="onboarding-provider-ready">' + esc(selected.name) + ' is ready to use.</p>'
-      : selected.id === "cloudflare"
-        ? '<p class="field-error" role="alert">Cloudflare Workers AI is not available for this deployment.</p>'
-        : '<label class="field" for="onboarding-provider-key"><span class="field-label">' + esc(selected.keyLabel) + '</span><input class="input" id="onboarding-provider-key" type="password" autocomplete="off" spellcheck="false" data-action="onboarding-provider-key" data-provider="' + esc(selected.id) + '" value="' + esc(state.onboardingProviderKey) + '" placeholder="' + (selected.id === "google" ? "AQ.Ab..." : "Paste your key") + '"></label>' + (selected.id === "google" ? '<p class="hint">' + esc(GEMINI_KEY_HINT) + '</p>' : '') + '<p class="onboarding-provider-secret-note">Stored encrypted and never shown again.</p>');
+    return '<div class="onboarding-provider-setup">' +
+      '<label class="field" for="onboarding-provider-key"><span class="field-label">' + esc(provider.keyLabel) + '</span><input class="input" id="onboarding-provider-key" type="password" autocomplete="off" spellcheck="false" data-action="onboarding-provider-key" data-provider="' + esc(provider.id) + '" value="' + esc(state.onboardingProviderKey) + '" placeholder="' + (provider.id === "google" ? "AQ.Ab..." : "Paste your key") + '"></label>' +
+      '<div class="onboarding-provider-key-meta"><span>' + icon("lock-closed") + 'Stored encrypted and never shown again.</span>' +
+      '<a href="' + esc(provider.keyUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(provider.keyLinkLabel) + ' <span aria-hidden="true">&#8599;</span></a></div>' +
+      (provider.id === "google" ? '<p class="hint">' + esc(GEMINI_KEY_HINT) + '</p>' : '') +
+      subscriptionSetup + '</div>';
   }
 
   function onboardingModelOptions() {
@@ -19153,10 +19167,14 @@
     if (action === "retry-onboarding") { state.onboardingError = ""; render(); loadOnboarding(true); }
     if (action === "onboarding-models-retry") { state.onboardingModelsError = false; render(); refreshData(); }
     if (action === "onboarding-provider-select" && !state.onboardingBusy) {
-      state.onboardingProviderSelected = target.getAttribute("data-provider") || "cloudflare";
-      state.onboardingProviderKey = "";
+      var onboardingProviderPicked = target.getAttribute("data-provider") || "cloudflare";
+      if (onboardingProviderPicked !== state.onboardingProviderSelected) state.onboardingProviderKey = "";
+      state.onboardingProviderSelected = onboardingProviderPicked;
       state.onboardingError = "";
       render();
+      // render() replaces the row, so keyboard focus would fall back to the page.
+      var pickedProviderRow = document.querySelector('[data-action="onboarding-provider-select"][data-provider="' + onboardingProviderPicked.replace(/["\\]/g, "") + '"]');
+      if (pickedProviderRow && pickedProviderRow.focus) pickedProviderRow.focus();
     }
     if (action === "onboarding-provider-continue") { continueOnboardingProvider(); }
     if (action === "onboarding-change-provider" && state.onboarding && state.onboarding.stage === "choose_model") {
