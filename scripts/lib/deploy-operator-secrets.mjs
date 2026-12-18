@@ -42,7 +42,7 @@ export function readOperatorSecretsFile(filePath) {
   const secrets = {};
   for (const [name, value] of entries) {
     if (!NAME.test(name)) throw new Error(`${OPERATOR_SECRETS_ENV}: "${name}" is not a valid secret name.`);
-    if (RESERVED_PREFIXES.some((prefix) => name.startsWith(prefix))) {
+    if (name === 'NATIVE_ENGINE_CLAUDE_TOKEN' || name === 'ENGINE' || RESERVED_PREFIXES.some((prefix) => name.startsWith(prefix))) {
       throw new Error(`${OPERATOR_SECRETS_ENV}: "${name}" is managed by the deployment wrapper and cannot be supplied here.`);
     }
     if (typeof value !== 'string' || value.trim().length === 0 || value.length > MAX_VALUE_LENGTH) {

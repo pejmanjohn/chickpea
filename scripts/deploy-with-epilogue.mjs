@@ -30,7 +30,8 @@ import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { hasScheduledComposition } from './worker-artifact.mjs';
+import { assertEngineInputs, validateNativeEngineOverlay } from './lib/native-engine-profile.mjs';
+import { exportsNativeEngine, hasScheduledComposition } from './worker-artifact.mjs';
 import { builtWorkerConfigPath } from './lib/built-worker-config.mjs';
 import { mergeDeploymentSecrets, OPERATOR_SECRETS_ENV, readOperatorSecretsFile } from './lib/deploy-operator-secrets.mjs';
 import { isQaLane } from './lib/qa-lanes.mjs';
@@ -176,6 +177,34 @@ const requestedDeploymentTarget = process.env.CHICKPEA_DEPLOY_TARGET?.trim();
 const installationLane = process.env.CHICKPEA_INSTALLATION_LANE?.trim();
 let installationApi;
 try {
+  assertEngineInputs(process.env);
+  const engineEnabled = process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on';
+  if (engineEnabled && (!isQaLane(requestedDeploymentTarget) || releaseTagOption || upgradeContextPath
+    || deployArgs.includes('--dry-run') || process.env.CI || process.env.WORKERS_CI)) {
+    throw new Error('Native engines require a claimed standalone QA deployment.');
+  }
+  // Consume the lane's --var here so Wrangler cannot override the reviewed overlay after the build.
+  for (let i = 0; i < deployArgs.length; i++) {
+    const arg = deployArgs[i];
+    if (arg === '--secrets-file' || arg.startsWith('--secrets-file=')) throw new Error('Use CHICKPEA_DEPLOY_SECRETS_FILE.');
+    if (arg === '--var' || arg.startsWith('--var=')) {
+      const value = arg === '--var' ? deployArgs[i + 1] : arg.slice(6);
+      if (/^CHICKPEA_NATIVE_ENGINES[:=]/.test(value)) {
+        if (!engineEnabled || process.env.CHICKPEA_NATIVE_ENGINES !== undefined) {
+          throw new Error('Supply one route list with CHICKPEA_DEPLOY_NATIVE_ENGINE=on.');
+        }
+        process.env.CHICKPEA_NATIVE_ENGINES = value.slice('CHICKPEA_NATIVE_ENGINES:'.length);
+        deployArgs.splice(i--, arg === '--var' ? 2 : 1);
+        continue;
+      }
+      if (/^(?:NATIVE_ENGINE_CLAUDE_TOKEN|ENGINE|CHICKPEA_(?:NATIVE_)?ENGINE_\w+)[:=]/.test(value)) {
+        throw new Error('Engine bindings cannot be supplied as Worker variables.');
+      }
+    }
+    if (engineEnabled && (arg !== '--profile' || !/^[a-zA-Z0-9_-]+$/.test(deployArgs[++i] ?? ''))) {
+      throw new Error('Only the route list and --profile are supported for native engine deployments.');
+    }
+  }
   if (installationLane) {
     if (!explicitProductionTarget || requestedDeploymentTarget) throw new Error('A borrowed installation uses the ordinary explicitly selected Worker in its isolated installation checkout.');
     installationApi = await import('./lib/environment-installation.mjs');
@@ -578,6 +607,8 @@ function validateArtifactIdentity(artifact, { requireDatabaseId = false } = {}) 
   }
   const failures = [];
   const targetTuple = readCloudflareDeploymentTargetTuple(config);
+  validateNativeEngineOverlay(config, targetTuple, process.env, initialEnvironmentPreflight);
+  if (exportsNativeEngine(artifact.entry)) throw new Error('NativeEngine must be exported only by the companion.');
   const expectedName = expectedWorkerName(targetTuple);
   if (typeof config.name !== 'string' || !config.name.trim()) {
     failures.push('a generated Worker name');
@@ -1611,6 +1642,15 @@ if (selectedEnvironmentTarget) {
   } catch (error) {
     removeSecretsFile(preparedSecrets);
     console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+}
+
+if (process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on') {
+  try {
+    validateArtifactIdentity(requireBuiltArtifact(), { requireDatabaseId: true });
+  } catch (error) {
+    console.error(error.message);
     process.exit(1);
   }
 }
