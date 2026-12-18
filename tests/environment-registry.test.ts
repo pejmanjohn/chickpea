@@ -397,6 +397,15 @@ test('a registry whose immutable history carries the removed ownership feature s
   assert.equal('authorityOrigin' in normalized, false);
 });
 
+test('Cobalt keeps historical registrations readable and accepts only matched Grid coordinates', () => {
+  const paid = targetRecord('cobalt', 'a'.repeat(40), tmpdir());
+  const grid = { ...paid, workerName: 'chickpea-cobalt-grid', authDatabaseName: 'chickpea-auth-db-cobalt-grid' };
+  for (const record of [paid, grid]) assert.equal(normalizeTarget(record).workerName, record.workerName);
+  assert.throws(() => normalizeTarget({ ...grid, authDatabaseName: paid.authDatabaseName }));
+  assert.throws(() => normalizeTarget({ ...grid, workerName: paid.workerName }));
+  assert.throws(() => normalizeTarget({ ...grid, target: 'amber' }));
+});
+
 test('registry history cannot downgrade from v2 back to v1', (context) => {
   const f = legacyRegistryFixture();
   context.after(() => rmSync(f.parent, { recursive: true, force: true }));
@@ -1443,7 +1452,8 @@ test('initialization refuses missing, linked, non-owner, and non-0700 evidence r
   const validEvidence = f.targets.map((target: { evidenceRoot: string }) => target.evidenceRoot);
   const missing = join(f.parent, 'missing-evidence');
   const unsafe = join(f.parent, 'unsafe-evidence');
-  mkdirSync(unsafe, { mode: 0o755 });
+  mkdirSync(unsafe, { mode: 0o700 });
+  chmodSync(unsafe, 0o755);
   const leafTarget = join(f.parent, 'leaf-target');
   const leafLink = join(f.parent, 'leaf-link');
   mkdirSync(leafTarget, { mode: 0o700 });

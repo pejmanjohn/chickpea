@@ -209,6 +209,46 @@ test('lanes import from a registry that follows the table sends no receipt, and 
   assert.deepEqual(JSON.parse(String(w.row('amber')!.receipt)), receipt, 'an older local copy never replaces the row\'s receipt');
 });
 
+test('a replacement workspace starts with its own evidence on both machines and keeps the original receipts', async (context) => {
+  const w = await shared(context);
+  const { receipt } = deployment(w.records[1]!, w.revision);
+  const machines = [w.desk, w.lap];
+  const before = machines.map(({ options }) => readEnvironmentRegistry(options).targets);
+  for (const targets of before) {
+    writeFileSync(join(targets.cobalt.evidenceRoot, 'deploy-receipt.json'), JSON.stringify(receipt), { mode: 0o600 });
+  }
+  const replacement = { ...JSON.parse(String(w.row('cobalt')!.registration)), workspaceId: 'T_NEW_COBALT' };
+  w.db.prepare("UPDATE lanes SET registration = ?, baseline = ?, receipt = NULL WHERE lane = 'cobalt'")
+    .run(JSON.stringify(replacement), JSON.stringify(baseline('cobalt')));
+  for (const [index, machine] of machines.entries()) {
+    const sync = await machine.cli(['sync']);
+    assert.equal(sync.code, 0, sync.stderr);
+    const { amber, cobalt } = readEnvironmentRegistry(machine.options).targets;
+    assert.equal(cobalt.workspaceId, 'T_NEW_COBALT');
+    assert.equal(existsSync(join(cobalt.evidenceRoot, 'deploy-receipt.json')), false, 'found a receipt from the previous workspace');
+    assert.deepEqual(JSON.parse(readFileSync(join(before[index].cobalt.evidenceRoot, 'deploy-receipt.json'), 'utf8')), receipt);
+    assert.deepEqual(JSON.parse(readFileSync(join(cobalt.evidenceRoot, 'environment-baseline.json'), 'utf8')), baseline('cobalt'));
+    assert.equal(amber.evidenceRoot, before[index].amber.evidenceRoot);
+    assert.equal((await machine.cli(['sync'])).code, 0);
+    assert.equal(readEnvironmentRegistry(machine.options).targets.cobalt.evidenceRoot, cobalt.evidenceRoot);
+  }
+});
+
+test('a workspace replacement cannot hide an unfinished deploy or schema change', async (context) => {
+  const w = await shared(context);
+  const old = readEnvironmentRegistry(w.lap.options).targets.cobalt;
+  const replacement = { ...JSON.parse(String(w.row('cobalt')!.registration)), workspaceId: 'T_NEW_COBALT' };
+  w.db.prepare("UPDATE lanes SET registration = ? WHERE lane = 'cobalt'").run(JSON.stringify(replacement));
+  for (const name of ['deploy-intent.json', 'schema-advancement-intent.json']) {
+    const intent = join(old.evidenceRoot, name);
+    writeFileSync(intent, JSON.stringify({ target: 'cobalt', runId: 'pending' }), { mode: 0o600 });
+    const sync = await w.lap.cli(['sync']);
+    assert.equal(sync.error().error, 'TARGET_MUTATION_LOCKED');
+    assert.deepEqual(readEnvironmentRegistry(w.lap.options).targets.cobalt, old);
+    rmSync(intent);
+  }
+});
+
 test('lanes status names each state from the database clock: held, expired, window, free', async (context) => {
   const w = world(context);
   await initAndImport(w);
@@ -1397,14 +1437,21 @@ const smokeLine = (letter: string, result = 'pass') => JSON.stringify({
 async function writeMatrix(machine: Machine) {
   const matrixPath = join(machine.home, 'lane-capabilities.md');
   let stderr = '';
-  const code = await runEnvironmentCli(['capabilities', 'all', '--write', '--root', machine.root], {
-    ...machine.io, stdout: () => {}, stderr: (value: string) => { stderr += value; },
-    capabilityOptions: {
-      matrixPath, runWrangler: async () => ({ status: 1, stdout: '', stderr: '' }), readModels: async () => undefined,
-      env: { CHICKPEA_LANE_CREDENTIALS_DIR: join(machine.home, 'no-credentials') },
-    },
-  });
-  return { code, stderr, matrixPath, text: readFileSync(matrixPath, 'utf8') };
+  // Capabilities checks the current directory's lease and rejects --worktree.
+  const previous = process.cwd();
+  process.chdir(machine.worktree);
+  try {
+    const code = await runEnvironmentCli(['capabilities', 'all', '--write', '--root', machine.root], {
+      ...machine.io, stdout: () => {}, stderr: (value: string) => { stderr += value; },
+      capabilityOptions: {
+        matrixPath, runWrangler: async () => ({ status: 1, stdout: '', stderr: '' }), readModels: async () => undefined,
+        env: { CHICKPEA_LANE_CREDENTIALS_DIR: join(machine.home, 'no-credentials') },
+      },
+    });
+    return { code, stderr, matrixPath, text: readFileSync(matrixPath, 'utf8') };
+  } finally {
+    process.chdir(previous);
+  }
 }
 
 test('lanes ledger-sync --import backfills the shared smoke ledger, and every command that reads the table mirrors it', async (context) => {

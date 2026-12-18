@@ -497,6 +497,20 @@ test('import refreshes a free lane, keeps a record it was not given, and never t
   assert.equal(row()?.receipt, JSON.stringify({ activeVersion: 'v3' }));
 });
 
+test('a replacement workspace or D1 never inherits the old deployment or baseline', () => {
+  const { execute, db } = shared();
+  const original = { workspaceId: 'T1', authDatabaseId: 'db-one' };
+  const baseline = { manifestDigest: `sha256:${'a'.repeat(64)}` };
+  const receipt = { activeVersion: 'paid-version' };
+  for (const change of [{ workspaceId: 'T2' }, { authDatabaseId: 'db-two' }]) {
+    execute([importLaneSql({ lane: 'cobalt', registration: original, baseline, receipt, actor: ACTOR }, '10')]);
+    execute([importLaneSql({ lane: 'cobalt', registration: { ...original, ...change }, actor: ACTOR }, '20')]);
+    const row = db.prepare("SELECT receipt, baseline FROM lanes WHERE lane = 'cobalt'").get();
+    assert.equal(row?.receipt, null);
+    assert.equal(row?.baseline, null);
+  }
+});
+
 test('status judges each lane on the database clock and writes nothing', () => {
   const { execute, acquire, call, log } = shared();
   const state = (at: number) => {

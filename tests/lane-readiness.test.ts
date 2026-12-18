@@ -151,6 +151,17 @@ test('Slack is signed in only when auth.test, asked inside the tab, returns the 
   assert.equal(offline.closed(), 1);
 });
 
+test('a Grid client address needs Slack to confirm the exact workspace, including for sibling workspaces', async () => {
+  const url = 'https://app.slack.com/client/E0GRID/C0123';
+  assert.deepEqual(await slackTab({ url }).probe(), { state: 'signed_in' });
+  for (const team_id of ['T0SIBLING', 'E0GRID']) {
+    assert.deepEqual(await slackTab({ url, answer: { ok: true, team_id } }).probe(), { state: 'other_workspace' });
+  }
+  const other = slackTab({ url, teams: { T0SIBLING: { token: CLIENT_TOKEN } } });
+  assert.notEqual((await other.probe()).state, 'signed_in');
+  assert.equal(other.requests.length, 0);
+});
+
 test('a session Slack revoked is signed out even though the page still holds its token', async () => {
   for (const error of ['token_revoked', 'invalid_auth']) {
     const revoked = slackTab({ answer: { ok: false, error } });

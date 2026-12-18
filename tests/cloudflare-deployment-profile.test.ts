@@ -94,6 +94,33 @@ test('deployment profile selector defaults to core and rejects unknown values', 
   );
 });
 
+test('Cobalt selects the Grid Worker, database and egress together and rejects a mixed deployment', async () => {
+  const env = {
+    CHICKPEA_DEPLOY_TARGET: 'cobalt', CHICKPEA_DEPLOY_WORKER_NAME: 'chickpea-cobalt-grid',
+    CHICKPEA_DEPLOY_AUTH_DB_NAME: 'chickpea-auth-db-cobalt-grid', CHICKPEA_DEPLOY_AUTH_DB_ID: 'grid-d1',
+    CHICKPEA_DEPLOY_SCHEMA_GENERATION: 'd1:0003_client_assertion_expiry;do:v12',
+  };
+  const grid = await authoredConfig();
+  applyCloudflareDeploymentProfile(grid, env);
+  assert.equal(grid.name, 'chickpea-cobalt-grid');
+  assert.equal(grid.d1_databases[0].database_name, 'chickpea-auth-db-cobalt-grid');
+  assert.equal(grid.d1_databases[0].database_id, 'grid-d1');
+  assert.deepEqual(grid.services, [{ binding: 'SECRET_EGRESS', service: 'chickpea-cobalt-grid-egress' }]);
+  assert.equal(readCloudflareDeploymentTargetTuple(grid, env).workerName, grid.name);
+  for (const override of [
+    { CHICKPEA_DEPLOY_WORKER_NAME: 'chickpea-cobalt-live' },
+    { CHICKPEA_DEPLOY_AUTH_DB_NAME: 'chickpea-auth-db-cobalt-live' },
+    { CHICKPEA_DEPLOY_TARGET: 'amber' },
+    { CHICKPEA_DEPLOY_AUTH_DB_ID: '' },
+  ]) {
+    const config = await authoredConfig();
+    assert.throws(() => applyCloudflareDeploymentProfile(config, { ...env, ...override }), /identity|registered|immutable/i);
+    assert.equal(config.name, 'chickpea');
+  }
+  grid.services![0].service = 'chickpea-cobalt-live-egress';
+  assert.throws(() => readCloudflareDeploymentTargetTuple(grid, env), /SECRET_EGRESS/);
+});
+
 test('Violet can adopt exact existing physical names while other lanes keep their canonical identity', async () => {
   const config = await authoredConfig();
   const tuple = applyCloudflareDeploymentProfile(config, {

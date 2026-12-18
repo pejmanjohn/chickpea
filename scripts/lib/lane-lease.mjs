@@ -20,6 +20,7 @@ import {
   environmentRegistryAuthority,
   rejectSecretLikeFields,
 } from './environment-registry.mjs';
+import { LANE_INSTALLATION_FIELDS } from './qa-lanes.mjs';
 import { SMOKE_LEDGER_SCHEMA, parseSmokeEntry } from './smoke-ledger.mjs';
 
 const LANE_COORDINATOR_SCHEMA = 'chickpea-lane-coordinator/v1';
@@ -168,11 +169,15 @@ function readLeaseSql(lane, now = DEFAULT_NOW_SQL) {
 export function importLaneSql({ lane, registration, baseline = null, receipt = null, actor }, now = DEFAULT_NOW_SQL) {
   now = nowSql(now);
   if (!isRecord(registration)) throw invalid('registration');
+  // A following registry omits its receipt. Only carry evidence forward for the same installation.
+  const sameInstallation = LANE_INSTALLATION_FIELDS
+    .map((key) => `json_extract(lanes.registration, '$.${key}') IS json_extract(excluded.registration, '$.${key}')`).join(' AND ');
   return 'INSERT INTO lanes (lane, registration, baseline, receipt, op, actor, updated_at) VALUES ('
     + `${sqlText(laneName(lane))}, ${sqlJson(registration)}, ${sqlBaseline(baseline)}, ${sqlJson(receipt)}, `
     + `'import', ${sqlJson(laneActor(actor))}, ${now}) `
     + 'ON CONFLICT (lane) DO UPDATE SET registration = excluded.registration, '
-    + 'baseline = COALESCE(excluded.baseline, lanes.baseline), receipt = COALESCE(excluded.receipt, lanes.receipt), '
+    + `baseline = COALESCE(excluded.baseline, CASE WHEN ${sameInstallation} THEN lanes.baseline END), `
+    + `receipt = COALESCE(excluded.receipt, CASE WHEN ${sameInstallation} THEN lanes.receipt END), `
     + "op = 'import', actor = excluded.actor, updated_at = excluded.updated_at "
     + `WHERE lanes.nonce IS NULL AND ((lanes.phase = 'idle' AND ${now} >= lanes.expires_at) OR ${now} > lanes.expires_at + ${GRACE}) `
     + 'RETURNING lane, baseline IS NOT NULL AS has_baseline, receipt IS NOT NULL AS has_receipt';
