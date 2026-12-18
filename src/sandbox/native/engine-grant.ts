@@ -11,9 +11,10 @@ import { linkRequest } from './practice-worker.ts';
 /**
  * The Sandbox object's side of a native engine: one daemon in the container,
  * and at most one grant, which lets one turn's CLI reach the model host.
- * Permits and spends are counted here because the container must not be able
- * to raise either. Each operation reads the record and writes it back with no
- * other await in between, which the object's input gate makes atomic.
+ * Permits, spends and launches are counted here because the container must
+ * not be able to raise any of them. Each operation reads the record and
+ * writes it back with no other await in between, which the object's input
+ * gate makes atomic.
  */
 
 const ENGINE_RECORD_KEY = 'chickpea.sandbox.engine.v1';
@@ -21,9 +22,11 @@ const ENGINE_PROCESS_ID = 'chickpea-engine';
 /** Fixed and without arguments, so the SDK's process log holds no content and no fixture flag. */
 const ENGINE_DAEMON_COMMAND = 'node /opt/chickpea/engine/daemon.mjs';
 const ENGINE_KEY_ENV = 'CHICKPEA_ENGINE_KEY';
-/** PracticeWorker ends every launch after 90 s. The slack lets its stop and last report land. */
-export const ENGINE_GRANT_MAX_MS = 90_000 + 5_000;
-const MAX_MODEL_REQUESTS = 16;
+export const ENGINE_TURN_MAX_MS = 600_000;
+/** A grant's life from its turn's first launch. The slack lets the last stop and usage report land. */
+export const ENGINE_GRANT_MAX_MS = ENGINE_TURN_MAX_MS + 5_000;
+const MAX_TURN_MODEL_REQUESTS = 32;
+const MAX_TURN_LAUNCHES = 3;
 const POLL_HOLD_MS = 2_000;
 const DAEMON_TIMEOUT_MS = 8_000;
 const DAEMON_READY = { mode: 'http', path: '/health', status: 200, timeout: 15_000, interval: 100 } as const;
@@ -47,11 +50,19 @@ const report = v.strictObject({
   usage: v.strictObject({ input: count, output: count, cacheRead: count, cacheWrite: count }),
 });
 
+/** A call an earlier launch of the turn completed, for the launch that replaces it to resume from. */
+const restoredCall = v.strictObject({
+  name: text, callId: text, args: v.record(v.string(), v.unknown()), output: v.string(), error: v.exactOptional(v.literal(true)),
+});
+
 const engineLinkCall = v.variant('op', [
   v.strictObject({ op: v.literal('prepare') }),
   v.strictObject({
     op: v.literal('start'), turn: turnRef,
     request: v.pipe(linkRequest, v.check(({ command }) => command.kind === 'start')),
+    /** The link submission id of the launch this one replaces, in the same turn. */
+    replaces: v.exactOptional(job.entries.submissionId),
+    restore: v.exactOptional(v.pipe(v.array(restoredCall), v.maxLength(64))),
   }),
   v.strictObject({
     op: v.literal('exchange'),
@@ -68,13 +79,16 @@ const engineEgressCall = v.variant('op', [
 
 const grant = v.strictObject({
   turn: turnRef, job, placeholder: enginePlaceholder,
+  /** Set by the turn's first launch. A replacement copies it. */
   expiresAt: count,
-  /** The highest permit seq accepted. A list would let a replayed permit count twice. */
+  launches: v.pipe(count, v.minValue(1), v.maxValue(MAX_TURN_LAUNCHES)),
+  /** This launch's highest permit seq. A list would let a replayed permit count twice. */
   permittedSeq: count,
-  permits: count,
-  /** Messages requests let through. Never above `permits`. */
+  /** `permittedSeq` at this launch's last spend. A spend needs a newer permit, so unspent permits never add up. */
+  spentSeq: count,
+  /** The turn's Messages requests, over all its launches. */
   spent: count,
-  /** The newest usage report. The coordinator reads each one before it permits the next request. */
+  /** This launch's newest usage report. The coordinator reads each one before it permits the next request. */
   report: v.exactOptional(report),
 });
 
@@ -93,7 +107,7 @@ type EngineRecord = v.InferOutput<typeof engineRecord>;
 type EngineDaemon = NonNullable<EngineRecord['daemon']>;
 type EngineJob = EngineGrant['job'];
 
-export type EngineLinkRefusal = 'role_conflict' | 'busy' | 'no_grant' | 'expired' | 'lost' | 'unavailable';
+export type EngineLinkRefusal = 'role_conflict' | 'busy' | 'no_grant' | 'expired' | 'lost' | 'unavailable' | 'launch_limit';
 export type EngineLinkResult =
   | { ok: true; reply?: unknown; report?: EngineReport }
   | { ok: false; reason: EngineLinkRefusal };
@@ -133,6 +147,9 @@ function sameJob(a: EngineJob, b: EngineJob) {
     a.instanceId === b.instanceId && a.submissionId === b.submissionId && a.expiresAt === b.expiresAt;
 }
 
+const TURN_FIELDS = Object.keys(turnRef.entries) as (keyof EngineTurnRef)[];
+const sameTurn = (a: EngineTurnRef, b: EngineTurnRef) => TURN_FIELDS.every((field) => a[field] === b[field]);
+
 export class EngineSandboxState {
   private preparing: Promise<EngineLinkResult> | undefined;
 
@@ -148,7 +165,7 @@ export class EngineSandboxState {
         case 'prepare':
           // The container holds one daemon, so concurrent callers share one run.
           return await (this.preparing ??= this.prepare().finally(() => { this.preparing = undefined; }));
-        case 'start': return await this.start(call.turn, call.request);
+        case 'start': return await this.start(call);
         case 'exchange': return await this.exchange(call.request);
         case 'release': return await this.release(call.linkSubmissionId);
         default: {
@@ -178,11 +195,13 @@ export class EngineSandboxState {
       case 'check':
         return { allow: true, seq: held.permittedSeq };
       case 'spend':
-        if (call.model !== held.turn.apiModel || held.spent >= held.permits) return DENY;
-        await this.write({ ...record, grant: { ...held, spent: held.spent + 1 } });
+        if (call.model !== held.turn.apiModel || held.permittedSeq <= held.spentSeq || held.spent >= MAX_TURN_MODEL_REQUESTS) {
+          return DENY;
+        }
+        await this.write({ ...record, grant: { ...held, spentSeq: held.permittedSeq, spent: held.spent + 1 } });
         return { allow: true, seq: held.permittedSeq };
       case 'report':
-        if (held.spent === 0 || call.report.seq > held.permittedSeq) return DENY;
+        if (held.spentSeq === 0 || call.report.seq > held.permittedSeq) return DENY;
         await this.write({ ...record, grant: { ...held, report: call.report } });
         return { allow: true, seq: call.report.seq };
       default: {
@@ -213,24 +232,39 @@ export class EngineSandboxState {
     return { ok: true };
   }
 
-  private async start(turn: EngineTurnRef, request: Extract<EngineLinkCall, { op: 'start' }>['request']): Promise<EngineLinkResult> {
+  private async start({ turn, request, replaces, restore }: Extract<EngineLinkCall, { op: 'start' }>): Promise<EngineLinkResult> {
     const record = await this.read();
-    if (!record?.daemon) return refuse('unavailable');
+    // The daemon's launch cannot carry restored calls yet, and a launch without them would answer as if they never ran.
+    if (!record?.daemon || restore?.length) return refuse('unavailable');
     const now = this.deps.now();
     const held = record.grant;
-    const repeated = held?.job.submissionId === request.job.submissionId;
-    if (held && !repeated && now < held.expiresAt) return refuse('busy');
-    if (held && repeated && !sameJob(held.job, request.job)) return refuse('no_grant');
-    // A repeated start keeps its grant, because the daemon repeats the session it has and ignores a new launch.
-    const granted: EngineGrant = held && repeated ? held : {
-      turn, job: request.job, placeholder: 'sk-ant-oat01-cpe-' + hex(this.deps.randomBytes(16)),
-      expiresAt: Math.min(request.job.expiresAt, now + ENGINE_GRANT_MAX_MS),
-      permittedSeq: 0, permits: 0, spent: 0,
-    };
+    const live = held !== undefined && now < held.expiresAt;
+    const opening = () => ({
+      job: request.job, placeholder: 'sk-ant-oat01-cpe-' + hex(this.deps.randomBytes(16)), permittedSeq: 0, spentSeq: 0,
+    });
+    let granted: EngineGrant;
+    if (held?.job.submissionId === request.job.submissionId) {
+      if (!sameJob(held.job, request.job)) return refuse('no_grant');
+      // A repeated start keeps its grant, because the daemon repeats the session it has and ignores a new launch.
+      granted = held;
+    } else if (replaces === undefined) {
+      if (live) return refuse('busy');
+      granted = { ...opening(), turn, expiresAt: Math.min(request.job.expiresAt, now + ENGINE_GRANT_MAX_MS), launches: 1, spent: 0 };
+    } else {
+      // A replacement continues its turn's grant and never opens one, or a turn could outlive its expiry and its counts.
+      if (!held || held.job.submissionId !== replaces || !sameTurn(held.turn, turn) || request.job.expiresAt > held.job.expiresAt) {
+        return refuse(live ? 'busy' : 'no_grant');
+      }
+      if (held.launches >= MAX_TURN_LAUNCHES) return refuse('launch_limit');
+      // The replaced launch's report is left behind, because this launch's permit numbers start again.
+      granted = { ...opening(), turn: held.turn, expiresAt: held.expiresAt, launches: held.launches + 1, spent: held.spent };
+    }
     if (now >= granted.expiresAt) return refuse('expired');
     if (granted !== held) await this.write({ ...record, grant: granted });
     return this.forward(record.daemon, {
-      v: 1, kind: 'start', launch: { placeholder: granted.placeholder, maxModelRequests: MAX_MODEL_REQUESTS }, request,
+      v: 1, kind: 'start', request,
+      // What the turn has left, for the CLI's own cap. The daemon takes no launch of zero, and the spend count decides each request.
+      launch: { placeholder: granted.placeholder, maxModelRequests: Math.max(1, MAX_TURN_MODEL_REQUESTS - granted.spent) },
     });
   }
 
@@ -240,9 +274,9 @@ export class EngineSandboxState {
     if (!record?.daemon || !held || !sameJob(held.job, request.job)) return refuse('no_grant');
     if (this.deps.now() >= held.expiresAt) return refuse('expired');
     const { command } = request;
-    // Counted before the daemon sees it, or the CLI's request could arrive first. A replay is forwarded uncounted.
+    // Stored before the daemon sees it, or the CLI's request could arrive first. A replay is forwarded and opens nothing.
     if (command.kind === 'permit' && command.seq > held.permittedSeq) {
-      await this.write({ ...record, grant: { ...held, permittedSeq: command.seq, permits: held.permits + 1 } });
+      await this.write({ ...record, grant: { ...held, permittedSeq: command.seq } });
     }
     return this.forward(record.daemon, { v: 1, kind: 'command', holdMs: command.kind === 'poll' ? POLL_HOLD_MS : 0, request });
   }

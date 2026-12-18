@@ -6,8 +6,8 @@ import { SandboxPolicyState, type SandboxPolicyStorage } from '../src/sandbox/cl
 import { engineDaemon, type DaemonInput, type DaemonOutput } from '../src/sandbox/native/daemon.ts';
 import { ENGINE_DAEMON_PORT, ENGINE_KEY_HEADER, type EngineLaunch } from '../src/sandbox/native/daemon-protocol.ts';
 import {
-  ENGINE_GRANT_MAX_MS, EngineSandboxState,
-  type EngineContainer, type EngineEgressCall, type EngineLinkCall, type EngineLinkResult, type EngineReport,
+  ENGINE_GRANT_MAX_MS, ENGINE_TURN_MAX_MS, EngineSandboxState,
+  type EngineContainer, type EngineEgressCall, type EngineLinkCall, type EngineLinkRefusal, type EngineLinkResult, type EngineReport,
 } from '../src/sandbox/native/engine-grant.ts';
 import { readProgress } from '../src/sandbox/native/practice-worker.ts';
 
@@ -149,7 +149,16 @@ function setup(t: TestContext, options: { enabled?: boolean } = {}) {
     assert.equal(result.ok, true, JSON.stringify(result));
     return { job, placeholder: container.launches.at(-1)!.placeholder };
   }
-  return { storage, policy, container, clock, engine, link, egress, progress, started };
+  /** The turn's next launch in place of `previous`, whose session ends first, as the harness ends it. */
+  async function replaced(previous: Job, job = jobFor(previous.expiresAt)) {
+    await progress(previous, { kind: 'stop' });
+    await progress(previous, { kind: 'erase' });
+    const result = await link({ op: 'start', turn, request: { job, command: startCommand }, replaces: previous.submissionId });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    return { job, placeholder: container.launches.at(-1)!.placeholder, result };
+  }
+  const grant = () => (storage.values.get(ENGINE_RECORD) as { grant?: Record<string, unknown> }).grant;
+  return { storage, policy, container, clock, engine, link, egress, progress, started, replaced, grant };
 }
 
 test('prepare starts the daemon once, without arguments, with its key only in the process environment', async (t) => {
@@ -224,9 +233,10 @@ test('one grant at a time: another submission is busy until the grant is release
   assert.equal(container.launches.length, 3);
 });
 
-test('a grant lives 90 seconds plus slack from its start whatever expiry the caller passes', async (t) => {
+test('a grant lives ten minutes plus slack from its start whatever expiry the caller passes', async (t) => {
   const { link, egress, started, clock } = setup(t);
-  assert.equal(ENGINE_GRANT_MAX_MS, 95_000);
+  assert.equal(ENGINE_TURN_MAX_MS, 600_000);
+  assert.equal(ENGINE_GRANT_MAX_MS, 605_000);
   const { job, placeholder } = await started(jobFor(Date.now() + 365 * DAY));
   assert.equal((await link({ op: 'exchange', request: { job, command: { kind: 'permit', seq: 1 } } })).ok, true);
 
@@ -414,6 +424,9 @@ test('a start needs a prepared host, and a call of the wrong shape is refused be
     { op: 'start', turn: { ...turn, apiModel: '' }, request: { job, command: startCommand } },
     { op: 'start', turn, request: { job: { ...job, expiresAt: undefined }, command: startCommand } },
     { op: 'release', linkSubmissionId: 'not-a-uuid' },
+    { op: 'start', turn, request: { job, command: startCommand }, replaces: 'not-a-uuid' },
+    { op: 'start', turn, request: { job, command: startCommand }, restore: Array.from({ length: 65 }, (_, index) => (
+      { name: 'lookup', callId: `toolu_${index}`, args: {}, output: 'shipped' })) },
   ];
   for (const call of malformed) {
     assert.deepEqual(await link(call as EngineLinkCall), { ok: false, reason: 'unavailable' }, JSON.stringify(call));
@@ -421,4 +434,168 @@ test('a start needs a prepared host, and a call of the wrong shape is refused be
   assert.deepEqual(await egress({ op: 'spend', placeholder: 'x' } as unknown as EngineEgressCall), { allow: false });
   assert.deepEqual(storage.reads, []);
   assert.deepEqual(container.calls.started, []);
+});
+
+test('a spend needs a permit newer than the last spend, so permits that were not spent never add up', async (t) => {
+  const { egress, progress, started } = setup(t);
+  const { job, placeholder } = await started();
+  const spend = () => egress({ op: 'spend', placeholder, model: turn.apiModel });
+
+  await progress(job, { kind: 'permit', seq: 1 });
+  await progress(job, { kind: 'permit', seq: 3 });
+  assert.deepEqual(await spend(), { allow: true, seq: 3 });
+  assert.deepEqual(await spend(), { allow: false }, 'two permits with no request between them allow one request');
+
+  await progress(job, { kind: 'permit', seq: 3 });
+  await progress(job, { kind: 'permit', seq: 1 });
+  assert.deepEqual(await spend(), { allow: false }, 'a replayed permit does not reopen the latch');
+
+  await progress(job, { kind: 'permit', seq: 5 });
+  assert.deepEqual(await spend(), { allow: true, seq: 5 });
+});
+
+test('a replacement launch takes over its turn\'s grant with a new placeholder, the first expiry and the turn\'s counts', async (t) => {
+  const { link, egress, progress, started, replaced, grant, container, clock } = setup(t);
+  const opened = clock.now;
+  const first = await started();
+  await progress(first.job, { kind: 'permit', seq: 1 });
+  assert.deepEqual(await egress({ op: 'spend', placeholder: first.placeholder, model: turn.apiModel }), { allow: true, seq: 1 });
+  const report: EngineReport = { seq: 1, responseId: 'msg_1', state: 'final', usage };
+  assert.deepEqual(await egress({ op: 'report', placeholder: first.placeholder, report }), { allow: true, seq: 1 });
+
+  clock.now += 60_000;
+  const second = await replaced(first.job);
+  assert.equal(second.result.ok && second.result.report, undefined, 'the replaced launch\'s report answers no permit of this one');
+  assert.notEqual(second.placeholder, first.placeholder);
+  assert.deepEqual(grant(), {
+    turn, job: second.job, placeholder: second.placeholder, expiresAt: opened + ENGINE_GRANT_MAX_MS,
+    launches: 2, permittedSeq: 0, spentSeq: 0, spent: 1,
+  });
+  assert.deepEqual(container.launches.map(({ maxModelRequests }) => maxModelRequests), [32, 31], 'a launch may ask for what the turn has left');
+
+  assert.deepEqual(await egress({ op: 'check', placeholder: first.placeholder }), { allow: false }, 'the replaced CLI\'s bearer matches nothing');
+  assert.deepEqual(await link({ op: 'exchange', request: { job: first.job, command: { kind: 'permit', seq: 9 } } }), { ok: false, reason: 'no_grant' });
+  assert.deepEqual(await egress({ op: 'check', placeholder: second.placeholder }), { allow: true, seq: 0 }, 'permit numbers start again');
+  await progress(second.job, { kind: 'permit', seq: 1 });
+  assert.deepEqual(await egress({ op: 'report', placeholder: second.placeholder, report }), { allow: false }, 'this launch has spent nothing yet');
+
+  const repeated = await link({ op: 'start', turn, request: { job: second.job, command: startCommand }, replaces: first.job.submissionId });
+  assert.equal(repeated.ok, true, JSON.stringify(repeated));
+  assert.deepEqual(await egress({ op: 'check', placeholder: second.placeholder }), { allow: true, seq: 1 }, 'a repeated replacement start keeps its grant');
+  assert.equal(grant()?.launches, 2);
+
+  clock.now = opened + ENGINE_GRANT_MAX_MS - 1;
+  assert.deepEqual(await egress({ op: 'spend', placeholder: second.placeholder, model: turn.apiModel }), { allow: true, seq: 1 });
+  clock.now += 1;
+  assert.deepEqual(await egress({ op: 'check', placeholder: second.placeholder }), { allow: false }, 'the replacement did not move the expiry');
+});
+
+test('a start that is not its turn\'s own replacement is refused and leaves the grant as it was', async (t) => {
+  const { link, egress, started, grant, container, clock } = setup(t);
+  const first = await started();
+  const before = structuredClone(grant());
+  const request = (expiresAt = first.job.expiresAt) => ({ job: jobFor(expiresAt), command: startCommand });
+  const replaces = first.job.submissionId;
+  const refused: Array<[string, EngineLinkCall, EngineLinkRefusal]> = [
+    ['no replaces', { op: 'start', turn, request: request() }, 'busy'],
+    ['a wrong replaces', { op: 'start', turn, request: request(), replaces: randomUUID() }, 'busy'],
+    ['another turn', { op: 'start', turn: { ...turn, flueSubmissionId: 'flue_2' }, request: request(), replaces }, 'busy'],
+    ['a later expiry', { op: 'start', turn, request: request(first.job.expiresAt + 1), replaces }, 'busy'],
+  ];
+  for (const [name, call, reason] of refused) {
+    assert.deepEqual(await link(call), { ok: false, reason }, name);
+    assert.deepEqual(grant(), before, name);
+  }
+  assert.equal(container.launches.length, 1, 'no refused start reached the daemon');
+  assert.deepEqual(await egress({ op: 'check', placeholder: first.placeholder }), { allow: true, seq: 0 });
+
+  clock.now += ENGINE_GRANT_MAX_MS;
+  assert.deepEqual(await link({ op: 'start', turn, request: request(), replaces }), { ok: false, reason: 'expired' },
+    'a replacement never opens a new grant for a turn whose grant has ended');
+  assert.deepEqual(await link({ op: 'start', turn, request: request(), replaces: randomUUID() }), { ok: false, reason: 'no_grant' });
+  assert.deepEqual(grant(), before);
+
+  assert.deepEqual(await link({ op: 'release', linkSubmissionId: replaces }), { ok: true });
+  assert.deepEqual(await link({ op: 'start', turn, request: request(), replaces }), { ok: false, reason: 'no_grant' },
+    'a released grant is not reopened by naming it');
+  assert.equal(grant(), undefined);
+});
+
+test('a turn launches at most three times', async (t) => {
+  const { link, egress, started, replaced, grant, container } = setup(t);
+  const first = await started();
+  const second = await replaced(first.job);
+  const third = await replaced(second.job);
+  assert.equal(grant()?.launches, 3);
+  const before = structuredClone(grant());
+
+  const fourth = { job: jobFor(third.job.expiresAt), command: startCommand };
+  assert.deepEqual(await link({ op: 'start', turn, request: fourth, replaces: third.job.submissionId }), { ok: false, reason: 'launch_limit' });
+  assert.deepEqual(grant(), before);
+  assert.equal(container.launches.length, 3);
+  assert.deepEqual(await egress({ op: 'check', placeholder: third.placeholder }), { allow: true, seq: 0 }, 'the third launch keeps its grant');
+});
+
+test('a turn spends at most 32 model requests over all its launches', async (t) => {
+  const { egress, progress, started, replaced, grant, container } = setup(t);
+  // Odd numbers, as a launch's permits are. An even one would answer the fixture's pending read.
+  async function requests(job: Job, placeholder: string, count: number) {
+    for (let seq = 1; seq < 2 * count; seq += 2) {
+      await progress(job, { kind: 'permit', seq });
+      assert.deepEqual(await egress({ op: 'spend', placeholder, model: turn.apiModel }), { allow: true, seq });
+    }
+  }
+  const first = await started();
+  await requests(first.job, first.placeholder, 20);
+  const second = await replaced(first.job);
+  await requests(second.job, second.placeholder, 12);
+  assert.equal(grant()?.spent, 32);
+
+  await progress(second.job, { kind: 'permit', seq: 25 });
+  assert.deepEqual(await egress({ op: 'spend', placeholder: second.placeholder, model: turn.apiModel }), { allow: false }, 'the 33rd request');
+  assert.deepEqual(await egress({ op: 'check', placeholder: second.placeholder }), { allow: true, seq: 25 });
+
+  const third = await replaced(second.job);
+  assert.equal(container.launches.at(-1)!.maxModelRequests, 1, 'the daemon takes no launch of zero requests');
+  await progress(third.job, { kind: 'permit', seq: 1 });
+  assert.deepEqual(await egress({ op: 'spend', placeholder: third.placeholder, model: turn.apiModel }), { allow: false },
+    'another launch does not reopen the count');
+  assert.equal(grant()?.spent, 32);
+});
+
+test('a stored grant of the earlier shape reads as no daemon and no grant, and the next prepare starts one daemon', async (t) => {
+  const { link, egress, storage, container } = setup(t);
+  assert.deepEqual(await link({ op: 'prepare' }), { ok: true });
+  const { daemon } = storage.values.get(ENGINE_RECORD) as { daemon: { boot: string; key: string } };
+  const job = jobFor();
+  const placeholder = 'sk-ant-oat01-cpe-' + '0a'.repeat(16);
+  storage.values.set(ENGINE_RECORD, {
+    role: 'engine', daemon,
+    grant: { turn, job, placeholder, expiresAt: Date.now() + ENGINE_GRANT_MAX_MS, permittedSeq: 1, permits: 1, spent: 0 },
+  });
+
+  assert.deepEqual(await egress({ op: 'check', placeholder }), { allow: false });
+  assert.deepEqual(await egress({ op: 'spend', placeholder, model: turn.apiModel }), { allow: false });
+  assert.deepEqual(await link({ op: 'exchange', request: { job, command: { kind: 'poll' } } }), { ok: false, reason: 'no_grant' });
+  assert.deepEqual(await link({ op: 'start', turn, request: { job: jobFor(), command: startCommand } }), { ok: false, reason: 'unavailable' },
+    'no daemon is on record');
+
+  assert.deepEqual(await link({ op: 'prepare' }), { ok: true });
+  assert.deepEqual(await link({ op: 'prepare' }), { ok: true });
+  assert.deepEqual(container.calls.killed, ['chickpea-engine']);
+  assert.equal(container.calls.started.length, 2, 'the daemon is restarted once');
+  assert.equal((await link({ op: 'start', turn, request: { job: jobFor(), command: startCommand } })).ok, true);
+});
+
+test('a start that carries restored calls is refused while the daemon\'s launch cannot take them', async (t) => {
+  const { link, started, replaced, grant, container } = setup(t);
+  const first = await started();
+  const before = structuredClone(grant());
+  const restore = [{ name: 'update_agent_memory', callId: 'toolu_1', args: { body: 'Note' }, output: '{"ok":true}' }];
+  const request = { job: jobFor(first.job.expiresAt), command: startCommand };
+  assert.deepEqual(await link({ op: 'start', turn, request, replaces: first.job.submissionId, restore }), { ok: false, reason: 'unavailable' });
+  assert.deepEqual(grant(), before);
+  assert.equal(container.launches.length, 1);
+
+  assert.equal((await replaced(first.job, request.job)).result.ok, true, 'the same start without them replaces the launch');
 });

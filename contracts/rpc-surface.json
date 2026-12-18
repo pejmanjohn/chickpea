@@ -851,6 +851,7 @@
                   {
                     "object": {
                       "op": "\"start\"",
+                      "replaces?": "string",
                       "request": {
                         "object": {
                           "command": {
@@ -948,6 +949,20 @@
                               "model": "string",
                               "submissionId": "string"
                             }
+                          }
+                        }
+                      },
+                      "restore?": {
+                        "array": {
+                          "object": {
+                            "args": {
+                              "object": {},
+                              "index": "unknown"
+                            },
+                            "callId": "string",
+                            "error?": "true",
+                            "name": "string",
+                            "output": "string"
                           }
                         }
                       },
@@ -9107,6 +9122,7 @@
       "union": [
         "\"busy\"",
         "\"expired\"",
+        "\"launch_limit\"",
         "\"lost\"",
         "\"no_grant\"",
         "\"role_conflict\"",
