@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 
 import type { PrivateTurn } from '../../agents/native-practice.ts';
+import { MAX_ENGINE_RESULT_LENGTH, ToolFailure } from './practice-worker.ts';
 
 const MAX_BODY = 1024 * 1024;
 
@@ -28,46 +29,68 @@ function json(res: ServerResponse, body: unknown) {
   res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
 }
 
-/** Loopback streamable-HTTP MCP endpoint that carries only this turn's declared reads. */
+function toolResult(text: string, error = false) {
+  return { ...(error ? { isError: true } : {}), content: [{ type: 'text', text }] };
+}
+
+const event = (data: unknown) => 'event: message\ndata: ' + JSON.stringify(data) + '\n\n';
+
+/** Loopback streamable-HTTP MCP endpoint for the tools mounted on this turn. */
 export async function startMcpBridge(
   reads: PrivateTurn['reads'],
   beforeResult: () => Promise<void>,
-): Promise<{ url: string; close(): Promise<void> }> {
+) {
   const path = '/' + randomUUID();
   let calling = false;
+  let changed = false;
+  let onListed: (() => void) | undefined;
 
-  async function call(params: Record<string, unknown> | undefined) {
+  async function refresh(res: ServerResponse) {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(event({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' }));
+    await new Promise<void>((resolve) => {
+      const fallback = setTimeout(done, 5000);
+      let settle: NodeJS.Timeout | undefined;
+      function done() {
+        onListed = undefined;
+        clearTimeout(fallback);
+        clearTimeout(settle);
+        res.off('close', done);
+        resolve();
+      }
+      res.once('close', done);
+      // The CLI can start its next model request before it has applied a freshly written list.
+      onListed = () => { settle ??= setTimeout(done, 50); };
+    });
+  }
+
+  async function call(res: ServerResponse, id: unknown, params: Record<string, unknown> | undefined) {
+    const reply = { jsonrpc: '2.0', id };
     const read = reads.find(({ name }) => name === params?.name);
+    if (!read) return json(res, { ...reply, result: toolResult('This tool is unavailable.', true) });
     const args = record(params?.arguments ?? {});
-    if (!read || !args) return { error: { code: -32602, message: 'Unknown tool or invalid arguments' } };
-    if (calling) {
-      return { result: { isError: true, content: [{ type: 'text', text: 'Only one tool call can run at a time. Call tools one by one.' }] } };
-    }
+    if (!args) return json(res, { ...reply, error: { code: -32602, message: 'Invalid arguments' } });
+    if (calling) return json(res, { ...reply, result: toolResult('Only one tool call can run at a time. Call tools one by one.', true) });
     calling = true;
+    changed = false;
     try {
       const toolUseId = record(params?._meta)?.['claudecode/toolUseId'];
-      const output = await read.call(args, typeof toolUseId === 'string' && toolUseId ? toolUseId : undefined);
+      let result;
+      try {
+        result = toolResult(await read.call(args, typeof toolUseId === 'string' && toolUseId ? toolUseId : undefined));
+      } catch (error) {
+        if (!(error instanceof ToolFailure)) throw error;
+        result = toolResult(error.output, true);
+      }
       await beforeResult();
-      return { result: { content: [{ type: 'text', text: output }] } };
+      if (!changed) return json(res, { ...reply, result });
+      await refresh(res);
+      res.end(event({ ...reply, result }));
     } catch {
-      return { error: { code: -32603, message: 'Tool call failed' } };
+      json(res, { ...reply, error: { code: -32603, message: 'Tool call failed' } });
     } finally {
       calling = false;
     }
-  }
-
-  async function answer(rpc: Rpc) {
-    const params = record(rpc.params);
-    if (rpc.method === 'initialize') {
-      return { result: {
-        protocolVersion: params?.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'practice', version: '1.0' },
-      } };
-    }
-    if (rpc.method === 'tools/list') {
-      return { result: { tools: reads.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) } };
-    }
-    if (rpc.method === 'tools/call') return call(params);
-    return { error: { code: -32601, message: 'Method not found' } };
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
@@ -76,7 +99,23 @@ export async function startMcpBridge(
     const rpc = record(JSON.parse(await readBody(req))) as Rpc | undefined;
     if (!rpc || typeof rpc.method !== 'string') return void res.writeHead(400).end();
     if (rpc.id === undefined) return void res.writeHead(202).end();
-    json(res, { jsonrpc: '2.0', id: rpc.id, ...await answer(rpc) });
+    const reply = { jsonrpc: '2.0', id: rpc.id };
+    const params = record(rpc.params);
+    if (rpc.method === 'initialize') {
+      return json(res, { ...reply, result: {
+        protocolVersion: params?.protocolVersion, capabilities: { tools: { listChanged: true } },
+        serverInfo: { name: 'chickpea', version: '1.0' },
+      } });
+    }
+    if (rpc.method === 'tools/list') {
+      const tools = reads.map(({ name, description, inputSchema }) => ({
+        name, description, inputSchema, _meta: { 'anthropic/maxResultSizeChars': MAX_ENGINE_RESULT_LENGTH },
+      }));
+      if (onListed) res.once('finish', onListed);
+      return json(res, { ...reply, result: { tools } });
+    }
+    if (rpc.method === 'tools/call') return call(res, rpc.id, params);
+    json(res, { ...reply, error: { code: -32601, message: 'Method not found' } });
   }
 
   const server = createServer((req, res) => {
@@ -91,6 +130,10 @@ export async function startMcpBridge(
   let closing: Promise<void> | undefined;
   return {
     url: `http://127.0.0.1:${port}${path}`,
+    retool(next: PrivateTurn['reads']) {
+      reads = next;
+      changed = true;
+    },
     close() {
       closing ??= new Promise((resolve) => {
         server.close(() => resolve());

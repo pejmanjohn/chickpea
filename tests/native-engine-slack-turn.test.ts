@@ -85,7 +85,7 @@ class MemoryStorage implements SandboxPolicyStorage {
 interface Launch {
   mode: string;
   placeholder: string;
-  report(): { stdin: string; systemPrompt: string; allowed: string[]; env: Record<string, string>; helper?: number };
+  report(): { stdin: string; systemPrompt: string; allowed: string[]; listed: string[]; env: Record<string, string>; helper?: number };
 }
 
 /** The Agent's engine Sandbox and its container. */
@@ -510,7 +510,8 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
 
           const [launch] = turn.launches;
           const report = launch!.report();
-          assert.deepEqual(report.allowed, ['mcp__practice__read_1_lookup_order'], 'only the declared read crossed');
+          assert.deepEqual(report.allowed, ['mcp__chickpea']);
+          assert.deepEqual(report.listed, ['read_1_lookup_order'], 'only the declared read crossed');
           assert.equal(report.env.CLAUDE_CODE_OAUTH_TOKEN, launch!.placeholder);
           assert.match(launch!.placeholder, /^sk-ant-oat01-cpe-[0-9a-f]{32}$/);
           assert.ok(!JSON.stringify(report).includes(OWNER_TOKEN), 'the owner\'s token never reached the CLI');

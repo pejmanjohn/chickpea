@@ -1,7 +1,7 @@
 // Stand-in for the pinned Claude Code CLI 2.1.345 in --print stream-json mode.
 // argv: <mode> <report file> <CLI arguments...>. The report records what the CLI received.
 import { spawn } from 'node:child_process';
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 
 const [mode, reportFile, ...argv] = process.argv.slice(2);
 const report = { argv, env: { ...process.env }, cwd: process.cwd(), mcp: [], calls: [] };
@@ -19,7 +19,7 @@ for (let i = 0; i < argv.length; i++) {
     flags.set(flag, true);
   } else if (flag === '--allowedTools') {
     allowed.push(argv[++i]);
-  } else if (['--mcp-config', '--permission-mode', '--tools', '--model', '--output-format', '--max-turns', '--system-prompt-file'].includes(flag)) {
+  } else if (['--resume', '--mcp-config', '--permission-mode', '--tools', '--model', '--output-format', '--max-turns', '--system-prompt-file'].includes(flag)) {
     flags.set(flag, argv[++i]);
   } else {
     process.stderr.write('error: unknown option ' + flag + '\n');
@@ -32,12 +32,16 @@ for (const required of ['--no-session-persistence', '--strict-mcp-config', '--ve
 if (flags.get('--output-format') !== 'stream-json' || flags.get('--permission-mode') !== 'dontAsk' || flags.get('--tools') !== '') process.exit(2);
 report.systemPrompt = readFileSync(flags.get('--system-prompt-file'), 'utf8');
 report.allowed = allowed;
+if (flags.has('--resume')) {
+  const path = flags.get('--resume');
+  report.resume = { path, mode: statSync(path).mode & 0o777, lines: readFileSync(path, 'utf8').trimEnd().split('\n').map(JSON.parse) };
+}
 report.stdin = readFileSync(0, 'utf8');
 save();
 // A CLI can quote its input in a warning. The driver must not pass that on.
 process.stderr.write('warning: prompt was ' + report.stdin + '\n');
 
-const url = JSON.parse(flags.get('--mcp-config')).mcpServers.practice.url;
+const url = JSON.parse(flags.get('--mcp-config')).mcpServers.chickpea.url;
 let rpcId = 0;
 async function rpc(method, params, notify = false) {
   const body = { jsonrpc: '2.0', method, ...(params ? { params } : {}), ...(notify ? {} : { id: ++rpcId }) };
@@ -59,7 +63,9 @@ await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clien
 await rpc('notifications/initialized', undefined, true);
 report.get = (await fetch(url, { headers: { accept: 'text/event-stream' } })).status;
 const { result: { tools } } = await rpc('tools/list');
-print({ type: 'system', subtype: 'init', session_id: session, tools: tools.map(({ name }) => 'mcp__practice__' + name) });
+report.listed = tools.map(({ name }) => name);
+save();
+print({ type: 'system', subtype: 'init', session_id: session, tools: tools.map(({ name }) => 'mcp__chickpea__' + name) });
 print({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed' }, session_id: session });
 process.stdout.write('not json at all\n');
 
@@ -77,7 +83,7 @@ delta('check.');
 delta('sub-agent text', 'toolu_parent');
 const toolUseId = 'toolu_fake_1';
 const call = () => rpc('tools/call', { name: tools[0].name, arguments: { order: '43' }, _meta: { 'claudecode/toolUseId': toolUseId } });
-print({ type: 'assistant', message: { content: [{ type: 'tool_use', id: toolUseId, name: 'mcp__practice__' + tools[0].name, input: { order: '43' } }] } });
+print({ type: 'assistant', message: { content: [{ type: 'tool_use', id: toolUseId, name: 'mcp__chickpea__' + tools[0].name, input: { order: '43' } }] } });
 if (mode === 'stop-mid-read') {
   report.helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }).pid;
   save();

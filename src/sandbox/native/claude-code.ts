@@ -1,16 +1,21 @@
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { chownSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
+import type { EngineLinkCall } from './engine-grant.ts';
 import { startMcpBridge } from './mcp-bridge.ts';
 import type { WorkerExecution } from './practice-worker.ts';
+
+type RestoredCall = NonNullable<Extract<EngineLinkCall, { op: 'start' }>['restore']>[number];
 
 export interface ClaudeCodeLaunch {
   binary: string;
   home: string;
   placeholder: string;
   maxModelRequests: number;
+  restore?: readonly RestoredCall[];
   uid: number;
   gid: number;
   caFile: string;
@@ -20,14 +25,36 @@ export interface ClaudeCodeLaunch {
 }
 
 const LOOPBACK_URL = /^http:\/\/127\.0\.0\.1:\d{1,5}$/;
-const tool = (name: string) => 'mcp__practice__' + name;
+const TOOL_INSTRUCTION = 'A tool these instructions call X is named mcp__chickpea__X, and you use a tool only by calling it.';
+const CONTINUATION = 'Continue the same Slack request using the completed tool results above.';
+
+function history(home: string, sessionId: string, message: string, calls: readonly RestoredCall[]) {
+  let parentUuid: string | null = null;
+  function line(role: string, content: unknown) {
+    const uuid = randomUUID();
+    const entry = JSON.stringify({
+      sessionId, uuid, parentUuid, type: role, message: { role, content },
+      timestamp: new Date().toISOString(), cwd: home, isSidechain: false, version: '2.1.345',
+    });
+    parentUuid = uuid;
+    return entry + '\n';
+  }
+  let body = line('user', message);
+  for (const { name, callId, args, output, error } of calls) {
+    body += line('assistant', [{ type: 'tool_use', id: callId, name: 'mcp__chickpea__' + name, input: args }]);
+    body += line('user', [{
+      type: 'tool_result', tool_use_id: callId, ...(error ? { is_error: true } : {}), content: [{ type: 'text', text: output }],
+    }]);
+  }
+  return body;
+}
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
 /** The answer comes only from the final result line. Partial text comes only from top-level text deltas. */
-function readLine(line: string, onDelta: (text: string) => void): { answer: string } | { failed: true } | undefined {
+function readLine(line: string, onStream: () => void, onDelta: (text: string) => void): { answer: string } | { failed: true } | undefined {
   let message: Record<string, unknown> | undefined;
   try {
     message = record(JSON.parse(line));
@@ -39,6 +66,7 @@ function readLine(line: string, onDelta: (text: string) => void): { answer: stri
       ? { answer: message.result } : { failed: true };
   }
   if (message?.type !== 'stream_event' || message.parent_tool_use_id != null) return undefined;
+  onStream();
   const event = record(message.event);
   const delta = record(event?.delta);
   if (event?.type === 'content_block_delta' && delta?.type === 'text_delta' && typeof delta.text === 'string') {
@@ -53,6 +81,7 @@ export function claudeCodeExecution(launch: ClaudeCodeLaunch): WorkerExecution {
   if (launch.fixtureMessagesUrl !== undefined && !LOOPBACK_URL.test(launch.fixtureMessagesUrl)) {
     throw new Error('Fixture Messages URL must be loopback.');
   }
+  let bridge: Awaited<ReturnType<typeof startMcpBridge>> | undefined;
   let child: ChildProcess | undefined;
   let closed: Promise<void> | undefined;
   let running = false;
@@ -72,17 +101,28 @@ export function claudeCodeExecution(launch: ClaudeCodeLaunch): WorkerExecution {
       owned(home);
       owned(join(home, '.claude'));
       const systemPrompt = join(home, 'system-prompt.md');
-      owned(systemPrompt, turn.instructions);
-      let bridge: Awaited<ReturnType<typeof startMcpBridge>> | undefined;
+      owned(systemPrompt, turn.instructions + '\n\n' + TOOL_INSTRUCTION);
+      let resume: string | undefined;
+      function removeHistory() {
+        if (!resume) return;
+        rmSync(resume, { force: true });
+        resume = undefined;
+      }
       try {
         bridge = await startMcpBridge(turn.reads, async () => { await requestPermit(); });
         await requestPermit();
         if (stopped) throw new Error('Claude Code stopped.');
-        const config = { mcpServers: { practice: { type: 'http', url: bridge.url } } };
-        const allowed = turn.reads.flatMap(({ name }) => ['--allowedTools', tool(name)]);
+        if (launch.restore?.length) {
+          const sessionId = randomUUID();
+          const file = join(home, sessionId + '.jsonl');
+          owned(file, history(home, sessionId, turn.message, launch.restore));
+          resume = file;
+        }
+        const config = { mcpServers: { chickpea: { type: 'http', url: bridge.url } } };
         const cli = spawn(launch.binary, [
           '--no-session-persistence', '--strict-mcp-config', '--mcp-config', JSON.stringify(config),
-          '--permission-mode', 'dontAsk', '--tools', '', ...allowed, '--model', model,
+          '--permission-mode', 'dontAsk', '--tools', '', '--allowedTools', 'mcp__chickpea', '--model', model,
+          ...(resume ? ['--resume', resume] : []),
           '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
           '--max-turns', String(launch.maxModelRequests), '--system-prompt-file', systemPrompt, '--print',
         ], {
@@ -92,7 +132,7 @@ export function claudeCodeExecution(launch: ClaudeCodeLaunch): WorkerExecution {
             PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8',
             CLAUDE_CODE_OAUTH_TOKEN: launch.placeholder,
             CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', ENABLE_TOOL_SEARCH: 'false',
-            CLAUDE_CODE_MAX_RETRIES: '0', NODE_EXTRA_CA_CERTS: launch.caFile,
+            CLAUDE_CODE_MAX_RETRIES: '0', MCP_TOOL_TIMEOUT: '600000', NODE_EXTRA_CA_CERTS: launch.caFile,
             ...(launch.fixtureMessagesUrl ? { ANTHROPIC_BASE_URL: launch.fixtureMessagesUrl } : {}),
           },
         });
@@ -106,15 +146,21 @@ export function claudeCodeExecution(launch: ClaudeCodeLaunch): WorkerExecution {
         cli.stderr.resume();
         cli.stdin.on('error', () => {});
         createInterface({ input: cli.stdout }).on('line', (line) => {
-          outcome ??= readLine(line, (text) => turn.onAnswerDelta?.(text));
+          outcome ??= readLine(line, removeHistory, (text) => turn.onAnswerDelta?.(text));
         });
-        cli.stdin.end(turn.message);
+        cli.stdin.end(resume ? CONTINUATION : turn.message);
         await closed;
         if (cli.exitCode !== 0 || !outcome || !('answer' in outcome)) throw new Error('Claude Code turn did not complete.');
         return outcome.answer;
       } finally {
+        removeHistory();
         await bridge?.close();
       }
+    },
+
+    retool(reads) {
+      if (!bridge) throw new Error('Claude Code has no tool bridge.');
+      bridge.retool(reads);
     },
 
     async stop() {

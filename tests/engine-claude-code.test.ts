@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import type { PrivateTurn } from '../src/agents/native-practice.ts';
 import { claudeCodeExecution, type ClaudeCodeLaunch } from '../src/sandbox/native/claude-code.ts';
 import { claudeCodeLaunches, ENGINE_HOMES_DIR } from '../src/sandbox/native/daemon.ts';
-import { PracticeWorker, readProgress, type LinkProgress } from '../src/sandbox/native/practice-worker.ts';
+import { PracticeWorker, ToolFailure, readProgress, type LinkProgress } from '../src/sandbox/native/practice-worker.ts';
 import { WORKSPACE_DIR } from '../src/sandbox/workspace-lifecycle.ts';
 
 const FAKE_CLI = fileURLToPath(new URL('./fixtures/claude-code/fake-cli.mjs', import.meta.url));
@@ -20,7 +20,7 @@ const message = 'Where is order 43?';
 const reads = [{ name: 'read_1_lookup', description: 'Look up an order', inputSchema: { type: 'object' } }];
 const ENV_KEYS = [
   'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'CLAUDE_CODE_MAX_RETRIES', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR',
-  'DISABLE_AUTOUPDATER', 'ENABLE_TOOL_SEARCH', 'HOME', 'LANG', 'NODE_EXTRA_CA_CERTS', 'PATH', 'TMPDIR',
+  'DISABLE_AUTOUPDATER', 'ENABLE_TOOL_SEARCH', 'HOME', 'LANG', 'MCP_TOOL_TIMEOUT', 'NODE_EXTRA_CA_CERTS', 'PATH', 'TMPDIR',
 ];
 // The fixture's /bin/sh wrapper adds PWD and SHLVL, and macOS adds its text encoding to every process.
 const WRAPPER_KEYS = new Set(['PWD', 'SHLVL', '__CF_USER_TEXT_ENCODING']);
@@ -28,6 +28,8 @@ const WRAPPER_KEYS = new Set(['PWD', 'SHLVL', '__CF_USER_TEXT_ENCODING']);
 type Report = {
   argv: string[]; env: Record<string, string>; cwd: string; systemPrompt: string; allowed: string[]; stdin: string;
   mcp: { method: string; status: number; body?: { error?: unknown } }[]; get: number;
+  resume?: { path: string; mode: number; lines: { sessionId: string; uuid: string; parentUuid: string | null; type: string;
+    message: { role: string }; cwd: string; isSidechain: boolean }[] };
   calls: unknown[]; helper?: number;
 };
 
@@ -106,9 +108,11 @@ test('a turn asks for a permit before the spawn and before each tool result, and
     assert.equal(report.env.HOME, fake.launch.home);
     assert.equal(report.env.CLAUDE_CODE_MAX_RETRIES, '0');
     assert.equal(report.env.NODE_EXTRA_CA_CERTS, fake.launch.caFile);
-    assert.equal(report.systemPrompt, instructions);
+    assert.equal(report.env.MCP_TOOL_TIMEOUT, '600000');
+    assert.equal(report.systemPrompt, instructions + '\n\nA tool these instructions call X is named mcp__chickpea__X, and you use a tool only by calling it.');
+    assert.ok(!report.argv.includes('--resume'));
     assert.equal(report.stdin, message);
-    assert.deepEqual(report.allowed, ['mcp__practice__read_1_lookup']);
+    assert.deepEqual(report.allowed, ['mcp__chickpea']);
     const flag = (name: string) => report.argv[report.argv.indexOf(name) + 1];
     assert.equal(flag('--model'), 'claude-sonnet-4-6');
     assert.equal(flag('--max-turns'), '4');
@@ -288,4 +292,74 @@ test('a fatal error ends the daemon without printing its message', () => {
     assert.equal(quiet.status, 1);
     assert.equal(quiet.stdout + quiet.stderr, '');
   }
+});
+
+test('a failed tool reaches the CLI with its error flag and text after a permit', async () => {
+  using fake = fakeLaunch('answer');
+  const execution = claudeCodeExecution(fake.launch);
+  let permits = 0;
+  const turn: PrivateTurn = {
+    model: 'anthropic/claude-sonnet-4-6', effort: undefined, instructions, message, signal: new AbortController().signal,
+    reads: reads.map((read) => ({ ...read, async call() { throw new ToolFailure('Access refused'); } })),
+  };
+  try {
+    const result = await execution.execute(turn, async () => ++permits).catch(() => undefined);
+    assert.deepEqual(fake.report()!.calls, [{
+      jsonrpc: '2.0', id: 4, result: { isError: true, content: [{ type: 'text', text: 'Access refused' }] },
+    }]);
+    assert.equal(permits, 2);
+    assert.equal(result, 'Order 43: Access refused');
+  } finally {
+    await execution.stop();
+    await execution.erase();
+  }
+});
+
+const restore = [
+  { name: 'lookup', callId: 'toolu_first', args: { order: '43' }, output: 'shipped' },
+  { name: 'save', callId: 'toolu_next', args: { note: 'shipping' }, output: 'refused', error: true as const },
+];
+
+test('resume preserves the original message, tool calls and results and deletes the private file before the first delta is delivered', async () => {
+  using fake = fakeLaunch('answer');
+  const execution = claudeCodeExecution({ ...fake.launch, restore });
+  const present: boolean[] = [];
+  const turn: PrivateTurn = {
+    model: 'anthropic/claude-sonnet-4-6', effort: undefined, instructions, message, signal: new AbortController().signal,
+    reads: reads.map((read) => ({ ...read, call: async () => 'sent' })),
+    onAnswerDelta: () => present.push(existsSync(fake.report()!.resume!.path)),
+  };
+  assert.equal(await execution.execute(turn, async () => 1), 'Order 43: sent');
+  const report = fake.report()!;
+  const { path, mode, lines } = report.resume!;
+  assert.equal(report.argv[report.argv.indexOf('--resume') + 1], path);
+  assert.equal(report.stdin, 'Continue the same Slack request using the completed tool results above.');
+  assert.equal(mode, 0o600);
+  assert.equal(new Set(lines.map(({ uuid }) => uuid)).size, 5);
+  for (const [index, line] of lines.entries()) {
+    assert.equal(path, join(fake.launch.home, line.sessionId + '.jsonl'));
+    assert.match(line.sessionId, /^[0-9a-f-]{36}$/);
+    assert.equal(line.cwd, fake.launch.home);
+    assert.equal(line.isSidechain, false);
+    assert.equal(line.type, line.message.role);
+    assert.equal(line.parentUuid, lines[index - 1]?.uuid ?? null);
+  }
+  assert.deepEqual(lines.map((line) => line.message), [
+    { role: 'user', content: message },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_first', name: 'mcp__chickpea__lookup', input: { order: '43' } }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_first', content: [{ type: 'text', text: 'shipped' }] }] },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_next', name: 'mcp__chickpea__save', input: { note: 'shipping' } }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_next', is_error: true, content: [{ type: 'text', text: 'refused' }] }] },
+  ]);
+  assert.deepEqual(present, [false, false, false, false]);
+  assert.ok(!existsSync(path));
+});
+
+test('a CLI exit without a stream event still removes the resume file', async () => {
+  using fake = fakeLaunch('is-error');
+  const { start, send, until } = coordinator({ ...fake.launch, restore });
+  await start();
+  await send({ kind: 'permit', seq: 1 });
+  await until('stopped');
+  assert.ok(!existsSync(fake.report()!.resume!.path));
 });
