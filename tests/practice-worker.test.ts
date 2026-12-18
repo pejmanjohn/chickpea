@@ -286,3 +286,19 @@ test('a launch ends after 90 seconds unless the worker is built with a longer li
     assert.equal((await send(poll, owner)).kind, 'stopped', 'the job expiry ends a launch whatever limit the worker has');
   }
 });
+
+test('read progress accepts an omitted id or 1 to 128 letters, digits, underscores and hyphens', () => {
+  const read = { kind: 'read', seq: 2, name: 'lookup', args: {} };
+  assert.deepEqual(readProgress(job, { job, progress: read }), read);
+  for (const callId of ['a', 'toolu_Ab9-x', '_-01aZ'.padEnd(128, 'X')]) {
+    const progress = { ...read, callId };
+    assert.deepEqual(readProgress(job, { job, progress }), progress);
+  }
+});
+
+test('read progress refuses a malformed or overlong container call id', () => {
+  for (const callId of ['toolu_bad.id', 'a:b', 'a b', 'https://example.com', 'x\n', 'á', '', 'a'.repeat(129)]) {
+    const progress = { kind: 'read', seq: 2, name: 'lookup', args: {}, callId };
+    assert.throws(() => readProgress(job, { job, progress }), JSON.stringify(callId));
+  }
+});
