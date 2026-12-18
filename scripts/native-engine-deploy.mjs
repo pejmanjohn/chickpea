@@ -1,37 +1,45 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isDeepStrictEqual } from 'node:util';
+import { isDeepStrictEqual, stripVTControlCharacters } from 'node:util';
 
 import { acquireTargetLock, releaseOwnedTargetLock, targetLockPath } from '../qa/live/safety/lock.ts';
 import { engineUntil } from '../src/sandbox/native/engine-config.ts';
 import { stageEngineImage } from './lib/engine-daemon-bundle.mjs';
-import { assertEnvironmentReleaseAllowed } from './lib/environment-preflight.mjs';
+import { assertEnvironmentReleaseAllowed, beginEnvironmentDeployment, completeEnvironmentDeployment,
+  preflightEnvironmentMutation, readEnvironmentDeployReceipt, recheckEnvironmentMutationAuthority } from './lib/environment-preflight.mjs';
 import { assertLiveEnvironmentClaim, assertSafeEvidenceRoot } from './lib/environment-registry.mjs';
 import { openLaneDeployWindow, requireLaneLease } from './lib/lane-deploy-window.mjs';
 import { assertEngineInputs, companionName, engineRoutes } from './lib/native-engine-profile.mjs';
+import { application, checkLane, cloudflare, CompanionError, currentVersion, inspect, requireState, secret } from './lib/native-engine-readback.mjs';
+import { inheritedHostChecks } from './lib/verification-host.mjs';
 import { admitQaCandidate, recheckQaCandidate } from './lib/qa-candidate.mjs';
 import { readPrivateJson, writePrivateJson, writePrivateText } from './lib/upgrade-receipt.mjs';
 
 const root = realpathSync(fileURLToPath(new URL('..', import.meta.url)));
 const wrangler = join(root, 'node_modules/wrangler/bin/wrangler.js');
-const secret = 'NATIVE_ENGINE_CLAUDE_TOKEN';
 const parked = 'disabled-parked-native-engine';
 const day = 86_400_000;
 
-class CompanionError extends Error {}
+const inert = { CHICKPEA_TENANCY: 'standalone', CHICKPEA_NATIVE_ENGINES: '[]', CHICKPEA_ENGINE_UNTIL: '0' };
+const commands = ['deploy', 'park', 'delete', 'remove-main-secret'];
+const usage = `Usage: node scripts/native-engine-deploy.mjs plan | verify | park | delete | remove-main-secret
+Deploy: npm run verify:host -- --wait-ms 300000 npm run deploy -- native-engine --secrets-file PATH
+The dummy file contains only {"NATIVE_ENGINE_CLAUDE_TOKEN":"disabled-parked-native-engine"}.
+For remove-main-secret, first deploy main from this branch without the engine flag to stamp its current claim.
+Teardown: park, deploy main from this branch without CHICKPEA_DEPLOY_NATIVE_ENGINE or CHICKPEA_NATIVE_ENGINES,
+then delete from this branch. Only then switch to a named branch at origin/main, restamp and restore the lane.
+Token custody and resource or secret deletion require the maintainer's grant.`;
 
-function requireState(ok, message) {
-  if (!ok) throw new CompanionError(message);
-}
-
-function activeVars(env, now) {
-  const until = engineUntil(env.CHICKPEA_ENGINE_UNTIL);
-  requireState(until > now && until <= now + day, 'Set CHICKPEA_ENGINE_UNTIL to epoch milliseconds within the next 24 hours.');
+function activeVars(env, now, expiresAt, window) {
+  const requested = engineUntil(env.CHICKPEA_ENGINE_UNTIL);
+  requireState(requested > now, 'Set CHICKPEA_ENGINE_UNTIL to a future epoch in milliseconds.');
+  const until = Math.min(requested, now + day, Date.parse(expiresAt), now + Math.floor(window?.remainingMs() ?? day));
+  requireState(until > now, 'The lane claim or deployment window has expired.');
   return { CHICKPEA_TENANCY: 'standalone', CHICKPEA_NATIVE_ENGINES: engineRoutes(env.CHICKPEA_NATIVE_ENGINES),
     CHICKPEA_ENGINE_UNTIL: String(until) };
 }
@@ -46,7 +54,7 @@ function planSecret(file) {
   }
   const value = data?.[secret];
   requireState(typeof value === 'string' && Object.keys(data).length === 1 && value.trim() && value === value.trim()
-    && value !== parked && value.length <= 4096, 'Expected only a nonempty NATIVE_ENGINE_CLAUDE_TOKEN.');
+    && value.length <= 4096, 'Expected only a nonempty NATIVE_ENGINE_CLAUDE_TOKEN.');
   return value;
 }
 
@@ -74,7 +82,12 @@ function lockLane(registration) {
   writePrivateText(header, JSON.stringify({
     record: 'header', schemaVersion: 'chickpea-live-journal/v1', seq: 0, runId: owner.runId,
   }) + '\n');
-  acquireTargetLock(file, owner);
+  try {
+    acquireTargetLock(file, owner);
+  } catch (error) {
+    rmSync(header, { force: true });
+    throw error;
+  }
   return () => releaseOwnedTargetLock(file, owner, header);
 }
 
@@ -84,8 +97,12 @@ function runChild(command, args, options, window) {
     window?.watch(child);
     let output = '';
     child.stdout.setEncoding('utf8').on('data', chunk => { output = (output + chunk).slice(-2_000_000); });
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', chunk => {
+      if (stderr !== null) stderr = stderr.length + chunk.length > 128_000 ? null : stderr + chunk;
+    });
     child.once('error', reject);
-    child.once('close', status => accept({ status, stdout: output }));
+    child.once('close', (status, signal) => accept({ status, signal, stdout: output, stderr }));
   });
 }
 
@@ -96,104 +113,6 @@ function childEnvironment(env, account) {
     ...(account && { CLOUDFLARE_ACCOUNT_ID: account }),
     WRANGLER_WRITE_LOGS: 'false', WRANGLER_SEND_METRICS: 'false', WRANGLER_LOG_SANITIZE: 'true', NO_COLOR: '1',
   };
-}
-
-function cloudflare(account, auth, fetchImpl, fence) {
-  requireState(['oauth', 'api_token'].includes(auth?.type) && auth.token, 'Wrangler needs OAuth or an API token.');
-  return async (path, method = 'GET', allowMissing = false) => {
-    if (method !== 'GET') fence();
-    const response = await fetchImpl('https://api.cloudflare.com/client/v4/accounts/' + account + path, {
-      method, headers: { Authorization: 'Bearer ' + auth.token }, redirect: 'error', signal: AbortSignal.timeout(20_000),
-    });
-    if (response.status === 404 && allowMissing) {
-      if (path.startsWith('/containers/applications/')) return null;
-      const body = await response.json();
-      requireState(body.success === false && body.errors?.length === 1 && [10007, 10090, 10092].includes(body.errors[0].code),
-        'Unable to establish whether the companion exists.');
-      return null;
-    }
-    requireState(response.ok, 'Cloudflare request failed (' + response.status + ').');
-    if (response.status === 204 && method === 'DELETE') return;
-    const body = await response.json();
-    requireState(body.success === true, 'Cloudflare did not confirm the request.');
-    requireState(method === 'DELETE' || body.result != null, 'Cloudflare returned no resource data.');
-    return body.result;
-  };
-}
-
-async function currentVersion(api, worker) {
-  const base = '/workers/scripts/' + worker;
-  const live = (await api(base + '/deployments'))?.deployments?.[0]?.versions;
-  requireState(live?.length === 1 && live[0].percentage === 100 && /^[a-zA-Z0-9-]+$/.test(live[0].version_id ?? ''),
-    'Expected one active Worker version.');
-  const version = await api(base + '/versions/' + live[0].version_id);
-  requireState(version?.id === live[0].version_id && Array.isArray(version.resources?.bindings), 'Unreadable Worker version.');
-  return version;
-}
-
-function binding(version, name, type) {
-  const matches = version.resources.bindings.filter(item => item.name === name);
-  requireState(matches.length === 1 && matches[0].type === type, 'Missing or ambiguous Worker binding.');
-  return matches[0];
-}
-
-async function checkLane(api, registration, deleting) {
-  const version = await currentVersion(api, registration.workerName);
-  const db = binding(version, 'AUTH_DB', 'd1');
-  const state = binding(version, 'TAG_STATE', 'durable_object_namespace');
-  const bindings = version.resources.bindings;
-  requireState(version.id === registration.servingVersion && (db.id ?? db.database_id) === registration.authDatabaseId
-    && state.class_name === 'TagStateStore' && (state.namespace_id ?? state.id ?? registration.workerName + ':TagStateStore') === registration.bindingIdentities.TAG_STATE
-    && !bindings.some(item => item.name === 'CHICKPEA_TENANCY' && item.text !== 'standalone'),
-  'The selected account does not match the claimed standalone lane.');
-  if (deleting) requireState(!bindings.some(item => item.name === 'ENGINE' || item.script_name === registration.workerName + '-native-engine'),
-    'Unbind the companion from the main Worker before deletion.');
-  return { [secret]: bindings.some(item => item.type === 'secret_text' && item.name === secret) };
-}
-
-async function inspect(api, name, repository) {
-  const service = await api('/workers/services/' + name, 'GET', true);
-  const appName = name + '-app';
-  const apps = await api('/containers/applications?name=' + appName);
-  requireState(Array.isArray(apps) && apps.length <= 1 && apps.every(app =>
-    app.name === appName && app.scheduling_policy === 'durable_object' && /^[a-f0-9-]{32,36}$/i.test(app.id)
-    && app.id === app.durable_objects?.namespace_id), 'Unexpected container application name, namespace or scheduling policy.');
-  const app = apps[0];
-  const application = app ? { name: app.name, scheduling_policy: app.scheduling_policy } : null;
-  if (!service) return { report: { name, exists: false, application } };
-  const environment = service.default_environment?.environment;
-  requireState(service.id === name && /^[a-z0-9_-]+$/i.test(environment ?? '')
-    && service.default_environment.script?.migration_tag === 'v1', 'Unexpected companion identity or migration.');
-  const version = await currentVersion(api, name);
-  const engine = binding(version, 'ENGINE', 'durable_object_namespace');
-  const containers = version.resources.script_runtime?.containers;
-  const image = containers?.[0]?.images?.engine;
-  requireState(engine.class_name === 'NativeEngine' && (engine.script_name ?? name) === name
-    && /^[a-f0-9-]{32,36}$/i.test(engine.namespace_id ?? '') && (!app || app.id === engine.namespace_id)
-    && containers?.length === 1 && containers[0].name === appName && containers[0].class_name === 'NativeEngine'
-    && typeof image === 'string' && image.startsWith(repository + '@') && /^@sha256:[a-f0-9]{64}$/.test(image.slice(repository.length))
-    && version.resources.bindings.length === 5, 'Unexpected companion namespace, image or bindings.');
-  if (!app) {
-    const other = await api('/containers/applications/' + engine.namespace_id, 'GET', true);
-    requireState(!other, 'Unexpected application for the engine namespace.');
-  }
-  binding(version, secret, 'secret_text');
-  const text = key => binding(version, key, 'plain_text').text;
-  const vars = {
-    CHICKPEA_TENANCY: text('CHICKPEA_TENANCY'), CHICKPEA_NATIVE_ENGINES: text('CHICKPEA_NATIVE_ENGINES'),
-    CHICKPEA_ENGINE_UNTIL: text('CHICKPEA_ENGINE_UNTIL'),
-  };
-  requireState(vars.CHICKPEA_TENANCY === 'standalone' && (vars.CHICKPEA_ENGINE_UNTIL === '0'
-    ? vars.CHICKPEA_NATIVE_ENGINES === '[]'
-    : engineUntil(vars.CHICKPEA_ENGINE_UNTIL) && engineRoutes(vars.CHICKPEA_NATIVE_ENGINES) === vars.CHICKPEA_NATIVE_ENGINES),
-  'Unexpected companion variables.');
-  const base = '/workers/services/' + name + '/environments/' + environment;
-  const subdomain = await api(base + '/subdomain');
-  const routes = await api(base + '/routes');
-  const domains = await api('/workers/domains/records?page=0&per_page=5&service=' + name + '&environment=' + environment);
-  requireState(subdomain?.enabled === false && subdomain.previews_enabled === false
-    && Array.isArray(routes) && !routes.length && Array.isArray(domains) && !domains.length, 'Companion exposure detected or unknown.');
-  return { id: app?.id, image, report: { name, exists: true, application, publicRoute: false, vars, image } };
 }
 
 async function buildImage(run, appName, repository, now) {
@@ -212,150 +131,312 @@ async function buildImage(run, appName, repository, now) {
   }
 }
 
-async function deleteCompanion({ api, name, account, before, run, read, print }) {
-  const appName = name + '-app';
-  async function images() {
-    const repos = JSON.parse(await run(['containers', 'images', 'list', '--json', '--filter', '^(' + account + '/)?' + appName + '$']));
-    requireState(Array.isArray(repos) && repos.length <= 1 && repos.every(repo =>
-      repo.name === appName && Array.isArray(repo.tags) && repo.tags.every(tag => /^engine-[0-9a-z]+$/.test(tag))),
-    'Unexpected registry repository or tag.');
-    return (repos[0]?.tags ?? []).map(tag => appName + ':' + tag);
+function scrub(text, sensitive, stderr = false) {
+  let safe = stripVTControlCharacters(String(text));
+  for (const value of sensitive) {
+    if (!value || typeof value !== 'string') continue;
+    for (const form of [value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value.toWellFormed()), Buffer.from(value).toString('base64')]) {
+      safe = safe.replaceAll(form, '[redacted]');
+    }
   }
-  const tags = await images();
+  if (stderr) safe = safe.replace(/[\w+/=-]{32,}/g, '[redacted]');
+  return safe.replace(/\b(?:bearer|basic)\s+[^\r\n]*/gi, '[redacted]')
+    .replace(/(?:authorization|(?:api[_-]?)?(?:token|key|password|secret))["']?\s*[:=]\s*[^\r\n]*/gi, '[redacted]')
+    .replace(/\b(?:sk-|xox[baprs]-|gh[pousr]_)[\w.-]+/gi, '[redacted]')
+    .replace(/[\x00-\x09\x0b-\x1f\x7f]/g, ' ').trim();
+}
+
+function reason(error) {
+  if (error?.code && /^[A-Z][A-Z_0-9]+$/.test(error.code)) return error.code;
+  return error.message || error.name;
+}
+
+function parseOutput(raw, step) {
+  try { return JSON.parse(raw); } catch { throw new CompanionError('Wrangler ' + step + ' returned invalid JSON.'); }
+}
+
+function interrupted(file, name, print) {
+  if (!existsSync(file)) return;
+  const record = readPrivateJson(file, { label: 'Companion status' });
+  if (record.finishedAt !== undefined) return;
+  const { command, CHICKPEA_ENGINE_UNTIL, startedAt } = record;
+  requireState(commands.includes(command) && name === record.name && /^\d+$/.test(CHICKPEA_ENGINE_UNTIL)
+    && Number.isSafeInteger(startedAt), 'Invalid unfinished companion status.');
+  print({ interrupted: { command, name, CHICKPEA_ENGINE_UNTIL, startedAt } });
+}
+
+async function park(api, name) {
+  const base = '/workers/scripts/' + name;
+  const replacement = { type: 'secret_text', name: secret, text: parked };
+  // Remove spending authority first, even if the settings endpoint rejects the binding update.
+  await api(base + '/secrets', 'PUT', { body: JSON.stringify(replacement) });
+  const body = new FormData();
+  body.set('settings', JSON.stringify({ bindings: [
+    { type: 'durable_object_namespace', name: 'ENGINE', class_name: 'NativeEngine' }, replacement,
+    ...Object.entries(inert).map(([name, text]) => ({ type: 'plain_text', name, text })),
+  ] }));
   try {
-    if (before.id) {
-      await api('/containers/applications/' + before.id, 'DELETE');
-      requireState(!(await read()).report.application, 'Container application still present.');
-    }
-    if (before.report.exists) {
-      // Wrangler delete --force would also remove a Worker still bound by another script.
-      await api('/workers/services/' + name + '?force=false', 'DELETE');
-      requireState(!(await read()).report.exists, 'Companion Worker still present.');
-    }
-    for (const tag of tags) await run(['containers', 'images', 'delete', tag, '--skip-confirmation']);
+    await api(base + '/settings', 'PATCH', { body });
+  } catch (error) {
+    throw new CompanionError('The token was replaced, but disabling the routes and deadline failed. ' + reason(error));
+  }
+}
+
+async function uploadSecret(directory, token, run, signals) {
+  const file = join(directory, 'secrets.json');
+  const cleanup = () => rmSync(file, { force: true });
+  const handlers = Object.entries({ SIGINT: 130, SIGHUP: 129, SIGTERM: 143 }).map(([signal, code]) => {
+    const stop = () => {
+      try { cleanup(); } finally { signals.exit(code); }
+    };
+    signals.once(signal, stop);
+    return [signal, stop];
+  });
+  signals.once('exit', cleanup);
+  try {
+    writePrivateJson(file, { [secret]: token });
+    await run(['deploy', '--secrets-file', file]);
   } finally {
-    const remaining = { ...(await read()).report, images: await images() };
+    cleanup();
+    signals.off('exit', cleanup);
+    for (const [signal, stop] of handlers) signals.off(signal, stop);
+  }
+}
+
+async function deleteCompanion({ api, name, account, run, print }) {
+  const appName = name + '-app';
+  const servicePath = '/workers/services/' + name;
+  async function images() {
+    const repos = parseOutput(await run(['containers', 'images', 'list', '--json', '--filter',
+      '^(' + account + '/)?' + appName + '$'], true), 'containers images list');
+    requireState(Array.isArray(repos) && repos.length <= 1 && repos.every(repo => repo?.name === appName),
+      'Expected only the claimed companion image repository.');
+    const tags = repos.length ? repos[0].tags : [];
+    requireState(Array.isArray(tags) && tags.every(tag => typeof tag === 'string' && /^engine-[0-9a-z]+$/.test(tag)),
+      'Unexpected tag in the companion image repository.');
+    return tags.map(tag => appName + ':' + tag);
+  }
+  const app = await application(api, name);
+  const tags = await images();
+  let failure;
+  try {
+    if (app) {
+      const exact = await api('/containers/applications/' + app.id);
+      requireState(exact?.name === appName && exact.id === app.id, 'Application id does not resolve to the exact companion name.');
+      await api('/containers/applications/' + app.id, 'DELETE');
+      requireState(!await application(api, name), 'Container application still present.');
+    }
+    // force=false protects references from other Workers even if the lane was just unbound.
+    await api(servicePath + '?force=false', 'DELETE', { missing: 'cleanup' });
+    requireState(!await api(servicePath, 'GET', { missing: 'cleanup' }), 'Companion Worker still present.');
+    for (const tag of tags) await run(['containers', 'images', 'delete', tag, '--skip-confirmation']);
+  } catch (error) {
+    failure = error;
+  }
+  try {
+    const remaining = { name, exists: Boolean(await api(servicePath, 'GET', { missing: 'cleanup' })),
+      application: (await application(api, name))?.name ?? null, images: await images() };
     print(remaining);
     requireState(!remaining.exists && !remaining.application && !remaining.images.length, 'Companion resources remain.');
+  } catch (error) {
+    if (!failure) throw error;
+    throw new CompanionError(reason(failure) + ' Inventory: ' + reason(error));
   }
+  if (failure) throw failure;
+}
+
+// A secret DELETE can activate a new main version. Preserve the serving stamp and publish
+// its updated version through the same lock, authority readback and receipt as a main deploy.
+export async function mainSecretMutation(target, registration, worktree) {
+  const options = { ...worktree, projectRoot: root };
+  const preflight = await preflightEnvironmentMutation(target, options);
+  const receipt = readEnvironmentDeployReceipt(registration.evidenceRoot);
+  const metadata = { ...preflight.deploymentMetadata, registryRevision: receipt.registryRevision };
+  requireState(!preflight.schemaAdvancement && receipt.activeVersion === registration.servingVersion
+    && Object.entries(metadata).every(([key, value]) => receipt[key] === value),
+  'Deploy unbound main from this branch under the current claim before remove-main-secret.');
+  const stamped = { ...preflight, deploymentMetadata: metadata };
+  const mutationLease = beginEnvironmentDeployment(stamped, options);
+  return {
+    recheck: () => recheckEnvironmentMutationAuthority(stamped, { ...options, mutationLease }),
+    complete: (deployedVersion, window) => completeEnvironmentDeployment(stamped, {
+      ...options, deployedVersion, mutationLease,
+      ...(window && { commitSharedReceipt: receipt => window.commit(receipt) }),
+    }),
+  };
 }
 
 export async function nativeEngineCommand(args, {
   env = process.env, now = Date.now, print = value => console.log(JSON.stringify(value, null, 2)),
   claim = assertLiveEnvironmentClaim, checkIdle = assertEnvironmentReleaseAllowed, lease = requireLaneLease, openWindow = openLaneDeployWindow,
-  admit = admitQaCandidate, recheck = recheckQaCandidate, child = runChild, fetchImpl = fetch,
+  admit = admitQaCandidate, recheck = recheckQaCandidate, child = runChild, fetchImpl = fetch, signals = process,
+  beginMain = mainSecretMutation,
 } = {}) {
   const [command, flag, file] = args;
+  if (command === '--help' && args.length === 1) return print(usage);
   const deploy = command === 'deploy';
   const plan = command === 'plan';
-  const mutating = !plan && command !== 'verify';
-  requireState(['plan', 'deploy', 'park', 'delete', 'verify'].includes(command)
-    && (deploy ? args.length === 3 && flag === '--secrets-file' : args.length === 1),
-  'Usage: native-engine-deploy.mjs plan | deploy --secrets-file PATH | park | delete | verify');
+  const remove = command === 'remove-main-secret';
+  const mutating = commands.includes(command);
+  requireState((mutating || plan || command === 'verify')
+    && (deploy ? args.length === 3 && flag === '--secrets-file' : args.length === 1), usage);
   assertEngineInputs(env);
   const target = env.CHICKPEA_DEPLOY_TARGET;
-  const worktree = { worktreePath: root };
+  const worktree = { worktreePath: root, ownerHeadMayMove: !deploy && !remove };
   const authority = claim(target, worktree);
   const { registration } = authority;
   const name = companionName(env, authority);
-  requireState(name.endsWith('-native-engine') && name === registration.workerName + '-native-engine'
-    && (!env.CHICKPEA_DEPLOY_WORKER_NAME || env.CHICKPEA_DEPLOY_WORKER_NAME === registration.workerName),
-  'The companion name must match the claimed lane.');
-  const vars = deploy || plan ? activeVars(env, now()) : {
-    CHICKPEA_TENANCY: 'standalone', CHICKPEA_NATIVE_ENGINES: '[]', CHICKPEA_ENGINE_UNTIL: '0',
-  };
+  const evidence = assertSafeEvidenceRoot(registration.evidenceRoot);
+  requireState(evidence !== root && !evidence.startsWith(root + sep), 'Companion evidence must be outside the checkout.');
+  const statusPath = join(evidence, 'native-engine-status.json');
+  if (!mutating) interrupted(statusPath, name, print);
   const appName = name + '-app';
+  const requested = plan || deploy ? activeVars(env, now(), authority.claim.expiresAt) : inert;
   if (plan) {
-    print({ name, application: appName, scheduling_policy: 'durable_object', publicRoute: false, vars,
-      steps: ['Check the claimed account and lane', 'Build and push the staged engine image', 'Deploy by digest with a private secrets file', 'Verify the serving companion'] });
+    print({ name, application: appName, scheduling_policy: 'durable_object', publicRoute: false, vars: requested,
+      steps: ['Check the claimed account and lane', 'Cap the deadline at the deployment window', 'Build and push the staged engine image',
+        'Deploy by digest with a private secrets file', 'Verify the serving companion'] });
     return;
   }
-  const token = deploy ? planSecret(file) : parked;
-  if (deploy) requireState(!JSON.stringify(vars).includes(token), 'Do not supply the companion secret in variables.');
+  const token = deploy ? planSecret(file) : undefined;
+  if (deploy) requireState(!Object.values(requested).some(value => value.includes(token)), 'Do not supply the companion secret in variables.');
   const lane = { target, ...worktree };
   if (mutating) lease(lane);
-  const admission = deploy || command === 'park' ? admit(root) : undefined;
+  const admission = deploy ? admit(root) : undefined;
   const temp = realpathSync(tmpdir());
   requireState(temp !== root && !temp.startsWith(root + sep), 'Select a temporary directory outside the checkout.');
   const directory = mkdtempSync(join(temp, 'chickpea-companion-'));
   const configPath = join(directory, 'wrangler.json');
-  let unlock, window;
+  let unlock, window, mainMutation;
   let account = env.CLOUDFLARE_ACCOUNT_ID;
+  const sensitive = [token, env.CLOUDFLARE_API_TOKEN];
+  let parking = command === 'park';
+  let uploading = false;
   function fence() {
     if (!mutating) return;
-    const current = claim(target, worktree);
-    requireState(current.claim.leaseNonce === authority.claim.leaseNonce
-      && current.claim.claimedRevision === authority.claim.claimedRevision
-      && companionName(env, current) === name && isDeepStrictEqual(current.registration, registration),
-    'The lane claim or registration changed.');
-    if (admission) recheck(admission);
+    const current = claim(target, parking ? { ...worktree, ownerHeadMayMove: true } : worktree);
+    requireState(current.claim.leaseNonce === authority.claim.leaseNonce, 'The lane lease nonce changed.');
+    requireState(companionName(env, current) === name, 'The claimed companion name changed.');
+    requireState(current.registration.servingVersion === registration.servingVersion, 'The registered main Worker version changed.');
+    if (mainMutation) mainMutation.recheck();
+    else if (!parking && command !== 'delete') {
+      requireState(isDeepStrictEqual(current.registration, registration), 'The lane registration changed.');
+      requireState(current.claim.claimedRevision === authority.claim.claimedRevision, 'The claimed revision changed.');
+      if (admission) recheck(admission);
+    }
     requireState(!window?.ended(), 'The lane deployment window ended.');
   }
-  async function run(argv) {
-    fence();
+  async function run(argv, inventory = false) {
+    if (!inventory) fence();
     const childEnv = childEnvironment(env, account);
-    if (deploy) requireState(!JSON.stringify(childEnv).includes(token), 'Do not supply the companion secret in the environment.');
+    if (deploy) requireState(!Object.values(childEnv).some(value => value.includes(token)),
+      'Do not supply the companion secret in the environment.');
+    if (argv[0] === 'deploy') uploading = true;
     const result = await child(process.execPath, [wrangler, ...argv, '--config', configPath], {
-      cwd: directory, env: childEnv, stdio: ['ignore', 'pipe', 'ignore'],
-    }, window);
-    requireState(!window?.ended() && !result.error && result.status === 0, 'Wrangler ' + argv[0] + ' failed. Verify the companion before retrying.');
+      cwd: directory, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'],
+    }, inventory ? undefined : window);
+    if (result.error || result.status !== 0) {
+      const step = argv[0] === 'containers' ? argv.slice(0, argv[1] === 'images' ? 3 : 2).join(' ') : argv[0];
+      const detail = scrub(result.stderr ?? 'No bounded stderr available.', sensitive, true).slice(0, 2000);
+      throw new CompanionError(`Wrangler ${step} failed (${result.signal ?? result.error?.code ?? result.status}). ${detail}`);
+    }
     return result.stdout;
   }
   try {
     if (mutating) {
       checkIdle(target, worktree);
-      unlock = lockLane(registration);
-      window = openWindow({ ...lane, intent: { claimNonce: authority.claim.leaseNonce,
-        sourceRevision: authority.claim.claimedRevision, schemaGeneration: registration.schemaGeneration,
-        priorServingVersion: registration.servingVersion, priorSchemaGeneration: registration.schemaGeneration,
-        setupFlowUnprovenSince: null } });
+      if (!remove) unlock = lockLane(registration);
     }
     if (!account) {
       writePrivateJson(configPath, { name });
-      const identity = JSON.parse(await run(['whoami', '--json']));
-      requireState(identity.accounts?.length === 1, 'Select the lane account with CLOUDFLARE_ACCOUNT_ID.');
-      account = identity.accounts[0].id;
+      const identity = parseOutput(await run(['whoami', '--json']), 'whoami');
+      requireState(identity?.accounts?.length === 1, 'Select the lane account with CLOUDFLARE_ACCOUNT_ID.');
+      account = identity.accounts[0]?.id;
     }
     requireState(/^[a-f0-9]{32}$/.test(account), 'Invalid Cloudflare account.');
+    sensitive.push(account);
     writePrivateJson(configPath, { name, account_id: account });
-    const auth = JSON.parse(await run(['auth', 'token', '--json']));
+    const auth = parseOutput(await run(['auth', 'token', '--json']), 'auth token');
     const api = cloudflare(account, auth, fetchImpl, fence);
-    const mainWorkerSecrets = await checkLane(api, registration, command === 'delete');
+    sensitive.push(auth.token);
+    const main = await checkLane(api, registration, command);
+    const leftover = main.some(item => item.name === secret);
+    const mainWorkerSecrets = { [secret]: leftover };
     const repository = 'registry.cloudflare.com/' + account + '/' + appName;
-    const read = () => inspect(api, name, repository);
-    const before = await read();
     if (command === 'verify') {
-      print({ ...before.report, mainWorkerSecrets });
-      requireState(before.report.exists && before.id, 'Missing companion Worker or container application.');
+      const report = await inspect(api, name, repository);
+      print({ ...report, mainWorkerSecrets });
+      requireState(report.exists === Boolean(report.application), report.exists
+        ? 'Missing companion container application.' : 'Orphan companion application. Run delete after unbinding main.');
+      if (report.vars && report.vars.CHICKPEA_ENGINE_UNTIL !== '0' && main.some(item => item.name === 'ENGINE')) {
+        const routes = main.filter(item => item.name === 'CHICKPEA_NATIVE_ENGINES');
+        requireState(routes.length === 1 && routes[0].type === 'plain_text' && routes[0].text === report.vars.CHICKPEA_NATIVE_ENGINES,
+          'Main and companion CHICKPEA_NATIVE_ENGINES differ.');
+      }
       return;
     }
-    requireState(!before.report.application || before.id, 'Cannot prove companion ownership of the application.');
-    if (command === 'delete') {
-      await deleteCompanion({ api, name, account, before, run, read, print });
-    } else {
-      const image = deploy ? await buildImage(run, appName, repository, now) : before.image;
-      requireState(image, 'No serving companion image to park.');
-      if (deploy) activeVars(env, now());
-      writePrivateJson(configPath, configFor(name, account, vars, image));
-      const upload = join(directory, 'secrets.json');
-      const cleanup = () => rmSync(upload, { force: true });
-      const signals = ['SIGINT', 'SIGHUP', 'SIGTERM'];
-      for (const signal of signals) process.once(signal, cleanup);
-      try {
-        writePrivateJson(upload, { [secret]: token });
-        await run(['deploy', '--secrets-file', upload]);
-      } finally {
-        for (const signal of signals) process.off(signal, cleanup);
-        cleanup();
-      }
-      const after = await read();
-      requireState(after.id && after.image === image && isDeepStrictEqual(after.report.vars, vars),
-        'Companion readback did not match the deployment.');
-      print(after.report);
+    if (deploy && token !== parked && leftover) {
+      throw new CompanionError(secret + ' remains on main. Run native-engine-deploy.mjs remove-main-secret before deploying a real token.');
     }
-    fence();
-    // Clear only the shared mutation window. The lane receipt belongs to the main Worker.
-    window?.commit(null);
+    if (remove) {
+      if (!leftover) return print({ mainWorkerSecrets });
+      requireState(main.filter(item => item.name === secret).length === 1 && main.some(item => item.name === secret && item.type === 'secret_text'),
+        'Only the exact NATIVE_ENGINE_CLAUDE_TOKEN secret_text binding can be removed.');
+      mainMutation = await beginMain(target, registration, worktree);
+    }
+    window = openWindow({ ...lane, intent: { claimNonce: authority.claim.leaseNonce,
+      sourceRevision: authority.claim.claimedRevision, schemaGeneration: registration.schemaGeneration,
+      priorServingVersion: registration.servingVersion, priorSchemaGeneration: registration.schemaGeneration,
+      setupFlowUnprovenSince: null } });
+    const vars = deploy ? activeVars(requested, now(), authority.claim.expiresAt, window) : inert;
+    const status = { command, name, CHICKPEA_ENGINE_UNTIL: vars.CHICKPEA_ENGINE_UNTIL, startedAt: now() };
+    writePrivateJson(statusPath, status);
+    if (remove) {
+      await api('/workers/scripts/' + registration.workerName + '/secrets/' + secret, 'DELETE');
+      const after = await currentVersion(api, registration.workerName);
+      requireState(!after.resources.bindings.some(item => item.name === secret), secret + ' is still present on main.');
+      fence();
+      await mainMutation.complete(after.id, window);
+      print({ mainWorkerSecrets: { [secret]: false } });
+    } else if (parking) {
+      await park(api, name);
+      print({ name, parked: true, vars: inert });
+    } else if (command === 'delete') {
+      await deleteCompanion({ api, name, account, run, print });
+    } else {
+      const before = await inspect(api, name, repository);
+      requireState(!before.application || before.exists, 'Delete the orphan companion application before deploying.');
+      const image = await buildImage(run, appName, repository, now);
+      requireState(now() < Number(vars.CHICKPEA_ENGINE_UNTIL), 'CHICKPEA_ENGINE_UNTIL expired during the image build.');
+      writePrivateJson(configPath, configFor(name, account, vars, image));
+      let report;
+      try {
+        await uploadSecret(directory, token, run, signals);
+        report = await inspect(api, name, repository, { image, vars });
+        fence();
+        window?.commit(null);
+      } catch (error) {
+        if (!uploading) throw error;
+        parking = true;
+        let outcome;
+        try {
+          await park(api, name);
+          outcome = 'Automatic park succeeded.';
+        } catch (failure) {
+          outcome = 'Automatic park failed. ' + reason(failure) + ' Run park immediately.';
+        }
+        throw new CompanionError(reason(error) + '\n' + outcome);
+      }
+      print(report);
+    }
+    if (!remove && !deploy) {
+      fence();
+      window?.commit(null);
+    }
+    writePrivateJson(statusPath, { ...status, finishedAt: now() });
+  } catch (error) {
+    const recovery = mainMutation ? ' Run npm run env -- reconciliation ' + target + ' before retrying.' : '';
+    throw new CompanionError(scrub(reason(error), sensitive) + recovery);
   } finally {
     window?.abort();
     rmSync(directory, { recursive: true, force: true });
@@ -363,12 +444,21 @@ export async function nativeEngineCommand(args, {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+export async function runCompanionCli(args) {
   delete process.env.WRANGLER_CI_OVERRIDE_NAME;
   try {
-    await nativeEngineCommand(process.argv.slice(2));
+    if (args[0] === 'deploy') requireState(inheritedHostChecks(), 'Companion builds need a verify:host reservation. ' + usage);
+    await nativeEngineCommand(args, { print: value => console.log(typeof value === 'string' ? value : JSON.stringify(value, null, 2)) });
   } catch (error) {
-    console.error(error instanceof CompanionError ? error.message : 'Companion operation failed. Check the lane claim, source and provider access.');
+    console.error(reason(error));
     process.exitCode = 1;
   }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  if (args[0] === 'deploy') {
+    console.error('Use the guarded npm run deploy wrapper for companion uploads. ' + usage);
+    process.exitCode = 1;
+  } else await runCompanionCli(args);
 }

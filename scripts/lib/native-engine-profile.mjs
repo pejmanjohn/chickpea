@@ -14,7 +14,9 @@ export function engineRoutes(raw) {
 export function assertEngineInputs(env) {
   if (Object.keys(env).some(key => /^CHICKPEA_(?:DEPLOY_)?(?:NATIVE_)?ENGINE_.*NAME$/.test(key))
     || env.NATIVE_ENGINE_CLAUDE_TOKEN !== undefined) {
-    throw new Error('The companion name is derived. Its token belongs only in a private companion secrets file.');
+    throw new Error(env.NATIVE_ENGINE_CLAUDE_TOKEN !== undefined
+      ? 'NATIVE_ENGINE_CLAUDE_TOKEN belongs only in a private companion secrets file.'
+      : 'The companion name is derived from the lane. Remove engine name overrides.');
   }
   if (env.CHICKPEA_DEPLOY_NATIVE_ENGINE !== undefined && env.CHICKPEA_DEPLOY_NATIVE_ENGINE !== 'on') {
     throw new Error('CHICKPEA_DEPLOY_NATIVE_ENGINE must be on or unset.');
@@ -25,16 +27,24 @@ export function companionName(env, authority) {
   assertEngineInputs(env);
   const { registration, claim } = authority ?? {};
   const target = env.CHICKPEA_DEPLOY_TARGET;
-  if (!isQaTarget(target) || registration?.target !== target || registration.role !== 'branch'
-    || registration.installation || !registration.authDatabaseId || claim?.target !== target || !claim.leaseNonce
-    || !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(registration.workerName ?? '')
-    || (target !== 'violet' && registration.workerName !== `chickpea-${target}-live`)
-    || (env.CHICKPEA_DEPLOY_STATE_MODE ?? 'permanent') !== 'permanent'
-    || (env.CHICKPEA_TELEMETRY_ENVIRONMENT ?? 'test') !== 'test'
-    || env.CI || env.WORKERS_CI || env.WORKERS_CI_BUILD_UUID || env.CHICKPEA_INSTALLATION_LANE
-    || env.CHICKPEA_UPGRADE_CONTEXT || env.CHICKPEA_LOCAL_LANE || env.CLOUDFLARE_ENV
-    || (env.CHICKPEA_TENANCY ?? 'standalone') !== 'standalone') {
-    throw new Error('Native engine deployment requires a claimed standalone QA lane.');
+  if (!isQaTarget(target) || registration?.target !== target || claim?.target !== target || !claim.leaseNonce) {
+    throw new Error('Native engine deployment requires a claimed standalone QA lane matching CHICKPEA_DEPLOY_TARGET.');
+  }
+  if (registration.role !== 'branch' || registration.installation || !registration.authDatabaseId) {
+    throw new Error('Expected a branch lane with AUTH_DB and no installation.');
+  }
+  if (registration.workerName !== `chickpea-${target}-live`
+    || (env.CHICKPEA_DEPLOY_WORKER_NAME && env.CHICKPEA_DEPLOY_WORKER_NAME !== registration.workerName)) {
+    throw new Error(`Expected the claimed main Worker chickpea-${target}-live.`);
+  }
+  for (const [key, value] of Object.entries({
+    CHICKPEA_DEPLOY_STATE_MODE: 'permanent', CHICKPEA_TELEMETRY_ENVIRONMENT: 'test', CHICKPEA_TENANCY: 'standalone',
+  })) {
+    if ((env[key] ?? value) !== value) throw new Error(`Native engines require ${key}=${value}.`);
+  }
+  for (const key of ['CI', 'WORKERS_CI', 'WORKERS_CI_BUILD_UUID', 'CHICKPEA_INSTALLATION_LANE',
+    'CHICKPEA_UPGRADE_CONTEXT', 'CHICKPEA_LOCAL_LANE', 'CLOUDFLARE_ENV']) {
+    if (env[key]) throw new Error(`Native engines refuse ${key}.`);
   }
   return registration.workerName + '-native-engine';
 }
@@ -62,6 +72,8 @@ function checkMain(config, expected) {
   if (!isDeepStrictEqual(bindings, expected ? [expected.binding] : [])
     || vars.CHICKPEA_NATIVE_ENGINES !== expected?.routes
     || ['ENGINE', 'NATIVE_ENGINE_CLAUDE_TOKEN', 'CHICKPEA_ENGINE_UNTIL', 'CHICKPEA_ENGINE_ACTIVATION'].some(key => key in vars)
+    || config.services?.some(service => service.binding === 'ENGINE' || service.service?.endsWith('-native-engine')
+      || service.entrypoint === 'EngineOutbound')
     || config.exports?.NativeEngine !== undefined
     || JSON.stringify(config.migrations ?? []).includes('"NativeEngine"')
     || config.containers?.some(container => container.class_name === 'NativeEngine' || container.name?.endsWith('-native-engine-app'))) {

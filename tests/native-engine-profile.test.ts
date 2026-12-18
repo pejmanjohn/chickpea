@@ -7,7 +7,7 @@ import { commands, createHarness, runHarness, writeCutoverArtifact } from './dep
 // @ts-expect-error Deployment tooling is JavaScript.
 import { applyCloudflareDeploymentProfile as apply, classifyCloudflareDeploymentProfile as classify } from '../scripts/cloudflare-deployment-profile.mjs';
 // @ts-expect-error Deployment tooling is JavaScript.
-import { validateNativeEngineOverlay } from '../scripts/lib/native-engine-profile.mjs';
+import { companionName, validateNativeEngineOverlay } from '../scripts/lib/native-engine-profile.mjs';
 // @ts-expect-error Deployment tooling is JavaScript.
 import { exportsNativeEngine } from '../scripts/worker-artifact.mjs';
 
@@ -64,8 +64,11 @@ test('a local class, migration, export, container or swapped external binding ca
     { containers: [{ class_name: 'NativeEngine' }] }, { exports: { NativeEngine: {} } },
     { migrations: [{ tag: 'v12', new_sqlite_classes: ['NativeEngine'] }] },
     { durable_objects: { bindings: [binding] } },
+    { services: [{ binding: 'OTHER', service: binding.script_name }] },
+    { services: [{ binding: 'ENGINE', service: 'other' }] },
+    { services: [{ binding: 'OUTBOUND', service: 'other', entrypoint: 'EngineOutbound' }] },
   ]) assert.throws(() => apply({ ...config(), ...overrides }, enabled, { nativeEngineClaim }), /Unsafe/);
-  for (const source of ['export class NativeEngine {}', 'export { x as NativeEngine };', 'export const NativeEngine = x;']) {
+  for (const source of ['export class NativeEngine {}', 'export { x as NativeEngine };', 'export const NativeEngine = x;', "export * from './chunk.js'"]) {
     assert.equal(exportsNativeEngine(source), true);
   }
   const artifact = config();
@@ -119,4 +122,34 @@ test('the lane --var cannot bypass artifact checks or override the reviewed rout
   assert.equal(second.status, 0, second.stderr);
   assert.ok(commands(harness.logPath).some(line => line.startsWith('wrangler:["deploy"')));
   assert.doesNotMatch(readFileSync(harness.logPath, 'utf8'), /CHICKPEA_NATIVE_ENGINES/);
+});
+
+test('every lane including violet requires the exact canonical main Worker name', () => {
+  for (const target of ['violet', 'cobalt', 'amber']) {
+    const env = { CHICKPEA_DEPLOY_TARGET: target };
+    const authority = { registration: { ...registration, target, workerName: 'alternate' }, claim: { target, leaseNonce: 'nonce' } };
+    assert.throws(() => companionName(env, authority), /claimed main Worker/);
+    authority.registration.workerName = 'chickpea-' + target + '-live';
+    assert.equal(companionName(env, authority), authority.registration.workerName + '-native-engine');
+  }
+});
+
+test('the main overlay refuses a retained token even without an operator secrets file', t => {
+  const { harness, args, env, enableOverlay } = mainDeployment(t);
+  enableOverlay();
+  const result = runHarness(harness, args, { ...env, DEPLOY_TEST_SECRET_LIST: JSON.stringify([
+    ...JSON.parse(env.DEPLOY_TEST_SECRET_LIST), { name: 'NATIVE_ENGINE_CLAUDE_TOKEN' },
+  ]) });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /NATIVE_ENGINE_CLAUDE_TOKEN.*remove-main-secret/);
+  assert.ok(!commands(harness.logPath).some(line => line.startsWith('wrangler:["deploy"')));
+});
+
+test('only the explicit native-engine deploy command dispatches through the guarded wrapper', t => {
+  const { harness, env } = mainDeployment(t);
+  writeFileSync(join(harness.root, 'scripts/native-engine-deploy.mjs'),
+    'export function runCompanionCli(args) { console.log(JSON.stringify(args)); }');
+  const result = runHarness(harness, ['native-engine', '--secrets-file', '/placeholder'], env);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), '["deploy","--secrets-file","/placeholder"]');
 });

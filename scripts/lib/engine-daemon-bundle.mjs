@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -48,11 +48,16 @@ export function engineDaemonFindings(sourceRoot, packageRoot = sourceRoot, conte
   return findings;
 }
 
-export function stageEngineImage(root) {
+export function stageEngineImage(root, createDirectory = mkdtempSync) {
   const files = contextFiles(root, root);
-  const context = mkdtempSync(join(tmpdir(), 'chickpea-engine-'));
-  for (const [name, bytes] of Object.entries(files)) writeFileSync(join(context, name), bytes, { flag: 'wx' });
-  const findings = engineDaemonFindings(root, root, context);
-  if (findings.length) throw new Error(findings.join('\n'));
-  return context;
+  const context = createDirectory(join(tmpdir(), 'chickpea-engine-'));
+  try {
+    for (const [name, bytes] of Object.entries(files)) writeFileSync(join(context, name), bytes, { flag: 'wx' });
+    const findings = engineDaemonFindings(root, root, context);
+    if (findings.length) throw new Error(findings.join('\n'));
+    return context;
+  } catch (error) {
+    rmSync(context, { recursive: true, force: true });
+    throw error;
+  }
 }

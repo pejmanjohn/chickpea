@@ -86,6 +86,11 @@ const runnerRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '.
 // use the current runner's reviewed deployment tooling, including recovery.
 const wranglerBin = path.join(runnerRoot, 'node_modules', 'wrangler', 'bin', 'wrangler.js');
 const cliArgs = process.argv.slice(2);
+if (cliArgs[0] === 'native-engine') {
+  const { runCompanionCli } = await import('./native-engine-deploy.mjs');
+  await runCompanionCli(['deploy', ...cliArgs.slice(1)]);
+  process.exit(process.exitCode ?? 0);
+}
 // `--worktree <path>` deploys another checkout's candidate through that
 // checkout's own reviewed wrapper, from that checkout, so a verifier that
 // batches repairs in a sibling worktree runs one plain command instead of
@@ -1326,6 +1331,9 @@ if (!deployArgs.includes('--dry-run')) {
       verifyRemoteAuthSchema(builtArtifact);
     }
     remoteWorker = inspectRemoteWorker(builtArtifact);
+    if (process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on' && remoteWorker.names.has('NATIVE_ENGINE_CLAUDE_TOKEN')) {
+      throw new Error('NATIVE_ENGINE_CLAUDE_TOKEN is still on main. Run native-engine-deploy.mjs remove-main-secret first.');
+    }
     if (installationLane && remoteWorker.exists) {
       throw new Error('The reserved fresh-install Worker already exists. Preserve it for recovery; a fresh install must not overwrite existing Worker state.');
     }

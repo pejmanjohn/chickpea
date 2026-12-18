@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
@@ -29,4 +29,15 @@ test('staging excludes checkout files and detects changed recipe, stale bundle o
 test('the coding image keeps SDK parity and cannot include the engine', () => {
   assert.deepEqual(engineDaemonFindings(root), []);
   assert.deepEqual(sandboxDockerfileFindings(new Map(['Dockerfile', 'package.json'].map(name => [name, readFileSync(join(root, name))]))), []);
+});
+
+test('a staging write failure cleans up the incomplete private context', () => {
+  let context = '';
+  assert.throws(() => stageEngineImage(root, (prefix: string) => {
+    context = mkdtempSync(prefix);
+    writeFileSync(join(context, 'daemon.mjs'), 'collision');
+    return context;
+  }), /EEXIST/);
+  assert.ok(context);
+  assert.equal(existsSync(context), false);
 });
