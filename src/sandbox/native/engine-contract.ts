@@ -77,10 +77,10 @@ const live = { epoch, image: text, key: hex, grant };
 export const engineRecord = v.strictObject({
   version: v.literal(1),
   slot: v.variant('phase', [
-    v.strictObject({ phase: v.literal('idle'), last: v.exactOptional(job.entries.submissionId) }),
+    v.strictObject({ phase: v.literal('idle'), last: v.exactOptional(job.entries.submissionId), firstExpiresAt: v.exactOptional(count) }),
     v.strictObject({ phase: v.literal('starting'), ...live, readyBy: count }),
     v.strictObject({ phase: v.literal('active'), ...live, boot: epoch }),
-    v.strictObject({ phase: v.literal('closing'), epoch, firstId: job.entries.submissionId, retryAt: count }),
+    v.strictObject({ phase: v.literal('closing'), epoch, firstId: job.entries.submissionId, firstExpiresAt: v.exactOptional(count), retryAt: count }),
   ]),
 });
 

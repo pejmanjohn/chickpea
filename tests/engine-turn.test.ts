@@ -4,7 +4,8 @@ import { test } from 'node:test';
 
 import { fauxAssistantMessage, fauxToolCall, type Message, type UserMessage } from '@earendil-works/pi-ai';
 
-import { engineRuntimeModel, type EngineRoute } from '../src/agents/engine-route.ts';
+import type { EngineRoute } from '../src/sandbox/native/engine-config.ts';
+import { engineRuntimeModel } from '../src/agents/engine-route.ts';
 import {
   authorizeEngineStep, engineStepRefusal, openEngineTurn,
   type EngineAuthority, type EngineStepRefusal,

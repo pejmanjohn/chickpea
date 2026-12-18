@@ -20,7 +20,7 @@ import { MAX_ENGINE_RESULT_LENGTH } from './practice-worker.ts';
 
 /** The daemon's one driver. A second engine brings its own harness name here. */
 const HARNESS: NativeEngineId = 'claude-code';
-/** The harness's deadline for a stop and for an erase. Past it the grant ends at its own expiry. */
+/** How long the host waits for confirmed destruction. The companion alarm retries unfinished cleanup. */
 const RELEASE_DEADLINE_MS = 6_000;
 
 export interface EngineSandbox {

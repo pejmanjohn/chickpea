@@ -74,6 +74,6 @@ test('a changed executable or recycled PID across the parent status read invalid
 
 test('cleanup drops every privilege and cannot signal a group or consume a flag as a PID', () => {
   assert.deepEqual(cleanupArgs(['32']), ['--reuid=1000', '--regid=1000', '--clear-groups', '--inh-caps=-all',
-    '--ambient-caps=-all', '--bounding-set=-all', '--no-new-privs', '/bin/kill', '-KILL', '--', '32']);
+    '--ambient-caps=-all', '--bounding-set=-all', '--no-new-privs', '/usr/bin/kill', '-KILL', '--', '32']);
   for (const pid of ['0', '-1', '--all', '']) assert.throws(() => cleanupArgs([pid]));
 });

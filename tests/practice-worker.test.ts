@@ -302,3 +302,9 @@ test('read progress refuses a malformed or overlong container call id', () => {
     assert.throws(() => readProgress(job, { job, progress }), JSON.stringify(callId));
   }
 });
+
+test('a terminal answer cannot exceed 256 Ki UTF-16 code units', () => {
+  const answer = (size: number) => readProgress(job, { job, progress: { kind: 'answer', text: 'x'.repeat(size) } });
+  assert.equal(answer(256 * 1024).kind, 'answer');
+  assert.throws(() => answer(256 * 1024 + 1));
+});

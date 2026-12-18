@@ -54,9 +54,17 @@ test('a spend needs an unspent permit, the grant model and the placeholder, and 
   await progress(job, { kind: 'result', seq: 2, output: 'shipped' });
   assert.deepEqual(await progress(job, { kind: 'poll' }), { kind: 'model', seq: 3 });
   await progress(job, { kind: 'permit', seq: 3 });
-  await progress(job, { kind: 'permit', seq: 1 });
   assert.deepEqual(await spend(), { allow: true, seq: 3 });
-  assert.deepEqual(await spend(), { allow: false }, 'an older permit replayed after a newer one counted nothing');
+});
+
+test('an unused permit cannot be spent after the final answer reaches the coordinator', async t => {
+  const { started, progress, egress } = setup(t);
+  const { job, placeholder } = await started();
+  await progress(job, { kind: 'permit', seq: 1 });
+  await progress(job, { kind: 'result', seq: 2, output: 'shipped' });
+  await progress(job, { kind: 'permit', seq: 3 });
+  assert.deepEqual(await progress(job, { kind: 'poll' }), { kind: 'answer', text: 'Order 43: shipped' });
+  assert.deepEqual(await egress({ op: 'spend', placeholder, model: turn.apiModel }), { allow: false });
 });
 
 test('a usage report is stored for a spent permit and returned with the next exchange', async (t) => {
@@ -93,7 +101,8 @@ test('a spend needs a permit newer than the last spend, so permits that were not
 
   await progress(job, { kind: 'permit', seq: 1 });
   await progress(job, { kind: 'permit', seq: 3 });
-  assert.deepEqual(await spend(), { allow: true, seq: 3 });
+  await progress(job, { kind: 'permit', seq: 1 });
+  assert.deepEqual(await spend(), { allow: true, seq: 3 }, 'a replayed older permit did not displace the newer one');
   assert.deepEqual(await spend(), { allow: false }, 'two permits with no request between them allow one request');
 
   await progress(job, { kind: 'permit', seq: 3 });

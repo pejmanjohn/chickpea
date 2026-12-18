@@ -1,13 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import {
-  engineRouteFor,
-  engineRuntimeModel,
-  engineSandboxId,
-  parseEngineRoutes,
-  type EngineRoute,
-} from '../src/agents/engine-route.ts';
+import { engineRouteFor, engineRuntimeModel } from '../src/agents/engine-route.ts';
+import { engineSandboxId, parseEngineRoutes, type EngineRoute } from '../src/sandbox/native/engine-config.ts';
 import { compileRuntimePlanV2, parseRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import type { PlatformEnv } from '../src/config/state-backend.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';

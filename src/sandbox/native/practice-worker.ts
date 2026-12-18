@@ -45,7 +45,7 @@ const progress = v.variant('kind', [
     kind: v.literal('read'), seq: positive, name, args: v.record(v.string(), v.unknown()),
     callId: v.exactOptional(v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{1,128}$/))),
   }),
-  v.strictObject({ kind: v.literal('answer'), text: name }),
+  v.strictObject({ kind: v.literal('answer'), text: v.pipe(name, v.maxLength(256 * 1024)) }),
   v.strictObject({ kind: v.literal('stopping') }),
   v.strictObject({ kind: v.literal('stopped') }),
   v.strictObject({ kind: v.literal('erased') }),

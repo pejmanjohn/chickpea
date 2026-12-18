@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import * as v from 'valibot';
 import { engineRecord, type EngineRecord, type Slot } from './engine-contract.ts';
 
@@ -25,28 +26,30 @@ export function deadline(slot: Slot): number {
   }
 }
 
-function decode(value: unknown): EngineRecord {
-  if (value === undefined) return { version: 1, slot: { phase: 'idle' } };
-  return v.parse(engineRecord, value);
+async function stored(storage: Pick<EngineStorage, 'get'>) {
+  const value = await storage.get(KEY);
+  return value === undefined ? { version: 1, slot: { phase: 'idle' } } : value;
 }
 
 export class EngineStore {
   constructor(private readonly storage: EngineStorage) {}
 
   async read() {
-    return decode(await this.storage.get(KEY)).slot;
+    return v.parse(engineRecord, await stored(this.storage)).slot;
   }
 
   async change<T>(decide: (record: EngineRecord) => T): Promise<T> {
-    const result = await this.storage.transaction(async tx => {
-      const record = decode(await tx.get(KEY));
+    const { result, changed } = await this.storage.transaction(async tx => {
+      const before = await stored(tx);
+      const record = v.parse(engineRecord, before);
       const result = decide(record);
+      if (isDeepStrictEqual(before, record)) return { result, changed: false };
       await tx.put(KEY, record);
       if (record.slot.phase === 'idle') await tx.deleteAlarm();
       else await tx.setAlarm(deadline(record.slot));
-      return result;
+      return { result, changed: true };
     });
-    await this.storage.sync();
+    if (changed) await this.storage.sync();
     return result;
   }
 }

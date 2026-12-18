@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 
+import { setup as setupContainer } from './fixtures/engine-container.ts';
 import { SandboxPolicyState, type SandboxPolicyStorage } from '../src/sandbox/cloudflare-policy.ts';
 import {
   githubSandboxOutbound,
@@ -806,4 +807,32 @@ test('the scanner never reads a line longer than any usage event, split or whole
     assert.deepEqual(reports, [STARTED, FINAL], `${chunks.length} chunks`);
     assert.deepEqual(passed, stream);
   }
+});
+
+test('a denied Messages request writes nothing and the token getter observes a committed, synced spend', async t => {
+  const { started, progress, egress, storage, grant } = setupContainer(t);
+  const { job, placeholder } = await started();
+  const reads: unknown[] = [];
+  const env = {
+    CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000), CHICKPEA_TENANCY: 'standalone',
+    ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: egress }) },
+    get NATIVE_ENGINE_CLAUDE_TOKEN() {
+      reads.push({ spent: grant()?.spent, synced: storage.synced });
+      return TOKEN;
+    },
+  };
+  const handler = engineOutbound({ now: Date.now, fetch: async () => new Response(null) });
+  const send = () => handler(h0Request({ headers: h0Headers({ authorization: 'Bearer ' + placeholder }) }), env, { containerId: OWNER });
+  const before = [storage.writes, storage.syncs];
+  assert.equal((await send()).status, SANDBOX_BLOCKED_STATUS);
+  assert.deepEqual([storage.writes, storage.syncs], before);
+  assert.deepEqual(reads, []);
+  await progress(job, { kind: 'permit', seq: 1 });
+  const sync = storage.sync.bind(storage);
+  storage.sync = async () => {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    await sync();
+  };
+  assert.equal((await send()).status, 200);
+  assert.deepEqual(reads, [{ spent: 1, synced: true }]);
 });

@@ -51,6 +51,48 @@ test('restart authenticates the surviving boot again and loses a dead or replace
   }
 });
 
+test('a release before its still-valid start prevents an orphan container', async t => {
+  const { link, clock, container } = setup(t);
+  const delayed = start(jobFor(clock.now + 60_000));
+  assert.deepEqual(await link(release(delayed.request.job)), { ok: true });
+  assert.deepEqual(await link(delayed), { ok: false, reason: 'no_grant' });
+  assert.equal(container.calls.started.length, 0);
+});
+
+test('an older or unrouted idle release cannot displace a newer cancellation', async t => {
+  const { link, clock, container, deps } = setup(t);
+  const cancelled = jobFor(clock.now + 60_000);
+  assert.ok((await link(start(cancelled))).ok);
+  assert.ok((await link(release(cancelled))).ok);
+  await link(release(jobFor(clock.now + 30_000)));
+  deps.allowed = () => false;
+  assert.deepEqual(await link(release(jobFor(clock.now + 90_000))), { ok: false, reason: 'no_grant' });
+  deps.allowed = () => true;
+  assert.deepEqual(await link(start(cancelled)), { ok: false, reason: 'no_grant' });
+  assert.equal(container.calls.started.length, 1);
+  const later = jobFor(clock.now + 120_000);
+  assert.ok((await link(release(later))).ok);
+  assert.deepEqual(await link(start(later)), { ok: false, reason: 'no_grant' });
+});
+
+test('oversized streamed daemon replies are cancelled before the body is consumed', async t => {
+  const { started, container, link } = setup(t);
+  const { job } = await started();
+  let cancelled = false;
+  let chunks = 0;
+  container.api.getTcpPort = () => ({ fetch: async () => new Response(new ReadableStream({
+    pull(controller) {
+      if (++chunks > 12) return controller.close();
+      controller.enqueue(new Uint8Array(64 * 1024).fill(32));
+    },
+    cancel() { cancelled = true; },
+  })) });
+  const response = await link({ op: 'exchange', request: { job, command: { kind: 'attach' } } });
+  assert.deepEqual(response, { ok: false, reason: 'lost' });
+  assert.ok(cancelled);
+  assert.equal(container.calls.killed, 1);
+});
+
 test('the cutoff bounds the alarm, invalidates unspent permits and tolerates release after expiry', async t => {
   const { deps, clock, storage, started, progress, link, alarm, container, egress } = setup(t);
   deps.until = clock.now + 1000;

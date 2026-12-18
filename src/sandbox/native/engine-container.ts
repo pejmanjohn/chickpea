@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Fetcher } from '@cloudflare/workers-types';
 import * as v from 'valibot';
+import { readBoundedText } from '../../http/bounded-body.ts';
 import { daemonReply, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, type DaemonRequest } from './daemon-protocol.ts';
 import {
   engineEgressCall, engineLinkCall, type EngineEgressCall, type EngineEgressResult, type EngineLinkCall,
@@ -87,10 +88,12 @@ export class EngineState {
     const { store, container } = this.deps;
     try {
       const call = v.parse(engineEgressCall, raw);
-      const result = await store.change(({ slot }) => {
+      const decide = (slot: Slot) => {
         if (slot.phase !== 'active' || this.verified !== slot.epoch || !container.running || !this.valid(slot)) return deny;
         return authorizeEgress(slot.grant, call);
-      });
+      };
+      if (call.op === 'check') return decide(await store.read());
+      const result = await store.change(({ slot }) => decide(slot));
       if (!result.allow) return deny;
       const slot = await store.read();
       return slot.phase === 'active' && slot.epoch === this.verified && container.running && this.valid(slot) &&
@@ -160,9 +163,12 @@ export class EngineState {
       const reply = await this.post(active.key, message, Math.min(deadline(active), this.deps.until, now() + 8_000));
       if (!reply?.ok || reply.boot !== active.boot) throw new Error('Lost session.');
       const progress = readProgress(job, reply.reply);
-      if (progress.kind === 'erased') {
+      if (progress.kind === 'answer' || progress.kind === 'stopped' || progress.kind === 'erased') {
+        // Close the latch before returning the last spend count the coordinator can account for.
         await store.change(({ slot }) => {
-          if (slot.phase === 'active' && slot.epoch === epoch && same(slot.grant.job, job)) slot.grant.session = 'erased';
+          if (slot.phase !== 'active' || slot.epoch !== epoch || !same(slot.grant.job, job)) throw new Error('Lost session.');
+          if (progress.kind === 'erased') slot.grant.session = 'erased';
+          else if (slot.grant.session === 'open') slot.grant.session = 'stopping';
         });
       }
       const current = await this.current(epoch);
@@ -230,18 +236,27 @@ export class EngineState {
       if (response.status === 401) throw new Error('Rejected daemon key.');
       return undefined;
     }
-    return v.parse(daemonReply, await response.json());
+    const body = await readBoundedText(response, {
+      maxBytes: 512 * 1024, signal: request.signal, onOversize: () => new Error('Oversized daemon reply.'),
+    });
+    return v.parse(daemonReply, JSON.parse(body));
   }
 
-  private async revoke(epoch: string) {
+  private closing(slot: Exclude<Slot, { phase: 'idle' }>): Slot {
+    const retryAt = this.deps.now() + RETRY_MS;
+    if (slot.phase === 'closing') return { ...slot, retryAt };
+    const { submissionId, expiresAt } = slot.grant.first;
+    return { phase: 'closing', epoch: slot.epoch, retryAt, firstId: submissionId, firstExpiresAt: expiresAt };
+  }
+
+  private revoke(epoch?: string) {
     return this.deps.store.change(record => {
       const { slot } = record;
-      if (slot.phase === 'idle' || slot.epoch !== epoch) return false;
-      record.slot = {
-        phase: 'closing', epoch, retryAt: this.deps.now() + RETRY_MS,
-        firstId: live(slot) ? slot.grant.first.submissionId : slot.firstId,
-      };
-      return true;
+      if (slot.phase === 'idle') return;
+      if (epoch !== undefined && slot.epoch !== epoch) return;
+      if (epoch === undefined && live(slot) && this.valid(slot)) return;
+      record.slot = this.closing(slot);
+      return slot.epoch;
     });
   }
 
@@ -251,12 +266,17 @@ export class EngineState {
     const epoch = await store.change(record => {
       const { slot } = record;
       if (slot.phase === 'idle') {
-        slot.last = first.submissionId;
+        const { allowed, now, until } = this.deps;
+        if (!allowed(turn) || first.expiresAt > now() + ENGINE_GRANT_MAX_MS) return undefined;
+        if (slot.last === first.submissionId || now() >= Math.min(until, first.expiresAt)) return null;
+        // First launches use a fixed lifetime, so an older release cannot move the single fence backwards.
+        if (slot.firstExpiresAt !== undefined && first.expiresAt <= slot.firstExpiresAt) return undefined;
+        record.slot = { phase: 'idle', last: first.submissionId, firstExpiresAt: first.expiresAt };
         return null;
       }
       if (slot.phase === 'closing') return slot.firstId === first.submissionId ? slot.epoch : undefined;
       if (!same(slot.grant.turn, turn) || !same(slot.grant.first, first) || !opened.includes(slot.grant.job.submissionId)) return undefined;
-      record.slot = { phase: 'closing', epoch: slot.epoch, firstId: first.submissionId, retryAt: this.deps.now() + RETRY_MS };
+      record.slot = this.closing(slot);
       return slot.epoch;
     });
     if (epoch === undefined) return refuse('no_grant');
@@ -265,7 +285,7 @@ export class EngineState {
   }
 
   private async close(epoch: string) {
-    return await this.revoke(epoch) && this.destroy(epoch);
+    return await this.revoke(epoch) === epoch && this.destroy(epoch);
   }
 
   private async destroy(epoch: string) {
@@ -278,7 +298,8 @@ export class EngineState {
       if (container.running || await container.inspect() !== null) return false;
       return await store.change(record => {
         if (record.slot.phase !== 'closing' || record.slot.epoch !== epoch) return false;
-        record.slot = { phase: 'idle', last: record.slot.firstId };
+        const { firstId, firstExpiresAt } = record.slot;
+        record.slot = { phase: 'idle', last: firstId, ...(firstExpiresAt !== undefined && { firstExpiresAt }) };
         return true;
       });
     } catch {
@@ -287,15 +308,7 @@ export class EngineState {
   }
 
   async alarm() {
-    const epoch = await this.deps.store.change(record => {
-      const { slot } = record;
-      if (slot.phase === 'idle' || (live(slot) && this.valid(slot))) return;
-      record.slot = {
-        phase: 'closing', epoch: slot.epoch, retryAt: this.deps.now() + RETRY_MS,
-        firstId: live(slot) ? slot.grant.first.submissionId : slot.firstId,
-      };
-      return slot.epoch;
-    });
+    const epoch = await this.revoke();
     if (epoch) await this.serial(() => this.destroy(epoch));
   }
 }

@@ -8,9 +8,10 @@ import {
   isActiveConnectionActor, projectEffectiveMcpConnections, resolveEffectiveConnectionAccounts,
 } from '../connections/runtime.ts';
 import type { AgentMemory } from '../memory/types.ts';
+import type { EngineRoute } from '../sandbox/native/engine-config.ts';
 import type { EngineReport } from '../sandbox/native/engine-contract.ts';
 import { engineHost, type EngineHost } from '../sandbox/native/engine-host.ts';
-import { engineRouteFor, engineRouteRefusal, type EngineRoute } from './engine-route.ts';
+import { engineRouteFor, engineRouteRefusal } from './engine-route.ts';
 import { compileMcpConnections, type RuntimePlanV2 } from './runtime-plan.ts';
 import { SlackHarnessTurn, slackMemoryCurrent } from './slack-harness.ts';
 import { readStagedSlackTurnInput, type SlackTurnInput } from './turn-input.ts';

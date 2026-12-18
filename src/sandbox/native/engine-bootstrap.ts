@@ -9,6 +9,7 @@ export const CONTAINER_CA = '/etc/cloudflare/certs/cloudflare-containers-ca.crt'
 export const BUNDLE = '/etc/ssl/certs/ca-certificates.crt';
 const SYSTEM = '/etc/ssl/certs/ca-certificates.system.crt';
 export const ENGINE_UID = 1000;
+const KILL = '/usr/bin/kill';
 export const SETPRIV = '/usr/bin/setpriv';
 export const DROP = [
   `--reuid=${ENGINE_UID}`, `--regid=${ENGINE_UID}`, '--clear-groups', '--inh-caps=-all',
@@ -17,7 +18,7 @@ export const DROP = [
 
 export function cleanupArgs(pids: string[]) {
   if (!pids.length || pids.some(pid => !/^[1-9]\d*$/.test(pid))) throw new Error('Invalid engine process.');
-  return [...DROP, '/bin/kill', '-KILL', '--', ...pids];
+  return [...DROP, KILL, '-KILL', '--', ...pids];
 }
 
 export function consumeKey(env: NodeJS.ProcessEnv) {
@@ -33,7 +34,7 @@ export function checkImage(
 ) {
   if (platform !== 'linux' || uid !== 0) throw new Error('Expected a root daemon on Linux.');
   const marker = ROOT + '/image-id';
-  for (const file of [marker, ROOT + '/daemon.mjs', CLAUDE_BINARY, SETPRIV, '/usr/bin/kill', '/usr/bin/stat', SYSTEM]) {
+  for (const file of [marker, ROOT + '/daemon.mjs', CLAUDE_BINARY, SETPRIV, KILL, '/usr/bin/stat', SYSTEM]) {
     let path = '';
     for (const part of file.slice(1).split('/')) {
       path += '/' + part;

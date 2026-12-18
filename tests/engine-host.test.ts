@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { engineSandboxId } from '../src/agents/engine-route.ts';
+import { engineSandboxId } from '../src/sandbox/native/engine-config.ts';
 import {
   type EngineLinkCall, type EngineLinkRefusal, type EngineLinkResult, type EngineReport,
 } from '../src/sandbox/native/engine-contract.ts';
