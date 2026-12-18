@@ -136,6 +136,7 @@ export function normalizePutRunSteps(input: PutRunStepsInput): PutRunStepsInput 
       tool: step.tool,
       outcome,
       ...(step.reason === undefined ? {} : { reason: enumValue(step.reason, RUN_STEP_REASONS, 'step reason') }),
+      ...(step.responseCut === undefined ? {} : { responseCut: enumValue(step.responseCut, ['saved', 'partial'] as const, 'cut response') }),
       wrote,
     };
   });

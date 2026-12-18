@@ -5,6 +5,7 @@ import type { ConversationStreamChunk } from '@flue/runtime';
 
 import { READ_ONLY_TOOLS, RoutineSideEffectTracker } from '../src/routines/side-effects.ts';
 import type { RunStep } from '../src/usage/types.ts';
+import { boundMcpToolResultText, MCP_TOOL_RESULT_MAX_BYTES } from '../src/config/mcp-tool-result-bound.ts';
 
 /** The parts of a plan the tracker reads: an MCP connection with a marked read, a marked write and an unmarked tool, and an API connection. */
 const PLAN = {
@@ -42,6 +43,31 @@ async function observed(calls: readonly Call[], plan: unknown = PLAN) {
 }
 
 const verdicts = (steps: readonly RunStep[]) => steps.map(({ tool, outcome, reason, wrote }) => [tool, outcome, reason, wrote]);
+
+test('scheduled reads report cut results without retaining response contents, file paths or counting writes', async () => {
+  const { steps, read, summary } = await observed([
+    { id: 'a', tool: 'connection_request', input: { url: URL },
+      output: { ok: true, responseTruncated: true, savedTo: '/private/path', response: 'secret' } },
+    { id: 'b', tool: 'connection_request', input: { url: URL }, output: { ok: true, responseTruncated: true } },
+  ]);
+  assert.equal(summary.confirmedWrites, 0);
+  assert.deepEqual(read, ['Meta Ads']);
+  assert.deepEqual(steps, ['saved', 'partial'].map(responseCut => ({
+    kind: 'tool', service: 'Meta Ads', tool: 'connection_request', outcome: 'ok', wrote: 'no', responseCut,
+  })));
+});
+
+test('bounded MCP reads are visible without displacing a later write', async () => {
+  const output = boundMcpToolResultText('x'.repeat(MCP_TOOL_RESULT_MAX_BYTES + 1))!.text;
+  const { steps, moreSteps, summary } = await observed([
+    ...Array.from({ length: 25 }, (_, i) => ({ id: String(i), tool: CRM('find_deal'), output })),
+    { id: 'write', tool: CRM('update_deal') },
+  ]);
+  assert.equal(moreSteps, 1);
+  assert.equal(steps.filter(step => step.responseCut === 'partial').length, 24);
+  assert.equal(steps.at(-1)?.wrote, 'yes');
+  assert.equal(summary.confirmedWrites, 1);
+});
 
 test('a connection request is read from its own method: GET and HEAD read, anything else writes', async () => {
   const { summary, steps, read } = await observed([
