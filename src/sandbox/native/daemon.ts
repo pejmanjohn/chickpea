@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as v from 'valibot';
 
-import { checkImage, CLAUDE_BINARY, cleanupArgs, consumeKey, CONTAINER_CA, SETPRIV, trustContainerCA } from './engine-bootstrap.ts';
+import { checkImage, CLAUDE_BINARY, cleanupArgs, consumeKey, CONTAINER_CA, ENGINE_UID, SETPRIV, trustContainerCA } from './engine-bootstrap.ts';
 import type { PracticeJob } from '../../state/native-practice-port.ts';
 import { claudeCodeExecution, type ClaudeCodeLaunch } from './claude-code.ts';
 import {
@@ -139,7 +139,7 @@ async function readBody(req: IncomingMessage) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-export function serveEngineDaemon(handle: (input: DaemonInput) => Promise<DaemonOutput>, host: string, port: number) {
+export function serveEngineDaemon(handle: (input: DaemonInput) => Promise<DaemonOutput>, port = ENGINE_DAEMON_PORT) {
   return createServer((req, res) => {
     void (async () => {
       const body = await readBody(req);
@@ -154,10 +154,9 @@ export function serveEngineDaemon(handle: (input: DaemonInput) => Promise<Daemon
       if (!res.headersSent) res.writeHead(500);
       res.end();
     });
-  }).listen(port, host);
+  }).listen({ port, host: '::', ipv6Only: false });
 }
 
-const ENGINE_UID = 1000;
 /**
  * Where each launch gets its home. A fixed path, not the process's TMPDIR,
  * so it is never under /workspace, which the Sandbox object checkpoints.
@@ -258,7 +257,7 @@ async function main() {
         });
       },
     }),
-  }), '0.0.0.0', ENGINE_DAEMON_PORT);
+  }));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) void main();

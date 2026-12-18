@@ -142,7 +142,11 @@ export function claudeCodeExecution(launch: ClaudeCodeLaunch): WorkerExecution {
         await requestPermit();
         if (stopped) throw new Error('Claude Code stopped.');
         const sessionId = randomUUID();
-        if (launch.restore?.length) resume = join(home, sessionId + '.jsonl');
+        owned(systemPrompt, turn.instructions + '\n\n' + TOOL_INSTRUCTION);
+        if (launch.restore?.length) {
+          resume = join(home, sessionId + '.jsonl');
+          owned(resume, history(home, sessionId, turn.message, launch.restore, launch.fileCheck?.previousAnswer));
+        }
         const config = { mcpServers: { chickpea: { type: 'http', url: bridge.url } } };
         const cli = spawn(SETPRIV, [...DROP, launch.binary,
           '--no-session-persistence', '--strict-mcp-config', '--mcp-config', JSON.stringify(config),
@@ -175,8 +179,6 @@ export function claudeCodeExecution(launch: ClaudeCodeLaunch): WorkerExecution {
           await (launch.verify ?? verifyCli)(cli.pid);
           if (stopped || !running) throw new Error('Claude Code stopped.');
           turn.signal.throwIfAborted();
-          owned(systemPrompt, turn.instructions + '\n\n' + TOOL_INSTRUCTION);
-          if (resume && launch.restore) owned(resume, history(home, sessionId, turn.message, launch.restore, launch.fileCheck?.previousAnswer));
           bridge.retool(turn.reads);
         } catch (error) {
           await stop();

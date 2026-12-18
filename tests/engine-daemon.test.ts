@@ -1,14 +1,28 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
 import { test } from 'node:test';
 
-import { engineDaemon, runsAs, sweepEngineUser, type DaemonOutput } from '../src/sandbox/native/daemon.ts';
+import { engineDaemon, runsAs, serveEngineDaemon, sweepEngineUser, type DaemonOutput } from '../src/sandbox/native/daemon.ts';
 import { ENGINE_DAEMON_PROTOCOL, type EngineLaunch } from '../src/sandbox/native/daemon-protocol.ts';
 import { readProgress, type WorkerExecution } from '../src/sandbox/native/practice-worker.ts';
 
 const key = 'k'.repeat(40);
 const launch = { placeholder: 'sk-ant-oat01-cpe-' + '0f'.repeat(16), maxModelRequests: 4 };
 const turn = { instructions: 'Read only.', message: 'Order?', reads: [{ name: 'lookup', description: 'Lookup', inputSchema: {} }] };
+
+test('the daemon leaves neither IPv4 nor IPv6 available to a second listener', async () => {
+  await using daemon = serveEngineDaemon(async () => ({ status: 404 }), 0);
+  await once(daemon, 'listening');
+  const address = daemon.address();
+  assert.ok(address && typeof address === 'object');
+  for (const host of ['0.0.0.0', '::']) {
+    await using other = createServer();
+    other.listen({ host, port: address.port, ipv6Only: host === '::' });
+    await assert.rejects(once(other, 'listening'), { code: 'EADDRINUSE' });
+  }
+});
 
 function jobFor() {
   return {

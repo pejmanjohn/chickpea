@@ -39,6 +39,7 @@ if (flags.has('--resume')) {
   const path = flags.get('--resume');
   report.resume = { path, mode: statSync(path).mode & 0o777, lines: readFileSync(path, 'utf8').trimEnd().split('\n').map(JSON.parse) };
 }
+if (mode === 'startup') save();
 report.stdin = readFileSync(0, 'utf8');
 save();
 // A CLI can quote its input in a warning. The driver must not pass that on.

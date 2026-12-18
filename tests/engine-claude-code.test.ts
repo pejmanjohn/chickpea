@@ -420,17 +420,34 @@ test('surviving engine processes prevent both spawn and confirmation of erase', 
   await assert.rejects(execution.erase(), /survived/);
 });
 
-test('a failed privilege proof withholds prompt, history and stdin from the process', async () => {
-  using fake = fakeLaunch('answer');
-  let files: string[] = [];
+test('a CLI reading both files during a slow privilege check can resume before stdin is released', async () => {
+  using fake = fakeLaunch('startup');
   const execution = claudeCodeExecution({ ...fake.launch, restore, async verify() {
-    files = readdirSync(fake.launch.home);
+    const deadline = Date.now() + 5_000;
+    while (!fake.report() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+    const startup = fake.report();
+    assert.ok(startup, 'CLI could not read its startup files while awaiting verification');
+    assert.ok(startup.systemPrompt.startsWith(instructions));
+    assert.equal(startup.resume?.lines.length, 5);
+    assert.equal(startup.stdin, undefined);
+  } });
+  const answer = await execution.execute({
+    model: 'anthropic/claude-sonnet-4-6', effort: undefined, instructions, message, signal: new AbortController().signal,
+    reads: reads.map(read => ({ ...read, call: async () => 'sent' })),
+  }, async () => 1);
+  assert.equal(answer, 'Order 43: sent');
+  assert.ok(fake.report()?.stdin);
+});
+
+test('a failed privilege proof withholds stdin and removes the resume file', async () => {
+  using fake = fakeLaunch('answer');
+  const execution = claudeCodeExecution({ ...fake.launch, restore, async verify() {
     throw new Error('Unverified');
   } });
   await assert.rejects(execution.execute({
     model: 'anthropic/claude-sonnet-4-6', effort: undefined, instructions, message, reads: [], signal: new AbortController().signal,
   }, async () => 1), /Unverified/);
-  assert.deepEqual(files, ['.claude']);
+  assert.ok(!readdirSync(fake.launch.home).some(name => name.endsWith('.jsonl')));
   assert.equal(fake.report(), undefined);
   await execution.erase();
 });

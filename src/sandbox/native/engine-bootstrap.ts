@@ -8,9 +8,10 @@ export const CLAUDE_BINARY = ROOT + '/claude/claude';
 export const CONTAINER_CA = '/etc/cloudflare/certs/cloudflare-containers-ca.crt';
 export const BUNDLE = '/etc/ssl/certs/ca-certificates.crt';
 const SYSTEM = '/etc/ssl/certs/ca-certificates.system.crt';
+export const ENGINE_UID = 1000;
 export const SETPRIV = '/usr/bin/setpriv';
 export const DROP = [
-  '--reuid=1000', '--regid=1000', '--clear-groups', '--inh-caps=-all',
+  `--reuid=${ENGINE_UID}`, `--regid=${ENGINE_UID}`, '--clear-groups', '--inh-caps=-all',
   '--ambient-caps=-all', '--bounding-set=-all', '--no-new-privs',
 ] as const;
 
@@ -73,8 +74,9 @@ export async function trustContainerCA(
 }
 
 export function checkPrivileges(status: string) {
+  const ids = Array(4).fill(ENGINE_UID).join(' ');
   const fields: Record<string, string> = {
-    Uid: '1000 1000 1000 1000', Gid: '1000 1000 1000 1000', Groups: '', NoNewPrivs: '1',
+    Uid: ids, Gid: ids, Groups: '', NoNewPrivs: '1',
     CapInh: '0000000000000000', CapPrm: '0000000000000000', CapEff: '0000000000000000',
     CapBnd: '0000000000000000', CapAmb: '0000000000000000',
   };
@@ -113,7 +115,14 @@ export async function verifyCli(
   const start = startTime();
   const deadline = Date.now() + 2_000;
   while (Date.now() < deadline) {
-    if (identity(proc + '/exe') === expected) {
+    let current;
+    try {
+      current = identity(proc + '/exe');
+    } catch (error) {
+      // Between setresuid and exec even the same-uid stat can exit unsuccessfully.
+      if (!(error instanceof Error && 'status' in error && typeof error.status === 'number')) throw error;
+    }
+    if (current === expected) {
       checkPrivileges(read(proc + '/status'));
       if (identity(proc + '/exe') === expected && startTime() === start && Date.now() < deadline) return;
       break;

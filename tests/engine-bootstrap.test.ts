@@ -5,6 +5,21 @@ import { test } from 'node:test';
 import { rootCertificates } from 'node:tls';
 import { checkImage, checkPrivileges, cleanupArgs, consumeKey, CONTAINER_CA, trustContainerCA, verifyCli } from '../src/sandbox/native/engine-bootstrap.ts';
 
+test('boot accepts a valid key and a root-owned image with the expected files and marker', () => {
+  const key = 'ab'.repeat(32);
+  const env = { CHICKPEA_ENGINE_KEY: key };
+  assert.equal(consumeKey(env), key);
+  assert.deepEqual(env, {});
+  const marker = '/opt/chickpea/engine/image-id';
+  const files = [
+    marker, '/opt/chickpea/engine/daemon.mjs', '/opt/chickpea/engine/claude/claude',
+    '/usr/bin/setpriv', '/usr/bin/kill', '/usr/bin/stat', '/etc/ssl/certs/ca-certificates.system.crt',
+  ];
+  checkImage('linux', 0, path => ({
+    uid: 0, mode: 0o755, isFile: () => files.includes(path), isDirectory: () => files.some(file => file.startsWith(path + '/')),
+  }) as Stats, path => path === marker ? 'chickpea-native-engine-v1\n' : '');
+});
+
 test('boot deletes the key even on refusal and rejects an unsafe or missing image marker', () => {
   const env = { CHICKPEA_ENGINE_KEY: 'short' };
   assert.throws(() => consumeKey(env));
@@ -34,6 +49,17 @@ test('a missing field, one retained capability, supplementary group or wrong ide
     assert.throws(() => checkPrivileges(status.filter(f => f !== field).join('\n')));
     assert.throws(() => checkPrivileges(status.join('\n').replace(field, field + '1')));
   }
+});
+
+test('an unreadable executable during the uid transition does not reject a subsequently verified CLI', async () => {
+  let transitioning = true;
+  await verifyCli(11, path => {
+    if (path === '/proc/11/exe' && transitioning) {
+      transitioning = false;
+      throw Object.assign(new Error('stat failed'), { status: 1 });
+    }
+    return 'same';
+  }, path => path.endsWith('/stat') ? '11 (exec) ' + '0 '.repeat(19) + '2' : status.join('\n'));
 });
 
 test('a changed executable or recycled PID across the parent status read invalidates the proof', async () => {
