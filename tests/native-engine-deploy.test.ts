@@ -53,7 +53,7 @@ function harness(t: TestContext) {
   };
   const state = {
     exists: true, app: true, hiddenApp: false, keepApp: false, name, appName: app, policy: 'durable_object', namespace: id,
-    tags: [tag], repo: app, exposed: false, bound: false, ended: false, rotated: false,
+    tags: [tag], repo: app, exposed: false, bound: false, leftover: false, ended: false, rotated: false,
     version: registration.servingVersion, nonce: 'nonce', vars, failUpload: false, failPush: false,
     configPath: '', context: '', upload: '', uploadedValue: '', clock: now,
   };
@@ -169,6 +169,7 @@ function harness(t: TestContext) {
           bindings: worker === lane ? [
             { type: 'd1', id: 'db', name: 'AUTH_DB' },
             { name: 'TAG_STATE', type: 'durable_object_namespace', class_name: 'TagStateStore', namespace_id: 'state' },
+            ...(state.leftover ? [{ name: secret, type: 'secret_text', text: token }] : []),
             ...(state.bound ? [{ name: 'ENGINE', script_name: name }] : []),
           ] : [
             { name: 'ENGINE', type: 'durable_object_namespace', class_name: 'NativeEngine', namespace_id: id, script_name: name },
@@ -265,14 +266,22 @@ test('a lost claim, expired window, wrong registry or failed upload stops deploy
   }
 });
 
-test('verify reads live vars and policy without printing secret bindings or treating public exposure as private', async t => {
+test('verify reads live vars and policy without treating public exposure as private', async t => {
   const h = harness(t);
   await h.run('verify');
   assert.deepEqual(h.calls, [auth]);
-  assert.deepEqual(h.output, [{ name, exists: true, application, publicRoute: false, vars, image }]);
+  assert.deepEqual(h.output, [{ name, exists: true, application, publicRoute: false, vars, image, mainWorkerSecrets: { [secret]: false } }]);
   assert.deepEqual(h.events, []);
   h.state.exposed = true;
   await assert.rejects(h.run('verify'), /exposure/);
+});
+
+test('verify flags a leftover main Worker token by name without disclosing its value', async t => {
+  const h = harness(t);
+  h.state.leftover = true;
+  await h.run('verify');
+  assert.deepEqual(h.output, [{ name, exists: true, application, publicRoute: false, vars, image, mainWorkerSecrets: { [secret]: true } }]);
+  assert.deepEqual(h.mutations, []);
 });
 
 test('park replaces the secret without rebuilding and the parked runtime refuses a valid grant before starting a container', async t => {

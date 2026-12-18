@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 
 import { commands, createHarness, runHarness, writeCutoverArtifact } from './deploy-with-epilogue.fixture.ts';
 // @ts-expect-error Deployment tooling is JavaScript.
@@ -76,7 +76,7 @@ test('a local class, migration, export, container or swapped external binding ca
   }
 });
 
-test('the lane --var cannot bypass artifact checks or override the reviewed routes during upload', t => {
+function mainDeployment(t: TestContext) {
   const harness = createHarness();
   t.after(() => rmSync(harness.root, { recursive: true, force: true }));
   writeCutoverArtifact(harness, { target: 'cobalt', databaseId: registration.authDatabaseId });
@@ -88,13 +88,33 @@ test('the lane --var cannot bypass artifact checks or override the reviewed rout
     CHICKPEA_DEPLOY_NATIVE_ENGINE: 'on', CI: undefined, WORKERS_CI: undefined,
   };
   const args = ['--skip-build', '--var', 'CHICKPEA_NATIVE_ENGINES:' + routes];
+  const file = join(harness.root, 'dist-cf/chickpea/wrangler.json');
+  function enableOverlay() {
+    const artifact = JSON.parse(readFileSync(file, 'utf8'));
+    artifact.durable_objects.bindings.push(binding);
+    artifact.vars.CHICKPEA_NATIVE_ENGINES = routes;
+    writeFileSync(file, JSON.stringify(artifact));
+  }
+  return { harness, args, env, enableOverlay };
+}
+
+test('an enabled main Worker rejects the companion token in its operator secrets before upload', t => {
+  const { harness, args, env, enableOverlay } = mainDeployment(t);
+  enableOverlay();
+  const file = join(harness.root, 'operator.json');
+  writeFileSync(file, JSON.stringify({ NATIVE_ENGINE_CLAUDE_TOKEN: 'fake-plan-secret' }), { mode: 0o600 });
+  const result = runHarness(harness, args, { ...env, CHICKPEA_DEPLOY_SECRETS_FILE: file });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /NATIVE_ENGINE_CLAUDE_TOKEN.*cannot be supplied/);
+  assert.doesNotMatch(result.stderr + result.stdout, /fake-plan-secret/);
+  assert.ok(!commands(harness.logPath).some(line => line.startsWith('wrangler:["deploy"')));
+});
+
+test('the lane --var cannot bypass artifact checks or override the reviewed routes during upload', t => {
+  const { harness, args, env, enableOverlay } = mainDeployment(t);
   const first = runHarness(harness, args, env);
   assert.match(first.stderr, /Unsafe native engine/);
-  const file = join(harness.root, 'dist-cf/chickpea/wrangler.json');
-  const artifact = JSON.parse(readFileSync(file, 'utf8'));
-  artifact.durable_objects.bindings.push(binding);
-  artifact.vars.CHICKPEA_NATIVE_ENGINES = routes;
-  writeFileSync(file, JSON.stringify(artifact));
+  enableOverlay();
   const second = runHarness(harness, args, env);
   assert.equal(second.status, 0, second.stderr);
   assert.ok(commands(harness.logPath).some(line => line.startsWith('wrangler:["deploy"')));

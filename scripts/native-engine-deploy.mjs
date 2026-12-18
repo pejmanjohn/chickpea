@@ -148,6 +148,7 @@ async function checkLane(api, registration, deleting) {
   'The selected account does not match the claimed standalone lane.');
   if (deleting) requireState(!bindings.some(item => item.name === 'ENGINE' || item.script_name === registration.workerName + '-native-engine'),
     'Unbind the companion from the main Worker before deletion.');
+  return { [secret]: bindings.some(item => item.type === 'secret_text' && item.name === secret) };
 }
 
 async function inspect(api, name, repository) {
@@ -319,12 +320,12 @@ export async function nativeEngineCommand(args, {
     writePrivateJson(configPath, { name, account_id: account });
     const auth = JSON.parse(await run(['auth', 'token', '--json']));
     const api = cloudflare(account, auth, fetchImpl, fence);
-    await checkLane(api, registration, command === 'delete');
+    const mainWorkerSecrets = await checkLane(api, registration, command === 'delete');
     const repository = 'registry.cloudflare.com/' + account + '/' + appName;
     const read = () => inspect(api, name, repository);
     const before = await read();
     if (command === 'verify') {
-      print(before.report);
+      print({ ...before.report, mainWorkerSecrets });
       requireState(before.report.exists && before.id, 'Missing companion Worker or container application.');
       return;
     }
