@@ -415,6 +415,11 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                list_price_usd_micros AS price, price_version_id AS priced
              FROM usage_model_requests WHERE rowid > ? AND purpose = 'reply' ORDER BY rowid`, usageMark,
           ).map((row) => ({ ...row })) as unknown as UsageRow[],
+          turnRow: { ...lane.db.get(
+            `SELECT operation_status AS status, provider_route AS route, requested_provider AS provider,
+               credential_ref_id AS credential, credential_version AS version, estimate_completeness AS estimate
+             FROM usage_measurements WHERE operation_id = ?`, turnJobId,
+          ) },
           routeEvidence: runId ? { ...lane.db.get(
             `SELECT provider_auth_route AS auth, catalog_source AS source, catalog_revision AS revision,
                catalog_digest AS digest, compiled_profile AS profile, model_credential_ref AS credential
@@ -435,6 +440,11 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         price: null, priced: null,
       });
       const NO_EVIDENCE = { auth: null, source: null, revision: null, digest: null, profile: null, credential: null };
+      /** A native turn's own usage row: the engine on its owner's plan, with no stored credential and no price. */
+      const PI_TURN = {
+        status: 'completed', route: 'anthropic', provider: 'anthropic', credential: 'cred_anthropic_environment', version: 1, estimate: 'complete',
+      };
+      const ENGINE_TURN = { route: 'claude-code', provider: 'claude-code', credential: null, version: null, estimate: 'not_priced' };
 
       try {
         let mixedThread = '';
@@ -459,6 +469,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.deepEqual(turn.replyRows.map(({ provider, outcome }) => [provider, outcome]),
             [['anthropic', 'completed'], ['anthropic', 'completed']]);
           assert.notEqual(turn.routeEvidence?.source, null, 'a Pi run records its catalog route');
+          assert.deepEqual(turn.turnRow, PI_TURN, 'a Pi turn\'s row names the provider and the credential it used');
           assert.equal(pi.replies.length, 2);
         });
 
@@ -491,6 +502,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.deepEqual(turn.link, ['prepare', 'start', 'permit', 'result', 'permit', 'erase', 'release']);
           assert.equal(turn.reports.length, 2);
           assert.deepEqual(turn.replyRows, turn.reports.map(usageOf), 'one row per model request, as the Worker counted it');
+          assert.deepEqual(turn.turnRow, { status: 'completed', ...ENGINE_TURN });
           assert.deepEqual(turn.routeEvidence, NO_EVIDENCE, 'the run claims no catalog route and no key');
           assert.equal(standIn.grant(), undefined, 'the grant ended with the turn');
           assert.deepEqual(turn.stagedReads.length, 1);
@@ -529,6 +541,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.equal(turn.footer, ENGINE_FOOTER, 'the plan froze the engine, and the notice says so');
           assert.deepEqual(turn.replyRows.map(({ provider, outcome, id, input }) => [provider, outcome, id, input]),
             [['claude-code', 'error', null, 0]], 'the step failed before any request');
+          assert.deepEqual(turn.turnRow, { status: 'failed', ...ENGINE_TURN });
           assert.equal(pi.replies.length, 2, 'and the turn did not fall back to Pi');
         });
 
@@ -586,6 +599,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, `Stopped by <@${OWNER}>.`]]);
           assert.deepEqual(turn.link, ['prepare', 'start', 'permit', 'result', 'permit', 'stop', 'erase', 'release']);
           assert.deepEqual(turn.replyRows, turn.reports.map(usageOf), 'the request cut by the stop is recorded as stopped');
+          assert.deepEqual(turn.turnRow, { status: 'interrupted', ...ENGINE_TURN });
           assert.deepEqual(turn.reports.map(({ state }) => state), ['final', 'started']);
           assert.equal(standIn.grant(), undefined);
           const { helper } = turn.launches[0]!.report();

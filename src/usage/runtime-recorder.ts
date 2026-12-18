@@ -1,3 +1,4 @@
+import type { NativeEngineId } from '../agents/engine-route.ts';
 import type { AgentDispatchResult } from '../slack/flue-dispatch.ts';
 import type { CodingWorkerUsageRecord } from '../slack/coding-worker-run.ts';
 import { slackTurnSurface } from '../slack/thread-key.ts';
@@ -38,6 +39,8 @@ interface InteractiveUsageRecorderOptions {
   turn: NormalizedSlackTurn;
   assignment: ResolvedAssignment;
   requestedModel: string | null;
+  /** The native engine that answers this turn on its owner's plan. Its row names no stored credential and no price. */
+  engine?: NativeEngineId;
   operationId: string;
   executionId: string;
   runId?: string;
@@ -76,6 +79,7 @@ export class InteractiveUsageRecorder {
     this.budgetMs = boundedBudget(options.writeBudgetMs);
     this.runExecutionId = options.runExecutionId;
     const requested = splitModelSpecifier(options.requestedModel);
+    const credential = options.engine ? undefined : options.assignment.modelCredential;
     const direct = slackTurnSurface(options.turn) === 'direct';
     // A UI answer's or a setup wake's ts is the host's time, not a message; the thread is one.
     const sourceMessageTs = options.turn.uiResponse || options.turn.setupWake
@@ -101,10 +105,11 @@ export class InteractiveUsageRecorder {
       requesterMembershipId: options.turn.actorMembershipId ?? null,
       executionPrincipalId: options.assignment.agentId,
       ...modelPolicyUsage(options.assignment.modelAttribution),
-      requestedProvider: requested.provider,
+      // A terminal with no returned provider falls back to this one, so an engine turn must not name the API's.
+      requestedProvider: options.engine ?? requested.provider,
       requestedModel: requested.model,
-      credentialRefId: options.assignment.modelCredential?.credentialRefId ?? null,
-      credentialVersion: options.assignment.modelCredential?.version ?? null,
+      credentialRefId: credential?.credentialRefId ?? null,
+      credentialVersion: credential?.version ?? null,
     };
   }
 
@@ -347,11 +352,11 @@ export class InteractiveUsageRecorder {
     };
     return {
       ...terminal,
-      ...estimateForRuntime(
+      ...(this.options.engine ? notPriced() : estimateForRuntime(
         { ...terminal, cacheWrite1hTokens },
         this.options.platformEnv,
         this.options.processEnv,
-      ),
+      )),
     };
   }
 }

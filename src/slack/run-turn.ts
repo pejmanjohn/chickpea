@@ -1623,6 +1623,7 @@ async function runTurnAttempt(
       turn,
       assignment,
       requestedModel: resolvedModel ?? null,
+      ...(engineRoute?.source === 'native_engine' ? { engine: engineRoute.engine } : {}),
       operationId: statusGeneration,
       executionId: options.usageExecutionId ?? `exec:${statusGeneration}:1`,
       store: options.usageStore ?? options.appStores?.usage ?? getUsageStore(platformEnv),
