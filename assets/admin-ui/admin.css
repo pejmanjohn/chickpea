@@ -715,28 +715,39 @@ button, input, textarea, select { font: inherit; }
 .onboarding-form { display: grid; gap: 18px; margin-top: 28px; }
 .onboarding-form .field { display: grid; gap: 7px; }
 .onboarding-form .input { background: var(--well); min-height: 44px; }
-.onboarding-form-actions { align-items: center; display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; padding-top: 4px; }
 .onboarding-panel > details.advanced { margin-top: 18px; padding-top: 12px; }
 .onboarding-error { align-items: flex-start; display: grid; gap: 10px; grid-column: 1 / -1; width: 100%; }
 .onboarding-error-scopes { color: var(--text-2); font-family: var(--mono); font-size: .75rem; overflow-wrap: anywhere; }
-.onboarding-provider-tabs { border: 1px solid var(--line-strong); border-radius: 13px; display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; margin-top: 28px; overflow: hidden; }
-.onboarding-provider-tab { align-items: center; background: var(--bg); border: 0; border-radius: 0; color: var(--text-2); cursor: pointer; display: flex; font: inherit; font-size: .875rem; font-weight: 700; gap: 10px; justify-content: flex-start; min-height: 78px; padding: 12px 14px; }
-.onboarding-provider-tab + .onboarding-provider-tab { border-left: 1px solid var(--line); }
-.onboarding-provider-tab:hover { background: #fff9e9; border-color: rgba(138, 100, 16, .35); }
-.onboarding-provider-tab.selected { background: #fffaf0; box-shadow: inset 0 0 0 2px var(--ember); color: var(--text); }
+.onboarding-provider-list { display: grid; gap: 10px; margin-top: 26px; }
+.onboarding-provider-card { background: #fff; border: 1px solid var(--line-strong); border-radius: 14px; transition: background .12s, box-shadow .12s; }
+.onboarding-provider-card:hover { background: #fffcf4; }
+.onboarding-provider-card.selected { background: #fffaf0; border-color: transparent; box-shadow: 0 0 0 2px var(--ember); }
+.onboarding-provider-row { align-items: center; background: none; border: 0; color: inherit; cursor: pointer; display: flex; font: inherit; gap: 14px; padding: 14px 16px; text-align: left; width: 100%; }
+.onboarding-provider-row:focus-visible { border-radius: 14px; outline: 2px solid var(--ember-deep); outline-offset: 2px; }
+.onboarding-provider-radio { border: 2px solid var(--line-strong); border-radius: 50%; flex: none; height: 18px; transition: border .12s; width: 18px; }
+.onboarding-provider-card.selected .onboarding-provider-radio { border: 5px solid var(--ember); }
+.onboarding-provider-tile { background: #fff; border: 1px solid var(--line); border-radius: 10px; display: grid; flex: none; height: 40px; place-items: center; width: 40px; }
 .onboarding-provider-logo { display: block; height: 30px; object-fit: contain; width: 30px; }
-.onboarding-provider-tab-copy { display: grid; gap: 2px; text-align: left; }
-.onboarding-provider-tab-status { align-items: center; color: var(--ok); display: inline-flex; font-size: .75rem; font-weight: 700; gap: 5px; }
-.onboarding-provider-tab-sub { color: var(--text-3); font-size: .75rem; font-weight: 600; }
-.onboarding-provider-config-empty { min-height: 0; }
-.onboarding-provider-tab-status::before, .onboarding-model-provider-status::before { background: var(--ok-solid); border-radius: 50%; content: ""; height: 7px; width: 7px; }
-.onboarding-provider-config { border-top: 1px solid var(--line); display: grid; gap: 8px; margin-top: 32px; padding-top: 28px; }
-.onboarding-provider-config h2 { font-family: var(--display); font-size: 1.625rem; line-height: 1.1; margin: 0 0 2px; }
-.onboarding-provider-config .field { display: grid; gap: 7px; margin: 0; }
-.onboarding-provider-config .input { background: var(--bg); min-height: 54px; }
-.onboarding-provider-secret-note { color: var(--text-3); font-size: .8125rem; margin: 0; }
-.onboarding-provider-ready { align-items: center; color: #36592a; display: flex; font-size: .875rem; font-weight: 700; gap: 9px; margin: 0; }
-.onboarding-provider-ready::before { background: var(--ok-solid); border-radius: 50%; color: white; content: "\2713"; display: grid; flex: 0 0 auto; font-size: .6875rem; height: 20px; place-items: center; width: 20px; }
+.onboarding-provider-tile .onboarding-provider-logo { height: 22px; width: 22px; }
+.onboarding-provider-copy { display: grid; flex: 1; gap: 2px; min-width: 0; }
+.onboarding-provider-name { color: var(--text); font-size: 1rem; font-weight: 700; }
+.onboarding-provider-summary { color: var(--text-2); font-size: .84375rem; font-weight: 500; line-height: 1.4; }
+.onboarding-provider-status { align-items: center; background: var(--well); border-radius: 999px; color: var(--text-2); display: inline-flex; flex: none; font-size: .78125rem; font-weight: 700; gap: 6px; padding: 4px 10px; white-space: nowrap; }
+.onboarding-provider-status .ic { height: 13px; width: 13px; }
+.onboarding-provider-status.is-ready { background: var(--ok-tint); color: var(--ok); }
+.onboarding-provider-status.is-ready::before, .onboarding-model-provider-status::before { background: var(--ok-solid); border-radius: 50%; content: ""; height: 7px; width: 7px; }
+.onboarding-provider-setup { display: grid; gap: 8px; padding: 0 16px 18px 102px; }
+.onboarding-provider-setup .input { background: #fff; font-family: var(--mono); min-height: 48px; }
+.onboarding-provider-setup .hint { line-height: 1.5; margin: 2px 0 0; }
+.onboarding-provider-key-meta { align-items: center; color: var(--text-3); display: flex; flex-wrap: wrap; font-size: .8125rem; font-weight: 600; gap: 6px 16px; justify-content: space-between; }
+.onboarding-provider-key-meta > span { align-items: center; display: inline-flex; gap: 6px; }
+.onboarding-provider-key-meta .ic { height: 13px; width: 13px; }
+.onboarding-provider-key-meta a { color: var(--ember-deep); font-weight: 700; text-decoration: none; }
+.onboarding-provider-key-meta a:hover { text-decoration: underline; }
+.onboarding-provider-subscription { align-items: center; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 10px 16px; justify-content: space-between; margin-top: 6px; padding-top: 14px; }
+.onboarding-provider-subscription .hint { flex: 1 1 240px; margin: 0; }
+.onboarding-provider-divider { align-items: center; color: var(--text-3); display: flex; font-size: .71875rem; font-weight: 700; gap: 10px; letter-spacing: .1em; margin: 8px 0 -2px; text-transform: uppercase; }
+.onboarding-provider-divider::after { background: var(--line); content: ""; flex: 1; height: 1px; }
 .onboarding-model-provider { align-items: center; background: var(--bg); border: 1px solid var(--line-strong); border-radius: 15px; display: flex; gap: 12px; justify-content: space-between; margin-top: 26px; padding: 20px 22px; }
 .onboarding-model-provider-identity { align-items: center; display: flex; font-weight: 700; gap: 10px; }
 .onboarding-model-provider .onboarding-provider-logo { height: 48px; width: 48px; }
@@ -853,9 +864,14 @@ button, input, textarea, select { font: inherit; }
   .onboarding-panel .command-box .btn { width: 100%; }
   .onboarding-check-row { gap: 10px; padding: 9px 11px; }
   .onboarding-check-copy .btn { padding-inline: 9px; }
-  .onboarding-provider-tabs { border: 0; gap: 8px; grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); overflow: visible; }
-  .onboarding-provider-tab { border: 1px solid var(--line-strong); border-radius: 12px; }
-  .onboarding-provider-tab + .onboarding-provider-tab { border-left: 1px solid var(--line-strong); }
+  .onboarding-provider-radio { display: none; }
+  .onboarding-provider-row { column-gap: 12px; display: grid; grid-template-areas: "logo name" "logo status" "logo summary"; grid-template-columns: 36px minmax(0, 1fr); padding: 12px 14px; row-gap: 3px; }
+  .onboarding-provider-copy { display: contents; }
+  .onboarding-provider-tile { align-self: start; grid-area: logo; height: 36px; width: 36px; }
+  .onboarding-provider-name { grid-area: name; }
+  .onboarding-provider-summary { grid-area: summary; }
+  .onboarding-provider-status { font-size: .75rem; grid-area: status; justify-self: start; padding: 2px 9px; }
+  .onboarding-provider-setup { padding: 0 14px 16px; }
   .onboarding-brand .avatar, .onboarding-brand .avatar .pea { height: 34px; width: 34px; }
   .onboarding-brand .brand-wordmark { height: 28px; }
   .onboarding-title { font-size: 2.125rem; }
@@ -868,9 +884,9 @@ button, input, textarea, select { font: inherit; }
   .onboarding-credential-grid { grid-template-columns: 1fr; }
   .onboarding-guide-actions { align-items: stretch; flex-direction: column-reverse; }
   .onboarding-guide-actions .btn { min-height: 44px; width: 100%; }
-  .onboarding-actions, .onboarding-form-actions { align-items: stretch; flex-direction: column-reverse; }
+  .onboarding-actions { align-items: stretch; flex-direction: column-reverse; }
   .onboarding-completion-actions { flex-direction: column; }
-  .onboarding-actions .btn, .onboarding-form-actions .btn { font-size: .9375rem; min-height: 44px; width: 100%; }
+  .onboarding-actions .btn { font-size: .9375rem; min-height: 44px; width: 100%; }
 }
 .slack-overview { gap: 22px; max-width: 990px; }
 .slack-head { align-items: center; display: flex; gap: 16px; }

@@ -1293,7 +1293,7 @@ test('setup that does not finish offers Try again, never the provider steps, and
     '<p class="field-error" role="alert">Chickpea could not finish setting up. Try again.</p>' +
     '<p class="hint">Code: internal_error</p>' +
     '<div class="onboarding-actions"><button type="button" class="btn btn-primary" data-action="onboarding-platform-retry">Try again</button></div></section>'));
-  assert.doesNotMatch(page.html(), /Choose your model provider|onboarding-provider-tab/);
+  assert.doesNotMatch(page.html(), /Choose your model provider|onboarding-provider-select/);
   await flush();
   assert.equal(platformRequests(page.requests), 1, 'a failure waits for Try again');
 
