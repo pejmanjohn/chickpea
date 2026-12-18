@@ -727,8 +727,7 @@ button, input, textarea, select { font: inherit; }
 .onboarding-provider-radio { border: 2px solid var(--line-strong); border-radius: 50%; flex: none; height: 18px; transition: border .12s; width: 18px; }
 .onboarding-provider-card.selected .onboarding-provider-radio { border: 5px solid var(--ember); }
 .onboarding-provider-tile { background: #fff; border: 1px solid var(--line); border-radius: 10px; display: grid; flex: none; height: 40px; place-items: center; width: 40px; }
-.onboarding-provider-logo { display: block; height: 30px; object-fit: contain; width: 30px; }
-.onboarding-provider-tile .onboarding-provider-logo { height: 22px; width: 22px; }
+.onboarding-provider-logo { display: block; height: 22px; object-fit: contain; width: 22px; }
 .onboarding-provider-copy { display: grid; flex: 1; gap: 2px; min-width: 0; }
 .onboarding-provider-name { color: var(--text); font-size: 1rem; font-weight: 700; }
 .onboarding-provider-summary { color: var(--text-2); font-size: .84375rem; font-weight: 500; line-height: 1.4; }
