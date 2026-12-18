@@ -19,6 +19,7 @@ import {
 } from '../slack/claim-store.ts';
 import type { TurnMidRunReceipt, TurnSteeringInterception } from '../slack/turn-job-types.ts';
 import { addSlackReceiptReaction, removeSlackReaction } from '../slack/web-client-presenter.ts';
+import { ownBotClient } from '../slack/agent-apps/live.ts';
 import { AGENT_ASK_TURN_LIMIT } from '../slack/agent-asks.ts';
 import { selectSlackExecutionAuthority } from '../work/authority.ts';
 import { opaqueId } from '../work/admission.ts';
@@ -129,6 +130,12 @@ export async function commitTurnAdmission(input: {
   let canonicalRunId: string | undefined;
   let canonicalTurnJob: TurnJob | undefined;
   let midRunReceipt: TurnMidRunReceipt | undefined;
+  // Slack removes only the caller's own reaction, and the run removes the 👀 with its speaker's token.
+  const midRunReceiptClient = async () => {
+    const { speaker } = input;
+    if (speaker.kind !== 'own_bot' || execution?.botUserId === speaker.botUserId) return slackClient;
+    return ownBotClient(platformEnv, turn.workspaceId, assignment.agent.id, speaker).catch(() => undefined);
+  };
   // Canonical Work admission stores a concrete configured model. A missing
   // model is an operator configuration error, but it must still follow the
   // established legacy turn path so Slack receives one sanitized failure
@@ -493,8 +500,9 @@ export async function commitTurnAdmission(input: {
       throw new SlackDurableEnqueueError(enqueued.error.message);
     }
     if (ask?.kind === 'ask') ask.onQueued?.();
-    if (midRunReceipt && slackClient) {
-      await addMidRunReaction({ client: slackClient, state, jobId: job.id, receipt: midRunReceipt });
+    const receiptClient = midRunReceipt && await midRunReceiptClient();
+    if (midRunReceipt && receiptClient) {
+      await addMidRunReaction({ client: receiptClient, state, jobId: job.id, receipt: midRunReceipt });
     }
     if (typedByPerson) {
       await recordAcceptedMessage(stores.config, turn, assignment, input.admission.files);
@@ -535,8 +543,9 @@ export async function commitTurnAdmission(input: {
     }
   }
   if (ask?.kind === 'ask') ask.onQueued?.();
-  if (midRunReceipt && slackClient) {
-    await addMidRunReaction({ client: slackClient, state, jobId: msgKey, receipt: midRunReceipt });
+  const receiptClient = midRunReceipt && await midRunReceiptClient();
+  if (midRunReceipt && receiptClient) {
+    await addMidRunReaction({ client: receiptClient, state, jobId: msgKey, receipt: midRunReceipt });
   }
   if (typedByPerson) {
     await recordAcceptedMessage(stores.config, turn, assignment, input.admission.files);
