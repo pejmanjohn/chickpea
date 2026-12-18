@@ -1,9 +1,10 @@
 // Stand-in for the pinned Claude Code CLI 2.1.345 in --print stream-json mode.
-// argv: <mode> <report file> <CLI arguments...>. The report records what the CLI received.
+// argv: <mode> <report file> [tool name] <CLI arguments...>. The report records what the CLI received.
 import { spawn } from 'node:child_process';
 import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 
 const [mode, reportFile, ...argv] = process.argv.slice(2);
+const requested = argv[0]?.startsWith('--') ? undefined : argv.shift();
 const report = { argv, env: { ...process.env }, cwd: process.cwd(), mcp: [], calls: [] };
 const save = () => {
   writeFileSync(reportFile + '.tmp', JSON.stringify(report));
@@ -81,9 +82,11 @@ if (mode === 'is-error') {
 delta('Let me ');
 delta('check.');
 delta('sub-agent text', 'toolu_parent');
+const tool = requested === undefined ? tools[0] : tools.find(({ name }) => name === requested);
+if (!tool) process.exit(2);
 const toolUseId = 'toolu_fake_1';
-const call = () => rpc('tools/call', { name: tools[0].name, arguments: { order: '43' }, _meta: { 'claudecode/toolUseId': toolUseId } });
-print({ type: 'assistant', message: { content: [{ type: 'tool_use', id: toolUseId, name: 'mcp__chickpea__' + tools[0].name, input: { order: '43' } }] } });
+const call = () => rpc('tools/call', { name: tool.name, arguments: { order: '43' }, _meta: { 'claudecode/toolUseId': toolUseId } });
+print({ type: 'assistant', message: { content: [{ type: 'tool_use', id: toolUseId, name: 'mcp__chickpea__' + tool.name, input: { order: '43' } }] } });
 if (mode === 'stop-mid-read') {
   report.helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }).pid;
   save();

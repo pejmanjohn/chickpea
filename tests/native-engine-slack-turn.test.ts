@@ -124,7 +124,7 @@ function engineSandboxStandIn(enabled: () => boolean) {
           const reportFile = join(home, 'report.json');
           const binary = join(home, 'claude');
           const { mode } = seen;
-          writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${FAKE_CLI}' '${mode}' '${reportFile}' "$@"\n`);
+          writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${FAKE_CLI}' '${mode}' '${reportFile}' '${READ}' "$@"\n`);
           chmodSync(binary, 0o755);
           seen.launches.push({
             mode, placeholder: launch.placeholder,
@@ -511,7 +511,18 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           const [launch] = turn.launches;
           const report = launch!.report();
           assert.deepEqual(report.allowed, ['mcp__chickpea']);
-          assert.deepEqual(report.listed, ['read_1_lookup_order'], 'only the declared read crossed');
+          assert.deepEqual(report.listed, [
+            'read', 'write', 'edit', 'bash', 'grep', 'glob', 'task', 'activate_skill', 'read_skill_resource',
+            'post_artifact', 'complete_file_delivery', 'read_web_page', 'manage_scheduled_work', 'prepare_connector_setup',
+            'inspect_workspace', 'discover_slack_channels', 'test_connection', 'inspect_connection', 'save_connection_key',
+            'try_connection', 'inspect_memory', 'update_agent_memory', 'inspect_routines', 'request_chickpea_handoff',
+            'export_workspace_recipe', 'preview_workspace_recipe', 'revoke_setup_link', 'import_skill', 'manage_agent_skill',
+            'propose_skill_import', 'read_slack_list', 'read_slack_list_item', 'create_slack_list_item', 'update_slack_list_item',
+            'create_slack_task_list', 'share_slack_list', 'read_slack_thread', 'read_slack_channel', 'lookup_slack_user',
+            'start_slack_group_dm', 'read_slack_canvas', 'create_slack_canvas', 'update_slack_canvas', 'create_slack_channel',
+            'reply_in_thread', 'present_table', 'present_cards', 'present_chart', 'present_details', 'ask_user', 'offer_actions',
+            'request_form', 'update_card', 'stream_answer', READ,
+          ], 'the CLI received the full mounted roster under its Flue names');
           assert.equal(report.env.CLAUDE_CODE_OAUTH_TOKEN, launch!.placeholder);
           assert.match(launch!.placeholder, /^sk-ant-oat01-cpe-[0-9a-f]{32}$/);
           assert.ok(!JSON.stringify(report).includes(OWNER_TOKEN), 'the owner\'s token never reached the CLI');

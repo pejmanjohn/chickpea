@@ -290,3 +290,14 @@ test('a native plan opens one engine turn around the agent operation and closes 
   await assert.rejects(failing.interceptor(agentOperation, slack, async () => { throw new Error('The render failed.'); }), /render failed/);
   assert.equal(failing.seen.turns[0]!.seen.closed, 1);
 });
+
+test('a second tool without a model request leaves one completed zero-usage row and no response id', async () => {
+  const tool = { kind: 'tool', name: 'lookup', callId: 'next', args: {} } as const;
+  const next = await request('reply', engineTurn(async () => ({ ...tool, afterTool: true })).turn);
+  assert.deepEqual([next.message.stopReason, next.message.responseId, next.row.outcome, next.row.providerResponseId, tokens(next.row)],
+    ['toolUse', undefined, 'completed', null, [0, 0, 0, 0]]);
+  for (const step of [tool, { kind: 'answer', text: 'Unreported.' } as const]) {
+    const missing = await request('reply', engineTurn(async () => step).turn);
+    assert.deepEqual([missing.message.stopReason, missing.row.outcome], ['error', 'error']);
+  }
+});

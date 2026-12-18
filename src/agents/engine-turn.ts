@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
 
-import { mcpToolDeclaredRead } from '../config/mcp-tool-policy.ts';
 import {
   getConfigStore, getIdentityStore, getMemoryStateStore, getSlackStateStore, type PlatformEnv,
 } from '../config/state-backend.ts';
@@ -13,40 +12,14 @@ import type { EngineReport } from '../sandbox/native/engine-grant.ts';
 import { engineHost, type EngineHost } from '../sandbox/native/engine-host.ts';
 import { engineRouteFor, engineRouteRefusal, type EngineRoute } from './engine-route.ts';
 import { compileMcpConnections, type RuntimePlanV2 } from './runtime-plan.ts';
-import { SlackHarnessTurn, slackMemoryCurrent, type ToolBinding } from './slack-harness.ts';
+import { SlackHarnessTurn, slackMemoryCurrent } from './slack-harness.ts';
 import { readStagedSlackTurnInput, type SlackTurnInput } from './turn-input.ts';
 
 /**
  * One Slack turn of an Agent whose model steps a native engine answers. Flue
- * keeps the loop and runs every tool. The engine is launched once per turn,
- * for the turn's own requester, and every command it is sent is authorized
- * against live state first.
+ * keeps the loop and runs every tool. Each launch is for the turn's own
+ * requester and its commands are authorized against live state.
  */
-
-export interface EngineReadBinding extends ToolBinding {
-  connectionId: string;
-  tool: string;
-}
-
-/** Flue mounts an MCP tool as `mcp__<server>__<tool>` with each part sanitized. A part it would change is not bound. */
-const mountedUnchanged = (part: string) => part.replace(/[^A-Za-z0-9_-]/g, '_').replace(/^_+|_+$/g, '') === part;
-const MAX_TOOL_NAME_LENGTH = 48;
-
-/**
- * The tools that cross to the engine: each read of a connection the plan
- * holds, under an alias the CLI can list. No write, no managed or API
- * connection, and none of Chickpea's own tools.
- */
-export function engineReadBindings(plan: Pick<RuntimePlanV2, 'mcpConnections'>): readonly EngineReadBinding[] {
-  return plan.mcpConnections
-    .flatMap(({ id, allowedTools, readOnlyTools = [] }) => readOnlyTools
-      .filter((tool) => allowedTools.includes(tool) && tool.length <= MAX_TOOL_NAME_LENGTH &&
-        mountedUnchanged(id) && mountedUnchanged(tool))
-      .map((tool) => ({ connectionId: id, tool })))
-    .map(({ connectionId, tool }, index) => ({
-      name: `mcp__${connectionId}__${tool}`, alias: `read_${index + 1}_${tool}`, connectionId, tool,
-    }));
-}
 
 /** What a step's authorization reads. */
 export interface EngineAuthority {
@@ -85,7 +58,7 @@ export interface EngineTurnContext {
 
 export type EngineStepRefusal =
   | 'not_staged' | 'route_changed' | 'not_owner' | 'turn_ended' | 'agent_changed' | 'memory_changed'
-  | 'member_inactive' | 'connection_changed' | 'tool_not_read';
+  | 'member_inactive' | 'connection_changed';
 
 /** The first reason the engine may not act for this turn now, if any. */
 export async function engineStepRefusal(turn: EngineTurnContext, saved?: AgentMemory): Promise<EngineStepRefusal | undefined> {
@@ -115,11 +88,7 @@ export async function engineStepRefusal(turn: EngineTurnContext, saved?: AgentMe
   if (plan.mcpConnections.some((held) => !isDeepStrictEqual(current.find(({ id }) => id === held.id), held))) {
     return 'connection_changed';
   }
-  const declaredRead = ({ connectionId, tool }: EngineReadBinding) => {
-    const connection = connections.find(({ id }) => id === connectionId);
-    return connection !== undefined && mcpToolDeclaredRead(connection, tool);
-  };
-  return engineReadBindings(plan).every(declaredRead) ? undefined : 'tool_not_read';
+  return undefined;
 }
 
 export async function authorizeEngineStep(turn: EngineTurnContext, saved?: AgentMemory): Promise<boolean> {
@@ -153,20 +122,22 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   const route = () => authority.route(plan.agentId, plan.model);
   // A requester the engine will refuse wakes no container.
   if (!engineRouteRefusal(route(), plan)) host.prepare();
-  let launched = false;
+  let launches = 0;
   const harness = new SlackHarnessTurn({
     turnJobId,
-    tools: engineReadBindings(plan),
+    tools: 'mounted',
+    reserved: /^cp_/,
     authorize: (saved) => authorizeEngineStep({ turnJobId, instanceId, submissionId, authority }, saved),
-    open(expiresAt) {
+    open(expiresAt, reason) {
       const current = route();
-      // One launch per turn. A message that arrives mid-turn would otherwise start the engine again, whoever sent it.
-      const refusal = launched ? 'relaunch' : engineRouteRefusal(current, plan);
+      // A message folded into the turn could come from another requester.
+      const denied = launches >= 3 || (launches > 0 && reason !== 'memory' && reason !== 'file_check');
+      const refusal = denied ? 'relaunch' : engineRouteRefusal(current, plan);
       if (refusal || !current) {
         console.warn({ event: 'chickpea.native_engine.launch_refused', refusal });
         throw new Error('The engine launch was refused.');
       }
-      launched = true;
+      launches++;
       return host.open({
         turnJobId, instanceId, flueSubmissionId: submissionId, agentId: plan.agentId,
         ownerMembershipId: current.ownerMembershipId, apiModel: plan.model.slice('anthropic/'.length),

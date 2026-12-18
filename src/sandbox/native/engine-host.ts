@@ -1,20 +1,21 @@
 import { randomUUID } from 'node:crypto';
 
 import { engineSandboxId, type NativeEngineId } from '../../agents/engine-route.ts';
-import type { SlackHarnessLink } from '../../agents/slack-harness.ts';
+import type { CompletedSlackTool, SlackHarnessLink } from '../../agents/slack-harness.ts';
 import { CLOUDFLARE_SANDBOX_OPTIONS } from '../lifecycle.ts';
 import { reconnectingSandboxStub } from '../reconnect.ts';
 import { sandboxStub } from '../sandbox-object.ts';
 import {
-  ENGINE_GRANT_MAX_MS,
+  ENGINE_TURN_MAX_MS,
   type EngineLinkCall, type EngineLinkRefusal, type EngineLinkResult, type EngineReport, type EngineTurnRef,
 } from './engine-grant.ts';
+import { MAX_ENGINE_RESULT_LENGTH } from './practice-worker.ts';
 
 /**
  * The Agent object's side of a native engine's link. Each Agent has one
  * engine Sandbox, and every command of a turn is one `engineLink` call on it.
  * A refusal fails the step that sent the command, so the turn ends in the
- * failure notice. The engine is never retried or replaced inside a turn.
+ * failure notice.
  */
 
 /** The daemon's one driver. A second engine brings its own harness name here. */
@@ -77,17 +78,20 @@ export function engineHost(
       const job = {
         hostId: id, harness: HARNESS, model: `anthropic/${turn.apiModel}`, fundingId: turn.ownerMembershipId,
         instanceId: turn.instanceId, submissionId: randomUUID(), generation: 1,
-        expiresAt: expiresAt ?? Date.now() + ENGINE_GRANT_MAX_MS,
+        expiresAt: expiresAt ?? Date.now() + ENGINE_TURN_MAX_MS,
       };
+      const replaces = opened.at(-1);
+      let restore: CompletedSlackTool[] = [];
       opened.push(job.submissionId);
       return {
-        job,
+        job, retool: true, maxResultLength: MAX_ENGINE_RESULT_LENGTH,
+        restore(completed) { restore = [...completed]; },
         async exchange(request) {
           const { command } = request;
           let result: EngineLinkResult;
           if (command.kind === 'start') {
             const ready = await prepare();
-            result = ready.ok ? await link({ op: 'start', turn, request }) : ready;
+            result = ready.ok ? await link({ op: 'start', turn, request, ...(replaces ? { replaces, restore } : {}) }) : ready;
           } else {
             if (command.kind === 'permit') {
               permit = command.seq;

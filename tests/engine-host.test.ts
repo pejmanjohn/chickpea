@@ -3,10 +3,10 @@ import { test } from 'node:test';
 
 import { engineSandboxId } from '../src/agents/engine-route.ts';
 import {
-  ENGINE_GRANT_MAX_MS, type EngineLinkCall, type EngineLinkRefusal, type EngineLinkResult, type EngineReport,
+  ENGINE_TURN_MAX_MS, type EngineLinkCall, type EngineLinkRefusal, type EngineLinkResult, type EngineReport,
 } from '../src/sandbox/native/engine-grant.ts';
 import { engineHost, EngineLinkRefused } from '../src/sandbox/native/engine-host.ts';
-import type { LinkRequest } from '../src/sandbox/native/practice-worker.ts';
+import { MAX_ENGINE_RESULT_LENGTH, type LinkRequest } from '../src/sandbox/native/practice-worker.ts';
 
 const AGENT = 'agent_sprout';
 const turn = {
@@ -55,7 +55,7 @@ test('a link names the Agent\'s engine Sandbox, the owner whose token pays and t
     fundingId: 'member_owner', instanceId: 'instance', submissionId: 'x', generation: 1, expiresAt: 0,
   });
   assert.match(job.submissionId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-  assert.ok(job.expiresAt >= before + ENGINE_GRANT_MAX_MS && job.expiresAt <= Date.now() + ENGINE_GRANT_MAX_MS);
+  assert.ok(job.expiresAt >= before + ENGINE_TURN_MAX_MS && job.expiresAt <= Date.now() + ENGINE_TURN_MAX_MS);
   assert.equal(host.open(turn, 1_234).job.expiresAt, 1_234, 'a replacement keeps the deadline it is given');
   assert.notEqual(host.open(turn).job.submissionId, job.submissionId);
 });
@@ -90,7 +90,7 @@ test('the first command waits for the daemon, and a Sandbox that cannot host an 
 // Defect caught: a refusal read as progress, or one the host retries or waits
 // out, which would hold the turn until its deadline instead of failing it.
 test('every refusal, and a Sandbox that cannot be reached, fails the command that met it once', async () => {
-  const reasons: EngineLinkRefusal[] = ['busy', 'lost', 'expired', 'unavailable', 'no_grant', 'role_conflict'];
+  const reasons: EngineLinkRefusal[] = ['busy', 'launch_limit', 'lost', 'expired', 'unavailable', 'no_grant', 'role_conflict'];
   for (const reason of reasons) {
     const { host, calls } = stand(() => ({ ok: false, reason }));
     const link = host.open(turn);
@@ -200,4 +200,26 @@ test('release waits no longer than the 6 s cleanup deadline for a Sandbox that n
   t.mock.timers.tick(1);
   await settle();
   assert.equal(released, false, 'the release returned at the deadline, unconfirmed');
+});
+
+test('a replacement start names the previous link and restores only its own calls, including on replay', async () => {
+  const { host, calls } = stand(() => ({ ok: true }));
+  const first = host.open(turn);
+  assert.equal(first.retool, true);
+  assert.equal(first.maxResultLength, MAX_ENGINE_RESULT_LENGTH);
+  const command = { kind: 'start', turn: startTurn } as const;
+  await first.exchange({ job: first.job, command });
+  const second = host.open(turn, first.job.expiresAt);
+  const restore = [{ name: 'save', callId: 'note', args: { body: 'Blue.' }, output: 'Denied.', error: true as const }];
+  second.restore!(restore);
+  await second.exchange({ job: second.job, command });
+  await second.exchange({ job: second.job, command });
+  const third = host.open(turn, second.job.expiresAt);
+  await third.exchange({ job: third.job, command });
+  const replacement = { op: 'start', turn, request: { job: second.job, command }, replaces: first.job.submissionId, restore };
+  assert.deepEqual(calls, [
+    { op: 'prepare' }, { op: 'start', turn, request: { job: first.job, command } },
+    replacement, replacement,
+    { op: 'start', turn, request: { job: third.job, command }, replaces: second.job.submissionId, restore: [] },
+  ]);
 });

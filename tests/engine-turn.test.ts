@@ -2,21 +2,24 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 
-import type { Message, UserMessage } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxToolCall, type Message, type UserMessage } from '@earendil-works/pi-ai';
 
 import { engineRuntimeModel, type EngineRoute } from '../src/agents/engine-route.ts';
 import {
-  authorizeEngineStep, engineReadBindings, engineStepRefusal, openEngineTurn,
+  authorizeEngineStep, engineStepRefusal, openEngineTurn,
   type EngineAuthority, type EngineStepRefusal,
 } from '../src/agents/engine-turn.ts';
 import { compileMcpConnections, compileRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
+import type { CompletedSlackTool } from '../src/agents/slack-harness.ts';
 import type { CustomAgentConfig, McpConnectionConfig, ResolvedAssignment } from '../src/config/types.ts';
-import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
+import { agentMemoryPromptBlock } from '../src/memory/runtime.ts';
+import { bindCurrentRequestConversation, memoryToolPolicyInterceptor, serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import type { AgentMemory } from '../src/memory/types.ts';
 import type { EngineLinkCall, EngineLinkResult, EngineTurnRef } from '../src/sandbox/native/engine-grant.ts';
 import { engineHost, type EngineHost } from '../src/sandbox/native/engine-host.ts';
 import type { LinkProgress, LinkRequest } from '../src/sandbox/native/practice-worker.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
+import { promptMemoryText } from '../src/slack/web-client-context.ts';
 
 const AGENT = 'agent_sprout';
 const OWNER = 'membership_owner';
@@ -121,9 +124,6 @@ test('a step is authorized only while every row of the table holds, and each row
     ['the connection was withdrawn', 'connection_changed', { connections: async () => [crm] }],
     ['the connection allows other tools', 'connection_changed',
       { connections: async () => [{ ...orders, allowedTools: ['lookup_order'] }] }],
-    ['the server now says the tool writes', 'tool_not_read', { connections: async () => [{
-      ...orders, discoveredTools: [{ name: 'lookup_order', readOnlyHint: false }, { name: 'refund_order' }],
-    }] }],
   ];
   for (const [label, refusal, change, staged] of rows) {
     const { authority: failing } = authority(change, staged);
@@ -132,6 +132,11 @@ test('a step is authorized only while every row of the table holds, and each row
     assert.equal(result, false, label);
     assert.deepEqual(warned, [[{ event: 'chickpea.native_engine.step_refused', refusal }]], label);
   }
+
+  const writes = authority({ connections: async () => [{
+    ...orders, discoveredTools: [{ name: 'lookup_order', readOnlyHint: false }, { name: 'refund_order' }],
+  }] });
+  assert.equal(await engineStepRefusal(context(writes.authority)), undefined, 'Flue checks each call on a held connection');
 
   // The memory this submission saved itself is the one change the epoch admits.
   assert.equal(await engineStepRefusal(context(authority({ memory: async () => saved }).authority), saved), undefined);
@@ -147,27 +152,7 @@ test('a requester who is not the owner is refused before any store is read', asy
   assert.deepEqual(reads, ['staged', 'route']);
 });
 
-// Defect caught: a write tool, a tool the connection no longer allows, or one
-// of Chickpea's own tools crossing to the engine; an alias the CLI cannot
-// list; or a binding for a name Flue mounts differently, which no call reaches.
-test('only a held connection\'s declared reads cross to the engine, each under a numbered alias', () => {
-  const long = 'x'.repeat(49);
-  const { readOnlyTools: _reads, ...writesOnly } = compileMcpConnections([crm])[0]!;
-  const held = [
-    { ...compileMcpConnections([orders])[0]!, allowedTools: ['list.notes', 'lookup_order', long, 'refund_order', '_hidden'],
-      readOnlyTools: ['_hidden', 'list.notes', 'lookup_order', long, 'not_allowed'], writeTools: ['refund_order'] },
-    compileMcpConnections([crm])[0]!,
-    { ...compileMcpConnections([crm])[0]!, id: 'odd id', allowedTools: ['read_it'], readOnlyTools: ['read_it'] },
-    { ...writesOnly, id: 'connection_writes', allowedTools: ['send'] },
-  ];
-  assert.deepEqual(engineReadBindings({ mcpConnections: held }), [
-    { name: READ, alias: 'read_1_lookup_order', connectionId: 'connection_orders', tool: 'lookup_order' },
-    { name: 'mcp__connection_crm__find_contact', alias: 'read_2_find_contact', connectionId: 'connection_crm', tool: 'find_contact' },
-  ]);
-  assert.deepEqual(engineReadBindings({ mcpConnections: [] }), []);
-});
-
-const system: Message = {
+const system: Extract<Message, { role: 'system' }> = {
   role: 'system', timestamp: 0, content: 'Answer in Slack.',
   toolsAdded: [{ name: READ, description: 'Look up an order', parameters: { type: 'object' } }],
 };
@@ -182,6 +167,8 @@ function request(body: string): UserMessage {
 /** An engine host whose link answers each command from `progress`, recording what it was asked. */
 function fakeHost(progress: LinkProgress[], stop: () => LinkProgress = () => ({ kind: 'stopped' })) {
   const seen = { prepared: 0, opened: [] as EngineTurnRef[], sent: [] as LinkRequest['command']['kind'][], released: 0 };
+  const starts: Extract<LinkRequest['command'], { kind: 'start' }>[] = [];
+  const restores: (readonly CompletedSlackTool[])[] = [];
   const host: EngineHost = {
     prepare() { seen.prepared += 1; },
     open(turn, expiresAt) {
@@ -192,7 +179,9 @@ function fakeHost(progress: LinkProgress[], stop: () => LinkProgress = () => ({ 
       };
       return {
         job,
+        restore(completed) { restores.push(completed); },
         async exchange({ command }) {
+          if (command.kind === 'start') starts.push(command);
           seen.sent.push(command.kind);
           if (command.kind === 'stop') return { job, progress: stop() };
           if (command.kind === 'erase') return { job, progress: { kind: 'erased' } };
@@ -206,7 +195,7 @@ function fakeHost(progress: LinkProgress[], stop: () => LinkProgress = () => ({ 
       return true;
     },
   };
-  return { host, seen };
+  return { host, seen, starts, restores };
 }
 
 function open(given: { authority: EngineAuthority; host: EngineHost; plan?: RuntimePlanV2 }) {
@@ -235,19 +224,18 @@ test('a turn whose requester is not the owner wakes no container and launches no
   await refused('the variable no longer names the Agent', plan(), { route: () => undefined }, 'route_changed');
 });
 
-// Defect caught: the owner's turn launched for another member or model, the
-// daemon started only at the first step, a tool call reaching Flue under the
-// CLI's alias, or a second launch inside one turn, which a message from any
-// member of the thread would otherwise cause.
-test('the owner\'s turn starts the daemon early and launches the engine once, for the owner', async () => {
-  const { host, seen } = fakeHost([
+test('the owner\'s turn starts the daemon early, offers the mounted tools and refuses a mid-turn message', async () => {
+  const { host, seen, starts } = fakeHost([
     { kind: 'running' }, { kind: 'model', seq: 1 }, { kind: 'running' },
-    { kind: 'read', seq: 2, name: 'read_1_lookup_order', args: { order: '43' }, callId: 'toolu_1' },
+    { kind: 'read', seq: 2, name: READ, args: { order: '43' }, callId: 'toolu_1' },
+    { kind: 'model', seq: 1 }, { kind: 'answer', text: 'Unwanted launch.' },
   ]);
   const turn = open({ authority: authority().authority, host });
   assert.equal(seen.prepared, 1, 'before any step');
-  const messages = [system, request('Where is order 43?')];
+  const names = [READ, 'mcp__connection_orders__refund_order', 'stream_answer', 'mcp__orders__' + 'x'.repeat(49), 'cp_test'];
+  const messages = [mounted(...names), request('Where is order 43?')];
   assert.deepEqual(await turn.harness.step(messages, signal), { kind: 'tool', name: READ, callId: 'toolu_1', args: { order: '43' } });
+  assert.deepEqual(starts[0]!.turn.reads.map(({ name }) => name), [...names.slice(0, -1), 'cp_4_cp_test']);
   assert.deepEqual(seen.opened, [{
     turnJobId: TURN, instanceId: INSTANCE, flueSubmissionId: SUBMISSION, agentId: AGENT,
     ownerMembershipId: OWNER, apiModel: 'claude-sonnet-4-6',
@@ -321,4 +309,99 @@ test('close returns at the cleanup deadline when the Sandbox never answers the r
   await closing;
   assert.deepEqual(lines(warned), []);
   assert.deepEqual(lines(logged), [[{ event: 'chickpea.native_engine.closed', sessionMs: 0, releaseMs: 250, released: true }]]);
+});
+
+function mounted(...names: string[]): Message {
+  return { ...system, toolsAdded: names.map((name) => ({ name, description: name, parameters: { type: 'object' } })) };
+}
+
+function finish(messages: Message[], name: string, id: string, args: Record<string, string | number>, text: string) {
+  messages.push(fauxAssistantMessage(fauxToolCall(name, args, { id }), { stopReason: 'toolUse' }),
+    { role: 'toolResult', toolName: name, toolCallId: id, content: [{ type: 'text', text }], isError: false, timestamp: 0 });
+}
+
+test('a memory replacement restores only the save and the turn refuses a fourth launch', async () => {
+  const inspect = 'inspect_memory';
+  const save = 'update_agent_memory';
+  const before = { agentId: AGENT, revision: 3, body: 'Blue calendar.' };
+  const saved = { agentId: AGENT, revision: 4, body: 'Orange calendar.' };
+  const readArgs = { agentId: AGENT };
+  const saveArgs = { body: saved.body, expectedRevision: before.revision };
+  const block = promptMemoryText(agentMemoryPromptBlock(before.body)!).replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  const messages = [mounted(READ, inspect, save), request(block)];
+  const events: LinkProgress[] = [];
+  const { host, seen, restores } = fakeHost(events);
+  let current = before;
+  const turn = open({ authority: authority({ memory: async () => current }).authority, host });
+  const output = (result: unknown) => JSON.stringify(JSON.stringify({ ok: true, result }));
+  for (let i = 1; i <= 4; i++) {
+    events.push({ kind: 'model', seq: 1 }, { kind: 'read', seq: 2, name: inspect, args: readArgs, callId: 'read' + i });
+    if (i === 4) {
+      const { warned } = await warnings(() => assert.rejects(turn.harness.step(messages, signal), /launch was refused/));
+      assert.deepEqual(warned, [[{ event: 'chickpea.native_engine.launch_refused', refusal: 'relaunch' }]]);
+      break;
+    }
+    assert.equal((await turn.harness.step(messages, signal)).kind, 'tool');
+    assert.equal(seen.opened.length, i);
+    if (i > 1) assert.deepEqual(restores.at(-1), [{ name: save, callId: 'save' + (i - 1), args: saveArgs,
+      output: JSON.stringify({ operationId: 'save', revision: 4 }) }]);
+    finish(messages, inspect, 'read' + i, readArgs, output(before));
+    events.push({ kind: 'model', seq: 3 }, { kind: 'read', seq: 4, name: save, args: saveArgs, callId: 'save' + i });
+    await turn.harness.step(messages, signal);
+    current = saved;
+    finish(messages, save, 'save' + i, saveArgs, output({
+      operationId: 'save', status: 'completed', outcomes: [{ operationKind: save, disposition: 'applied',
+        changed: [{ kind: 'memory', id: AGENT, revision: 4 }] }],
+    }));
+  }
+  assert.equal(seen.opened.length, 3);
+  assert.deepEqual(seen.sent, Array(3).fill(['start', 'permit', 'result', 'permit', 'stop', 'erase']).flat());
+  await turn.close();
+});
+
+test('the file check starts after erase with only repair tools and no calls', async () => {
+  const { host, seen, starts, restores } = fakeHost([
+    { kind: 'model', seq: 1 }, { kind: 'read', seq: 2, name: 'write', args: {}, callId: 'file' },
+    { kind: 'model', seq: 3 }, { kind: 'answer', text: 'Draft' },
+    { kind: 'model', seq: 1 }, { kind: 'answer', text: 'Checked' },
+  ]);
+  const turn = open({ authority: authority().authority, host });
+  const messages = [mounted('write', 'glob', READ), request('Send it.')];
+  await turn.harness.step(messages, signal);
+  finish(messages, 'write', 'file', {}, 'Written.');
+  await turn.harness.step(messages, signal);
+  const envelope = serializeCurrentRequestEnvelope('Send it.', false, 'U_OWNER', '100.000001', { schemaVersion: 2 });
+  messages.push(fauxAssistantMessage('Draft'), {
+    role: 'user', timestamp: 0,
+    content: `<slack_file_delivery_check type="slack.file_delivery_check" turnJobId="${TURN}" workspaceId="T_ENGINE" channelId="C_ENGINE" boundThreadTs="100.000001" originalType="slack.message" slackUserId="U_OWNER" messageTs="100.000001">\nCheck.\n${envelope}\n</slack_file_delivery_check>`,
+  });
+  await memoryToolPolicyInterceptor(
+    { type: 'agent', operationId: 'export', operationKind: 'prompt' },
+    { agentName: 'chickpea-slack-v2', submissionId: SUBMISSION }, async () => {
+      bindCurrentRequestConversation({ workspaceId: 'T_ENGINE', channelId: 'C_ENGINE', threadTs: '100.000001' });
+      assert.deepEqual(await turn.harness.step(messages, signal), { kind: 'answer', text: 'Checked' });
+    },
+  );
+  await turn.close();
+  assert.deepEqual(seen.sent, ['start', 'permit', 'result', 'permit', 'erase', 'start', 'permit', 'erase']);
+  assert.deepEqual(starts[1]!.turn.reads.map(({ name }) => name), ['glob']);
+  assert.deepEqual(restores, []);
+});
+
+test('a tool change or a large result cannot replace the engine when the link lacks support', async () => {
+  for (const change of ['tools', 'result']) {
+    const { host, seen } = fakeHost([
+      { kind: 'model', seq: 1 }, { kind: 'read', seq: 2, name: READ, args: {}, callId: 'call' },
+      { kind: 'model', seq: 1 }, { kind: 'answer', text: 'Unwanted launch.' },
+    ]);
+    const turn = open({ authority: authority().authority, host });
+    const messages: Message[] = [system, request('Lookup')];
+    await turn.harness.step(messages, signal);
+    finish(messages, READ, 'call', {}, change === 'result' ? 'x'.repeat(32_001) : 'Found.');
+    if (change === 'tools') messages.push(mounted('extra'));
+    const { warned } = await warnings(() => assert.rejects(turn.harness.step(messages, signal), /launch was refused/));
+    assert.deepEqual(warned, [[{ event: 'chickpea.native_engine.launch_refused', refusal: 'relaunch' }]]);
+    assert.equal(seen.opened.length, 1);
+    await turn.close();
+  }
 });
