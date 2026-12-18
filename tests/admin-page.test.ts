@@ -1563,6 +1563,10 @@ function runAdminPageHarness(
       if (onboardingSlackAction && appHtml.includes(`data-action="${onboardingSlackAction}"`)) {
         return focusElement(onboardingSlackAction);
       }
+      const pickedProvider = selector.match(/^\[data-action="onboarding-provider-select"\]\[data-provider="([a-z]+)"\]$/)?.[1];
+      if (pickedProvider && appHtml.includes(`data-provider="${pickedProvider}" aria-pressed="true"`)) {
+        return focusElement(`onboarding-provider-select:${pickedProvider}`);
+      }
       if (selector === '[data-action="onboarding-provider-continue"]' && appHtml.includes('data-action="onboarding-provider-continue"')) {
         onboardingProviderContinue = { disabled: appHtml.includes('data-action="onboarding-provider-continue" disabled') };
         return onboardingProviderContinue;
@@ -15993,6 +15997,7 @@ test('onboarding skips channel publication, validates a provider, requires a mod
   harness.listeners.click?.({
     target: actionTarget({ 'data-action': 'onboarding-provider-select', 'data-provider': 'anthropic' }),
   });
+  assert.equal(harness.focusedAction(), 'onboarding-provider-select:anthropic', 'keyboard focus stays on the chosen row');
   const cards = onboardingProviderCards(harness.app.innerHTML);
   assert.deepEqual([...cards.keys()], ['openai', 'anthropic', 'google', 'openrouter', 'cloudflare']);
   assert.deepEqual([...cards].filter(([, card]) => card.includes('onboarding-provider-setup')).map(([id]) => id), ['anthropic'], 'only the chosen row opens its setup');

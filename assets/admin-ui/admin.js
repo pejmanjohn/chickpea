@@ -19172,6 +19172,9 @@
       state.onboardingProviderSelected = onboardingProviderPicked;
       state.onboardingError = "";
       render();
+      // render() replaces the row, so keyboard focus would fall back to the page.
+      var pickedProviderRow = document.querySelector('[data-action="onboarding-provider-select"][data-provider="' + onboardingProviderPicked.replace(/["\\]/g, "") + '"]');
+      if (pickedProviderRow && pickedProviderRow.focus) pickedProviderRow.focus();
     }
     if (action === "onboarding-provider-continue") { continueOnboardingProvider(); }
     if (action === "onboarding-change-provider" && state.onboarding && state.onboarding.stage === "choose_model") {
