@@ -47,6 +47,19 @@ const ANTHROPIC_BETAS = new Set([
 /** Left out and not refused, as Anthropic's filter does. The API refuses a `cache_control.scope` without it, so the body check deletes each one. */
 const DROPPED_BETA_PREFIX = 'prompt-caching-scope';
 const RESPONSE_HEADERS = ['content-type', 'request-id'];
+/** How Anthropic counted the request, in response headers it sets. A logged value is one short word or number. */
+const LIMIT_HEADER_PREFIX = 'anthropic-ratelimit-unified-';
+const LIMIT_FIELDS = [
+  'status', 'representative-claim', 'fallback', 'overage-status', 'overage-in-use', 'overage-disabled-reason',
+  '5h-utilization', '7d-utilization',
+] as const;
+const LIMIT_VALUE = /^[A-Za-z0-9_.-]{1,40}$/;
+const MAX_ERROR_BODY_BYTES = 16 * 1024;
+/** The two refusals that mean the plan token was not taken as Claude Code's own use. The message is matched and never logged. */
+const PLAN_REFUSALS = [
+  ['third_party_usage', /^Third-party apps now draw from your extra usage/],
+  ['not_claude_code', /only authorized for use with Claude Code/],
+] as const;
 
 /** Which check refused a request's content. The log line carries one of these words and nothing the container chose. */
 type Refusal =
@@ -226,7 +239,7 @@ function checkedMessagesBody(bytes: Uint8Array): { model: string; body: string }
 }
 
 /** The body's bytes, none for a request without one. Undefined when it is over the cap. */
-async function readCapped(body: ReadableStream<Uint8Array> | null): Promise<Uint8Array | undefined> {
+async function readCapped(body: ReadableStream<Uint8Array> | null, limit = MAX_BODY_BYTES): Promise<Uint8Array | undefined> {
   if (!body) return new Uint8Array(0);
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
@@ -235,7 +248,7 @@ async function readCapped(body: ReadableStream<Uint8Array> | null): Promise<Uint
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > MAX_BODY_BYTES) {
+    if (size > limit) {
       await reader.cancel();
       return undefined;
     }
@@ -335,7 +348,37 @@ interface EngineEgressStub {
   engineEgress(call: EngineEgressCall): Promise<EngineEgressResult>;
 }
 
-type Outcome = { response: Response; seq?: number; requestId?: string } & (
+type Counted = Partial<Record<typeof LIMIT_FIELDS[number], string>>;
+type RefusalClass = { errorType?: string; planRefusal?: typeof PLAN_REFUSALS[number][0] };
+
+function countedAs(headers: Headers): Counted | undefined {
+  const counted: Counted = {};
+  for (const field of LIMIT_FIELDS) {
+    const value = headers.get(LIMIT_HEADER_PREFIX + field);
+    if (value !== null && LIMIT_VALUE.test(value)) counted[field] = value;
+  }
+  return Object.keys(counted).length ? counted : undefined;
+}
+
+/** The class of an upstream refusal: its error type and whether it is one of the plan refusals. Never its text. */
+async function refusalClass(body: ReadableStream<Uint8Array> | null): Promise<RefusalClass> {
+  try {
+    const bytes = await readCapped(body, MAX_ERROR_BODY_BYTES);
+    const parsed: unknown = bytes ? JSON.parse(new TextDecoder().decode(bytes)) : undefined;
+    const error = isRecord(parsed) ? parsed.error : undefined;
+    if (!isRecord(error)) return {};
+    const { type, message } = error;
+    const planRefusal = typeof message === 'string' ? PLAN_REFUSALS.find(([, text]) => text.test(message))?.[0] : undefined;
+    return {
+      ...(typeof type === 'string' && /^[a-z_]{1,40}$/.test(type) ? { errorType: type } : {}),
+      ...(planRefusal ? { planRefusal } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+type Outcome = { response: Response; seq?: number; requestId?: string; limits?: Counted } & RefusalClass & (
   | { decision: 'forwarded' | 'upstream_refused' | 'local' | 'denied_request' | 'denied_grant' | 'failed' }
   | { decision: 'denied_content'; reason: Refusal }
 );
@@ -383,18 +426,19 @@ async function answer(
     method: 'POST', headers, body: checked.body, redirect: 'manual', signal: request.signal,
   });
   const requestId = /^[\w-]{1,64}$/.exec(upstream.headers.get('request-id') ?? '')?.[0];
-  const sent = { seq: spend.seq, ...(requestId ? { requestId } : {}) };
+  const limits = countedAs(upstream.headers);
+  const sent = { seq: spend.seq, ...(requestId ? { requestId } : {}), ...(limits ? { limits } : {}) };
 
   const { status } = upstream;
   if (status < 200 || status > 299) {
-    // An error body can quote the request and names the account, so the CLI gets a fixed one.
-    await upstream.body?.cancel().catch(() => {});
+    // An error body can quote the request and names the account, so the CLI gets a fixed one and the log gets its class.
+    const refusal = await refusalClass(upstream.body);
     if (status === 401) console.warn(JSON.stringify({ component: 'engine_egress', event: 'engine_token_rejected' }));
     const passable = status >= 300 && status <= 599 && status !== 304 ? status : 502;
     const retryAfter = upstream.headers.get('retry-after');
     return {
       response: json(passable, UPSTREAM_ERROR_BODY, retryAfter && retryAfter.length <= 64 ? retryAfter : undefined),
-      decision: 'upstream_refused', ...sent,
+      decision: 'upstream_refused', ...sent, ...refusal,
     };
   }
 
@@ -435,12 +479,14 @@ export function engineOutbound(deps: EngineOutboundDeps): SandboxOutboundHandler
     } catch {
       outcome = denied('failed');
     }
-    // One line per request, made of fixed words, numbers and Anthropic's own request ID. It never holds a header value or a body.
+    // One line per request, made of fixed words, numbers, Anthropic's own request ID and how Anthropic counted it.
+    // It never holds a request header value or a body.
     console.log(JSON.stringify({
       component: 'engine_egress', event: 'request', decision: outcome.decision,
       ...(outcome.decision === 'denied_content' ? { reason: outcome.reason } : {}),
       method: LOGGED_METHODS.has(request.method) ? request.method : 'other', path: loggedPath(request.url),
       status: outcome.response.status, seq: outcome.seq, requestId: outcome.requestId, ms: deps.now() - began,
+      limits: outcome.limits, errorType: outcome.errorType, planRefusal: outcome.planRefusal,
     }));
     return outcome.response;
   };
