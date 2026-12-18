@@ -177,13 +177,17 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
     harness,
     takeReport: () => host.takeReport(),
     async close() {
+      const started = Date.now();
       try {
         await harness.close();
       } catch {
         // The answer, if any, is already Flue's. The session ends by its own deadline, and the grant ends now.
         console.warn({ event: 'chickpea.native_engine.cleanup_unconfirmed' });
       }
-      await host.release();
+      const sessionMs = Date.now() - started;
+      const released = await host.release();
+      if (!released) console.warn({ event: 'chickpea.native_engine.cleanup_unconfirmed' });
+      console.log({ event: 'chickpea.native_engine.closed', sessionMs, releaseMs: Date.now() - started - sessionMs, released });
     },
   };
 }

@@ -21,6 +21,8 @@ import {
 const HARNESS: NativeEngineId = 'claude-code';
 /** Short, because the container holds no checkout worth keeping warm. */
 const ENGINE_SANDBOX_OPTIONS = { ...CLOUDFLARE_SANDBOX_OPTIONS, sleepAfter: '5m' } as const;
+/** The harness's deadline for a stop and for an erase. Past it the grant ends at its own expiry. */
+const RELEASE_DEADLINE_MS = 6_000;
 
 export interface EngineSandbox {
   engineLink(call: EngineLinkCall): Promise<EngineLinkResult>;
@@ -39,8 +41,8 @@ export interface EngineHost {
   open(turn: EngineTurnRef, expiresAt?: number): SlackHarnessLink;
   /** The usage report of the model request the current step permitted, once. Ends the step. */
   takeReport(): EngineReport | undefined;
-  /** Ends the grant of every link opened here. Never throws. */
-  release(): Promise<void>;
+  /** Ends the grant of every link opened here. False when the Sandbox did not confirm each one within the cleanup deadline. Never throws. */
+  release(): Promise<boolean>;
 }
 
 export function engineHost(
@@ -112,7 +114,13 @@ export function engineHost(
     },
 
     async release() {
-      for (const linkSubmissionId of opened.splice(0)) await link({ op: 'release', linkSubmissionId });
+      const releases = opened.splice(0).map((linkSubmissionId) => link({ op: 'release', linkSubmissionId }));
+      if (!releases.length) return true;
+      const late = Promise.withResolvers<undefined>();
+      const timer = setTimeout(late.resolve, RELEASE_DEADLINE_MS);
+      const results = await Promise.race([Promise.all(releases), late.promise]);
+      clearTimeout(timer);
+      return results?.every(({ ok }) => ok) ?? false;
     },
   };
 }

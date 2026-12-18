@@ -13,8 +13,8 @@ import { compileMcpConnections, compileRuntimePlanV2, type RuntimePlanV2 } from 
 import type { CustomAgentConfig, McpConnectionConfig, ResolvedAssignment } from '../src/config/types.ts';
 import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import type { AgentMemory } from '../src/memory/types.ts';
-import type { EngineTurnRef } from '../src/sandbox/native/engine-grant.ts';
-import type { EngineHost } from '../src/sandbox/native/engine-host.ts';
+import type { EngineLinkCall, EngineLinkResult, EngineTurnRef } from '../src/sandbox/native/engine-grant.ts';
+import { engineHost, type EngineHost } from '../src/sandbox/native/engine-host.ts';
 import type { LinkProgress, LinkRequest } from '../src/sandbox/native/practice-worker.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
 
@@ -201,7 +201,10 @@ function fakeHost(progress: LinkProgress[], stop: () => LinkProgress = () => ({ 
       };
     },
     takeReport: () => undefined,
-    async release() { seen.released += 1; },
+    async release() {
+      seen.released += 1;
+      return true;
+    },
   };
   return { host, seen };
 }
@@ -275,4 +278,47 @@ test('closing a turn whose engine does not confirm its stop still ends the grant
   assert.deepEqual(warned, [[{ event: 'chickpea.native_engine.cleanup_unconfirmed' }]]);
   assert.equal(seen.sent.at(-1), 'stop');
   assert.equal(seen.released, 1);
+});
+
+// Defect caught: a Slack turn that never ends because the Sandbox keeps the
+// release call open, an unconfirmed release that leaves no trace, or a close
+// whose log cannot say which part took the time.
+test('close returns at the cleanup deadline when the Sandbox never answers the release, and logs how long each part took', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const ref: EngineTurnRef = {
+    turnJobId: TURN, instanceId: INSTANCE, flueSubmissionId: SUBMISSION, agentId: AGENT, ownerMembershipId: OWNER, apiModel: 'claude-sonnet-4-6',
+  };
+  /** A turn over the real host whose one launch is still to be released. */
+  function launched(release: () => Promise<EngineLinkResult>) {
+    const sandbox = { engineLink: async (call: EngineLinkCall): Promise<EngineLinkResult> => call.op === 'release' ? release() : { ok: true } };
+    const host = engineHost(undefined, AGENT, { sandbox });
+    const turn = open({ authority: authority().authority, host });
+    host.open(ref);
+    return turn;
+  }
+  const warned = t.mock.method(console, 'warn', () => {});
+  const logged = t.mock.method(console, 'log', () => {});
+  const lines = (spy: typeof warned) => spy.mock.calls.map((call) => call.arguments);
+
+  let returned = false;
+  void launched(() => new Promise(() => {})).close().then(() => { returned = true; });
+  await settle();
+  t.mock.timers.tick(5_999);
+  await settle();
+  assert.equal(returned, false);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(returned, true, 'close returned at the deadline');
+  assert.deepEqual(lines(warned), [[{ event: 'chickpea.native_engine.cleanup_unconfirmed' }]]);
+  assert.deepEqual(lines(logged), [[{ event: 'chickpea.native_engine.closed', sessionMs: 0, releaseMs: 6_000, released: false }]]);
+
+  warned.mock.resetCalls();
+  logged.mock.resetCalls();
+  const closing = launched(() => new Promise((resolve) => setTimeout(() => resolve({ ok: true }), 250))).close();
+  await settle();
+  t.mock.timers.tick(250);
+  await closing;
+  assert.deepEqual(lines(warned), []);
+  assert.deepEqual(lines(logged), [[{ event: 'chickpea.native_engine.closed', sessionMs: 0, releaseMs: 250, released: true }]]);
 });

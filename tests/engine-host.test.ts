@@ -158,7 +158,7 @@ test('a step takes the report of the request it permitted, as last stored, and o
 // turn, or a call to the Sandbox for a turn that never launched.
 test('release ends the grant of every link it opened, makes no call without one, and never throws', async () => {
   const idle = stand(() => ({ ok: true }));
-  await idle.host.release();
+  assert.equal(await idle.host.release(), true);
   assert.deepEqual(idle.calls, []);
 
   const failing = stand((call) => {
@@ -167,11 +167,37 @@ test('release ends the grant of every link it opened, makes no call without one,
   });
   const first = failing.host.open(turn);
   const second = failing.host.open(turn, first.job.expiresAt);
-  await failing.host.release();
+  assert.equal(await failing.host.release(), false, 'a release the Sandbox did not take is not confirmed');
   assert.deepEqual(failing.calls, [
     { op: 'release', linkSubmissionId: first.job.submissionId },
     { op: 'release', linkSubmissionId: second.job.submissionId },
   ]);
   await failing.host.release();
   assert.equal(failing.calls.length, 2, 'a grant is released once');
+
+  const answering = stand(() => ({ ok: true }));
+  answering.host.open(turn);
+  assert.equal(await answering.host.release(), true);
+});
+
+// Defect caught: a turn's end held open for as long as the Sandbox keeps a
+// release call open, or a later link's release never sent because an earlier
+// one did not return.
+test('release waits no longer than the 6 s cleanup deadline for a Sandbox that never answers', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const silent = stand((call) => call.op === 'release' ? new Promise<EngineLinkResult>(() => {}) : { ok: true });
+  silent.host.open(turn);
+  silent.host.open(turn);
+  let released: boolean | undefined;
+  void silent.host.release().then((confirmed) => { released = confirmed; });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  await settle();
+  assert.deepEqual(ops(silent.calls), ['release', 'release'], 'each link\'s release is sent without waiting for the one before');
+
+  t.mock.timers.tick(5_999);
+  await settle();
+  assert.equal(released, undefined);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(released, false, 'the release returned at the deadline, unconfirmed');
 });
