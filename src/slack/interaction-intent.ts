@@ -57,7 +57,7 @@ export const SLACK_INTERACTION_CLASSIFIER_INSTRUCTIONS = [
   'Return exactly one JSON object and no Markdown.',
   'Choose ignore only for a reaction or owned-thread input that is chatter, addressed to someone else, already being handled, or not materially useful.',
   'Choose react_only only when a reaction replaces the entire otherwise-noisy answer: agreement, done, seen, appreciation, a mid-work acknowledgment, or a known state change.',
-  'Never choose react_only when the source is reaction_added: a reaction to a person\'s reaction only repeats theirs. Choose reply when the reaction answers a pending Agent question or asks for a response; otherwise choose ignore.',
+  'Never choose react_only when the source is reaction_added: a reaction to a person\'s reaction only repeats theirs. Choose reply or work when the reaction answers a pending Agent question or asks for a response; otherwise choose ignore.',
   'When active work is yes and the new message only needs acknowledgment, choose react_only with midwork_seen on the trigger. A question, task change, correction, or consequential new fact must be reply or work.',
   'Investigation, searching, building, debugging, changing, or finding something is never react_only. Choose reply for substantive answers that need no longer work, and work for tasks expected to take more than a few seconds.',
   'Set memoryIntent to "possible" whenever the message could semantically be asking Chickpea to retain durable information, change stored memory, or forget stored memory, regardless of wording. Otherwise set it to "none". Do not rely on keywords or exact command grammar.',
