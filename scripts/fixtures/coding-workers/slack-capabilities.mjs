@@ -187,8 +187,9 @@ export async function capabilities({ lane, timestamp, routes, deliver, signed, c
   assert.ok(JSON.stringify(forget.requests[1]).includes('silver calendar'));
   assert.ok(!JSON.stringify(forget.requests[2]).includes('silver calendar'));
   const replayed = forget.requests[2].input.filter((item) => item.type === 'function_call_output');
-  assert.deepEqual(replayed.map((item) => item.call_id), ['call_1']);
-  const receipt = JSON.parse(replayed[0].output);
+  assert.deepEqual(replayed.map((item) => item.call_id), ['call_0', 'call_1']);
+  assert.match(replayed[0].output, /completed earlier in this turn and must not be repeated/);
+  const receipt = JSON.parse(replayed[1].output);
   assert.equal(receipt.revision, 2);
   assert.deepEqual(Object.keys(receipt).sort(), ['operationId', 'revision']);
   assert.ok(receipt.operationId);

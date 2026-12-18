@@ -320,7 +320,7 @@ function finish(messages: Message[], name: string, id: string, args: Record<stri
     { role: 'toolResult', toolName: name, toolCallId: id, content: [{ type: 'text', text }], isError: false, timestamp: 0 });
 }
 
-test('a memory replacement restores only the save and the turn refuses a fourth launch', async () => {
+test('a memory replacement preserves earlier calls and the turn refuses a fourth launch', async () => {
   const inspect = 'inspect_memory';
   const save = 'update_agent_memory';
   const before = { agentId: AGENT, revision: 3, body: 'Blue calendar.' };
@@ -343,8 +343,16 @@ test('a memory replacement restores only the save and the turn refuses a fourth 
     }
     assert.equal((await turn.harness.step(messages, signal)).kind, 'tool');
     assert.equal(seen.opened.length, i);
-    if (i > 1) assert.deepEqual(restores.at(-1), [{ name: save, callId: 'save' + (i - 1), args: saveArgs,
-      output: JSON.stringify({ operationId: 'save', revision: 4 }) }]);
+    if (i > 1) {
+      const calls = restores.at(-1)!;
+      assert.deepEqual(calls.map(({ callId }) => callId), i === 2 ? ['read1', 'save1'] : ['read1', 'save1', 'read2', 'save2']);
+      for (const call of calls.slice(0, -1)) {
+        assert.deepEqual(call.args, {});
+        assert.match(call.output, /must not be repeated/);
+      }
+      assert.deepEqual(calls.at(-1), { name: save, callId: 'save' + (i - 1), args: saveArgs,
+        output: JSON.stringify({ operationId: 'save', revision: 4 }) });
+    }
     finish(messages, inspect, 'read' + i, readArgs, output(before));
     events.push({ kind: 'model', seq: 3 }, { kind: 'read', seq: 4, name: save, args: saveArgs, callId: 'save' + i });
     await turn.harness.step(messages, signal);

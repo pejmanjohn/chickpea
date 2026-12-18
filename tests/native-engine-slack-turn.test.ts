@@ -754,7 +754,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.equal(standIn.grant(), undefined);
         });
 
-        await t.test('replacing memory resumes only the save receipt under a new grant placeholder', async () => {
+        await t.test('replacing memory resumes a withheld inspection and the save receipt under a new grant placeholder', async () => {
           const previous = 'The warehouse opens at six.';
           const body = 'The warehouse opens at nine.';
           await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: previous, expectedRevision: 0 });
@@ -775,11 +775,15 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           )?.operation_id;
           assert.ok(operationId);
           assert.deepEqual(history, [
+            { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_fake_1', name: 'mcp__chickpea__inspect_memory', input: {} }] },
+            { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_fake_1', content: [{
+              type: 'text', text: "This call completed earlier in this turn and must not be repeated (arguments and output withheld because the Agent's memory was replaced).",
+            }] }] },
             { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_save', name: 'mcp__chickpea__update_agent_memory',
               input: { expectedRevision: 1, body } }] },
             { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_save',
               content: [{ type: 'text', text: JSON.stringify({ operationId, revision: 2 }) }] }] },
-          ], 'only the save and its receipt are restored');
+          ], 'the inspection is withheld and the save keeps its receipt');
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'I saved the new hours.']]);
           assert.deepEqual(await lane.stores.memory.getAgentMemory(AGENT), { agentId: AGENT, body, revision: 2 });
         });

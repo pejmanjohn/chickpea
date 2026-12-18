@@ -35,10 +35,10 @@ const profile = `(version 1)
 // Resume only the host-confirmed calls in this launch's disposable home.
 function historyFile(home, message, completed) {
   const messages = [{ role: 'user', content: message }];
-  for (const { name, callId, args, output } of completed) {
+  for (const { name, callId, args, output, error } of completed) {
     messages.push(
       { role: 'assistant', content: [{ type: 'tool_use', id: callId, name: toolName(name), input: args }] },
-      { role: 'user', content: [{ type: 'tool_result', tool_use_id: callId, content: [{ type: 'text', text: output }] }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: callId, ...(error ? { is_error: true } : {}), content: [{ type: 'text', text: output }] }] },
     );
   }
   const sessionId = randomUUID();

@@ -6,6 +6,7 @@ import * as v from 'valibot';
 import { agentMemoryPromptBlock } from '../memory/runtime.ts';
 import { isCurrentRequestContinuationMarker, parseModelVisibleCurrentRequestEnvelope, type CurrentRequestEnvelope } from '../memory/tool-policy.ts';
 import type { AgentMemory } from '../memory/types.ts';
+import { MAX_RESTORED_CALLS } from '../sandbox/native/daemon-protocol.ts';
 import { MAX_LINK_RESULT_LENGTH, readProgress, type LinkRequest } from '../sandbox/native/practice-worker.ts';
 import { appliedMemoryReceipt } from '../slack/memory-update-terminal.ts';
 import { SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT, SLACK_STREAM_ANSWER_TOOL_NAME } from '../slack/presentation-intent.ts';
@@ -72,6 +73,12 @@ export function slackMemoryCurrent(memoryEpoch: number, current: AgentMemory, sa
 function memoryInSignal(body: string) {
   const block = agentMemoryPromptBlock(body);
   return block ? promptMemoryText(block).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;') : '';
+}
+
+function withholdCall({ name, callId, error }: CompletedSlackTool): CompletedSlackTool {
+  const output = `This call ${error ? 'failed' : 'completed'} earlier in this turn and must not be repeated ` +
+    "(arguments and output withheld because the Agent's memory was replaced).";
+  return { name, callId, args: {}, output, ...(error ? { error } : {}) };
 }
 
 function confirmedSave(completed: readonly CompletedSlackTool[], write: CompletedSlackTool) {
@@ -258,7 +265,8 @@ export class SlackHarnessTurn {
         const parts = session.prompt.split(old);
         if (!old || parts.length !== 2) throw new Error('Cannot isolate the old Slack memory.');
         session.replacementMessage = parts.join(memoryInSignal(save.saved.body));
-        session.completed = [];
+        if (session.completed.length >= MAX_RESTORED_CALLS) throw new Error('Slack tool history limit exceeded.');
+        session.completed = session.completed.map(withholdCall);
         completed.output = JSON.stringify(save.receipt);
       }
       session.completedBytes += Buffer.byteLength(JSON.stringify(completed));

@@ -244,6 +244,89 @@ test('a worker cannot invoke a tool absent from the selected set', async () => {
   assert.deepEqual(sent.map(({ kind }) => kind), ['start', 'permit', 'stop', 'erase']);
 });
 
+const withheld = "This call completed earlier in this turn and must not be repeated (arguments and output withheld because the Agent's memory was replaced).";
+const failed = "This call failed earlier in this turn and must not be repeated (arguments and output withheld because the Agent's memory was replaced).";
+
+async function replacingSave(posts: number) {
+  const previous = 'Private old memory.';
+  const block = promptMemoryText(agentMemoryPromptBlock(previous)!).replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  const names = ['post_message', 'inspect_memory', 'update_agent_memory'];
+  const messages: Message[] = [
+    { role: 'system', timestamp: 0, content: 'Answer in Slack.', toolsAdded: names.map((name) => ({ ...tool, name })) },
+    request(block),
+  ];
+  const progress: LinkProgress[] = [];
+  let current = { agentId: 'a', revision: 0, body: previous };
+  const setup = harness(progress, async (saved) => saved ? saved.body === current.body : current.revision === 0, undefined, 'mounted');
+  const step = () => setup.turn.step(messages, signal);
+  const management = (value: unknown) => JSON.stringify(JSON.stringify({ ok: true, result: value }));
+  const receipt = management({ operationId: 'op', status: 'completed', outcomes: [{
+    operationKind: 'update_agent_memory', disposition: 'applied', changed: [{ kind: 'memory', id: 'a', revision: 1 }],
+  }] });
+  let seq = 0;
+  async function finish(name: string, id: string, args: Record<string, string | number>, text: string, isError = false) {
+    progress.push({ kind: 'model', seq: ++seq }, { kind: 'read', seq: ++seq, name, callId: id, args });
+    assert.equal((await step()).kind, 'tool');
+    messages.push(fauxAssistantMessage(fauxToolCall(name, args, { id }), { stopReason: 'toolUse' }),
+      { ...result, toolName: name, toolCallId: id, isError, content: [{ type: 'text', text }] });
+  }
+  for (let i = 0; i < posts; i++) {
+    await finish('post_message', 'post' + i, { text: 'Private argument' }, 'Private output ' + previous, i === 1);
+  }
+  await finish('inspect_memory', 'inspect', { agentId: 'a' }, management(current));
+  const args = { expectedRevision: 0, body: 'New note.' };
+  await finish('update_agent_memory', 'save', args, receipt);
+  current = { agentId: 'a', revision: 1, body: args.body };
+  seq = 0;
+  return {
+    ...setup, args,
+    answer() {
+      progress.push({ kind: 'model', seq: ++seq }, { kind: 'answer', text: 'Saved.' });
+      return step();
+    },
+    async saveAgain() {
+      const body = 'Another note.';
+      await finish('update_agent_memory', 'again', { expectedRevision: 0, body }, receipt);
+      current = { ...current, body };
+    },
+  };
+}
+
+test('replacing memory restores earlier posts, failures and inspections without their arguments or output', async () => {
+  const { turn, sent, restores, args, answer } = await replacingSave(2);
+  await answer();
+  assert.deepEqual(restores, [[
+    { name: 'post_message', callId: 'post0', args: {}, output: withheld },
+    { name: 'post_message', callId: 'post1', args: {}, output: failed, error: true },
+    { name: 'inspect_memory', callId: 'inspect', args: {}, output: withheld },
+    { name: 'update_agent_memory', callId: 'save', args, output: JSON.stringify({ operationId: 'op', revision: 1 }) },
+  ]]);
+  const starts = sent.filter(({ kind }) => kind === 'start');
+  assert.equal(starts.length, 2);
+  assert.match(JSON.stringify(starts[1]), /New note/);
+  assert.doesNotMatch(JSON.stringify([starts[1], restores]), /Private old memory|Private argument|Private output/);
+  await turn.close();
+});
+
+test('a withheld inspection cannot certify another save in the same turn', async () => {
+  const { turn, restores, saveAgain, answer } = await replacingSave(0);
+  await saveAgain();
+  assert.equal(restores[0]![0]!.output, withheld);
+  await assert.rejects(answer(), /access ended/);
+  await turn.close();
+});
+
+test('the replacement history fits 64 calls including the save and refuses a 65th', async () => {
+  const full = await replacingSave(62);
+  await full.answer();
+  assert.equal(full.restores[0]!.length, 64);
+  await full.turn.close();
+  const overflow = await replacingSave(63);
+  await assert.rejects(overflow.answer(), /history limit/);
+  assert.deepEqual(overflow.restores, []);
+  await overflow.turn.close();
+});
+
 test('only the inspected Agent and a matching applied save can advance the admitted memory revision', async () => {
   for (const mode of ['saved', 'replace', 'changed', 'other body', 'other Agent', 'wrong revision', 'conflict', 'malformed', 'other tool']) {
     const own = { agentId: 'a', revision: 1, body: 'Keep the note.' };
@@ -279,8 +362,10 @@ test('only the inspected Agent and a matching applied save can advance the admit
     if (mode === 'replace') {
       assert.deepEqual(await next, { kind: 'answer', text: 'Saved.' });
       assert.deepEqual(reasons, [undefined, 'memory']);
-      assert.deepEqual(restores, [[{ name: write, callId: 'save', args: saveArgs,
-        output: JSON.stringify({ operationId: 'operation', revision: 1 }) }]]);
+      assert.deepEqual(restores, [[
+        { name: inspect, callId: 'read', args: {}, output: withheld },
+        { name: write, callId: 'save', args: saveArgs, output: JSON.stringify({ operationId: 'operation', revision: 1 }) },
+      ]]);
       assert.deepEqual(sent.slice(4).map(({ kind }) => kind), ['stop', 'erase', 'start', 'permit']);
       await turn.close();
       continue;

@@ -236,7 +236,17 @@ function openWorker(mount, observation, route, expiresAt, reason) {
   };
   return {
     job,
-    restore: endpoint ? endpoint.restore : (completed) => { options.completed = completed; },
+    restore(completed) {
+      if (reason === 'memory') {
+        assert.equal(completed.at(-1).name, 'update_agent_memory');
+        for (const call of completed.slice(0, -1)) {
+          assert.deepEqual(call.args, {});
+          assert.match(call.output, /arguments and output withheld/);
+        }
+      }
+      if (endpoint) endpoint.restore(completed);
+      else options.completed = completed;
+    },
     exchange(request) {
       if (request.command.kind === 'permit') {
         const { seq } = request.command;

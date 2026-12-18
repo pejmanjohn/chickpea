@@ -16,7 +16,8 @@ export const enginePlaceholder = v.pipe(v.string(), v.regex(/^sk-ant-oat01-cpe-[
 const restoredCall = v.strictObject({
   name: text, callId: text, args: v.record(v.string(), v.unknown()), output: v.string(), error: v.exactOptional(v.literal(true)),
 });
-export const restoredCalls = v.pipe(v.array(restoredCall), v.maxLength(64));
+export const MAX_RESTORED_CALLS = 64;
+export const restoredCalls = v.pipe(v.array(restoredCall), v.maxLength(MAX_RESTORED_CALLS));
 export type RestoredCall = v.InferOutput<typeof restoredCall>;
 
 const launch = v.strictObject({
