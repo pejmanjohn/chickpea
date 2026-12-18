@@ -9,6 +9,7 @@ import {
   lstatSync,
   linkSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readFileSync,
   readdirSync,
@@ -23,6 +24,7 @@ import path, { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { QA_TARGETS, ORIGINAL_QA_TARGETS, validQaFleet } from '../../src/config/qa-targets.ts';
 import { assertNodeInstallationClean } from './environment-installation-node.mjs';
+import { isCobaltGrid, LANE_INSTALLATION_FIELDS } from './qa-lanes.mjs';
 import { CLAIM_HEARTBEAT_SCHEMA, claimHeartbeatAt, claimHeartbeatPath, claimSilentMs } from './environment-claim-heartbeat.mjs';
 
 import {
@@ -531,11 +533,22 @@ export function projectEnvironmentLeases(lanes, options = {}) {
         next.targets[target].claim = sentinel;
         continue;
       }
-      const sameDeployment = current && current.servingVersion === row.registration.servingVersion
+      const replaced = current && LANE_INSTALLATION_FIELDS.some((field) => {
+        const value = (record) => field.split('.').reduce((obj, key) => obj?.[key], record);
+        return value(current) !== value(row.registration);
+      });
+      if (replaced) {
+        if (current.installation) throw fail('INSTALLATION_RESTORATION_REQUIRED');
+        assertTargetMutationUnlocked(current);
+        if (lstatIfPresent(join(current.evidenceRoot, 'schema-advancement-intent.json'))) {
+          throw fail('TARGET_MUTATION_LOCKED', { target, status: 'intent' });
+        }
+      }
+      const sameDeployment = current && !replaced && current.servingVersion === row.registration.servingVersion
         && current.sourceRevision === row.registration.sourceRevision;
       next.targets[target] = normalizeTarget({
         ...row.registration,
-        evidenceRoot: current?.evidenceRoot ?? ensureEvidenceRoot(root, target),
+        evidenceRoot: replaced ? mkdtempSync(join(root, target + '-evidence-')) : current?.evidenceRoot ?? ensureEvidenceRoot(root, target),
         claim: sentinel,
         lastAttestation: sameDeployment ? current.lastAttestation : null,
         ...(current?.installation ? { installation: current.installation } : {}),
@@ -1559,9 +1572,11 @@ function validateTarget(input, target, legacy = false) {
     || input.target !== target
     || input.role !== 'branch'
     || (input.transport !== 'gateway' && input.transport !== 'events')
-    || (target === 'violet' ? !/^[a-z0-9][a-z0-9_-]{0,62}$/u.test(input.workerName ?? '') : input.workerName !== `chickpea-${target}-live`)
+    || !(isCobaltGrid(target, input) || (target === 'violet'
+      ? /^[a-z0-9][a-z0-9_-]{0,62}$/u.test(input.workerName ?? '')
+        && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/u.test(input.authDatabaseName ?? '')
+      : input.workerName === `chickpea-${target}-live` && input.authDatabaseName === `chickpea-auth-db-${target}-live`))
     || input.authDatabaseBinding !== 'AUTH_DB'
-    || (target === 'violet' ? !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/u.test(input.authDatabaseName ?? '') : input.authDatabaseName !== `chickpea-auth-db-${target}-live`)
     || !safeBounded(input.authDatabaseId)
     || !safeBounded(input.workspaceId) || !safeLabel(input.workspaceLabel)
     || !safeBounded(input.slackAppId) || !safeLabel(input.slackAppLabel)
