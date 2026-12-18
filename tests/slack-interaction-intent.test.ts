@@ -38,7 +38,7 @@ test('validated interaction dispositions enforce guaranteed and substantive-turn
   assert.deepEqual(
     parseSlackInteractionIntent(
       JSON.stringify({ disposition: 'ignore', reason: 'social_chatter' }),
-      { guaranteed: true },
+      baseContext,
     ),
     { disposition: 'reply', reason: 'classifier_fallback' },
   );
@@ -47,7 +47,7 @@ test('validated interaction dispositions enforce guaranteed and substantive-turn
       JSON.stringify({
         disposition: 'work', reason: 'substantive_request', checklist: ['Notify <!here>'],
       }),
-      { guaranteed: true },
+      baseContext,
     ),
     { disposition: 'reply', reason: 'classifier_fallback' },
   );
@@ -57,7 +57,7 @@ test('validated interaction dispositions enforce guaranteed and substantive-turn
       JSON.stringify({
         disposition: 'react_only', reason: 'pure_ack', reaction: 'agreement', target: 'trigger',
       }),
-      { guaranteed: true },
+      baseContext,
     ),
     { disposition: 'react_only', reason: 'pure_ack', reaction: 'agreement', target: 'trigger' },
   );
@@ -67,7 +67,7 @@ test('validated interaction dispositions enforce guaranteed and substantive-turn
       JSON.stringify({
         disposition: 'react_only', reason: 'substantive_request', reaction: 'agreement', target: 'trigger',
       }),
-      { guaranteed: true },
+      baseContext,
     ),
     { disposition: 'reply', reason: 'classifier_fallback' },
   );
@@ -78,7 +78,7 @@ test('validated interaction dispositions enforce guaranteed and substantive-turn
         disposition: 'work', reason: 'substantive_request',
         checklist: ['PR link', 'Verification result'],
       }),
-      { guaranteed: true },
+      baseContext,
     ),
     {
       disposition: 'work', reason: 'substantive_request',
@@ -97,7 +97,7 @@ test('the classifier semantically preserves possible memory requests for the mai
         reaction: 'seen',
         target: 'trigger',
       }),
-      { guaranteed: true },
+      baseContext,
     ),
     { disposition: 'reply', reason: 'substantive_request' },
   );
@@ -108,7 +108,7 @@ test('the classifier semantically preserves possible memory requests for the mai
         reason: 'social_chatter',
         memoryIntent: 'possible',
       }),
-      { guaranteed: false },
+      { ...baseContext, guaranteed: false },
     ),
     { disposition: 'reply', reason: 'substantive_request' },
   );
@@ -120,7 +120,7 @@ test('the classifier semantically preserves possible memory requests for the mai
         memoryIntent: 'possible',
         checklist: ['Requested answer'],
       }),
-      { guaranteed: true },
+      baseContext,
     ),
     {
       disposition: 'work',
@@ -132,11 +132,11 @@ test('the classifier semantically preserves possible memory requests for the mai
 
 test('invalid classifier output falls back by source without retaining model prose', () => {
   assert.deepEqual(
-    parseSlackInteractionIntent('not json', { guaranteed: true }),
+    parseSlackInteractionIntent('not json', baseContext),
     { disposition: 'reply', reason: 'classifier_fallback' },
   );
   assert.deepEqual(
-    parseSlackInteractionIntent('{"disposition":"work","reason":"substantive_request","checklist":[]}', { guaranteed: false }),
+    parseSlackInteractionIntent('{"disposition":"work","reason":"substantive_request","checklist":[]}', { ...baseContext, guaranteed: false }),
     { disposition: 'ignore', reason: 'classifier_fallback' },
   );
   assert.deepEqual(
@@ -145,7 +145,7 @@ test('invalid classifier output falls back by source without retaining model pro
         disposition: 'work', reason: 'substantive_request',
         checklist: ['working', 'token=xoxb-super-secret-value'],
       }),
-      { guaranteed: true },
+      baseContext,
     ),
     { disposition: 'reply', reason: 'classifier_fallback' },
   );
@@ -431,6 +431,42 @@ test('an explicit reacted-to response trigger is promoted without model ambiguit
   assert.equal(promptCalls, 0);
 });
 
+// Defect caught: a person's 👍 judged agreement was answered with the host's
+// own 👍 on the same message.
+test("a person's reaction is never answered with a reaction: it is ignored, or replied to when guaranteed", async () => {
+  const reaction = { ...baseContext, source: 'reaction_added' as const, text: 'Reacted :+1: to the Slack message at 123.456.' };
+  const agreement = JSON.stringify({
+    disposition: 'react_only', reason: 'pure_ack', reaction: 'agreement', target: 'trigger',
+  });
+  assert.deepEqual(
+    parseSlackInteractionIntent(agreement, { ...reaction, guaranteed: false }),
+    { disposition: 'ignore', reason: 'classifier_fallback' },
+  );
+  assert.deepEqual(
+    parseSlackInteractionIntent(agreement, reaction),
+    { disposition: 'reply', reason: 'classifier_fallback' },
+    'a guaranteed input is never ignored',
+  );
+  assert.deepEqual(
+    parseSlackInteractionIntent(agreement, baseContext),
+    { disposition: 'react_only', reason: 'pure_ack', reaction: 'agreement', target: 'trigger' },
+    'a typed message may still be answered with a reaction',
+  );
+
+  const candidate = { ...reaction, guaranteed: false, reactionTargetText: 'Spring signups rose 12% over winter.' };
+  assert.deepEqual((await classifySlackInteraction(candidate, undefined, async () => agreement)).intent,
+    { disposition: 'ignore', reason: 'classifier_fallback' });
+  assert.deepEqual(
+    (await classifySlackInteraction(
+      { ...candidate, reactionTargetText: 'Want the same breakdown for summer? React 👍 and I will post it.' },
+      undefined,
+      async () => JSON.stringify({ disposition: 'reply', reason: 'substantive_request' }),
+    )).intent,
+    { disposition: 'reply', reason: 'substantive_request' },
+    'a reaction answering an Agent question is still a reply',
+  );
+});
+
 test('high-confidence explicit work requests cannot collapse into ordinary replies', async () => {
   let promptCalls = 0;
   assert.deepEqual(
@@ -552,7 +588,7 @@ test('receipt reactions are Chickpea\'s own: 👀 mid-run, 👍 once read, never
     assert.equal((SEMANTIC_REACTIONS as readonly string[]).includes(reaction), false, reaction);
     assert.deepEqual(parseSlackInteractionIntent(JSON.stringify({
       disposition: 'react_only', reason: 'midwork_ack', memoryIntent: 'none', reaction, target: 'trigger',
-    }), { guaranteed: false }), { disposition: 'ignore', reason: 'classifier_fallback' }, reaction);
+    }), { ...baseContext, guaranteed: false }), { disposition: 'ignore', reason: 'classifier_fallback' }, reaction);
   }
   // The classifier's `seen` shares the admission receipt's emoji.
   assert.deepEqual(reactionFallbacks('seen'), reactionFallbacks('seen_mid_run'));
@@ -564,6 +600,7 @@ test('the stateless classifier has no tools and treats Slack context as data', (
   assert.match(SLACK_INTERACTION_CLASSIFIER_INSTRUCTIONS, /could semantically be asking/i);
   assert.match(SLACK_INTERACTION_CLASSIFIER_INSTRUCTIONS, /Do not rely on keywords/i);
   assert.match(SLACK_INTERACTION_CLASSIFIER_INSTRUCTIONS, /possible memory intent.*reply or work/i);
+  assert.match(SLACK_INTERACTION_CLASSIFIER_INSTRUCTIONS, /Never choose react_only when the source is reaction_added/);
 });
 
 test('every Agent receives shared Slack teammate defaults before voice overrides and guardrail', async (t) => {
