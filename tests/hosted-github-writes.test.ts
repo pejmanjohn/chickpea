@@ -426,6 +426,52 @@ function tokenKind({ headers }: Sent): string | undefined {
   return /^(read|write)-token-/.exec(token ?? '')?.[1] ?? (token === 'installation-token' ? 'write' : undefined);
 }
 
+test('a throttled Git fetch waits and retries once, without retrying a push or ignoring a longer hold', async (t) => {
+  const deployment = await hosted(t);
+  const env = deployment.egressEnv(INSTALLATION_A, 'app_read');
+  const ctx = { containerId: 'do_a' };
+  let status = 429;
+  let retryAfter: string | undefined;
+  const sent = github(t, () => new Response('answer', { status, headers: retryAfter ? { 'retry-after': retryAfter } : {} }));
+  namedTokens(t);
+  const waits: number[] = [];
+  const start = Date.now();
+  let now = start;
+  t.mock.method(Date, 'now', () => now);
+  const timer = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (fn: () => void, ms: number) => {
+    if (ms === 60_000) {
+      waits.push(ms);
+      now += ms;
+      status = 200;
+      return timer(fn, 0);
+    }
+    return timer(fn, ms);
+  });
+  const repo = 'https://github.com/acme-a/app.git';
+  for (const request of [
+    new Request(repo + '/info/refs?service=git-upload-pack'),
+    new Request(repo + '/git-upload-pack', { method: 'POST', headers: { 'content-length': '4' }, body: 'want' }),
+  ]) {
+    status = 429;
+    const response = await githubSandboxOutbound(request, env, ctx);
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), 'answer');
+  }
+  assert.deepEqual(waits, [60_000, 60_000]);
+  assert.deepEqual(sent.map(({ method }) => method), ['GET', 'GET', 'POST', 'POST']);
+  assert.deepEqual(sent.map(tokenKind), ['read', 'read', 'read', 'read']);
+  status = 429;
+  const push = new Request(repo + '/git-receive-pack', { method: 'POST', body: 'pack' });
+  assert.equal((await githubSandboxOutbound(push, deployment.egressEnv(INSTALLATION_A), ctx)).status, 429);
+  assert.equal(sent.length, 5);
+  retryAfter = '120';
+  const refs = new Request(repo + '/info/refs?service=git-upload-pack');
+  assert.equal((await githubSandboxOutbound(refs, env, ctx)).status, 429);
+  assert.equal(sent.length, 6);
+  assert.deepEqual(waits, [60_000, 60_000]);
+});
+
 test('practice container egress forwards only reads, with a read-only token, and spends no write budget', async (t) => {
   const deployment = await hosted(t);
   const sent = github(t);
