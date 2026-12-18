@@ -402,9 +402,11 @@ export async function withLane(run: (lane: Lane) => Promise<void>): Promise<void
       },
       async slackEvent(event) {
         const { processSlackEvent } = await import('../../src/channels/slack.ts');
+        // A reaction has no `ts` of its own, only `event_ts`.
+        const at = String(event.ts ?? event.event_ts);
         await processSlackEvent({
-          token: '', team_id: TEAM, api_app_id: 'A0WEBCHAT1', event_id: `Ev${String(event.ts).replace('.', '')}`,
-          event_time: Math.floor(Number(event.ts)), type: 'event_callback', event,
+          token: '', team_id: TEAM, api_app_id: 'A0WEBCHAT1', event_id: `Ev${at.replace('.', '')}`,
+          event_time: Math.floor(Number(at)), type: 'event_callback', event,
         } as never, undefined);
       },
     });
