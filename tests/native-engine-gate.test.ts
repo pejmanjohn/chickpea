@@ -9,7 +9,7 @@ import {
 } from '../src/agents/turn-input.ts';
 import { registeredPiProvider } from '../src/config/pi-provider-registry.ts';
 import type { CustomAgentConfig, ResolvedAssignment } from '../src/config/types.ts';
-import { NATIVE_ENGINE_TOKEN_ENV } from '../src/sandbox/egress-outbound.ts';
+import { unusedEngineBinding } from './fixtures/engine-binding.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
 import { createWorkModelInvocationInterceptor } from '../src/work/model-invocation.ts';
 import { sqlStorage } from './helpers/agent-object-sql.ts';
@@ -29,14 +29,14 @@ const turn: NormalizedSlackTurn = {
   actorMembershipId: 'membership_member', messageTs: '100.000001', threadTs: '100.000001', source: 'app_mention',
   contextMode: 'thread', channelType: 'channel',
 };
-// The requester is not the owner, so the turn the gate opens wakes no Sandbox.
+// The requester is not the owner, so the turn the gate opens wakes no engine.
 const route = { agentId: AGENT, engine: 'claude-code', ownerMembershipId: 'membership_owner' } as const;
 const plan = compileRuntimePlanV2({
   turn, assignment, instructions: 'Answer.', memoryEpoch: 1, ...engineRuntimeModel(route, assignment.model!),
 });
 const instanceId = deriveRuntimePlanInstanceId(plan);
 const LANE = {
-  SANDBOX: {}, CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]), [NATIVE_ENGINE_TOKEN_ENV]: 'sk-ant-oat01-test-not-a-token',
+  ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]),
 };
 
 /** The gate as app.ts mounts it, in an agent object whose storage holds the turn's staged native plan. */
@@ -82,7 +82,7 @@ test('without the variable the gate passes the operation through at once, with n
 
 // Defect caught: the gate never reaching the engine's interceptor on a lane
 // that runs engines, so a native plan meets Flue's unknown-provider error.
-test('with the variable and the token the gate hands a native plan\'s operation to the engine', async () => {
+test('with the variable and the binding the gate hands a native plan\'s operation to the engine', async () => {
   await inAgentObject(LANE, async (reads, submissionId) => {
     const context = { instanceId, submissionId, agentName: 'chickpea-slack-v2' };
     const work = createWorkModelInvocationInterceptor({

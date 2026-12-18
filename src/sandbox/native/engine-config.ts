@@ -1,8 +1,9 @@
 import * as v from 'valibot';
-import { opaqueId } from '../../work/admission.ts';
-import type { FrozenEngineRoute } from '../../agents/engine-route.ts';
+import { createHash } from 'node:crypto';
+import type { FrozenRuntimeModelRoute } from '../../config/runtime-model.ts';
+import type { EngineSandbox } from './engine-host.ts';
 
-export type NativeEngineId = FrozenEngineRoute['engine'];
+export type NativeEngineId = Extract<FrozenRuntimeModelRoute, { source: 'native_engine' }>['engine'];
 export interface EngineRoute {
   readonly agentId: string;
   readonly engine: NativeEngineId;
@@ -27,13 +28,23 @@ export function parseEngineRoutes(raw: unknown): readonly EngineRoute[] {
   }
 }
 
-/** One engine Sandbox per Agent. Workspace Sandbox ids never take this prefix. */
+// Match opaqueId without loading admission and the provider graph into the companion.
 export function engineSandboxId(agentId: string): EngineSandboxId {
-  return opaqueId('engine', agentId) as EngineSandboxId;
+  return ('engine_' + createHash('sha256').update(agentId).digest('hex').slice(0, 40)) as EngineSandboxId;
 }
 
 export function engineUntil(value: unknown): number {
   if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) return 0;
   const ms = Number(value);
   return Number.isSafeInteger(ms) ? ms : 0;
+}
+
+interface EngineNamespace {
+  idFromName(name: string): unknown;
+  get(id: unknown): EngineSandbox;
+}
+
+export function nativeEnginesConfigured(env: unknown): env is { CHICKPEA_NATIVE_ENGINES: string; ENGINE: EngineNamespace } {
+  const { CHICKPEA_NATIVE_ENGINES: routes, ENGINE } = (env ?? {}) as { CHICKPEA_NATIVE_ENGINES?: unknown; ENGINE?: Partial<EngineNamespace> };
+  return typeof routes === 'string' && routes !== '' && typeof ENGINE?.idFromName === 'function' && typeof ENGINE.get === 'function';
 }

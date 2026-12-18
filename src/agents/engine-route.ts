@@ -1,50 +1,14 @@
-import * as v from 'valibot';
-
 import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
 import type { FrozenRuntimeModelRoute, ResolvedRuntimeModel } from '../config/runtime-model.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
-import { nativeEnginesConfigured } from '../sandbox/egress-outbound.ts';
-import { sandboxBindingInstalled } from '../sandbox/select.ts';
-import { opaqueId } from '../work/admission.ts';
+import { nativeEnginesConfigured, parseEngineRoutes, type EngineRoute } from '../sandbox/native/engine-config.ts';
+export { engineSandboxId, parseEngineRoutes, type EngineRoute, type EngineSandboxId, type NativeEngineId } from '../sandbox/native/engine-config.ts';
 import type { AgentRunPlanRequest } from './run-plan-resolution.ts';
 import type { RuntimePlanV2 } from './runtime-plan.ts';
 
-/**
- * Which Agents answer through a native engine instead of Pi. The lane-only
- * variable CHICKPEA_NATIVE_ENGINES names them; the owner is the member whose
- * token pays. This module loads only where native engines are configured
- * (the variable and the token) or to recheck a native plan, and a broken
- * variable means Pi for every Agent, never a failed turn.
- */
-
 export type FrozenEngineRoute = Extract<FrozenRuntimeModelRoute, { source: 'native_engine' }>;
-export type NativeEngineId = FrozenEngineRoute['engine'];
-export interface EngineRoute {
-  readonly agentId: string;
-  readonly engine: NativeEngineId;
-  readonly ownerMembershipId: string;
-}
-export type EngineSandboxId = string & { readonly __engineSandbox: unique symbol };
-
-type Unavailable = 'invalid_variable' | 'not_cloudflare' | 'many_installations' | 'no_sandbox' | 'model_not_anthropic';
-
-const text = v.pipe(v.string(), v.nonEmpty());
-const engineRoutes = v.pipe(
-  v.array(v.strictObject({ agentId: text, engine: v.picklist(['claude-code'] satisfies NativeEngineId[]), ownerMembershipId: text })),
-  // A second entry for one Agent would leave its engine or its paying owner ambiguous.
-  v.check((routes) => new Set(routes.map(({ agentId }) => agentId)).size === routes.length),
-);
-
-/** The variable's routes. Anything invalid, including an Agent named twice, gives none. */
-export function parseEngineRoutes(raw: unknown): readonly EngineRoute[] {
-  try {
-    const parsed = v.safeParse(engineRoutes, typeof raw === 'string' ? JSON.parse(raw) : raw);
-    return parsed.success ? parsed.output : [];
-  } catch {
-    return [];
-  }
-}
+type Unavailable = 'invalid_variable' | 'not_cloudflare' | 'many_installations' | 'model_not_anthropic';
 
 /**
  * Tests only. The Node target is not Cloudflare, and its Agent side has no
@@ -60,7 +24,6 @@ export function useOfflineEngineLaneForTests(env: PlatformEnv | undefined): void
 /** The Agent's engine on this deployment, if the variable names it and the deployment can run one. */
 export function engineRouteFor(given: PlatformEnv | undefined, agentId: string, canonicalModel: string): EngineRoute | undefined {
   const env = given ?? offlineLane;
-  // Without the token there are no engines, as for the model-host handler.
   if (!nativeEnginesConfigured(env)) return undefined;
   const routes = parseEngineRoutes(env?.CHICKPEA_NATIVE_ENGINES);
   if (routes.length === 0) return unavailable('invalid_variable');
@@ -78,7 +41,7 @@ function deploymentBlock(env: PlatformEnv | undefined): Unavailable | undefined 
   } catch {
     return 'many_installations';
   }
-  return sandboxBindingInstalled(env) ? undefined : 'no_sandbox';
+  return undefined;
 }
 
 let reported = false;
@@ -145,9 +108,4 @@ export function engineRouteRefusal(
   const frozen = plan.runtimeModelRoute;
   if (!route || frozen?.source !== 'native_engine' || route.engine !== frozen.engine) return 'route_changed';
   return plan.actorMembershipId === route.ownerMembershipId ? undefined : 'not_owner';
-}
-
-/** One engine Sandbox per Agent. Workspace Sandbox ids never take this prefix. */
-export function engineSandboxId(agentId: string): EngineSandboxId {
-  return opaqueId('engine', agentId) as EngineSandboxId;
 }

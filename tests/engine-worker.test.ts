@@ -20,7 +20,10 @@ hooks.deregister();
 test('the companion exposes only the two engine RPCs and alarm, no public service or Sandbox SDK', () => {
   assert.deepEqual(Object.getOwnPropertyNames(NativeEngine.prototype).sort(), ['alarm', 'constructor', 'engineEgress', 'engineLink']);
   assert.equal(worker.fetch().status, 404);
-  assert.equal(reachable(['src/sandbox/native/engine-worker.ts'], true).has('@cloudflare/sandbox'), false);
+  const graph = reachable(['src/sandbox/native/engine-worker.ts'], true);
+  for (const dependency of ['@cloudflare/sandbox', 'src/work/admission.ts', 'node:sqlite', 'node:child_process']) {
+    assert.equal(graph.get(dependency), undefined);
+  }
 });
 
 test('both intercepts reach the owning object and deny spoofed hosts, tenancy and a mismatched namespace', async t => {

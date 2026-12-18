@@ -15,7 +15,7 @@ import type { CustomAgentConfig, McpConnectionConfig, ResolvedAssignment } from 
 import { agentMemoryPromptBlock } from '../src/memory/runtime.ts';
 import { bindCurrentRequestConversation, memoryToolPolicyInterceptor, serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import type { AgentMemory } from '../src/memory/types.ts';
-import type { EngineLinkCall, EngineLinkResult, EngineTurnRef } from '../src/sandbox/native/engine-legacy.ts';
+import type { EngineLinkCall, EngineLinkResult, EngineTurnRef } from '../src/sandbox/native/engine-contract.ts';
 import { engineHost, type EngineHost } from '../src/sandbox/native/engine-host.ts';
 import type { LinkProgress, LinkRequest } from '../src/sandbox/native/practice-worker.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
@@ -166,11 +166,10 @@ function request(body: string): UserMessage {
 
 /** An engine host whose link answers each command from `progress`, recording what it was asked. */
 function fakeHost(progress: LinkProgress[], stop: () => LinkProgress = () => ({ kind: 'stopped' })) {
-  const seen = { prepared: 0, opened: [] as EngineTurnRef[], sent: [] as LinkRequest['command']['kind'][], released: 0 };
+  const seen = { opened: [] as EngineTurnRef[], sent: [] as LinkRequest['command']['kind'][], released: 0 };
   const starts: Extract<LinkRequest['command'], { kind: 'start' }>[] = [];
   const restores: (readonly CompletedSlackTool[])[] = [];
   const host: EngineHost = {
-    prepare() { seen.prepared += 1; },
     open(turn, expiresAt) {
       seen.opened.push(turn);
       const job = {
@@ -217,21 +216,21 @@ test('a turn whose requester is not the owner wakes no container and launches no
       assert.rejects(turn.harness.step([system, request('Where is order 43?')], signal), /launch was refused/, label));
     assert.deepEqual(warned, [[{ event: 'chickpea.native_engine.launch_refused', refusal }]], label);
     await turn.close();
-    assert.deepEqual({ ...seen, released: 0 }, { prepared: 0, opened: [], sent: [], released: 0 }, label);
+    assert.deepEqual({ ...seen, released: 0 }, { opened: [], sent: [], released: 0 }, label);
   }
   await refused('another member', plan({}, MEMBER), {}, 'not_owner');
   await refused('no membership', plan({}, null), {}, 'not_owner');
   await refused('the variable no longer names the Agent', plan(), { route: () => undefined }, 'route_changed');
 });
 
-test('the owner\'s turn starts the daemon early, offers the mounted tools and refuses a mid-turn message', async () => {
+test('the owner\'s turn waits for the first authorized step, offers the mounted tools and refuses a mid-turn message', async () => {
   const { host, seen, starts } = fakeHost([
     { kind: 'running' }, { kind: 'model', seq: 1 }, { kind: 'running' },
     { kind: 'read', seq: 2, name: READ, args: { order: '43' }, callId: 'toolu_1' },
     { kind: 'model', seq: 1 }, { kind: 'answer', text: 'Unwanted launch.' },
   ]);
   const turn = open({ authority: authority().authority, host });
-  assert.equal(seen.prepared, 1, 'before any step');
+  assert.deepEqual(seen.opened, [], 'before any step');
   const names = [READ, 'mcp__connection_orders__refund_order', 'stream_answer', 'mcp__orders__' + 'x'.repeat(49), 'cp_test'];
   const messages = [mounted(...names), request('Where is order 43?')];
   assert.deepEqual(await turn.harness.step(messages, signal), { kind: 'tool', name: READ, callId: 'toolu_1', args: { order: '43' } });

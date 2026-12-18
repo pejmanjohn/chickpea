@@ -17,7 +17,7 @@ import {
 import { registerBuiltinPiProvider } from '../src/config/pi-provider.ts';
 import { registeredPiProvider } from '../src/config/pi-provider-registry.ts';
 import type { CustomAgentConfig, ResolvedAssignment } from '../src/config/types.ts';
-import { NATIVE_ENGINE_TOKEN_ENV } from '../src/sandbox/egress-outbound.ts';
+import { unusedEngineBinding } from './fixtures/engine-binding.ts';
 import type { EngineReport } from '../src/sandbox/native/engine-contract.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
 import type { ModelRequestPurpose, ModelRequestRecord } from '../src/usage/model-requests.ts';
@@ -199,8 +199,7 @@ const target = {
 const slack = { instanceId: target.instanceId, submissionId: target.submissionId, agentName: 'chickpea-slack-v2' };
 const agentOperation = { type: 'agent', operationId: 'operation', operationKind: 'prompt' } as const;
 const LANE = {
-  SANDBOX: {}, CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: AGENT, engine: ENGINE, ownerMembershipId: OWNER }]),
-  [NATIVE_ENGINE_TOKEN_ENV]: 'sk-ant-oat01-test-not-a-token',
+  ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: AGENT, engine: ENGINE, ownerMembershipId: OWNER }]),
 };
 
 /** `interceptor` as app.ts mounts it: inside the work interceptor, which names the attempt's TurnJob. */
@@ -232,11 +231,11 @@ function probe(env: unknown, staged: RuntimePlanV2 | undefined) {
 
 // Defect caught: a lane without engines paying a state read on every Slack
 // turn, or opening an engine from a plan frozen before the variable was removed.
-test('without the variable and the token the interceptor passes every operation through and reads no state', async () => {
+test('without the variable and the binding the interceptor passes every operation through and reads no state', async () => {
   const native = plan('anthropic/claude-sonnet-4-6', true);
   const { CHICKPEA_NATIVE_ENGINES: _engines, ...noVariable } = LANE;
-  const { [NATIVE_ENGINE_TOKEN_ENV]: _token, ...noToken } = LANE;
-  for (const [label, env] of [['no env', undefined], ['no variable', noVariable], ['no token', noToken], ['an empty env', {}]] as const) {
+  const { ENGINE: _binding, ...noBinding } = LANE;
+  for (const [label, env] of [['no env', undefined], ['no variable', noVariable], ['no binding', noBinding], ['an empty env', {}]] as const) {
     const { interceptor, seen } = probe(env, native);
     assert.equal(await interceptor(agentOperation, slack, async () => 'rendered'), 'rendered', label);
     assert.deepEqual([seen.env, seen.staged, seen.opened.length], [1, [], 0], label);

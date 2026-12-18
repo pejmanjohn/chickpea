@@ -11,7 +11,7 @@ const SANDBOX_TURN_ID_STORAGE_KEY = 'chickpea.sandbox.turn-id.v1';
 const SANDBOX_TURN_PROGRESS_STORAGE_KEY = 'chickpea.sandbox.turn-progress.v1';
 
 /**
- * What the turn-id slot of a native engine's host holds (native/engine-grant.ts).
+ * The permanent marker left by legacy engine hosts.
  * The workspace path already reads that slot wherever it must refuse such an
  * object, so refusing one costs a workspace turn no read. No turn has this ID.
  */
@@ -129,16 +129,6 @@ export class SandboxPolicyState {
 
   async getTurnId(): Promise<string | undefined> {
     return this.storage.get<string>(SANDBOX_TURN_ID_STORAGE_KEY);
-  }
-
-  /**
-   * Make this object a native engine's host, for good. False for an object
-   * that ever opened a workspace turn, whose container holds a checkout.
-   */
-  async claimEngineHost(): Promise<boolean> {
-    const turnId = await this.getTurnId();
-    if (turnId === undefined) await this.storage.put(SANDBOX_TURN_ID_STORAGE_KEY, ENGINE_HOST_TURN_ID);
-    return turnId === undefined || turnId === ENGINE_HOST_TURN_ID;
   }
 
   /** The turn and its policy, for an egress handler; the caller adds the installation. */

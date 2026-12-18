@@ -120,8 +120,6 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   const authority = input.authority ?? liveEngineAuthority(input.env);
   const host = input.host ?? engineHost(input.env, plan.agentId);
   const route = () => authority.route(plan.agentId, plan.model);
-  // A requester the engine will refuse wakes no container.
-  if (!engineRouteRefusal(route(), plan)) host.prepare();
   let launches = 0;
   const harness = new SlackHarnessTurn({
     turnJobId,

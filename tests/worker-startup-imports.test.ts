@@ -132,8 +132,6 @@ const LAZY_MODULES: Record<string, string> = {
   'src/web-chat/turn-fence.ts': "a web turn's admission, dispatch or repair (channels/slack-admission.ts, channels/slack-admission-commit.ts, slack/web-conversation-binding.ts, the repair drains)",
   'src/web-chat/access.ts': "the chat rule, decided for a web turn (web-chat/turn-fence.ts)",
   'src/web-chat/store.ts': "a web conversation's first read or write (slack/claim-store.ts, state/tag-state-stores.ts, config/state-backend.ts)",
-  'src/sandbox/native/engine-outbound.ts': "a native engine's request to the model host, on a lane that runs engines (sandbox/egress-outbound.ts)",
-  'src/sandbox/native/engine-legacy.ts': "a native engine's link or egress call on its Sandbox (cloudflare.ts)",
   'src/agents/engine-route.ts':
     "a Slack turn's plan freeze where native engines are configured, or a native plan's render (slack/run-turn.ts, agents/slack-thread.ts)",
   'src/agents/native-engine-provider.ts':
@@ -218,5 +216,12 @@ test('a change adds at most its allowance to Worker startup over its merge base'
     t.diagnostic(growthLine(change, growth));
     assert.ok(growth <= change.allowance,
       growthFailure({ what: "Worker startup's repository source", change, ref: plan.ref, growth, rows }));
+  }
+});
+
+test('the main Worker cannot load the companion grant or provider token swap, even lazily', () => {
+  const graph = reachable(workerEntries(), true);
+  for (const module of ['engine-worker', 'engine-container', 'engine-grant', 'engine-outbound']) {
+    assert.equal(graph.get('src/sandbox/native/' + module + '.ts'), undefined);
   }
 });

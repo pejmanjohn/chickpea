@@ -9,7 +9,7 @@ import type { FlueExecutionInterceptor } from '@flue/runtime';
 import { currentModelRequestPurpose } from '../config/model-access.ts';
 import { registeredPiProvider, registerPiProvider } from '../config/pi-provider-registry.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
-import { nativeEnginesConfigured } from '../sandbox/egress-outbound.ts';
+import { nativeEnginesConfigured } from '../sandbox/native/engine-config.ts';
 import type { EngineReport } from '../sandbox/native/engine-contract.ts';
 import { NATIVE_ENGINE_NAMES } from '../slack/message-format.ts';
 import { currentFlueObservationContext } from '../work/model-invocation.ts';

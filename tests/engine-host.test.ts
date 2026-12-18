@@ -3,8 +3,9 @@ import { test } from 'node:test';
 
 import { engineSandboxId } from '../src/agents/engine-route.ts';
 import {
-  ENGINE_TURN_MAX_MS, type EngineLinkCall, type EngineLinkRefusal, type EngineLinkResult, type EngineReport,
-} from '../src/sandbox/native/engine-legacy.ts';
+  type EngineLinkCall, type EngineLinkRefusal, type EngineLinkResult, type EngineReport,
+} from '../src/sandbox/native/engine-contract.ts';
+import { ENGINE_TURN_MAX_MS } from '../src/sandbox/native/daemon-protocol.ts';
 import { engineHost, EngineLinkRefused } from '../src/sandbox/native/engine-host.ts';
 import { MAX_ENGINE_RESULT_LENGTH, type LinkRequest } from '../src/sandbox/native/practice-worker.ts';
 
@@ -45,8 +46,8 @@ async function quiet<T>(run: () => Promise<T>): Promise<{ result: T; warned: unk
 
 // Defect caught: a job the daemon or the grant refuses (another harness, host
 // or model), one that spends another member's token, or a link that outlives
-// the grant the Sandbox gives it.
-test('a link names the Agent\'s engine Sandbox, the owner whose token pays and the model the CLI must request', () => {
+// the grant the companion gives it.
+test('a link names the Agent\'s engine object, the owner whose token pays and the model the CLI must request', () => {
   const { host } = stand(() => ({ ok: true }));
   const before = Date.now();
   const { job } = host.open(turn);
@@ -60,37 +61,36 @@ test('a link names the Agent\'s engine Sandbox, the owner whose token pays and t
   assert.notEqual(host.open(turn).job.submissionId, job.submissionId);
 });
 
-// Defect caught: a start sent before the daemon is up, a second daemon start
-// for one turn, or a start sent to a Sandbox that refused to become an engine.
-test('the first command waits for the daemon, and a Sandbox that cannot host an engine gets no start', async () => {
-  const ready = Promise.withResolvers<EngineLinkResult>();
-  const up = stand((call) => call.op === 'prepare' ? ready.promise : { ok: true, spent: 0, reply: 'started' });
-  up.host.prepare();
-  const link = up.host.open(turn);
-  const started = link.exchange({ job: link.job, command: { kind: 'start', turn: startTurn } });
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.deepEqual(ops(up.calls), ['prepare'], 'the start is held while the daemon starts');
-  ready.resolve({ ok: true });
-  assert.equal(await started, 'started');
-  assert.deepEqual(ops(up.calls), ['prepare', 'start']);
-  const start = up.calls[1] as Extract<EngineLinkCall, { op: 'start' }>;
-  assert.deepEqual(start.turn, turn);
-  assert.deepEqual(start.request, { job: link.job, command: { kind: 'start', turn: startTurn } });
-
-  const conflict = stand(() => ({ ok: false, reason: 'role_conflict' }));
-  const refused = conflict.host.open(turn);
-  const { warned } = await quiet(() => assert.rejects(
-    refused.exchange({ job: refused.job, command: { kind: 'start', turn: startTurn } }),
-    (error) => error instanceof EngineLinkRefused && error.reason === 'role_conflict',
-  ));
-  assert.deepEqual(ops(conflict.calls), ['prepare']);
-  assert.deepEqual(warned, [[{ event: 'chickpea.native_engine.link_refused', command: 'start', reason: 'role_conflict' }]]);
+test('opening a link does not wake the engine, and a disconnect replays the same start on a fresh external stub', async () => {
+  const calls: EngineLinkCall[] = [];
+  const names: string[] = [];
+  const host = engineHost({
+    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: AGENT, engine: 'claude-code', ownerMembershipId: turn.ownerMembershipId }]),
+    ENGINE: {
+      idFromName(name: string) { names.push(name); return name; },
+      get() {
+        const disconnected = !calls.length;
+        return { async engineLink(call: EngineLinkCall) {
+          calls.push(call);
+          if (disconnected) throw Object.assign(new Error(), { retryable: true });
+          return { ok: true, spent: 0, reply: 'started' };
+        } };
+      },
+    },
+    get SANDBOX() { throw new Error('Unexpected workspace'); },
+  }, AGENT);
+  const link = host.open(turn);
+  assert.deepEqual(names, []);
+  const request = { job: link.job, command: { kind: 'start' as const, turn: startTurn } };
+  assert.equal(await link.exchange(request), 'started');
+  assert.deepEqual(names, [engineSandboxId(AGENT), engineSandboxId(AGENT)]);
+  assert.deepEqual(calls, Array(2).fill({ op: 'start', turn, request }));
 });
 
 // Defect caught: a refusal read as progress, or one the host retries or waits
 // out, which would hold the turn until its deadline instead of failing it.
-test('every refusal, and a Sandbox that cannot be reached, fails the command that met it once', async () => {
-  const reasons: EngineLinkRefusal[] = ['busy', 'launch_limit', 'lost', 'expired', 'unavailable', 'no_grant', 'role_conflict'];
+test('every refusal, and a companion that cannot be reached, fails the command that met it once', async () => {
+  const reasons: EngineLinkRefusal[] = ['busy', 'launch_limit', 'lost', 'expired', 'unavailable', 'no_grant'];
   for (const reason of reasons) {
     const { host, calls } = stand(() => ({ ok: false, reason }));
     const link = host.open(turn);
@@ -104,7 +104,7 @@ test('every refusal, and a Sandbox that cannot be reached, fails the command tha
       assert.equal(calls.length, before + 1, `${reason} on ${command.kind} is sent once`);
     }
   }
-  const { host } = stand(() => { throw new Error('The Sandbox object was replaced.'); });
+  const { host } = stand(() => { throw new Error('The companion object was replaced.'); });
   const link = host.open(turn);
   await quiet(() => assert.rejects(
     link.exchange({ job: link.job, command: { kind: 'poll' } }),
@@ -114,7 +114,7 @@ test('every refusal, and a Sandbox that cannot be reached, fails the command tha
 
 // Defect caught: the daemon's reply rewritten on the way, which readProgress
 // would refuse, or a command sent under another link's job.
-test('an accepted command carries the link\'s request to the Sandbox and returns the daemon\'s reply as it came', async () => {
+test('an accepted command carries the link\'s request to the companion and returns the daemon\'s reply as it came', async () => {
   const reply = { job: { any: 'shape' }, progress: { kind: 'running' } };
   const { host, calls } = stand(() => ({ ok: true, spent: 0, reply }));
   const link = host.open(turn);
@@ -142,7 +142,7 @@ test('a step takes the report of the request it permitted, as last stored, and o
   assert.deepEqual(host.takeReport(), report(1));
   assert.equal(host.takeReport(), undefined, 'taken once');
 
-  // The next step: the Sandbox still attaches the first request's report to every answer.
+  // The next step: the companion still attaches the first request's report to every answer.
   await send({ kind: 'result', seq: 2, output: 'shipped' });
   assert.equal(host.takeReport(), undefined, 'a step that has permitted no request has no report');
   await send({ kind: 'result', seq: 2, output: 'shipped' });
@@ -157,35 +157,31 @@ test('a step takes the report of the request it permitted, as last stored, and o
 
 // Defect caught: a failed release rejecting out of the turn's cleanup, which
 // would turn a delivered answer into a failure, a grant left open after the
-// turn, or a call to the Sandbox for a turn that never launched.
+// turn, or a call to the companion for a turn that never launched.
 test('release ends the grant of every link it opened, makes no call without one, and never throws', async () => {
   const idle = stand(() => ({ ok: true }));
   assert.equal(await idle.host.release(), true);
   assert.deepEqual(idle.calls, []);
 
   const failing = stand((call) => {
-    if (call.op === 'release') throw new Error('The Sandbox object was replaced.');
+    if (call.op === 'release') throw new Error('The companion object was replaced.');
     return { ok: true };
   });
   const first = failing.host.open(turn);
   const second = failing.host.open(turn, first.job.expiresAt);
-  assert.equal(await failing.host.release(), false, 'a release the Sandbox did not take is not confirmed');
+  assert.equal(await failing.host.release(), false, 'a release the companion did not take is not confirmed');
   assert.deepEqual(failing.calls, [
-    { op: 'release', linkSubmissionId: first.job.submissionId },
-    { op: 'release', linkSubmissionId: second.job.submissionId },
+    { op: 'release', turn, first: first.job, opened: [first.job.submissionId, second.job.submissionId] },
   ]);
   await failing.host.release();
-  assert.equal(failing.calls.length, 2, 'a grant is released once');
+  assert.equal(failing.calls.length, 1, 'a grant is released once');
 
   const answering = stand(() => ({ ok: true }));
   answering.host.open(turn);
   assert.equal(await answering.host.release(), true);
 });
 
-// Defect caught: a turn's end held open for as long as the Sandbox keeps a
-// release call open, or a later link's release never sent because an earlier
-// one did not return.
-test('release waits no longer than the 6 s cleanup deadline for a Sandbox that never answers', async (t) => {
+test('release waits no longer than the 6 s cleanup deadline for a companion that never answers', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const silent = stand((call) => call.op === 'release' ? new Promise<EngineLinkResult>(() => {}) : { ok: true });
   silent.host.open(turn);
@@ -194,7 +190,7 @@ test('release waits no longer than the 6 s cleanup deadline for a Sandbox that n
   void silent.host.release().then((confirmed) => { released = confirmed; });
   const settle = () => new Promise((resolve) => setImmediate(resolve));
   await settle();
-  assert.deepEqual(ops(silent.calls), ['release', 'release'], 'each link\'s release is sent without waiting for the one before');
+  assert.deepEqual(ops(silent.calls), ['release']);
 
   t.mock.timers.tick(5_999);
   await settle();
@@ -221,7 +217,7 @@ test('a replacement start names the previous link and restores only its own call
   await third.exchange({ job: third.job, command });
   const replacement = { op: 'start', turn, request: { job: second.job, command }, replaces: first.job.submissionId, restore, restoredFileCheck };
   assert.deepEqual(calls, [
-    { op: 'prepare' }, { op: 'start', turn, request: { job: first.job, command } },
+    { op: 'start', turn, request: { job: first.job, command } },
     replacement, replacement,
     { op: 'start', turn, request: { job: third.job, command }, replaces: second.job.submissionId, restore: [] },
   ]);

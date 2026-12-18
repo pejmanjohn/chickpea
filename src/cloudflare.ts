@@ -159,19 +159,10 @@ import {
 } from './sandbox/cloudflare-policy.ts';
 import {
   denySandboxOutbound,
-  engineModelSandboxOutbound,
   githubSandboxOutbound,
-  nativeEnginesConfigured,
   packageRegistrySandboxOutbound,
   type SandboxOutboundHandler,
 } from './sandbox/egress-outbound.ts';
-import type {
-  EngineEgressCall,
-  EngineEgressResult,
-  EngineLinkCall,
-  EngineLinkResult,
-  EngineSandboxState,
-} from './sandbox/native/engine-legacy.ts';
 import { sandboxObjectEnv, sandboxTurnReaders, type SandboxObjectContext } from './sandbox/sandbox-object.ts';
 import { containerStopRecorded, sandboxHostFunctions, type SandboxHostRpc } from './sandbox/sandbox-host.ts';
 import type { SandboxContainerAdmission } from './sandbox/container-lease.ts';
@@ -838,34 +829,6 @@ export class Sandbox extends CloudflareSandbox<PlatformEnv> {
     return this.policyState().recordPullRequestProgress(pullRequest, capturedTurnId);
   }
 
-  /** A native engine's link to the daemon in this container (sandbox/native/engine-legacy.ts). */
-  async engineLink(call: EngineLinkCall): Promise<EngineLinkResult> {
-    return (await this.engineState()).link(call);
-  }
-
-  /** The model-host handler's question about this container's grant (sandbox/native/engine-outbound.ts). */
-  async engineEgress(call: EngineEgressCall): Promise<EngineEgressResult> {
-    return (await this.engineState()).egress(call);
-  }
-
-  private engine: Promise<EngineSandboxState> | undefined;
-
-  private engineState(): Promise<EngineSandboxState> {
-    return this.engine ??= import('./sandbox/native/engine-legacy.ts').then(({ EngineSandboxState }) => new EngineSandboxState({
-      enabled: () => nativeEnginesConfigured(this.env),
-      storage: this.policyStorage(),
-      claimHost: () => this.policyState().claimEngineHost(),
-      container: {
-        running: () => this.containerRunning(),
-        fetch: (request, port) => this.containerFetch(request, port),
-        startProcess: (command, options) => this.startProcess(command, options),
-        killProcess: (processId) => this.killProcess(processId),
-      },
-      now: Date.now,
-      randomBytes: (length) => crypto.getRandomValues(new Uint8Array(length)),
-    }));
-  }
-
   private policyStorage(): SandboxPolicyStorage {
     return this.ctx.storage as unknown as SandboxPolicyStorage;
   }
@@ -880,7 +843,6 @@ export class Sandbox extends CloudflareSandbox<PlatformEnv> {
 Sandbox.outboundByHost = {
   'github.com': githubSandboxOutbound,
   'api.github.com': githubSandboxOutbound,
-  'api.anthropic.com': engineModelSandboxOutbound,
   ...Object.fromEntries(
     SANDBOX_PACKAGE_REGISTRY_HOSTS.map((host) => [host, packageRegistrySandboxOutbound]),
   ),

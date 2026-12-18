@@ -25,7 +25,12 @@ const report = v.strictObject({
 export const engineLinkCall = v.variant('op', [
   v.strictObject({
     op: v.literal('start'), turn: turnRef,
-    request: v.pipe(linkRequest, v.check(({ command }) => command.kind === 'start')),
+    request: v.pipe(linkRequest, v.rawTransform(({ dataset, addIssue, NEVER }) => {
+      const { job, command } = dataset.value;
+      if (command.kind === 'start') return { job, command };
+      addIssue({ message: 'Unexpected engine command.' });
+      return NEVER;
+    })),
     /** The link submission id of the launch this one replaces, in the same turn. */
     replaces: v.exactOptional(job.entries.submissionId),
     restore: v.exactOptional(restoredCalls),
@@ -33,10 +38,15 @@ export const engineLinkCall = v.variant('op', [
   }),
   v.strictObject({
     op: v.literal('exchange'),
-    request: v.pipe(linkRequest, v.check(({ command }) => command.kind !== 'start')),
+    request: v.pipe(linkRequest, v.rawTransform(({ dataset, addIssue, NEVER }) => {
+      const { job, command } = dataset.value;
+      if (command.kind !== 'start') return { job, command };
+      addIssue({ message: 'Unexpected engine command.' });
+      return NEVER;
+    })),
   }),
   v.strictObject({ op: v.literal('release'), turn: turnRef, first: job,
-    opened: v.pipe(v.array(job.entries.submissionId), v.minLength(1), v.maxLength(3)) }),
+    opened: v.pipe(v.array(job.entries.submissionId), v.minLength(1), v.maxLength(MAX_TURN_LAUNCHES)) }),
 ]);
 
 export const engineEgressCall = v.variant('op', [

@@ -735,8 +735,10 @@ test('an engine host reaches no package registry and no GitHub, where a Sandbox 
   const idle = sandbox(new SandboxPolicyState(new MemoryStorage()));
   assert.equal((await packageRegistrySandboxOutbound(npm(), idle.env, { containerId: 'do_idle' })).status, 200);
 
-  const policy = new SandboxPolicyState(new MemoryStorage());
-  assert.equal(await policy.claimEngineHost(), true);
+  const storage = new MemoryStorage();
+  await storage.put('chickpea.sandbox.turn-id.v1', 'chickpea:engine-host');
+  const policy = new SandboxPolicyState(storage);
+  await assert.rejects(policy.prepareTurn('workspace'), /no workspace/);
   const engine = sandbox(policy);
   assert.equal((await packageRegistrySandboxOutbound(npm(), engine.env, { containerId: OWNER })).status, SANDBOX_BLOCKED_STATUS);
   assert.equal((await githubSandboxOutbound(github(), engine.env, { containerId: OWNER })).status, SANDBOX_BLOCKED_STATUS);

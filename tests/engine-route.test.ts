@@ -11,7 +11,8 @@ import {
 import { compileRuntimePlanV2, parseRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import type { PlatformEnv } from '../src/config/state-backend.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
-import { NATIVE_ENGINE_TOKEN_ENV } from '../src/sandbox/egress-outbound.ts';
+import { opaqueId } from '../src/work/admission.ts';
+import { unusedEngineBinding } from './fixtures/engine-binding.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 
@@ -22,9 +23,8 @@ const ROUTE: EngineRoute = { agentId: AGENT, engine: 'claude-code', ownerMembers
 
 function laneEnv(overrides: Record<string, unknown> = {}): PlatformEnv {
   return {
-    SANDBOX: {},
+    ENGINE: unusedEngineBinding,
     CHICKPEA_NATIVE_ENGINES: JSON.stringify([ROUTE]),
-    [NATIVE_ENGINE_TOKEN_ENV]: 'sk-ant-oat01-test-not-a-token',
     ...overrides,
   };
 }
@@ -48,7 +48,7 @@ test('an engine that cannot run logs one content-free line per isolate, and a wo
   const lines = await errorLines(() => withCloudflareUserAgent(async () => {
     assert.ok(engineRouteFor(laneEnv(), AGENT, MODEL));
     assert.equal(engineRouteFor(laneEnv({ CHICKPEA_NATIVE_ENGINES: '[{"agentId":' }), AGENT, MODEL), undefined);
-    assert.equal(engineRouteFor(laneEnv({ SANDBOX: undefined }), AGENT, MODEL), undefined);
+    assert.equal(engineRouteFor(laneEnv({ ENGINE: undefined }), AGENT, MODEL), undefined);
     assert.equal(engineRouteFor(laneEnv(), AGENT, 'openai/gpt-5.4'), undefined);
   }));
   assert.deepEqual(lines, [[{ event: 'chickpea.native_engine.unavailable', reason: 'invalid_variable' }]]);
@@ -79,7 +79,7 @@ test('the variable parses only as an array of exact routes, each Agent once', ()
 });
 
 // Defect caught: an engine route on Node, on a deployment serving many
-// installations, without the Sandbox or the token, for an Agent the variable
+// installations, without the engine binding, for an Agent the variable
 // does not name, or for a model only Pi can run.
 test('a route needs every precondition; any one missing gives none', async () => {
   assert.equal(engineRouteFor(laneEnv(), AGENT, MODEL), undefined, 'not the Cloudflare target');
@@ -90,9 +90,9 @@ test('a route needs every precondition; any one missing gives none', async () =>
       ['no variable', laneEnv({ CHICKPEA_NATIVE_ENGINES: undefined }), AGENT, MODEL],
       ['empty variable', laneEnv({ CHICKPEA_NATIVE_ENGINES: '' }), AGENT, MODEL],
       ['malformed variable', laneEnv({ CHICKPEA_NATIVE_ENGINES: 'claude-code' }), AGENT, MODEL],
-      ['no token', laneEnv({ [NATIVE_ENGINE_TOKEN_ENV]: undefined }), AGENT, MODEL],
-      ['empty token', laneEnv({ [NATIVE_ENGINE_TOKEN_ENV]: '' }), AGENT, MODEL],
-      ['no Sandbox binding', laneEnv({ SANDBOX: undefined }), AGENT, MODEL],
+      ['no namespace get', laneEnv({ ENGINE: { idFromName() {} } }), AGENT, MODEL],
+      ['no namespace naming', laneEnv({ ENGINE: { get() {} } }), AGENT, MODEL],
+      ['no engine binding', laneEnv({ ENGINE: undefined }), AGENT, MODEL],
       ['serving many installations', laneEnv({ CHICKPEA_TENANCY: 'installation' }), AGENT, MODEL],
       ['malformed tenancy', laneEnv({ CHICKPEA_TENANCY: 'many' }), AGENT, MODEL],
       ['another Agent', laneEnv(), 'agent_other', MODEL],
@@ -110,6 +110,7 @@ test('a route needs every precondition; any one missing gives none', async () =>
 // Agent's engine Sandbox serving another Agent.
 test('each Agent has its own engine Sandbox id, which no workspace id takes', () => {
   const id = engineSandboxId(AGENT);
+  assert.equal(id, opaqueId('engine', AGENT));
   assert.match(id, /^engine_[0-9a-f]{40}$/);
   assert.equal(engineSandboxId(AGENT), id);
   assert.notEqual(engineSandboxId('agent_other'), id);

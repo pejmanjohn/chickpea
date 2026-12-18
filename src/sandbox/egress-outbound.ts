@@ -206,33 +206,6 @@ export async function packageRegistrySandboxOutbound(
   }
 }
 
-export const NATIVE_ENGINE_TOKEN_ENV = 'NATIVE_ENGINE_CLAUDE_TOKEN';
-
-/** Whether this deployment runs native engines at all, which takes the lane variable and the owner's token. */
-export function nativeEnginesConfigured(env: unknown): boolean {
-  const { CHICKPEA_NATIVE_ENGINES: engines, [NATIVE_ENGINE_TOKEN_ENV]: token } = (env ?? {}) as Record<string, unknown>;
-  return typeof engines === 'string' && engines !== '' && typeof token === 'string' && token !== '';
-}
-
-/**
- * The model host, for a native engine's CLI (native/engine-outbound.ts).
- * Without the variable and the token this is the catch-all's denial. No
- * Sandbox is asked and no engine code loads.
- */
-export async function engineModelSandboxOutbound(
-  request: Request,
-  rawEnv: unknown,
-  ctx: SandboxOutboundContext,
-): Promise<Response> {
-  try {
-    if (!nativeEnginesConfigured(rawEnv)) return denySandboxOutbound();
-    const { engineModelOutbound } = await import('./native/engine-outbound.ts');
-    return await engineModelOutbound(request, rawEnv, ctx);
-  } catch {
-    return denySandboxOutbound();
-  }
-}
-
 export function denySandboxOutbound(): Response {
   return new Response('Origin is disallowed', { status: SANDBOX_BLOCKED_STATUS });
 }

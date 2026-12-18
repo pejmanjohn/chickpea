@@ -19,7 +19,6 @@ import { start } from '@flue/runtime/node';
 import { Hono } from 'hono';
 
 import { useOfflineEngineLaneForTests } from '../src/agents/engine-route.ts';
-import { openEngineTurn } from '../src/agents/engine-turn.ts';
 import { modelAccessInterceptor } from '../src/agents/model-access-lookup.ts';
 import { createNativeEngineInterceptor } from '../src/agents/native-engine-provider.ts';
 import { ChickpeaSlack } from '../src/agents/slack-thread.ts';
@@ -30,15 +29,16 @@ import { registerPiProvider } from '../src/config/pi-provider-registry.ts';
 import type { PlatformEnv } from '../src/config/state-backend.ts';
 import { noteAgentAuthoringActivation } from '../src/management/workspace-change-tools.ts';
 import { memoryToolPolicyInterceptor, observeMemoryToolPolicy } from '../src/memory/tool-policy.ts';
-import { SandboxPolicyState, type SandboxPolicyStorage } from '../src/sandbox/cloudflare-policy.ts';
-import { NATIVE_ENGINE_TOKEN_ENV, nativeEnginesConfigured } from '../src/sandbox/egress-outbound.ts';
+import type { Fetcher } from '@cloudflare/workers-types';
+import { EngineMemory } from './fixtures/engine-storage.ts';
+import { EngineStore } from '../src/sandbox/native/engine-store.ts';
+import { EngineState, type EngineContainer } from '../src/sandbox/native/engine-container.ts';
+import { engineSandboxId, nativeEnginesConfigured } from '../src/sandbox/native/engine-config.ts';
 import { claudeCodeExecution } from '../src/sandbox/native/claude-code.ts';
 import { engineDaemon, type DaemonInput, type DaemonOutput } from '../src/sandbox/native/daemon.ts';
 import { ENGINE_DAEMON_PORT, ENGINE_KEY_HEADER } from '../src/sandbox/native/daemon-protocol.ts';
-import {
-  EngineSandboxState, type EngineContainer, type EngineLinkCall, type EngineReport,
-} from '../src/sandbox/native/engine-legacy.ts';
-import { engineHost, type EngineSandbox } from '../src/sandbox/native/engine-host.ts';
+import type { EngineLinkCall, EngineRecord, EngineReport } from '../src/sandbox/native/engine-contract.ts';
+import type { EngineSandbox } from '../src/sandbox/native/engine-host.ts';
 import { observeSlackAnswerStep, slackToolBoundaryFoldInterceptor } from '../src/slack/follow-up-fold.ts';
 import { resolveSlackInstallationExecutionContext } from '../src/slack/installation-execution.ts';
 import { setNodeTurnRelayWakeDefaults } from '../src/slack/node-turn-relay.ts';
@@ -55,7 +55,7 @@ import { AGENT, MEMBER, OWNER, PUBLIC_CHANNEL, TEAM, withLane, type Lane } from 
  * interceptors a Slack turn runs under. A signed Slack event goes in through
  * the events route, and the reply is read from the fake Slack backend.
  *
- * The engine Sandbox is a stand-in made of the real parts: EngineSandboxState
+ * The engine object is a stand-in made of the real parts: EngineState
  * holds the grant, engineDaemon is the daemon, and claudeCodeExecution drives
  * the fake CLI as its binary. The loopback Messages server spends and
  * reports through the state's `egress` for each actual request.
@@ -69,7 +69,6 @@ import { AGENT, MEMBER, OWNER, PUBLIC_CHANNEL, TEAM, withLane, type Lane } from 
 const FAKE_CLI = fileURLToPath(new URL('./fixtures/claude-code/fake-cli.mjs', import.meta.url));
 const MODEL_ID = 'claude-sonnet-5-5';
 const AGENT_MODEL = `anthropic/${MODEL_ID}`;
-const OWNER_TOKEN = 'sk-ant-oat01-the-owners-subscription-token';
 const READ = `mcp__${MCP_ACCOUNT}__${MCP_TOOLS.read}`;
 const PI_FOOTER = `Sprout | ${AGENT_MODEL} | <https://chickpea.example/admin/agents/agent_sprout|Configure>`;
 const ENGINE_FOOTER = `Sprout | ${AGENT_MODEL} · via Claude Code | <https://chickpea.example/admin/agents/agent_sprout|Configure>`;
@@ -80,17 +79,10 @@ const PARAGRAPH = [
   'That detail can tell you whether the driver left it at another entrance or with a neighbor.',
 ].join(' ');
 const ENDING = 'If you still cannot find the parcel, contact the carrier with your tracking number.';
-const ENGINE_RECORD = 'chickpea.sandbox.engine.v1';
 
 const seconds = Math.floor(Date.now() / 1000) - 60;
 let tick = 0;
 const timestamp = () => `${seconds}.${String(++tick).padStart(6, '0')}`;
-
-class MemoryStorage implements SandboxPolicyStorage {
-  readonly values = new Map<string, unknown>();
-  async get<T>(key: string): Promise<T | undefined> { return structuredClone(this.values.get(key)) as T | undefined; }
-  async put<T>(key: string, value: T): Promise<void> { this.values.set(key, structuredClone(value)); }
-}
 
 interface Launch {
   mode: string;
@@ -109,11 +101,10 @@ interface Launch {
   };
 }
 
-/** The Agent's engine Sandbox and its container. */
+/** The Agent's engine object and its container. */
 async function engineSandboxStandIn(enabled: () => boolean) {
   const directory = mkdtempSync(join(tmpdir(), 'chickpea-engine-stand-in-'));
-  const storage = new MemoryStorage();
-  const policy = new SandboxPolicyState(storage);
+  const storage = new EngineMemory();
   const seen = {
     link: [] as string[], launches: [] as Launch[], reports: [] as EngineReport[],
     /** Called once a poll has answered after the report of a request that never finished was stored. */
@@ -124,20 +115,30 @@ async function engineSandboxStandIn(enabled: () => boolean) {
   };
   let daemon: { handle(input: DaemonInput): Promise<DaemonOutput> } | undefined;
 
+  let labels: Record<string, string> = {};
+  const image = 'test@sha256:' + 'a'.repeat(64);
   const container: EngineContainer = {
-    running: () => daemon !== undefined,
-    async fetch(request, port) {
-      assert.equal(port, ENGINE_DAEMON_PORT);
-      if (!daemon) throw new TypeError('connection refused');
-      const output = await daemon.handle({
-        method: request.method, path: new URL(request.url).pathname,
-        key: request.headers.get(ENGINE_KEY_HEADER) ?? undefined, body: await request.text(),
-      });
-      return output.body === undefined
-        ? new Response(null, { status: output.status })
-        : Response.json(output.body, { status: output.status });
+    images: { engine: image },
+    get running() { return daemon !== undefined; },
+    async inspect() { return daemon ? { image, labels } : null; },
+    async interceptAllOutboundHttp() {},
+    async interceptOutboundHttps() {},
+    async setInactivityTimeout() {},
+    getTcpPort(port) {
+      return { async fetch(request) {
+        assert.equal(port, ENGINE_DAEMON_PORT);
+        if (!daemon) throw new TypeError('connection refused');
+        const output = await daemon.handle({
+          method: request.method, path: new URL(request.url).pathname,
+          key: request.headers.get(ENGINE_KEY_HEADER) ?? undefined, body: await request.text(),
+        });
+        return output.body === undefined
+          ? new Response(null, { status: output.status })
+          : Response.json(output.body, { status: output.status });
+      } };
     },
-    async startProcess(_command, options) {
+    start(options) {
+      labels = options.labels;
       daemon = { handle: engineDaemon({
         boot: randomUUID(), key: options.env.CHICKPEA_ENGINE_KEY!,
         execution(launch) {
@@ -157,13 +158,12 @@ async function engineSandboxStandIn(enabled: () => boolean) {
           });
         },
       }) };
-      return { async waitForPort() {} };
     },
-    async killProcess() { daemon = undefined; },
+    async destroy() { daemon = undefined; },
   };
-  const state = new EngineSandboxState({
-    enabled, storage, claimHost: () => policy.claimEngineHost(), container, now: Date.now,
-    randomBytes: (length) => crypto.getRandomValues(new Uint8Array(length)),
+  const state = new EngineState({
+    allowed: enabled, store: new EngineStore(storage), container, now: Date.now,
+    until: Date.now() + 3_600_000, wait: async () => {}, outbound: () => ({} as Fetcher),
   });
 
   async function modelRequest(placeholder: string, model: string) {
@@ -186,7 +186,8 @@ async function engineSandboxStandIn(enabled: () => boolean) {
   }
 
   function grant() {
-    return (storage.values.get(ENGINE_RECORD) as { grant?: { spent: number; launches: number } } | undefined)?.grant;
+    const slot = (storage.value as EngineRecord | undefined)?.slot;
+    return slot && 'grant' in slot ? slot.grant : undefined;
   }
 
   const messages = createServer(async (req, res) => {
@@ -230,7 +231,7 @@ async function engineSandboxStandIn(enabled: () => boolean) {
   return {
     sandbox, seen, state,
     grant,
-    hosted: () => storage.values.has(ENGINE_RECORD),
+    hosted: () => storage.value !== undefined,
     close() {
       messages.close();
       rmSync(directory, { recursive: true, force: true });
@@ -396,7 +397,13 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
       const pi = piStandIn();
       const engines = JSON.stringify([{ agentId: AGENT, engine: 'claude-code', ownerMembershipId: lane.owner.membership.id }]);
       const setVariable = (present: boolean) => {
-        laneEnv = { SANDBOX: {}, ...(present ? { CHICKPEA_NATIVE_ENGINES: engines } : {}), [NATIVE_ENGINE_TOKEN_ENV]: OWNER_TOKEN };
+        laneEnv = {
+          ENGINE: {
+            idFromName(name: string) { assert.equal(name, engineSandboxId(AGENT)); return name; },
+            get: () => standIn.sandbox,
+          },
+          ...(present ? { CHICKPEA_NATIVE_ENGINES: engines } : {}),
+        };
         useOfflineEngineLaneForTests(laneEnv);
       };
 
@@ -407,9 +414,6 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           stagedReads.push(turnJobId);
           return readStagedSlackTurnInput(turnJobId);
         },
-        open: (input) => openEngineTurn({
-          ...input, host: engineHost(input.env, input.plan.agentId, { sandbox: standIn.sandbox }),
-        }),
       });
       const runtime = await start({ agents: [ChickpeaSlack], providers: [] });
       const passThrough: FlueExecutionInterceptor = (_operation, _context, next) => next();
@@ -574,7 +578,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'Order 42 is packed.']]);
           assert.equal(turn.footer, PI_FOOTER);
           assert.deepEqual(turn.stagedReads, [], 'the interceptor made no state read');
-          assert.deepEqual([turn.link, turn.launches.length, standIn.hosted()], [[], 0, false], 'the engine Sandbox was never addressed');
+          assert.deepEqual([turn.link, turn.launches.length, standIn.hosted()], [[], 0, false], 'the engine object was never addressed');
           assert.deepEqual(turn.reads, [MCP_TOOLS.read]);
           assert.deepEqual(turn.replyRows.map(({ provider, outcome }) => [provider, outcome]),
             [['anthropic', 'completed'], ['anthropic', 'completed']]);
@@ -609,7 +613,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, `Order 43: ${firstRaw}`]]);
           assert.equal(turn.footer, ENGINE_FOOTER);
           assert.deepEqual(turn.reads, [MCP_TOOLS.read], 'one tool call reached the connection, through Flue');
-          assert.deepEqual(turn.link, ['prepare', 'start', 'permit', 'result', 'permit', 'erase', 'release']);
+          assert.deepEqual(turn.link, ['start', 'permit', 'result', 'permit', 'erase', 'release']);
           assert.equal(turn.reports.length, 2);
           assert.deepEqual(turn.replyRows, turn.reports.map(usageOf), 'one row per model request, as the Worker counted it');
           assert.deepEqual(turn.turnRow, { status: 'completed', ...ENGINE_TURN });
@@ -635,7 +639,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           ], 'the CLI received the full mounted roster under its Flue names');
           assert.equal(report.env.CLAUDE_CODE_OAUTH_TOKEN, launch!.placeholder);
           assert.match(launch!.placeholder, /^sk-ant-oat01-cpe-[0-9a-f]{32}$/);
-          assert.ok(!JSON.stringify(report).includes(OWNER_TOKEN), 'the owner\'s token never reached the CLI');
+          assert.ok(!('NATIVE_ENGINE_CLAUDE_TOKEN' in report.env));
           assert.ok(report.stdin.includes('Where is order 43?'));
           assert.ok(report.systemPrompt.includes('Help the team.'));
         });
@@ -657,7 +661,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           const turn = await say({ user: MEMBER, text: 'Where is order 43?' });
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);
           assert.deepEqual([turn.link, turn.launches.length, turn.reports.length, turn.reads], [[], 0, 0, []],
-            'the engine Sandbox was not addressed at all');
+            'the engine object was not addressed at all');
           assert.equal(standIn.grant(), undefined);
           assert.deepEqual(turn.engineEvents, [{ event: 'chickpea.native_engine.launch_refused', refusal: 'not_owner' }]);
           assert.equal(turn.footer, ENGINE_FOOTER, 'the plan froze the engine, and the notice says so');
@@ -692,7 +696,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           const finals = lane.slack.finals().filter((entry) => entry.index >= turn.mark).map((entry) => [entry.threadTs, entry.text]);
           assert.deepEqual(finals, [[turn.root, 'Order 43: out for delivery'], [turn.root, AGENT_FAILURE_TEXT]],
             'the owner is answered, and the teammate\'s message gets its own, refused turn');
-          assert.deepEqual(standIn.seen.link.slice(-7), ['prepare', 'start', 'permit', 'result', 'permit', 'erase', 'release']);
+          assert.deepEqual(standIn.seen.link.slice(-6), ['start', 'permit', 'result', 'permit', 'erase', 'release']);
           assert.equal(turn.launches.length, 1);
           assert.equal(standIn.seen.launches.at(-1), turn.launches[0], 'no engine started for the teammate');
           assert.ok(!turn.launches[0]!.report().stdin.includes('Also check order 44'), 'whose words never reached the owner\'s engine');
@@ -717,7 +721,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           });
           standIn.seen.onWaiting = undefined;
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, `Stopped by <@${OWNER}>.`]]);
-          assert.deepEqual(turn.link, ['prepare', 'start', 'permit', 'result', 'permit', 'stop', 'erase', 'release']);
+          assert.deepEqual(turn.link, ['start', 'permit', 'result', 'permit', 'stop', 'erase', 'release']);
           assert.deepEqual(turn.replyRows, turn.reports.map(usageOf), 'the request cut by the stop is recorded as stopped');
           assert.deepEqual(turn.turnRow, { status: 'interrupted', ...ENGINE_TURN });
           assert.deepEqual(turn.reports.map(({ state }) => state), ['final', 'started']);
@@ -733,7 +737,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           orders.answers.push(new Error('Order 43 is unavailable.'), 'ships Friday');
           const turn = await say({ user: OWNER, text: 'Check orders 43 and 44.', mode: 'two-calls' });
           assert.deepEqual(turn.reads, [MCP_TOOLS.read, MCP_TOOLS.read]);
-          assert.deepEqual(turn.link, ['prepare', 'start', 'permit', 'result', 'permit', 'result', 'permit', 'erase', 'release']);
+          assert.deepEqual(turn.link, ['start', 'permit', 'result', 'permit', 'result', 'permit', 'erase', 'release']);
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'Order 44: ships Friday']]);
           const [launch] = turn.launches;
           assert.deepEqual(launch!.report().calls.map(({ result }) => result), [
@@ -885,7 +889,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           };
           const turn = await say({ user: OWNER, text: 'Recheck order 43.' });
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);
-          assert.deepEqual(turn.link, ['prepare', 'start', 'permit', 'stop', 'erase', 'release'],
+          assert.deepEqual(turn.link, ['start', 'permit', 'stop', 'erase', 'release'],
             'the tool result never reached the engine and no second request was permitted');
           assert.equal(turn.reports.length, 1);
           assert.deepEqual(turn.engineEvents, [{ event: 'chickpea.native_engine.step_refused', refusal: 'connection_changed' }]);
