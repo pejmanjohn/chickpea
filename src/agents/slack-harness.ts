@@ -1,4 +1,4 @@
-import { setTimeout as pause } from 'node:timers/promises';
+import timers from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { getCurrentSystemPrompt, getCurrentTools, type Message } from '@earendil-works/pi-ai';
 import * as v from 'valibot';
@@ -15,14 +15,18 @@ import { promptMemoryText } from '../slack/web-client-context.ts';
 type Command = LinkRequest['command'];
 export type ToolBinding = { name: string; alias: string };
 type ToolCall = { name: string; callId: string; args: Record<string, unknown> };
-export type CompletedSlackTool = ToolCall & { output: string };
+export type CompletedSlackTool = ToolCall & { output: string; error?: true };
 export type SlackHarnessStep =
   | { kind: 'answer'; text: string }
-  | ({ kind: 'tool' } & ToolCall);
+  | ({ kind: 'tool'; afterTool?: true } & ToolCall);
 
 const MAX_COMPLETED_CALL_BYTES = 1024 * 1024;
 
+type RelaunchReason = 'memory' | 'file_check' | 'tools' | 'result';
+
 export interface SlackHarnessLink {
+  maxResultLength?: number;
+  retool?: true;
   job: LinkRequest['job'];
   restore?(completed: readonly CompletedSlackTool[]): void;
   exchange(request: LinkRequest): Promise<unknown>;
@@ -31,8 +35,9 @@ export interface SlackHarnessLink {
 export interface SlackSubmission {
   turnJobId: string;
   tools: 'mounted' | readonly ToolBinding[];
+  reserved?: RegExp;
   authorize(saved?: AgentMemory): Promise<boolean>;
-  open(expiresAt?: number): SlackHarnessLink;
+  open(expiresAt?: number, reason?: RelaunchReason): SlackHarnessLink;
 }
 
 interface Session {
@@ -71,7 +76,7 @@ function memoryInSignal(body: string) {
 
 function confirmedSave(completed: readonly CompletedSlackTool[], write: CompletedSlackTool) {
   const read = completed.findLast((call) => call.name === 'inspect_memory');
-  if (!read || typeof write.args.body !== 'string') return;
+  if (!read || read.error || write.error || typeof write.args.body !== 'string') return;
   const before = v.safeParse(v.object({ agentId: v.string(), revision: v.number(), body: v.string() }), managementResult(read.output));
   if (!before.success || before.output.agentId !== read.args.agentId || before.output.revision !== write.args.expectedRevision) return;
   const receipt = appliedMemoryReceipt(managementResult(write.output), before.output.agentId);
@@ -81,11 +86,12 @@ function confirmedSave(completed: readonly CompletedSlackTool[], write: Complete
 }
 
 // Codex reserves mcp__ and message_user. Reserve cp_ for generated aliases.
-function bindTools(messages: Message[], selection: SlackSubmission['tools'], fileCheck?: string) {
+function bindTools(messages: Message[], submission: SlackSubmission, fileCheck?: string) {
+  const { tools: selection, reserved = /^(mcp__|cp_|message_user$)/ } = submission;
   const mounted = getCurrentTools(messages).filter((tool) => !fileCheck || FILE_REPAIR_TOOLS.has(tool.name));
   const bindings = selection === 'mounted' ? mounted.map(({ name }, index) => ({
     name,
-    alias: /^[A-Za-z0-9_-]{1,64}$/.test(name) && !/^(mcp__|cp_|message_user$)/.test(name)
+    alias: /^[A-Za-z0-9_-]{1,64}$/.test(name) && !reserved.test(name)
       ? name : ('cp_' + index + '_' + name.replace(/[^A-Za-z0-9_-]/g, '_')).slice(0, 64),
   })) : selection;
   const tools = new Map<string, string>();
@@ -121,7 +127,7 @@ async function send(link: SlackHarnessLink, command: Command, signal?: AbortSign
     const progress = readProgress(job, await bounded(link.exchange({ job, command }), expiresAt, signal));
     if (command.kind !== 'stop' || progress.kind !== 'stopping') return progress;
     // Repeating Stop is safe while the worker waits for process exit.
-    await pause(Math.min(250, expiresAt - Date.now()));
+    await timers.setTimeout(Math.min(250, expiresAt - Date.now()));
   }
 }
 
@@ -199,12 +205,12 @@ export class SlackHarnessTurn {
       session.completed = [];
       session.fileCheck = prompt.fileCheck;
       session.replacementMessage = (session.replacementMessage ?? session.prompt) + '\n\n' + prompt.fileCheck;
-      return this.refresh(session, bindTools(messages, 'mounted', session.fileCheck), messages, signal);
+      return this.refresh(session, bindTools(messages, this.submission, session.fileCheck), messages, signal, 'file_check');
     }
     if (this.session && !prompt.message.startsWith(this.session.prompt + '\n\n')) {
       throw new Error('Expected a new Slack follow-up.');
     }
-    const bindings = bindTools(messages, this.submission.tools);
+    const bindings = bindTools(messages, this.submission);
     await this.close();
     this.session = {
       link: this.submission.open(), prompt: prompt.message, bindings,
@@ -219,7 +225,7 @@ export class SlackHarnessTurn {
     const call = reply?.role === 'assistant' && reply.content.length === 1 ? reply.content[0] : undefined;
     const session = this.session;
     const pending = session?.pending;
-    if (!session || !pending || result?.role !== 'toolResult' || result.isError ||
+    if (!session || !pending || result?.role !== 'toolResult' ||
         result.toolName !== pending.name || result.toolCallId !== pending.callId ||
         call?.type !== 'toolCall' || call.id !== pending.callId || call.name !== pending.name ||
         !isDeepStrictEqual(call.arguments, pending.args) ||
@@ -232,11 +238,17 @@ export class SlackHarnessTurn {
       throw new Error('Slack request changed during a tool call.');
     }
     const output = text(result.content);
+    const { maxResultLength, retool } = session.link;
+    const oversized = output.length > (maxResultLength ?? MAX_LINK_RESULT_LENGTH);
+    const response = oversized && maxResultLength !== undefined
+      ? { output: `Tool result too large (${output.length} UTF-16 units, limit ${maxResultLength}).`, error: true as const }
+      : { output, ...(result.isError ? { error: true as const } : {}) };
+    const command: Extract<Command, { kind: 'result' }> = { kind: 'result', seq: pending.seq, ...response };
     delete session.pending;
     if (this.submission.tools === 'mounted') {
-      const bindings = bindTools(messages, 'mounted', session.fileCheck);
+      const bindings = bindTools(messages, this.submission, session.fileCheck);
       const { name, callId, args } = pending;
-      const completed = { name, callId, args, output };
+      const completed = { name, callId, args, ...response };
       const save = name === 'update_agent_memory' ? confirmedSave(session.completed, completed) : undefined;
       const replace = save && save.previous !== '' && !save.saved.body.startsWith(save.previous + '\n');
       if (save) session.saved = save.saved;
@@ -252,15 +264,21 @@ export class SlackHarnessTurn {
       session.completedBytes += Buffer.byteLength(JSON.stringify(completed));
       if (session.completedBytes > MAX_COMPLETED_CALL_BYTES) throw new Error('Slack tool history limit exceeded.');
       session.completed.push(completed);
-      if (replace || output.length > MAX_LINK_RESULT_LENGTH || !isDeepStrictEqual(bindings, session.bindings)) {
-        return this.refresh(session, bindings, messages, signal);
+      if (replace) return this.refresh(session, bindings, messages, signal, 'memory');
+      if (oversized && maxResultLength === undefined) return this.refresh(session, bindings, messages, signal, 'result');
+      if (!isDeepStrictEqual(bindings, session.bindings)) {
+        if (!retool) return this.refresh(session, bindings, messages, signal, 'tools');
+        command.reads = bindings.reads;
+        session.bindings = bindings;
       }
     }
-    return { kind: 'result', seq: pending.seq, output };
+    return command;
   }
 
   // Codex fixes tools at thread creation. A skill can add tools, and a Slack file page can exceed a link result.
-  private async refresh(session: Session, bindings: Session['bindings'], messages: Message[], signal: AbortSignal): Promise<Command> {
+  private async refresh(
+    session: Session, bindings: Session['bindings'], messages: Message[], signal: AbortSignal, reason: RelaunchReason,
+  ): Promise<Command> {
     const aliases = new Map([...bindings.tools].map(([alias, tool]) => [tool, alias]));
     const completed = session.completed.map((item) => {
       const alias = aliases.get(item.name);
@@ -272,7 +290,7 @@ export class SlackHarnessTurn {
     const previous = session.link.job;
     signal.throwIfAborted();
     if (Date.now() >= previous.expiresAt) throw new Error('Slack worker expired.');
-    const link = this.submission.open(previous.expiresAt);
+    const link = this.submission.open(previous.expiresAt, reason);
     const { job } = link;
     if (job.instanceId !== previous.instanceId || job.harness !== previous.harness || job.model !== previous.model ||
         job.fundingId !== previous.fundingId || job.expiresAt > previous.expiresAt || job.submissionId === previous.submissionId) {
@@ -304,9 +322,10 @@ export class SlackHarnessTurn {
     let command = messages[last]?.role === 'toolResult' ? await this.result(messages, last, signal) : await this.start(messages, signal);
     const session = this.session;
     if (!session) throw new Error('Missing Slack worker.');
+    const afterTool = command.kind === 'result';
     // Only Flue's successful declaration can open the next answer to progressive delivery.
     const declaration = session.completed.at(-1);
-    const stream = declaration?.name === SLACK_STREAM_ANSWER_TOOL_NAME &&
+    const stream = declaration?.name === SLACK_STREAM_ANSWER_TOOL_NAME && !declaration.error &&
       declaration.output === JSON.stringify(SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT) ? onDelta : undefined;
     let permitted: number | undefined;
     let sent = '';
@@ -316,6 +335,7 @@ export class SlackHarnessTurn {
       const event = await send(session.link, command, signal);
       this.check(session, signal);
       if (event.kind === 'running' || event.kind === 'stopping') {
+        let delay = 25;
         if (event.kind === 'running' && event.prefix) {
           const { seq, text } = event.prefix;
           if (!stream || seq !== permitted || !text.startsWith(sent)) throw new Error('Unexpected Slack answer prefix.');
@@ -323,9 +343,10 @@ export class SlackHarnessTurn {
             await this.authorize(session, signal);
             stream(text.slice(sent.length));
             sent = text;
+            delay = 400;
           }
         }
-        await pause(25, undefined, { signal });
+        await timers.setTimeout(delay, undefined, { signal });
         command = { kind: 'poll' };
         continue;
       }
@@ -337,12 +358,10 @@ export class SlackHarnessTurn {
         session.answered = true;
         return event;
       }
-      if (sent || (stream && event.kind === 'read') ||
-          (event.kind !== 'model' && event.kind !== 'read') || event.seq !== session.nextSeq++) {
+      if (sent || (event.kind !== 'model' && event.kind !== 'read') || event.seq !== session.nextSeq++) {
         throw new Error('Slack worker ended or lost its place.');
       }
       if (event.kind === 'model') {
-        // Each Flue step accounts for one provider request, including on a fresh worker.
         if (permitted) throw new Error('Unexpected second Slack model request.');
         permitted = event.seq;
         command = { kind: 'permit', seq: event.seq, ...(stream ? { streamAnswer: true } : {}) };
@@ -356,7 +375,7 @@ export class SlackHarnessTurn {
       await this.authorize(session, signal);
       this.calls.add(callId);
       session.pending = { seq, name, callId, args: structuredClone(args) };
-      return { kind: 'tool', name, callId, args };
+      return { kind: 'tool', name, callId, args, ...(afterTool ? { afterTool: true } : {}) };
     }
   }
 

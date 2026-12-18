@@ -84,3 +84,15 @@ test('a missing or duplicate receipt or a value JSON would rewrite never becomes
     assert.equal((await stream.result()).responseId, mode === 'missing' ? undefined : report.responseId);
   }
 });
+
+test('only a subsequent tool call may complete without a report and it carries no usage or response id', async () => {
+  for (const step of [tool, { kind: 'answer', text: 'Done' } as const]) {
+    const message = await slackHarnessStream(model, signal, async () => step).result();
+    assert.equal(message.stopReason, 'error', step.kind);
+    assert.deepEqual(message.content, []);
+  }
+  const message = await slackHarnessStream(model, signal, async () => ({ ...tool, afterTool: true })).result();
+  assert.equal(message.stopReason, 'toolUse');
+  assert.deepEqual(message.usage, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: usage.cost });
+  assert.equal(message.responseId, undefined);
+});

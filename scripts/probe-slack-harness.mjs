@@ -169,7 +169,8 @@ async function authorize(lane, observation, saved) {
 }
 
 // A mounted turn may start several Docker processes. Share one worker lifetime across them.
-function openWorker(mount, observation, route, expiresAt) {
+function openWorker(mount, observation, route, expiresAt, reason) {
+  if (expiresAt) assert.ok(['memory', 'file_check', 'tools', 'result'].includes(reason));
   const endpoint = expiresAt ? route.replacement : route.claude;
   if (route.claude) assert.ok(endpoint, 'Missing replacement Claude Code worker');
   const job = {
@@ -316,6 +317,9 @@ function checkReports(lane) {
     const rows = lane.db.all(`SELECT outcome, provider_response_id AS id, input_tokens AS input, output_tokens AS output,
       cache_read_tokens AS cached, output_tokens_reasoning AS reasoning
       FROM usage_model_requests WHERE run_id = ? AND purpose = 'reply' ORDER BY rowid`, route.submission);
+    for (const index of route.zeroSteps.toReversed()) {
+      assert.deepEqual({ ...rows.splice(index, 1)[0] }, { outcome: 'completed', id: null, input: 0, output: 0, cached: 0, reasoning: null });
+    }
     if (denied || interruptedRequest) {
       const outcome = route.aborted ? 'stopped' : 'error';
       assert.deepEqual({ ...rows.pop() }, { outcome, id: null, input: 0, output: 0, cached: 0, reasoning: null });
@@ -394,7 +398,9 @@ async function scenario(lane, mount, orders) {
           await config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision);
           route.revoked = true;
         }
-        return await route.worker.step(messages, options.signal, append);
+        const step = await route.worker.step(messages, options.signal, append);
+        if (step.kind === 'tool' && step.afterTool && !route.report?.()) route.zeroSteps.push(route.steps);
+        return step;
       } catch (error) {
         if (options.signal.aborted) route.aborted = true;
         else {
@@ -403,6 +409,7 @@ async function scenario(lane, mount, orders) {
         }
         throw error;
       } finally {
+        route.steps++;
         const report = route.report?.();
         delete route.report;
         if (report) record({ responseId: report.id, usage: reportedUsage(report.usage) });
@@ -422,6 +429,8 @@ async function scenario(lane, mount, orders) {
     route.runId = observation.target.workCorrelation.runId;
     if (route.harness !== 'pi') {
       route.launchReports = [];
+      route.steps = 0;
+      route.zeroSteps = [];
       const { runtimePlan } = readStagedSlackTurnInput(observation.target.turnJobId);
       const grants = runtimePlan.mcpConnections;
       assert.deepEqual(grants.map(({ id, allowedTools }) => [id, allowedTools]),
@@ -430,7 +439,7 @@ async function scenario(lane, mount, orders) {
         turnJobId: observation.target.turnJobId,
         tools: full ? 'mounted' : grants.map(() => ({ name: ORDER_READ, alias: NATIVE_READ })),
         authorize: (saved) => authorize(lane, observation, saved),
-        open: (expiresAt) => openWorker(mount, observation, route, expiresAt),
+        open: (expiresAt, reason) => openWorker(mount, observation, route, expiresAt, reason),
       });
     }
     try {

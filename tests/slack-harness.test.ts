@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import timers from 'node:timers/promises';
 import { fauxAssistantMessage, fauxToolCall, type Message, type ToolResultMessage, type UserMessage } from '@earendil-works/pi-ai';
 
-import { SlackHarnessTurn, slackHarnessPrompt, slackMemoryCurrent, type CompletedSlackTool } from '../src/agents/slack-harness.ts';
+import { SlackHarnessTurn, slackHarnessPrompt, slackMemoryCurrent, type CompletedSlackTool, type SlackHarnessLink } from '../src/agents/slack-harness.ts';
+import { agentMemoryPromptBlock } from '../src/memory/runtime.ts';
+import { promptMemoryText } from '../src/slack/web-client-context.ts';
 import type { AgentMemory } from '../src/memory/types.ts';
 import { CHICKPEA_SLACK_AGENT_NAME } from '../src/agents/names.ts';
 import { bindCurrentRequestConversation, memoryToolPolicyInterceptor, serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
@@ -32,24 +35,31 @@ function harness(
   authorize: (saved?: AgentMemory) => Promise<boolean> = async () => true,
   stop = (): LinkProgress => ({ kind: 'stopped' }),
   tools: ConstructorParameters<typeof SlackHarnessTurn>[0]['tools'] = [{ name: tool.name, alias: 'lookup' }],
+  capabilities: Pick<SlackHarnessLink, 'maxResultLength' | 'retool'> = {},
+  reserved?: RegExp,
 ) {
   const sent: LinkRequest['command'][] = [];
+  const reasons: (string | undefined)[] = [];
   const restores: (readonly CompletedSlackTool[])[] = [];
   const turn = new SlackHarnessTurn({
-    turnJobId, tools, authorize,
-    open: (expiresAt) => ({
-      job: { hostId: 'host', harness: 'codex', instanceId: 'thread', submissionId: randomUUID(),
-        generation: 1, fundingId: 'offline', model: 'fixture', expiresAt: expiresAt ?? Date.now() + 30_000 },
-      restore(completed) { restores.push(completed); },
-      async exchange({ job, command }) {
-        sent.push(command);
-        if (command.kind === 'stop') return { job, progress: stop() };
-        if (command.kind === 'erase') return { job, progress: { kind: 'erased' } };
-        return { job, progress: await progress.shift() };
-      },
-    }),
+    turnJobId, tools, authorize, ...(reserved ? { reserved } : {}),
+    open(expiresAt, reason) {
+      reasons.push(reason);
+      return {
+        ...capabilities,
+        job: { hostId: 'host', harness: 'codex', instanceId: 'thread', submissionId: randomUUID(),
+          generation: 1, fundingId: 'offline', model: 'fixture', expiresAt: expiresAt ?? Date.now() + 30_000 },
+        restore(completed) { restores.push(completed); },
+        async exchange({ job, command }) {
+          sent.push(command);
+          if (command.kind === 'stop') return { job, progress: stop() };
+          if (command.kind === 'erase') return { job, progress: { kind: 'erased' } };
+          return { job, progress: await progress.shift() };
+        },
+      };
+    },
   });
-  return { turn, sent, restores };
+  return { turn, sent, restores, reasons };
 }
 
 test('Slack signals survive Flue roster changes without carrying prior tool results into a new launch', () => {
@@ -100,7 +110,7 @@ test('a file check can resume only its answered request, once, with the export t
   const written = [...messages, reply, { ...result, toolName: 'write' }];
   const draft = [...written, fauxAssistantMessage('unposted draft')];
   const resuming = [...draft, check()];
-  const { turn, sent, restores } = harness([
+  const { turn, sent, restores, reasons } = harness([
     { kind: 'model', seq: 1 }, { ...read, name: 'write', args: write },
     { kind: 'model', seq: 3 }, { kind: 'answer', text: 'unposted draft' },
     { kind: 'model', seq: 1 }, { kind: 'answer', text: 'checked' },
@@ -131,6 +141,7 @@ test('a file check can resume only its answered request, once, with the export t
   assert.deepEqual(sent[5].turn.reads.map(({ name }) => name), ['glob', 'complete_file_delivery']);
   assert.equal(sent[5].turn.message, question.content + '\n\n' + check().content);
   assert.deepEqual(restores, []);
+  assert.deepEqual(reasons, [undefined, 'file_check']);
 });
 
 test('a worker gets only an approved tool and the result of its own call', async () => {
@@ -160,14 +171,18 @@ test('a Slack step can spend only one permit and the next step must earn a new o
   }
 });
 
-test('only an acknowledged declaration releases new text from its own authorized permit', async () => {
+test('only an acknowledged declaration releases new text from its own authorized permit', async (t) => {
+  const waits: number[] = [];
+  t.mock.method(timers, 'setTimeout', async (ms: number) => { waits.push(ms); });
   const name = 'stream_answer';
   const messages = [{ ...system, toolsAdded: [{ ...tool, name }] }, question];
   const reply = fauxAssistantMessage(fauxToolCall(name, {}, { id: 'call' }), { stopReason: 'toolUse' });
   const prefix = (text: string, seq = 3): LinkProgress => ({ kind: 'running', prefix: { seq, text } });
   const full = { kind: 'answer', text: 'Blue and green.' } as const;
   const cases: Record<string, LinkProgress[]> = {
-    repeated: [prefix('Blue'), prefix('Blue'), prefix('Blue and'), full],
+    repeated: [{ kind: 'running' }, prefix('Blue'), prefix('Blue'), prefix('Blue and'), full],
+    beforeText: [{ ...read, seq: 4, callId: 'other', name }],
+    failed: [prefix('Blue'), full],
     changed: [prefix('Blue'), prefix('Red'), full],
     foreign: [prefix('Blue', 1), full],
     mismatch: [prefix('Blue'), { kind: 'answer', text: 'Red' }],
@@ -177,20 +192,26 @@ test('only an acknowledged declaration releases new text from its own authorized
     revoked: [prefix('Blue'), prefix('Blue and'), full],
   };
   for (const [scenario, events] of Object.entries(cases)) {
+    waits.length = 0;
     const parts: string[] = [];
     const { turn, sent } = harness([
       { kind: 'model', seq: 1 }, { ...read, name, args: {} }, { kind: 'model', seq: 3 }, ...events,
     ], async () => scenario !== 'revoked' || !parts.length, undefined, 'mounted');
     assert.equal((await turn.step(messages, signal)).kind, 'tool');
     const text = scenario === 'refused' ? 'Not available' : SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT;
-    const outcome = turn.step([...messages, reply, { ...result, toolName: name,
+    const outcome = turn.step([...messages, reply, { ...result, toolName: name, isError: scenario === 'failed',
       content: [{ type: 'text', text: JSON.stringify(text) }] }], signal, (delta) => parts.push(delta));
-    if (scenario === 'repeated') assert.deepEqual(await outcome, full);
-    else await assert.rejects(outcome, /Unexpected Slack answer|lost its place|access ended/, scenario);
+    const refused = scenario === 'refused' || scenario === 'failed';
+    if (scenario === 'repeated') {
+      assert.deepEqual(await outcome, full);
+      assert.deepEqual(waits, [25, 400, 25, 400]);
+    } else if (scenario === 'beforeText') {
+      assert.deepEqual(await outcome, { kind: 'tool', name, callId: 'other', args: read.args, afterTool: true });
+    } else await assert.rejects(outcome, /Unexpected Slack answer|lost its place|access ended/, scenario);
     assert.deepEqual(parts, scenario === 'repeated' ? ['Blue', ' and'] :
-      scenario === 'foreign' || scenario === 'refused' ? [] : ['Blue'], scenario);
+      scenario === 'foreign' || refused || scenario === 'beforeText' ? [] : ['Blue'], scenario);
     assert.deepEqual(sent.filter(({ kind }) => kind === 'permit'), [
-      { kind: 'permit', seq: 1 }, { kind: 'permit', seq: 3, ...(scenario === 'refused' ? {} : { streamAnswer: true }) },
+      { kind: 'permit', seq: 1 }, { kind: 'permit', seq: 3, ...(refused ? {} : { streamAnswer: true }) },
     ]);
     await turn.close();
   }
@@ -224,19 +245,21 @@ test('a worker cannot invoke a tool absent from the selected set', async () => {
 });
 
 test('only the inspected Agent and a matching applied save can advance the admitted memory revision', async () => {
-  for (const mode of ['saved', 'changed', 'other body', 'other Agent', 'wrong revision', 'conflict', 'malformed', 'other tool']) {
+  for (const mode of ['saved', 'replace', 'changed', 'other body', 'other Agent', 'wrong revision', 'conflict', 'malformed', 'other tool']) {
     const own = { agentId: 'a', revision: 1, body: 'Keep the note.' };
-    let current = { agentId: 'a', revision: 0, body: '' };
+    let current = { agentId: 'a', revision: 0, body: mode === 'replace' ? 'Old note.' : '' };
+    const block = agentMemoryPromptBlock(current.body);
+    const original = block ? request(promptMemoryText(block).replaceAll('<', '&lt;').replaceAll('>', '&gt;')) : question;
     const inspect = mode === 'other tool' ? 'lookup' : 'inspect_memory';
     const inspectArgs = { agentId: 'a' };
     const saveArgs = { expectedRevision: 0, body: own.body };
     const write = 'update_agent_memory';
-    const { turn, sent } = harness([
+    const { turn, sent, reasons, restores } = harness([
       { kind: 'model', seq: 1 }, { kind: 'read', seq: 2, name: inspect, callId: 'read', args: inspectArgs },
       { kind: 'model', seq: 3 }, { kind: 'read', seq: 4, name: write, callId: 'save', args: saveArgs },
-      { kind: 'model', seq: 5 }, { kind: 'answer', text: 'Saved.' },
+      { kind: 'model', seq: mode === 'replace' ? 1 : 5 }, { kind: 'answer', text: 'Saved.' },
     ], async (saved) => slackMemoryCurrent(1, current, saved), undefined, 'mounted');
-    const messages: Message[] = [{ ...system, toolsAdded: [inspect, write].map((name) => ({ ...tool, name })) }, question];
+    const messages: Message[] = [{ ...system, toolsAdded: [inspect, write].map((name) => ({ ...tool, name })) }, original];
     const finish = (name: string, id: string, args: typeof inspectArgs | typeof saveArgs, value: unknown) => {
       const text = value === null ? 'invalid' : JSON.stringify(JSON.stringify({ ok: true, result: value }));
       messages.push(fauxAssistantMessage(fauxToolCall(name, args, { id }), { stopReason: 'toolUse' }),
@@ -253,6 +276,15 @@ test('only the inspected Agent and a matching applied save can advance the admit
       }],
     });
     const next = turn.step(messages, signal);
+    if (mode === 'replace') {
+      assert.deepEqual(await next, { kind: 'answer', text: 'Saved.' });
+      assert.deepEqual(reasons, [undefined, 'memory']);
+      assert.deepEqual(restores, [[{ name: write, callId: 'save', args: saveArgs,
+        output: JSON.stringify({ operationId: 'operation', revision: 1 }) }]]);
+      assert.deepEqual(sent.slice(4).map(({ kind }) => kind), ['stop', 'erase', 'start', 'permit']);
+      await turn.close();
+      continue;
+    }
     if (mode === 'saved') assert.deepEqual(await next, { kind: 'answer', text: 'Saved.' });
     else await assert.rejects(next, /access ended/);
     await turn.close();
@@ -264,7 +296,7 @@ test('only the inspected Agent and a matching applied save can advance the admit
 test('a mounted Slack page over the link limit reaches the replacement intact', async () => {
   for (const size of [32_000, 32_001]) {
     const output = '文'.repeat(size);
-    const { turn, sent, restores } = harness([
+    const { turn, sent, restores, reasons } = harness([
       { kind: 'model', seq: 1 }, { ...read, name: 'orders' },
       { kind: 'model', seq: size === 32_000 ? 3 : 1 }, { kind: 'answer', text: 'Blue' },
     ], undefined, undefined, 'mounted');
@@ -272,6 +304,7 @@ test('a mounted Slack page over the link limit reaches the replacement intact', 
     const step = turn.step([system, question, call(), { ...result, content: [{ type: 'text', text: output }] }], signal);
     assert.deepEqual(await step, { kind: 'answer', text: 'Blue' });
     await turn.close();
+    assert.deepEqual(reasons, size === 32_000 ? [undefined] : [undefined, 'result']);
     if (size === 32_000) {
       assert.deepEqual(sent[2], { kind: 'result', seq: 2, output });
       assert.deepEqual(restores, []);
@@ -309,7 +342,8 @@ test('a skill can add a tool mid-turn only after the previous worker exits and t
     let authorized = true;
     const turn = new SlackHarnessTurn({
       turnJobId, tools: 'mounted', authorize: async () => authorized,
-      open(expiresAt) {
+      open(expiresAt, reason) {
+        assert.equal(reason, expiresAt ? 'tools' : undefined);
         if (expiresAt) assert.deepEqual(commands, ['start', 'permit', 'stop', 'erase']);
         if (expiresAt && mode === 'revoked') authorized = false;
         return {
@@ -352,8 +386,20 @@ test('a skill can add a tool mid-turn only after the previous worker exits and t
   }
 });
 
-test('a failed, mismatched or withdrawn read never goes to the worker', async () => {
-  for (const change of [{ isError: true }, { toolName: 'other' }, { toolCallId: 'other' }, { content: [] }, undefined]) {
+test('a matching error reaches the worker and the turn continues to its answer', async () => {
+  const { turn, sent } = harness([
+    { kind: 'model', seq: 1 }, { ...read, name: tool.name }, { kind: 'model', seq: 3 }, { kind: 'answer', text: 'Denied.' },
+  ], undefined, undefined, 'mounted');
+  await turn.step([system, question], signal);
+  const failure = { ...result, isError: true, content: [{ type: 'text' as const, text: 'Refused' }] };
+  await assert.rejects(turn.step([system, question, call(), { ...failure, toolCallId: 'other' }], signal), /mismatched/);
+  assert.deepEqual(await turn.step([system, question, call(), failure], signal), { kind: 'answer', text: 'Denied.' });
+  assert.deepEqual(sent[2], { kind: 'result', seq: 2, output: 'Refused', error: true });
+  await turn.close();
+});
+
+test('a mismatched or withdrawn read never goes to the worker', async () => {
+  for (const change of [ { toolName: 'other' }, { toolCallId: 'other' }, { content: [] }, undefined]) {
     const { turn, sent } = harness([{ kind: 'model', seq: 1 }, read]);
     await turn.step([system, question], signal);
     const active = change ? system : { ...system, toolsAdded: [] };
@@ -452,4 +498,41 @@ test('a worker that stays in stopping cannot extend cleanup or be marked erased'
   await turn.step([system, question], signal);
   await assert.rejects(turn.close(), /expired/);
   assert.deepEqual(sent.map(({ kind }) => kind), ['start', 'permit', 'stop']);
+});
+
+test('a retool link takes new tools with the result and can call them under their mounted names', async () => {
+  const name = 'mcp__orders__lookup';
+  const update: Message = { role: 'system', timestamp: 1, content: '', toolsAdded: [{ ...tool, name }] };
+  const { turn, sent, reasons } = harness([
+    { kind: 'model', seq: 1 }, { ...read, name: tool.name },
+    { kind: 'model', seq: 3 }, { ...read, seq: 4, name, callId: 'more' },
+  ], undefined, undefined, 'mounted', { retool: true }, /^cp_/);
+  await turn.step([system, question], signal);
+  const next = await turn.step([system, question, call(), result, update], signal);
+  assert.deepEqual(next, { kind: 'tool', name, callId: 'more', args: read.args, afterTool: true });
+  assert.deepEqual(sent[2], { kind: 'result', seq: 2, output: 'blue',
+    reads: [tool.name, name].map((name) => ({ name, description: tool.description, inputSchema: tool.parameters })) });
+  assert.deepEqual(reasons, [undefined]);
+  await turn.close();
+});
+
+test('a link with a result limit gets the full page or a size error without a relaunch', async () => {
+  for (const size of [50_000, 128_000, 128_001]) {
+    const output = '文'.repeat(size);
+    const { turn, sent, reasons } = harness([
+      { kind: 'model', seq: 1 }, { ...read, name: tool.name },
+      { kind: 'model', seq: 3 }, { kind: 'answer', text: 'Done' },
+    ], undefined, undefined, 'mounted', { maxResultLength: 128_000 });
+    await turn.step([system, question], signal);
+    await turn.step([system, question, call(), { ...result, content: [{ type: 'text', text: output }] }], signal);
+    assert.deepEqual(reasons, [undefined]);
+    const command = sent[2];
+    assert.ok(command?.kind === 'result');
+    if (size > 128_000) {
+      assert.equal(command.error, true);
+      assert.match(command.output, /128001/);
+      assert.ok(command.output.length <= 128_000);
+    } else assert.deepEqual(command, { kind: 'result', seq: 2, output });
+    await turn.close();
+  }
 });

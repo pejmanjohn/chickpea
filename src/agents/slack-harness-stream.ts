@@ -37,7 +37,7 @@ export function slackHarnessStream(model: ModelIdentity, signal: AbortSignal, ru
       signal.throwIfAborted();
       const step = await run(append, record);
       signal.throwIfAborted();
-      if (!report) throw new Error('Missing Slack usage report.');
+      if (!report && (step.kind === 'answer' || !step.afterTool)) throw new Error('Missing Slack usage report.');
       if (step.kind === 'answer') {
         if (!step.text || !step.text.startsWith(text)) throw new Error('Changed Slack answer.');
         append(step.text.slice(text.length));
