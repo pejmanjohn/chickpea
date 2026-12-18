@@ -150,7 +150,7 @@ async function engineSandboxStandIn(enabled: () => boolean) {
             report: () => JSON.parse(readFileSync(reportFile, 'utf8')),
           });
           return claudeCodeExecution({
-            ...launch, fixtureMessagesUrl, binary, home: join(home, 'home'), uid: process.getuid!(), gid: process.getgid!(),
+            ...launch, sweep: () => true, fixtureMessagesUrl, binary, home: join(home, 'home'), uid: process.getuid!(), gid: process.getgid!(),
             caFile: '/etc/cloudflare/certs/cloudflare-containers-ca.crt',
           });
         },

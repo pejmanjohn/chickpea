@@ -17,6 +17,7 @@ export interface ClaudeCodeLaunch {
   uid: number;
   gid: number;
   caFile: string;
+  sweep(): boolean;
   /** Test fixtures only: a loopback Messages server in place of the model host. */
   fixtureMessagesUrl?: string;
   spawn?: typeof nodeSpawn;
@@ -85,6 +86,10 @@ export function claudeCodeExecution(launch: ClaudeCodeLaunch): WorkerExecution {
   let running = false;
   let stopped = false;
 
+  function sweep() {
+    if (!launch.sweep()) throw new Error('Engine processes survived cleanup.');
+  }
+
   function owned(path: string, write?: string) {
     if (write === undefined) mkdirSync(path, { mode: 0o700 });
     else writeFileSync(path, write, { mode: 0o600, flag: 'wx' });
@@ -96,6 +101,7 @@ export function claudeCodeExecution(launch: ClaudeCodeLaunch): WorkerExecution {
       const model = /^anthropic\/([a-zA-Z0-9._-]+)$/.exec(turn.model)?.[1];
       if (!model) throw new Error('Unsupported Claude Code model route.');
       turn.signal.throwIfAborted();
+      sweep();
       owned(home);
       owned(join(home, '.claude'));
       const systemPrompt = join(home, 'system-prompt.md');
@@ -176,6 +182,7 @@ export function claudeCodeExecution(launch: ClaudeCodeLaunch): WorkerExecution {
 
     async erase() {
       if (running) throw new Error('Claude Code is still running.');
+      sweep();
       rmSync(home, { recursive: true, force: true });
     },
   };

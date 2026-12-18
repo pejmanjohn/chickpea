@@ -1,5 +1,6 @@
+import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -195,6 +196,41 @@ export function endQuietlyOnFatalError(target: Pick<NodeJS.Process, 'on' | 'exit
   target.on('uncaughtException', () => target.exit(1));
 }
 
+export function sweepEngineUser(
+  platform: NodeJS.Platform, daemonUid: number | undefined, uid: number, scan: () => string[] | undefined, signal: (pids: string[]) => void,
+): boolean {
+  if (platform !== 'linux') throw new Error('Engine cleanup requires Linux.');
+  if (uid === 0) throw new Error('Cannot sweep a root engine.');
+  if (uid === daemonUid) throw new Error('Cannot sweep the daemon user.');
+  if (daemonUid !== 0) throw new Error('Engine cleanup requires a root daemon.');
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const pids = scan();
+    if (!pids) continue;
+    if (!pids.length) return true;
+    signal(pids);
+  }
+  return scan()?.length === 0;
+}
+
+function engineProcesses() {
+  let incomplete = false;
+  const pids = readdirSync('/proc').filter((pid) => {
+    if (!/^[1-9]\d*$/.test(pid)) return false;
+    try {
+      const status = readFileSync(`/proc/${pid}/status`, 'utf8');
+      const uid = /^Uid:\s+(\d+)/m.exec(status)?.[1];
+      if (!uid) throw new Error('Missing process owner.');
+      return Number(uid) === ENGINE_UID;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      // A vanished parent may have forked after the directory listing.
+      incomplete = true;
+      return false;
+    }
+  });
+  return incomplete ? undefined : pids;
+}
+
 function main(argv: readonly string[]) {
   const key = process.env.CHICKPEA_ENGINE_KEY;
   delete process.env.CHICKPEA_ENGINE_KEY;
@@ -207,6 +243,16 @@ function main(argv: readonly string[]) {
     boot: randomUUID(), key,
     execution: claudeCodeLaunches(ENGINE_HOMES_DIR, {
       binary: CLAUDE_BINARY, uid: ENGINE_UID, gid: ENGINE_UID, caFile: CONTAINER_CA,
+      sweep() {
+        if (!existsSync('/container-server/sandbox')) throw new Error('Engine cleanup requires the sandbox image.');
+        return sweepEngineUser(process.platform, process.getuid?.(), ENGINE_UID, engineProcesses, (pids) => {
+          // Signal as the engine user so even a reused pid cannot target a root process.
+          const result = spawnSync('/bin/kill', ['-KILL', ...pids], {
+            uid: ENGINE_UID, gid: ENGINE_UID, env: {}, stdio: 'ignore', timeout: 250, killSignal: 'SIGKILL',
+          });
+          if (result.error) throw result.error;
+        });
+      },
       ...(fixture ? { fixtureMessagesUrl: fixture } : {}),
     }),
   }), '0.0.0.0', ENGINE_DAEMON_PORT);

@@ -40,7 +40,7 @@ function fakeLaunch(mode: string) {
   writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${FAKE_CLI}' '${mode}' '${reportFile}' "$@"\n`);
   chmodSync(binary, 0o755);
   const launch: ClaudeCodeLaunch = {
-    binary, home: join(dir, 'home'), placeholder, maxModelRequests: 4,
+    binary, sweep: () => true, home: join(dir, 'home'), placeholder, maxModelRequests: 4,
     uid: process.getuid!(), gid: process.getgid!(), caFile: '/etc/cloudflare/certs/cloudflare-containers-ca.crt',
   };
   return {
@@ -214,7 +214,7 @@ test('each launch gets a new home that holds its HOME, TMPDIR, config and workin
   writeFileSync(join(homes, 'left-by-an-earlier-boot', 'system-prompt.md'), 'an earlier prompt');
   const { binary, uid, gid, caFile } = fake.launch;
 
-  const launches = claudeCodeLaunches(homes, { binary, uid, gid, caFile });
+  const launches = claudeCodeLaunches(homes, { binary, uid, gid, caFile, sweep: fake.launch.sweep });
   assert.deepEqual(readdirSync(homes), [], 'the daemon starts with no home');
 
   mkdirSync(join(homes, 'left-by-a-launch-never-erased'));
@@ -362,4 +362,36 @@ test('a CLI exit without a stream event still removes the resume file', async ()
   await send({ kind: 'permit', seq: 1 });
   await until('stopped');
   assert.ok(!existsSync(fake.report()!.resume!.path));
+});
+
+test('the engine user is swept before a launch creates its home and again at erase', async () => {
+  using fake = fakeLaunch('answer');
+  const events: string[] = [];
+  const execution = claudeCodeExecution({
+    ...fake.launch,
+    sweep() { events.push(existsSync(fake.launch.home) ? 'erase' : 'launch'); return true; },
+    spawn() { events.push('spawn'); throw new Error('fixture spawn'); },
+  });
+  const turn: PrivateTurn = {
+    model: 'anthropic/claude-sonnet-4-6', effort: undefined, instructions, message, signal: new AbortController().signal, reads: [],
+  };
+  await assert.rejects(execution.execute(turn, async () => 1), /fixture spawn/);
+  await execution.erase();
+  assert.deepEqual(events, ['launch', 'spawn', 'erase']);
+});
+
+test('surviving engine processes prevent both spawn and confirmation of erase', async () => {
+  using fake = fakeLaunch('answer');
+  let spawned = false;
+  const execution = claudeCodeExecution({
+    ...fake.launch, sweep: () => false,
+    spawn() { spawned = true; throw new Error('fixture spawn'); },
+  });
+  const turn: PrivateTurn = {
+    model: 'anthropic/claude-sonnet-4-6', effort: undefined, instructions, message, signal: new AbortController().signal, reads: [],
+  };
+  await assert.rejects(execution.execute(turn, async () => 1), /survived/);
+  assert.equal(spawned, false);
+  assert.ok(!existsSync(fake.launch.home));
+  await assert.rejects(execution.erase(), /survived/);
 });

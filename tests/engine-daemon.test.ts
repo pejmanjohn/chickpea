@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 
-import { engineDaemon, type DaemonOutput } from '../src/sandbox/native/daemon.ts';
+import { engineDaemon, sweepEngineUser, type DaemonOutput } from '../src/sandbox/native/daemon.ts';
 import { ENGINE_DAEMON_PROTOCOL, type EngineLaunch } from '../src/sandbox/native/daemon-protocol.ts';
 import { readProgress, type WorkerExecution } from '../src/sandbox/native/practice-worker.ts';
 
@@ -203,4 +203,25 @@ test('the daemon stops a launch at ten minutes even if its job lasts longer', as
   assert.equal((await progress(job, poll)).kind, 'model');
   t.mock.timers.tick(1);
   assert.equal((await progress(job, poll)).kind, 'stopped');
+});
+
+test('the sweep rejects unsafe identities before signalling anything', () => {
+  const signals: string[][] = [];
+  const sweep = (platform: NodeJS.Platform, daemonUid: number, uid: number) =>
+    sweepEngineUser(platform, daemonUid, uid, () => ['12'], (pids) => signals.push(pids));
+  assert.throws(() => sweep('darwin', 0, 1000), /Linux/);
+  assert.throws(() => sweep('linux', 501, 1000), /root daemon/);
+  assert.throws(() => sweep('linux', 0, 0), /root engine/);
+  assert.throws(() => sweep('linux', 501, 501), /daemon user/);
+  assert.deepEqual(signals, []);
+});
+
+test('a sweep checks again after signalling and refuses persistent survivors in bounded attempts', () => {
+  const scans = [['12'], undefined, ['13'], []];
+  const signals: string[][] = [];
+  const signal = (pids: string[]) => signals.push(pids);
+  assert.equal(sweepEngineUser('linux', 0, 1000, () => scans.shift(), signal), true);
+  assert.deepEqual(signals, [['12'], ['13']]);
+  assert.equal(sweepEngineUser('linux', 0, 1000, () => ['14'], signal), false);
+  assert.ok(signals.length < 100);
 });
