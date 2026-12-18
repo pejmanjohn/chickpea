@@ -221,14 +221,6 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
   // still authorizing before any canonical content or Run is written.
   const { botToken } = credentials;
   const slackClient = runtimeClient;
-  if (
-    turn.source === 'reaction_added' &&
-    (!slackClient || !(await resolveReactionTargetContext(turn, slackClient)))
-  ) {
-    await state.claim(evtKey);
-    await state.claim(msgKey);
-    return NOT_ADMITTED;
-  }
   threadKey = slackAgentThreadKey(turn, assignment);
   turn.activeWorkAtAdmission = await (routedReads?.activeWork ?? state.isActiveWork(threadKey));
   const commandAddress = {
