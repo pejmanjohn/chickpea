@@ -11,8 +11,8 @@ const job = {
 };
 const startCommand = { kind: 'start', turn: { instructions: 'Read only.', message: 'Order?', reads: [] } };
 const launch = { placeholder: 'sk-ant-oat01-cpe-' + 'a1'.repeat(16), maxModelRequests: 4 };
-const start = { v: 1, kind: 'start', launch, request: { job, command: startCommand } };
-const poll = { v: 1, kind: 'command', holdMs: 2000, request: { job, command: { kind: 'poll' } } };
+const start = { v: 2, kind: 'start', launch, request: { job, command: startCommand } };
+const poll = { v: 2, kind: 'command', holdMs: 2000, request: { job, command: { kind: 'poll' } } };
 
 const accepts = (schema: v.GenericSchema, value: unknown) => v.safeParse(schema, value).success;
 
@@ -31,7 +31,8 @@ test('a daemon request outside the protocol is refused', () => {
     ['no model requests', { ...start, launch: { ...launch, maxModelRequests: 0 } }],
     ['hold beyond the limit', { ...poll, holdMs: MAX_HOLD_MS + 1 }],
     ['negative hold', { ...poll, holdMs: -1 }],
-    ['other protocol version', { ...poll, v: 2 }],
+    ['old command', { ...poll, v: 1 }],
+    ['old start', { ...start, v: 1 }],
     ['extra field', { ...poll, extra: true }],
     ['foreign job shape', { ...poll, request: { job: { ...job, submissionId: 'not-a-uuid' }, command: { kind: 'poll' } } }],
     ['launch on a command', { ...poll, launch }],
@@ -40,11 +41,21 @@ test('a daemon request outside the protocol is refused', () => {
 });
 
 test('a daemon reply is either a reply or one named error, always with the boot id', () => {
-  assert.ok(accepts(daemonReply, { v: 1, boot: 'b', ok: true, reply: { anything: 1 } }));
-  for (const error of ['busy', 'foreign', 'invalid', 'internal']) assert.ok(accepts(daemonReply, { v: 1, boot: 'b', ok: false, error }));
-  assert.equal(accepts(daemonReply, { v: 1, boot: 'b', ok: false, error: 'lost' }), false);
-  assert.equal(accepts(daemonReply, { v: 1, ok: true, reply: {} }), false);
-  assert.equal(accepts(daemonReply, { v: 1, boot: 'b', ok: true, reply: {}, error: 'busy' }), false);
-  assert.ok(accepts(daemonHealth, { ok: true, boot: 'b', protocol: 1 }));
-  assert.equal(accepts(daemonHealth, { ok: true, boot: 'b', protocol: 2 }), false);
+  assert.ok(accepts(daemonReply, { v: 2, boot: 'b', ok: true, reply: { anything: 1 } }));
+  for (const error of ['busy', 'foreign', 'invalid', 'internal']) assert.ok(accepts(daemonReply, { v: 2, boot: 'b', ok: false, error }));
+  assert.equal(accepts(daemonReply, { v: 2, boot: 'b', ok: false, error: 'lost' }), false);
+  assert.equal(accepts(daemonReply, { v: 2, ok: true, reply: {} }), false);
+  assert.equal(accepts(daemonReply, { v: 2, boot: 'b', ok: true, reply: {}, error: 'busy' }), false);
+  assert.ok(accepts(daemonHealth, { ok: true, boot: 'b', protocol: 2 }));
+  assert.equal(accepts(daemonHealth, { ok: true, boot: 'b', protocol: 1 }), false);
+});
+
+test('only a protocol 2 launch carries up to 64 completed calls', () => {
+  const call = { name: 'save', callId: 'toolu_save', args: { note: 'order' }, output: 'refused', error: true };
+  const withCalls = (restore: unknown[]) => ({ ...start, launch: { ...launch, restore } });
+  assert.ok(accepts(daemonRequest, withCalls(Array(64).fill(call))));
+  assert.equal(accepts(daemonRequest, withCalls(Array(65).fill(call))), false);
+  assert.equal(accepts(daemonRequest, withCalls([{ ...call, error: false }])), false);
+  assert.equal(accepts(daemonRequest, withCalls([{ ...call, callId: '' }])), false);
+  assert.equal(accepts(daemonReply, { v: 1, boot: 'b', ok: true, reply: {} }), false);
 });

@@ -110,7 +110,7 @@ function fakeContainer() {
   async function stopSessions() {
     for (const daemon of daemons) {
       for (const job of jobs.values()) {
-        const body = JSON.stringify({ v: 1, kind: 'command', holdMs: 0, request: { job, command: { kind: 'stop' } } });
+        const body = JSON.stringify({ v: 2, kind: 'command', holdMs: 0, request: { job, command: { kind: 'stop' } } });
         await daemon.handle({ method: 'POST', path: '/link', key: daemon.key, body });
       }
     }
@@ -471,6 +471,7 @@ test('a replacement launch takes over its turn\'s grant with a new placeholder, 
     turn, job: second.job, placeholder: second.placeholder, expiresAt: opened + ENGINE_GRANT_MAX_MS,
     launches: 2, permittedSeq: 0, spentSeq: 0, spent: 1,
   });
+  assert.deepEqual(container.launches.map(({ restore }) => restore), [undefined, []]);
   assert.deepEqual(container.launches.map(({ maxModelRequests }) => maxModelRequests), [32, 31], 'a launch may ask for what the turn has left');
 
   assert.deepEqual(await egress({ op: 'check', placeholder: first.placeholder }), { allow: false }, 'the replaced CLI\'s bearer matches nothing');
@@ -587,15 +588,13 @@ test('a stored grant of the earlier shape reads as no daemon and no grant, and t
   assert.equal((await link({ op: 'start', turn, request: { job: jobFor(), command: startCommand } })).ok, true);
 });
 
-test('a start that carries restored calls is refused while the daemon\'s launch cannot take them', async (t) => {
-  const { link, started, replaced, grant, container } = setup(t);
+test('a replacement forwards its completed calls to the daemon', async (t) => {
+  const { link, started, progress, container } = setup(t);
   const first = await started();
-  const before = structuredClone(grant());
+  await progress(first.job, { kind: 'stop' });
+  await progress(first.job, { kind: 'erase' });
   const restore = [{ name: 'update_agent_memory', callId: 'toolu_1', args: { body: 'Note' }, output: '{"ok":true}' }];
   const request = { job: jobFor(first.job.expiresAt), command: startCommand };
-  assert.deepEqual(await link({ op: 'start', turn, request, replaces: first.job.submissionId, restore }), { ok: false, reason: 'unavailable' });
-  assert.deepEqual(grant(), before);
-  assert.equal(container.launches.length, 1);
-
-  assert.equal((await replaced(first.job, request.job)).result.ok, true, 'the same start without them replaces the launch');
+  assert.equal((await link({ op: 'start', turn, request, replaces: first.job.submissionId, restore })).ok, true);
+  assert.deepEqual(container.launches.map((launch) => launch.restore), [undefined, restore]);
 });

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 
 import { engineDaemon, type DaemonOutput } from '../src/sandbox/native/daemon.ts';
-import type { EngineLaunch } from '../src/sandbox/native/daemon-protocol.ts';
+import { ENGINE_DAEMON_PROTOCOL, type EngineLaunch } from '../src/sandbox/native/daemon-protocol.ts';
 import { readProgress, type WorkerExecution } from '../src/sandbox/native/practice-worker.ts';
 
 const key = 'k'.repeat(40);
@@ -20,6 +20,7 @@ type Job = ReturnType<typeof jobFor>;
 
 function setup() {
   const launches: EngineLaunch[] = [];
+  const lists: string[][] = [];
   const counts = { stop: 0, erase: 0 };
   const handle = engineDaemon({
     boot: 'boot-1', key,
@@ -33,6 +34,7 @@ function setup() {
           await permit();
           return 'Order 43: ' + output;
         },
+        retool(reads) { lists.push(reads.map(({ name }) => name)); },
         async stop() { counts.stop++; return true; },
         async erase() { counts.erase++; },
       };
@@ -43,8 +45,8 @@ function setup() {
   }
   async function send(job: Job, command: Record<string, unknown>, holdMs = 0) {
     const message = command.kind === 'start'
-      ? { v: 1, kind: 'start', launch, request: { job, command } }
-      : { v: 1, kind: 'command', holdMs, request: { job, command } };
+      ? { v: 2, kind: 'start', launch, request: { job, command } }
+      : { v: 2, kind: 'command', holdMs, request: { job, command } };
     const output = await post(message);
     assert.equal(output.status, 200);
     return output.body as { ok: boolean; boot: string; reply?: unknown; error?: string };
@@ -54,7 +56,7 @@ function setup() {
     assert.equal(reply.ok, true, JSON.stringify(reply));
     return readProgress(job, reply.reply);
   }
-  return { handle, post, send, progress, launches, counts };
+  return { handle, post, send, progress, launches, counts, lists };
 }
 
 const start = { kind: 'start', turn };
@@ -63,8 +65,8 @@ const poll = { kind: 'poll' };
 test('health names the boot and protocol, and the link refuses a missing or wrong key before any launch', async () => {
   const { handle, post, launches } = setup();
   assert.deepEqual(await handle({ method: 'GET', path: '/health', key: undefined, body: '' }),
-    { status: 200, body: { ok: true, boot: 'boot-1', protocol: 1 } });
-  const message = { v: 1, kind: 'start', launch, request: { job: jobFor(), command: start } };
+    { status: 200, body: { ok: true, boot: 'boot-1', protocol: 2 } });
+  const message = { v: 2, kind: 'start', launch, request: { job: jobFor(), command: start } };
   const missing = await handle({ method: 'POST', path: '/link', key: undefined, body: JSON.stringify(message) });
   const refused: DaemonOutput[] = [missing, await post(message, key + 'x'), await post(message, '')];
   assert.deepEqual(refused.map(({ status, body }) => [status, body]), [[401, undefined], [401, undefined], [401, undefined]]);
@@ -109,8 +111,8 @@ test('a second submission is busy while the first runs, foreign to its commands,
   assert.deepEqual(await progress(first, start), { kind: 'model', seq: 1 });
 
   const busy = await send(second, start);
-  assert.deepEqual(busy, { v: 1, boot: 'boot-1', ok: false, error: 'busy' });
-  assert.deepEqual(await send(second, poll), { v: 1, boot: 'boot-1', ok: false, error: 'foreign' });
+  assert.deepEqual(busy, { v: 2, boot: 'boot-1', ok: false, error: 'busy' });
+  assert.deepEqual(await send(second, poll), { v: 2, boot: 'boot-1', ok: false, error: 'foreign' });
   assert.equal(launches.length, 1);
   assert.deepEqual(await progress(first, poll), { kind: 'model', seq: 1 });
 
@@ -121,7 +123,7 @@ test('a second submission is busy while the first runs, foreign to its commands,
   assert.deepEqual(await progress(second, start), { kind: 'model', seq: 1 });
   assert.equal(launches.length, 2);
   assert.deepEqual(counts, { stop: 1, erase: 1 }, 'the stopped session was erased before the new one launched');
-  assert.deepEqual(await send(first, poll), { v: 1, boot: 'boot-1', ok: false, error: 'foreign' });
+  assert.deepEqual(await send(first, poll), { v: 2, boot: 'boot-1', ok: false, error: 'foreign' });
 });
 
 test('stop during a read ends the turn and erase follows', async () => {
@@ -138,11 +140,67 @@ test('stop during a read ends the turn and erase follows', async () => {
 test('a malformed or misdirected link request is invalid and launches nothing', async () => {
   const { handle, send, launches } = setup();
   assert.deepEqual((await handle({ method: 'POST', path: '/link', key, body: '{' })).body,
-    { v: 1, boot: 'boot-1', ok: false, error: 'invalid' });
-  assert.deepEqual(await send({ ...jobFor(), harness: 'codex' }, start), { v: 1, boot: 'boot-1', ok: false, error: 'invalid' });
+    { v: 2, boot: 'boot-1', ok: false, error: 'invalid' });
+  assert.deepEqual(await send({ ...jobFor(), harness: 'codex' }, start), { v: 2, boot: 'boot-1', ok: false, error: 'invalid' });
   const job = jobFor();
   await send(job, start);
-  assert.deepEqual(await send(job, { kind: 'result', seq: 1, output: 'x' }), { v: 1, boot: 'boot-1', ok: false, error: 'invalid' },
+  assert.deepEqual(await send(job, { kind: 'result', seq: 1, output: 'x' }), { v: 2, boot: 'boot-1', ok: false, error: 'invalid' },
     'a result for a model request is refused by the worker');
   assert.equal(launches.length, 1);
+});
+
+test('a start with restored calls is busy during a launch and reaches the execution after erase', async () => {
+  const { post, progress, launches } = setup();
+  const first = jobFor();
+  const second = jobFor();
+  const restore = [{ name: 'save', callId: 'toolu_save', args: { note: 'order' }, output: 'refused', error: true }];
+  const replacement = () => post({
+    v: ENGINE_DAEMON_PROTOCOL, kind: 'start', launch: { ...launch, restore }, request: { job: second, command: start },
+  });
+  await progress(first, start);
+  assert.deepEqual((await replacement()).body, { v: ENGINE_DAEMON_PROTOCOL, boot: 'boot-1', ok: false, error: 'busy' });
+  assert.equal(launches.length, 1);
+  await progress(first, { kind: 'stop' });
+  assert.deepEqual((await replacement()).body, { v: 2, boot: 'boot-1', ok: false, error: 'busy' });
+  assert.deepEqual(await progress(first, { kind: 'erase' }), { kind: 'erased' });
+  const { body } = await replacement();
+  assert.ok(body?.ok && 'reply' in body, JSON.stringify(body));
+  assert.deepEqual(readProgress(second, body.reply), { kind: 'model', seq: 1 });
+  assert.deepEqual(launches, [launch, { ...launch, restore }]);
+  await progress(second, { kind: 'stop' });
+});
+
+test('the daemon refuses a protocol 1 start without launching', async () => {
+  const { post, launches } = setup();
+  const reply = await post({ v: 1, kind: 'start', launch, request: { job: jobFor(), command: start } });
+  assert.deepEqual(reply.body, { v: 2, boot: 'boot-1', ok: false, error: 'invalid' });
+  assert.equal(launches.length, 0);
+});
+
+test('a result of 128,000 units reaches the execution with its new tools, one more is refused', async () => {
+  const { progress, send, lists } = setup();
+  const job = jobFor();
+  await progress(job, start);
+  await progress(job, { kind: 'permit', seq: 1 });
+  assert.equal((await progress(job, poll, 2000)).kind, 'read');
+  const output = 'x'.repeat(128_000);
+  const result = { kind: 'result', seq: 2, output, reads: [{ name: 'save', description: 'Save', inputSchema: {} }] };
+  assert.equal((await send(job, { ...result, output: output + 'x' })).error, 'invalid');
+  assert.deepEqual(lists, []);
+  await progress(job, result);
+  assert.deepEqual(lists, [['save']]);
+  assert.deepEqual(await progress(job, poll, 2000), { kind: 'model', seq: 3 });
+  await progress(job, { kind: 'permit', seq: 3 });
+  assert.deepEqual(await progress(job, poll, 2000), { kind: 'answer', text: 'Order 43: ' + output });
+});
+
+test('the daemon stops a launch at ten minutes even if its job lasts longer', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { progress } = setup();
+  const job = { ...jobFor(), expiresAt: Date.now() + 700_000 };
+  await progress(job, start);
+  t.mock.timers.tick(599_999);
+  assert.equal((await progress(job, poll)).kind, 'model');
+  t.mock.timers.tick(1);
+  assert.equal((await progress(job, poll)).kind, 'stopped');
 });

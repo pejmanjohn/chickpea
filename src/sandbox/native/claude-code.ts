@@ -4,11 +4,9 @@ import { chownSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
-import type { EngineLinkCall } from './engine-grant.ts';
+import type { RestoredCall } from './daemon-protocol.ts';
 import { startMcpBridge } from './mcp-bridge.ts';
 import type { WorkerExecution } from './practice-worker.ts';
-
-type RestoredCall = NonNullable<Extract<EngineLinkCall, { op: 'start' }>['restore']>[number];
 
 export interface ClaudeCodeLaunch {
   binary: string;

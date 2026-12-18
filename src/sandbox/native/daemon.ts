@@ -8,10 +8,10 @@ import * as v from 'valibot';
 import type { PracticeJob } from '../../state/native-practice-port.ts';
 import { claudeCodeExecution, type ClaudeCodeLaunch } from './claude-code.ts';
 import {
-  daemonRequest, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER,
+  daemonRequest, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS,
   type DaemonError, type DaemonHealth, type DaemonReply, type DaemonRequest, type EngineLaunch,
 } from './daemon-protocol.ts';
-import { PracticeWorker, type LinkRequest, type WorkerExecution } from './practice-worker.ts';
+import { MAX_ENGINE_RESULT_LENGTH, PracticeWorker, type LinkRequest, type WorkerExecution } from './practice-worker.ts';
 
 const HARNESS = 'claude-code';
 const MAX_BODY = 4 * 1024 * 1024;
@@ -57,11 +57,11 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
     return reply;
   }
 
-  async function release(current: Session) {
+  async function release(current: Session, restoring: boolean) {
     const poll = { job: current.job, command: { kind: 'poll' as const } };
     const { progress } = await current.worker.receive(poll);
     if (progress.kind === 'erased') return true;
-    if (!settled(progress.kind)) return false;
+    if (restoring || !settled(progress.kind)) return false;
     const erase = await current.worker.receive({ job: current.job, command: { kind: 'erase' } });
     return erase.progress.kind === 'erased';
   }
@@ -70,9 +70,12 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
     const { job } = request;
     if (job.harness !== HARNESS) return refuse('invalid');
     if (session?.job.submissionId === job.submissionId) return ok(await receive(session, request));
-    if (session && !await release(session).catch(() => false)) return refuse('busy');
+    if (session && !await release(session, launch.restore !== undefined).catch(() => false)) return refuse('busy');
     const { hostId, harness, model, fundingId } = job;
-    session = { job, worker: new PracticeWorker({ hostId, harness, model, fundingId }, options.execution(launch)) };
+    const worker = new PracticeWorker({ hostId, harness, model, fundingId }, options.execution(launch), {
+      maxResultLength: MAX_ENGINE_RESULT_LENGTH, maxLaunchMs: ENGINE_TURN_MAX_MS,
+    });
+    session = { job, worker };
     return ok(await receive(session, request));
   }
 

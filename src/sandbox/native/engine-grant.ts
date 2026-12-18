@@ -3,7 +3,7 @@ import * as v from 'valibot';
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
 import type { SandboxPolicyStorage } from '../cloudflare-policy.ts';
 import {
-  daemonReply, ENGINE_DAEMON_PORT, ENGINE_KEY_HEADER, enginePlaceholder,
+  daemonReply, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS, enginePlaceholder, restoredCalls,
   type DaemonError, type DaemonReply, type DaemonRequest,
 } from './daemon-protocol.ts';
 import { linkRequest } from './practice-worker.ts';
@@ -22,7 +22,7 @@ const ENGINE_PROCESS_ID = 'chickpea-engine';
 /** Fixed and without arguments, so the SDK's process log holds no content and no fixture flag. */
 const ENGINE_DAEMON_COMMAND = 'node /opt/chickpea/engine/daemon.mjs';
 const ENGINE_KEY_ENV = 'CHICKPEA_ENGINE_KEY';
-export const ENGINE_TURN_MAX_MS = 600_000;
+export { ENGINE_TURN_MAX_MS };
 /** A grant's life from its turn's first launch. The slack lets the last stop and usage report land. */
 export const ENGINE_GRANT_MAX_MS = ENGINE_TURN_MAX_MS + 5_000;
 const MAX_TURN_MODEL_REQUESTS = 32;
@@ -50,11 +50,6 @@ const report = v.strictObject({
   usage: v.strictObject({ input: count, output: count, cacheRead: count, cacheWrite: count }),
 });
 
-/** A call an earlier launch of the turn completed, for the launch that replaces it to resume from. */
-const restoredCall = v.strictObject({
-  name: text, callId: text, args: v.record(v.string(), v.unknown()), output: v.string(), error: v.exactOptional(v.literal(true)),
-});
-
 const engineLinkCall = v.variant('op', [
   v.strictObject({ op: v.literal('prepare') }),
   v.strictObject({
@@ -62,7 +57,7 @@ const engineLinkCall = v.variant('op', [
     request: v.pipe(linkRequest, v.check(({ command }) => command.kind === 'start')),
     /** The link submission id of the launch this one replaces, in the same turn. */
     replaces: v.exactOptional(job.entries.submissionId),
-    restore: v.exactOptional(v.pipe(v.array(restoredCall), v.maxLength(64))),
+    restore: v.exactOptional(restoredCalls),
   }),
   v.strictObject({
     op: v.literal('exchange'),
@@ -234,8 +229,7 @@ export class EngineSandboxState {
 
   private async start({ turn, request, replaces, restore }: Extract<EngineLinkCall, { op: 'start' }>): Promise<EngineLinkResult> {
     const record = await this.read();
-    // The daemon's launch cannot carry restored calls yet, and a launch without them would answer as if they never ran.
-    if (!record?.daemon || restore?.length) return refuse('unavailable');
+    if (!record?.daemon) return refuse('unavailable');
     const now = this.deps.now();
     const held = record.grant;
     const live = held !== undefined && now < held.expiresAt;
@@ -262,9 +256,13 @@ export class EngineSandboxState {
     if (now >= granted.expiresAt) return refuse('expired');
     if (granted !== held) await this.write({ ...record, grant: granted });
     return this.forward(record.daemon, {
-      v: 1, kind: 'start', request,
+      v: ENGINE_DAEMON_PROTOCOL, kind: 'start', request,
       // What the turn has left, for the CLI's own cap. The daemon takes no launch of zero, and the spend count decides each request.
-      launch: { placeholder: granted.placeholder, maxModelRequests: Math.max(1, MAX_TURN_MODEL_REQUESTS - granted.spent) },
+      launch: {
+        placeholder: granted.placeholder, maxModelRequests: Math.max(1, MAX_TURN_MODEL_REQUESTS - granted.spent),
+        // Even a file check with no calls must wait for the previous launch's erase.
+        ...(replaces !== undefined || restore ? { restore: restore ?? [] } : {}),
+      },
     });
   }
 
@@ -278,7 +276,9 @@ export class EngineSandboxState {
     if (command.kind === 'permit' && command.seq > held.permittedSeq) {
       await this.write({ ...record, grant: { ...held, permittedSeq: command.seq } });
     }
-    return this.forward(record.daemon, { v: 1, kind: 'command', holdMs: command.kind === 'poll' ? POLL_HOLD_MS : 0, request });
+    return this.forward(record.daemon, {
+      v: ENGINE_DAEMON_PROTOCOL, kind: 'command', holdMs: command.kind === 'poll' ? POLL_HOLD_MS : 0, request,
+    });
   }
 
   private async release(linkSubmissionId: string): Promise<EngineLinkResult> {
