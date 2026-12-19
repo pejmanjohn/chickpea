@@ -510,12 +510,13 @@ function userMessageTexts(message: Extract<LlmMessage, { role: 'user' }>): strin
 }
 
 /** A scheduling hint only. The receipt relay still decides what may reach Slack. */
-export function hostAnswerRelease(env: Parameters<typeof answerReleaseSetting>[0], message?: string): boolean {
-  if (!answerReleaseSetting(env)) return false;
-  // Before dispatch there is no tool history. Flue supplies the live policy at attach.
-  if (message === undefined) return canBatchAnswer(true);
+export function hostAnswerRelease(env: Parameters<typeof answerReleaseSetting>[0], message?: string) {
+  const setting = answerReleaseSetting(env);
+  if (!setting) return false;
+  if (message === undefined) return canBatchAnswer(true) && setting;
+  // Before dispatch there is no tool history.
   const envelope = parseCurrentRequestEnvelope(message);
-  return !!envelope && batchAllowed(true, { envelope, answerOnly: false, artifactDeliveryAttempted: false, inFlightTools: 0 });
+  return !!envelope && batchAllowed(true, { envelope, answerOnly: false, artifactDeliveryAttempted: false, inFlightTools: 0 }) && setting;
 }
 
 export function canBatchAnswer(host: boolean): boolean {

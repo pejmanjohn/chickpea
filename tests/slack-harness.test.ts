@@ -46,7 +46,7 @@ function harness(
   const restores: (readonly CompletedSlackTool[])[] = [];
   const checks: (RestoredFileCheck | undefined)[] = [];
   const turn = new SlackHarnessTurn({
-    turnJobId, tools, authorize, freshFileCheck, hostRelease: () => host, ...(reserved ? { reserved } : {}),
+    turnJobId, tools, authorize, freshFileCheck, hostRelease: () => host && { holdChars: 120 }, ...(reserved ? { reserved } : {}),
     open(expiresAt, reason) {
       reasons.push(reason);
       return {
@@ -911,4 +911,109 @@ test('a restored declaration alone cannot enable an inline start without host re
   assert.deepEqual(sent.flatMap(c => c.kind === 'start' || c.kind === 'permit' ? [c.streamAnswer] : []),
     [undefined, undefined, true, undefined]);
   await turn.close();
+});
+
+const hostPrefix = (text: string): LinkProgress => ({ kind: 'running', prefix: { seq: 1, text } });
+const paragraph = 'Café '.repeat(25);
+
+test('a bound host prefix waits for the hold and live authority, then checks suffixes 250 ms apart', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  await withConversation(async () => {
+    const checks: number[] = [];
+    const emitted: string[] = [];
+    const permission = Promise.withResolvers<boolean>();
+    const checking = Promise.withResolvers<void>();
+    const { turn } = harness([
+      { kind: 'model', seq: 1 }, hostPrefix('Café '),
+      () => { t.mock.timers.tick(300); return hostPrefix(paragraph); },
+      () => { t.mock.timers.tick(249); return hostPrefix(paragraph + 'one '); },
+      () => { t.mock.timers.tick(1); return hostPrefix(paragraph + 'one two '); },
+      { kind: 'answer', text: paragraph + 'one two three' },
+    ], async (_, phase) => {
+      if (phase !== 'prefix') return true;
+      checks.push(Date.now());
+      checking.resolve();
+      return permission.promise;
+    }, undefined, undefined, {}, undefined, false, true);
+    const step = turn.step([system, question], signal, delta => emitted.push(delta));
+    await Promise.race([checking.promise, step]);
+    assert.deepEqual(checks, [1300]);
+    assert.deepEqual(emitted, []);
+    permission.resolve(true);
+    assert.equal((await step).kind, 'answer');
+    assert.deepEqual(checks, [1300, 1550]);
+    assert.deepEqual(emitted, [paragraph, 'one two ']);
+    await turn.close();
+  });
+});
+
+test('a short host prefix yields to tool work or a final and a checked prefix stays bound to its tool', () =>
+  withConversation(async () => {
+    for (const end of ['tool', 'answer', 'late tool']) {
+      const parts: string[] = [];
+      const checks: string[] = [];
+      const { turn } = harness([
+        { kind: 'model', seq: 1 }, hostPrefix('Café '),
+        ...(end === 'late tool' ? [hostPrefix(paragraph)] : []),
+        end === 'answer' ? { kind: 'answer', text: 'Café noir.' } : read,
+      ], async (_, phase) => { checks.push(phase); return true; }, undefined, undefined, {}, undefined, false, true);
+      const step = await turn.step([system, question], signal, delta => parts.push(delta));
+      assert.deepEqual(parts, end === 'late tool' ? [paragraph] : []);
+      assert.equal(checks.includes('prefix'), end === 'late tool');
+      if (end === 'answer') assert.deepEqual(step, { kind: 'answer', text: 'Café noir.' });
+      else assert.ok(step.kind === 'tool' && step.preamble === parts[0]);
+      await turn.close();
+    }
+  }));
+
+test('a held host prefix never escapes refusal, Stop or a superseding model request', () =>
+  withConversation(async () => {
+    for (const mode of ['refused', 'stop', 'model']) {
+      const abort = new AbortController();
+      const checks: string[] = [];
+      const { turn } = harness([
+        { kind: 'model', seq: 1 }, hostPrefix('Café '),
+        mode === 'model' ? { kind: 'model', seq: 2 } : hostPrefix(paragraph),
+      ], async (_, phase) => {
+        if (phase !== 'prefix') return true;
+        checks.push(phase);
+        if (mode === 'stop') abort.abort();
+        return mode !== 'refused';
+      }, undefined, undefined, {}, undefined, false, true);
+      const emitted: string[] = [];
+      await assert.rejects(turn.step([system, question], abort.signal, delta => emitted.push(delta)),
+        mode === 'stop' ? { name: 'AbortError' } : mode === 'model' ? /second Slack model/ : /access ended/);
+      assert.deepEqual(checks, mode === 'model' ? [] : ['prefix']);
+      assert.deepEqual(emitted, []);
+      await turn.close();
+    }
+  }));
+
+test('a pending engine poll still checks a stalled host batch at its deadline', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
+  await withConversation(async () => {
+    const poll = Promise.withResolvers<LinkProgress>();
+    const polling = Promise.withResolvers<void>();
+    const checks: number[] = [];
+    const emitted: string[] = [];
+    const { turn } = harness([
+      { kind: 'model', seq: 1 }, () => { polling.resolve(); return hostPrefix('Café '); }, poll.promise,
+    ], async (_, phase) => {
+      if (phase === 'prefix') checks.push(Date.now());
+      return true;
+    }, undefined, undefined, {}, undefined, false, true);
+    const step = turn.step([system, question], signal, delta => emitted.push(delta));
+    await polling.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(1499);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(checks, []);
+    t.mock.timers.tick(1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(checks, [2500]);
+    assert.deepEqual(emitted, ['Café ']);
+    poll.resolve({ kind: 'answer', text: 'Café noir.' });
+    await step;
+    await turn.close();
+  });
 });

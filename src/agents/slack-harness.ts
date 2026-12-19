@@ -8,6 +8,7 @@ import { isCurrentRequestContinuationMarker, parseModelVisibleCurrentRequestEnve
 import type { AgentMemory } from '../memory/types.ts';
 import { MAX_PREVIOUS_ANSWER_LENGTH, MAX_RESTORED_CALLS, type RestoredFileCheck } from '../sandbox/native/daemon-protocol.ts';
 import { MAX_LINK_RESULT_LENGTH, readProgress, type LinkRequest } from '../sandbox/native/practice-worker.ts';
+import type { AnswerReleaseSetting } from '../slack/answer-release-setting.ts';
 import { appliedMemoryReceipt } from '../slack/memory-update-terminal.ts';
 import { SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT, SLACK_STREAM_ANSWER_TOOL_NAME } from '../slack/presentation-intent.ts';
 import { FILE_REPAIR_TOOLS } from '../slack/presentation-tool-policy.ts';
@@ -41,7 +42,7 @@ type Authorization = 'start' | 'permit' | 'result' | 'answer' | 'read' | 'prefix
 
 export interface SlackSubmission {
   shadow?: unknown;
-  hostRelease?(): boolean;
+  hostRelease?(): AnswerReleaseSetting | false;
   turnJobId: string;
   tools: 'mounted' | readonly ToolBinding[];
   reserved?: RegExp;
@@ -386,7 +387,7 @@ export class SlackHarnessTurn {
     const session = this.session;
     if (!session) throw new Error('Missing Slack worker.');
     const afterTool = command.kind === 'result';
-    const host = !session.fileCheck && this.submission.hostRelease?.() === true;
+    const host = !session.fileCheck && this.submission.hostRelease?.();
     // Declared delivery still requires Flue's exact acknowledgement.
     const declaration = session.completed.at(-1);
     const answerOnly = declaration?.name === SLACK_STREAM_ANSWER_TOOL_NAME && !declaration.error &&
@@ -394,6 +395,7 @@ export class SlackHarnessTurn {
     const stream = host || answerOnly ? onDelta : undefined;
     if (host && stream && command.kind === 'start' && session.link.firstPermit) command.streamAnswer = true;
     const batch = stream && await import('../slack/first-word.ts').catch(() => undefined);
+    const hold = batch?.firstBatchHold(host);
     let firstDeadline: number | undefined;
     const due = () => Math.max(this.nextPrefix, firstDeadline ?? 0);
     let permitted: number | undefined;
@@ -444,8 +446,8 @@ export class SlackHarnessTurn {
           if (!stream || seq !== permitted || !text.startsWith(latest)) throw new Error('Unexpected Slack answer prefix.');
           if (text.length > latest.length) delay = 0;
           if (!sent && batch) {
-            firstDeadline ??= Date.now() + batch.FIRST_WORD_MS;
-            if (batch.firstBatchReady(text)) firstDeadline = 0;
+            firstDeadline ??= Date.now() + batch.firstBatchWait(hold);
+            if (batch.firstBatchReady(text, hold)) firstDeadline = 0;
           }
           latest = text;
           await flush();
