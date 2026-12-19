@@ -52,6 +52,7 @@ export interface ThreadRunnerTurnOps {
    * one round trip.
    */
   begin: [{
+    nativeTurns?: true;
     checkReads?: boolean;
     id: string;
     /**
@@ -102,6 +103,8 @@ export interface ThreadRunnerTurnOps {
 }
 
 export interface RunnerTurnBegin {
+  /** Accepts native plans, funded batches and settlement tool state. */
+  nativeTurns?: true;
   readVersions?: string[];
   view: RunnerTurnJobView;
   /** The pending turn's workspace installation, when there is one. */
@@ -158,19 +161,9 @@ export interface ThreadRunnerJobPayload {
   presentation?: SlackRunPresentation;
   /** Fresh gateway verification. Older stores omit it. The runner drops the payload before storage. */
   gatewayIdentity?: CarriedGatewayIdentity;
-  /**
-   * The wake the state store sent the turn's Agent object as it handed the
-   * turn over (admission-agent-wake.ts). Kept in memory for the turn's first
-   * attempt, whose freeze then sends no second wake to that object. Absent
-   * from an older state store: the freeze wakes it as before. Never stored.
-   */
+  /** First attempt only. Without this wake the runner wakes the Agent at freeze. */
   agentWake?: AdmissionAgentWake;
-  /**
-   * The status write the state store made before the hand-off
-   * (admission-mark.ts), for the first attempt's `turn_latency` only:
-   * whether the status showed is the presentation's to say. Absent from an
-   * older state store, or when it made none. Never stored.
-   */
+  /** First-attempt timing only. The presentation records whether the status showed. */
   admissionStatus?: AdmissionStatusMark;
 }
 

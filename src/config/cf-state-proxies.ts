@@ -1612,7 +1612,9 @@ export class CfConfigStore implements ConfigStore {
       stub => creator !== undefined ? stub.configGetAgentFunding(id, creator) : withStoreFallback<StateRpcResult<AgentFunding>>(
         'configGetAgentFunding', () => stub.configGetAgentFunding(id), async (reason, error) => {
           // Only the pre-funding object lacks this method. A failed read is not a miss.
-          if (reason !== 'method_missing' || !(error instanceof Error) || !error.message.includes('configGetAgentFunding')) throw error;
+          if (reason !== 'method_missing' || !(error instanceof TypeError) ||
+              !['The RPC receiver does not implement the method configGetAgentFunding',
+                'stub.configGetAgentFunding is not a function'].includes(error.message)) throw error;
           return { ok: true, value: { kind: 'ordinary', comparison: '' } };
         }));
   }
@@ -2659,7 +2661,7 @@ export class CfTurnJobsForRunner implements RunnerTurnJobsPort {
 
   /** The row plus what the turn reads before its first Slack status, in one call. */
   begin(id: string, checkReads = false) {
-    return this.op({ kind: 'begin', id, ...(checkReads ? { checkReads } : {}), webConversationLevel: BUILD_WEB_CONVERSATION_LEVEL });
+    return this.op({ kind: 'begin', id, nativeTurns: true, ...(checkReads ? { checkReads } : {}), webConversationLevel: BUILD_WEB_CONVERSATION_LEVEL });
   }
 
   /** The Worker version the state store serves; reads no storage. */

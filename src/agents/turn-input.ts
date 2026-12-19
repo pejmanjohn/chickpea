@@ -23,21 +23,10 @@ import {
 import { parseTurnEnvelope, type TurnEnvelopeV1 } from './turn-envelope.ts';
 
 /**
- * The turn input: what one Slack turn's render needs that Flue cannot carry.
- *
- * A thread's Flue instance is its durable transcript, so it outlives any one
- * plan: the speaker, the Agent's configuration, its memory, and its model all
- * change between turns. Flue's creation data is recorded once, and everything
- * in a delivery is rendered into the model's transcript, so the host stages
- * each turn's frozen plan beside the instance before it dispatches, keyed by
- * the TurnJob id. The render reads it synchronously: Flue fixes the model,
- * the MCP servers, and the sandbox from the first render of a submission,
- * before any async hook runs.
- *
- * Cloudflare: a table in the agent Durable Object's own SQLite, written by
- * the host through `chickpeaStageTurnInput` (see slackThreadCloudflareExtension)
- * and read through Flue's Cloudflare context. Node: the agent runs in the
- * host process; the host keeps the input in process and in its state DB.
+ * A Flue thread outlives any speaker, plan and memory. Stage each frozen input
+ * by TurnJob before dispatch. Creation data is fixed and deliveries enter the
+ * transcript. The first render needs synchronous access before async hooks.
+ * Cloudflare uses Agent SQLite. Node uses process memory and the host DB.
  */
 export const SLACK_TURN_INPUT_SCHEMA_VERSION = 1 as const;
 /**
@@ -412,12 +401,13 @@ export const slackThreadCloudflareExtension = {
       installationAgentObject(Base) as new (...args: never[]) => AgentObjectInstance
     ) {
       /** Prime code before staging. Only SDK constructor schema setup can write on activation. */
-      async chickpeaWake(sentAt?: unknown, turnJobId?: unknown): Promise<void> {
+      async chickpeaWake(sentAt?: unknown, turnJobId?: unknown): Promise<true | void> {
         void import('./wake-imports.ts').then(m => m.primeAgent(!!this.env?.CHICKPEA_NATIVE_ENGINES)).catch(() => undefined);
         reportAgentObjectCall(this, 'wake', {
           sentAt: typeof sentAt === 'number' ? sentAt : undefined,
           turnJobId: typeof turnJobId === 'string' ? turnJobId : undefined,
         });
+        return true;
       }
 
       /**
@@ -483,7 +473,7 @@ export const slackThreadCloudflareExtension = {
 interface AgentObjectNamespace {
   idFromName(name: string): unknown;
   get(id: unknown): {
-    chickpeaWake(sentAt: number, turnJobId?: string): Promise<void>;
+    chickpeaWake(sentAt: number, turnJobId?: string): Promise<true | void>;
     chickpeaStageTurnInput(json: string, sentAt: number, shadow?: SlackTurnInputV1['shadow'],
       candidate?: StageCandidate): Promise<string | void>;
   };
@@ -531,6 +521,9 @@ export async function stageSlackTurnInputOnAgentObject(
   const { shadow, early, ...original } = input;
   const json = serializeSlackTurnInput(original);
   const stub = binding.get(binding.idFromName(input.instanceId));
+  // An old reader rejects the route inside the plan before stage can return its build.
+  if (input.runtimePlan.runtimeModelRoute?.source === 'native_engine' &&
+      await stub.chickpeaWake(Date.now(), input.turnJobId) !== true) throw new Error('Agent lacks engine support.');
   if (early && expectedBuild) return stub.chickpeaStageTurnInput(json, Date.now(), shadow, { build: expectedBuild, early });
   return stub.chickpeaStageTurnInput(json, Date.now(), shadow);
 }

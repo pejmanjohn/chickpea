@@ -286,11 +286,12 @@ export function executeConfigRecipeRequest(store: RecipeConfigStore, request: Co
     case 'get_pending_setup':
       return { kind: 'pending_setup', read: getAgentPendingSetup(store, agentId(request.agentId)) };
     case 'update_pending_setup':
-      if (!request.editor || !Number.isSafeInteger(request.expectedRevision) ||
+      if ((request.editor !== undefined && !request.editor) || !Number.isSafeInteger(request.expectedRevision) ||
           (request.pendingSetup !== null && !isRecord(request.pendingSetup))) throw invalid();
       return {
         kind: 'pending_setup_write',
-        write: updateAgentPendingSetup(store, agentId(request.agentId), request.pendingSetup, request.expectedRevision, request.editor),
+        write: updateAgentPendingSetup(store, agentId(request.agentId), request.pendingSetup,
+          request.expectedRevision, request.editor ?? 'unverified'),
       };
     case 'get_create':
       if (!isRecord(request.key)) throw invalid();

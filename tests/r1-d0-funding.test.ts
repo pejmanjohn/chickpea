@@ -189,3 +189,48 @@ test('credential readiness and rotation respect the editor ' + (typeof editor ==
   }
 });
 }
+
+test('a held store can answer only the reply lookup as ordinary, never an Admin read or write', async t => {
+  const { config, db } = recipeKit();
+  t.after(() => db.close());
+  const agent = await config.createAgent(recipeAgent());
+  const { CfConfigStore } = await import('../src/config/cf-state-proxies.ts');
+  const missing = (name: string) => { throw new TypeError('The RPC receiver does not implement the method ' + name); };
+  const store = new CfConfigStore({
+    configGetAgentFunding: () => missing('configGetAgentFunding'),
+    configChangeAgentFunding: () => missing('configChangeAgentFunding'),
+    configGetAgent: () => ({ ok: true, value: agent }),
+  } as never);
+  assert.equal((await store.getAgentFunding(AGENT)).kind, 'ordinary');
+  const app = createAdminRoutes({ store, ...testAdminAuthority('fixture', undefined, undefined, {
+    userId: 'user', membershipId: CREATOR, role: 'member', organizationId: 'org', correlationId: 'request',
+    credentialId: 'fixture', authenticatorKind: 'better_auth', machine: false,
+  }) });
+  for (const method of ['GET', 'PUT']) {
+    const response = await app.request('http://localhost/admin/api/agents/' + AGENT + '/funding', {
+      method, headers: testAdminHeaders('fixture', { 'content-type': 'application/json' }),
+      ...(method === 'PUT' ? { body: JSON.stringify({ comparison: '', funding: choice }) } : {}),
+    }, {});
+    assert.equal(response.status, 503);
+    assert.equal(await response.text(), '');
+  }
+  const broken = new CfConfigStore({ configGetAgentFunding() {
+    throw new TypeError('configGetAgentFunding: db.get is not a function');
+  } } as never);
+  await assert.rejects(broken.getAgentFunding(AGENT), /db.get/);
+});
+
+test('the released recipe request can reduce setup but cannot carry a subscription', async t => {
+  const { executeConfigRecipeRequest } = await import('../src/config/agent-recipe-store.ts');
+  const kit = recipeKit();
+  t.after(() => kit.db.close());
+  await kit.create();
+  await enroll(kit.config, AGENT);
+  const result = executeConfigRecipeRequest(kit.configLogic, {
+    kind: 'update_pending_setup', agentId: AGENT, pendingSetup: waitingSetup({ schedules: [] }),
+    expectedRevision: (await kit.config.getAgent(AGENT)).revision,
+  });
+  assert.equal(result.kind, 'pending_setup_write');
+  assert.equal(result.write.outcome, 'written');
+  assert.equal((await kit.config.getAgentFunding(AGENT)).kind, 'unavailable');
+});

@@ -1387,7 +1387,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     agentId: string,
     patch: ConfigAgentPatch,
     expectedRevision?: number,
-    editor?: AgentEditor,
+    editor: AgentEditor = 'unverified',
   ): Promise<StateRpcResult<CustomAgentConfig>> {
     if (!editor) throw new Error('Agent editor required.');
     return this.call((stores) => stores.config.updateAgent(agentId, patch, expectedRevision, editor));
@@ -1437,7 +1437,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       expectedRevision?: number;
       expectedCredentialIncarnation?: string;
     },
-    editor?: AgentEditor,
+    editor: AgentEditor = 'unverified',
   ): Promise<StateRpcResult<CustomAgentConfig>> {
     if (!editor) throw new Error('Agent editor required.');
     return this.call((stores) => stores.config.archiveAgent(agentId, options, editor));
@@ -1447,7 +1447,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     agentId: string,
     expectedRevision?: number,
     expectedCredentialIncarnation?: string,
-    editor?: AgentEditor,
+    editor: AgentEditor = 'unverified',
   ): Promise<StateRpcResult<CustomAgentConfig>> {
     if (!editor) throw new Error('Agent editor required.');
     return this.call((stores) => stores.config.restoreAgent(
@@ -1551,7 +1551,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     patch: ConfigAgentPatch,
     roles: readonly AgentModelRolePatch[],
     expectedRevision?: number,
-    editor?: AgentEditor,
+    editor: AgentEditor = 'unverified',
   ): Promise<StateRpcResult<CustomAgentConfig>> {
     if (!editor) throw new Error('Agent editor required.');
     return this.call((stores) =>
@@ -4004,6 +4004,10 @@ function applyThreadRunnerTurnOp(
       return turnJobs.runnerView(op.id);
     case 'begin': {
       const view = runnerBeginView(turnJobs, op.id, op.webConversationLevel, Date.now());
+      if (op.nativeTurns !== true && view.status === 'pending' && view.job &&
+          replyFunding(stores.config, view.job.assignment.agentId).kind !== 'ordinary') {
+        throw new Error('This runner cannot run subscription turns.');
+      }
       const installation = view.job
         ? stores.config.getWorkspaceInstallation(view.job.turn.workspaceId)
         : undefined;
@@ -4011,6 +4015,7 @@ function applyThreadRunnerTurnOp(
       const values = stores.settings.getSettings(keys);
       const presentation = view.job?.runId ? stores.presentations.get(view.job.runId) : undefined;
       return {
+        nativeTurns: true,
         view,
         ...(installation ? { installation } : {}),
         ...(installation?.transportMode === 'direct' ? runnerSlackCredentials(stores, env) : {}),

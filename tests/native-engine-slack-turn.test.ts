@@ -1,3 +1,6 @@
+import { portsForBegin } from '../src/slack/legacy-turn-store.ts';
+import type { TurnExecutionPorts } from '../src/slack/turn-executor.ts';
+import { releasedSettlement } from './helpers/mixed-build.ts';
 import { fixtureLauncher } from './fixtures/claude-code/launcher.ts';
 import assert from 'node:assert/strict';
 import { createHmac, randomUUID } from 'node:crypto';
@@ -543,6 +546,8 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         [(op, _ctx, next) => steps.intercept(op, next), event => steps.observe(event)],
       ];
       const disposers = instruments.map(([interceptor, observe = () => {}]) => instrument({ interceptor, observe, dispose() {} }));
+      let mixed: 'old-reader' | 'old-writer' | undefined;
+      let checkpoints = 0;
       const runs = new Map<string, string>();
       setNodeTurnRelayWakeDefaults({
         resolveInstallation: (workspaceId) => resolveSlackInstallationExecutionContext(workspaceId),
@@ -550,6 +555,26 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           if (options?.turnId && options.runId) runs.set(options.turnId, options.runId);
           // The fake workspace runs many turns in one second. Give each
           // opening its own budget so the timing assertions exercise Slack.
+          // Only the checkpoint boundary is held back. A released store cannot
+          // enroll or authorize an engine. Keep the real funding gates in place.
+          if (mixed && options?.flueDispatch) {
+            const dispatch = options.flueDispatch;
+            const save = dispatch.recordSettlement.bind(dispatch);
+            const mode = mixed;
+            const ports = portsForBegin({ turnJobs: {
+              recordFlueSettlement: (_id, value) => {
+                checkpoints++;
+                return save(releasedSettlement(value));
+              },
+            } } as TurnExecutionPorts, {});
+            dispatch.recordSettlement = value => {
+              assert.equal(value.outcome, 'completed');
+              assert.equal(typeof value.fileRepairRequested, 'boolean');
+              if (mode === 'old-reader') return ports.turnJobs.recordFlueSettlement(options.turnId!, value);
+              checkpoints++;
+              return save({ outcome: 'completed', settledAt: value.settledAt, result: value.result });
+            };
+          }
           const seen = standIn.seen;
           if (seen.early && options?.turnId) {
             assert.ok(state.turnJobs.assignRunner(options.turnId));
@@ -826,7 +851,10 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           );
           const { ConfigStoreLogic } = await import('../src/config/store.ts');
           const reads = t.mock.method(ConfigStoreLogic.prototype, 'getAgentFunding');
+          mixed = 'old-reader';
           const turn = await say({ user: OWNER, text: 'Is order 42 packed?' });
+          mixed = undefined;
+          assert.equal(checkpoints, 1);
           reads.mock.restore();
           assert.equal(reads.mock.callCount(), 2, 'one admission and one relay read. Flue shares the live observation match');
           checkTiming(turn.timing, false);
@@ -844,15 +872,27 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.equal(pi.replies.length, 2);
         });
 
+        await t.test('a released runner checkpoint completes on a current store', async () => {
+          pi.script.push(() => [{ type: 'text', text: 'Ready.' }]);
+          mixed = 'old-writer';
+          const turn = await say({ user: OWNER, text: 'Are you ready?' });
+          mixed = undefined;
+          assert.equal(checkpoints, 2);
+          assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'Ready.']]);
+        });
+
         await t.test('a thread whose first turn ran on Pi: the native turn works and receives no Pi tool result', async () => {
           pi.requests.length = resolutions = 0;
           await enroll(lane.stores.config, AGENT, AGENT_MODEL);
           setVariable(true);
           orders.answers.push('due Thursday');
+          mixed = 'old-reader';
           const turn = await say({ user: OWNER, text: 'And when is order 43 due?', thread: mixedThread });
+          mixed = undefined;
+          assert.equal(checkpoints, 3);
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, mixedThread, 'Order 43: due Thursday']]);
           assert.equal(turn.footer, ENGINE_FOOTER);
-          assert.equal(pi.replies.length, 2, 'no Pi step answered this turn');
+          assert.equal(pi.replies.length, 3, 'no Pi step answered this turn');
           assert.deepEqual([resolutions, pi.requests], [0, []]);
           assert.ok(piInstance && turn.instance === piInstance, 'both turns ran in the thread\'s one Flue instance');
           const { stdin } = turn.launches[0]!.report();
@@ -969,7 +1009,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.deepEqual(turn.turnRow, {});
           assert.equal(turn.instance, undefined);
           assert.equal(turn.footer, undefined);
-          assert.equal(pi.replies.length, 2, 'and the turn did not fall back to Pi');
+          assert.equal(pi.replies.length, 3, 'and the turn did not fall back to Pi');
         });
 
         await t.test('a failed owner lookup spends nothing and the redelivered event gets one answer', async () => {

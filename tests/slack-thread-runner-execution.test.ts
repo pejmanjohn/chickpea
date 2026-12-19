@@ -3052,3 +3052,36 @@ test('an executor port without fold, as on the alarm executor, runs each message
     assert.deepEqual(h.runs, ['head:', 'm1:', 'm2:']);
   } finally { db.close(); }
 });
+
+test('each begin selects the settlement reader, including a retry across a deployment', async t => {
+  const { portsForBegin } = await import('../src/slack/legacy-turn-store.ts');
+  const { releasedSettlement } = await import('./helpers/mixed-build.ts');
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  const completed = {
+    outcome: 'completed', settledAt: 1,
+    result: { text: 'ok', requestedModel: null, returnedModel: null, reportedUsage: null, usageCompleteness: 'not_reported' },
+  } as const;
+  const rich = { ...completed, fileRepairRequested: false, workspaceChangeToolsKept: true };
+  assert.throws(() => releasedSettlement(rich), /unknown field fileRepairRequested/);
+  let modern = false;
+  const remote = new CfTurnJobsForRunner(() => ({
+    async threadRunnerTurn(op: { kind: string; nativeTurns?: true }) {
+      assert.equal(op.kind, 'begin');
+      assert.equal(op.nativeTurns, true);
+      return { ok: true, value: { settings: {}, view: {}, ...(modern ? { nativeTurns: true } : {}) } };
+    },
+    async slackFlueSettlementRecord(_id: string, value: FlueSettlementCheckpointV1) {
+      return { ok: true, value: modern ? value : releasedSettlement(value) };
+    },
+  } as unknown as TagStateRpc));
+  const ports = { turnJobs: runnerTurnJobsPort(remote, new ThreadRunnerJobStore(db)) } as TurnExecutionPorts;
+  const old = portsForBegin(ports, await remote.begin('a')).turnJobs;
+  assert.deepEqual(await old.recordFlueSettlement('a', rich), completed);
+  assert.throws(() => old.freezeRuntimePlan('a', { runtimeModelRoute: { source: 'native_engine' } } as never), /lacks engine/);
+  await assert.rejects(async () => old.recordFlueSettlement('a', { ...rich, future: true } as never), /unknown field future/);
+  modern = true;
+  const current = portsForBegin(ports, await remote.begin('b')).turnJobs;
+  assert.deepEqual(await current.recordFlueSettlement('b', rich), rich);
+  assert.deepEqual(await old.recordFlueSettlement('a', rich), completed);
+});

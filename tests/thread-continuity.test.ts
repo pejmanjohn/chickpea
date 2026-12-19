@@ -879,3 +879,32 @@ test('only a matching Agent build persists an early reference and a conflicting 
     }
   }
 });
+
+test('a held Agent can stage ordinary turns but never receives a native plan', async () => {
+  const runtimePlan = plan();
+  const input = createSlackTurnInput({ turnJobId: 'held', instanceId: deriveRuntimePlanInstanceId(runtimePlan), runtimePlan });
+  let stages = 0;
+  let accepts = false;
+  const object = {
+    async chickpeaWake() { return accepts ? true : undefined; },
+    async chickpeaStageTurnInput(json: string) {
+      stages++;
+      const staged = JSON.parse(json);
+      if (accepts) return 'new';
+      // 803d7fb1 agents/turn-input.ts:139 and agents/runtime-plan.ts:2022.
+      const keys = ['schemaVersion', 'turnJobId', 'instanceId', 'runtimePlan', 'memoryBlock', 'submissionId', 'observation', 'turnEnvelope'];
+      assert.ok(Object.keys(staged).every(key => keys.includes(key)));
+      assert.notEqual(staged.runtimePlan.runtimeModelRoute?.source, 'native_engine');
+      parseSlackTurnInput(json);
+    },
+  };
+  const env = { FLUE: { idFromName: () => input.instanceId, get: () => object } };
+  await stageSlackTurnInputOnAgentObject(env, 'FLUE', input);
+  const native = { ...input, runtimePlan: { ...input.runtimePlan,
+    runtimeModelRoute: { source: 'native_engine', engine: 'claude-code' } as const } };
+  await assert.rejects(stageSlackTurnInputOnAgentObject(env, 'FLUE', native), /lacks engine support/);
+  assert.equal(stages, 1);
+  accepts = true;
+  assert.equal(await stageSlackTurnInputOnAgentObject(env, 'FLUE', native), 'new');
+  assert.equal(stages, 2);
+});

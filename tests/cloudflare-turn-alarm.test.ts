@@ -1479,7 +1479,9 @@ test("the state store's begin hands a web turn to no runner below the level it n
   turns.enqueueInTransaction(webJob('turn_web'));
   turns.enqueue(threadJob('turn_slack'));
   type Apply = (stores: object, op: object, env: object) => { view: { status: string; job?: { id: string } } };
+  let funding = 'ordinary';
   const storeAt = (level?: number) => storeFunction<Apply>('applyThreadRunnerTurnOp', {
+    replyFunding: () => ({ kind: funding }),
     runnerBeginView: (...args: Parameters<typeof runnerBeginView>) => runnerBeginView(args[0], args[1], args[2], args[3], level),
     Date: { now: () => clock }, runnerPrefetchedSettings: () => [], Object,
   });
@@ -1501,6 +1503,12 @@ test("the state store's begin hands a web turn to no runner below the level it n
     );
     assert.equal(begin('turn_web', BUILD_WEB_CONVERSATION_LEVEL).view.job?.id, 'turn_web', "this build's own runner");
     assert.equal(begin('turn_slack').view.job?.id, 'turn_slack', 'a Slack turn is handed to any runner');
+    for (funding of ['engine', 'unavailable']) {
+      assert.throws(() => begin('turn_slack'), /cannot run subscription/);
+      const modern = apply(stores, { kind: 'begin', id: 'turn_slack', nativeTurns: true }, {});
+      assert.equal(modern.view.job?.id, 'turn_slack');
+      assert.equal(Reflect.get(modern, 'nativeTurns'), true);
+    }
     clock += WEB_CONVERSATION_SUPPORT_WAIT_MS;
     assert.deepEqual([begin('turn_web').view.status, begin('turn_web').view.job], ['error', undefined],
       'once the wait is over the store ends the row, and the runner settles from it');
@@ -1962,4 +1970,26 @@ test('engine funding skips even a legacy request for a binding', async () => {
   assert.deepEqual([...await probe.configReadTurnBatch('agent', [
     { method: 'settingGetMany', args: [['anthropic']] }, binding, { method: 'modelCredentialRead', args: ['anthropic'] },
   ])], [funding]);
+});
+
+test('a released caller can edit a definition without carrying funding to the next revision', async () => {
+  const names = ['configUpdateAgent', 'configArchiveAgent', 'configRestoreAgent', 'configUpdateAgentWithModelRoles'];
+  const methods = stateClass.members.filter(member =>
+    ts.isMethodDeclaration(member) && names.includes(member.name.getText(source)));
+  assert.equal(methods.length, names.length);
+  const Probe = vm.runInNewContext(ts.transpileModule(
+    `class Probe { ${methods.map(method => method.getText(source)).join('\n')} }\nProbe`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  ).outputText);
+  const probe = new Probe();
+  const config = new Proxy({}, { get: () => (...args: unknown[]) => args.at(-1) });
+  probe.call = (run: (stores: object) => unknown) => run({ config });
+  for (const name of names) {
+    const args = name === 'configArchiveAgent' ? ['a', {}] : name === 'configUpdateAgentWithModelRoles'
+      ? ['a', {}, [], 1] : name === 'configRestoreAgent' ? ['a', 1, 'old'] : ['a', {}, 1];
+    assert.equal(await probe[name](...args), 'unverified');
+    const creator = { kind: 'creator', membershipId: 'owner' };
+    assert.equal(await probe[name](...args, creator), creator);
+    await assert.rejects(probe[name](...args, null), /editor required/);
+  }
 });

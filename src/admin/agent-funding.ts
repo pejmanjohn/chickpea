@@ -44,6 +44,10 @@ export async function agentFunding(c: Context, principal: AuthPrincipal | undefi
     if (result.outcome === 'written') return c.json(project(result.funding));
     return c.body(null, result.reason === 'conflict' ? 409 : result.reason === 'forbidden' ? 404 : 400);
   } catch (error) {
+    if (error instanceof TypeError &&
+        /^The RPC receiver does not implement the method config(Get|Change)AgentFunding$/.test(error.message)) {
+      return c.body(null, 503);
+    }
     if (error instanceof UnknownAgentError) return c.body(null, 404);
     throw error;
   }

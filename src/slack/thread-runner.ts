@@ -102,27 +102,12 @@ const RUNNER_WAKE_LEAD_WINDOW_MS = 60_000;
 /** What a hand-off tells its turn's first attempt for `turn_latency`. */
 type HandoffLatency = Pick<TurnLatencyContext, 'timeline' | 'handoffMs' | 'runnerWakeLeadMs' | 'admissionStatusMs' | 'admissionStatusAt'>;
 
-/**
- * Per-thread Slack turn runner (binding `SLACK_THREAD_RUNNER`, migration v11),
- * addressed by `idFromName(threadKey)`. By default (unless the emergency gate
- * `SLACK_TAG_TURN_EXECUTOR=alarm` is set) the state store's alarm hands each
- * admitted turn here and returns; this
- * object executes its thread's turns in order (see thread-runner-loop.ts), so
- * a long turn in one thread never delays another thread. It keeps the turn's
- * Slack presentation and live status itself and writes each turn's outcome
- * back to the state store, which stays the record of truth for turn rows.
- * Jobs already handed here always finish here, whatever the switch says.
- */
+/** SLACK_THREAD_RUNNER (v11), one per thread. Handed-off jobs finish here even
+ * after an executor switch. The runner owns presentation, the store owns turn rows. */
 export class SlackThreadRunner extends DurableObject implements SlackThreadRunnerRpc, InstallationObjectHostRpc {
   /** This activation's `runner_boot` marks; every entry point reports its call first. */
   private readonly boot = new RunnerBootMarks();
-  /**
-   * Hand-off delays of the jobs this activation admitted (`admit` start minus
-   * the state store's send time), how long before the hand-off the state
-   * store woke this activation, its status write before the hand-off, and the
-   * wake it sent the turn's Agent object, by job id, until the job's first
-   * attempt here takes its own.
-   */
+  /** Timing and Agent wake, consumed by the first attempt on this activation. */
   private readonly handoffs = new Map<string, HandoffLatency & {
     handoffMs: number;
     sentAt: number;
@@ -623,7 +608,7 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
         if (entry) entry.beganAt = Date.now();
       },
       execute: async (job, control, onRetry, threadKey, start) => {
-        const { readVersions, ...installation } = start;
+        const { nativeTurns, readVersions, ...installation } = start;
         installations.set(job.turn.workspaceId, installation);
         // What the turn reads before its first Slack status, answered from
         // the same `begin` round trip where it could be.
@@ -633,16 +618,17 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
           prefetchedSettings(getSettingsStore(env), start.settings),
         ).then((value) => value ?? null, () => undefined);
         const { TurnTimeline } = await import('../observability/turn-timeline.ts');
+        const attemptPorts = (await import('./legacy-turn-store.ts')).portsForBegin(ports, start);
         const handoff = this.takeHandoff(job.id);
         handoff.latency.timeline = new TurnTimeline(handoff.clocks, this.alarmEntry);
         // Reuse only reads validated at begin. Fetch misses beside the fold.
-        const reads = await import('./turn-plan-reads.ts').then(
+        const reads = nativeTurns === true ? await import('./turn-plan-reads.ts').then(
           ({ prefetchTurnReads }) => prefetchTurnReads(env, job,
             job.runId ? runBindingId(local, job.runId) : undefined,
             handoff.latency.timeline, this.bundles?.take(job.id, Date.now()), readVersions),
           () => undefined,
-        );
-        return withTurnReads(reads, () => executeTurnJob(job, ports, {
+        ) : undefined;
+        return withTurnReads(reads, () => executeTurnJob(job, attemptPorts, {
           latency: { lane: 'cloudflare', executor: 'runner', ...handoff.latency },
           ...(handoff.agentWake ? { agentWake: handoff.agentWake } : {}),
           observationRoute: { executor: 'runner', runnerKey: threadKey },
