@@ -315,7 +315,7 @@ async function executeObservedOccurrence(
     }
     if (!agentAppAway) await pauseForAuthorityFailure(routine, failure.failureClass, input.env, input.store);
     const creditedBack = await creditBackFailedRun(
-      hostedRun(input.env, admission.flueAgentReceipt?.submissionId),
+      routineBillingRun(input.env, current.flueAgentEnvelope, admission.flueAgentReceipt?.submissionId),
       creditBackReason(failure.failureClass, { funding: planFunding(undefined) }),
     );
     let terminalFailure = false;
@@ -495,14 +495,18 @@ async function executeObservedOccurrence(
   } catch (error) {
     const toolCallCount = tracker?.toolCallCount ?? 0;
     const effects = await sideEffects();
-    failureCause = runtimeFailure(error, false).failureClass;
+    const limited = runtimePlan.runtimeModelRoute?.source === 'native_engine' && receipt !== null &&
+      await (await import('./engine-report.ts')).occurrencePlanLimited(input.env, {
+        occurrenceId: prepared.run.id, attemptId: prepared.envelope.attemptId, submissionId: receipt.submissionId,
+      });
+    failureCause = runtimeFailure(error, false, limited).failureClass;
     // A model request the installation's admission refused, or the deployment
     // keyring not loading, ended the attempt: not the routine's failure.
     withoutResult = isInstallationRefusal(error) ? REFUSED_SKIP
       : isCredentialKeyringUnavailable(error) ? KEYRING_UNAVAILABLE_SKIP
       : undefined;
     // Only a write that may or may not have happened makes the outcome unknown.
-    const failure = withoutResult ?? runtimeFailure(error, effects.uncertainWrites > 0);
+    const failure = withoutResult ?? runtimeFailure(error, effects.uncertainWrites > 0, limited);
     settlement = {
       schemaVersion: 1,
       outcome: error instanceof AgentRunError && error.outcome === 'aborted' ? 'aborted' : 'failed',
@@ -606,7 +610,8 @@ async function prepareExecution(
   const runtimeModelRoute = frozenInitialData
     ? frozenInitialData.runtimePlan.runtimeModelRoute
     : freezeRuntimeModelRoute(access.config.model, runtimeModel.providerAuthRoute, input.env);
-  const modelCredential = access.config.modelCredential ?? await (
+  const engine = runtimeModelRoute?.source === 'native_engine' ? runtimeModelRoute.engine : undefined;
+  const modelCredential = engine ? null : access.config.modelCredential ?? await (
     dependencies.resolveCredential ?? resolveModelCredentialAttribution
   )(
     access.config.model,
@@ -726,8 +731,9 @@ async function prepareExecution(
         agentLabel: access.config.agent.name,
         routineId: input.routine.id,
         routineLabel: input.routine.name,
-        requestedModel: access.config.model,
-        requesterMembershipId: access.actorMembershipId ?? null,
+        ...(engine ? { engine } : {}),
+        requestedModel: engine && frozenInitialData ? frozenInitialData.runtimePlan.model : access.config.model,
+        requesterMembershipId: engine ? run.resolvedRunsAsMembershipId : access.actorMembershipId ?? null,
         executionPrincipalId: access.config.agentId,
         modelAttribution: access.config.modelAttribution,
         credentialRefId: modelCredential?.credentialRefId ?? null,
@@ -1021,7 +1027,7 @@ async function finalizeSettlement(
     }
     if (failure) {
       await creditBackFailedRun(
-        hostedRun(prepared.env, submissionId),
+        routineBillingRun(prepared.env, prepared.envelope, submissionId),
         creditBackReason(failure.failureClass, {
           funding: planFunding(executionInitialData(prepared.envelope).runtimePlan),
           toolCallCount: settlement.result.toolCallCount,
@@ -1066,7 +1072,7 @@ async function finalizeSettlement(
     return 'completed';
   }
   const creditedBack = await creditBackFailedRun(
-    hostedRun(prepared.env, submissionId),
+    routineBillingRun(prepared.env, prepared.envelope, submissionId),
     creditBackReason(cause ?? settlement.failureClass, {
       funding: planFunding(executionInitialData(prepared.envelope).runtimePlan),
       toolCallCount: settlement.toolCallCount,
@@ -1137,7 +1143,7 @@ function noticeInput(prepared: PreparedExecution) {
  * whatever the post answers.
  */
 export async function postDeliveryTaskFee(prepared: PreparedExecution, submissionId: string | undefined): Promise<void> {
-  const run = hostedRun(prepared.env, submissionId);
+  const run = routineBillingRun(prepared.env, prepared.envelope, submissionId);
   if (!run || !qualifiesAsTask({ kind: 'scheduled' }, { kind: 'post' })) return;
   await postRunFee({ ...run, tier: 'task', agentId: prepared.access.config.agentId });
 }
@@ -1181,6 +1187,11 @@ function routineRunReviewEnding(
   };
 }
 
+function routineBillingRun(env: PlatformEnv, envelope: RoutineRun['flueAgentEnvelope'], id: string | undefined) {
+  if ((envelope?.initialData as RoutineExecutionInitialData | undefined)?.runtimePlan?.runtimeModelRoute?.source === 'native_engine') return;
+  return hostedRun(env, id);
+}
+
 async function recordUsage(
   prepared: PreparedExecution,
   settlement: RoutineAgentSettlementV1,
@@ -1189,11 +1200,14 @@ async function recordUsage(
   steps?: RunStepsSummary,
 ): Promise<void> {
   const usage = settlement.outcome === 'completed' ? settlement.result.usage : settlement.usage;
+  const interrupted = settlement.outcome !== 'completed' &&
+    (settlement.outcome === 'aborted' || settlement.failureClass === 'deadline_exceeded') &&
+    executionInitialData(prepared.envelope).runtimePlan.runtimeModelRoute?.source === 'native_engine';
   await prepared.usageRecorder?.recordTerminal({
     ...(steps ? { steps } : {}),
     // Every observer of one settlement records the same terminal, so none conflicts.
     finishedAt: settlement.settledAt,
-    status: settlement.outcome === 'completed' ? 'completed' : 'failed',
+    status: settlement.outcome === 'completed' ? 'completed' : interrupted ? 'interrupted' : 'failed',
     ...(usage && usage.inputTokens !== null && usage.outputTokens !== null && usage.totalTokens !== null
       ? { usage: {
           input: usage.inputTokens,
@@ -1205,7 +1219,7 @@ async function recordUsage(
         } }
       : {}),
     ...(usage?.returnedModel ? { returnedModel: usage.returnedModel } : {}),
-    ...(usage ? {} : { unknownReason: 'provider_request_unknown' }),
+    ...(usage ? {} : { unknownReason: interrupted ? 'stream_interrupted' : 'provider_request_unknown' }),
     billingRunId: submissionId,
   });
 }
@@ -1390,6 +1404,7 @@ function boundedReceipt(receipt: DispatchReceipt): RoutineAgentReceiptV1 {
 function runtimeFailure(
   error: unknown,
   externalOutcomeMayBeUnknown: boolean,
+  planLimited = false,
 ): { failureClass: RoutineFailureClass; publicError: string } {
   if (error instanceof RoutineSupersededError) {
     return { failureClass: 'internal_error', publicError: 'The routine occurrence was superseded.' };
@@ -1400,6 +1415,7 @@ function runtimeFailure(
       publicError: 'The routine stopped after a tool call with an outcome that may require inspection.',
     };
   }
+  if (planLimited) return { failureClass: 'spend_limited', publicError: 'The routine could not complete safely.' };
   // A routine's public error is shown where Slack does not format dates, so the time is written in UTC.
   const dailyLimit = dailyLimitOf(error);
   if (dailyLimit) return { failureClass: 'spend_limited', publicError: dailyLimitText(dailyLimit, 'utc') };

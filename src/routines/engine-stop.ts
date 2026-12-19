@@ -1,4 +1,5 @@
 import type { PlatformEnv } from '../config/state-backend.ts';
+import { recordCleanupUsage } from './engine-usage.ts';
 import { occurrenceHost } from '../sandbox/native/engine-host.ts';
 import { stopCancelledAgents } from '../state/pending-work.ts';
 import { runningEngine } from './engine-execution.ts';
@@ -21,12 +22,16 @@ export async function drainEngineStops(
     const { instanceId, firstJobId } = target;
     const receipt = admission.flueAgentReceipt;
     const uid = receipt?.submissionId === target.submissionId ? receipt.uid : undefined;
+    const host = occurrenceHost(env, target);
     const [revoked, aborted] = await Promise.all([
-      occurrenceHost(env, target).stop(),
+      host.stop(),
       stopCancelledAgents([{ kind: 'routine_agent', target: { instanceId, ...(uid ? { uid } : {}) } }],
         abort && (() => abort(instanceId, uid))),
     ]);
     if (!revoked || aborted.notStopped) return;
+    await recordCleanupUsage(store, env, current, host, 'stopped').catch(() => {
+      console.warn('[chickpea] A stopped routine could not record its engine usage');
+    });
     const settlement = run.flueAgentSettlement;
     const uncertain = settlement
       ? (settlement.outcome !== 'completed' && settlement.failureClass === 'unknown_external_outcome') ||

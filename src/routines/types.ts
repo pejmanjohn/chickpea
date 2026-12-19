@@ -876,6 +876,7 @@ export class RoutineStateError extends Error {
 
 export type RoutineRpcRequest =
   | { kind: 'drain_engine_stops'; v: 1 }
+  | import('./engine-report.ts').ReportRequest
   | import('./engine-execution.ts').ExecutionLookup
   | { kind: 'reserve_schedule_action'; input: ReserveRoutineScheduleActionInput }
   | { kind: 'get_schedule_action'; actionId: string }
@@ -940,6 +941,7 @@ export type RoutineRpcRequest =
 
 export type RoutineRpcResponse =
   | { kind: 'engine_stops'; v: 1 }
+  | import('./engine-report.ts').ReportReply
   | import('./engine-execution.ts').ExecutionReply
   | { kind: 'schedule_action'; action: RoutineScheduleAction | null }
   | { kind: 'schedule_action_claim'; claim: ClaimRoutineScheduleActionResult }

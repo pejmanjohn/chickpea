@@ -1,0 +1,326 @@
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+import type { AgentInstanceHandle } from '@flue/runtime';
+import type { WebClient } from '@slack/web-api';
+import { CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME } from '../src/agents/names.ts';
+import { keyedSubmissionId } from '../src/agents/turn-input.ts';
+import type { TagStateRpc } from '../src/config/state-rpc.ts';
+import { runningEngine } from '../src/routines/engine-execution.ts';
+import { drainEngineStops } from '../src/routines/engine-stop.ts';
+import { executeRoutineOccurrence } from '../src/routines/execution.ts';
+import { routineTurn } from '../src/routines/prompt.ts';
+import { settleExpiredRuns } from '../src/routines/recovery-store.ts';
+import type { RoutineRpcRequest } from '../src/routines/types.ts';
+import type { EngineLinkCall, EngineReport } from '../src/sandbox/native/engine-contract.ts';
+import { localGatewayAppStores } from '../src/state/tag-state-stores.ts';
+import { RoutineUsageRecorder, recordRoutineTerminalWithoutRecorder } from '../src/usage/runtime-recorder.ts';
+import { CHANNEL, HOUR, START, WORKSPACE } from './helpers/agent-recipe-setup.ts';
+import { fixture } from './helpers/engine-occurrence.ts';
+
+const limit = { v: 1, kind: 'plan_limit' } as const;
+const unknown = { state: 'unknown', seq: 1, responseId: '', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } as const;
+const partial = { seq: 1, responseId: 'msg_1', state: 'started',
+  usage: { input: 2, output: 3, cacheRead: 5, cacheWrite: 7 } } as const;
+const workspace = { credentialRefId: 'cred_workspace', version: 2, providerId: 'anthropic',
+  sourceKind: 'environment' as const, label: 'Workspace key', scopeLabel: null, unknownRotation: false };
+
+async function harness(t: TestContext) {
+  const f = await fixture(t);
+  const { stores, db, subject, plan, agent, payer } = f;
+  const ports = localGatewayAppStores(stores);
+  const { routines, usage } = ports;
+  const posts: string[] = [];
+  const updates: string[] = [];
+  const stops: EngineLinkCall[] = [];
+  let report: EngineReport | undefined;
+  let refusePost = false;
+  const client = { chat: {
+    async postMessage({ text }: { text: string }) {
+      posts.push(text);
+      if (refusePost) { refusePost = false; throw { data: { ok: false, error: 'not_in_channel' } }; }
+      return { ok: true, channel: CHANNEL, ts: '1793620800.000123' };
+    },
+    async update({ text, ts }: { text: string; ts: string }) {
+      assert.equal(ts, '1793620800.000123');
+      updates.push(text);
+      return { ok: true };
+    },
+  } } as unknown as WebClient;
+  const env = { ...f.env, ENGINE: { idFromName: String, get: () => ({
+    async engineLink(call: EngineLinkCall) {
+      stops.push(call);
+      return { ok: true, spent: 1, report };
+    },
+  }) }, TAG_STATE: { getByName: () => stub } };
+  const stub = {
+    async routinesExecute(request: RoutineRpcRequest) {
+      assert.ok(request.kind === 'engine_report');
+      const { engineReportReply } = await import('../src/routines/engine-report.ts');
+      return { ok: true, value: await engineReportReply(stores.routines, env, request) };
+    },
+  } as unknown as TagStateRpc;
+  const initial = stores.routines.getRun(subject.occurrenceId)!;
+  const envelope = initial.flueAgentEnvelope!;
+  assert.ok(envelope.schemaVersion === 2);
+  let at = START;
+  let current = subject;
+  const next = async (triggerSource: 'schedule' | 'once' = 'schedule') => {
+    at += HOUR;
+    const occurrenceId = 'run_' + at;
+    const instanceId = 'instance_' + at;
+    const { routineId, routineVersion } = initial;
+    await routines.createOccurrence({ routineId, routineVersion, runId: occurrenceId, idempotencyKey: occurrenceId,
+      triggerSource, scheduledFor: at, queuedAt: at, deadlineAt: at + 60_000 });
+    db.run('UPDATE routine_runs SET engine_run_json = ? WHERE id = ?', JSON.stringify({
+      v: 1, agentId: agent.id, runsAsMembershipId: payer,
+    }), occurrenceId);
+    const { attempt, attemptId } = stores.routines.startAdmissionAttempt({
+      occurrenceId, owner: 'test', invokeStartedAt: at, leaseUntil: at + 3000,
+    });
+    const submissionId = await keyedSubmissionId(CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME, instanceId, attemptId!);
+    current = { ...subject, occurrenceId, attemptId: attemptId!, instanceId, submissionId };
+    assert.equal(stores.routines.prepareAgentDispatch({
+      occurrenceId, attempt, startedAt: at, resolvedAccessHash: initial.resolvedAccessHash!, resolvedAgentId: agent.id,
+      resolvedAuthorityReceiptId: 'receipt', resolvedRunsAsMembershipId: payer, model: plan.model, traceId: occurrenceId,
+      envelope: { ...envelope, attemptId: attemptId!, instanceId, idempotencyKey: attemptId!,
+        message: { ...envelope.message, attributes: { ...envelope.message.attributes,
+          occurrenceId, scheduledFor: String(at), triggerSource } } },
+    }), 'started');
+    stores.routines.recordAgentReceipt({ occurrenceId, attempt, at: at + 1,
+      receipt: { submissionId, acceptedAt: new Date(at).toISOString() } });
+  };
+  const resolveCredential = t.mock.fn(async () => workspace);
+  const deps = {
+    now: () => at + 2, usageRecordingEnabled: true, usageStore: usage, workStore: ports.work,
+    settingsStore: ports.settings, threadRecord: ports.config, modelRoleReader: ports.config,
+    prepareMemoryLease: async () => async () => true, resolveCredential,
+    resolveAccess: async () => ({
+      config: { workspaceId: WORKSPACE, channelId: CHANNEL, agentId: agent.id, agent, model: plan.model,
+        provider: 'anthropic', instructions: 'Read.', modelAttribution: { source: 'pinned' as const, providerId: 'anthropic' } },
+      accessHash: initial.resolvedAccessHash!, botToken: 'fixture', botUserId: 'UBOT', client,
+      actorMembershipId: payer, authorityReceiptId: 'receipt',
+    }),
+  };
+  const run = async (result: 'limit' | 'error' | 'uncertain' | 'succeeded' | 'no_op' | 'lost' | 'interrupted') => {
+    const { occurrenceId, submissionId } = current;
+    report = result === 'interrupted' ? partial
+      : result === 'limit' || result === 'uncertain' ? { ...unknown, refusal: limit } : unknown;
+    const handle: AgentInstanceHandle = {
+      id: current.instanceId, async dispatch() { assert.fail('reattachment dispatched again'); }, async abort() {},
+      async read(_, options) {
+        if (result === 'lost') throw new DOMException('reader lost', 'AbortError');
+        options?.onEvent?.({ type: 'message-started', submissionId, messageId: 'm' } as never);
+        if (result === 'uncertain') options?.onEvent?.({ type: 'tool-input', toolName: 'write',
+          toolCallId: 'w', messageId: 'm', input: {} } as never);
+        if (result !== 'succeeded' && result !== 'no_op') throw new Error('plan_limit');
+        return { submissionId, uid: 'uid', text: '', data: { routineResult: [
+          { outcome: result, message: result === 'succeeded' ? 'Report' : '' },
+        ] }, metadata: { chickpea: { schemaVersion: 1, requestedModel: plan.model,
+          returnedModel: { provider: 'anthropic', id: 'claude-sonnet-4-6' },
+          usage: { input: 2, output: 3, cacheRead: 4, cacheWrite: 5, totalTokens: 14 } } } };
+      },
+    };
+    await executeRoutineOccurrence({ env, store: routines, occurrenceId, attempt: 1 }, { ...deps, handle });
+    return stores.routines.getRun(occurrenceId)!;
+  };
+  return { ...f, initial, routines, usage, deps, next, run, stub, stops, posts, updates, binding: env,
+    refusePost: () => { refusePost = true; }, setReport: (r: EngineReport) => { report = r; },
+    definition: () => stores.routines.getRoutine(initial.routineId)! };
+}
+
+for (const success of ['succeeded', 'no_op'] as const) {
+  test('a manual and scheduled plan refusal share one notice, edited on ' + success, async t => {
+    const h = await harness(t);
+    const first = await h.run('limit');
+    assert.equal(first.failureClass, 'spend_limited');
+    assert.equal(h.state().refusal.kind, 'plan_limit');
+    const stop = h.stops[0]!;
+    assert.ok(stop.op === 'release' && stop.stop && stop.first.submissionId === h.state().firstJobId);
+    assert.equal(first.noticeDeliveryStatus, 'delivered');
+    await h.next();
+    assert.equal((await h.run('limit')).failureClass, 'spend_limited');
+    assert.deepEqual([h.definition().state, h.definition().consecutiveFailures], ['active', 0]);
+    assert.equal(h.posts.length, 1);
+    assert.match(h.posts[0]!, /this workspace is out of usage/);
+    await h.next();
+    const good = await h.run(success);
+    assert.equal(good.status, success);
+    assert.equal(h.updates.length, 1);
+    assert.match(h.updates[0]!, /It skipped 2 runs/);
+    assert.equal(h.deps.resolveCredential.mock.callCount(), 0);
+    const detail = (await h.usage.getOperation(good.id))!;
+    assert.equal(detail.measurements.length, 1);
+    assert.deepEqual([detail.operation.requesterMembershipId, detail.operation.requestedProvider,
+      detail.operation.credentialRefId, detail.measurements[0]!.providerRoute, detail.measurements[0]!.totalTokens,
+      detail.measurements[0]!.estimateCompleteness], [h.payer, 'claude-code', null, 'claude-code', 14, 'not_priced']);
+  });
+}
+
+test('a refused pause notice retries on the next limit and a one-shot completes', async t => {
+  const h = await harness(t);
+  h.refusePost();
+  const first = await h.run('limit');
+  assert.equal(first.failureClass, 'spend_limited');
+  assert.equal(first.noticeDeliveryStatus, 'failed');
+  await h.next();
+  assert.equal((await h.run('limit')).failureClass, 'spend_limited');
+  assert.equal(h.posts.length, 2);
+  h.db.run("UPDATE routines SET trigger_kind = 'once'");
+  await h.next('once');
+  assert.equal((await h.run('limit')).failureClass, 'spend_limited');
+  assert.equal(h.definition().state, 'completed');
+});
+
+test('uncertain write takes precedence over a real engine limit', async t => {
+  const h = await harness(t);
+  const run = await h.run('uncertain');
+  assert.deepEqual(h.state().refusal, limit);
+  assert.equal(run.failureClass, 'unknown_external_outcome');
+  assert.equal(h.definition().pausedReason, 'unknown_external_outcome');
+});
+
+test('generic errors still count to three, without interpreting exception text or naming a workspace key', async t => {
+  const h = await harness(t);
+  for (let i = 1; i <= 3; i++) {
+    if (i > 1) await h.next();
+    const run = await h.run('error');
+    assert.equal(run.failureClass, 'tool_failed');
+    assert.equal(h.definition().consecutiveFailures, i);
+    const { operation, measurements } = (await h.usage.getOperation(run.id))!;
+    assert.deepEqual([operation.credentialRefId, measurements[0]?.credentialRefId, measurements[0]?.totalTokens], [null, null, null]);
+  }
+  assert.equal(h.definition().pausedReason, 'consecutive_failures');
+});
+
+test('the same engine usage operation survives a lost read and settlement replay and appears once in activity', async t => {
+  const h = await harness(t);
+  assert.equal((await h.run('lost')).status, 'running');
+  const transition = t.mock.method(h.stores.routines, 'transitionRun', () => { throw new Error('lost observer'); });
+  await assert.rejects(h.run('no_op'), /lost observer/);
+  transition.mock.restore();
+  assert.equal((await h.run('error')).status, 'no_op');
+  const detail = (await h.usage.getOperation(h.initial.id))!;
+  assert.equal(detail.measurements.length, 1);
+  assert.deepEqual([detail.operation.operationKind, detail.operation.credentialRefId, detail.measurements[0]?.totalTokens],
+    ['routine_run', null, 14]);
+  const activity = await h.usage.listActivityAttributions({ from: START, to: START + HOUR });
+  assert.deepEqual(activity.map(a => [a.operationId, a.model, a.estimateMicros]), [[h.initial.id, 'claude-code/claude-sonnet-4-6', null]]);
+});
+
+test('Stop recovers an interrupted first engine report once without the observer', async t => {
+  const h = await harness(t);
+  await h.run('lost');
+  h.setReport(partial);
+  h.control('pause');
+  await drainEngineStops(h.stores.routines, h.binding, async () => {});
+  await drainEngineStops(h.stores.routines, h.binding, async () => {});
+  const detail = (await h.usage.getOperation(h.initial.id))!;
+  assert.equal(detail.measurements.length, 1);
+  const m = detail.measurements[0]!;
+  assert.deepEqual([m.operationStatus, m.providerRoute, m.credentialRefId, m.usageCompleteness, m.totalTokens, m.estimateCompleteness],
+    ['interrupted', 'claude-code', null, 'partial', 17, 'not_priced']);
+});
+
+test('a failed read recovers the first request count from exact cleanup and a late observer cannot count it twice', async t => {
+  const h = await harness(t);
+  const run = await h.run('interrupted');
+  assert.equal(run.failureClass, 'tool_failed');
+  const first = await h.usage.getModelRequest(h.state().firstJobId);
+  assert.ok(first && first.purpose === 'reply');
+  await h.usage.recordModelRequest({ ...first, purpose: first.purpose });
+  const detail = (await h.usage.getOperation(run.id))!;
+  assert.deepEqual(detail.measurements.map(m => [m.operationStatus, m.providerRoute, m.usageCompleteness, m.totalTokens]),
+    [['failed', 'claude-code', 'partial', 17]]);
+});
+
+test('only a current attempt can report a plan limit and an older store cannot acknowledge one', async t => {
+  const h = await harness(t);
+  const current = runningEngine(h.stores.routines, h.initial.id)!;
+  const { prepareOccurrenceReports } = await import('../src/routines/engine-report.ts');
+  const target = { ...current.target, attemptId: h.subject.attemptId };
+  for (const value of [undefined, {}, { kind: 'engine_report', v: 2, status: 'ready' }]) {
+    const old = { async routinesExecute() { return { ok: true, value }; } } as unknown as TagStateRpc;
+    assert.equal(await prepareOccurrenceReports(old, target), undefined);
+  }
+  for (const wrong of [{ attemptId: 'stale' }, { submissionId: 'other' }, { occurrenceId: 'wrong' }]) {
+    assert.equal(await prepareOccurrenceReports(h.stub, { ...target, ...wrong } as typeof target), undefined);
+  }
+  const reports = await prepareOccurrenceReports(h.stub, target);
+  assert.ok(reports);
+  assert.equal(reports.earlyRequestId, target.firstJobId);
+  await reports.onPlanLimit();
+  await reports.onPlanLimit();
+  assert.deepEqual(h.state().refusal, limit);
+  assert.equal(h.state().firstJobId, target.firstJobId);
+  assert.equal(await prepareOccurrenceReports(h.stub, target), undefined);
+  assert.doesNotMatch(JSON.stringify(h.stores.routines.listRuns()), /plan_limit|firstJobId/);
+  assert.equal(settleExpiredRuns(h.stores.routines, START + 86_400_000), 1);
+  assert.equal(h.stores.routines.getRun(h.initial.id)?.failureClass, 'spend_limited');
+});
+
+test('a subscription schedule refused at ordinary preparation neither dispatches nor admits the workspace key', async t => {
+  const h = await harness(t);
+  const routine = await h.add('routine_legacy');
+  const { id: occurrenceId } = await h.manual(routine.id);
+  const { attempt } = await h.routines.startAdmissionAttempt({ occurrenceId, owner: 'legacy', invokeStartedAt: START, leaseUntil: START + 1 });
+  const dispatch = t.mock.fn(async () => ({ submissionId: 'forbidden', uid: 'forbidden', acceptedAt: new Date(START).toISOString() }));
+  await executeRoutineOccurrence({ env: {}, store: h.routines, occurrenceId, attempt }, {
+    ...h.deps,
+    resolveAccess: async () => { const { actorMembershipId, ...access } = await h.deps.resolveAccess(); return access; },
+    resolveModel: async () => ({ model: h.plan.model }), codingWorkspaceConfigured: async () => false,
+    preparePrompt: async (run, routine) => ({
+      turn: routineTurn(run, routine, {}), prompt: 'Read.', memoryEpoch: 1,
+      validateMemoryLease: async () => true, confirmMemory: async () => {},
+    }),
+    handle: { id: 'ordinary', dispatch, async read() { throw new Error('refused'); }, async abort() {} },
+  });
+  assert.equal((await h.routines.getRun(occurrenceId))?.status, 'failed');
+  assert.equal((await h.usage.getOperation(occurrenceId))?.operation.credentialRefId ?? null, null);
+  assert.equal(dispatch.mock.callCount(), 0);
+});
+
+for (const engine of ['codex', 'claude-code'] as const) {
+  test(engine + ' repair keeps direct work private, unpriced and idempotent when an interrupted request arrives late', async t => {
+    const h = await harness(t);
+    const operationId = h.initial.id;
+    const executionId = 'exec:' + operationId;
+    const store = h.usage;
+    const model = engine === 'codex' ? 'openai/gpt-5.5' : h.plan.model;
+    const recorder = new RoutineUsageRecorder({
+      operationId, executionId, startedAt: START, agentId: h.agent.id, agentLabel: 'Reader',
+      routineId: h.initial.routineId, routineLabel: 'Read', workspaceId: WORKSPACE, channelId: CHANNEL,
+      conversationKind: 'direct_message', channelLabel: null, requestedModel: model, engine, store,
+      credentialRefId: workspace.credentialRefId, credentialVersion: workspace.version,
+    });
+    await recorder.admit();
+    const terminal = { operationId, executionId, store, status: 'interrupted' as const, at: START + 5,
+      unknownReason: 'stream_interrupted' as const, billingRunId: h.subject.submissionId };
+    assert.equal(await recordRoutineTerminalWithoutRecorder(terminal), true);
+    for (let i = 0; i < 2; i++) await request(h, engine);
+    assert.equal(await recordRoutineTerminalWithoutRecorder(terminal), true);
+    const detail = (await store.getOperation(operationId))!;
+    assert.deepEqual(detail.measurements.map(m => [m.providerRoute, m.totalTokens, m.usageCompleteness,
+      m.estimateCompleteness, m.credentialRefId, m.credentialVersion]), [[engine, 9, 'partial', 'not_priced', null, null]]);
+    assert.deepEqual(await store.listActivityAttributions({ from: START, to: START + HOUR }), []);
+  });
+}
+
+function request(h: Awaited<ReturnType<typeof harness>>, engine: 'claude-code' | 'codex') {
+  return h.usage.recordModelRequest({
+    requestId: 'req_1', attemptId: 'req_1', runId: h.subject.submissionId, agentId: h.agent.id, installationId: 'local',
+    provider: engine, model: engine === 'codex' ? 'gpt-5.5' : 'claude-sonnet-4-6', purpose: 'reply', fundingSource: 'customer',
+    outcome: 'stopped', finishedAt: START + 5, inputTokens: 6, outputTokens: { total: 3, reasoning: null },
+    cacheReadTokens: 0, cacheWriteTokens: { total: 0, oneHour: null }, priceUnknownReason: 'price_unknown',
+    priceVersionId: null, listPriceUsdMicros: null, providerCostUsdMicros: null,
+    providerResponseId: null, providerInferenceGeo: null, providerServiceTier: null,
+  });
+}
+
+test('a later refusal keeps known usage from an earlier paid step without claiming a complete total', async t => {
+  const h = await harness(t);
+  await request(h, 'claude-code');
+  const run = await h.run('limit');
+  const detail = (await h.usage.getOperation(run.id))!;
+  assert.deepEqual(detail.measurements.map(m => [m.operationStatus, m.usageCompleteness, m.totalTokens, m.estimateCompleteness]),
+    [['failed', 'partial', 9, 'not_priced']]);
+});

@@ -2321,6 +2321,12 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       return this.call(stores => executionReply(stores.routines, request));
     }
     const env = this.env as PlatformEnv;
+    if (request.kind === 'engine_report') {
+      const local = this.call(stores => stores.routines);
+      if (!local.ok) return local;
+      const { engineReportReply } = await import('./routines/engine-report.ts');
+      return { ok: true, value: await engineReportReply(local.value, env, request) };
+    }
     if (request.kind === 'drain_engine_stops') {
       const local = this.call(stores => stores.routines);
       if (!local.ok) return local;

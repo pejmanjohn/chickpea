@@ -535,9 +535,12 @@ export class UsageStoreLogic {
   private priceUnreportedRun(billingRunId: string): void {
     const unreported = `usage_completeness = 'not_reported' AND operation_status IN ('failed', 'interrupted')
       AND estimate_completeness IN ('unknown', 'complete')`;
+    const incomplete = `(operation_status='interrupted' AND usage_unknown_reason='stream_interrupted'
+      OR operation_status='failed' AND usage_unknown_reason='provider_request_unknown'
+        AND EXISTS (SELECT 1 FROM usage_operations o WHERE o.operation_id=usage_measurements.operation_id AND o.operation_kind='routine_run'))`;
     const run = this.db.get(
       `SELECT COUNT(*) AS measurements, COUNT(CASE WHEN ${unreported} THEN 1 END) AS unreported,
-        MAX(CASE WHEN operation_status='interrupted' AND usage_unknown_reason='stream_interrupted'
+        MAX(CASE WHEN ${incomplete}
           AND provider_route IN ('claude-code','codex') THEN provider_route END) AS engine
        FROM usage_measurements WHERE billing_run_id = ?`,
       billingRunId,
@@ -548,8 +551,7 @@ export class UsageStoreLogic {
         = (i,o,r,w,i+o+r+w,'partial') FROM
       (SELECT SUM(input_tokens) i,SUM(output_tokens) o,SUM(cache_read_tokens) r,SUM(cache_write_tokens) w
        FROM usage_model_requests WHERE run_id=? AND provider=? AND purpose='reply')
-      WHERE billing_run_id=? AND provider_route=? AND operation_status='interrupted'
-        AND usage_unknown_reason='stream_interrupted' AND i+o+r+w>0`,
+      WHERE billing_run_id=? AND provider_route=? AND ${incomplete} AND i+o+r+w>0`,
       billingRunId, run.engine, billingRunId, run.engine);
     // Only a sole measurement can use the sum of request prices.
     if (!Number(run?.unreported)) return;
@@ -1994,10 +1996,11 @@ function sameAdmission(operation: UsageOperation, input: AdmitUsageOperationInpu
 }
 
 function sameTerminal(measurement: UsageMeasurement, input: RecordUsageTerminalInput): boolean {
-  // Only our UPDATE can produce partial + stream_interrupted. Validation
+  // Only our UPDATE can produce partial + stream_interrupted or provider_request_unknown. Validation
   // requires usage_partial for every caller-supplied partial measurement.
-  if (measurement.operationStatus === 'interrupted' && measurement.usageCompleteness === 'partial' &&
-      measurement.usageUnknownReason === 'stream_interrupted' && input.usageCompleteness === 'not_reported' &&
+  if (measurement.usageCompleteness === 'partial' && input.usageCompleteness === 'not_reported' &&
+      ((measurement.operationStatus === 'interrupted' && measurement.usageUnknownReason === 'stream_interrupted') ||
+       (measurement.operationStatus === 'failed' && measurement.usageUnknownReason === 'provider_request_unknown')) &&
       ['claude-code', 'codex'].includes(measurement.providerRoute ?? '')) {
     measurement = { ...measurement, usageCompleteness: 'not_reported', inputTokens: null, outputTokens: null,
       cacheReadTokens: null, cacheWriteTokens: null, totalTokens: null };

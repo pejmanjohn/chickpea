@@ -40,7 +40,8 @@ export function runningEngine(store: RoutineStoreLogic, id: string) {
     engine: plan.runtimeModelRoute.engine, model: plan.model, firstJobId: marker.firstJobId,
     expiresAt: Math.min(run.deadlineAt, run.startedAt + ENGINE_TURN_MAX_MS),
   };
-  return { run, admission, plan, target, stopPending: marker.stopPending };
+  const limited = marker.refusal?.v === 1 && marker.refusal.kind === 'plan_limit';
+  return { run, admission, plan, target, stopPending: marker.stopPending, limited };
 }
 
 export function resolveOccurrence(store: RoutineStoreLogic, subject: OccurrenceAuthority) {
@@ -49,6 +50,7 @@ export function resolveOccurrence(store: RoutineStoreLogic, subject: OccurrenceA
   if (!current || current.admission.attemptId !== subject.attemptId ||
       current.target.instanceId !== subject.instanceId || current.target.submissionId !== subject.submissionId) return;
   if (current.stopPending) return 'stopped';
+  if (current.limited) return;
   if (current.run.flueAgentSettlement || current.admission.status !== 'attached' ||
       current.admission.flueAgentReceipt?.submissionId !== subject.submissionId) return;
   return current;

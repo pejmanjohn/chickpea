@@ -17599,6 +17599,35 @@
         "revision": "string"
       }
     },
+    "ReportReply": {
+      "object": {
+        "kind": "\"engine_report\"",
+        "status": {
+          "union": [
+            "\"plan_limit\"",
+            "\"ready\"",
+            "\"unavailable\""
+          ]
+        },
+        "v": "1"
+      }
+    },
+    "ReportRequest": {
+      "object": {
+        "action": {
+          "union": [
+            "\"plan_limit\"",
+            "\"ready\"",
+            "\"recover\""
+          ]
+        },
+        "attemptId": "string",
+        "kind": "\"engine_report\"",
+        "occurrenceId": "string",
+        "submissionId": "string",
+        "v": "1"
+      }
+    },
     "RepositoryGrant": {
       "object": {
         "accountLogin": "string",
@@ -19024,6 +19053,7 @@
     },
     "RoutineRpcRequest": {
       "union": [
+        "#ReportRequest",
         "#ExecutionLookup",
         {
           "object": {
@@ -19399,6 +19429,7 @@
     },
     "RoutineRpcResponse": {
       "union": [
+        "#ReportReply",
         "#ExecutionReply",
         {
           "object": {

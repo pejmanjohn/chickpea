@@ -257,6 +257,7 @@ export type EngineRun = {
   agentId: string;
   runsAsMembershipId: string;
   requesterMembershipId?: string;
+  refusal?: { v: 1; kind: 'plan_limit' };
 } & (
   | { firstJobId?: never; stopPending?: never }
   | { firstJobId: string; stopPending?: true }
@@ -390,7 +391,7 @@ export class RoutineStoreLogic {
     this.work = new WorkStoreLogic(db, { now });
   }
 
-  execute(request: Exclude<RoutineRpcRequest, { kind: 'engine_execution' | 'drain_engine_stops' }>): RoutineRpcResponse {
+  execute(request: Exclude<RoutineRpcRequest, { kind: 'engine_execution' | 'engine_report' | 'drain_engine_stops' }>): RoutineRpcResponse {
     switch (request.kind) {
       case 'reserve_schedule_action':
         return { kind: 'schedule_action', action: this.reserveScheduleAction(request.input) };
@@ -2268,6 +2269,10 @@ export class RoutineStoreLogic {
           input.attempt,
         );
         return 'superseded';
+      }
+      // A legacy unmarked dispatch would attribute a workspace key before Flue refuses it.
+      if (!engine && this.db.get('SELECT 1 FROM config_agent_funding WHERE agent_id = ?', input.resolvedAgentId)) {
+        scheduleUnavailable();
       }
       // Before the envelope: once it is saved, the attempt's instance may be addressed.
       this.objects?.recordAgentInstance('routine_agent', input.envelope.instanceId);

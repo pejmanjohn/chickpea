@@ -364,7 +364,10 @@ function settleExpiredRun(store: BackstopStore, occurrenceId: string, at: number
       ? { failureClass: settlement.failureClass, publicError: settlement.publicError }
       : uncertain
         ? { failureClass: 'unknown_external_outcome' as const, publicError: 'The routine stopped after an external change Chickpea could not confirm.' }
-        : { failureClass: 'deadline_exceeded' as const, publicError: 'The routine did not finish before its deadline.' };
+        : store.db.get(`SELECT 1 FROM routine_runs WHERE id = ? AND json_extract(engine_run_json, '$.v') = 1
+            AND json_extract(engine_run_json, '$.refusal.v') = 1 AND json_extract(engine_run_json, '$.refusal.kind') = 'plan_limit'`, run.id)
+          ? { failureClass: 'spend_limited' as const, publicError: 'The routine could not complete safely.' }
+          : { failureClass: 'deadline_exceeded' as const, publicError: 'The routine did not finish before its deadline.' };
   const failed = store.transitionRun({ occurrenceId, from: ['running'], to: 'failed', at, ...failure });
   // A blocker the customer clears is not Chickpea's to investigate.
   if (ROUTINE_CUSTOMER_BLOCKERS.has(failure.failureClass)) return true;
