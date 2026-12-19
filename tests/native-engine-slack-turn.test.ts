@@ -368,7 +368,7 @@ function piStandIn() {
     contextWindow: 200_000, maxTokens: 8_192,
   } as Model<'anthropic-messages'>;
   const script: PiReply[] = [];
-  const pending: { abort?: () => Promise<void>; react?: boolean } = {};
+  const pending: { abort?: () => Promise<void>; react?: boolean; approval?: string } = {};
   const replies: Message[][] = [];
   const answer = (sent: Model<string>, content: AssistantMessage['content'], signal?: AbortSignal): AssistantMessageEventStream => {
     const stream = createAssistantMessageEventStream();
@@ -411,7 +411,7 @@ function piStandIn() {
     if (currentModelRequestPurpose() === 'attachment') return answer(sent, [{ type: 'text', text: 'A label skill.' }]);
     if (currentModelRequestPurpose() === 'intent') {
       if (JSON.stringify(context.messages).includes('Judge only whether the person')) {
-        return answer(sent, [{ type: 'text', text: JSON.stringify({ approval: 'other' }) }]);
+        return answer(sent, [{ type: 'text', text: JSON.stringify({ approval: pending.approval ?? 'other' }) }]);
       }
       if (pending.react) return answer(sent, [{ type: 'text', text: JSON.stringify({
         disposition: 'react_only', reason: 'pure_ack', reaction: 'agreement', target: 'trigger',
@@ -514,8 +514,12 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
   });
   const skillFile = { id: 'F0000000LAB', name: 'SKILL.md', mimetype: 'text/plain',
     url_private_download: 'https://files.slack.com/files-pri/T123-F0000000LAB/SKILL.md' };
+  const group = { id: 'SSPROUT', name: 'Sprout', handle: 'sprout', date_update: 1, date_delete: 0 };
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (input, init) => {
+    const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+    if (path === '/api/usergroups.list') return Promise.resolve(Response.json({ ok: true, usergroups: [group] }));
+    if (path === '/api/usergroups.update') return Promise.resolve(Response.json({ ok: true, usergroup: group }));
     if (String(input) === 'https://slack.com/api/files.info') return Promise.resolve(Response.json({ ok: true, file: skillFile }));
     if (String(input) === skillFile.url_private_download) return Promise.resolve(new Response(
       '---\nname: parcel-label\ndescription: Format a label.\n---\nPrint the zone first.\n'));
@@ -1564,7 +1568,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           }
         });
 
-        await t.test('a creator saying yes please to a waiting proposal reaches the local approval judge', async t => {
+        await t.test('a conditional reply to a waiting proposal reaches the local approval judge', async t => {
           setVariable(true);
           const { ManagementStoreLogic } = await import('../src/management/store.ts');
           const { TurnJobStoreLogic } = await import('../src/slack/turn-jobs.ts');
@@ -1577,7 +1581,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             get operations() { summaries++; return operations; },
           }) as never);
           pi.requests.length = resolutions = 0;
-          const reply = await say({ user: OWNER, thread: first.root, text: 'yes please', mode: 'plain-text' });
+          const reply = await say({ user: OWNER, thread: first.root, text: 'Yes please, but change the date first.', mode: 'plain-text' });
           assert.ok(latest.mock.calls.some(call => call.result === first.root));
           assert.ok(summaries > 0, 'admission built the approval summary');
           assert.deepEqual([resolutions, pi.requests], [0, []]);
@@ -2206,10 +2210,10 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             assert.deepEqual([resolutions, pi.requests], [0, []]);
             assert.equal(turn.turnRow.credential, null);
           }
+          assert.deepEqual(turn.finals[0], [PUBLIC_CHANNEL, turn.root, reply], JSON.stringify(turn.engineEvents));
           const outputs = engine
             ? turn.launches[0]!.report().calls.map(({ result }) => result.content[0]!.text)
             : pi.replies.slice(before + 1).map(messages => JSON.stringify(messages.findLast(m => m.role === 'toolResult')?.content));
-          assert.deepEqual(turn.finals[0], [PUBLIC_CHANNEL, turn.root, reply]);
           assert.equal(turn.finals.length, 1 + cards(turn.mark));
           assert.equal(outputs.length, calls.length);
           return { ...turn, outputs };
@@ -2243,7 +2247,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                   // Description changes also reconcile the fixture's Slack group.
                   await config.updateAgent(AGENT, {
                     instructions: original.instructions, description: original.description ?? '', skills: original.skills,
-                    slackPresence: original.slackPresence!,
+                    lifecycle: original.lifecycle ?? 'active', slackPresence: original.slackPresence!,
                   }, undefined, owner);
                 }
               }
@@ -2304,6 +2308,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.match(result.outputs[1]!, /applied/);
           const updated = await currentAgent();
           assert.equal(updated.description, 'Parcel desk');
+          assert.equal(updated.lifecycle, 'active');
           assert.ok(updated.revision > agent.revision + 1);
         });
 
@@ -2316,6 +2321,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           const reply = await say({ user: OWNER, thread: result.root, text: '<!subteam^SSPROUT|@sprout> approve', mode: 'plain-text' });
           assert.equal(reply.launches.length, 0);
           assert.equal(reply.replyRows.length, 0);
+          assert.equal(reply.finals.length, 1);
           assert.equal((await currentAgent()).description, 'Parcel desk');
           assert.equal((await currentAgent()).instructions, instructions);
           if (engine) assert.deepEqual([resolutions, pi.requests], [0, []]);
@@ -2329,10 +2335,29 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           pi.pending.react = true;
           try {
             const reply = await scripted(engine, 'Seems plausible.', [], 'The changes are still pending.', false, result.root);
-            assert.equal(cards(reply.mark), 0);
+            assert.equal(cards(reply.mark), 1);
             assert.equal((await currentAgent()).revision, agent.revision);
           } finally {
             delete pi.pending.react;
+          }
+        });
+
+        await parity('an immediate reply consenting to a change', async engine => {
+          const agent = await currentAgent();
+          const result = await scripted(engine, 'Propose a change to the desk name and preferred units.',
+            [authoring, apply(agent.revision, { instructions, description: 'Parcel desk' })], 'Please review both changes.');
+          assert.equal(cards(result.mark), 1);
+          assert.equal((await currentAgent()).revision, agent.revision);
+          pi.pending.approval = 'approve';
+          try {
+            const reply = await say({ user: OWNER, thread: result.root, text: 'Yes, go ahead.', mode: 'plain-text' });
+            assert.equal(reply.launches.length, 0);
+            assert.equal(reply.replyRows.length, 0);
+            assert.equal(reply.finals.length, 1);
+            assert.equal((await currentAgent()).instructions, instructions);
+            if (engine) assert.deepEqual([resolutions, pi.requests], [0, []]);
+          } finally {
+            delete pi.pending.approval;
           }
         });
 

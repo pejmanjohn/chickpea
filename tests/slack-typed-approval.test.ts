@@ -554,3 +554,22 @@ test('a message from before the turn that proposed a change set never answers it
     f.close();
   }
 });
+
+test('the subscription judge recognizes the ordinary immediate replies without a workspace key', async () => {
+  const { admissionJudges, approvalTurn } = await import('../src/slack/turn-funding.ts');
+  const { approve, localOnly } = admissionJudges({ agentId: 'agent_desk', ownerMembershipId: 'owner' });
+  assert.equal(localOnly, true);
+  const corpus = JSON.parse(readFileSync(new URL('../evals/slack-approval-intent/cases.json', import.meta.url), 'utf8'));
+  const { f, turn } = await setup('typed-local');
+  try {
+    for (const entry of corpus.cases) {
+      const message = approvalTurn(turn(entry.text), { botUserId: 'U0CHICKPEA' });
+      const result = await approve({ text: message.text, change: approvalChangeSummary({
+        operations: corpus.changes[entry.change],
+      }) }, {});
+      assert.equal(result.approval, entry.expected, entry.id);
+    }
+  } finally {
+    f.close();
+  }
+});
