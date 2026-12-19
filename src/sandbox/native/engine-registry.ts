@@ -1,7 +1,7 @@
 import { claudeCodeDriver } from './claude-code.ts';
 import { CODEX_BINARY, codexDriver } from './codex-driver.ts';
 import { codexUsageScanner, decideCodexEgress } from './codex-outbound.ts';
-import { CLAUDE_BINARY } from './engine-bootstrap.ts';
+import { CLAUDE_BINARY, CLAUDE_VERSION } from './engine-bootstrap.ts';
 import type { EngineDriver, EngineId } from './engine-driver.ts';
 
 export interface EngineEntry {
@@ -18,7 +18,7 @@ export interface EngineEntry {
 type Registry = Readonly<Partial<Record<EngineId, EngineEntry>>>;
 const engines: Readonly<Record<EngineId, EngineEntry & { enabled: boolean }>> = {
   'claude-code': {
-    enabled: true, binary: CLAUDE_BINARY, version: '2.1.345', driver: claudeCodeDriver, placeholder: 'claude-oauth',
+    enabled: true, binary: CLAUDE_BINARY, version: CLAUDE_VERSION, driver: claudeCodeDriver, placeholder: 'claude-oauth',
   },
   codex: {
     enabled: false, binary: CODEX_BINARY, version: '0.179.0', driver: codexDriver, placeholder: 'codex-chatgpt',

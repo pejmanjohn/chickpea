@@ -7,7 +7,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { prewarm, query, type Options, type Query, type SDKUserMessage, type SpareProcess } from '@anthropic-ai/claude-agent-sdk';
 
 import type { RestoredCall, RestoredFileCheck } from './daemon-protocol.ts';
-import { BUNDLE, CLAUDE_BINARY, DROP, SETPRIV, verifyCli } from './engine-bootstrap.ts';
+import { BUNDLE, CLAUDE_BINARY, CLAUDE_VERSION, DROP, SETPRIV, verifyCli } from './engine-bootstrap.ts';
 import type { DriverLaunch, DriverTurn, EngineDriver, PreparedProcess } from './engine-driver.ts';
 import { EngineTiming } from './engine-timing.ts';
 import { startMcpBridge } from './mcp-bridge.ts';
@@ -16,6 +16,21 @@ import type { WorkerExecution } from './practice-worker.ts';
 export interface ClaudeCodeLaunch extends DriverLaunch {
   restore?: readonly RestoredCall[];
   fileCheck?: RestoredFileCheck;
+}
+
+// Startup precedes the separate 15s park. Control exchanges are local, while
+// the first result can include inference and tool calls. Neither partial output
+// nor a pending catalog resets its deadline.
+const STARTUP_MS = 10_000;
+const CONTROL_MS = 5_000;
+const RESULT_MS = 60_000;
+type SdkStage = 'startup' | 'claim' | 'initialize' | 'attach' | 'status' | 'result' | 'drain';
+
+export class ClaudeSdkError extends Error {
+  constructor(readonly stage: SdkStage, readonly code: 'timeout' | 'exited' | 'refused' | 'failed',
+    reason?: 'option_not_applied' | 'settings_not_applied') {
+    super('Claude Code ' + stage + ' ' + code + (reason ? ' (' + reason + ')' : '') + '.');
+  }
 }
 
 const LOOPBACK_URL = /^http:\/\/127\.0\.0\.1:\d{1,5}$/;
@@ -28,7 +43,7 @@ function history(home: string, sessionId: string, message: string, calls: readon
     const uuid = randomUUID();
     const entry = JSON.stringify({
       sessionId, uuid, parentUuid, type: role, message: { role, content },
-      timestamp: new Date().toISOString(), cwd: home, isSidechain: false, version: '2.1.345',
+      timestamp: new Date().toISOString(), cwd: home, isSidechain: false, version: CLAUDE_VERSION,
     });
     parentUuid = uuid;
     return entry + '\n';
@@ -66,6 +81,7 @@ function processFor(launch: DriverLaunch) {
   };
   const parking = join(home, 'parking');
   const inbox = Promise.withResolvers<SDKUserMessage | undefined>();
+  const exited = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<void>();
   const endInput = Promise.withResolvers<void>();
   let child: ChildProcessWithoutNullStreams | undefined;
@@ -125,14 +141,17 @@ function processFor(launch: DriverLaunch) {
         cli.stdin.on('error', () => {});
         // The SDK uses the default ten listeners during a spare's shutdown.
         cli.setMaxListeners(cli.getMaxListeners() + 1);
-        cli.once('exit', code => exit(code === 0 ? 'ok' : 'error'));
+        cli.once('exit', code => {
+          exited.resolve();
+          exit(code === 0 ? 'ok' : 'error');
+        });
         cli.once('close', code => {
           running = false;
           close(code === 0 ? 'ok' : 'error');
           closed.resolve();
         });
         cli.once('error', () => {
-          if (!cli.pid) { running = false; closed.resolve(); }
+          if (!cli.pid) { running = false; exited.resolve(); closed.resolve(); }
         });
         if (!restore) return cli;
         // Keep even the SDK initialize frame in the daemon until proof and permit.
@@ -155,7 +174,30 @@ function processFor(launch: DriverLaunch) {
   }
 
   function whileRunning<T>(operation: Promise<T>) {
-    return Promise.race([operation, closed.promise.then(() => { throw new Error('Claude Code stopped.'); })]);
+    return Promise.race([operation, exited.promise.then(() => { throw new Error('Claude Code stopped.'); })]);
+  }
+
+  async function sdkWait<T>(stage: SdkStage, operation: Promise<T>, ms = CONTROL_MS) {
+    const timeout = Promise.withResolvers<never>();
+    const timer = setTimeout(() => timeout.reject(new ClaudeSdkError(stage, 'timeout')), ms);
+    try {
+      const waits = [operation, timeout.promise];
+      // After the result we expect exit, but still require SDK EOF and closed pipes.
+      if (stage !== 'drain') waits.push(exited.promise.then(() => { throw new ClaudeSdkError(stage, 'exited'); }));
+      return await Promise.race(waits);
+    } catch (error) {
+      if (error instanceof ClaudeSdkError) throw error;
+      // A vendor error may quote a prompt, a server URL or tool output.
+      const message = error instanceof Error ? error.message : '';
+      if (stage === 'claim') {
+        const reason = message.split(':', 1)[0];
+        throw new ClaudeSdkError(stage, 'refused',
+          reason === 'option_not_applied' || reason === 'settings_not_applied' ? reason : undefined);
+      }
+      throw new ClaudeSdkError(stage, 'failed');
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async function verify() {
@@ -165,6 +207,9 @@ function processFor(launch: DriverLaunch) {
   }
 
   async function shutdown() {
+    // Revoke discovery and any outstanding tool response before waiting for
+    // an interrupt receipt. The CLI can still use the SDK control channel.
+    const closingBridge = bridge?.close();
     if (!active) spare?.close();
     if (running && child?.pid) {
       const pid = child.pid;
@@ -185,7 +230,7 @@ function processFor(launch: DriverLaunch) {
     if (child) await closed.promise;
     active?.close();
     await spare?.exited;
-    await bridge?.close();
+    await closingBridge;
     return true;
   }
 
@@ -231,6 +276,7 @@ function processFor(launch: DriverLaunch) {
         startMcpBridge(restore?.length ? [] : turn.reads, permit, timing, () => released && !stopping));
       return { chickpea: { type: 'http' as const, url: bridge.url } };
     }
+    let completed = false;
     try {
       const model = modelName(turn.model);
       turn.signal.throwIfAborted();
@@ -252,6 +298,8 @@ function processFor(launch: DriverLaunch) {
           ...options({ path, model, gate }), model, permissionMode: 'dontAsk', resume: path, systemPrompt: system, mcpServers,
         } });
         await verify();
+        // Unlike a fresh claim, restore needs a permit before the catalog check:
+        // the CLI reads private history as soon as initialization is released.
         await permit();
         const fd = openSync(path, 'wx', 0o600);
         try {
@@ -262,7 +310,7 @@ function processFor(launch: DriverLaunch) {
         chmodSync(dir, 0o711);
         bridge!.retool(turn.reads);
         timing.sync('cli', 'prompt_written', () => gate.pipe(live().stdin));
-        const init = await active.initializationResult();
+        const init = await sdkWait('initialize', active.initializationResult());
         if (!init.mcp_servers_applied) throw new Error('MCP initialization failed.');
       } else {
         if (!spare) throw new Error('Missing Claude Code process.');
@@ -272,23 +320,25 @@ function processFor(launch: DriverLaunch) {
           cwd: home, model, permissionMode: 'dontAsk',
           agents: { turn: { description: 'Current turn', prompt: system } }, settings: { agent: 'turn' },
         } }));
-        ({ sessionId } = await timing.measure('cli', 'claimed', () => parked.claimed));
+        ({ sessionId } = await timing.measure('cli', 'claimed', () => sdkWait('claim', parked.claimed)));
         live();
         const servers = await listen();
         live();
-        const change = await active.setMcpServers(servers);
+        const change = await sdkWait('attach', active.setMcpServers(servers));
         if (Object.keys(change.errors).length || change.added.length !== 1 || change.added[0] !== 'chickpea' || change.removed.length) {
           throw new Error('MCP attachment failed.');
         }
       }
       // An initialize acknowledgment can precede the first tools/list on restore.
-      const deadline = Date.now() + 5000;
+      const deadline = performance.now() + CONTROL_MS;
       for (;;) {
         live();
-        const [server, ...extra] = await active.mcpServerStatus();
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) throw new ClaudeSdkError('status', 'timeout');
+        const [server, ...extra] = await sdkWait('status', active.mcpServerStatus(), remaining);
         if (extra.length || server?.name !== 'chickpea' || server.config?.type !== 'http' ||
             server.config.url !== bridge?.url) throw new Error('Unexpected MCP server.');
-        if (server.status === 'pending' && Date.now() < deadline) {
+        if (server.status === 'pending') {
           await wait(20);
           continue;
         }
@@ -309,34 +359,53 @@ function processFor(launch: DriverLaunch) {
         type: 'user', session_id: sessionId, parent_tool_use_id: null, message: { role: 'user', content },
       }));
       timing.start('cli', 'input_released')();
-      const first = timing.start('cli', 'first_answer');
-      let answer: string | undefined;
-      for await (const message of active) {
-        if (message.type === 'result') {
-          if (answer !== undefined || message.subtype !== 'success' || message.is_error !== false || typeof message.result !== 'string') {
-            throw new Error('Claude Code turn failed.');
-          }
-          endInput.resolve();
-          answer = message.result;
-          if (answer) first();
-        } else if (message.type === 'stream_event' && message.parent_tool_use_id == null && answer === undefined) {
-          removeHistory();
-          const event = message.event;
-          if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
-            if (event.delta.text) first();
-            turn.onAnswerDelta?.(event.delta.text);
-          }
-        }
-      }
-      await closed.promise;
-      if (stopping || child?.exitCode !== 0 || answer === undefined) throw new Error('Claude Code turn did not complete.');
+      const answer = await sdkWait('result', readResult(active, turn), RESULT_MS);
+      endInput.resolve();
+      await sdkWait('drain', drain(active));
+      if (stopping || child?.exitCode !== 0) throw new Error('Claude Code turn did not complete.');
+      completed = true;
       return answer;
     } finally {
       turn.signal.removeEventListener('abort', abort);
-      await stop();
-      removeHistory();
-      await bridge?.close();
+      const cleanup = stop().finally(async () => {
+        removeHistory();
+        // Stop may have raced listen(), before the bridge was assigned.
+        await bridge?.close();
+      });
+      // Cleanup must gate success, but must not replace a timeout or refusal.
+      if (completed) await cleanup;
+      else await cleanup.catch(() => {});
     }
+  }
+
+  async function readResult(query: Query, turn: DriverTurn) {
+    const first = timing.start('cli', 'first_answer');
+    for (;;) {
+      const { value: message, done } = await query.next();
+      if (done || stopping) throw new Error('Claude Code stopped.');
+      if (message.type === 'result') {
+        if (message.subtype !== 'success' || message.is_error !== false || typeof message.result !== 'string') {
+          throw new Error('Claude Code turn failed.');
+        }
+        if (message.result) first();
+        return message.result;
+      }
+      if (message.type === 'stream_event' && message.parent_tool_use_id == null) {
+        removeHistory();
+        const event = message.event;
+        if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
+          if (event.delta.text) first();
+          turn.onAnswerDelta?.(event.delta.text);
+        }
+      }
+    }
+  }
+
+  async function drain(query: Query) {
+    for await (const message of query) {
+      if (message.type === 'result') throw new Error('Duplicate Claude Code result.');
+    }
+    await closed.promise;
   }
 
   function retool(reads: DriverTurn['reads']) {
@@ -349,12 +418,20 @@ function processFor(launch: DriverLaunch) {
     setup();
     signal?.addEventListener('abort', abort, { once: true });
     try {
-      spare = await prewarm({ options: options() });
+      spare = await prewarm({ options: options(), initializeTimeoutMs: STARTUP_MS }).catch(error => {
+        if (error instanceof Error && error.message.startsWith('Subprocess initialization did not complete within')) {
+          throw new ClaudeSdkError('startup', 'timeout');
+        }
+        if (!child && launch.spawn) throw error;
+        throw new ClaudeSdkError('startup', 'failed');
+      });
       void spare.claimed.catch(() => {});
       await verify();
       timing.start('cli', 'prepared')();
+      signal?.throwIfAborted();
+      live();
     } catch (error) {
-      await stop();
+      await stop().catch(() => {});
       throw error;
     } finally {
       signal?.removeEventListener('abort', abort);
@@ -365,6 +442,7 @@ function processFor(launch: DriverLaunch) {
       get state() { return state; },
       claim(turn) {
         if (state !== 'parked') throw new Error('Claude Code process already consumed.');
+        live();
         state = 'claimed';
         clearTimeout(expiry);
         launch.signal?.removeEventListener('abort', discard);
@@ -381,7 +459,7 @@ function processFor(launch: DriverLaunch) {
     function discard() { void handle.dispose().catch(() => {}); }
     const expiry = setTimeout(discard, 15_000);
     launch.signal?.addEventListener('abort', discard, { once: true });
-    void spare.exited.then(() => { if (state === 'parked') discard(); });
+    void exited.promise.then(() => { if (state === 'parked') discard(); });
     return handle;
   }
 
@@ -394,7 +472,7 @@ export const claudeCodeDriver: EngineDriver = {
     if ('restore' in launch || 'fileCheck' in launch) throw new Error('Restore requires a cold launch.');
     const process = processFor(launch);
     try { return await process.prepare(); }
-    catch (error) { await process.erase(); throw error; }
+    catch (error) { await process.erase().catch(() => {}); throw error; }
   },
 };
 

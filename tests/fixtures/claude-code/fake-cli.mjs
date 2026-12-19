@@ -86,7 +86,14 @@ for await (const line of lines) {
   }
   if (type !== 'control_request') process.exit(2);
   report.control.push(request.subtype);
-  if (['observe', 'wrong-tools', 'hang-claim', 'refused'].includes(mode)) save();
+  if (mode.startsWith('hang-') || ['observe', 'early-post', 'wrong-tools', 'refused'].includes(mode)) save();
+  if (mode === 'hang-' + request.subtype) continue;
+  if (mode === 'early-post' && ['initialize', 'claim_session'].includes(request.subtype)) {
+    const attempt = await fetch(process.env.ANTHROPIC_BASE_URL + '/v1/messages', {
+      method: 'POST', body: JSON.stringify({ phase: request.subtype }),
+    });
+    if (attempt.status !== 403) process.exit(2);
+  }
   let response = {};
   switch (request.subtype) {
     case 'initialize':
@@ -108,7 +115,7 @@ for await (const line of lines) {
       break;
     case 'set_model':
       if (mode === 'refused') {
-        print({ type: 'control_response', response: { subtype: 'error', request_id, error: 'unsupported model' } });
+        print({ type: 'control_response', response: { subtype: 'error', request_id, error: 'unsupported model private text' } });
         continue;
       }
       flags.set('--model', request.model);
@@ -123,6 +130,7 @@ for await (const line of lines) {
       response = { added: ['chickpea'], removed: [], errors: {} };
       break;
     case 'mcp_status':
+      if (mode === 'exit-status') process.exit(1);
       const pending = flags.has('--resume') && report.control.filter(x => x === 'mcp_status').length === 1;
       response = { mcpServers: [{ name: 'chickpea', status: pending ? 'pending' : 'connected', config: { type: 'http', url },
         tools: mode === 'wrong-tools' ? [{ name: 'foreign' }] : tools.map(({ name }) => ({ name })) }] };
@@ -142,7 +150,7 @@ async function respond() {
   print({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed' }, session_id: session });
   process.stdout.write('not json at all\n');
 
-  if (mode === 'interrupt') {
+  if (mode === 'interrupt' || mode === 'hang-result') {
     delta('waiting');
     return;
   }

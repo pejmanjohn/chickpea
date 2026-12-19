@@ -8,8 +8,10 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 
+import { claudeCodeExecution, ClaudeSdkError } from '../src/sandbox/native/claude-code.ts';
 import type { DriverLaunch, DriverTurn } from '../src/sandbox/native/engine-driver.ts';
 import { engineEntry } from '../src/sandbox/native/engine-registry.ts';
+import { EngineTiming } from '../src/sandbox/native/engine-timing.ts';
 import { fixtureLauncher } from './fixtures/claude-code/launcher.ts';
 
 const claude = engineEntry('claude-code');
@@ -55,13 +57,16 @@ test('only enabled entries dispatch and a second driver requires no change to lo
   assert.throws(() => engineEntry('codex', { codex: claude }), /Unknown/);
 });
 
-test('a parked CLI has no private data and a single claim waits for its permit before any model POST', async t => {
-  using fake = fixture();
-  let posts = 0;
-  const server = createServer((req, res) => {
+test('the fixture rejects early POSTs and the driver requests permission only after checking the catalog', async t => {
+  using fake = fixture('early-post');
+  const attempts: string[] = [];
+  let permitted = false;
+  const server = createServer(async (req, res) => {
     assert.equal(req.method, 'POST');
-    posts++;
-    res.end('ok');
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    attempts.push((permitted ? 'accepted ' : 'denied ') + (JSON.parse(body).phase ?? 'model'));
+    res.writeHead(permitted ? 200 : 403).end('ok');
   }).listen(0, '127.0.0.1');
   t.after(() => server.close());
   await once(server, 'listening');
@@ -70,19 +75,25 @@ test('a parked CLI has no private data and a single claim waits for its permit b
   assert.equal(parked.state, 'parked');
   assert.deepEqual(fake.report().control, ['initialize']);
   assert.doesNotMatch(JSON.stringify(fake.report()), /private |lookup|sonnet/);
-  assert.equal(posts, 0);
+  assert.deepEqual(attempts, ['denied initialize']);
   const permit = Promise.withResolvers<number>();
-  const run = parked.claim({ ...turn, requestPermit: () => permit.promise });
+  const waiting = Promise.withResolvers<void>();
+  const run = parked.claim({ ...turn, async requestPermit() {
+    assert.equal(fake.report().control.at(-1), 'mcp_status');
+    waiting.resolve();
+    const sequence = await permit.promise;
+    permitted = true;
+    return sequence;
+  } });
   assert.equal(parked.state, 'claimed');
   assert.throws(() => parked.claim(turn), /consumed/);
   assert.throws(() => parked.dispose(), /claimed/);
-  await fake.until('mcp_status');
-  await wait(50);
+  await Promise.race([waiting.promise, run.result]);
   assert.equal(fake.report().stdin, undefined);
-  assert.equal(posts, 0);
+  assert.deepEqual(attempts, ['denied initialize', 'denied claim_session']);
   permit.resolve(1);
   assert.equal(await run.result, 'Order 43: sent');
-  assert.equal(posts, 2);
+  assert.deepEqual(attempts, ['denied initialize', 'denied claim_session', 'accepted model', 'accepted model']);
   assert.equal(fake.report().stdin, turn.message);
   await run.erase();
 });
@@ -163,7 +174,13 @@ test('a refused model at claim cannot reach the bridge or submit the user prompt
   using fake = fixture('refused');
   const parked = await claude.driver.prepare(fake.launch);
   const run = parked.claim(turn);
-  await assert.rejects(run.result, /option_not_applied/);
+  await assert.rejects(run.result, error => {
+    assert.ok(error instanceof ClaudeSdkError);
+    assert.equal(error.code, 'refused');
+    assert.match(error.message, /option_not_applied/);
+    assert.doesNotMatch(error.message, /private/);
+    return true;
+  });
   assert.equal(fake.report().stdin, undefined);
   assert.deepEqual(fake.report().mcp, []);
   await run.erase();
@@ -198,4 +215,79 @@ test('changing a schema while awaiting permission invalidates the served catalog
   await assert.rejects(run.result, /catalog changed/);
   assert.equal(fake.report().stdin, undefined);
   await run.erase();
+});
+
+test('a failed cleanup does not replace the original proof error', async () => {
+  using fake = fixture();
+  let sweeps = 0;
+  const proof = new Error('Unverified');
+  await assert.rejects(claude.driver.prepare({
+    ...fake.launch, sweep: () => ++sweeps === 1, async verify() { throw proof; },
+  }), error => error === proof);
+  assert.equal(sweeps, 2);
+});
+
+test('a parked process that exits cannot be claimed', async () => {
+  using fake = fixture();
+  const parked = await claude.driver.prepare(fake.launch);
+  process.kill(fake.report().pid, 'SIGKILL');
+  const deadline = Date.now() + 2000;
+  while (parked.state === 'parked' && Date.now() < deadline) await wait(5);
+  assert.equal(parked.state, 'disposed');
+  assert.throws(() => parked.claim(turn), /consumed/);
+  await parked.dispose();
+});
+
+test('child exit during status does not wait for the catalog deadline', async () => {
+  using fake = fixture('exit-status');
+  const parked = await claude.driver.prepare(fake.launch);
+  const run = parked.claim(turn);
+  await assert.rejects(run.result, error => error instanceof ClaudeSdkError && error.code === 'exited');
+  assert.equal(fake.report().stdin, undefined);
+  await run.erase();
+});
+
+for (const [stage, mode] of [
+  ['startup', 'hang-initialize'], ['claim', 'hang-claim'], ['attach', 'hang-mcp_set_servers'],
+  ['status', 'hang-mcp_status'], ['result', 'hang-result'], ['initialize', 'hang-initialize'],
+] as const) {
+  test('a silent CLI times out at ' + stage + ' and is dead before rejection', async t => {
+    using fake = fixture(mode);
+    // Run the actual timers at a shorter interval, including the SDK startup timer.
+    const schedule = globalThis.setTimeout;
+    t.mock.method(globalThis, 'setTimeout', (fn: () => void, ms: number, ...args: unknown[]) =>
+      schedule(fn, ms >= 4500 && ms <= 60000 ? 500 : ms, ...args));
+    const execution = claudeCodeExecution({
+      ...fake.launch, ...(stage === 'initialize' ? {
+        restore: [{ name: 'lookup', callId: 'toolu_1', args: {}, output: 'private result' }],
+      } : {}),
+    });
+    await assert.rejects(execution.execute(turn, turn.requestPermit), error => {
+      assert.ok(error instanceof ClaudeSdkError, String(error));
+      assert.equal(error.stage, stage);
+      assert.equal(error.code, 'timeout');
+      assert.doesNotMatch(error.message, /private/);
+      return true;
+    });
+    const report = fake.report();
+    assert.throws(() => process.kill(report.pid, 0), { code: 'ESRCH' });
+    if (stage !== 'result') assert.equal(report.stdin, undefined);
+    if (stage === 'startup' || stage === 'claim') assert.deepEqual(report.mcp, []);
+    assert.equal(existsSync(fake.launch.home + '-restore'), false);
+    await execution.erase();
+  });
+}
+
+test('abort just after proof cannot return a parked handle', async t => {
+  using fake = fixture();
+  const timing = new EngineTiming();
+  const start = timing.start.bind(timing);
+  const controller = new AbortController();
+  t.mock.method(timing, 'start', (...args: Parameters<EngineTiming['start']>) => {
+    if (args[1] === 'prepared') controller.abort();
+    return start(...args);
+  });
+  await assert.rejects(claude.driver.prepare({ ...fake.launch, timing, signal: controller.signal }), { name: 'AbortError' });
+  assert.equal(existsSync(fake.launch.home), false);
+  assert.throws(() => process.kill(fake.report().pid, 0), { code: 'ESRCH' });
 });

@@ -4,6 +4,7 @@ import { lstatSync, readFileSync, renameSync, statSync, writeFileSync } from 'no
 import { setTimeout as wait } from 'node:timers/promises';
 
 const ROOT = '/opt/chickpea/engine';
+export const CLAUDE_VERSION = '2.1.345';
 export const CLAUDE_BINARY = ROOT + '/claude/claude';
 export const CONTAINER_CA = '/etc/cloudflare/certs/cloudflare-containers-ca.crt';
 export const BUNDLE = '/etc/ssl/certs/ca-certificates.crt';
