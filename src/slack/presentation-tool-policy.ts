@@ -210,7 +210,7 @@ export class SlackPresentationToolUnavailableError extends Error {
   }
 }
 
-/** Per-submission presentation policy. */
+/** Submission-scoped execution authority for the declaration-only response path. */
 export const presentationToolPolicyInterceptor: FlueExecutionInterceptor = async (
   operation,
   context,
@@ -347,7 +347,7 @@ export function observePresentationToolPolicy(
     !MANAGED_SUBMISSION_AGENT_NAMES.some(name => name === context.agentName)) return;
 
   const current = currentResponsePolicy(observation.request.input.messages);
-  // Test runs have no host envelope.
+  // A test run's ask carries no host envelope, whatever its text says; its components are rebuilt as a reply's are.
   if (current.envelope && context.agentName !== CHICKPEA_TEST_TURN_AGENT_NAME) active.envelope = current.envelope;
   else delete active.envelope;
   if (current.successfulDeclaration) active.answerOnly = true;
@@ -366,7 +366,12 @@ export function observePresentationToolPolicy(
   active.tables = current.tables;
 }
 
-/** Flue re-renders display tools each turn. Restore the reply's accepted components. */
+/**
+ * The display components this reply already recorded, rebuilt from its
+ * durable transcript at every model request. Flue renders the agent, and so
+ * its display tools, again before every model turn (and after a restart);
+ * each fresh closure merges these instead of starting from an empty list.
+ */
 export function replyDisplayHistory(): readonly RecordedDisplayComponent[] {
   return submissionPolicy.getStore()?.displayComponents ?? [];
 }
@@ -510,10 +515,11 @@ function userMessageTexts(message: Extract<LlmMessage, { role: 'user' }>): strin
 
 export const answerBatchClock = () => submissionPolicy.getStore()?.batch;
 
-/** The relay still decides what reaches Slack. */
+/** A scheduling hint only. The receipt relay still decides what may reach Slack. */
 export function hostAnswerRelease(env: Parameters<typeof answerReleaseSetting>[0], message?: string) {
   const setting = answerReleaseSetting(env);
   if (!setting) return false;
+  // Before dispatch there is no tool history. Flue supplies the live policy at attach.
   if (message === undefined) return canBatchAnswer(true) && setting;
   const envelope = parseCurrentRequestEnvelope(message);
   return !!envelope && batchAllowed(true, { envelope, answerOnly: false, artifactDeliveryAttempted: false, inFlightTools: 0 }) && setting;
