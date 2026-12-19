@@ -59,6 +59,7 @@ test('canonical Slack admission creates V3 owner and activity state in the same 
       admission: { scope: 'captured by fake work store' },
       turnJob: {
         id: 'turn_v3_admission',
+        assignment: { agentId: 'agent_v3_admission' },
         runId: canonical.run.id,
         executionAuthority: canonical.run.executionAuthority,
       },

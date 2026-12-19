@@ -439,8 +439,8 @@ test('a wake activates the Agent object without writing or starting it, and its 
   const instanceId = deriveRuntimePlanInstanceId(current);
   const input = createSlackTurnInput({ turnJobId: 'turn_woken', instanceId, runtimePlan: current });
   const Agent = agentObject(sql);
-  const object = new Agent({ id: { name: instanceId } }, {});
   const wokenAt = Date.now() - 1_500;
+  const object = new Agent({ id: { name: instanceId } }, {});
   await object.chickpeaWake(wokenAt, 'turn_woken');
   assert.deepEqual(sql.db.prepare('SELECT name FROM sqlite_master').all(), [], 'the wake writes nothing');
   assert.equal(object.started, 0, 'the wake runs no start');
