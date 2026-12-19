@@ -11,7 +11,7 @@ import { agentRoutineDeletion } from '../src/routines/store.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
 import { activityStatus } from '../src/activity/status.ts';
 import { deriveRuntimePlanInstanceId } from '../src/agents/runtime-plan.ts';
-import { showAdmissionStatus } from '../src/slack/admission-activity.ts';
+import { showAdmissionStatus } from './helpers/legacy-admission-status.ts';
 import { SlackAgentViewPresentation } from '../src/slack/agent-view-presentation.ts';
 import type { FoldedMessage } from '../src/slack/follow-ups.ts';
 import type { SlackStopNoteFacts } from '../src/slack/web-client-presenter.ts';
@@ -100,6 +100,7 @@ function surfaceTurn(surface: 'channel' | 'dm', messageTs: string): NormalizedSl
 }
 
 function harness(turn: NormalizedSlackTurn, options: {
+  ownApp?: boolean;
   rejectCustom?: boolean;
   /** Per-workspace activity reservations, in order; reserved once they run out. */
   reservations?: Array<'reserved' | 'cooldown'>;
@@ -119,7 +120,7 @@ function harness(turn: NormalizedSlackTurn, options: {
     bindingId: `binding_${runId}`,
     workBindingGeneration: 1,
     runFencingToken: 0,
-    owner: { kind: 'selected_agent', persona: {
+    owner: options.ownApp ? { kind: 'agent_app', agentName: 'Native First' } : { kind: 'selected_agent', persona: {
       name: 'Native First',
       avatarUrl: 'https://chickpea.example/assets/agents/native/avatar/1',
       avatarRevision: 1,
@@ -298,7 +299,7 @@ test('a retry that stopped after the native start hands over before its custom w
   } finally { h.db.close(); }
 });
 
-test('a retry whose custom status is known visible keeps it, with no handover', async () => {
+test('a runner retry with no age requests an immediate validated refresh, with no handover', async t => {
   const turn = surfaceTurn('channel', '1790000007.000100');
   const h = harness(turn);
   try {
@@ -316,12 +317,15 @@ test('a retry whose custom status is known visible keeps it, with no handover', 
     assert.ok(write);
     await view.recordActivityReceipt(write.operationId, 'acknowledged');
     h.effects.length = 0;
+    const statusRegistry = new SlackStatusRegistry();
+    const registration = t.mock.method(statusRegistry, 'registerTurn');
     await runTurn(turn, assignment, undefined, {
+      statusRegistry,
       client: h.client, runId: h.runId, turnId: 'turn_' + h.runId,
       presentationState: h.state, replayText: 'Release notes summarized.',
       turnLatency: { lane: 'cloudflare', executor: 'runner' }, usageRecordingEnabled: false,
     });
-    assert.equal(h.effects.includes('custom:Preparing your request…'), false, 'a new runner never replays the opening');
+    assert.equal(registration.mock.calls[0]!.arguments[2].refreshInitialStatus, true);
     assert.equal(h.effects.includes('session:processing'), false, 'no native write');
     assert.deepEqual(h.effects.slice(-2), ['session:active', 'custom:clear'], 'settled, then cleared');
     assert.equal(h.effects.filter((effect) => effect === 'session:active').length, 1,
@@ -589,9 +593,7 @@ test('KTD6: a run that ends while quiet stops its keepalive at the terminal', as
 });
 
 /**
- * The status the state store shows before a turn's hand-off
- * (showAdmissionStatus, called by TagStateStore.showStatusAtHandoff), on the
- * harness's row. Returns the time the hand-off carries.
+ * Simulate an old store that showed status before the hand-off.
  */
 async function showAtAdmission(h: ReturnType<typeof harness>): Promise<number> {
   const presentation = h.store.get(h.runId) as SlackRunPresentationV3;
@@ -625,7 +627,7 @@ function visibleEnd(h: ReturnType<typeof harness>) {
 // the status admission showed) or writes the opening status again, on its
 // start or as an immediate refresh, and one that leaves it showing.
 test('a status the state store showed before the hand-off is kept: no native start, no second write, then settled and cleared', async () => {
-  const run = async (ts: string, shownFirst: boolean) => {
+  const run = async (ts: string, shownFirst: boolean, age = 0) => {
     const turn = surfaceTurn('dm', ts);
     const dmAssignment: ResolvedAssignment = { ...assignment, channelId: turn.channelId };
     const work = new SqliteWorkStore(':memory:');
@@ -634,7 +636,9 @@ test('a status the state store showed before the hand-off is kept: no native sta
     }));
     const h = harness(turn, { runId: admitted.run.id });
     try {
-      const shownAt = shownFirst ? await showAtAdmission(h) : undefined;
+      const shownAt = shownFirst ? await showAtAdmission(h) - age : undefined;
+      const operation = () => (h.store.get(h.runId) as SlackRunPresentationV3).currentActivity!.operation.operationId;
+      const opening = operation();
       if (shownFirst) {
         assert.deepEqual(h.effects, ['custom:Preparing your request…'],
           'admission shows the custom status itself, with no native processing to hide it');
@@ -654,6 +658,10 @@ test('a status the state store showed before the hand-off is kept: no native sta
         agentPrompt: async () => {
           // Long enough for a refresh made at the start to land.
           await new Promise((resolve) => setTimeout(resolve, 50));
+          if (age) {
+            assert.equal(operation(), opening, 'the refresh keeps the opening operation');
+            assert.deepEqual(h.effects, Array(2).fill('custom:Preparing your request…'));
+          }
           return {
             text: 'Done.', requestedModel: assignment.model ?? null, returnedModel: null,
             reportedUsage: null, usageCompleteness: 'not_reported',
@@ -665,6 +673,10 @@ test('a status the state store showed before the hand-off is kept: no native sta
   };
   const today = await run('1790000020.000100', false);
   const shown = await run('1790000021.000100', true);
+  // Reattach 100 s into the turn. A fresh 90 s timer alone would leave a
+  // gap after 120 s. The same operation must refresh during the prompt.
+  const stale = await run('1790000022.000100', true, 100_000);
+  assert.deepEqual(stale.effects, ['custom:Preparing your request…', ...shown.effects]);
   assert.deepEqual(today.effects.slice(0, 3), ['session:processing', 'session:active', 'custom:Preparing your request…']);
   assert.deepEqual(shown.effects, [
     'custom:Preparing your request…', // admission's, before the hand-off
@@ -842,3 +854,33 @@ test('a stopped, reacted or folded turn after the state store showed its status 
       : ['custom:Preparing your request…'], `${name}: ${trace}`);
   }
 });
+
+for (const mode of ['claimed', 'refused', 'agent_app'] as const) {
+  test(`runner falls back to native processing for ${mode} without replaying a claimed status`, async () => {
+    const turn = surfaceTurn('dm', '1790000090.000100');
+    const h = harness(turn, { ownApp: mode === 'agent_app' });
+    try {
+      if (mode === 'claimed') {
+        const view = new SlackAgentViewPresentation({
+          client: h.client, state: h.state, runId: h.runId, runFencingToken: 0,
+          footer: { agentName: 'Native First', agentId: assignment.agentId },
+        });
+        assert.ok(await view.beginActivity(activityStatus('preparing', 'Preparing', 'your request'), 'assistant_status'));
+      } else if (mode === 'refused') {
+        const transition = h.state.transitionRunPresentation;
+        h.state.transitionRunPresentation = input => {
+          if (input.mutation.kind === 'select_activity_projection') throw new Error('intent refused');
+          return transition(input);
+        };
+      }
+      await runTurn(turn, assignment, undefined, {
+        client: h.client, runId: h.runId, turnId: 'turn_' + h.runId,
+        presentationState: h.state, replayText: 'Done.',
+        turnLatency: { lane: 'cloudflare', executor: 'runner' }, usageRecordingEnabled: false,
+      });
+      assert.equal(h.effects[0], 'session:processing');
+      assert.equal(h.effects.filter(e => e === 'custom:Preparing your request…').length, mode === 'agent_app' ? 1 : 0);
+      assert.ok(h.effects.includes('final'));
+    } finally { h.db.close(); }
+  });
+}

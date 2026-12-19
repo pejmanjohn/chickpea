@@ -951,6 +951,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   private conversationHold: ResidencyHold | undefined;
   /** When this instance last ran the management retention sweep (drainRelayAlarm). */
   private lastRetentionSweepAt: number | undefined;
+  /** First admissions in flight. Recovery must not race their hand-off. */
   private readonly firstHandoffs = new Set<string>();
   /** Direct deliveries this instance admits, one conversation at a time (admitSlackDelivery). */
   private readonly directAdmissions = new ConversationOrder();
@@ -3473,19 +3474,20 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       const fresh = firstHandoff && !job.recoveryReason && !this.firstHandoffs.has(job.id);
       this.engineBackground(prepareAtHandoff(env, job, fresh, web, agentWake?.instanceId, stores.turnJobs, stores.config));
     }
-    const presentation = job.runId ? stores.presentations.get(job.runId) : undefined;
     const payload: ThreadRunnerJobPayload = {
-      ...(presentation ? { presentation } : {}),
       ...(gatewayIdentity ? { gatewayIdentity } : {}),
       ...(agentWake ? { agentWake } : {}),
     };
     if (firstHandoff) this.firstHandoffs.add(job.id);
     try {
       if (firstHandoff && !web) {
+        const binding = job.runId ? stores.presentations.get(job.runId)?.bindingId : undefined;
         const reads = await import('./slack/turn-plan-reads.ts')
-          .then(m => m.bundleTurnReads(this, env, job, presentation?.bindingId)).catch(() => undefined);
+          .then(m => m.bundleTurnReads(this, env, job, binding)).catch(() => undefined);
         if (reads) payload.reads = reads;
       }
+      const presentation = job.runId ? stores.presentations.get(job.runId) : undefined;
+      if (presentation) payload.presentation = presentation;
       const result = await runner.admit({
         id: job.id,
         threadKey,

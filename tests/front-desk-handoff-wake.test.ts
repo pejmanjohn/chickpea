@@ -14,7 +14,6 @@ import { SettingsStoreLogic } from '../src/config/settings-store.ts';
 import type { TagStateRpc } from '../src/config/state-rpc.ts';
 import type { ConfigStoreLogic } from '../src/config/store.ts';
 import { IdentityStoreLogic } from '../src/identity/store.ts';
-import { admissionStatusPresentation, showAdmissionStatus } from '../src/slack/admission-activity.ts';
 import { admissionAgentInstance } from '../src/slack/admission-agent-wake.ts';
 import { CHICKPEA_SLACK_AGENT_BINDING } from '../src/slack/bounded-agent-observation.ts';
 import type { SlackCanonicalAdmissionInput, SlackFrontDeskHandoffNote } from '../src/slack/claim-store.ts';
@@ -266,8 +265,6 @@ class HandoffProbe { ${[
     admissionAgentInstance,
     wakeSlackAgentObject,
     CHICKPEA_SLACK_AGENT_BINDING,
-    admissionStatusPresentation,
-    showAdmissionStatus,
     localSlackPresentationStatePort,
   },
 ) as new () => {

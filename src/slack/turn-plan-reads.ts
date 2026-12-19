@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import type { StateRpcResult, TagStateRpc } from '../config/state-rpc.ts';
 import type { TurnTimeline } from '../observability/turn-timeline.ts';
@@ -101,8 +102,7 @@ export interface TurnReadBundle {
 
 const MAX_BYTES = 128 * 1024;
 function bounded(bundle: TurnReadBundle): boolean {
-  const json = JSON.stringify(bundle);
-  return json.length <= MAX_BYTES && new TextEncoder().encode(json).length <= MAX_BYTES;
+  return Buffer.byteLength(JSON.stringify(bundle)) <= MAX_BYTES;
 }
 
 /** Local methods only. Never put this payload (which can include credentials) in runner_jobs. */
@@ -122,9 +122,18 @@ export async function bundleTurnReads(
 // Some lists have no aggregate revision. Bind every value (including its
 // stored revisions) to the exact query. Never log these private digests.
 function versions(reads: StateRead[], answers: Answer[]): string[] {
-  return answers.map((answer, i) => answer?.ok
-    ? createHash('sha256').update(JSON.stringify([reads[i], answer])).digest('hex')
-    : '');
+  return answers.map((answer, i) => {
+    if (!answer?.ok) return '';
+    // JSON loses ArrayBuffer contents. Inspect the original before toJSON, too.
+    let binary = false;
+    const json = JSON.stringify([reads[i], answer], function (key, value) {
+      const original = this[key];
+      if (original instanceof ArrayBuffer || ArrayBuffer.isView(original) ||
+          (typeof SharedArrayBuffer !== 'undefined' && original instanceof SharedArrayBuffer)) binary = true;
+      return value;
+    });
+    return binary ? '' : createHash('sha256').update(json).digest('hex');
+  });
 }
 
 function queries(job: PendingTurnJob, env: PlatformEnv, bindingId?: string): StateRead[] {
@@ -144,9 +153,10 @@ export async function beginReadVersions(
 function validated(
   job: PendingTurnJob, reads: StateRead[], bundle?: TurnReadBundle, current?: string[],
 ): Answer[] | undefined {
+  const now = Date.now();
   if (!bundle || !current?.length || bundle.version !== 1 || bundle.jobId !== job.id ||
       job.attempts !== 0 || job.stop || job.fold || !Number.isFinite(bundle.at) ||
-      Math.abs(Date.now() - bundle.at) > TURN_READS_MAX_AGE_MS ||
+      bundle.at > now || now - bundle.at > TURN_READS_MAX_AGE_MS ||
       !Array.isArray(bundle.answers) || bundle.answers.length !== current.length || !bounded(bundle)) return;
   const prior = versions(reads, bundle.answers);
   // A funding change invalidates the whole batch. Engine bundles carry funding alone.
@@ -175,10 +185,15 @@ export function prefetchTurnReads(
   current?: string[],
 ): TurnReads | undefined {
   if (job.dispatchEnvelope || job.turn.managementApprovalProposalId) return undefined;
+  const reads = queries(job, env, bindingId);
+  let held: Answer[] | undefined;
+  try {
+    held = validated(job, reads, bundle, current);
+  } catch {
+    // An unserializable hand-off is a cache miss.
+  }
   const answered = Promise.resolve().then(async () => {
     const id = job.assignment.agentId;
-    const reads = queries(job, env, bindingId);
-    const held = validated(job, reads, bundle, current);
     if (timeline && held) timeline.bundleHits = held.filter(Boolean).length;
     const funding = held?.[0];
     const engine = funding?.ok && (funding.value as { kind?: string })?.kind === 'engine';
@@ -199,5 +214,5 @@ export function prefetchTurnReads(
     });
   }).catch(() => undefined);
   void answered.then(() => timeline?.mark('stateReadBatch'));
-  return new TurnReads(answered);
+  return new TurnReads(answered, Date.now, held ? bundle?.at : undefined);
 }

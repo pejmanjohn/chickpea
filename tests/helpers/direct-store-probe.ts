@@ -10,7 +10,6 @@ import { deploymentTenancy, installationOwnershipOf } from '../../src/config/ins
 import type { PlatformEnv } from '../../src/config/state-backend.ts';
 import type { StateRpcResult } from '../../src/config/state-rpc.ts';
 import { emitRuntimeLatency, StateRpcSummary } from '../../src/observability/runtime-latency.ts';
-import { admissionStatusPresentation, showAdmissionStatus } from '../../src/slack/admission-activity.ts';
 import { admissionAgentInstance } from '../../src/slack/admission-agent-wake.ts';
 import { withAgentAppExecution } from '../../src/slack/agent-apps/live.ts';
 import { CHICKPEA_SLACK_AGENT_BINDING } from '../../src/slack/bounded-agent-observation.ts';
@@ -112,8 +111,6 @@ class StoreProbe { ${[
     admissionAgentInstance,
     wakeSlackAgentObject,
     CHICKPEA_SLACK_AGENT_BINDING,
-    admissionStatusPresentation,
-    showAdmissionStatus,
     localSlackPresentationStatePort,
     resolveSlackInstallationExecutionContext,
     withAgentAppExecution,

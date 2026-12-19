@@ -12,7 +12,6 @@ import type { ConfigStoreLogic } from '../src/config/store.ts';
 import { WORKSPACE_SLACK_INSTALLATION_ID } from '../src/config/types.ts';
 import { IdentityStoreLogic } from '../src/identity/store.ts';
 import type { IdentityStore } from '../src/identity/types.ts';
-import { admissionStatusPresentation, showAdmissionStatus } from '../src/slack/admission-activity.ts';
 import { admissionAgentInstance } from '../src/slack/admission-agent-wake.ts';
 import { withAgentAppExecution } from '../src/slack/agent-apps/live.ts';
 import { configureAgentSlackApps } from '../src/slack/agent-apps/host.ts';
@@ -112,8 +111,6 @@ class ReceiptProbe { ${[
     admissionAgentInstance,
     wakeSlackAgentObject,
     CHICKPEA_SLACK_AGENT_BINDING,
-    admissionStatusPresentation,
-    showAdmissionStatus,
     localSlackPresentationStatePort,
     resolveSlackInstallationExecutionContext,
     withAgentAppExecution,

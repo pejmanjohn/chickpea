@@ -1,3 +1,4 @@
+import { RunnerReadBundles } from '../src/slack/runner-read-bundles.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -18,7 +19,7 @@ import { seedGatewayIdentity } from '../src/slack/installation-execution.ts';
 import { parseAdmissionAgentWake } from '../src/slack/admission-agent-wake.ts';
 import { runnerRefusesHandoff, WEB_CONVERSATION_UNSUPPORTED_REASON } from '../src/slack/web-conversation-support.ts';
 import { receiptRunnerWake } from '../src/slack/receipt-runner-wake.ts';
-import { parseAdmissionStatusMark } from '../src/slack/admission-activity.ts';
+import { parseAdmissionStatusMark } from '../src/slack/admission-mark.ts';
 import { SlackStatusRegistry } from '../src/slack/status-registry.ts';
 import { slackAgentThreadKey } from '../src/slack/thread-key.ts';
 import { ThreadRunnerJobStore } from '../src/slack/thread-runner-jobs.ts';
@@ -217,6 +218,7 @@ assert.ok(runnerClass && leadWindow);
 interface RunnerProbe {
   wake(sentAt?: unknown, turnJobId?: unknown): Promise<void>;
   admit(job: unknown): Promise<{ admitted: boolean }>;
+  bundles?: RunnerReadBundles;
   takeHandoff(jobId: string): { latency: Record<string, unknown>; agentWake?: unknown };
 }
 
@@ -225,9 +227,10 @@ function runnerOver(storage: FakeObjectStorage, clock: { now: number }, records:
   const Runner = vm.runInNewContext(
     ts.transpileModule(
       `${leadWindow!.getText(runnerSource)}\n${runnerClass!.getText(runnerSource).replace(/^export /, '')}\nSlackThreadRunner`,
-      { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+      { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
     ).outputText,
     {
+      require: (name: string) => { assert.equal(name, './runner-read-bundles.ts'); return { RunnerReadBundles }; },
       Date: { now: () => clock.now },
       console,
       DurableObject: class {
@@ -351,5 +354,42 @@ test("a hand-off carries admission's status mark to its turn's first attempt onl
   ] as const) {
     await runner.admit({ id: name, threadKey, payload: { admissionStatus }, sentAt: 29_950 });
     assert.deepEqual({ ...runner.takeHandoff(name).latency }, { handoffMs: 50 }, `${name}: no mark`);
+  }
+});
+
+test('runner jobs omit hand-off reads, including on duplicate admission and restart', async () => {
+  const clock = { now: 30_000 };
+  const storage = new FakeObjectStorage();
+  const { runner, settled } = runnerOver(storage, clock, []);
+  await settled();
+  const threadKey = 'T1:C1:5000.000100:owner-i1';
+  const job = (id: string) => ({
+    id, threadKey, sentAt: clock.now,
+    payload: { reads: { version: 1, jobId: id, at: clock.now, answers: [{ ok: true, value: 'fixture-only' }] } },
+  });
+  const db = new DoSqlStateDb(storage.asDurableObjectStorage());
+  for (let i = 0; i < 5; i++) {
+    const id = String(i);
+    assert.ok((await runner.admit(job(id))).admitted);
+    assert.deepEqual(JSON.parse(String(db.get('SELECT job_json FROM runner_jobs WHERE id = ?', id)!.job_json)), {});
+    assert.equal(runner.bundles?.begin(id, clock.now), i < 4);
+  }
+  assert.equal((await runner.admit(job('0'))).admitted, false);
+  const restarted = runnerOver(storage, clock, []);
+  await restarted.settled();
+  assert.equal((await restarted.runner.admit(job('0'))).admitted, false);
+  assert.equal(restarted.runner.bundles?.begin('0', clock.now), false);
+  assert.deepEqual(new ThreadRunnerJobStore(db).get('0')!.payload, {});
+  assert.ok(runner.bundles?.take('0', clock.now));
+  assert.equal(runner.bundles?.take('0', clock.now), undefined);
+  await runner.admit(job('5'));
+  assert.ok(runner.bundles?.begin('5', clock.now), 'latency-only hand-offs do not consume slots');
+  clock.now += 1_001;
+  assert.equal(runner.bundles?.take('5', clock.now), undefined, 'slow abort after begin');
+  clock.now += 9_000;
+  assert.equal(runner.bundles?.begin('1', clock.now), false);
+  for (let i = 6; i < 10; i++) {
+    await runner.admit(job(String(i)));
+    assert.ok(runner.bundles?.begin(String(i), clock.now), 'expired entries free all slots');
   }
 });

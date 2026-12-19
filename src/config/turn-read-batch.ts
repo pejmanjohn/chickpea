@@ -106,13 +106,12 @@ export class TurnReads implements TurnReadScope {
   private readonly written = new Set<Store>();
   private readonly prefetched: Promise<void>;
   private open = true;
-  private readonly openedAt: number;
 
   constructor(
     prefetch: Promise<ReadonlyArray<readonly [StateRead, StateRpcResult<unknown> | null]> | undefined>,
     private readonly now: () => number = Date.now,
+    private readonly openedAt = now(),
   ) {
-    this.openedAt = now();
     this.prefetched = prefetch.then((answered) => {
       if (!this.open || !answered) return;
       for (const [read, answer] of answered) {

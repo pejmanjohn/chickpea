@@ -14,7 +14,7 @@ import {
 } from '../src/slack/installation-execution.ts';
 import { parseAdmissionAgentWake } from '../src/slack/admission-agent-wake.ts';
 import { runnerRefusesHandoff, WEB_CONVERSATION_UNSUPPORTED_REASON } from '../src/slack/web-conversation-support.ts';
-import { parseAdmissionStatusMark } from '../src/slack/admission-activity.ts';
+import { parseAdmissionStatusMark } from '../src/slack/admission-mark.ts';
 import { SlackStatusRegistry } from '../src/slack/status-registry.ts';
 import { ThreadRunnerJobStore } from '../src/slack/thread-runner-jobs.ts';
 import { NodeStateDb } from '../src/state/node-state-db.ts';

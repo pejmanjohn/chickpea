@@ -64,7 +64,6 @@ import { openStateDb } from '../src/state/node-state-db.ts';
 import { ResidencyHold, storeResidencyHoldMs } from '../src/state/residency-hold.ts';
 import { turnJob as maintenanceTurnJob } from './fixtures/state-db/maintenance.ts';
 import { createAgentAskCollector } from '../src/slack/agent-asks.ts';
-import { admissionStatusPresentation, showAdmissionStatus } from '../src/slack/admission-activity.ts';
 import { givenUpRecoveryText } from '../src/usage/run-settlement.ts';
 
 // What the transplanted turn executor imports for stop records.
@@ -507,8 +506,6 @@ async function alarmHarness(initial: AlarmJob[], hooks: {
     wakeSlackAgentObject: async () => undefined,
     MAX_TURN_DRAIN_BATCH: 16,
     RUNNER_DISPATCH_MAX_PAGES: 16,
-    admissionStatusPresentation,
-    showAdmissionStatus,
     slackTurnExecutor: (env: Record<string, unknown>) => slackTurnExecutor(env, {}),
     sandboxTurnReaders: () => () => [],
     installationOwnershipOf,
@@ -1049,8 +1046,6 @@ function admissionHarness(runner: { refuse?: boolean } = {}) {
     storeResidencyHoldMs,
     emitResidencyHold: () => undefined,
     console: { warn() {} },
-    admissionStatusPresentation,
-    showAdmissionStatus,
     slackTurnExecutor: (env: Record<string, unknown>) => slackTurnExecutor(env, {}),
     slackAgentThreadKey,
     installationOwnershipOf,

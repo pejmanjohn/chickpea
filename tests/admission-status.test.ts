@@ -8,10 +8,6 @@ import ts from 'typescript';
 import { wakeSlackAgentObject } from '../src/agents/turn-input.ts';
 import { installationOwnershipOf } from '../src/config/installation-scope.ts';
 import type { ConfigStoreLogic } from '../src/config/store.ts';
-import {
-  admissionStatusPresentation,
-  showAdmissionStatus,
-} from '../src/slack/admission-activity.ts';
 import { admissionAgentInstance } from '../src/slack/admission-agent-wake.ts';
 import { CHICKPEA_SLACK_AGENT_BINDING } from '../src/slack/bounded-agent-observation.ts';
 import {
@@ -29,10 +25,11 @@ import { slackAgentThreadKey } from '../src/slack/thread-key.ts';
 import type { ThreadRunnerJob } from '../src/slack/thread-runner-jobs.ts';
 import { threadRunnerStub, type ThreadRunnerJobPayload } from '../src/slack/thread-runner-rpc.ts';
 import { isWebConversationId } from '../src/slack/web-conversation-id.ts';
-import { logWebTurnNotRunnable, webTurnSupport, WEB_CONVERSATION_SUPPORT_WAIT_MS } from '../src/slack/web-conversation-support.ts';
+import { runnerBeginView, logWebTurnNotRunnable, webTurnSupport, WEB_CONVERSATION_SUPPORT_WAIT_MS } from '../src/slack/web-conversation-support.ts';
+import * as planReads from '../src/slack/turn-plan-reads.ts';
 import { slackTurnExecutor } from '../src/slack/turn-executor-flag.ts';
 import type { TurnJob } from '../src/slack/turn-job-types.ts';
-import { TurnJobStoreLogic, type PendingTurnJob } from '../src/slack/turn-jobs.ts';
+import { turnStopThreadKey, TurnJobStoreLogic, type PendingTurnJob } from '../src/slack/turn-jobs.ts';
 import type { SlackEvent } from '../src/slack/types.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { ResidencyHold, storeResidencyHoldMs } from '../src/state/residency-hold.ts';
@@ -76,7 +73,7 @@ class HandoffProbe { ${[
       'admitSlackTurn', 'afterSlackAdmission', 'dispatchToRunners', 'admitToRunner', 'wakeAgentAtHandoff',
       'armAlarmNoLaterThan', 'setAlarmNoLaterThan', 'admissionWakeAt', 'runnerMode', 'keepWarmTickAt', 'hold',
     ].map(stateMethod).join('\n')} }\nHandoffProbe`,
-    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+    { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
   ).outputText,
   {
     Date,
@@ -99,8 +96,6 @@ class HandoffProbe { ${[
     admissionAgentInstance,
     wakeSlackAgentObject,
     CHICKPEA_SLACK_AGENT_BINDING,
-    admissionStatusPresentation,
-    showAdmissionStatus,
     localSlackPresentationStatePort,
     isWebConversationId,
     ...collaborators,
@@ -389,5 +384,84 @@ test("a web turn's hand-off below the level it needs wakes nothing, shows nothin
       assert.equal(row().status, 'error', 'once its wait is over the hand-off ends the turn');
       assert.equal(web.h.turnJobs.hasHandoffs(), false, 'and it holds the alarm armed no longer');
     } finally { web.h.close(); }
+  });
+});
+
+test('begin validates reads only for one pending, unstopped runner job', async () => {
+  const Probe = vm.runInNewContext(ts.transpileModule(
+    `class Probe { ${stateMethod('threadRunnerTurn')} }\nProbe`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
+  ).outputText, {
+    require: (name: string) => { assert.equal(name, './slack/turn-plan-reads.ts'); return planReads; },
+    cloudflareWorkerVersionId: () => undefined,
+    applyThreadRunnerTurnOp: (stores: { turnJobs: TurnJobStoreLogic }, op: { id: string }) =>
+      ({ view: runnerBeginView(stores.turnJobs, op.id, 1, Date.now()) }),
+  }) as new () => {
+    threadRunnerTurn(op: { kind: 'begin'; id: string; checkReads: boolean }): Promise<{ value: { readVersions?: string[] } }>;
+  };
+  await withLane(async lane => {
+    withWorkspaceModel(lane);
+    const { job } = await admittedTurn(lane, AGENT_MENTION);
+    for (const mode of ['clean', 'unchecked', 'store', 'sibling', 'stop', 'done'] as const) {
+      const h = handoffStore(lane.config);
+      try {
+        h.turnJobs.enqueue(job);
+        if (mode !== 'store') assert.ok(h.turnJobs.assignRunner(job.id));
+        if (mode === 'sibling') {
+          h.turnJobs.enqueue({
+            ...job, id: 'msg:C1:5000.000200', evtKey: 'evt:sibling', msgKey: 'msg:C1:5000.000200',
+            turn: { ...job.turn, eventId: 'Ev_sibling', messageTs: '5000.000200' },
+          });
+          assert.ok(h.turnJobs.hasFoldCandidate(job.id));
+        }
+        if (mode === 'stop') {
+          assert.equal(h.turnJobs.steer({
+            kind: 'stop', threadKey: turnStopThreadKey(job.turn, job.assignment), source: 'typed',
+            stopperUserId: job.turn.userId!, cutoffTs: '9000.000900',
+          }).outcome, 'stopped');
+          assert.ok(h.turnJobs.runnerView(job.id).job?.stop);
+        }
+        if (mode === 'done') {
+          // A completed row can still carry a job for interaction cleanup.
+          h.turnJobs.recordSlackInteractionProgress(job.id, {
+            acknowledgment: { channelId: job.turn.channelId, messageTs: job.turn.messageTs, name: 'eyes', created: true, cleanup: 'pending' },
+          });
+          h.turnJobs.markDelivered(job.id);
+          assert.ok(h.turnJobs.runnerView(job.id).job);
+        }
+        let batches = 0;
+        const probe = Object.assign(new Probe(), {
+          env: {}, stores: h.stores, call: h.probe.call,
+          configReadTurnBatch: async () => { batches++; return [{ ok: true, value: { kind: 'ordinary' } }]; },
+        });
+        const { value } = await probe.threadRunnerTurn({ kind: 'begin', id: job.id, checkReads: mode !== 'unchecked' });
+        assert.equal(!!value.readVersions?.length, mode === 'clean', mode);
+        assert.equal(batches, mode === 'clean' ? 1 : 0, mode);
+      } finally { h.close(); }
+    }
+  });
+});
+
+test('the hand-off takes the latest presentation after awaiting the bundle', async () => {
+  await withLane(async lane => {
+    withWorkspaceModel(lane);
+    const { job, presentation } = await admittedTurn(lane, AGENT_MENTION);
+    const newer = { ...presentation, projectionVersion: presentation.projectionVersion + 1 };
+    const Probe = handoffProbe({
+      require: () => ({
+        bundleTurnReads: async () => {
+          h.presentations.putSnapshot(newer);
+          return { version: 1, jobId: job.id, at: Date.now(), answers: [] };
+        },
+      }),
+    });
+    const h = handoffStore(lane.config, 'ok', undefined, { Probe });
+    try {
+      h.presentations.putSnapshot(presentation);
+      h.turnJobs.enqueue(job);
+      assert.ok(await h.probe.admitToRunner(pending(job), true));
+      assert.ok(h.payload().reads);
+      assert.deepEqual(h.payload().presentation, plain(newer));
+    } finally { h.close(); }
   });
 });

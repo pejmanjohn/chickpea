@@ -11,7 +11,7 @@ import type { SlackCredentialControl, SlackCredentialRevision } from '../identit
 import { installationObjectName } from '../config/installation-scope.ts';
 import { RUN_REVIEW_PSEUDONYM_SETTING } from '../review/capture.ts';
 import { runReviewConfigured } from '../review/port.ts';
-import type { AdmissionStatusMark } from './admission-activity.ts';
+import type { AdmissionStatusMark } from './admission-mark.ts';
 import type { AdmissionAgentWake } from './admission-agent-wake.ts';
 import { SLACK_SETTING_KEYS } from './credentials.ts';
 import { GATEWAY_DEPLOYMENT_IDENTITY_SETTING } from './gateway/identity.ts';
@@ -172,7 +172,7 @@ export interface ThreadRunnerJobPayload {
   agentWake?: AdmissionAgentWake;
   /**
    * The status write the state store made before the hand-off
-   * (admission-activity.ts), for the first attempt's `turn_latency` only:
+   * (admission-mark.ts), for the first attempt's `turn_latency` only:
    * whether the status showed is the presentation's to say. Absent from an
    * older state store, or when it made none. Never stored.
    */

@@ -1029,7 +1029,7 @@ async function runTurnAttempt(
   // The runner journals the admitted custom status directly. That status
   // carries processing itself, so native processing is only a fallback.
   const runnerOpening = options.turnLatency?.executor === 'runner' &&
-    frozenPresentation?.schemaVersion === 3 &&
+    frozenPresentation?.schemaVersion === 3 && frozenPresentation.owner.kind !== 'agent_app' &&
     frozenPresentation.currentActivity?.operation.certainty === 'pending' &&
     frozenPresentation.activityProjection.surface === 'unselected' && semanticStatusCarriesSession();
   const admissionCarriesSession = (runnerOpening || admittedVisibleStatus !== undefined) &&
@@ -1235,7 +1235,6 @@ async function runTurnAttempt(
             // One the state store showed at this attempt's hand-off is fresh
             // enough for the registry's ordinary refresh.
             ...(admittedVisibleStatus && !stoppedBeforeDispatch &&
-                options.turnLatency?.executor !== 'runner' &&
                 !admissionStatusFresh(options.turnLatency?.admissionStatusAt)
               ? { refreshInitialStatus: true }
               : {}),
@@ -1263,7 +1262,10 @@ async function runTurnAttempt(
         admitted.object,
         admitted.family,
         admitted.phase,
-      )).catch(() => {
+      )).then(async shown => {
+        // A refused intent never reached the presenter or its fallback.
+        if (!shown && runnerOpening && !presenter.assistantStatusVisible()) await beginNativeSessionFallback();
+      }).catch(() => {
         // The durable pending receipt remains repairable; status is cosmetic.
         console.warn('[chickpea] admitted Slack activity projection failed');
         return false;
@@ -1297,7 +1299,7 @@ async function runTurnAttempt(
     if (stoppedBeforeDispatch) {
       earlyStatusWork = registerStatusTurn(earlyStatusInstanceId);
     } else {
-      if (!runnerOpening && !openingClaimed) await startNativeIndicator();
+      if (!runnerOpening) await startNativeIndicator();
       earlyStatusWork = showAdmittedStatus(earlyStatusInstanceId);
     }
   }
@@ -2987,6 +2989,7 @@ async function runTurnAttempt(
         : undefined,
     );
   } catch (caught) {
+    await joinTitle?.();
     // A runner whose state store is being replaced retries the turn the same
     // way it reattaches after a yield: the Agent is still working. That
     // includes a store call anywhere in the turn (a memory lease check after

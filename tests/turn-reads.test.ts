@@ -606,7 +606,7 @@ test("a turn's lease check reads the state store, not the batch", async () => {
 
 
 test('a runner validates every carried read against begin and refreshes only stale parts', async () => {
-  for (const change of ['none', 'agent', 'grant', 'fold', 'stop', 'retry', 'expired', 'oversize', 'missing'] as const) {
+  for (const change of ['none', 'agent', 'grant', 'fold', 'stop', 'retry', 'expired', 'future', 'binary', 'oversize', 'missing'] as const) {
     const job = {
       id: 'turn_bundle', attempts: 0,
       turn: { workspaceId: 'T1', channelId: 'C1', channelType: 'channel', threadTs: '1.0', messageTs: '1.0' },
@@ -619,6 +619,7 @@ test('a runner validates every carried read against begin and refreshes only sta
       async configReadTurnBatch(_id: string, reads: readonly StateRead[]) {
         calls.push(reads.map(r => r.method));
         return [okAnswer({ kind: 'ordinary' }), ...reads.map(({ method }) => {
+          if (change === 'binary' && method === 'memoryExecute') return okAnswer({ nested: [new ArrayBuffer(2)] });
           if (method === 'configGetAgent') return okAnswer({ revision });
           if (method === 'configListAgentChannelGrants') return okAnswer([{ allowed }]);
           if (method === 'settingGetMany') return okAnswer(change === 'oversize' ? ['x'.repeat(140000)] : []);
@@ -632,6 +633,7 @@ test('a runner validates every carried read against begin and refreshes only sta
     if (change === 'agent') revision++;
     if (change === 'grant') allowed = false;
     if (change === 'missing') bundle!.answers[2] = null;
+    if (change === 'future') bundle!.at += 5_000;
     if (change === 'expired') bundle!.at -= TURN_READS_MAX_AGE_MS + 1;
     const live = { ...job, attempts: change === 'retry' ? 1 : 0, ...(change === 'fold' ? { fold: { headId: 'other' } } : {}),
       ...(change === 'stop' ? { stop: { requestedAt: 1 } } : {}) } as PendingTurnJob;
@@ -643,6 +645,7 @@ test('a runner validates every carried read against begin and refreshes only sta
     assert.deepEqual(await reads.read('configListAgentChannelGrants', ['T1', 'C1'], unexpected), okAnswer([{ allowed }]));
     if (change === 'none') assert.deepEqual(calls, []);
     else if (change === 'agent' || change === 'missing') assert.deepEqual(calls, [['configGetAgent']]);
+    else if (change === 'binary') assert.deepEqual(calls, [['memoryExecute']]);
     else if (change === 'grant') assert.deepEqual(calls, [['configListAgentChannelGrants']]);
     else assert.deepEqual(calls, [turnPlanReads(job, env).map(read => read.method)], change);
   }
@@ -674,4 +677,55 @@ test('an engine hand-off reuses funding alone and leaves the binding to dispatch
   const unexpected = async (): Promise<never> => { throw new Error('unbatched funding read'); };
   assert.deepEqual(await reads.read('configGetAgentFunding', [READY_AGENT], unexpected), okAnswer({ kind: 'engine' }));
   assert.equal(calls.length, 2, 'no refresh of the validated funding decision');
+});
+
+test('a funding change discards every carried answer, including a matching binding', async () => {
+  const job = {
+    id: 'turn_funding', attempts: 0,
+    turn: { workspaceId: 'T1', channelId: 'D1', threadTs: '1.0', messageTs: '1.0', actorMembershipId: 'member' },
+    assignment: { agentId: READY_AGENT, agent: { id: READY_AGENT } },
+  } as unknown as PendingTurnJob;
+  for (const [from, to] of [['ordinary', 'engine'], ['engine', 'ordinary'], ['engine', 'engine']] as const) {
+    let funding = { kind: from, ownerMembershipId: 'before' };
+    const calls: StateRead[][] = [];
+    const store = {
+      async configReadTurnBatch(id: string, reads: readonly StateRead[]) {
+        calls.push([...reads]);
+        return fundedTurnReads({
+          configGetAgentFunding: async () => okAnswer(funding),
+          stateReadBatch: async (batch: readonly StateRead[]) => batch.map(read => okAnswer(read.method === 'settingGetMany' ? [] : null)),
+        } as unknown as TagStateRpc, id, reads);
+      },
+    };
+    const env = { TAG_STATE: { getByName: () => store } } as unknown as PlatformEnv;
+    const bundle = await bundleTurnReads(store, env, job);
+    funding = { kind: to, ownerMembershipId: 'after' };
+    const current = await beginReadVersions(store, env, job);
+    calls.length = 0;
+    const reads = prefetchTurnReads(env, job, undefined, undefined, bundle, current)!;
+    const actual = await reads.read('configGetAgentFunding', [READY_AGENT], async () => assert.fail('missing funding'));
+    assert.deepEqual(actual, okAnswer(funding));
+    assert.deepEqual(calls, [turnPlanReads(job, env)], from + ' to ' + to);
+  }
+});
+
+test('carried settings expire ten seconds from admission even after a slow begin', async t => {
+  let now = 100_000;
+  t.mock.method(Date, 'now', () => now);
+  const job = {
+    id: 'turn_age', attempts: 0,
+    turn: { workspaceId: 'T1', channelId: 'D1', threadTs: '1.0', messageTs: '1.0' },
+    assignment: { agentId: READY_AGENT, agent: { id: READY_AGENT } },
+  } as unknown as PendingTurnJob;
+  const store = loggingStub({ settingGetMany: async (keys: string[]) => okAnswer(keys.map(() => 'held')) }, []);
+  const env = { TAG_STATE: { getByName: () => store } } as unknown as PlatformEnv;
+  const key = (turnPlanReads(job, env)[0]!.args[0] as string[])[0]!;
+  const bundle = await bundleTurnReads(store, env, job);
+  now += 9_000;
+  const current = await beginReadVersions(store, env, job);
+  const reads = prefetchTurnReads(env, job, undefined, undefined, bundle, current)!;
+  const live = async () => okAnswer('live');
+  assert.deepEqual(await reads.read('settingGet', [key], live), okAnswer('held'));
+  now += 1_001;
+  assert.deepEqual(await reads.read('settingGet', [key], live), okAnswer('live'));
 });

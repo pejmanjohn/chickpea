@@ -1,19 +1,18 @@
+// Simulate an older store handing an already shown status to the runner.
 import type { WebClient } from '@slack/web-api';
 
-import { activityStatus, type TypedActivityStatus } from '../activity/status.ts';
-import { handedOverTurnDispatches, type HandedOverTurn } from './admission-agent-wake.ts';
+import { activityStatus, type TypedActivityStatus } from '../../src/activity/status.ts';
 import {
   SlackAgentViewPresentation,
   type SlackPresentationStatePort,
-} from './agent-view-presentation.ts';
+} from '../../src/slack/agent-view-presentation.ts';
 import {
-  presentationUnstarted,
   transitionPresentationCopy,
   type SlackPresentationOwner,
   type SlackRunPresentation,
   type SlackRunPresentationV3,
-} from './run-presentations.ts';
-import { WebClientPresenter } from './web-client-presenter.ts';
+} from '../../src/slack/run-presentations.ts';
+import { WebClientPresenter } from '../../src/slack/web-client-presenter.ts';
 
 interface AdmittedSlackActivityInput {
   onSend?: () => void;
@@ -112,27 +111,9 @@ export async function presentAdmittedSlackActivity(
  * covers it rather than hand the runner a status that lands a moment later
  * and is replaced by its native start.
  */
-export const ADMISSION_STATUS_CAP_MS = 1_500;
+const ADMISSION_STATUS_CAP_MS = 1_500;
 
-import type { AdmissionStatusMark } from './admission-mark.ts';
-export * from './admission-mark.ts';
-
-/**
- * The presentation of a turn whose status admission may show before its
- * hand-off: V3, nothing shown or intended for it yet, holding the admitted
- * activity, of a turn that will dispatch (handedOverTurnDispatches). Not an
- * Agent with its own Slack app, whose status is its own bot's.
- */
-export function admissionStatusPresentation(
-  job: HandedOverTurn,
-  presentation: SlackRunPresentation | undefined,
-  botUserId: string | undefined,
-): SlackRunPresentationV3 | undefined {
-  if (presentation?.schemaVersion !== 3 || presentation.owner.kind === 'agent_app' ||
-      presentation.currentActivity?.operation.certainty !== 'pending' ||
-      !presentationUnstarted(presentation)) return undefined;
-  return handedOverTurnDispatches(job, botUserId) ? presentation : undefined;
-}
+import type { AdmissionStatusMark } from '../../src/slack/admission-mark.ts';
 
 /**
  * Show a turn's admitted activity before its hand-off, waiting at most

@@ -129,9 +129,9 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
     enteredAt: number;
     beganAt?: number;
     status: ReturnType<typeof parseAdmissionStatusMark>;
-    reads: ThreadRunnerJobPayload['reads'];
     agentWake?: AdmissionAgentWake;
   }>();
+  private bundles: import('./runner-read-bundles.ts').RunnerReadBundles | undefined;
   /** The state store's send time of the last receipt wake this activation served, until a hand-off counts it. */
   private wokenAt: number | undefined;
   private alarmEntry?: number;
@@ -257,6 +257,10 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
     }
     if (runnerRefusesHandoff(job?.threadKey)) return { admitted: false, refused: WEB_CONVERSATION_UNSUPPORTED_REASON };
     const payload = (job?.payload ?? {}) as ThreadRunnerJobPayload;
+    if (payload.reads && !this.bundles) {
+      const module = await import('./runner-read-bundles.ts').catch(() => undefined);
+      if (module) this.bundles ??= new module.RunnerReadBundles();
+    }
     // Only after the ownership check: this installation's identity, checked
     // again against the runner's own reads when the turn resolves it.
     seedGatewayIdentity(payload.gatewayIdentity);
@@ -275,11 +279,9 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
       this.wokenAt = undefined;
       const agentWake = parseAdmissionAgentWake(payload.agentWake);
       const admissionStatus = parseAdmissionStatusMark(payload.admissionStatus);
+      if (payload.reads) this.bundles?.admit(job.id, payload.reads, Date.now());
       this.handoffs.set(job.id, {
         sentAt, enteredAt, status: admissionStatus,
-        // The queue may contain many waiting turns. Keep only a bounded
-        // number of credential-bearing payloads, never a durable copy.
-        reads: this.handoffs.size < 4 ? payload.reads : undefined,
         handoffMs: enteredAt - sentAt,
         ...(lead !== undefined && lead >= 0 && lead <= RUNNER_WAKE_LEAD_WINDOW_MS ? { runnerWakeLeadMs: lead } : {}),
         ...(admissionStatus ? { admissionStatusMs: admissionStatus.waitedMs } : {}),
@@ -482,6 +484,7 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
         this.targets.clear();
         this.carried.clear();
         this.handoffs.clear();
+        this.bundles = undefined;
       },
       cancel: (now) => {
         const { settled, running } = this.store().cancelOpen(now);
@@ -500,17 +503,15 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
    */
   private takeHandoff(jobId: string): {
     latency: HandoffLatency;
-    reads?: ThreadRunnerJobPayload['reads'];
     clocks?: { sentAt: number; enteredAt: number; beganAt: number; status: ReturnType<typeof parseAdmissionStatusMark> };
     agentWake?: AdmissionAgentWake;
   } {
     const handoff = this.handoffs.get(jobId);
     this.handoffs.delete(jobId);
     if (!handoff) return { latency: {} };
-    const { agentWake, sentAt, enteredAt, status, reads, beganAt, ...latency } = handoff;
+    const { agentWake, sentAt, enteredAt, status, beganAt, ...latency } = handoff;
     return {
       latency,
-      ...(reads ? { reads } : {}),
       ...(beganAt !== undefined ? { clocks: { sentAt, enteredAt, status, beganAt } } : {}),
       ...(agentWake && Date.now() - agentWake.sentAt <= RUNNER_WAKE_LEAD_WINDOW_MS ? { agentWake } : {}),
     };
@@ -612,15 +613,20 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
       env, engineBackground,
       jobs,
       turns: rows,
-      hasReadBundle: id => !!this.handoffs.get(id)?.reads,
+      hasReadBundle: id => this.bundles?.begin(id, Date.now()) ?? false,
       onBegin: (id, start) => {
+        const { view } = start;
+        if (!start.readVersions) this.bundles?.drop(id);
+        if (view.status !== 'pending' || !view.job || view.executor !== 'runner') {
+          this.handoffs.delete(id);
+          return;
+        }
         const entry = this.handoffs.get(id);
-        if (!entry) return;
-        if (!start.readVersions) entry.reads = undefined;
-        entry.beganAt = Date.now();
+        if (entry) entry.beganAt = Date.now();
       },
       execute: async (job, control, onRetry, threadKey, start) => {
-        installations.set(job.turn.workspaceId, start);
+        const { readVersions, ...installation } = start;
+        installations.set(job.turn.workspaceId, installation);
         // What the turn reads before its first Slack status, answered from
         // the same `begin` round trip where it could be.
         presentation.seedLatestThreadSessionGeneration(job.runId, start.latestThreadSessionGeneration);
@@ -635,7 +641,7 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
         const reads = await import('./turn-plan-reads.ts').then(
           ({ prefetchTurnReads }) => prefetchTurnReads(env, job,
             job.runId ? runBindingId(local, job.runId) : undefined,
-            handoff.latency.timeline, handoff.reads, start.readVersions),
+            handoff.latency.timeline, this.bundles?.take(job.id, Date.now()), readVersions),
           () => undefined,
         );
         return withTurnReads(reads, () => executeTurnJob(job, ports, {
