@@ -137,6 +137,29 @@ const liteShape = v.strictObject({
   parallel_tool_calls: v.literal(false), reasoning: v.strictObject({ effort: identifier, context: v.literal('all_turns') }),
 });
 
+// One non-ASCII character can widen an entire base64 picture to two bytes per
+// character. Keep each validated data URL separate when encoding the request.
+function responsesBody(checked: v.InferOutput<typeof bodyShape | typeof liteShape>, placeholder: string) {
+  const { input, ...fields } = checked;
+  if (!input.some(item => item.type === 'function_call_output' && Array.isArray(item.output))) {
+    const body = JSON.stringify(checked);
+    return body.includes(placeholder) ? undefined : body;
+  }
+  const parts = [JSON.stringify(fields).slice(0, -1), ',"input":['];
+  for (const item of input) {
+    if (parts.length > 2) parts.push(',');
+    if (item.type !== 'function_call_output' || !Array.isArray(item.output)) {
+      parts.push(JSON.stringify(item));
+      continue;
+    }
+    const { output: [receipt, image], ...call } = item;
+    parts.push(JSON.stringify(call).slice(0, -1), ',"output":[', JSON.stringify(receipt), ',',
+      JSON.stringify(image), ']}');
+  }
+  parts.push(']}');
+  return parts.some(part => part.includes(placeholder)) ? undefined : new Blob(parts);
+}
+
 function bounded(value: unknown, depth = 0, request?: { size: number }): boolean {
   if (typeof value === 'number') return Number.isFinite(value);
   if (!value || typeof value !== 'object') return true;
@@ -276,8 +299,8 @@ export async function decideCodexEgress(request: Request, binding: CodexBinding)
       first?.type === 'additional_tools' ? first.tools[0].tools : [];
     if (!matchesTools(tools, binding)) return { kind: 'deny', reason: 'tools' };
     if (!validMetadata(client_metadata, prompt_cache_key, binding, lite)) return { kind: 'deny', reason: 'metadata' };
-    const body = JSON.stringify(parsed);
-    if (body.includes(placeholder)) return { kind: 'deny', reason: 'placeholder' };
+    const body = responsesBody(checked.output, placeholder);
+    if (!body) return { kind: 'deny', reason: 'placeholder' };
     const optional: Record<string, string> = {};
     if (lite) optional[LITE] = 'true';
     // ChatGPT uses session-id for cache affinity. This driver starts a fresh UUIDv7 thread.

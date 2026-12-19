@@ -6,10 +6,17 @@ import type { PracticeJob, PracticeRoute } from '../../state/native-practice-por
 
 const positive = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
 export const MAX_LINK_RESULT_LENGTH = 32_000;
+export const MAX_ENGINE_MESSAGES_BYTES = 10 * 1024 * 1024 + 256 * 1024;
+export const MAX_CODEX_TEXT_BYTES = 3 * 1024 * 1024;
+// Reserve 1 MiB for the CLI's prompt, catalog and messages, then 64 KiB
+// within the shared replay budget for the latest call's arguments and receipt.
+const framingBytes = 1024 * 1024;
+export const MAX_ENGINE_HISTORY_BYTES = Math.min(MAX_ENGINE_MESSAGES_BYTES, MAX_CODEX_TEXT_BYTES) - framingBytes;
 /** The schema's bound. A worker takes more than MAX_LINK_RESULT_LENGTH only when it is built to. */
-export const MAX_ENGINE_RESULT_LENGTH = 128_000;
+export const MAX_ENGINE_RESULT_LENGTH = MAX_ENGINE_HISTORY_BYTES - 64 * 1024;
 // Repeated polls carry a bounded snapshot. The terminal answer supplies any remainder.
 const MAX_PREFIX = 16_384;
+export const MAX_ENGINE_ANSWER_LENGTH = 1024 * 1024;
 const name = v.pipe(v.string(), v.nonEmpty());
 const identity = v.strictObject({
   hostId: name, harness: name, model: name, fundingId: name, instanceId: name,
@@ -42,15 +49,17 @@ export const ENGINE_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'imag
 // converts large pictures before sending them on the separate Messages path.
 export const MAX_ENGINE_RESULT_IMAGES = 1;
 export const MAX_ENGINE_IMAGE_BYTES = 8 * 1024 * 1024;
-export const MAX_ENGINE_LINK_BYTES = 4 * 1024 * 1024;
-const MAX_IMAGE_BASE64 = 4 * Math.ceil(MAX_ENGINE_IMAGE_BYTES / 3);
+export const MAX_ENGINE_LINK_BYTES = 16 * 1024 * 1024;
+export const MAX_IMAGE_BASE64 = 4 * Math.ceil(MAX_ENGINE_IMAGE_BYTES / 3);
 // Codex can replay the entire original, including an 8 MiB JPEG.
-export const MAX_CODEX_TEXT_BYTES = 2 * 1024 * 1024;
 export const MAX_CODEX_RESPONSES_BYTES = MAX_CODEX_TEXT_BYTES + MAX_IMAGE_BASE64;
 // The original Messages allowance plus four 1 MiB base64-encoded pictures,
 // independent of the size of a file handed to the CLI. The longest
 // compact wrapper (JPEG or WebP), including its preceding comma, is 80 bytes.
-export const MAX_ENGINE_MESSAGES_BYTES = 2 * 1024 * 1024 + 4 * (1_398_104 + 80);
+const pictureBytes = 4 * (1_398_104 + 80);
+export const MAX_CLAUDE_PICTURE_HISTORY_BYTES = Math.min(
+  MAX_ENGINE_MESSAGES_BYTES - MAX_ENGINE_HISTORY_BYTES, 2 * 1024 * 1024 + pictureBytes,
+) - framingBytes;
 // Keep the full text and catalog budget, with room for each encoded image and its JSON wrapper.
 export const MAX_ENGINE_MEDIA_LINK_BYTES = MAX_ENGINE_LINK_BYTES + MAX_ENGINE_RESULT_IMAGES * (MAX_IMAGE_BASE64 + 128);
 
@@ -73,7 +82,7 @@ export const engineImage = v.pipe(v.strictObject({
   }
 }));
 const engineResult = v.pipe(v.strictObject({
-  ...result.entries,
+  ...result.entries, output: v.pipe(v.string(), v.maxLength(MAX_ENGINE_RESULT_LENGTH)),
   images: v.exactOptional(v.pipe(v.array(engineImage), v.minLength(1), v.maxLength(MAX_ENGINE_RESULT_IMAGES))),
 }), v.check(command => !(command.images && command.error)));
 export const engineLinkRequest = v.pipe(v.strictObject({
@@ -93,7 +102,7 @@ const progress = v.variant('kind', [
     kind: v.literal('read'), seq: positive, name, args: v.record(v.string(), v.unknown()),
     callId: v.exactOptional(v.pipe(v.string(), v.regex(ENGINE_CALL_ID))),
   }),
-  v.strictObject({ kind: v.literal('answer'), text: v.pipe(name, v.maxLength(256 * 1024)) }),
+  v.strictObject({ kind: v.literal('answer'), text: v.pipe(name, v.maxLength(MAX_ENGINE_ANSWER_LENGTH)) }),
   v.strictObject({ kind: v.literal('stopping') }),
   v.strictObject({ kind: v.literal('stopped') }),
   v.strictObject({ kind: v.literal('erased') }),

@@ -957,6 +957,7 @@ test('Messages forwards inline tool images, CLI conversions and replay with the 
   png.copy(large);
   const cases = [
     imageBody(picture(png)), imageBody(picture(jpeg)), batch, later, imageBody(),
+    history(visualResult([{ type: 'text', text: 'x'.repeat(8 * 1024 * 1024) }, picture(png)])),
     imageBody(picture(png), picture(jpeg), gif, webp, gif), imageBody(picture(large)),
   ];
   for (const [index, fields] of cases.entries()) {
@@ -964,7 +965,7 @@ test('Messages forwards inline tool images, CLI conversions and replay with the 
     assert.equal((await f.send(h0Request({ body }))).response.status, 200);
     assert.equal(f.forwarded[index]!.body, body);
   }
-  await f.denied(h0Request({ body: JSON.stringify({ ...H0.body, ...imageBody(...Array(6).fill(picture(large))) }) }));
+  await f.denied(h0Request({ body: JSON.stringify({ ...H0.body, ...imageBody(...Array(8).fill(picture(large))) }) }));
   assert.deepEqual(f.output.requests().at(-1), refusalLine('body_size'));
   assert.equal(f.tokenReads(), cases.length);
   assert.deepEqual(f.calls.filter(call => call.op === 'spend'), cases.map(() => ({
@@ -974,11 +975,11 @@ test('Messages forwards inline tool images, CLI conversions and replay with the 
 
 test('Messages retains its own cap for picture history and refuses one extra byte', async t => {
   const f = setup(t, { permits: 2 });
-  assert.equal(MAX_ENGINE_MESSAGES_BYTES, 7_689_888);
+  assert.equal(MAX_ENGINE_MESSAGES_BYTES, 10_747_904);
   const data = Buffer.alloc(1024 * 1024);
   jpeg.copy(data);
   const original = { ...H0.body, ...imageBody(), system: '' };
-  original.system = 'x'.repeat(2 * 1024 * 1024 - Buffer.byteLength(JSON.stringify(original)));
+  original.system = 'x'.repeat(MAX_ENGINE_MESSAGES_BYTES - 4 * (1_398_104 + 80) - Buffer.byteLength(JSON.stringify(original)));
   const body = JSON.stringify({ ...original, ...imageBody(...Array(4).fill(picture(data))) });
   assert.equal(Buffer.byteLength(body), MAX_ENGINE_MESSAGES_BYTES);
   assert.equal((await f.send(h0Request({ body }))).response.status, 200);

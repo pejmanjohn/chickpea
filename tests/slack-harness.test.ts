@@ -160,9 +160,9 @@ test('a file check resumes only its answered request, once, with its calls, answ
   assert.deepEqual(reasons, [undefined, 'file_check']);
 });
 
-test('a file check keeps up to 64 calls, including unmounted tools, and up to 128,000 answer units', async () => {
+test('a file check keeps more than 64 calls, including unmounted tools, and up to a million answer units', async () => {
   await withConversation(async () => {
-    for (const [count, size] of [[64, 128_000], [65, 1], [1, 128_001]] as const) {
+    for (const [count, size] of [[64, 128_000], [65, 1], [1, 128_001], [1, 1024 * 1024]] as const) {
       const progress: LinkProgress[] = [];
       const { turn, sent, restores, checks } = harness(progress, undefined, undefined, 'mounted');
       const messages: Message[] = [system, question];
@@ -180,20 +180,14 @@ test('a file check keeps up to 64 calls, including unmounted tools, and up to 12
       messages.push(fauxAssistantMessage(text), { role: 'system', timestamp: 1, content: '',
         toolsRemoved: [{ name: tool.name }], toolsAdded: [{ ...tool, name: 'bash' }] }, fileCheck());
       const next = turn.step(messages, signal);
-      if (count > 64 || size > 128_000) {
-        await assert.rejects(next, count > 64 ? /history limit/ : /answer limit/);
-        assert.deepEqual(restores, []);
-        assert.equal(sent.filter(({ kind }) => kind === 'start').length, 1);
-      } else {
-        assert.deepEqual(await next, { kind: 'answer', text: 'done' });
-        assert.deepEqual(checks, [{ previousAnswer: text, continuation: fileCheck().content }]);
-        assert.deepEqual(restores[0], Array.from({ length: count }, (_, i): CompletedSlackTool => ({
-          name: tool.name, callId: 'call_' + i, args: read.args, output: 'blue', ...(i === 0 ? { error: true } : {}),
-        })));
-        const start = sent.findLast(({ kind }) => kind === 'start');
-        assert.ok(start?.kind === 'start');
-        assert.deepEqual(start.turn.reads.map(({ name }) => name), ['bash']);
-      }
+      assert.deepEqual(await next, { kind: 'answer', text: 'done' });
+      assert.deepEqual(checks, [{ previousAnswer: text, continuation: fileCheck().content }]);
+      assert.deepEqual(restores[0], Array.from({ length: count }, (_, i): CompletedSlackTool => ({
+        name: tool.name, callId: 'call_' + i, args: read.args, output: 'blue', ...(i === 0 ? { error: true } : {}),
+      })));
+      const start = sent.findLast(({ kind }) => kind === 'start');
+      assert.ok(start?.kind === 'start');
+      assert.deepEqual(start.turn.reads.map(({ name }) => name), ['bash']);
       await turn.close();
     }
   });
@@ -491,14 +485,14 @@ test('a withheld inspection cannot certify another save in the same turn', async
   await turn.close();
 });
 
-test('the replacement history fits 64 calls including the save and refuses a 65th', async () => {
+test('the replacement history retains a 65th call including the save', async () => {
   const full = await replacingSave(62);
   await full.answer();
   assert.equal(full.restores[0]!.length, 64);
   await full.turn.close();
   const overflow = await replacingSave(63);
-  await assert.rejects(overflow.answer(), /history limit/);
-  assert.deepEqual(overflow.restores, []);
+  await overflow.answer();
+  assert.equal(overflow.restores[0]!.length, 65);
   await overflow.turn.close();
 });
 
@@ -572,6 +566,33 @@ test('a mounted Slack page over the link limit reaches the replacement intact', 
       assert.deepEqual(sent.map(({ kind }) => kind), ['start', 'permit', 'stop', 'erase', 'start', 'permit', 'erase']);
       assert.deepEqual(restores, [[{ name: 'orders', callId: 'call', args: read.args, output }]]);
     }
+  }
+});
+
+test('native restore retains pages beyond 1 MiB and marks old results when their history exceeds 2 MiB', async () => {
+  for (const bytes of [600_000, 1_200_000]) {
+    const { turn, restores } = harness([
+      { kind: 'model', seq: 1 }, { ...read, name: tool.name },
+      { kind: 'model', seq: 3 }, { ...read, name: tool.name, seq: 4, callId: 'second' },
+      { kind: 'model', seq: 5 }, { kind: 'answer', text: 'draft' },
+      { kind: 'model', seq: 1 }, { kind: 'answer', text: 'done' },
+    ], undefined, undefined, 'mounted', { maxResultLength: 2 * 1024 * 1024 - 64 * 1024 });
+    const page = { ...result, content: [{ type: 'text' as const, text: 'x'.repeat(bytes) }] };
+    const messages: Message[] = [system, question];
+    await turn.step(messages, signal);
+    messages.push(call(), page);
+    await turn.step(messages, signal);
+    messages.push(fauxAssistantMessage(fauxToolCall(tool.name, { order: '42' }, { id: 'second' }), { stopReason: 'toolUse' }),
+      { ...page, toolCallId: 'second' });
+    await turn.step(messages, signal);
+    await withConversation(async () => {
+      await turn.step([...messages, fauxAssistantMessage('draft'), fileCheck()], signal);
+    });
+    const [first, last] = restores[0]!;
+    assert.equal(last!.output.length, bytes);
+    if (bytes === 600_000) assert.equal(first!.output.length, bytes);
+    else assert.match(first!.output, /completed earlier.*must not be repeated/);
+    await turn.close();
   }
 });
 
@@ -776,7 +797,44 @@ test('a retool link takes new tools with the result and can call them under thei
   await turn.close();
 });
 
-test('a link with a result limit gets the full page or a size error without a relaunch', async () => {
+for (const engine of ['codex', 'claude-code']) {
+  test(engine + ' tool results keep multipart text, empty output and image markers without raw bytes', async () => {
+    const image = { type: 'image' as const, data: 'private', mimeType: 'image/png' };
+    const text = (text: string) => ({ type: 'text' as const, text });
+    for (const [content, output] of [
+      [[], engine === 'codex' ? '(no tool output)' : ''],
+      [[text('')], engine === 'codex' ? '(no tool output)' : ''],
+      [[image], '(see attached image)'],
+      [[text('left'), image, text('right')], 'left\nright'],
+      [[text('x'.repeat(180_000))], 'x'.repeat(180_000)],
+      [[text('broken\ud800')], 'broken�'],
+    ] as [ToolResultMessage['content'], string][]) {
+      const { turn, sent } = harness([{ kind: 'model', seq: 1 }, { ...read, name: tool.name },
+        { kind: 'model', seq: 3 }, { kind: 'answer', text: 'Done' }], undefined, undefined, 'mounted',
+      { media: engine === 'claude-code', maxResultLength: 2 * 1024 * 1024 - 64 * 1024 });
+      await turn.step([system, question], signal);
+      await turn.step([system, question, call(), { ...result, content }], signal);
+      assert.deepEqual(sent[2], { kind: 'result', seq: 2, output });
+      await turn.close();
+    }
+  });
+}
+
+test('the native bridge keeps a useful prefix and a truncation notice at its byte ceiling', async () => {
+  const { turn, sent } = harness([{ kind: 'model', seq: 1 }, { ...read, name: tool.name },
+    { kind: 'model', seq: 3 }, { kind: 'answer', text: 'Done' }], undefined, undefined, 'mounted',
+  { maxResultLength: 2 * 1024 * 1024 - 64 * 1024 });
+  await turn.step([system, question], signal);
+  const text = 'start' + '\0'.repeat(2_100_000);
+  await turn.step([system, question, call(), { ...result, content: [{ type: 'text', text }] }], signal);
+  const response = sent[2];
+  assert.ok(response?.kind === 'result' && !response.error);
+  assert.ok(response.output.startsWith('start') && response.output.endsWith('truncated]'));
+  assert.ok(Buffer.byteLength(JSON.stringify(response.output)) <= 2 * 1024 * 1024 - 64 * 1024);
+  await turn.close();
+});
+
+test('a link with a result limit gets a full page or marked prefix without a relaunch', async () => {
   for (const size of [50_000, 128_000, 128_001]) {
     const output = '文'.repeat(size);
     const { turn, sent, reasons } = harness([
@@ -789,8 +847,8 @@ test('a link with a result limit gets the full page or a size error without a re
     const command = sent[2];
     assert.ok(command?.kind === 'result');
     if (size > 128_000) {
-      assert.equal(command.error, true);
-      assert.match(command.output, /128001/);
+      assert.equal(command.error, undefined);
+      assert.ok(command.output.startsWith('文') && command.output.endsWith('truncated]'));
       assert.ok(command.output.length <= 128_000);
     } else assert.deepEqual(command, { kind: 'result', seq: 2, output });
     await turn.close();

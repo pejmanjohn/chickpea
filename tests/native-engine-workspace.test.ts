@@ -243,7 +243,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
           assert.equal(JSON.parse(later.outputs[1]!).content, edit);
           assert.match(later.outputs[2]!, /repository-denied/);
           assert.match(later.outputs[3]!, /invalid_path/);
-          assert.match(later.outputs[4]!, /Tool result too large/);
+          assert.equal(JSON.parse(later.outputs[4]!).content, 'A'.repeat(140_000));
           assert.match(later.outputs[5]!, /connection_dropped/);
           assert.equal(JSON.parse(later.outputs[6]!).content, edit);
           assert.equal(workspace.commands.filter(c => c === 'disconnect').length, 1);

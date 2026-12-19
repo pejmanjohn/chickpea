@@ -114,9 +114,11 @@ test('hosted tools, files and remote inputs fail even inside a text or result it
 });
 
 test('bounded UTF-8, finite JSON and depth limits report fixed reasons', async () => {
-  for (const bytes of ['{', new Uint8Array([255]), '{"field":1e999}', '['.repeat(129) + ']'.repeat(129), 'x'.repeat(2097153)]) {
+  const history = { type: 'function_call_output', id: 'output', call_id: 'call', output: 'x'.repeat(3 * 1024 * 1024 - 4096) };
+  assert.equal((await decide({ input: [message, history] })).kind, 'responses');
+  for (const bytes of ['{', new Uint8Array([255]), '{"field":1e999}', '['.repeat(129) + ']'.repeat(129), 'x'.repeat(3 * 1024 * 1024 + 1)]) {
     const decision = await decideCodexEgress(new Request(endpoint, { method: 'POST', headers, body: bytes }), binding);
-    assert.deepEqual(decision, { kind: 'deny', reason: bytes.length > 2097152 ? 'body_size' : 'body_syntax' });
+    assert.deepEqual(decision, { kind: 'deny', reason: bytes.length > 3 * 1024 * 1024 ? 'body_size' : 'body_syntax' });
   }
 });
 
@@ -429,15 +431,22 @@ for (const lite of [false, true]) test((lite ? 'Lite' : 'classic') + ' permits o
     { ...result('ok'), image }, { ...result([text, image]), error: true }]) {
     assert.equal((await send({ input: [...history, misplaced] })).kind, 'deny');
   }
+  const receipt = { ...text, text: '界 "receipt"\n' + 'x'.repeat(2 * 1024 * 1024) };
+  const items = [...history, result([receipt, image]), result('next'), result([text, image])];
+  const decision = await send({ input: items });
+  assert.equal(decision.kind, 'responses');
+  const rebuilt = decision.rebuild({ accessToken: 'new-token', accountId: 'new-account' });
+  assert.deepEqual((await rebuilt.json()).input, items);
+  assert.deepEqual(await output([{ ...text, text: placeholder }, image]), { kind: 'deny', reason: 'placeholder' });
   const bytes = Buffer.alloc(8 * 1024 * 1024);
   bytes.set([255, 216, 255]);
   const large = picture('data:image/jpeg;base64,' + bytes.toString('base64'));
   const payload = { ...(lite ? request : body), input: [...history, result([text, large])] };
-  const limit = 2 * 1024 * 1024 + 4 * Math.ceil(bytes.length / 3);
+  const limit = 3 * 1024 * 1024 + 4 * Math.ceil(bytes.length / 3);
   const padding = 'x'.repeat(limit - Buffer.byteLength(JSON.stringify(payload)));
   assert.equal((await output([{ ...text, text: text.text + padding }, large])).kind, 'responses');
   assert.deepEqual(await output([{ ...text, text: text.text + padding + 'x' }, large]), { kind: 'deny', reason: 'body_size' });
-  assert.deepEqual(await send({ input: [...history, result('x'.repeat(2 * 1024 * 1024))] }), { kind: 'deny', reason: 'body_size' });
+  assert.deepEqual(await send({ input: [...history, result('x'.repeat(3 * 1024 * 1024))] }), { kind: 'deny', reason: 'body_size' });
 });
 
 test('Lite replays a completed tool call with reasoning and commentary', async () => {

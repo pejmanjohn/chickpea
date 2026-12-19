@@ -41,7 +41,7 @@ test('the bridge answers the CLI handshake and runs one read, asking for a permi
     assert.equal((await rpc(url.origin + '/mcp', 'tools/list')).status, 404, 'only the random path answers');
 
     const list = await (await rpc(bridge.url, 'tools/list', {}, 2)).json();
-    assert.deepEqual(list.result, { tools: [{ name: 'lookup', description: 'Look up an order', inputSchema: schema, _meta: { 'anthropic/maxResultSizeChars': 128000 } }] });
+    assert.deepEqual(list.result, { tools: [{ name: 'lookup', description: 'Look up an order', inputSchema: schema, _meta: { 'anthropic/maxResultSizeChars': 2 * 1024 * 1024 - 64 * 1024 } }] });
 
     const call = await (await rpc(bridge.url, 'tools/call', {
       name: 'lookup', arguments: { order: '43' }, _meta: { 'claudecode/toolUseId': 'toolu_1', progressToken: 2 },
@@ -165,7 +165,7 @@ for (const relist of [true, false]) {
         const listing = performance.now();
         const list = await (await rpc(bridge.url, 'tools/list', {}, 3)).json();
         assert.equal(list.result.tools[0].name, 'lookup');
-        assert.equal(list.result.tools[0]._meta['anthropic/maxResultSizeChars'], 128000);
+        assert.equal(list.result.tools[0]._meta['anthropic/maxResultSizeChars'], 2 * 1024 * 1024 - 64 * 1024);
         assert.deepEqual((await (await concurrent).json()).result, { content: [{ type: 'text', text: 'shipped' }] });
         assert.ok((await result).at - listing >= 48, 'the CLI needs 50 ms after the list is written');
         assert.ok((await result).at - start < 4000, 'the list releases the result before the fallback');

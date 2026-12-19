@@ -17,7 +17,7 @@ import type { EngineId } from './engine-driver.ts';
 import { placeholder, authorizeEgress, ENGINE_GRANT_MAX_MS, launchGrant, matchesRoute, same, prepareMessage } from './engine-grant.ts';
 import { type engineInstance, engineOwnerId, engineSandboxId, isOccurrenceRef } from './engine-config.ts';
 import { deadline, EngineStore } from './engine-store.ts';
-import { MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_LINK_BYTES, MAX_ENGINE_MEDIA_LINK_BYTES, readProgress } from './practice-worker.ts';
+import { MAX_ENGINE_ANSWER_LENGTH, MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_LINK_BYTES, MAX_ENGINE_MEDIA_LINK_BYTES, readProgress } from './practice-worker.ts';
 
 function stopGrant(grant: EngineGrant) {
   // A consumer attached while open already met the bound. A fast result
@@ -1032,8 +1032,12 @@ export class EngineState {
       if (response.status === 401) throw new Error('Rejected daemon key.');
       return undefined;
     }
+    // A terminal answer can cost six JSON bytes per UTF-16 unit.
+    const progress = message.kind === 'claim' || message.kind === 'observe' ||
+      (message.kind === 'command' && message.request.command.kind !== 'attach');
     const body = await readBoundedText(response, {
-      maxBytes: 512 * 1024, signal: request.signal, onOversize: () => new Error('Oversized daemon reply.'),
+      maxBytes: 512 * 1024 + (progress ? 6 * MAX_ENGINE_ANSWER_LENGTH : 0),
+      signal: request.signal, onOversize: () => new Error('Oversized daemon reply.'),
     });
     const reply = v.parse(daemonReply, JSON.parse(body));
     if (instance && Number(response.headers.get(ENGINE_IMAGE_BYTES_HEADER)) >= MAX_ENGINE_IMAGE_BYTES) {

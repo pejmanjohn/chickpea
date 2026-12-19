@@ -83,7 +83,7 @@ test('private synthetic home, parked with only initialize, disposed once', async
   assert.equal(JSON.parse(readFileSync(auth, 'utf8')).tokens.access_token, 'fabricated');
   const config = readFileSync(join(f.home, 'cfg/config.toml'), 'utf8');
   for (const setting of ['shell_tool=false', 'supports_websockets=false', 'request_max_retries=0',
-    'stream_max_retries=0', 'tool_output_token_limit=128000', 'requires_openai_auth=true']) assert.ok(config.includes(setting));
+    'stream_max_retries=0', 'tool_output_token_limit=2031616', 'requires_openai_auth=true']) assert.ok(config.includes(setting));
   await Promise.all([p.dispose(), p.dispose()]);
   assert.equal(p.state, 'disposed');
   assert.throws(() => p.claim(f.turn));
@@ -169,7 +169,14 @@ for (const mode of ['approval', 'undeclared', 'built-in', 'wrong-turn', 'early-m
 }
 
 test('oversized and malformed output fails before granting continuation', async () => {
-  for (const text of ['x'.repeat(128001), '\ud800']) {
+  using valid = fixture('tool');
+  const page = 'x'.repeat(180_000);
+  valid.turn.reads = [{ ...echo, call: async () => page }];
+  const accepted = (await codexDriver.prepare(valid.launch)).claim(valid.turn);
+  assert.equal(await accepted.result, 'OK');
+  assert.equal(valid.frames()[4].result.contentItems[0].text, page);
+  await accepted.erase();
+  for (const text of ['x'.repeat(2 * 1024 * 1024 - 64 * 1024 + 1), '\ud800']) {
     using f = fixture('tool');
     f.turn.reads = [{ ...echo, call: async () => text }];
     const run = (await codexDriver.prepare(f.launch)).claim(f.turn);

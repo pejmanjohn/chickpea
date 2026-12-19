@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import { readProgress } from '../src/sandbox/native/practice-worker.ts';
 import { EngineTiming } from '../src/sandbox/native/engine-timing.ts';
 import { setup, jobFor, turn, startCommand, type Job } from './fixtures/engine-container.ts';
 
@@ -76,6 +77,22 @@ test('an older or unrouted idle release cannot displace a newer cancellation', a
   const later = jobFor(clock.now + 120_000);
   assert.equal((await link(release(later))).ok, false);
   assert.deepEqual(await link(start(later)), { ok: false, reason: 'no_grant' });
+});
+
+test('a multibyte answer above 512 KiB reaches the host and erases normally', async t => {
+  const text = '界'.repeat(180_000);
+  const f = setup(t, async () => ({
+    async execute(_turn, permit) { await permit(); return text; },
+    async stop() { return true; }, async erase() {},
+  }));
+  const job = jobFor();
+  const response = await f.claimAndPermit(start(job));
+  assert.ok(response.ok);
+  let progress = readProgress(job, response.reply);
+  while (progress.kind === 'running') progress = await f.progress(job, { kind: 'poll' });
+  assert.deepEqual(progress, { kind: 'answer', text });
+  assert.equal((await f.progress(job, { kind: 'erase' })).kind, 'erased');
+  assert.ok((await f.link(release(job))).ok);
 });
 
 test('oversized streamed daemon replies are cancelled before the body is consumed', async t => {

@@ -70,11 +70,11 @@ test('a daemon reply is either a reply or one named error, always with the boot 
   assert.equal(accepts(daemonHealth, { ok: true, boot: 'b', protocol: 2 }), false);
 });
 
-test('only a protocol 6 restore carries up to 64 completed calls', () => {
+test('only a protocol 6 restore carries up to 8192 completed calls', () => {
   const call = { name: 'save', callId: 'toolu_save', args: { note: 'order' }, output: 'refused', error: true };
   const withCalls = (restore: unknown[]) => ({ ...prepare, kind: 'restore', request: start.request, launch: { ...launch, restore } });
-  assert.ok(accepts(daemonRequest, withCalls(Array(64).fill(call))));
-  assert.equal(accepts(daemonRequest, withCalls(Array(65).fill(call))), false);
+  assert.ok(accepts(daemonRequest, withCalls(Array(8192).fill(call))));
+  assert.equal(accepts(daemonRequest, withCalls(Array(8193).fill(call))), false);
   assert.equal(accepts(daemonRequest, withCalls([{ ...call, error: false }])), false);
   assert.equal(accepts(daemonRequest, withCalls([{ ...call, callId: '' }])), false);
   assert.equal(accepts(daemonReply, { v: 2, boot: 'b', ok: true, reply: {} }), false);
@@ -82,7 +82,7 @@ test('only a protocol 6 restore carries up to 64 completed calls', () => {
 
 test('a file check needs completed calls, a bounded previous answer and the continuation', () => {
   const restore = [{ name: 'bash', callId: 'toolu_shell', args: {}, output: 'finished' }];
-  const fileCheck = { previousAnswer: '文'.repeat(128_000), continuation: 'Check files.' };
+  const fileCheck = { previousAnswer: '文'.repeat(1024 * 1024), continuation: 'Check files.' };
   const acceptsLaunch = (fields: object) => accepts(daemonRequest, { ...prepare, kind: 'restore', request: start.request, launch: { ...launch, ...fields } });
   assert.ok(acceptsLaunch({ restore, fileCheck }));
   assert.equal(acceptsLaunch({ fileCheck }), false);

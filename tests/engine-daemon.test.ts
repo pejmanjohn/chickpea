@@ -220,20 +220,21 @@ test('the daemon refuses a protocol 2 start without launching', async () => {
   assert.equal(launches.length, 0);
 });
 
-test('a result of 128,000 units reaches the execution with its new tools, one more is refused', async () => {
-  const { progress, send, lists } = setup();
-  const job = jobFor();
-  await progress(job, start);
-  assert.equal((await progress(job, poll, 2000)).kind, 'read');
-  const output = 'x'.repeat(128_000);
-  const result = { kind: 'result', seq: 2, output, reads: [{ name: 'save', description: 'Save', inputSchema: {} }] };
-  assert.equal((await send(job, { ...result, output: output + 'x' })).error, 'invalid');
-  assert.deepEqual(lists, []);
-  await progress(job, result);
-  assert.deepEqual(lists, [['save']]);
-  assert.deepEqual(await progress(job, poll, 2000), { kind: 'model', seq: 3 });
-  await progress(job, { kind: 'permit', seq: 3 });
-  assert.deepEqual(await progress(job, poll, 2000), { kind: 'answer', text: 'Order 43: ' + output });
+test('a larger result and an empty result reach the execution with new tools', async () => {
+  for (const output of ['', 'x'.repeat(180_000)]) {
+    const { progress, send, lists } = setup();
+    const job = jobFor();
+    await progress(job, start);
+    assert.equal((await progress(job, poll, 2000)).kind, 'read');
+    const result = { kind: 'result', seq: 2, output, reads: [{ name: 'save', description: 'Save', inputSchema: {} }] };
+    assert.equal((await send(job, { ...result, output: 'x'.repeat(2 * 1024 * 1024 - 64 * 1024 + 1) })).error, 'invalid');
+    assert.deepEqual(lists, []);
+    await progress(job, result);
+    assert.deepEqual(lists, [['save']]);
+    assert.deepEqual(await progress(job, poll, 2000), { kind: 'model', seq: 3 });
+    await progress(job, { kind: 'permit', seq: 3 });
+    assert.deepEqual(await progress(job, poll, 2000), { kind: 'answer', text: 'Order 43: ' + output });
+  }
 });
 
 test('the daemon stops a launch at 160 minutes even if its job lasts longer', async (t) => {
@@ -431,7 +432,8 @@ test('the daemon HTTP reader reserves the larger body limit for picture results'
   const data = Buffer.alloc(8 * 1024 * 1024);
   data.set([255, 216, 255]);
   const images = [{ mediaType: 'image/jpeg', bytes: data.toString('base64') }];
-  const body = message({ kind: 'result', seq: 2, output: '\u0000'.repeat(128_000), images });
+  const body = message({ kind: 'result', seq: 2, output: '\u0000'.repeat(1024 * 1024), images });
+  assert.equal(MAX_ENGINE_LINK_BYTES, 16 * 1024 * 1024);
   assert.ok(Buffer.byteLength(body) > MAX_ENGINE_LINK_BYTES);
   // The request must make it through parsing to the missing-session check.
   const response = await post(body);

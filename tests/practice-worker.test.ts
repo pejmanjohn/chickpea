@@ -260,8 +260,8 @@ test('a worker whose execution cannot change tools refuses a result that carries
 });
 
 test('a worker takes a result of 32,000 units unless it is built for more, and never over the schema bound', async () => {
-  assert.equal(MAX_ENGINE_RESULT_LENGTH, 128_000);
-  for (const [maxResultLength, most] of [[undefined, 32_000], [MAX_ENGINE_RESULT_LENGTH, 128_000]] as const) {
+  assert.equal(MAX_ENGINE_RESULT_LENGTH, 2 * 1024 * 1024 - 64 * 1024);
+  for (const [maxResultLength, most] of [[undefined, 32_000], [MAX_ENGINE_RESULT_LENGTH, 2 * 1024 * 1024 - 64 * 1024]] as const) {
     const { send, untilCalled, settled, pending } = oneCall({ limits: { ...(maxResultLength ? { maxResultLength } : {}) } });
     await untilCalled();
     await assert.rejects(send({ kind: 'result', seq: 2, output: '語'.repeat(most + 1) }));
@@ -303,8 +303,8 @@ test('read progress refuses a malformed or overlong container call id', () => {
   }
 });
 
-test('a terminal answer cannot exceed 256 Ki UTF-16 code units', () => {
+test('a terminal answer cannot exceed 1 Mi UTF-16 code units', () => {
   const answer = (size: number) => readProgress(job, { job, progress: { kind: 'answer', text: 'x'.repeat(size) } });
-  assert.equal(answer(256 * 1024).kind, 'answer');
-  assert.throws(() => answer(256 * 1024 + 1));
+  assert.equal(answer(1024 * 1024).kind, 'answer');
+  assert.throws(() => answer(1024 * 1024 + 1));
 });

@@ -8,7 +8,8 @@ import { isCurrentRequestContinuationMarker, parseModelVisibleCurrentRequestEnve
 import type { AgentMemory } from '../memory/types.ts';
 import { MAX_PREVIOUS_ANSWER_LENGTH, MAX_RESTORED_CALLS, type RestoredFileCheck } from '../sandbox/native/daemon-protocol.ts';
 import {
-  MAX_CODEX_RESPONSES_BYTES, MAX_ENGINE_MESSAGES_BYTES, MAX_LINK_RESULT_LENGTH, readProgress, type EngineImage, type EngineLinkRequest, type LinkRequest,
+  MAX_CLAUDE_PICTURE_HISTORY_BYTES, MAX_ENGINE_HISTORY_BYTES, MAX_ENGINE_RESULT_LENGTH, MAX_IMAGE_BASE64,
+  MAX_LINK_RESULT_LENGTH, readProgress, type EngineImage, type EngineLinkRequest, type LinkRequest,
 } from '../sandbox/native/practice-worker.ts';
 import type { AnswerReleaseSetting } from '../slack/answer-release-setting.ts';
 import { appliedMemoryReceipt } from '../slack/memory-update-terminal.ts';
@@ -77,6 +78,7 @@ interface Session {
   bindings: ReturnType<typeof bindTools>;
   completed: CompletedSlackTool[];
   completedBytes: number;
+  compacted: number;
   saved?: AgentMemory;
   editOperationIds?: string[];
   replacementMessage?: string;
@@ -111,6 +113,44 @@ function withholdCall({ name, callId, error }: CompletedSlackTool): CompletedSla
   const output = `This call ${error ? 'failed' : 'completed'} earlier in this turn and must not be repeated ` +
     "(arguments and output withheld because the Agent's memory was replaced).";
   return { name, callId, args: {}, output, ...(error ? { error } : {}) };
+}
+
+function recordCall(session: Session, call: CompletedSlackTool) {
+  session.completed.push(call);
+  session.completedBytes += Buffer.byteLength(JSON.stringify(call));
+  if (session.link.maxResultLength === undefined) {
+    if (session.completedBytes > MAX_COMPLETED_CALL_BYTES) throw new Error('Slack tool history limit exceeded.');
+    return;
+  }
+  // Keep names and receipts of completion even when a relaunch cannot replay every page.
+  while (session.completedBytes > MAX_ENGINE_HISTORY_BYTES && session.compacted < session.completed.length) {
+    const index = session.compacted++;
+    const old = session.completed[index]!;
+    const output = `This call ${old.error ? 'failed' : 'completed'} earlier in this turn and must not be repeated (history truncated).`;
+    const marker = { ...old, args: {}, output };
+    session.completedBytes += Buffer.byteLength(JSON.stringify(marker)) - Buffer.byteLength(JSON.stringify(old));
+    session.completed[index] = marker;
+  }
+}
+
+function resultText(content: Extract<Message, { role: 'toolResult' }>['content'], harness: string) {
+  const joined = content.filter(part => part.type === 'text').map(part => part.text).join('\n').toWellFormed();
+  if (!joined && content.some(part => part.type === 'image')) return '(see attached image)';
+  return harness === 'codex' && !joined.trim() ? '(no tool output)' : joined;
+}
+
+function fitResult(output: string, limit: number) {
+  if (output.length <= limit && Buffer.byteLength(JSON.stringify(output)) <= MAX_ENGINE_RESULT_LENGTH) return output;
+  // JSON escapes control characters. Leave room for the notice and never cut a surrogate pair.
+  let end = 0;
+  let bytes = 2;
+  for (const char of output) {
+    const code = char.charCodeAt(0);
+    bytes += code < 32 ? JSON.stringify(char).length - 2 : code === 34 || code === 92 ? 2 : Buffer.byteLength(char);
+    if (bytes > MAX_ENGINE_RESULT_LENGTH - 64 || end + char.length > limit - 64) break;
+    end += char.length;
+  }
+  return output.slice(0, end) + `\n[... ${output.length - end} more characters truncated]`;
 }
 
 function confirmedSave(completed: readonly CompletedSlackTool[], write: CompletedSlackTool) {
@@ -262,7 +302,6 @@ export class SlackHarnessTurn {
       const session = this.session;
       if (this.submission.tools !== 'mounted' || !session?.answer || session.fileCheck ||
           !session.completed.length || session.prompt !== prompt.message) throw new Error('Unexpected Slack file check.');
-      if (session.completed.length > MAX_RESTORED_CALLS) throw new Error('Slack tool history limit exceeded.');
       session.fileCheck = prompt.fileCheck;
       const bindings = bindTools(messages, this.submission, session.fileCheck);
       if (this.submission.freshFileCheck) {
@@ -282,7 +321,7 @@ export class SlackHarnessTurn {
     await this.close();
     const session: Session = {
       link: this.submission.open(), prompt: prompt.message, bindings: bindings ?? { tools: new Map(), reads: [] },
-      completed: [], completedBytes: 0, nextSeq: 1, answer: undefined,
+      completed: [], completedBytes: 0, compacted: 0, nextSeq: 1, answer: undefined,
     };
     this.session = session;
     // Project the mounted tools locally while the first state read is in flight.
@@ -306,14 +345,13 @@ export class SlackHarnessTurn {
     const session = this.session;
     const pending = session?.pending;
     if (!session?.link.media || !pending || pending.callId !== callId) return 'unavailable';
-    // The CLI repeats previous results. Reserve 1 MiB for its prompt, tool
-    // definitions, assistant messages and framing beyond the completed calls.
-    const callBytes = Buffer.byteLength(JSON.stringify({ ...pending, output: JSON.stringify(receipt) }));
+    // Codex credits only image bytes separately. Claude replays converted
+    // pictures and completed text in the same Messages window.
     const { harness } = session.link.job;
-    const limit = harness === 'codex' ? MAX_CODEX_RESPONSES_BYTES : MAX_ENGINE_MESSAGES_BYTES;
-    if (this.pictureReplayBytes + replayBytes(picture, harness) + session.completedBytes + callBytes > limit - 1024 * 1024) {
-      return 'full';
-    }
+    const pictures = this.pictureReplayBytes + replayBytes(picture, harness);
+    const callBytes = Buffer.byteLength(JSON.stringify({ ...pending, output: JSON.stringify(receipt) }));
+    if (harness === 'codex' ? pictures > MAX_IMAGE_BASE64
+      : pictures + session.completedBytes + callBytes > MAX_CLAUDE_PICTURE_HISTORY_BYTES) return 'full';
     pending.picture = picture;
     return 'attached';
   }
@@ -339,12 +377,10 @@ export class SlackHarnessTurn {
     if (prompt.message !== session.prompt || prompt.fileCheck !== session.fileCheck) {
       throw new Error('Slack request changed during a tool call.');
     }
-    const output = text(result.content);
     const { maxResultLength, retool } = session.link;
-    const oversized = output.length > (maxResultLength ?? MAX_LINK_RESULT_LENGTH);
-    const response = oversized && maxResultLength !== undefined
-      ? { output: `Tool result too large (${output.length} UTF-16 units, limit ${maxResultLength}).`, error: true as const }
-      : { output, ...(result.isError ? { error: true as const } : {}) };
+    const output = maxResultLength === undefined ? text(result.content) : resultText(result.content, session.link.job.harness);
+    const response = { output: maxResultLength === undefined ? output : fitResult(output, maxResultLength),
+      ...(result.isError ? { error: true as const } : {}) };
     const command: Extract<Command, { kind: 'result' }> = { kind: 'result', seq: pending.seq, ...response };
     delete session.pending;
     if (this.submission.tools === 'mounted') {
@@ -367,15 +403,14 @@ export class SlackHarnessTurn {
         const parts = session.prompt.split(old);
         if (!old || parts.length !== 2) throw new Error('Cannot isolate the old Slack memory.');
         session.replacementMessage = parts.join(memoryInSignal(save.saved.body));
-        if (session.completed.length >= MAX_RESTORED_CALLS) throw new Error('Slack tool history limit exceeded.');
         session.completed = session.completed.map(withholdCall);
+        session.compacted = session.completed.length;
+        session.completedBytes = session.completed.reduce((bytes, item) => bytes + Buffer.byteLength(JSON.stringify(item)), 0);
         completed.output = JSON.stringify(save.receipt);
       }
-      session.completedBytes += Buffer.byteLength(JSON.stringify(completed));
-      if (session.completedBytes > MAX_COMPLETED_CALL_BYTES) throw new Error('Slack tool history limit exceeded.');
-      session.completed.push(completed);
+      recordCall(session, completed);
       if (replace) return this.refresh(session, bindings, messages, signal, 'memory');
-      if (oversized && maxResultLength === undefined) return this.refresh(session, bindings, messages, signal, 'result');
+      if (maxResultLength === undefined && output.length > MAX_LINK_RESULT_LENGTH) return this.refresh(session, bindings, messages, signal, 'result');
       if (!isDeepStrictEqual(bindings, session.bindings)) {
         if (!retool) return this.refresh(session, bindings, messages, signal, 'tools');
         command.reads = bindings.reads;
@@ -395,7 +430,7 @@ export class SlackHarnessTurn {
     fileCheck?: RestoredFileCheck,
   ): Promise<StepCommand> {
     const aliases = new Map([...bindings.tools].map(([alias, tool]) => [tool, alias]));
-    const completed = session.completed.map((item) => {
+    const completed = session.completed.slice(-MAX_RESTORED_CALLS).map((item) => {
       // Flue unmounts some tools during repair. Their calls are history, never new bindings.
       const alias = aliases.get(item.name) ?? (fileCheck ? item.name : undefined);
       if (!alias) throw new Error('Slack tool withdrawn during the turn.');
@@ -419,7 +454,9 @@ export class SlackHarnessTurn {
       link.restore(completed, fileCheck);
     }
     await this.authorize(this.session, signal, 'start');
-    return { kind: 'start', turn: { instructions: getCurrentSystemPrompt(messages), message: session.replacementMessage ?? session.prompt,
+    const omitted = session.completed.length - completed.length;
+    const notice = omitted ? `\n\n${omitted} earlier tool calls omitted. Do not repeat completed actions.` : '';
+    return { kind: 'start', turn: { instructions: getCurrentSystemPrompt(messages), message: (session.replacementMessage ?? session.prompt) + notice,
       reads: bindings.reads, exactReadHistory: true } };
   }
 

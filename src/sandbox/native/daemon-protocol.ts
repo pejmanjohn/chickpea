@@ -1,7 +1,7 @@
 import * as v from 'valibot';
 
 import { engineId, engineIds, validPlaceholder } from './engine-spec.ts';
-import { engineLinkRequest, linkRequest } from './practice-worker.ts';
+import { MAX_ENGINE_ANSWER_LENGTH, engineLinkRequest, linkRequest } from './practice-worker.ts';
 
 export const ENGINE_DAEMON_PORT = 4319;
 export const ENGINE_DAEMON_PROTOCOL = 6;
@@ -20,11 +20,11 @@ export const enginePlaceholder = v.pipe(v.string(), v.check(value => engineIds.s
 const restoredCall = v.strictObject({
   name: text, callId: text, args: v.record(v.string(), v.unknown()), output: v.string(), error: v.exactOptional(v.literal(true)),
 });
-export const MAX_RESTORED_CALLS = 64;
+export const MAX_RESTORED_CALLS = 8192;
 export const restoredCalls = v.pipe(v.array(restoredCall), v.maxLength(MAX_RESTORED_CALLS));
 export type RestoredCall = v.InferOutput<typeof restoredCall>;
 
-export const MAX_PREVIOUS_ANSWER_LENGTH = 128_000;
+export const MAX_PREVIOUS_ANSWER_LENGTH = MAX_ENGINE_ANSWER_LENGTH;
 export const restoredFileCheck = v.strictObject({
   previousAnswer: v.pipe(text, v.maxLength(MAX_PREVIOUS_ANSWER_LENGTH)),
   continuation: text,
