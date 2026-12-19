@@ -195,7 +195,8 @@ test('a held store can answer only the reply lookup as ordinary, never an Admin 
   t.after(() => db.close());
   const agent = await config.createAgent(recipeAgent());
   const { CfConfigStore } = await import('../src/config/cf-state-proxies.ts');
-  const missing = (name: string) => { throw new TypeError('The RPC receiver does not implement the method ' + name); };
+  // The text workerd sends, recorded in a lane tail: quoted name, final period.
+  const missing = (name: string) => { throw new TypeError('The RPC receiver does not implement the method "' + name + '".'); };
   const store = new CfConfigStore({
     configGetAgentFunding: () => missing('configGetAgentFunding'),
     configChangeAgentFunding: () => missing('configChangeAgentFunding'),

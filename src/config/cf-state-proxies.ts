@@ -1612,9 +1612,10 @@ export class CfConfigStore implements ConfigStore {
       stub => creator !== undefined ? stub.configGetAgentFunding(id, creator) : withStoreFallback<StateRpcResult<AgentFunding>>(
         'configGetAgentFunding', () => stub.configGetAgentFunding(id), async (reason, error) => {
           // Only the pre-funding object lacks this method. A failed read is not a miss.
+          // workerd quotes the method name and ends the sentence with a period.
           if (reason !== 'method_missing' || !(error instanceof TypeError) ||
-              !['The RPC receiver does not implement the method configGetAgentFunding',
-                'stub.configGetAgentFunding is not a function'].includes(error.message)) throw error;
+              !/^(The RPC receiver does not implement the method "?configGetAgentFunding"?\.?|stub\.configGetAgentFunding is not a function)$/
+                .test(error.message)) throw error;
           return { ok: true, value: { kind: 'ordinary', comparison: '' } };
         }));
   }
