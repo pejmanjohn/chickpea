@@ -6,8 +6,9 @@ import { test } from 'node:test';
 
 import { EngineTiming } from '../src/sandbox/native/engine-timing.ts';
 import { engineDaemon, runsAs, serveEngineDaemon, sweepEngineUser, type DaemonOutput } from '../src/sandbox/native/daemon.ts';
-import { ENGINE_DAEMON_PROTOCOL, type EngineLaunch } from '../src/sandbox/native/daemon-protocol.ts';
-import { readProgress, type WorkerExecution } from '../src/sandbox/native/practice-worker.ts';
+import { ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, type EngineLaunch } from '../src/sandbox/native/daemon-protocol.ts';
+import { MAX_ENGINE_LINK_BYTES, MAX_ENGINE_MEDIA_LINK_BYTES, readProgress, type WorkerExecution } from '../src/sandbox/native/practice-worker.ts';
+import { privatePreview } from './fixtures/engine-media.ts';
 
 const key = 'k'.repeat(40);
 const launch = { placeholder: 'sk-ant-oat01-cpe-' + '0f'.repeat(16), maxModelRequests: 4 };
@@ -405,4 +406,34 @@ test('only a matching boot may park a blank and only its keyed, unused nonce pro
   assert.ok((await post({ v: 5, kind: 'claim', nonce, firstPermit: 1, request: { job, command: start } })).body?.ok);
   assert.equal((await post(probe)).body?.ok, false);
   await post({ v: 5, kind: 'command', holdMs: 0, request: { job, command: { kind: 'stop' } } });
+});
+
+test('a malformed preview never appears in a daemon validation error', async () => {
+  const { send } = setup();
+  const { bytes, output, check } = privatePreview('toolu_1');
+  const reply = await send(jobFor(), { kind: 'result', seq: 2, output, images: [{ mediaType: 'image/png', bytes: bytes + '!' }] });
+  check({ errors: [JSON.stringify(reply)] });
+  assert.deepEqual(reply, { v: ENGINE_DAEMON_PROTOCOL, boot: 'boot-1', ok: false, error: 'invalid' });
+});
+
+test('the daemon HTTP reader reserves the larger body limit for picture results', async () => {
+  await using server = serveEngineDaemon(setup().handle, 0);
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const post = (body: string) => fetch('http://127.0.0.1:' + address.port + '/link', {
+    method: 'POST', headers: { [ENGINE_KEY_HEADER]: key }, body,
+  });
+  const message = (command: object) => JSON.stringify({
+    v: ENGINE_DAEMON_PROTOCOL, kind: 'command', holdMs: 0, request: { job: jobFor(), command },
+  });
+  const data = Buffer.alloc(1_048_576);
+  data.set([255, 216, 255]);
+  const images = Array(4).fill({ mediaType: 'image/jpeg', bytes: data.toString('base64') });
+  const body = message({ kind: 'result', seq: 2, output: '\u0000'.repeat(128_000), images });
+  assert.ok(Buffer.byteLength(body) > MAX_ENGINE_LINK_BYTES);
+  // The request must make it through parsing to the missing-session check.
+  assert.deepEqual(await (await post(body)).json(), { v: 5, boot: 'boot-1', ok: false, error: 'foreign' });
+  assert.equal((await post(message(poll).padEnd(MAX_ENGINE_LINK_BYTES + 1))).status, 413);
+  assert.equal((await post(body.padEnd(MAX_ENGINE_MEDIA_LINK_BYTES + 1))).status, 413);
 });

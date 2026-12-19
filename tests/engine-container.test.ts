@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
@@ -504,101 +503,6 @@ test('a daemon still stopping is polled to confirmation before release returns',
   assert.equal(f.container.calls.killed, 1);
 });
 
-const preview = { mediaType: 'image/png' as const, bytes: 'iVBORw0KGgo=' };
-
-test('only the outstanding daemon read with its own call ID can accept images', async t => {
-  for (const callId of [undefined, 'toolu_1']) {
-    const f = setup(t, async () => ({
-      async execute(turn, permit) {
-        await permit();
-        return turn.reads[0]!.call({}, callId);
-      },
-      async stop() { return true; }, async erase() {},
-    }));
-    const { job } = await f.started();
-    assert.equal((await f.progress(job, { kind: 'poll' })).kind, 'read');
-    const sent = f.container.calls.posted.length;
-    const seq = callId ? 3 : 2;
-    const command = { kind: 'result' as const, seq, output: 'receipt', images: [preview] };
-    assert.deepEqual(await f.link({ op: 'exchange', request: { job, command } }), { ok: false, reason: 'no_grant' });
-    assert.equal(f.storage.media, undefined);
-    assert.equal(f.container.calls.posted.length, sent);
-    await f.progress(job, { kind: 'result', seq: 2, output: 'text' });
-    assert.deepEqual(await f.progress(job, { kind: 'poll' }), { kind: 'answer', text: 'text' });
-  }
-});
-
-test('a synced media fence precedes delivery and prevents reattachment to a surviving launch', async t => {
-  const f = setup(t);
-  const { job, placeholder } = await f.started();
-  await f.progress(job, { kind: 'poll' });
-  let fenced = false;
-  f.container.state.beforeFetch = async body => {
-    if (body.includes(preview.bytes)) fenced = f.storage.media === true && f.storage.synced;
-  };
-  const command = { kind: 'result' as const, seq: 2, output: 'receipt', images: [preview] };
-  await f.progress(job, command);
-  assert.ok(fenced);
-  assert.equal((await f.link({ op: 'exchange', request: { job, command } })).ok, false);
-  await f.progress(job, { kind: 'permit', seq: 3 });
-  assert.equal((await f.egress({ op: 'spend', placeholder, model: turn.apiModel, seq: 3 })).allow, false);
-  assert.equal(f.grant()?.spent, 0);
-  f.restart();
-  assert.equal((await f.egress({ op: 'check', placeholder })).allow, false);
-  assert.equal((await f.egress({ op: 'spend', placeholder, model: turn.apiModel, seq: 3, images: [] })).allow, false);
-  const posted = f.container.calls.posted.length;
-  assert.deepEqual(await f.link({ op: 'exchange', request: { job, command: { kind: 'attach' } } }), { ok: false, reason: 'lost' });
-  assert.equal(f.container.calls.posted.length, posted);
-  assert.equal(f.container.calls.killed, 1);
-  assert.equal(f.grant(), undefined);
-});
-
-test('replacement clears media authority even when it keeps the boot and reuses a call ID', async t => {
-  const f = setup(t);
-  const { job } = await f.started();
-  await f.progress(job, { kind: 'poll' });
-  await f.progress(job, { kind: 'result', seq: 2, output: 'receipt', images: [preview] });
-  const next = await f.replaced(job);
-  assert.equal(f.storage.media, false);
-  f.restart();
-  await f.progress(next.job, { kind: 'attach' });
-  const spend = { op: 'spend' as const, placeholder: next.placeholder, model: turn.apiModel, seq: 1 };
-  const digest = createHash('sha256').update(preview.bytes, 'base64').digest('hex');
-  assert.equal((await f.egress({ ...spend, images: [{ callId: 'toolu_1', digests: [digest] }] })).allow, false);
-  assert.equal((await f.egress(spend)).allow, true);
-});
-
-test('a batch requires every newly delivered result in order on the same unspent permit', async t => {
-  const f = setup(t, async () => ({
-    async execute(turn, permit) {
-      await permit();
-      for (const id of ['a', 'b']) {
-        await turn.reads[0]!.callWithImages!({}, id);
-        await permit();
-      }
-      return 'finished';
-    },
-    async stop() { return true; }, async erase() {},
-  }));
-  const { job, placeholder } = await f.started();
-  for (const seq of [2, 4]) {
-    assert.equal((await f.progress(job, { kind: 'poll' })).kind, 'read');
-    await f.progress(job, { kind: 'result', output: 'receipt', seq, images: [preview] });
-    assert.deepEqual(await f.progress(job, { kind: 'poll' }), { kind: 'model', seq: seq + 1 });
-    await f.progress(job, { kind: 'permit', seq: seq + 1 });
-  }
-  const digest = createHash('sha256').update(preview.bytes, 'base64').digest('hex');
-  const spend = (seq: number, ...ids: string[]) => f.egress({
-    op: 'spend', placeholder, model: turn.apiModel, seq, images: ids.map(callId => ({ callId, digests: [digest] })),
-  });
-  assert.equal((await spend(3, 'a', 'b')).allow, false);
-  for (const ids of [['a'], ['b'], ['b', 'a'], ['a', 'a']]) assert.equal((await spend(5, ...ids)).allow, false);
-  assert.equal(f.grant()?.spent, 0);
-  assert.equal((await spend(5, 'a', 'b')).allow, true);
-  assert.equal((await spend(5, 'a', 'b')).allow, false);
-  assert.equal(f.grant()?.spent, 1);
-});
-
 test('a protocol four readiness reply blocks private input even with a matching boot and key', async t => {
   const f = setup(t);
   const port = f.container.api.getTcpPort.bind(f.container.api);
@@ -610,4 +514,36 @@ test('a protocol four readiness reply blocks private input even with a matching 
   assert.deepEqual(f.container.calls.posted, [{}]);
   assert.equal(f.container.inputs.length, 0);
   assert.equal(f.container.calls.killed, 1);
+});
+
+test('four maximum pictures fit beside a maximum text result and require no call ID or picture record', async t => {
+  const data = Buffer.alloc(1_048_576);
+  data.set([255, 216, 255]);
+  const images = Array.from({ length: 4 }, () => ({ mediaType: 'image/jpeg' as const, bytes: data.toString('base64') }));
+  const output = '\u0000'.repeat(128_000);
+  let received = false;
+  const f = setup(t, async () => ({
+    async execute(run, permit) {
+      await permit();
+      const result = await run.reads[0]!.callWithImages!({});
+      received = result.output === output && result.images?.length === 4 && result.images.every(image => image.bytes === images[0]!.bytes);
+      await permit();
+      return 'done';
+    },
+    async stop() { return true; }, async erase() {},
+  }));
+  const { job, placeholder } = await f.started();
+  const read = await f.progress(job, { kind: 'poll' });
+  assert.equal(read.kind, 'read');
+  assert.equal(read.callId, undefined);
+  const writes = f.storage.writes;
+  await f.progress(job, { kind: 'result', seq: read.seq, output, images });
+  assert.equal(f.storage.writes, writes);
+  const model = await f.progress(job, { kind: 'poll' });
+  assert.equal(model.kind, 'model');
+  assert.ok(received);
+  f.restart();
+  await f.progress(job, { kind: 'attach' });
+  await f.progress(job, { kind: 'permit', seq: model.seq });
+  assert.equal((await f.egress({ op: 'spend', placeholder, model: turn.apiModel, seq: model.seq })).allow, true);
 });

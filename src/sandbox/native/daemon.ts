@@ -16,9 +16,10 @@ import {
 import { engineEntry, type EngineEntry } from './engine-registry.ts';
 import type { DriverLaunch, EngineRun } from './engine-driver.ts';
 import { EngineTiming } from './engine-timing.ts';
-import { MAX_ENGINE_RESULT_LENGTH, PracticeWorker, type EngineLinkRequest, type WorkerExecution } from './practice-worker.ts';
-
-const MAX_BODY = 4 * 1024 * 1024;
+import {
+  MAX_ENGINE_LINK_BYTES, MAX_ENGINE_MEDIA_LINK_BYTES, MAX_ENGINE_RESULT_LENGTH, PracticeWorker,
+  type EngineLinkRequest, type WorkerExecution,
+} from './practice-worker.ts';
 
 export interface DaemonOptions {
   boot: string;
@@ -241,11 +242,15 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
     : dispatch(initial));
 
   async function link(body: string): Promise<DaemonOutput> {
+    const large = Buffer.byteLength(body) > MAX_ENGINE_LINK_BYTES;
     let message: DaemonRequest;
     try {
       message = v.parse(daemonRequest, JSON.parse(body));
     } catch {
-      return refuse('invalid');
+      return large ? { status: 413 } : refuse('invalid');
+    }
+    if (large && !(message.kind === 'command' && message.request.command.kind === 'result' && message.request.command.images)) {
+      return { status: 413 };
     }
     if (message.kind === 'observe') return pending?.nonce === message.nonce ? observe(pending) : refuse('foreign');
     if (message.kind === 'prepare' || message.kind === 'restore' || (message.kind === 'command' &&
@@ -299,7 +304,7 @@ async function readBody(req: IncomingMessage) {
   const chunks: Buffer[] = [];
   for await (const chunk of req as AsyncIterable<Buffer>) {
     size += chunk.length;
-    if (size > MAX_BODY) return undefined;
+    if (size > MAX_ENGINE_MEDIA_LINK_BYTES) return undefined;
     chunks.push(chunk);
   }
   return Buffer.concat(chunks).toString('utf8');

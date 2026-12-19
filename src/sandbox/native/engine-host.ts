@@ -88,9 +88,7 @@ export function engineHost(
     const finish = timing?.start('link', phase, start);
     try {
       // Speculation gets one attempt, including on a dropped connection.
-      // Never replay private bytes after an ambiguous acknowledgement.
-      const visual = call.op === 'exchange' && call.request.command.kind === 'result' && call.request.command.images;
-      const target = call.op === 'prepare' || visual ? dependencies.sandbox ?? connect() : sandbox;
+      const target = call.op === 'prepare' ? dependencies.sandbox ?? connect() : sandbox;
       const result = await target.engineLink(call);
       if (call.op === 'claim' && !call.replaces && result.ok && result.found) {
         timing?.start('link', `claim_${result.found}`, start)('ok', undefined, start);

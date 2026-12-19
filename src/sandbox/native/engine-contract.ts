@@ -65,20 +65,13 @@ export const engineLinkCall = v.variant('op', [
   v.strictObject({ op: v.literal('release'), ...releaseProof, stop: v.exactOptional(v.literal(true)), unattachedOnly: v.exactOptional(v.literal(true)), consumer: v.exactOptional(v.pipe(v.string(), v.uuid())), unclaimedOnly: v.exactOptional(v.literal(true)) }),
 ]);
 
-const hex = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
-const resultImages = v.strictObject({
-  callId: v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{1,128}$/)),
-  digests: v.pipe(v.array(hex), v.minLength(1), v.maxLength(2)),
-});
-export type ResultImages = v.InferOutput<typeof resultImages>;
-
 export const engineEgressCall = v.variant('op', [
   v.strictObject({ op: v.literal('check'), placeholder: enginePlaceholder }),
-  v.strictObject({ op: v.literal('spend'), placeholder: enginePlaceholder, model: v.string(), seq: v.exactOptional(count),
-    images: v.exactOptional(v.array(resultImages)) }),
+  v.strictObject({ op: v.literal('spend'), placeholder: enginePlaceholder, model: v.string(), seq: v.exactOptional(count) }),
   v.strictObject({ op: v.literal('report'), placeholder: enginePlaceholder, report }),
 ]);
 
+const hex = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
 const grant = v.strictObject({
   attachBy: v.exactOptional(count),
   consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
@@ -162,7 +155,7 @@ export type EngineLinkRefusal = 'capacity' | 'busy' | 'no_grant' | 'expired' | '
 export type EngineLinkResult =
   | { ok: true; media?: true; released?: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport }
   | { ok: false; reason: EngineLinkRefusal };
-export type EngineEgressResult = { allow: true; seq: number; media?: true; binding?: { model: string; effort: string; digest: string }; timing?: TimingRefs } | { allow: false; media?: true };
+export type EngineEgressResult = { allow: true; seq: number; binding?: { model: string; effort: string; digest: string }; timing?: TimingRefs } | { allow: false };
 
 export interface EngineRpc {
   engineLink(call: EngineLinkCall): Promise<EngineLinkResult>;

@@ -14,7 +14,7 @@ export interface PracticeRead {
   description: string;
   inputSchema: object;
   call(args: Record<string, unknown>, callId?: string): Promise<string>;
-  callWithImages?(args: Record<string, unknown>, callId: string): Promise<import('../sandbox/native/practice-worker.ts').EngineReadResult>;
+  callWithImages?(args: Record<string, unknown>, callId?: string): Promise<import('../sandbox/native/practice-worker.ts').EngineReadResult>;
 }
 
 /** Only this projection crosses into the harness. The host keeps the plan and the MCP clients. */

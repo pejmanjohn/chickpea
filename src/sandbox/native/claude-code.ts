@@ -267,7 +267,7 @@ function processFor(launch: DriverLaunch) {
 
   async function listen(reads: DriverTurn['reads']) {
     bridge = await timing.measure('cli', 'bridge_listening', () =>
-      startMcpBridge(reads, () => beforeResult!(), timing, () => released && !stopping, verify));
+      startMcpBridge(reads, () => beforeResult!(), timing, () => released && !stopping));
     return { chickpea: { type: 'http' as const, url: bridge.url } };
   }
 

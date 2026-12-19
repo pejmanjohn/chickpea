@@ -16,6 +16,7 @@ import { type EngineLinkCall, type EngineRecord, type Prepare } from '../src/san
 import { QUIET, slotName, type Pool } from '../src/sandbox/native/engine-pool.ts';
 import { fixtureLauncher } from './fixtures/claude-code/launcher.ts';
 import { setup, jobFor, startCommand, turn } from './fixtures/engine-container.ts';
+import { privatePreview } from './fixtures/engine-media.ts';
 import { EngineMemory } from './fixtures/engine-storage.ts';
 
 const hooks = registerHooks({
@@ -664,6 +665,69 @@ async function parked(t: TestContext) {
   const name = l.spare();
   return { l, name, s: l.engine(name), f: l.fixtures.get(name)!, ticket: l.pool().slots[0]!.ticket, job: l.job('hit') };
 }
+
+for (const older of ['relay', 'spare']) {
+  test('an older ' + older + ' keeps a spare launch text only', async t => {
+    const { l, s, job } = await parked(t);
+    const send = s.spare.bind(s);
+    let marked = false;
+    t.mock.method(s, 'spare', async (action: Parameters<typeof send>[0]) => {
+      if (action.op !== 'forward') return send(action);
+      if (action.call.op === 'claim') marked = action.media === true;
+      if (older === 'relay') delete action.media;
+      const result = await send(action);
+      // The old spare reads the nested call and has no media field in its reply.
+      if (older === 'spare' && result.ok) delete result.media;
+      return result;
+    });
+    assert.ok((await job.start()).ok);
+    const result = await job.claim();
+    assert.ok(marked && result.ok && !('media' in result));
+    for (const command of [{ kind: 'poll' }, { kind: 'result', seq: 2, output: 'synthetic' }] as const) {
+      assert.ok((await l.engine(job.ref).engineLink({ op: 'exchange', request: { job: job.first, command } })).ok);
+    }
+    assert.ok((await job.release()).ok);
+    await l.settle();
+  });
+}
+
+test('a spare relays images without copying them into errors, traces or durable rows', async t => {
+  const { l, s, f, job } = await parked(t);
+  const { images, output, bytes, check } = privatePreview('toolu_1');
+  const logs: string[] = [];
+  for (const level of ['log', 'warn', 'error', 'debug'] as const) {
+    t.mock.method(console, level, (...args: unknown[]) => logs.push(JSON.stringify(args)));
+  }
+  assert.ok((await job.start()).ok);
+  const rows: string[] = [];
+  for (const store of [l.storage, l.fixtures.get(job.ref)!.storage, f.storage]) {
+    const sync = store.sync.bind(store);
+    store.sync = async () => {
+      rows.push(JSON.stringify([store.value, store.route, store.legacy], (_, v) => v instanceof Map ? [...v] : v));
+      await sync();
+    };
+  }
+  const claim = await job.claim();
+  assert.ok(claim.ok && claim.media);
+  const relay = l.engine(job.ref);
+  const exchange = (command: Exchange): EngineLinkCall => ({ op: 'exchange', request: { job: job.first, command } });
+  const poll = await relay.engineLink(exchange({ kind: 'poll' }));
+  assert.ok(poll.ok && readProgress(job.first, poll.reply).kind === 'read');
+  const result = { kind: 'result' as const, seq: 2, output, images };
+  const bad = exchange({ ...result, images: [{ mediaType: 'image/png', bytes: bytes + '!' }] });
+  const errors = [
+    await relay.engineLink(bad),
+    await s.spare({ op: 'forward', media: true, binding: l.pool().bindings.get(job.ref)!, prepare: job.prepare, call: bad }),
+  ];
+  assert.deepEqual(errors, [{ ok: false, reason: 'unavailable' }, { ok: false, reason: 'no_grant' }]);
+  assert.ok((await relay.engineLink(exchange(result))).ok);
+  assert.equal(f.container.calls.posted.filter(m => JSON.stringify(m).includes(bytes)).length, 1);
+  assert.ok((await job.release()).ok);
+  await l.settle();
+  logs.push(...l.logs.mock.calls.map(c => JSON.stringify(c.arguments)));
+  assert.ok(rows.length && logs.some(line => line.includes('native_engine.trace')));
+  check({ logs, rows, errors: errors.map(e => JSON.stringify(e)) });
+});
 
 for (const lost of ['request', 'reply']) {
   test('forward retries each dropped ' + lost + ' once on the same binding without repeating private delivery', async t => {

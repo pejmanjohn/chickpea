@@ -14,10 +14,10 @@ import {
 } from './engine-contract.ts';
 import { selected, validPlaceholder } from './engine-spec.ts';
 import type { EngineId } from './engine-driver.ts';
-import { placeholder, authorizeEgress, type DeliveredImages, ENGINE_GRANT_MAX_MS, launchGrant, matchesRoute, same, prepareMessage } from './engine-grant.ts';
+import { placeholder, authorizeEgress, ENGINE_GRANT_MAX_MS, launchGrant, matchesRoute, same, prepareMessage } from './engine-grant.ts';
 import { type engineInstance, engineOwnerId, engineSandboxId } from './engine-config.ts';
 import { deadline, EngineStore } from './engine-store.ts';
-import { readProgress } from './practice-worker.ts';
+import { MAX_ENGINE_LINK_BYTES, MAX_ENGINE_MEDIA_LINK_BYTES, readProgress } from './practice-worker.ts';
 
 function stopGrant(grant: EngineGrant) {
   // A consumer attached while open already met the bound. A fast result
@@ -179,8 +179,6 @@ export class EngineState {
   private demands = new Set<EngineTurnRef>();
   private tail = Promise.resolve();
   private verified: string | undefined;
-  private readonly pictures: DeliveredImages[] = [];
-  private read?: { seq: number; callId: string };
 
   constructor(private readonly deps: EngineDeps) {}
 
@@ -214,7 +212,8 @@ export class EngineState {
       if (call.op === 'release') return await this.release(call);
       if (call.op === 'exchange' && call.release && call.request.command.kind !== 'erase') return refuse('no_grant');
       const { store, now, until, allowed } = this.deps;
-      if (Buffer.byteLength(JSON.stringify(call)) > 4 * 1024 * 1024) return refuse('unavailable');
+      const visual = call.op === 'exchange' && call.request.command.kind === 'result' && call.request.command.images;
+      if (Buffer.byteLength(JSON.stringify(call)) > (visual ? MAX_ENGINE_MEDIA_LINK_BYTES : MAX_ENGINE_LINK_BYTES)) return refuse('unavailable');
       if (call.op === 'prepare') {
         if (call.engine !== selected(call.turn) || !allowed(call.turn) || (!call.probe && call.readyBy <= now()) || now() >= until) return refuse('no_grant');
         if (call.probe) {
@@ -317,20 +316,16 @@ export class EngineState {
             container.running && this.valid(slot) &&
             constantTimeTextEqual('turn' in slot ? slot.placeholder : slot.grant.placeholder, call.placeholder)) return { allow: true, seq: 0 } as const;
         if (slot.phase !== 'active' || (call.op !== 'report' && this.verified !== slot.epoch) || !container.running || !this.valid(slot)) return deny;
-        return authorizeEgress(slot.grant, call, this.pictures);
+        return authorizeEgress(slot.grant, call);
       };
-      if (call.op === 'check') {
-        const slot = await store.read();
-        if (slot.phase === 'active' && this.verified !== slot.epoch && await store.requiresMedia()) return { allow: false, media: true };
-        return decide(slot);
-      }
+      if (call.op === 'check') return decide(await store.read());
       const spend = call.op === 'spend' ? this.instance?.timing.start('provider', 'spend_commit') : undefined;
       const result = await store.change(({ slot }) => decide(slot)).catch(error => {
         spend?.('error');
         throw error;
       });
       spend?.(result.allow ? 'ok' : 'refused');
-      if (!result.allow) return result;
+      if (!result.allow) return deny;
       if (call.op === 'report' && call.report.state !== 'started') this.usageReady?.();
       if (call.op === 'spend') this.instance?.timing.firstRequest?.();
       const slot = await store.read();
@@ -540,8 +535,6 @@ export class EngineState {
   private async activate(slot: Live, grant: EngineGrant, boot: string, timing: CompanionTiming) {
     const { epoch, key, image, claim } = slot;
     this.verified = undefined;
-    this.pictures.length = 0;
-    delete this.read;
     const committed = await timing.measure('boot', 'active_commit', () => this.deps.store.change(record => {
       const current = record.slot;
       if (slot.phase === 'parked' && current.phase === 'draining' && current.epoch === epoch) return false;
@@ -738,7 +731,6 @@ export class EngineState {
     try {
       let message: DaemonRequest | Delivery;
       if (slot.phase === 'active' && this.verified !== epoch) {
-        if (await store.requiresMedia()) throw new Error('Lost session.');
         // The durable commit can precede delivery of claim. A matching
         // daemon boot alone does not prove that it consumed this launch.
         await this.boot(slot, undefined, timing);
@@ -773,22 +765,6 @@ export class EngineState {
           return { ok: true, spent, ...(report ? { report } : {}), reply: { job, progress: { kind: 'running' } } };
         }
         if ((command.kind === 'permit' || command.kind === 'result') && command.seq === 1) return refuse('no_grant');
-        if (command.kind === 'result') {
-          if (command.images) {
-            const pending = this.read;
-            if (pending?.seq !== command.seq || this.pictures.some(result => result.callId === pending.callId)) return refuse('no_grant');
-            const digests = command.images.map(({ bytes }) => createHash('sha256').update(bytes, 'base64').digest('hex'));
-            const spent = await store.change(({ slot }, setMedia) => {
-              if (slot.phase !== 'active' || slot.epoch !== epoch || !this.valid(slot) || !same(slot.grant.job, job) ||
-                  slot.grant.session !== 'open' || slot.grant.cancelAt || this.verified !== epoch ||
-                  slot.grant.permittedSeq > Math.max(slot.grant.spentSeq, slot.grant.closedSeq ?? 0)) throw new Error('Lost session.');
-              if (!this.pictures.length) setMedia(true);
-              return slot.grant.spent;
-            });
-            this.pictures.push({ callId: pending.callId, digests, spent });
-          }
-          if (this.read?.seq === command.seq) delete this.read;
-        }
         message = { v: ENGINE_DAEMON_PROTOCOL, kind: 'command', holdMs: command.kind === 'poll' ? POLL_HOLD_MS : 0, request: call.request };
         if (command.kind === 'permit' || (slot.grant.session === 'open' && (command.kind === 'stop' || command.kind === 'erase'))) {
           await store.change(({ slot }) => {
@@ -800,7 +776,7 @@ export class EngineState {
       }
       const active = await this.current(epoch);
       if (active.phase !== 'active' || !container.running ||
-          ((message.kind === 'claim' || command.kind === 'result' && command.images) && active.grant.session !== 'open')) throw new Error('Lost daemon.');
+          (message.kind === 'claim' && active.grant.session !== 'open')) throw new Error('Lost daemon.');
       if (message.kind === 'command' && active.grant.session !== 'open') message.holdMs = 0;
       const cleanup = command.kind === 'stop' || command.kind === 'erase';
       let reply = await timing.measure('link', message.kind === 'claim' ? 'daemon_claim' : `daemon_${command.kind}`,
@@ -864,15 +840,12 @@ export class EngineState {
           return { ok: true, released: true, reply: reply.reply, spent: grant.spent, ...(grant.report ? { report: grant.report } : {}) };
         }
         // Close the latch before returning the last spend count the coordinator can account for.
-        await store.change(({ slot }, setMedia) => {
+        await store.change(({ slot }) => {
           if (slot.phase !== 'active' || slot.epoch !== epoch || !same(slot.grant.job, job)) throw new Error('Lost session.');
-          if (this.pictures.length) setMedia(false);
           if (progress.kind === 'stopped') slot.grant.stopped = true;
           if (progress.kind === 'erased') slot.grant.session = 'erased';
           else if (slot.grant.session === 'open') stopGrant(slot.grant);
         });
-        this.pictures.length = 0;
-        delete this.read;
       }
       // Register before reading so a final report cannot race the wait.
       // Only a poll may hold the serial queue, and Stop interrupts it.
@@ -894,10 +867,6 @@ export class EngineState {
         // The CLI can start a tool before the stream's final usage delta.
         // Keep the read pending at the daemon until accounting catches up.
         return { ok: true, spent, reply: { job, progress: { kind: 'running' } } };
-      }
-      if (progress.kind === 'read') {
-        if (progress.callId) this.read = { seq: progress.seq, callId: progress.callId };
-        else delete this.read;
       }
       const found = joined ? 'booting' : slot.phase === 'parked' ? 'parked' : 'none';
       // The runner owns no observation, including when a recovered daemon ACK contains a result.
@@ -1196,8 +1165,6 @@ export class EngineState {
     const slot = await store.read();
     if ((slot.phase !== 'closing' && slot.phase !== 'draining') || slot.epoch !== epoch) return slot.phase === 'retired';
     this.verified = undefined;
-    this.pictures.length = 0;
-    delete this.read;
     delete this.joined;
     delete this.pending;
     const timing = this.instance?.epoch === epoch ? this.instance.timing : undefined;

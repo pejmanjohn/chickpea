@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import * as v from 'valibot';
 
-import { linkRequest } from '../src/sandbox/native/practice-worker.ts';
+import { linkRequest, MAX_ENGINE_MEDIA_LINK_BYTES } from '../src/sandbox/native/practice-worker.ts';
 import { daemonHealth, daemonReply, daemonRequest, MAX_HOLD_MS } from '../src/sandbox/native/daemon-protocol.ts';
 
 const job = {
@@ -97,21 +97,33 @@ test('protocol five rejects four at health, readiness and every command', () => 
   for (const request of [prepare, start, poll]) assert.equal(accepts(daemonRequest, { ...request, v: 4 }), false);
 });
 
-test('only successful Claude results can carry one or two bounded images', () => {
-  const bytes = Buffer.alloc(384 * 1024);
+test('only successful Claude results can carry up to four 1 MiB images', () => {
+  const bytes = Buffer.alloc(1_048_576);
   bytes.set([255, 216, 255]);
   const image = { mediaType: 'image/jpeg', bytes: bytes.toString('base64') };
-  const images = [image, image];
+  const images = [image, image, image, image];
   const command = { kind: 'result', seq: 2, output: '\u0000'.repeat(128_000), images };
   const request = { ...poll, request: { job, command } };
   assert.ok(accepts(daemonRequest, request));
   assert.equal(accepts(linkRequest, request.request), false, 'ordinary practice is text only');
-  assert.ok(Buffer.byteLength(JSON.stringify(request)) < 4 * 1024 * 1024);
+  assert.ok(Buffer.byteLength(JSON.stringify(request)) < MAX_ENGINE_MEDIA_LINK_BYTES);
+  const formats = [
+    ['image/png', Buffer.from('89504e470d0a1a0a', 'hex')], ['image/jpeg', Buffer.from('ffd8ff', 'hex')],
+    ['image/gif', Buffer.from('GIF87a')], ['image/gif', Buffer.from('GIF89a')], ['image/webp', Buffer.from('RIFF1234WEBP')],
+  ] as const;
+  for (const [mediaType, data] of formats) {
+    const acceptsImage = (bytes: Buffer) => accepts(daemonRequest, { ...poll, request: { job, command: {
+      ...command, images: [{ mediaType, bytes: bytes.toString('base64') }],
+    } } });
+    assert.ok(acceptsImage(data));
+    assert.equal(acceptsImage(data.subarray(0, -1)), false);
+  }
   for (const fields of [
     { error: true }, { images: [] }, { images: [...images, image] },
     { images: [{ ...image, bytes: Buffer.concat([bytes, Buffer.alloc(1)]).toString('base64') }] },
     { images: [{ ...image, mediaType: 'image/png' }] }, { images: [{ ...image, extra: true }] },
     { images: [{ ...image, bytes: '/9j/\n' }] }, { images: [{ ...image, mediaType: 'image/gif' }] },
+    { images: [{ ...image, mediaType: 'image/tiff' }] },
   ]) assert.equal(accepts(daemonRequest, { ...poll, request: { job, command: { ...command, ...fields } } }), false);
   assert.equal(accepts(daemonRequest, { ...poll, request: { job: { ...job, harness: 'codex' }, command } }), false);
 

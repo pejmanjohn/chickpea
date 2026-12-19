@@ -145,7 +145,7 @@ export class SpareRouter {
     if (route?.kind !== 'remote') return denied;
     const { bound, prepare } = route;
     const forward = (retry = false) => this.io.engine(slotName(bound.ticket)).spare({
-      op: 'forward', binding: bound, prepare, call, ...(retry ? { retry: true } : {}),
+      op: 'forward', media: true, binding: bound, prepare, call, ...(retry ? { retry: true } : {}),
     });
     let result: EngineLinkResult;
     // Main can replay through a reconstructed relay without the hop's
@@ -193,7 +193,10 @@ export class SpareRouter {
     if (!this.io.here(slotName(slot))) return denied;
     if (action.op === 'forward') {
       if (!await this.serial(() => this.attach(action))) return denied;
-      const call = v.parse(engineLinkCall, action.call);
+      // Validation exceptions retain the input. Keep them off the relay RPC.
+      const parsed = v.safeParse(engineLinkCall, action.call);
+      if (!parsed.success) return denied;
+      const call = parsed.output;
       if ('turn' in call && !this.allows(call.turn)) return denied;
       if (action.retry && call.op === 'exchange' && call.request.command.kind === 'result') {
         // Ask the exact daemon before redelivering private tool output.
@@ -203,7 +206,10 @@ export class SpareRouter {
         const progress = readProgress(job, status.reply);
         if (progress.kind !== 'read' || progress.seq !== command.seq) return status;
       }
-      return this.state.link(call);
+      const result = await this.state.link(call);
+      // An older relay passes claim replies through but rejects pictures on the way back.
+      if (result.ok && action.media !== true) delete result.media;
+      return result;
     }
     if (action.op === 'drop') {
       if (await this.io.owner(slot.owner).inspectSlot(slot)) return denied;

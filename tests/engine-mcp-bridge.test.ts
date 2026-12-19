@@ -167,54 +167,30 @@ for (const relist of [true, false]) {
   });
 }
 
-test('the bridge holds the complete ordered image result until the process is verified again', async () => {
+test('the bridge returns text then images in order on the ordinary result permit', async () => {
   const images = [
-    { mediaType: 'image/png', bytes: 'iVBORw0KGgo=' },
-    { mediaType: 'image/jpeg', bytes: '/9j/' },
+    { mediaType: 'image/png', bytes: 'iVBORw0KGgo=' }, { mediaType: 'image/jpeg', bytes: '/9j/' },
+    { mediaType: 'image/gif', bytes: 'R0lGODlh' }, { mediaType: 'image/webp', bytes: 'UklGRjEyMzRXRUJQ' },
   ] as const;
-  const events: string[] = [];
-  const gate = Promise.withResolvers<void>();
-  const checking = Promise.withResolvers<void>();
+  const calls: unknown[] = [];
   const bridge = await startMcpBridge([{
-    name: 'lookup', description: '', inputSchema: schema, async call() { throw new Error('Missing call ID.'); },
-    async callWithImages(_args, callId) {
-      events.push(callId);
+    name: 'read_slack_file', description: '', inputSchema: schema, async call() { throw new Error('Unexpected fallback.'); },
+    async callWithImages(args, id) {
+      calls.push(id);
+      if (args.view) throw new ToolFailure('host failure');
       return { output: 'receipt', images: [...images] };
     },
-  }], async () => { events.push('permit'); }, undefined, undefined, async () => {
-    events.push('verify');
-    checking.resolve();
-    await gate.promise;
-  });
+  }], async () => { calls.push('permit'); });
   try {
-    const response = rpc(bridge.url, 'tools/call', { name: 'lookup', _meta: { 'claudecode/toolUseId': 'toolu_2' } });
-    assert.equal(await Promise.race([checking.promise.then(() => 'held'), response.then(() => 'sent')]), 'held');
-    assert.deepEqual(events, ['toolu_2', 'permit', 'verify']);
-    assert.equal(await Promise.race([response, new Promise(resolve => setTimeout(resolve, 50))]), undefined);
-    gate.resolve();
-    assert.deepEqual((await (await response).json()).result, { content: [
-      { type: 'text', text: 'receipt' }, { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' },
-      { type: 'image', mimeType: 'image/jpeg', data: '/9j/' },
-    ] });
-  } finally {
-    gate.resolve();
-    await bridge.close();
-  }
-});
-
-test('failed process proof withholds the entire result and visual errors contain only fixed text', async () => {
-  const bridge = await startMcpBridge([{
-    name: 'read_slack_file', description: '', inputSchema: schema,
-    async call() { throw new ToolFailure('private failure'); },
-    async callWithImages() { return { output: 'private receipt', images: [{ mediaType: 'image/png', bytes: 'iVBORw0KGgo=' }] }; },
-  }], async () => {}, undefined, undefined, async () => { throw new Error('private proof'); });
-  try {
-    const params = { name: 'read_slack_file', arguments: { view: true } };
-    const failed = await rpc(bridge.url, 'tools/call', { ...params, _meta: { 'claudecode/toolUseId': 'toolu_2' } });
-    assert.equal(failed.status, 403);
-    assert.equal(await failed.text(), '');
-    const error = await rpc(bridge.url, 'tools/call', params);
-    assert.deepEqual((await error.json()).result, { isError: true, content: [{ type: 'text', text: 'Tool call failed' }] });
+    for (const id of ['toolu_2', undefined]) {
+      const result = await rpc(bridge.url, 'tools/call', { name: 'read_slack_file', _meta: { 'claudecode/toolUseId': id } });
+      assert.deepEqual((await result.json()).result, { content: [
+        { type: 'text', text: 'receipt' }, ...images.map(image => ({ type: 'image', mimeType: image.mediaType, data: image.bytes })),
+      ] });
+    }
+    const error = await rpc(bridge.url, 'tools/call', { name: 'read_slack_file', arguments: { view: true } });
+    assert.deepEqual((await error.json()).result, { isError: true, content: [{ type: 'text', text: 'host failure' }] });
+    assert.deepEqual(calls, ['toolu_2', 'permit', undefined, 'permit', undefined, 'permit']);
   } finally {
     await bridge.close();
   }

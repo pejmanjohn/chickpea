@@ -246,7 +246,7 @@ test('the captured request goes upstream rebuilt: a constant URL, the CLI\'s own
   const expected: Record<string, string> = { ...H0.headers, authorization: `Bearer ${TOKEN}` };
   for (const name of TRANSPORT_HEADERS) delete expected[name];
   assert.deepEqual(sent.headers, expected, 'every header the CLI sent that means anything upstream, and nothing else');
-  assert.deepEqual(JSON.parse(sent.body), H0.body, 'the captured body is unchanged in meaning');
+  assert.equal(sent.body, JSON.stringify(H0.body), 'the captured body is unchanged byte for byte');
   assert.equal(H0.body.max_tokens, ENGINE_MAX_OUTPUT_TOKENS, 'the cap is what the pinned CLI asks for');
   assert.equal(tokenReads(), 1);
 
@@ -317,6 +317,7 @@ test('the header set the real CLI sent from a lane goes upstream without its cac
     'anthropic-beta': sent.filter((beta) => beta !== 'prompt-caching-scope-2026-01-05').join(','),
   };
   for (const name of TRANSPORT_HEADERS) delete expected[name];
+  assert.equal(forwarded[0]!.body, JSON.stringify(H0.body));
   assert.deepEqual(forwarded[0]!.headers, expected, 'the other fourteen flags in their order, and every other header the CLI sent');
 });
 
@@ -479,6 +480,24 @@ test('a body that asks only for the model\'s answer goes upstream as it came', a
   const { send, forwarded } = setup(t, { permits: 100 });
   const order = 'https://example.net/orders/43';
   const accepted: Array<[string, Record<string, unknown>]> = [
+    ['an address in the title', { system: [{ type: 'text', text: 'order', title: order }] }],
+    ['an address in context', { system: [{ type: 'text', text: 'order', context: order }] }],
+    ['an address in data', { system: [{ type: 'text', text: 'order', data: order }] }],
+    ['a Block Kit argument', { messages: [message('user', 'post it'), message('assistant', {
+      type: 'tool_use', id: 'toolu_9', name: 'mcp__chickpea__send', input: { blocks: [{ type: 'image', image_url: 'x', alt_text: 'chart' }] },
+    })] }],
+    ['a document argument', { messages: [message('user', 'make it'), message('assistant', {
+      type: 'tool_use', id: 'toolu_9', name: 'mcp__chickpea__create', input: { parent: { type: 'document', id: '1' } },
+    })] }],
+    ['a source inside an argument', { messages: [message('assistant', {
+      type: 'tool_use', id: 'toolu_9', name: TOOL.name, input: { source: { type: 'url', url: order } },
+    })] }],
+    ['a schema with an image default', { tools: [{ name: 'mcp__x__y', description: 'd',
+      input_schema: { type: 'object', properties: { block: { default: { type: 'image' } } } },
+    }] }],
+    ['a document in an answer schema', { output_config: { format: {
+      type: 'json_schema', schema: { properties: { kind: { const: { type: 'document' } } } },
+    } } }],
     ['a custom tool without a type', { tools: [TOOL] }],
     ['a custom tool with its type', { tools: [{ ...TOOL, type: 'custom' }] }],
     ['no tools', { tools: undefined }],
@@ -517,12 +536,12 @@ test('a body that asks only for the model\'s answer goes upstream as it came', a
   for (const [index, [label, fields]] of accepted.entries()) {
     const body = { ...H0.body, ...fields };
     assert.equal((await send(h0Request({ body: JSON.stringify(body) }))).response.status, 200, label);
-    assert.deepEqual(JSON.parse(forwarded[index]!.body), JSON.parse(JSON.stringify(body)), label);
+    assert.equal(forwarded[index]!.body, JSON.stringify(body), label);
   }
 });
 
 test('the scope of every cache_control is deleted, as the flag that allows it is never sent, and nothing else changes', async (t) => {
-  const { send, forwarded } = setup(t);
+  const { send, forwarded } = setup(t, { permits: 2 });
   const body = (scope: Record<string, string>) => {
     const cache = { type: 'ephemeral', ttl: '1h', ...scope };
     return {
@@ -535,6 +554,8 @@ test('the scope of every cache_control is deleted, as the flag that allows it is
   };
   assert.equal((await send(h0Request({ body: JSON.stringify(body({ scope: 'global' })) }))).response.status, 200);
   assert.deepEqual(JSON.parse(forwarded[0]!.body), body({}));
+  assert.equal((await send(h0Request({ body: JSON.stringify(body({ scope: 'https://discarded.invalid' })) }))).response.status, 200);
+  assert.deepEqual(JSON.parse(forwarded[1]!.body), body({}));
 });
 
 test('without a permit, or with a placeholder that is not the grant\'s, the request gets the denial and nothing goes upstream', async (t) => {
@@ -887,97 +908,65 @@ const history = (...blocks: unknown[]) => ({ messages: [
 const imageBody = (...images: unknown[]) => history(visualResult(images));
 const alteredSource = (fields: object) => ({ ...picture(png), source: { ...picture(png).source, ...fields } });
 
-const refusedPictures: [string, object, Buffer[]?][] = [
+const refusedPictures: [string, object][] = [
   ['direct user image', { messages: [message('user', picture(png))] }],
   ['system image', { system: [picture(png)] }],
   ['assistant image', { messages: [message('assistant', picture(png))] }],
   ['assistant tool result', { messages: [message('assistant', visualResult([picture(png)]))] }],
+  ['untyped source', imageBody({ source: picture(png).source })],
+  ['text carrying a source', imageBody({ type: 'text', text: 'x', source: picture(png).source })],
+  ['source in a non-image block', imageBody({ type: 'text', text: 'x', source: 'inline' })],
+  ['wrong case role', { messages: [message('User', visualResult([picture(png)]))] }],
+  ['single content object', history({ ...visualResult([]), content: picture(png) })],
+  ['nested result', imageBody(visualResult([picture(png)]))],
+  ['nested message', { messages: [[message('user', visualResult([picture(png)]))]] }],
+  ['nested tool result', history([visualResult([picture(png)])])],
+  ['metadata image', { metadata: { extra: picture(png) } }],
+  ['MIME with parameters', imageBody(picture(png, 'image/png; a=b'))],
+  ['uppercase MIME', imageBody(picture(png, 'IMAGE/PNG'))],
   ['indirect image', imageBody([picture(png)])],
   ['document', imageBody({ ...picture(png), type: 'document' })],
   ['text source', imageBody(alteredSource({ type: 'text' }))],
   ['content source', imageBody(alteredSource({ type: 'content' }))],
-  ['unrecorded picture', imageBody(picture(png)), []],
-  ['transformed picture', imageBody(picture(jpeg))],
-  ['wrong call', history(visualResult([picture(png)], 'toolu_2'))],
-  ['third image', imageBody(picture(png), picture(jpeg), picture(png)), [png, jpeg]],
-  ['missing newest image', imageBody()],
-  ['missing result', { messages: [] }],
-  ['partial newest result', imageBody(picture(png)), [png, jpeg]],
-  ['swapped images', imageBody(picture(jpeg), picture(png)), [png, jpeg]],
-  ['duplicate result', history(visualResult([picture(png)]), visualResult([picture(png)]))],
-  ['error result', history({ ...visualResult([picture(png)]), is_error: true })],
-  ['noncanonical pad bits', imageBody(alteredSource({ data: 'iVBORw0KGgp=' }))],
-  ['noncanonical whitespace', imageBody(alteredSource({ data: picture(png).source.data + ' ' }))],
-  ['wrong magic', imageBody(picture(png, 'image/jpeg'))],
-  ['unsupported type', imageBody(picture(png, 'image/gif'))],
-  ['extra image key', imageBody({ ...picture(png), title: 'extra' })],
-  ['extra source key', imageBody(alteredSource({ title: 'extra' }))],
-  ['over cap', imageBody(picture(Buffer.concat([png, Buffer.alloc(384 * 1024 + 1 - png.length)])))],
-  ['lost volatile record', imageBody(picture(png)), []],
+  ['remote URL', imageBody(alteredSource({ type: 'url', url: 'https://example.net/image' }))],
+  ['no media type', imageBody(alteredSource({ media_type: undefined }))],
+  ['unsupported type', imageBody(picture(png, 'image/svg+xml'))],
+  ['no data', imageBody(alteredSource({ data: undefined }))],
 ];
 
-async function pictureSession(t: TestContext, recorded: Buffer[]) {
-  const slot = setupContainer(t, async () => ({
-    async execute(turn, permit) {
-      await permit();
-      await turn.reads[0]!.callWithImages!({}, 'toolu_1');
-      for (;;) await permit();
-    },
-    async stop() { return true; },
-    async erase() {},
-  }));
-  const { job, placeholder } = await slot.started();
-  const read = await slot.progress(job, { kind: 'poll' });
-  assert.equal(read.kind, 'read');
-  const images = recorded.map(b => ({ mediaType: b[0] === 137 ? 'image/png' as const : 'image/jpeg' as const, bytes: b.toString('base64') }));
-  await slot.progress(job, { kind: 'result', seq: read.seq, output: 'receipt', ...(images.length ? { images } : {}) });
-  assert.deepEqual(await slot.progress(job, { kind: 'poll' }), { kind: 'model', seq: 3 });
-  await slot.progress(job, { kind: 'permit', seq: 3 });
-  const operations: string[] = [];
-  const f = setup(t, { env: { ENGINE: {
-    idFromString: (id: string) => id, get: () => ({ engineEgress(call: EngineEgressCall) {
-      operations.push(call.op);
-      return slot.egress(call);
-    } }),
-  } } });
-  const request = (body: string) => h0Request({ body, headers: h0Headers({ authorization: 'Bearer ' + placeholder }) });
-  return { ...f, slot, job, request, operations };
-}
+test('Messages rejects pictures outside user tool results, documents and unsupported sources before spend', async t => {
+  const f = setup(t, { permits: 100 });
+  for (const [label, fields] of refusedPictures) {
+    await f.denied(h0Request({ body: JSON.stringify({ ...H0.body, ...fields }) }), label);
+  }
+  assert.deepEqual(f.calls.map(call => call.op), refusedPictures.map(() => 'check'));
+  assert.equal(f.tokenReads(), 0);
+  assert.equal(f.forwarded.length, 0);
+  assert.deepEqual(f.output.requests(), refusedPictures.map(() => refusalLine('body_type')));
+});
 
-for (const [label, fields, recorded = [png]] of refusedPictures) {
-  test('Messages media refuses ' + label + ' before credential access', async t => {
-    const f = await pictureSession(t, label === 'lost volatile record' ? [png] : recorded);
-    if (label === 'lost volatile record') f.slot.restart();
-    const writes = f.slot.storage.writes;
-    await f.denied(f.request(JSON.stringify({ ...H0.body, ...fields })));
-    const compare = ['unrecorded picture', 'transformed picture', 'wrong call', 'missing newest image', 'missing result',
-      'partial newest result', 'swapped images', 'duplicate result'].includes(label);
-    assert.deepEqual(f.operations, compare ? ['check', 'spend'] : ['check']);
-    assert.equal(f.slot.grant()?.spent, 0);
-    assert.equal(f.slot.storage.writes, writes);
-    assert.equal(f.tokenReads(), 0);
-    assert.equal(f.forwarded.length, 0);
-    assert.deepEqual(f.output.requests(), [refusalLine('body_type')]);
-  });
-}
-
-for (const bytes of [[png], [png, jpeg], [Buffer.concat([png, Buffer.alloc(384 * 1024 - png.length)])]]) {
-  test('Messages preserves recorded images and their repetition ' + bytes.map(b => b.length).join(', '), async t => {
-    const f = await pictureSession(t, bytes);
-    const result = visualResult(bytes.map(b => picture(b)));
-    const first = history(result);
-    const later = { messages: [...first.messages, message('assistant', { type: 'text', text: 'next' }), message('user', { type: 'text', text: 'again' })] };
-    for (const [i, fields] of [first, later, imageBody()].entries()) {
-      if (i) await f.slot.progress(f.job, { kind: 'permit', seq: i + 3 });
-      const body = JSON.stringify({ ...H0.body, ...fields });
-      assert.equal((await f.send(f.request(body))).response.status, 200);
-      assert.equal(f.forwarded[i]!.body, body);
-      assert.equal(f.slot.grant()?.spent, i + 1);
-    }
-    await f.slot.progress(f.job, { kind: 'permit', seq: 6 });
-    await f.denied(f.request(JSON.stringify({ ...H0.body, ...imageBody(picture(Buffer.concat([png, png]))) })));
-    assert.equal(f.tokenReads(), 3);
-    assert.equal(f.forwarded.length, 3);
-    assert.equal(f.slot.grant()?.spent, 3);
-  });
-}
+test('Messages forwards inline tool images, CLI conversions and replay with the original spend shape', async t => {
+  const f = setup(t, { permits: 10 });
+  const gif = picture(Buffer.from('GIF89a'), 'image/gif');
+  const webp = picture(Buffer.from('RIFF1234WEBP'), 'image/webp');
+  const mixed = visualResult([picture(png), { type: 'text', text: 'between' }, picture(jpeg)]);
+  const batch = history(mixed, visualResult([gif, webp], 'toolu_2'));
+  const later = { messages: [...batch.messages, message('assistant', { type: 'text', text: 'next' }), message('user', 'again')] };
+  const large = Buffer.alloc(1_048_577);
+  png.copy(large);
+  const cases = [
+    imageBody(picture(png)), imageBody(picture(jpeg)), batch, later, imageBody(),
+    imageBody(picture(png), picture(jpeg), gif, webp, gif), imageBody(picture(large)),
+  ];
+  for (const [index, fields] of cases.entries()) {
+    const body = JSON.stringify({ ...H0.body, ...fields });
+    assert.equal((await f.send(h0Request({ body }))).response.status, 200);
+    assert.equal(f.forwarded[index]!.body, body);
+  }
+  await f.denied(h0Request({ body: JSON.stringify({ ...H0.body, ...imageBody(picture(large), picture(large)) }) }));
+  assert.deepEqual(f.output.requests().at(-1), refusalLine('body_size'));
+  assert.equal(f.tokenReads(), cases.length);
+  assert.deepEqual(f.calls.filter(call => call.op === 'spend'), cases.map(() => ({
+    op: 'spend', placeholder: PLACEHOLDER, model: 'claude-sonnet-4-6', seq: SEQ,
+  })));
+});

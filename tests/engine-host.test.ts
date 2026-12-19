@@ -298,26 +298,3 @@ test('a link requires a fresh Claude media capability before transmitting any by
     }
   }
 });
-
-test('an ambiguous image acknowledgement is never replayed on a replacement stub', async () => {
-  let sent = 0;
-  const host = engineHost({
-    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: AGENT, engine: 'claude-code', ownerMembershipId: turn.ownerMembershipId }]),
-    ENGINE: {
-      idFromName(name: string) { return name; },
-      get() {
-        return { async engineLink(call: EngineLinkCall) {
-          if (call.op === 'claim') return { ok: true, spent: 0, media: true };
-          sent++;
-          throw Object.assign(new Error('lost'), { retryable: true });
-        } };
-      },
-    },
-  }, turn.turnJobId);
-  const link = host.open(turn);
-  await link.exchange({ job: link.job, command: { kind: 'start', turn: startTurn } });
-  await quiet(() => assert.rejects(link.exchange({ job: link.job, command: {
-    kind: 'result', seq: 2, output: 'receipt', images: [{ mediaType: 'image/jpeg', bytes: '/9j/' }],
-  } }), EngineLinkRefused));
-  assert.equal(sent, 1);
-});

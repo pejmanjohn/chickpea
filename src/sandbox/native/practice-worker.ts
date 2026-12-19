@@ -36,22 +36,31 @@ const result = v.strictObject({
 });
 export const linkRequest = v.strictObject({ job: identity, command: v.variant('kind', [...commands, result]) });
 
-export const MAX_ENGINE_IMAGE_BYTES = 384 * 1024;
-export function imageBytes(mediaType: unknown, data: unknown) {
-  if (typeof data !== 'string' || data.length > 4 * Math.ceil(MAX_ENGINE_IMAGE_BYTES / 3)) return;
-  const bytes = Buffer.from(data, 'base64');
-  if (bytes.length > MAX_ENGINE_IMAGE_BYTES || bytes.toString('base64') !== data) return;
-  const magic = mediaType === 'image/png' ? '89504e470d0a1a0a' : mediaType === 'image/jpeg' ? 'ffd8ff' : undefined;
-  if (magic && bytes.toString('hex', 0, magic.length / 2) === magic) return bytes;
-}
+export const ENGINE_CALL_ID = /^[A-Za-z0-9_-]{1,128}$/;
+export const ENGINE_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const;
+export const MAX_ENGINE_RESULT_IMAGES = 4;
+export const MAX_ENGINE_IMAGE_BYTES = 1024 * 1024;
+export const MAX_ENGINE_LINK_BYTES = 4 * 1024 * 1024;
+const MAX_IMAGE_BASE64 = 4 * Math.ceil(MAX_ENGINE_IMAGE_BYTES / 3);
+// Keep the full text and catalog budget, with room for each encoded image and its JSON wrapper.
+export const MAX_ENGINE_MEDIA_LINK_BYTES = MAX_ENGINE_LINK_BYTES + MAX_ENGINE_RESULT_IMAGES * (MAX_IMAGE_BASE64 + 128);
 
-// Both RPC and daemon JSON carry the same canonical base64. The cap is on decoded bytes.
 const image = v.pipe(v.strictObject({
-  mediaType: v.picklist(['image/png', 'image/jpeg']), bytes: v.string(),
-}), v.check(({ mediaType, bytes }) => !!imageBytes(mediaType, bytes)));
+  mediaType: v.picklist(ENGINE_IMAGE_TYPES), bytes: v.string(),
+}), v.check(({ mediaType, bytes }) => {
+  if (bytes.length > MAX_IMAGE_BASE64) return false;
+  const data = Buffer.from(bytes, 'base64');
+  if (data.length > MAX_ENGINE_IMAGE_BYTES || data.toString('base64') !== bytes) return false;
+  switch (mediaType) {
+    case 'image/png': return data.toString('hex', 0, 8) === '89504e470d0a1a0a';
+    case 'image/jpeg': return data.toString('hex', 0, 3) === 'ffd8ff';
+    case 'image/gif': return ['GIF87a', 'GIF89a'].includes(data.toString('latin1', 0, 6));
+    case 'image/webp': return data.toString('latin1', 0, 4) === 'RIFF' && data.toString('latin1', 8, 12) === 'WEBP';
+  }
+}));
 const engineResult = v.pipe(v.strictObject({
   ...result.entries,
-  images: v.exactOptional(v.pipe(v.array(image), v.minLength(1), v.maxLength(2))),
+  images: v.exactOptional(v.pipe(v.array(image), v.minLength(1), v.maxLength(MAX_ENGINE_RESULT_IMAGES))),
 }), v.check(command => !(command.images && command.error)));
 export const engineLinkRequest = v.pipe(v.strictObject({
   job: identity, command: v.variant('kind', [...commands, engineResult]),
@@ -68,7 +77,7 @@ const progress = v.variant('kind', [
   v.strictObject({ kind: v.literal('model'), seq: positive }),
   v.strictObject({
     kind: v.literal('read'), seq: positive, name, args: v.record(v.string(), v.unknown()),
-    callId: v.exactOptional(v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{1,128}$/))),
+    callId: v.exactOptional(v.pipe(v.string(), v.regex(ENGINE_CALL_ID))),
   }),
   v.strictObject({ kind: v.literal('answer'), text: v.pipe(name, v.maxLength(256 * 1024)) }),
   v.strictObject({ kind: v.literal('stopping') }),
@@ -166,9 +175,6 @@ export class PracticeWorker {
       const head = this.pending[0];
       if (head && head.event.seq === command.seq) {
         if ((head.event.kind === 'model') !== (command.kind === 'permit')) throw new Error('Wrong practice response.');
-        if (command.kind === 'result' && command.images && (head.event.kind !== 'read' || !head.event.callId)) {
-          throw new Error('Invalid tool result.');
-        }
         if (command.kind === 'result' && command.reads) this.execution.retool?.(this.bind(command.reads));
         this.pending.shift();
         if (command.kind === 'permit' && command.streamAnswer) this.prefix = { seq: command.seq, text: '' };

@@ -1,10 +1,6 @@
-import { setup as setupContainer, turn as engineTurn } from './fixtures/engine-container.ts';
-import { engineHost } from '../src/sandbox/native/engine-host.ts';
-import { engineOutbound } from '../src/sandbox/native/engine-outbound.ts';
-import { fixtureLauncher } from './fixtures/claude-code/launcher.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
@@ -17,6 +13,12 @@ import { engineEntry } from '../src/sandbox/native/engine-registry.ts';
 import { engineLaunches, ENGINE_HOMES_DIR } from '../src/sandbox/native/daemon.ts';
 import { PracticeWorker, ToolFailure, readProgress, type LinkProgress, type EngineLinkRequest } from '../src/sandbox/native/practice-worker.ts';
 import { WORKSPACE_DIR } from '../src/sandbox/workspace-lifecycle.ts';
+
+import { privatePreview } from './fixtures/engine-media.ts';
+import { setup as setupContainer, turn as engineTurn } from './fixtures/engine-container.ts';
+import { engineHost } from '../src/sandbox/native/engine-host.ts';
+import { engineOutbound } from '../src/sandbox/native/engine-outbound.ts';
+import { fixtureLauncher } from './fixtures/claude-code/launcher.ts';
 
 const FAKE_CLI = fileURLToPath(new URL('./fixtures/claude-code/fake-cli.mjs', import.meta.url));
 const placeholder = 'sk-ant-oat01-cpe-' + 'ab'.repeat(16);
@@ -464,12 +466,9 @@ test('a failed privilege proof withholds stdin and removes the resume file', asy
   await execution.erase();
 });
 
-test('a preview travels through the proved bridge and matching spend without appearing in storage, output or files', async t => {
+test('a preview reaches the CLI and the ordinary spend without leaking to logs, rows, errors or fixture files', async t => {
   using fake = fakeLaunch('preview');
-  const marker = 'picture-private-' + randomUUID();
-  const raw = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.from(marker)]);
-  const bytes = raw.toString('base64');
-  const digest = createHash('sha256').update(raw).digest('hex');
+  const { bytes, images, output, check } = privatePreview('toolu_fake_1');
   const logs: string[] = [];
   const rows: string[] = [];
   const errors: string[] = [];
@@ -482,7 +481,7 @@ test('a preview travels through the proved bridge and matching spend without app
   }));
   const sync = f.storage.sync.bind(f.storage);
   f.storage.sync = async () => {
-    rows.push(JSON.stringify([f.storage.value, f.storage.media, f.storage.route, f.storage.legacy]));
+    rows.push(JSON.stringify([f.storage.value, f.storage.route, f.storage.legacy]));
     await sync();
   };
   const host = engineHost(undefined, engineTurn.turnJobId, { sandbox: { engineLink: f.link } });
@@ -501,8 +500,7 @@ test('a preview travels through the proved bridge and matching spend without app
   const call = await poll();
   assert.equal(call.kind, 'read');
   assert.equal(call.callId, 'toolu_fake_1');
-  const images = [{ mediaType: 'image/png' as const, bytes }];
-  const result = { kind: 'result' as const, seq: call.seq, output: 'receipt', images };
+  const result = { kind: 'result' as const, seq: call.seq, output, images };
   await assert.rejects(send({ ...result, error: true }), (error: Error) => {
     errors.push(error.message);
     return error.message === 'The engine link refused a command.';
@@ -518,21 +516,22 @@ test('a preview travels through the proved bridge and matching spend without app
     CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
     NATIVE_ENGINE_CLAUDE_TOKEN: 'fake',
   };
-  const request = (data: string) => new Request('https://api.anthropic.com/v1/messages', {
+  const request = (data: string, media_type = 'image/png') => new Request('https://api.anthropic.com/v1/messages', {
     method: 'POST', headers: { authorization: 'Bearer ' + f.grant()!.placeholder },
     body: JSON.stringify({ model: engineTurn.apiModel, stream: true, max_tokens: 20, messages: [{
       role: 'user', content: [{ type: 'tool_result', tool_use_id: call.callId, content: [
-        { type: 'image', source: { type: 'base64', media_type: 'image/png', data } },
+        { type: 'image', source: { type: 'base64', media_type, data } },
       ] }],
     }] }),
   });
   const props = { containerId: 'a'.repeat(64) };
-  const refused = await handler(request(Buffer.concat([raw, raw]).toString('base64')), env, props);
+  const refused = await handler(request(bytes, 'image/tiff'), env, props);
   assert.equal(refused.status, 520);
   errors.push(await refused.text());
   assert.equal(await (await handler(request(bytes), env, props)).text(), 'ok');
-  assert.deepEqual(await poll(), { kind: 'answer', text: 'Order 43: receipt' });
-  assert.ok(checks > before);
+  assert.deepEqual(await poll(), { kind: 'answer', text: 'Order 43: ' + output });
+  assert.ok(before > 0);
+  assert.equal(checks, before);
   const root = dirname(fake.launch.binary);
   const files = readdirSync(root, { recursive: true, withFileTypes: true })
     .filter(entry => entry.isFile()).map(entry => readFileSync(join(entry.parentPath, entry.name)).toString('utf8'));
@@ -543,7 +542,5 @@ test('a preview travels through the proved bridge and matching spend without app
   assert.ok(logs.some(line => line.includes('native_engine.trace') && line.includes('spend_commit')));
   assert.ok(logs.some(line => line.includes('denied_content')));
   assert.ok(rows.some(row => row.includes('"spent":1')));
-  for (const [where, data] of Object.entries({ logs, rows, errors, files })) {
-    for (const needle of [marker, bytes, digest]) assert.ok(!data.some(item => item.includes(needle)), where);
-  }
+  check({ logs, rows, errors, files });
 });
