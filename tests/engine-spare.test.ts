@@ -411,3 +411,89 @@ test('a Codex blank answers only local startup, binds a Codex grant and rejects 
   await rpc.engineLink({ op: 'release', first, turn: ref, opened: [first.submissionId] });
   await l.settle();
 });
+
+for (const first of ['runner', 'flue'] as const) {
+  test('early spare accepts one consumer and one projection, first arrival ' + first, async t => {
+    const l = lane(t);
+    const seed = l.job('seed');
+    assert.equal((await l.engine(seed.ref).engineLink({ ...seed.prepare, probe: true })).ok, false);
+    await seed.start();
+    await l.settle();
+    assert.equal((await l.engine(seed.ref).engineLink({ ...seed.prepare, probe: true })).ok, false);
+    const spare = l.spare();
+    const b = l.job('early');
+    await b.start();
+    const link = l.engine(b.ref);
+    assert.deepEqual(await link.engineLink({ ...b.prepare, probe: true }), { ok: true, found: 'parked' });
+    const claim = { op: 'claim' as const, turn: b.prepare.turn, request: { job: b.first, command: startCommand },
+      attachBy: Date.now() + 10_000 };
+    const attach = { ...claim, consumer: crypto.randomUUID() };
+    const fixture = l.fixtures.get(spare)!;
+    assert.ok((await link.engineLink(first === 'runner' ? claim : attach)).ok);
+    assert.equal(fixture.grant()?.consumer, first === 'runner' ? undefined : attach.consumer);
+    assert.ok((await link.engineLink(first === 'runner' ? attach : claim)).ok);
+    assert.equal(fixture.grant()?.consumer, attach.consumer);
+    assert.equal(fixture.grant()?.permittedSeq, 1);
+    assert.ok((await link.engineLink(attach)).ok);
+    assert.equal((await link.engineLink({ ...attach, consumer: crypto.randomUUID() })).ok, false);
+    const altered = { ...startCommand, turn: { ...startCommand.turn, message: 'Changed' } };
+    assert.equal((await link.engineLink({ ...attach, request: { job: b.first, command: altered } })).ok, false);
+    assert.equal(fixture.container.calls.posted.filter(c => c.kind === 'claim').length, 1);
+    await b.release();
+    await seed.release();
+    await l.settle();
+    assert.equal(fixture.container.calls.killed, 1);
+  });
+}
+
+test('an unconsumed early grant expires at its attach deadline', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const l = lane(t);
+  await l.job('seed').start();
+  await l.settle();
+  const spare = l.spare();
+  const b = l.job('early');
+  await b.start();
+  const attachBy = Date.now() + 1000;
+  assert.ok((await l.engine(b.ref).engineLink({ op: 'claim', turn: b.prepare.turn,
+    request: { job: b.first, command: startCommand }, attachBy })).ok);
+  const f = l.fixtures.get(spare)!;
+  t.mock.timers.tick(1000);
+  await l.engine(spare).alarm();
+  await l.settle();
+  assert.equal(f.container.calls.killed, 1);
+  assert.equal((await b.claim()).ok, false);
+});
+
+for (const stop of ['authorized', 'started', 'attached'] as const) {
+  test('Stop fences both senders and late spend when ' + stop, async t => {
+    const l = lane(t);
+    const seed = l.job('seed');
+    await seed.start();
+    await l.settle();
+    const spare = l.spare();
+    const b = l.job('early-stop');
+    await b.start();
+    const link = l.engine(b.ref);
+    const claim = { op: 'claim' as const, turn: b.prepare.turn, request: { job: b.first, command: startCommand },
+      attachBy: Date.now() + 10_000 };
+    const attach = { ...claim, consumer: crypto.randomUUID() };
+    const fixture = l.fixtures.get(spare)!;
+    const placeholder = fixture.container.launches[0]!.placeholder;
+    if (stop !== 'authorized') assert.ok((await link.engineLink(claim)).ok);
+    if (stop === 'attached') {
+      assert.ok((await link.engineLink(attach)).ok);
+      assert.ok((await link.engineLink({ op: 'release', first: b.first, opened: [b.first.submissionId],
+        turn: b.prepare.turn, unattachedOnly: true })).ok);
+      assert.equal(fixture.grant()?.consumer, attach.consumer, 'a late timer cannot revoke the attached grant');
+    }
+    assert.ok((await b.release()).ok);
+    assert.equal((await link.engineLink(claim)).ok, false);
+    assert.equal((await link.engineLink(attach)).ok, false);
+    assert.equal((await l.engine(spare).engineEgress({ op: 'spend', placeholder, seq: 1, model: turn.apiModel })).allow, false);
+    await seed.release();
+    await l.settle();
+    assert.equal(fixture.container.calls.posted.filter(c => c.kind === 'claim').length, Number(stop !== 'authorized'));
+    assert.equal(fixture.container.calls.killed, 1);
+  });
+}

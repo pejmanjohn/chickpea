@@ -120,7 +120,8 @@ export class SpareRouter {
 
   async link(raw: EngineLinkCall): Promise<EngineLinkResult> {
     const call = v.parse(engineLinkCall, raw);
-    const route = await this.serial(() => this.choose(call));
+    // A read must never select a route, pop a spare or start a cold prepare.
+    const route = call.op === 'prepare' && call.probe ? await this.read() : await this.serial(() => this.choose(call));
     if (route?.kind === 'local') return this.state.link(call);
     if (route?.kind !== 'remote') return denied;
     const { bound, prepare } = route;

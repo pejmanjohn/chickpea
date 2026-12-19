@@ -33,9 +33,13 @@ const releaseProof = {
 export const engineLinkCall = v.variant('op', [
   v.strictObject({
     op: v.literal('prepare'), turn: turnRef, engine: engineId, readyBy: count,
+    probe: v.exactOptional(v.literal(true)),
   }),
   v.strictObject({
     op: v.literal('claim'), turn: turnRef,
+    // Both senders present the same launch. Only Flue owns a consumer.
+    attachBy: v.exactOptional(count),
+    consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
     request: v.pipe(linkRequest, v.rawTransform(({ dataset, addIssue, NEVER }) => {
       const { job, command } = dataset.value;
       if (command.kind === 'start') return { job, command };
@@ -48,7 +52,7 @@ export const engineLinkCall = v.variant('op', [
     restoredFileCheck: v.exactOptional(restoredFileCheck),
   }),
   v.strictObject({
-    op: v.literal('exchange'),
+    op: v.literal('exchange'), consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
     /** Only with terminal erase. A repairable draft keeps its erased reservation. */
     release: v.exactOptional(v.strictObject(releaseProof)),
     request: v.pipe(linkRequest, v.rawTransform(({ dataset, addIssue, NEVER }) => {
@@ -58,7 +62,7 @@ export const engineLinkCall = v.variant('op', [
       return NEVER;
     })),
   }),
-  v.strictObject({ op: v.literal('release'), ...releaseProof, unclaimedOnly: v.exactOptional(v.literal(true)) }),
+  v.strictObject({ op: v.literal('release'), ...releaseProof, unattachedOnly: v.exactOptional(v.literal(true)), consumer: v.exactOptional(v.pipe(v.string(), v.uuid())), unclaimedOnly: v.exactOptional(v.literal(true)) }),
 ]);
 
 export const engineEgressCall = v.variant('op', [
@@ -69,6 +73,8 @@ export const engineEgressCall = v.variant('op', [
 
 const hex = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
 const grant = v.strictObject({
+  attachBy: v.exactOptional(count),
+  consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
   catalog: v.exactOptional(v.strictObject({ digest: hex, effort: text })),
   first: job, session: v.picklist(['open', 'stopping', 'erased']), launchDigest: hex,
   turn: turnRef, job, placeholder: enginePlaceholder,

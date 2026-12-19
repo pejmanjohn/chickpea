@@ -24,7 +24,8 @@ export function deadline(slot: Slot): number {
     case 'preparing': case 'parked': return slot.readyBy;
     case 'cold': case 'retired': return slot.collectAt;
     case 'binding': case 'starting': return Math.min(slot.readyBy, slot.grant.expiresAt);
-    case 'active': return slot.grant.expiresAt;
+    case 'active': return Math.min(slot.grant.expiresAt,
+      slot.grant.consumer ? Infinity : slot.grant.attachBy ?? Infinity);
     case 'draining': case 'closing': return slot.retryAt;
   }
 }

@@ -28,7 +28,9 @@ export function placeholder(turn: Pick<EngineTurnRef, 'engine'>) {
 }
 
 function launchDigest(key: string, call: Claim) {
-  const encoded = JSON.stringify(call, (_, value: unknown) => {
+  // Consumer identity is fenced separately. Both peers must match every launch byte.
+  const { consumer: _, ...launch } = call;
+  const encoded = JSON.stringify(launch, (_, value: unknown) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
     return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
   });
@@ -43,12 +45,14 @@ export function launchGrant(
   const digest = launchDigest(key, call);
   if (previous) {
     if (!same(turn, previous.turn)) return 'busy';
-    if (same(job, previous.job)) return previous.launchDigest === digest && previous.session === 'open' ? previous : 'no_grant';
+    if (same(job, previous.job)) return previous.launchDigest === digest &&
+      (previous.session === 'open' || (call.consumer && !previous.consumer && previous.session === 'stopping')) ? previous : 'no_grant';
     if (previous.job.submissionId !== replaces || job.expiresAt !== previous.job.expiresAt) return 'busy';
     if (previous.launches >= MAX_TURN_LAUNCHES) return 'launch_limit';
     if (previous.session !== 'erased' || job.submissionId === previous.first.submissionId) return 'no_grant';
   } else if (replaces) return 'no_grant';
   return {
+    ...(call.attachBy ? { attachBy: call.attachBy, ...(call.consumer ? { consumer: call.consumer } : {}) } : {}),
     turn, first: previous?.first ?? job, job, launchDigest: digest, expiresAt, session: 'open',
     launches: (previous?.launches ?? 0) + 1, spent: previous?.spent ?? 0, spentSeq: 0, permittedSeq: 0,
     placeholder: placeholder(turn),

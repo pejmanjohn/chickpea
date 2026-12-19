@@ -184,6 +184,10 @@ export class EngineState {
       if (Buffer.byteLength(JSON.stringify(call)) > 4 * 1024 * 1024) return refuse('unavailable');
       if (call.op === 'prepare') {
         if (call.engine !== selected(call.turn) || !allowed(call.turn) || call.readyBy <= now() || now() >= until) return refuse('no_grant');
+        if (call.probe) {
+          const slot = await store.read();
+          return this.readyBlank(slot, call.turn) ? { ok: true, found: 'parked' } : refuse('no_grant');
+        }
         call.readyBy = Math.min(call.readyBy, now() + 15_000);
         return await this.serial(() => this.prepare(call, origin));
       }
@@ -196,6 +200,8 @@ export class EngineState {
       if (job.generation !== 1 || job.expiresAt > now() + ENGINE_GRANT_MAX_MS) return refuse('unavailable');
       if (call.op === 'claim' && (!allowed(call.turn) || !matchesRoute(call.turn, job))) return refuse('no_grant');
       if (call.op === 'claim') {
+        if (call.consumer && !call.attachBy || call.attachBy !== undefined &&
+            (call.replaces || call.attachBy <= now() || call.attachBy > job.expiresAt)) return refuse('no_grant');
         demand = call.turn;
         this.demands.add(demand);
       }
@@ -205,12 +211,16 @@ export class EngineState {
         return refuse('no_grant');
       }
       if (slot.phase === 'closing') return refuse('busy');
+      if (call.op === 'exchange' && 'grant' in slot && slot.grant.consumer && slot.grant.consumer !== call.consumer) {
+        return refuse('no_grant');
+      }
       if (call.op === 'exchange' && call.request.command.kind === 'stop' && 'grant' in slot && same(slot.grant.job, job)) {
         this.poll?.abort();
         // A Stop must fence spending even behind a pending boot or held poll.
         await store.change(record => {
           const current = record.slot;
-          if (!('grant' in current) || !same(current.grant.job, job)) return;
+          if (!('grant' in current) || !same(current.grant.job, job) ||
+              current.grant.consumer && current.grant.consumer !== call.consumer) return;
           if (current.phase !== 'active') record.slot = this.closing(current);
           else if (current.grant.session === 'open') stopGrant(current.grant);
         });
@@ -222,6 +232,7 @@ export class EngineState {
             (!same(slot.grant.turn, call.turn) || (!call.replaces && !same(slot.grant.job, job)))) return refuse('busy');
         // Record the winner before waiting on the boot queue. An alarm
         // racing this mutation can drain only an unclaimed launch.
+        if (call.attachBy && slot.phase !== 'active' && !this.readyBlank(slot, call.turn)) return refuse('no_grant');
         if (slot.phase === 'preparing' && this.instance?.epoch === slot.epoch) {
           joined = await store.change(record => {
             const current = record.slot;
@@ -389,6 +400,11 @@ export class EngineState {
     }
   }
 
+  private readyBlank(slot: Slot, turn: EngineTurnRef) {
+    return slot.phase === 'parked' && this.deps.fullSeat?.(slot.epoch) && this.instance?.epoch === slot.epoch &&
+      this.deps.container.running && this.valid(slot) && same(slot.turn, turn);
+  }
+
   attachBlank(epoch: string, turn: EngineTurnRef) {
     this.instance = { epoch, timing: new CompanionTiming(turn, randomUUID()) };
   }
@@ -508,6 +524,16 @@ export class EngineState {
         const next = launchGrant(call, slot.key, slot.grant.expiresAt, slot.grant);
         if (typeof next === 'string') return refuse(next);
         if (next === slot.grant) {
+          if (call.consumer) {
+            const accepted = await store.change(({ slot: current }) => {
+              if (current.phase !== 'active' || current.epoch !== epoch || !this.valid(current) ||
+                  !same(current.grant.job, job) || current.grant.session === 'erased' ||
+                  current.grant.consumer && current.grant.consumer !== call.consumer) return false;
+              current.grant.consumer = call.consumer!;
+              return true;
+            });
+            if (!accepted) return refuse('no_grant');
+          }
           // An exact retry is status only. Never send the projection twice.
           return { ok: true, spent: next.spent, ...(next.report ? { report: next.report } : {}), reply: { job, progress: { kind: 'running' } } };
         }
@@ -568,6 +594,10 @@ export class EngineState {
     let slot = await store.read();
     if (slot.phase === 'closing') return refuse('busy');
     if (slot.phase === 'retired') return refuse('no_grant');
+    // Recheck inside the queue. An eviction, discard or expiry cannot turn a hit into a cold start.
+    if (call.op === 'claim' && call.attachBy && (call.attachBy <= now() ||
+        (slot.phase !== 'active' && (!this.readyBlank(slot, call.turn) || slot.phase !== 'parked' ||
+          slot.epoch !== parkedAtArrival)))) return refuse('no_grant');
     // Only an authorized first claim of this same job can replace a bad prediction.
     // A cold slot retains the launch charge, but its predicted route is no longer binding.
     if ('turn' in slot && (call.op !== 'claim' || call.replaces || slot.turn.turnJobId !== call.turn.turnJobId)) return refuse('no_grant');
@@ -651,6 +681,8 @@ export class EngineState {
         message = bound;
       } else {
         if (slot.phase !== 'active' || !same(job, slot.grant.job)) return refuse('no_grant');
+        if (slot.grant.consumer && slot.grant.consumer !== call.consumer) return refuse('no_grant');
+        if (slot.grant.attachBy && !slot.grant.consumer && command.kind !== 'stop' && command.kind !== 'erase') return refuse('no_grant');
         if (call.release && (!ownsGrant(call.release, slot.grant) || slot.grant.session !== 'stopping')) return refuse('no_grant');
         if (command.kind === 'permit' && command.seq === 1 && slot.grant.permittedSeq === 1 && slot.grant.session === 'open') {
           // Reconnection may replay the confirmation after a lost reply. It
@@ -739,6 +771,8 @@ export class EngineState {
         return { ok: true, spent, reply: { job, progress: { kind: 'running' } } };
       }
       const found = joined ? 'booting' : slot.phase === 'parked' ? 'parked' : 'none';
+      // The runner owns no observation, including when a recovered daemon ACK contains a result.
+      if (call.op === 'claim' && call.attachBy && !call.consumer) return { ok: true, found };
       return { ok: true, ...(call.op === 'claim' && !call.replaces ? { found } : {}), reply: reply.reply, spent, ...(report ? { report } : {}) };
     } catch {
       if (poll?.signal.aborted) return refuse('no_grant');
@@ -895,7 +929,7 @@ export class EngineState {
     });
   }
 
-  private async release({ first, opened, turn, unclaimedOnly }: Release): Promise<EngineLinkResult> {
+  private async release({ first, opened, turn, unclaimedOnly, consumer, unattachedOnly }: Release): Promise<EngineLinkResult> {
     const { store } = this.deps;
     if (!matchesRoute(turn, first) || opened[0] !== first.submissionId) return refuse('no_grant');
     const timing = this.instance?.timing;
@@ -931,6 +965,8 @@ export class EngineState {
         record.slot = this.closing(slot, first);
         return slot.epoch;
       }
+      if (unattachedOnly && slot.grant.consumer) return null;
+      if (consumer && slot.grant.consumer && slot.grant.consumer !== consumer) return undefined;
       if (!ownsGrant({ turn, first, opened }, slot.grant)) return undefined;
       record.slot = this.closing(slot);
       return slot.epoch;
