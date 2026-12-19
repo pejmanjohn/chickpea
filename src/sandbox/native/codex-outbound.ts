@@ -96,22 +96,51 @@ function canonical(value: unknown) {
     ? Object.fromEntries(Object.entries(field).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : field);
 }
 
+// Codex 0.179.0 (tools/src/json_schema.rs and json_schema/types.rs) drops
+// these constraints and rewrites const in Slack's mounted schemas. Project
+// only the trusted catalog. The request must match the wire schema exactly.
+const omitted = new Set(['minLength', 'maxLength', 'pattern', 'minimum', 'maximum', 'maxItems']);
+
+function wireSchema(value: unknown): unknown {
+  if (!value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(wireSchema);
+  const schema: Record<string, unknown> = Object.fromEntries(Object.entries(value).filter(([key]) => !omitted.has(key)));
+  for (const [key, child] of Object.entries(schema)) {
+    if (key === 'const') {
+      delete schema.const;
+      schema.enum = [child];
+      schema.type ??= 'string';
+    } else if ((key === 'properties' || key === '$defs' || key === 'definitions') && child && typeof child === 'object') {
+      schema[key] = Object.fromEntries(Object.entries(child).map(([name, field]) => [name, wireSchema(field)]));
+    } else if (key === 'items' || key === 'additionalProperties' || key === 'anyOf' || key === 'oneOf' || key === 'allOf') {
+      schema[key] = wireSchema(child);
+    }
+  }
+  return schema;
+}
+
+type Catalog = readonly { name: string; description: string; inputSchema: unknown }[];
+
 // Persist only a digest, never the projected schemas or descriptions.
-export function catalogDigest(tools: readonly { name: string; description: string; inputSchema: unknown }[]) {
+export function catalogDigest(tools: Catalog) {
+  return wireDigest(tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema: wireSchema(inputSchema) })));
+}
+
+function wireDigest(tools: Catalog) {
   const sorted = [...tools].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   return createHash('sha256').update(canonical(sorted)).digest('hex');
 }
 
 function matchesTools(tools: v.InferOutput<typeof bodyShape>['tools'], binding: CodexBinding) {
   if (typeof binding.tools === 'string') {
-    return catalogDigest(tools.map(({ name, description, parameters }) => ({ name, description, inputSchema: parameters }))) === binding.tools;
+    return wireDigest(tools.map(({ name, description, parameters }) => ({ name, description, inputSchema: parameters }))) === binding.tools;
   }
   const expected = new Map(binding.tools.map(tool => [tool.name, tool]));
   if (expected.size !== binding.tools.length || expected.size !== tools.length) return false;
   return tools.every(tool => {
     const bound = expected.get(tool.name);
     return bound && expected.delete(tool.name) && tool.description === bound.description &&
-      canonical(tool.parameters) === canonical(bound.inputSchema);
+      canonical(tool.parameters) === canonical(wireSchema(bound.inputSchema));
   });
 }
 

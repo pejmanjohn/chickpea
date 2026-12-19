@@ -145,7 +145,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
   void failed.promise.catch(() => {});
   let stopping: Promise<boolean> | undefined;
   let next = 0;
-  let pending: { method: string; resolve(): void } | undefined;
+  let pending: { method: string; announcedTurn?: string; resolve(): void } | undefined;
   let threadId: string | undefined;
   let turnId: string | undefined;
   let turn: CodexTurn | undefined;
@@ -231,7 +231,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
       threadId = id(thread.id);
     } else if (pending.method === 'turn/start') {
       const started = object(result.turn);
-      check(started.status === 'inProgress');
+      check(started.status === 'inProgress' && (!pending.announcedTurn || pending.announcedTurn === started.id));
       turnId = id(started.id);
     }
     pending.resolve();
@@ -301,7 +301,13 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
     if (method === 'thread/started') return check(threadId && object(p.thread).id === threadId);
     check(threadId && p.threadId === threadId);
     if (method === 'thread/status/changed' || method === 'thread/settings/updated') return;
-    if (method === 'turn/started') return check(turnId && object(p.turn).id === turnId);
+    if (method === 'turn/started') {
+      // The event listener can beat the turn/start reply. Only the matching
+      // reply releases tool calls and output for this turn.
+      const announced = id(object(p.turn).id);
+      if (pending?.method === 'turn/start') pending.announcedTurn ??= announced;
+      return check(announced === (turnId ?? pending?.announcedTurn));
+    }
     if (method === 'turn/completed') {
       const done = object(p.turn);
       check(turnId && done.id === turnId && done.status === 'completed' &&

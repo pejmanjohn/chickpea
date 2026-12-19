@@ -11,7 +11,7 @@ import { engineHost } from '../src/sandbox/native/engine-host.ts';
 import { engineOutbound } from '../src/sandbox/native/engine-outbound.ts';
 import { readProgress } from '../src/sandbox/native/practice-worker.ts';
 import { fixtureLauncher } from './fixtures/claude-code/launcher.ts';
-import { binding, body, endpoint, headers } from './fixtures/codex/request.ts';
+import { base, binding, body, endpoint, headers } from './fixtures/codex/request.ts';
 import { jobFor, setup, startCommand, turn } from './fixtures/engine-container.ts';
 
 const owner = 'a'.repeat(64);
@@ -28,7 +28,11 @@ const sse = (event: object) => 'data: ' + JSON.stringify(event) + '\n\n';
 for (const engine of ['claude-code', 'codex'] as const) {
   const isCodex = engine === 'codex';
   const ref = isCodex ? codex : turn;
-  const command = { kind: 'start' as const, turn: { ...startCommand.turn, reads: binding.tools } };
+  // The pinned app-server serializes word as just { type: 'string' }.
+  const mounted = isCodex ? [{ ...binding.tools[0]!, inputSchema: {
+    type: 'object', properties: { word: { type: 'string', minLength: 1, maxLength: 64 } },
+  } }] : binding.tools;
+  const command = { kind: 'start' as const, turn: { ...startCommand.turn, reads: mounted } };
   const job = (expiresAt?: number) => ({ ...jobFor(expiresAt), harness: engine,
     model: (isCodex ? 'openai/' : 'anthropic/') + ref.apiModel });
 
@@ -68,10 +72,21 @@ for (const engine of ['claude-code', 'codex'] as const) {
     } });
     const send = (request: Request) => handler(request, env, { containerId: owner, engine });
     const model = isCodex ? responses : anthropic;
+    async function startup(path: string, placeholder: string) {
+      const response = await send(new Request(base + path, { headers: { ...headers, authorization: 'Bearer ' + placeholder } }));
+      assert.equal(response.status, 404);
+      assert.deepEqual(reads, []);
+    }
+    const models = 'codex/models?client_version=0.179.0';
     const server = createServer(async (req, res) => {
       let raw = '';
       for await (const chunk of req) raw += chunk;
-      const response = await send(model(JSON.parse(raw).placeholder));
+      const { placeholder } = JSON.parse(raw);
+      if (isCodex && !sent.length) {
+        assert.equal(f.grant()!.permittedSeq, 1);
+        await startup(models, placeholder);
+      }
+      const response = await send(model(placeholder));
       res.writeHead(response.status).end(await response.text());
     });
     server.listen(0, '127.0.0.1');
@@ -85,6 +100,9 @@ for (const engine of ['claude-code', 'codex'] as const) {
     const host = engineHost(undefined, ref.turnJobId, { sandbox: { engineLink: f.link } });
     assert.ok((await host.prepare(ref)).ok);
     const placeholder = f.container.launches[0]!.placeholder;
+    if (isCodex) {
+      for (const path of [models, 'wham/accounts/check', 'wham/accounts/check']) await startup(path, placeholder);
+    }
     assert.equal((await send(model(placeholder))).status, 520);
     assert.deepEqual(sent, []);
     const link = host.open(ref);
@@ -182,6 +200,9 @@ test('Codex refuses a changed catalog, a stale upload, a cross-engine replacemen
   assert.equal((await send(responses(placeholder), { ENGINE, CHICKPEA_TENANCY, CHICKPEA_ENGINE_UNTIL }, props)).status, 520);
   const request = responses(placeholder);
   assert.equal((await send(new Request(request, { body: JSON.stringify({ ...body, tools: [] }) }), env, props)).status, 520);
+  // Never strip constraints from untrusted wire schemas to make them match.
+  const extra = { ...body.tools[0]!, parameters: { type: 'object', properties: { word: { type: 'string', maxLength: 1 } } } };
+  assert.equal((await send(new Request(request, { body: JSON.stringify({ ...body, tools: [extra] }) }), env, props)).status, 520);
   let release!: () => void;
   const slow = responses(placeholder);
   t.mock.method(slow.body!, 'getReader', () => {

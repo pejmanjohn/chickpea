@@ -43,6 +43,9 @@ createInterface({ input: process.stdin }).on('line', async line => {
       sandbox: { type: 'readOnly', networkAccess: false },
     } });
   } else if (method === 'turn/start') {
+    if (mode === 'intercept' || mode === 'early-start' || mode === 'early-mismatch') {
+      notify('turn/started', { turn: { id: mode === 'early-mismatch' ? 'wrong' : 'turn', status: 'inProgress' } });
+    }
     send({ id, result: { turn: { id: 'turn', status: 'inProgress' } } });
     await model();
     switch (mode) {

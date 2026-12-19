@@ -143,3 +143,29 @@ test('function outputs remain strings even for the pinned inline image and text 
     assert.deepEqual(await decide({ input }), { kind: 'deny', reason: 'body_shape' });
   }
 });
+
+test('matches only the pinned wire projection of mounted Slack schemas', async () => {
+  const mounted = {
+    type: 'object', properties: {
+      version: { const: 'v1' },
+      pattern: { type: 'string', minLength: 1, maxLength: 20, pattern: '^a' },
+      rows: { type: 'array', minItems: 1, maxItems: 2, items: { anyOf: [
+        { type: 'integer', minimum: 1, maximum: 10 }, { type: 'string', minLength: 1 },
+      ] } },
+    }, required: ['version'], additionalProperties: false,
+  };
+  const expected = {
+    ...mounted, properties: {
+      version: { type: 'string', enum: ['v1'] }, pattern: { type: 'string' },
+      rows: { type: 'array', minItems: 1, items: { anyOf: [{ type: 'integer' }, { type: 'string' }] } },
+    },
+  };
+  const check = (parameters: object) => decideCodexEgress(new Request(endpoint, {
+    method: 'POST', headers, body: JSON.stringify({ ...body, tools: [{ ...tool, parameters }] }),
+  }), { ...binding, tools: [{ ...binding.tools[0]!, inputSchema: mounted }] });
+  assert.equal((await check(expected)).kind, 'responses');
+  for (const changed of [mounted, { ...expected, required: [] }, { ...expected, maxLength: 2 },
+    { ...expected, properties: { ...expected.properties, version: { type: 'string', enum: ['v2'] } } }]) {
+    assert.deepEqual(await check(changed), { kind: 'deny', reason: 'tools' });
+  }
+});

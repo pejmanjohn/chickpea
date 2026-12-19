@@ -147,7 +147,15 @@ test('restores confirmed history before asking to continue', async () => {
   await run.erase();
 });
 
-for (const mode of ['approval', 'undeclared', 'built-in', 'wrong-turn', 'duplicate', 'unknown-id', 'failed', 'defaults']) {
+test('turn/started may arrive before the turn/start reply', async () => {
+  using f = fixture('early-start');
+  const run = (await codexDriver.prepare(f.launch)).claim(f.turn);
+  assert.equal(await run.result, 'OK');
+  assert.deepEqual(f.events, ['permit', 'OK']);
+  await run.erase();
+});
+
+for (const mode of ['approval', 'undeclared', 'built-in', 'wrong-turn', 'early-mismatch', 'duplicate', 'unknown-id', 'failed', 'defaults']) {
   test('refuses ' + mode, async () => {
     using f = fixture(mode);
     const run = (await codexDriver.prepare(f.launch)).claim(f.turn);
