@@ -42,7 +42,7 @@ export async function agentFunding(c: Context, principal: AuthPrincipal | undefi
       expectedComparison: parsed.output.comparison, choice: parsed.output.funding,
     });
     if (result.outcome === 'written') return c.json(project(result.funding));
-    return c.body(null, result.reason === 'conflict' ? 409 : result.reason === 'forbidden' ? 403 : 400);
+    return c.body(null, result.reason === 'conflict' ? 409 : result.reason === 'forbidden' ? 404 : 400);
   } catch (error) {
     if (error instanceof UnknownAgentError) return c.body(null, 404);
     throw error;

@@ -1609,7 +1609,12 @@ export class CfConfigStore implements ConfigStore {
 
   async getAgentFunding(id: string, creator?: string): Promise<AgentFunding> {
     return readVia(this.stub, 'configGetAgentFunding', creator === undefined ? [id] : [id, creator],
-      stub => stub.configGetAgentFunding(id, creator));
+      stub => creator !== undefined ? stub.configGetAgentFunding(id, creator) : withStoreFallback<StateRpcResult<AgentFunding>>(
+        'configGetAgentFunding', () => stub.configGetAgentFunding(id), async (reason, error) => {
+          // Only the pre-funding object lacks this method. A failed read is not a miss.
+          if (reason !== 'method_missing' || !(error instanceof Error) || !error.message.includes('configGetAgentFunding')) throw error;
+          return { ok: true, value: { kind: 'ordinary', comparison: '' } };
+        }));
   }
 
   async changeAgentFunding(change: AgentFundingChange): Promise<AgentFundingResult> {
@@ -1687,10 +1692,10 @@ export class CfConfigStore implements ConfigStore {
     );
   }
 
-  async markApiCredentialReady(target: ApiCredentialTarget): Promise<boolean> {
+  async markApiCredentialReady(target: ApiCredentialTarget, editor: AgentEditor): Promise<boolean> {
     return rpcVia(this.stub,
       'configMarkApiCredentialReady',
-      (stub) => stub.configMarkApiCredentialReady(target),
+      (stub) => stub.configMarkApiCredentialReady(target, editor),
     );
   }
 
@@ -2393,11 +2398,11 @@ export class CfSlackStateStore implements SlackStateStore {
     );
   }
 
-  async matchFlueObservation(instanceId: string, submissionId?: string) {
+  async matchFlueObservation(instanceId: string, submissionId?: string, withFunding?: boolean) {
     return orUndefined(
       await rpcVia(this.stub,
         'slackFlueObservationMatch',
-        (stub) => stub.slackFlueObservationMatch(instanceId, submissionId),
+        (stub) => stub.slackFlueObservationMatch(instanceId, submissionId, withFunding),
       ),
     );
   }
@@ -2767,8 +2772,8 @@ export class CfTurnJobsForRunner implements RunnerTurnJobsPort {
     return this.once((store) => store.noteFrontDeskHandoff(note));
   }
 
-  matchFlueObservation(instanceId: string, submissionId?: string) {
-    return this.slack((store) => store.matchFlueObservation(instanceId, submissionId));
+  matchFlueObservation(instanceId: string, submissionId?: string, withFunding?: boolean) {
+    return this.slack((store) => store.matchFlueObservation(instanceId, submissionId, withFunding));
   }
 
   getLatestThreadSessionGeneration(

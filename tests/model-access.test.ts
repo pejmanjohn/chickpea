@@ -73,7 +73,7 @@ import { registerPiProvider, registeredPiProvider } from '../src/config/pi-provi
 import { resolveRuntimeModel } from '../src/config/runtime-model.ts';
 import { saveOpenAiAuthMethod } from '../src/config/openai-auth.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
-import { getConfigStore, getRoutineStore, getSlackStateStore, type PlatformEnv } from '../src/config/state-backend.ts';
+import { closeNodeStateStores, getConfigStore, getRoutineStore, getSlackStateStore, type PlatformEnv } from '../src/config/state-backend.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
 import { createWorkModelInvocationInterceptor } from '../src/work/model-invocation.ts';
 import { SqliteUsageStore } from '../src/usage/store.ts';
@@ -206,10 +206,18 @@ function assistantAssignment(): ResolvedAssignment {
   };
 }
 
-function compiledPlan(env?: PlatformEnv): RuntimePlanV2 {
+function compiledPlan(env?: PlatformEnv, engineRevision?: number): RuntimePlanV2 {
   const installation = installationOwnershipOf(env);
   const assignment = assistantAssignment();
+  if (engineRevision) {
+    delete assignment.modelCredential;
+    assignment.agent.revision = engineRevision;
+  }
   return compileRuntimePlanV2({
+    ...(engineRevision ? {
+      runtimeModel: 'claude-code/claude-haiku-4-5',
+      runtimeModelRoute: { source: 'native_engine' as const, engine: 'claude-code' as const },
+    } : {}),
     ...(installation ? { installation } : {}),
     turn: {
       workspaceId: 'T1', channelId: 'C1', eventId: 'E1', text: 'Hello', userId: 'U1', actorMembershipId: 'membership_1',
@@ -695,7 +703,7 @@ test('a coding worker\'s request is recorded under the run that delegated it, no
   });
 });
 
-test('routine intent is refused on a deployment serving many installations, with nothing sent; standalone keeps live keys', async (t) => {
+test('routine intent is refused on a deployment serving many installations, with nothing sent; unbound standalone refuses too', async (t) => {
   const { envA, grant } = await withEnv(NO_DEPLOYMENT_KEYS, () => twoInstallations(t));
   const savedGrant = await withEnv(NO_DEPLOYMENT_KEYS, () => grant(envA, 'sub_intent'));
   // A deployment key is present too: the refusal comes first, by name.
@@ -719,13 +727,42 @@ test('routine intent is refused on a deployment serving many installations, with
     ));
     assert.deepEqual(sent, [], 'no request left the process');
 
-    // Standalone binds the installation's current keys for it, as before.
-    const standalone = await lookupAttemptModelAccess({ ...intent, instanceId: 'routineintent_x' }, async () => undefined);
-    assert.deepEqual(standalone, { env: undefined });
+    await assert.rejects(lookupAttemptModelAccess({ ...intent, instanceId: 'routineintent_x' }, async () => undefined),
+      (error: unknown) => error instanceof ModelAccessError && error.code === 'scope_missing');
   });
 });
 
-test('the Slack lookup binds the plan staged for the attempt\'s TurnJob, and never falls back without it', async () => {
+test('a creator edit carries funding but the Flue lookup refuses the previous engine plan', async t => {
+  t.after(closeNodeStateStores);
+  await withEnv({ ...NO_DEPLOYMENT_KEYS, SLACK_STATE_DB_PATH: ':memory:' }, async () => {
+    const config = getConfigStore();
+    const { enroll, useOfflineEngineLaneForTests, unusedEngineBinding } = await import('./fixtures/engine-binding.ts');
+    const ownerMembershipId = 'membership_1';
+    const { id: agentId } = await config.createAgent({ ...assistantAssignment().agent, creatorMembershipId: ownerMembershipId });
+    const engine = 'claude-code' as const;
+    const env = { ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId, engine, ownerMembershipId }]) };
+    useOfflineEngineLaneForTests(env);
+    t.after(() => useOfflineEngineLaneForTests(undefined));
+    await enroll(config, agentId, assistantAssignment().model!);
+    const { revision } = await config.getAgent(agentId);
+    const plan = compiledPlan(undefined, revision);
+    const instanceId = deriveRuntimePlanInstanceId(plan);
+    const turnJobId = 'turn_frozen_engine';
+    rememberInProcessTurnInput(createSlackTurnInput({ turnJobId, instanceId, runtimePlan: plan }));
+    const context = attemptContext(instanceId);
+    const work = createWorkModelInvocationInterceptor({
+      resolveTarget: async () => ({ generation: 'g1', turnJobId, instanceId }),
+    });
+    const lookup = () => work(AGENT_OPERATION, context, () => lookupAttemptModelAccess(context, async () => env));
+    assert.ok('engineModel' in await lookup());
+    await config.updateAgent(agentId, {}, revision, { kind: 'creator', membershipId: ownerMembershipId });
+    assert.equal((await config.getAgentFunding(agentId)).kind, 'engine');
+    await assert.rejects(lookup(), { reason: 'route_changed' });
+  });
+});
+
+test('the Slack lookup binds the plan staged for the attempt\'s TurnJob, and never falls back without it', async t => {
+  t.after(closeNodeStateStores);
   await withEnv({ ...NO_DEPLOYMENT_KEYS, ANTHROPIC_API_KEY: 'sk-ant-worker-secret', SLACK_STATE_DB_PATH: ':memory:' }, async () => {
     const plan = compiledPlan();
     const instanceId = deriveRuntimePlanInstanceId(plan);
@@ -760,7 +797,8 @@ test('the Slack lookup binds the plan staged for the attempt\'s TurnJob, and nev
   });
 });
 
-test('the routine lookup binds the running occurrence\'s frozen plan, owned by the attempt\'s installation', async () => {
+test('the routine lookup binds the running occurrence\'s frozen plan, owned by the attempt\'s installation', async t => {
+  t.after(closeNodeStateStores);
   await withEnv({ ...NO_DEPLOYMENT_KEYS, SLACK_STATE_DB_PATH: ':memory:' }, async () => {
     const store = getRoutineStore();
     const now = Date.now();
@@ -824,6 +862,14 @@ test('the routine lookup binds the running occurrence\'s frozen plan, owned by t
     await assert.rejects(
       lookupAttemptModelAccess(routineContext(scopedObjectName({ installationId: 'inst_a' }, 'routineagent_unowned')), async () => envA),
       /another installation/, 'a plan with no installation never runs under one');
+
+    const config = getConfigStore();
+    await config.createAgent({ ...assistantAssignment().agent, creatorMembershipId: 'membership_1' });
+    await (await import('./fixtures/engine-binding.ts')).enroll(config, 'agent_lookup');
+    const scheduled = () => lookupAttemptModelAccess(routineContext('routineagent_standalone'), async () => undefined);
+    await assert.rejects(scheduled(), /Scheduled runs/);
+    await config.updateAgent('agent_lookup', {}, undefined, { kind: 'member', membershipId: 'another' });
+    await assert.rejects(scheduled(), /Scheduled runs/);
 
     // No running occurrence names the instance: the attempt fails closed, never falls back.
     await assert.rejects(lookupAttemptModelAccess(routineContext('routineagent_unknown'), async () => undefined),

@@ -308,7 +308,9 @@ function piStandIn() {
     });
     return stream;
   };
+  const requests: string[] = [];
   const stream: StreamFunction = (sent, context) => {
+    requests.push(currentModelRequestPurpose() ?? 'unknown');
     if (currentModelRequestPurpose() === 'intent') {
       return answer(sent, [{ type: 'text', text: JSON.stringify({ disposition: 'reply', reason: 'substantive_request' }) }]);
     }
@@ -321,7 +323,7 @@ function piStandIn() {
     id: 'anthropic', auth: { apiKey: { name: 'stand-in', resolve: async () => ({ auth: {} }) } },
     models: [model], api: { stream, streamSimple: stream },
   }));
-  return { script, replies };
+  return { script, replies, requests };
 }
 
 const ingress = new Hono().route('/channels/slack', channel.route());
@@ -434,7 +436,6 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
       await provision(lane);
       configureModelRequestRecorder((record) => lane.stores.usage.recordModelRequest(record));
       const pi = piStandIn();
-      let decoy = false;
       let resolutions = 0;
       configureModelAccessResolver({ async resolve() {
         resolutions++;
@@ -483,8 +484,6 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         resolveInstallation: (workspaceId) => resolveSlackInstallationExecutionContext(workspaceId),
         executeTurn(turn, assignment, _platform, options) {
           if (options?.turnId && options.runId) runs.set(options.turnId, options.runId);
-          // Isolate the reply from the separate, intentionally unchanged intent judgment.
-          if (decoy) turn.interactionIntent = { disposition: 'reply', reason: 'substantive_request' };
           return runTurn(turn, assignment, laneEnv, options);
         },
       });
@@ -634,7 +633,11 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             () => [{ type: 'toolCall', id: 'call_pi_1', name: READ, arguments: { order: '42' } }],
             () => [{ type: 'text', text: 'Order 42 is packed.' }],
           );
+          const { ConfigStoreLogic } = await import('../src/config/store.ts');
+          const reads = t.mock.method(ConfigStoreLogic.prototype, 'getAgentFunding');
           const turn = await say({ user: OWNER, text: 'Is order 42 packed?' });
+          reads.mock.restore();
+          assert.equal(reads.mock.callCount(), 2, 'one admission and one relay read. Flue shares the live observation match');
           mixedThread = turn.root;
           piInstance = turn.instance;
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'Order 42 is packed.']]);
@@ -650,6 +653,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         });
 
         await t.test('a thread whose first turn ran on Pi: the native turn works and receives no Pi tool result', async () => {
+          pi.requests.length = resolutions = 0;
           await enroll(lane.stores.config, AGENT, AGENT_MODEL);
           setVariable(true);
           orders.answers.push('due Thursday');
@@ -657,6 +661,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, mixedThread, 'Order 43: due Thursday']]);
           assert.equal(turn.footer, ENGINE_FOOTER);
           assert.equal(pi.replies.length, 2, 'no Pi step answered this turn');
+          assert.deepEqual([resolutions, pi.requests], [0, []]);
           assert.ok(piInstance && turn.instance === piInstance, 'both turns ran in the thread\'s one Flue instance');
           const { stdin } = turn.launches[0]!.report();
           for (const earlier of ['Is order 42 packed?', 'Order 42 is packed.', 'And when is order 43 due?']) {
@@ -1076,8 +1081,33 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         });
         await enroll(lane.stores.config, AGENT, AGENT_MODEL);
 
+        await t.test('open and blocked subscriptions judge candidates, approvals and replacements without the decoy', async () => {
+          const { admissionJudges, mayJudgeReplacement } = await import('../src/slack/turn-funding.ts');
+          const { turnPayer } = await import('../src/slack/turn-payer.ts');
+          const { classifySkillReplacement } = await import('../src/slack/interaction-intent.ts');
+          const config = lane.stores.config;
+          pi.requests.length = resolutions = 0;
+          for (const enabled of [false, true]) {
+            setVariable(enabled);
+            const payer = turnPayer(laneEnv, AGENT, await config.getAgentFunding(AGENT));
+            assert.equal(Boolean(payer?.route), enabled);
+            const { classify, approve } = admissionJudges(payer);
+            const text = 'Maybe take another look at this?';
+            const requestedModel = AGENT_MODEL;
+            assert.equal((await classify({
+              workspaceId: TEAM, channelId: PUBLIC_CHANNEL, eventId: 'candidate', source: 'reaction_added',
+              guaranteed: false, text, requestedModel, profileInstructions: 'Read orders.',
+            }, laneEnv)).intent.disposition, 'ignore');
+            assert.equal((await approve({ text, change: 'Archive Sprout', requestedModel }, { env: laneEnv })).approval, 'other');
+            const replace = await mayJudgeReplacement(config, AGENT) &&
+              (await classifySkillReplacement({ text, skillNames: ['orders'], requestedModel }, { env: laneEnv })).replace;
+            assert.equal(replace, false);
+            assert.deepEqual([resolutions, pi.requests], [0, []]);
+          }
+        });
+
         await t.test('the connection is withdrawn between the tool call and the next step: the turn fails closed with no further model step', async () => {
-          decoy = true;
+          pi.requests.length = 0;
           resolutions = 0;
           orders.answers.push('never read by the engine');
           orders.during = async () => {
@@ -1089,7 +1119,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);
           assert.deepEqual(turn.link, ['claim', 'permit', 'stop', 'erase', 'release'],
             'the tool result never reached the engine and no second request was permitted');
-          assert.equal(resolutions, 0);
+          assert.deepEqual([resolutions, pi.requests], [0, []]);
           assert.equal(turn.reports.length, 1);
           assert.deepEqual(turn.engineEvents, [{ event: 'chickpea.native_engine.step_refused', refusal: 'connection_changed' }]);
           assert.deepEqual(turn.replyRows.map(({ outcome, id }) => [outcome, id]),
@@ -1127,6 +1157,19 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.equal(held.shadows[0]?.mismatch, 'tool_roster');
         });
 
+        await t.test('a creator mentioning a blocked Agent in another Agent’s thread gets one failure', async () => {
+          setVariable(false);
+          const thread = timestamp();
+          const other = await lane.stores.config.getAgent('agent_chickpea');
+          await lane.stores.config.putAgentThreadRoute({
+            workspaceId: TEAM, channelId: PUBLIC_CHANNEL, threadTs: thread, agentId: other.id,
+            agentGeneration: other.configurationGeneration ?? other.revision, ownerIncarnation: 1,
+          });
+          const result = await say({ user: OWNER, thread, text: '<!subteam^SSPROUT|@sprout> Check the parcel.' });
+          assert.deepEqual(result.finals, [[PUBLIC_CHANNEL, thread, AGENT_FAILURE_TEXT]]);
+          assert.deepEqual([resolutions, pi.requests], [0, []]);
+        });
+
         for (const [condition, reason] of [
           ['binding', 'deployment'], ['variable', 'deployment'], ['owner', 'allow_list'],
           ['engine', 'deployment'], ['model', 'model'], ['suspended', 'funding'],
@@ -1153,7 +1196,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             const other = await say({ user: MEMBER, text });
             assert.deepEqual(other.finals, []);
             assert.equal(lane.slack.finals().filter(entry => entry.index >= turn.mark).length, 1);
-            assert.equal(resolutions, 0);
+            assert.deepEqual([resolutions, pi.requests], [0, []]);
             assert.equal(pi.replies.length, replies);
             assert.deepEqual(await pendingTurns(), []);
           });

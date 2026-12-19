@@ -10,6 +10,7 @@ import {
 } from '../src/slack/transport/types.ts';
 import { useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
 import { admissionAgentInstance } from '../src/slack/admission-agent-wake.ts';
+import * as batchModule from '../src/config/turn-read-batch.ts';
 import { prepareAtHandoff } from '../src/slack/engine-admission.ts';
 import { drainAlarmTurnJobs } from '../src/slack/alarm-turn-drain.ts';
 import {
@@ -19,7 +20,7 @@ import {
   turnJobRunSpeaker,
 } from '../src/slack/installation-execution.ts';
 import { slackTurnExecutor } from '../src/slack/turn-executor-flag.ts';
-import { permitsQueuedTurn } from '../src/slack/turn-payer.ts';
+import { queuedTurnFunding } from '../src/slack/turn-payer.ts';
 import { removeEndedReceipts } from '../src/slack/turn-executor.ts';
 import {
   startRelayAlarmMetrics,
@@ -68,7 +69,7 @@ import { givenUpRecoveryText } from '../src/usage/run-settlement.ts';
 
 // What the transplanted turn executor imports for stop records.
 const stopGlobals = {
-  isTurnJobStopRefusal, TURN_STOP_HOLD_RETRY_MS, turnJobGate, removeEndedReceipts, permitsQueuedTurn,
+  isTurnJobStopRefusal, TURN_STOP_HOLD_RETRY_MS, turnJobGate, removeEndedReceipts, queuedTurnFunding,
   webTurnSupport, WEB_CONVERSATION_SUPPORT_RETRY_MS, logWebTurnNotRunnable, webWaitOpen, WebTurnUnstaged,
   isWebTurnRefusal, logWebTurnRefused, isWebConversationId,
 };
@@ -145,7 +146,8 @@ type Probe = {
   maintainWork(at: number): Promise<Result>;
   testRunModelAccessBind(instanceId: string, submissionId: string): Promise<Result>;
 };
-const ProbeClass = vm.runInNewContext(compiled, {
+const ProbeClass = vm.runInNewContext(compiled.replace("import('./config/turn-read-batch.ts')", 'Promise.resolve(batchModule)'), {
+  Promise, batchModule,
   Date,
   ResidencyHold,
   storeResidencyHoldMs,
@@ -1255,6 +1257,9 @@ test('gateway inbox admission prepares the engine once during the alarm hand-off
   t.after(() => useOfflineEngineLaneForTests(undefined));
   Object.assign(probe.ctx, { waitUntil: (task: Promise<void>) => tasks.push(task) });
   Object.assign(probe.stores, { objectInventory: { recordAgentInstance() {} } });
+  Object.assign((probe.stores as { config: object }).config, {
+    getAgentFunding: async () => ({ kind: 'engine', ownerMembershipId, modelPin: 'anthropic/claude-sonnet' }),
+  });
   Object.assign((probe.stores as { turnJobs: object }).turnJobs, { queuedBehind: () => false });
   await probe.alarm();
   await Promise.all(tasks);

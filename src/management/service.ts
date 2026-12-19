@@ -487,6 +487,7 @@ export interface WorkspaceManagementServiceInput {
     | 'listAgents'
     | 'listUserAgents'
     | 'getAgent'
+    | 'getAgentFunding'
     | 'createAgent'
     | 'updateAgent'
     | 'deleteAgent'
@@ -1347,6 +1348,8 @@ export class WorkspaceManagementService {
     const text = requestAddressedHere(actor);
     const { judgeSkillReplacement } = this.stores;
     if (!text || !judgeSkillReplacement || !origin.agentId || !origin.eventId) return false;
+    const { mayJudgeReplacement } = await import('../slack/turn-funding.ts');
+    if (!await mayJudgeReplacement(this.stores.config, origin.agentId)) return false;
     const routed = await optionalAgent(this.stores.config, origin.agentId);
     const pinned = routed?.kind === 'user' ? routed.model : undefined;
     const workspaceDefault = pinned ? undefined : await this.stores.config.getWorkspaceModelDefault(origin.workspaceId);

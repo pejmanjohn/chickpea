@@ -53,7 +53,6 @@ import { startNodeGatewaySession } from './slack/gateway/node-runtime.ts';
 import { currentFlueObservationContext, workModelInvocationInterceptor } from './work/model-invocation.ts';
 import { ModelStepMarks } from './observability/runtime-latency.ts';
 import { readStagedSlackObservationTarget } from './agents/turn-input.ts';
-import { modelAccessInterceptor } from './agents/model-access-lookup.ts';
 import { nativeEngineInterceptor } from './agents/native-engine-gate.ts';
 import { runFeeInterceptor } from './config/run-fee-interceptor.ts';
 import { observeModelAccess } from './config/model-access.ts';
@@ -186,7 +185,7 @@ instrument({
 // the work interceptor, so a Slack attempt reuses its TurnJob match.
 instrument({
   key: Symbol.for('chickpea.model-access'),
-  interceptor: modelAccessInterceptor,
+  interceptor: async (...args) => (await import('./agents/model-access-lookup.ts')).modelAccessInterceptor(...args),
   observe: observeModelAccess,
   dispose() {},
 });

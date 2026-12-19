@@ -14,11 +14,15 @@ function effectiveModel({ assignment }: AdmissionJob) {
 export async function prepareAtHandoff(
   env: PlatformEnv, job: PendingTurnJob, firstHandoff: boolean, web: boolean,
   instanceId: string | undefined, jobs: Pick<TurnJobStoreLogic, 'queuedBehind'>,
+  config: Pick<import('../config/store.ts').ConfigStore, 'getAgentFunding'>,
 ): Promise<void> {
   if (!parseEngineRoutes(env.CHICKPEA_NATIVE_ENGINES).some(route => route.agentId === job.assignment.agentId)) return;
   // Snapshot queue order in the same synchronous turn as assignRunner.
   const origin = engineTimingOrigin();
   const queuedBehind = firstHandoff && !web && !!instanceId && jobs.queuedBehind(job.id);
+  const funding = await config.getAgentFunding(job.assignment.agentId);
+  if (funding.kind !== 'engine' || funding.ownerMembershipId !== job.assignment.agent.creatorMembershipId ||
+      funding.modelPin !== effectiveModel(job)) return;
   const { preparePrediction } = await import('../sandbox/native/engine-prediction.ts');
   await preparePrediction(env, job, effectiveModel(job), { firstHandoff, web, instanceId, queuedBehind }, origin);
 }

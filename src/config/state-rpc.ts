@@ -385,7 +385,7 @@ export interface TagStateRpc {
   configMarkOAuthReauthorizationRequired(
     target: OAuthReauthorizationTarget,
   ): Promise<StateRpcResult<boolean>>;
-  configMarkApiCredentialReady(target: ApiCredentialTarget): Promise<StateRpcResult<boolean>>;
+  configMarkApiCredentialReady(target: ApiCredentialTarget, editor?: AgentEditor): Promise<StateRpcResult<boolean>>;
   configDeleteAgent(
     agentId: string,
     expectedRevision?: number,
@@ -662,6 +662,7 @@ export interface TagStateRpc {
   slackFlueObservationMatch(
     instanceId: string,
     submissionId?: string,
+    withFunding?: boolean,
   ): Promise<StateRpcResult<FlueObservationTarget | null>>;
   /** A live test run's plan for its instance, binding its first submission (TestRunStoreLogic.bindModelAccess). */
   testRunModelAccessBind(

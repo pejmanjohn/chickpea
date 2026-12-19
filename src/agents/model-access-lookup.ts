@@ -28,12 +28,7 @@
  * still runs, under its own submission. Standalone binds the installation's
  * current keys.
  *
- * Routine intent has no dispatch site and no persisted run. Standalone keeps
- * today's live keys for it; a deployment serving many installations refuses
- * it outright, so a future dispatcher fails loudly instead of running on an
- * installation's current key. Such a dispatcher would persist the attempt's
- * plan, with its frozen credential and installation, before `init`, and this
- * lookup would read it by instance as it does for routine execution.
+ * Routine intent has no persisted Agent binding. Refuse it until one exists.
  */
 import type { FlueExecutionContext } from '@flue/runtime';
 
@@ -111,10 +106,15 @@ export async function lookupAttemptModelAccess(
 ): Promise<AttemptModelAccess> {
   const env = await agentEnv();
   const { instanceId, submissionId } = context;
+  let matchedFunding: import('../config/agent-funding.ts').AgentFunding | undefined;
   let plan: RuntimePlanV2 | undefined;
   switch (context.agentName) {
     case CHICKPEA_SLACK_AGENT_NAME:
-      if (instanceId && submissionId) plan = await slackTurnPlan(instanceId, submissionId, env);
+      if (instanceId && submissionId) {
+        const match = await slackTurnPlan(instanceId, submissionId, env);
+        plan = match?.plan;
+        matchedFunding = match?.funding;
+      }
       break;
     case CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME:
       if (instanceId) plan = await routineOccurrencePlan(instanceId, env);
@@ -142,16 +142,19 @@ export async function lookupAttemptModelAccess(
           'Routine intent is not offered on a deployment serving many installations.',
         );
       }
-      return { env };
+      throw new ModelAccessError('scope_missing', 'Routine intent has no persisted Agent funding binding.');
     default:
       return { env };
   }
   if (!plan || !instanceId) {
     throw new ModelAccessError('scope_missing', 'No persisted run binds model access for this attempt.');
   }
-  if (context.agentName === CHICKPEA_SLACK_AGENT_NAME) {
-    const funding = await getConfigStore(env).getAgentFunding(plan.agentId);
+  if (context.agentName === CHICKPEA_SLACK_AGENT_NAME || context.agentName === CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME) {
+    const funding = matchedFunding ?? await getConfigStore(env).getAgentFunding(plan.agentId);
     if (forbidsOrdinaryCredentials(funding, 'reply') || plan.runtimeModelRoute?.source === 'native_engine') {
+      if (context.agentName !== CHICKPEA_SLACK_AGENT_NAME) {
+        throw new ModelAccessError('scope_missing', 'Scheduled runs cannot use subscription funding.');
+      }
       assertRuntimePlanInstallation(plan, instanceId);
       assertInstallationOwnership(plan.installation, env);
       return (await import('./engine-route.ts')).engineAccess(env, plan, funding, submissionId ?? instanceId);
@@ -249,18 +252,24 @@ async function slackTurnPlan(
   instanceId: string,
   submissionId: string,
   env: PlatformEnv | undefined,
-): Promise<RuntimePlanV2 | undefined> {
+) {
   // Reuses the work interceptor's TurnJob match for this attempt.
   const observed = currentFlueObservationContext();
   const target = observed?.target && observed.instanceId === instanceId && observed.submissionId === submissionId
     ? observed.target
-    : await getSlackStateStore(env).matchFlueObservation?.(instanceId, submissionId);
+    : await getSlackStateStore(env).matchFlueObservation?.(instanceId, submissionId, true);
   if (!target) return undefined;
   const staged = readStagedSlackTurnInput(
     target.turnJobId,
     isCloudflareTarget() ? undefined : (turnJobId) => getSlackStateStore(env).readTurnInputJson?.(turnJobId),
   );
-  return staged?.instanceId === instanceId ? staged.runtimePlan : undefined;
+  if (staged?.instanceId !== instanceId) return;
+  const plan = staged.runtimePlan;
+  const live = observed?.target === target && observed.live ? await observed.live : target;
+  if (!live || live.turnJobId !== target.turnJobId) return;
+  const funding = live.agentFunding?.agentId === plan.agentId
+    ? live.agentFunding.value : undefined;
+  return { plan, funding };
 }
 
 async function testRunPlan(

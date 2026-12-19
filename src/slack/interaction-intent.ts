@@ -410,6 +410,7 @@ export interface GuaranteedInteractionJudgment {
 }
 
 export interface GuaranteedInteractionJudgmentOptions {
+  readonly localOnly?: boolean;
   readonly env: PlatformEnv | undefined;
   readonly settings?: SettingsStore;
   readonly turnJobId?: string;
@@ -571,15 +572,6 @@ export function judgeGuaranteedInteraction(
     return { basis, lateChecklist: Promise.resolve(undefined), managementLikely: Promise.resolve(false), settled };
   }
 
-  const classify = options.classify ?? ((input: SlackInteractionIntentContext) =>
-    classifySlackInteraction(input, options.env, undefined, undefined, {
-      ...(options.settings ? { settings: options.settings } : {}),
-    }));
-  // The model side never rejects by contract; a rejection would otherwise hang `basis`.
-  const model = classify(context).then(
-    (classification) => ({ classification, ms: Date.now() - startedAt }),
-    () => ({ classification: { intent: fallbackIntent(true), failed: true }, ms: Date.now() - startedAt }),
-  );
   const adopted = options.early && sameJudgmentContext(options.early.context, context) ? options.early : undefined;
   const calls = adopted ?? askClefCalls(context, options.env);
   const { management } = calls;
@@ -593,6 +585,35 @@ export function judgeGuaranteedInteraction(
     ...(options.early && !adopted ? { rejudged: true } : {}),
   };
 
+  if (options.localOnly) {
+    const basis = clef.then(async ({ outcome, early }) => {
+      // Clef's disposition is calibrated. Its emoji and target are not.
+      const react = outcome.kind === 'read' && outcome.reading.choice === 'react_only' &&
+        outcome.reading.probabilities.react_only >= CLEF_CONFIDENT_TOP &&
+        outcome.reading.memory < CLEF_MEMORY_POSSIBLE && context.source !== 'reaction_added';
+      const intent: SlackInteractionIntent = early.kind === 'dispatch' ? early.intent : react
+        ? { disposition: 'react_only', reason: 'pure_ack', reaction: 'seen', target: 'trigger' }
+        : fallbackIntent(true);
+      await options.record(intent);
+      basisMs = Date.now() - startedAt;
+      return intent;
+    });
+    const settled = Promise.all([basis.catch(() => undefined), clef, management]).then(([intent, { outcome, early }, managed]) =>
+      emit({ ...adoption, recordedBy: intent ? 'clef' : 'unrecorded', ...(intent ? { basis: intent.disposition } : {}),
+        ...(basisMs === undefined ? {} : { basisMs }), clef: outcome.kind, gate: early.kind,
+        management: managed.kind, managementFired: managementFired(managed) }));
+    return { basis, lateChecklist: Promise.resolve(undefined), managementLikely, settled };
+  }
+
+  const classify = options.classify ?? ((input: SlackInteractionIntentContext) =>
+    classifySlackInteraction(input, options.env, undefined, undefined, {
+      ...(options.settings ? { settings: options.settings } : {}),
+    }));
+  // The model side never rejects by contract; a rejection would otherwise hang `basis`.
+  const model = classify(context).then(
+    (classification) => ({ classification, ms: Date.now() - startedAt }),
+    () => ({ classification: { intent: fallbackIntent(true), failed: true }, ms: Date.now() - startedAt }),
+  );
   // Exactly one decider. A promise keeps its first resolution, so whichever
   // settles first decides and a late Clef dispatch records nothing.
   type Decided =

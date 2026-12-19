@@ -436,6 +436,7 @@ export interface SlackStateStore extends SlackClaimStore, SlackThreadRegistry {
   matchFlueObservation?(
     instanceId: string,
     submissionId?: string,
+    withFunding?: boolean,
   ): Promise<FlueObservationTarget | undefined>;
   /** A live test run's plan, binding the run to its first submission; none for another. */
   bindTestRunModelAccess?(instanceId: string, submissionId: string): Promise<{ runtimePlan: unknown } | undefined>;

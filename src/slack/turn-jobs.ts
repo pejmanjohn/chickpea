@@ -1,3 +1,4 @@
+import { replyFunding } from '../config/agent-funding-read.ts';
 import { hasTurnPayers, storedPayer, permitsPlan, permitsContributor, type TurnPayer } from './turn-payer.ts';
 import { parseFrontDeskHandoff } from './front-desk-tool.ts';
 import { RUN_RECEIPT_KEY_PREFIXES } from './run-receipt-keys.ts';
@@ -2625,12 +2626,14 @@ export class TurnJobStoreLogic {
   matchFlueObservation(
     instanceId: string,
     submissionId?: string,
+    withFunding = false,
   ): FlueObservationTarget | undefined {
     validateOpaqueAgentId(instanceId, 'instance id');
     if (submissionId !== undefined) validateBoundedString(submissionId, 'submission id', 200);
+    const projection = withFunding ? "id, observation_json, json_extract(assignment_json, '$.agentId') AS agent" : 'id, observation_json';
     const exact = submissionId
       ? this.db.all(
-          `SELECT id, observation_json FROM turn_jobs
+          `SELECT ${projection} FROM turn_jobs
            WHERE delivered = 0 AND agent_instance_id = ? AND submission_id = ?
            LIMIT 2`,
           instanceId,
@@ -2649,7 +2652,7 @@ export class TurnJobStoreLogic {
     const candidates = exact.length > 0
       ? exact
       : this.db.all(
-          `SELECT id, observation_json FROM turn_jobs
+          `SELECT ${projection} FROM turn_jobs
            WHERE delivered = 0 AND agent_instance_id = ?
              AND dispatch_started_at IS NOT NULL AND submission_id IS NULL
            ORDER BY dispatch_started_at LIMIT 2`,
@@ -2659,7 +2662,9 @@ export class TurnJobStoreLogic {
     const row = candidates[0]!;
     if (!row.observation_json) return undefined;
     const observation = parseFlueObservation(JSON.parse(String(row.observation_json)));
+    const agentId = row.agent;
     return {
+      ...(typeof agentId === 'string' ? { agentFunding: { agentId, value: replyFunding({ db: this.db }, agentId) } } : {}),
       ...observation,
       turnJobId: String(row.id),
       instanceId,

@@ -1311,7 +1311,7 @@ function writeConnections(config: ConfigStoreLogic): void {
     agentId: RESEARCHER,
     connectionId: weatherApi.id,
     credentialRef: weatherApi.credentialRef!,
-  }), 'mark API credential ready');
+  }, { kind: 'creator', membershipId: researcher.creatorMembershipId! }), 'mark API credential ready');
   const docs = config.getAgent(RESEARCHER).mcpServers.find(({ id }) => id === 'mcp_scenario_docs')!;
   must(config.markOAuthReauthorizationRequired({
     lane: 'mcp',

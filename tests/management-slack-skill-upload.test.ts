@@ -354,6 +354,19 @@ test('a same-name skill is replaced only when the person\'s message asks, and un
   }
 });
 
+test('a subscription keeps installed skills without reaching the replacement judge', async () => {
+  const { f, agent, judged } = await slackFixture('funded-upload', undefined, async () => true);
+  try {
+    await (await import('./fixtures/engine-binding.ts')).enroll(f.config, agent.id);
+    const signal = personMessage(f, { attachmentFileIds: 'F0ALPHA,F0BETA', requesterText: 'Replace alpha.' });
+    const result = receipt(await upload(f, signal!));
+    assert.deepEqual(names(result.conflicts), ['alpha']);
+    assert.deepEqual(judged, []);
+  } finally {
+    f.close();
+  }
+});
+
 for (const [label, judge] of [
   ['the judge says no', async () => false],
   ['the judge fails', async () => { throw new Error('side call unavailable'); }],

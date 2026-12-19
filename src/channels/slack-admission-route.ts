@@ -2,7 +2,7 @@ import { agentAppAnswersIn, agentAppPostingBot, chickpeaBotIsMember } from '../s
 import { provisionSlackInteractionMember, slackInteractionMayUseGrantedChannel } from '../auth/slack-admission.ts';
 import { effectiveSlackConfigFromAssignment } from '../config/effective-config.ts';
 import { resolveModelCredentialAttribution } from '../config/model-credential-refs.ts';
-import { fundedAssignment, permitsContributor, turnPayer, type TurnPayer } from '../slack/turn-payer.ts';
+import { permitsContributor, turnPayer, type TurnPayer } from '../slack/turn-payer.ts';
 import { resolveModelPolicyForAssignment } from '../config/model-policy.ts';
 import { ModelResolutionError } from '../config/errors.ts';
 import type { AssignmentSurface } from '../config/resolver.ts';
@@ -312,7 +312,7 @@ export async function resolveAdmissionAssignment(input: {
         actor: agentRoutingActor.routing,
         async mayTransfer(agent) {
           const payer = turnPayer(platformEnv, agent.id, await store.getAgentFunding(agent.id));
-          return !payer?.reason && permitsContributor(payer, agent.id, {
+          return permitsContributor(payer, agent.id, {
             userId: turn.userId, actorMembershipId: agentRoutingActor?.principal?.membershipId,
           });
         },
@@ -469,6 +469,7 @@ export async function resolveAdmissionAssignment(input: {
       const snapshotKey = guestAgent ? slackGuestThreadKey(threadKey, guestAgent.id) : threadKey;
       const existingSnapshot = stores.snapshots.get(snapshotKey);
       void existingSnapshot.catch(() => undefined);
+      const { fundedAssignment } = await import('../slack/turn-funding.ts');
       const funding = await store.getAgentFunding(routedAssignment.agentId);
       payer = turnPayer(platformEnv, routedAssignment.agentId, funding);
       const policyAssignment = funding.kind === 'engine'

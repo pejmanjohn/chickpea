@@ -1,4 +1,4 @@
-import { permitsQueuedTurn } from './turn-payer.ts';
+import { queuedTurnFunding } from './turn-payer.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { AppStores, PlatformEnv } from '../config/state-backend.ts';
 import type {
@@ -265,7 +265,8 @@ export async function executeTurnJob(
     options.onRetry(TURN_STOP_HOLD_RETRY_MS);
     return false;
   }
-  if (!await permitsQueuedTurn(ports.env, job, ports.appStores?.config)) {
+  const turnFunding = await queuedTurnFunding(ports.env, job, ports.appStores?.config);
+  if (!turnFunding) {
     await ports.turnJobs.markError(job.id);
     if (job.turn.interactionIntent?.disposition === 'work') {
       await ports.slack.setActiveWork(slackAgentThreadKey(job.turn, job.assignment), job.id, false);
@@ -408,6 +409,7 @@ export async function executeTurnJob(
     const recoveryText = await givenUpRecoveryText(ports.env, flueDispatch, frozenPlan, job.turn.channelId);
     try {
       await ports.runTurn(job.turn, job.assignment, ports.env, {
+        turnFunding,
         client,
         installationContext,
         turnId: job.id,
@@ -569,6 +571,7 @@ export async function executeTurnJob(
       !stoppedBeforeDispatch;
     if (!claimsFollowUps) await attemptRecorded;
     await ports.runTurn(job.turn, job.assignment, ports.env, {
+      turnFunding,
       client,
       installationContext,
       turnId: job.id,

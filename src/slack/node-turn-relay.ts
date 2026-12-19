@@ -1,4 +1,4 @@
-import { permitsQueuedTurn } from './turn-payer.ts';
+import { queuedTurnFunding } from './turn-payer.ts';
 import type { WebClient } from '@slack/web-api';
 import { settlementFailureFacts } from './agent-failure-diagnostics.ts';
 
@@ -534,7 +534,8 @@ function createNodeThreadDrain(
         if (!options.state) scheduleNodeTurnRelayRetry(env, TURN_STOP_HOLD_RETRY_MS);
         return false;
       }
-      if (!await permitsQueuedTurn(env, job)) {
+      const turnFunding = await queuedTurnFunding(env, job);
+      if (!turnFunding) {
         if (markTurnError) await markTurnError(job.id);
         else await markTurnDelivered(job.id);
         if (job.turn.interactionIntent?.disposition === 'work') {
@@ -647,6 +648,7 @@ function createNodeThreadDrain(
       const deliverRecoveryFailure = async (reasonCode: string): Promise<boolean> => {
         try {
           await executeTurn(job.turn, job.assignment, env, {
+            turnFunding,
             ...(installationContext
               ? { client: installationContext.client, installationContext }
               : options.client
@@ -754,6 +756,7 @@ function createNodeThreadDrain(
             }
           : undefined;
         await executeTurn(job.turn, job.assignment, env, {
+          turnFunding,
           ...(installationContext
             ? { client: installationContext.client, installationContext }
             : options.client

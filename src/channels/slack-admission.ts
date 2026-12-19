@@ -1,4 +1,4 @@
-import { fundedAssignment, permitsContributor } from '../slack/turn-payer.ts';
+import { permitsContributor, turnPayer } from '../slack/turn-payer.ts';
 import { admissionSpeaker, agentSlackAppsHost } from '../slack/agent-apps/index.ts';
 import { provisionSlackInteractionMember } from '../auth/slack-admission.ts';
 import { resolveEffectiveSlackConfig } from '../config/effective-config.ts';
@@ -12,7 +12,6 @@ import { getWebChatStore } from '../config/state-backend.ts';
 import { frontDeskTakeoverKey } from '../slack/front-desk.ts';
 import {
   classifySlackInteraction,
-  classifySlackManagementApproval,
   resolveImmediateSlackInteractionIntent,
   shouldResolveSlackManagementApproval,
   slackSteeringCommand,
@@ -193,7 +192,9 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
   // Direct-message assignments are intentionally live rather than snapshotted,
   // so attach the same non-secret credential attribution at admission time.
   // A model-resolution error still follows the existing sanitized-failure path.
-  const { payer } = routed;
+  let { payer } = routed;
+  const { admissionJudges, fundedAssignment } = await import('../slack/turn-funding.ts');
+  const { localOnly, classify, approve } = admissionJudges(payer);
   if (!payer && !assignment.modelCredential) {
     try {
       if (assignment.model) {
@@ -428,13 +429,13 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
         } : {}),
         judge: async (reply) => {
           const requestedModel = assignment.model ?? null;
-          const judgment = await classifySlackManagementApproval({ ...reply, requestedModel }, {
+          const judgment = await approve({ ...reply, requestedModel }, {
             env: platformEnv,
             settings: stores.settings,
             // A web send's message is held for its one reader by the store.
             ...(web ? {} : { once: () => state.claim(`approval:${msgKey}`) }),
           });
-          await recordInteractionClassifierUsage({
+          if (!localOnly) await recordInteractionClassifierUsage({
             turn,
             assignment,
             classification: judgment,
@@ -537,6 +538,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
         slackClient as ReturnType<typeof createSlackWebClient>,
         {
           config: stores.config,
+          classify,
           installation: {
             transportMode: installation.transportMode,
             ...(installation.botUserId ? { botUserId: installation.botUserId } : {}),
@@ -544,7 +546,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
         },
       );
       if (classification.intent.disposition === 'ignore') {
-        await recordInteractionClassifierUsage({
+        if (!localOnly) await recordInteractionClassifierUsage({
           turn,
           assignment,
           classification,
@@ -559,14 +561,15 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
       }
       turn.interactionIntent = classification.intent;
       promotedDecisionKey = decisionKey;
-      promotedClassifierUsage = { classification, requestedModel };
+      if (!localOnly) promotedClassifierUsage = { classification, requestedModel };
 
       // Candidate classification may take long enough for configuration to
       // change. Re-resolve at promotion; the ensuing TurnJob is the freeze.
       if (surface === 'channel') {
         const funding = await stores.config.getAgentFunding(assignment.agentId);
+        payer = turnPayer(platformEnv, assignment.agentId, funding);
         assignment = funding.kind === 'engine' ? fundedAssignment(assignment, funding.modelPin)
-          : funding.kind === 'unavailable' ? assignment : await withAdmittedModelCredential(liveChannelConfig
+          : localOnly || funding.kind === 'unavailable' ? assignment : await withAdmittedModelCredential(liveChannelConfig
           ? await resolveEffectiveSlackConfig(turn.workspaceId, turn.channelId, {
               agents: stores.config,
               grants: stores.config,
@@ -627,6 +630,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
   }
 
   return commitTurnAdmission({
+    payer,
     admission: input,
     assignment,
     admissionTruth,

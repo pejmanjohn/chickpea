@@ -1358,7 +1358,8 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   }
 
   async configGetAgentFunding(id: string, creator?: string): Promise<StateRpcResult<AgentFunding>> {
-    return this.call(stores => stores.config.getAgentFunding(id, creator));
+    const { fundingFor } = await import('./config/agent-funding.ts');
+    return this.call(stores => fundingFor(stores.config, id, creator));
   }
 
   async configChangeAgentFunding(change: AgentFundingChange): Promise<StateRpcResult<AgentFundingResult>> {
@@ -1402,8 +1403,9 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return this.call((stores) => stores.config.markOAuthReauthorizationRequired(target));
   }
 
-  async configMarkApiCredentialReady(target: ApiCredentialTarget): Promise<StateRpcResult<boolean>> {
-    return this.call((stores) => stores.config.markApiCredentialReady(target));
+  async configMarkApiCredentialReady(target: ApiCredentialTarget, editor?: AgentEditor): Promise<StateRpcResult<boolean>> {
+    if (!editor) throw new Error('Agent editor required.');
+    return this.call((stores) => stores.config.markApiCredentialReady(target, editor));
   }
 
   async configDeleteAgent(
@@ -1996,10 +1998,8 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return this.call(stores => checkEngineAuthority(stores, request));
   }
 
-  async slackFlueObservationMatch(instanceId: string, submissionId?: string) {
-    return this.call((stores) =>
-      stores.turnJobs.matchFlueObservation(instanceId, submissionId) ?? null,
-    );
+  async slackFlueObservationMatch(instanceId: string, submissionId?: string, withFunding?: boolean) {
+    return this.call(stores => stores.turnJobs.matchFlueObservation(instanceId, submissionId, withFunding) ?? null);
   }
 
   /** The model-access lookup's binding of a test run's attempt to its live row. */
@@ -2990,8 +2990,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   }
 
   async configReadTurnBatch(id: string, reads: readonly StateRead[]): Promise<Array<StateRpcResult<unknown> | null>> {
-    const funding = await this.configGetAgentFunding(id);
-    return funding.ok && funding.value.kind === 'ordinary' ? [funding, ...await this.stateReadBatch(reads)] : [funding];
+    return (await import('./config/turn-read-batch.ts')).fundedTurnReads(this, id, reads);
   }
 
   /** A thread runner's turn reads, in one round trip (config/turn-read-batch.ts). */
@@ -3467,7 +3466,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       // Both assignment paths hold the row from before assignRunner. A
       // reconnect keeps its preflight failure on that snapshot until assignment.
       const fresh = firstHandoff && !job.recoveryReason && !this.firstHandoffs.has(job.id);
-      this.engineBackground(prepareAtHandoff(env, job, fresh, web, agentWake?.instanceId, stores.turnJobs));
+      this.engineBackground(prepareAtHandoff(env, job, fresh, web, agentWake?.instanceId, stores.turnJobs, stores.config));
     }
     let admissionStatus: AdmissionStatusMark | undefined;
     if (firstHandoff && !web) {

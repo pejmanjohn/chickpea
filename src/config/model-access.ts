@@ -280,8 +280,16 @@ export function providerPrefix(model: string): string {
   return separator > 0 ? model.slice(0, separator) : model;
 }
 
-export function forbidsOrdinaryCredentials(funding: import('./agent-funding.ts').AgentFunding, purpose: ModelRequestPurpose) {
-  return purpose === 'reply' && funding.kind !== 'ordinary';
+/** A blocked choice still reserves its turn. A running engine keeps the
+ * reservation if the creator clears funding during a tool call. */
+export function forbidsOrdinaryCredentials(
+  funding: import('./agent-funding.ts').AgentFunding | import('../slack/turn-payer.ts').TurnPayer | undefined,
+  purpose: ModelRequestPurpose,
+  frozenSource?: string,
+) {
+  if (purpose === 'image') return false;
+  return Boolean((funding && (!('kind' in funding) || funding.kind !== 'ordinary')) ||
+    frozenSource === 'native_engine' || (purpose === 'intent' && cells.getStore()?.engineModel));
 }
 
 /** What the trusted host knows about one attempt before its first model call. */

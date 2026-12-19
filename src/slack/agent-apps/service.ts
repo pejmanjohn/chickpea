@@ -1841,8 +1841,7 @@ export class AgentSlackApps {
 
   private async ownerEditor(agent: CustomAgentConfig, userId: string) {
     const membership = await this.deps.ownerMembership((await this.installation()).teamId, userId);
-    if (!membership) throw new Error('Slack owner membership unavailable.');
-    return agentEditor(agent, membership);
+    return membership ? agentEditor(agent, membership) : 'unverified' as const;
   }
 
   /** Apply `event` to the Agent's record; a lost compare-and-set re-reads and re-applies when the state still allows it. */

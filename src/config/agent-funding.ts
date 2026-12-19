@@ -1,7 +1,30 @@
+import { createHash } from 'node:crypto';
 import { validAgentCredentialIncarnation } from './connection-credential-binding.ts';
 import { UnknownAgentError } from './errors.ts';
-import { knownEngine, validPin, readAgentFunding, type Store, type Choice, type AgentFunding } from './agent-funding-read.ts';
-export { readAgentFunding, type AgentFunding, type FundingEngine } from './agent-funding-read.ts';
+import { knownEngine, validPin, replyFunding, decodeFunding, type Store, type Choice, type AgentFunding } from './agent-funding-read.ts';
+export type { AgentFunding, FundingEngine } from './agent-funding-read.ts';
+
+export function fundingFor(store: Store, id: string, creator?: string) {
+  return creator === undefined ? replyFunding(store, id) : readAgentFunding(store, id, creator);
+}
+
+export function readAgentFunding({ db }: Store, agentId: string, creator?: string): AgentFunding {
+  const row = db.get(
+    `SELECT a.credential_incarnation, a.creator_membership_id, a.agent_kind, a.revision,
+            f.agent_id, f.credential_incarnation AS funding_incarnation,
+            f.engine_id, f.model_pin, f.owner_membership_id, f.agent_revision, f.created_at, f.updated_at
+       FROM config_agents a LEFT JOIN config_agent_funding f ON f.agent_id = a.id WHERE a.id = ?`,
+    agentId,
+  );
+  if (!row || (creator !== undefined && (row.agent_kind !== 'user' || creator !== row.creator_membership_id))) throw new UnknownAgentError(agentId);
+  // Include the incarnation so a deleted and recreated Agent cannot inherit a stale edit.
+  const comparison = createHash('sha256').update(JSON.stringify([
+    agentId, row.revision, row.credential_incarnation, row.agent_id, row.funding_incarnation, row.engine_id, row.model_pin,
+    row.owner_membership_id, row.agent_revision, row.created_at, row.updated_at,
+  ])).digest('hex');
+  return decodeFunding(row, comparison);
+}
+
 
 export interface AgentFundingChange {
   agentId: string;
@@ -23,7 +46,7 @@ export function writeAgentFunding(store: Store, change: AgentFundingChange): Age
   const { agentId, actorMembershipId, expectedRevision, expectedComparison, choice } = change;
   return db.transaction(() => {
     const agent = db.get(
-      'SELECT agent_kind, creator_membership_id, credential_incarnation, revision FROM config_agents WHERE id = ?',
+      'SELECT lifecycle, agent_kind, creator_membership_id, credential_incarnation, revision FROM config_agents WHERE id = ?',
       agentId,
     );
     if (!agent) throw new UnknownAgentError(agentId);
@@ -32,7 +55,7 @@ export function writeAgentFunding(store: Store, change: AgentFundingChange): Age
       return { outcome: 'refused', reason: 'forbidden' };
     }
     const previous = readAgentFunding(store, agentId);
-    if (agent.revision !== expectedRevision || previous.comparison !== expectedComparison) {
+    if (agent.lifecycle === 'archived' || agent.revision !== expectedRevision || previous.comparison !== expectedComparison) {
       return { outcome: 'refused', reason: 'conflict' };
     }
     const revision = expectedRevision + 1;

@@ -9,7 +9,7 @@ import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { decideEdit, editTurnJobId } from '../src/slack/edits.ts';
 import type { TurnJob } from '../src/slack/turn-job-types.ts';
 import { TurnJobStoreLogic } from '../src/slack/turn-jobs.ts';
-import { permitsQueuedTurn, storedPayer } from '../src/slack/turn-payer.ts';
+import { queuedTurnFunding, storedPayer } from '../src/slack/turn-payer.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { unusedEngineBinding, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
 
@@ -71,7 +71,7 @@ test('foreign heads and intervening speakers cannot consume the next owner reque
   const first = job(1, 'other'), owner = job(2), foreign = job(3, 'other'), next = job(4);
   const { config, turns, start } = queue(t, first, owner, foreign, next);
   assert.equal(start(first).requesterText, '');
-  assert.equal(await permitsQueuedTurn(lane, turns.runnerView(first.id).job!, config as unknown as ConfigStore), false);
+  assert.equal(await queuedTurnFunding(lane, turns.runnerView(first.id).job!, config as unknown as ConfigStore), false);
   turns.markError(first.id);
   assert.deepEqual(start(owner).messages, []);
   assert.equal(turns.runnerView(foreign.id).job!.fold, undefined);
@@ -79,6 +79,10 @@ test('foreign heads and intervening speakers cannot consume the next owner reque
   assert.equal(start(next).requesterText, next.turn.text);
   const { instanceId } = turns.freezeRuntimePlan(owner.id, plan(owner));
   turns.prepareFlueDispatch(owner.id, 'request', { generation: owner.id });
+  assert.equal(turns.matchFlueObservation(instanceId)?.agentFunding, undefined);
+  const live = turns.matchFlueObservation(instanceId, undefined, true);
+  assert.equal(live?.agentFunding?.agentId, route.agentId);
+  assert.equal(live?.agentFunding?.value.kind, 'engine');
   for (const phase of ['turn', 'finish'] as const) {
     const claim = turns.fold({ phase, headId: owner.id, instanceId, received: 0, take: true });
     assert.deepEqual(claim.messages, []);
@@ -182,6 +186,7 @@ test('web commit rejects a foreign principal before it opens the conversation st
   };
   assert.deepEqual(await commitTurnAdmission({
     admission, assignment, evtKey, msgKey, threadKey: 'thread', surface: 'direct',
+    payer: storedPayer(admission.stores.config.db, assignment),
     admissionTruth: { eligible: true, reason: 'eligible', sourceVisibility: 'private', actorTrustTier: 'member' },
   } as unknown as Parameters<typeof commitTurnAdmission>[0]), { kind: 'not_admitted' });
 });

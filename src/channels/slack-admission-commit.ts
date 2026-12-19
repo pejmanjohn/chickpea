@@ -1,4 +1,4 @@
-import { permitsContributor, turnPayer } from '../slack/turn-payer.ts';
+import { permitsContributor, type TurnPayer } from '../slack/turn-payer.ts';
 import type { SlackSpeaker } from '../slack/speaker.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
 import type { AssignmentSurface } from '../config/resolver.ts';
@@ -80,6 +80,7 @@ async function recordAcceptedMessage(...args: Parameters<typeof recordAcceptedSl
  * admission where the turn is eligible for it, the legacy claims otherwise.
  */
 export async function commitTurnAdmission(input: {
+  payer: TurnPayer | undefined;
   admission: SlackTurnAdmission;
   assignment: ResolvedAssignment;
   admissionTruth: SlackAdmissionTruth;
@@ -146,7 +147,7 @@ export async function commitTurnAdmission(input: {
     Boolean(assignment.model && assignment.modelAttribution);
 
   // Promotion can re-resolve the assignment after the first admission check.
-  const payer = turnPayer(platformEnv, assignment.agentId, await stores.config.getAgentFunding(assignment.agentId));
+  const { payer } = input;
   if ((payer?.reason && (ask || isWebConversationId(turn.channelId))) || !permitsContributor(payer, assignment.agentId, turn)) return NOT_ADMITTED;
   // A web conversation admits through its own store method, which the legacy claim path never reaches.
   const webTurn = isWebConversationId(turn.channelId);

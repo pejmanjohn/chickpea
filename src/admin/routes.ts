@@ -9345,6 +9345,13 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       return c.json({ error: 'connection_changed' }, 409);
     }
 
+    const editor = agentEditor(agent, principalByContext.get(c)!.membershipId);
+    // Rotation of a ready key has no status transition. Fence the old grant
+    // before exposing another member's secret, even if cleanup later fails.
+    if (editor.kind === 'member' &&
+        (input.credential || input.clearCredential) && (await store(c).getAgentFunding(agentId)).kind === 'engine') {
+      await store(c).updateAgent(agentId, {}, agent.revision, editor);
+    }
     await stageConnectorSecretCleanup(
       agentId,
       [ref],
@@ -9422,7 +9429,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
 
     await unstageConnectorSecretCleanup(agentId, [ref], platformEnv, settingsStore);
     if (input.credential && !input.clearCredential) {
-      await store(c).markApiCredentialReady(ref);
+      await store(c).markApiCredentialReady(ref, editor);
     }
 
     return c.json({

@@ -37,7 +37,7 @@ test('only a same-origin creator session can compare and change funding on a sta
   const first = await read(ordinary);
   const write = { comparison: first, funding: choice };
   for (const body of [undefined, write]) {
-    assert.ok([403, 404].includes((await request(body, ADMIN)).status));
+    assert.equal((await request(body, ADMIN)).status, 404);
     assert.equal((await request(body, CREATOR, {}, true)).status, 404);
     assert.equal((await request(body, CREATOR, {}, false, true)).status, 403);
     assert.equal((await request(body, CREATOR, {}, false, false, true)).status, 403);
@@ -61,6 +61,10 @@ test('only a same-origin creator session can compare and change funding on a sta
   await read(codex);
   const final = await read(ordinary, { comparison: fourth, funding: ordinary });
   assert.notEqual(first, final);
+  await config.archiveAgent(AGENT, {}, agentEditor(await config.getAgent(AGENT), CREATOR));
+  const archived = await read(ordinary);
+  assert.equal((await request({ comparison: archived, funding: choice })).status, 409);
+  assert.equal(await read(ordinary), archived);
   assert.equal((await request(write)).status, 409);
 });
 
@@ -83,11 +87,15 @@ for (const path of ['definition', 'model roles', 'archive', 'restore'] as const)
       const funding = await config.getAgentFunding(AGENT);
       assert.equal(funding.kind, member === ADMIN ? 'unavailable' : 'engine');
       assert.equal(forbidsOrdinaryCredentials(funding, 'reply'), true);
-      assert.equal(forbidsOrdinaryCredentials(funding, 'intent'), false);
+      assert.equal(forbidsOrdinaryCredentials(funding, 'intent'), true);
       if (member === ADMIN) {
         await config.updateAgent(AGENT, {}, undefined, agentEditor(agent, CREATOR));
         await config.updateAgent(AGENT, {}, undefined, 'system');
         assert.equal((await config.getAgentFunding(AGENT)).kind, 'unavailable');
+        if (path === 'archive') {
+          const current = await config.getAgent(AGENT);
+          await config.restoreAgent(AGENT, current.revision, undefined, agentEditor(current, CREATOR));
+        }
         await enroll(config, AGENT);
         assert.equal((await config.getAgentFunding(AGENT)).kind, 'engine');
       }
@@ -122,4 +130,16 @@ test('the ordinary reply lookup is one indexed funding miss, without a compariso
   const plan = db.all('EXPLAIN QUERY PLAN ' + sql, ...args);
   assert.match(String(plan[0]!.detail), /SEARCH f USING INDEX .*agent_id=/);
   assert.ok(plan.every(row => !String(row.detail).includes('SCAN')));
+});
+
+test('only a missing reply method on a pre-funding store means ordinary', async () => {
+  const { CfConfigStore } = await import('../src/config/cf-state-proxies.ts');
+  const old = new CfConfigStore({} as never);
+  assert.deepEqual(await old.getAgentFunding(AGENT), { kind: 'ordinary', comparison: '' });
+  await assert.rejects(old.getAgentFunding(AGENT, CREATOR));
+  await assert.rejects(old.changeAgentFunding({} as never));
+  const broken = new CfConfigStore({ async configGetAgentFunding() { throw new Error('offline'); } } as never);
+  await assert.rejects(broken.getAgentFunding(AGENT), /offline/);
+  const bad = new CfConfigStore({ async configGetAgentFunding() { throw new Error('db.get is not a function'); } } as never);
+  await assert.rejects(bad.getAgentFunding(AGENT), /db.get/);
 });

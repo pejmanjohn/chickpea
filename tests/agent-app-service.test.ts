@@ -226,7 +226,7 @@ interface Fixture {
 
 async function fixture(
   t: TestContext,
-  options: { token?: boolean; avatarPx?: number; userGroupId?: string | undefined; permissionMissing?: boolean } = {},
+  options: { noMembership?: boolean; token?: boolean; avatarPx?: number; userGroupId?: string | undefined; permissionMissing?: boolean } = {},
 ): Promise<Fixture> {
   const config = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
   const settings = new SqliteSettingsStore(':memory:');
@@ -267,7 +267,7 @@ async function fixture(
     now: () => clock.now, publicOrigin: async () => 'https://core.test',
     userGroupPermissionMissing: async () => f.permission.missing,
     armSwitch: async () => undefined,
-    ownerMembership: async (_team, user) => user, memberInSlack: async (id) => ({ membershipId: id, slackUserId: id, role: 'owner' }),
+    ownerMembership: async (_team, user) => options.noMembership ? undefined : user, memberInSlack: async (id) => ({ membershipId: id, slackUserId: id, role: 'owner' }),
   });
   return f;
 }
@@ -783,9 +783,9 @@ test('refusals at the other steps log too, each with the app it concerns', async
 
 
 test('starting an app uses the pressing Owner as editor before the system reconciles it', async t => {
-  for (const creatorMembershipId of [OWNER, 'other_creator']) {
-    const f = await fixture(t);
-    await f.config.updateAgent('agent_support', { creatorMembershipId }, undefined, 'system');
+  for (const creatorMembershipId of [OWNER, 'other_creator', undefined]) {
+    const f = await fixture(t, { noMembership: !creatorMembershipId });
+    await f.config.updateAgent('agent_support', { creatorMembershipId: creatorMembershipId ?? OWNER }, undefined, 'system');
     await (await import('./fixtures/engine-binding.ts')).enroll(f.config, 'agent_support');
     assert.equal((await f.service.start('agent_support', OWNER)).kind, 'started');
     assert.equal((await f.config.getAgentFunding('agent_support')).kind, creatorMembershipId === OWNER ? 'engine' : 'unavailable');

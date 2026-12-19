@@ -202,3 +202,9 @@ export class TurnReads implements TurnReadScope {
     return sent;
   }
 }
+
+export async function fundedTurnReads(store: Pick<import('./state-rpc.ts').TagStateRpc, 'configGetAgentFunding' | 'stateReadBatch'>,
+  id: string, reads: readonly StateRead[]) {
+  const funding = await store.configGetAgentFunding(id);
+  return funding.ok && funding.value.kind === 'ordinary' ? [funding, ...await store.stateReadBatch(reads)] : [funding];
+}

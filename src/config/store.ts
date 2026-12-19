@@ -1,4 +1,4 @@
-import { readAgentFunding } from './agent-funding-read.ts';
+import { replyFunding } from './agent-funding-read.ts';
 import type { AgentFunding, AgentFundingChange, AgentFundingResult } from './agent-funding.ts';
 import { IdentityStoreLogic } from '../identity/store.ts';
 import { isWebConversationId } from '../slack/web-conversation-id.ts';
@@ -512,7 +512,7 @@ export interface ConfigStore {
    * caller's revision, so the parallel credential writes of one Admin save
    * never conflict with each other's marks.
    */
-  markApiCredentialReady(target: ApiCredentialTarget): Promise<boolean>;
+  markApiCredentialReady(target: ApiCredentialTarget, editor: AgentEditor): Promise<boolean>;
   deleteAgent(
     agentId: string,
     expectedRevision?: number,
@@ -708,14 +708,15 @@ export interface AgentRoutineDeletion {
   deleteAgentWaitingRoutines(agentId: string): string[];
 }
 
-export type AgentEditor = 'system' | { kind: 'creator' | 'member'; membershipId: string };
+export type AgentEditor = 'system' | 'unverified' | { kind: 'creator' | 'member'; membershipId: string };
 
-export function agentEditor(agent: Pick<CustomAgentConfig, 'creatorMembershipId'>, membershipId: string): AgentEditor {
+export function agentEditor(agent: Pick<CustomAgentConfig, 'creatorMembershipId'>, membershipId: string): Exclude<AgentEditor, string> {
   return { kind: membershipId === agent.creatorMembershipId ? 'creator' : 'member', membershipId };
 }
 
 /** Under the revision write lock. A stale choice stays suspended even on a later creator edit. */
 export function carryFunding(db: StateDb, id: string, revision: number, editor: AgentEditor) {
+  if (editor === 'unverified') return;
   if (editor !== 'system' && !editor.membershipId?.trim()) throw new Error('Agent editor required.');
   if (editor === 'system' || editor.kind === 'creator') {
     db.run(`UPDATE config_agent_funding SET agent_revision = agent_revision + 1
@@ -725,8 +726,9 @@ export function carryFunding(db: StateDb, id: string, revision: number, editor: 
 }
 
 export class ConfigStoreLogic {
-  getAgentFunding(id: string, creator?: string) {
-    return readAgentFunding(this, id, creator, creator === undefined);
+  async getAgentFunding(id: string, creator?: string) {
+    return creator === undefined ? replyFunding(this, id)
+      : (await import('./agent-funding.ts')).readAgentFunding(this, id, creator);
   }
 
   async changeAgentFunding(change: AgentFundingChange) {
@@ -2846,7 +2848,7 @@ export class ConfigStoreLogic {
         lifecycleStatus: 'pending',
         statusText: 'Reconnect required',
       };
-      return this.updateConnectionStatus(agent, true, JSON.stringify(mcpServers));
+      return this.updateConnectionStatus(agent, true, JSON.stringify(mcpServers), 'system');
     }
 
     const index = agent.apiConnections.findIndex(
@@ -2865,10 +2867,10 @@ export class ConfigStoreLogic {
       lifecycleStatus: 'pending',
       statusText: 'Reconnect required',
     };
-    return this.updateConnectionStatus(agent, false, JSON.stringify(apiConnections));
+    return this.updateConnectionStatus(agent, false, JSON.stringify(apiConnections), 'system');
   }
 
-  markApiCredentialReady(target: ApiCredentialTarget): boolean {
+  markApiCredentialReady(target: ApiCredentialTarget, editor: AgentEditor): boolean {
     const agent = this.getAgent(target.agentId);
     const index = agent.apiConnections.findIndex(
       (connection) =>
@@ -2885,17 +2887,17 @@ export class ConfigStoreLogic {
       statusText: 'Connected',
       readyRevision: agent.revision + 1,
     };
-    return this.updateConnectionStatus(agent, false, JSON.stringify(apiConnections));
+    return this.updateConnectionStatus(agent, false, JSON.stringify(apiConnections), editor);
   }
 
-  private updateConnectionStatus(agent: CustomAgentConfig, mcp: boolean, value: string) {
+  private updateConnectionStatus(agent: CustomAgentConfig, mcp: boolean, value: string, editor: AgentEditor) {
     return this.db.transaction(() => {
       const column = mcp ? 'mcp_servers_json' : 'api_connections_json';
       const changed = this.db.run(
         `UPDATE config_agents SET ${column} = ?, revision = revision + 1 WHERE id = ? AND revision = ?`,
         value, agent.id, agent.revision,
       ).changes === 1;
-      if (changed) carryFunding(this.db, agent.id, agent.revision, 'system');
+      if (changed) carryFunding(this.db, agent.id, agent.revision, editor);
       return changed;
     });
   }

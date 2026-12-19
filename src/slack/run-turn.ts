@@ -1,4 +1,6 @@
-import { fundedAssignment, permitsContributor, permitsPlan, resolvedAssignmentModel, jobPayer } from './turn-payer.ts';
+import type { AgentFunding } from '../config/agent-funding.ts';
+import { forbidsOrdinaryCredentials } from '../config/model-access.ts';
+import { permitsContributor, permitsPlan, resolvedAssignmentModel, turnPayer, type TurnPayer } from './turn-payer.ts';
 import { planAllowsConnectionFileUpload } from '../connections/file-upload-tool.ts';
 import { conversationThreadImageInventory } from './thread-images.ts';
 import { retainThreadFiles, threadFileManifest } from './thread-files.ts';
@@ -265,6 +267,7 @@ export async function getClient(env: PlatformEnv | undefined): Promise<WebClient
 }
 
 export interface RunTurnOptions {
+  turnFunding?: AgentFunding | undefined;
   engineBackground?(task: Promise<void>): void;
   /**
    * Slack client to use instead of the module-cached one. The relay alarm
@@ -559,7 +562,9 @@ export async function runTurn(
   options: RunTurnOptions = {},
 ): Promise<void> {
   const plan = options.runtimePlanDecision?.runtimePlan;
-  const payer = await jobPayer(platformEnv, assignment, options.appStores?.config);
+  const funding = options.turnFunding ?? await (await import('./turn-funding.ts')).jobFunding(platformEnv, assignment, options.appStores?.config);
+  const payer = turnPayer(platformEnv, assignment.agentId, funding);
+  options = { ...options, turnFunding: funding };
   if (!permitsPlan(payer, plan, turn) || !permitsContributor(payer, assignment.agentId, turn)) {
     await options.onDelivered?.('no_op');
     return;
@@ -697,7 +702,7 @@ async function runTurnAttempt(
   options: RunTurnOptions,
   followUps: readonly FoldedMessage[],
   receipts: readonly TurnReadReceipt[],
-  payer: Awaited<ReturnType<typeof jobPayer>>,
+  payer: TurnPayer | undefined,
 ): Promise<void> {
   // The person's words across the request's messages, for every reader that
   // weighs what was asked rather than which message asked it.
@@ -1327,6 +1332,7 @@ async function runTurnAttempt(
       memory,
       !options.runtimePlanDecision && memoryEpoch && (resolvedModel || payer)
         ? freezeRuntimePlanForTurn({
+            funding: options.turnFunding,
             turn,
             requestText,
             assignment,
@@ -1415,6 +1421,7 @@ async function runTurnAttempt(
   const judgment = deterministicCommand || turn.interactionIntent || stoppedBeforeDispatch
     ? undefined
     : judgeGuaranteedInteraction(guaranteedInteractionContext(turn, assignment, requestText), {
+        localOnly: forbidsOrdinaryCredentials(payer, 'intent', options.runtimePlanDecision?.runtimePlan.runtimeModelRoute?.source),
         env: platformEnv,
         ...(settingsStore ? { settings: settingsStore } : {}),
         ...(options.turnId ? { turnJobId: options.turnId } : {}),
@@ -3299,6 +3306,7 @@ async function readThreadContinuation(
 }
 
 export async function freezeRuntimePlanForTurn(input: {
+  funding?: AgentFunding | undefined;
   turn: NormalizedSlackTurn;
   /** What the person asked across the request's messages; the turn's own text by default. */
   requestText?: string;
@@ -3327,7 +3335,7 @@ export async function freezeRuntimePlanForTurn(input: {
     );
   }
   const configStore = input.configStore ?? getConfigStore(input.platformEnv);
-  const funding = await configStore.getAgentFunding(input.assignment.agentId);
+  const funding = input.funding ?? await configStore.getAgentFunding(input.assignment.agentId);
   const engine = funding.kind === 'ordinary' ? undefined : (await import('../agents/engine-route.ts'))
     .engineRunPlanOptions(input.platformEnv, input.assignment.agentId, funding, input.turn.actorMembershipId);
   const canonicalModel = funding.kind === 'engine' ? funding.modelPin : resolvedAssignmentModel(input.assignment);
@@ -3337,7 +3345,7 @@ export async function freezeRuntimePlanForTurn(input: {
   // Everything no message decides, beside the thread's previous plan.
   const [parts, previous] = await Promise.all([
     (input.resolveRunPlan ?? resolveAgentRunPlan)({
-      assignment: engine ? fundedAssignment(input.assignment, canonicalModel) : input.assignment,
+      assignment: engine ? (await import('./turn-funding.ts')).fundedAssignment(input.assignment, canonicalModel) : input.assignment,
       model: canonicalModel,
       workspaceId: input.turn.workspaceId,
       ...(input.turn.actorMembershipId

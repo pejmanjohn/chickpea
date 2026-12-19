@@ -1375,6 +1375,7 @@
               "type": {
                 "union": [
                   "\"system\"",
+                  "\"unverified\"",
                   {
                     "object": {
                       "kind": {
@@ -1674,7 +1675,8 @@
             "args": [
               "#AgentFunding"
             ]
-          }
+          },
+          "fallback": true
         },
         "configGetAgentModelRole": {
           "params": [
@@ -2040,6 +2042,27 @@
             {
               "name": "target",
               "type": "#ApiCredentialTarget"
+            },
+            {
+              "name": "editor",
+              "optional": true,
+              "type": {
+                "union": [
+                  "\"system\"",
+                  "\"unverified\"",
+                  {
+                    "object": {
+                      "kind": {
+                        "union": [
+                          "\"creator\"",
+                          "\"member\""
+                        ]
+                      },
+                      "membershipId": "string"
+                    }
+                  }
+                ]
+              }
             }
           ],
           "returns": {
@@ -2427,6 +2450,7 @@
               "type": {
                 "union": [
                   "\"system\"",
+                  "\"unverified\"",
                   {
                     "object": {
                       "kind": {
@@ -2560,6 +2584,7 @@
               "type": {
                 "union": [
                   "\"system\"",
+                  "\"unverified\"",
                   {
                     "object": {
                       "kind": {
@@ -2609,6 +2634,7 @@
               "type": {
                 "union": [
                   "\"system\"",
+                  "\"unverified\"",
                   {
                     "object": {
                       "kind": {
@@ -3307,6 +3333,11 @@
               "name": "submissionId",
               "optional": true,
               "type": "string"
+            },
+            {
+              "name": "withFunding",
+              "optional": true,
+              "type": "boolean"
             }
           ],
           "returns": {
@@ -7864,6 +7895,7 @@
             "editor?": {
               "union": [
                 "\"system\"",
+                "\"unverified\"",
                 {
                   "object": {
                     "kind": {
@@ -9368,6 +9400,12 @@
     },
     "FlueObservationTarget": {
       "object": {
+        "agentFunding?": {
+          "object": {
+            "agentId": "string",
+            "value": "#AgentFunding"
+          }
+        },
         "configurationRevision?": {
           "object": {
             "agent": "number",

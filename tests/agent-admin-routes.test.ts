@@ -3239,6 +3239,25 @@ function putApiKey(
   });
 }
 
+test('an admin pasting or rotating a key suspends the creator subscription', async () => {
+  const fixture = harness();
+  try {
+    const { id } = await createAgentWithPendingApiConnections(fixture.store, ['billing']);
+    await fixture.store.updateAgent(id, { creatorMembershipId: 'another_creator' }, undefined, 'system');
+    for (const key of ['first', 'replacement']) {
+      await (await import('./fixtures/engine-binding.ts')).enroll(fixture.store, id);
+      const [connection] = (await servedAgent(fixture.app, id)).apiConnections;
+      const { revision } = await fixture.store.getAgent(id);
+      const saved = await putApiKey(fixture.app, id, connection!, revision, key);
+      assert.equal(saved.status, 200, await saved.clone().text());
+      assert.equal((await fixture.store.getAgentFunding(id)).kind, 'unavailable');
+    }
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
 test('a key pasted in Admin makes a pending API connection added over MCP ready', async () => {
   const fixture = harness();
   try {

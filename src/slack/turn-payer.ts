@@ -1,4 +1,4 @@
-import { readAgentFunding, type AgentFunding } from '../config/agent-funding-read.ts';
+import { replyFunding, type AgentFunding } from '../config/agent-funding-read.ts';
 import type { StateDb } from '../state/state-db.ts';
 import type { ConfigStore } from '../config/store.ts';
 import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
@@ -27,7 +27,6 @@ export interface TurnPayer {
   reason?: 'funding' | 'deployment' | 'allow_list' | 'model';
 }
 
-/** Deployment permission alone is enough only for a speculative prepare. */
 export function deploymentRoute(env: PlatformEnv | undefined, agentId: string) {
   env ??= bindings?.();
   if (!nativeEnginesConfigured(env) || (!isCloudflareTarget() && !bindings?.())) return;
@@ -58,23 +57,13 @@ export function turnPayer(env: PlatformEnv | undefined, agentId: string, funding
 
 export function storedPayer(db: StateDb, { agentId }: ResolvedAssignment) {
   try {
-    return turnPayer(undefined, agentId, readAgentFunding({ db }, agentId, undefined, true));
+    return turnPayer(undefined, agentId, replyFunding({ db }, agentId));
   } catch (error) {
     // An isolated Node queue can precede installation of the config schema.
     if (!bindings?.() && error instanceof Error && 'code' in error && error.code === 'ERR_SQLITE_ERROR' &&
         error.message === 'no such table: config_agent_funding') return;
     throw error;
   }
-}
-
-export async function jobPayer(env: PlatformEnv | undefined, { agentId }: ResolvedAssignment, config?: ConfigStore) {
-  const store = config ?? (await import('../config/state-backend.ts')).getConfigStore(env);
-  return turnPayer(env, agentId, await store.getAgentFunding(agentId));
-}
-
-export function fundedAssignment(assignment: ResolvedAssignment, model: string) {
-  const { modelCredential, ...rest } = assignment;
-  return { ...rest, model, modelAttribution: { source: 'pinned' as const, providerId: model.split('/')[0]! } };
 }
 
 export function hasTurnPayers(): boolean {
@@ -108,11 +97,12 @@ export function permitsPlan(payer: TurnPayer | undefined, plan: RuntimePlanV2 | 
 }
 
 /** Recheck the current route even for a cached answer or an already dispatched job. */
-export async function permitsQueuedTurn(env: PlatformEnv | undefined, job: {
+export async function queuedTurnFunding(env: PlatformEnv | undefined, job: {
   assignment: ResolvedAssignment;
   turn: NormalizedSlackTurn;
   runtimePlan?: RuntimePlanV2 | undefined;
-}, config?: ConfigStore): Promise<boolean> {
-  const payer = await jobPayer(env, job.assignment, config);
-  return permitsPlan(payer, job.runtimePlan, job.turn) && permitsContributor(payer, job.assignment.agentId, job.turn);
+}, config?: ConfigStore): Promise<AgentFunding | false> {
+  const funding = await (await import('./turn-funding.ts')).jobFunding(env, job.assignment, config);
+  const payer = turnPayer(env, job.assignment.agentId, funding);
+  return permitsPlan(payer, job.runtimePlan, job.turn) && permitsContributor(payer, job.assignment.agentId, job.turn) && funding;
 }
