@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools } from '@earendil-works/pi-ai';
-import { resolveRoutineRuntimeAccess } from '../src/routines/runtime.ts';
 import { test } from 'node:test';
+
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools } from '@earendil-works/pi-ai';
 import { init, instrument, useTool, type AgentInstanceHandle, type FlueExecutionInterceptor } from '@flue/runtime';
 import { start, sqlite } from '@flue/runtime/node';
 import * as v from 'valibot';
@@ -16,6 +16,7 @@ import { observeResponseMetadata, responseMetadataInterceptor } from '../src/usa
 import { buildTagStateStores } from '../src/state/tag-state-stores.ts';
 import { routineDestinationBindingDigest } from '../src/routines/ids.ts';
 import { executeRoutineOccurrence } from '../src/routines/execution.ts';
+import { resolveRoutineRuntimeAccess } from '../src/routines/runtime.ts';
 import { drainEngineStops } from '../src/routines/engine-stop.ts';
 import { engineReportReply } from '../src/routines/engine-report.ts';
 import { executionReply } from '../src/routines/engine-execution.ts';

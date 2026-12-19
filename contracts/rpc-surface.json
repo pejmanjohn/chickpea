@@ -563,6 +563,10 @@
           ],
           "returns": "#ObjectRestoreApplied"
         },
+        "chickpeaRoutineEngine": {
+          "params": [],
+          "returns": "1"
+        },
         "fetch": {
           "params": [
             {

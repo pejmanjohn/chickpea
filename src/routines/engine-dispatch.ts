@@ -38,7 +38,6 @@ export async function requireRoutineEngine(env: PlatformEnv, instanceId: string)
     idFromName(id: string): unknown;
     get(id: unknown): { chickpeaRoutineEngine(): Promise<1> };
   };
-  if (await binding.get(binding.idFromName(instanceId)).chickpeaRoutineEngine() !== 1) {
-    throw new Error('Agent lacks engine support.');
-  }
+  const stub = binding.get(binding.idFromName(instanceId));
+  if (await stub.chickpeaRoutineEngine() !== 1) throw new Error('Agent lacks engine support.');
 }

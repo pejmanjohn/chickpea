@@ -26,7 +26,7 @@ import { resolveSlackRunPrincipal } from '../slack/run-principal.ts';
 import { SLACK_TABLE_PRESENTATION_DATA_NAME, SlackTablePresentationPartSchema } from '../slack/table-presentation.ts';
 import { SLACK_DISPLAY_COMPONENTS_DATA_NAME, SlackDisplayComponentsSchema } from '../slack/ui/display-tools.ts';
 import { SLACK_SCHEDULED_SURFACE_DATA_NAME, SlackScheduledSurfaceSchema } from '../slack/ui/interactive-tools.ts';
-import { routineExecutionAgentExtension } from './cloudflare-extension.ts';
+import { creationPlanAgentExtension } from './cloudflare-extension.ts';
 import { scheduledEngineTurn } from '../config/model-access.ts';
 import { useRoutineResult } from './routine-result.ts';
 import { useChickpeaResponseMetadata } from '../usage/response-metadata.ts';
@@ -135,7 +135,7 @@ export function routineArtifactPlan(
 // value for runtime policy, and `tests/agent-names.test.ts` asserts the two
 // never drift apart.
 ChickpeaRoutineExecution.agentName = 'chickpea-routine-execution-v2';
-export const cloudflare = routineExecutionAgentExtension;
+export const cloudflare = creationPlanAgentExtension;
 ChickpeaRoutineExecution.durability = CHICKPEA_SUBMISSION_DURABILITY;
 ChickpeaRoutineExecution.initialData = v.custom<RoutineExecutionInitialData>((value) => {
   try {

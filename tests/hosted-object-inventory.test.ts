@@ -499,6 +499,10 @@ const ADDRESSING_SITES: Record<string, { covered: string; sites: readonly string
     covered: 'slack_agent of a dispatched envelope (Flue init)',
     sites: ['return init(agent, { id: target.instanceId, ...(target.uid === undefined ? {} : { uid: target.uid }) });'],
   },
+  'routines/engine-dispatch.ts': {
+    covered: 'routine_agent, recorded with the winning envelope before the capability probe',
+    sites: ['const stub = binding.get(binding.idFromName(instanceId));'],
+  },
   'routines/execution.ts': {
     covered: 'routine_agent, recorded with the attempt envelope (Flue init)',
     sites: [
