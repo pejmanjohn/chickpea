@@ -1,10 +1,10 @@
 import * as v from 'valibot';
 
 import { engineId, engineIds, validPlaceholder } from './engine-spec.ts';
-import { linkRequest } from './practice-worker.ts';
+import { engineLinkRequest, linkRequest } from './practice-worker.ts';
 
 export const ENGINE_DAEMON_PORT = 4319;
-export const ENGINE_DAEMON_PROTOCOL = 4;
+export const ENGINE_DAEMON_PROTOCOL = 5;
 export const ENGINE_TURN_MAX_MS = 600_000;
 export const ENGINE_KEY_HEADER = 'x-chickpea-engine-key';
 export const MAX_HOLD_MS = 10_000;
@@ -62,7 +62,7 @@ export const daemonRequest = v.variant('kind', [
   v.strictObject({
     v: version, kind: v.literal('command'),
     holdMs: v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(MAX_HOLD_MS)),
-    request: v.pipe(engineRequest, v.check(({ command }) => command.kind !== 'start' &&
+    request: v.pipe(engineLinkRequest, v.check(({ job, command }) => v.is(engineId, job.harness) && command.kind !== 'start' &&
       !((command.kind === 'permit' || command.kind === 'result') && command.seq === 1))),
   }),
 ]);

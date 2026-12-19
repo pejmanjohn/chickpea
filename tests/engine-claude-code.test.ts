@@ -1,7 +1,10 @@
+import { setup as setupContainer, turn as engineTurn } from './fixtures/engine-container.ts';
+import { engineHost } from '../src/sandbox/native/engine-host.ts';
+import { engineOutbound } from '../src/sandbox/native/engine-outbound.ts';
 import { fixtureLauncher } from './fixtures/claude-code/launcher.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
@@ -12,7 +15,7 @@ import type { PrivateTurn } from '../src/agents/native-practice.ts';
 import { claudeCodeExecution, type ClaudeCodeLaunch } from '../src/sandbox/native/claude-code.ts';
 import { engineEntry } from '../src/sandbox/native/engine-registry.ts';
 import { engineLaunches, ENGINE_HOMES_DIR } from '../src/sandbox/native/daemon.ts';
-import { PracticeWorker, ToolFailure, readProgress, type LinkProgress } from '../src/sandbox/native/practice-worker.ts';
+import { PracticeWorker, ToolFailure, readProgress, type LinkProgress, type EngineLinkRequest } from '../src/sandbox/native/practice-worker.ts';
 import { WORKSPACE_DIR } from '../src/sandbox/workspace-lifecycle.ts';
 
 const FAKE_CLI = fileURLToPath(new URL('./fixtures/claude-code/fake-cli.mjs', import.meta.url));
@@ -459,4 +462,88 @@ test('a failed privilege proof withholds stdin and removes the resume file', asy
   assert.ok(!existsSync(fake.launch.home + '-restore'));
   assert.equal(fake.report(), undefined);
   await execution.erase();
+});
+
+test('a preview travels through the proved bridge and matching spend without appearing in storage, output or files', async t => {
+  using fake = fakeLaunch('preview');
+  const marker = 'picture-private-' + randomUUID();
+  const raw = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.from(marker)]);
+  const bytes = raw.toString('base64');
+  const digest = createHash('sha256').update(raw).digest('hex');
+  const logs: string[] = [];
+  const rows: string[] = [];
+  const errors: string[] = [];
+  for (const method of ['log', 'info', 'error', 'warn', 'debug'] as const) {
+    t.mock.method(console, method, (...args: unknown[]) => logs.push(JSON.stringify(args)));
+  }
+  let checks = 0;
+  const f = setupContainer(t, async launch => claudeCodeExecution({
+    ...fake.launch, ...launch, async verify() { checks++; },
+  }));
+  const sync = f.storage.sync.bind(f.storage);
+  f.storage.sync = async () => {
+    rows.push(JSON.stringify([f.storage.value, f.storage.media, f.storage.route, f.storage.legacy]));
+    await sync();
+  };
+  const host = engineHost(undefined, engineTurn.turnJobId, { sandbox: { engineLink: f.link } });
+  const link = host.open(engineTurn);
+  const send = async (command: EngineLinkRequest['command']) => readProgress(link.job, await link.exchange({ job: link.job, command }));
+  const poll = async () => {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const event = await send({ kind: 'poll' });
+      if (event.kind !== 'running' && event.kind !== 'stopping') return event;
+    }
+    throw new Error('No progress.');
+  };
+  assert.equal((await send({ kind: 'start', turn: { instructions, message, reads } })).kind, 'model');
+  assert.equal(link.media, true);
+  await send({ kind: 'permit', seq: 1 });
+  const call = await poll();
+  assert.equal(call.kind, 'read');
+  assert.equal(call.callId, 'toolu_fake_1');
+  const images = [{ mediaType: 'image/png' as const, bytes }];
+  const result = { kind: 'result' as const, seq: call.seq, output: 'receipt', images };
+  await assert.rejects(send({ ...result, error: true }), (error: Error) => {
+    errors.push(error.message);
+    return error.message === 'The engine link refused a command.';
+  });
+  await send(result);
+  const permit = await poll();
+  assert.equal(permit.kind, 'model');
+  const before = checks;
+  await send({ kind: 'permit', seq: permit.seq });
+  const handler = engineOutbound({ now: Date.now, fetch: async () => new Response('ok') });
+  const env = {
+    ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: f.egress }) },
+    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
+    NATIVE_ENGINE_CLAUDE_TOKEN: 'fake',
+  };
+  const request = (data: string) => new Request('https://api.anthropic.com/v1/messages', {
+    method: 'POST', headers: { authorization: 'Bearer ' + f.grant()!.placeholder },
+    body: JSON.stringify({ model: engineTurn.apiModel, stream: true, max_tokens: 20, messages: [{
+      role: 'user', content: [{ type: 'tool_result', tool_use_id: call.callId, content: [
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data } },
+      ] }],
+    }] }),
+  });
+  const props = { containerId: 'a'.repeat(64) };
+  const refused = await handler(request(Buffer.concat([raw, raw]).toString('base64')), env, props);
+  assert.equal(refused.status, 520);
+  errors.push(await refused.text());
+  assert.equal(await (await handler(request(bytes), env, props)).text(), 'ok');
+  assert.deepEqual(await poll(), { kind: 'answer', text: 'Order 43: receipt' });
+  assert.ok(checks > before);
+  const root = dirname(fake.launch.binary);
+  const files = readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile()).map(entry => readFileSync(join(entry.parentPath, entry.name)).toString('utf8'));
+  assert.ok(files.some(text => text.includes('"previewReceived":true')));
+  await send({ kind: 'erase' });
+  assert.ok(await host.release());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(logs.some(line => line.includes('native_engine.trace') && line.includes('spend_commit')));
+  assert.ok(logs.some(line => line.includes('denied_content')));
+  assert.ok(rows.some(row => row.includes('"spent":1')));
+  for (const [where, data] of Object.entries({ logs, rows, errors, files })) {
+    for (const needle of [marker, bytes, digest]) assert.ok(!data.some(item => item.includes(needle)), where);
+  }
 });

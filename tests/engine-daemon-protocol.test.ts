@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import * as v from 'valibot';
 
+import { linkRequest } from '../src/sandbox/native/practice-worker.ts';
 import { daemonHealth, daemonReply, daemonRequest, MAX_HOLD_MS } from '../src/sandbox/native/daemon-protocol.ts';
 
 const job = {
@@ -11,9 +12,9 @@ const job = {
 };
 const startCommand = { kind: 'start', turn: { instructions: 'Read only.', message: 'Order?', reads: [] } };
 const launch = { placeholder: 'sk-ant-oat01-cpe-' + 'a1'.repeat(16), maxModelRequests: 4 };
-const prepare = { v: 4, kind: 'prepare', engine: 'claude-code', launch };
-const start = { v: 4, kind: 'claim', nonce: randomUUID(), firstPermit: 1, request: { job, command: startCommand } };
-const poll = { v: 4, kind: 'command', holdMs: 2000, request: { job, command: { kind: 'poll' } } };
+const prepare = { v: 5, kind: 'prepare', engine: 'claude-code', launch };
+const start = { v: 5, kind: 'claim', nonce: randomUUID(), firstPermit: 1, request: { job, command: startCommand } };
+const poll = { v: 5, kind: 'command', holdMs: 2000, request: { job, command: { kind: 'poll' } } };
 
 const accepts = (schema: v.GenericSchema, value: unknown) => v.safeParse(schema, value).success;
 
@@ -47,16 +48,16 @@ test('a daemon request outside the protocol is refused', () => {
 });
 
 test('a daemon reply is either a reply or one named error, always with the boot id', () => {
-  assert.ok(accepts(daemonReply, { v: 4, boot: 'b', ok: true, reply: { anything: 1 } }));
-  for (const error of ['busy', 'foreign', 'invalid', 'internal']) assert.ok(accepts(daemonReply, { v: 4, boot: 'b', ok: false, error }));
-  assert.equal(accepts(daemonReply, { v: 4, boot: 'b', ok: false, error: 'lost' }), false);
-  assert.equal(accepts(daemonReply, { v: 4, ok: true, reply: {} }), false);
-  assert.equal(accepts(daemonReply, { v: 4, boot: 'b', ok: true, reply: {}, error: 'busy' }), false);
-  assert.ok(accepts(daemonHealth, { ok: true, boot: 'b', protocol: 4 }));
+  assert.ok(accepts(daemonReply, { v: 5, boot: 'b', ok: true, reply: { anything: 1 } }));
+  for (const error of ['busy', 'foreign', 'invalid', 'internal']) assert.ok(accepts(daemonReply, { v: 5, boot: 'b', ok: false, error }));
+  assert.equal(accepts(daemonReply, { v: 5, boot: 'b', ok: false, error: 'lost' }), false);
+  assert.equal(accepts(daemonReply, { v: 5, ok: true, reply: {} }), false);
+  assert.equal(accepts(daemonReply, { v: 5, boot: 'b', ok: true, reply: {}, error: 'busy' }), false);
+  assert.ok(accepts(daemonHealth, { ok: true, boot: 'b', protocol: 5 }));
   assert.equal(accepts(daemonHealth, { ok: true, boot: 'b', protocol: 2 }), false);
 });
 
-test('only a protocol 4 restore carries up to 64 completed calls', () => {
+test('only a protocol 5 restore carries up to 64 completed calls', () => {
   const call = { name: 'save', callId: 'toolu_save', args: { note: 'order' }, output: 'refused', error: true };
   const withCalls = (restore: unknown[]) => ({ ...prepare, kind: 'restore', request: start.request, launch: { ...launch, restore } });
   assert.ok(accepts(daemonRequest, withCalls(Array(64).fill(call))));
@@ -88,4 +89,40 @@ test('prepare and restore bind a known engine to its own placeholder format', ()
       }
     }
   }
+});
+
+test('protocol five rejects four at health, readiness and every command', () => {
+  assert.equal(accepts(daemonHealth, { ok: true, boot: 'b', protocol: 4 }), false);
+  assert.equal(accepts(daemonReply, { v: 4, boot: 'b', ok: false, error: 'invalid' }), false);
+  for (const request of [prepare, start, poll]) assert.equal(accepts(daemonRequest, { ...request, v: 4 }), false);
+});
+
+test('only successful Claude results can carry one or two bounded images', () => {
+  const bytes = Buffer.alloc(384 * 1024);
+  bytes.set([255, 216, 255]);
+  const image = { mediaType: 'image/jpeg', bytes: bytes.toString('base64') };
+  const images = [image, image];
+  const command = { kind: 'result', seq: 2, output: '\u0000'.repeat(128_000), images };
+  const request = { ...poll, request: { job, command } };
+  assert.ok(accepts(daemonRequest, request));
+  assert.equal(accepts(linkRequest, request.request), false, 'ordinary practice is text only');
+  assert.ok(Buffer.byteLength(JSON.stringify(request)) < 4 * 1024 * 1024);
+  for (const fields of [
+    { error: true }, { images: [] }, { images: [...images, image] },
+    { images: [{ ...image, bytes: Buffer.concat([bytes, Buffer.alloc(1)]).toString('base64') }] },
+    { images: [{ ...image, mediaType: 'image/png' }] }, { images: [{ ...image, extra: true }] },
+    { images: [{ ...image, bytes: '/9j/\n' }] }, { images: [{ ...image, mediaType: 'image/gif' }] },
+  ]) assert.equal(accepts(daemonRequest, { ...poll, request: { job, command: { ...command, ...fields } } }), false);
+  assert.equal(accepts(daemonRequest, { ...poll, request: { job: { ...job, harness: 'codex' }, command } }), false);
+
+  const call = { name: 'lookup', callId: 'toolu_1', args: {}, output: 'receipt' };
+  const restore = { ...prepare, kind: 'restore', request: start.request, launch: { ...launch, restore: [call] } };
+  assert.ok(accepts(daemonRequest, restore));
+  for (const invalid of [
+    { ...restore, launch: { ...launch, restore: [{ ...call, images }] } },
+    { ...restore, launch: { ...restore.launch, images } }, { ...prepare, launch: { ...launch, images } },
+    { ...start, request: { job, command: { ...startCommand, turn: { ...startCommand.turn, images } } } },
+    { ...poll, request: { job, command: { kind: 'poll', images } } },
+    ...[prepare, start, poll, restore].map(value => ({ ...value, images })),
+  ]) assert.equal(accepts(daemonRequest, invalid), false);
 });

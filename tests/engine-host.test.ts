@@ -268,3 +268,56 @@ test('only explicit confirmation on a terminal erase can replace the release RPC
     assert.deepEqual(ops(calls), terminal && confirmed === true ? ['erase'] : ['erase', 'release']);
   }
 });
+
+test('a link requires a fresh Claude media capability before transmitting any bytes', async () => {
+  const images = [{ mediaType: 'image/png' as const, bytes: 'iVBORw0KGgo=' }];
+  const command = { kind: 'result' as const, seq: 2, output: 'receipt', images };
+  for (const peer of ['old', 'new', 'codex']) {
+    const { host, calls } = stand(call => ({
+      ok: true, spent: 0, ...(peer !== 'old' && call.op === 'claim' && !call.replaces ? { media: true } : {}),
+    }));
+    const ref = peer === 'codex' ? { ...turn, engine: 'codex' as const, apiModel: 'gpt-5.5' } : turn;
+    const link = host.open(ref);
+    const send = () => link.exchange({ job: link.job, command });
+    await assert.rejects(send(), EngineLinkRefused);
+    assert.equal(calls.length, 0);
+    await link.exchange({ job: link.job, command: { kind: 'start', turn: startTurn } });
+    assert.equal(link.media, peer === 'new');
+    if (peer === 'new') {
+      await assert.rejects(link.exchange({ job: link.job, command: { ...command, error: true } }), EngineLinkRefused);
+      await send();
+      assert.deepEqual(ops(calls), ['claim', 'result']);
+      const replacement = host.open(ref, link.job.expiresAt);
+      await replacement.exchange({ job: replacement.job, command: { kind: 'start', turn: startTurn } });
+      await assert.rejects(replacement.exchange({ job: replacement.job, command }), EngineLinkRefused);
+      assert.deepEqual(ops(calls), ['claim', 'result', 'claim']);
+    } else {
+      await assert.rejects(send(), EngineLinkRefused);
+      assert.deepEqual(ops(calls), ['claim']);
+      assert.equal(JSON.stringify(calls).includes(images[0]!.bytes), false);
+    }
+  }
+});
+
+test('an ambiguous image acknowledgement is never replayed on a replacement stub', async () => {
+  let sent = 0;
+  const host = engineHost({
+    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: AGENT, engine: 'claude-code', ownerMembershipId: turn.ownerMembershipId }]),
+    ENGINE: {
+      idFromName(name: string) { return name; },
+      get() {
+        return { async engineLink(call: EngineLinkCall) {
+          if (call.op === 'claim') return { ok: true, spent: 0, media: true };
+          sent++;
+          throw Object.assign(new Error('lost'), { retryable: true });
+        } };
+      },
+    },
+  }, turn.turnJobId);
+  const link = host.open(turn);
+  await link.exchange({ job: link.job, command: { kind: 'start', turn: startTurn } });
+  await quiet(() => assert.rejects(link.exchange({ job: link.job, command: {
+    kind: 'result', seq: 2, output: 'receipt', images: [{ mediaType: 'image/jpeg', bytes: '/9j/' }],
+  } }), EngineLinkRefused));
+  assert.equal(sent, 1);
+});

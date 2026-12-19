@@ -69,7 +69,7 @@ function setup(preparation?: string, gates?: { model: Promise<void>; prefix: Pro
   let lastJob: string | undefined;
   async function send(job: Job, command: Record<string, unknown>, holdMs = 0) {
     if (command.kind === 'start' && lastJob !== job.submissionId) {
-      const { body } = await post({ v: 4, kind: 'prepare', engine: job.harness, launch });
+      const { body } = await post({ v: 5, kind: 'prepare', engine: job.harness, launch });
       assert.ok(body && 'boot' in body);
       if (!body.ok) return body as { ok: boolean; boot: string; reply?: unknown; error?: string };
       assert.ok('reply' in body);
@@ -77,8 +77,8 @@ function setup(preparation?: string, gates?: { model: Promise<void>; prefix: Pro
       lastJob = job.submissionId;
     }
     const message = command.kind === 'start'
-      ? { v: 4, kind: 'claim', firstPermit: 1, nonce: lastNonce, request: { job, command } }
-      : { v: 4, kind: 'command', holdMs, request: { job, command } };
+      ? { v: 5, kind: 'claim', firstPermit: 1, nonce: lastNonce, request: { job, command } }
+      : { v: 5, kind: 'command', holdMs, request: { job, command } };
     const output = await post(message);
     assert.equal(output.status, 200);
     return output.body as { ok: boolean; boot: string; reply?: unknown; error?: string };
@@ -97,7 +97,7 @@ const poll = { kind: 'poll' };
 test('health names the boot and protocol, and the link refuses a missing or wrong key before any launch', async () => {
   const { handle, post, launches } = setup();
   assert.deepEqual(await handle({ method: 'GET', path: '/health', key: undefined, body: '' }),
-    { status: 200, body: { ok: true, boot: 'boot-1', protocol: 4 } });
+    { status: 200, body: { ok: true, boot: 'boot-1', protocol: 5 } });
   const message = { v: ENGINE_DAEMON_PROTOCOL, kind: 'prepare', engine: 'claude-code', launch };
   const missing = await handle({ method: 'POST', path: '/link', key: undefined, body: JSON.stringify(message) });
   const refused: DaemonOutput[] = [missing, await post(message, key + 'x'), await post(message, '')];
@@ -205,7 +205,7 @@ test('a start with restored calls is busy during a launch and reaches the execut
   assert.ok(body?.ok && 'reply' in body, JSON.stringify(body));
   const { nonce, kind } = body.reply as { nonce: string; kind: string };
   assert.equal(kind, 'verified');
-  const claimed = await post({ v: 4, kind: 'claim', nonce, firstPermit: 1 });
+  const claimed = await post({ v: 5, kind: 'claim', nonce, firstPermit: 1 });
   assert.ok(claimed.body?.ok && 'reply' in claimed.body);
   assert.deepEqual(readProgress(second, claimed.body.reply), { kind: 'running' });
   assert.deepEqual(launches, [launch, { ...launch, restore, fileCheck }]);
@@ -289,7 +289,7 @@ test('a near-limit terminal reply keeps the answer and returns the timing snapsh
     execution: async () => ({ async verifyParked() { return 0; }, async execute(_turn, permit) { await permit(); return text; }, async stop() { return true; }, async erase() {} }),
   });
   const prepared = await handle({ method: 'POST', path: '/link', key,
-    body: JSON.stringify({ v: 4, kind: 'prepare', engine: 'claude-code', launch }) });
+    body: JSON.stringify({ v: 5, kind: 'prepare', engine: 'claude-code', launch }) });
   assert.ok(prepared.body?.ok && 'reply' in prepared.body);
   const { nonce } = prepared.body.reply as { nonce: string };
   const send = async (command: typeof start | typeof poll) => {
@@ -321,7 +321,7 @@ test('a stopped answer stays stopped on subsequent observation', async () => {
 });
 
 test('boot prepares once before any command and only a matching keyed prepare collects the proof', async () => {
-  const message = { v: 4, kind: 'prepare', engine: 'claude-code', launch };
+  const message = { v: 5, kind: 'prepare', engine: 'claude-code', launch };
   assert.throws(() => setup(JSON.stringify({ ...message, turn })));
   const { launches, post } = setup(JSON.stringify(message));
   await Promise.resolve();
@@ -376,33 +376,33 @@ test('a held poll wakes for the next model request, prefix and answer without ti
 });
 
 test('boot pins the driver across later preparations even with valid foreign placeholders', async () => {
-  const claude = { v: 4, kind: 'prepare', engine: 'claude-code', launch };
+  const claude = { v: 5, kind: 'prepare', engine: 'claude-code', launch };
   const codex = { ...claude, engine: 'codex', launch: { ...launch, placeholder: 'cpe-codex-' + 'a'.repeat(32) } };
   for (const [initial, other] of [[claude, codex], [codex, claude]] as const) {
     const { post, launches } = setup(JSON.stringify(initial));
     assert.ok((await post(initial)).body?.ok);
     const result = await post(other);
-    assert.deepEqual(result.body, { v: 4, boot: 'boot-1', ok: false, error: 'invalid' });
+    assert.deepEqual(result.body, { v: 5, boot: 'boot-1', ok: false, error: 'invalid' });
     assert.deepEqual(launches, [initial.launch]);
   }
 });
 
 test('only a matching boot may park a blank and only its keyed, unused nonce proves life', async () => {
-  const message = { v: 4, kind: 'prepare', engine: 'claude-code', launch: { ...launch, blank: true } };
+  const message = { v: 5, kind: 'prepare', engine: 'claude-code', launch: { ...launch, blank: true } };
   assert.equal((await setup().post(message)).body?.ok, false);
   const { post } = setup(JSON.stringify(message));
   assert.equal((await post({ ...message, launch })).body?.ok, false);
   const { body } = await post(message);
   assert.ok(body?.ok && 'reply' in body);
   const { nonce } = body.reply as { nonce: string };
-  const probe = { v: 4, kind: 'probe', nonce };
+  const probe = { v: 5, kind: 'probe', nonce };
   assert.equal((await post(probe, 'wrong')).status, 401);
   for (const changed of [{ nonce: randomUUID() }, { request: { job: jobFor(), command: start } }]) {
     assert.equal((await post({ ...probe, ...changed })).body?.ok, false);
   }
-  assert.deepEqual((await post(probe)).body, { v: 4, boot: 'boot-1', ok: true, reply: { kind: 'alive', nonce, ageMs: 0 } });
+  assert.deepEqual((await post(probe)).body, { v: 5, boot: 'boot-1', ok: true, reply: { kind: 'alive', nonce, ageMs: 0 } });
   const job = jobFor();
-  assert.ok((await post({ v: 4, kind: 'claim', nonce, firstPermit: 1, request: { job, command: start } })).body?.ok);
+  assert.ok((await post({ v: 5, kind: 'claim', nonce, firstPermit: 1, request: { job, command: start } })).body?.ok);
   assert.equal((await post(probe)).body?.ok, false);
-  await post({ v: 4, kind: 'command', holdMs: 0, request: { job, command: { kind: 'stop' } } });
+  await post({ v: 5, kind: 'command', holdMs: 0, request: { job, command: { kind: 'stop' } } });
 });

@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 
@@ -918,13 +917,22 @@ const refusedPictures: [string, object, Buffer[]?][] = [
 ];
 
 async function pictureSession(t: TestContext, recorded: Buffer[]) {
-  const slot = setupContainer(t);
-  slot.container.state.holdTools = true;
+  const slot = setupContainer(t, async () => ({
+    async execute(turn, permit) {
+      await permit();
+      await turn.reads[0]!.callWithImages!({}, 'toolu_1');
+      for (;;) await permit();
+    },
+    async stop() { return true; },
+    async erase() {},
+  }));
   const { job, placeholder } = await slot.started();
-  if (recorded.length) {
-    await slot.deps.store.change((_, setMedia) => setMedia(true));
-    slot.engine['pictures'].push({ callId: 'toolu_1', spent: 0, digests: recorded.map(bytes => createHash('sha256').update(bytes).digest('hex')) });
-  }
+  const read = await slot.progress(job, { kind: 'poll' });
+  assert.equal(read.kind, 'read');
+  const images = recorded.map(b => ({ mediaType: b[0] === 137 ? 'image/png' as const : 'image/jpeg' as const, bytes: b.toString('base64') }));
+  await slot.progress(job, { kind: 'result', seq: read.seq, output: 'receipt', ...(images.length ? { images } : {}) });
+  assert.deepEqual(await slot.progress(job, { kind: 'poll' }), { kind: 'model', seq: 3 });
+  await slot.progress(job, { kind: 'permit', seq: 3 });
   const operations: string[] = [];
   const f = setup(t, { env: { ENGINE: {
     idFromString: (id: string) => id, get: () => ({ engineEgress(call: EngineEgressCall) {
@@ -960,13 +968,13 @@ for (const bytes of [[png], [png, jpeg], [Buffer.concat([png, Buffer.alloc(384 *
     const first = history(result);
     const later = { messages: [...first.messages, message('assistant', { type: 'text', text: 'next' }), message('user', { type: 'text', text: 'again' })] };
     for (const [i, fields] of [first, later, imageBody()].entries()) {
-      if (i) await f.slot.progress(f.job, { kind: 'permit', seq: i + 1 });
+      if (i) await f.slot.progress(f.job, { kind: 'permit', seq: i + 3 });
       const body = JSON.stringify({ ...H0.body, ...fields });
       assert.equal((await f.send(f.request(body))).response.status, 200);
       assert.equal(f.forwarded[i]!.body, body);
       assert.equal(f.slot.grant()?.spent, i + 1);
     }
-    await f.slot.progress(f.job, { kind: 'permit', seq: 4 });
+    await f.slot.progress(f.job, { kind: 'permit', seq: 6 });
     await f.denied(f.request(JSON.stringify({ ...H0.body, ...imageBody(picture(Buffer.concat([png, png]))) })));
     assert.equal(f.tokenReads(), 3);
     assert.equal(f.forwarded.length, 3);

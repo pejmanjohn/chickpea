@@ -42,6 +42,7 @@ export async function startMcpBridge(
   beforeResult: () => Promise<void>,
   timing?: EngineTiming,
   canCall: () => boolean = () => true,
+  verify?: () => Promise<void>,
 ) {
   const path = '/' + randomUUID();
   let listed: string | undefined;
@@ -86,18 +87,34 @@ export async function startMcpBridge(
     changed = false;
     try {
       const toolUseId = record(params?._meta)?.['claudecode/toolUseId'];
+      const callId = typeof toolUseId === 'string' && toolUseId ? toolUseId : undefined;
       let result;
+      let visual = false;
       try {
-        result = toolResult(await read.call(args, typeof toolUseId === 'string' && toolUseId ? toolUseId : undefined));
+        const value = read.callWithImages && callId
+          ? await read.callWithImages(args, callId) : { output: await read.call(args, callId) };
+        visual = !!value.images;
+        result = { content: [
+          { type: 'text', text: value.output },
+          ...(value.images ?? []).map(({ mediaType, bytes }) => ({ type: 'image', mimeType: mediaType, data: bytes })),
+        ] };
       } catch (error) {
         if (!(error instanceof ToolFailure)) throw error;
-        result = toolResult(error.output, true);
+        result = toolResult(read.name === 'read_slack_file' && args.view === true ? 'Tool call failed' : error.output, true);
       }
       await beforeResult();
+      if (changed) await refresh(res);
+      if (visual) {
+        // A refresh can wait seconds. Prove the process after that wait, immediately before the write.
+        if (!verify || !await verify().then(() => canCall(), () => false)) {
+          if (!res.headersSent) res.writeHead(403);
+          return res.end();
+        }
+      }
       if (!changed) return json(res, { ...reply, result });
-      await refresh(res);
       res.end(event({ ...reply, result }));
     } catch {
+      if (res.headersSent) return res.end();
       json(res, { ...reply, error: { code: -32603, message: 'Tool call failed' } });
     } finally {
       calling = false;

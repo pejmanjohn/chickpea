@@ -165,5 +165,5 @@ export function setup(t: TestContext, execution?: DaemonOptions['execution']) {
     const slot = (storage.value as EngineRecord).slot;
     return 'grant' in slot ? slot.grant : undefined;
   };
-  return { get engine() { return engine; }, storage, deps, restart, container, clock, alarm: () => storage.fire(() => engine.alarm()), link, claimAndPermit, egress, progress, started, replaced, grant };
+  return { storage, deps, restart, container, clock, alarm: () => storage.fire(() => engine.alarm()), link, claimAndPermit, egress, progress, started, replaced, grant };
 }

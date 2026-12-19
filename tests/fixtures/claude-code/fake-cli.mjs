@@ -51,7 +51,7 @@ async function rpc(method, params, notify = false) {
     const text = await response.text();
     if (text) reply = JSON.parse(text);
   }
-  report.mcp.push({ method, status: response.status, body: reply });
+  if (mode !== 'preview' || method !== 'tools/call') report.mcp.push({ method, status: response.status, body: reply });
   save();
   return reply;
 }
@@ -210,7 +210,11 @@ async function respond() {
     const reply = await rpc('tools/call', {
       name: name.slice('mcp__chickpea__'.length), arguments: input, _meta: { 'claudecode/toolUseId': id },
     });
-    report.calls.push(reply);
+    if (mode === 'preview') {
+      const [text, picture] = reply.result.content;
+      report.previewReceived = text.type === 'text' && picture?.type === 'image' && picture.mimeType === 'image/png' &&
+        Buffer.from(picture.data, 'base64').subarray(8).toString().startsWith('picture-private-');
+    } else report.calls.push(reply);
     save();
     print({ type: 'user', message: { content: [{
       type: 'tool_result', tool_use_id: id, ...(reply.result.isError ? { is_error: true } : {}), content: reply.result.content,

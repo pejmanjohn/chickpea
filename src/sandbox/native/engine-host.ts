@@ -1,6 +1,7 @@
 import type { EarlyReference } from '../../agents/turn-input.ts';
 import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
 import { randomUUID } from 'node:crypto';
+import { is } from 'valibot';
 
 import { connectEngine } from './engine-connection.ts';
 import { selected, specs } from './engine-spec.ts';
@@ -13,7 +14,7 @@ import {
   type EngineLinkCall, type EngineLinkRefusal, type EngineLinkResult, type EngineReport, type EngineTurnRef,
 } from './engine-contract.ts';
 import { EngineTiming } from './engine-timing.ts';
-import { MAX_ENGINE_RESULT_LENGTH } from './practice-worker.ts';
+import { engineLinkRequest, MAX_ENGINE_RESULT_LENGTH, type EngineLinkRequest } from './practice-worker.ts';
 
 /**
  * The Agent object's side of a native engine's link. Each turn has one
@@ -47,9 +48,14 @@ interface PredictedRelease {
   unclaimedOnly: boolean;
 }
 
+export interface EngineHostLink extends SlackHarnessLink {
+  readonly media?: boolean;
+  exchange(request: EngineLinkRequest, terminal?: boolean): Promise<unknown>;
+}
+
 export interface EngineHost {
   prepare(turn: EngineTurnRef, readyBy?: number): Promise<EngineLinkResult>;
-  open(turn: EngineTurnRef, expiresAt?: number, timing?: MainTiming, early?: EarlyReference): SlackHarnessLink;
+  open(turn: EngineTurnRef, expiresAt?: number, timing?: MainTiming, early?: EarlyReference): EngineHostLink;
   /** The usage report of the model request the current step permitted, once. Ends the step. */
   takeReport(): EngineReport | undefined;
   /** False if the companion did not confirm revocation in time. */
@@ -82,7 +88,9 @@ export function engineHost(
     const finish = timing?.start('link', phase, start);
     try {
       // Speculation gets one attempt, including on a dropped connection.
-      const target = call.op === 'prepare' ? dependencies.sandbox ?? connect() : sandbox;
+      // Never replay private bytes after an ambiguous acknowledgement.
+      const visual = call.op === 'exchange' && call.request.command.kind === 'result' && call.request.command.images;
+      const target = call.op === 'prepare' || visual ? dependencies.sandbox ?? connect() : sandbox;
       const result = await target.engineLink(call);
       if (call.op === 'claim' && !call.replaces && result.ok && result.found) {
         timing?.start('link', `claim_${result.found}`, start)('ok', undefined, start);
@@ -140,15 +148,22 @@ export function engineHost(
       const replaces = opened.at(-1);
       let history: { restore: CompletedSlackTool[]; restoredFileCheck?: RestoredFileCheck } = { restore: [] };
       opened.push(job.submissionId);
+      let media = false;
       return {
+        get media() { return media; },
         job, firstPermit: true, ...(early ? { attaching: true as const } : {}), ...(specs[selected(turn)].fixedTools ? {} : { retool: true as const }), maxResultLength: MAX_ENGINE_RESULT_LENGTH,
         restore(completed, restoredFileCheck) {
           history = { restore: [...completed], ...(restoredFileCheck ? { restoredFileCheck } : {}) };
         },
         async exchange(request, terminal = false) {
           const { command } = request;
+          if ('images' in command && (command.kind !== 'result' || !media ||
+              request.job.submissionId !== job.submissionId || !is(engineLinkRequest, request))) {
+            throw new EngineLinkRefused('no_grant');
+          }
           let result: EngineLinkResult;
           if (command.kind === 'start') {
+            media = false;
             permit = 1;
             report = undefined;
             if (early && consumer) {
@@ -177,6 +192,8 @@ export function engineHost(
             throw new EngineLinkRefused(result.reason);
           }
           if (result.spent === undefined) throw new EngineLinkRefused('unavailable');
+          if (command.kind === 'start') media = selected(turn) === 'claude-code' && result.media === true;
+          if (command.kind === 'stop' || command.kind === 'erase') media = false;
           spent = Math.max(spent, result.spent);
           // The companion attaches its newest report to every answer. Only this step's request counts.
           if (result.report?.seq === permit) report = result.report;

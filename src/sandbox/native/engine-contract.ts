@@ -2,7 +2,7 @@ import { engineId } from './engine-spec.ts';
 import * as v from 'valibot';
 import { enginePlaceholder, restoredCalls, restoredFileCheck } from './daemon-protocol.ts';
 import type { TimingRefs } from './engine-timing.ts';
-import { linkRequest } from './practice-worker.ts';
+import { engineLinkRequest, linkRequest } from './practice-worker.ts';
 
 export const MAX_TURN_MODEL_REQUESTS = 32;
 export const MAX_TURN_LAUNCHES = 3;
@@ -55,7 +55,7 @@ export const engineLinkCall = v.variant('op', [
     op: v.literal('exchange'), consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
     /** Only with terminal erase. A repairable draft keeps its erased reservation. */
     release: v.exactOptional(v.strictObject(releaseProof)),
-    request: v.pipe(linkRequest, v.rawTransform(({ dataset, addIssue, NEVER }) => {
+    request: v.pipe(engineLinkRequest, v.rawTransform(({ dataset, addIssue, NEVER }) => {
       const { job, command } = dataset.value;
       if (command.kind !== 'start') return { job, command };
       addIssue({ message: 'Unexpected engine command.' });
@@ -65,7 +65,6 @@ export const engineLinkCall = v.variant('op', [
   v.strictObject({ op: v.literal('release'), ...releaseProof, stop: v.exactOptional(v.literal(true)), unattachedOnly: v.exactOptional(v.literal(true)), consumer: v.exactOptional(v.pipe(v.string(), v.uuid())), unclaimedOnly: v.exactOptional(v.literal(true)) }),
 ]);
 
-export const MAX_ENGINE_IMAGE_BYTES = 384 * 1024;
 const hex = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
 const resultImages = v.strictObject({
   callId: v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{1,128}$/)),
@@ -161,7 +160,7 @@ export type Prepare = Extract<EngineLinkCall, { op: 'prepare' }>;
 export type Claim = Extract<EngineLinkCall, { op: 'claim' }>;
 export type EngineLinkRefusal = 'capacity' | 'busy' | 'no_grant' | 'expired' | 'lost' | 'unavailable' | 'launch_limit';
 export type EngineLinkResult =
-  | { ok: true; released?: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport }
+  | { ok: true; media?: true; released?: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport }
   | { ok: false; reason: EngineLinkRefusal };
 export type EngineEgressResult = { allow: true; seq: number; media?: true; binding?: { model: string; effort: string; digest: string }; timing?: TimingRefs } | { allow: false; media?: true };
 

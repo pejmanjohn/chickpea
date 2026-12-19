@@ -16,7 +16,7 @@ import {
 import { engineEntry, type EngineEntry } from './engine-registry.ts';
 import type { DriverLaunch, EngineRun } from './engine-driver.ts';
 import { EngineTiming } from './engine-timing.ts';
-import { MAX_ENGINE_RESULT_LENGTH, PracticeWorker, type LinkRequest, type WorkerExecution } from './practice-worker.ts';
+import { MAX_ENGINE_RESULT_LENGTH, PracticeWorker, type EngineLinkRequest, type WorkerExecution } from './practice-worker.ts';
 
 const MAX_BODY = 4 * 1024 * 1024;
 
@@ -70,7 +70,7 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
   }
   const refuse = (error: DaemonError): DaemonOutput => ({ status: 200, body: { v: ENGINE_DAEMON_PROTOCOL, boot, ok: false, error } });
 
-  async function receive(current: Session, request: LinkRequest): Promise<Reply> {
+  async function receive(current: Session, request: EngineLinkRequest): Promise<Reply> {
     const reply = await current.worker.receive(request);
     if (request.job.generation > current.job.generation) current.job = request.job;
     return reply;
@@ -88,7 +88,7 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
   // A fresh process was proved before claim. Acknowledge acceptance
   // immediately. The worker owns SDK initialization and exposes failure via poll.
   // A restore reaches this same callback after proof and waits for claim.
-  async function begin(request: LinkRequest, execution: WorkerExecution, restore: boolean) {
+  async function begin(request: EngineLinkRequest, execution: WorkerExecution, restore: boolean) {
     const { job } = request;
     const { hostId, harness, model, fundingId } = job;
     const ready = Promise.withResolvers<boolean>();
@@ -111,7 +111,7 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
         finally { turn.signal.removeEventListener('abort', ended); ended(); }
       },
     }, {
-      maxResultLength: MAX_ENGINE_RESULT_LENGTH, maxLaunchMs: ENGINE_TURN_MAX_MS,
+      media: harness === 'claude-code', maxResultLength: MAX_ENGINE_RESULT_LENGTH, maxLaunchMs: ENGINE_TURN_MAX_MS,
       changed() { current.wake?.(); },
       async firstPermit() {
         ready.resolve(true);
@@ -184,7 +184,7 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
     return ok(reply);
   }
 
-  async function command(holdMs: number, request: LinkRequest): Promise<DaemonOutput> {
+  async function command(holdMs: number, request: EngineLinkRequest): Promise<DaemonOutput> {
     const current = session;
     if (!current || current.job.submissionId !== request.job.submissionId) return refuse('foreign');
     const ticket = current.latest = Symbol();

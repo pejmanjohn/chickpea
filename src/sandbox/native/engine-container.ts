@@ -180,6 +180,7 @@ export class EngineState {
   private tail = Promise.resolve();
   private verified: string | undefined;
   private readonly pictures: DeliveredImages[] = [];
+  private read?: { seq: number; callId: string };
 
   constructor(private readonly deps: EngineDeps) {}
 
@@ -284,12 +285,13 @@ export class EngineState {
           });
         }
       }
-      return await this.serial(() => {
+      const result = await this.serial(() => {
         admitted?.();
         const timing = opening;
         opening = undefined;
         return this.command(call, at, joined, timing, slot.phase === 'parked' ? slot.epoch : undefined);
       });
+      return call.op === 'claim' && result.ok && selected(call.turn) === 'claude-code' ? { ...result, media: true } : result;
     } catch {
       admitted?.('error');
       return refuse('unavailable');
@@ -539,6 +541,7 @@ export class EngineState {
     const { epoch, key, image, claim } = slot;
     this.verified = undefined;
     this.pictures.length = 0;
+    delete this.read;
     const committed = await timing.measure('boot', 'active_commit', () => this.deps.store.change(record => {
       const current = record.slot;
       if (slot.phase === 'parked' && current.phase === 'draining' && current.epoch === epoch) return false;
@@ -770,6 +773,22 @@ export class EngineState {
           return { ok: true, spent, ...(report ? { report } : {}), reply: { job, progress: { kind: 'running' } } };
         }
         if ((command.kind === 'permit' || command.kind === 'result') && command.seq === 1) return refuse('no_grant');
+        if (command.kind === 'result') {
+          if (command.images) {
+            const pending = this.read;
+            if (pending?.seq !== command.seq || this.pictures.some(result => result.callId === pending.callId)) return refuse('no_grant');
+            const digests = command.images.map(({ bytes }) => createHash('sha256').update(bytes, 'base64').digest('hex'));
+            const spent = await store.change(({ slot }, setMedia) => {
+              if (slot.phase !== 'active' || slot.epoch !== epoch || !this.valid(slot) || !same(slot.grant.job, job) ||
+                  slot.grant.session !== 'open' || slot.grant.cancelAt || this.verified !== epoch ||
+                  slot.grant.permittedSeq > Math.max(slot.grant.spentSeq, slot.grant.closedSeq ?? 0)) throw new Error('Lost session.');
+              if (!this.pictures.length) setMedia(true);
+              return slot.grant.spent;
+            });
+            this.pictures.push({ callId: pending.callId, digests, spent });
+          }
+          if (this.read?.seq === command.seq) delete this.read;
+        }
         message = { v: ENGINE_DAEMON_PROTOCOL, kind: 'command', holdMs: command.kind === 'poll' ? POLL_HOLD_MS : 0, request: call.request };
         if (command.kind === 'permit' || (slot.grant.session === 'open' && (command.kind === 'stop' || command.kind === 'erase'))) {
           await store.change(({ slot }) => {
@@ -781,7 +800,7 @@ export class EngineState {
       }
       const active = await this.current(epoch);
       if (active.phase !== 'active' || !container.running ||
-          (message.kind === 'claim' && active.grant.session !== 'open')) throw new Error('Lost daemon.');
+          ((message.kind === 'claim' || command.kind === 'result' && command.images) && active.grant.session !== 'open')) throw new Error('Lost daemon.');
       if (message.kind === 'command' && active.grant.session !== 'open') message.holdMs = 0;
       const cleanup = command.kind === 'stop' || command.kind === 'erase';
       let reply = await timing.measure('link', message.kind === 'claim' ? 'daemon_claim' : `daemon_${command.kind}`,
@@ -853,6 +872,7 @@ export class EngineState {
           else if (slot.grant.session === 'open') stopGrant(slot.grant);
         });
         this.pictures.length = 0;
+        delete this.read;
       }
       // Register before reading so a final report cannot race the wait.
       // Only a poll may hold the serial queue, and Stop interrupts it.
@@ -874,6 +894,10 @@ export class EngineState {
         // The CLI can start a tool before the stream's final usage delta.
         // Keep the read pending at the daemon until accounting catches up.
         return { ok: true, spent, reply: { job, progress: { kind: 'running' } } };
+      }
+      if (progress.kind === 'read') {
+        if (progress.callId) this.read = { seq: progress.seq, callId: progress.callId };
+        else delete this.read;
       }
       const found = joined ? 'booting' : slot.phase === 'parked' ? 'parked' : 'none';
       // The runner owns no observation, including when a recovered daemon ACK contains a result.
@@ -1173,6 +1197,7 @@ export class EngineState {
     if ((slot.phase !== 'closing' && slot.phase !== 'draining') || slot.epoch !== epoch) return slot.phase === 'retired';
     this.verified = undefined;
     this.pictures.length = 0;
+    delete this.read;
     delete this.joined;
     delete this.pending;
     const timing = this.instance?.epoch === epoch ? this.instance.timing : undefined;

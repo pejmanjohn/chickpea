@@ -7,7 +7,8 @@ import { engineId, legacyEngine, specs, validPlaceholder } from './engine-spec.t
 import type { EngineId } from './engine-driver.ts';
 import { codexAuth } from './codex-auth.ts';
 import { codexEndpoint, decideCodexEgress, codexUsageScanner } from './codex-outbound.ts';
-import { MAX_ENGINE_IMAGE_BYTES, type ResultImages, type EngineEgressCall, type EngineEgressResult, type EngineReport } from './engine-contract.ts';
+import { imageBytes } from './practice-worker.ts';
+import type { ResultImages, EngineEgressCall, EngineEgressResult, EngineReport } from './engine-contract.ts';
 
 /**
  * The model host, for a native engine's CLI. The container holds a
@@ -227,13 +228,8 @@ function policyRefusal(value: unknown, place: string): Refusal | undefined {
 function imageDigest(block: Record<string, unknown>) {
   const { source } = block;
   if (Object.keys(block).length !== 2 || !isRecord(source) || Object.keys(source).length !== 3 || source.type !== 'base64') return;
-  const { media_type, data } = source;
-  if (typeof data !== 'string' || data.length > 4 * Math.ceil(MAX_ENGINE_IMAGE_BYTES / 3)) return;
-  const bytes = Buffer.from(data, 'base64');
-  if (bytes.length > MAX_ENGINE_IMAGE_BYTES || bytes.toString('base64') !== data) return;
-  const magic = media_type === 'image/png' ? '89504e470d0a1a0a' : media_type === 'image/jpeg' ? 'ffd8ff' : undefined;
-  if (!magic || bytes.toString('hex', 0, magic.length / 2) !== magic) return;
-  return sha256HexNode(bytes);
+  const bytes = imageBytes(source.media_type, source.data);
+  return bytes && sha256HexNode(bytes);
 }
 
 // The policy walk flattens arrays and skips client JSON. Only remove a block from the

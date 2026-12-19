@@ -20,21 +20,46 @@ const projection = v.strictObject({
   instructions: v.string(), message: v.string(), effort: v.exactOptional(v.picklist(MODEL_EFFORTS)),
   exactReadHistory: v.exactOptional(v.literal(true)), reads,
 });
-const command = v.variant('kind', [
+const commands = [
   v.strictObject({ kind: v.literal('start'), turn: projection, streamAnswer: v.exactOptional(v.literal(true)) }),
   v.strictObject({ kind: v.literal('attach') }),
   v.strictObject({ kind: v.literal('poll') }),
   v.strictObject({ kind: v.literal('permit'), seq: positive, streamAnswer: v.exactOptional(v.literal(true)) }),
-  v.strictObject({
-    kind: v.literal('result'), seq: positive, output: v.pipe(name, v.maxLength(MAX_ENGINE_RESULT_LENGTH)),
-    error: v.exactOptional(v.literal(true)),
-    /** The turn's tool list from this result on. */
-    reads: v.exactOptional(reads),
-  }),
   v.strictObject({ kind: v.literal('stop') }),
   v.strictObject({ kind: v.literal('erase') }),
-]);
-export const linkRequest = v.strictObject({ job: identity, command });
+] as const;
+const result = v.strictObject({
+  kind: v.literal('result'), seq: positive, output: v.pipe(name, v.maxLength(MAX_ENGINE_RESULT_LENGTH)),
+  error: v.exactOptional(v.literal(true)),
+  /** The turn's tool list from this result on. */
+  reads: v.exactOptional(reads),
+});
+export const linkRequest = v.strictObject({ job: identity, command: v.variant('kind', [...commands, result]) });
+
+export const MAX_ENGINE_IMAGE_BYTES = 384 * 1024;
+export function imageBytes(mediaType: unknown, data: unknown) {
+  if (typeof data !== 'string' || data.length > 4 * Math.ceil(MAX_ENGINE_IMAGE_BYTES / 3)) return;
+  const bytes = Buffer.from(data, 'base64');
+  if (bytes.length > MAX_ENGINE_IMAGE_BYTES || bytes.toString('base64') !== data) return;
+  const magic = mediaType === 'image/png' ? '89504e470d0a1a0a' : mediaType === 'image/jpeg' ? 'ffd8ff' : undefined;
+  if (magic && bytes.toString('hex', 0, magic.length / 2) === magic) return bytes;
+}
+
+// Both RPC and daemon JSON carry the same canonical base64. The cap is on decoded bytes.
+const image = v.pipe(v.strictObject({
+  mediaType: v.picklist(['image/png', 'image/jpeg']), bytes: v.string(),
+}), v.check(({ mediaType, bytes }) => !!imageBytes(mediaType, bytes)));
+const engineResult = v.pipe(v.strictObject({
+  ...result.entries,
+  images: v.exactOptional(v.pipe(v.array(image), v.minLength(1), v.maxLength(2))),
+}), v.check(command => !(command.images && command.error)));
+export const engineLinkRequest = v.pipe(v.strictObject({
+  job: identity, command: v.variant('kind', [...commands, engineResult]),
+}), v.check(({ job, command }) => command.kind !== 'result' || !command.images || job.harness === 'claude-code'));
+
+export type EngineImage = v.InferOutput<typeof image>;
+export type EngineReadResult = { output: string; images?: EngineImage[] };
+
 const progress = v.variant('kind', [
   v.strictObject({ kind: v.literal('attached') }),
   v.strictObject({ kind: v.literal('running'), prefix: v.exactOptional(v.strictObject({
@@ -53,6 +78,7 @@ const progress = v.variant('kind', [
 const response = v.strictObject({ job: identity, progress });
 
 export type LinkRequest = v.InferOutput<typeof linkRequest>;
+export type EngineLinkRequest = v.InferOutput<typeof engineLinkRequest>;
 export type LinkProgress = v.InferOutput<typeof progress>;
 
 function sameJob(a: PracticeJob, b: PracticeJob) {
@@ -87,7 +113,7 @@ export interface WorkerExecution {
 
 type Pending = {
   event: Extract<LinkProgress, { kind: 'model' | 'read' }>;
-  result: PromiseWithResolvers<string>;
+  result: PromiseWithResolvers<EngineReadResult>;
 };
 type Outcome = Extract<LinkProgress, { kind: 'answer' | 'stopped' }>;
 type WorkerState = { kind: 'running' } | { kind: 'stopping'; outcome: Outcome } | Outcome | { kind: 'erased' };
@@ -106,11 +132,13 @@ export class PracticeWorker {
   constructor(
     private readonly route: PracticeRoute,
     private readonly execution: WorkerExecution,
-    private readonly limits: { maxResultLength?: number; maxLaunchMs?: number; firstPermit?(): Promise<void>; changed?(): void } = {},
+    private readonly limits: { media?: boolean; maxResultLength?: number; maxLaunchMs?: number; firstPermit?(): Promise<void>; changed?(): void } = {},
   ) {}
 
   async receive(raw: unknown) {
-    const { job, command } = v.parse(linkRequest, raw);
+    const parsed = v.safeParse(this.limits.media ? engineLinkRequest : linkRequest, raw);
+    if (!parsed.success) throw new Error('Invalid practice command.');
+    const { job, command }: EngineLinkRequest = parsed.output;
     if (command.kind === 'result' && (command.output.length > (this.limits.maxResultLength ?? MAX_LINK_RESULT_LENGTH) ||
         (command.reads && !this.execution.retool))) {
       throw new Error('Unsupported practice result.');
@@ -138,11 +166,16 @@ export class PracticeWorker {
       const head = this.pending[0];
       if (head && head.event.seq === command.seq) {
         if ((head.event.kind === 'model') !== (command.kind === 'permit')) throw new Error('Wrong practice response.');
+        if (command.kind === 'result' && command.images && (head.event.kind !== 'read' || !head.event.callId)) {
+          throw new Error('Invalid tool result.');
+        }
         if (command.kind === 'result' && command.reads) this.execution.retool?.(this.bind(command.reads));
         this.pending.shift();
         if (command.kind === 'permit' && command.streamAnswer) this.prefix = { seq: command.seq, text: '' };
         if (command.kind === 'result' && command.error) head.result.reject(new ToolFailure(command.output));
-        else head.result.resolve(command.kind === 'result' ? command.output : '');
+        else head.result.resolve(command.kind === 'result'
+          ? { output: command.output, ...(command.images ? { images: command.images } : {}) }
+          : { output: '' });
       }
     }
     if (this.owner.generation !== job.generation) throw new Error('Displaced practice coordinator.');
@@ -159,18 +192,22 @@ export class PracticeWorker {
   private async ask(event: Pending['event']) {
     this.lifetime.signal.throwIfAborted();
     this.prefix = undefined;
-    const result = Promise.withResolvers<string>();
+    const result = Promise.withResolvers<EngineReadResult>();
     this.pending.push({ event, result });
     this.limits.changed?.();
     return result.promise;
   }
 
   private bind(tools: v.InferOutput<typeof reads>): PrivateTurn['reads'] {
-    return tools.map((tool) => ({
-      ...tool, call: (args, callId) => this.ask({
+    return tools.map(tool => {
+      const read = (args: Record<string, unknown>, callId?: string) => this.ask({
         kind: 'read', seq: ++this.sequence, name: tool.name, args, ...(callId ? { callId } : {}),
-      }),
-    }));
+      });
+      return {
+        ...tool, call: async (args, callId) => (await read(args, callId)).output,
+        ...(this.limits.media ? { callWithImages: read } : {}),
+      };
+    });
   }
 
   private async run(turn: v.InferOutput<typeof projection>, model: string, streamAnswer?: true) {
