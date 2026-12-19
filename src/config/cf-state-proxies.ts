@@ -1598,7 +1598,7 @@ export class CfConfigStore implements ConfigStore {
     return rpcVia(this.stub,'configListUserAgents', (stub) => stub.configListUserAgents());
   }
 
-  /** A store on code from before configListAgentAppBots answers from its whole Agent list. */
+  /** Older stores list all Agents. */
   async listAgentAppBots(): Promise<AgentAppBot[]> {
     return rpcVia(this.stub, 'configListAgentAppBots', (stub) => withStoreFallback(
       'configListAgentAppBots',
@@ -1611,12 +1611,11 @@ export class CfConfigStore implements ConfigStore {
     return readVia(this.stub, 'configGetAgentFunding', creator === undefined ? [id] : [id, creator],
       stub => creator !== undefined ? stub.configGetAgentFunding(id, creator) : withStoreFallback<StateRpcResult<AgentFunding>>(
         'configGetAgentFunding', () => stub.configGetAgentFunding(id), async (reason, error) => {
-          // Only the pre-funding object lacks this method. A failed read is not a miss.
-          // workerd quotes the method name and ends the sentence with a period.
           if (reason !== 'method_missing' || !(error instanceof TypeError) ||
               !/^(The RPC receiver does not implement the method "?configGetAgentFunding"?\.?|stub\.configGetAgentFunding is not a function)$/
                 .test(error.message)) throw error;
-          return { ok: true, value: { kind: 'ordinary', comparison: '' } };
+          const { deploymentRoute } = await import('../slack/turn-payer.ts');
+          return { ok: true, value: { kind: deploymentRoute(undefined, id) ? 'unavailable' : 'ordinary', comparison: '' } };
         }));
   }
 

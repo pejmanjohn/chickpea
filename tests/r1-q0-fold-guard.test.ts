@@ -48,13 +48,13 @@ function queue(t: import('node:test').TestContext, ...jobs: TurnJob[]) {
   const db = openStateDb(':memory:');
   const config = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
   config.createAgent(recipeAgent({ id: route.agentId, creatorMembershipId: route.ownerMembershipId }));
+  useOfflineEngineLaneForTests(lane);
   assert.equal(writeAgentFunding(config, {
     agentId: route.agentId, actorMembershipId: route.ownerMembershipId, expectedRevision: 1,
     expectedComparison: readAgentFunding(config, route.agentId).comparison,
     choice: { kind: 'engine', engine: route.engine, modelPin: model },
   }).outcome, 'written');
   const turns = new TurnJobStoreLogic(db);
-  useOfflineEngineLaneForTests(lane);
   t.after(() => { useOfflineEngineLaneForTests(undefined); db.close(); });
   for (const entry of jobs) turns.enqueue(entry);
   function setFunding(engine: boolean) {

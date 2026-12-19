@@ -1886,12 +1886,12 @@ test('personal connections never turn a foreign request into information for an 
   const config = new ConfigStoreLogic(s.db, (await import('../src/routines/store.ts')).agentRoutineDeletion, { agents: [] });
   config.createAgent({ ...job('head', '101').assignment.agent, creatorMembershipId: route.ownerMembershipId });
   const { writeAgentFunding, readAgentFunding } = await import('../src/config/agent-funding.ts');
+  useOfflineEngineLaneForTests({ ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]) });
   assert.equal(writeAgentFunding(config, {
     agentId: route.agentId, expectedRevision: 1, actorMembershipId: route.ownerMembershipId,
     expectedComparison: readAgentFunding(config, route.agentId).comparison,
     choice: { kind: 'engine', engine: route.engine, modelPin: model },
   }).outcome, 'written');
-  useOfflineEngineLaneForTests({ ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]) });
   try {
     const head = job('head', '101', { actorMembershipId: 'mem_person' }, { model });
     const teammate = job('teammate', '102', { userId: 'U_TEAMMATE', actorMembershipId: 'mem_other' }, { model });

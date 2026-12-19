@@ -11,15 +11,26 @@ function legacySettlement(value: FlueSettlementCheckpointV1): FlueSettlementChec
 
 /** Scoped to one begin. A runner can outlive the state object it called. */
 export function portsForBegin(ports: TurnExecutionPorts, begin: Pick<RunnerTurnBegin, 'nativeTurns'>): TurnExecutionPorts {
-  if (begin.nativeTurns === true) return ports;
+  const current = begin.nativeTurns === true;
   const rows = ports.turnJobs;
   return {
     ...ports,
     turnJobs: {
       ...rows,
-      recordFlueSettlement: (id, value) => rows.recordFlueSettlement(id, legacySettlement(value)),
+      async recordFlueSettlement(id, value) {
+        if (current) {
+          try {
+            return await rows.recordFlueSettlement(id, value);
+          } catch (error) {
+            // A restore after begin can put the old parser back before this write.
+            if (value.outcome !== 'completed' || !(error instanceof Error) ||
+                !/^Flue settlement has unknown field (fileRepairRequested|workspaceChangeToolsKept)\.$/.test(error.message)) throw error;
+          }
+        }
+        return rows.recordFlueSettlement(id, legacySettlement(value));
+      },
       freezeRuntimePlan(id, plan) {
-        if (plan.runtimeModelRoute?.source === 'native_engine') throw new Error('State store lacks engine support.');
+        if (!current && plan.runtimeModelRoute?.source === 'native_engine') throw new Error('State store lacks engine support.');
         return rows.freezeRuntimePlan(id, plan);
       },
     },

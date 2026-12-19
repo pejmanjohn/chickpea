@@ -1,3 +1,4 @@
+import { missingMethodError } from './mixed-build.ts';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import type { TestContext } from 'node:test';
@@ -73,7 +74,7 @@ export type StoreAdmission =
 
 /** workerd's rejection of a call to a method the object's code lacks (tests/store-fallback-workerd.test.ts). */
 export function missingMethod(name: string): Promise<never> {
-  return Promise.reject(new TypeError(`The RPC receiver does not implement the method "${name}".`));
+  return Promise.reject(missingMethodError(name));
 }
 
 /**

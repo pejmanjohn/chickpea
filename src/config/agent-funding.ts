@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { deploymentRoute } from '../slack/turn-payer.ts';
 import { validAgentCredentialIncarnation } from './connection-credential-binding.ts';
 import { UnknownAgentError } from './errors.ts';
 import { knownEngine, validPin, decodeFunding, type Store, type Choice, type AgentFunding } from './agent-funding-read.ts';
@@ -58,7 +59,8 @@ export function writeAgentFunding(store: Store, change: AgentFundingChange): Age
     if (choice?.kind === 'ordinary') {
       if (previous.kind === 'ordinary') return { outcome: 'written', revision: expectedRevision, funding: previous };
       db.run('DELETE FROM config_agent_funding WHERE agent_id = ?', agentId);
-    } else if (choice?.kind === 'engine' && knownEngine(choice.engine) && validPin(choice.engine, choice.modelPin) &&
+    } else if (choice?.kind === 'engine' && deploymentRoute(undefined, agentId) &&
+        knownEngine(choice.engine) && validPin(choice.engine, choice.modelPin) &&
         typeof agent.credential_incarnation === 'string' && validAgentCredentialIncarnation(agent.credential_incarnation)) {
       const now = Date.now();
       db.run(

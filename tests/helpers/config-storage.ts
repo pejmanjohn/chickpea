@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { SqlParam, StateDb } from '../../src/state/state-db.ts';
+import { routeForEnrollment } from '../fixtures/engine-binding.ts';
 import { SCENARIO_NOW, type ConfigStorageKit } from './config-storage-scenario.ts';
 
 /** `src/config/storage-contract.json`: what `release.json`'s `configuration` digest declares. */
@@ -104,6 +105,7 @@ export function readContract(root: string): StorageContract {
 
 /** Stores stamp rows with `Date.now()` and `new Date()`; both read the scenario's instant here. */
 export function atScenarioClock<T>(fn: () => T): T {
+  const restore = routeForEnrollment('agent_scenario_researcher', 'membership_scenario_owner');
   const RealDate = Date;
   globalThis.Date = class extends RealDate {
     constructor(...args: ConstructorParameters<typeof Date> | []) {
@@ -118,6 +120,7 @@ export function atScenarioClock<T>(fn: () => T): T {
   try {
     return fn();
   } finally {
+    restore();
     globalThis.Date = RealDate;
   }
 }

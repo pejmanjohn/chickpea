@@ -1,3 +1,4 @@
+import { missingMethodError } from './helpers/mixed-build.ts';
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
 
@@ -569,7 +570,7 @@ test('the transport follows the same rules', async () => {
 test('a state store that lacks the method refuses, one that fails or is unreachable asks for a retry, and no fallback calls Slack', async () => {
   const request = { workspaceId: TEAM, channelId: 'Dweb_aaaaaaaaaaaaaaaa', botUserId: BOT, op: 'post', text: 'x' } as const;
   const stubs: Array<[string, Partial<TagStateRpc>, string]> = [
-    ['an older store', { webChatExecute: () => Promise.reject(new TypeError('The RPC receiver does not implement the method "webChatExecute".')) }, 'channel_not_found'],
+    ['an older store', { webChatExecute: () => Promise.reject(missingMethodError('webChatExecute')) }, 'channel_not_found'],
     ['a store with no such method', {}, 'channel_not_found'],
     ['a disconnected store', { webChatExecute: () => Promise.reject(new Error('Network connection lost.')) }, 'service_unavailable'],
     ['a store that rejected', { webChatExecute: () => Promise.reject(new Error('internal error')) }, 'service_unavailable'],
@@ -601,7 +602,7 @@ test('a state store that lacks the method refuses, one that fails or is unreacha
 test('a state store from before the chat routes serves none, and one that fails or is unreachable asks for a retry', async () => {
   const open = { op: 'open', person: ADA } as const;
   const stubs: Array<[string, Partial<TagStateRpc>, string]> = [
-    ['an older store', { webChatPanel: () => Promise.reject(new TypeError('The RPC receiver does not implement the method "webChatPanel".')) }, 'unsupported'],
+    ['an older store', { webChatPanel: () => Promise.reject(missingMethodError('webChatPanel')) }, 'unsupported'],
     ['a store with no such method', {}, 'unsupported'],
     ['a disconnected store', { webChatPanel: () => Promise.reject(new Error('Network connection lost.')) }, 'unavailable'],
     ['a store whose init failed', { webChatPanel: async () => ({ ok: false, error: { code: 'internal', message: 'state store unavailable' } }) }, 'unavailable'],

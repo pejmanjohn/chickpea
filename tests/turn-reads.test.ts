@@ -1,3 +1,4 @@
+import { missingMethodError } from './helpers/mixed-build.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -145,7 +146,7 @@ function loggingStub(answers: Record<string, (...args: never[]) => Promise<Answe
         return batch
           ? answerStateReads((args as unknown[])[1] as readonly StateRead[], answers).then(rows =>
             [okAnswer({ kind: 'ordinary', comparison: '' }), ...rows])
-          : Promise.reject(new TypeError('The RPC receiver does not implement the method "configReadTurnBatch".'));
+          : Promise.reject(missingMethodError('configReadTurnBatch'));
       }
       const answer = answers[name];
       return answer ? answer(...args) : Promise.resolve({ ok: false, error: { code: 'internal', message: `no ${name}` } });

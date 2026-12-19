@@ -4,7 +4,8 @@ import { createAdminRoutes } from '../src/admin/routes.ts';
 import { agentEditor } from '../src/config/store.ts';
 import { testAdminAuthority, testAdminHeaders } from './helpers/admin-auth.ts';
 import { AGENT, ADMIN, CREATOR, recipeAgent, recipeKit, waitingSetup } from './helpers/agent-recipe-setup.ts';
-import { enroll } from './fixtures/engine-binding.ts';
+import { missingMethodError } from './helpers/mixed-build.ts';
+import { enroll, routeForEnrollment } from './fixtures/engine-binding.ts';
 import { forbidsOrdinaryCredentials } from '../src/config/model-access.ts';
 
 const choice = { kind: 'engine', engine: 'claude-code', modelPin: 'anthropic/claude-sonnet-4-6' };
@@ -49,6 +50,12 @@ test('only a same-origin creator session can compare and change funding on a sta
   for (const patch of [{ engine: 'unknown' }, { modelPin: 'invalid' }, { ownerMembershipId: ADMIN }]) {
     assert.equal((await request({ ...write, funding: { ...choice, ...patch } })).status, 400);
   }
+  assert.equal((await request(write)).status, 400);
+  const other = routeForEnrollment('another-agent', CREATOR);
+  assert.equal((await request(write)).status, 400);
+  assert.equal(await read(ordinary), first);
+  other();
+  const restore = routeForEnrollment(AGENT, CREATOR);
   const second = await read(choice, write);
   assert.equal((await request(write)).status, 409);
   const replacement = { ...choice, modelPin: 'anthropic/claude-opus-4-6' };
@@ -59,6 +66,7 @@ test('only a same-origin creator session can compare and change funding on a sta
   }
   const fourth = await read(codex, { comparison: third, funding: codex });
   await read(codex);
+  restore();
   const final = await read(ordinary, { comparison: fourth, funding: ordinary });
   assert.notEqual(first, final);
   await config.archiveAgent(AGENT, {}, agentEditor(await config.getAgent(AGENT), CREATOR));
@@ -195,14 +203,14 @@ test('a held store can answer only the reply lookup as ordinary, never an Admin 
   t.after(() => db.close());
   const agent = await config.createAgent(recipeAgent());
   const { CfConfigStore } = await import('../src/config/cf-state-proxies.ts');
-  // The text workerd sends, recorded in a lane tail: quoted name, final period.
-  const missing = (name: string) => { throw new TypeError('The RPC receiver does not implement the method "' + name + '".'); };
   const store = new CfConfigStore({
-    configGetAgentFunding: () => missing('configGetAgentFunding'),
-    configChangeAgentFunding: () => missing('configChangeAgentFunding'),
+    configGetAgentFunding: async () => { throw missingMethodError('configGetAgentFunding'); },
+    configChangeAgentFunding: async () => { throw missingMethodError('configChangeAgentFunding'); },
     configGetAgent: () => ({ ok: true, value: agent }),
   } as never);
   assert.equal((await store.getAgentFunding(AGENT)).kind, 'ordinary');
+  t.after(routeForEnrollment(AGENT, CREATOR));
+  assert.deepEqual(await store.getAgentFunding(AGENT), { kind: 'unavailable', comparison: '' });
   const app = createAdminRoutes({ store, ...testAdminAuthority('fixture', undefined, undefined, {
     userId: 'user', membershipId: CREATOR, role: 'member', organizationId: 'org', correlationId: 'request',
     credentialId: 'fixture', authenticatorKind: 'better_auth', machine: false,

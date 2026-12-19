@@ -13,8 +13,10 @@ import type { NormalizedSlackTurn } from './types.ts';
 
 // Synchronous state transactions have no request env.
 let bindings: (() => PlatformEnv | undefined) | undefined;
-export function bindTurnPayerEnv(read: () => PlatformEnv | undefined): void {
+export function bindTurnPayerEnv(read: () => PlatformEnv | undefined) {
+  const prior = bindings;
   bindings = read;
+  return () => { bindings = prior; };
 }
 
 let cached: { raw: string; routes: ReturnType<typeof parseEngineRoutes> } | undefined;

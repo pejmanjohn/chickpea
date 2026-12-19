@@ -3,7 +3,8 @@ import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
+import { routeForEnrollment } from './fixtures/engine-binding.ts';
 import { Worker } from 'node:worker_threads';
 import { readAgentFunding, writeAgentFunding, type AgentFundingChange } from '../src/config/agent-funding.ts';
 import { UnknownAgentError } from '../src/config/errors.ts';
@@ -16,6 +17,8 @@ import { openStateDb } from '../src/state/node-state-db.ts';
 import type { StateDb } from '../src/state/state-db.ts';
 import { ADMIN, AGENT, BYSTANDER, CREATOR, WORKSPACE, digestOf, recipeAgent, waitingSetup } from './helpers/agent-recipe-setup.ts';
 import { PREVIOUS_RELEASE_FIXTURE, restoreStorage, snapshotStorage } from './helpers/config-storage.ts';
+
+after(routeForEnrollment(AGENT, CREATOR));
 
 const engine = { kind: 'engine', engine: 'claude-code', modelPin: 'anthropic/claude-sonnet-4-5' } as const;
 const ordinary = { kind: 'ordinary' } as const;
@@ -134,10 +137,13 @@ test('two SQLite writers starting from the same choice have one winner', async (
   t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
   const store = setup(db);
   const workers = [engine.modelPin, 'anthropic/claude-opus-4-6'].map((modelPin) => new Worker(`
-    require('tsx/cjs');
-    const { parentPort, workerData } = require('node:worker_threads');
-    const { writeAgentFunding } = require('./src/config/agent-funding.ts');
-    const db = require('./src/state/node-state-db.ts').openStateDb(workerData.path);
+    import { parentPort, workerData } from 'node:worker_threads';
+    import { register } from 'tsx/esm/api';
+    register();
+    const { writeAgentFunding } = await import('./src/config/agent-funding.ts');
+    const { routeForEnrollment } = await import('./tests/fixtures/engine-binding.ts');
+    routeForEnrollment(workerData.change.agentId, workerData.change.actorMembershipId);
+    const db = (await import('./src/state/node-state-db.ts')).openStateDb(workerData.path);
     parentPort.once('message', () => {
       const result = writeAgentFunding({ db }, workerData.change);
       db.close();
