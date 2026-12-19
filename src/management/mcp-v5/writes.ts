@@ -841,6 +841,7 @@ export async function runScheduleNow(deps: FiveZeroDeps, input: In<typeof schema
   return scheduleChange(deps, 'run_schedule_now', input, ({ workspaceId, schedule }) => ({
     itemId: 'run_schedule_now',
     kind: 'run_routine',
+    runNow: { v: 1, version: schedule.version },
     workspaceId,
     ...scheduleChannel(schedule),
     routineId: schedule.id,

@@ -57,6 +57,12 @@ export function turnPayer(env: PlatformEnv | undefined, agentId: string, funding
   return { ...owner, route, choice: funding };
 }
 
+export function scheduleRoute(agentId: string, runsAs: string | undefined, funding: AgentFunding) {
+  const payer = turnPayer(undefined, agentId, funding);
+  if (!payer) return 'ordinary';
+  return payer.route && payer.ownerMembershipId === runsAs ? 'engine' : 'unavailable';
+}
+
 export function storedPayer(db: StateDb, { agentId }: ResolvedAssignment) {
   const funding = queueFunding(db, agentId);
   return funding && turnPayer(undefined, agentId, funding);

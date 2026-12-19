@@ -316,7 +316,9 @@ async function executeRoutineCommand(
     return `${icon} **Routine ${verb}**\n**Name:** ${updated.name}\n**ID:** \`${updated.id}\``;
   }
   if (command.kind === 'run' || command.kind === 'clone') {
-    const refusal = await (await import('./schedule-availability.ts')).scheduleRefusal(config, { routineId: routine.id });
+    const refusal = await (await import('./schedule-availability.ts')).scheduleRefusal(config, {
+      routineId: routine.id, actorMembershipId: turn.actorMembershipId, kind: command.kind,
+    });
     if (refusal) return refusal;
   }
   if (command.kind === 'run') {
@@ -325,6 +327,8 @@ async function executeRoutineCommand(
         authority.reference.agentId !== assignment.agentId) return notFoundText();
     await executeSlackScheduleCommand({
       kind: 'run',
+      actorMembershipId: turn.actorMembershipId!,
+      expectedVersion: routine.version,
       actionKey: turn.eventId,
       itemId: `run:${routine.id}`,
       actorUserId: turn.userId,
@@ -371,7 +375,9 @@ async function executeRoutineCommand(
       );
     }
     if (sourceReference.agentId !== owningAssignment.agentId) {
-      const refusal = await (await import('./schedule-availability.ts')).scheduleRefusal(config, owningAssignment);
+      const refusal = await (await import('./schedule-availability.ts')).scheduleRefusal(config, {
+        agentId: owningAssignment.agentId, actorMembershipId,
+      });
       if (refusal) return refusal;
     }
     // Refuse before writing: the binding after the save repeats these checks.

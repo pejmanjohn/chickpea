@@ -16,6 +16,7 @@ import { observeResponseMetadata, responseMetadataInterceptor } from '../src/usa
 import { buildTagStateStores } from '../src/state/tag-state-stores.ts';
 import { routineDestinationBindingDigest } from '../src/routines/ids.ts';
 import { executeRoutineOccurrence } from '../src/routines/execution.ts';
+import { executeSlackScheduleCommand } from '../src/routines/slack-command.ts';
 import { resolveRoutineRuntimeAccess } from '../src/routines/runtime.ts';
 import { drainEngineStops } from '../src/routines/engine-stop.ts';
 import { engineReportReply } from '../src/routines/engine-report.ts';
@@ -29,12 +30,12 @@ import { AGENT, OWNER, OWNER_DM, PUBLIC_CHANNEL, TEAM, withLane } from './helper
 const submit = { name: 'submit_routine_result', args: { outcome: 'succeeded', message: 'The total is 42.' } };
 const inspect = { name: 'inspect_memory', args: { agentId: AGENT } };
 const cases = [
-  'channel', 'direct Codex', 'no op', 'plain text', 'memory save', 'own edit', 'unrelated edit',
+  'channel', 'direct Codex', 'once', 'manual', 'recurring', 'no op', 'plain text', 'memory save', 'own edit', 'unrelated edit',
   'Pause during tool', 'stop', 'erase', 'release', 'missing receipt', 'receipt race', 'lost dispatch',
   'lost delivery', 'old Agent', 'old state', 'plan refusal', 'request 33', '600 seconds',
   'changed task', 'changed plan', 'changed principal', 'file correction', 'guard and ordinary',
   'memory replacement', 'file continuation', 'Disable during tool', 'old lookup', 'malformed signal', 'duplicate observer',
-  'no op erase', 'edited during close', 'missing funding',
+  'no op erase', 'edited during close', 'missing funding', 'old claimer', 'old executor',
 ] as const;
 
 for (const scenario of cases) {
@@ -48,17 +49,20 @@ for (const scenario of cases) {
     const channelId = direct ? OWNER_DM : PUBLIC_CHANNEL;
     const destination = direct ? { kind: 'direct_thread' as const, conversationId: channelId,
       threadTs: '1787853827.722389', ownerMembershipId: payer } : undefined;
-    const at = Date.now();
+    const once = scenario === 'once';
+    const at = Math.ceil((Date.now() + 30_000) / 60_000) * 60_000;
+    const localDateTime = new Date(at).toISOString().slice(0, 16);
     const routineId = 'routine_funded';
     const saved = await store.save({
       actorId: OWNER, actorClass: 'member', workspaceId: TEAM, channelId, ...(destination ? { destination } : {}),
       draft: {
         action: 'create', routineId, definition: {
           name: 'Hourly', description: '', taskText: 'Report the total. Remember the new total.',
-          triggerKind: 'schedule', scheduleInput: '0 * * * *',
-          scheduleJson: JSON.stringify({ version: 1, kind: 'cron', expression: '0 * * * *' }),
+          triggerKind: once ? 'once' : 'schedule', scheduleInput: once ? localDateTime : '0 * * * *',
+          scheduleJson: JSON.stringify(once ? { version: 1, kind: 'once', localDateTime, at }
+            : { version: 1, kind: 'cron', expression: '0 * * * *' }),
           timezone: 'UTC', outputPolicy: 'post', authorityMode: direct ? 'live_direct_member_v1' : 'live_channel_v1',
-        }, nextRunAt: at, projectedDailyStarts: 24, reservations: [{ windowStart: at, count: 1 }],
+        }, nextRunAt: at, projectedDailyStarts: once ? 0 : 24, reservations: [{ windowStart: at, count: 1 }],
       }, idempotencyKey: 'create:fixture', sourceVisibility: direct ? 'private' : 'public',
     }, 'system');
     const digest = destination ? routineDestinationBindingDigest(routineId, TEAM, destination) : null;
@@ -71,12 +75,11 @@ for (const scenario of cases) {
     const routine = digest ? await store.activateDirectRoutine({
       routineId, expectedVersion: saved.version, expectedReferenceRevision: ref.revision, destinationBindingDigest: digest,
     }, 'system') : saved;
-    const occurrenceId = 'run_funded';
-    const create = (runId = occurrenceId) => store.createOccurrence({
-      runId, idempotencyKey: 'run:' + runId, routineId, routineVersion: routine.version,
-      scheduledFor: runId === 'run_ordinary' ? at - 3600_000 : at, triggerSource: 'schedule', queuedAt: at, deadlineAt: at + 900_000,
+    let occurrenceId = 'run_ordinary';
+    if (scenario === 'guard and ordinary') await store.createOccurrence({
+      runId: occurrenceId, idempotencyKey: 'run:' + occurrenceId, routineId, routineVersion: routine.version,
+      scheduledFor: at - 3600_000, triggerSource: 'schedule', queuedAt: at, deadlineAt: at + 900_000,
     });
-    if (scenario === 'guard and ordinary') await create('run_ordinary');
     const sandbox = await engineSandboxStandIn(() => true);
     t.after(() => sandbox.close());
     const { seen } = sandbox;
@@ -89,6 +92,7 @@ for (const scenario of cases) {
       CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: AGENT, ownerMembershipId: payer, engine }]),
       ENGINE: { idFromName: String, get: (name: string) => ({
         async engineLink(call: EngineLinkCall) {
+          assert.ok(occurrenceId !== 'run_ordinary', 'ordinary reached engine');
           const kind = call.op === 'exchange' ? call.request.command.kind : call.op;
           events.push(kind);
           if (call.op === 'claim') {
@@ -138,7 +142,7 @@ for (const scenario of cases) {
         installationGrants: unexpected }), createNativeEngineInterceptor({ env: () => env })].map(interceptor =>
         instrument({ interceptor, observe() {}, dispose() {} }));
       try {
-        const id = 'run_ordinary';
+        const id = occurrenceId;
         const admission = await store.startAdmissionAttempt({ occurrenceId: id, owner: 'ordinary', invokeStartedAt: at, leaseUntil: at + 30_000 });
         let handle: AgentInstanceHandle;
         await executeRoutineOccurrence({ env, store, occurrenceId: id, attempt: admission.attempt }, {
@@ -159,22 +163,35 @@ for (const scenario of cases) {
         for (const stop of release) await stop();
       }
     }
-    await create();
     await enroll(config, AGENT, model, engine);
     if (scenario === 'memory replacement') {
       await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: 'Previously 37.', expectedRevision: 0 }, 'system');
     }
-    assert.equal((await store.getRoutine(routineId))!.state, 'paused');
-    await assert.rejects(() => create('run_refused'), /schedule|available/i);
-    assert.equal(state.routines.getRun('run_refused'), undefined);
-    // Only this fixture mints the new marker. Production still holds this schedule.
-    lane.db.run("UPDATE routines SET state='active', paused_reason=NULL WHERE id=?", routineId);
-    lane.db.run('UPDATE routine_runs SET status=\'queued\', finished_at=NULL, engine_run_json=? WHERE id=?',
-      JSON.stringify({ v: 1, agentId: AGENT, runsAsMembershipId: payer }), occurrenceId);
+    assert.equal((await store.getRoutine(routineId))!.state, 'active');
+    const due = async (now: number) => {
+      const { runs } = await store.claimDueSchedules({ now, owner: 'heartbeat', limit: 25 });
+      assert.equal(runs.length, 1);
+      return runs[0]!.id;
+    };
+    if (scenario === 'manual') {
+      const result = await executeSlackScheduleCommand({
+        kind: 'run', actionKey: 'fixture', itemId: 'run', actorUserId: OWNER, actorMembershipId: payer,
+        expectedVersion: routine.version, routineId,
+      }, { config, routines: store, identity: lane.stores.identity, env, schedulingAvailable: true });
+      assert.ok(result.effect === 'run_queued');
+      occurrenceId = result.runId;
+      assert.equal((await store.getRoutine(routineId))!.nextRunAt, at);
+    } else occurrenceId = await due(at);
     const { attempt } = await store.startAdmissionAttempt({
       occurrenceId, owner: 'heartbeat', invokeStartedAt: at, leaseUntil: at + 30_000,
     });
     if (scenario === 'missing funding') lane.db.run('DELETE FROM config_agent_funding WHERE agent_id=?', AGENT);
+    if (scenario === 'old claimer') lane.db.run('UPDATE routine_runs SET engine_run_json=NULL WHERE id=?', occurrenceId);
+    if (scenario === 'old executor') t.mock.method(store, 'listAdmissions', async (id: string) => {
+      const reply = state.routines.execute({ kind: 'list_admissions', occurrenceId: id });
+      assert.ok(reply.kind === 'admissions');
+      return reply.admissions;
+    });
     const original = state.config.getAgent(AGENT);
     const change = () => state.config.updateAgent(AGENT, { description: 'Counts items' }, original.revision,
       { kind: 'creator', membershipId: payer });
@@ -277,6 +294,12 @@ for (const scenario of cases) {
         assert.ok(outcomes.includes('completed'));
       } else await execute();
       assert.ok(!events.includes('workspace'), events.join(' '));
+      if (scenario === 'old claimer' || scenario === 'old executor') {
+        assert.equal(seen.spends, 0);
+        assert.equal(run().status, scenario === 'old claimer' ? 'failed' : 'admitting');
+        assert.ok(!events.includes('engine_prepare') && !events.includes('dispatch'));
+        return;
+      }
       if (scenario === 'missing funding') {
         assert.equal(run().status, 'failed');
         assert.ok(!events.includes('dispatch'));
@@ -321,6 +344,14 @@ for (const scenario of cases) {
         await execute();
         assert.equal(posts().length, 1);
         assert.match(JSON.stringify(posts()), /this workspace is out of usage\. It runs again on schedule once usage is added\./);
+        seen.limit = false;
+        const next = (await store.getRoutine(routineId))!.nextRunAt!;
+        input.occurrenceId = occurrenceId = await due(next);
+        await store.startAdmissionAttempt({ occurrenceId, owner: 'heartbeat', invokeStartedAt: next, leaseUntil: next + 30_000 });
+        await execute();
+        assert.equal(run().status, 'succeeded');
+        assert.equal(posts().length, 2);
+        assert.equal(lane.wire().filter(entry => entry.method === 'chat.update').length, 1);
         return;
       }
       if (['stop', 'erase', 'release', 'no op erase'].includes(scenario)) {
@@ -368,6 +399,19 @@ for (const scenario of cases) {
       assert.equal(detail.operation.credentialRefId, null);
       assert.equal(detail.operation.requesterMembershipId, payer);
       assert.equal(await execute(), 'superseded');
+      if (once) assert.equal((await store.getRoutine(routineId))!.state, 'completed');
+      if (scenario === 'recurring') {
+        const next = (await store.getRoutine(routineId))!.nextRunAt!;
+        input.occurrenceId = occurrenceId = await due(next);
+        await store.startAdmissionAttempt({ occurrenceId, owner: 'heartbeat', invokeStartedAt: next, leaseUntil: next + 30_000 });
+        await execute();
+        assert.equal(run().status, 'succeeded');
+        assert.equal(posts().length, 2);
+        assert.equal(seen.launches.length, 2);
+        assert.notEqual(seen.launches[0]!.placeholder, seen.launches[1]!.placeholder);
+        assert.equal((await usage.getOperation(occurrenceId))!.operation.credentialRefId, null);
+        assert.ok(!events.includes('workspace'));
+      }
     } finally {
       await runtime.stop();
       for (const stop of dispose) await stop();

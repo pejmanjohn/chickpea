@@ -944,7 +944,7 @@ test('assigning Runs as to the payer records the acting Admin and cannot reactiv
 test('restore cannot reactivate a funded reference and clearing still requires resume', async t => {
   const f = await scheduleKit();
   t.after(() => f.db.close());
-  const routine = await f.add();
+  const routine = await f.add('routine_hold', ADMIN);
   await enroll(f.config, AGENT);
   const archived = await f.config.archiveAgent(AGENT, {}, 'system');
   await f.config.restoreAgent(AGENT, archived.revision, undefined, 'system');
@@ -959,7 +959,7 @@ test('restore cannot reactivate a funded reference and clearing still requires r
 test('connection repair leaves a funded schedule inactive until ordinary funding and resume', async t => {
   const f = await scheduleKit();
   t.after(() => f.db.close());
-  const routine = await f.add();
+  const routine = await f.add('routine_hold', ADMIN);
   const original = (await f.config.getAgentScheduleReference(routine.id))!;
   const paused = await f.config.putAgentScheduleReference({
     ...original, state: 'needs_attention', connectionPauseAccountIds: ['account_waiting'],

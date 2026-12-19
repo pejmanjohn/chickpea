@@ -3150,7 +3150,13 @@ export class CfRoutineStore implements RoutineStore {
     return this.requiredRoutine(await this.execute({ kind: 'control', input, editor }));
   }
   async createOccurrence(input: CreateRoutineOccurrenceInput): Promise<RoutineRun> {
-    return this.requiredRun(await this.execute({ kind: 'create_occurrence', input }));
+    if (input.requesterMembershipId === undefined) return this.requiredRun(await this.execute({ kind: 'create_occurrence', input }));
+    const result = await this.execute({ kind: 'engine_run_now', v: 1, input });
+    if (result?.kind !== 'engine_run_now' || result.v !== 1 || !result.run) {
+      const { SCHEDULE_AGENT_NOT_AVAILABLE } = await import('./store.ts');
+      throw new RoutineStateError('routine_action_unavailable', SCHEDULE_AGENT_NOT_AVAILABLE);
+    }
+    return result.run;
   }
   async getRun(occurrenceId: string): Promise<RoutineRun | undefined> {
     const response = await this.execute({ kind: 'get_run', occurrenceId });
@@ -3314,7 +3320,7 @@ export class CfRoutineStore implements RoutineStore {
   }
 
   private async execute(request: RoutineRpcRequest): Promise<RoutineRpcResponse> {
-    return rpcVia(this.stub,'routinesExecute', (stub) => stub.routinesExecute(request), request.kind);
+    return rpcVia(this.stub,'routinesExecute', (stub) => stub.routinesExecute(request, 1), request.kind);
   }
   /** `fallback` answers only for a store whose code lacks routinesRecovery; otherwise a failed call throws. */
   private async recovery(
@@ -3328,7 +3334,7 @@ export class CfRoutineStore implements RoutineStore {
         'routinesRecovery',
         async () => {
           try {
-            return await stub.routinesRecovery(request);
+            return await stub.routinesRecovery(request, 1);
           } catch (error) {
             failure = error;
             throw error;
@@ -3346,7 +3352,7 @@ export class CfRoutineStore implements RoutineStore {
     return response;
   }
   private async dayPost(request: RoutineDayPostRpcRequest): Promise<RoutineDayPostRpcResponse> {
-    return rpcVia(this.stub, 'routinesDayPost', (stub) => stub.routinesDayPost(request), request.kind);
+    return rpcVia(this.stub, 'routinesDayPost', (stub) => stub.routinesDayPost(request, 1), request.kind);
   }
 
   // A recipe's start. No fallback: a store on older code rejects routinesRecipe, and no routine is saved active.

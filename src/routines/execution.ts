@@ -604,7 +604,7 @@ async function prepareExecution(
     ? executionInitialData(input.run.flueAgentEnvelope)
     : undefined;
   const native = access.engine?.resolvedModel;
-  if (input.admission.engine && !frozenInitialData && !native) throw new Error('Engine funding unavailable.');
+  if (!frozenInitialData && !!input.admission.engine !== !!native) throw new Error('Engine funding unavailable.');
   const runtimeModel = frozenInitialData
     ? {
         model: frozenInitialData.runtimePlan.runtimeModel ?? frozenInitialData.runtimePlan.model,

@@ -91,6 +91,8 @@ export type SlackScheduleCommand =
     }
   | {
       kind: 'run';
+      actorMembershipId?: string;
+      expectedVersion?: number;
       actionKey: string;
       itemId: string;
       actorUserId: string;
@@ -191,7 +193,12 @@ export async function executeSlackScheduleCommand(
           identity: dependencies.identity,
           ...(dependencies.settings ? { settings: dependencies.settings } : {}),
         }));
-      await resolveAuthority(routine, dependencies.env);
+      const authority = await resolveAuthority(routine, dependencies.env);
+      if (authority.engine && (!command.actorMembershipId || command.expectedVersion !== routine.version ||
+          command.actorMembershipId !== authority.reference.runsAsMembershipId)) {
+        const { SCHEDULE_AGENT_NOT_AVAILABLE } = await import('../config/store.ts');
+        throw new RoutineStateError('routine_action_unavailable', SCHEDULE_AGENT_NOT_AVAILABLE);
+      }
       const at = now();
       const run = await dependencies.routines.createOccurrence({
         runId: (dependencies.createRunId ?? createRoutineRunId)(),
@@ -201,6 +208,7 @@ export async function executeSlackScheduleCommand(
         scheduledFor: at,
         triggerSource: 'run_now',
         requestedBy: command.actorUserId,
+        ...(authority.engine ? { requesterMembershipId: command.actorMembershipId! } : {}),
         queuedAt: at,
         deadlineAt: at + ROUTINE_LIMITS.occurrenceDeadlineMs,
       });

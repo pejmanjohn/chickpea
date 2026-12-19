@@ -791,8 +791,8 @@ export interface TagStateRpc {
     expectedCredentialIncarnation: string,
   ): Promise<StateRpcResult<boolean>>;
   // -- routines + scheduled-work audit ------------------------------------
-  routinesExecute(request: RoutineRpcRequest): Promise<StateRpcResult<RoutineRpcResponse>>;
-  routinesDayPost(request: RoutineDayPostRpcRequest): Promise<StateRpcResult<RoutineDayPostRpcResponse>>;
+  routinesExecute(request: RoutineRpcRequest, engineSchedules?: 1): Promise<StateRpcResult<RoutineRpcResponse>>;
+  routinesDayPost(request: RoutineDayPostRpcRequest, engineSchedules?: 1): Promise<StateRpcResult<RoutineDayPostRpcResponse>>;
   /**
    * Agent recipes: Create's replay record and the setup that waits on an
    * Agent (configRecipe), and the fenced start of its schedules
@@ -801,7 +801,7 @@ export interface TagStateRpc {
    */
   configRecipe(request: ConfigRecipeRpcRequest): Promise<StateRpcResult<ConfigRecipeRpcResponse>>;
   routinesRecipe(request: RecipeRoutineRpcRequest): Promise<StateRpcResult<RecipeRoutineRpcResponse>>;
-  routinesRecovery(request: RoutineRecoveryRpcRequest): Promise<StateRpcResult<RoutineRecoveryRpcResponse>>;
+  routinesRecovery(request: RoutineRecoveryRpcRequest, engineSchedules?: 1): Promise<StateRpcResult<RoutineRecoveryRpcResponse>>;
   // -- usage observability ------------------------------------------------
   usageExecute(request: UsageRpcRequest): Promise<StateRpcResult<UsageRpcResponse>>;
   // -- canonical Work ledger ----------------------------------------------

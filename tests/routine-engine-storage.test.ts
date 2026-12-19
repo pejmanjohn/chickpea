@@ -4,7 +4,7 @@ import { enroll } from './fixtures/engine-binding.ts';
 import { START } from './helpers/agent-recipe-setup.ts';
 import { scheduleKit } from './helpers/funded-schedule.ts';
 
-test('an ordinary run still finishes with NULL engine state and funding still holds and refuses schedules', async t => {
+test('an ordinary run still finishes with NULL engine state and enrollment leaves its creator schedule active', async t => {
   const { db, add, manual, routines, config } = await scheduleKit();
   t.after(() => db.close());
   const routine = await add();
@@ -14,7 +14,7 @@ test('an ordinary run still finishes with NULL engine state and funding still ho
   assert.equal((await routines.transitionRun({ occurrenceId, from: ['running'], to: 'succeeded', at: START + 1 })).status, 'succeeded');
   const { AGENT } = await import('./helpers/agent-recipe-setup.ts');
   await enroll(config, AGENT);
-  assert.equal((await routines.getRoutine(routine.id))?.pausedReason, 'schedule_unavailable');
+  assert.equal((await routines.getRoutine(routine.id))?.state, 'active');
   await assert.rejects(manual);
   assert.equal(db.get('SELECT engine_run_json FROM routine_runs')!.engine_run_json, null);
 });

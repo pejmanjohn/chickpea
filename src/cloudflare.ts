@@ -2313,7 +2313,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   }
 
   async routinesExecute(
-    request: RoutineRpcRequest,
+    request: RoutineRpcRequest, engineSchedules?: 1,
   ): Promise<StateRpcResult<RoutineRpcResponse>> {
     if (request.kind === 'engine_execution') {
       const { executionReply } = await import('./routines/engine-execution.ts');
@@ -2334,15 +2334,15 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       await drainEngineStops(local.value, env);
       return { ok: true, value: { kind: 'engine_stops', v: 1 } };
     }
-    return this.call((stores) => stores.routines.execute(request));
+    return this.call((stores) => stores.routines.execute(request, engineSchedules));
   }
 
   /** Loaded on first use, as stateReadBatch is. */
   async routinesDayPost(
-    request: RoutineDayPostRpcRequest,
+    request: RoutineDayPostRpcRequest, engineSchedules?: 1,
   ): Promise<StateRpcResult<RoutineDayPostRpcResponse>> {
     const { executeDayPostRequest } = await import('./routines/day-post-store.ts');
-    return this.call((stores) => executeDayPostRequest(stores.routines, request));
+    return this.call((stores) => executeDayPostRequest(stores.routines, request, engineSchedules));
   }
 
   /** Agent recipes, loaded on first use as routinesDayPost is. */
@@ -2358,10 +2358,10 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
 
   /** Loaded on first use, as routinesDayPost is. */
   async routinesRecovery(
-    request: RoutineRecoveryRpcRequest,
+    request: RoutineRecoveryRpcRequest, engineSchedules?: 1,
   ): Promise<StateRpcResult<RoutineRecoveryRpcResponse>> {
     const { executeRecoveryRequest } = await import('./routines/recovery-store.ts');
-    return this.call((stores) => executeRecoveryRequest(stores.routines, request));
+    return this.call((stores) => executeRecoveryRequest(stores.routines, request, engineSchedules));
   }
 
   async usageExecute(

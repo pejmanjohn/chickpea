@@ -575,10 +575,10 @@ test('direct routines require the exact Agent reference and respect the editor o
     await clearFunding(config, owner);
     const saved = await save();
     await enroll(config, owner);
-    const paused = (await store.getRoutine(saved.id))!;
-    assert.equal(paused.state, 'paused');
+    const funded = (await store.getRoutine(saved.id))!;
+    assert.equal(funded.state, 'active');
     const disabled = await store.control({
-      ...actor, routineId: saved.id, expectedVersion: paused.version, action: 'disable', idempotencyKey: 'routine:funding:disable',
+      ...actor, routineId: saved.id, expectedVersion: funded.version, action: 'disable', idempotencyKey: 'routine:funding:disable',
     }, editor);
     await verify();
     const deletion = { action: 'delete' as const, routineId: saved.id, expectedVersion: disabled.version };
@@ -2025,7 +2025,7 @@ test('a legacy active schedule cannot insert a manual occurrence on engine or un
 test('a stored hold falls outside the released authority and due predicates', async t => {
   const f = await scheduleKit();
   t.after(() => f.db.close());
-  const routine = await f.add();
+  const routine = await f.add('routine_hold', 'other');
   await enroll(f.config, AGENT);
   const row = f.db.get('SELECT state, paused_reason FROM routines WHERE id = ?', routine.id)!;
   // 803d7fb1 reads paused_reason as nullable text. Only this set resumes on reassignment.

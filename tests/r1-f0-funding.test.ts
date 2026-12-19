@@ -254,9 +254,9 @@ test('both deletes cascade and a recreated Agent rejects edits from its predeces
 test('enrollment cancels manual and timer work, releases reservations and needs an explicit resume after clear', async t => {
   const f = await scheduleKit();
   t.after(() => f.db.close());
-  const routine = await f.add();
+  const routine = await f.add('routine_hold', ADMIN);
   const manual = await f.manual();
-  await f.add('routine_timer');
+  await f.add('routine_timer', ADMIN);
   const timer = (await f.routines.claimDueSchedules({ now: routine.nextRunAt!, owner: 'test', limit: 25 }))
     .runs.find(run => run.routineId === 'routine_timer')!;
   fund(f.configLogic);

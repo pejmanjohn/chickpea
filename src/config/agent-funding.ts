@@ -65,18 +65,16 @@ export function writeAgentFunding(store: ConfigStoreLogic, change: AgentFundingC
         typeof agent.credential_incarnation === 'string' && validAgentCredentialIncarnation(agent.credential_incarnation))) {
       return { outcome: 'refused', reason: 'invalid' };
     }
-    if (choice.kind !== previous.kind && store.routinesInTransaction()?.holdAgentSchedules(agentId, Date.now()) === false) {
+    const changed = choice.kind !== previous.kind || (choice.kind === 'engine' && previous.kind === 'engine' &&
+      (choice.engine !== previous.engine || choice.modelPin !== previous.modelPin));
+    const routines = changed ? store.routinesInTransaction() : undefined;
+    if (routines?.agentSchedulesBusy(agentId)) {
       return { outcome: 'refused', reason: 'conflict' };
     }
     const revision = expectedRevision + 1;
     if (choice?.kind === 'ordinary') {
       if (previous.kind === 'ordinary') return { outcome: 'written', revision: expectedRevision, funding: previous };
       db.run('DELETE FROM config_agent_funding WHERE agent_id = ?', agentId);
-      // Restore authority after takeover or repair. Only an explicit Resume can start the routine.
-      db.run(`UPDATE config_agent_schedule_references SET
-          state = CASE WHEN connection_pause_account_ids_json = '[]' THEN 'active' ELSE 'needs_attention' END,
-          revision = revision + 1, updated_at = ?
-        WHERE agent_id = ? AND state = 'paused'`, Date.now(), agentId);
     } else {
       const now = Date.now();
       db.run(
@@ -94,6 +92,21 @@ export function writeAgentFunding(store: ConfigStoreLogic, change: AgentFundingC
       );
     }
     db.run('UPDATE config_agents SET revision = ? WHERE id = ?', revision, agentId);
-    return { outcome: 'written', revision, funding: readAgentFunding(store, agentId) };
+    const funding = readAgentFunding(store, agentId);
+    if (changed) {
+      const at = Date.now();
+      for (const ref of store.listAgentScheduleReferences(agentId)) {
+        if (store.scheduleRoute(agentId, ref.runsAsMembershipId) === 'unavailable') {
+          routines?.holdSchedule(ref.scheduleId, at);
+          continue;
+        }
+        // Restore authority after takeover or repair. Only an explicit Resume can start the routine.
+        if (ref.state === 'paused') db.run(`UPDATE config_agent_schedule_references SET
+            state = CASE WHEN connection_pause_account_ids_json = '[]' THEN 'active' ELSE 'needs_attention' END,
+            revision = revision + 1, updated_at = ? WHERE schedule_id = ?`, at, ref.scheduleId);
+        routines?.changeScheduleFunding(ref.scheduleId, at);
+      }
+    }
+    return { outcome: 'written', revision, funding };
   });
 }

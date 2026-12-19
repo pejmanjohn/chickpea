@@ -292,6 +292,8 @@ export async function reassignRoutineAgentAuthority(input: {
     connectionPausePreservesState: _connectionPausePreservesState,
     ...currentWithoutPause
   } = current;
+  const { scheduleRoute } = await import('../slack/turn-payer.ts');
+  const route = scheduleRoute(current.agentId, input.runsAsMembershipId, await input.config.getAgentFunding(current.agentId));
   return input.config.putAgentScheduleReference({
     ...currentWithoutPause,
     runsAsMembershipId: input.runsAsMembershipId,
@@ -301,7 +303,7 @@ export async function reassignRoutineAgentAuthority(input: {
     ...(connectionPausePreservesState ? { connectionPausePreservesState: true } : {}),
     state: current.state === 'archived'
       ? 'archived'
-      : (await input.config.getAgentFunding(current.agentId)).kind !== 'ordinary' ? 'paused'
+      : route === 'unavailable' || (route === 'engine' && input.actorMembershipId !== input.runsAsMembershipId) ? 'paused'
       : connectionPauseAccountIds.length > 0 ? 'needs_attention' : 'active',
   }, current.revision, { kind: 'member', membershipId: input.actorMembershipId });
 }
@@ -331,7 +333,8 @@ export async function reassignDirectRoutineAgent(input: {
     input.config.listConnectionAccounts(current.workspaceId),
     input.config.listAgentConnectionBindings(agent.id),
   ]);
-  if ((await input.config.getAgentFunding(agent.id)).kind !== 'ordinary') {
+  const { scheduleRoute } = await import('../slack/turn-payer.ts');
+  if (scheduleRoute(agent.id, input.ownerMembershipId, await input.config.getAgentFunding(agent.id)) === 'unavailable') {
     throw new RoutineAuthorityError('agent_unavailable', SCHEDULE_AGENT_NOT_AVAILABLE);
   }
   const recoverable = projectRecoverableConnectionAccounts(

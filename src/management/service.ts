@@ -233,6 +233,7 @@ import {
   managementApprovalScopeKey,
   managementActorOriginKey,
   managementOperationDigest,
+  managementRequestDigest,
   managementOriginKey,
   assertValidRepositoryGrants,
   managementIdempotencyScope,
@@ -3427,6 +3428,7 @@ export class WorkspaceManagementService {
     );
     const storageIdempotencyKey = managementStorageIdempotencyKey(actor, input.idempotencyKey);
     const at = this.now();
+    await this.bindRunVersions(operations);
     const reservation = await this.stores.management.reserveRequest({
       operationId: input.operationId ?? `management_${this.randomId()}`,
       organizationId: actor.organizationId,
@@ -3434,7 +3436,7 @@ export class WorkspaceManagementService {
       actorMembershipId: actor.membershipId,
       originKey: managementActorOriginKey(actor),
       idempotencyKey: storageIdempotencyKey,
-      digest: managementOperationDigest(operations),
+      digest: managementRequestDigest(operations),
       operations,
       at,
     });
@@ -3495,6 +3497,9 @@ export class WorkspaceManagementService {
       }
 
       try {
+        if (operation.kind === 'run_routine' && request.actorMembershipId !== actor.membershipId) {
+          throw new ManagementError('forbidden', SCHEDULE_AGENT_NOT_AVAILABLE);
+        }
         const actingAgentHandoff = await this.actingAgentOperationHandoff(actor, operation);
         if (actingAgentHandoff) {
           progress = appendOutcome(progress, index, {
@@ -3988,6 +3993,7 @@ export class WorkspaceManagementService {
       );
     }
     const operations = requestedOperations;
+    await this.bindRunVersions(operations);
     const proposal = await this.createChangeSet(actor, operations, {
       idempotencyKey: input.idempotencyKey,
       guideVersion: input.guideVersion,
@@ -5677,10 +5683,11 @@ export class WorkspaceManagementService {
   private async requireEditableAgent(
     actor: LiveManagementActor,
     agentId: string,
+    unavailable = 'The Agent is not available to this member.',
   ): Promise<CustomAgentConfig> {
     const agent = await optionalAgent(this.stores.config, agentId);
     if (!agent || !this.actorCanEditAgent(actor, agent)) {
-      throw new ManagementError('forbidden', 'The Agent is not available to this member.');
+      throw new ManagementError('forbidden', unavailable);
     }
     return agent;
   }
@@ -6800,7 +6807,16 @@ export class WorkspaceManagementService {
     }
   }
 
-  async scheduleRefusal(operation: { agentId?: string; routineId?: string }) {
+  private async bindRunVersions(operations: ManagementOperation[]) {
+    if (!this.stores.routines) return;
+    for (const [i, op] of operations.entries()) {
+      if (op.kind !== 'run_routine' || op.runNow) continue;
+      const routine = await this.stores.routines.getRoutine(op.routineId);
+      if (routine) operations[i] = { ...op, runNow: { v: 1, version: routine.version } };
+    }
+  }
+
+  async scheduleRefusal(operation: { agentId?: string; routineId?: string; actorMembershipId?: string; kind?: string }) {
     return (await import('../routines/schedule-availability.ts')).scheduleRefusal(this.stores.config, operation);
   }
 
@@ -6818,7 +6834,7 @@ export class WorkspaceManagementService {
     const destination = await this.authorizeRoutineMutation(actor, operation, options);
     if (operation.kind === 'save_routine' || operation.kind === 'run_routine' ||
         (operation.kind === 'control_routine' && operation.action === 'resume')) {
-      const refusal = await this.scheduleRefusal(operation);
+      const refusal = await this.scheduleRefusal({ ...operation, actorMembershipId: actor.membershipId });
       if (refusal) throw new ManagementError('forbidden', refusal);
     }
     return destination;
@@ -6949,7 +6965,8 @@ export class WorkspaceManagementService {
       }
       return channelId;
     }
-    await this.requireEditableAgent(actor, reference.agentId);
+    await this.requireEditableAgent(actor, reference.agentId,
+      operation.kind === 'run_routine' ? SCHEDULE_AGENT_NOT_AVAILABLE : undefined);
     if (readsEveryRoutine) return channelId;
     if (operation.kind === 'control_routine' && operation.action === 'disable') {
       throw new ManagementError('forbidden', 'Only an Owner or Admin can disable a routine. Pause it instead.');
@@ -7505,6 +7522,8 @@ export class WorkspaceManagementService {
     if (operation.kind === 'run_routine') {
       return {
         kind: 'run',
+        actorMembershipId: actor.membershipId,
+        ...(operation.runNow?.v === 1 ? { expectedVersion: operation.runNow.version } : {}),
         actionKey: mutationId,
         itemId: operation.itemId,
         actorUserId: actor.userId,

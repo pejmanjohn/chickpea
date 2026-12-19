@@ -3248,6 +3248,11 @@
             {
               "name": "request",
               "type": "#RoutineDayPostRpcRequest"
+            },
+            {
+              "name": "engineSchedules",
+              "optional": true,
+              "type": "1"
             }
           ],
           "returns": {
@@ -3262,6 +3267,11 @@
             {
               "name": "request",
               "type": "#RoutineRpcRequest"
+            },
+            {
+              "name": "engineSchedules",
+              "optional": true,
+              "type": "1"
             }
           ],
           "returns": {
@@ -3290,6 +3300,11 @@
             {
               "name": "request",
               "type": "#RoutineRecoveryRpcRequest"
+            },
+            {
+              "name": "engineSchedules",
+              "optional": true,
+              "type": "1"
             }
           ],
           "returns": {
@@ -8987,6 +9002,7 @@
             "string"
           ]
         },
+        "requesterMembershipId?": "string",
         "routineId": "string",
         "routineVersion": "number",
         "runId": "string",
@@ -13633,6 +13649,12 @@
             "itemId": "string",
             "kind": "\"run_routine\"",
             "routineId": "string",
+            "runNow?": {
+              "object": {
+                "v": "1",
+                "version": "number"
+              }
+            },
             "workspaceId": "string"
           }
         },
@@ -14048,6 +14070,12 @@
                 "itemId": "string",
                 "kind": "\"run_routine\"",
                 "routineId": "string",
+                "runNow?": {
+                  "object": {
+                    "v": "1",
+                    "version": "number"
+                  }
+                },
                 "workspaceId": "string"
               }
             },
@@ -19195,6 +19223,19 @@
         },
         {
           "object": {
+            "input": "#CreateRoutineOccurrenceInput",
+            "kind": "\"create_occurrence\""
+          }
+        },
+        {
+          "object": {
+            "input": "#CreateRoutineOccurrenceInput",
+            "kind": "\"engine_run_now\"",
+            "v": "1"
+          }
+        },
+        {
+          "object": {
             "input": "#PrepareRoutineAgentDispatchInput",
             "kind": "\"engine_prepare\"",
             "v": "1"
@@ -19252,12 +19293,6 @@
           "object": {
             "input": "#RoutineAdminPageInput",
             "kind": "\"list_admin_routine_page\""
-          }
-        },
-        {
-          "object": {
-            "input": "#CreateRoutineOccurrenceInput",
-            "kind": "\"create_occurrence\""
           }
         },
         {
@@ -19612,6 +19647,13 @@
                 "\"superseded\""
               ]
             },
+            "v": "1"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"engine_run_now\"",
+            "run": "#RoutineRun",
             "v": "1"
           }
         },

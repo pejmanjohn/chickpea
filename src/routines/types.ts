@@ -398,6 +398,7 @@ export interface CreateRoutineOccurrenceInput {
   scheduledFor: number;
   triggerSource: RoutineTriggerSource;
   requestedBy?: string | null;
+  requesterMembershipId?: string;
   queuedAt: number;
   deadlineAt: number;
   skipReason?: string | null;
@@ -877,6 +878,7 @@ export class RoutineStateError extends Error {
 }
 
 export type RoutineRpcRequest =
+  | { kind: 'engine_run_now'; v: 1; input: CreateRoutineOccurrenceInput }
   | { kind: 'engine_prepare'; v: 1; input: PrepareRoutineAgentDispatchInput }
   | { kind: 'drain_engine_stops'; v: 1 }
   | import('./engine-report.ts').ReportRequest
@@ -943,6 +945,7 @@ export type RoutineRpcRequest =
   | { kind: 'list_audit_events'; filter: AuditEventFilter };
 
 export type RoutineRpcResponse =
+  | { kind: 'engine_run_now'; v: 1; run: RoutineRun }
   | { kind: 'engine_prepare'; v: 1; outcome: 'started' | 'superseded' }
   | { kind: 'engine_stops'; v: 1 }
   | import('./engine-report.ts').ReportReply

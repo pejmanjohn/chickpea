@@ -34,7 +34,7 @@ import type {
 } from './recovery-types.ts';
 import { routineOccurrenceRunKey } from './schedule-signal.ts';
 import { planWritesOutsideLedgers, runLedgerKeys, runLedgerWrites } from './side-effect-ledgers.ts';
-import type { RoutineStoreLogic } from './store.ts';
+import { requireOrdinaryRun, type RoutineStoreLogic } from './store.ts';
 import { RoutineStateError, type RoutineRun } from './types.ts';
 
 type RecoveryStore = Pick<RoutineStoreLogic, 'db' | 'getRun'>;
@@ -48,10 +48,12 @@ const OUTCOMES = new Set(['deferred', 'reconciled', 'retried', 'recovered', 'fai
 const INCIDENT_KINDS = new Set(['delivery_failed_after_recovery', 'platform_fault_paused', 'uncertain_external_effect']);
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
-export function executeRecoveryRequest(store: BackstopStore, request: RoutineRecoveryRpcRequest): RoutineRecoveryRpcResponse {
+export function executeRecoveryRequest(store: BackstopStore, request: RoutineRecoveryRpcRequest, engineSchedules?: 1): RoutineRecoveryRpcResponse {
+  if (engineSchedules !== 1 && 'input' in request && 'occurrenceId' in request.input && request.input.occurrenceId &&
+      request.kind !== 'list_recovery_events') requireOrdinaryRun(store.db, request.input.occurrenceId);
   switch (request.kind) {
     case 'settle_expired_runs':
-      return { kind: 'settled', count: settleExpiredRuns(store, request.at) };
+      return { kind: 'settled', count: settleExpiredRuns(store, request.at, engineSchedules === 1) };
     case 'claim_running_observation':
     case 'renew_running_observation':
       return { kind: 'observation', outcome: claimRunningObservation(store, request.input) };
@@ -332,10 +334,11 @@ export function listRecoveryEvents(store: RecoveryStore, input: ListRoutineRecov
  * unless the customer clears its cause, its operator incident (stored and
  * logged) says none was sent. Returns how many it settled.
  */
-export function settleExpiredRuns(store: BackstopStore, at: number): number {
+export function settleExpiredRuns(store: BackstopStore, at: number, engines = true): number {
   if (!Number.isSafeInteger(at)) throw invalid('routine_maintenance_invalid', 'Routine maintenance time is invalid.');
   const candidates = store.db.all(
     `SELECT id FROM routine_runs WHERE status = 'running' AND deadline_at + ? < ?
+       ${engines ? '' : 'AND engine_run_json IS NULL'}
        AND json_extract(engine_run_json, '$.stopPending') IS NULL ORDER BY deadline_at, id LIMIT 100`,
     ROUTINE_LIMITS.deliveryLeaseMs, at,
   );

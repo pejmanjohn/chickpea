@@ -208,6 +208,15 @@ function operationAgentIds(operation: ManagementOperation): string[] {
   }
 }
 
+/** A retry names the same request even after the schedule changes. The reservation keeps its first version. */
+export function managementRequestDigest(operations: readonly ManagementOperation[]): string {
+  return managementOperationDigest(operations.map(operation => {
+    if (operation.kind !== 'run_routine') return operation;
+    const { runNow, ...request } = operation;
+    return request;
+  }));
+}
+
 export function managementOperationDigest(operations: readonly ManagementOperation[]): string {
   return createHash('sha256').update(canonicalJson(operations)).digest('hex');
 }

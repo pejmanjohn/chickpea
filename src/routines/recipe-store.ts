@@ -181,7 +181,7 @@ export function saveRecipeRoutineInactive(store: RecipeRoutineStore, input: Save
   return orRefused(() => store.db.transaction((): RecipeRoutineSave => {
     const start = fenced(store, input);
     if (!start) return { outcome: 'fenced' };
-    if (store.config.schedulesBlocked(input.agentId)) refuse('scheduling_unavailable');
+    if (store.config.scheduleRoute(input.agentId, start.activation.actorMembershipId) === 'unavailable') refuse('scheduling_unavailable');
     // One schedule in one start is one routine at most, however often this runs.
     const present = store.getRoutine(start.routineId);
     if (present) return { outcome: 'present', routine: present };

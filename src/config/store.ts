@@ -1,3 +1,4 @@
+import { scheduleRoute } from '../slack/turn-payer.ts';
 import { suspendFunding } from './agent-funding-read.ts';
 import { replyFunding } from './agent-funding-read.ts';
 import type { AgentFunding, AgentFundingChange, AgentFundingResult } from './agent-funding.ts';
@@ -710,7 +711,8 @@ export interface RefreshGatewayClaimSetupInput {
 
 /** Routine changes made inside the Agent transaction. */
 export interface AgentRoutineDeletion {
-  holdAgentSchedules(agentId: string, at: number): boolean;
+  agentSchedulesBusy(agentId: string): boolean;
+  changeScheduleFunding(id: string, at: number): void;
   holdSchedule(id: string, at: number): void;
   deleteAgentRoutines(agentId: string): void;
   /** Removes the routines the Agent's unresolved recipe start staged and never activated; returns their IDs. */
@@ -739,8 +741,8 @@ export const SCHEDULE_AGENT_NOT_AVAILABLE = 'The schedule Agent is not available
 export class UnboundScheduleError extends Error {}
 
 export class ConfigStoreLogic {
-  schedulesBlocked(id: string): boolean {
-    return !!this.db.get('SELECT 1 FROM config_agent_funding WHERE agent_id = ?', id);
+  scheduleRoute(agentId: string, runsAs: string) {
+    return scheduleRoute(agentId, runsAs, replyFunding(this, agentId));
   }
 
   // Related tables and secrets have their own CAS. Leave the Agent revision
@@ -1706,7 +1708,9 @@ export class ConfigStoreLogic {
         );
       }
       const now = Date.now();
-      for (const scheduleId of this.schedulesBlocked(agentId) ? [] : pausedScheduleIds) {
+      for (const scheduleId of pausedScheduleIds) {
+        const reference = this.getAgentScheduleReference(scheduleId);
+        if (!reference || this.scheduleRoute(agentId, reference.runsAsMembershipId) === 'unavailable') continue;
         this.db.run(
           `UPDATE config_agent_schedule_references
            SET state = CASE
@@ -2582,7 +2586,7 @@ export class ConfigStoreLogic {
     } else {
       this.requireActiveUserAgent(input.agentId);
     }
-    if (this.schedulesBlocked(input.agentId)) {
+    if (this.scheduleRoute(input.agentId, input.runsAsMembershipId) === 'unavailable') {
       if (!current) throw new UnboundScheduleError(SCHEDULE_AGENT_NOT_AVAILABLE);
       if (current.agent_id !== input.agentId || input.boundRoutineVersion !== (current.bound_routine_version ?? undefined)) {
         throw new Error(SCHEDULE_AGENT_NOT_AVAILABLE);
