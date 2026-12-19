@@ -293,7 +293,7 @@ export interface PromptSlackAgentInput {
   /** This turn's Agent memory block, staged for the instructions of a thread whose context lacks it. */
   memoryBlock?: string;
   /** Focused seam; production stages in the agent object or the host process. */
-  stageTurnInput?: (input: SlackTurnInputV1) => Promise<void>;
+  stageTurnInput?: (input: SlackTurnInputV1, expectedBuild?: string) => Promise<string | void>;
   /**
    * The milliseconds staging this turn's input took. On Cloudflare that is
    * naming the thread's agent object and its staging call, which activate it.

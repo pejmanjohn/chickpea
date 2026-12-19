@@ -264,11 +264,16 @@ test('only the first static, standalone Slack message of the creator probes for 
     [{ command: true }, 'surface'], [{ person: false }, 'surface'], [{ creator: false }, 'owner'],
     [{ stopped: () => true }, 'stopped'],
   ] as const) {
-    assert.equal(await chooseFirstStart({ ...facts, ...override }, plan, 'static', true, true, skip), reason);
+    assert.equal(await chooseFirstStart({ ...facts, ...override }, plan, 'static', true, true, skip, 'runner', skip), reason);
   }
-  assert.equal(await chooseFirstStart(facts, plan, 'static', false, true, skip), 'deployment');
-  assert.equal(await chooseFirstStart(facts, plan, 'static', true, false, skip), 'recovery');
-  assert.equal(await chooseFirstStart(facts, plan, 'remote_mcp', true, true, skip), 'remote_mcp');
-  assert.equal(await chooseFirstStart(facts, plan, 'static', true, true, async () => false), 'miss');
-  assert.equal(await chooseFirstStart(facts, plan, 'static', true, true, async () => true), 'eligible');
+  assert.equal(await chooseFirstStart(facts, plan, 'static', false, true, skip, 'runner', skip), 'deployment');
+  assert.equal(await chooseFirstStart(facts, plan, 'static', true, false, skip, 'runner', skip), 'recovery');
+  assert.equal(await chooseFirstStart(facts, plan, 'remote_mcp', true, true, skip, 'runner', skip), 'remote_mcp');
+  assert.equal(await chooseFirstStart(facts, plan, 'static', true, true, async () => false, 'runner', skip), 'miss');
+  assert.equal(await chooseFirstStart(facts, plan, 'static', true, true, async () => true, 'runner', async () => 'runner'), 'eligible');
+  for (const [proof, reason] of [['runner', 'eligible'], ['other', 'different_build'], [undefined, 'missing_build']] as const) {
+    assert.equal(await chooseFirstStart(facts, plan, 'static_if_same_build', true, true, async () => true,
+      'runner', async () => proof), reason);
+  }
+  assert.equal(await chooseFirstStart(facts, plan, 'static', true, true, skip, undefined, skip), 'missing_build');
 });

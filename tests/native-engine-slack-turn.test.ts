@@ -113,7 +113,7 @@ interface Launch {
 async function engineSandboxStandIn(enabled: () => boolean) {
   const directory = mkdtempSync(join(tmpdir(), 'chickpea-engine-stand-in-'));
   const seen = {
-    early: '' as '' | 'baseline' | 'runner' | 'flue' | 'miss',
+    early: '' as '' | 'baseline' | 'runner' | 'flue' | 'miss' | 'older' | 'missing',
     stage: 0, requested: 0, spends: 0, released: 0, consumers: new Set<string>(), starts: 0,
     lose: '', drift: undefined as keyof import('../src/agents/submission-digest.ts').Digests | undefined,
     parkNext: false, callsBeforeSpend: [] as string[],
@@ -474,6 +474,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
       let stateEntries = 0;
       const setVariable = (present: boolean) => {
         laneEnv = {
+          CF_VERSION_METADATA: { id: 'fixture-build' },
           TAG_STATE: { getByName: () => ({
             async engineStart(request: EngineStart) {
               standIn.seen.starts++;
@@ -538,7 +539,15 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             ...options,
             ...(seen.early ? {
               ...(seen.early === 'baseline' ? {} : { engineRunnerAttempt: 1 }),
-              agentPrompt: input => promptSlackThreadAgent({ ...input, stageTurnInput: async staged => {
+              agentPrompt: input => promptSlackThreadAgent({ ...input,
+                dispatchAllowed: async () => {
+                  if (seen.early === 'runner') {
+                    while (!seen.requested && performance.now() - seen.stage < 3000) await new Promise(resolve => setTimeout(resolve, 2));
+                    assert.ok(seen.requested, 'the first request arrived while dispatch was blocked');
+                  }
+                  return true;
+                },
+                stageTurnInput: async (staged, expected) => {
                 // The control is already parked too. Neither interval includes CLI boot.
                 if (seen.early === 'baseline') {
                   const plan = input.runtimePlan!;
@@ -555,12 +564,17 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                   assert.ok(prepared.ok);
                 }
                 seen.stage = performance.now();
-                if (seen.early === 'runner' && staged.early) {
-                  while (!seen.requested && performance.now() - seen.stage < 3000) await new Promise(resolve => setTimeout(resolve, 2));
-                  assert.ok(seen.requested, 'the first request arrived while stage was blocked');
+                const build = seen.early === 'missing' ? undefined : seen.early === 'older' ? 'old-build' : 'fixture-build';
+                const saved = structuredClone(staged);
+                if (expected !== build) delete saved.early;
+                if (staged.early) {
+                  assert.equal(seen.starts, 1, 'authority was sent alongside stage');
+                  await new Promise(resolve => setTimeout(resolve, 5));
+                  assert.equal(seen.spends, 0, 'no spend before proof');
+                  assert.equal(seen.link.at(-1), 'prepare', 'no claim before proof');
                 }
-                rememberInProcessTurnInput(staged);
-                await input.state.stageTurnInput?.(serializeSlackTurnInput(staged));
+                rememberInProcessTurnInput(saved);
+                await input.state.stageTurnInput?.(serializeSlackTurnInput(saved));
                 if (seen.lose === 'receipt') {
                   const save = input.state.recordReceipt;
                   input.state.recordReceipt = async receipt => {
@@ -573,6 +587,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                   };
                 }
                 if (seen.lose === 'stage') throw new Error('lost stage response');
+                return build;
               } }),
             } : {}),
             ...(options?.presentationState ? { presentationState: {
@@ -1264,7 +1279,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         });
 
         for (const engine of ['claude-code', 'codex'] as const) {
-          await t.test(engine + ' starts on the bound spare while stage is blocked, and attaches first on the held thread', async () => {
+          await t.test(engine + ' waits for build proof and starts on the bound spare while dispatch is blocked, and attaches first on the held thread', async () => {
             if (engine === 'codex') {
               await enroll(lane.stores.config, AGENT, 'openai/gpt-5.5', 'codex');
               laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', 'codex');
@@ -1272,7 +1287,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             const seen = standIn.seen;
             try {
               let thread: string | undefined;
-              for (const order of ['baseline', 'runner', 'flue', 'miss'] as const) {
+              for (const order of ['baseline', 'runner', 'flue', 'miss', 'older', 'missing'] as const) {
                 seen.early = order;
                 seen.requested = seen.stage = seen.starts = seen.spends = seen.released = 0;
                 seen.consumers.clear();
@@ -1283,13 +1298,13 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                 info('offline-gap', engine, order, seen.requested - seen.stage);
                 assert.deepEqual([seen.spends, seen.released], [1, 1]);
                 assert.deepEqual(turn.link, early ? ['prepare', 'claim', 'claim', 'erase'] :
-                  order === 'baseline' ? ['prepare', 'claim', 'erase'] : ['prepare', 'claim', 'permit', 'erase']);
+                  order === 'miss' ? ['prepare', 'claim', 'permit', 'erase'] : ['prepare', 'claim', 'erase']);
                 assert.equal(turn.shadows[0]?.mismatch, 'none');
                 assert.equal(turn.finals.length, 1);
                 assert.equal(turn.reports.length, 1);
                 assert.equal(turn.reads.length, 0);
                 assert.equal(turn.launches.length, 1);
-                assert.equal(seen.starts, Number(early));
+                assert.equal(seen.starts, order === 'older' || order === 'missing' ? 2 : Number(early));
                 assert.equal(seen.consumers.size, Number(early));
                 assert.equal(turn.link.filter(k => k === 'erase').length, 1);
                 assert.equal(standIn.grant(), undefined);
@@ -1317,10 +1332,10 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             }
             try {
               const turn = await say({ user: OWNER, text: 'When will the warehouse open?', mode: 'plain-text' });
-              assert.deepEqual([seen.spends, seen.released], [1, 1]);
+              assert.deepEqual([seen.spends, seen.released], [fault === 'stage' ? 0 : 1, 1]);
               const refused = !!seen.drift || fault === 'stage';
               assert.equal(turn.finals.length, refused ? 0 : 1);
-              assert.equal(turn.reports.length, 1);
+              assert.equal(turn.reports.length, fault === 'stage' ? 0 : 1);
               assert.equal(turn.launches.length, 1);
               assert.equal(turn.reads.length, 0);
               assert.equal(seen.starts, fault === 'authority' ? 2 : 1);
@@ -1340,7 +1355,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           const { config } = lane.stores;
           const seen = standIn.seen;
           seen.early = 'runner';
-          seen.requested = seen.spends = seen.released = 0;
+          seen.requested = seen.starts = seen.spends = seen.released = 0;
           try {
             const first = await say({ user: OWNER, text: 'What are the warehouse hours?', mode: 'activate' });
             assert.equal(first.launches.length, 1);

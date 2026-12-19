@@ -40,6 +40,29 @@ export async function stageTurnInputForDispatch(
     turnEnvelope,
     webConversationLevel: input.webConversationLevel,
   });
+  const stage = async (expectedBuild?: string): Promise<string | void> => {
+    const now = input.now ?? Date.now;
+    const startedAt = now();
+    input.timeline?.mark('stageStart');
+    let proof: string | void = undefined;
+    try {
+      if (input.stageTurnInput) {
+        proof = await input.stageTurnInput(turnInput, expectedBuild);
+      } else if (isCloudflareTarget()) {
+        proof = await stageSlackTurnInputOnAgentObject(input.env, CHICKPEA_SLACK_AGENT_BINDING, turnInput, expectedBuild);
+      } else {
+        rememberInProcessTurnInput(turnInput);
+        await input.state.stageTurnInput?.(serializeSlackTurnInput(turnInput));
+      }
+      if (!isCloudflareTarget()) await preloadManagedConnectionDetails(runtimePlan.managedConnections);
+    } catch (error) {
+      if (turnInput.early) throw new AgentPromptFailure('agent');
+      const Failure = isWebConversationId(runtimePlan.conversation.channelId) ? WebTurnUnstaged : AgentPromptFailure;
+      throw new Failure('agent', 503, false, true, error);
+    }
+    input.onAgentStaged?.(now() - startedAt);
+    return proof;
+  };
   if (runtimePlan.runtimeModelRoute?.source === 'native_engine' && envelope.schemaVersion === 2) {
     let body: import('../agents/submission-digest.ts').Submission | undefined;
     try {
@@ -53,29 +76,8 @@ export async function stageTurnInputForDispatch(
     } catch {
       turnInput.shadow = { reason: 'load_failed', lastInputAt, renderMs: Date.now() - lastInputAt };
     }
-    const { startBeforeStage } = await import('./early-engine.ts');
-    await startBeforeStage(input, turnInput, runtimePlan, body, fresh);
+    const { stageAndStart } = await import('./early-engine.ts');
+    return stageAndStart(input, turnInput, runtimePlan, body, fresh, stage);
   }
-  const now = input.now ?? Date.now;
-  const startedAt = now();
-  input.timeline?.mark('stageStart');
-  try {
-    if (input.stageTurnInput) {
-      await input.stageTurnInput(turnInput);
-    } else if (isCloudflareTarget()) {
-      // The agent object loads the connector details its render reads.
-      await stageSlackTurnInputOnAgentObject(input.env, CHICKPEA_SLACK_AGENT_BINDING, turnInput);
-    } else {
-      rememberInProcessTurnInput(turnInput);
-      await input.state.stageTurnInput?.(serializeSlackTurnInput(turnInput));
-    }
-    // Node renders in this process.
-    if (!isCloudflareTarget()) await preloadManagedConnectionDetails(runtimePlan.managedConnections);
-  } catch (error) {
-    // Nothing was admitted: the turn retries like any failed dispatch.
-    if (turnInput.early) throw new AgentPromptFailure('agent');
-    const Failure = isWebConversationId(runtimePlan.conversation.channelId) ? WebTurnUnstaged : AgentPromptFailure;
-    throw new Failure('agent', 503, false, true, error);
-  }
-  input.onAgentStaged?.(now() - startedAt);
+  await stage();
 }

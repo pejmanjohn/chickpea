@@ -434,6 +434,11 @@
                   "renderMs": "number"
                 }
               }
+            },
+            {
+              "name": "candidate",
+              "optional": true,
+              "type": "#StageCandidate"
             }
           ],
           "returns": {
@@ -9250,6 +9255,7 @@
       "object": {
         "early": "#EarlyReference",
         "instanceId": "string",
+        "ordinary?": "true",
         "submissionId": "string",
         "turnJobId": "string"
       }
@@ -24456,8 +24462,8 @@
       "object": {
         "args": {
           "union": [
-            "#PreviewWorkspaceRecipeInput",
             "#ManagementRoutineInspectionInput",
+            "#PreviewWorkspaceRecipeInput",
             {
               "object": {
                 "action": "#ManageAgentSkillAction",
@@ -24632,6 +24638,12 @@
         "\"public\"",
         "\"unknown\""
       ]
+    },
+    "StageCandidate": {
+      "object": {
+        "build": "string",
+        "early": "#EarlyReference"
+      }
     },
     "StageSlackCredentialRevisionInput": {
       "object": {
@@ -24937,6 +24949,7 @@
         "early": "#EarlyReference",
         "funding": "string",
         "instanceId": "string",
+        "ordinary?": "true",
         "submissionId": "string",
         "turnJobId": "string"
       }

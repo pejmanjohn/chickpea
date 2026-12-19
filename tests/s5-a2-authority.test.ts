@@ -157,7 +157,7 @@ test('missing jobs, failed calls, invalid envelopes, malformed decisions and tim
   assert.equal(requests.length, 11);
 });
 
-for (const change of ['before', 'stop', 'edit', 'funding', 'api', 'retry', 'arrival', 'correction', 'teammate'] as const) {
+for (const change of ['before', 'mixed-build', 'stop', 'edit', 'funding', 'api', 'retry', 'arrival', 'correction', 'teammate'] as const) {
   test('early authority binds the exact first dispatch and rechecks ' + change, async t => {
     const { env, runtimePlan, ports, context, stores, queued, agent, account, actorMembershipId } = await fixture(t, true);
     const { turnJobs, config } = stores;
@@ -209,6 +209,15 @@ for (const change of ['before', 'stop', 'edit', 'funding', 'api', 'retry', 'arri
         assert.equal((await ports.config.changeAgentFunding({ agentId: agent.id, actorMembershipId,
           expectedRevision: agent.revision, expectedComparison: old.comparison, choice: { kind: 'ordinary' } })).outcome, 'written');
         break;
+      }
+      case 'mixed-build': {
+        const retire = () => authorizeEngineStart(stores, env, { ...input, ordinary: true });
+        assert.deepEqual(retire(), early);
+        assert.deepEqual(retire(), early);
+        assert.equal(start(), null, 'a late original call cannot rearm a retired permit');
+        assert.equal(attach(), 'route_changed');
+        assert.equal(checkEngineAuthority(stores, request, env), 'allowed');
+        return;
       }
       case 'retry': turnJobs.recordAttempt(turnJobId, 2); break;
       case 'arrival': case 'correction': case 'teammate': {

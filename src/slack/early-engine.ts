@@ -4,6 +4,7 @@ import { chooseFirstStart } from '../agents/early-submission.ts';
 import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import type { Submission } from '../agents/submission-digest.ts';
 import { serializeSlackTurnInput, type EarlyReference, type SlackTurnInputV1 } from '../agents/turn-input.ts';
+import { cloudflareWorkerVersionId } from '../config/cloudflare-version.ts';
 import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
 import { tagStateStub } from '../config/state-rpc.ts';
 import { currentRequestOffersProgressiveStreaming, parseCurrentRequestEnvelope } from '../memory/tool-policy.ts';
@@ -51,54 +52,79 @@ export async function releaseEarly(env: PromptSlackAgentInput['env'], plan: Runt
   } catch { /* The engine's deadline and alarm own the durable backstop. */ }
 }
 
-export async function startBeforeStage(input: PromptSlackAgentInput, staged: SlackTurnInputV1,
-  plan: RuntimePlanV2, body: Submission | undefined, fresh: boolean) {
+export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackTurnInputV1,
+  plan: RuntimePlanV2, body: Submission | undefined, fresh: boolean, stage: (build?: string) => Promise<string | void>) {
   const { turnJobId, instanceId, submissionId, shadow } = staged;
-  if (!shadow || !submissionId || !plan.actorMembershipId) return;
+  if (!shadow || !submissionId || !plan.actorMembershipId) { await stage(); return; }
   const { env, firstStart, state } = input;
   const { turn, hostId, engine, job } = identity(plan, turnJobId, instanceId, submissionId);
   const link = () => connectEngine(env, hostId);
-  const reason = await chooseFirstStart(firstStart, plan, shadow.reason,
-    !!env && !deploymentServesManyInstallations(env), fresh, async () => {
-      try {
-        const probe = await within(link().engineLink({ op: 'prepare', probe: true, turn, engine, readyBy: Date.now() + 1000 }), 500);
-        return probe?.ok === true && probe.found === 'parked';
-      } catch { return false; }
-    });
-  const mark = { event: 'chickpea.native_engine.early_start', turnRef: opaqueTurnRef(turnJobId), reason };
-  if (reason !== 'eligible' || !firstStart || !body || !shadow.digests) return console.info(mark);
-  await input.executionPrepared;
-  if (firstStart.stopped()) throw new Error('Turn stopped before start.');
-  const authorityStartAt = Date.now();
-  const early: EarlyReference = { executionId: randomUUID(), permit: 1, lastInputAt: shadow.lastInputAt,
-    attachBy: authorityStartAt + ATTACH_MS, expiresAt: authorityStartAt + ENGINE_TURN_MAX_MS, digests: shadow.digests };
-  // Size failure is still safe to fall back from before committing authority.
-  try { serializeSlackTurnInput({ ...staged, early }); }
-  catch { return console.info({ ...mark, reason: 'size' }); }
-  const request = { turnJobId, instanceId, submissionId, early };
-  const first = job(early);
-  const release = (unattachedOnly = false) => releaseEarly(env, plan, request, unattachedOnly);
-  // No uncertain outcome can enable an ordinary start. Only retry the same owner and UUID.
-  state.earlyEngine = true;
-  const authorize = () => tagStateStub(env).engineStart(request);
-  const result = await within(authorize().catch(authorize), 5000).catch(() => undefined);
-  const authorityEndAt = Date.now();
-  if (!result?.ok || !isDeepStrictEqual(result.value, early) || firstStart.stopped() || authorityEndAt >= early.attachBy) {
-    console.info({ ...mark, reason: 'refused', authorityStartAt, authorityEndAt });
-    await release();
-    throw new Error('Early engine authority unavailable.');
-  }
-  staged.early = early;
-  const timer = setTimeout(() => void release(true), Math.max(0, early.attachBy - Date.now()));
-  input.pendingStart = {
-    cancel: () => release(),
-    finish: () => clearTimeout(timer),
+  const build = cloudflareWorkerVersionId(env);
+  const mark = { event: 'chickpea.native_engine.early_start', turnRef: opaqueTurnRef(turnJobId) };
+  const probe = async () => {
+    try {
+      const result = await within(link().engineLink({ op: 'prepare', probe: true, turn, engine, readyBy: Date.now() + 1000 }), 500);
+      return result?.ok === true && result.found === 'parked';
+    } catch { return false; }
   };
-  firstStart.register?.(turnJobId, input.pendingStart.cancel);
+  let authorityStartAt: number | undefined;
+  let authorityEndAt: number | undefined;
+  const authorize = async (early: EarlyReference, ordinary = false) => {
+    const request = { turnJobId, instanceId, submissionId, early, ...(ordinary ? { ordinary: true as const } : {}) };
+    const call = async () => tagStateStub(env).engineStart(request);
+    const result = await within(call().catch(call), 5000).catch(() => undefined);
+    if (!ordinary) authorityEndAt = Date.now();
+    return result?.ok && isDeepStrictEqual(result.value, early);
+  };
+  const candidate = async () => {
+    if (!body || !shadow.digests || !firstStart) return;
+    await input.executionPrepared;
+    if (firstStart.stopped()) throw new Error('Turn stopped before start.');
+    const now = Date.now();
+    const early: EarlyReference = { executionId: randomUUID(), permit: 1, lastInputAt: shadow.lastInputAt,
+      attachBy: now + ATTACH_MS, expiresAt: now + ENGINE_TURN_MAX_MS, digests: shadow.digests };
+    try { serializeSlackTurnInput({ ...staged, early }); }
+    catch { return; }
+    state.earlyEngine = true;
+    staged.early = early;
+    input.pendingStart = {
+      cancel: () => releaseEarly(env, plan, { turnJobId, instanceId, submissionId, early }),
+      finish: () => {},
+    };
+    firstStart.register?.(turnJobId, input.pendingStart.cancel);
+    authorityStartAt = Date.now();
+    const [allowed, proof] = await Promise.all([authorize(early), stage(build)]);
+    if (!allowed || firstStart.stopped()) {
+      console.info({ ...mark, reason: 'refused', authorityStartAt, authorityEndAt });
+      throw new Error('Early engine authority unavailable.');
+    }
+    return proof;
+  };
+  const reason = await chooseFirstStart(firstStart, plan, shadow.reason,
+    !!env && !deploymentServesManyInstallations(env), fresh, probe, build, candidate);
+  const early = staged.early;
+  if (!early || !input.pendingStart || !body) {
+    console.info({ ...mark, reason });
+    await stage();
+    return;
+  }
+  if (reason !== 'eligible' || Date.now() >= early.attachBy) {
+    // A mixed deployment staged the ordinary payload. Retire the reservation
+    // before ordinary authorization. No start or dispatch has been sent yet.
+    if (reason === 'eligible' || !await authorize(early, true)) throw new Error('Early engine proof expired.');
+    delete state.earlyEngine;
+    delete staged.early;
+    delete input.pendingStart;
+    console.info({ ...mark, reason, authorityStartAt, authorityEndAt });
+    return;
+  }
+  const timer = setTimeout(() => void releaseEarly(env, plan, { turnJobId, instanceId, submissionId, early }, true),
+    Math.max(0, early.attachBy - Date.now()));
+  input.pendingStart.finish = () => clearTimeout(timer);
   const stream = !!answerReleaseSetting(env) && currentRequestOffersProgressiveStreaming(parseCurrentRequestEnvelope(input.message));
   const command = { kind: 'start' as const, ...(stream ? { streamAnswer: true as const } : {}),
     turn: { instructions: body.instructions, message: body.user, reads: [...body.tools], exactReadHistory: true as const } };
-  console.info({ ...mark, authorityStartAt, authorityEndAt, startSentAt: Date.now() });
-  // The other sender can win or recover a lost ACK. Never poll, retry or consume progress here.
-  void link().engineLink({ op: 'claim', turn, request: { job: first, command }, attachBy: early.attachBy }).catch(() => {});
+  console.info({ ...mark, reason, authorityStartAt, authorityEndAt, startSentAt: Date.now() });
+  // Dispatch proceeds immediately. Only the consumer observes the execution.
+  void link().engineLink({ op: 'claim', turn, request: { job: job(early), command }, attachBy: early.attachBy }).catch(() => {});
 }

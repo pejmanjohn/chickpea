@@ -60,6 +60,11 @@ const MAX_TURN_INPUT_BYTES = 1_500_000;
 export const MAX_STAGED_TURN_INPUTS = 64;
 const MAX_TURN_JOB_ID_CHARS = 200;
 
+interface StageCandidate {
+  build: string;
+  early: EarlyReference;
+}
+
 export interface EarlyReference {
   executionId: string;
   permit: 1;
@@ -425,8 +430,16 @@ export const slackThreadCloudflareExtension = {
        * connector details its render reads. `sentAt` is the runner's clock
        * before it addressed this object, for `agent_boot`.
        */
-      async chickpeaStageTurnInput(json: string, sentAt?: unknown, shadow?: SlackTurnInputV1['shadow']): Promise<string | void> {
+      async chickpeaStageTurnInput(json: string, sentAt?: unknown, shadow?: SlackTurnInputV1['shadow'],
+        candidate?: StageCandidate): Promise<string | void> {
         if (typeof json !== 'string') throw new Error('Slack turn input must be serialized.');
+        // Old objects ignore the fourth argument. Only a matching reader may
+        // insert the required reference into its strict, first-write payload.
+        if (candidate?.build) {
+          if (cloudflareWorkerVersionId(this.env) === candidate.build) {
+            json = serializeSlackTurnInput({ ...JSON.parse(json), early: parseEarlyReference(candidate.early) });
+          }
+        }
         if (shadow) {
           try {
             const { parseSubmissionShadow } = await import('./submission-digest.ts');
@@ -475,7 +488,8 @@ interface AgentObjectNamespace {
   idFromName(name: string): unknown;
   get(id: unknown): {
     chickpeaWake(sentAt: number, turnJobId?: string): Promise<void>;
-    chickpeaStageTurnInput(json: string, sentAt: number, shadow?: SlackTurnInputV1['shadow']): Promise<string | void>;
+    chickpeaStageTurnInput(json: string, sentAt: number, shadow?: SlackTurnInputV1['shadow'],
+      candidate?: StageCandidate): Promise<string | void>;
   };
 }
 
@@ -513,13 +527,15 @@ export async function stageSlackTurnInputOnAgentObject(
   env: Record<string, unknown> | undefined,
   bindingName: string,
   input: SlackTurnInputV1,
+  expectedBuild?: string,
 ): Promise<string | void> {
   const binding = agentObjectNamespace(env, bindingName);
   // A held Agent on the previous build ignores the extra argument. Its strict JSON reader
   // would refuse the turn if we sent the prediction inside the original payload.
-  const { shadow, ...original } = input;
+  const { shadow, early, ...original } = input;
   const json = serializeSlackTurnInput(original);
   const stub = binding.get(binding.idFromName(input.instanceId));
+  if (early && expectedBuild) return stub.chickpeaStageTurnInput(json, Date.now(), shadow, { build: expectedBuild, early });
   return stub.chickpeaStageTurnInput(json, Date.now(), shadow);
 }
 

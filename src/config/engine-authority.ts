@@ -105,7 +105,7 @@ export function checkEngineAuthority(stores: TagStateStores, request: EngineAuth
   const { job } = view;
   if (!job || job.stop?.role === 'stopped') return 'turn_ended';
 
-  if (job.earlyEngine || request.early) {
+  if (job.earlyEngine && !job.earlyEngine.ordinary || request.early) {
     if (!job.earlyEngine || !request.early || !matchesEarlyStart(stores, env, request, view)) return 'route_changed';
   }
   return checkLiveEngineAuthority(stores, request);
@@ -130,6 +130,8 @@ function checkLiveEngineAuthority(stores: TagStateStores, request: EngineAuthori
 }
 
 export interface EngineStart {
+  /** Retire an unspent candidate if staging could not prove bundle equality. */
+  ordinary?: true;
   turnJobId: string;
   instanceId: string;
   submissionId: string;
@@ -180,7 +182,7 @@ function live(stores: TagStateStores, env: PlatformEnv | undefined, input: Engin
 function matchesEarlyStart(stores: TagStateStores, env: PlatformEnv | undefined, request: EngineAuthorityRequest,
   view: import('../slack/turn-jobs.ts').RunnerTurnJobView) {
   const record = view.job?.earlyEngine;
-  if (!record || !isDeepStrictEqual(record.early, request.early) || request.instanceId !== record.instanceId ||
+  if (!record || record.ordinary || !isDeepStrictEqual(record.early, request.early) || request.instanceId !== record.instanceId ||
       request.submissionId !== record.submissionId) return false;
   const current = live(stores, env, record, view);
   return !!current && current.funding === record.funding && current.plan.agentId === request.agentId &&
@@ -192,6 +194,17 @@ export function authorizeEngineStart(stores: TagStateStores, env: PlatformEnv | 
   return db.transaction(() => {
     const early = parseEarlyReference(input.early);
     const now = Date.now();
+    if (input.ordinary) {
+      const { job, status, executor } = stores.turnJobs.runnerView(input.turnJobId);
+      const prior = job?.earlyEngine;
+      if (status !== 'pending' || executor !== 'runner' || !prior || job.attempts !== 1 || job.dispatchReceipt ||
+          prior.instanceId !== input.instanceId || prior.submissionId !== input.submissionId ||
+          !isDeepStrictEqual(prior.early, early)) return null;
+      // Keep a tombstone. A delayed authority retry can never re-arm the permit.
+      if (!prior.ordinary) db.run('UPDATE turn_jobs SET early_engine_json = ? WHERE id = ?',
+        JSON.stringify({ ...prior, ordinary: true }), input.turnJobId);
+      return early;
+    }
     if (early.attachBy <= now || early.attachBy > now + 15_000 || early.expiresAt > now + 600_000) return null;
     const current = live(stores, env, input);
     if (!current || current.job.attempts !== 1 || current.job.dispatchReceipt || current.plan.mcpConnections.length) return null;

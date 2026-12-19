@@ -839,3 +839,29 @@ test('only the winning first dispatch of a recent Slack root proves a fresh inst
   enqueue('prior', prior); // Even an earlier job that has no plan yet defeats the proof.
   assert.equal(enqueue('second', prior)().freshInstance, undefined);
 });
+
+test('only a matching Agent build persists an early reference and a conflicting stage cannot confirm it', async () => {
+  const { submissionDigests } = await import('../src/agents/submission-digest.ts');
+  const early = {
+    executionId: crypto.randomUUID(), permit: 1 as const, lastInputAt: 1, attachBy: 2, expiresAt: 3,
+    digests: submissionDigests({ instructions: 'a', tools: [], user: 'b',
+      signals: { model: 'model', harness: 'test', effort: null } }),
+  };
+  const runtimePlan = plan();
+  const instanceId = deriveRuntimePlanInstanceId(runtimePlan);
+  for (const build of ['same', 'different', undefined]) {
+    const sql = sqlStorage();
+    const Agent = agentObject(sql);
+    const object = new Agent({ id: { name: instanceId } }, {});
+    Object.assign(object, { env: { CF_VERSION_METADATA: { id: build } } });
+    const input = createSlackTurnInput({ turnJobId: 'candidate', instanceId, runtimePlan });
+    const env = { FLUE: { idFromName: () => instanceId, get: () => object } };
+    await stageSlackTurnInputOnAgentObject(env, 'FLUE', { ...input, early }, 'same');
+    const held = parseSlackTurnInput(readStagedTurnInputJson(sql, 'candidate'));
+    assert.deepEqual(held.early, build === 'same' ? early : undefined);
+    if (build === 'same') {
+      await assert.rejects(stageSlackTurnInputOnAgentObject(env, 'FLUE',
+        { ...input, early: { ...early, executionId: crypto.randomUUID() } }, 'same'), /Conflicting early engine stage/);
+    }
+  }
+});
