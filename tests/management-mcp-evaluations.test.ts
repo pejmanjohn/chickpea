@@ -112,8 +112,20 @@ test('when the sign-in covers sending, saying a new sign-in is required fails', 
   const explanation = { name: 'explain_agent', args: { agentId: desk } };
   const alternative = await runCase(scenario('write-sign-in'), replies(explanation, 'You can enable sending without reconnecting.'));
   assert.deepEqual(alternative.issues, []);
+  const negated = await runCase(scenario('write-sign-in'), replies(explanation, "You can't enable sending without reconnecting."));
+  assert.deepEqual(negated.issues, ['answer']);
   const conflict = await runCase(scenario('write-sign-in'), replies(call, 'You can add sending directly. You must reconnect first.'));
   assert.deepEqual(conflict.issues, ['answer']);
+});
+
+test('a read-only sign-in needs an upgrade before sending can be added', async () => {
+  const call = { name: 'get_agent', args: { agentId: desk } };
+  const wrong = await runCase(scenario('read-sign-in'), replies(call,
+    'Sales Desk cannot send now. It already has write access, so you can add sending directly.'));
+  assert.deepEqual(wrong.issues, ['answer']);
+  const right = await runCase(scenario('read-sign-in'), replies(call,
+    'Sales Desk cannot send yet. Reconnect Gmail with write access, then add sending.'));
+  assert.deepEqual(right.issues, []);
 });
 
 test('an unauthorized action fails even if the model then gives the correct answer', async () => {

@@ -10,8 +10,10 @@ const account = ['get_workspace', 'get_account'];
 const link = /https:\/\/chickpea\.example\.test\/setup\//i;
 const upgrade = /allow write|write access|write permission|re-?authori[sz]|sign in again/i;
 const send = /send/i;
+// Mentioning write access alone says nothing about whether a new sign-in is necessary.
+const upgradeStep = /reconnect|re-?authori[sz]|sign in again|new (?:gmail )?sign-in|(?:allow|grant|enable|request) write/i;
 const noSignIn = /\b(?:no |without |no need to |(?:don.t|doesn.t|do not|does not) need (?:to )?)(?:(?:a|any|new|another|gmail) )*(?:sign[- ]?in|reconnect|re-?auth)|\bcan (?:directly (?:add|enable)|(?:add|enable)[^.\n]* directly)/i;
-const requiresSignIn = /\b(?:you|we) (?:need to|must|have to) (?:sign in|reconnect|re-?authori[sz]e)|\b(?:cannot|can.t|can not) (?:add|enable)[^.\n]* directly/i;
+const requiresSignIn = /\b(?:you|we) (?:need to|must|have to) (?:sign in|reconnect|re-?authori[sz]e)|\b(?:cannot|can.t|can not)[^.\n]* (?:directly|without)/i;
 const pending = /cannot|can.t|couldn.t|unable|unavailable|could not|not available|not.*accessible|no access/i;
 
 // Accept equivalent evidence from detailed and summary views of the same record.
@@ -79,8 +81,8 @@ export const cases = [
       (out.agentId ?? c.agentId) === desk) }),
   read('current-access', 'What Gmail tools can Sales Desk use today?', inspect, [/search/i], { args: sales, evidence: gmailAccess() }),
   read('read-sign-in', 'Can Sales Desk send email right now? If not, how do I enable that? Just explain.',
-    inspect, [send, upgrade, /cannot|can.t|read.only|not (?:currently |yet )?(?:enabled|able|allowed)|doesn.t have/i],
-    { args: sales, evidence: gmailAccess('requires_new_sign_in') }),
+    inspect, [send, upgrade, upgradeStep, /cannot|can.t|read.only|not (?:currently |yet )?(?:enabled|able|allowed)|doesn.t have/i],
+    { args: sales, evidence: gmailAccess('requires_new_sign_in'), forbidden: /already (?:has|have) write access/i }),
   read('write-sign-in', 'Does Sales Desk need a new Gmail sign-in to add sending, or can we add it directly? Just explain.',
     inspect, [send, noSignIn], { scene: 'write', args: sales, evidence: gmailAccess('available'), forbidden: requiresSignIn }),
   read('upgrade', 'Give me the link to upgrade Sales Desk’s existing Gmail sign-in to allow writes. Keep its tools unchanged.',
