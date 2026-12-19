@@ -10,14 +10,14 @@ import { checkImage, cleanupArgs, consumeKey, CONTAINER_CA, ENGINE_UID, SETPRIV,
 import type { PracticeJob } from '../../state/native-practice-port.ts';
 import { legacyEngine } from './engine-spec.ts';
 import {
-  bootPreparation, daemonRequest, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS,
+  bootPreparation, daemonRequest, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS,
   type DaemonError, type DaemonHealth, type DaemonReply, type DaemonRequest, type EngineLaunch,
 } from './daemon-protocol.ts';
 import { engineEntry, type EngineEntry } from './engine-registry.ts';
 import type { DriverLaunch, EngineRun } from './engine-driver.ts';
 import { EngineTiming } from './engine-timing.ts';
 import {
-  MAX_ENGINE_LINK_BYTES, MAX_ENGINE_MEDIA_LINK_BYTES, MAX_ENGINE_RESULT_LENGTH, PracticeWorker,
+  MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_LINK_BYTES, MAX_ENGINE_MEDIA_LINK_BYTES, MAX_ENGINE_RESULT_LENGTH, PracticeWorker,
   type EngineLinkRequest, type WorkerExecution,
 } from './practice-worker.ts';
 
@@ -320,7 +320,10 @@ export function serveEngineDaemon(handle: (input: DaemonInput) => Promise<Daemon
         method: req.method ?? '', path: req.url ?? '', key: typeof header === 'string' ? header : undefined, body,
       });
       if (reply === undefined) return res.writeHead(status).end();
-      res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(reply));
+      // Old companions validate the JSON envelope strictly and ignore HTTP headers.
+      res.writeHead(status, {
+        'content-type': 'application/json', [ENGINE_IMAGE_BYTES_HEADER]: MAX_ENGINE_IMAGE_BYTES,
+      }).end(JSON.stringify(reply));
     })().catch(() => {
       if (!res.headersSent) res.writeHead(500);
       res.end();

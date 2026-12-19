@@ -14,7 +14,7 @@ import {
   type EngineLinkCall, type EngineLinkRefusal, type EngineLinkResult, type EngineReport, type EngineTurnRef,
 } from './engine-contract.ts';
 import { EngineTiming } from './engine-timing.ts';
-import { engineLinkRequest, MAX_ENGINE_RESULT_LENGTH, type EngineLinkRequest } from './practice-worker.ts';
+import { engineLinkRequest, MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_RESULT_LENGTH, type EngineLinkRequest } from './practice-worker.ts';
 
 /**
  * The Agent object's side of a native engine's link. Each turn has one
@@ -146,22 +146,23 @@ export function engineHost(
       const replaces = opened.at(-1);
       let history: { restore: CompletedSlackTool[]; restoredFileCheck?: RestoredFileCheck } = { restore: [] };
       opened.push(job.submissionId);
-      let media = false;
+      let maxImageBytes = 0;
       return {
-        get media() { return media; },
+        get media() { return maxImageBytes > 0; },
+        get maxImageBytes() { return maxImageBytes; },
         job, firstPermit: true, ...(early ? { attaching: true as const } : {}), ...(specs[selected(turn)].fixedTools ? {} : { retool: true as const }), maxResultLength: MAX_ENGINE_RESULT_LENGTH,
         restore(completed, restoredFileCheck) {
           history = { restore: [...completed], ...(restoredFileCheck ? { restoredFileCheck } : {}) };
         },
         async exchange(request, terminal = false) {
           const { command } = request;
-          if ('images' in command && (command.kind !== 'result' || !media ||
+          if ('images' in command && (command.kind !== 'result' || !maxImageBytes ||
               request.job.submissionId !== job.submissionId || !is(engineLinkRequest, request))) {
             throw new EngineLinkRefused('no_grant');
           }
           let result: EngineLinkResult;
           if (command.kind === 'start') {
-            media = false;
+            maxImageBytes = 0;
             permit = 1;
             report = undefined;
             if (early && consumer) {
@@ -190,8 +191,11 @@ export function engineHost(
             throw new EngineLinkRefused(result.reason);
           }
           if (result.spent === undefined) throw new EngineLinkRefused('unavailable');
-          if (command.kind === 'start') media = selected(turn) === 'claude-code' && result.media === true;
-          if (command.kind === 'stop' || command.kind === 'erase') media = false;
+          if (command.kind === 'start' && selected(turn) === 'claude-code' && result.media === true) {
+            // The first media-capable peers accepted 1 MiB per picture.
+            maxImageBytes = Math.min(result.maxImageBytes ?? 1024 * 1024, MAX_ENGINE_IMAGE_BYTES);
+          }
+          if (command.kind === 'stop' || command.kind === 'erase') maxImageBytes = 0;
           spent = Math.max(spent, result.spent);
           // The companion attaches its newest report to every answer. Only this step's request counts.
           if (result.report?.seq === permit) report = result.report;

@@ -283,6 +283,7 @@ test('a link requires a fresh Claude media capability before transmitting any by
     assert.equal(calls.length, 0);
     await link.exchange({ job: link.job, command: { kind: 'start', turn: startTurn } });
     assert.equal(link.media, peer === 'new');
+    assert.equal(link.maxImageBytes, peer === 'new' ? 1024 * 1024 : 0);
     if (peer === 'new') {
       await assert.rejects(link.exchange({ job: link.job, command: { ...command, error: true } }), EngineLinkRefused);
       await send();

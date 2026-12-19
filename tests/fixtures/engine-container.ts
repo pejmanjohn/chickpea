@@ -110,7 +110,9 @@ export function setup(t: TestContext, execution?: DaemonOptions['execution']) {
           method: request.method, path: new URL(request.url).pathname,
           key: request.headers.get(ENGINE_KEY_HEADER) ?? undefined, body,
         });
-        return output.body === undefined ? new Response(null, { status: output.status }) : Response.json(output.body, { status: output.status });
+        return output.body === undefined ? new Response(null, { status: output.status }) : Response.json(output.body, {
+          status: output.status, headers: { 'x-chickpea-image-bytes': '8388608' },
+        });
       }
     },
   };

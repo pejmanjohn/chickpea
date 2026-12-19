@@ -516,17 +516,17 @@ test('a protocol four readiness reply blocks private input even with a matching 
   assert.equal(f.container.calls.killed, 1);
 });
 
-test('four maximum pictures fit beside a maximum text result and require no call ID or picture record', async t => {
-  const data = Buffer.alloc(1_048_576);
+test('one 8 MiB picture fits beside a maximum text result and requires no call ID or picture record', async t => {
+  const data = Buffer.alloc(8 * 1024 * 1024);
   data.set([255, 216, 255]);
-  const images = Array.from({ length: 4 }, () => ({ mediaType: 'image/jpeg' as const, bytes: data.toString('base64') }));
+  const images = [{ mediaType: 'image/jpeg' as const, bytes: data.toString('base64') }];
   const output = '\u0000'.repeat(128_000);
   let received = false;
   const f = setup(t, async () => ({
     async execute(run, permit) {
       await permit();
       const result = await run.reads[0]!.callWithImages!({});
-      received = result.output === output && result.images?.length === 4 && result.images.every(image => image.bytes === images[0]!.bytes);
+      received = result.output === output && result.images?.length === 1 && result.images[0]!.bytes === images[0]!.bytes;
       await permit();
       return 'done';
     },

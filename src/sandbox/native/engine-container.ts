@@ -6,7 +6,7 @@ import { engineTimingOrigin } from './engine-clock.ts';
 import { EngineTiming, emitDaemonTiming, type TimingRefs } from './engine-timing.ts';
 import { readBoundedText } from '../../http/bounded-body.ts';
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
-import { daemonReply, parkedProof, pendingOperation, verifiedProcess, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
+import { daemonReply, parkedProof, pendingOperation, verifiedProcess, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
 import {
   engineEgressCall, engineLinkCall, type EngineEgressCall, type EngineEgressResult, type EngineLinkCall,
   type EngineLinkRefusal, type EngineLinkResult, type EngineTurnRef, type Live, type OwnerRpc, type Slot,
@@ -17,7 +17,7 @@ import type { EngineId } from './engine-driver.ts';
 import { placeholder, authorizeEgress, ENGINE_GRANT_MAX_MS, launchGrant, matchesRoute, same, prepareMessage } from './engine-grant.ts';
 import { type engineInstance, engineOwnerId, engineSandboxId } from './engine-config.ts';
 import { deadline, EngineStore } from './engine-store.ts';
-import { MAX_ENGINE_LINK_BYTES, MAX_ENGINE_MEDIA_LINK_BYTES, readProgress } from './practice-worker.ts';
+import { MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_LINK_BYTES, MAX_ENGINE_MEDIA_LINK_BYTES, readProgress } from './practice-worker.ts';
 
 function stopGrant(grant: EngineGrant) {
   // A consumer attached while open already met the bound. A fast result
@@ -171,7 +171,7 @@ class CompanionTiming extends EngineTiming {
 export class EngineState {
   // Only this isolate can finish an in-flight preparation. A surviving
   // active session must authenticate again after eviction.
-  private instance: { epoch: string; timing: CompanionTiming } | undefined;
+  private instance: { epoch: string; timing: CompanionTiming; maxImageBytes?: number } | undefined;
   private joined?: { epoch: string; boot: string; nonce: string };
   private pending?: { epoch: string; boot: string; message: Delivery; prediction?: Claim };
   private poll?: AbortController;
@@ -290,7 +290,8 @@ export class EngineState {
         opening = undefined;
         return this.command(call, at, joined, timing, slot.phase === 'parked' ? slot.epoch : undefined);
       });
-      return call.op === 'claim' && result.ok && selected(call.turn) === 'claude-code' ? { ...result, media: true } : result;
+      if (call.op !== 'claim' || !result.ok || selected(call.turn) !== 'claude-code') return result;
+      return { ...result, media: true, ...(this.instance?.maxImageBytes ? { maxImageBytes: this.instance.maxImageBytes } : {}) };
     } catch {
       admitted?.('error');
       return refuse('unavailable');
@@ -989,6 +990,7 @@ export class EngineState {
       body: 'body' in message ? message.body : JSON.stringify(message),
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms),
     });
+    const instance = this.instance;
     const response = await container.getTcpPort(ENGINE_DAEMON_PORT).fetch(request).catch(() => undefined);
     if (!response) return undefined;
     if (response.status !== 200) {
@@ -999,7 +1001,11 @@ export class EngineState {
     const body = await readBoundedText(response, {
       maxBytes: 512 * 1024, signal: request.signal, onOversize: () => new Error('Oversized daemon reply.'),
     });
-    return v.parse(daemonReply, JSON.parse(body));
+    const reply = v.parse(daemonReply, JSON.parse(body));
+    if (instance && Number(response.headers.get(ENGINE_IMAGE_BYTES_HEADER)) >= MAX_ENGINE_IMAGE_BYTES) {
+      instance.maxImageBytes = MAX_ENGINE_IMAGE_BYTES;
+    }
+    return reply;
   }
 
   private closing(slot: Extract<Slot, { epoch: string }>, stop?: Release['first']): Slot {

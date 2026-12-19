@@ -12,7 +12,7 @@ import {
 } from './engine-contract.ts';
 import { placeholder } from './engine-grant.ts';
 import { binding, FULL, QUIET, RETRY, retryDelay, slotName, ticket, type Forward, type PoolAction, type PoolEngine, type PoolOwner, type Ticket, type Vacancy } from './engine-pool.ts';
-import { readProgress } from './practice-worker.ts';
+import { MAX_ENGINE_IMAGE_BYTES, readProgress } from './practice-worker.ts';
 import { engineId, selected } from './engine-spec.ts';
 import { KEY, type EngineStorage } from './engine-store.ts';
 import { EngineTiming } from './engine-timing.ts';
@@ -145,7 +145,7 @@ export class SpareRouter {
     if (route?.kind !== 'remote') return denied;
     const { bound, prepare } = route;
     const forward = (retry = false) => this.io.engine(slotName(bound.ticket)).spare({
-      op: 'forward', media: true, binding: bound, prepare, call, ...(retry ? { retry: true } : {}),
+      op: 'forward', media: true, maxImageBytes: MAX_ENGINE_IMAGE_BYTES, binding: bound, prepare, call, ...(retry ? { retry: true } : {}),
     });
     let result: EngineLinkResult;
     // Main can replay through a reconstructed relay without the hop's
@@ -210,6 +210,9 @@ export class SpareRouter {
       const result = await this.state.link(call);
       // An older relay passes claim replies through but rejects pictures on the way back.
       if (result.ok && action.media !== true) delete result.media;
+      if (result.ok && (!result.media || !action.maxImageBytes || action.maxImageBytes < MAX_ENGINE_IMAGE_BYTES)) {
+        delete result.maxImageBytes;
+      }
       return result;
     }
     if (action.op === 'drop') {

@@ -38,22 +38,30 @@ export const linkRequest = v.strictObject({ job: identity, command: v.variant('k
 
 export const ENGINE_CALL_ID = /^[A-Za-z0-9_-]{1,128}$/;
 export const ENGINE_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const;
-export const MAX_ENGINE_RESULT_IMAGES = 4;
-export const MAX_ENGINE_IMAGE_BYTES = 1024 * 1024;
+// A read returns one original up to Slack's per-file limit. Claude Code
+// converts large pictures before sending them on the separate Messages path.
+export const MAX_ENGINE_RESULT_IMAGES = 1;
+export const MAX_ENGINE_IMAGE_BYTES = 8 * 1024 * 1024;
 export const MAX_ENGINE_LINK_BYTES = 4 * 1024 * 1024;
 const MAX_IMAGE_BASE64 = 4 * Math.ceil(MAX_ENGINE_IMAGE_BYTES / 3);
-// The original Messages allowance plus four base64 blocks. The longest
+// The original Messages allowance plus four 1 MiB base64-encoded pictures,
+// independent of the size of a file handed to the CLI. The longest
 // compact wrapper (JPEG or WebP), including its preceding comma, is 80 bytes.
-export const MAX_ENGINE_MESSAGES_BYTES = 2 * 1024 * 1024 + MAX_ENGINE_RESULT_IMAGES * (MAX_IMAGE_BASE64 + 80);
+export const MAX_ENGINE_MESSAGES_BYTES = 2 * 1024 * 1024 + 4 * (1_398_104 + 80);
 // Keep the full text and catalog budget, with room for each encoded image and its JSON wrapper.
 export const MAX_ENGINE_MEDIA_LINK_BYTES = MAX_ENGINE_LINK_BYTES + MAX_ENGINE_RESULT_IMAGES * (MAX_IMAGE_BASE64 + 128);
 
 const image = v.pipe(v.strictObject({
   mediaType: v.picklist(ENGINE_IMAGE_TYPES), bytes: v.string(),
 }), v.check(({ mediaType, bytes }) => {
-  if (bytes.length > MAX_IMAGE_BASE64) return false;
-  const data = Buffer.from(bytes, 'base64');
-  if (data.length > MAX_ENGINE_IMAGE_BYTES || data.toString('base64') !== bytes) return false;
+  // Each hop checks the same string. Only the last quartet can contain
+  // padding or unused bits. Round-trip that quartet and decode just the
+  // signature, avoiding an 8 MiB buffer and another full base64 copy per hop.
+  if (bytes.length > MAX_IMAGE_BASE64 || bytes.length % 4 !== 0 ||
+      Buffer.byteLength(bytes, 'base64') > MAX_ENGINE_IMAGE_BYTES || /[^A-Za-z0-9+/]/.test(bytes.slice(0, -4))) return false;
+  const tail = bytes.slice(-4);
+  if (Buffer.from(tail, 'base64').toString('base64') !== tail) return false;
+  const data = Buffer.from(bytes.slice(0, 16), 'base64');
   switch (mediaType) {
     case 'image/png': return data.toString('hex', 0, 8) === '89504e470d0a1a0a';
     case 'image/jpeg': return data.toString('hex', 0, 3) === 'ffd8ff';

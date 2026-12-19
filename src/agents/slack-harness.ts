@@ -28,10 +28,18 @@ export type SlackHarnessStep =
 const PREFIX_WINDOW_MS = 250;
 const MAX_COMPLETED_CALL_BYTES = 1024 * 1024;
 
+// Claude Code 2.1.345 passed through files up to 512,000 bytes. Above
+// that threshold the largest measured conversion was 672,988 base64 bytes.
+// Allow 768 KiB for each conversion, even when the original was much larger.
+function replayBytes(picture: EngineImage) {
+  return Buffer.byteLength(picture.bytes, 'base64') <= 512_000 ? picture.bytes.length : 768 * 1024;
+}
+
 type RelaunchReason = 'memory' | 'file_check' | 'tools' | 'result';
 
 export interface SlackHarnessLink {
   readonly media?: boolean;
+  readonly maxImageBytes?: number;
   maxResultLength?: number;
   retool?: true;
   firstPermit?: true;
@@ -211,7 +219,7 @@ export function slackHarnessPrompt(messages: Message[], turnJobId: string) {
 /** Only Flue runs the Slack Agent's tools. A late Slack message supersedes the native draft. */
 export class SlackHarnessTurn {
   private session?: Session;
-  private pictureBytes = 0;
+  private pictureReplayBytes = 0;
   private busy = false;
   private captured = false;
   private nextPrefix = 0;
@@ -282,7 +290,11 @@ export class SlackHarnessTurn {
     return { kind: 'start', turn: { ...prompt, reads: projected.reads, exactReadHistory: true } };
   }
 
-  get media() { return this.session?.link.media === true; }
+  get pictureReceiver() {
+    const link = this.session?.link;
+    return link?.media && link.maxImageBytes
+      ? { maxBytes: link.maxImageBytes, attach: this.attachPicture.bind(this) } : undefined;
+  }
 
   /** Flue records just the receipt. Keep the image only until this call returns. */
   attachPicture(callId: string, picture: EngineImage, receipt: string) {
@@ -292,7 +304,7 @@ export class SlackHarnessTurn {
     // The CLI repeats previous results. Reserve 1 MiB for its prompt, tool
     // definitions, assistant messages and framing beyond the completed calls.
     const callBytes = Buffer.byteLength(JSON.stringify({ ...pending, output: JSON.stringify(receipt) }));
-    if (this.pictureBytes + picture.bytes.length + session.completedBytes + callBytes > MAX_ENGINE_MESSAGES_BYTES - 1024 * 1024) {
+    if (this.pictureReplayBytes + replayBytes(picture) + session.completedBytes + callBytes > MAX_ENGINE_MESSAGES_BYTES - 1024 * 1024) {
       return 'full';
     }
     pending.picture = picture;
@@ -365,7 +377,7 @@ export class SlackHarnessTurn {
     }
     if (pending.picture && !command.error) {
       command.images = [pending.picture];
-      this.pictureBytes += pending.picture.bytes.length;
+      this.pictureReplayBytes += replayBytes(pending.picture);
     }
     return command;
   }

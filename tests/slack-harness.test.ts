@@ -1120,27 +1120,42 @@ test('an error drops the picture and a receipt alone cannot restore it', async (
   await turn.close();
 });
 
-test('completed tool text counts alongside base64 when a last picture would otherwise fit', async () => {
-  const events: LinkProgress[] = [];
-  for (let i = 0; i < 8; i++) events.push(
-    { kind: 'model', seq: 2 * i + 1 }, { ...fileRead, seq: 2 * i + 2, callId: 'file_' + i },
-  );
-  events.push({ kind: 'model', seq: 17 }, { kind: 'answer', text: 'done' });
-  const { turn, sent } = harness(events, undefined, undefined, 'mounted', { media: true, maxResultLength: 128_000 });
-  const messages = [...pictureMessages];
-  const maximum = { ...picture, bytes: Buffer.alloc(1024 * 1024).toString('base64') };
-  await turn.step(messages, signal);
-  for (let i = 0; i < 8; i++) {
-    const id = 'file_' + i;
-    if (i < 4) assert.equal(turn.attachPicture(id, maximum, receipt), 'attached');
-    if (i === 7) {
-      const fifth = { ...picture, bytes: Buffer.alloc(600_000).toString('base64') };
-      assert.equal(turn.attachPicture(id, fifth, receipt), 'full');
+test('picture admission charges small originals exactly and reserves converted sizes plus completed text', async () => {
+  // Eight 768 KiB estimates leave 349,856 bytes. A 225,000-byte picture fits
+  // as 300,000 base64 bytes unless an earlier text result used that space.
+  // Seven large reads and a 300,000-byte read leave room for the last
+  // pass-through size. One more original byte costs the conversion estimate.
+  const maximum = { ...picture, bytes: Buffer.alloc(8 * 1024 * 1024).toString('base64') };
+  for (const [eighthBytes, textBytes, lastBytes, expected] of [
+    [8 * 1024 * 1024, 10_000, 225_000, 'attached'],
+    [8 * 1024 * 1024, 100_000, 225_000, 'full'],
+    [300_000, 10_000, 512_000, 'attached'],
+    [300_000, 10_000, 512_001, 'full'],
+  ] as const) {
+    const events: LinkProgress[] = [];
+    for (let i = 0; i < 10; i++) events.push(
+      { kind: 'model', seq: 2 * i + 1 }, { ...fileRead, seq: 2 * i + 2, callId: 'file_' + i },
+    );
+    events.push({ kind: 'model', seq: 21 }, { kind: 'answer', text: 'done' });
+    const { turn, sent } = harness(events, undefined, undefined, 'mounted', { media: true, maxResultLength: 128_000 });
+    const messages = [...pictureMessages];
+    const eighth = { ...picture, bytes: Buffer.alloc(eighthBytes).toString('base64') };
+    await turn.step(messages, signal);
+    for (let i = 0; i < 10; i++) {
+      const id = 'file_' + i;
+      let text = receipt;
+      if (i < 8) assert.equal(turn.attachPicture(id, i < 7 ? maximum : eighth, receipt), 'attached');
+      else if (i === 8) text = 'x'.repeat(textBytes);
+      else {
+        const last = { ...picture, bytes: Buffer.alloc(lastBytes).toString('base64') };
+        assert.equal(turn.attachPicture(id, last, receipt), expected);
+        if (expected === 'full') text = 'full';
+      }
+      messages.push(...returned(id, text));
+      const step = await turn.step(messages, signal);
+      if (i === 9) assert.deepEqual(step, { kind: 'answer', text: 'done' });
     }
-    messages.push(...returned(id, i < 4 ? receipt : i === 7 ? 'full' : 'x'.repeat(100_000)));
-    const step = await turn.step(messages, signal);
-    if (i === 7) assert.deepEqual(step, { kind: 'answer', text: 'done' });
+    assert.equal(sent.filter(c => 'images' in c).length, expected === 'attached' ? 9 : 8);
+    await turn.close();
   }
-  assert.equal(sent.filter(c => 'images' in c).length, 4);
-  await turn.close();
 });

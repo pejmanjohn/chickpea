@@ -427,13 +427,15 @@ test('the daemon HTTP reader reserves the larger body limit for picture results'
   const message = (command: object) => JSON.stringify({
     v: ENGINE_DAEMON_PROTOCOL, kind: 'command', holdMs: 0, request: { job: jobFor(), command },
   });
-  const data = Buffer.alloc(1_048_576);
+  const data = Buffer.alloc(8 * 1024 * 1024);
   data.set([255, 216, 255]);
-  const images = Array(4).fill({ mediaType: 'image/jpeg', bytes: data.toString('base64') });
+  const images = [{ mediaType: 'image/jpeg', bytes: data.toString('base64') }];
   const body = message({ kind: 'result', seq: 2, output: '\u0000'.repeat(128_000), images });
   assert.ok(Buffer.byteLength(body) > MAX_ENGINE_LINK_BYTES);
   // The request must make it through parsing to the missing-session check.
-  assert.deepEqual(await (await post(body)).json(), { v: 5, boot: 'boot-1', ok: false, error: 'foreign' });
+  const response = await post(body);
+  assert.equal(response.headers.get('x-chickpea-image-bytes'), String(data.length));
+  assert.deepEqual(await response.json(), { v: 5, boot: 'boot-1', ok: false, error: 'foreign' });
   assert.equal((await post(message(poll).padEnd(MAX_ENGINE_LINK_BYTES + 1))).status, 413);
   assert.equal((await post(body.padEnd(MAX_ENGINE_MEDIA_LINK_BYTES + 1))).status, 413);
 });

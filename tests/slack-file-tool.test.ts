@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { readableFileKind } from '../src/files/magic.ts';
 import { createSlackAttachmentAnalysis, formatSlackAttachmentSignal } from '../src/slack/attachment-context.ts';
-import { normalizeSlackAttachments } from '../src/slack/attachment-normalization.ts';
+import { MAX_SLACK_ATTACHMENT_BYTES, normalizeSlackAttachments } from '../src/slack/attachment-normalization.ts';
 import { createReadSlackFileTool, FILE_PAGE_CHARACTERS, type ReadSlackFileResult } from '../src/slack/slack-file-tool.ts';
 import type { GatewayAttachmentClient, GatewayAttachmentRead } from '../src/slack/gateway/client.ts';
 import type { GatewayAttachmentRepresentation } from '../src/slack/gateway/protocol.ts';
@@ -277,6 +277,7 @@ test('only an over-long text file\'s failure names a handle: broken text and unr
 test('a visual read returns only a short receipt, uses magic and keeps no image in the file cache', async () => {
   const { withEngineTurn } = await import('../src/agents/native-engine-provider.ts');
   const { MAX_ENGINE_IMAGE_BYTES } = await import('../src/sandbox/native/practice-worker.ts');
+  assert.equal(MAX_ENGINE_IMAGE_BYTES, MAX_SLACK_ATTACHMENT_BYTES);
   const fileId = 'F0PICTURE';
   const png = Buffer.from('89504e470d0a1a0a', 'hex');
   const maximum = Buffer.alloc(MAX_ENGINE_IMAGE_BYTES);
@@ -304,9 +305,12 @@ test('a visual read returns only a short receipt, uses magic and keeps no image 
   const view = () => tool.run({ data: { file: 'file:1', view: true }, toolCallId: 'call',
     log: { info() {}, warn() {}, error() {} } });
   await withEngineTurn({
-    attachPicture(id, image) {
-      received.push(id + ' ' + image.mediaType + ' ' + image.bytes);
-      return 'attached';
+    pictureReceiver: {
+      maxBytes: MAX_ENGINE_IMAGE_BYTES,
+      attach(id, image) {
+        received.push(id + ' ' + image.mediaType + ' ' + image.bytes);
+        return 'attached';
+      },
     },
     harness: { async step() { throw new Error('unexpected model request'); } },
     takeReport: () => undefined, async close() {},

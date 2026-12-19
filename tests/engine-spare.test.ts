@@ -673,8 +673,8 @@ async function parked(t: TestContext) {
   return { l, name, s: l.engine(name), f: l.fixtures.get(name)!, ticket: l.pool().slots[0]!.ticket, job: l.job('hit') };
 }
 
-for (const older of ['relay', 'spare']) {
-  test('an older ' + older + ' keeps a spare launch text only', async t => {
+for (const older of ['relay', 'spare', '1 MiB relay', '1 MiB spare']) {
+  test('a spare launch respects the picture limit of an older ' + older, async t => {
     const { l, s, job } = await parked(t);
     const send = s.spare.bind(s);
     let marked = false;
@@ -682,14 +682,18 @@ for (const older of ['relay', 'spare']) {
       if (action.op !== 'forward') return send(action);
       if (action.call.op === 'claim') marked = action.media === true;
       if (older === 'relay') delete action.media;
+      if (older.includes('relay')) delete action.maxImageBytes;
       const result = await send(action);
       // The old spare reads the nested call and has no media field in its reply.
       if (older === 'spare' && result.ok) delete result.media;
+      if (older.includes('spare') && result.ok) delete result.maxImageBytes;
       return result;
     });
     assert.ok((await job.start()).ok);
     const result = await job.claim();
-    assert.ok(marked && result.ok && !('media' in result));
+    assert.ok(marked && result.ok);
+    assert.equal(result.media, older.startsWith('1 MiB') ? true : undefined);
+    assert.equal(result.maxImageBytes, undefined);
     for (const command of [{ kind: 'poll' }, { kind: 'result', seq: 2, output: 'synthetic' }] as const) {
       assert.ok((await l.engine(job.ref).engineLink({ op: 'exchange', request: { job: job.first, command } })).ok);
     }
@@ -716,6 +720,7 @@ test('a spare relays images without copying them into errors, traces or durable 
   }
   const claim = await job.claim();
   assert.ok(claim.ok && claim.media);
+  assert.equal(claim.maxImageBytes, 8 * 1024 * 1024);
   const relay = l.engine(job.ref);
   const exchange = (command: Exchange): EngineLinkCall => ({ op: 'exchange', request: { job: job.first, command } });
   const poll = await relay.engineLink(exchange({ kind: 'poll' }));

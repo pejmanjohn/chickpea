@@ -265,7 +265,7 @@ async function respond() {
   if (mode.startsWith('picture')) {
     let text;
     if (!report.resume) {
-      const reads = mode === 'picture-budget' ? 5 : 1;
+      const reads = mode === 'picture-budget' ? 9 : 1;
       for (let i = 0; i < reads; i++) {
         await singleCall(use('read_slack_file', { file: 'file:1', view: true }, 'toolu_picture_' + i));
         text = await modelRequest();

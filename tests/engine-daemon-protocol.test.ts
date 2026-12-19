@@ -97,11 +97,11 @@ test('protocol five rejects four at health, readiness and every command', () => 
   for (const request of [prepare, start, poll]) assert.equal(accepts(daemonRequest, { ...request, v: 4 }), false);
 });
 
-test('only successful Claude results can carry up to four 1 MiB images', () => {
-  const bytes = Buffer.alloc(1_048_576);
+test('only successful Claude results can carry one image up to 8 MiB', () => {
+  const bytes = Buffer.alloc(8 * 1024 * 1024);
   bytes.set([255, 216, 255]);
   const image = { mediaType: 'image/jpeg', bytes: bytes.toString('base64') };
-  const images = [image, image, image, image];
+  const images = [image];
   const command = { kind: 'result', seq: 2, output: '\u0000'.repeat(128_000), images };
   const request = { ...poll, request: { job, command } };
   assert.ok(accepts(daemonRequest, request));
@@ -118,8 +118,15 @@ test('only successful Claude results can carry up to four 1 MiB images', () => {
     assert.ok(acceptsImage(data));
     assert.equal(acceptsImage(data.subarray(0, -1)), false);
   }
+  // A valid JPEG prefix cannot mask an invalid interior, misplaced padding
+  // or nonzero unused bits in the final base64 quartet.
+  for (const suffix of ['AQ==', 'AAE=', 'AQID', 'AR==', 'AAF=', 'AQ', 'AA==AAAA', 'A-__AAAA', 'A AAAAAA']) {
+    const canonical = ['AQ==', 'AAE=', 'AQID'].includes(suffix);
+    const candidate = { ...image, bytes: '/9j/' + suffix };
+    assert.equal(accepts(daemonRequest, { ...poll, request: { job, command: { ...command, images: [candidate] } } }), canonical);
+  }
   for (const fields of [
-    { error: true }, { images: [] }, { images: [...images, image] },
+    { error: true }, { images: [] }, { images: Array(2).fill({ ...image, bytes: '/9j/' }) },
     { images: [{ ...image, bytes: Buffer.concat([bytes, Buffer.alloc(1)]).toString('base64') }] },
     { images: [{ ...image, mediaType: 'image/png' }] }, { images: [{ ...image, extra: true }] },
     { images: [{ ...image, bytes: '/9j/\n' }] }, { images: [{ ...image, mediaType: 'image/gif' }] },

@@ -55,7 +55,7 @@ import { engineSandboxId, nativeEnginesConfigured } from '../src/sandbox/native/
 import { prepareExecution, engineDaemon, type DaemonInput, type DaemonOutput } from '../src/sandbox/native/daemon.ts';
 import { ENGINE_DAEMON_PORT, ENGINE_KEY_HEADER } from '../src/sandbox/native/daemon-protocol.ts';
 import type { EngineLinkCall, EngineRecord, EngineReport } from '../src/sandbox/native/engine-contract.ts';
-import type { EngineSandbox } from '../src/sandbox/native/engine-host.ts';
+import { MainTiming, type EngineSandbox } from '../src/sandbox/native/engine-host.ts';
 import { observeSlackAnswerStep, slackToolBoundaryFoldInterceptor } from '../src/slack/follow-up-fold.ts';
 import { resolveSlackInstallationExecutionContext } from '../src/slack/installation-execution.ts';
 import { setNodeTurnRelayWakeDefaults } from '../src/slack/node-turn-relay.ts';
@@ -123,6 +123,27 @@ function pictureFixture() {
 
 interface ScriptCall { name: string; args: JsonObject }
 
+// Pad a real JPEG with legal comment segments to hit the exact transport boundary.
+async function phonePicture(size: number, marker: string) {
+  const { JpegEncoder } = await import('image-in-browser/lib/src/formats/jpeg-encoder.js');
+  const { MemoryImage } = await import('image-in-browser/lib/src/image/image.js');
+  const jpeg = new JpegEncoder(80).encode({ image: new MemoryImage({ width: 8, height: 8, numChannels: 3 }) });
+  const data = Buffer.alloc(size);
+  data.set(jpeg.subarray(0, 2));
+  let at = 2;
+  const end = size - jpeg.length + 2;
+  while (at < end) {
+    const length = Math.min(65_535, end - at);
+    assert.ok(length >= 4);
+    data.writeUInt16BE(0xfffe, at);
+    data.writeUInt16BE(length - 2, at + 2);
+    if (at === 2) data.write(marker, at + 4);
+    at += length;
+  }
+  data.set(jpeg.subarray(2), end);
+  return data;
+}
+
 interface Launch {
   mode: string;
   placeholder: string;
@@ -145,7 +166,7 @@ interface Launch {
 async function engineSandboxStandIn(enabled: () => boolean) {
   const directory = mkdtempSync(join(tmpdir(), 'chickpea-engine-stand-in-'));
   const seen = {
-    noMedia: false, pictureResults: 0,
+    noMedia: false, oldDaemon: false, pictureResults: 0,
     viewed: [] as { type: string; text?: string; data?: string; mimeType?: string }[][],
     stopped: 0, erased: 0, destroyed: 0, returned: 0,
     interrupt: undefined as ((point: string) => Promise<void>) | undefined,
@@ -190,7 +211,8 @@ async function engineSandboxStandIn(enabled: () => boolean) {
           });
           return output.body === undefined
             ? new Response(null, { status: output.status })
-            : Response.json(output.body, { status: output.status });
+            : Response.json(output.body, { status: output.status,
+              headers: seen.oldDaemon ? {} : { 'x-chickpea-image-bytes': '8388608' } });
         } };
       },
       start(options) {
@@ -821,6 +843,9 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         const traceMark = traces.length;
         const shadowMark = shadows.length;
         const entryMark = stateEntries;
+        // Nine reads exceed the trace's 64-span window. Count authorizations
+        // at their start for that turn, before the trace discards any spans.
+        const starts = input.mode === 'picture-budget' ? t.mock.method(MainTiming.prototype, 'start') : undefined;
         const responding = deliver(input.reactionTo ? {
           type: 'reaction_added', user: input.user, reaction: '+1', item_user: BOT, event_ts: ts,
           item: { type: 'message', channel: PUBLIC_CHANNEL, ts: input.reactionTo },
@@ -838,7 +863,9 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         const turnJobId = `msg:${PUBLIC_CHANNEL}:${ts}`;
         const runId = runs.get(turnJobId);
         const gates = traces.slice(traceMark).flatMap(t => t.spans).filter(s => s.phase.startsWith('authorize_'));
-        assert.equal(stateEntries - entryMark, gates.length, 'one state entry per authorization');
+        starts?.mock.restore();
+        const count = starts?.mock.calls.filter(call => call.arguments[1].startsWith('authorize_')).length ?? gates.length;
+        assert.equal(stateEntries - entryMark, count, 'one state entry per authorization');
         for (const gate of gates) assert.equal(gate.count, 1, gate.phase);
         return {
           root, mark, turnJobId,
@@ -1637,6 +1664,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
 
         await t.test('a Slack picture reaches the CLI on upload and on an early follow-up', async t => {
           const { raw, marker } = pictureFixture();
+          const jpegMarker = 'private-jpeg-' + randomUUID();
           const logs: string[] = [];
           for (const level of ['log', 'warn', 'info', 'error', 'debug'] as const) {
             const write = console[level];
@@ -1664,7 +1692,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             }
             if (String(input) === thumbnailUrl && thumb) return new Response(Uint8Array.from(thumb));
             if (String(input) === url) {
-              if (broken) throw new Error(marker + raw.toString('base64'));
+              if (broken) throw new Error(marker + jpegMarker + source.toString('base64'));
               downloads++;
               return new Response(source, { headers: { 'content-type': file.mimetype } });
             }
@@ -1719,21 +1747,25 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             const resume = repair.launches[1]?.report().resume;
             assert.ok(resume);
             assert.match(JSON.stringify(resume.lines), /PNG.*attached/);
+            source = await phonePicture(8 * 1024 * 1024, jpegMarker);
+            Object.assign(file, { name: 'sample.jpg', mimetype: 'image/jpeg', size: source.length });
+            const photo = await ask('picture');
+            assert.deepEqual(photo.finals, [[PUBLIC_CHANNEL, photo.root, 'Purple.']]);
+            const original = seen.viewed.at(-1)!;
+            assert.equal(original[1]?.mimeType, 'image/jpeg');
+            assert.ok(original[1]?.data === source.toString('base64'));
+            seen.oldDaemon = true;
+            const beforeLegacy = downloads;
+            await ask('picture');
+            assert.equal(downloads, beforeLegacy);
+            assert.match(seen.viewed.at(-1)![0]!.text!, /too large/);
+            seen.oldDaemon = false;
             broken = true;
             const fault = await ask('picture');
             broken = false;
             assert.match(seen.viewed.at(-1)![0]!.text!, /can’t view pictures right now/);
-            const surfaces = [...logs, ...persisted, everyRow(lane), JSON.stringify(resume), JSON.stringify(fault.engineEvents),
-              JSON.stringify(fault.finals), JSON.stringify(seen.viewed.at(-1)),
-              ...attachments.map(bytes => bytes.toString('utf8')), ...attachments.map(bytes => bytes.toString('base64'))];
-            assert.ok(logs.some(line => line.includes('native_engine.trace')));
-            assert.ok(persisted.some(line => line.includes('PNG') && line.includes('attached')));
-            for (const needle of [marker, raw.toString('base64'), ...[0, 1, 2].map(offset =>
-              Buffer.from(marker.slice(offset, offset + 18)).toString('base64'))]) {
-              assert.ok(!surfaces.some(text => text.includes(needle)), 'private picture escaped the link');
-            }
-            assert.equal(attachments.length, 0);
-            file.size = 1024 * 1024 + 1;
+            const failure = JSON.stringify(seen.viewed.at(-1));
+            file.size = 8 * 1024 * 1024 + 1;
             thumb = pictureFixture().raw;
             const before = downloads;
             const reduced = await ask('picture');
@@ -1743,17 +1775,28 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             await ask('picture');
             assert.equal(downloads, before);
             assert.match(seen.viewed.at(-1)![0]!.text!, /too large.*smaller.*screenshot/);
-            source = Buffer.alloc(1024 * 1024);
-            raw.copy(source);
+            source = await phonePicture(2_000_000, jpegMarker);
             file.size = source.length;
             const budget = await ask('picture-budget');
             assert.deepEqual(budget.finals, [[PUBLIC_CHANNEL, budget.root, 'No picture.']]);
-            const last = seen.viewed.slice(-5);
-            assert.deepEqual(last.map(parts => parts.length), [2, 2, 2, 2, 1]);
-            assert.match(last[4]![0]!.text!, /as many pictures as fit.*new message/);
+            const last = seen.viewed.slice(-9);
+            assert.deepEqual(last.map(parts => parts.length), [2, 2, 2, 2, 2, 2, 2, 2, 1]);
+            assert.match(last[8]![0]!.text!, /as many pictures as fit.*new message/);
+            const surfaces = [...logs, ...persisted, everyRow(lane), JSON.stringify(resume), JSON.stringify(fault.engineEvents),
+              JSON.stringify(fault.finals), failure, ...attachments.map(bytes => bytes.toString('utf8')),
+              ...attachments.map(bytes => bytes.toString('base64'))];
+            assert.ok(logs.some(line => line.includes('native_engine.trace')));
+            for (const format of ['PNG', 'JPEG']) assert.ok(persisted.some(line => line.includes(format) && line.includes('attached')));
+            for (const secret of [marker, jpegMarker]) {
+              for (const needle of [secret, ...[0, 1, 2].map(offset =>
+                Buffer.from(secret.slice(offset, offset + 18)).toString('base64'))]) {
+                assert.ok(!surfaces.some(text => text.includes(needle)), 'private picture escaped the link');
+              }
+            }
+            assert.equal(attachments.length, 0);
             assert.deepEqual([resolutions, pi.requests], [0, []]);
           } finally {
-            seen.noMedia = forbidCredential = false;
+            seen.oldDaemon = seen.noMedia = forbidCredential = false;
             seen.viewed.length = 0;
             seen.early = '';
             seen.worker = false;

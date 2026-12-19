@@ -8,7 +8,7 @@ import {
   githubSandboxOutbound,
   packageRegistrySandboxOutbound, SANDBOX_BLOCKED_STATUS, type SandboxEgressStub,
 } from '../src/sandbox/egress-outbound.ts';
-import { MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_MESSAGES_BYTES } from '../src/sandbox/native/practice-worker.ts';
+import { MAX_ENGINE_MESSAGES_BYTES } from '../src/sandbox/native/practice-worker.ts';
 import type { EngineTrace } from '../src/sandbox/native/engine-timing.ts';
 import type { EngineEgressCall, EngineEgressResult } from '../src/sandbox/native/engine-contract.ts';
 import {
@@ -972,9 +972,10 @@ test('Messages forwards inline tool images, CLI conversions and replay with the 
   })));
 });
 
-test('Messages fits four maximum pictures beside the full text allowance and refuses one extra byte', async t => {
+test('Messages retains its own cap for picture history and refuses one extra byte', async t => {
   const f = setup(t, { permits: 2 });
-  const data = Buffer.alloc(MAX_ENGINE_IMAGE_BYTES);
+  assert.equal(MAX_ENGINE_MESSAGES_BYTES, 7_689_888);
+  const data = Buffer.alloc(1024 * 1024);
   jpeg.copy(data);
   const original = { ...H0.body, ...imageBody(), system: '' };
   original.system = 'x'.repeat(2 * 1024 * 1024 - Buffer.byteLength(JSON.stringify(original)));
