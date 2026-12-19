@@ -9442,6 +9442,7 @@
         "\"not_owner\"",
         "\"not_staged\"",
         "\"route_changed\"",
+        "\"stopped\"",
         "\"turn_ended\""
       ]
     },

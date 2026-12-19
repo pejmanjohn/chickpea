@@ -354,3 +354,62 @@ for (const attach of [false, true]) {
     assert.equal(claims.size, 1);
   });
 }
+
+test('a Stop fence survives eviction and the owner alarm completes the abandoned exchange', async t => {
+  const f = setup(t);
+  const { job, placeholder } = await f.started();
+  const slot = f.grant()!;
+  assert.equal(slot.spent, 0);
+  // Lose the request after the durable cancellation fence, before the
+  // queued cleanup reads it. The alarm starts in a new object.
+  const read = f.deps.store.read.bind(f.deps.store);
+  const fault = t.mock.method(f.deps.store, 'read', async () => {
+    if (f.grant()?.cancelAt) throw new Error('evicted');
+    return read();
+  });
+  const stop = { ...release(job), stop: true as const };
+  assert.equal((await f.link(stop)).ok, false);
+  fault.mock.restore();
+  assert.equal((await f.egress({ op: 'spend', placeholder, seq: 1, model: turn.apiModel })).allow, false);
+  assert.equal(f.storage.alarm, f.grant()!.cancelAt);
+  f.clock.now = f.storage.alarm!;
+  f.restart();
+  await f.alarm();
+  await setImmediate();
+  assert.equal(f.grant(), undefined);
+  assert.equal(f.container.calls.killed, 1);
+  assert.equal((await f.link(stop)).ok, true);
+  const cleanup = f.container.calls.posted.map(m => (m.request as { command: { kind: string } } | undefined)?.command.kind)
+    .filter(k => k === 'stop' || k === 'erase');
+  assert.deepEqual(cleanup, ['stop', 'erase']);
+});
+
+for (const lost of ['stop', 'erase']) {
+  test('the cancellation alarm retries a lost daemon ' + lost + ' reply with spend already fenced', async t => {
+    const f = setup(t);
+    const { job, placeholder } = await f.started();
+    const port = f.container.api.getTcpPort(4319);
+    let dropped = false;
+    f.container.api.getTcpPort = () => ({
+      async fetch(req) {
+        const kind = JSON.parse(await req.clone().text()).request?.command?.kind;
+        const response = await port.fetch(req);
+        if (!dropped && kind === lost) {
+          dropped = true;
+          throw new Error('lost confirmation');
+        }
+        return response;
+      },
+    });
+    assert.equal((await f.link({ ...release(job), stop: true })).ok, false);
+    assert.ok(dropped && f.grant()?.cancelAt);
+    assert.equal((await f.egress({ op: 'spend', placeholder, seq: 1, model: turn.apiModel })).allow, false);
+    f.clock.now = f.storage.alarm!;
+    await f.alarm();
+    await setImmediate();
+    assert.equal(f.grant(), undefined);
+    assert.equal(f.container.calls.killed, 1);
+    assert.equal((await f.progress(job, { kind: 'stop' })).kind, 'stopped');
+    assert.equal((await f.progress(job, { kind: 'erase' })).kind, 'erased');
+  });
+}

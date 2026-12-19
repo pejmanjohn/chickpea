@@ -131,6 +131,8 @@ export function engineHost(
       if (early) {
         if (owner) throw new EngineLinkRefused('no_grant');
         job.submissionId = early.executionId as typeof job.submissionId;
+        // Stop may return the first report even before attach.
+        permit = 1;
         consumer = randomUUID();
       }
       if (!owner && timing) timing.launchRef = job.submissionId;

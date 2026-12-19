@@ -1400,7 +1400,7 @@ export class ModelStepMarks {
         turnRef: opaqueTurnRef(readTurnJobId(turnJobIdOf)),
         modelToken: modelToken(request && `${request.providerId}/${request.requestedModel}`),
         purpose: event.purpose,
-        outcome: event.isError ? 'error' : finishReason,
+        outcome: event.isError && finishReason !== 'aborted' ? 'error' : finishReason,
         durationMs: event.durationMs,
         firstTokenMs: open?.firstTokenAt === undefined ? undefined : open.firstTokenAt - open.startedAt,
         firstTextMs: open?.firstTextAt === undefined ? undefined : open.firstTextAt - open.startedAt,

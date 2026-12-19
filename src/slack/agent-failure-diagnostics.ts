@@ -1,8 +1,15 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { FlueEventContext, FlueExecutionInterceptor, FlueObservation } from '@flue/runtime';
 
 import { CHICKPEA_SLACK_AGENT_NAME } from '../agents/names.ts';
 import { takeProviderStreamErrorCode } from '../model-compat/provider-stream-errors.ts';
 import { opaqueId } from '../work/admission.ts';
+
+const prompt = new AsyncLocalStorage<{ stopped: boolean }>();
+export function noteStoppedPrompt() {
+  const current = prompt.getStore();
+  if (current) current.stopped = true;
+}
 
 const ERROR_KINDS = new Set([
   'AgentRunError', 'BoundedObservationAbortedError', 'AlarmTurnBudgetYield',
@@ -237,6 +244,8 @@ export function observeAgentResultDiagnostics(
   if (context.agentName !== CHICKPEA_SLACK_AGENT_NAME || event.type !== 'turn' ||
       event.purpose !== 'agent') return;
   try {
+    if (event.response.finishReason === 'aborted') noteStoppedPrompt();
+    if (prompt.getStore()?.stopped) return;
     const content = event.response.output?.content ?? [];
     const hasText = content.some((block) => block.type === 'text' && block.text.length > 0);
     const hasToolCalls = content.some((block) => block.type === 'toolCall');
@@ -327,9 +336,11 @@ export const agentFailureDiagnosticsInterceptor: FlueExecutionInterceptor = asyn
 ) => {
   if (context.agentName !== CHICKPEA_SLACK_AGENT_NAME ||
       operation.type !== 'agent' || operation.operationKind !== 'prompt') return next();
+  const current = prompt.getStore() ?? { stopped: false };
   try {
-    return await next();
+    return await prompt.run(current, next);
   } catch (error) {
+    if (current.stopped) throw error;
     try {
       console.error('[chickpea] agent execution failed:', {
         submissionRef: context.submissionId ? opaqueId('fluesubmission', context.submissionId) : null,

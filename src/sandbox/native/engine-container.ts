@@ -68,15 +68,30 @@ function ownsGrant({ turn, first, opened }: Omit<Release, 'op'>, grant: EngineGr
     same(grant.first, first) && opened.includes(grant.job.submissionId);
 }
 
+function cleanupDigest({ job, consumer }: Pick<EngineGrant, 'job' | 'consumer'>) {
+  return createHash('sha256').update(JSON.stringify([job, consumer])).digest('hex');
+}
+
 type Command = Exclude<EngineLinkCall, Release | Prepare>;
 // Check both before waiting (destruction can be slow) and inside the
 // command queue (another erase may have committed while we waited).
 function eraseReceipt(slot: Slot, call: Command): EngineLinkResult | undefined {
-  if ((slot.phase !== 'closing' && slot.phase !== 'retired') || !slot.erased ||
-      call.op !== 'exchange' || !call.release || slot.erased.digest !== eraseDigest(call)) return;
+  if (call.op !== 'exchange') return;
+  const { job, command } = call.request;
+  if (command.kind !== 'stop' && command.kind !== 'erase') return;
+  if (slot.phase === 'active' && !call.release && same(slot.grant.job, job) && (!slot.grant.consumer || slot.grant.consumer === call.consumer) &&
+      (slot.grant.session === 'erased' || command.kind === 'stop' && slot.grant.stopped)) {
+    const { spent, report } = slot.grant;
+    return { ok: true, spent, ...(report ? { report } : {}),
+      reply: { job, progress: { kind: command.kind === 'stop' ? 'stopped' : 'erased' } } };
+  }
+  if ((slot.phase !== 'closing' && slot.phase !== 'retired') || !slot.erased) return;
+  // No reader won the attach race if the receipt has an orphan count.
+  const reader = slot.spent === undefined && call.consumer ? { consumer: call.consumer } : {};
+  if (call.release ? slot.erased.digest !== eraseDigest(call) : slot.erased.cleanup !== cleanupDigest({ job, ...reader })) return;
   const { spent, report } = slot.erased;
   return { ok: true, released: true, spent, ...(report ? { report } : {}),
-    reply: { job: call.request.job, progress: { kind: 'erased' } } };
+    reply: { job, progress: { kind: command.kind === 'stop' ? 'stopped' : 'erased' } } };
 }
 
 const refuse = (reason: EngineLinkRefusal): EngineLinkResult => ({ ok: false, reason });
@@ -215,7 +230,7 @@ export class EngineState {
       }
       // An exact terminal replay only acknowledges an already committed
       // erase. It cannot reopen a session, even across the job deadline.
-      const terminal = call.op === 'exchange' && call.release ? await store.read() : undefined;
+      const terminal = call.op === 'exchange' && (call.request.command.kind === 'stop' || call.request.command.kind === 'erase') ? await store.read() : undefined;
       if (terminal) {
         const receipt = eraseReceipt(terminal, call);
         if (receipt) return receipt;
@@ -573,7 +588,7 @@ export class EngineState {
           if (call.consumer) {
             const accepted = await store.change(({ slot: current }) => {
               if (current.phase !== 'active' || current.epoch !== epoch || !this.valid(current) ||
-                  !same(current.grant.job, job) || current.grant.session === 'erased' ||
+                  !same(current.grant.job, job) || current.grant.cancelAt || current.grant.session === 'erased' ||
                   current.grant.consumer && current.grant.consumer !== call.consumer) return false;
               current.grant.consumer = call.consumer!;
               return true;
@@ -737,6 +752,7 @@ export class EngineState {
       } else {
         if (slot.phase !== 'active' || !same(job, slot.grant.job)) return refuse('no_grant');
         if (slot.grant.consumer && slot.grant.consumer !== call.consumer) return refuse('no_grant');
+        if (slot.grant.cancelAt && command.kind !== 'stop' && command.kind !== 'erase') return refuse('no_grant');
         if (slot.grant.attachBy && !slot.grant.consumer && command.kind !== 'stop' && command.kind !== 'erase') return refuse('no_grant');
         if (call.release && (!ownsGrant(call.release, slot.grant) || slot.grant.session !== 'stopping')) return refuse('no_grant');
         if (command.kind === 'permit' && command.seq === 1 && slot.grant.permittedSeq === 1 && slot.grant.session === 'open') {
@@ -750,7 +766,7 @@ export class EngineState {
         if (command.kind === 'permit' || (slot.grant.session === 'open' && (command.kind === 'stop' || command.kind === 'erase'))) {
           await store.change(({ slot }) => {
             if (slot.phase !== 'active' || slot.epoch !== epoch || !this.valid(slot)) throw new Error('Lost grant.');
-            if (command.kind === 'permit') slot.grant.permittedSeq = Math.max(slot.grant.permittedSeq, command.seq);
+            if (command.kind === 'permit' && slot.grant.session === 'open') slot.grant.permittedSeq = Math.max(slot.grant.permittedSeq, command.seq);
             else if (slot.grant.session === 'open') stopGrant(slot.grant);
           });
         }
@@ -813,7 +829,7 @@ export class EngineState {
             record.slot = this.closing(current);
             if (record.slot.phase === 'closing') {
               const { spent, report } = current.grant;
-              record.slot.erased = { digest: eraseDigest(call), spent, ...(report ? { report } : {}) };
+              record.slot.erased = { digest: eraseDigest(call), cleanup: cleanupDigest(current.grant), spent, ...(report ? { report } : {}) };
             }
             return current.grant;
           }));
@@ -823,6 +839,7 @@ export class EngineState {
         // Close the latch before returning the last spend count the coordinator can account for.
         await store.change(({ slot }) => {
           if (slot.phase !== 'active' || slot.epoch !== epoch || !same(slot.grant.job, job)) throw new Error('Lost session.');
+          if (progress.kind === 'stopped') slot.grant.stopped = true;
           if (progress.kind === 'erased') slot.grant.session = 'erased';
           else if (slot.grant.session === 'open') stopGrant(slot.grant);
         });
@@ -854,6 +871,10 @@ export class EngineState {
       return { ok: true, ...(call.op === 'claim' && !call.replaces ? { found } : {}), reply: reply.reply, spent, ...(report ? { report } : {}) };
     } catch {
       if (poll?.signal.aborted) return refuse('no_grant');
+      // A lost cleanup reply is ambiguous. The synced cancellation alarm
+      // can retry these idempotent commands without reopening spend.
+      if (slot.phase === 'active' && slot.grant.cancelAt && container.running &&
+          (command.kind === 'stop' || command.kind === 'erase')) return refuse('lost');
       // A failed claim will not take the seat after destruction.
       if (call.op === 'claim') this.demands.delete(call.turn);
       await this.close(epoch);
@@ -992,6 +1013,11 @@ export class EngineState {
     const { submissionId, expiresAt } = slot.grant.first;
     return { phase: 'closing', epoch: slot.epoch, retryAt, retrySince, firstId: submissionId, claim: slot.claim,
       ...(slot.grant.attachBy && !slot.grant.consumer ? { spent: slot.grant.spent } : {}),
+      // A nonterminal erase can beat cancellation to the daemon. Confirm
+      // cleanup on retry without inventing a terminal release proof.
+      ...(slot.grant.session === 'erased' && slot.grant.stopped ? { erased: {
+        cleanup: cleanupDigest(slot.grant), spent: slot.grant.spent, ...(slot.grant.report ? { report: slot.grant.report } : {}),
+      } } : {}),
       collectAt: collectionTime(this.deps, { expiresAt }) };
   }
 
@@ -1010,7 +1036,32 @@ export class EngineState {
     });
   }
 
-  private async release({ first, opened, turn, unclaimedOnly, consumer, unattachedOnly }: Release): Promise<EngineLinkResult> {
+  // The runner and Flue may both own a Stop. Fence before joining the
+  // queue, then read the same confirmations as the consumer on retries.
+  private async cancel(grant: EngineGrant): Promise<EngineLinkResult> {
+    const { first, job, consumer, turn } = grant;
+    const opened = [...new Set([first.submissionId, job.submissionId])];
+    const send = (kind: 'stop' | 'erase') => this.command({
+      op: 'exchange', ...(consumer ? { consumer } : {}),
+      ...(kind === 'erase' ? { release: { turn, first, opened } } : {}),
+      request: { job, command: { kind } },
+    }, this.deps.now(), false);
+    return this.serial(async () => {
+      // A consumer may have completed its own erase while we waited.
+      const slot = await this.deps.store.read();
+      if (slot.phase === 'closing' || slot.phase === 'retired' ||
+          slot.phase === 'active' && slot.grant.session === 'erased') {
+        return this.release({ op: 'release', turn, first, opened });
+      }
+      const stopped = await send('stop');
+      if (!stopped.ok || readProgress(job, stopped.reply).kind !== 'stopped') return refuse('lost');
+      const erased = await send('erase');
+      if (!erased.ok || !erased.released) return refuse('lost');
+      return consumer ? { ok: true } : { ok: true, spent: erased.spent!, ...(erased.report ? { report: erased.report } : {}) };
+    });
+  }
+
+  private async release({ first, opened, turn, unclaimedOnly, consumer, unattachedOnly, stop }: Release): Promise<EngineLinkResult> {
     const { store } = this.deps;
     if (!matchesRoute(turn, first) || opened[0] !== first.submissionId) return refuse('no_grant');
     const timing = this.instance?.timing;
@@ -1018,8 +1069,9 @@ export class EngineState {
     // Only orphaned requests lack a Flue recorder. Preserve the count through
     // destruction so a lost release reply can be retried by the same job.
     let spent: number | undefined;
+    let orphan: EngineGrant['report'];
     const epoch = await store.change(record => {
-      spent = undefined;
+      spent = orphan = undefined;
       const { slot } = record;
       if (slot.phase === 'absent') {
         const { allowed, now, until } = this.deps;
@@ -1042,6 +1094,7 @@ export class EngineState {
       if (slot.phase === 'closing' || slot.phase === 'retired') {
         if (slot.firstId !== first.submissionId) return undefined;
         spent = slot.spent;
+        if (spent && slot.erased?.cleanup === cleanupDigest({ job: first })) orphan = slot.erased.report;
         return null;
       }
       if ('turn' in slot) {
@@ -1057,16 +1110,25 @@ export class EngineState {
       if (unattachedOnly && slot.grant.consumer) return null;
       if (consumer && slot.grant.consumer && slot.grant.consumer !== consumer) return undefined;
       if (!ownsGrant({ turn, first, opened }, slot.grant)) return undefined;
+      if ((stop || slot.grant.cancelAt) && slot.phase === 'active' && this.valid(slot) && slot.grant.session !== 'erased') {
+        if (slot.grant.session === 'open') stopGrant(slot.grant);
+        slot.grant.cancelAt ??= this.deps.now() + RETRY_MS;
+        return slot.grant;
+      }
       if (slot.grant.attachBy && !slot.grant.consumer) spent = slot.grant.spent;
       record.slot = this.closing(slot);
       return slot.epoch;
     });
-    finish?.(epoch === undefined ? 'refused' : 'ok');
+    if (epoch && typeof epoch !== 'string') {
+      this.poll?.abort();
+      return this.cancel(epoch);
+    }
+    if (epoch) finish?.();
     if (epoch === undefined) return refuse('no_grant');
     // EngineStore synced the closing fence and retry alarm together. Losing
     // this first attempt to eviction is safe. The alarm owns bounded cleanup.
     if (epoch !== null) this.scheduleDestroy(epoch);
-    return spent === undefined ? { ok: true } : { ok: true, spent };
+    return spent === undefined ? { ok: true } : { ok: true, spent, ...(orphan ? { report: orphan } : {}) };
   }
 
   private scheduleDestroy(epoch: string) {
@@ -1162,6 +1224,16 @@ export class EngineState {
       return;
     }
     if ((slot.phase === 'draining' || slot.phase === 'closing') && now() < slot.retryAt) return store.rearm();
+    if (slot.phase === 'active' && slot.grant.cancelAt && this.valid(slot)) {
+      await store.change(({ slot }) => {
+        if (slot.phase === 'active' && slot.grant.cancelAt) slot.grant.cancelAt = now() + RETRY_MS;
+      });
+      const retry = await this.cancel(slot.grant);
+      // A dead daemon cannot confirm process exit. Destroy the whole
+      // instance after the retry. Its own alarm confirms physical absence.
+      if (!retry.ok) await this.serial(() => this.close(slot.epoch));
+      return;
+    }
     const epoch = await this.revoke();
     await this.releaseOverdue(slot);
     if (epoch) await this.serial(() => this.destroy(epoch));

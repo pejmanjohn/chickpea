@@ -62,7 +62,7 @@ export const engineLinkCall = v.variant('op', [
       return NEVER;
     })),
   }),
-  v.strictObject({ op: v.literal('release'), ...releaseProof, unattachedOnly: v.exactOptional(v.literal(true)), consumer: v.exactOptional(v.pipe(v.string(), v.uuid())), unclaimedOnly: v.exactOptional(v.literal(true)) }),
+  v.strictObject({ op: v.literal('release'), ...releaseProof, stop: v.exactOptional(v.literal(true)), unattachedOnly: v.exactOptional(v.literal(true)), consumer: v.exactOptional(v.pipe(v.string(), v.uuid())), unclaimedOnly: v.exactOptional(v.literal(true)) }),
 ]);
 
 export const engineEgressCall = v.variant('op', [
@@ -76,6 +76,8 @@ const grant = v.strictObject({
   attachBy: v.exactOptional(count),
   consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
   catalog: v.exactOptional(v.strictObject({ digest: hex, effort: text })),
+  cancelAt: v.exactOptional(count),
+  stopped: v.exactOptional(v.literal(true)),
   first: job, session: v.picklist(['open', 'stopping', 'erased']), launchDigest: hex,
   turn: turnRef, job, placeholder: enginePlaceholder,
   /** Set by the turn's first launch. A replacement copies it. */
@@ -111,7 +113,7 @@ const claim = v.strictObject({ owner: hex, ref: text, expiresAt: count });
 const spare = { epoch, image: text, key: hex, claim, turn: turnRef, placeholder: enginePlaceholder, readyBy: count };
 // A lost terminal erase reply is recoverable after destruction. No input,
 // daemon key, job contents or spend authority survive in the receipt.
-const erased = v.exactOptional(v.strictObject({ digest: hex, spent: count, report: v.exactOptional(report) }));
+const erased = v.exactOptional(v.strictObject({ digest: v.exactOptional(hex), cleanup: v.exactOptional(hex), spent: count, report: v.exactOptional(report) }));
 export const engineRecord = v.strictObject({
   version: v.literal(2),
   slot: v.variant('phase', [

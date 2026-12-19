@@ -34,7 +34,7 @@ export interface EngineAuthorityRequest {
 }
 
 export type EngineAuthorityDecision =
-  | 'allowed' | 'not_staged' | 'route_changed' | 'not_owner' | 'turn_ended'
+  | 'allowed' | 'not_staged' | 'route_changed' | 'not_owner' | 'turn_ended' | 'stopped'
   | 'agent_changed' | 'memory_changed' | 'member_inactive' | 'connection_changed';
 
 // Plan records contain JSON values. Object insertion order is immaterial, array order is not.
@@ -105,7 +105,8 @@ export function checkEngineAuthority(stores: TagStateStores, request: EngineAuth
   // A recorded stop can precede delivery, while the observation still matches.
   const view = turnJobs.runnerView(turnJobId);
   const { job } = view;
-  if (!job || job.stop?.role === 'stopped') return 'turn_ended';
+  if (!job) return 'turn_ended';
+  if (job.stop?.role === 'stopped') return 'stopped';
 
   if (job.earlyEngine && !job.earlyEngine.ordinary || request.early) {
     if (!job.earlyEngine || !request.early || !matchesEarlyStart(stores, env, request, view)) return 'route_changed';

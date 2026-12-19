@@ -9,7 +9,7 @@ import type { AgentMemory } from '../memory/types.ts';
 import type { EngineRoute } from '../sandbox/native/engine-config.ts';
 import type { EngineReport } from '../sandbox/native/engine-contract.ts';
 import { opaqueTurnRef } from '../observability/runtime-latency.ts';
-import { engineHost, MainTiming, type EngineHost } from '../sandbox/native/engine-host.ts';
+import { engineHost, EngineLinkRefused, MainTiming, type EngineHost } from '../sandbox/native/engine-host.ts';
 import { engineRouteFor, engineRouteRefusal } from './engine-route.ts';
 import type { RuntimePlanV2 } from './runtime-plan.ts';
 import { FILE_DELIVERY_PENDING_TOOLS } from '../slack/file-delivery-completion.ts';
@@ -44,6 +44,7 @@ export interface EngineTurnContext {
   submissionId: string;
   authority: EngineAuthority;
   onStateRead?(): void;
+  onStop?(): void;
 }
 
 export type EngineStepRefusal = Exclude<EngineAuthorityDecision, 'allowed'>;
@@ -67,6 +68,7 @@ export async function engineStepRefusal(turn: EngineTurnContext, saved?: AgentMe
     const decision = await Promise.race([authority.check(request), timeout.promise]);
     switch (decision) {
       case 'allowed': return undefined;
+      case 'stopped': turn.onStop?.(); return 'turn_ended';
       case 'not_staged': case 'route_changed': case 'not_owner': case 'agent_changed':
       case 'memory_changed': case 'member_inactive': case 'connection_changed': return decision;
       default: return 'turn_ended';
@@ -86,6 +88,7 @@ export async function authorizeEngineStep(turn: EngineTurnContext, saved?: Agent
 
 export interface EngineTurn {
   beginStep?(): void;
+  stopped?(): boolean;
   readonly harness: Pick<SlackHarnessTurn, 'step'>;
   /** The Worker's own count of the step's model request, once. */
   takeReport(): EngineReport | undefined;
@@ -128,6 +131,8 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
       : host.release();
     return releasing;
   };
+  let stopped = false;
+  const onStop = () => { stopped = true; };
   const harness = new SlackHarnessTurn({
     turnJobId,
     // A legacy or size-limited stage has no prediction. Still count its first start.
@@ -147,7 +152,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
       let count = 0;
       try {
         const allowed = await authorizeEngineStep({
-          turnJobId, instanceId, submissionId, authority, onStateRead: () => { count++; },
+          turnJobId, instanceId, submissionId, authority, onStop, onStateRead: () => { count++; },
         }, saved);
         finish(allowed ? 'ok' : 'refused', count);
         return allowed;
@@ -177,13 +182,29 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
           timing.answer?.();
           return step;
         } catch (error) {
-          timing.answer?.('error');
+          // A Stop can reach the companion before either the abort or
+          // the next authority check reaches Flue.
+          if (args[1].aborted) onStop();
+          if (!stopped && error instanceof EngineLinkRefused) {
+            const finish = timing.start('link', 'authorize_interruption');
+            let count = 0;
+            await engineStepRefusal({ turnJobId, instanceId, submissionId, authority, onStop,
+              onStateRead: () => { count++; } });
+            finish('refused', count);
+          }
+          if (stopped) {
+            // Collect the last report before the provider ends the request.
+            // close() retries if this confirmation is lost.
+            await harness.close().catch(() => {});
+          }
+          timing.answer?.(stopped ? 'refused' : 'error');
           throw error;
         } finally {
           delete timing.answer;
         }
       },
     },
+    stopped: () => stopped,
     beginStep() {
       timing.firstLink = timing.start('link', 'step_to_link');
     },

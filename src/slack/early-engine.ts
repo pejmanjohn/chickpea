@@ -41,23 +41,26 @@ function identity(plan: RuntimePlanV2, turnJobId: string, instanceId: string, fl
 }
 
 export async function releaseEarly(env: PromptSlackAgentInput['env'], plan: RuntimePlanV2,
-  { turnJobId, instanceId, submissionId, early }: import('../config/engine-authority.ts').EngineStart, unattachedOnly = false) {
+  { turnJobId, instanceId, submissionId, early }: import('../config/engine-authority.ts').EngineStart, mode: 'stop' | 'failed' | 'unattached' = 'failed') {
+  const stop = mode === 'stop';
   const { turn, hostId, job } = identity(plan, turnJobId, instanceId, submissionId);
   try {
     const release = async () => connectEngine(env, hostId).engineLink({ op: 'release', turn, first: job(early),
-      opened: [early.executionId], ...(unattachedOnly ? { unattachedOnly: true } : {}) });
+      opened: [early.executionId], ...(stop ? { stop: true } : {}), ...(mode === 'unattached' ? { unattachedOnly: true } : {}) });
     const result = await within(release().catch(release), 6000);
     if (result?.ok && result.spent) {
       const { recordOrphanRequest } = await import('../config/model-access.ts');
       const { usageInstallationId } = await import('../usage/model-requests.ts');
+      const report = stop && result.report?.state !== 'unknown' ? result.report : undefined;
+      const usage = report?.usage;
       await recordOrphanRequest(env, {
         requestId: early.executionId, attemptId: early.executionId, runId: submissionId, agentId: plan.agentId,
         installationId: usageInstallationId(env), provider: job(early).harness, model: turn.apiModel,
-        purpose: 'reply', fundingSource: 'customer', outcome: 'error', finishedAt: Date.now(),
-        inputTokens: 0, outputTokens: { total: 0, reasoning: null }, cacheReadTokens: 0,
-        cacheWriteTokens: { total: 0, oneHour: null }, priceUnknownReason: 'price_unknown',
+        purpose: 'reply', fundingSource: 'customer', outcome: stop ? 'stopped' : 'error', finishedAt: Date.now(),
+        inputTokens: usage?.input ?? 0, outputTokens: { total: usage?.output ?? 0, reasoning: null }, cacheReadTokens: usage?.cacheRead ?? 0,
+        cacheWriteTokens: { total: usage?.cacheWrite ?? 0, oneHour: null }, priceUnknownReason: 'price_unknown',
         priceVersionId: null, listPriceUsdMicros: null, providerCostUsdMicros: null,
-        providerResponseId: null, providerServiceTier: null, providerInferenceGeo: null,
+        providerResponseId: report?.responseId || null, providerServiceTier: null, providerInferenceGeo: null,
       });
     }
   } catch { /* The engine's deadline and alarm own the durable backstop. */ }
@@ -105,7 +108,7 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
       cancel: () => releaseEarly(env, plan, { turnJobId, instanceId, submissionId, early }),
       finish: () => {},
     };
-    firstStart.register?.(turnJobId, input.pendingStart.cancel);
+    firstStart.register?.(turnJobId, () => releaseEarly(env, plan, { turnJobId, instanceId, submissionId, early }, 'stop'));
     authorityStartAt = Date.now();
     const [allowed, proof] = await Promise.all([authorize(early), stage(build)]);
     if (!allowed || firstStart.stopped()) {
@@ -134,7 +137,7 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
     console.info({ ...mark, reason, authorityStartAt, authorityEndAt });
     return;
   }
-  const timer = setTimeout(() => void releaseEarly(env, plan, { turnJobId, instanceId, submissionId, early }, true),
+  const timer = setTimeout(() => void releaseEarly(env, plan, { turnJobId, instanceId, submissionId, early }, 'unattached'),
     Math.max(0, early.attachBy + CLOCK_MARGIN_MS - Date.now()));
   input.pendingStart.finish = () => clearTimeout(timer);
   const stream = body.signals.streamAnswer;

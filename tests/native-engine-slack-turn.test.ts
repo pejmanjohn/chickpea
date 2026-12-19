@@ -28,7 +28,9 @@ import { modelAccessInterceptor } from '../src/agents/model-access-lookup.ts';
 import { createNativeEngineInterceptor } from '../src/agents/native-engine-provider.ts';
 import { ChickpeaSlack } from '../src/agents/slack-thread.ts';
 import { authorizeEngineStart, type EngineStart } from '../src/config/engine-authority.ts';
-import { promptSlackThreadAgent } from '../src/slack/flue-dispatch.ts';
+import { agentFailureDiagnosticsInterceptor, observeAgentResultDiagnostics } from '../src/slack/agent-failure-diagnostics.ts';
+import { releaseStoredAdmission } from '../src/slack/engine-admission.ts';
+import { abortSlackThreadAgent, promptSlackThreadAgent } from '../src/slack/flue-dispatch.ts';
 import { sqlStorage } from './helpers/agent-object-sql.ts';
 import {
   rememberInProcessTurnInput, readStagedSlackTurnInput, readStagedTurnInputJson,
@@ -120,6 +122,8 @@ interface Launch {
 async function engineSandboxStandIn(enabled: () => boolean) {
   const directory = mkdtempSync(join(tmpdir(), 'chickpea-engine-stand-in-'));
   const seen = {
+    stopped: 0, erased: 0, destroyed: 0, returned: 0,
+    interrupt: undefined as ((point: string) => Promise<void>) | undefined,
     pressStop: undefined as (() => void) | undefined,
     early: '' as '' | 'baseline' | 'runner' | 'flue' | 'miss' | 'older' | 'missing' | 'held' | 'retry' | 'expired' | 'dynamic',
     events: [] as string[], worker: false,
@@ -150,9 +154,12 @@ async function engineSandboxStandIn(enabled: () => boolean) {
         return { async fetch(request) {
           assert.equal(port, ENGINE_DAEMON_PORT);
           if (!daemon) throw new TypeError('connection refused');
+          const body = await request.text();
+          const kind = JSON.parse(body).request?.command?.kind;
+          if (kind === 'poll' || kind === 'result') await seen.interrupt?.(kind);
           const output = await daemon.handle({
             method: request.method, path: new URL(request.url).pathname,
-            key: request.headers.get(ENGINE_KEY_HEADER) ?? undefined, body: await request.text(),
+            key: request.headers.get(ENGINE_KEY_HEADER) ?? undefined, body,
           });
           return output.body === undefined
             ? new Response(null, { status: output.status })
@@ -165,7 +172,7 @@ async function engineSandboxStandIn(enabled: () => boolean) {
         daemon = { handle: engineDaemon({
           timing,
           boot: randomUUID(), preparation: options.env.CHICKPEA_ENGINE_PREPARE, key: options.env.CHICKPEA_ENGINE_KEY!,
-          execution(launch, entry) {
+          async execution(launch, entry) {
             const home = mkdtempSync(join(directory, 'launch-'));
             const reportFile = join(home, 'report.json');
             const binary = join(home, 'claude');
@@ -180,17 +187,22 @@ async function engineSandboxStandIn(enabled: () => boolean) {
               frames: () => readFileSync(reportFile, 'utf8').trim().split('\n').map(line => JSON.parse(line)),
               report: () => JSON.parse(readFileSync(reportFile, 'utf8')),
             });
-            return prepareExecution({
+            const execution = await prepareExecution({
               timing, ...launch, ...fixtureLauncher, sweep: () => true, fixtureMessagesUrl, binary, home: join(home, 'home'), uid: process.getuid!(), gid: process.getgid!(),
               caFile: '/etc/cloudflare/certs/cloudflare-containers-ca.crt',
             }, entry);
+            return {
+              ...execution,
+              async stop() { seen.stopped++; return execution.stop(); },
+              async erase() { seen.erased++; return execution.erase(); },
+            };
           },
         }) };
       },
-      async destroy() { daemon = undefined; },
+      async destroy() { seen.destroyed++; daemon = undefined; },
     };
     const state = new EngineState({
-      fullSeat: () => !!seen.early, owner: () => availableOwner, cap: () => 4,
+      fullSeat: () => !!seen.early, owner: () => ({ ...availableOwner, async release() { seen.returned++; } }), cap: () => 4,
       allowed: target => enabled() && engineSandboxId(target.turnJobId) === ref, store: new EngineStore(storage), container, now: Date.now,
       until: Date.now() + 3_600_000, wait: async () => {}, outbound: () => ({} as Fetcher),
     });
@@ -206,7 +218,7 @@ async function engineSandboxStandIn(enabled: () => boolean) {
       launch.spent = grant()!.spent;
       launch.grantLaunches = grant()!.launches;
       const request = seen.reports.length + 1;
-      const cut = (launch.mode === 'stop-mid-read' || launch.mode === 'stop-stream') && seq > 1;
+      const cut = (launch.mode === 'host' && !!seen.interrupt) || (launch.mode === 'stop-mid-read' || launch.mode === 'stop-stream') && seq > 1;
       const report: EngineReport = {
         seq, responseId: `msg_stand_in_${request}`, state: cut ? 'started' : 'final',
         usage: { input: 1_000 + request, output: cut ? 0 : 20 + request, cacheRead: 300, cacheWrite: 40 },
@@ -510,6 +522,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             ...(standIn.seen.lose === 'missing-method' ? { engineStart: undefined } : {}),
             async engineAuthority(request: EngineAuthorityRequest) {
               stateEntries++;
+              await standIn.seen.interrupt?.('authority');
               return { ok: true, value: checkEngineAuthority(state, structuredClone(request), laneEnv) };
             },
           }) },
@@ -537,6 +550,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
       const passThrough: FlueExecutionInterceptor = (_operation, _context, next) => next();
       const steps = new ModelStepMarks();
       const instruments: Array<[FlueExecutionInterceptor, Parameters<typeof instrument>[0]['observe']?]> = [
+        [agentFailureDiagnosticsInterceptor, observeAgentResultDiagnostics],
         [responseMetadataInterceptor, observeResponseMetadata],
         [memoryToolPolicyInterceptor, observeMemoryToolPolicy],
         [presentationToolPolicyInterceptor, observePresentationToolPolicy],
@@ -607,7 +621,6 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                       }
                       if (seen.lose === 'dispatch') throw new Error('dispatch unavailable');
                       if (seen.lose === 'lost-spare') {
-                        const { releaseStoredAdmission } = await import('../src/slack/engine-admission.ts');
                         await releaseStoredAdmission(laneEnv!, state.turnJobs, options!.turnId!, true);
                         seen.events.push(standIn.grant() ? 'still active' : 'released');
                       }
@@ -1549,6 +1562,77 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             seen.worker = false;
           }
         });
+
+        for (const phase of ['poll', 'prefix', 'result', 'before attach', 'after answer']) {
+          await t.test('early Stop during ' + phase + ' seals once and accounts for the request', async () => {
+            const seen = standIn.seen;
+            seen.early = 'runner';
+            seen.worker = true;
+            seen.requested = seen.starts = seen.spends = seen.destroyed = seen.returned = 0;
+            seen.stopped = seen.erased = 0;
+            const sink = console.error;
+            const errors: unknown[] = [];
+            console.error = line => { errors.push(line); };
+            const finish = Promise.withResolvers<void>();
+            if (phase === 'prefix' || phase === 'poll') {
+              laneEnv!.CHICKPEA_SLACK_ANSWER_RELEASE = 'host';
+              seen.continueAnswer = finish.promise;
+            }
+            let cancel: Promise<void> | undefined;
+            let atPress = -1;
+            let checks = 0;
+            try {
+              const turn = await say({ user: OWNER, text: 'Where is order 43?',
+                mode: seen.continueAnswer ? 'host' : phase === 'result' ? 'activate' : 'plain-text',
+                async during(root) {
+                  seen.interrupt = async point => {
+                    if (point === 'authority') checks++;
+                    if (point !== phase && !(point === 'authority' &&
+                        (phase === 'prefix' && checks === 2 || phase === 'after answer' && checks === 3 || phase === 'before attach' && checks === 1))) return;
+                    seen.interrupt = undefined;
+                    atPress = seen.spends;
+                    assert.equal(state.turnJobs.steer({
+                      kind: 'stop', threadKey: `${TEAM}:${PUBLIC_CHANNEL}:${root}`, source: 'typed',
+                      stopperUserId: OWNER, cutoffTs: timestamp(),
+                    }).outcome, 'stopped');
+                    const id = `msg:${PUBLIC_CHANNEL}:${root}`;
+                    const target = state.turnJobs.runnerView(id).job!.dispatchEnvelope!;
+                    cancel = Promise.all([
+                      releaseStoredAdmission(laneEnv!, state.turnJobs, id, true),
+                      new Promise<void>(resolve => setTimeout(resolve, 30)).then(() => abortSlackThreadAgent(target)),
+                    ]).then(() => {});
+                    await new Promise(resolve => setImmediate(resolve));
+                  };
+                },
+              });
+              await cancel;
+              assert.equal(atPress, 1);
+              assert.equal(seen.spends, atPress);
+              assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, `Stopped by <@${OWNER}>.`]]);
+              assert.deepEqual(errors, []);
+              assert.equal(turn.turnRow.status, 'interrupted');
+              const usage = lane.db.get('SELECT total_tokens, usage_completeness FROM usage_measurements WHERE operation_id = ?', turn.turnJobId);
+              assert.equal(usage?.usage_completeness, 'partial');
+              assert.equal(usage?.total_tokens, turn.reports.reduce((n, r) => n + Object.values(r.usage).reduce((a, b) => a + b, 0), 0));
+              assert.ok(turn.replyRows.some(row => row.outcome === 'stopped' || row.outcome === 'completed'), JSON.stringify(turn.replyRows));
+              assert.equal(standIn.grant(), undefined);
+              assert.deepEqual([seen.stopped, seen.erased, seen.destroyed, seen.returned], [1, 1, 1, 1]);
+              const spans = turn.traces.flatMap(t => t.spans);
+              assert.equal(spans.filter(s => s.phase === 'revoke' && s.outcome === 'ok').length, 1);
+              if (phase === 'prefix') assert.ok(spans.some(s => s.phase === 'authorize_prefix'));
+              if (phase === 'after answer') assert.ok(spans.some(s => s.phase === 'authorize_answer' && s.outcome === 'ok'));
+              assert.ok(!turn.engineEvents.some(e => e.event === 'chickpea.native_engine.link_refused' && e.command === 'stop'));
+              assert.ok(!turn.engineEvents.some(e => e.event === 'chickpea.native_engine.cleanup_unconfirmed'));
+            } finally {
+              console.error = sink;
+              finish.resolve();
+              seen.continueAnswer = seen.interrupt = undefined;
+              delete laneEnv!.CHICKPEA_SLACK_ANSWER_RELEASE;
+              seen.early = '';
+              seen.worker = false;
+            }
+          });
+        }
 
         for (const phase of ['stop-authority', 'stop-attached']) {
           await t.test('early Stop ends with exactly one stopped note — ' + phase, async () => {

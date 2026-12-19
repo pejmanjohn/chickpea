@@ -182,12 +182,7 @@ export class AgentPromptFailure extends Error {
  */
 export class WebTurnUnstaged extends AgentPromptFailure {}
 
-/**
- * The run's Flue settlement is `aborted`, live or replayed: a stop's durable
- * abort took effect (KTD2). Nothing is retried. The turn ends with the
- * stopped ending when its row carries a stop record (KTD3); an abort without
- * one stays an ordinary Agent failure.
- */
+/** A durable abort is a stopped ending only with a recorded Stop. */
 export class AgentRunAborted extends AgentPromptFailure {
   constructor(kind: AgentFailure = 'agent') {
     super(kind);
@@ -402,13 +397,9 @@ function slackThreadAgentHandle(
 }
 
 /**
- * A stop's durable Flue abort (KTD2): the handle built from the stopped turn's
- * persisted dispatch envelope, exactly as its dispatch built it, asks Flue to
- * abort the instance's work. `abort()` covers the running submission and any
- * queued behind it, never a dispatch that arrives later; the turn's live
- * observation reads the `aborted` settlement through its normal path, so this
- * never touches an observation signal (that would be a yield). Resolves once
- * Flue recorded the intent.
+ * Abort the envelope's running and queued submissions. Later dispatches
+ * are unaffected. Flue records intent before returning. Leave observation
+ * running to read the aborted settlement. Cancelling it would yield.
  */
 export async function abortSlackThreadAgent(
   target: SlackThreadAgentTarget,
@@ -667,7 +658,9 @@ async function dispatchAndObserve(input: PromptSlackAgentInput): Promise<AgentDi
       throw new AgentReplyReadInterrupted(error);
     }
     const kind = classifyFlueRunFailure(error);
-    logDispatchFailure('settlement_failed', receipt.submissionId, undefined, error);
+    if (error.outcome !== 'aborted' && !input.firstStart?.stopped()) {
+      logDispatchFailure('settlement_failed', receipt.submissionId, undefined, error);
+    }
     let checkpoint: FlueSettlementCheckpointV1;
     try {
       checkpoint = await input.state.recordSettlement({

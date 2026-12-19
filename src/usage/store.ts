@@ -531,28 +531,27 @@ export class UsageStoreLogic {
     ).changes > 0;
   }
 
-  /**
-   * A failed or interrupted run reports no usage, so its terminal cannot be
-   * priced from tokens, though each of its model requests was priced at list
-   * as it ended and charged under the run's billing key. When that is the
-   * run's only measurement, its estimate is their sum once every one is
-   * priced: what Usage shows for a cancelled direct message or test run.
-   * Repeated as each later request or measurement lands, it only ever sums
-   * what is recorded, and returns to the terminal's unknown once the sum no
-   * longer holds: a request with no price, or a second measurement under the
-   * run, as a coding worker's is under its turn's, whose own estimate already
-   * counts those requests. A deployment that prices nothing (`not_priced`)
-   * stays unpriced; on a measurement with no usage, a complete estimate can
-   * only be this sum.
-   */
+  // Recompute after either write. Abort can settle before its last request.
   private priceUnreportedRun(billingRunId: string): void {
     const unreported = `usage_completeness = 'not_reported' AND operation_status IN ('failed', 'interrupted')
       AND estimate_completeness IN ('unknown', 'complete')`;
     const run = this.db.get(
-      `SELECT COUNT(*) AS measurements, COUNT(CASE WHEN ${unreported} THEN 1 END) AS unreported
+      `SELECT COUNT(*) AS measurements, COUNT(CASE WHEN ${unreported} THEN 1 END) AS unreported,
+        MAX(CASE WHEN operation_status='interrupted' AND usage_unknown_reason='stream_interrupted'
+          AND provider_route IN ('claude-code','codex') THEN provider_route END) AS engine
        FROM usage_measurements WHERE billing_run_id = ?`,
       billingRunId,
     );
+    // Started reports give a lower bound. Missing counts stay unknown.
+    if (typeof run?.engine === 'string') this.db.run(`UPDATE usage_measurements SET
+      (input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,total_tokens,usage_completeness)
+        = (i,o,r,w,i+o+r+w,'partial') FROM
+      (SELECT SUM(input_tokens) i,SUM(output_tokens) o,SUM(cache_read_tokens) r,SUM(cache_write_tokens) w
+       FROM usage_model_requests WHERE run_id=? AND provider=? AND purpose='reply')
+      WHERE billing_run_id=? AND provider_route=? AND operation_status='interrupted'
+        AND usage_unknown_reason='stream_interrupted' AND i+o+r+w>0`,
+      billingRunId, run.engine, billingRunId, run.engine);
+    // Only a sole measurement can use the sum of request prices.
     if (!Number(run?.unreported)) return;
     const requests = Number(run!.measurements) === 1 ? this.db.get(
       `SELECT COUNT(*) AS requests, COUNT(list_price_usd_micros) AS priced, SUM(list_price_usd_micros) AS micros,
@@ -1995,6 +1994,13 @@ function sameAdmission(operation: UsageOperation, input: AdmitUsageOperationInpu
 }
 
 function sameTerminal(measurement: UsageMeasurement, input: RecordUsageTerminalInput): boolean {
+  // Replaying the original stopped terminal must preserve derived counts.
+  if (measurement.operationStatus === 'interrupted' && measurement.usageCompleteness === 'partial' &&
+      measurement.usageUnknownReason === 'stream_interrupted' && input.usageCompleteness === 'not_reported' &&
+      ['claude-code', 'codex'].includes(measurement.providerRoute ?? '')) {
+    measurement = { ...measurement, usageCompleteness: 'not_reported', inputTokens: null, outputTokens: null,
+      cacheReadTokens: null, cacheWriteTokens: null, totalTokens: null };
+  }
   return measurement.executionId === input.executionId &&
     measurement.operationId === input.operationId &&
     (measurement.runExecutionId ?? null) === (input.runExecutionId ?? null) &&

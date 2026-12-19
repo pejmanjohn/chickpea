@@ -40,7 +40,7 @@ export async function releaseStoredAdmission(
   const job = jobs.runnerView(id).job;
   if (stop && job?.earlyEngine && !job.earlyEngine.ordinary && job.runtimePlan) {
     const { releaseEarly } = await import('./early-engine.ts');
-    return releaseEarly(env, job.runtimePlan, job.earlyEngine);
+    return releaseEarly(env, job.runtimePlan, job.earlyEngine, job.stop?.role === 'stopped' ? 'stop' : 'failed');
   }
   if (job) await releaseAdmission(env, job, stop);
 }

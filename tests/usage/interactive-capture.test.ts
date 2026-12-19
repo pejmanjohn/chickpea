@@ -1076,3 +1076,29 @@ test('an existing usage database gains the Slack message columns, and its old ro
     db.close();
   }
 });
+
+test('an interrupted native turn counts only its own observed reply tokens, including a late report and replay', async () => {
+  const store = new SqliteUsageStore(':memory:');
+  try {
+    const runId = 'sub_native';
+    const recorder = () => new InteractiveUsageRecorder({
+      turn, assignment, requestedModel: assignment.model!, operationId: 'msg_native', executionId: 'exec_native',
+      store, now: () => 4_000_000, engine: 'claude-code', billingRunId: () => runId,
+    });
+    const measurement = async () => (await store.getOperation('msg_native'))!.measurements[0]!;
+    const stopped = recorder();
+    await stopped.admit();
+    await store.recordModelRequest(modelRequest('other', runId, null));
+    await stopped.recordStopped();
+    assert.equal((await measurement()).totalTokens, null);
+    const request = { ...modelRequest('late', runId, null), provider: 'claude-code', outcome: 'stopped' as const };
+    await store.recordModelRequest(request);
+    await store.recordModelRequest(request);
+    await recorder().recordStopped();
+    assert.equal((await measurement()).totalTokens, 1500);
+    assert.equal((await measurement()).usageCompleteness, 'partial');
+    assert.equal((await measurement()).estimateAmountMicros, null);
+  } finally {
+    store.close();
+  }
+});

@@ -36,6 +36,10 @@ async function stored(storage: Pick<EngineStorage, 'get'>) {
   return value === undefined ? { version: 2, slot: { phase: 'absent' } } : value;
 }
 
+function alarmTime(slot: Slot) {
+  return slot.phase === 'active' ? Math.min(deadline(slot), slot.grant.cancelAt ?? Infinity) : deadline(slot);
+}
+
 export class EngineStore {
   constructor(private readonly storage: EngineStorage) {}
 
@@ -59,7 +63,7 @@ export class EngineStore {
   async rearm() {
     await this.storage.transaction(async tx => {
       const { slot } = v.parse(engineRecord, await stored(tx));
-      if (slot.phase !== 'absent') await tx.setAlarm(deadline(slot));
+      if (slot.phase !== 'absent') await tx.setAlarm(alarmTime(slot));
     });
     await this.storage.sync();
   }
@@ -76,7 +80,7 @@ export class EngineStore {
       if (isDeepStrictEqual(before, record)) return { result, changed: false };
       if (record.slot.phase === 'absent') throw new Error('Use clear to remove an engine record.');
       await tx.put(KEY, record);
-      await tx.setAlarm(deadline(record.slot));
+      await tx.setAlarm(alarmTime(record.slot));
       return { result, changed: true };
     });
     if (changed) await this.storage.sync();

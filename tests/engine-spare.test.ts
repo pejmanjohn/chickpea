@@ -1536,3 +1536,65 @@ test('a joined turn that loses its process awaiting permit one finishes on the c
   assert.equal(f.grant()?.launches, 2);
   assert.deepEqual(await f.progress(job, { kind: 'poll' }), { kind: 'answer', text: 'OK' });
 });
+
+for (const phase of ['poll', 'result', 'before attach', 'erase', 'consumer stop', 'consumer erase']) {
+  test('exact early Stop joins cancellation and returns one cleanup receipt during ' + phase, async t => {
+    const { l, f, job, s } = await parked(t);
+    const rpc = l.engine(job.ref);
+    assert.ok((await job.start()).ok);
+    const claim = { op: 'claim' as const, turn: job.prepare.turn, request: { job: job.first, command: startCommand },
+      attachBy: Date.now() + 10_000 };
+    const consumer = crypto.randomUUID();
+    assert.ok((await rpc.engineLink(claim)).ok);
+    const placeholder = f.grant()!.placeholder;
+    const spend = () => s.engineEgress({ op: 'spend', placeholder, seq: 1, model: turn.apiModel });
+    assert.ok((await spend()).allow);
+    const report = { seq: 1, state: 'started' as const, responseId: 'cut',
+      usage: { input: 12, output: 1, cacheRead: 3, cacheWrite: 0 } };
+    assert.ok((await s.engineEgress({ op: 'report', placeholder, report })).allow);
+    if (phase !== 'before attach') assert.ok((await rpc.engineLink({ ...claim, consumer })).ok);
+    const release = { turn: claim.turn, first: job.first, opened: [job.first.submissionId] };
+    const cancel = () => rpc.engineLink({ op: 'release', ...release, stop: true });
+    const send = (command: Exchange) => rpc.engineLink({ op: 'exchange', consumer, request: { job: job.first, command } });
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const commands: string[] = [];
+    f.container.state.beforeFetch = async body => {
+      const kind = JSON.parse(body).request?.command.kind;
+      commands.push(kind);
+      if (kind === phase || 'consumer ' + kind === phase) { entered.resolve(); await resume.promise; }
+    };
+    if (phase === 'consumer erase') assert.ok((await send({ kind: 'stop' })).ok);
+    const pending = phase === 'consumer stop' ? send({ kind: 'stop' }) :
+      phase === 'consumer erase' ? send({ kind: 'erase' }) :
+      phase === 'result' ? send({ kind: 'result', seq: 2, output: 'shipped' }) :
+      phase === 'poll' ? send({ kind: 'poll' }) : cancel();
+    if (phase !== 'before attach') await entered.promise;
+    const first = cancel();
+    const second = cancel();
+    await wait(0);
+    assert.equal((await s.engineEgress({ op: 'check', placeholder })).allow, false);
+    const stop = phase === 'before attach' ? undefined : send({ kind: 'stop' });
+    resume.resolve();
+    const original = await pending;
+    if (phase.startsWith('consumer')) assert.ok(original.ok);
+    for (const result of await Promise.all([first, second])) {
+      assert.ok(result.ok);
+      if (phase === 'before attach') assert.equal(result.spent, 1);
+    }
+    if (stop) {
+      const ack = await stop;
+      assert.ok(ack.ok);
+      assert.deepEqual(ack.report, report);
+      assert.equal(readProgress(job.first, ack.reply).kind, 'stopped');
+      const erased = await send({ kind: 'erase' });
+      assert.ok(erased.ok && readProgress(job.first, erased.reply).kind === 'erased');
+    }
+    await l.settle();
+    assert.deepEqual(commands.filter(k => k === 'stop' || k === 'erase'), ['stop', 'erase']);
+    assert.equal(f.container.calls.killed, 1);
+    assert.equal(f.grant(), undefined);
+    assert.equal((await spend()).allow, false);
+    assert.equal((await rpc.engineLink({ ...claim, consumer })).ok, false);
+  });
+}

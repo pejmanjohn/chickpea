@@ -6,6 +6,7 @@ import {
 } from '@earendil-works/pi-ai';
 import type { FlueExecutionInterceptor } from '@flue/runtime';
 
+import { noteStoppedPrompt } from '../slack/agent-failure-diagnostics.ts';
 import { currentModelRequestPurpose } from '../config/model-access.ts';
 import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
 import { specs } from '../sandbox/native/engine-spec.ts';
@@ -103,11 +104,24 @@ const engineStep: StreamFunction = (model, context, options) => {
   const turn = turns.getStore();
   if (purpose !== 'reply' || !turn) return refused(model);
   turn.beginStep?.();
-  const signal = options?.signal ?? new AbortController().signal;
+  const stop = new AbortController();
+  const signal = options?.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal;
   return slackHarnessStream(model, signal, async (append, record) => {
     try {
       return await turn.harness.step(context.messages, signal, append);
     } finally {
+      if (signal.aborted || turn.stopped?.()) {
+        noteStoppedPrompt();
+        // Flue settles as aborted only when its own runner abort arrives.
+        // State can see Stop first. Give the outbox one bounded abort window.
+        if (!signal.aborted && options?.signal) {
+          const received = Promise.withResolvers<void>();
+          const timer = setTimeout(received.resolve, 5000);
+          signal.addEventListener('abort', () => received.resolve(), { once: true });
+          try { await received.promise; } finally { clearTimeout(timer); }
+        }
+        stop.abort();
+      }
       const report = turn.takeReport();
       if (report?.state === 'unknown') throw new Error('Engine usage unavailable.');
       if (report) record({ responseId: report.responseId, usage: reportedUsage(report) });
