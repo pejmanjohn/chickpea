@@ -133,3 +133,13 @@ test('only the first nonempty provider answer delta marks time, with split SSE a
   assert.deepEqual(await scan(before + after + end, 1, () => marks++), [final]);
   assert.equal(marks, 1);
 });
+
+test('function outputs remain strings even for the pinned inline image and text arrays', async () => {
+  const text = { type: 'input_text', text: 'receipt' };
+  const image = { type: 'input_image', detail: 'original', image_url: 'data:image/png;base64,iVBORw0KGgo=' };
+  assert.equal((await decide()).kind, 'responses');
+  for (const output of [[], [text], [image], [text, image]]) {
+    const input = [...body.input.slice(0, 2), { ...body.input[2], output }];
+    assert.deepEqual(await decide({ input }), { kind: 'deny', reason: 'body_shape' });
+  }
+});

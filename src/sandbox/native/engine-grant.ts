@@ -7,7 +7,7 @@ import { engineSandboxId } from './engine-config.ts';
 import {
   MAX_TURN_LAUNCHES, MAX_TURN_MODEL_REQUESTS,
   type EngineEgressCall, type EngineEgressResult, type EngineGrant, type EngineJob, type EngineLinkRefusal,
-  type EngineTurnRef, type Claim,
+  type EngineTurnRef, type Claim, type ResultImages,
 } from './engine-contract.ts';
 
 export const ENGINE_GRANT_MAX_MS = ENGINE_TURN_MAX_MS + 5_000;
@@ -75,7 +75,24 @@ export function prepareMessage(call: Claim, grant: EngineGrant): DaemonRequest {
   };
 }
 
-export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall): EngineEgressResult {
+export type DeliveredImages = ResultImages & { spent: number };
+
+function matchesImages(sent: ResultImages[], delivered: readonly DeliveredImages[], spent: number) {
+  let index = 0;
+  for (const result of delivered) {
+    const found = sent[index];
+    if (found?.callId !== result.callId) {
+      // Several tool results can share one continuation. Only history from an earlier spend may disappear.
+      if (result.spent === spent) return false;
+      continue;
+    }
+    if (found.digests.length !== result.digests.length || found.digests.some((digest, i) => digest !== result.digests[i])) return false;
+    index++;
+  }
+  return index === sent.length;
+}
+
+export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall, delivered: readonly DeliveredImages[]): EngineEgressResult {
   const deny = { allow: false } as const;
   if (grant.session !== 'open' || !constantTimeTextEqual(call.placeholder, grant.placeholder)) return deny;
   if (call.op === 'report') {
@@ -91,6 +108,8 @@ export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall): Eng
   if (call.op === 'spend') {
     if (call.seq !== undefined && call.seq !== grant.permittedSeq) return deny;
     if (call.model !== grant.turn.apiModel || grant.permittedSeq <= Math.max(grant.spentSeq, grant.closedSeq ?? 0) || grant.spent >= MAX_TURN_MODEL_REQUESTS) return deny;
+    if ((delivered.length || call.images) && (call.seq === undefined || !call.images ||
+        !matchesImages(call.images, delivered, grant.spent))) return { allow: false, media: true };
     grant.spentSeq = grant.permittedSeq;
     grant.spent++;
     // Commit a pending record with the spend, even if headers never arrive.
@@ -99,5 +118,5 @@ export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall): Eng
     else delete grant.report;
   }
   const binding = call.op === 'check' && grant.catalog && { model: grant.turn.apiModel, ...grant.catalog };
-  return { allow: true, seq: grant.permittedSeq, ...(binding ? { binding } : {}) };
+  return { allow: true, seq: grant.permittedSeq, ...(call.op === 'check' && delivered.length ? { media: true } : {}), ...(binding ? { binding } : {}) };
 }

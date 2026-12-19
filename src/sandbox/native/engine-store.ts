@@ -3,6 +3,8 @@ import * as v from 'valibot';
 import { engineRecord, legacyEngineRecord, type EngineRecord, type Slot } from './engine-contract.ts';
 
 const LEGACY = 'chickpea.native-engine.v1';
+// Older readers strictly parse the slot. They ignore a separate launch fence.
+export const MEDIA = 'chickpea.native-engine.media';
 export const KEY = 'chickpea.native-engine.v2';
 
 interface Transaction {
@@ -72,13 +74,20 @@ export class EngineStore {
     return v.parse(engineRecord, await stored(this.storage)).slot;
   }
 
-  async change<T>(decide: (record: EngineRecord) => T): Promise<T> {
+  async requiresMedia() {
+    const flag = await this.storage.get(MEDIA);
+    return flag !== undefined && flag !== false;
+  }
+
+  async change<T>(decide: (record: EngineRecord, setMedia: (required: boolean) => void) => T): Promise<T> {
     const { result, changed } = await this.storage.transaction(async tx => {
       const before = await stored(tx);
       const record = v.parse(engineRecord, before);
-      const result = decide(record);
-      if (isDeepStrictEqual(before, record)) return { result, changed: false };
+      let media: boolean | undefined;
+      const result = decide(record, required => { media = required; });
+      if (media === undefined && isDeepStrictEqual(before, record)) return { result, changed: false };
       if (record.slot.phase === 'absent') throw new Error('Use clear to remove an engine record.');
+      if (media !== undefined) await tx.put(MEDIA, media);
       await tx.put(KEY, record);
       await tx.setAlarm(alarmTime(record.slot));
       return { result, changed: true };

@@ -1,3 +1,4 @@
+import { sha256HexNode } from '../../security/digest.ts';
 import * as v from 'valibot';
 
 import { EngineTiming, type TimingRefs } from './engine-timing.ts';
@@ -6,7 +7,7 @@ import { engineId, legacyEngine, specs, validPlaceholder } from './engine-spec.t
 import type { EngineId } from './engine-driver.ts';
 import { codexAuth } from './codex-auth.ts';
 import { codexEndpoint, decideCodexEgress, codexUsageScanner } from './codex-outbound.ts';
-import type { EngineEgressCall, EngineEgressResult, EngineReport } from './engine-contract.ts';
+import { MAX_ENGINE_IMAGE_BYTES, type ResultImages, type EngineEgressCall, type EngineEgressResult, type EngineReport } from './engine-contract.ts';
 
 /**
  * The model host, for a native engine's CLI. The container holds a
@@ -158,7 +159,7 @@ const REACHING_TYPE = /^(?:url|file|mcp.*|.*container.*|server_tool.*|(?!(?:clea
 /** The only types an object in these fields may have. */
 const FIELD_TYPES = new Map([
   ['definition', new Set(['custom'])],
-  ['source', new Set(['base64', 'content', 'text'])],
+  ['source', new Set(['base64'])],
   // Stricter than the reference: no `tool_definition`, and so no definition's schema in OWN_JSON. A tool change names its tool.
   ['tool', new Set(['tool_reference'])],
   ['tools', new Set(['custom'])],
@@ -169,12 +170,16 @@ const TOOL_FIELDS = new Set(['definition', 'tool', 'tools']);
 const MAX_BODY_DEPTH = 128;
 
 /** What JSON.parse takes that cannot be walked, or written back as read: nesting past the limit, or a number too large to hold. */
-function limitRefusal(value: unknown, depth: number): Refusal | undefined {
+function limitRefusal(value: unknown, depth: number, images: Set<object>): Refusal | undefined {
   if (typeof value === 'number') return Number.isFinite(value) ? undefined : 'body_syntax';
   if (typeof value !== 'object' || value === null) return undefined;
   if (depth === MAX_BODY_DEPTH) return 'body_depth';
+  if (isRecord(value)) {
+    if (value.type === 'document') return 'body_type';
+    if (value.type === 'image') images.add(value);
+  }
   for (const inner of Object.values(value)) {
-    const refusal = limitRefusal(inner, depth + 1);
+    const refusal = limitRefusal(inner, depth + 1, images);
     if (refusal) return refusal;
   }
   return undefined;
@@ -219,11 +224,52 @@ function policyRefusal(value: unknown, place: string): Refusal | undefined {
   return undefined;
 }
 
+function imageDigest(block: Record<string, unknown>) {
+  const { source } = block;
+  if (Object.keys(block).length !== 2 || !isRecord(source) || Object.keys(source).length !== 3 || source.type !== 'base64') return;
+  const { media_type, data } = source;
+  if (typeof data !== 'string' || data.length > 4 * Math.ceil(MAX_ENGINE_IMAGE_BYTES / 3)) return;
+  const bytes = Buffer.from(data, 'base64');
+  if (bytes.length > MAX_ENGINE_IMAGE_BYTES || bytes.toString('base64') !== data) return;
+  const magic = media_type === 'image/png' ? '89504e470d0a1a0a' : media_type === 'image/jpeg' ? 'ffd8ff' : undefined;
+  if (!magic || bytes.toString('hex', 0, magic.length / 2) !== magic) return;
+  return sha256HexNode(bytes);
+}
+
+// The policy walk flattens arrays and skips client JSON. Only remove a block from the
+// full inventory when reached through the exact Messages path, including both lists.
+function checkedImages(messages: unknown, remaining: Set<object>): ResultImages[] | undefined {
+  if (!Array.isArray(messages)) return;
+  const found: ResultImages[] = [];
+  for (const message of messages) {
+    if (!isRecord(message) || message.role !== 'user' || !Array.isArray(message.content)) continue;
+    for (const result of message.content) {
+      if (!isRecord(result) || result.type !== 'tool_result' || !Array.isArray(result.content)) continue;
+      const digests: string[] = [];
+      for (const block of result.content) {
+        if (!isRecord(block) || block.type !== 'image') continue;
+        if (digests.length === 2 || !remaining.delete(block)) return;
+        const digest = imageDigest(block);
+        if (!digest) return;
+        digests.push(digest);
+      }
+      if (!digests.length) continue;
+      const callId = result.tool_use_id;
+      if (typeof callId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(callId) ||
+          (result.is_error !== undefined && result.is_error !== false) ||
+          !result.content.every(block => isRecord(block) && (block.type === 'image' ||
+            (block.type === 'text' && typeof block.text === 'string')))) return;
+      found.push({ callId, digests });
+    }
+  }
+  return remaining.size ? undefined : found;
+}
+
 /**
  * The model the body names and the body to send, or why the request is refused. The body is the parsed value
  * serialized again, so the API reads exactly what was checked: of a repeated key only the value the parser kept.
  */
-function checkedMessagesBody(bytes: Uint8Array): { model: string; body: string } | Refusal {
+function checkedMessagesBody(bytes: Uint8Array): { model: string; body: string; images?: ResultImages[] } | Refusal {
   let parsed: unknown;
   try {
     parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
@@ -231,14 +277,20 @@ function checkedMessagesBody(bytes: Uint8Array): { model: string; body: string }
     return 'body_syntax';
   }
   if (!isRecord(parsed)) return 'body_shape';
-  const refusal = limitRefusal(parsed, 0) ?? policyRefusal(parsed, '');
+  const blocks = new Set<object>();
+  const limit = limitRefusal(parsed, 0, blocks);
+  if (limit) return limit;
+  const images = blocks.size ? checkedImages(parsed.messages, blocks) : [];
+  if (!images) return 'body_type';
+  const refusal = policyRefusal(parsed, '');
   if (refusal) return refusal;
   const { stream, model, tools, max_tokens: maxTokens } = parsed;
   if (stream !== true || typeof model !== 'string' || model === '') return 'body_shape';
   // Stricter than the reference, which lets a null or a list stand where a tool goes.
   if (Array.isArray(tools) && !tools.every(isRecord)) return 'body_shape';
   if (typeof maxTokens !== 'number' || !Number.isSafeInteger(maxTokens) || maxTokens < 1) return 'body_shape';
-  return { model, body: JSON.stringify({ ...parsed, max_tokens: Math.min(maxTokens, ENGINE_MAX_OUTPUT_TOKENS) }) };
+  const body = JSON.stringify({ ...parsed, max_tokens: Math.min(maxTokens, ENGINE_MAX_OUTPUT_TOKENS) });
+  return { model, body, ...(images.length ? { images } : {}) };
 }
 
 /** The body's bytes, none for a request without one. Undefined when it is over the cap. */
@@ -430,7 +482,7 @@ class OutboundTiming extends EngineTiming {
 }
 
 type Arrival = Extract<EngineEgressResult, { allow: true }>;
-type Forward = { model: string; send(env: OutboundEnv, deps: EngineOutboundDeps): Promise<Response> };
+type Forward = { model: string; images?: ResultImages[]; send(env: OutboundEnv, deps: EngineOutboundDeps): Promise<Response> };
 interface Policy {
   identify(request: Request): { placeholder: string; local: boolean; headers?: Headers; beta?: boolean } | Outcome | undefined;
   validate(request: Request, arrival: Arrival, placeholder: string, timing: OutboundTiming, prepared: { headers?: Headers; beta?: boolean }): Promise<Forward | Outcome>;
@@ -455,7 +507,7 @@ const policies: Record<typeof specs[EngineId]['policy'], Policy> = {
       if (!bytes) return refused('body_size');
       const checked = checkedMessagesBody(bytes);
       if (typeof checked === 'string') return refused(checked);
-      return { model: checked.model, async send(env, deps) {
+      return { model: checked.model, ...(checked.images ? { images: checked.images } : {}), async send(env, deps) {
         const token = env.NATIVE_ENGINE_CLAUDE_TOKEN;
         if (typeof token !== 'string' || !token.trim()) throw new Error('Missing credential.');
         headers.set('authorization', `Bearer ${token}`);
@@ -523,14 +575,16 @@ async function answer(
   // Engine-specific placeholder prefixes also bind every RPC to the recorded engine.
   const arrival = await timing.measure('provider', 'grant_check',
     () => stub.engineEgress({ op: 'check', placeholder }, decision.local), result => !result.allow);
+  if (!arrival.allow && arrival.media) return refused('body_type');
   if (!arrival.allow || (!arrival.seq && !decision.local)) return denied('denied_grant');
   if (decision.local) timing.refs = arrival.timing;
   const checked = await policy.validate(request, arrival, placeholder, timing, decision);
   if ('response' in checked) return checked;
+  const images = checked.images ?? (arrival.media ? [] : undefined);
   const spend = await timing.measure('provider', 'grant_spend',
-    () => stub.engineEgress({ op: 'spend', placeholder, model: checked.model, seq: arrival.seq }), result => !result.allow);
+    () => stub.engineEgress({ op: 'spend', placeholder, model: checked.model, seq: arrival.seq, ...(images ? { images } : {}) }), result => !result.allow);
   if (spend.allow) timing.refs = spend.timing;
-  if (!spend.allow) return denied('denied_grant');
+  if (!spend.allow) return spend.media ? refused('body_type') : denied('denied_grant');
   let latest: UsageReport | undefined;
   const storeReport = async (report: UsageReport) => {
     const stored = await timing.measure('provider', 'usage_report',

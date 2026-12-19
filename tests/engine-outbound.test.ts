@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 
@@ -402,6 +403,11 @@ test('a body the checks do not cover is refused before a permit is spent or anyt
     ['a client tool with a type', 'body_type', { tools: [{ type: 'bash_20250124', name: 'bash' }] }],
     ['a tool with an undated type', 'body_type', { tools: [{ ...TOOL, type: 'computer' }] }],
     ['a tool with a null type', 'body_type', { tools: [{ ...TOOL, type: null }] }],
+    ['an inline image, and documents of text and of content blocks', 'body_type', { messages: [message('user',
+      { type: 'image', source: { type: 'base64', media_type: 'image/gif', data: '//8AAA==' } },
+      { type: 'document', title: 'title', context: 'context', source: { type: 'text', media_type: 'text/plain', data: 'text' } },
+      { type: 'document', source: { type: 'content', content: [{ type: 'text', text: 'text' }] } },
+    )] }],
     ['an image by URL', 'body_type', { messages: [message('user', { type: 'image', source: { type: 'url', url: 'https://example.net/a.png?q=thread' } })] }],
     ['a document by URL inside a tool result', 'body_type', { messages: [message('user', { type: 'tool_result', tool_use_id: 't1', content: [{ type: 'document', source: { type: 'url', url: 'https://example.net/a.pdf' } }] })] }],
     ['a file source in the system prompt', 'body_type', { system: [{ type: 'document', source: { type: 'file', file_id: 'file_01' } }] }],
@@ -505,11 +511,6 @@ test('a body that asks only for the model\'s answer goes upstream as it came', a
       { type: 'clear_tool_uses_20250919', trigger: { type: 'input_tokens', value: 100_000 } }, { type: 'clear_thinking_20251015', keep: 'all' },
       { type: 'compact_20260112' },
     ] } }],
-    ['an inline image, and documents of text and of content blocks', { messages: [message('user',
-      { type: 'image', source: { type: 'base64', media_type: 'image/gif', data: '//8AAA==' } },
-      { type: 'document', title: order, context: order, source: { type: 'text', media_type: 'text/plain', data: order } },
-      { type: 'document', source: { type: 'content', content: [{ type: 'text', text: order }] } },
-    )] }],
     ['a JSON schema for the answer', { output_config: { effort: 'high', format: { type: 'json_schema', schema: { properties: { url: { const: order } } } } } }],
     ['the system prompt and stop sequences as text', { system: `Orders are at ${order}.`, stop_sequences: [order] }],
     ['lists nested to the limit', { stop_sequences: nested(127) }],
@@ -869,3 +870,106 @@ test('outbound timing follows the original stream through both usage reports and
     }
   }
 });
+
+const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+const jpeg = Buffer.from([255, 216, 255, 42]);
+const picture = (bytes: Buffer, media_type = bytes[0] === 137 ? 'image/png' : 'image/jpeg') => ({
+  type: 'image', source: { type: 'base64', media_type, data: bytes.toString('base64') },
+});
+const visualResult = (images: unknown[], tool_use_id = 'toolu_1') => ({
+  type: 'tool_result', tool_use_id, cache_control: { type: 'ephemeral', ttl: '1h' },
+  content: [{ type: 'text', text: 'r'.repeat(29) }, ...images, { type: 'text', text: 't'.repeat(86) }],
+});
+const history = (...blocks: unknown[]) => ({ messages: [
+  message('user', { type: 'text', text: 'Inspect.' }),
+  message('assistant', { type: 'tool_use', id: 'toolu_1', name: TOOL.name, input: {} }),
+  message('user', ...blocks),
+] });
+const imageBody = (...images: unknown[]) => history(visualResult(images));
+const alteredSource = (fields: object) => ({ ...picture(png), source: { ...picture(png).source, ...fields } });
+
+const refusedPictures: [string, object, Buffer[]?][] = [
+  ['direct user image', { messages: [message('user', picture(png))] }],
+  ['system image', { system: [picture(png)] }],
+  ['assistant image', { messages: [message('assistant', picture(png))] }],
+  ['assistant tool result', { messages: [message('assistant', visualResult([picture(png)]))] }],
+  ['indirect image', imageBody([picture(png)])],
+  ['document', imageBody({ ...picture(png), type: 'document' })],
+  ['text source', imageBody(alteredSource({ type: 'text' }))],
+  ['content source', imageBody(alteredSource({ type: 'content' }))],
+  ['unrecorded picture', imageBody(picture(png)), []],
+  ['transformed picture', imageBody(picture(jpeg))],
+  ['wrong call', history(visualResult([picture(png)], 'toolu_2'))],
+  ['third image', imageBody(picture(png), picture(jpeg), picture(png)), [png, jpeg]],
+  ['missing newest image', imageBody()],
+  ['missing result', { messages: [] }],
+  ['partial newest result', imageBody(picture(png)), [png, jpeg]],
+  ['swapped images', imageBody(picture(jpeg), picture(png)), [png, jpeg]],
+  ['duplicate result', history(visualResult([picture(png)]), visualResult([picture(png)]))],
+  ['error result', history({ ...visualResult([picture(png)]), is_error: true })],
+  ['noncanonical pad bits', imageBody(alteredSource({ data: 'iVBORw0KGgp=' }))],
+  ['noncanonical whitespace', imageBody(alteredSource({ data: picture(png).source.data + ' ' }))],
+  ['wrong magic', imageBody(picture(png, 'image/jpeg'))],
+  ['unsupported type', imageBody(picture(png, 'image/gif'))],
+  ['extra image key', imageBody({ ...picture(png), title: 'extra' })],
+  ['extra source key', imageBody(alteredSource({ title: 'extra' }))],
+  ['over cap', imageBody(picture(Buffer.concat([png, Buffer.alloc(384 * 1024 + 1 - png.length)])))],
+  ['lost volatile record', imageBody(picture(png)), []],
+];
+
+async function pictureSession(t: TestContext, recorded: Buffer[]) {
+  const slot = setupContainer(t);
+  slot.container.state.holdTools = true;
+  const { job, placeholder } = await slot.started();
+  if (recorded.length) {
+    await slot.deps.store.change((_, setMedia) => setMedia(true));
+    slot.engine['pictures'].push({ callId: 'toolu_1', spent: 0, digests: recorded.map(bytes => createHash('sha256').update(bytes).digest('hex')) });
+  }
+  const operations: string[] = [];
+  const f = setup(t, { env: { ENGINE: {
+    idFromString: (id: string) => id, get: () => ({ engineEgress(call: EngineEgressCall) {
+      operations.push(call.op);
+      return slot.egress(call);
+    } }),
+  } } });
+  const request = (body: string) => h0Request({ body, headers: h0Headers({ authorization: 'Bearer ' + placeholder }) });
+  return { ...f, slot, job, request, operations };
+}
+
+for (const [label, fields, recorded = [png]] of refusedPictures) {
+  test('Messages media refuses ' + label + ' before credential access', async t => {
+    const f = await pictureSession(t, label === 'lost volatile record' ? [png] : recorded);
+    if (label === 'lost volatile record') f.slot.restart();
+    const writes = f.slot.storage.writes;
+    await f.denied(f.request(JSON.stringify({ ...H0.body, ...fields })));
+    const compare = ['unrecorded picture', 'transformed picture', 'wrong call', 'missing newest image', 'missing result',
+      'partial newest result', 'swapped images', 'duplicate result'].includes(label);
+    assert.deepEqual(f.operations, compare ? ['check', 'spend'] : ['check']);
+    assert.equal(f.slot.grant()?.spent, 0);
+    assert.equal(f.slot.storage.writes, writes);
+    assert.equal(f.tokenReads(), 0);
+    assert.equal(f.forwarded.length, 0);
+    assert.deepEqual(f.output.requests(), [refusalLine('body_type')]);
+  });
+}
+
+for (const bytes of [[png], [png, jpeg], [Buffer.concat([png, Buffer.alloc(384 * 1024 - png.length)])]]) {
+  test('Messages preserves recorded images and their repetition ' + bytes.map(b => b.length).join(', '), async t => {
+    const f = await pictureSession(t, bytes);
+    const result = visualResult(bytes.map(b => picture(b)));
+    const first = history(result);
+    const later = { messages: [...first.messages, message('assistant', { type: 'text', text: 'next' }), message('user', { type: 'text', text: 'again' })] };
+    for (const [i, fields] of [first, later, imageBody()].entries()) {
+      if (i) await f.slot.progress(f.job, { kind: 'permit', seq: i + 1 });
+      const body = JSON.stringify({ ...H0.body, ...fields });
+      assert.equal((await f.send(f.request(body))).response.status, 200);
+      assert.equal(f.forwarded[i]!.body, body);
+      assert.equal(f.slot.grant()?.spent, i + 1);
+    }
+    await f.slot.progress(f.job, { kind: 'permit', seq: 4 });
+    await f.denied(f.request(JSON.stringify({ ...H0.body, ...imageBody(picture(Buffer.concat([png, png]))) })));
+    assert.equal(f.tokenReads(), 3);
+    assert.equal(f.forwarded.length, 3);
+    assert.equal(f.slot.grant()?.spent, 3);
+  });
+}
