@@ -34,6 +34,7 @@ export interface EngineDeps {
   until: number;
   now(): number;
   wait(ms: number): Promise<void>;
+  defer?(task: () => Promise<void>): void;
 }
 
 type Release = Extract<EngineLinkCall, { op: 'release' }>;
@@ -339,15 +340,21 @@ export class EngineState {
         record.slot = { phase: 'idle', last: first.submissionId, firstExpiresAt: first.expiresAt };
         return null;
       }
-      if (slot.phase === 'closing') return slot.firstId === first.submissionId ? slot.epoch : undefined;
+      if (slot.phase === 'closing') return slot.firstId === first.submissionId ? null : undefined;
       if (!same(slot.grant.turn, turn) || !same(slot.grant.first, first) || !opened.includes(slot.grant.job.submissionId)) return undefined;
       record.slot = this.closing(slot);
       return slot.epoch;
     });
     finish?.(epoch === undefined ? 'refused' : 'ok');
     if (epoch === undefined) return refuse('no_grant');
-    if (epoch === null || await this.serial(() => this.destroy(epoch))) return { ok: true };
-    return refuse('unavailable');
+    // EngineStore synced the closing fence and retry alarm together. Losing
+    // this first attempt to eviction is safe. Only destroy can free the slot.
+    if (epoch !== null) {
+      const attempt = async () => { await this.serial(() => this.destroy(epoch)); };
+      if (this.deps.defer) this.deps.defer(attempt);
+      else void attempt().catch(() => {}); // The alarm owns retries.
+    }
+    return { ok: true };
   }
 
   private async close(epoch: string) {

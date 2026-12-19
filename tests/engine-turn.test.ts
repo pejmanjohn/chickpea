@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { setup } from './fixtures/engine-container.ts';
+import type { EngineDeps } from '../src/sandbox/native/engine-container.ts';
+import type { EngineTrace } from '../src/sandbox/native/engine-timing.ts';
 
 import { fauxAssistantMessage, fauxToolCall, type Message, type UserMessage } from '@earendil-works/pi-ai';
 
@@ -378,6 +381,8 @@ test('the file check starts after erase with the mounted tools and the completed
   await turn.harness.step(messages, signal);
   finish(messages, 'write', 'file', {}, 'Written.');
   await turn.harness.step(messages, signal);
+  assert.equal(seen.sent.at(-1), 'erase', 'the draft is already erased before the repair arrives');
+  assert.equal(seen.released, 0, 'the erased reservation can still refresh');
   const envelope = serializeCurrentRequestEnvelope('Send it.', false, 'U_OWNER', '100.000001', { schemaVersion: 2 });
   messages.push(fauxAssistantMessage('Draft'), {
     role: 'user', timestamp: 0,
@@ -390,6 +395,7 @@ test('the file check starts after erase with the mounted tools and the completed
       assert.deepEqual(await turn.harness.step(messages, signal), { kind: 'answer', text: 'Checked' });
     },
   );
+  assert.equal(seen.released, 1, 'the checked answer already closed the reservation');
   await turn.close();
   assert.deepEqual(seen.sent, ['start', 'permit', 'result', 'permit', 'erase', 'start', 'permit', 'erase']);
   assert.deepEqual(starts[1]!.turn.reads.map(({ name }) => name), ['write', 'glob', READ]);
@@ -412,5 +418,168 @@ test('a tool change or a large result cannot replace the engine when the link la
     assert.deepEqual(warned, [[{ event: 'chickpea.native_engine.launch_refused', refusal: 'relaunch' }]]);
     assert.equal(seen.opened.length, 1);
     await turn.close();
+  }
+});
+
+// Real host, grant, daemon and store. The fixture CLI calls the first tool
+// between two permits. Stand in for the intercepted POST on each permit.
+async function answering(t: TestContext) {
+  const fixture = setup(t);
+  const { container, deps, egress, grant, link } = fixture;
+  const tasks: Promise<void>[] = [];
+  const engine: EngineDeps = deps;
+  engine.defer = task => { tasks.push(task()); };
+  const traces: EngineTrace[] = [];
+  t.mock.method(console, 'info', (trace: EngineTrace) => traces.push(trace));
+  const report = (seq: number) => ({
+    seq, responseId: 'msg_' + seq, state: 'final' as const,
+    usage: { input: 10, output: seq, cacheRead: 0, cacheWrite: 0 },
+  });
+  const spend = () => egress({ op: 'spend', placeholder: container.launches[0]!.placeholder, model: MODEL.slice('anthropic/'.length) });
+  container.state.beforeFetch = async body => {
+    const command = JSON.parse(body).request?.command;
+    if (command?.kind !== 'permit') return;
+    const { seq } = command;
+    assert.deepEqual(await spend(), { allow: true, seq });
+    assert.deepEqual(await egress({ op: 'report', placeholder: grant()!.placeholder, report: report(seq) }), { allow: true, seq });
+  };
+  const host = engineHost(undefined, AGENT, { sandbox: { engineLink: link } });
+  const turn = open({ authority: authority().authority, host });
+  const messages = [system, request('Order?')];
+  const tool = await turn.harness.step(messages, signal);
+  assert.equal(tool.kind, 'tool');
+  assert.deepEqual(turn.takeReport(), report(1));
+  finish(messages, READ, 'toolu_1', { order: '43' }, 'shipped');
+  const stop = new AbortController();
+  const answer = () => turn.harness.step(messages, stop.signal);
+  return { ...fixture, engine, turn, answer, stop, tasks, traces, spend, last: report(3) };
+}
+
+test('Flue receives the answer and last usage while destroy is blocked, with the same Agent still fenced', { timeout: 3000 }, async t => {
+  const { container, answer, turn, stop, tasks, traces, deps, storage, spend, link, last } = await answering(t);
+  const blocked = Promise.withResolvers<void>();
+  const destroying = Promise.withResolvers<void>();
+  const destroy = container.api.destroy;
+  container.api.destroy = async () => { destroying.resolve(); await blocked.promise; await destroy(); };
+  assert.deepEqual(await answer(), { kind: 'answer', text: 'Order 43: shipped' });
+  assert.deepEqual(turn.takeReport(), last);
+  assert.equal(turn.takeReport(), undefined);
+  assert.equal((await deps.store.read()).phase, 'closing');
+  assert.ok(storage.synced && storage.alarm);
+  stop.abort(); // Stop after delivery must leave the existing cleanup in charge.
+  await turn.close();
+  assert.equal(tasks.length, 1);
+  await destroying.promise;
+  assert.equal(traces.filter(trace => trace.process === 'main').length, 1);
+  assert.equal(container.api.running, true);
+  assert.deepEqual(await spend(), { allow: false });
+  const next = engineHost(undefined, AGENT, { sandbox: { engineLink: link } });
+  const other = open({ authority: authority().authority, host: next });
+  await assert.rejects(other.harness.step([system, request('Next?')], signal), { reason: 'busy' });
+  await other.close();
+  assert.equal(container.calls.started.length, 1);
+  const main = traces.find(trace => trace.process === 'main')!;
+  const end = main.spans.find(span => span.phase === 'answer_to_flue')!;
+  assert.ok(end.endMs >= main.spans.find(span => span.phase === 'release')!.endMs);
+  blocked.resolve();
+  await Promise.all(tasks);
+  assert.equal((await deps.store.read()).phase, 'idle');
+  assert.ok(traces.some(trace => trace.launchRef === main.launchRef && trace.process === 'companion' &&
+    trace.spans.some(span => span.phase === 'destroy' && span.outcome === 'ok')));
+});
+
+test('eviction after the answer leaves the alarm alone to retry until inspection proves absence', { timeout: 3000 }, async t => {
+  const { answer, turn, engine, restart, alarm, storage, clock, container, deps, last } = await answering(t);
+  engine.defer = () => {}; // Lose all in-memory work, including the initial attempt.
+  const syncing = Promise.withResolvers<void>();
+  const commit = Promise.withResolvers<void>();
+  const sync = storage.sync.bind(storage);
+  storage.sync = async () => {
+    if ((await deps.store.read()).phase === 'closing') { syncing.resolve(); await commit.promise; }
+    await sync();
+  };
+  let delivered = false;
+  const result = answer().then(step => { delivered = true; return step; });
+  await syncing.promise;
+  assert.equal(delivered, false);
+  assert.equal(storage.alarm, clock.now + 5000);
+  commit.resolve();
+  assert.equal((await result).kind, 'answer');
+  assert.ok(storage.synced);
+  restart();
+  assert.deepEqual(turn.takeReport(), last);
+  await turn.close();
+  assert.equal(container.calls.killed, 0);
+  const inspect = container.api.inspect;
+  const lingering = await inspect();
+  assert.ok(lingering);
+  container.api.inspect = async () => lingering;
+  clock.now = storage.alarm!;
+  await alarm();
+  assert.equal(container.calls.killed, 1);
+  assert.equal((await deps.store.read()).phase, 'closing');
+  assert.equal(storage.alarm, clock.now + 5000);
+  container.api.inspect = inspect;
+  clock.now = storage.alarm!;
+  await alarm();
+  assert.equal((await deps.store.read()).phase, 'idle');
+  assert.equal(storage.alarm, null);
+});
+
+test('a lost erase acknowledgment withholds the answer and preserves the last report', async t => {
+  const { answer, turn, container, last, spend } = await answering(t);
+  const before = container.state.beforeFetch!;
+  container.state.beforeFetch = async body => {
+    await before(body);
+    if (JSON.parse(body).request?.command.kind === 'erase') throw new Error('Lost daemon.');
+  };
+  await assert.rejects(answer(), { reason: 'lost' });
+  assert.deepEqual(turn.takeReport(), last);
+  await turn.close();
+  assert.deepEqual(await spend(), { allow: false });
+  assert.equal(container.calls.killed, 1);
+});
+
+for (const phase of ['erase', 'closing'] as const) {
+  test('Stop during ' + phase + ' suppresses the answer and completes cleanup', async t => {
+    const { answer, stop, turn, tasks, storage, deps, container, spend, last } = await answering(t);
+    const sync = storage.sync.bind(storage);
+    storage.sync = async () => {
+      await sync();
+      const slot = await deps.store.read();
+      if (phase === 'erase' ? slot.phase === 'active' && slot.grant.session === 'erased' : slot.phase === 'closing') {
+        stop.abort(new Error('Stopped.'));
+      }
+    };
+    await assert.rejects(answer(), /Stopped/);
+    assert.deepEqual(turn.takeReport(), last);
+    await turn.close();
+    await Promise.all(tasks);
+    assert.equal(container.calls.killed, 1);
+    assert.deepEqual(await spend(), { allow: false });
+    assert.equal((await deps.store.read()).phase, 'idle');
+  });
+}
+
+test('failed revocation withholds a final answer or fails operation close for an unrepaired draft', async () => {
+  for (const name of ['lookup', 'write']) {
+    const { host, seen } = fakeHost([
+      { kind: 'model', seq: 1 }, { kind: 'read', seq: 2, name, args: {}, callId: 'call' },
+      { kind: 'model', seq: 3 }, { kind: 'answer', text: 'Draft' },
+    ]);
+    host.release = async () => false;
+    const turn = open({ authority: authority().authority, host });
+    const messages = [mounted(name), request('Send it.')];
+    await turn.harness.step(messages, signal);
+    finish(messages, name, 'call', {}, 'Done.');
+    const result = turn.harness.step(messages, signal);
+    if (name === 'write') {
+      assert.equal((await result).kind, 'answer');
+      await assert.rejects(turn.close(), /revocation unconfirmed/);
+    } else {
+      await assert.rejects(result, /revocation unconfirmed/);
+      await turn.close();
+    }
+    assert.deepEqual(seen.sent, ['start', 'permit', 'result', 'permit', 'erase']);
   }
 });

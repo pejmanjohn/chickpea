@@ -19,6 +19,7 @@ interface CompanionEnv {
 }
 
 interface EngineContext extends DurableObjectState {
+  waitUntil(promise: Promise<unknown>): void;
   container: EngineContainer;
   storage: DurableObjectState['storage'] & EngineStorage;
   exports: { EngineOutbound(options: { props: { containerId: string } }): Fetcher };
@@ -35,6 +36,7 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
       store: new EngineStore(ctx.storage), container: ctx.container,
       outbound: () => ctx.exports.EngineOutbound({ props: { containerId } }),
       until: engineUntil(env.CHICKPEA_ENGINE_UNTIL), now: Date.now,
+      defer: task => ctx.waitUntil(task()),
       wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
       allowed(turn) {
         if (env.CHICKPEA_TENANCY !== 'standalone' || !routes.some(route =>

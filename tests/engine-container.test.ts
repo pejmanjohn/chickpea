@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { setup, jobFor, turn, startCommand, type Job } from './fixtures/engine-container.ts';
 
 const start = (job = jobFor()) => ({ op: 'start' as const, turn, request: { job, command: startCommand } });
@@ -28,6 +29,7 @@ test('a racing turn cannot enter during boot, and a completed release never reus
   assert.equal((await link(release(jobFor()))).ok, false);
   assert.equal(calls.killed, 0);
   assert.ok((await link(release(first.request.job))).ok);
+  await setImmediate(); // Let the fixture's background destroy finish before reuse.
   assert.equal(calls.killed, 1);
   assert.ok((await link(start())).ok);
   assert.notEqual(calls.started[1]?.env.CHICKPEA_ENGINE_KEY, options.env.CHICKPEA_ENGINE_KEY);
@@ -116,7 +118,8 @@ test('unconfirmed destruction revokes authority and blocks reuse until cleanup c
   const { job, placeholder } = await started();
   const destroy = container.api.destroy;
   container.api.destroy = async () => {};
-  assert.equal((await link(release(job))).ok, false);
+  assert.equal((await link(release(job))).ok, true, 'release confirms durable revocation');
+  await setImmediate();
   assert.ok(storage.alarm);
   assert.ok(!JSON.stringify(storage.value).includes(placeholder));
   assert.deepEqual(await egress({ op: 'check', placeholder }), { allow: false });
@@ -167,6 +170,7 @@ test('a predecessor release cannot close a replacement and a turn release revoke
   const close = { ...release(first.job), opened: [first.job.submissionId, second.job.submissionId] };
   assert.ok((await link(close)).ok);
   assert.ok((await link(close)).ok);
+  await setImmediate();
   assert.equal(container.calls.killed, 1);
 });
 

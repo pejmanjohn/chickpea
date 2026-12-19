@@ -42,6 +42,8 @@ export interface SlackSubmission {
   reserved?: RegExp;
   /** The Codex lab starts a separate export step without a transcript. */
   freshFileCheck?: boolean;
+  /** Native steps must erase before returning even a draft to Flue. */
+  afterErase?(completed: readonly CompletedSlackTool[], fileCheck: boolean): Promise<void>;
   authorize(saved: AgentMemory | undefined, phase: Authorization): Promise<boolean>;
   open(expiresAt?: number, reason?: RelaunchReason): SlackHarnessLink;
 }
@@ -142,6 +144,10 @@ async function send(link: SlackHarnessLink, command: Command, signal?: AbortSign
     // Repeating Stop is safe while the worker waits for process exit.
     await timers.setTimeout(Math.min(250, expiresAt - Date.now()));
   }
+}
+
+async function erase(link: SlackHarnessLink) {
+  if ((await send(link, { kind: 'erase' })).kind !== 'erased') throw new Error('Slack worker cleanup unconfirmed.');
 }
 
 function text(content: string | { type: string; text?: string }[]) {
@@ -378,7 +384,13 @@ export class SlackHarnessTurn {
           throw new Error('Unexpected Slack answer.');
         }
         await this.authorize(session, signal, 'answer');
+        // Cleanup has its own deadline. Stop suppresses delivery but cannot interrupt erase.
+        if (this.submission.afterErase) await erase(session.link);
         session.answer = event.text;
+        if (this.submission.afterErase) {
+          await this.submission.afterErase(session.completed, !!session.fileCheck);
+          this.check(session, signal);
+        }
         return event;
       }
       if (sent || (event.kind !== 'model' && event.kind !== 'read') || event.seq !== session.nextSeq++) {
@@ -402,11 +414,15 @@ export class SlackHarnessTurn {
     }
   }
 
+  get hasAnswer() { return this.session?.answer !== undefined; }
+
   async close() {
     if (!this.session) return;
     const { link, answer } = this.session;
-    if ((!answer && (await send(link, { kind: 'stop' })).kind !== 'stopped') ||
-        (await send(link, { kind: 'erase' })).kind !== 'erased') throw new Error('Slack worker cleanup unconfirmed.');
+    if (!answer && (await send(link, { kind: 'stop' })).kind !== 'stopped') {
+      throw new Error('Slack worker cleanup unconfirmed.');
+    }
+    if (!answer || !this.submission.afterErase) await erase(link);
     delete this.session;
   }
 }

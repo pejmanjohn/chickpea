@@ -108,7 +108,7 @@ export interface EngineTurn {
   readonly harness: Pick<SlackHarnessTurn, 'step'>;
   /** The Worker's own count of the step's model request, once. */
   takeReport(): EngineReport | undefined;
-  /** Stops and erases the engine's session and ends its grant. Never throws. */
+  /** Ends the grant. A pending draft requires confirmed revocation at operation exit. */
   close(): Promise<void>;
 }
 
@@ -129,10 +129,19 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   const route = () => authority.route(plan.agentId, plan.model);
   const timing = new MainTiming();
   let launches = 0;
+  let releasing: Promise<boolean> | undefined;
+  const release = () => releasing ??= host.release();
   const harness = new SlackHarnessTurn({
     turnJobId,
     tools: 'mounted',
     reserved: /^cp_/,
+    async afterErase(completed, fileCheck) {
+      // These tools can leave pending work in file-delivery-completion.
+      // Keep the erased grant for one authorized repair until operation exit.
+      if (!fileCheck && completed.some(({ name }) =>
+        ['write', 'edit', 'bash', 'post_artifact', 'complete_file_delivery'].includes(name))) return;
+      if (!await release()) throw new Error('Engine revocation unconfirmed.');
+    },
     async authorize(saved, phase) {
       if (phase === 'answer') timing.answer = timing.start('close', 'answer_to_flue');
       const finish = timing.start('link', `authorize_${phase}`);
@@ -165,30 +174,44 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
     },
   });
   return {
-    harness,
+    harness: {
+      async step(...args) {
+        try {
+          const step = await harness.step(...args);
+          timing.answer?.();
+          return step;
+        } catch (error) {
+          timing.answer?.('error');
+          throw error;
+        } finally {
+          delete timing.answer;
+        }
+      },
+    },
     beginStep() {
       timing.firstLink = timing.start('link', 'step_to_link');
     },
     takeReport: () => host.takeReport(),
     async close() {
       const started = Date.now();
+      const pendingDraft = !releasing && harness.hasAnswer;
       try {
         await harness.close();
       } catch {
-        // The answer, if any, is already Flue's. The session ends by its own deadline, and the grant ends now.
+        // An interrupted step still needs revocation even if Stop or erase failed.
         console.warn({ event: 'chickpea.native_engine.cleanup_unconfirmed' });
       }
       const sessionMs = Date.now() - started;
       let released = false;
       try {
-        released = await host.release();
+        released = await release();
       } finally {
         timing.firstLink?.('refused');
-        timing.answer?.(released ? 'ok' : 'error');
         timing.flush('main', { turnRef: opaqueTurnRef(turnJobId)!, launchRef: timing.launchRef });
       }
       if (!released) console.warn({ event: 'chickpea.native_engine.cleanup_unconfirmed' });
       console.log({ event: 'chickpea.native_engine.closed', sessionMs, releaseMs: Date.now() - started - sessionMs, released });
+      if (pendingDraft && !released) throw new Error('Engine revocation unconfirmed.');
     },
   };
 }
