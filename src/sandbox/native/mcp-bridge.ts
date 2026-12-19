@@ -52,7 +52,8 @@ export async function startMcpBridge(
       name, description, inputSchema, _meta: { 'anthropic/maxResultSizeChars': MAX_ENGINE_RESULT_LENGTH },
     }));
   }
-  let calling = false;
+  // The host binds one pending tool and its continuation permit at a time.
+  let tail = Promise.resolve();
   let changed = false;
   let onListed: (() => void) | undefined;
 
@@ -81,8 +82,6 @@ export async function startMcpBridge(
     if (!canCall() || !read) return json(res, { ...reply, result: toolResult('This tool is unavailable.', true) });
     const args = record(params?.arguments ?? {});
     if (!args) return json(res, { ...reply, error: { code: -32602, message: 'Invalid arguments' } });
-    if (calling) return json(res, { ...reply, result: toolResult('Only one tool call can run at a time. Call tools one by one.', true) });
-    calling = true;
     changed = false;
     try {
       const toolUseId = record(params?._meta)?.['claudecode/toolUseId'];
@@ -104,8 +103,6 @@ export async function startMcpBridge(
       res.end(event({ ...reply, result }));
     } catch {
       json(res, { ...reply, error: { code: -32603, message: 'Tool call failed' } });
-    } finally {
-      calling = false;
     }
   }
 
@@ -151,7 +148,18 @@ export async function startMcpBridge(
       if (onListed) res.once('finish', onListed);
       return json(res, { ...reply, result: { tools } });
     }
-    if (rpc.method === 'tools/call') return call(res, rpc.id, callable ? params : undefined);
+    if (rpc.method === 'tools/call') {
+      const previous = tail;
+      const done = Promise.withResolvers<void>();
+      tail = done.promise;
+      try {
+        await previous;
+        if (!closing && !res.destroyed) await call(res, rpc.id, callable ? params : undefined);
+      } finally {
+        done.resolve();
+      }
+      return;
+    }
     json(res, { ...reply, error: { code: -32601, message: 'Method not found' } });
   }
 

@@ -58,27 +58,42 @@ test('the bridge answers the CLI handshake and runs one read, asking for a permi
   await assert.rejects(fetch(bridge.url));
 });
 
-test('a second tool call while one is open gets an error result and never reaches the read', async () => {
-  const pending = Promise.withResolvers<string>();
-  let calls = 0;
-  let permits = 0;
-  const bridge = await startMcpBridge([{
-    name: 'lookup', description: 'Look up an order', inputSchema: schema,
-    call() { calls++; return pending.promise; },
-  }], async () => { permits++; });
-  try {
-    const first = rpc(bridge.url, 'tools/call', { name: 'lookup', arguments: { order: '43' } }, 1);
-    while (calls === 0) await new Promise((resolve) => setTimeout(resolve, 5));
-    const second = await (await rpc(bridge.url, 'tools/call', { name: 'lookup', arguments: { order: '44' } }, 2)).json();
-    assert.equal(second.result.isError, true);
-    assert.equal(calls, 1);
-    pending.resolve('shipped');
-    assert.deepEqual((await (await first).json()).result, { content: [{ type: 'text', text: 'shipped' }] });
-    assert.equal(permits, 1, 'only the answered call asked for a permit');
-  } finally {
-    await bridge.close();
-  }
-});
+for (const count of [3, 4]) {
+  test(count + ' overlapping Claude calls run in order with their own ids, results and permits', async () => {
+    const first = Promise.withResolvers<void>();
+    const order: string[] = [];
+    const bridge = await startMcpBridge([{
+      name: 'lookup', description: 'Look up an order', inputSchema: schema,
+      async call(args, callId) {
+        order.push(String(callId));
+        await first.promise;
+        if (args.order === '2') throw new ToolFailure('denied 2');
+        return 'shipped ' + args.order;
+      },
+    }], async () => { order.push('permit'); });
+    try {
+      const replies = [];
+      for (let id = 1; id <= count; id++) {
+        replies.push(rpc(bridge.url, 'tools/call', {
+          name: 'lookup', arguments: { order: String(id) }, _meta: { 'claudecode/toolUseId': 'call_' + id },
+        }, id).then(response => response.json()));
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      assert.deepEqual(order, ['call_1']);
+      first.resolve();
+      assert.deepEqual(await Promise.all(replies), Array.from({ length: count }, (_, i) => ({
+        jsonrpc: '2.0', id: i + 1, result: {
+          ...(i === 1 ? { isError: true } : {}),
+          content: [{ type: 'text', text: i === 1 ? 'denied 2' : 'shipped ' + (i + 1) }],
+        },
+      })));
+      assert.deepEqual(order, Array.from({ length: count }, (_, i) => ['call_' + (i + 1), 'permit']).flat());
+    } finally {
+      first.resolve();
+      await bridge.close();
+    }
+  });
+}
 
 test('a read that fails or a permit that is refused returns an error, not a result', async () => {
   const bridge = await startMcpBridge([{
@@ -145,13 +160,13 @@ for (const relist of [true, false]) {
       assert.deepEqual(JSON.parse(first.split('data: ')[1]!), { jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
       const result = reader.read().then(({ value }) => ({ text: new TextDecoder().decode(value), at: performance.now() }));
       if (relist) {
-        const concurrent = await (await rpc(bridge.url, 'tools/call', { name: 'lookup' }, 2)).json();
-        assert.equal(concurrent.result.isError, true);
+        const concurrent = rpc(bridge.url, 'tools/call', { name: 'lookup' }, 2);
         await new Promise((resolve) => setTimeout(resolve, 80));
         const listing = performance.now();
         const list = await (await rpc(bridge.url, 'tools/list', {}, 3)).json();
         assert.equal(list.result.tools[0].name, 'lookup');
         assert.equal(list.result.tools[0]._meta['anthropic/maxResultSizeChars'], 128000);
+        assert.deepEqual((await (await concurrent).json()).result, { content: [{ type: 'text', text: 'shipped' }] });
         assert.ok((await result).at - listing >= 48, 'the CLI needs 50 ms after the list is written');
         assert.ok((await result).at - start < 4000, 'the list releases the result before the fallback');
       } else {
