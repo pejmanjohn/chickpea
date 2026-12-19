@@ -73,7 +73,7 @@ import { registerPiProvider, registeredPiProvider } from '../src/config/pi-provi
 import { resolveRuntimeModel } from '../src/config/runtime-model.ts';
 import { saveOpenAiAuthMethod } from '../src/config/openai-auth.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
-import { getRoutineStore, getSlackStateStore, type PlatformEnv } from '../src/config/state-backend.ts';
+import { getConfigStore, getRoutineStore, getSlackStateStore, type PlatformEnv } from '../src/config/state-backend.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
 import { createWorkModelInvocationInterceptor } from '../src/work/model-invocation.ts';
 import { SqliteUsageStore } from '../src/usage/store.ts';
@@ -744,6 +744,15 @@ test('the Slack lookup binds the plan staged for the attempt\'s TurnJob, and nev
     });
     assert.equal(JSON.stringify(plan).includes('sk-ant-worker-secret'), false, 'the plan freezes a reference, never the key');
     assert.equal(attempt.runKind, 'interactive', 'a Slack turn is a reply run a person asked for');
+
+    // The very same staged attempt must no longer bind its frozen key after enrollment.
+    const config = getConfigStore();
+    await config.createAgent({ ...assistantAssignment().agent, creatorMembershipId: 'membership_1' });
+    await (await import('./fixtures/engine-binding.ts')).enroll(config, plan.agentId);
+    const { EngineReplyRefused } = await import('../src/agents/engine-route.ts');
+    await assert.rejects(lookupWithin('turn_lookup', 'sub_lookup'), EngineReplyRefused);
+    await config.updateAgent(plan.agentId, {}, undefined, { kind: 'member', membershipId: 'member_other' });
+    await assert.rejects(lookupWithin('turn_lookup', 'sub_lookup'), EngineReplyRefused);
 
     // A thread instance's TurnJob with no staged plan: the lookup broke, so the attempt fails closed.
     await assert.rejects(lookupWithin('turn_never_staged', 'sub_other'),

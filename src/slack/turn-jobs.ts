@@ -1,4 +1,4 @@
-import { hasTurnPayers, jobPayer, permitsPlan, permitsContributor, turnPayer, type TurnPayer } from './turn-payer.ts';
+import { hasTurnPayers, storedPayer, permitsPlan, permitsContributor, type TurnPayer } from './turn-payer.ts';
 import { parseFrontDeskHandoff } from './front-desk-tool.ts';
 import { RUN_RECEIPT_KEY_PREFIXES } from './run-receipt-keys.ts';
 import { parseSlackMemoryUpdate } from './memory-update-terminal.ts';
@@ -584,14 +584,14 @@ export class TurnJobStoreLogic {
       if (this.db.get('SELECT 1 FROM turn_jobs WHERE id = ?', job.id)) return false;
       refuseWebCoordinates('The turn queue', ...jobCoordinates(job));
     }
-    if (!job.turn.agentAsk?.handedBack || !turnPayer(undefined, job.assignment)) this.purgeExpired();
+    if (!job.turn.agentAsk?.handedBack || !storedPayer(this.db, job.assignment)) this.purgeExpired();
     return this.insert(job);
   }
 
   /** Composite Slack admission already owns the StateDb transaction. */
   enqueueInTransaction(job: TurnJob): boolean {
     // Don't expire the answering guest between verification and insert.
-    if (!job.turn.agentAsk?.handedBack || !turnPayer(undefined, job.assignment)) this.purgeExpired('borrowed');
+    if (!job.turn.agentAsk?.handedBack || !storedPayer(this.db, job.assignment)) this.purgeExpired('borrowed');
     return this.insert(job);
   }
 
@@ -666,7 +666,7 @@ export class TurnJobStoreLogic {
    * message posted after the stop runs as an ordinary turn.
    */
   hasQueuedExchangeTurn(job: Pick<TurnJob, 'turn' | 'assignment'>, originMessageTs: string): boolean {
-    const payer = turnPayer(undefined, job.assignment);
+    const payer = storedPayer(this.db, job.assignment);
     if (!permitsContributor(payer, job.assignment.agentId, job.turn)) return false;
     const threadKey = stopThreadKeyOf(job.turn, job.assignment);
     if (!threadKey) return false;
@@ -1198,9 +1198,8 @@ export class TurnJobStoreLogic {
     } catch {
       return none;
     }
-    const plan = turnPayer(undefined, headAssignment.agentId)
-      ? this.getFrozenRuntimePlan(request.headId)?.runtimePlan : undefined;
-    const payer = jobPayer(undefined, headAssignment, plan);
+    const payer = storedPayer(this.db, headAssignment);
+    const plan = payer ? this.getFrozenRuntimePlan(request.headId)?.runtimePlan : undefined;
     if (!permitsPlan(payer, plan, headTurn)) return none;
     if (payer) {
       if (!permitsContributor(payer, headAssignment.agentId, headTurn)) return none;
@@ -2188,7 +2187,7 @@ export class TurnJobStoreLogic {
     if (plan.runtimeModelRoute?.source !== 'native_engine') return;
     const row = this.db.get('SELECT turn_json, assignment_json FROM turn_jobs WHERE id = ?', id);
     const assignment = row && JSON.parse(String(row.assignment_json)) as ResolvedAssignment;
-    const payer = assignment && jobPayer(undefined, assignment, plan);
+    const payer = assignment && storedPayer(this.db, assignment);
     const turn = row && storedTurn(row.turn_json);
     if (!row || !turn || !payer ||
         !permitsPlan(payer, plan, turn) ||
@@ -3237,7 +3236,7 @@ export class TurnJobStoreLogic {
 
   private safeStoredGroup(row: TurnJobRow, records: TurnJobRecords): boolean {
     const { turn, assignment, runtimePlan } = records;
-    const payer = jobPayer(undefined, assignment, runtimePlan);
+    const payer = storedPayer(this.db, assignment);
     if (!permitsPlan(payer, runtimePlan, turn)) return false;
     if (!payer) return true;
     // A foreign head runs only the executor's silent terminalization.

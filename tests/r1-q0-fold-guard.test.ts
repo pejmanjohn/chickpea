@@ -1,3 +1,7 @@
+import { ConfigStoreLogic, type ConfigStore } from '../src/config/store.ts';
+import { agentRoutineDeletion } from '../src/routines/store.ts';
+import { writeAgentFunding, readAgentFunding } from '../src/config/agent-funding.ts';
+import { recipeAgent } from './helpers/agent-recipe-setup.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { engineRuntimeModel } from '../src/agents/engine-route.ts';
@@ -5,7 +9,7 @@ import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { decideEdit, editTurnJobId } from '../src/slack/edits.ts';
 import type { TurnJob } from '../src/slack/turn-job-types.ts';
 import { TurnJobStoreLogic } from '../src/slack/turn-jobs.ts';
-import { permitsQueuedTurn, turnPayer } from '../src/slack/turn-payer.ts';
+import { permitsQueuedTurn, storedPayer } from '../src/slack/turn-payer.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { unusedEngineBinding, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
 
@@ -42,18 +46,32 @@ function plan(head: TurnJob) {
 
 function queue(t: import('node:test').TestContext, ...jobs: TurnJob[]) {
   const db = openStateDb(':memory:');
+  const config = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
+  config.createAgent(recipeAgent({ id: route.agentId, creatorMembershipId: route.ownerMembershipId }));
+  assert.equal(writeAgentFunding(config, {
+    agentId: route.agentId, actorMembershipId: route.ownerMembershipId, expectedRevision: 1,
+    expectedComparison: readAgentFunding(config, route.agentId).comparison,
+    choice: { kind: 'engine', engine: route.engine, modelPin: model },
+  }).outcome, 'written');
   const turns = new TurnJobStoreLogic(db);
   useOfflineEngineLaneForTests(lane);
   t.after(() => { useOfflineEngineLaneForTests(undefined); db.close(); });
   for (const entry of jobs) turns.enqueue(entry);
-  return { db, turns, start: (head: TurnJob) => turns.fold({ phase: 'start', headId: head.id }) };
+  function setFunding(engine: boolean) {
+    assert.equal(writeAgentFunding(config, {
+      agentId: route.agentId, actorMembershipId: route.ownerMembershipId, expectedRevision: config.getAgent(route.agentId).revision,
+      expectedComparison: readAgentFunding(config, route.agentId).comparison,
+      choice: engine ? { kind: 'engine', engine: route.engine, modelPin: model } : { kind: 'ordinary' },
+    }).outcome, 'written');
+  }
+  return { db, config, turns, setFunding, start: (head: TurnJob) => turns.fold({ phase: 'start', headId: head.id }) };
 }
 
-test('foreign heads and intervening speakers cannot consume the next owner request', (t) => {
+test('foreign heads and intervening speakers cannot consume the next owner request', async (t) => {
   const first = job(1, 'other'), owner = job(2), foreign = job(3, 'other'), next = job(4);
-  const { turns, start } = queue(t, first, owner, foreign, next);
+  const { config, turns, start } = queue(t, first, owner, foreign, next);
   assert.equal(start(first).requesterText, '');
-  assert.equal(permitsQueuedTurn(lane, turns.runnerView(first.id).job!), false);
+  assert.equal(await permitsQueuedTurn(lane, turns.runnerView(first.id).job!, config as unknown as ConfigStore), false);
   turns.markError(first.id);
   assert.deepEqual(start(owner).messages, []);
   assert.equal(turns.runnerView(foreign.id).job!.fold, undefined);
@@ -71,10 +89,10 @@ test('foreign heads and intervening speakers cannot consume the next owner reque
 
 test('an attached edit requires the same verified author even beyond a blocked row', (t) => {
   const head = job(1), follow = job(2);
-  const { turns, start } = queue(t, head, follow, job(3, 'other'));
+  const { db, turns, start } = queue(t, head, follow, job(3, 'other'));
   const edited = decideEdit(turns.editVersions('C1', ts(1)), {
     ...head.turn, editedTs: ts(4), eventId: 'E4', text: 'owner correction',
-  });
+  }, db);
   assert.equal(edited.kind, 'admit');
   turns.enqueue(edited.job);
   const id = editTurnJobId('C1', ts(1), ts(5));
@@ -93,10 +111,10 @@ test('an ordinary mixed claim splits before engine freeze, even for a missing or
   const head = job(1), foreign = job(2, 'other'), unknown = job(3), changed = job(4);
   delete unknown.turn.actorMembershipId;
   changed.turn.userId = 'U_other';
-  const { turns, start } = queue(t, head, foreign, unknown, changed);
-  useOfflineEngineLaneForTests(undefined);
+  const { turns, start, setFunding } = queue(t, head, foreign, unknown, changed);
+  setFunding(false);
   assert.equal(start(head).messages.length, 3);
-  useOfflineEngineLaneForTests(lane);
+  setFunding(true);
   assert.throws(() => turns.freezeRuntimePlan(head.id, plan(head)), /Unverified/);
   assert.deepEqual(start(head).messages, []);
   for (const member of [foreign, unknown, changed]) assert.equal(turns.runnerView(member.id).job!.fold, undefined);
@@ -118,8 +136,8 @@ test('a frozen retry and cached delivery refuse even an old late informed member
 
 test('an ordinary mixed request cannot authorize an engine ask or hand-back', (t) => {
   const head = job(1, 'owner', 'ordinary'), other = job(2, 'other', 'ordinary'), ask = job(3);
-  const { turns, start } = queue(t, head, other);
-  const payer = turnPayer(lane, ask.assignment)!;
+  const { db, turns, start } = queue(t, head, other);
+  const payer = storedPayer(db, ask.assignment)!;
   assert.ok(payer);
   ask.turn.agentAsk = { fromAgentId: 'ordinary', fromAgentName: 'Other', originMessageTs: ts(1) };
   assert.ok(turns.permitsPaidJob(ask, payer));
@@ -136,19 +154,19 @@ test('a queued foreign report never absorbs an owner hand-back in the same excha
   const report = { fromAgentId: 'ordinary', fromAgentName: 'Other', originMessageTs: ts(1) };
   other.turn.agentAsk = report;
   answer.turn.agentAsk = { ...report, handedBack: true };
-  const { turns } = queue(t, root, other);
+  const { turns, setFunding } = queue(t, root, other);
   assert.equal(turns.hasQueuedExchangeTurn(answer, ts(1)), false);
-  useOfflineEngineLaneForTests(undefined);
+  setFunding(false);
   assert.equal(turns.hasQueuedExchangeTurn(answer, ts(1)), true);
 });
 
 test('a foreign author editing their own stored row still cannot steer the engine', (t) => {
   const original = job(1, 'other');
-  const { turns } = queue(t, original);
+  const { db, turns, setFunding } = queue(t, original);
   const edit = { ...original.turn, editedTs: ts(2), eventId: 'E2', text: 'revised' };
-  assert.deepEqual(decideEdit(turns.editVersions('C1', ts(1)), edit), { kind: 'refuse', reason: 'not_author' });
-  useOfflineEngineLaneForTests(undefined);
-  assert.equal(decideEdit(turns.editVersions('C1', ts(1)), edit).kind, 'admit');
+  assert.deepEqual(decideEdit(turns.editVersions('C1', ts(1)), edit, db), { kind: 'refuse', reason: 'not_author' });
+  setFunding(false);
+  assert.equal(decideEdit(turns.editVersions('C1', ts(1)), edit, db).kind, 'admit');
 });
 
 test('web commit rejects a foreign principal before it opens the conversation store', async (t) => {
@@ -159,7 +177,7 @@ test('web commit rejects a foreign principal before it opens the conversation st
   assignment.channelId = turn.channelId = 'Dweb_aaaaaaaaaaaaaaaa';
   assignment.modelAttribution = { source: 'pinned', providerId: 'anthropic' };
   const admission = {
-    turn, platformEnv: lane, stores: {},
+    turn, platformEnv: lane, stores: { config: queue(t).config },
     installation: { get health() { return assert.fail('prepared a presentation for a foreign web turn'); } },
   };
   assert.deepEqual(await commitTurnAdmission({
@@ -170,7 +188,7 @@ test('web commit rejects a foreign principal before it opens the conversation st
 
 test('an edit verifies the original and the newest stored version separately', (t) => {
   const head = job(1);
-  const { turns } = queue(t, head);
+  const { db, turns } = queue(t, head);
   const base = turns.editVersions('C1', ts(1))[0]!;
   const latest = { ...base, turn: { ...base.turn, edit: { previousText: 'old', editedTs: ts(2) } } };
   const edit = { ...head.turn, editedTs: ts(3), eventId: 'E3', text: 'new' };
@@ -178,9 +196,9 @@ test('an edit verifies the original and the newest stored version separately', (
     const versions = [base, latest].map((version, i) => i === index
       ? { ...version, turn: { ...version.turn, actorMembershipId: 'other' } }
       : version);
-    assert.deepEqual(decideEdit(versions, edit), { kind: 'refuse', reason: 'not_author' });
+    assert.deepEqual(decideEdit(versions, edit, db), { kind: 'refuse', reason: 'not_author' });
   }
-  assert.equal(decideEdit([base, latest], edit).kind, 'admit');
+  assert.equal(decideEdit([base, latest], edit, db).kind, 'admit');
 });
 
 test('a turn claim rechecks the frozen actor even when the message still belongs to the owner', (t) => {
@@ -200,7 +218,7 @@ test('an orphan report cannot authorize an ask without its human root', (t) => {
   guest.turn.agentAsk = { fromAgentId: 'paid', fromAgentName: 'Agent', originMessageTs: ts(1) };
   ask.turn.agentAsk = { fromAgentId: 'ordinary', fromAgentName: 'Other', originMessageTs: ts(1) };
   const { db, turns } = queue(t, root, guest);
-  const payer = turnPayer(lane, ask.assignment)!;
+  const payer = storedPayer(db, ask.assignment)!;
   assert.ok(turns.permitsPaidJob(ask, payer));
   db.run('DELETE FROM turn_jobs WHERE id = ?', root.id);
   assert.equal(turns.permitsPaidJob(ask, payer), false);
@@ -234,7 +252,7 @@ test('a guest finishing after the root expires can hand back only to the verifie
   turns.markDelivered(guest.id);
   turns.enqueue(job(6, 'owner', 'ordinary')); // A purge between delivery and hand-back.
 
-  const payer = turnPayer(lane, answer.assignment)!;
+  const payer = storedPayer(db, answer.assignment)!;
   assert.equal(turns.permitsPaidJob(answer, { ...payer, ownerMembershipId: 'other' }), false);
   assert.ok(turns.permitsPaidJob(answer, payer));
   turns.enqueue(answer);

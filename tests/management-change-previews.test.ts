@@ -238,7 +238,7 @@ test('archive and restore previews state the operation and its reach, not field 
       'Archive **Research** (@research). It leaves 2 Channels and stops answering. It can be restored later.',
     ));
 
-    const archived = await f.config.archiveAgent(agent.id, { expectedRevision: agent.revision });
+    const archived = await f.config.archiveAgent(agent.id, { expectedRevision: agent.revision }, 'system');
     const restore = await preview(f, slackContext(f), 'restore', [{
       itemId: 'restore',
       kind: 'restore_agent',

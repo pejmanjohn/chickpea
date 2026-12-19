@@ -1907,7 +1907,7 @@ test('an archived Agent restores its schedules across a managed provider outage'
       requiredConnectionAccountIds: [account.id], state: 'active',
     });
 
-    await config.archiveAgent('agent_archive_outage');
+    await config.archiveAgent('agent_archive_outage', undefined, 'system');
     assert.equal(
       (await config.getAgentScheduleReference('schedule_archive_outage'))?.state,
       'paused',
@@ -1920,7 +1920,7 @@ test('an archived Agent restores its schedules across a managed provider outage'
     assert.deepEqual(parkedDuringOutage?.connectionPauseAccountIds, [account.id]);
     assert.equal(parkedDuringOutage?.connectionPausePreservesState, undefined);
 
-    await config.restoreAgent('agent_archive_outage');
+    await config.restoreAgent('agent_archive_outage', undefined, undefined, 'system');
     assert.equal(
       (await config.getAgentScheduleReference('schedule_archive_outage'))?.state,
       'needs_attention',
@@ -1940,7 +1940,7 @@ test('an archived Agent restores its schedules across a managed provider outage'
       (await config.getAgentScheduleReference('schedule_archive_outage'))?.state,
       'needs_attention',
     );
-    await config.archiveAgent('agent_archive_outage');
+    await config.archiveAgent('agent_archive_outage', undefined, 'system');
     assert.equal(
       (await config.getAgentScheduleReference('schedule_archive_outage'))?.state,
       'paused',
@@ -1955,13 +1955,13 @@ test('an archived Agent restores its schedules across a managed provider outage'
     assert.equal(recoveredWhileArchived?.state, 'paused');
     assert.equal(recoveredWhileArchived?.connectionPauseAccountIds, undefined);
     assert.equal((await config.getAgent('agent_archive_outage')).lifecycle, 'archived');
-    await config.restoreAgent('agent_archive_outage');
+    await config.restoreAgent('agent_archive_outage', undefined, undefined, 'system');
     assert.equal(
       (await config.getAgentScheduleReference('schedule_archive_outage'))?.state,
       'active',
     );
 
-    await config.archiveAgent('agent_archive_outage');
+    await config.archiveAgent('agent_archive_outage', undefined, 'system');
     assert.equal(
       (await config.getAgentScheduleReference('schedule_archive_outage'))?.state,
       'paused',
@@ -1975,7 +1975,7 @@ test('an archived Agent restores its schedules across a managed provider outage'
     assert.equal(parkedAfterRevocation?.state, 'paused');
     assert.deepEqual(parkedAfterRevocation?.requiredConnectionAccountIds, [account.id]);
     assert.deepEqual(parkedAfterRevocation?.connectionPauseAccountIds, [account.id]);
-    await config.restoreAgent('agent_archive_outage');
+    await config.restoreAgent('agent_archive_outage', undefined, undefined, 'system');
     assert.equal(
       (await config.getAgentScheduleReference('schedule_archive_outage'))?.state,
       'needs_attention',
@@ -2852,7 +2852,7 @@ test('Agent deletion validates its revision before revoking any owned connection
     const current = await config.updateAgent(
       inspected.id,
       { description: 'Changed after deletion was proposed.' },
-      inspected.revision,
+      inspected.revision, 'system',
     );
 
     await assert.rejects(

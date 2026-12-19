@@ -154,7 +154,7 @@ test('renaming a published Agent to a handle Slack already uses offers suggested
     const published = await config.getAgent('agent_support');
     await config.updateAgent(published.id, {
       slackPresence: { ...published.slackPresence!, requestedHandle: 'ops', normalizedHandle: 'ops' },
-    }, published.revision);
+    }, published.revision, 'system');
 
     await assert.rejects(
       () => reconciler.retry('agent_support'),
@@ -185,7 +185,7 @@ async function appAgentHolding(config: SqliteConfigStore, id: string, handle: st
         botUserId: 'U_HELPDESK_BOT', installedAt: NOW, installedBy: 'UADA',
       },
     },
-  }, created.revision);
+  }, created.revision, 'system');
 }
 
 test("a handle another Agent's own app holds is taken: publishing asks Slack for nothing and offers handles no Slack group or Agent has, until that Agent is archived", async () => {
@@ -207,7 +207,7 @@ test("a handle another Agent's own app holds is taken: publishing asks Slack for
     assert.deepEqual((await config.getAgent('agent_support')).slackPresence?.handleSuggestions, ['support-3', 'support-4', 'support-5'],
       'no Slack group\'s handle, and no other Agent\'s');
 
-    await config.updateAgent(holder.id, { lifecycle: 'archived' }, holder.revision);
+    await config.updateAgent(holder.id, { lifecycle: 'archived' }, holder.revision, 'system');
     const published = await reconciler.retry('agent_support');
     assert.deepEqual(
       { handle: published.slackPresence?.normalizedHandle, health: published.slackPresence?.health },
@@ -236,7 +236,7 @@ test("retrying a published Agent onto a handle another Agent holds in Slack is r
       const published = await config.getAgent('agent_support');
       await config.updateAgent(published.id, {
         slackPresence: { ...published.slackPresence!, requestedHandle: taken, normalizedHandle: taken },
-      }, published.revision);
+      }, published.revision, 'system');
       await assert.rejects(() => reconciler.retry('agent_support'), { code: 'handle_collision' });
       assert.equal(transport.updateCalls, 0, `@${taken}: Slack is asked for nothing`);
       assert.equal(transport.groups.find((group) => group.id === published.slackPresence?.userGroupId)?.handle, 'support');
@@ -246,7 +246,7 @@ test("retrying a published Agent onto a handle another Agent holds in Slack is r
     const published = await config.getAgent('agent_support');
     await config.updateAgent(published.id, {
       slackPresence: { ...published.slackPresence!, requestedHandle: 'drafts', normalizedHandle: 'drafts' },
-    }, published.revision);
+    }, published.revision, 'system');
     await reconciler.retry('agent_support');
     assert.equal(transport.updateCalls, 1, 'Slack is asked');
     assert.equal(transport.groups.find((group) => group.id === published.slackPresence?.userGroupId)?.handle, 'drafts');
@@ -413,8 +413,8 @@ test('reconciling or retrying an Agent a person turned off updates Slack and lea
     const reconciler = new AgentPresenceReconciler({ config, transport, announce: null, now: () => NOW });
     const published = await reconciler.reconcile('agent_support');
     assert.equal(published.enabled, true);
-    const off = await config.updateAgent(published.id, { enabled: false }, published.revision);
-    await config.updateAgent(off.id, { description: 'Triages support questions' }, off.revision);
+    const off = await config.updateAgent(published.id, { enabled: false }, published.revision, 'system');
+    await config.updateAgent(off.id, { description: 'Triages support questions' }, off.revision, 'system');
 
     const reconciled = await reconciler.reconcile('agent_support');
     assert.deepEqual(
@@ -448,7 +448,7 @@ test('adding an off Agent to a Channel is refused before any Slack work, and wor
     assert.equal(await config.getChannel('TACME', 'C_SUPPORT'), undefined);
     assert.deepEqual([channelLookups, transport.joinCalls, transport.createCalls], [0, 0, 0]);
 
-    await config.updateAgent(before.id, { enabled: true }, before.revision);
+    await config.updateAgent(before.id, { enabled: true }, before.revision, 'system');
     const { agent: joined, grant } = await reconciler.publish(PUBLISH_SUPPORT);
     assert.deepEqual([joined.enabled, grant.status, transport.createCalls], [true, 'active', 1]);
   } finally {
@@ -463,7 +463,7 @@ test('an Agent turned off while Slack catches up stays off, and its Channel add 
     await config.createAgent(agent('agent_support', 'Support', 'support'));
     transport.onCreate = async () => {
       const current = await config.getAgent('agent_support');
-      await config.updateAgent(current.id, { enabled: false }, current.revision);
+      await config.updateAgent(current.id, { enabled: false }, current.revision, 'system');
     };
 
     await assert.rejects(
@@ -667,7 +667,7 @@ test('a handle edit racing Slack creation converges on one updated user group', 
           requestedHandle: 'support-pro',
           normalizedHandle: 'support-pro',
         },
-      }, current.revision);
+      }, current.revision, 'system');
     };
     const reconciler = new AgentPresenceReconciler({ config, transport, announce: null, now: () => NOW });
     const reconciled = await reconciler.reconcile('agent_support');
@@ -718,7 +718,7 @@ test('a long Agent description is fitted on update, and the fitted copy is not d
     await config.createAgent(agent('agent_support', 'Support', 'support'));
     const reconciler = new AgentPresenceReconciler({ config, transport, announce: null, now: () => NOW });
     const published = await reconciler.reconcile('agent_support');
-    await config.updateAgent(published.id, { description: LONG_DESCRIPTION }, published.revision);
+    await config.updateAgent(published.id, { description: LONG_DESCRIPTION }, published.revision, 'system');
 
     const updated = await reconciler.reconcile('agent_support');
     assert.equal(updated.slackPresence?.health, 'healthy');
@@ -742,7 +742,7 @@ test('a description of wide characters is fitted by Slack\'s character count wit
     const published = await reconciler.reconcile('agent_support');
     assert.equal(transport.groups[0]?.description, fits, 'a description at the limit is sent whole');
 
-    await config.updateAgent(published.id, { description: `${fits}🌱` }, published.revision);
+    await config.updateAgent(published.id, { description: `${fits}🌱` }, published.revision, 'system');
     await reconciler.reconcile('agent_support');
     const sent = transport.groups[0]?.description ?? '';
     assert.equal(sent, `${'🌱'.repeat(SLACK_USER_GROUP_DESCRIPTION_LIMIT - 1)}…`);
@@ -844,13 +844,13 @@ test('archive disables the alias and removes grants; restore enables the same al
       workspaceId: 'TACME', agentId: 'agent_support', channelId: 'C_SUPPORT',
       actorMembershipId: 'membership_ada', actorSlackUserId: 'UADA',
     });
-    const archived = await reconciler.archive('agent_support');
+    const archived = await reconciler.archive('agent_support', 'system');
     assert.equal(archived.lifecycle, 'archived');
     assert.equal(archived.slackPresence?.desiredState, 'disabled');
     assert.equal(transport.groups[0]?.disabled, true);
     assert.deepEqual(await config.listAgentChannelGrants(), []);
 
-    const restored = await reconciler.restore('agent_support');
+    const restored = await reconciler.restore('agent_support', 'system');
     assert.equal(restored.lifecycle, 'active');
     assert.equal(restored.slackPresence?.desiredState, 'active');
     assert.equal(transport.groups[0]?.disabled, false);
@@ -869,12 +869,12 @@ test('restore is refused, asking Slack nothing, while another Agent in Slack too
       workspaceId: 'TACME', agentId: 'agent_support', channelId: 'C_SUPPORT',
       actorMembershipId: 'membership_ada', actorSlackUserId: 'UADA',
     });
-    await reconciler.archive('agent_support');
+    await reconciler.archive('agent_support', 'system');
     const helpdesk = await appAgentHolding(config, 'agent_helpdesk', 'support');
     const calls = () => ({ create: transport.createCalls, update: transport.updateCalls, enable: transport.enableCalls, disable: transport.disableCalls });
     const before = calls();
 
-    await assert.rejects(() => reconciler.restore('agent_support'), (error: unknown) => {
+    await assert.rejects(() => reconciler.restore('agent_support', 'system'), (error: unknown) => {
       assert.ok(error instanceof AgentPresenceError);
       assert.equal(error.code, 'handle_collision');
       assert.equal(error.message, 'Another Agent in Slack uses @support. Rename or archive that Agent, then restore this one.');
@@ -885,8 +885,8 @@ test('restore is refused, asking Slack nothing, while another Agent in Slack too
     assert.equal((await config.getAgent('agent_support')).lifecycle, 'archived');
     assert.equal(transport.groups[0]?.disabled, true);
 
-    await config.updateAgent(helpdesk.id, { lifecycle: 'archived' }, helpdesk.revision);
-    const restored = await reconciler.restore('agent_support');
+    await config.updateAgent(helpdesk.id, { lifecycle: 'archived' }, helpdesk.revision, 'system');
+    const restored = await reconciler.restore('agent_support', 'system');
     assert.equal(restored.lifecycle, 'active');
     assert.deepEqual(calls(), { ...before, enable: before.enable + 1 }, 'one enable, as before');
     assert.equal(transport.groups[0]?.disabled, false);
@@ -922,7 +922,7 @@ test('two Agents that store one handle and are not in Slack do not block each ot
         ...making.slackPresence!,
         app: { state: 'creating', at: NOW, startedBy: 'UADA', manifestFingerprint: 'f1' },
       },
-    }, making.revision);
+    }, making.revision, 'system');
     await config.createAgent(agent('agent_billing_two', 'Billing two', 'billing'));
     await assert.rejects(
       () => reconciler.reconcile('agent_billing_two'),
@@ -950,7 +950,7 @@ test('an Agent whose own group carries its handle retries and edits while a stal
     assert.equal(retried.slackPresence?.health, 'healthy');
     assert.equal(transport.groups[0]?.disabled, false, 'Retry turns the group back on');
 
-    const renamed = await config.updateAgent(retried.id, { name: 'Support desk' }, retried.revision);
+    const renamed = await config.updateAgent(retried.id, { name: 'Support desk' }, retried.revision, 'system');
     const edited = await reconciler.reconcile(renamed.id);
     assert.equal(edited.slackPresence?.health, 'healthy');
     assert.equal(transport.groups[0]?.name, 'Support desk');
@@ -976,14 +976,14 @@ test('failed Slack restore stays retryable with an active desired state', async 
       workspaceId: 'TACME', agentId: 'agent_support', channelId: 'C_SUPPORT',
       actorMembershipId: 'membership_ada', actorSlackUserId: 'UADA',
     });
-    await reconciler.archive('agent_support');
+    await reconciler.archive('agent_support', 'system');
     transport.enableError = new SlackTransportError(
       'usergroups.enable',
       'slack_unreachable',
       { retryable: true },
     );
 
-    await assert.rejects(() => reconciler.restore('agent_support'), AgentPresenceError);
+    await assert.rejects(() => reconciler.restore('agent_support', 'system'), AgentPresenceError);
     const failed = await config.getAgent('agent_support');
     assert.equal(failed.lifecycle, 'needs_attention');
     assert.equal(failed.slackPresence?.desiredState, 'active');
@@ -1011,16 +1011,16 @@ test('Retry of a renamed Agent whose group is off turns it on first, then rename
       workspaceId: 'TACME', agentId: 'agent_support', channelId: 'C_SUPPORT',
       actorMembershipId: 'membership_ada', actorSlackUserId: 'UADA',
     });
-    await reconciler.archive('agent_support');
+    await reconciler.archive('agent_support', 'system');
     transport.enableError = new SlackTransportError('usergroups.enable', 'slack_unreachable', { retryable: true });
-    await assert.rejects(() => reconciler.restore('agent_support'), AgentPresenceError);
+    await assert.rejects(() => reconciler.restore('agent_support', 'system'), AgentPresenceError);
     transport.enableError = undefined;
     transport.groups.push({ id: 'S9', name: 'Desk team', handle: 'helpdesk', disabled: false });
     const renamed = async (name: string, handle: string) => {
       const current = await config.getAgent('agent_support');
       await config.updateAgent(current.id, {
         name, slackPresence: { ...current.slackPresence!, requestedHandle: handle, normalizedHandle: handle },
-      }, current.revision);
+      }, current.revision, 'system');
     };
 
     await renamed('Helpdesk', 'helpdesk');
@@ -1048,7 +1048,7 @@ test('Retry never resurrects an archived Agent or its Slack user group', async (
       workspaceId: 'TACME', agentId: 'agent_support', channelId: 'C_SUPPORT',
       actorMembershipId: 'membership_ada', actorSlackUserId: 'UADA',
     });
-    await reconciler.archive('agent_support');
+    await reconciler.archive('agent_support', 'system');
     await assert.rejects(reconciler.retry('agent_support'), /Archived Agents cannot be retried/);
     const archived = await config.getAgent('agent_support');
     assert.equal(archived.lifecycle, 'archived');
@@ -1066,7 +1066,7 @@ test('uploaded avatars create immutable revisions while generated avatars vary b
     await config.createAgent(agent('agent_support', 'Support', 'support'));
     const png = pngWithTextMetadata();
     const firstUrl = agentAvatarUrl('https://chickpea.example', 'agent_support', 1);
-    const updated = await uploadAgentAvatar({
+    const updated = await uploadAgentAvatar({ editor: 'system',
       config, settings, agentId: 'agent_support', bytes: png,
       contentType: 'image/png', publicOrigin: 'https://chickpea.example',
     });
@@ -1103,7 +1103,7 @@ test('uploaded avatars can publish through shared gateway storage before saving 
     await config.createAgent(agent('agent_support', 'Support', 'support'));
     const png = pngWithTextMetadata();
     const published: unknown[] = [];
-    const updated = await uploadAgentAvatar({
+    const updated = await uploadAgentAvatar({ editor: 'system',
       config, settings, agentId: 'agent_support', bytes: png,
       contentType: 'image/png', publicOrigin: 'https://self-hosted.example',
       publish: async (input) => {
@@ -1141,11 +1141,11 @@ test('concurrent avatar uploads reserve distinct immutable URLs', async () => {
   try {
     await config.createAgent(agent('agent_support', 'Support', 'support'));
     const results = await Promise.allSettled([
-      uploadAgentAvatar({
+      uploadAgentAvatar({ editor: 'system',
         config, settings, agentId: 'agent_support', bytes: pngWithTextMetadata([24, 92, 61, 255]),
         contentType: 'image/png', publicOrigin: 'https://chickpea.example',
       }),
-      uploadAgentAvatar({
+      uploadAgentAvatar({ editor: 'system',
         config, settings, agentId: 'agent_support', bytes: pngWithTextMetadata([180, 30, 90, 255]),
         contentType: 'image/png', publicOrigin: 'https://chickpea.example',
       }),
@@ -1171,7 +1171,7 @@ test('avatar upload rejects raster signatures that do not decode', async () => {
   try {
     await config.createAgent(agent('agent_support', 'Support', 'support'));
     await assert.rejects(
-      () => uploadAgentAvatar({
+      () => uploadAgentAvatar({ editor: 'system',
         config,
         settings,
         agentId: 'agent_support',
@@ -1204,7 +1204,7 @@ test('JPEG and WebP uploads keep their pixels but lose embedded metadata', async
       Uint8Array.from([0x12, 0xff, 0x00, 0x34, 0xff, 0xd0, 0x56]),
       Uint8Array.from([0xff, 0xd9]),
     );
-    await uploadAgentAvatar({
+    await uploadAgentAvatar({ editor: 'system',
       config, settings, agentId: 'agent_support', bytes: jpeg,
       contentType: 'image/jpeg', publicOrigin: 'https://chickpea.example',
     });
@@ -1226,7 +1226,7 @@ test('JPEG and WebP uploads keep their pixels but lose embedded metadata', async
       new TextEncoder().encode('WEBP'),
       webpBody,
     );
-    await uploadAgentAvatar({
+    await uploadAgentAvatar({ editor: 'system',
       config, settings, agentId: 'agent_support', bytes: webp,
       contentType: 'image/webp', publicOrigin: 'https://chickpea.example',
     });
@@ -1483,7 +1483,7 @@ async function createAppAgent(config: SqliteConfigStore): Promise<void> {
         botUserId: 'UHELPBOT', installedAt: 1, installedBy: 'UADA',
       },
     },
-  }, created.revision);
+  }, created.revision, 'system');
 }
 
 /** The host's hooks for an app Agent whose bot, `bot`, is brought into every Channel. */
@@ -1732,7 +1732,7 @@ test('a workspace default Agent\'s denied archive takes its replacement now, so 
     await config.deleteAgentChannelGrant('TACME', 'C_SUPPORT', 'agent_support');
     transport.disableError = new SlackTransportError('usergroups.disable', 'permission_denied');
     await assert.rejects(
-      () => reconciler.archive('agent_support', { replacementDefaultAgentId: 'agent_backup' }),
+      () => reconciler.archive('agent_support', 'system', { replacementDefaultAgentId: 'agent_backup' }),
       (error: unknown) => error instanceof AgentPresenceError && error.code === 'user_group_policy_denied',
     );
     assert.equal((await config.getWorkspaceInstallation('TACME'))?.defaultAgentId, 'agent_backup');
@@ -1755,7 +1755,7 @@ test('archive finishes when the Agent\'s user group no longer exists in Slack', 
     await config.deleteAgentChannelGrant('TACME', 'C_SUPPORT', 'agent_support');
     transport.groups = [];
     transport.disableError = new SlackTransportError('usergroups.disable', 'no_such_subteam');
-    const archived = await reconciler.archive('agent_support');
+    const archived = await reconciler.archive('agent_support', 'system');
     assert.equal(archived.lifecycle, 'archived');
     assert.equal(archived.slackPresence?.errorCode, undefined);
   } finally { config.close(); }
@@ -1773,7 +1773,7 @@ test('archive takes only Slack\'s documented not-found code as proof a missing u
     transport.groups = [];
     // Not a Slack code: the group may still be live, so archive does not finish.
     transport.disableError = new SlackTransportError('usergroups.disable', 'subteam_not_found');
-    await assert.rejects(() => reconciler.archive('agent_support'), AgentPresenceError);
+    await assert.rejects(() => reconciler.archive('agent_support', 'system'), AgentPresenceError);
     const refused = await config.getAgent('agent_support');
     assert.notEqual(refused.lifecycle, 'archived');
     assert.equal(refused.slackPresence?.health, 'needs_attention');
@@ -1794,7 +1794,7 @@ test('archive refuses a not-found answer for a user group Slack still lists', as
     assert.equal(transport.groups[0]?.disabled, false);
     for (const code of ['no_such_subteam', 'subteam_not_found']) {
       transport.disableError = new SlackTransportError('usergroups.disable', code);
-      await assert.rejects(() => reconciler.archive('agent_support'), AgentPresenceError);
+      await assert.rejects(() => reconciler.archive('agent_support', 'system'), AgentPresenceError);
       const refused = await config.getAgent('agent_support');
       assert.notEqual(refused.lifecycle, 'archived', code);
       assert.equal(refused.slackPresence?.health, 'needs_attention', code);
@@ -1811,10 +1811,10 @@ test('restore finishes when Slack says the handle is already enabled', async () 
     await reconciler.publish({ workspaceId: 'TACME', agentId: 'agent_support', channelId: 'C_SUPPORT',
       actorMembershipId: 'membership_ada', actorSlackUserId: 'UADA' });
     await config.deleteAgentChannelGrant('TACME', 'C_SUPPORT', 'agent_support');
-    assert.equal((await reconciler.archive('agent_support')).lifecycle, 'archived');
+    assert.equal((await reconciler.archive('agent_support', 'system')).lifecycle, 'archived');
     // Someone re-enabled the group in Slack before the Agent was restored.
     transport.enableError = new SlackTransportError('usergroups.enable', 'already_enabled');
-    const restored = await reconciler.restore('agent_support');
+    const restored = await reconciler.restore('agent_support', 'system');
     assert.equal(restored.lifecycle, 'active');
     assert.equal(restored.slackPresence?.desiredState, 'active');
     assert.equal(restored.slackPresence?.health, 'healthy');
@@ -1836,11 +1836,11 @@ test('a workspace default Agent keeps its default when marking it for archive fa
     const config = Object.create(store) as typeof store;
     config.updateAgent = async (agentId, patch, expectedRevision) => {
       if (patch.slackPresence?.desiredState === 'disabled') throw new Error('The Agent changed concurrently.');
-      return store.updateAgent(agentId, patch, expectedRevision);
+      return store.updateAgent(agentId, patch, expectedRevision, 'system');
     };
     await assert.rejects(
       () => new AgentPresenceReconciler({ config, transport, announce: null })
-        .archive('agent_support', { replacementDefaultAgentId: 'agent_backup' }),
+        .archive('agent_support', 'system', { replacementDefaultAgentId: 'agent_backup' }),
       /changed concurrently/,
     );
     assert.equal((await store.getWorkspaceInstallation('TACME'))?.defaultAgentId, 'agent_support');
@@ -1858,7 +1858,7 @@ test('archive retry finishes when Slack says an Owner already deactivated the ha
       actorMembershipId: 'membership_ada', actorSlackUserId: 'UADA' });
     await config.deleteAgentChannelGrant('TACME', 'C_SUPPORT', 'agent_support');
     transport.disableError = new SlackTransportError('usergroups.disable', 'permission_denied');
-    await assert.rejects(() => reconciler.archive('agent_support'), AgentPresenceError);
+    await assert.rejects(() => reconciler.archive('agent_support', 'system'), AgentPresenceError);
     // The Owner deactivated it in Slack, but the group list has not caught up.
     transport.disableError = new SlackTransportError('usergroups.disable', 'already_disabled');
     const archived = await reconciler.retry('agent_support');
@@ -1882,7 +1882,7 @@ for (const externallyDisabled of [false, true]) {
       await config.deleteAgentChannelGrant('TACME', 'C_SUPPORT', 'agent_support');
       assert.equal(transport.disableCalls, 0, 'removing the last grant does not disable Slack');
       transport.disableError = new SlackTransportError('usergroups.disable', 'permission_denied');
-      await assert.rejects(() => reconciler.archive('agent_support'), AgentPresenceError);
+      await assert.rejects(() => reconciler.archive('agent_support', 'system'), AgentPresenceError);
       const failed = await config.getAgent('agent_support');
       assert.equal(failed.lifecycle, 'needs_attention');
       assert.equal(failed.slackPresence?.desiredState, 'disabled');

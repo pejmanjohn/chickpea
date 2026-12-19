@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import vm from 'node:vm';
 
 import ts from 'typescript';
@@ -232,10 +234,12 @@ function drainWith(collaborators: Record<string, unknown>) {
 export async function withLane(scenario: (lane: Lane) => Promise<void>): Promise<void> {
   const envKeys = ['TAG_DB_PATH', 'SLACK_STATE_DB_PATH', 'CHICKPEA_AUTH_DB_PATH'] as const;
   const previousEnv = envKeys.map((key) => process.env[key]);
-  for (const key of envKeys) process.env[key] = ':memory:';
+  const directory = mkdtempSync(join(tmpdir(), 'gateway-admission-'));
+  const path = join(directory, 'state.sqlite');
+  for (const key of envKeys) process.env[key] = path;
   const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   closeNodeStateStores();
-  const db = openStateDb(':memory:');
+  const db = openStateDb(path);
   const config = new ConfigStoreLogic(db, agentRoutineDeletion);
   const base = resolveStores();
   const visibility = new Map<string, string>();
@@ -349,6 +353,7 @@ export async function withLane(scenario: (lane: Lane) => Promise<void>): Promise
     else Reflect.deleteProperty(globalThis, 'navigator');
     closeNodeStateStores();
     db.close();
+    rmSync(directory, { recursive: true, force: true });
     envKeys.forEach((key, index) => {
       if (previousEnv[index] === undefined) delete process.env[key];
       else process.env[key] = previousEnv[index];

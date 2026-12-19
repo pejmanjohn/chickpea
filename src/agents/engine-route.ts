@@ -1,13 +1,15 @@
-import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
+import { deploymentRoute, turnPayer, type TurnPayer } from '../slack/turn-payer.ts';
+import type { AgentFunding } from '../config/agent-funding.ts';
 import type { FrozenRuntimeModelRoute, ResolvedRuntimeModel } from '../config/runtime-model.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import { nativeEnginesConfigured, parseEngineRoutes, type EngineRoute } from '../sandbox/native/engine-config.ts';
 import type { AgentRunPlanRequest } from './run-plan-resolution.ts';
+import type { SlackRunPresentation } from '../slack/run-presentations.ts';
 import type { RuntimePlanV2 } from './runtime-plan.ts';
 
 export type FrozenEngineRoute = Extract<FrozenRuntimeModelRoute, { source: 'native_engine' }>;
-type Unavailable = 'invalid_variable' | 'not_cloudflare' | 'many_installations' | 'model_not_anthropic';
+type Unavailable = 'invalid_variable' | 'model_not_anthropic';
 
 /**
  * Tests only. The Node target is not Cloudflare, and its Agent side has no
@@ -26,21 +28,7 @@ export function engineRouteFor(given: PlatformEnv | undefined, agentId: string, 
   if (!nativeEnginesConfigured(env)) return undefined;
   const routes = parseEngineRoutes(env?.CHICKPEA_NATIVE_ENGINES);
   if (routes.length === 0) return unavailable('invalid_variable');
-  const blocked = deploymentBlock(env);
-  if (blocked) return unavailable(blocked);
-  const route = routes.find((candidate) => candidate.agentId === agentId);
-  if (!route) return undefined;
-  return /^anthropic\/./.test(canonicalModel) ? route : unavailable('model_not_anthropic');
-}
-
-function deploymentBlock(env: PlatformEnv | undefined): Unavailable | undefined {
-  if (!isCloudflareTarget() && !offlineLane) return 'not_cloudflare';
-  try {
-    if (deploymentServesManyInstallations(env)) return 'many_installations';
-  } catch {
-    return 'many_installations';
-  }
-  return undefined;
+  return /^anthropic\/./.test(canonicalModel) ? deploymentRoute(env, agentId) : unavailable('model_not_anthropic');
 }
 
 let reported = false;
@@ -72,11 +60,14 @@ export function engineRuntimeModel(
 export function engineRunPlanOptions(
   env: PlatformEnv | undefined,
   agentId: string,
-  canonicalModel: string,
-): Pick<AgentRunPlanRequest, 'resolvedModel' | 'decideCodingWorkspace'> | undefined {
-  const route = engineRouteFor(env, agentId, canonicalModel);
-  return route && {
-    resolvedModel: engineRuntimeModel(route, canonicalModel),
+  funding: AgentFunding,
+  actor: string | undefined,
+): Pick<AgentRunPlanRequest, 'resolvedModel' | 'decideCodingWorkspace'> {
+  const payer = turnPayer(env, agentId, funding);
+  if (!payer || actor !== payer.ownerMembershipId) return refuseReply('not_owner');
+  if (funding.kind !== 'engine' || !payer.route) return refuseReply(payer.reason ?? 'funding');
+  return {
+    resolvedModel: engineRuntimeModel(payer.route, funding.modelPin),
     decideCodingWorkspace: async () => ({ capability: 'unavailable', unavailableFallback: false }),
   };
 }
@@ -107,4 +98,49 @@ export function engineRouteRefusal(
   const frozen = plan.runtimeModelRoute;
   if (!route || frozen?.source !== 'native_engine' || route.engine !== frozen.engine) return 'route_changed';
   return plan.actorMembershipId === route.ownerMembershipId ? undefined : 'not_owner';
+}
+
+type Refusal = NonNullable<TurnPayer['reason']> | 'route_changed' | 'not_owner';
+
+function logRefusal(reason: Refusal) {
+  console.warn({ event: 'chickpea.native_engine.reply_refused', reason });
+}
+
+export class EngineReplyRefused extends Error {
+  constructor(readonly reason: Refusal) {
+    super('The native engine does not answer this request.');
+    logRefusal(reason);
+  }
+}
+
+function refuseReply(reason: Refusal): never {
+  throw new EngineReplyRefused(reason);
+}
+
+function frozenRefusal(payer: TurnPayer | undefined, plan: RuntimePlanV2): Refusal | undefined {
+  if (!payer?.route || !payer.choice) return payer?.reason ?? 'route_changed';
+  const refusal = engineRouteRefusal(payer.route, plan);
+  if (refusal) return refusal;
+  const { modelPin, agentRevision } = payer.choice;
+  if (plan.modelCredential || plan.runtimeModel !== engineRuntimeModel(payer.route, modelPin).runtimeModel ||
+      plan.model !== modelPin || plan.configurationRevision?.agent !== agentRevision) return 'route_changed';
+}
+
+export function failureDelivered(presentation: SlackRunPresentation | undefined) {
+  if (presentation?.schemaVersion !== 3) return false;
+  const receipt = presentation.terminalDelivery;
+  return receipt.state === 'intended' && receipt.result === 'failure' && receipt.operation.certainty === 'acknowledged';
+}
+
+export function blockedRetry(payer: TurnPayer, plan: RuntimePlanV2, modelRepairText: string) {
+  const reason = frozenRefusal(payer, plan);
+  if (!reason) return;
+  logRefusal(reason);
+  return { modelRepairText };
+}
+
+export function engineAccess(env: PlatformEnv | undefined, plan: RuntimePlanV2, funding: AgentFunding, runId: string) {
+  const reason = frozenRefusal(turnPayer(env, plan.agentId, funding), plan);
+  if (reason) return refuseReply(reason);
+  return { env, engineModel: plan.runtimeModel!, agentId: plan.agentId, runId, runKind: 'interactive' as const };
 }

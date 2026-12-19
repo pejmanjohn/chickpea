@@ -61,7 +61,7 @@ test('an Agent whose avatar the gateway publishes is drawn with it, loaded from 
     const published = 'https://cdn.gateway.example/avatars/binding_1/agent_sprout/rev_2.png';
     await lane.stores.config.updateAgent(AGENT, {
       slackPresence: { ...agent.slackPresence!, avatar: { kind: 'uploaded', revision: 2, url: published } },
-    }, agent.revision);
+    }, agent.revision, 'system');
     const conversation = await opened(lane);
     lane.models.push(() => 'Two things are on today.');
     const read = await said(lane, conversation, 'What is on today?');

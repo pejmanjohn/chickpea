@@ -156,7 +156,7 @@ test('the Durable Object stores delete an Agent\'s live routines with the Agent'
     outputPolicy: 'post', requiredConnectionAccountIds: [] }, { config, routines, identity, env: undefined, schedulingAvailable: true });
   const { revision, credentialIncarnation } = await config.archiveAgent(agent.id, {
     expectedRevision: (await config.getAgent(agent.id)).revision,
-  });
+  }, 'system');
   assert.equal(await config.deleteAgentWithMemory(agent.id, 'do-delete', revision, credentialIncarnation!), true);
   assert.equal(await config.getAgentScheduleReference(routine.id), undefined);
   assert.ok((await routines.getRoutine(routine.id))?.deletedAt, 'the routine is deleted with its Agent');
@@ -754,7 +754,7 @@ test('routine authority uses only the Runs as member account exactly bound to th
     const installation = (await config.listWorkspaceInstallations())
       .find(({ workspaceId }) => workspaceId === WORKSPACE)!;
     await config.setWorkspaceDefaultAgent(WORKSPACE, fallback.id, installation.revision);
-    await config.archiveAgent(agent.id);
+    await config.archiveAgent(agent.id, undefined, 'system');
     assert.equal((await config.getAgentScheduleReference(routine.id))?.state, 'paused');
     await assert.rejects(
       reassignRoutineAgentAuthority({
@@ -768,7 +768,7 @@ test('routine authority uses only the Runs as member account exactly bound to th
         error.reason === 'agent_unavailable',
     );
     assert.equal((await config.getAgentScheduleReference(routine.id))?.state, 'paused');
-    await config.restoreAgent(agent.id);
+    await config.restoreAgent(agent.id, undefined, undefined, 'system');
     assert.equal((await config.getAgentScheduleReference(routine.id))?.state, 'active');
   } finally {
     config.close();

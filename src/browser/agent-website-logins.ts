@@ -1,3 +1,4 @@
+import { agentEditor } from '../config/store.ts';
 import {
   AuthorizationError,
   canManageOwnedResource,
@@ -61,6 +62,7 @@ type AgentWebsiteLoginStore = Pick<ConfigStore, 'getAgent' | 'updateAgent'>;
 export async function updateAgentWebsiteLogins(
   config: AgentWebsiteLoginStore,
   agentId: string,
+  membershipId: string,
   change: (grants: WebsiteLoginGrant[]) => WebsiteLoginGrant[] | undefined,
 ): Promise<CustomAgentConfig | undefined> {
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -68,7 +70,7 @@ export async function updateAgentWebsiteLogins(
     const next = change([...(current.websiteLogins ?? [])]);
     if (!next) return current;
     try {
-      return await config.updateAgent(agentId, { websiteLogins: next }, current.revision);
+      return await config.updateAgent(agentId, { websiteLogins: next }, current.revision, agentEditor(current, membershipId));
     } catch (error) {
       if (!(error instanceof AgentRevisionConflictError) || attempt === 2) throw error;
     }
@@ -127,7 +129,7 @@ export async function removeAgentWebsiteLogin(input: {
     loginId: input.loginId,
     logins: input.logins,
   });
-  await updateAgentWebsiteLogins(input.config, input.agentId, (grants) => {
+  await updateAgentWebsiteLogins(input.config, input.agentId, input.principal.membershipId, (grants) => {
     const next = grants.filter((grant) => grant.loginId !== input.loginId);
     return next.length === grants.length ? undefined : next;
   });

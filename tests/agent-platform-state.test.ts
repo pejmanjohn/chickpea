@@ -176,14 +176,14 @@ test('the designated default Agent cannot be archived without a replacement', as
     });
 
     await assert.rejects(
-      store.archiveAgent('agent_default'),
+      store.archiveAgent('agent_default', undefined, 'system'),
       /replacement default Agent/i,
     );
 
     await store.createAgent(agent('agent_replacement', 'Replacement'));
     const archived = await store.archiveAgent('agent_default', {
       replacementDefaultAgentId: 'agent_replacement',
-    });
+    }, 'system');
 
     assert.equal(archived.lifecycle, 'archived');
     assert.equal(
@@ -240,7 +240,7 @@ test('archive and restore round-trip grants and only schedules paused by that ar
       state: 'paused',
     });
 
-    const archived = await store.archiveAgent('agent_support');
+    const archived = await store.archiveAgent('agent_support', undefined, 'system');
     assert.equal(archived.lifecycle, 'archived');
     assert.deepEqual(await store.listAgentChannelGrants('T_PLATFORM'), []);
     assert.deepEqual(
@@ -259,10 +259,10 @@ test('archive and restore round-trip grants and only schedules paused by that ar
       ],
     );
 
-    const archiveRetry = await store.archiveAgent('agent_support');
+    const archiveRetry = await store.archiveAgent('agent_support', undefined, 'system');
     assert.equal(archiveRetry.revision, archived.revision);
 
-    const restored = await store.restoreAgent('agent_support');
+    const restored = await store.restoreAgent('agent_support', undefined, undefined, 'system');
     assert.equal(restored.lifecycle, 'active');
     assert.deepEqual(
       await store.listAgentChannelGrants('T_PLATFORM'),
@@ -284,7 +284,7 @@ test('archive and restore round-trip grants and only schedules paused by that ar
       ],
     );
 
-    const restoreRetry = await store.restoreAgent('agent_support');
+    const restoreRetry = await store.restoreAgent('agent_support', undefined, undefined, 'system');
     assert.equal(restoreRetry.revision, restored.revision);
   } finally {
     store.close();
@@ -1199,6 +1199,6 @@ test('Cloudflare config proxy mirrors Agent platform state without projection ch
     'T_PLATFORM', 'D_OWNER', publicContext.rootTs,
   ), 1);
   assert.deepEqual(await store.listAgentScheduleReferences('agent_support'), [schedule]);
-  assert.equal((await store.archiveAgent('agent_support')).lifecycle, 'archived');
-  assert.equal((await store.restoreAgent('agent_support')).lifecycle, 'active');
+  assert.equal((await store.archiveAgent('agent_support', undefined, 'system')).lifecycle, 'archived');
+  assert.equal((await store.restoreAgent('agent_support', undefined, undefined, 'system')).lifecycle, 'active');
 });

@@ -271,7 +271,7 @@ async function withHarness(
       kind: 'agent_app', requestedHandle: 'support', normalizedHandle: 'support', desiredState: 'active', health: 'healthy',
       avatar: support.slackPresence!.avatar, app: live, released: { userGroupId: 'SSUPPORT' },
     },
-  }, support.revision);
+  }, support.revision, 'system');
   const secrets = () => ({
     credentials: stores.settings as unknown as EncryptedCredentialStore, keyring: loadCredentialKeyring(), slack: createAgentAppSlackApi(),
   });
@@ -631,7 +631,7 @@ test("a renamed Agent's own app is renamed by its job, armed at the save and run
   const rotated = { accessToken: 'xoxe.xoxp-1-config-access', refreshToken: 'xoxe-1-config-refresh', teamId: TEAM, expiresAt: Date.now() + 12 * 3_600_000 };
   assert.equal(await saveConfigurationToken({ ...h.secrets(), slack: { rotate: async () => rotated, revoke: async () => {} } }, TEAM, 'xoxe-1-pasted-token-0000'), 'saved');
   const agent = await h.stores.config.getAgent('agent_support');
-  await h.stores.config.updateAgent(agent.id, { name: 'Helpdesk' }, agent.revision);
+  await h.stores.config.updateAgent(agent.id, { name: 'Helpdesk' }, agent.revision, 'system');
   const reconciler = new AgentPresenceReconciler({
     config: h.stores.config, transport: {} as SlackTransport, announce: null, agentApps: agentAppPresenceHooks(h.base)!,
   });
@@ -812,7 +812,7 @@ test("a switch whose job was never armed is found by the state store's sweep and
       ...agent.slackPresence!, kind: 'agent_app', app: { ...live!, switchProgress: 'group_pending' },
       released: { userGroupId: 'SSUPPORT', desiredState: 'active', health: 'healthy', answers: true },
     },
-  } as never, agent.revision);
+  } as never, agent.revision, 'system');
   assert.deepEqual(await drainMoves(h), [], 'no job was armed');
 
   await armUnfinishedAgentAppMoves(h.stores, Date.now(), h.base);
@@ -1281,7 +1281,7 @@ async function setSupportApp(h: Harness, app: AgentAppLifecycle): Promise<void> 
   const support = await h.stores.config.getAgent('agent_support');
   assert.equal(support.slackPresence?.kind, 'agent_app');
   if (support.slackPresence?.kind !== 'agent_app') return;
-  await h.stores.config.updateAgent(support.id, { slackPresence: { ...support.slackPresence, app } }, support.revision);
+  await h.stores.config.updateAgent(support.id, { slackPresence: { ...support.slackPresence, app } }, support.revision, 'system');
 }
 
 const UNINSTALLING: AgentAppLifecycle = {
@@ -1300,7 +1300,7 @@ async function addBilling(h: Harness): Promise<void> {
         botUserId: 'UBILLBOT', installedAt: h.installedAt, installedBy: 'U1',
       },
     },
-  }, billing.revision);
+  }, billing.revision, 'system');
 }
 
 test("an Agent's reply Slack echoes after its app began uninstalling stays its Agent's row in the thread record", async (t) => withHarness(t, async (h) => {
@@ -1611,7 +1611,7 @@ test("Admin's archive of an Agent not in Slack yet, with its app attached, retir
         icon: 'agent_avatar', allowDm: { channelId: 'D_U1', ts: '1.0' },
       },
     },
-  }, support.revision);
+  }, support.revision, 'system');
   h.calls.length = 0;
 
   const response = await (await ownerAdmin(h))('/admin/api/agents/agent_support/archive', {
@@ -1646,7 +1646,7 @@ test("Add to Slack on a message from before it was a link answers with the link,
       requestedHandle: 'support', normalizedHandle: 'support', desiredState: 'active', health: 'unpublished',
       errorCode: AWAITING_OWN_APP, avatar: support.slackPresence!.avatar,
     },
-  }, support.revision);
+  }, support.revision, 'system');
   const rotated = { accessToken: 'xoxe.xoxp-1-config-access', refreshToken: 'xoxe-1-config-refresh', teamId: TEAM, expiresAt: Date.now() + 12 * 3_600_000 };
   assert.equal(await saveConfigurationToken({ ...h.secrets(), slack: { rotate: async () => rotated, revoke: async () => {} } }, TEAM, 'xoxe-1-pasted-token-0000'), 'saved');
   const replies = () => slackPosts(h, 'chat.postEphemeral').map((body) => [body.get('channel'), body.get('user'), body.get('thread_ts'), body.get('text')]);
@@ -2187,7 +2187,7 @@ test("an Agent not in Slack yet answers in Chickpea's DM under its own name and 
       requestedHandle: 'support', normalizedHandle: 'support', desiredState: 'active', health: 'unpublished',
       errorCode: AWAITING_OWN_APP, avatar: support.slackPresence!.avatar,
     },
-  }, support.revision);
+  }, support.revision, 'system');
   const job = await admitSupportTurn(h, CHICKPEA_DM, '1900003050.000100', '1900003050.000200');
   assert.deepEqual(job.turn.speaker, { kind: 'chickpea_as_agent' });
   const reply = await postAsRun(h, job);
@@ -2852,7 +2852,7 @@ async function giveFinanceApp(h: Harness): Promise<void> {
         botUserId: FINANCE_BOT_USER, installedAt: h.installedAt, installedBy: 'U1',
       },
     },
-  }, finance.revision);
+  }, finance.revision, 'system');
   await writeAppSecrets(h.secrets(), FINANCE_APP, finance.id, { clientSecret: 'client-secret-2', signingSecret: 'signing-2', botToken: FINANCE_BOT }, null);
 }
 
@@ -3054,7 +3054,7 @@ async function attachSupportApp(h: Harness): Promise<void> {
         icon: 'agent_avatar', allowDm: { channelId: 'DOWNER', ts: '1.1' },
       },
     },
-  }, support.revision);
+  }, support.revision, 'system');
 }
 
 /** The Agents a Channel message Chickpea's bot heard was admitted for. */
@@ -3110,7 +3110,7 @@ test('a mention of an app Agent’s released user group routes to it only while 
     assert.equal(support.slackPresence?.kind, 'agent_app');
     if (support.slackPresence?.kind !== 'agent_app') return;
     const released = { userGroupId: 'SSUPPORT', ...(answers === undefined ? {} : { answers }) };
-    await h.stores.config.updateAgent(support.id, { slackPresence: { ...support.slackPresence, released } }, support.revision);
+    await h.stores.config.updateAgent(support.id, { slackPresence: { ...support.slackPresence, released } }, support.revision, 'system');
   };
   const text = '<!subteam^SSUPPORT|@support> what changed?';
   await setAnswers(true);
@@ -3134,7 +3134,7 @@ test('after Allow and before the group is off, a mention of the group and a ment
       released: { userGroupId: 'SSUPPORT', desiredState: 'active' as const, health: 'healthy' as const, answers: true },
       app: { ...support.slackPresence.app, switchProgress: 'group_pending' as const },
     },
-  }, support.revision);
+  }, support.revision, 'system');
   t.mock.method(console, 'info', () => undefined);
 
   const group = channelMessage('1900006000.000100', '<!subteam^SSUPPORT|@support> what changed?');
@@ -3398,7 +3398,7 @@ test("a schedule receipt in a workspace with no Agent app reads only its app bot
     return h.calls.slice(before).filter((call) => call.method !== 'auth.test').map((call) => `${call.method} ${call.token}`);
   };
   const support = await h.stores.config.getAgent('agent_support');
-  await h.stores.config.updateAgent(support.id, { slackPresence: userAgent('agent_support', 'Support', 'support').slackPresence! }, support.revision);
+  await h.stores.config.updateAgent(support.id, { slackPresence: userAgent('agent_support', 'Support', 'support').slackPresence! }, support.revision, 'system');
   const read: string[] = [];
   const inDm = await scheduleAction(h, 'support_dm_created', CHICKPEA_DM, '1900004720.000100', SAVED);
   assert.deepEqual(await deliver(inDm, read), [`reactions.add ${MAIN_BOT}`], 'the reaction alone');
@@ -3578,7 +3578,7 @@ test('a Slack event reads the Agents\' app bots only where some Agent has an app
         requestedHandle: 'support', normalizedHandle: 'support', desiredState: 'active', health: 'healthy',
         avatar: support.slackPresence!.avatar, userGroupId: 'SSUPPORT',
       },
-    }, support.revision);
+    }, support.revision, 'system');
 
     assert.equal((await h.deliverToChickpea(channelMessage('1900000400.000100', 'hello team').chickpea)).status, 200);
     assert.equal(reads.mock.callCount(), 0, 'no Agent has an app record, so nothing is read');
@@ -3586,7 +3586,7 @@ test('a Slack event reads the Agents\' app bots only where some Agent has an app
     const current = await h.stores.config.getAgent('agent_support');
     await h.stores.config.updateAgent(current.id, {
       slackPresence: { ...asUserGroupPresence(current.slackPresence), app: UNINSTALLING_ATTACHED },
-    }, current.revision);
+    }, current.revision, 'system');
     assert.equal((await h.deliverToChickpea(channelMessage('1900000400.000200', 'hello again').chickpea)).status, 200);
     assert.equal(reads.mock.callCount(), 1, 'an app record turns the read back on');
   });
@@ -3649,7 +3649,7 @@ function personaOnAnyAppToken(h: Harness): SlackCall[] {
 /** Support back on its user group, so every Agent in the workspace is a user-group Agent. */
 async function userGroupsOnly(h: Harness): Promise<void> {
   const support = await h.stores.config.getAgent('agent_support');
-  await h.stores.config.updateAgent(support.id, { slackPresence: userAgent('agent_support', 'Support', 'support').slackPresence! }, support.revision);
+  await h.stores.config.updateAgent(support.id, { slackPresence: userAgent('agent_support', 'Support', 'support').slackPresence! }, support.revision, 'system');
 }
 
 test("in Chickpea's DM a mention of the app Agent's bot addresses it as a handle does: it answers through Chickpea under its own name, and the thread's Agent can ask it", async (t) => withHarness(t, async (h) => {

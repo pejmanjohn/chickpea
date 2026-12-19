@@ -190,7 +190,7 @@ test('the teammate onboarding recorded is shown over an older Agent of the Owner
   assert.deepEqual(companion.connections.map(({ ref }: { ref: string }) => ref).sort(), ['orders-mail', 'orders-shop']);
   assert.ok((await connectForm('orders-shop')).headers.get('location')?.startsWith(`${ORIGIN}/setup/`), 'its Connect button works');
 
-  await f.config.archiveAgent('agent_orders');
+  await f.config.archiveAgent('agent_orders', undefined, 'system');
   assert.equal((await read()).companion.teammate.name, 'Older Agent', 'archived: back to the first by ID');
 });
 

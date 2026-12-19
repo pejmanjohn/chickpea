@@ -239,7 +239,7 @@ test('only the Agent\'s creator reads, starts or changes the record, while their
 test('a start is refused, and writes nothing, unless the Agent answers in the Channel and the creator may post there', async () => {
   const cases: Array<[AgentPendingSetupRefusal, (kit: RecipeKit) => Promise<unknown> | void]> = [
     ['agent_not_in_channel', (kit) => kit.config.deleteAgentChannelGrant(WORKSPACE, CHANNEL, AGENT)],
-    ['agent_unavailable', (kit) => kit.config.updateAgent(AGENT, { enabled: false })],
+    ['agent_unavailable', (kit) => kit.config.updateAgent(AGENT, { enabled: false }, undefined, 'system')],
     ['channel_unavailable', (kit) => { kit.views.set(`${CHANNEL}:U0CREATOR`, 'hidden'); }],
     ['slack_unavailable', (kit) => { kit.views.set(CHANNEL, 'unavailable'); }],
     ['channel_unavailable', async (kit) => {
@@ -817,7 +817,7 @@ for (const [stopped, expectBefore] of [
 test('a start whose check now fails is released: its inactive routine goes and its schedule waits', async () => {
   const arrangements: Array<[string, (kit: RecipeKit) => Promise<unknown> | void]> = [
     ['the Agent left the Channel', (kit) => kit.config.deleteAgentChannelGrant(WORKSPACE, CHANNEL, AGENT)],
-    ['the Agent was turned off', (kit) => kit.config.updateAgent(AGENT, { enabled: false })],
+    ['the Agent was turned off', (kit) => kit.config.updateAgent(AGENT, { enabled: false }, undefined, 'system')],
     ['the creator may no longer post there', (kit) => { kit.views.set(`${CHANNEL}:U0CREATOR`, 'hidden'); }],
   ];
   for (const [why, arrange] of arrangements) {
@@ -994,7 +994,7 @@ test('a malformed start that names another Agent\'s routine reaches it by no ste
       id: 'activation_forged', channelId: CHANNEL, actorMembershipId: CREATOR,
       schedules: [{ key: 'weekly', scheduleId: liveId, requiredConnectionAccountIds: [] }, { key: 'changes', scheduleId: stagedId, requiredConnectionAccountIds: [] }],
     };
-    assert.equal((await kit.config.updateAgentPendingSetup(AGENT, waitingSetup({ activation }), 1)).outcome, 'refused');
+    assert.equal((await kit.config.updateAgentPendingSetup(AGENT, waitingSetup({ activation }), 1, 'system')).outcome, 'refused');
   }
 
   // Each step, called as an internal caller could: fenced, with the other Agent's rows untouched.
@@ -1021,7 +1021,7 @@ test('a malformed start that names another Agent\'s routine reaches it by no ste
     (kit: RecipeKit) => readAgentPendingSetupView(kit.dependencies, AGENT, creator),
     (kit: RecipeKit) => readAgentPendingSetupView({ ...kit.dependencies, schedulingAvailable: () => false }, AGENT, creator),
     (kit: RecipeKit) => cancelAgentPendingSetupStart(kit.dependencies, AGENT),
-    async (kit: RecipeKit) => { await kit.config.archiveAgent(AGENT); await kit.config.restoreAgent(AGENT); },
+    async (kit: RecipeKit) => { await kit.config.archiveAgent(AGENT, undefined, 'system'); await kit.config.restoreAgent(AGENT, undefined, undefined, 'system'); },
     async (kit: RecipeKit) => {
       await kit.config.deleteAgentChannelGrant(WORKSPACE, CHANNEL, AGENT);
       const agent = await kit.config.getAgent(AGENT);
@@ -1125,12 +1125,12 @@ test('a start that loses its write to an edit of the Agent starts nothing and sa
   const kit = await readyKit();
   let edited = false;
   // Someone renames the Agent between this start's read and its write.
-  const updateAgentPendingSetup: RecipeKit['config']['updateAgentPendingSetup'] = async (agentId, pendingSetup, expectedRevision) => {
+  const updateAgentPendingSetup: RecipeKit['config']['updateAgentPendingSetup'] = async (agentId, pendingSetup, expectedRevision, editor) => {
     if (!edited) {
       edited = true;
-      await kit.config.updateAgent(AGENT, { name: 'Weekly Reporter' });
+      await kit.config.updateAgent(AGENT, { name: 'Weekly Reporter' }, undefined, 'system');
     }
-    return kit.config.updateAgentPendingSetup(agentId, pendingSetup, expectedRevision);
+    return kit.config.updateAgentPendingSetup(agentId, pendingSetup, expectedRevision, editor);
   };
   const dependencies: AgentPendingSetupDependencies = {
     ...kit.dependencies,
@@ -1246,7 +1246,7 @@ test('archiving cancels an unresolved start: the routines it staged go, and a re
   const inactive = kit.allRoutines()[0]!;
   assert.equal(inactive.state, 'pending_authority');
 
-  const archived = await kit.config.archiveAgent(AGENT);
+  const archived = await kit.config.archiveAgent(AGENT, undefined, 'system');
   assert.equal(archived.lifecycle, 'archived');
   assert.equal(kit.stored(), null);
   assert.deepEqual(kit.allRoutines(), []);
@@ -1259,7 +1259,7 @@ test('archiving cancels an unresolved start: the routines it staged go, and a re
     agentId: AGENT, activationId: 'activation_test_1', scheduleKey: 'weekly', routineId: inactive.id,
   }), { outcome: 'fenced' });
 
-  await kit.config.restoreAgent(AGENT);
+  await kit.config.restoreAgent(AGENT, undefined, undefined, 'system');
   assert.equal(kit.stored(), null);
   assert.deepEqual(live(kit), []);
   assert.deepEqual(kit.references(), []);
@@ -1276,7 +1276,7 @@ test('an archive by a store on older code leaves the record and what its start s
   const copy = (table: string) => kit.db.all(`SELECT * FROM ${table}`).map((row) => ({ ...row }));
   const rows = { routines: copy('routines'), routine_pending_authority: copy('routine_pending_authority') };
   assert.equal(rows.routines.length, 1);
-  await kit.config.archiveAgent(AGENT);
+  await kit.config.archiveAgent(AGENT, undefined, 'system');
   for (const [table, kept] of Object.entries(rows)) {
     for (const row of kept) {
       const columns = Object.keys(row);
@@ -1291,9 +1291,9 @@ test('an archive by a store on older code leaves the record and what its start s
   // While it is archived, nothing lists the staged routine and nothing starts.
   assert.deepEqual(kit.routineLogic.listRoutines(WORKSPACE), []);
   assert.deepEqual(claimed(kit, START + 30 * 24 * HOUR), []);
-  assert.equal((await kit.config.updateAgentPendingSetup(AGENT, null, (await kit.config.getAgent(AGENT)).revision)).outcome, 'refused');
+  assert.equal((await kit.config.updateAgentPendingSetup(AGENT, null, (await kit.config.getAgent(AGENT)).revision, 'system')).outcome, 'refused');
 
-  await kit.config.restoreAgent(AGENT);
+  await kit.config.restoreAgent(AGENT, undefined, undefined, 'system');
   assert.equal(kit.stored(), null);
   assert.deepEqual(kit.allRoutines(), []);
   assert.equal(Number(kit.db.get('SELECT COUNT(*) AS count FROM routine_pending_authority')?.count), 0);
@@ -1304,11 +1304,11 @@ test('an archive by a store on older code leaves the record and what its start s
 test('archiving keeps a schedule that already started as an ordinary paused one, and clears what waited', async () => {
   const kit = await readyKit({ connected: false });
   assert.deepEqual((await start(kit)).started, ['changes']);
-  await kit.config.archiveAgent(AGENT);
+  await kit.config.archiveAgent(AGENT, undefined, 'system');
   assert.equal(kit.stored(), null);
   assert.deepEqual(live(kit), [`${CHANGES}:active:${CHANNEL}`]);
   assert.deepEqual(kit.references().map(({ state }) => state), ['paused']);
-  await kit.config.restoreAgent(AGENT);
+  await kit.config.restoreAgent(AGENT, undefined, undefined, 'system');
   assert.deepEqual(kit.references().map(({ state }) => state), ['active']);
   assert.equal(kit.stored(), null);
   await kit.connect();

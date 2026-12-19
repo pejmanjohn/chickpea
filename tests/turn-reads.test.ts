@@ -134,16 +134,17 @@ test("a turn reads each model credential once, and a failed read answers only it
   assert.equal(failures, 2);
 });
 
-/** A stub whose RPCs answer from `answers`, logging each one sent; `stateReadBatch` as the state store answers it. */
+/** A stub whose RPCs answer from `answers`, logging each one sent; `configReadTurnBatch` as the state store answers it. */
 function loggingStub(answers: Record<string, (...args: never[]) => Promise<Answer>>, log: string[], batch = true): TagStateRpc {
   return new Proxy({}, {
     get: (_target, name) => typeof name !== 'string' || name === 'then' ? undefined : (...args: never[]) => {
       const kind = (args[0] as { kind?: unknown } | undefined)?.kind;
       log.push(typeof kind === 'string' ? `${name}:${kind}` : name);
-      if (name === 'stateReadBatch') {
+      if (name === 'configReadTurnBatch') {
         return batch
-          ? answerStateReads((args as unknown[])[0] as readonly StateRead[], answers)
-          : Promise.reject(new TypeError('The RPC receiver does not implement the method "stateReadBatch".'));
+          ? answerStateReads((args as unknown[])[1] as readonly StateRead[], answers).then(rows =>
+            [okAnswer({ kind: 'ordinary', comparison: '' }), ...rows])
+          : Promise.reject(new TypeError('The RPC receiver does not implement the method "configReadTurnBatch".'));
       }
       const answer = answers[name];
       return answer ? answer(...args) : Promise.resolve({ ok: false, error: { code: 'internal', message: `no ${name}` } });
@@ -301,7 +302,7 @@ function laneAnswers(stores: AppStores): Record<string, (...args: never[]) => Pr
       answer(async () => ({ kind: 'agent_memory', memory: await stores.memory.getAgentMemory(request.agentId) })),
     threadRunnerTurn: () => answer(() => null),
   };
-  for (const method of ['getAgent', 'listAgentChannelGrants', 'listConnectionAccounts', 'listAgentConnectionBindings',
+  for (const method of ['getAgentFunding', 'getAgent', 'listAgentChannelGrants', 'listConnectionAccounts', 'listAgentConnectionBindings',
     'getAgentModelRole', 'getWorkspaceModelRole', 'getWorkspaceInstallation', 'listSlackPublicContext',
     'getWorkspaceModelDefault', 'listAgents']) {
     answers[`config${method[0]!.toUpperCase()}${method.slice(1)}`] =
@@ -375,7 +376,7 @@ function hostedEnv(): PlatformEnv {
 }
 
 /** Calls the batch did not answer, apart from the batch itself. */
-const separateReads = (log: readonly string[]) => log.filter((entry) => entry !== 'stateReadBatch');
+const separateReads = (log: readonly string[]) => log.filter((entry) => entry !== 'configReadTurnBatch');
 
 async function assertSamePreparation(lane: RunPlanLane, fixture: SlackFixture, env: PlatformEnv, label: string) {
   const separate: string[] = [];
@@ -383,7 +384,7 @@ async function assertSamePreparation(lane: RunPlanLane, fixture: SlackFixture, e
   const before = await prepareThroughProxies(lane, fixture, env, false, separate);
   const after = await prepareThroughProxies(lane, fixture, env, true, batchedLog);
   assert.deepEqual(after, before, `${label}: the batch prepares what the separate reads prepare`);
-  assert.ok(batchedLog.includes('stateReadBatch'), `${label}: the batch was sent`);
+  assert.ok(batchedLog.includes('configReadTurnBatch'), `${label}: the batch was sent`);
   return { separate, batched: separateReads(batchedLog), prepared: after };
 }
 
@@ -420,7 +421,7 @@ test("a hosted turn reads its model credentials in the batch, once, BYOK or plat
   await withRunPlanLane(async (lane) => {
     const fixture: SlackFixture = { ...SLACK_FIXTURES[1]!, name: 'hosted Channel, by Alice' };
     const env = hostedEnv();
-    await lane.stores.config.updateAgent(READY_AGENT, { model: 'anthropic/claude-sonnet-4-6' } as never);
+    await lane.stores.config.updateAgent(READY_AGENT, { model: 'anthropic/claude-sonnet-4-6' } as never, undefined, 'system');
     await rotateInstallationModelCredential('anthropic', { kind: 'save', apiKey: 'sk-ant-test-not-a-key' }, {
       env, settings: lane.stores.settings, usage: lane.stores.usage,
     });
@@ -493,7 +494,7 @@ test("a hosted turn reads its model credentials in the batch, once, BYOK or plat
     assert.deepEqual(batched.answers, separate.answers, 'the same sources, attribution and key');
     assert.equal(separate.answers[2], 'sk-ant-test-not-a-key');
     assert.ok(separate.reads > PROVIDER_KEY_IDS.length, `separately, each reader reads the records: ${separate.reads}`);
-    assert.deepEqual(batched.log, ['stateReadBatch'], 'batched, each record is read once, in the batch');
+    assert.deepEqual(batched.log, ['configReadTurnBatch'], 'batched, each record is read once, in the batch');
     t.diagnostic(`credential records read separately: ${separate.reads}; batched: once each, in one batch`);
 
     configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, funding: async () => 'platform', admit: async () => 'admitted', charge: async () => undefined, ...NO_RUN_FEES });
@@ -518,7 +519,7 @@ test('against a state store without the batch, the turn reads as it did', async 
     const config = new CfConfigStore(stub);
     const agent = await withTurnReads(reads, () => config.getAgent(READY_AGENT));
     assert.equal(agent.id, READY_AGENT);
-    assert.deepEqual(log, ['stateReadBatch', 'configGetAgent'], 'the batch failed; the read made its own RPC');
+    assert.deepEqual(log, ['configReadTurnBatch', 'configGetAgent'], 'the batch failed; the read made its own RPC');
     assert.ok(before.plan);
   });
 });
@@ -548,7 +549,7 @@ test('an attempt that prepares no dispatch gets no batch: one past its preparati
   } as unknown as PendingTurnJob), undefined, 'a management approval');
   assert.deepEqual(await sent(), [], 'and neither sends a batch');
   assert.ok(prefetchTurnReads(env, job) instanceof TurnReads, 'a first attempt of any other turn has its batch');
-  assert.deepEqual(await sent(), ['stateReadBatch']);
+  assert.deepEqual(await sent(), ['configReadTurnBatch']);
 });
 
 // Defect caught: the Work run and binding a turn's lifecycle opens with left
@@ -570,7 +571,7 @@ test("a runner's batch answers the turn's Work run and the binding its presentat
   const reads = prefetchTurnReads({ TAG_STATE: { getByName: () => stub } } as unknown as PlatformEnv, job, binding.id);
   const read = await withTurnReads(reads, async () => [await work.getRun(run.id as never), await work.getBinding(binding.id as never)]);
   assert.deepEqual(read, [run, binding]);
-  assert.deepEqual(log, ['stateReadBatch'], 'neither read left the batch');
+  assert.deepEqual(log, ['configReadTurnBatch'], 'neither read left the batch');
 });
 
 // Defect caught: a lease check answered from the batch, so an installation

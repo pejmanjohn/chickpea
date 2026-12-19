@@ -221,7 +221,7 @@ test('the welcome Chickpea posted for an Agent is posted again by that Agent onc
     await f.config.updateAgent(
       'agent_help',
       { slackPresence: { ...stuck.slackPresence!, requestedHandle: 'help' } },
-      stuck.revision,
+      stuck.revision, 'system',
     );
     const live = await f.reconciler.retry('agent_help');
     assert.equal(live.slackPresence?.health, 'healthy');
@@ -264,7 +264,7 @@ test('the welcome Chickpea posted for an Agent is posted again by that Agent onc
     await f.config.updateAgent(
       'agent_help',
       { slackPresence: { ...healthy.slackPresence!, health: 'needs_attention' } },
-      healthy.revision,
+      healthy.revision, 'system',
     );
     await f.reconciler.retry('agent_help');
     assert.equal(f.queuedWelcomes.length, 2, 'a handle live again is announced again');
@@ -288,7 +288,7 @@ test('a handle that goes live before Chickpea posts its fallback leaves one welc
     await f.config.updateAgent(
       'agent_help',
       { slackPresence: { ...stuck.slackPresence!, requestedHandle: 'help' } },
-      stuck.revision,
+      stuck.revision, 'system',
     );
     await f.reconciler.retry('agent_help');
     assert.deepEqual(await f.drain(), { delivered: 1, retried: 0, failed: 0 });
@@ -335,7 +335,7 @@ test('an MCP creation\'s direct-message welcome is posted again by its Agent onc
     await f.config.updateAgent(
       'agent_help',
       { slackPresence: { ...stuck.slackPresence!, requestedHandle: 'help' } },
-      stuck.revision,
+      stuck.revision, 'system',
     );
     await f.reconciler.retry('agent_help');
     const owed = await f.management.getOutboxForOperation('agent_welcome_op_mcp_published');

@@ -540,7 +540,7 @@ test('add_agent_to_channel keeps the Channel waiting for an Agent not in Slack y
   const created = await createFixtureAgent(f, 'agent_research');
   await f.config.updateAgent('agent_research', {
     slackPresence: { ...asUserGroup(created.slackPresence), desiredState: 'active', health: 'unpublished', errorCode: 'awaiting_own_app' },
-  }, created.revision);
+  }, created.revision, 'system');
   await f.config.putChannel({ workspaceId: teamId, channelId: 'C_SUPPORT', label: 'support', lifecycle: 'active' });
   const added = structured(await call('add_agent_to_channel', {
     agentId: 'agent_research', channelId: 'C_SUPPORT', idempotencyKey: 'add-waiting',
@@ -561,7 +561,7 @@ test('add_agent_to_channel for a private Channel says the waiting Agent answers 
   const created = await createFixtureAgent(f, 'agent_research');
   await f.config.updateAgent('agent_research', {
     slackPresence: { ...asUserGroup(created.slackPresence), desiredState: 'active', health: 'unpublished', errorCode: 'awaiting_own_app' },
-  }, created.revision);
+  }, created.revision, 'system');
   await f.config.putChannel({ workspaceId: teamId, channelId: 'C_SUPPORT', label: 'support', lifecycle: 'active' });
   const added = structured(await call('add_agent_to_channel', {
     agentId: 'agent_research', channelId: 'C_SUPPORT', idempotencyKey: 'add-waiting-private',
@@ -799,7 +799,7 @@ test('create_agent returns the version its Channel grants leave, and a confirm a
       const grant = await fixture.config.putAgentChannelGrant({
         workspaceId, channelId, agentId, status: 'active', createdByMembershipId: actor.membershipId, channelLabel: 'support',
       });
-      const agent = await fixture.config.updateAgent(agentId, { description: 'Joined.' });
+      const agent = await fixture.config.updateAgent(agentId, { description: 'Joined.' }, undefined, 'system');
       return { grant, agent };
     },
   };
@@ -839,7 +839,7 @@ test('create_agent where each new Agent is its own Slack app says the Agent is n
           agent: await f.config.updateAgent(agentId, {
             lifecycle: 'active',
             slackPresence: { ...asUserGroup(current.slackPresence), desiredState: 'active', health: 'unpublished', errorCode: 'awaiting_own_app' },
-          }, current.revision),
+          }, current.revision, 'system'),
         };
       },
     },
@@ -867,7 +867,7 @@ test('create_agent with Channels where each new Agent is its own Slack app keeps
           agent: await fixture.config.updateAgent(agentId, {
             lifecycle: 'active',
             slackPresence: { ...asUserGroup(current.slackPresence), desiredState: 'active', health: 'unpublished', errorCode: 'awaiting_own_app' },
-          }, current.revision),
+          }, current.revision, 'system'),
         };
       },
       publishAgentChannel: keepsChannelWaiting(() => fixture),
@@ -998,7 +998,7 @@ test('an edit made while an import reads GitHub refuses the import, and the edit
   await createFixtureAgent(f, 'agent_research', { skills: [CITE] });
   edit = async () => {
     const current = await f.config.getAgent('agent_research');
-    await f.config.updateAgent('agent_research', { skills: [{ ...CITE, instructions: 'Cite three.\n' }] }, current.revision);
+    await f.config.updateAgent('agent_research', { skills: [{ ...CITE, instructions: 'Cite three.\n' }] }, current.revision, 'system');
   };
   // The import is written at the revision its check passed on, so the edit refuses it rather than being overwritten.
   const refused = errorOf(await call('import_skill_from_github', {

@@ -1838,7 +1838,7 @@ test('a web chat run shows its own person Web chat and a link to the Agent\'s pa
   assert.equal(code(await w.member('get_agent_run', { runId: row!.runId })), 'not_found');
 
   // The person may no longer DM the Agent: the run stays, its words do not.
-  await w.f.config.updateAgent(AGENT, { enabled: false });
+  await w.f.config.updateAgent(AGENT, { enabled: false }, undefined, 'system');
   const after = await list(w);
   assert.equal(after.runs.length, 1);
   assert.equal((after.runs[0] as Record<string, unknown>).ask, undefined);

@@ -232,7 +232,7 @@ test('setup lists editable draft Agents that are on without mutating and Add pub
         requestedHandle: 'draft-renamed',
         normalizedHandle: 'draft-renamed',
       },
-    }, published.revision);
+    }, published.revision, 'system');
     assert.deepEqual(await f.service.add({
       ...beginInput, setupId: begun.setupId, agentId: 'agent_draft',
     }), {
@@ -260,7 +260,7 @@ test('Add refuses an Agent turned off after the card listed it, before claiming 
     const begun = await f.service.begin(beginInput);
     assert.deepEqual(begun.agents.map(({ agentId }) => agentId), ['agent_desk']);
     const listed = await f.config.getAgent('agent_desk');
-    await f.config.updateAgent(listed.id, { enabled: false }, listed.revision);
+    await f.config.updateAgent(listed.id, { enabled: false }, listed.revision, 'system');
 
     await assert.rejects(
       f.service.add({ ...beginInput, setupId: begun.setupId, agentId: 'agent_desk' }),
@@ -301,14 +301,14 @@ test('setup rechecks full membership, Channel membership, binding, expiry, and r
       PrivateChannelSetupError,
     );
     const unrelated = await f.config.getAgent('agent_b');
-    await f.config.updateAgent('agent_b', { description: 'unrelated change' }, unrelated.revision);
+    await f.config.updateAgent('agent_b', { description: 'unrelated change' }, unrelated.revision, 'system');
     assert.equal((await f.service.add({
       ...beginInput, setupId: begun.setupId, agentId: 'agent_a',
     })).kind, 'completed');
 
     const stale = await f.service.begin(beginInput);
     const selected = await f.config.getAgent('agent_b');
-    await f.config.updateAgent('agent_b', { description: 'selected changed' }, selected.revision);
+    await f.config.updateAgent('agent_b', { description: 'selected changed' }, selected.revision, 'system');
     await assert.rejects(
       () => f.service.add({ ...beginInput, setupId: stale.setupId, agentId: 'agent_b' }),
       (error: unknown) => error instanceof PrivateChannelSetupError && error.code === 'stale',
@@ -426,7 +426,7 @@ test('Add denies lost Agent edit authority and setup requires current bot member
     await f.config.updateAgent(
       selected.id,
       { creatorMembershipId: 'membership_other' },
-      selected.revision,
+      selected.revision, 'system',
     );
     await assert.rejects(
       () => f.service.add({ ...beginInput, setupId: begun.setupId, agentId: selected.id }),

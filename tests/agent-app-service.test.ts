@@ -234,7 +234,7 @@ async function fixture(
   const support = await config.createAgent(agent('agent_support', 'Support', 'support', 'userGroupId' in options ? options.userGroupId : 'S1'));
   await config.ensureWorkspaceInstallation({ workspaceId: TEAM, teamId: TEAM, transportMode: 'direct', defaultAgentId: support.id, runtimeContract: 'chickpea-v1' });
   if (options.avatarPx) {
-    await uploadAgentAvatar({ config, settings, agentId: support.id, bytes: png(options.avatarPx), contentType: 'image/png', publicOrigin: 'https://core.test' });
+    await uploadAgentAvatar({ editor: 'system', config, settings, agentId: support.id, bytes: png(options.avatarPx), contentType: 'image/png', publicOrigin: 'https://core.test' });
   }
   const calls = new ExternalCalls();
   const slack = new FakeSlack(calls);
@@ -267,7 +267,7 @@ async function fixture(
     now: () => clock.now, publicOrigin: async () => 'https://core.test',
     userGroupPermissionMissing: async () => f.permission.missing,
     armSwitch: async () => undefined,
-    memberInSlack: async (id) => ({ membershipId: id, slackUserId: id, role: 'owner' }),
+    ownerMembership: async (_team, user) => user, memberInSlack: async (id) => ({ membershipId: id, slackUserId: id, role: 'owner' }),
   });
   return f;
 }
@@ -288,7 +288,7 @@ async function setApp(
       kind: 'agent_app', requestedHandle: 'support', normalizedHandle: 'support', desiredState: 'active', health: 'pending',
       avatar: agent.slackPresence!.avatar, released, app,
     },
-  }, agent.revision);
+  }, agent.revision, 'system');
 }
 
 /** An older record that has yet to release its group, as that order started every move. */
@@ -645,7 +645,7 @@ test("an undone start gives back the user group's state from before the start, a
       avatar: agent.slackPresence!.avatar, released: { userGroupId: 'S1' },
       app: { state: 'needs_attention', at: NOW, startedBy: OWNER, reason: 'handle_release_failed', resume: 'releasing_handle' },
     },
-  }, agent.revision);
+  }, agent.revision, 'system');
   older.transport.refuseDisable = true;
   await older.service.retry('agent_support', OWNER);
   assert.deepEqual(await presenceOf(older), { kind: undefined, desiredState: 'active', health: 'pending', userGroupId: 'S1' },
@@ -779,4 +779,15 @@ test('refusals at the other steps log too, each with the app it concerns', async
   ]);
   const app = await appOf(icon);
   assert.equal(app?.state === 'awaiting_consent' && app.icon, 'not_set', 'a refused icon does not stop the app');
+});
+
+
+test('starting an app uses the pressing Owner as editor before the system reconciles it', async t => {
+  for (const creatorMembershipId of [OWNER, 'other_creator']) {
+    const f = await fixture(t);
+    await f.config.updateAgent('agent_support', { creatorMembershipId }, undefined, 'system');
+    await (await import('./fixtures/engine-binding.ts')).enroll(f.config, 'agent_support');
+    assert.equal((await f.service.start('agent_support', OWNER)).kind, 'started');
+    assert.equal((await f.config.getAgentFunding('agent_support')).kind, creatorMembershipId === OWNER ? 'engine' : 'unavailable');
+  }
 });

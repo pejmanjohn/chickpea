@@ -27,11 +27,13 @@ async function fixture(t: TestContext) {
   turn.actorMembershipId = actorMembershipId;
   const agentId = 'agent_sprout';
   const model = 'anthropic/claude-sonnet-4-6';
-  const agent = config.createAgent({
+  let agent = config.createAgent({
     id: agentId, name: 'Sprout', instructions: 'Private instructions', enabled: true,
     creatorMembershipId: actorMembershipId, lifecycle: 'active', model,
     skills: [], mcpServers: [], apiConnections: [], repositories: [],
   });
+  await (await import('./fixtures/engine-binding.ts')).enroll(ports.config, agentId, model);
+  agent = config.getAgent(agentId);
   Object.assign(assignment, { agent, agentId, model });
   const account = config.putConnectionAccount({
     id: 'connection_orders', providerId: 'orders-mcp', label: 'Orders', workspaceId,
@@ -101,7 +103,7 @@ for (const [change, expected] of [
       case 'remove Slack binding':
         t.mock.method(stores.identity, 'resolveSlackIdentity', () => undefined);
         break;
-      case 'edit agent': config.updateAgent(agent.id, { instructions: 'Edited' }, agent.revision); break;
+      case 'edit agent': config.updateAgent(agent.id, { instructions: 'Edited' }, agent.revision, 'system'); break;
       case 'revoke connection': config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision); break;
       case 'stop':
         assert.equal(turnJobs.steer({

@@ -246,7 +246,7 @@ test('a fix that would change the Agent goes to the chat, and a link fix opens o
 test('a turned-off Agent\'s check offers to turn it back on, through the chat', async (t) => {
   const { f, teamId, call, card } = await harness(t, 'health-off');
   await seedOps(f, teamId);
-  await f.config.updateAgent('agent_ops', { enabled: false });
+  await f.config.updateAgent('agent_ops', { enabled: false }, undefined, 'system');
   const health = card();
   await health.result(await call('check_agent', { agentId: 'agent_ops' }));
   const row = rows(health.shown).find((line) => line.includes('turned off'));

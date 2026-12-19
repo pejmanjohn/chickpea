@@ -74,7 +74,7 @@ async function world(t: TestContext, suffix: string, options: { cards?: boolean 
   const version = async () => (await call('get_agent', { agentId: 'agent_support' })).structuredContent!.version as string;
   let keys = 0;
   const turnOff = async () => {
-    await f.config.updateAgent('agent_support', { enabled: true });
+    await f.config.updateAgent('agent_support', { enabled: true }, undefined, 'system');
     return call('update_agent', { agentId: 'agent_support', version: await version(), on: false, idempotencyKey: `off-${keys += 1}` });
   };
   return { ...server, runs, version, turnOff };
@@ -83,7 +83,7 @@ async function world(t: TestContext, suffix: string, options: { cards?: boolean 
 /** What Slack does after create_agent: the Agent joins and its hello is delivered. */
 async function sayHello(f: Awaited<ReturnType<typeof world>>['f'], clock: { now: number }, agentId: string) {
   const agent = await f.config.getAgent(agentId);
-  await f.config.updateAgent(agentId, { model: 'local-stub/invoices', slackPresence: { ...agent!.slackPresence!, health: 'healthy' } });
+  await f.config.updateAgent(agentId, { model: 'local-stub/invoices', slackPresence: { ...agent!.slackPresence!, health: 'healthy' } }, undefined, 'system');
   const claimed = await f.management.claimDueOutbox(clock.now, 25, clock.now + 60_000);
   const hello = claimed.find(({ receipt }) => 'kind' in receipt && receipt.kind === 'agent_created_welcome')!;
   await f.management.settleOutbox({ outboxId: hello.outboxId, outcome: 'delivered', at: clock.now, deliveryRef: 'D1:1.1' });

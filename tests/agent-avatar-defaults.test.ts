@@ -99,7 +99,7 @@ test('generated gateway avatar preparation publishes and persists the immutable 
         assert.ok(bytes.length > 0);
         return 'https://gateway.test/avatars/agent_default/rev_' + revision + '.png';
       },
-      updateAgent: async (...args) => store.updateAgent(...args),
+      updateAgent: async (...args) => store.updateAgent(...args, 'system'),
     });
     assert.equal(publications, 1);
     assert.equal(prepared.slackPresence?.avatar.url,
@@ -111,7 +111,7 @@ test('generated gateway avatar preparation publishes and persists the immutable 
       installation: { workspaceId: 'T1', transportMode: 'direct' },
       agent: prepared,
       publish: async () => { throw new Error('must not publish'); },
-      updateAgent: async (...args) => store.updateAgent(...args),
+      updateAgent: async (...args) => store.updateAgent(...args, 'system'),
     }), prepared);
   } finally { db.close(); }
 });
@@ -171,7 +171,7 @@ test('upgrade replaces legacy defaults once while preserving historical URLs and
 
     const customReplacement = migratedStore.updateAgent(before.id, {
       slackPresence: { ...migrated.slackPresence!, avatar: { kind: 'uploaded', revision: 3, url: 'https://images.test/replacement.png' } },
-    });
+    }, undefined, 'system');
     assert.deepEqual(refreshLegacyAgentAvatar(frozen, customReplacement).slackPresence?.avatar,
       customReplacement.slackPresence?.avatar);
     assert.equal(refreshLegacyAgentAvatar(customReplacement, migrated), customReplacement);

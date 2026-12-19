@@ -861,7 +861,7 @@ test('runTurn suppresses model prose and defers one immediate-creation welcome',
         health: 'healthy',
         userGroupId: 'SRUNTURNDECK',
       },
-    }, created.revision);
+    }, created.revision, 'system');
     const storedCreation = await f.management.getRequest(applied.operationId);
     assert.ok(storedCreation);
     assert.equal(storedCreation.status, 'completed');
@@ -1201,7 +1201,7 @@ async function deferredWelcomeTurn(name: string) {
       health: 'healthy',
       userGroupId: 'SWELCOMERUNDECK',
     },
-  }, created.revision);
+  }, created.revision, 'system');
 
   const work = new SqliteWorkStore(':memory:');
   const admitted = await work.admitShadowRun(prepareSlackShadowAdmission({
@@ -2781,7 +2781,7 @@ test('a lease lost after visible activity and agent completion settles a frozen-
       },
       async agentPrompt(): Promise<AgentDispatchResult> {
         const live = await config.getAgent(assignment.agentId);
-        await config.updateAgent(assignment.agentId, { enabled: false }, live.revision);
+        await config.updateAgent(assignment.agentId, { enabled: false }, live.revision, 'system');
         return {
           text: 'This answer must not be delivered after the lease changes.',
           requestedModel: null,
@@ -3643,7 +3643,7 @@ test(`a successful own-turn memory write ${verb} ${scenario.name}`, async () => 
           await f.memory.putAgentMemory({ agentId: agent.id, expectedRevision: memoryUpdate.revision, body: '' });
         } else if (scenario.afterWrite === 'disable') {
           const live = await f.config.getAgent(agent.id);
-          await f.config.updateAgent(agent.id, { enabled: false }, live.revision);
+          await f.config.updateAgent(agent.id, { enabled: false }, live.revision, 'system');
         }
         return { text: MEMORY_DRAFT, memoryUpdate,
           ...(scenario.table ? { tablePresentations: [MEMORY_DRAFT_TABLE], displayComponents: MEMORY_DRAFT_DETAILS } : {}),

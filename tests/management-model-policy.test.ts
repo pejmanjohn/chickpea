@@ -562,7 +562,7 @@ test('undoing an Agent image model still works after the Agent\'s revision moved
 
     // A presence sync writes the Agent row and leaves what the Agent is set up to do.
     const pinnedAt = await f.config.getAgent(research.id);
-    const synced = await f.config.updateAgent(research.id, {}, pinnedAt.revision);
+    const synced = await f.config.updateAgent(research.id, {}, pinnedAt.revision, 'system');
     assert.ok(synced.revision > pinnedAt.revision, 'the Agent revision moved');
 
     const undone = await undo(service, owner, pinned.operationId);
@@ -579,12 +579,12 @@ test('undoing an Agent image model is refused once someone else has changed the 
     const elsewhere: Array<[string, (agent: CustomAgentConfig) => Promise<unknown>]> = [
       // The Agent save in Admin writes the row and the role together, so the revision moves too.
       ['the Agent save in Admin', (current) => f.config.updateAgentWithModelRoles(
-        current.id, {}, [{ role: 'image', modelId: CHATGPT_IMAGE }], current.revision)],
+        current.id, {}, [{ role: 'image', modelId: CHATGPT_IMAGE }], current.revision, 'system')],
       // The role table alone leaves the Agent's revision where it was.
       ['the role table alone', (current) => f.config.putAgentModelRole({
         agentId: current.id, role: 'image', modelId: CHATGPT_IMAGE })],
       ['an edit to the Agent', (current) => f.config.updateAgent(
-        current.id, { instructions: 'Answer the team, briefly.' }, current.revision)],
+        current.id, { instructions: 'Answer the team, briefly.' }, current.revision, 'system')],
     ];
     for (const [index, [how, change]] of elsewhere.entries()) {
       const research = await f.config.createAgent(agentInput(f, `agent_research_${index}`));

@@ -1479,7 +1479,7 @@ test('remove_website_login confirms first, and a member cannot remove a team log
     host: 'portal.example.com', label: 'Vendor portal', ownerKind: 'team', createdByMembershipId: f.owner.membership.id,
     method: 'credentials', username: 'ops@example.com', password: 'synthetic-portal-password',
   });
-  await f.config.updateAgent(agent.id, { websiteLogins: [{ loginId: login.id, level: 'check', enabled: true }] }, agent.revision);
+  await f.config.updateAgent(agent.id, { websiteLogins: [{ loginId: login.id, level: 'check', enabled: true }] }, agent.revision, 'system');
   const owner = as('owner');
   assert.deepEqual(structured(await owner('get_agent', { agentId: agent.id })).websiteLogins, [{ loginId: login.id, site: 'portal.example.com' }]);
 

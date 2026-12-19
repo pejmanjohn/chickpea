@@ -573,10 +573,10 @@ test('each scheduled read and List call rechecks the runs-as member, the Agent a
     await f.config.putAgentChannelGrant(grant, 0);
     await read();
 
-    await f.config.updateAgent(agent.id, { enabled: false }, (await f.config.getAgent(agent.id)).revision);
+    await f.config.updateAgent(agent.id, { enabled: false }, (await f.config.getAgent(agent.id)).revision, 'system');
     await assert.rejects(lists(), /no longer available/);
     await assert.rejects(read(), (error: unknown) => error instanceof SlackReadError && error.code === 'agent_unavailable');
-    await f.config.updateAgent(agent.id, { enabled: true }, (await f.config.getAgent(agent.id)).revision);
+    await f.config.updateAgent(agent.id, { enabled: true }, (await f.config.getAgent(agent.id)).revision, 'system');
     await read();
 
     await f.identity.setMembershipAccessOverlay({ membershipId: f.admin.membership.id, organizationId: f.admin.membership.organizationId, accessStatus: 'suspended' });

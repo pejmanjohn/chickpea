@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { resolveAgentRunPlan, type AgentRunPlanRequest } from '../src/agents/run-plan-resolution.ts';
 import { parseRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import type { PlatformEnv } from '../src/config/state-backend.ts';
-import { unusedEngineBinding } from './fixtures/engine-binding.ts';
+import { enroll, unusedEngineBinding } from './fixtures/engine-binding.ts';
 import { freezeRuntimePlanForTurn } from '../src/slack/run-turn.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 import legacyFixture from './fixtures/runtime-plan/v0.1.26-attached-container.json' with { type: 'json' };
@@ -136,10 +136,13 @@ test('the committed plan fixtures parse exactly as before', () => {
 test('an engine route freezes the engine model, resolves no provider key and mounts no coding workspace', async () => {
   await withRunPlanLane(async (lane) => {
     const fixture = SLACK_FIXTURES.find(({ agentId }) => agentId === UNREADY_AGENT)!;
+    await enroll(lane.stores.config, UNREADY_AGENT);
     const frozen = await withCloudflareUserAgent(() => freeze(lane, fixture, ENGINE_LANE));
     assert.equal(frozen.failure, undefined);
     const { resolvedModel, decideCodingWorkspace, ...rest } = frozen.request!;
-    assert.deepEqual(rest, await requestAtBase(lane, fixture, ENGINE_LANE));
+    const expected = await requestAtBase(lane, fixture, ENGINE_LANE);
+    expected.assignment.modelAttribution = { source: 'pinned', providerId: 'anthropic' };
+    assert.deepEqual(rest, expected);
     assert.deepEqual(resolvedModel, {
       runtimeModel: 'claude-code/claude-sonnet-4-6',
       runtimeModelRoute: { source: 'native_engine', engine: 'claude-code' },

@@ -2444,8 +2444,13 @@ test('a fresh state store finds an interrupted alarm dispatch to resume', () => 
 });
 
 test('the ledger settles a foreign requester before execution or retry', async () => {
-  const { unusedEngineBinding, useOfflineEngineLaneForTests } = await import('./fixtures/engine-binding.ts');
-  const db = openStateDb(':memory:');
+  const { enroll, unusedEngineBinding, useOfflineEngineLaneForTests } = await import('./fixtures/engine-binding.ts');
+  const { getConfigStore, closeNodeStateStores } = await import('../src/config/state-backend.ts');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const dir = mkdtempSync((await import('node:os')).tmpdir() + '/ledger-fold-');
+  const previous = process.env.SLACK_STATE_DB_PATH;
+  process.env.SLACK_STATE_DB_PATH = dir + '/test.db';
+  const db = openStateDb(process.env.SLACK_STATE_DB_PATH);
   try {
     const work = new WorkStoreLogic(db, { now: () => NOW });
     const turns = new TurnJobStoreLogic(db, () => NOW);
@@ -2453,6 +2458,8 @@ test('the ledger settles a foreign requester before execution or retry', async (
     const job = turnJob(admission.run.id, 'foreign');
     job.assignment.model = 'anthropic/claude-sonnet-4-6';
     job.turn.actorMembershipId = 'other';
+    await getConfigStore().createAgent({ ...job.assignment.agent, creatorMembershipId: 'owner' });
+    await enroll(getConfigStore(), job.assignment.agentId);
     turns.enqueue(job);
     const claim = work.claimNextInteractiveRun({
       ownerId: 'worker', authorityEpoch: 1, leaseDurationMs: 30_000, claimedAt: NOW,
@@ -2471,5 +2478,9 @@ test('the ledger settles a foreign requester before execution or retry', async (
   } finally {
     useOfflineEngineLaneForTests(undefined);
     db.close();
+    closeNodeStateStores();
+    if (previous === undefined) delete process.env.SLACK_STATE_DB_PATH;
+    else process.env.SLACK_STATE_DB_PATH = previous;
+    rmSync(dir, { recursive: true, force: true });
   }
 });

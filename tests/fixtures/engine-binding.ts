@@ -10,3 +10,14 @@ export const unusedEngineBinding = {
   idFromName() { throw new Error('Unexpected engine lookup.'); },
   get() { throw new Error('Unexpected engine RPC.'); },
 };
+
+export async function enroll(config: import('../../src/config/store.ts').ConfigStore, agentId: string,
+  modelPin = 'anthropic/claude-sonnet-4-6') {
+  const { revision, creatorMembershipId } = await config.getAgent(agentId);
+  const previous = await config.getAgentFunding(agentId, creatorMembershipId!);
+  const saved = await config.changeAgentFunding({
+    agentId, actorMembershipId: creatorMembershipId!, expectedRevision: revision, expectedComparison: previous.comparison,
+    choice: { kind: 'engine', engine: 'claude-code', modelPin },
+  });
+  if (saved.outcome !== 'written') throw new Error(saved.reason);
+}

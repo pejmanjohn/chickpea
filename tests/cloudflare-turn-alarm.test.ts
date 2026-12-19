@@ -88,7 +88,7 @@ assert.ok(stateClass && ts.isClassDeclaration(stateClass));
 const methodNames = [
   'enqueueTurn', 'admitSlackTurn', 'afterSlackAdmission', 'resumeTurnAfterOAuth', 'slackInstallationRecoveryRetry',
   'maintainWork', 'armAlarmNoLaterThan', 'setAlarmNoLaterThan', 'admissionWakeAt', 'runnerMode', 'keepWarmTickAt',
-  'testRunModelAccessBind', 'hold',
+  'testRunModelAccessBind', 'hold', 'configReadTurnBatch',
 ];
 const methods = methodNames.map((name) => {
   const method = stateClass.members.find((member) =>
@@ -132,6 +132,9 @@ const compiled = ts.transpileModule(
 
 type Result = { ok: true; value: unknown } | { ok: false; error: { code: string } };
 type Probe = {
+  configGetAgentFunding(id: string): Promise<Result>;
+  stateReadBatch(reads: object[]): Promise<Result[]>;
+  configReadTurnBatch(id: string, reads: object[]): Promise<Result[]>;
   env: object;
   ctx: { storage: { getAlarm(): Promise<number | null>; setAlarm(at: number): Promise<void> } };
   call: (callback: (stores: unknown) => unknown) => Result;
@@ -327,7 +330,7 @@ for (const { withPendingTurn, testRun } of [
       emitRelayAlarm: (metrics: object) => relayAlarmRecords.push(metrics),
       createPlatformProductTelemetry: () => ({}),
       localSettingsStore: () => ({}),
-      localGatewayAppStores: () => ({ config: {} }),
+      localGatewayAppStores: () => ({ config: { getAgentFunding: () => ({ kind: 'ordinary' }) } }),
       armUnfinishedAgentAppMoves: async () => undefined,
       localUsageStore: () => ({}),
       localAgentAskDispatcher: () => undefined,
@@ -552,7 +555,7 @@ async function alarmHarness(initial: AlarmJob[], hooks: {
     console: { warn() {}, error() {}, info() {} },
     createPlatformProductTelemetry: () => ({ capture() {} }),
     localSettingsStore: () => ({}),
-    localGatewayAppStores: () => ({ config: {} }),
+    localGatewayAppStores: () => ({ config: { getAgentFunding: () => ({ kind: 'ordinary' }) } }),
     armUnfinishedAgentAppMoves: async () => undefined,
     localUsageStore: () => ({}),
     localSlackPresentationState: () => ({}),
@@ -1844,7 +1847,7 @@ function inboxDrainProbe(context: Record<string, unknown>) {
   return vm.runInNewContext(code, {
     Promise, Map, Array, Math,
     GATEWAY_INBOX_MAX_DRAIN_BATCH: 8,
-    localGatewayAppStores: () => ({ settings: {}, config: {} }),
+    localGatewayAppStores: () => ({ settings: {}, config: { getAgentFunding: () => ({ kind: 'ordinary' }) } }),
     localGatewayDeploymentClient: () => ({}),
     createPlatformProductTelemetry: () => ({}),
     localTurnEnqueue: () => undefined,
@@ -1924,4 +1927,27 @@ test('a runner-mode inbox drain verifies the bot identity beside the admissions 
     },
   }, {});
   assert.equal(verified, 0);
+});
+
+
+test('the actual turn batch reads no credential or key setting before ordinary funding is confirmed', async () => {
+  const probe = new ProbeClass();
+  const reads = [{ method: 'settingGetMany', args: [['anthropic']] }, { method: 'modelCredentialRead', args: ['anthropic'] }];
+  for (const kind of ['ordinary', 'engine', 'unavailable', 'failed']) {
+    let lookups = 0;
+    let keyReads = 0;
+    probe.configGetAgentFunding = async id => {
+      assert.equal(id, 'agent');
+      lookups++;
+      return kind === 'failed' ? { ok: false, error: { code: 'internal' } } : { ok: true, value: { kind } };
+    };
+    probe.stateReadBatch = async batch => {
+      assert.deepEqual(batch, reads);
+      keyReads++;
+      return [];
+    };
+    await probe.configReadTurnBatch('agent', reads);
+    assert.equal(lookups, 1);
+    assert.equal(keyReads, kind === 'ordinary' ? 1 : 0);
+  }
 });

@@ -206,7 +206,7 @@ test('an Agent-row connection stops sending once a write swaps its hosts\' paths
       assert.equal(await authorize(), true);
       const swapped = await config.updateAgent(created.id, {
         apiConnections: [{ ...mounted, hostPaths: [{ host: TARGET_HOST, pathPrefixes: [FILES_PREFIX] }, { host: SECOND_TARGET_HOST, pathPrefixes: [API_PREFIX] }] }],
-      }, created.revision);
+      }, created.revision, 'system');
       // The swap is a destination change, so the Agent row's secret identity rotates as well as hostPaths changing.
       assert.notEqual(swapped.apiConnections[0]?.credentialRef, mounted.credentialRef);
       assert.equal(await authorize(), false, 'the mounted scopes no longer say where the key may go');

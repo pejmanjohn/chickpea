@@ -125,7 +125,7 @@ test('an edit of the Agent during a send refuses nothing: the rule is decided ag
         const admit = world.stores.slackState.admitWebTurn!.bind(world.stores.slackState);
         // The Agent changes after the rule was decided and before the store's transaction, once.
         world.stores.slackState.admitWebTurn = async (request) => {
-          if (request.kind === 'admit' && edits++ === 0) await world.stores.config.updateAgent('agent_support', { instructions: 'Changed.' });
+          if (request.kind === 'admit' && edits++ === 0) await world.stores.config.updateAgent('agent_support', { instructions: 'Changed.' }, undefined, 'system');
           return admit(request);
         };
         try {
@@ -249,7 +249,7 @@ test('a web turn is authorized again where it would run: the generation, its per
     let described = 0;
     assert.equal(await ask({ channelId: world.channelId }, {
       execute: async (request) => {
-        if (described++ === 1) await stores.config.updateAgent('agent_support', { instructions: 'Changed.' });
+        if (described++ === 1) await stores.config.updateAgent('agent_support', { instructions: 'Changed.' }, undefined, 'system');
         return stores.webChat!.execute(request);
       },
     }), 'unavailable');
@@ -265,9 +265,9 @@ test('a web turn is authorized again where it would run: the generation, its per
     assert.equal(await world.mayRepair(), 'allowed');
     await verifySlackInstallationTurnAccess(context, dmTurn('7000.000200', 'Hello.'));
 
-    await stores.config.updateAgent('agent_support', { enabled: false });
+    await stores.config.updateAgent('agent_support', { enabled: false }, undefined, 'system');
     await assert.rejects(world.dispatch(turn), isWebTurnRefusal);
-    await stores.config.updateAgent('agent_support', { enabled: true });
+    await stores.config.updateAgent('agent_support', { enabled: true }, undefined, 'system');
     await world.dispatch(turn);
   });
 });

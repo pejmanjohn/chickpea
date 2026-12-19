@@ -73,7 +73,7 @@ test('a proposal warns when Slack already refused an Agent a handle for want of 
   assert.deepEqual((await call('propose_agent', PROPOSAL)).structuredContent!.issues, [
     'Slack gave Canary no handle because this workspace needs a paid Slack plan, so @scout likely won\'t work either. It would still answer you in your DMs.',
   ]);
-  await f.config.updateAgent('agent_canary', { lifecycle: 'archived' }, (await f.config.getAgent('agent_canary'))!.revision);
+  await f.config.updateAgent('agent_canary', { lifecycle: 'archived' }, (await f.config.getAgent('agent_canary'))!.revision, 'system');
   assert.deepEqual((await call('propose_agent', PROPOSAL)).structuredContent!.issues, [], 'an archived Agent says nothing of today');
 });
 
@@ -99,7 +99,7 @@ test('on a free Slack plan the created card says what works first: it answers in
   assert.deepEqual(drawn.labels(), ['Open in Admin (secondary)'], 'with nothing else to do, Admin, where Retry is');
 
   // Any other handle problem keeps today's card.
-  await f.config.updateAgent('agent_canary', { slackPresence: { ...UNHANDLED, errorCode: 'two_factor_required' } as never }, (await f.config.getAgent('agent_canary'))!.revision);
+  await f.config.updateAgent('agent_canary', { slackPresence: { ...UNHANDLED, errorCode: 'two_factor_required' } as never }, (await f.config.getAgent('agent_canary'))!.revision, 'system');
   const other = card();
   await other.result({ structuredContent: { status: 'done', summary: 'Created Canary.', agent: { agentId: 'agent_canary', name: 'Canary', handle: 'canary' } }, _meta: { 'chickpea/tool': 'create_agent' } });
   assert.equal(other.shown.title, 'Canary needs attention in Slack');

@@ -290,7 +290,7 @@ async function repairMentionedAgentUserGroupOnce(
           observedAt: (input.now ?? Date.now)(),
         },
       },
-      agent.revision,
+      agent.revision, 'system',
     );
     const claims = (await input.config.listAgents()).filter((candidate) =>
       answeringUserGroupId(candidate.slackPresence) === lookup.group.id
@@ -493,7 +493,7 @@ export class AgentPresenceReconciler {
           ...(presence.errorCode === AWAITING_OWN_APP ? { health: 'unpublished', errorCode: AWAITING_OWN_APP } : { health: 'pending' }),
         },
       },
-      agent.revision,
+      agent.revision, 'system',
     );
 
     const groups = await transport.listUserGroups({ includeDisabled: true });
@@ -552,7 +552,7 @@ export class AgentPresenceReconciler {
             pendingCreate,
           },
         },
-        agent.revision,
+        agent.revision, 'system',
       );
       try {
         group = await transport.createUserGroup({
@@ -599,7 +599,7 @@ export class AgentPresenceReconciler {
             health: 'pending',
           },
         },
-        current.revision,
+        current.revision, 'system',
       );
       if (attempt >= 4) {
         throw new AgentPresenceError(
@@ -624,7 +624,7 @@ export class AgentPresenceReconciler {
           observedAt: this.now(),
         },
       },
-      current.revision,
+      current.revision, 'system',
     );
   }
 
@@ -635,7 +635,7 @@ export class AgentPresenceReconciler {
     }
     try {
       return agent.slackPresence?.desiredState === 'disabled'
-        ? await this.archive(agentId)
+        ? await this.archive(agentId, 'system')
         : await this.reconcile(agentId);
     } catch (error) {
       const classified = classifyAgentPresenceError(error);
@@ -646,6 +646,7 @@ export class AgentPresenceReconciler {
 
   async archive(
     agentId: string,
+    editor: import('../../config/store.ts').AgentEditor,
     options: {
       replacementDefaultAgentId?: string;
       expectedCredentialIncarnation?: string;
@@ -693,7 +694,7 @@ export class AgentPresenceReconciler {
         },
         credentialRequirements: { agent: expectedCredentialIncarnation },
       },
-      agent.revision,
+      agent.revision, editor,
     );
     // The replacement comes with this request only. Apply it once the Agent
     // is marked for archiving and before Slack is asked, so a Retry after a
@@ -732,16 +733,17 @@ export class AgentPresenceReconciler {
         },
         credentialRequirements: { agent: expectedCredentialIncarnation },
       },
-      agent.revision,
+      agent.revision, editor,
     );
     return config.archiveAgent(agent.id, {
       expectedRevision: agent.revision,
       expectedCredentialIncarnation,
-    });
+    }, editor);
   }
 
   async restore(
     agentId: string,
+    editor: import('../../config/store.ts').AgentEditor,
     expectedCredentialIncarnation?: string,
   ): Promise<CustomAgentConfig> {
     const { config, transport } = this.dependencies;
@@ -758,7 +760,7 @@ export class AgentPresenceReconciler {
       const refused = restoreHandleRefusal(await config.listAgents(), agent);
       if (refused) throw refused;
     }
-    agent = await config.restoreAgent(agent.id, agent.revision, credentialIncarnation);
+    agent = await config.restoreAgent(agent.id, agent.revision, credentialIncarnation, editor);
     let presence = requiredPresence(agent);
     agent = await config.updateAgent(
       agent.id,
@@ -771,7 +773,7 @@ export class AgentPresenceReconciler {
         },
         credentialRequirements: { agent: credentialIncarnation },
       },
-      agent.revision,
+      agent.revision, editor,
     );
     presence = requiredPresence(agent);
     if (!presence.userGroupId) {
@@ -797,7 +799,7 @@ export class AgentPresenceReconciler {
           },
           credentialRequirements: { agent: credentialIncarnation },
         },
-        agent.revision,
+        agent.revision, 'system',
       );
     } catch (error) {
       const classified = classifyAgentPresenceError(error);
@@ -835,7 +837,7 @@ export class AgentPresenceReconciler {
           observedAt: this.now(),
         },
       },
-      agent.revision,
+      agent.revision, 'system',
     );
   }
 
@@ -884,7 +886,7 @@ export class AgentPresenceReconciler {
           observedAt: this.now(),
         },
       },
-      current.revision,
+      current.revision, 'system',
     );
   }
 }

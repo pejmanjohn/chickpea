@@ -694,7 +694,7 @@ test("a Channel lease asks Slack beside its store reads, and the store's answer 
     botInChannel = true;
     assert.equal(await prepared.validateLease(), true);
     const live = await config.getAgent(agent.id);
-    await config.updateAgent(agent.id, { enabled: false }, live.revision);
+    await config.updateAgent(agent.id, { enabled: false }, live.revision, 'system');
     rateLimited = true;
     assert.equal(await prepared.validateLease(), false, 'a disabled Agent ends the lease, whatever Slack says');
   } finally {

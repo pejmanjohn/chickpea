@@ -976,6 +976,8 @@ test('a non-owner already in the queue is silent before judgment, retry or deliv
         ENGINE: unusedEngineBinding,
         CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: 'analyst', engine: 'claude-code', ownerMembershipId: 'owner' }]),
       },
+      appStores: { config: { getAgentFunding: async () => ({ kind: 'engine', engine: 'claude-code',
+        modelPin: 'anthropic/claude-sonnet-4-6', ownerMembershipId: 'owner' }) } },
       startJudgment: () => assert.fail('started judgment'),
     });
     const job = pendingJob({ attempts: 1 });

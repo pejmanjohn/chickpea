@@ -1,4 +1,4 @@
-import { permitsContributor, turnPayer } from './turn-payer.ts';
+import { permitsContributor, storedPayer } from './turn-payer.ts';
 import type { ResolvedAssignment } from '../config/types.ts';
 import type { RunExecutionAuthority } from '../work/types.ts';
 import { foldableTurn } from './follow-ups.ts';
@@ -98,7 +98,7 @@ export type SlackEditDecision =
  * Decide an edit against its message's stored versions. Pure: it never asks
  * whether a run has read the message, since claims decide that.
  */
-export function decideEdit(versions: readonly MessageVersionRow[], edit: SlackMessageEdit): SlackEditDecision {
+export function decideEdit(versions: readonly MessageVersionRow[], edit: SlackMessageEdit, db: import('../state/state-db.ts').StateDb): SlackEditDecision {
   const refuse = (reason: SlackEditRefusal): SlackEditDecision => ({ kind: 'refuse', reason });
   const [first] = versions;
   if (!first || !versions.some((row) => row.live)) return refuse('no_live_turn');
@@ -109,7 +109,7 @@ export function decideEdit(versions: readonly MessageVersionRow[], edit: SlackMe
   const base = messageRows.filter((row) => row.live).at(-1) ?? messageRows.at(-1) ?? first;
   if (base.executionAuthority !== 'legacy') return refuse('not_foldable');
   if (edit.userId !== base.turn.userId || edit.workspaceId !== base.turn.workspaceId) return refuse('not_author');
-  const payer = turnPayer(undefined, base.assignment);
+  const payer = storedPayer(db, base.assignment);
   if (!permitsContributor(payer, base.assignment.agentId, base.turn, edit.userId)) return refuse('not_author');
   if (!foldableTurn(base.turn) || !foldableTurn({ ...base.turn, text: edit.text })) return refuse('not_foldable');
   const newest = versions.reduce((latest, row) =>

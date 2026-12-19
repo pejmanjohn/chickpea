@@ -78,7 +78,7 @@ async function readyCard(t: TestContext, suffix: string) {
  */
 async function sayHello({ f, clock }: Awaited<ReturnType<typeof world>>, agentId: string) {
   const agent = await f.config.getAgent(agentId);
-  await f.config.updateAgent(agentId, { model: 'local-stub/invoices', slackPresence: { ...agent!.slackPresence!, health: 'healthy' } });
+  await f.config.updateAgent(agentId, { model: 'local-stub/invoices', slackPresence: { ...agent!.slackPresence!, health: 'healthy' } }, undefined, 'system');
   const claimed = await f.management.claimDueOutbox(clock.now, 25, clock.now + 60_000);
   const hello = claimed.find(({ receipt }) => 'kind' in receipt && receipt.kind === 'agent_created_welcome');
   assert.ok(hello, 'create_agent queued a hello');
@@ -739,7 +739,7 @@ test('a model that cannot run is refused in the card\'s own words, never with an
   const { f, card, teamId, runs } = await readyCard(t, 'first-answer-no-model');
   // An install from before the Workspace default, with no model pinned: Chickpea's own reason names the Agent's ID and a setting.
   await f.config.updateWorkspaceInstallation(teamId, { runtimeContract: 'legacy' });
-  await f.config.updateAgent('agent_invoice_chaser', { model: null });
+  await f.config.updateAgent('agent_invoice_chaser', { model: null }, undefined, 'system');
   card.hold = (made) => made.tool === 'practice_agent';
   await card.press('try_once');
   const { error } = card.held[0]!.result.structuredContent as { error: { code: string } };

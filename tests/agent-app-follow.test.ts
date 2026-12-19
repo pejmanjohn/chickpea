@@ -162,7 +162,7 @@ async function fixture(t: TestContext, options: { follows?: AgentAppFollows | nu
       },
       released: { userGroupId: 'SSUPPORT' },
     },
-  }, support.revision);
+  }, support.revision, 'system');
   const slack = new FakeSlack();
   const definition = structuredClone(made.manifest);
   if (options.grantedScopes) definition.oauth_config.scopes.bot = [...options.grantedScopes];
@@ -180,7 +180,7 @@ async function fixture(t: TestContext, options: { follows?: AgentAppFollows | nu
     env: ENV, stores: { config, settings }, host: HOST, transport: main, slack, keyring, now: () => clock.now,
     armSwitch: async (job) => { armed.push(job); await onArm.run?.(job); },
     publicOrigin: async () => 'https://chickpea.test',
-    memberInSlack: async () => { throw new Error('a follow never completes a waiting Channel'); },
+    ownerMembership: async (_team, user) => user, memberInSlack: async () => { throw new Error('a follow never completes a waiting Channel'); },
   });
   const reconciler = new AgentPresenceReconciler({
     config, transport: {} as SlackTransport, announce: null,
@@ -220,7 +220,7 @@ async function save(f: Fixture, patch: { name?: string; handle?: string; avatarR
     ...(patch.handle ? { requestedHandle: patch.handle, normalizedHandle: patch.handle } : {}),
     ...(patch.avatarRevision ? { avatar: { kind: 'uploaded', revision: patch.avatarRevision } } : {}),
   } as AgentSlackPresence;
-  await f.config.updateAgent(agent.id, { ...(patch.name ? { name: patch.name } : {}), slackPresence }, agent.revision);
+  await f.config.updateAgent(agent.id, { ...(patch.name ? { name: patch.name } : {}), slackPresence }, agent.revision, 'system');
   await f.reconciler.retry(agent.id);
 }
 
@@ -273,7 +273,7 @@ test('an Agent with no app, and a user-group Agent, arm nothing and make no Slac
   await f.service.followAgent('agent_other');
   const other = await f.config.getAgent('agent_other');
   const { userGroupId: _group, ...notInSlack } = other.slackPresence as Extract<AgentSlackPresence, { kind?: 'user_group' }>;
-  await f.config.updateAgent(other.id, { slackPresence: { ...notInSlack, desiredState: 'unpublished', health: 'unpublished' } }, other.revision);
+  await f.config.updateAgent(other.id, { slackPresence: { ...notInSlack, desiredState: 'unpublished', health: 'unpublished' } }, other.revision, 'system');
   await f.service.followAgent('agent_other');
   assert.deepEqual(f.armed, []);
   assert.deepEqual(f.slack.log, []);
@@ -292,7 +292,7 @@ test("the sweep arms the job for an app made before an added event, and the job 
   if (presence.kind !== 'agent_app' || presence.app.state !== 'active') return;
   await f.config.updateAgent(agent.id, {
     slackPresence: { ...presence, app: { ...presence.app, follows: { manifestFingerprint: slackManifestFingerprint(older), avatarRevision: 1 } } },
-  }, agent.revision);
+  }, agent.revision, 'system');
   f.slack.definitions.set(APP, older);
 
   configureAgentSlackApps(HOST);
@@ -484,7 +484,7 @@ async function otherIsLive(f: Fixture, installedBy = OWNER): Promise<void> {
       },
       released: { userGroupId: 'SOTHER' },
     },
-  }, other.revision);
+  }, other.revision, 'system');
   f.slack.definitions.set(APP2, structuredClone(agentAppFollow(other, APP2, HOST, 'inst_a').manifest));
   await writeAppSecrets(f.secrets, APP2, other.id, { clientSecret: 'cs2', signingSecret: 'ss2', botToken: 'xoxb-app2' }, null);
 }
@@ -654,7 +654,7 @@ test('an app replaced while Slack answered records nothing and tells no one', as
     const presence = agent.slackPresence!;
     if (presence.kind !== 'agent_app' || presence.app.state !== 'active') return;
     const app = { ...presence.app, app: { appId: 'A0APP9', clientId: '9.client' } };
-    await f.config.updateAgent(agent.id, { slackPresence: { ...presence, app } }, agent.revision);
+    await f.config.updateAgent(agent.id, { slackPresence: { ...presence, app } }, agent.revision, 'system');
   };
   t.mock.method(console, 'warn', () => undefined);
   await run(f);

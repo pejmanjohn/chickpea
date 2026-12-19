@@ -1278,7 +1278,7 @@ test('one direct create publishes the Slack handle once and replays without dupl
           userGroupId: 'SPAIDMARKETING',
           observedAt: 1_800_000_000_000,
         },
-      }, current.revision);
+      }, current.revision, 'system');
       return { agent };
     },
   });
@@ -1393,7 +1393,7 @@ test('a Channel-origin direct create atomically includes its trusted source-Chan
           userGroupId: 'SPAIDMARKETING',
           observedAt: 1_800_000_000_000,
         },
-      }, current.revision);
+      }, current.revision, 'system');
       return { agent };
     },
     publishAgentChannel: async ({ actor, workspaceId: targetWorkspaceId, channelId: targetChannelId, agentId }) => {
@@ -1506,7 +1506,7 @@ test('a Channel-origin create reports the Agent revision its source-Channel publ
       const current = await f.config.getAgent(agentId);
       const agent = await f.config.updateAgent(agentId, {
         slackPresence: { ...current.slackPresence!, observedAt: 1_800_000_000_001 },
-      }, current.revision);
+      }, current.revision, 'system');
       return { agent, grant };
     },
   });
@@ -1603,7 +1603,7 @@ test('an interrupted direct create reconciles the already-published Agent on rep
               userGroupId: 'SRECOVERED',
               observedAt: 1_800_000_000_000,
             },
-          }, created.revision);
+          }, created.revision, 'system');
           throw new Error('Synthetic crash after Slack publication.');
         };
       }
@@ -1676,7 +1676,7 @@ test('direct create recovery does not adopt a concurrently edited Agent with the
           await target.updateAgent(
             created.id,
             { name: 'Concurrent replacement' },
-            created.revision,
+            created.revision, 'system',
           );
           throw new Error('Synthetic crash after a concurrent edit.');
         };
@@ -1824,7 +1824,7 @@ test('change-set proposal preflights the whole set and stales before the first w
         },
       ],
     });
-    await f.config.updateAgent('agent_beta', { description: 'Concurrent Beta.' }, 1);
+    await f.config.updateAgent('agent_beta', { description: 'Concurrent Beta.' }, 1, 'system');
     await assert.rejects(
       () => f.service.confirmWorkspaceChange({ context, proposalId: proposed.proposalId }),
       (error: unknown) => error instanceof ManagementError && error.code === 'revision_conflict',
@@ -2135,7 +2135,7 @@ test('inferred Slack handle collision recovers one Agent with one stable alterna
             health: 'healthy',
             userGroupId: 'S_SUPPORT_TEAM',
           },
-        }, current.revision),
+        }, current.revision, 'system'),
       };
     },
   });
@@ -2187,7 +2187,7 @@ test('a failed inferred-handle recovery reports the created Agent, not a failed 
     if (patch.slackPresence?.requestedHandle === 'support-triage-team') {
       throw new ManagementError('revision_conflict', 'The Agent changed concurrently.');
     }
-    return f.config.updateAgent(agentId, patch, expectedRevision);
+    return f.config.updateAgent(agentId, patch, expectedRevision, 'system');
   };
   let publishCalls = 0;
   const service = new WorkspaceManagementService({
@@ -2303,7 +2303,7 @@ function fakeHandlePublisher(
           health: 'healthy',
           userGroupId: `S_${handle.toUpperCase()}`,
         },
-      }, current.revision),
+      }, current.revision, 'system'),
     };
   };
   return { attempts, publishAgentPresence };
@@ -2459,7 +2459,7 @@ test('a failed return to the requested handle still reports the created Agent', 
     if (patch.slackPresence?.health === 'needs_attention') {
       throw new ManagementError('revision_conflict', 'The Agent changed concurrently.');
     }
-    return f.config.updateAgent(agentId, patch, expectedRevision);
+    return f.config.updateAgent(agentId, patch, expectedRevision, 'system');
   };
   const publisher = fakeHandlePublisher(f, {
     userGroups: new Set(['support']),
@@ -2719,7 +2719,7 @@ test('an abandoned applying change set resumes by reconciling the frozen mutatio
     await f.config.updateAgent(
       agent.id,
       { description: 'Recovered exactly once.' },
-      agent.revision,
+      agent.revision, 'system',
     );
 
     now += 30_001;
@@ -2755,7 +2755,7 @@ async function writeKnowledgeConnection(
   f: Awaited<ReturnType<typeof createManagementAdapterFixture>>,
   agent: CustomAgentConfig,
 ) {
-  const committed = await f.config.updateAgent(agent.id, {}, agent.revision);
+  const committed = await f.config.updateAgent(agent.id, {}, agent.revision, 'system');
   const { account } = await new ConnectionAccountService({ config: f.config, settings: f.settings }).createForAgent({
     principal: {
       userId: f.admin.user.id,
@@ -3411,7 +3411,7 @@ test('recovery returns a truthful partial receipt when authority changes after a
     const appliedFirst = await f.config.updateAgent(
       first.id,
       { description: 'Applied before interruption.' },
-      first.revision,
+      first.revision, 'system',
     );
     await f.management.saveChangeSetProposalProgress(
       proposed.proposalId,
@@ -3730,7 +3730,7 @@ test('a full member creates an owned Agent and then publishes it to a Channel', 
       await f.config.updateAgent(
         agentId,
         { lifecycle: 'active', enabled: true },
-        draft.revision,
+        draft.revision, 'system',
       );
       const grant = await f.config.putAgentChannelGrant({
         workspaceId,
@@ -4296,7 +4296,7 @@ test('Agent presentation updates preserve avatar and observed Slack state', asyn
           health: 'healthy',
           observedAt: 123_457,
         },
-      }, agent.revision);
+      }, agent.revision, 'system');
     },
   });
   try {
@@ -4373,11 +4373,11 @@ test('a member archives and restores their own Agent directly through the lifecy
       return f.config.archiveAgent(agentId, {
         expectedRevision,
         ...(replacementDefaultAgentId ? { replacementDefaultAgentId } : {}),
-      });
+      }, 'system');
     },
     restoreAgent: async ({ agentId, expectedRevision }) => {
       restores += 1;
-      return f.config.restoreAgent(agentId, expectedRevision);
+      return f.config.restoreAgent(agentId, expectedRevision, undefined, 'system');
     },
   });
   const context: ManagementActorContext = {

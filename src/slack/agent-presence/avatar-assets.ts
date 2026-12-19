@@ -136,6 +136,7 @@ export function refreshLegacyAgentAvatar(
 }
 
 export async function uploadAgentAvatar(input: {
+  editor: import('../../config/store.ts').AgentEditor;
   config: ConfigStore;
   settings: SettingsStore;
   agentId: string;
@@ -184,7 +185,7 @@ export async function uploadAgentAvatar(input: {
         avatar: { kind: 'uploaded', revision, url },
       },
     },
-    agent.revision,
+    agent.revision, input.editor,
   );
 }
 

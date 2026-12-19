@@ -102,7 +102,7 @@ async function renameFixture(t: TestContext) {
       kind: 'user_group', requestedHandle: 'desk', normalizedHandle: 'desk',
       desiredState: 'active', health: 'healthy', userGroupId: 'S0DESK',
     },
-  }, created.revision);
+  }, created.revision, 'system');
   let sequence = 0;
   const signalFor = (requesterText: string): SlackManagementSignal => {
     sequence += 1;
@@ -254,7 +254,7 @@ test('an edit that lands during a refused rename\'s Slack call survives the put-
       const current = await f.config.getAgent('agent_desk');
       await f.config.updateAgent('agent_desk', {
         instructions: 'Answer the front desk and the phones.', enabled: false,
-      }, current.revision);
+      }, current.revision, 'system');
     };
 
     const outcome = await update('change Desk to @support', { requestedHandle: 'support' });
@@ -271,7 +271,7 @@ test('a rename that lands during a refused rename\'s Slack call is not undone', 
       await f.config.updateAgent('agent_desk', {
         name: 'Front Desk',
         slackPresence: { ...current.slackPresence!, requestedHandle: 'frontdesk', normalizedHandle: 'frontdesk' },
-      }, current.revision);
+      }, current.revision, 'system');
     };
 
     const outcome = await update('change Desk to @support', { requestedHandle: 'support' });
@@ -290,7 +290,7 @@ test('a name that lands during a refused name change is kept', async (t) => {
     const { f, slack, update, desk } = await renameFixture(t);
     slack.duringUpdate = async () => {
       const current = await f.config.getAgent('agent_desk');
-      await f.config.updateAgent('agent_desk', { name: 'Front Desk' }, current.revision);
+      await f.config.updateAgent('agent_desk', { name: 'Front Desk' }, current.revision, 'system');
     };
 
     const outcome = await update('rename Desk to a very long name', { name: 'Front Desk for every visitor question and booking' });
@@ -311,9 +311,9 @@ test('a rename that lands between the put-back\'s read and write is not undone e
         const current = await f.config.getAgent(agentId);
         await updateAgent(agentId, {
           slackPresence: { ...current.slackPresence!, requestedHandle: 'frontdesk', normalizedHandle: 'frontdesk' },
-        }, current.revision);
+        }, current.revision, 'system');
       }
-      return updateAgent(agentId, patch, expectedRevision);
+      return updateAgent(agentId, patch, expectedRevision, 'system');
     };
 
     const outcome = await update('change Desk to @support', { requestedHandle: 'support' });
@@ -336,9 +336,9 @@ test('a put-back that keeps losing to other edits gives up, logs it, and never s
       if (refused && patch.lifecycle === 'active') {
         raced += 1;
         const current = await f.config.getAgent(agentId);
-        await updateAgent(agentId, { instructions: `Answer the front desk (${raced}).` }, current.revision);
+        await updateAgent(agentId, { instructions: `Answer the front desk (${raced}).` }, current.revision, 'system');
       }
-      return updateAgent(agentId, patch, expectedRevision);
+      return updateAgent(agentId, patch, expectedRevision, 'system');
     };
 
     const outcome = await update('change Desk to @support', { requestedHandle: 'support' });

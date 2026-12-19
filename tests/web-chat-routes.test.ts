@@ -187,7 +187,7 @@ test('a read by revision gives what changed, the keys of what was deleted, the w
 
   assert.equal(deleted.agentChanged, false);
   const agent = await w.config.getAgent(AGENT);
-  await w.config.updateAgent(AGENT, { instructions: 'Help more.' }, agent.revision);
+  await w.config.updateAgent(AGENT, { instructions: 'Help more.' }, agent.revision, 'system');
   const { body: changed } = await since(deleted.revision);
   assert.equal(changed.agentChanged, true);
   assert.equal((await since(changed.revision)).body.agentChanged, false, 'told once');
@@ -276,7 +276,7 @@ test('a press is refused for a control the person did not see: a stale revision,
   assert.deepEqual(await pressAs({ control: undefined }), invalid, 'a press names its control');
 
   // The same Agent's conversation of another person: the member may chat with the public Agent once they may edit it.
-  await w.config.updateAgent(PUBLIC_AGENT, { editPolicy: 'all_workspace_members' }, (await w.config.getAgent(PUBLIC_AGENT)).revision);
+  await w.config.updateAgent(PUBLIC_AGENT, { editPolicy: 'all_workspace_members' }, (await w.config.getAgent(PUBLIC_AGENT)).revision, 'system');
   const { body: theirs } = await w.request('member', '', { agent: PUBLIC_AGENT });
   const other = w.logic.open({ workspaceId: TEAM, agentId: PUBLIC_AGENT, membershipId: (await w.config.getAgent(PUBLIC_AGENT)).creatorMembershipId!, slackUserId: w.ownerSlackUserId });
   w.logic.execute({ op: 'post', workspaceId: TEAM, channelId: other.channelId, botUserId: BOT, text: 'A card', blocks: CARD });

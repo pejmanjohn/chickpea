@@ -169,7 +169,7 @@ test('the config store owns refs and a reset or delete-readd creates a new incar
       mcpServers: [{ ...created.mcpServers[0]!, credentialRef: MCP_REF }],
       apiConnections: [{ ...created.apiConnections[0]!, credentialRef: API_REF }],
       credentialResets: { mcp: ['linear-mcp'], api: ['tasks-api'] },
-    }, created.revision);
+    }, created.revision, 'system');
     assert.notEqual(reset.mcpServers[0]?.credentialRef, firstMcpRef);
     assert.notEqual(reset.apiConnections[0]?.credentialRef, firstApiRef);
     const resetMcpRef = reset.mcpServers[0]?.credentialRef;
@@ -180,11 +180,11 @@ test('the config store owns refs and a reset or delete-readd creates a new incar
     const removed = store.updateAgent(reset.id, {
       mcpServers: [],
       apiConnections: [],
-    }, reset.revision);
+    }, reset.revision, 'system');
     const readded = store.updateAgent(removed.id, {
       mcpServers: [{ ...mcp(), credentialRef: resetMcpRef }],
       apiConnections: [{ ...api(), credentialRef: resetApiRef }],
-    }, removed.revision);
+    }, removed.revision, 'system');
     assert.notEqual(readded.mcpServers[0]?.credentialRef, resetMcpRef);
     assert.notEqual(readded.apiConnections[0]?.credentialRef, resetApiRef);
   } finally {
@@ -228,11 +228,11 @@ test('connection requirements reject a stale same-revision delete-recreate updat
     assert.throws(() => store.updateAgent(created.id, {
       mcpServers: created.mcpServers,
       credentialRequirements: { mcp: { 'linear-mcp': staleMcpRef } },
-    }, created.revision), AgentConnectionCredentialConflictError);
+    }, created.revision, 'system'), AgentConnectionCredentialConflictError);
     assert.throws(() => store.updateAgent(created.id, {
       apiConnections: created.apiConnections,
       credentialRequirements: { api: { 'tasks-api': staleApiRef } },
-    }, created.revision), AgentConnectionCredentialConflictError);
+    }, created.revision, 'system'), AgentConnectionCredentialConflictError);
     assert.deepEqual(store.getAgent(created.id), replacement);
   } finally {
     db.close();
@@ -271,7 +271,8 @@ test('the update SQL CAS rejects an interposed same-revision replacement Agent',
       get: (sql, ...params) => rawDb.get(sql, ...params),
       all: (sql, ...params) => rawDb.all(sql, ...params),
       exec: (sql) => rawDb.exec(sql),
-      transaction: (fn) => rawDb.transaction(fn),
+      // Interpose despite the new transaction lock to exercise the SQL fence independently.
+      transaction: (fn) => fn(),
     };
     const store = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
     const original = store.createAgent({ ...replacementInput, name: 'SQL original' });
@@ -281,7 +282,7 @@ test('the update SQL CAS rejects an interposed same-revision replacement Agent',
     interpose = true;
 
     assert.throws(
-      () => store.updateAgent(original.id, { description: 'Stale write' }, original.revision),
+      () => store.updateAgent(original.id, { description: 'Stale write' }, original.revision, 'system'),
       AgentRevisionConflictError,
     );
     const preserved = store.getAgent(original.id);
@@ -414,14 +415,14 @@ test('direct delete, archive, and restore fences reject same-revision replacemen
     assert.throws(() => store.archiveAgent(archiveReplacement.id, {
       expectedRevision: archiveReplacement.revision,
       expectedCredentialIncarnation: archiveOriginal.credentialIncarnation!,
-    }), AgentRevisionConflictError);
+    }, 'system'), AgentRevisionConflictError);
     assert.equal(store.getAgent(archiveReplacement.id).lifecycle, 'active');
 
     const restoreOriginal = store.createAgent(input('agent_restore_fence'));
     const archivedOriginal = store.archiveAgent(restoreOriginal.id, {
       expectedRevision: restoreOriginal.revision,
       expectedCredentialIncarnation: restoreOriginal.credentialIncarnation!,
-    });
+    }, 'system');
     assert.equal(store.deleteAgent(
       archivedOriginal.id,
       archivedOriginal.revision,
@@ -431,12 +432,12 @@ test('direct delete, archive, and restore fences reject same-revision replacemen
     const archivedReplacement = store.archiveAgent(restoreReplacement.id, {
       expectedRevision: restoreReplacement.revision,
       expectedCredentialIncarnation: restoreReplacement.credentialIncarnation!,
-    });
+    }, 'system');
     assert.equal(archivedReplacement.revision, archivedOriginal.revision);
     assert.throws(() => store.restoreAgent(
       archivedReplacement.id,
       archivedReplacement.revision,
-      archivedOriginal.credentialIncarnation,
+      archivedOriginal.credentialIncarnation, 'system',
     ), AgentRevisionConflictError);
     assert.equal(store.getAgent(archivedReplacement.id).lifecycle, 'archived');
   } finally {
@@ -479,7 +480,7 @@ test('stale OAuth refresh failures cannot demote replacement credential generati
       mcpServers: created.mcpServers,
       apiConnections: created.apiConnections,
       credentialResets: { mcp: [oldMcp.connectionId], api: [oldApi.connectionId] },
-    }, created.revision);
+    }, created.revision, 'system');
     assert.notEqual(replacement.mcpServers[0]?.credentialRef, oldMcp.credentialRef);
     assert.notEqual(replacement.apiConnections[0]?.credentialRef, oldApi.credentialRef);
 
@@ -530,7 +531,7 @@ test('a stored key marks only its own pending credential incarnation ready', () 
     assert.equal(store.markApiCredentialReady(oauth!), false, 'an OAuth connection is ready only after sign-in');
     const repointed = store.updateAgent(created.id, {
       apiConnections: [{ ...created.apiConnections[0]!, allowedHosts: ['api.other.example'] }, created.apiConnections[1]!],
-    }, created.revision);
+    }, created.revision, 'system');
     assert.equal(store.markApiCredentialReady(stale!), false, 'a key stored before a re-point readies nothing');
     assert.deepEqual(store.getAgent(created.id), repointed);
 

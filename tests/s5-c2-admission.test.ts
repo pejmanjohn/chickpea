@@ -26,6 +26,8 @@ import { ThreadRunnerJobStore } from '../src/slack/thread-runner-jobs.ts';
 import { runThreadRunnerAlarm } from '../src/slack/thread-runner-loop.ts';
 import { TurnJobStoreLogic, type PendingTurnJob } from '../src/slack/turn-jobs.ts';
 import { isWebConversationId } from '../src/slack/web-conversation-id.ts';
+import { ConfigStoreLogic } from '../src/config/store.ts';
+import { agentRoutineDeletion } from '../src/routines/store.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
 import { setup, startCommand, turn } from './fixtures/engine-container.ts';
@@ -129,6 +131,8 @@ const code = ts.transpileModule('class Probe { ' + methods.join('\n') + ' }\nPro
 function handoff(t: TestContext, f: Fixture) {
   const db = openStateDb(':memory:');
   t.after(() => db.close());
+  // Prediction remains deployment-only, even when this store has no funding row.
+  new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
   const turnJobs = new TurnJobStoreLogic(db);
   const stores = {
     turnJobs, config: { getWorkspaceInstallation() {} }, objectInventory: { recordAgentInstance() {} },
@@ -544,7 +548,13 @@ for (const shortcut of ['approval', 'reaction'] as const) {
       turn, assignment, instructions: 'Help.', memoryEpoch: 1, ...engineRuntimeModel(route, model),
     });
     const tasks: Promise<void>[] = [];
+    const { recipeKit, recipeAgent } = await import('./helpers/agent-recipe-setup.ts');
+    const { config, db } = recipeKit();
+    t.after(() => db.close());
+    await config.createAgent(recipeAgent({ id: agentId, creatorMembershipId: ownerMembershipId }));
+    await (await import('./fixtures/engine-binding.ts')).enroll(config, agentId, model);
     await runTurn(turn, assignment, f.env, {
+      appStores: { config } as NonNullable<RunTurnOptions['appStores']>,
       engineBackground: task => tasks.push(task),
       turnId: turnJobId, client: client!, publicUrl: null, usageRecordingEnabled: false,
       runtimePlanDecision: { runtimePlan, instanceId: f.instanceId },

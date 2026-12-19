@@ -642,12 +642,12 @@ test('a Channel add held by the Agent\'s failed Slack presence says why, not tha
   assert.equal(await listed(), 'needs_attention');
 
   // An add refused because the person adding it was not in the Channel names that, not the generic failure.
-  await f.config.updateAgent('agent_ops', { slackPresence: { ...PRESENCE, health: 'needs_attention', errorCode: 'channel_membership_required' } } as never);
+  await f.config.updateAgent('agent_ops', { slackPresence: { ...PRESENCE, health: 'needs_attention', errorCode: 'channel_membership_required' } } as never, undefined, 'system');
   const outsider = part(await check(call, { agentId: 'agent_ops' }), 'channel').find(({ channelId }) => channelId === 'C_NEW');
   assert.equal(outsider?.detail, 'Not in this Channel yet. Whoever adds it to a Channel must be in that Slack Channel.');
 
   // While the handle is still being made, the same grant is joining.
-  await f.config.updateAgent('agent_ops', { slackPresence: { ...PRESENCE, health: 'pending' } } as never);
+  await f.config.updateAgent('agent_ops', { slackPresence: { ...PRESENCE, health: 'pending' } } as never, undefined, 'system');
   const joining = part(await check(call, { agentId: 'agent_ops' }), 'channel').find(({ channelId }) => channelId === 'C_NEW');
   assert.deepEqual([joining?.status, joining?.detail], ['warning', 'Still joining this Channel.']);
   assert.equal(await listed(), 'joining');
@@ -770,7 +770,7 @@ test('check_agent\'s admission: who may DM it, the Agent\'s state, the Channel g
   assert.equal(other.plain, 'Only its creator can DM it until it is in a public Channel.');
   assert.equal(other.fix?.url, `${BASE_URL}/admin/agents/agent_ops`);
   const ops = await f.config.getAgent('agent_ops');
-  await f.config.updateAgent('agent_ops', { unplacedDmAccess: 'creator_and_admins' }, ops.revision);
+  await f.config.updateAgent('agent_ops', { unplacedDmAccess: 'creator_and_admins' }, ops.revision, 'system');
   const admin = await admission({ asPerson: ADMIN_SLACK_USER });
   assert.equal(admin.status, 'ok');
   assert.match(admin.detail, /^It is in no Channel, so only its creator and the workspace's Owners and Admins may DM it, and they are an Admin\./);
@@ -786,7 +786,7 @@ test('check_agent\'s admission: who may DM it, the Agent\'s state, the Channel g
     membershipId: f.admin.membership.id, role: 'admin', actorMembershipId: f.owner.membership.id,
     authenticationSurface: 'better_auth', correlationId: 'admission_admin', reasonCode: 'admission_admin',
   });
-  await f.config.updateAgent('agent_ops', { unplacedDmAccess: 'creator_only' }, ops.revision + 1);
+  await f.config.updateAgent('agent_ops', { unplacedDmAccess: 'creator_only' }, ops.revision + 1, 'system');
 
   // A Channel shared with another Agent needs a mention; one the Agent is not in does not reach it.
   for (const agentId of ['agent_ops', 'agent_other']) {
@@ -801,7 +801,7 @@ test('check_agent\'s admission: who may DM it, the Agent\'s state, the Channel g
   assert.match(shared.detail, /^2 Agents answer here, so a message reaches it when it mentions @ops\.$/);
   assert.equal((await admission({ place: 'C_ELSEWHERE' })).status, 'failing');
 
-  await f.config.updateAgent('agent_ops', { enabled: false });
+  await f.config.updateAgent('agent_ops', { enabled: false }, undefined, 'system');
   const off = await admission({});
   assert.deepEqual([off.status, off.detail, off.fix], ['failing', 'Ops is turned off, so it answers no one.',
     { label: 'Turn it back on', tool: 'update_agent', arguments: { agentId: 'agent_ops', on: true } }], 'turning it on, not Admin');

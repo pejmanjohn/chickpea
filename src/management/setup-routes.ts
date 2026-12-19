@@ -1,3 +1,4 @@
+import { agentEditor } from '../config/store.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { Hono, type Context } from 'hono';
@@ -1290,7 +1291,7 @@ export function createManagementSetupRoutes(
         accountLogin: installation.accountLogin,
         enabled: true,
       };
-      await dependencies.config.updateAgent(agent.id, { repositories }, agent.revision);
+      await dependencies.config.updateAgent(agent.id, { repositories }, agent.revision, agentEditor(agent, principal.membershipId));
       await finishSetup(
         c,
         setup,

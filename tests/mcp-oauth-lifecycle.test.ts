@@ -285,7 +285,7 @@ test('a legacy per-Agent connection is marked for reconnection instead of an acc
         authMode: 'oauth', headerNames: [], enabled: true, lifecycleStatus: 'ready',
         statusText: 'Connected', discoveredTools: [], allowedTools: [],
       }],
-    }, agent.revision);
+    }, agent.revision, 'system');
     await f.dependencies.onReauthorizationRequired!(
       boundMcpCredentialRef(updated.id, updated.mcpServers[0]!),
       SERVER_URL,

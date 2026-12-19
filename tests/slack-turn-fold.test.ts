@@ -1878,10 +1878,19 @@ test('rows written before the fold column existed decode with no fold record', (
   }
 });
 
-test('personal connections never turn a foreign request into information for an engine', () => {
+test('personal connections never turn a foreign request into information for an engine', async () => {
   const s = store();
   const model = 'anthropic/claude-sonnet-4-6';
   const route = { agentId: 'agent_fold', engine: 'claude-code', ownerMembershipId: 'mem_person' } as const;
+  const { ConfigStoreLogic } = await import('../src/config/store.ts');
+  const config = new ConfigStoreLogic(s.db, (await import('../src/routines/store.ts')).agentRoutineDeletion, { agents: [] });
+  config.createAgent({ ...job('head', '101').assignment.agent, creatorMembershipId: route.ownerMembershipId });
+  const { writeAgentFunding, readAgentFunding } = await import('../src/config/agent-funding.ts');
+  assert.equal(writeAgentFunding(config, {
+    agentId: route.agentId, expectedRevision: 1, actorMembershipId: route.ownerMembershipId,
+    expectedComparison: readAgentFunding(config, route.agentId).comparison,
+    choice: { kind: 'engine', engine: route.engine, modelPin: model },
+  }).outcome, 'written');
   useOfflineEngineLaneForTests({ ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]) });
   try {
     const head = job('head', '101', { actorMembershipId: 'mem_person' }, { model });

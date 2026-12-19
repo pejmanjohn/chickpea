@@ -289,7 +289,7 @@ test('a Slack creation freezes one welcome with connector handoffs and its publi
         health: 'healthy',
         userGroupId: 'SDECKWELCOME',
       },
-    }, created.revision);
+    }, created.revision, 'system');
 
     const pendingProposal = await f.management.putChangeSetProposal({
       proposalId: 'changeset_deck_welcome_reach',
@@ -587,7 +587,7 @@ test('a creation that took a handle variation tells the requester both handles',
             health: 'healthy',
             userGroupId: 'S_SUPPORT_TEAM',
           },
-        }, current.revision),
+        }, current.revision, 'system'),
       };
     },
   });
@@ -1181,7 +1181,7 @@ async function createPublishingFixture(suffix: string): Promise<ManagementAdapte
             health: 'healthy',
             userGroupId: `S_HELLO_${++groups}`,
           },
-        }, current.revision),
+        }, current.revision, 'system'),
       };
     },
   });

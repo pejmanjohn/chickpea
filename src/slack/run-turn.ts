@@ -1,4 +1,4 @@
-import { permitsContributor, permitsQueuedTurn, resolvedAssignmentModel, jobPayer } from './turn-payer.ts';
+import { fundedAssignment, permitsContributor, permitsPlan, resolvedAssignmentModel, jobPayer } from './turn-payer.ts';
 import { planAllowsConnectionFileUpload } from '../connections/file-upload-tool.ts';
 import { conversationThreadImageInventory } from './thread-images.ts';
 import { retainThreadFiles, threadFileManifest } from './thread-files.ts';
@@ -80,7 +80,6 @@ import { replyFooterModelLabel } from './message-format.ts';
 import { createMidRunReplyHandler } from './midrun-reply.ts';
 import { isSandboxDisconnect } from '../sandbox/reconnect.ts';
 import { releaseAdmission } from './engine-admission.ts';
-import { nativeEnginesConfigured } from '../sandbox/native/engine-routes.ts';
 import { isStateStoreDisconnect } from '../config/cf-state-proxies.ts';
 import {
   agentFailureText,
@@ -560,7 +559,8 @@ export async function runTurn(
   options: RunTurnOptions = {},
 ): Promise<void> {
   const plan = options.runtimePlanDecision?.runtimePlan;
-  if (!permitsQueuedTurn(platformEnv, { turn, assignment, runtimePlan: plan })) {
+  const payer = await jobPayer(platformEnv, assignment, options.appStores?.config);
+  if (!permitsPlan(payer, plan, turn) || !permitsContributor(payer, assignment.agentId, turn)) {
     await options.onDelivered?.('no_op');
     return;
   }
@@ -572,7 +572,6 @@ export async function runTurn(
     : undefined;
   // The store checked membership before composing edits. Also reject a
   // different Slack author returned by an older store before any judgment.
-  const payer = claim && jobPayer(platformEnv, assignment, plan);
   if (payer && claim?.messages.some(message => !permitsContributor(payer, assignment.agentId, turn, message.userId))) {
     await options.onDelivered?.('no_op');
     return;
@@ -581,7 +580,7 @@ export async function runTurn(
   const head = claim?.headText === undefined ? turn : { ...turn, text: claim.headText };
   const followUps = claim?.messages ?? [];
   const receipts = claim?.receipts ?? [];
-  if (!options.turnLatency) return runTurnAttempt(head, assignment, platformEnv, options, followUps, receipts);
+  if (!options.turnLatency) return runTurnAttempt(head, assignment, platformEnv, options, followUps, receipts, payer);
   const tracker = new TurnLatencyTracker(options.turnLatency, {
     ...(options.turnId ? { turnJobId: options.turnId } : {}),
     ...(options.runId ? { runId: options.runId } : {}),
@@ -627,7 +626,7 @@ export async function runTurn(
             },
           }
         : {}),
-    }, followUps, receipts));
+    }, followUps, receipts, payer));
     tracker.emit(stopped ? 'stopped' : 'returned', answerRelease?.record());
   } catch (error) {
     tracker.emit('threw', answerRelease?.record(), attemptEndReason(error));
@@ -698,6 +697,7 @@ async function runTurnAttempt(
   options: RunTurnOptions,
   followUps: readonly FoldedMessage[],
   receipts: readonly TurnReadReceipt[],
+  payer: Awaited<ReturnType<typeof jobPayer>>,
 ): Promise<void> {
   // The person's words across the request's messages, for every reader that
   // weighs what was asked rather than which message asked it.
@@ -720,7 +720,7 @@ async function runTurnAttempt(
     : sharesSlackAppReadBudget({ env: platformEnv, client });
   // A frozen assignment (from a thread snapshot) carries its model; otherwise
   // resolve it from the agent via policy.
-  const resolvedModel = resolvedAssignmentModel(assignment);
+  const resolvedModel = payer?.choice?.modelPin ?? resolvedAssignmentModel(assignment);
   const discardPrediction = async () => {
     if (!options.turnId || !platformEnv?.ENGINE) return;
     const task = releaseAdmission(platformEnv, { id: options.turnId, turn, assignment }).catch(() => undefined);
@@ -746,6 +746,10 @@ async function runTurnAttempt(
       ? options.presentationState.getRunPresentation(options.runId)
       : undefined,
   ]);
+  if (payer && (await import('../agents/engine-route.ts')).failureDelivered(frozenPresentation)) {
+    await options.onDelivered?.('failed');
+    return;
+  }
   const agentAvatarUrl = agentAvatarUrlForPresentation(
     assignment.agent, publicUrl, agentAvatarInstallation(platformEnv),
   );
@@ -765,7 +769,7 @@ async function runTurnAttempt(
   // only fallback for an unpinned Agent. Never reintroduce SLACK_TAG_MODEL (or
   // another implicit provider default) after admission failed to freeze one.
   if (
-    assignment.runtimeContract === 'chickpea-v1' && !resolvedModel &&
+    !payer && assignment.runtimeContract === 'chickpea-v1' && !resolvedModel &&
     !turn.managementApprovalProposalId
   ) {
     await discardPrediction();
@@ -1318,9 +1322,10 @@ async function runTurnAttempt(
     // harmless, because nothing is persisted without the epoch.
     const memoryEpoch = memory?.then((value) => value.memoryEpoch);
     memoryEpoch?.catch(() => undefined);
+    const held = options.runtimePlanDecision?.runtimePlan;
     const [preparedMemory, frozen] = await Promise.all([
       memory,
-      !options.runtimePlanDecision && memoryEpoch && resolvedModel
+      !options.runtimePlanDecision && memoryEpoch && (resolvedModel || payer)
         ? freezeRuntimePlanForTurn({
             turn,
             requestText,
@@ -1336,14 +1341,20 @@ async function runTurnAttempt(
           }).then((frozen) => {
             wakeAgentObject(frozen.decision.instanceId);
             return frozen;
-          }).catch((error: unknown) => {
+          }).catch(async (error: unknown) => {
             // A model that needs repair ends the turn with its reply, below;
             // a retry could not change that.
+            if (error instanceof (await import('../agents/engine-route.ts')).EngineReplyRefused) {
+              if (error.reason === 'not_owner') throw error;
+              return { modelRepairText: agentFailureTextIn(turn.channelId) };
+            }
             const modelRepairText = modelRepairReplyText(error, assignment);
             if (modelRepairText === undefined) throw error;
             return { modelRepairText };
           })
-        : undefined,
+        : held && payer && !skipMemory
+          ? (await import('../agents/engine-route.ts')).blockedRetry(payer, held, agentFailureTextIn(turn.channelId))
+          : undefined,
     ]);
     const conversationKey = preparedMemory?.conversationKey ?? slackAgentThreadKey(turn, assignment);
     const agentConversationKey = options.continuityKey ?? conversationKey;
@@ -1499,6 +1510,10 @@ async function runTurnAttempt(
     earlyStatusTurn?.close();
     await judgment?.settled;
     await earlyThreadReadSettled;
+    if (error instanceof (await import('../agents/engine-route.ts')).EngineReplyRefused && error.reason === 'not_owner') {
+      await options.onDelivered?.('no_op');
+      return;
+    }
     throw error;
   }
   const {
@@ -1979,8 +1994,10 @@ async function runTurnAttempt(
     // The turn's model cannot run until Model providers is repaired: say so
     // once, as the thread's Agent, with nothing dispatched.
     if (modelRepairText !== undefined) {
-      presenter.setFooterModelRepair();
-      agentViewPresentation?.setFooterModelRepair();
+      if (modelRepairText === WORKSPACE_DEFAULT_MODEL_REPAIR_TEXT) {
+        presenter.setFooterModelRepair();
+        agentViewPresentation?.setFooterModelRepair();
+      }
       await statusTurn.prepareFinal();
       await presenter.deliverFinal(failureFinalText(turn, modelRepairText), 'plain_text', 'error');
       await finishStatus('failure');
@@ -3310,16 +3327,17 @@ export async function freezeRuntimePlanForTurn(input: {
     );
   }
   const configStore = input.configStore ?? getConfigStore(input.platformEnv);
-  const canonicalModel = resolvedAssignmentModel(input.assignment);
+  const funding = await configStore.getAgentFunding(input.assignment.agentId);
+  const engine = funding.kind === 'ordinary' ? undefined : (await import('../agents/engine-route.ts'))
+    .engineRunPlanOptions(input.platformEnv, input.assignment.agentId, funding, input.turn.actorMembershipId);
+  const canonicalModel = funding.kind === 'engine' ? funding.modelPin : resolvedAssignmentModel(input.assignment);
   if (!canonicalModel) {
     throw new Error('Runtime plan compilation requires a frozen model.');
   }
-  const engine = nativeEnginesConfigured(input.platformEnv) && (await import('../agents/engine-route.ts'))
-    .engineRunPlanOptions(input.platformEnv, input.assignment.agentId, canonicalModel);
   // Everything no message decides, beside the thread's previous plan.
   const [parts, previous] = await Promise.all([
     (input.resolveRunPlan ?? resolveAgentRunPlan)({
-      assignment: input.assignment,
+      assignment: engine ? fundedAssignment(input.assignment, canonicalModel) : input.assignment,
       model: canonicalModel,
       workspaceId: input.turn.workspaceId,
       ...(input.turn.actorMembershipId

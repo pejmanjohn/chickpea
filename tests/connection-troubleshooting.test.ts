@@ -485,7 +485,7 @@ test('saved-key mode tries a saved connection inside its own scope, and only the
 test('a personal connection is tried only by the member it belongs to', async () => {
   const f = await fixture();
   try {
-    await f.config.updateAgent(f.agent.id, { editPolicy: 'all_workspace_members' }, (await f.config.getAgent(f.agent.id)).revision);
+    await f.config.updateAgent(f.agent.id, { editPolicy: 'all_workspace_members' }, (await f.config.getAgent(f.agent.id)).revision, 'system');
     const personal = { ...CONNECTION, id: 'statusboard_mine', displayName: 'My Statusboard' };
     ok(await f.slack('apply_workspace_changes', await f.update({ apiConnections: [personal] }),
       `connect https://api.statusboard.example/v2 for me, key ${KEY}`, f.member));
@@ -598,7 +598,7 @@ test('the approval admits only its own connection, the person who approved it, f
     await refused(async (f) => { await approvedConnection(f, KEY_LATER); f.clock.now += 31 * 60_000; },
       (f) => pasted(f, name), `${name}: a key in the current message after the window`);
     await refused(async (f) => {
-      await f.config.updateAgent(f.agent.id, { editPolicy: 'all_workspace_members' }, (await f.config.getAgent(f.agent.id)).revision);
+      await f.config.updateAgent(f.agent.id, { editPolicy: 'all_workspace_members' }, (await f.config.getAgent(f.agent.id)).revision, 'system');
       await approvedConnection(f, KEY_LATER);
     }, (f) => pasted(f, name, f.owner), `${name}: another member pastes the key after someone else approved`);
     await refused(async (f) => { await approvedConnection(f, KEY_LATER); },
@@ -657,7 +657,7 @@ test('the approval admits only its own connection, the person who approved it, f
   }, (f) => f.slack('try_connection', { connectionId: 'statuspage', key: KEY, path: INCIDENTS }, 'ok, go ahead'),
   'a connection the Agent had before the approved change, though the change wrote it again');
   await refused(async (f) => {
-    await f.config.updateAgent(f.agent.id, { editPolicy: 'all_workspace_members' }, (await f.config.getAgent(f.agent.id)).revision);
+    await f.config.updateAgent(f.agent.id, { editPolicy: 'all_workspace_members' }, (await f.config.getAgent(f.agent.id)).revision, 'system');
     await approvedConnection(f);
   }, (f) => f.slack('try_connection', { connectionId: CONNECTION.id, key: KEY, path: INCIDENTS }, 'ok, go ahead', f.owner),
   'another member who did not approve it');

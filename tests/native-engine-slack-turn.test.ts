@@ -18,13 +18,14 @@ import { instrument, type FlueExecutionInterceptor } from '@flue/runtime';
 import { start } from '@flue/runtime/node';
 import { Hono } from 'hono';
 
-import { useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
+import { enroll, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
 import { modelAccessInterceptor } from '../src/agents/model-access-lookup.ts';
 import { createNativeEngineInterceptor } from '../src/agents/native-engine-provider.ts';
 import { ChickpeaSlack } from '../src/agents/slack-thread.ts';
 import { readStagedSlackTurnInput } from '../src/agents/turn-input.ts';
 import { channel } from '../src/channels/slack.ts';
 import { configureModelRequestRecorder, currentModelRequestPurpose, observeModelAccess } from '../src/config/model-access.ts';
+import { configureModelAccessResolver } from '../src/config/model-access.ts';
 import { registerPiProvider } from '../src/config/pi-provider-registry.ts';
 import { checkEngineAuthority, type EngineAuthorityRequest } from '../src/config/engine-authority.ts';
 import { buildTagStateStores } from '../src/state/tag-state-stores.ts';
@@ -346,7 +347,7 @@ async function provision(lane: Lane) {
       requestedHandle: 'sprout', normalizedHandle: 'sprout', desiredState: 'active', health: 'healthy', userGroupId: 'SSPROUT',
       avatar: { kind: 'generated', revision: 1, seed: 'sprout' },
     },
-  }, agent.revision);
+  }, agent.revision, 'system');
   await config.putConnectionAccount({
     id: MCP_ACCOUNT, providerId: 'orders-mcp', label: 'Orders', workspaceId: TEAM, ownerKind: 'team',
     createdByMembershipId: lane.owner.membership.id, secretRefId: `secret_${MCP_ACCOUNT}`, lifecycle: 'ready',
@@ -426,6 +427,12 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
       await provision(lane);
       configureModelRequestRecorder((record) => lane.stores.usage.recordModelRequest(record));
       const pi = piStandIn();
+      let decoy = false;
+      let resolutions = 0;
+      configureModelAccessResolver({ async resolve() {
+        resolutions++;
+        return { apiKey: 'sk-ant-api03-offline-not-a-key' };
+      } } as never);
       const engines = JSON.stringify([{ agentId: AGENT, engine: 'claude-code', ownerMembershipId: lane.owner.membership.id }]);
       const state = buildTagStateStores(lane.db, {}, { gatewayLeaseOwner: 'offline' });
       let stateEntries = 0;
@@ -469,6 +476,8 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         resolveInstallation: (workspaceId) => resolveSlackInstallationExecutionContext(workspaceId),
         executeTurn(turn, assignment, _platform, options) {
           if (options?.turnId && options.runId) runs.set(options.turnId, options.runId);
+          // Isolate the reply from the separate, intentionally unchanged intent judgment.
+          if (decoy) turn.interactionIntent = { disposition: 'reply', reason: 'substantive_request' };
           return runTurn(turn, assignment, laneEnv, options);
         },
       });
@@ -610,8 +619,8 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         let piInstance: unknown;
         const piRaw = 'pi-only-detail-7781';
 
-        await t.test('variable absent: the event takes the Pi path, the interceptor reads no state, and the footer is unchanged', async () => {
-          setVariable(false);
+        await t.test('allow-listed without a funding row: the event takes the Pi path and the footer is unchanged', async () => {
+          setVariable(true);
           orders.answers.push(piRaw);
           pi.script.push(
             () => [{ type: 'toolCall', id: 'call_pi_1', name: READ, arguments: { order: '42' } }],
@@ -622,7 +631,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           piInstance = turn.instance;
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'Order 42 is packed.']]);
           assert.equal(turn.footer, PI_FOOTER);
-          assert.deepEqual(turn.stagedReads, [], 'the interceptor made no state read');
+          assert.ok(resolutions > 0, 'the ordinary control resolves its key');
           assert.deepEqual([turn.link, turn.launches.length, standIn.hosted()], [[], 0, false], 'the engine object was never addressed');
           assert.deepEqual(turn.reads, [MCP_TOOLS.read]);
           assert.deepEqual(turn.replyRows.map(({ provider, outcome }) => [provider, outcome]),
@@ -633,6 +642,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         });
 
         await t.test('a thread whose first turn ran on Pi: the native turn works and receives no Pi tool result', async () => {
+          await enroll(lane.stores.config, AGENT, AGENT_MODEL);
           setVariable(true);
           orders.answers.push('due Thursday');
           const turn = await say({ user: OWNER, text: 'And when is order 43 due?', thread: mixedThread });
@@ -1016,6 +1026,8 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         });
 
         await t.test('the connection is withdrawn between the tool call and the next step: the turn fails closed with no further model step', async () => {
+          decoy = true;
+          resolutions = 0;
           orders.answers.push('never read by the engine');
           orders.during = async () => {
             const { config } = lane.stores;
@@ -1026,6 +1038,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);
           assert.deepEqual(turn.link, ['claim', 'permit', 'stop', 'erase', 'release'],
             'the tool result never reached the engine and no second request was permitted');
+          assert.equal(resolutions, 0);
           assert.equal(turn.reports.length, 1);
           assert.deepEqual(turn.engineEvents, [{ event: 'chickpea.native_engine.step_refused', refusal: 'connection_changed' }]);
           assert.deepEqual(turn.replyRows.map(({ outcome, id }) => [outcome, id]),
@@ -1034,6 +1047,37 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.ok(!existsSync(join(turn.launches[0]!.report().env.HOME!)), 'the launch home is erased');
         });
 
+        for (const [condition, reason] of [
+          ['binding', 'deployment'], ['variable', 'deployment'], ['owner', 'allow_list'],
+          ['engine', 'deployment'], ['model', 'model'], ['suspended', 'funding'],
+        ] as const) {
+          await t.test('decoy key is never resolved on refusal: ' + condition, async () => {
+            const config = lane.stores.config;
+            setVariable(condition !== 'variable');
+            if (condition === 'binding') delete laneEnv!.ENGINE;
+            if (condition === 'owner') laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace(lane.owner.membership.id, 'someone-else');
+            if (condition === 'engine') laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', 'unknown');
+            if (condition === 'model') await enroll(config, AGENT, 'anthropic/claude-unknown-123');
+            if (condition === 'suspended') {
+              await config.updateAgent(AGENT, {}, undefined, { kind: 'member', membershipId: 'another-admin' });
+            }
+            const replies = pi.replies.length;
+            resolutions = 0;
+            const text = 'Check the parcel.';
+            const turn = await say({ user: OWNER, text });
+            assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);
+            assert.deepEqual(turn.engineEvents, [{ event: 'chickpea.native_engine.reply_refused', reason }]);
+            assert.deepEqual([turn.replyRows, turn.launches], [[], []]);
+            await deliver({ type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel', user: OWNER,
+              ts: turn.root, text: '<!subteam^SSPROUT|@sprout> ' + text });
+            const other = await say({ user: MEMBER, text });
+            assert.deepEqual(other.finals, []);
+            assert.equal(lane.slack.finals().filter(entry => entry.index >= turn.mark).length, 1);
+            assert.equal(resolutions, 0);
+            assert.equal(pi.replies.length, replies);
+            assert.deepEqual(await pendingTurns(), []);
+          });
+        }
         assert.deepEqual(await pendingTurns(), []);
       } finally {
         setNodeTurnRelayWakeDefaults(undefined);

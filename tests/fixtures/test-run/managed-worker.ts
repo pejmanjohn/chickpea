@@ -265,7 +265,7 @@ export class ManagedPractice extends DurableObject<Env> {
       if (pathname === '/disable') {
         const config = getConfigStore(this.env);
         const agent = await config.getAgent(AGENT.id);
-        return Response.json((await config.updateAgent(agent.id, { enabled: false }, agent.revision)).enabled);
+        return Response.json((await config.updateAgent(agent.id, { enabled: false }, agent.revision, 'system')).enabled);
       }
       const id = searchParams.get('id')!;
       if (pathname === '/run') return Response.json(this.inspectRun(id));

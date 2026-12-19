@@ -265,7 +265,7 @@ export async function executeTurnJob(
     options.onRetry(TURN_STOP_HOLD_RETRY_MS);
     return false;
   }
-  if (!permitsQueuedTurn(ports.env, job)) {
+  if (!await permitsQueuedTurn(ports.env, job, ports.appStores?.config)) {
     await ports.turnJobs.markError(job.id);
     if (job.turn.interactionIntent?.disposition === 'work') {
       await ports.slack.setActiveWork(slackAgentThreadKey(job.turn, job.assignment), job.id, false);

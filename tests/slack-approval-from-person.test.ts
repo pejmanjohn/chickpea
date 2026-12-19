@@ -365,7 +365,7 @@ test('an approved Channel for an Agent not in Slack yet is kept, and the person 
       const { userGroupId: _none, ...presence } = asUserGroup(current.slackPresence);
       const agent = await config.updateAgent(agentId, {
         slackPresence: { ...presence, desiredState: 'active', health: 'unpublished', errorCode: AWAITING_OWN_APP },
-      }, current.revision);
+      }, current.revision, 'system');
       const grant = await config.putAgentChannelGrant({
         workspaceId: team, channelId, agentId, status: 'pending', createdByMembershipId: actor.membershipId, channelLabel: 'desk-pub', channelIsPrivate: false,
       }, 0);
@@ -394,7 +394,7 @@ test('an approved private Channel for an Agent not in Slack yet tells the person
       const { userGroupId: _none, ...presence } = asUserGroup(current.slackPresence);
       const agent = await config.updateAgent(agentId, {
         slackPresence: { ...presence, desiredState: 'active', health: 'unpublished', errorCode: AWAITING_OWN_APP },
-      }, current.revision);
+      }, current.revision, 'system');
       const grant = await config.putAgentChannelGrant({
         workspaceId: team, channelId, agentId, status: 'pending', createdByMembershipId: actor.membershipId, channelLabel: 'desk-lab', channelIsPrivate: true,
       }, 0);
@@ -598,7 +598,7 @@ test('the person\'s typed undo of a model change applies at once when the Agent 
   const { f, desk, turn, signal, tool } = await setup('approval-person-undo-model');
   try {
     const pinned = await f.config.updateAgent(
-      desk.id, { model: 'anthropic/claude-haiku-4-5', modelEffort: 'high' }, desk.revision,
+      desk.id, { model: 'anthropic/claude-haiku-4-5', modelEffort: 'high' }, desk.revision, 'system',
     );
     const edit = await tool(signal(desk.id, turn('Switch to Opus 5.5.')), 'apply_workspace_changes', {
       idempotencyKey: 'person-model',
@@ -726,7 +726,7 @@ test('an Agent creation another Agent\'s ask started is created and welcomed onc
           userGroupId: 'SSUPPORT',
           observedAt: 1_800_000_000_000,
         },
-      }, current.revision);
+      }, current.revision, 'system');
       return { agent };
     },
   });
@@ -866,6 +866,28 @@ test('in Slack, a later new Agent in the same recipe is created by the approval 
       (await agentConnections(f, agents.get('Pilot')!)).map(([id]) => id),
       (await agentConnections(f, agents.get('Ranger')!)).map(([id]) => id),
     ], [['wiki'], []]);
+  } finally {
+    f.close();
+  }
+});
+
+
+test('a Slack-approved self-edit keeps the verified creator subscription on the new revision', async () => {
+  const { f, desk, turn, signal, tool, hostApproves } = await setup('funded-self-edit');
+  try {
+    await (await import('./fixtures/engine-binding.ts')).enroll(f.config, desk.id);
+    const current = await f.config.getAgent(desk.id);
+    const result = await tool(signal(desk.id, turn('Rewrite your description and instructions.')), 'apply_workspace_changes', {
+      idempotencyKey: 'funded-self-edit',
+      operations: [{
+        itemId: 'profile', kind: 'update_agent', agentId: desk.id, expectedRevision: current.revision,
+        patch: { description: 'Greets visitors.', instructions: 'Greet every visitor by name.' },
+      }],
+    });
+    const approved = await hostApproves(current, turn('approve'), heldProposalId(result));
+    assert.equal(approved.kind, 'message');
+    assert.equal((await f.config.getAgent(desk.id)).instructions, 'Greet every visitor by name.');
+    assert.equal((await f.config.getAgentFunding(desk.id)).kind, 'engine');
   } finally {
     f.close();
   }

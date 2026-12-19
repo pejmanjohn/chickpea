@@ -111,7 +111,7 @@ async function withHarness(t: TestContext, run: (h: Harness) => Promise<void>): 
     env, stores, baseCalls, base, resolve,
     async storeApp(app, options = {}) {
       const current = await stores.config.getAgent('agent_support');
-      await stores.config.updateAgent(current.id, { slackPresence: appPresence(app) }, current.revision);
+      await stores.config.updateAgent(current.id, { slackPresence: appPresence(app) }, current.revision, 'system');
       if (!('botToken' in options) || options.botToken) {
         await writeAppSecrets(
           { credentials: stores.settings as unknown as EncryptedCredentialStore, keyring: loadCredentialKeyring(), slack: createAgentAppSlackApi() },
@@ -285,7 +285,7 @@ test("Slack not answering an archive's uninstall leaves the Agent answering as i
   } as unknown as AgentAppTransport;
   const service = new AgentSlackApps({
     env: h.env, stores: { config: h.stores.config, settings: h.stores.settings as AppStores['settings'] & EncryptedCredentialStore },
-    host: HOST, transport, slack, keyring, armSwitch: async () => undefined, memberInSlack: async (id) => ({ membershipId: id, slackUserId: id, role: 'owner' }),
+    host: HOST, transport, slack, keyring, armSwitch: async () => undefined, ownerMembership: async (_team, user) => user, memberInSlack: async (id) => ({ membershipId: id, slackUserId: id, role: 'owner' }),
   });
 
   const live = await h.stores.config.getAgent('agent_support');

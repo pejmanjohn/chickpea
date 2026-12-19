@@ -64,7 +64,7 @@ function store() {
     roundTrip<P extends AgentSlackPresence>(presence: P): { written: P; read: AgentSlackPresence | undefined } {
       const current = config.getAgent('agent_support');
       const written = { ...presence, avatar: current.slackPresence!.avatar };
-      config.updateAgent('agent_support', { slackPresence: written }, current.revision);
+      config.updateAgent('agent_support', { slackPresence: written }, current.revision, 'system');
       return { written, read: config.getAgent('agent_support').slackPresence };
     },
     close: () => db.close(),

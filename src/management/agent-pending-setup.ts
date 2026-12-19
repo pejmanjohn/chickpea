@@ -337,7 +337,7 @@ async function clearWhenDone(
   if (!setup || setup.activation || setup.schedules.length > 0) return read;
   const services = await resolveServices(deps, agentId, workspaceId, membershipId, setup.services.map(({ service }) => service));
   if ([...services.values()].some(({ state }) => state !== 'connected')) return read;
-  const cleared = await deps.config.updateAgentPendingSetup(agentId, null, read.agentRevision);
+  const cleared = await deps.config.updateAgentPendingSetup(agentId, null, read.agentRevision, 'system');
   return cleared.outcome === 'written' ? cleared : deps.config.getAgentPendingSetup(agentId);
 }
 
@@ -425,7 +425,7 @@ export async function startAgentPendingSetup(
   const recorded = await deps.config.updateAgentPendingSetup(agentId, {
     ...setup,
     activation: { id: activationId, channelId: setup.channelId!, actorMembershipId: member.membershipId, schedules },
-  }, read.agentRevision);
+  }, read.agentRevision, { kind: 'creator', membershipId: member.membershipId });
   // Another start, or a change, won the write. Its start is finished by the reconcile below.
   if (recorded.outcome === 'refused' && recorded.reason !== 'revision_conflict' && recorded.reason !== 'activation_unresolved') {
     throw new AgentPendingSetupError('conflict');
@@ -514,7 +514,7 @@ export async function changeAgentPendingSetup(
   } else {
     next = { ...setup, services: [] };
   }
-  const written = await deps.config.updateAgentPendingSetup(agentId, next, read.agentRevision);
+  const written = await deps.config.updateAgentPendingSetup(agentId, next, read.agentRevision, { kind: 'creator', membershipId: member.membershipId });
   if (written.outcome === 'refused') throw new AgentPendingSetupError('conflict');
   const after = await clearWhenDone(deps, agentId, workspaceId, member.membershipId, written);
   return {

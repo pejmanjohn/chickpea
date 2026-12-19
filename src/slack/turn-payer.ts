@@ -1,4 +1,8 @@
-import { nativeEnginesConfigured, parseEngineRoutes } from '../sandbox/native/engine-routes.ts';
+import { readAgentFunding, type AgentFunding } from '../config/agent-funding-read.ts';
+import type { StateDb } from '../state/state-db.ts';
+import type { ConfigStore } from '../config/store.ts';
+import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
+import { nativeEnginesConfigured, parseEngineRoutes, type EngineRoute } from '../sandbox/native/engine-routes.ts';
 import { resolveAgentModel } from '../config/model-policy.ts';
 import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
@@ -18,30 +22,58 @@ let cached: { raw: string; routes: ReturnType<typeof parseEngineRoutes> } | unde
 export interface TurnPayer {
   agentId: string;
   ownerMembershipId: string;
+  route?: EngineRoute;
+  choice?: Extract<AgentFunding, { kind: 'engine' }>;
+  reason?: 'funding' | 'deployment' | 'allow_list' | 'model';
 }
 
-/** Resolve the live payer. Never store it on a job. */
-export function turnPayer(
-  env: PlatformEnv | undefined,
-  assignment: string | ResolvedAssignment | Pick<RuntimePlanV2, 'agentId' | 'model'>,
-): TurnPayer | undefined {
-  const ambient = bindings?.();
-  env ??= ambient;
-  if (!nativeEnginesConfigured(env) || (!ambient && !isCloudflareTarget())) return undefined;
-  const agentId = typeof assignment === 'string' ? assignment : assignment.agentId;
+/** Deployment permission alone is enough only for a speculative prepare. */
+export function deploymentRoute(env: PlatformEnv | undefined, agentId: string) {
+  env ??= bindings?.();
+  if (!nativeEnginesConfigured(env) || (!isCloudflareTarget() && !bindings?.())) return;
+  try {
+    if (deploymentServesManyInstallations(env)) return;
+  } catch {
+    return;
+  }
   const raw = env.CHICKPEA_NATIVE_ENGINES;
   if (cached?.raw !== raw) cached = { raw, routes: parseEngineRoutes(raw) };
-  const route = cached.routes.find(candidate => candidate.agentId === agentId);
-  if (!route) return undefined;
-  try {
-    if (deploymentServesManyInstallations(env)) return undefined;
-  } catch {
-    return undefined;
+  return cached.routes.find(candidate => candidate.agentId === agentId);
+}
+
+/** Even a blocked subscription reserves the failure reply for its creator. */
+export function turnPayer(env: PlatformEnv | undefined, agentId: string, funding: AgentFunding): TurnPayer | undefined {
+  if (funding.kind === 'ordinary') return;
+  if (funding.kind === 'unavailable') return { agentId, ownerMembershipId: funding.creator ?? '', reason: 'funding' };
+  const owner = { agentId, ownerMembershipId: funding.ownerMembershipId };
+  const route = deploymentRoute(env, agentId);
+  if (!route) return { ...owner, reason: 'deployment' };
+  if (route.engine !== funding.engine || route.ownerMembershipId !== owner.ownerMembershipId) {
+    return { ...owner, reason: 'allow_list' };
   }
-  // Before a handoff the Agent id alone rules out an ordinary route.
-  if (typeof assignment === 'string') return route;
-  const model = 'agent' in assignment ? resolvedAssignmentModel(assignment) : assignment.model;
-  return /^anthropic\/./.test(model ?? '') ? route : undefined;
+  if (!resolveActiveCatalogRoute(funding.modelPin, 'anthropic_api_key', env)) return { ...owner, reason: 'model' };
+  return { ...owner, route, choice: funding };
+}
+
+export function storedPayer(db: StateDb, { agentId }: ResolvedAssignment) {
+  try {
+    return turnPayer(undefined, agentId, readAgentFunding({ db }, agentId, undefined, true));
+  } catch (error) {
+    // An isolated Node queue can precede installation of the config schema.
+    if (!bindings?.() && error instanceof Error && 'code' in error && error.code === 'ERR_SQLITE_ERROR' &&
+        error.message === 'no such table: config_agent_funding') return;
+    throw error;
+  }
+}
+
+export async function jobPayer(env: PlatformEnv | undefined, { agentId }: ResolvedAssignment, config?: ConfigStore) {
+  const store = config ?? (await import('../config/state-backend.ts')).getConfigStore(env);
+  return turnPayer(env, agentId, await store.getAgentFunding(agentId));
+}
+
+export function fundedAssignment(assignment: ResolvedAssignment, model: string) {
+  const { modelCredential, ...rest } = assignment;
+  return { ...rest, model, modelAttribution: { source: 'pinned' as const, providerId: 'anthropic' } };
 }
 
 export function hasTurnPayers(): boolean {
@@ -69,21 +101,17 @@ export function permitsContributor(
     Boolean(payer.ownerMembershipId) && author.actorMembershipId === payer.ownerMembershipId);
 }
 
-export function jobPayer(env: PlatformEnv | undefined, assignment: ResolvedAssignment, plan?: RuntimePlanV2) {
-  return turnPayer(env, plan?.runtimeModelRoute?.source === 'native_engine' ? plan : assignment);
-}
-
 export function permitsPlan(payer: TurnPayer | undefined, plan: RuntimePlanV2 | undefined, turn: NormalizedSlackTurn) {
   return plan?.runtimeModelRoute?.source !== 'native_engine' || Boolean(payer &&
     permitsContributor(payer, plan.agentId, { userId: turn.userId, actorMembershipId: plan.actorMembershipId }));
 }
 
 /** Recheck the current route even for a cached answer or an already dispatched job. */
-export function permitsQueuedTurn(env: PlatformEnv | undefined, job: {
+export async function permitsQueuedTurn(env: PlatformEnv | undefined, job: {
   assignment: ResolvedAssignment;
   turn: NormalizedSlackTurn;
   runtimePlan?: RuntimePlanV2 | undefined;
-}): boolean {
-  const payer = jobPayer(env, job.assignment, job.runtimePlan);
+}, config?: ConfigStore): Promise<boolean> {
+  const payer = await jobPayer(env, job.assignment, config);
   return permitsPlan(payer, job.runtimePlan, job.turn) && permitsContributor(payer, job.assignment.agentId, job.turn);
 }

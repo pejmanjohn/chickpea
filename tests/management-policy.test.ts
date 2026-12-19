@@ -764,7 +764,7 @@ test('Slack removes one named existing skill immediately and refuses a proposal 
       const withoutUnslop = await f.config.getAgent(agent.id);
       await f.config.updateAgent(agent.id, {
         skills: [agent.skills[0]!, ...withoutUnslop.skills],
-      }, withoutUnslop.revision);
+      }, withoutUnslop.revision, 'system');
     }
 
     const removed = await invokeSlackWorkspaceManagementTool({
@@ -879,7 +879,7 @@ test('Slack removes one named existing skill immediately and refuses a proposal 
     const current = await f.config.getAgent(agent.id);
     await f.config.updateAgent(agent.id, {
       skills: [agent.skills[0]!, ...current.skills],
-    }, current.revision);
+    }, current.revision, 'system');
     const missingReplay = await invokeSlackWorkspaceManagementTool({
       signal,
       identity: f.identity,
@@ -1238,7 +1238,7 @@ test('a failed named skill change replays the same actionable retry guidance', a
   f.config.updateAgent = async (...args) => {
     if (interleave) {
       interleave = false;
-      await originalUpdateAgent(agent.id, { description: 'Concurrent edit.' }, agent.revision);
+      await originalUpdateAgent(agent.id, { description: 'Concurrent edit.' }, agent.revision, 'system');
     }
     return originalUpdateAgent(...args);
   };

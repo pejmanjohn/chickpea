@@ -168,7 +168,7 @@ test("a mention of a released user group that still answers wakes the runner; on
     });
     const agent = config.createAgent({ ...help, id: 'agent_moving', name: 'Moving', slackPresence: moving(true) });
     assert.equal(await receiptStoreWakes(config, delivery(message({ ts: '8100.000100', text: '<!subteam^SMOVING|@moving> around?' }))), 1);
-    config.updateAgent(agent.id, { slackPresence: moving(false) }, agent.revision);
+    config.updateAgent(agent.id, { slackPresence: moving(false) }, agent.revision, 'system');
     assert.equal(await receiptStoreWakes(config, delivery(message({ ts: '8100.000200', text: '<!subteam^SMOVING|@moving> around?' }))), 0);
   });
 });

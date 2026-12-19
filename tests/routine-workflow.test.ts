@@ -351,7 +351,7 @@ async function linkAgentSchedule(
 ): Promise<void> {
   const agent = await store.getAgent(config.agentId);
   if (!agent.model) {
-    await store.updateAgent(config.agentId, { model: config.model }, agent.revision);
+    await store.updateAgent(config.agentId, { model: config.model }, agent.revision, 'system');
   }
   await store.putChannel({
     workspaceId: routine.workspaceId,

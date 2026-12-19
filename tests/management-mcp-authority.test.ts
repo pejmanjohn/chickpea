@@ -710,7 +710,7 @@ test('MCP retries a direct archive whose first attempt failed after the write', 
       const archived = await fixture.config.archiveAgent(agentId, {
         expectedRevision,
         ...(expectedCredentialIncarnation ? { expectedCredentialIncarnation } : {}),
-      });
+      }, 'system');
       if (writes === 1) throw new Error('The archive response was lost after the write.');
       return archived;
     },

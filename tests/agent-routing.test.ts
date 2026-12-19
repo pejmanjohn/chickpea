@@ -275,7 +275,7 @@ test('an authenticated unknown group repairs a proven interrupted-create mapping
           startedAt,
         },
       },
-    }, support.revision);
+    }, support.revision, 'system');
     let lookups = 0;
     const resolved = await resolveAgentRoute({
       turn: turn({ text: '<!subteam^SREPAIRED|@finance> help' }),
@@ -319,7 +319,7 @@ test('a workspace group that shares an Agent\'s handle is not adopted without pr
     ];
     for (const presence of presences) {
       const current = await store.getAgent(support.id);
-      await store.updateAgent(support.id, { slackPresence: presence }, current.revision);
+      await store.updateAgent(support.id, { slackPresence: presence }, current.revision, 'system');
       let lookups = 0;
       const resolved = await resolveAgentRoute({
         turn: turn({ text: '<!subteam^SFOREIGN|@support> help' }),
@@ -365,7 +365,7 @@ test('a proven Agent with a stale group id, mentioned in a Channel it has not be
         errorCode: 'user_group_create_ambiguous',
         pendingCreate: { name: support.name, handle: 'support', description: support.description!, startedAt },
       },
-    }, support.revision);
+    }, support.revision, 'system');
     await store.putAgentChannelGrant({
       workspaceId: 'T1', channelId: 'C3', agentId: 'agent_finance', status: 'active',
       createdByMembershipId: 'membership_owner', channelLabel: 'finance', channelIsPrivate: false,
@@ -476,7 +476,7 @@ test('a stored group id with competing Agent claims fails closed without a direc
   try {
     await store.updateAgent(finance.id, {
       slackPresence: { ...asUserGroup(finance.slackPresence), kind: 'user_group', userGroupId: 'SSUPPORT' },
-    }, finance.revision);
+    }, finance.revision, 'system');
     let lookups = 0;
     const resolved = await resolveAgentRoute({
       turn: turn(), surface: 'channel',
@@ -853,7 +853,7 @@ test('a switched-off Agent\'s handle discloses only permitted alternatives and k
       turn: turn(), surface: 'channel', actor: { channelMember: true, fullMember: true }, config: store,
     });
     await store.deleteAgentChannelGrant('T1', 'C1', finance.id);
-    await store.updateAgent(finance.id, { enabled: false }, finance.revision);
+    await store.updateAgent(finance.id, { enabled: false }, finance.revision, 'system');
     const denied = await resolveAgentRoute({
       turn: turn({
         eventId: 'Ev2', messageTs: '100.2', text: '<!subteam^SFINANCE|@finance> take over',
@@ -874,7 +874,7 @@ test('a switched-off Agent\'s handle discloses only permitted alternatives and k
 test('a switched-off Agent that keeps its Channel grant does not answer there', async () => {
   const { store, support, finance } = await fixture();
   try {
-    await store.updateAgent(finance.id, { enabled: false }, finance.revision);
+    await store.updateAgent(finance.id, { enabled: false }, finance.revision, 'system');
     assert.ok((await store.listAgentChannelGrants('T1', 'C1')).some(({ agentId }) => agentId === finance.id));
     const denied = await resolveAgentRoute({
       turn: turn({ text: '<!subteam^SFINANCE|@finance> reconcile this' }),
@@ -1553,7 +1553,7 @@ test('repeating the current owner and editing its profile do not rotate owner in
 
     const edited = await store.updateAgent(support.id, {
       configurationGeneration: 2,
-    }, support.revision);
+    }, support.revision, 'system');
     assert.equal(edited.configurationGeneration, 2);
     const afterEdit = await resolveAgentRoute({
       turn: turn({
@@ -1695,7 +1695,7 @@ test('an Agent edit advances its owned route so the next reply uses current pers
           url: 'https://example.com/support-v2.svg',
         },
       },
-    }, support.revision);
+    }, support.revision, 'system');
 
     const continued = await resolveAgentRoute({
       turn: turn({

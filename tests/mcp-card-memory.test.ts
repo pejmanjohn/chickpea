@@ -58,7 +58,7 @@ async function world(t: TestContext, suffix: string) {
   const version = async () => (await call('get_agent', { agentId: 'agent_support' })).structuredContent!.version as string;
   let keys = 0;
   const turnOff = async () => {
-    await f.config.updateAgent('agent_support', { enabled: true });
+    await f.config.updateAgent('agent_support', { enabled: true }, undefined, 'system');
     return call('update_agent', { agentId: 'agent_support', version: await version(), on: false, idempotencyKey: `off-${keys += 1}` });
   };
   return { ...server, version, turnOff, card: (host?: CardHostKind) => cardHost(AGENT_CARD, call, clock, host) };
@@ -67,7 +67,7 @@ async function world(t: TestContext, suffix: string) {
 /** What Slack does after create_agent: the Agent joins, and its hello is delivered. */
 async function arrive(f: ManagementAdapterFixture, clock: { now: number }, agentId: string): Promise<void> {
   const agent = await f.config.getAgent(agentId);
-  await f.config.updateAgent(agentId, { slackPresence: { ...agent!.slackPresence!, health: 'healthy' } });
+  await f.config.updateAgent(agentId, { slackPresence: { ...agent!.slackPresence!, health: 'healthy' } }, undefined, 'system');
   const claimed = await f.management.claimDueOutbox(clock.now, 25, clock.now + 60_000);
   const hello = claimed.find(({ receipt }) => 'kind' in receipt && receipt.kind === 'agent_created_welcome');
   assert.ok(hello, 'create_agent queued a hello');
@@ -190,7 +190,7 @@ test('a card that mounts again comes back to what its presses did, and never off
   assert.equal(confirming.state.outcome !== undefined && !JSON.stringify(confirming.state.outcome).includes(tokenOf(confirmed)), true, 'no token kept');
 
   // Saved, then undone, on a change card.
-  await f.config.updateAgent('agent_support', { enabled: true });
+  await f.config.updateAgent('agent_support', { enabled: true }, undefined, 'system');
   const preview = await call('propose_agent_change', { agentId: 'agent_support', version: await version(), change: { description: 'Answers support questions.' } });
   const changing = card();
   await changing.result(preview);
@@ -435,7 +435,7 @@ test('what a card keeps holds no token or instructions, and only its private par
     if (undoToken) secrets.add(undoToken);
     if (press === 'confirm') await confirm.press('undo');
   }
-  await f.config.updateAgent('agent_support', { enabled: true });
+  await f.config.updateAgent('agent_support', { enabled: true }, undefined, 'system');
   const preview = await call('propose_agent_change', { agentId: 'agent_support', version: await version(), change: { instructions: `${INSTRUCTIONS}\nCite the article.` } });
   secrets.add(`${INSTRUCTIONS}\nCite the article.`);
   const change = watch(card());

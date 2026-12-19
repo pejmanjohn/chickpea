@@ -106,7 +106,7 @@ async function resolvesAsInstallation(env: PlatformEnv | undefined, stores: AppS
       avatar: groupPresence.avatar, released: { userGroupId: 'SSUPPORT' },
       app: { state: 'active', at: 1, app: { appId: 'A0AGENT1', clientId: '1.c' }, icon: 'agent_avatar', botUserId: 'UAGENTBOT', installedAt: 1, installedBy: 'U1' },
     },
-  }, support.revision);
+  }, support.revision, 'system');
   await writeAppSecrets(
     { credentials: stores.settings as unknown as EncryptedCredentialStore, keyring: loadCredentialKeyring(env), slack: createAgentAppSlackApi() },
     'A0AGENT1', support.id, { clientSecret: 'cs', signingSecret: 'ss', botToken: 'xoxb-agent-bot' }, null,

@@ -171,7 +171,7 @@ test('a resolved static connector refuses egress after disable or policy retarge
 
       const disabled = await config.updateAgent(created.id, {
         apiConnections: [{ ...frozen, enabled: false }],
-      }, created.revision);
+      }, created.revision, 'system');
       assert.equal(await authorize(), false, 'disabling a connection revokes an in-flight connector');
 
       const retargeted = await config.updateAgent(created.id, {
@@ -180,7 +180,7 @@ test('a resolved static connector refuses egress after disable or policy retarge
           enabled: true,
           allowedHosts: ['other.example.com'],
         }],
-      }, disabled.revision);
+      }, disabled.revision, 'system');
       assert.notEqual(
         retargeted.apiConnections[0]?.credentialRef,
         frozen.credentialRef,

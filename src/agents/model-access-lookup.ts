@@ -78,11 +78,13 @@ import {
 import {
   ModelAccessError,
   createModelAccessInterceptor,
+  forbidsOrdinaryCredentials,
   modelAccessProviderId,
   providerPrefix,
   type AttemptModelAccess,
 } from '../config/model-access.ts';
 import {
+  getConfigStore,
   getRoutineStore,
   getSlackStateStore,
   isCloudflareTarget,
@@ -146,6 +148,14 @@ export async function lookupAttemptModelAccess(
   }
   if (!plan || !instanceId) {
     throw new ModelAccessError('scope_missing', 'No persisted run binds model access for this attempt.');
+  }
+  if (context.agentName === CHICKPEA_SLACK_AGENT_NAME) {
+    const funding = await getConfigStore(env).getAgentFunding(plan.agentId);
+    if (forbidsOrdinaryCredentials(funding, 'reply') || plan.runtimeModelRoute?.source === 'native_engine') {
+      assertRuntimePlanInstallation(plan, instanceId);
+      assertInstallationOwnership(plan.installation, env);
+      return (await import('./engine-route.ts')).engineAccess(env, plan, funding, submissionId ?? instanceId);
+    }
   }
   return {
     ...await planModelAccess(plan, instanceId, submissionId ?? instanceId, env),

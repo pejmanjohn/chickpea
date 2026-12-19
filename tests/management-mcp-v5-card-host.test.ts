@@ -446,14 +446,14 @@ test('a confirm whose recheck fails because another confirm applied it first nev
   const first = await ask('off');
   afterConfirmRead(f, async (proposalId) => {
     await claim(f, proposalId);
-    await f.config.updateAgent('agent_support', { enabled: false });
+    await f.config.updateAgent('agent_support', { enabled: false }, undefined, 'system');
   });
   const busy = await call('confirm_change', { confirmToken: first });
   assert.equal(busy.structuredContent!.error.code, 'in_progress', JSON.stringify(busy.structuredContent));
   assert.equal((await f.management.getChangeSetProposal(first))?.status, 'applying', 'A keeps its claim, so its result is saved');
 
   // A finished first: B returns A's result instead of saying it changed.
-  await f.config.updateAgent('agent_support', { enabled: true });
+  await f.config.updateAgent('agent_support', { enabled: true }, undefined, 'system');
   const second = await ask('off-again');
   let applied: ToolResult | undefined;
   afterConfirmRead(f, async () => {

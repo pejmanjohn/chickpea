@@ -465,7 +465,7 @@ test('Try it again on an Agent turned off since: the refusal says so under the a
   const answer = card.shown.blocks.slice(0, 2);
   assert.deepEqual(answer[1], { kind: 'panes', panes: [{ label: 'Before', text: FIRST_SHOWN }, { label: 'After', text: SECOND_SHOWN }] });
 
-  await w.f.config.updateAgent(AGENT, { enabled: false });
+  await w.f.config.updateAgent(AGENT, { enabled: false }, undefined, 'system');
   clock.now += 3 * 60_000;
   await card.press('try_once');
   const OFF = 'Invoice Chaser is turned off, so you can\'t practice with it.';
@@ -479,7 +479,7 @@ test('Try it again on an Agent turned off since: the refusal says so under the a
   assert.deepEqual(card.effects.findLast(({ type }) => type === 'message'), { type: 'message', sent: 'Turn it back on for Invoice Chaser.' });
   assert.deepEqual(card.shown.blocks.at(-1), { kind: 'note', text: 'Finish it in the chat, then try again.' });
   assert.deepEqual(card.labels(), ['Try again (primary)', 'Turn it back on (secondary)']);
-  await w.f.config.updateAgent(AGENT, { enabled: true });
+  await w.f.config.updateAgent(AGENT, { enabled: true }, undefined, 'system');
   await card.press('try_once');
   assert.equal(card.shown.title, 'Invoice Chaser after this change');
   assert.deepEqual((panes(card) as { panes: Array<{ label: string }> }).panes.map(({ label }) => label), ['Before', 'After']);

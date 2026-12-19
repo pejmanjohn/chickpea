@@ -1,4 +1,4 @@
-import { permitsContributor, turnPayer } from '../slack/turn-payer.ts';
+import { fundedAssignment, permitsContributor } from '../slack/turn-payer.ts';
 import { admissionSpeaker, agentSlackAppsHost } from '../slack/agent-apps/index.ts';
 import { provisionSlackInteractionMember } from '../auth/slack-admission.ts';
 import { resolveEffectiveSlackConfig } from '../config/effective-config.ts';
@@ -193,7 +193,8 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
   // Direct-message assignments are intentionally live rather than snapshotted,
   // so attach the same non-secret credential attribution at admission time.
   // A model-resolution error still follows the existing sanitized-failure path.
-  if (!assignment.modelCredential) {
+  const { payer } = routed;
+  if (!payer && !assignment.modelCredential) {
     try {
       if (assignment.model) {
         const modelCredential = await resolveModelCredentialAttribution(
@@ -235,7 +236,6 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
   const typedByPerson = !ui && !ask;
   let deterministicCommand = typedByPerson && (Boolean(parseMemoryCommand(turn.text)) ||
     (isRoutineSlackTurn(turn) && Boolean(parseRoutineCommand(turn.text, commandAddress))));
-  const payer = turnPayer(platformEnv, assignment);
   let admissionTruth: SlackAdmissionTruth = {
     eligible: false,
     reason: 'slack_truth_unavailable',
@@ -301,6 +301,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
       (admissionTruth.eligible && !admittedActorMembershipId))) {
     throw new SlackDurableEnqueueError('Engine requester could not be verified.');
   }
+  if (web && payer && !payer.route) return NOT_ADMITTED;
   if (payer && (!admissionTruth.eligible || !permitsContributor(payer, assignment.agentId, {
     userId: turn.userId, actorMembershipId: admittedActorMembershipId,
   }))) {
@@ -563,7 +564,9 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
       // Candidate classification may take long enough for configuration to
       // change. Re-resolve at promotion; the ensuing TurnJob is the freeze.
       if (surface === 'channel') {
-        assignment = await withAdmittedModelCredential(liveChannelConfig
+        const funding = await stores.config.getAgentFunding(assignment.agentId);
+        assignment = funding.kind === 'engine' ? fundedAssignment(assignment, funding.modelPin)
+          : funding.kind === 'unavailable' ? assignment : await withAdmittedModelCredential(liveChannelConfig
           ? await resolveEffectiveSlackConfig(turn.workspaceId, turn.channelId, {
               agents: stores.config,
               grants: stores.config,

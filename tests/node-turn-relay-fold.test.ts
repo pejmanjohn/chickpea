@@ -43,7 +43,7 @@ before(async () => {
   process.env.SLACK_STATE_DB_PATH = statePath;
   const config = new SqliteConfigStore(statePath, agentRoutineDeletion, { agents: [] });
   const assignment = nodeAssignment();
-  await config.createAgent(assignment.agent);
+  await config.createAgent({ ...assignment.agent, creatorMembershipId: 'owner' });
   const installation = await config.ensureWorkspaceInstallation({
     workspaceId: assignment.workspaceId,
     transportMode: 'direct',
@@ -129,8 +129,8 @@ async function admit(state: SlackStateStore, thread: SlackThread, queued: TurnJo
 type Script = (options: RunTurnOptions, turn: NormalizedSlackTurn) => Promise<void>;
 
 /** The real Node state store behind the real relay, with Slack and `runTurn` scripted. */
-function relayHarness() {
-  const state = new SqliteSlackStateStore(':memory:');
+function relayHarness(path = ':memory:') {
+  const state = new SqliteSlackStateStore(path);
   const work = new SqliteWorkStore(':memory:');
   const reactions: string[] = [];
   /** A message whose next reaction removal fails once. */
@@ -407,13 +407,15 @@ test('on Node a late member whose removal fails at the reply is removed by the s
 
 test('Node refuses a queued foreign row when its Agent switches to an owner subscription', async () => {
   const { unusedEngineBinding, useOfflineEngineLaneForTests } = await import('./fixtures/engine-binding.ts');
-  const h = relayHarness();
+  const h = relayHarness(statePath);
   const thread = slackThread('1800000800.000100');
   const queued = thread.job('foreign', '100');
   queued.assignment.model = 'anthropic/claude-sonnet-4-6';
   queued.turn.actorMembershipId = 'other';
   try {
     await admit(h.state, thread, queued);
+    await (await import('./fixtures/engine-binding.ts')).enroll(
+      (await import('../src/config/state-backend.ts')).getConfigStore(), queued.assignment.agentId);
     useOfflineEngineLaneForTests({
       ENGINE: unusedEngineBinding,
       CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: queued.assignment.agentId, engine: 'claude-code', ownerMembershipId: 'owner' }]),

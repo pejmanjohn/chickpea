@@ -51,7 +51,7 @@ before(async () => {
   previousStatePath = process.env.SLACK_STATE_DB_PATH;
   process.env.SLACK_STATE_DB_PATH = statePath;
   const config = new SqliteConfigStore(statePath, agentRoutineDeletion, { agents: [] });
-  await config.createAgent(assignment.agent);
+  await config.createAgent({ ...assignment.agent, creatorMembershipId: 'mem_requester' });
   const installation = await config.ensureWorkspaceInstallation({
     workspaceId: assignment.workspaceId,
     transportMode: 'direct',
@@ -282,12 +282,23 @@ function frozenPlan(personal: boolean): NonNullable<RunTurnOptions['runtimePlanD
 /** A frozen plan for the head whose Agent runs its Anthropic model in a native engine. */
 const route = { agentId: assignment.agentId, engine: 'claude-code', ownerMembershipId: 'mem_requester' } as const;
 const engineLane = { ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]) };
+async function fundTurn(enabled: boolean) {
+  const config = (await import('../src/config/state-backend.ts')).getConfigStore();
+  if (enabled) return (await import('./fixtures/engine-binding.ts')).enroll(config, route.agentId);
+  const current = await config.getAgent(route.agentId);
+  await config.changeAgentFunding({
+    agentId: route.agentId, expectedRevision: current.revision, actorMembershipId: route.ownerMembershipId,
+    expectedComparison: (await config.getAgentFunding(route.agentId, route.ownerMembershipId)).comparison,
+    choice: { kind: 'ordinary' },
+  });
+}
 const ownerTurn = () => ({ ...threadTurn(), actorMembershipId: route.ownerMembershipId });
 
-function nativePlan(): NonNullable<RunTurnOptions['runtimePlanDecision']> {
+async function nativePlan(): Promise<NonNullable<RunTurnOptions['runtimePlanDecision']>> {
+  const agent = await (await import('../src/config/state-backend.ts')).getConfigStore().getAgent(route.agentId);
   const model = 'anthropic/claude-sonnet-4-6';
   const runtimePlan = compileRuntimePlanV2({
-    turn: ownerTurn(), assignment: { ...assignment, model }, instructions: 'Answer directly.', memoryEpoch: 1,
+    turn: ownerTurn(), assignment: { ...assignment, agent, model }, instructions: 'Answer directly.', memoryEpoch: 1,
     ...engineRuntimeModel(route, model),
   });
   return { runtimePlan, instanceId: deriveRuntimePlanInstanceId(runtimePlan) };
@@ -297,14 +308,15 @@ function nativePlan(): NonNullable<RunTurnOptions['runtimePlanDecision']> {
 // transcript, being sent only the rows after the thread's previous turn; or a
 // Pi turn losing its watermark.
 test('a native engine turn reads the whole bounded thread every turn; a Pi turn continues its transcript', async () => {
-  for (const [label, decision, continues] of [['Pi', frozenPlan(false), true], ['native', nativePlan(), false]] as const) {
+  for (const [label, continues] of [['Pi', true], ['native', false]] as const) {
     const turn = continues ? threadTurn() : ownerTurn();
     const h = await harness(turn);
+    if (!continues) await fundTurn(true);
     useOfflineEngineLaneForTests(continues ? undefined : engineLane);
     try {
       const continuationReads: unknown[][] = [];
       const [prompt] = await promptOf(h, {
-        runtimePlanDecision: decision,
+        runtimePlanDecision: continues ? frozenPlan(false) : await nativePlan(),
         // The thread's previous turn answered the root.
         getThreadContinuation: async (...args) => {
           continuationReads.push(args);
@@ -317,6 +329,7 @@ test('a native engine turn reads the whole bounded thread every turn; a Pi turn 
       assert.equal(occurrences(prompt!, 'Draft the launch email.'), 1, label);
     } finally {
       useOfflineEngineLaneForTests(undefined);
+      if (!continues) await fundTurn(false);
       h.close();
     }
   }
@@ -532,11 +545,12 @@ test('a replay never claims follow-ups', async () => {
 
 test('a mixed claim from an older store never reaches an engine prompt or a read receipt', async () => {
   const h = await harness(ownerTurn());
+  await fundTurn(true);
   useOfflineEngineLaneForTests(engineLane);
   try {
     const endings: unknown[] = [];
     const prompts = await promptOf(h, {
-      runtimePlanDecision: nativePlan(),
+      runtimePlanDecision: await nativePlan(),
       claimFold: folding([], TEAMMATE_FOLLOW_UPS),
       onDelivered: outcome => { endings.push(outcome); },
     }, ownerTurn());
@@ -546,15 +560,17 @@ test('a mixed claim from an older store never reaches an engine prompt or a read
     assert.deepEqual(endings, ['no_op']);
   } finally {
     useOfflineEngineLaneForTests(undefined);
+    await fundTurn(false);
     h.close();
   }
 });
 
 test('a foreign frozen actor cannot even request a start claim', async () => {
   const h = await harness(ownerTurn());
+  await fundTurn(true);
   useOfflineEngineLaneForTests(engineLane);
   try {
-    const decision = nativePlan();
+    const decision = await nativePlan();
     const claims: TurnFoldRequest[] = [];
     const endings: unknown[] = [];
     assert.deepEqual(await promptOf(h, {
@@ -565,6 +581,7 @@ test('a foreign frozen actor cannot even request a start claim', async () => {
     assert.deepEqual(endings, ['no_op']);
   } finally {
     useOfflineEngineLaneForTests(undefined);
+    await fundTurn(false);
     h.close();
   }
 });

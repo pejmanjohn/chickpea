@@ -146,8 +146,8 @@ export async function commitTurnAdmission(input: {
     Boolean(assignment.model && assignment.modelAttribution);
 
   // Promotion can re-resolve the assignment after the first admission check.
-  const payer = turnPayer(platformEnv, assignment);
-  if (!permitsContributor(payer, assignment.agentId, turn)) return NOT_ADMITTED;
+  const payer = turnPayer(platformEnv, assignment.agentId, await stores.config.getAgentFunding(assignment.agentId));
+  if ((payer?.reason && (ask || isWebConversationId(turn.channelId))) || !permitsContributor(payer, assignment.agentId, turn)) return NOT_ADMITTED;
   // A web conversation admits through its own store method, which the legacy claim path never reaches.
   const webTurn = isWebConversationId(turn.channelId);
   const recordHumanMessage = typedByPerson || (ui !== undefined && !webTurn);

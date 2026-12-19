@@ -218,7 +218,8 @@ test('a thread in a web conversation is not handed to a created Agent', async ()
 
 test('a web send from someone other than the engine payer is refused before any job, engine call or spend', async (t) => {
   await withWorld(async (world) => {
-    await world.stores.config.updateAgent('agent_support', { model: 'anthropic/claude-sonnet-4-6' });
+    await world.stores.config.updateAgent('agent_support', { model: 'anthropic/claude-sonnet-4-6' }, undefined, 'system');
+    await (await import('./fixtures/engine-binding.ts')).enroll(world.stores.config, 'agent_support');
     const get = t.mock.fn(() => { throw new Error('Unexpected engine RPC'); });
     const requests = t.mock.method(world.stores.usage, 'recordModelRequest');
     const platformEnv = {

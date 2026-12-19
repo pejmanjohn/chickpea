@@ -1,3 +1,4 @@
+import { agentEditor } from '../config/store.ts';
 import { describeSkillPaths } from '../config/skill-package.ts';
 import { sameMcpServerUrl } from '../config/mcp-url.ts';
 import { customSignInGrant, isCustomSignIn } from '../config/api-oauth-custom-policy.ts';
@@ -8235,7 +8236,7 @@ export class WorkspaceManagementService {
           operation.agentId,
           withAgentCredentialRequirement({}, prepared.agentCredentialIncarnation),
           [{ role: 'image', modelId: operation.model }],
-          operation.expectedRevision,
+          operation.expectedRevision, agentEditor(await this.stores.config.getAgent(operation.agentId), actor.membershipId),
         );
         return mutationForAgentEdit(agent, agentImageInverse(prepared), operation.model);
       }
@@ -8402,7 +8403,7 @@ export class WorkspaceManagementService {
           ...agent.slackPresence!,
           avatar: { ...generatedAvatar, revision: published.revision, url: published.url },
         },
-      }, agent.revision);
+      }, agent.revision, 'system');
     } catch {
       console.warn('[chickpea] generated Agent avatar publication deferred');
       return agent;
@@ -8514,7 +8515,7 @@ export class WorkspaceManagementService {
         normalizedHandle: selected,
         ...status,
       },
-    }, current.revision);
+    }, current.revision, 'system');
     const intended = prepared.intendedAfter as CustomAgentConfig;
     prepared.intendedAfter = {
       ...intended,
@@ -8572,7 +8573,7 @@ export class WorkspaceManagementService {
             ...(operation.replacementDefaultAgentId
               ? { replacementDefaultAgentId: operation.replacementDefaultAgentId }
               : {}),
-          });
+          }, agentEditor(current, actor.membershipId));
         }
       } else if (this.stores.restoreAgent) {
         agent = await this.stores.restoreAgent({
@@ -8588,7 +8589,7 @@ export class WorkspaceManagementService {
         agent = await this.stores.config.restoreAgent(
           operation.agentId,
           operation.expectedRevision,
-          expectedCredentialIncarnation,
+          expectedCredentialIncarnation, agentEditor(current, actor.membershipId),
         );
       }
       return mutationForAgent(agent);
@@ -9021,7 +9022,7 @@ export class WorkspaceManagementService {
       }
     }
     await this.stores.prepareAgentUpdate?.(current, patch);
-    const agent = await this.stores.config.updateAgent(agentId, patch, expectedRevision);
+    const agent = await this.stores.config.updateAgent(agentId, patch, expectedRevision, agentEditor(current, actor.membershipId));
     if (!this.stores.reconcileAgentUpdate) return agent;
     try {
       return await this.stores.reconcileAgentUpdate({ actor, previous: current, agent, patch });
@@ -9046,7 +9047,7 @@ export class WorkspaceManagementService {
       const putBack = refusedUpdatePutBack(previous, written, latest, patch);
       if (!putBack) return latest;
       try {
-        return await this.stores.config.updateAgent(previous.id, putBack, latest.revision);
+        return await this.stores.config.updateAgent(previous.id, putBack, latest.revision, 'system');
       } catch (error) {
         if (!(error instanceof AgentRevisionConflictError)) throw error;
         if (attempt === 3) {

@@ -68,7 +68,7 @@ function fakeService(config: SqliteConfigStore, settings: SqliteSettingsStore, s
       postMessage: async (input) => { calls.push(`post:${input.channelId}`); return { channelId: input.channelId, ts: '1.0' }; },
     },
     userGroupPermissionMissing: async () => permissionMissing,
-    memberInSlack: async (id) => ({ membershipId: id, slackUserId: id, role: 'owner' }),
+    ownerMembership: async (_team, user) => user, memberInSlack: async (id) => ({ membershipId: id, slackUserId: id, role: 'owner' }),
   });
   return { service, calls };
 }
@@ -161,7 +161,7 @@ test('the public allow and callback paths exist only with the port and an Owner 
       avatar: support.slackPresence!.avatar, released: { userGroupId: 'S1' },
       app: { state: 'awaiting_consent', at: 1, startedBy: 'UOWNER', app: { appId: 'A0APP1', clientId: '1.c' }, icon: 'agent_avatar', allowDm: { channelId: 'D1', ts: '1.0' } },
     },
-  }, support.revision);
+  }, support.revision, 'system');
   const { service } = fakeService(config, settings);
   const app = createAgentSlackAppRoutes({ service: async () => service });
   const owner = withAgentSlackAppHandoff(HOSTED, { kind: 'owner', slackUserId: 'UOWNER' });

@@ -22,7 +22,7 @@ import {
 } from './agent-pending-setup.ts';
 import { recipeRoutineId } from '../routines/ids.ts';
 import { AgentExistsError, UnknownAgentError } from './errors.ts';
-import type { AgentCreationFence, ConfigStoreLogic } from './store.ts';
+import { carryFunding, type AgentEditor, type AgentCreationFence, type ConfigStoreLogic } from './store.ts';
 import type { AgentCreateInput } from './types.ts';
 
 type RecipeConfigStore = Pick<ConfigStoreLogic, 'db' | 'getAgent' | 'listUserAgents' | 'insertRecipeAgent'>;
@@ -180,12 +180,14 @@ function writePendingSetup(
   agentId: string,
   revision: number,
   record: StoredAgentPendingSetup,
+  editor: AgentEditor,
 ): AgentPendingSetupRead | undefined {
   const pendingSetup = agentPendingSetupSettled(record) ? null : record;
   const written = store.db.run(
     'UPDATE config_agents SET pending_setup_json = ?, revision = revision + 1 WHERE id = ? AND revision = ?',
     pendingSetup ? JSON.stringify(pendingSetup) : null, agentId, revision,
   );
+  if (written.changes === 1) carryFunding(store.db, agentId, revision, editor);
   return written.changes === 1 ? { agentRevision: revision + 1, pendingSetup } : undefined;
 }
 
@@ -194,6 +196,7 @@ export function updateAgentPendingSetup(
   agentId: string,
   pendingSetup: StoredAgentPendingSetup | null,
   expectedRevision: number,
+  editor: AgentEditor,
 ): AgentPendingSetupWrite {
   return store.db.transaction(() => {
     const agent = store.getAgent(agentId);
@@ -221,7 +224,7 @@ export function updateAgentPendingSetup(
       scheduleId === recipeRoutineId(agentId, agent.credentialIncarnation!, start.id, key)))) {
       return refused('not_a_reduction');
     }
-    const written = writePendingSetup(store, agentId, agent.revision, next);
+    const written = writePendingSetup(store, agentId, agent.revision, next, editor);
     return written ? { outcome: 'written', ...written } : refused('revision_conflict');
   });
 }
@@ -249,14 +252,14 @@ export function writeActivationStep(
   revision: number,
   record: StoredAgentPendingSetup,
 ): AgentPendingSetupRead {
-  const written = writePendingSetup(store, agentId, revision, record);
+  const written = writePendingSetup(store, agentId, revision, record, 'system');
   if (!written) throw new Error(`Agent ${agentId} changed`);
   return written;
 }
 
 export type ConfigRecipeRpcRequest =
   | { kind: 'get_pending_setup'; agentId: string }
-  | { kind: 'update_pending_setup'; agentId: string; pendingSetup: StoredAgentPendingSetup | null; expectedRevision: number }
+  | { kind: 'update_pending_setup'; agentId: string; pendingSetup: StoredAgentPendingSetup | null; expectedRevision: number; editor?: AgentEditor }
   | { kind: 'get_create'; key: AgentRecipeCreateKey }
   | { kind: 'create_agent'; input: CreateAgentFromRecipeInput };
 
@@ -283,11 +286,11 @@ export function executeConfigRecipeRequest(store: RecipeConfigStore, request: Co
     case 'get_pending_setup':
       return { kind: 'pending_setup', read: getAgentPendingSetup(store, agentId(request.agentId)) };
     case 'update_pending_setup':
-      if (!Number.isSafeInteger(request.expectedRevision) ||
+      if (!request.editor || !Number.isSafeInteger(request.expectedRevision) ||
           (request.pendingSetup !== null && !isRecord(request.pendingSetup))) throw invalid();
       return {
         kind: 'pending_setup_write',
-        write: updateAgentPendingSetup(store, agentId(request.agentId), request.pendingSetup, request.expectedRevision),
+        write: updateAgentPendingSetup(store, agentId(request.agentId), request.pendingSetup, request.expectedRevision, request.editor),
       };
     case 'get_create':
       if (!isRecord(request.key)) throw invalid();

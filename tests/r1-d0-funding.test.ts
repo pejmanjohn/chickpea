@@ -1,0 +1,119 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createAdminRoutes } from '../src/admin/routes.ts';
+import { agentEditor } from '../src/config/store.ts';
+import { testAdminAuthority, testAdminHeaders } from './helpers/admin-auth.ts';
+import { AGENT, ADMIN, CREATOR, recipeAgent, recipeKit, waitingSetup } from './helpers/agent-recipe-setup.ts';
+import { enroll } from './fixtures/engine-binding.ts';
+import { forbidsOrdinaryCredentials } from '../src/config/model-access.ts';
+
+const choice = { kind: 'engine', engine: 'claude-code', modelPin: 'anthropic/claude-sonnet-4-6' };
+const ordinary = { kind: 'ordinary' };
+
+test('only a same-origin creator session can compare and change funding on a standalone installation', async t => {
+  const { db, config } = recipeKit();
+  t.after(() => db.close());
+  await config.createAgent(recipeAgent());
+  const route = 'http://localhost/admin/api/agents/' + AGENT + '/funding';
+  const request = (body?: unknown, member = CREATOR, headers: Record<string, string> = {}, hosted = false, machine = false, personal = false) => {
+    const app = createAdminRoutes({ store: config, ...testAdminAuthority('fixture', undefined, undefined, {
+      userId: 'user', membershipId: member, role: member === CREATOR ? 'member' : 'admin', organizationId: 'org', correlationId: 'request',
+      credentialId: 'fixture', authenticatorKind: machine || personal ? 'personal_token' : 'better_auth', machine,
+    }) });
+    return app.request(route, {
+      headers: testAdminHeaders('fixture', { 'content-type': 'application/json', ...headers }),
+      ...(body ? { method: 'PUT', body: JSON.stringify(body) } : {}),
+    }, hosted ? { CHICKPEA_TENANCY: 'installation' } : {});
+  };
+  const read = async (expected: unknown, body?: unknown) => {
+    const response = await request(body);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    const output = await response.json() as { comparison: string };
+    assert.match(output.comparison, /^[a-f0-9]{64}$/);
+    assert.deepEqual(output, { funding: expected, comparison: output.comparison });
+    return output.comparison;
+  };
+  const first = await read(ordinary);
+  const write = { comparison: first, funding: choice };
+  for (const body of [undefined, write]) {
+    assert.ok([403, 404].includes((await request(body, ADMIN)).status));
+    assert.equal((await request(body, CREATOR, {}, true)).status, 404);
+    assert.equal((await request(body, CREATOR, {}, false, true)).status, 403);
+    assert.equal((await request(body, CREATOR, {}, false, false, true)).status, 403);
+    assert.equal((await request(body, CREATOR, { authorization: '' })).status, 401);
+  }
+  for (const headers of [{ origin: 'https://elsewhere.invalid' }, { 'sec-fetch-site': 'cross-site' }, { 'content-type': 'text/plain' }]) {
+    assert.ok((await request(write, CREATOR, headers)).status >= 400);
+  }
+  for (const patch of [{ engine: 'unknown' }, { modelPin: 'invalid' }, { ownerMembershipId: ADMIN }]) {
+    assert.equal((await request({ ...write, funding: { ...choice, ...patch } })).status, 400);
+  }
+  const second = await read(choice, write);
+  assert.equal((await request(write)).status, 409);
+  const replacement = { ...choice, modelPin: 'anthropic/claude-opus-4-6' };
+  const third = await read(replacement, { comparison: second, funding: replacement });
+  const final = await read(ordinary, { comparison: third, funding: ordinary });
+  assert.notEqual(first, final);
+  assert.equal((await request(write)).status, 409);
+});
+
+for (const path of ['definition', 'model roles', 'archive', 'restore'] as const) {
+  test(path + ' carries creator and system funding, suspends after an admin edit until confirmation', async t => {
+    for (const member of [CREATOR, ADMIN, 'system']) {
+      const { db, config } = recipeKit();
+      t.after(() => db.close());
+      let agent = await config.createAgent(recipeAgent());
+      await enroll(config, AGENT);
+      agent = await config.getAgent(AGENT);
+      const editor = member === 'system' ? member : agentEditor(agent, member);
+      if (path === 'definition') await config.updateAgent(AGENT, { instructions: 'Summarize.' }, agent.revision, editor);
+      if (path === 'model roles') await config.updateAgentWithModelRoles(AGENT, {}, [{ role: 'image', modelId: null }], agent.revision, editor);
+      if (path === 'archive') await config.archiveAgent(AGENT, {}, editor);
+      if (path === 'restore') {
+        const archived = await config.archiveAgent(AGENT, {}, 'system');
+        await config.restoreAgent(AGENT, archived.revision, undefined, editor);
+      }
+      const funding = await config.getAgentFunding(AGENT);
+      assert.equal(funding.kind, member === ADMIN ? 'unavailable' : 'engine');
+      assert.equal(forbidsOrdinaryCredentials(funding, 'reply'), true);
+      assert.equal(forbidsOrdinaryCredentials(funding, 'intent'), false);
+      if (member === ADMIN) {
+        await config.updateAgent(AGENT, {}, undefined, agentEditor(agent, CREATOR));
+        await config.updateAgent(AGENT, {}, undefined, 'system');
+        assert.equal((await config.getAgentFunding(AGENT)).kind, 'unavailable');
+        await enroll(config, AGENT);
+        assert.equal((await config.getAgentFunding(AGENT)).kind, 'engine');
+      }
+    }
+  });
+}
+
+
+test('pending recipe changes carry only verified creator and system writes', async t => {
+  for (const member of [CREATOR, ADMIN, 'system']) {
+    const kit = recipeKit();
+    t.after(() => kit.db.close());
+    await kit.create();
+    await enroll(kit.config, AGENT);
+    const agent = await kit.config.getAgent(AGENT);
+    const result = await kit.config.updateAgentPendingSetup(AGENT, waitingSetup({ schedules: [] }),
+      agent.revision, member === 'system' ? member : agentEditor(agent, member));
+    assert.equal(result.outcome, 'written');
+    assert.equal((await kit.config.getAgentFunding(AGENT)).kind, member === ADMIN ? 'unavailable' : 'engine');
+  }
+});
+
+test('the ordinary reply lookup is one indexed funding miss, without a comparison hash', async t => {
+  const { config, db } = recipeKit();
+  t.after(() => db.close());
+  await config.createAgent(recipeAgent());
+  const reads = t.mock.method(db, 'get');
+  assert.deepEqual(await config.getAgentFunding(AGENT), { kind: 'ordinary', comparison: '' });
+  assert.equal(reads.mock.callCount(), 1);
+  const [sql, ...args] = reads.mock.calls[0]!.arguments;
+  assert.deepEqual(args, [AGENT]);
+  const plan = db.all('EXPLAIN QUERY PLAN ' + sql, ...args);
+  assert.match(String(plan[0]!.detail), /SEARCH f USING INDEX .*agent_id=/);
+  assert.ok(plan.every(row => !String(row.detail).includes('SCAN')));
+});

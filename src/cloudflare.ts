@@ -1,3 +1,5 @@
+import type { AgentEditor } from './config/store.ts';
+import type { AgentFunding, AgentFundingChange, AgentFundingResult } from './config/agent-funding.ts';
 import { GatewayInboxConflictError } from './slack/gateway/inbox.ts';
 import { armUnfinishedAgentAppMoves, continueAgentAppSwitch, withAgentAppExecution } from './slack/agent-apps/index.ts';
 import { GATEWAY_HTTP_SETTING, parseHttpDeliveryState, verifyHttpDelivery, httpDeliveryReceipt, HttpDeliveryError } from './slack/gateway/http-delivery.ts';
@@ -1355,6 +1357,15 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return this.call((stores) => stores.config.listAgentAppBots());
   }
 
+  async configGetAgentFunding(id: string, creator?: string): Promise<StateRpcResult<AgentFunding>> {
+    return this.call(stores => stores.config.getAgentFunding(id, creator));
+  }
+
+  async configChangeAgentFunding(change: AgentFundingChange): Promise<StateRpcResult<AgentFundingResult>> {
+    const { writeAgentFunding } = await import('./config/agent-funding.ts');
+    return this.call(stores => writeAgentFunding(stores.config, change));
+  }
+
   async configGetAgent(agentId: string): Promise<StateRpcResult<CustomAgentConfig>> {
     return this.call((stores) => stores.config.getAgent(agentId));
   }
@@ -1379,8 +1390,10 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     agentId: string,
     patch: ConfigAgentPatch,
     expectedRevision?: number,
+    editor?: AgentEditor,
   ): Promise<StateRpcResult<CustomAgentConfig>> {
-    return this.call((stores) => stores.config.updateAgent(agentId, patch, expectedRevision));
+    if (!editor) throw new Error('Agent editor required.');
+    return this.call((stores) => stores.config.updateAgent(agentId, patch, expectedRevision, editor));
   }
 
   async configMarkOAuthReauthorizationRequired(
@@ -1427,20 +1440,23 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       expectedRevision?: number;
       expectedCredentialIncarnation?: string;
     },
+    editor?: AgentEditor,
   ): Promise<StateRpcResult<CustomAgentConfig>> {
-    return this.call((stores) => stores.config.archiveAgent(agentId, options));
+    if (!editor) throw new Error('Agent editor required.');
+    return this.call((stores) => stores.config.archiveAgent(agentId, options, editor));
   }
 
   async configRestoreAgent(
     agentId: string,
     expectedRevision?: number,
     expectedCredentialIncarnation?: string,
+    editor?: AgentEditor,
   ): Promise<StateRpcResult<CustomAgentConfig>> {
+    if (!editor) throw new Error('Agent editor required.');
     return this.call((stores) => stores.config.restoreAgent(
       agentId,
       expectedRevision,
-      expectedCredentialIncarnation,
-    ));
+      expectedCredentialIncarnation, editor));
   }
 
   async configEnsureWorkspaceInstallation(
@@ -1537,9 +1553,11 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     patch: ConfigAgentPatch,
     roles: readonly AgentModelRolePatch[],
     expectedRevision?: number,
+    editor?: AgentEditor,
   ): Promise<StateRpcResult<CustomAgentConfig>> {
+    if (!editor) throw new Error('Agent editor required.');
     return this.call((stores) =>
-      stores.config.updateAgentWithModelRoles(agentId, patch, roles, expectedRevision),
+      stores.config.updateAgentWithModelRoles(agentId, patch, roles, expectedRevision, editor),
     );
   }
 
@@ -2969,6 +2987,11 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
         .catch(() => undefined);
     }
     return result;
+  }
+
+  async configReadTurnBatch(id: string, reads: readonly StateRead[]): Promise<Array<StateRpcResult<unknown> | null>> {
+    const funding = await this.configGetAgentFunding(id);
+    return funding.ok && funding.value.kind === 'ordinary' ? [funding, ...await this.stateReadBatch(reads)] : [funding];
   }
 
   /** A thread runner's turn reads, in one round trip (config/turn-read-batch.ts). */

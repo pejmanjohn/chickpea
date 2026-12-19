@@ -1,3 +1,4 @@
+import { enroll } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { keepEventLoopAlive } from './helpers/keep-event-loop-alive.ts';
@@ -2259,7 +2260,7 @@ async function appAgentHolding(store: SqliteConfigStore, handle: string) {
         botUserId: 'UHELPDESKBOT', installedAt: 1, installedBy: 'U_OWNER',
       },
     },
-  }, created.revision);
+  }, created.revision, 'system');
 }
 
 test("an Agent that shared its handle with an app Agent before Chickpea kept handles unique still saves other edits from Admin", async () => {
@@ -2267,18 +2268,21 @@ test("an Agent that shared its handle with an app Agent before Chickpea kept han
   try {
     await appAgentHolding(fixture.store, 'support');
     const created = await fixture.store.createAgent({
+      creatorMembershipId: 'membership_someone_else', editPolicy: 'creator_and_admins',
       id: 'agent_support', name: 'Support', instructions: 'Answer support questions.', enabled: true, lifecycle: 'active',
       model: 'local-stub/admin-agent', skills: [], mcpServers: [], apiConnections: [], repositories: [],
     });
     const support = await fixture.store.updateAgent(created.id, {
       slackPresence: { ...created.slackPresence!, requestedHandle: 'support', normalizedHandle: 'support' },
-    }, created.revision);
+    }, created.revision, 'system');
+    await enroll(fixture.store, support.id);
     // Admin sends the handle with every save.
     const saved = await fixture.app.request(`http://localhost/admin/api/agents/${support.id}`, {
       method: 'PATCH', headers: auth(),
-      body: JSON.stringify({ expectedRevision: support.revision, handle: 'support', instructions: 'Answer support questions kindly.' }),
+      body: JSON.stringify({ expectedRevision: (await fixture.store.getAgent(support.id)).revision, handle: 'support', instructions: 'Answer support questions kindly.' }),
     });
     assert.equal(saved.status, 200);
+    assert.equal((await fixture.store.getAgentFunding(support.id)).kind, 'unavailable');
     assert.equal((await fixture.store.getAgent(support.id)).instructions, 'Answer support questions kindly.');
   } finally {
     fixture.store.close();
@@ -2316,7 +2320,7 @@ test("Admin refuses to create an Agent, or rename one, onto a handle another Age
     });
     assert.equal((await fixture.store.getAgent(triage.id)).slackPresence?.normalizedHandle, triage.slackPresence?.normalizedHandle);
 
-    await fixture.store.updateAgent(holder.id, { lifecycle: 'archived' }, holder.revision);
+    await fixture.store.updateAgent(holder.id, { lifecycle: 'archived' }, holder.revision, 'system');
     assert.equal((await rename('support', triage.revision)).status, 200, 'an archived Agent holds no handle');
     assert.equal((await fixture.store.getAgent(triage.id)).slackPresence?.normalizedHandle, 'support');
   } finally {
@@ -3896,7 +3900,7 @@ test('a completed older MCP write cannot delete a newer same-incarnation credent
     blockOlderPostcheck = false;
     const renamed = await store.updateAgent(created.id, {
       name: 'MCP same ref race renamed',
-    }, created.revision);
+    }, created.revision, 'system');
     assert.equal(renamed.mcpServers[0]?.credentialRef, ref.credentialRef);
     const newerResponse = await write(renamed.revision, 'newer-secret');
     assert.equal(newerResponse.status, 200, await newerResponse.clone().text());
@@ -6548,7 +6552,7 @@ test('a current Agent editor can finish a legacy MCP OAuth callback', async () =
         lifecycleStatus: 'pending', statusText: 'Not connected', discoveredTools: [],
         allowedTools: [],
       }],
-    }, agent.revision);
+    }, agent.revision, 'system');
 
     const started = await fixture.app.request(
       'http://localhost/admin/api/agents/agent_support/mcp/oauth/legacy-mcp/start',
@@ -6635,7 +6639,7 @@ test('a former Agent editor cannot finish a legacy API OAuth callback', async ()
         oauthScopes: ['https://www.googleapis.com/auth/gmail.readonly'],
         oauthAppType: 'external', lifecycleStatus: 'pending', statusText: 'Not connected',
       }],
-    }, agent.revision);
+    }, agent.revision, 'system');
     const started = await fixture.app.request(
       'http://localhost/admin/api/agents/agent_support/api-connections/oauth/google-workspace/start',
       { method: 'POST', headers: auth(), body: '{}' },
@@ -6646,7 +6650,7 @@ test('a former Agent editor cannot finish a legacy API OAuth callback', async ()
     await fixture.store.updateAgent('agent_support', {
       creatorMembershipId: 'membership_other',
       editPolicy: 'creator_and_admins',
-    }, afterStart.revision);
+    }, afterStart.revision, 'system');
     liveRole = 'member';
 
     const callback = await fixture.app.request(
@@ -6846,7 +6850,7 @@ test('Agent detail projects the live categorical DM audience without a roster', 
     };
 
     assert.equal(await audience(), 'creator_only', 'an Agent stored without the setting');
-    await fixture.store.updateAgent(selected.id, { unplacedDmAccess: 'creator_and_admins' }, selected.revision);
+    await fixture.store.updateAgent(selected.id, { unplacedDmAccess: 'creator_and_admins' }, selected.revision, 'system');
     assert.equal(await audience(), 'creator_and_admins');
     await fixture.store.putAgentChannelGrant({
       workspaceId: 'T_TEST', channelId: 'C_SUPPORT', agentId: selected.id,
@@ -7438,7 +7442,7 @@ test('workspace Members cannot use legacy connector authority from a creator-onl
     await store.updateAgent(
       agentId,
       { editPolicy: 'all_workspace_members' },
-      agentBefore.revision,
+      agentBefore.revision, 'system',
     );
     for (const request of requests) {
       const body = request.body !== undefined && 'expectedRevision' in request.body
@@ -8097,6 +8101,7 @@ test('Archive disables the same Slack handle and restore re-enables it', async (
   const fixture = harness();
   try {
     await createAgent(fixture.app);
+    await enroll(fixture.store, 'agent_support');
     const published = await fixture.app.request(
       'http://localhost/admin/api/agents/agent_support/channels',
       {
@@ -8114,6 +8119,7 @@ test('Archive disables the same Slack handle and restore re-enables it', async (
       },
     );
     assert.equal(archived.status, 200);
+    assert.equal((await fixture.store.getAgentFunding('agent_support')).kind, 'engine');
     const archivedBody = await archived.json() as Record<string, any>;
     assert.equal(archivedBody.agent.lifecycle, 'archived');
     assert.equal(fixture.transport.groups.find(({ id }) => id === groupId)?.disabled, true);
@@ -8126,6 +8132,7 @@ test('Archive disables the same Slack handle and restore re-enables it', async (
       },
     );
     assert.equal(restored.status, 200);
+    assert.equal((await fixture.store.getAgentFunding('agent_support')).kind, 'engine');
     const restoredBody = await restored.json() as Record<string, any>;
     assert.equal(restoredBody.agent.lifecycle, 'active');
     assert.equal(restoredBody.agent.slackPresence.userGroupId, groupId);
@@ -8160,7 +8167,7 @@ test("Admin's restore is refused, asking Slack nothing, while another Agent in S
     });
     const parked = await fixture.store.updateAgent(draft.id, {
       lifecycle: 'archived', slackPresence: { ...draft.slackPresence!, requestedHandle: 'support', normalizedHandle: 'support' },
-    }, draft.revision);
+    }, draft.revision, 'system');
     const draftRestore = await fixture.app.request('http://localhost/admin/api/agents/agent_draft/restore', {
       method: 'POST', headers: auth(), body: JSON.stringify({ expectedRevision: parked.revision }),
     });

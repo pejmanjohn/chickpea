@@ -168,7 +168,7 @@ test('Workspace default reads expose live inheritance health and exclude drafts 
       { runtimeContract: 'chickpea-v1' },
       installation.revision,
     );
-    await config.updateAgent(base.id, { model: null }, base.revision);
+    await config.updateAgent(base.id, { model: null }, base.revision, 'system');
     await config.createAgent({
       id: 'agent_inheriting', name: 'Inheriting', instructions: 'Inherit.', enabled: true,
       lifecycle: 'active', skills: [], mcpServers: [], apiConnections: [], repositories: [],

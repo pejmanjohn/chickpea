@@ -523,7 +523,7 @@ test('a call that creates an Agent configures it at whatever revision publishing
     // Publishing a Slack handle writes the new Agent again before the next item runs.
     publishAgentPresence: async ({ agentId }) => {
       const agent = await config!.getAgent(agentId);
-      return { agent: await config!.updateAgent(agentId, { description: 'Published.' }, agent.revision) };
+      return { agent: await config!.updateAgent(agentId, { description: 'Published.' }, agent.revision, 'system') };
     },
   });
   config = f.config;

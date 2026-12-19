@@ -423,7 +423,7 @@ test('inspection shows which Agents answer in group DMs and which have their own
     await createAgent(f, 'agent_creator_only');
     const off = await createAgent(f, 'agent_off');
     await grant(f, off.id, 'C_PUBLIC');
-    await f.config.updateAgent(off.id, { enabled: false }, off.revision);
+    await f.config.updateAgent(off.id, { enabled: false }, off.revision, 'system');
     const unverified = await createAgent(f, 'agent_unverified');
     await grant(f, unverified.id, 'C_UNKNOWN');
     const created = await createAgent(f, 'agent_desk');
@@ -436,7 +436,7 @@ test('inspection shows which Agents answer in group DMs and which have their own
           botUserId: 'U_DESK', installedAt: 1, installedBy: f.owner.binding.slackUserId,
         },
       },
-    }, created.revision);
+    }, created.revision, 'system');
 
     const snapshot = await inspect(f, mcp(f.owner));
     const byId = new Map(snapshot.agents.map((agent) => [agent.id, agent]));

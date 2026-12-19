@@ -218,7 +218,7 @@ async function fixture(t: TestContext, options: { mayCreateApps?: boolean; now?:
       lookupChannel: async () => { throw new SlackTransportError('conversations.info', 'channel_not_found'); },
       joinPublicChannel: async () => { throw new SlackTransportError('conversations.join', 'channel_not_found'); },
     }),
-    memberInSlack: async (id) => ({ membershipId: id, slackUserId: id, role: 'owner' }),
+    ownerMembership: async (_team, user) => user, memberInSlack: async (id) => ({ membershipId: id, slackUserId: id, role: 'owner' }),
     placeInSlack: async (agentId) => { placed.push(agentId); },
     transport: groups as unknown as SlackTransport,
   });
@@ -552,7 +552,7 @@ test('a Cancel whose delete Slack refuses, or whose app Slack cannot find, ends 
   const waiting = await madeBeforeAllow(f, 'created', true, 11);
   await f.config.updateAgent(waiting.id, {
     slackPresence: { ...(await f.config.getAgent(waiting.id)).slackPresence!, app: { ...waitingForAllow, app: appRecord(11) } } as AgentSlackPresence,
-  }, (await f.config.getAgent(waiting.id)).revision);
+  }, (await f.config.getAgent(waiting.id)).revision, 'system');
   const partway = await madeBeforeAllow(f, 'icon_set', true, 12);
   f.slack.apps.clear();
   await cancel(waiting.id);

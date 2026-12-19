@@ -1,3 +1,5 @@
+import type { AgentEditor } from './store.ts';
+import type { AgentFunding, AgentFundingChange, AgentFundingResult } from './agent-funding.ts';
 import {
   AgentConnectionCredentialConflictError,
   AgentRevisionConflictError,
@@ -428,7 +430,7 @@ export class FreshTagStateStubs {
 /** Direct RPC methods whose replay is harmless: reads, and writes shown idempotent. */
 const REPLAY_SAFE_STATE_METHODS = new Set([
   // Reads.
-  'configGetAgent', 'configGetAgentConnectionBindingForAccount', 'configGetAgentFirstAsk', 'configGetAgentModelRole',
+  'configGetAgentFunding', 'configGetAgent', 'configGetAgentConnectionBindingForAccount', 'configGetAgentFirstAsk', 'configGetAgentModelRole',
   'configGetAgentReferences', 'configGetAgentScheduleReference', 'configGetAgentThreadRoute',
   'configGetChannel', 'configGetWorkspaceInstallation', 'configGetWorkspaceModelDefault',
   'configGetWorkspaceModelRole', 'configListAgentChannelGrants', 'configListAgentConnectionBindings',
@@ -1605,6 +1607,15 @@ export class CfConfigStore implements ConfigStore {
     ));
   }
 
+  async getAgentFunding(id: string, creator?: string): Promise<AgentFunding> {
+    return readVia(this.stub, 'configGetAgentFunding', creator === undefined ? [id] : [id, creator],
+      stub => stub.configGetAgentFunding(id, creator));
+  }
+
+  async changeAgentFunding(change: AgentFundingChange): Promise<AgentFundingResult> {
+    return rpcVia(this.stub, 'configChangeAgentFunding', stub => stub.configChangeAgentFunding(change));
+  }
+
   async getAgent(agentId: string): Promise<CustomAgentConfig> {
     return readVia(this.stub, 'configGetAgent', [agentId], (stub) => stub.configGetAgent(agentId));
   }
@@ -1631,9 +1642,10 @@ export class CfConfigStore implements ConfigStore {
     agentId: string,
     pendingSetup: StoredAgentPendingSetup | null,
     expectedRevision: number,
+    editor: AgentEditor,
   ): Promise<AgentPendingSetupWrite> {
     return (await this.recipe(
-      { kind: 'update_pending_setup', agentId, pendingSetup, expectedRevision }, 'pending_setup_write',
+      { kind: 'update_pending_setup', agentId, pendingSetup, expectedRevision, editor }, 'pending_setup_write',
     )).write;
   }
 
@@ -1661,10 +1673,10 @@ export class CfConfigStore implements ConfigStore {
     );
   }
 
-  async updateAgent(agentId: string, patch: ConfigAgentPatch, expectedRevision?: number): Promise<CustomAgentConfig> {
+  async updateAgent(agentId: string, patch: ConfigAgentPatch, expectedRevision: number | undefined, editor: AgentEditor): Promise<CustomAgentConfig> {
     return rpcVia(this.stub,
       'configUpdateAgent',
-      (stub) => stub.configUpdateAgent(agentId, patch, expectedRevision),
+      (stub) => stub.configUpdateAgent(agentId, patch, expectedRevision, editor),
     );
   }
 
@@ -1710,22 +1722,24 @@ export class CfConfigStore implements ConfigStore {
 
   async archiveAgent(
     agentId: string,
-    options?: {
+    options: {
       replacementDefaultAgentId?: string;
       expectedRevision?: number;
       expectedCredentialIncarnation?: string;
-    },
+    } | undefined,
+    editor: AgentEditor,
   ): Promise<CustomAgentConfig> {
-    return rpcVia(this.stub,'configArchiveAgent', (stub) => stub.configArchiveAgent(agentId, options));
+    return rpcVia(this.stub,'configArchiveAgent', (stub) => stub.configArchiveAgent(agentId, options, editor));
   }
 
   async restoreAgent(
     agentId: string,
-    expectedRevision?: number,
-    expectedCredentialIncarnation?: string,
+    expectedRevision: number | undefined,
+    expectedCredentialIncarnation: string | undefined,
+    editor: AgentEditor,
   ): Promise<CustomAgentConfig> {
     return rpcVia(this.stub,'configRestoreAgent', (stub) =>
-      stub.configRestoreAgent(agentId, expectedRevision, expectedCredentialIncarnation));
+      stub.configRestoreAgent(agentId, expectedRevision, expectedCredentialIncarnation, editor));
   }
 
   async ensureWorkspaceInstallation(
@@ -1853,11 +1867,12 @@ export class CfConfigStore implements ConfigStore {
     agentId: string,
     patch: ConfigAgentPatch,
     roles: readonly AgentModelRolePatch[],
-    expectedRevision?: number,
+    expectedRevision: number | undefined,
+    editor: AgentEditor,
   ): Promise<CustomAgentConfig> {
     return rpcVia(this.stub,
       'configUpdateAgentWithModelRoles',
-      (stub) => stub.configUpdateAgentWithModelRoles(agentId, patch, roles, expectedRevision),
+      (stub) => stub.configUpdateAgentWithModelRoles(agentId, patch, roles, expectedRevision, editor),
     );
   }
 

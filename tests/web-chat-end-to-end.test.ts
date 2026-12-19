@@ -414,7 +414,7 @@ test('an Agent edit saved as a queued send is dispatched defers it with no attem
       if (taken > 1) return;
       // A teammate saves an edit after the relay authorized the turn: its authority is stale when the dispatch is to be sent.
       const agent = await lane.stores.config.getAgent(AGENT);
-      await lane.stores.config.updateAgent(AGENT, { instructions: 'Help the whole team.' }, agent.revision);
+      await lane.stores.config.updateAgent(AGENT, { instructions: 'Help the whole team.' }, agent.revision, 'system');
     };
     lane.models.push(() => 'Two things are on today.');
     const sent = await lane.request('owner', '/messages', { key: 'message-1', body: { conversation, text: 'What is on today?' } });
@@ -484,5 +484,18 @@ test('a Slack DM turn runs and answers in Slack as before, and touches no web co
     assert.deepEqual(lane.db.all("SELECT name FROM sqlite_master WHERE name LIKE 'web_chat_%'"), [],
       'the web conversation store was never opened');
     assert.equal(lane.ran.length, 1);
+  });
+});
+
+
+test('a blocked owner subscription keeps the web send refusal and produces no Slack failure', async () => {
+  await withLane(async lane => {
+    const conversation = await opened(lane);
+    await (await import('./fixtures/engine-binding.ts')).enroll(lane.stores.config, AGENT);
+    const send = await lane.request('owner', '/messages', { key: 'blocked-1', body: { conversation, text: 'Who is here?' } });
+    assert.deepEqual(send, { status: 503, body: { error: 'unavailable' } });
+    assert.deepEqual(lane.ran, []);
+    assert.deepEqual(slackWrites(lane), []);
+    assert.deepEqual(texts(await lane.settled('owner', conversation)), []);
   });
 });

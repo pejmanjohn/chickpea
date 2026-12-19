@@ -1336,7 +1336,7 @@ function writeAgentChanges(config: ConfigStoreLogic): void {
       ...concierge.slackPresence!,
       avatar: { kind: 'uploaded', revision: 2, url: 'https://assets.example.com/avatars/concierge-2.png' },
     },
-  }, concierge.revision);
+  }, concierge.revision, 'system');
   config.putAgentModelRole({ agentId: RESEARCHER, role: 'coding', modelId: 'openai/gpt-5.5-codex' });
   config.putAgentModelRole({ agentId: CONCIERGE, role: 'image' });
   config.setWorkspaceDefaultAgent(WORKSPACE, RESEARCHER);
@@ -1345,7 +1345,7 @@ function writeAgentChanges(config: ConfigStoreLogic): void {
   config.archiveAgent(ARCHIVIST, {
     expectedRevision: archivist.revision,
     expectedCredentialIncarnation: archivist.credentialIncarnation!,
-  });
+  }, 'system');
   const temporary = config.getAgent(TEMPORARY);
   must(config.deleteAgentWithMemory(
     TEMPORARY,
@@ -1428,7 +1428,7 @@ function writeRecipeAgent(config: ConfigStoreLogic): void {
         requiredConnectionAccountIds: [],
       }],
     },
-  }, agentRevision).outcome === 'written', 'record a start');
+  }, agentRevision, 'system').outcome === 'written', 'record a start');
 }
 
 export function writeConfigStorageScenario(kit: ConfigStorageKit, db: StateDb): void {

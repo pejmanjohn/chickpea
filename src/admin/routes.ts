@@ -1,3 +1,4 @@
+import { agentEditor } from '../config/store.ts';
 import { planDependencies, planStatus, preparePlanConnection, pollPlanHandoff, completePlanHandoff, confirmPlanConnection, cancelPlanConnection, disconnectPlan, resolvePlanSession } from '../chatgpt-plan/connection.ts';
 import {
   agentAppPresenceHooks, agentDmPlacementFacts, agentSlackAppsHost,
@@ -2643,7 +2644,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         : createGatewayDeploymentClient(c.env as PlatformEnv | undefined)
             .publishAvatar(candidate),
       updateAgent: (agentId, patch, expectedRevision) =>
-        store(c).updateAgent(agentId, patch, expectedRevision),
+        store(c).updateAgent(agentId, patch, expectedRevision, 'system'),
     });
   };
   const presenceReconciler = (
@@ -5483,6 +5484,9 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     }
   });
 
+  app.on(['GET', 'PUT'], '/admin/api/agents/:id/funding', async (c) =>
+    (await import('./agent-funding.ts')).agentFunding(c, principalByContext.get(c), store(c)));
+
   app.post('/admin/api/agents/:id/connections/managed/start', async (c) => {
     c.header('Cache-Control', 'no-store');
     const parsed = v.safeParse(managedAuthorizationStartSchema, await readJson(c.req));
@@ -6710,7 +6714,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       await stageConnectorSettingCleanup(
         agentId, oauthKeys, c.env as PlatformEnv | undefined, settings(c),
       );
-      await replacePendingApiOAuthConnection(store(c), ref, parsed.output.provider);
+      await replacePendingApiOAuthConnection(store(c), principalByContext.get(c)!.membershipId, ref, parsed.output.provider);
       await replaceApiOAuthClient(ref, parsed.output, settings(c));
       if (!(await isCurrentApiOAuthConnection(store(c), ref, parsed.output.provider))) {
         await deleteApiOAuthSettings(ref, settings(c));
@@ -6768,7 +6772,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       const principal = principalByContext.get(c);
       if (!principal) throw new AuthorizationError('principal_required');
       const pending = await replacePendingApiOAuthConnection(
-        store(c), ref, connection.oauthProvider,
+        store(c), principalByContext.get(c)!.membershipId, ref, connection.oauthProvider,
       );
       if (pending.kind !== 'agent') {
         throw new ApiOAuthError('connection_missing', 'OAuth connection no longer exists');
@@ -6828,7 +6832,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         return c.json({ error: 'oauth_not_enabled' }, 409);
       }
       const ref = connectionAccountOAuthRef(account.id);
-      await replacePendingApiOAuthConnection(store(c), ref, parsed.output.provider);
+      await replacePendingApiOAuthConnection(store(c), principalByContext.get(c)!.membershipId, ref, parsed.output.provider);
       await replaceApiOAuthClient(ref, parsed.output, settings(c));
       if (!(await isCurrentApiOAuthConnection(store(c), ref, parsed.output.provider))) {
         await deleteApiOAuthSettings(ref, settings(c));
@@ -6868,7 +6872,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         throw new AuthorizationError();
       }
       const ref = connectionAccountOAuthRef(account.id);
-      const pending = await replacePendingApiOAuthConnection(store(c), ref, 'google');
+      const pending = await replacePendingApiOAuthConnection(store(c), principalByContext.get(c)!.membershipId, ref, 'google');
       if (pending.kind !== 'account') throw new ApiOAuthError(
         'connection_missing', 'Agent-owned OAuth connection is missing',
       );
@@ -10401,7 +10405,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       const loginId = created.id;
       const grant: WebsiteLoginGrant = { loginId, level: input.level, enabled: true };
       let full = false;
-      const updated = await updateAgentWebsiteLogins(store(c), agentId, (grants) => {
+      const updated = await updateAgentWebsiteLogins(store(c), agentId, principal.membershipId, (grants) => {
         if (grants.length >= 50) {
           full = true;
           return undefined;
@@ -10454,7 +10458,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       const login = logins.find((candidate) => candidate.id === loginId);
       if (!login) return c.json({ error: 'not_found' }, 404);
       let changed: WebsiteLoginGrant | undefined;
-      const updated = await updateAgentWebsiteLogins(store(c), agentId, (grants) => {
+      const updated = await updateAgentWebsiteLogins(store(c), agentId, principal.membershipId, (grants) => {
         const index = grants.findIndex((grant) => grant.loginId === loginId);
         if (index < 0) return undefined;
         const next = [...grants];
@@ -10901,7 +10905,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       const agentId = c.req.param('id');
       const current = await configStore.getAgent(agentId);
       const principal = principalByContext.get(c);
-      if (principal) requireAgentEdit(principal, current);
+      if (!principal) throw new AuthorizationError();
+      requireAgentEdit(principal, current);
       if (current.revision !== parsed.output.expectedRevision) {
         throw new AgentRevisionConflictError(
           agentId,
@@ -11034,7 +11039,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         agentId,
         patch,
         roleUpdates,
-        parsed.output.expectedRevision,
+        parsed.output.expectedRevision, agentEditor(current, principal.membershipId),
       );
       await retireReplacedAgentConnectionCredentials(
         agentId,
@@ -11104,6 +11109,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         ? createGatewayDeploymentClient(c.env as PlatformEnv | undefined)
         : undefined;
       const updated = await uploadAgentAvatar({
+        editor: agentEditor(current, principalByContext.get(c)!.membershipId),
         config: store(c),
         settings: settings(c),
         agentId,
@@ -11236,11 +11242,11 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         ? { replacementDefaultAgentId: parsed.output.replacementDefaultAgentId }
         : {};
       const updated = current.slackPresence?.userGroupId || appRecordOf(current.slackPresence)
-        ? await presenceReconciler(c, await agentSlackTransport(c, actor.slackTeamId), null).archive(agentId, archiveOptions)
+        ? await presenceReconciler(c, await agentSlackTransport(c, actor.slackTeamId), null).archive(agentId, agentEditor(current, actor.principal.membershipId), archiveOptions)
         : await store(c).archiveAgent(agentId, {
             expectedRevision: current.revision,
             ...archiveOptions,
-          });
+          }, agentEditor(current, actor.principal.membershipId));
       return c.json({ agent: await agentAdminProjectionForRequest(c, updated) });
     } catch (error) {
       if (error instanceof AuthorizationError) return c.json({ error: 'forbidden' }, 403);
@@ -11287,8 +11293,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
             transport: await agentSlackTransport(c, workspaceId),
             announce: null,
             ...(agentApps ? { agentApps } : {}),
-          }).restore(agentId)
-        : await store(c).restoreAgent(agentId, current.revision);
+          }).restore(agentId, agentEditor(current, actor.principal.membershipId))
+        : await store(c).restoreAgent(agentId, current.revision, undefined, agentEditor(current, actor.principal.membershipId));
       return c.json({ agent: await agentAdminProjectionForRequest(c, updated) });
     } catch (error) {
       if (error instanceof AuthorizationError) return c.json({ error: 'forbidden' }, 403);
@@ -12930,11 +12936,12 @@ async function replaceReadyApiOAuthConnection(
   await configStore.updateAgent(ref.agentId, {
     apiConnections,
     credentialRequirements: { api: { [current.id]: current.credentialRef! } },
-  }, agent.revision);
+  }, agent.revision, 'system');
 }
 
 async function replacePendingApiOAuthConnection(
   configStore: ConfigStore,
+  membershipId: string,
   ref: ApiOAuthRef,
   provider: ApiOAuthProvider,
 ): Promise<
@@ -12981,7 +12988,7 @@ async function replacePendingApiOAuthConnection(
     agent: await configStore.updateAgent(ref.agentId, {
       apiConnections,
       credentialRequirements: { api: { [current.id]: current.credentialRef! } },
-    }, agent.revision),
+    }, agent.revision, agentEditor(agent, membershipId)),
   };
 }
 
@@ -13332,7 +13339,7 @@ async function replaceVerifiedMcpConnection(
   await configStore.updateAgent(ref.agentId, {
     mcpServers,
     credentialRequirements: { mcp: { [current.id]: current.credentialRef! } },
-  }, latest.revision);
+  }, latest.revision, 'system');
 }
 
 async function restartCloudflareGatewaySession(rawEnv: unknown): Promise<void> {
@@ -13840,6 +13847,7 @@ function canonicalRoutePath(path: string): string {
 /** Whether a request names a standalone-only surface, however its path repeats or ends in slashes. */
 function standaloneOnlyRoute(method: string, path: string): boolean {
   const canonical = canonicalRoutePath(path);
+  if (/^\/admin\/api\/agents\/[^/]+\/funding$/.test(canonical)) return true;
   // Removing the stored Slack credentials is the host's installation lifecycle.
   if (method === 'DELETE' && canonical === '/admin/api/slack-connection') return true;
   // The host's policy owns a hosted coding sandbox; its status stays readable.

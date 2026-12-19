@@ -15,6 +15,8 @@ import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 const AGENT = 'agent_engine';
 const OWNER = 'membership_owner';
 const MODEL = 'anthropic/claude-sonnet-4-6';
+const funding = { kind: 'engine', comparison: '', ownerMembershipId: OWNER, engine: 'claude-code',
+  modelPin: MODEL, agentRevision: 1, createdAt: 1, updatedAt: 1 } as const;
 const ROUTE: EngineRoute = { agentId: AGENT, engine: 'claude-code', ownerMembershipId: OWNER };
 
 function laneEnv(overrides: Record<string, unknown> = {}): PlatformEnv {
@@ -78,11 +80,11 @@ test('the variable parses only as an array of exact routes, each Agent once', ()
 // installations, without the engine binding, for an Agent the variable
 // does not name, or for a model only Pi can run.
 test('a route needs every precondition; any one missing gives none', async () => {
-  assert.equal(turnPayer(laneEnv(), { agentId: AGENT, model: MODEL }), undefined);
+  assert.equal(turnPayer(laneEnv(), AGENT, funding)?.route, undefined);
   assert.equal(engineRouteFor(laneEnv(), AGENT, MODEL), undefined, 'not the Cloudflare target');
   await withCloudflareUserAgent(async () => {
     assert.deepEqual(engineRouteFor(laneEnv(), AGENT, MODEL), ROUTE);
-    assert.equal(turnPayer(laneEnv(), { agentId: AGENT, model: MODEL })?.ownerMembershipId, OWNER);
+    assert.equal(turnPayer(laneEnv(), AGENT, funding)?.route?.ownerMembershipId, OWNER);
     const missing: Array<[string, PlatformEnv | undefined, string, string]> = [
       ['no env', undefined, AGENT, MODEL],
       ['no variable', laneEnv({ CHICKPEA_NATIVE_ENGINES: undefined }), AGENT, MODEL],
@@ -100,7 +102,7 @@ test('a route needs every precondition; any one missing gives none', async () =>
     ];
     for (const [label, env, agentId, model] of missing) {
       assert.equal(engineRouteFor(env, agentId, model), undefined, label);
-      assert.equal(turnPayer(env, { agentId, model }), undefined, label);
+      assert.equal(turnPayer(env, agentId, { ...funding, modelPin: model })?.route, undefined, label);
     }
   });
 });

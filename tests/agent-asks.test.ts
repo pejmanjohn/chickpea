@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import {
   admitSetupWake,
@@ -394,11 +397,13 @@ interface GatewayLane {
  */
 async function withGatewayLane(
   scenario: (lane: GatewayLane) => Promise<void>,
-  options: { grantLegal?: boolean; engineFinance?: boolean } = {},
+  options: { grantLegal?: boolean; engineFinance?: boolean; financeCreator?: string } = {},
 ): Promise<void> {
   const envKeys = ['TAG_DB_PATH', 'SLACK_STATE_DB_PATH', 'CHICKPEA_AUTH_DB_PATH'] as const;
   const previousEnv = envKeys.map((key) => process.env[key]);
   for (const key of envKeys) process.env[key] = ':memory:';
+  const dir = mkdtempSync(join(tmpdir(), 'agent-asks-'));
+  process.env.SLACK_STATE_DB_PATH = join(dir, 'state.db');
   const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   closeNodeStateStores();
   const stores = resolveStores();
@@ -411,7 +416,7 @@ async function withGatewayLane(
       ['agent_legal', 'Legal', 'legal'],
     ] as const) {
       agents.push(await stores.config.createAgent({
-        ...agentInput(id, name, handle, owner.membership.id),
+        ...agentInput(id, name, handle, handle === 'finance' ? options.financeCreator ?? owner.membership.id : owner.membership.id),
         ...(options.engineFinance && handle === 'finance' ? { model: 'anthropic/claude-sonnet-4-6' } : {}),
       }));
     }
@@ -459,6 +464,7 @@ async function withGatewayLane(
     Object.defineProperty(globalThis, 'navigator', {
       configurable: true, value: { userAgent: 'Cloudflare-Workers' },
     });
+    if (options.engineFinance) await (await import('./fixtures/engine-binding.ts')).enroll(stores.config, 'agent_finance');
     const jobs: TurnJob[] = [];
     const enqueueTurn = async (job: TurnJob) => {
       if (!jobs.some(({ id }) => id === job.id)) jobs.push(job);
@@ -469,6 +475,7 @@ async function withGatewayLane(
     if (previousNavigator) Object.defineProperty(globalThis, 'navigator', previousNavigator);
     else Reflect.deleteProperty(globalThis, 'navigator');
     closeNodeStateStores();
+    rmSync(dir, { recursive: true, force: true });
     envKeys.forEach((key, index) => {
       if (previousEnv[index] === undefined) delete process.env[key];
       else process.env[key] = previousEnv[index];
@@ -1380,7 +1387,7 @@ test('co-addressing checks the engine independently, including when it is mentio
     }
     assert.deepEqual(jobs.map(job => job.assignment.agentId), ['agent_support', 'agent_support']);
     assert.deepEqual(posts, []);
-  }, { engineFinance: true });
+  }, { engineFinance: true, financeCreator: 'someone_else' });
 });
 
 test('an ordinary guest cannot hand a reply back on a changed payer’s subscription', async () => {
@@ -1433,7 +1440,7 @@ test('a denied engine mention leaves the ordinary thread owner in place', async 
     assert.equal((await stores.config.getAgentThreadRoute('T1', 'C1', root))?.agentId, 'agent_support');
     assert.deepEqual(jobs.map(j => j.assignment.agentId), ['agent_support']);
     assert.deepEqual(posts, []);
-  }, { engineFinance: true });
+  }, { engineFinance: true, financeCreator: 'other' });
 });
 
 test('an ordinary Agent cannot pass a folded teammate to a paid guest through canonical admission', async () => {

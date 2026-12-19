@@ -517,7 +517,7 @@ test('a value prefix stored before the rule is kept on the next save at both doo
 
     // Admin: the Agent row's own connection, saved with that prefix before the rule.
     const legacyRow = { ...billing, id: 'row_api', displayName: 'Row API', allowedHosts: ['row.example.test'], headerValuePrefix: STORED_PREFIX };
-    const seeded = await f.config.updateAgent(agent.id, { apiConnections: [legacyRow] }, (await f.config.getAgent(agent.id)).revision);
+    const seeded = await f.config.updateAgent(agent.id, { apiConnections: [legacyRow] }, (await f.config.getAgent(agent.id)).revision, 'system');
     const app = adminApp(f);
     const save = async (apiConnections: unknown[]) => {
       const current = await f.config.getAgent(agent.id);
@@ -602,7 +602,7 @@ test('management names a web chat, not a Slack thread, when a recent web chat st
 test('a Member adds a personal connection and cannot change a team one, as in Admin', () =>
   withFixture('write-rules-member', async (f) => {
     const seeded = await seedAgent(f);
-    const agent = await f.config.updateAgent(seeded.id, { editPolicy: 'all_workspace_members' }, seeded.revision);
+    const agent = await f.config.updateAgent(seeded.id, { editPolicy: 'all_workspace_members' }, seeded.revision, 'system');
     await apply(f, 'team-billing', [{
       itemId: 'add',
       kind: 'update_agent',
@@ -854,7 +854,7 @@ test('a Member cannot ask for a setup link on a team connection, as Admin refuse
   try {
     await withFixture('write-rules-member-setup', async (f) => {
       const seeded = await seedAgent(f);
-      const agent = await f.config.updateAgent(seeded.id, { editPolicy: 'all_workspace_members' }, seeded.revision);
+      const agent = await f.config.updateAgent(seeded.id, { editPolicy: 'all_workspace_members' }, seeded.revision, 'system');
       await apply(f, 'team-billing', [{
         itemId: 'add',
         kind: 'update_agent',

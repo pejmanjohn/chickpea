@@ -297,7 +297,7 @@ async function fixture(
     userGroupPermissionMissing: async () => permission.missing,
     publicOrigin: async () => 'https://chickpea.test',
     // Each membership's Slack user, as an Admin, except one no longer active.
-    memberInSlack: async (membershipId) => membershipId === 'm_gone' ? undefined : { membershipId, slackUserId: `U_${membershipId}`, role: 'admin' },
+    ownerMembership: async (_team, user) => user, memberInSlack: async (membershipId) => membershipId === 'm_gone' ? undefined : { membershipId, slackUserId: `U_${membershipId}`, role: 'admin' },
   });
   const reconciler = new AgentPresenceReconciler({
     config, transport: main as unknown as SlackTransport, announce: null, now: () => clock.now,
@@ -532,7 +532,7 @@ test('archiving at each point of the move leaves no app behind and the group off
       const presence = agent.slackPresence!;
       await f.config.updateAgent(agent.id, {
         slackPresence: { ...presence, app: { state: 'created', at: NOW, startedBy: OWNER, app: { appId: 'A0APP1', clientId: '1.client' } } },
-      } as never, agent.revision);
+      } as never, agent.revision, 'system');
     }],
     ['live, before the group is off', async (f) => { await f.service.start('agent_support', OWNER); await allow(f); }],
     ['live, group off, bot not yet in', async (f) => {
@@ -547,7 +547,7 @@ test('archiving at each point of the move leaves no app behind and the group off
   for (const [point, reach] of points) {
     const f = await fixture(t);
     await reach(f);
-    const archived = await f.reconciler.archive('agent_support');
+    const archived = await f.reconciler.archive('agent_support', 'system');
     assert.equal(archived.lifecycle, 'archived', point);
     assert.deepEqual(f.slack.deleted, ['A0APP1'], `${point}: the app is deleted`);
     assert.equal(await readAppSecrets(f.secrets, 'A0APP1'), undefined, `${point}: its record is gone`);
@@ -580,7 +580,7 @@ test('a record written by the order before this one still reaches a live app, ke
     const agent = await f.config.getAgent('agent_support');
     const presence = JSON.parse(`{"kind":"agent_app","requestedHandle":"support","normalizedHandle":"support","desiredState":"active","health":"pending",` +
       `"avatar":{"kind":"generated","revision":1,"seed":"x"},"released":{"userGroupId":"S1"},"app":${json}}`) as AgentSlackPresence;
-    await f.config.updateAgent(agent.id, { slackPresence: presence }, agent.revision);
+    await f.config.updateAgent(agent.id, { slackPresence: presence }, agent.revision, 'system');
 
     if (state === 'creating') {
       // A create the older build started and never heard back about: Try again after the settle window.
@@ -811,7 +811,7 @@ test('Remove App turns the released group back on, then hands the handle back to
 async function rename(f: Fixture, name: string, handle: string): Promise<void> {
   const agent = await f.config.getAgent('agent_support');
   const presence = agent.slackPresence!;
-  await f.config.updateAgent(agent.id, { name, slackPresence: { ...presence, requestedHandle: handle, normalizedHandle: handle } }, agent.revision);
+  await f.config.updateAgent(agent.id, { name, slackPresence: { ...presence, requestedHandle: handle, normalizedHandle: handle } }, agent.revision, 'system');
 }
 
 // Defects caught: a group turned back on under the handle and name it had before a rename made while the app held the
@@ -938,7 +938,7 @@ test('a restored group never takes a handle another Agent in Slack holds, though
     slackPresence: {
       requestedHandle: 'helpdesk', normalizedHandle: 'helpdesk', avatar: other.slackPresence!.avatar, userGroupId: 'S9', desiredState: 'active', health: 'healthy',
     },
-  }, other.revision);
+  }, other.revision, 'system');
   await f.service.end('A0APP1', UNINSTALLED);
   f.calls.log.length = 0;
   assert.equal(await f.service.continueSwitch('agent_support'), 'not_live');
@@ -1131,7 +1131,7 @@ test('an Agent born as its own app gets every Channel it was added to while wait
   await f.config.updateAgent(created.id, {
     creatorMembershipId: 'm_creator',
     slackPresence: { ...created.slackPresence!, desiredState: 'active', errorCode: AWAITING_OWN_APP },
-  }, created.revision);
+  }, created.revision, 'system');
   for (const [channelId, by] of [['CSALES', 'm_creator'], ['CDEALS', 'm_other'], ['COTHER', 'm_left'], ['GPRIV', 'm_gone']] as const) {
     await f.config.putChannel({ workspaceId: TEAM, channelId, lifecycle: 'active' }, 0);
     await f.config.putAgentChannelGrant({
@@ -1165,7 +1165,7 @@ test('a waiting Channel whose members Slack refuses to list stays waiting, and t
   await f.config.updateAgent(created.id, {
     creatorMembershipId: 'm_creator',
     slackPresence: { ...created.slackPresence!, desiredState: 'active', errorCode: AWAITING_OWN_APP },
-  }, created.revision);
+  }, created.revision, 'system');
   for (const channelId of ['CSALES', 'CDEALS']) {
     await f.config.putChannel({ workspaceId: TEAM, channelId, lifecycle: 'active' }, 0);
     await f.config.putAgentChannelGrant({

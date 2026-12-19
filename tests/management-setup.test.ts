@@ -3502,7 +3502,7 @@ test('invalid replacement input is cleared while the prior provider credential s
 /** An edit that leaves every connection alone, as `update_agent` fixing a Slack handle does. */
 async function editAgentElsewhere(config: SqliteConfigStore, agentId: string): Promise<void> {
   const agent = await config.getAgent(agentId);
-  await config.updateAgent(agentId, { description: 'Tracks the team\'s tasks.' }, agent.revision);
+  await config.updateAgent(agentId, { description: 'Tracks the team\'s tasks.' }, agent.revision, 'system');
 }
 
 test('an MCP key link still saves after an unrelated Agent edit', async () => {
@@ -3686,7 +3686,7 @@ test('an API key save that races an unrelated write to its connection can be sub
 test('an API key link refuses an archived or deleted Agent and a requester who no longer manages the connection', async () => {
   const cases: Array<[string, (f: Awaited<ReturnType<typeof tasksSetupStores>>, principal: { role: AuthPrincipal['role'] }) => Promise<void>]> = [
     ['archived', async (f) => {
-      await f.config.archiveAgent(f.agent.id);
+      await f.config.archiveAgent(f.agent.id, undefined, 'system');
     }],
     ['deleted', async (f) => {
       // The store refuses to delete an Agent that still holds a connection.
@@ -3773,7 +3773,7 @@ test('a repository link still pins its Agent revision, because the grant it writ
       authenticatePrincipal: async () => browserPrincipal(owner),
     });
     const cookie = await claimSetup(app, setupId);
-    await config.updateAgent(agent.id, { description: 'Works in acme/app.' }, agent.revision);
+    await config.updateAgent(agent.id, { description: 'Works in acme/app.' }, agent.revision, 'system');
 
     const refused = await postSetupForm(app, setupId, 'authorize', cookie, { organization: 'acme' });
     assert.equal(refused.status, 422, await refused.clone().text());

@@ -154,7 +154,7 @@ test('Add for an Agent turned off after the card was sent tells the inviter to t
   await f.join();
   const setupId = f.setupId();
   const listed = await f.stores.config.getAgent('agent_ops');
-  await f.stores.config.updateAgent(listed.id, { enabled: false }, listed.revision);
+  await f.stores.config.updateAgent(listed.id, { enabled: false }, listed.revision, 'system');
   await f.add(f.action(setupId));
   assert.equal(String(f.messages().at(-1)!.input.text), 'Ops is off. Turn it on first, then add it to the Channel.');
   assert.deepEqual(await f.stores.config.listAgentChannelGrants('T1', 'C1'), []);

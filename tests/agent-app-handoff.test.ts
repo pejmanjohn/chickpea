@@ -118,7 +118,7 @@ async function fixture(t: TestContext, options: { token?: boolean; placed?: stri
   const service = new AgentSlackApps({
     env: ENV, stores: { config, settings }, host: HOST, slack, keyring, now: () => NOW,
     publicOrigin: async () => options.adminUnknown ? undefined : ORIGIN, armSwitch: async () => undefined,
-    memberInSlack: async (id) => ({ membershipId: id, slackUserId: id, role: 'owner' }),
+    ownerMembership: async (_team, user) => user, memberInSlack: async (id) => ({ membershipId: id, slackUserId: id, role: 'owner' }),
     ...(options.placed ? { placeInSlack: async (agentId: string) => { options.placed!.push(agentId); } } : {}),
     transport: {
       disableUserGroup: async (id) => ({ id, name: 'x', handle: 'x', disabled: true }),
@@ -336,7 +336,7 @@ test('Start refuses a handle another Agent in Slack holds, before anything is wr
     ['handle_taken', 'agent_support'], "Admin's API gets the code and the Agent");
 
   // An Agent with an app on its way holds the handle too.
-  await f.config.updateAgent('agent_group', { slackPresence: { ...agentConfig('x', 'x', 'support').slackPresence!, app: { state: 'creating', at: NOW, startedBy: OWNER, manifestFingerprint: 'f' } } as AgentSlackPresence }, 1);
+  await f.config.updateAgent('agent_group', { slackPresence: { ...agentConfig('x', 'x', 'support').slackPresence!, app: { state: 'creating', at: NOW, startedBy: OWNER, manifestFingerprint: 'f' } } as AgentSlackPresence }, 1, 'system');
   assert.equal((await f.service.start('agent_support', OWNER)).kind, 'handle_taken');
 });
 
@@ -350,8 +350,8 @@ test('two Starts on two Agents with one handle make one app, in either order: th
     const f = await fixture(t);
     await f.config.createAgent(agentConfig('agent_zeta', 'Zeta', 'support'));
     // Both pass the check at Start: each writes `creating` before the other's create runs.
-    await f.config.updateAgent('agent_support', { slackPresence: creatingRecord('agent_support') }, 1);
-    await f.config.updateAgent('agent_zeta', { slackPresence: creatingRecord('agent_zeta') }, 1);
+    await f.config.updateAgent('agent_support', { slackPresence: creatingRecord('agent_support') }, 1, 'system');
+    await f.config.updateAgent('agent_zeta', { slackPresence: creatingRecord('agent_zeta') }, 1, 'system');
 
     const stopped = await f.service.advance(first, { wroteCreating: true });
     const went = await f.service.advance(second, { wroteCreating: true });
@@ -377,12 +377,12 @@ test("a Start whose record is written while another Agent's create is with Slack
   let supportStopped: Awaited<ReturnType<AgentSlackApps['advance']>> | undefined;
   f.slack.create = async (token, manifest) => {
     if (manifest.display_information.name === 'Zeta' && !supportStopped) {
-      await f.config.updateAgent('agent_support', { slackPresence: creatingRecord('agent_support') }, 1);
+      await f.config.updateAgent('agent_support', { slackPresence: creatingRecord('agent_support') }, 1, 'system');
       supportStopped = await f.service.advance('agent_support', { wroteCreating: true });
     }
     return create(token, manifest);
   };
-  await f.config.updateAgent('agent_zeta', { slackPresence: creatingRecord('agent_zeta') }, zetaCreated.revision);
+  await f.config.updateAgent('agent_zeta', { slackPresence: creatingRecord('agent_zeta') }, zetaCreated.revision, 'system');
   const zeta = await f.service.advance('agent_zeta', { wroteCreating: true });
 
   assert.deepEqual(f.slack.created, ['Zeta'], 'one app');
@@ -434,7 +434,7 @@ test("the hand-off never starts a move: an Agent that answers through Chickpea's
   const f = await fixture(t);
   const agent = await f.config.getAgent('agent_support');
   const { errorCode: _waiting, ...presence } = agent.slackPresence!;
-  await f.config.updateAgent('agent_support', { slackPresence: { ...presence, userGroupId: 'S1', health: 'healthy' } as AgentSlackPresence }, agent.revision);
+  await f.config.updateAgent('agent_support', { slackPresence: { ...presence, userGroupId: 'S1', health: 'healthy' } as AgentSlackPresence }, agent.revision, 'system');
   for (const response of [await f.request(`${ADD}/agent_support`), await press(f)]) {
     const html = await response.text();
     assert.equal(headline(html), 'Support is already in Slack');
@@ -478,7 +478,7 @@ test('Cancel of a start that stopped after Slack made an app with no record of i
   const agent = await f.config.getAgent('agent_support');
   await f.config.updateAgent('agent_support', {
     slackPresence: { ...agent.slackPresence!, app: { state: 'needs_attention', at: NOW, startedBy: OWNER, reason: 'urls_refused', resume: 'created', app: { appId: 'A0X', clientId: '1.c' } } } as AgentSlackPresence,
-  }, agent.revision);
+  }, agent.revision, 'system');
   const cancelled = await f.service.cancel('agent_support', OWNER);
   assert.deepEqual(cancelled.kind === 'cancelled' && cancelled.app, 'left_for_owner');
   assert.equal(await recordOf(f), undefined);
@@ -565,7 +565,7 @@ test("a removed app is added back from the hand-off, whichever presence holds th
       kind: 'agent_app', requestedHandle, normalizedHandle, avatar, desiredState: 'active', health: 'needs_attention',
       app: { state: 'needs_attention', at: NOW, startedBy: OWNER, reason: 'app_removed', resume: 'icon_set', app: { appId: 'A0OLD', clientId: '7.c' }, icon: 'agent_avatar' },
     },
-  }, agent.revision);
+  }, agent.revision, 'system');
 
   const page = words(await (await f.request(`${ADD}/agent_support`)).text());
   assert.doesNotMatch(page, /Creating Support's Slack app/, 'the app exists, so the page does not say it is creating one');

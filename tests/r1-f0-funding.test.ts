@@ -170,8 +170,9 @@ test('portable export omits funding and creating from the clone preview starts o
   const update = await previewWorkspaceRecipe(source, async () => undefined, { recipe, agentStrategy: 'update' });
   const operation = update.operations.find((op) => op.kind === 'update_agent');
   assert.ok(operation && operation.agentId === AGENT);
-  store.updateAgent(AGENT, { instructions: operation.patch.instructions! }, operation.expectedRevision);
-  assert.deepEqual(readAgentFunding(store, AGENT), saved);
+  store.updateAgent(AGENT, { instructions: operation.patch.instructions! }, operation.expectedRevision, { kind: 'creator', membershipId: CREATOR });
+  const carried = readAgentFunding(store, AGENT);
+  assert.deepEqual(carried, { ...saved, agentRevision: saved.agentRevision + 1, comparison: carried.comparison });
 });
 
 test('a second Agent created from a recipe starts ordinary even with the same creator', async () => {
@@ -191,16 +192,16 @@ test('a second Agent created from a recipe starts ordinary even with the same cr
 test('archive and database restore retain the original choice only for its creator', () => {
   const store = setup();
   const saved = fund(store);
-  store.archiveAgent(AGENT);
+  store.archiveAgent(AGENT, undefined, 'system');
   const snapshot = snapshotStorage(store.db, contract);
   for (const creator of [CREATOR, ADMIN, null]) {
     const db = openStateDb(':memory:');
     restoreStorage(db, snapshot);
     db.run('UPDATE config_agents SET creator_membership_id = ? WHERE id = ?', creator, AGENT);
     const restored = install(db);
-    restored.restoreAgent(AGENT);
+    restored.restoreAgent(AGENT, undefined, undefined, 'system');
     const choice = readAgentFunding(restored, AGENT);
-    if (creator === CREATOR) assert.deepEqual(choice, saved);
+    if (creator === CREATOR) assert.deepEqual(choice, { ...saved, comparison: choice.comparison, agentRevision: saved.agentRevision + 2 });
     else assert.equal(choice.kind, 'unavailable');
   }
 });
@@ -212,7 +213,7 @@ test('a surviving funding row cannot pay for a recreated Agent with the same id,
   db.exec('CREATE TEMP TABLE surviving_choice AS SELECT * FROM config_agent_funding');
   store.deleteAgent(AGENT);
   const replacement = store.createAgent(recipeAgent());
-  const edited = store.updateAgent(AGENT, { instructions: 'New instructions' }, replacement.revision);
+  const edited = store.updateAgent(AGENT, { instructions: 'New instructions' }, replacement.revision, 'system');
   assert.equal(edited.revision, saved.agentRevision);
   assert.equal(edited.creatorMembershipId, saved.ownerMembershipId);
   db.exec('INSERT INTO config_agent_funding SELECT * FROM surviving_choice');

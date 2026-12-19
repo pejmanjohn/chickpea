@@ -102,8 +102,10 @@ export function turnPlanReads(
 export function prefetchTurnReads(env: PlatformEnv, job: PendingTurnJob, bindingId?: string): TurnReads | undefined {
   if (job.dispatchEnvelope || job.turn.managementApprovalProposalId) return undefined;
   const answered = Promise.resolve().then(async () => {
+    const id = job.assignment.agentId;
     const reads = turnPlanReads(job, env, bindingId);
-    const answers = await timedStateRpc('stateReadBatch', tagStateStub(env).stateReadBatch(reads));
+    const answers = await timedStateRpc('stateReadBatch', tagStateStub(env).configReadTurnBatch(id, reads));
+    reads.unshift({ method: 'configGetAgentFunding', args: [id] });
     return Array.isArray(answers)
       ? reads.map((read, index) => [read, answers[index] ?? null] as const)
       : undefined;

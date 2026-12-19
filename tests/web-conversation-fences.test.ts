@@ -523,7 +523,7 @@ test('a web turn\'s dispatch is confirmed against the authority its preflight re
     await verifySlackInstallationTurnAccess(context, turn);
     assert.equal(await context.confirmWebTurn!(), true);
 
-    await world.stores.config.updateAgent('agent_support', { instructions: 'Changed.' });
+    await world.stores.config.updateAgent('agent_support', { instructions: 'Changed.' }, undefined, 'system');
     assert.equal(await context.confirmWebTurn!(), false, 'the Agent changed since the rule was decided');
     await verifySlackInstallationTurnAccess(context, turn);
     assert.equal(await context.confirmWebTurn!(), true, 'decided again, on the authority it reads now');

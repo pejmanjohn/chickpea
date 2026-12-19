@@ -312,7 +312,7 @@ test('a native connector welcome link stays on the dedicated setup surface until
 
     await config.updateAgent(agent.id, {
       instructions: 'Help the team plan, deliver, and report on projects.',
-    }, agent.revision);
+    }, agent.revision, 'system');
 
     const started = await authorize(app, setupId, cookie, { ownerKind: 'member' });
     assert.equal(started.status, 200, await started.clone().text());
@@ -1588,7 +1588,7 @@ test('a catalog reconnect link still completes after an unrelated Agent edit', a
   try {
     const link = await h.openLink();
     const agent = await h.config.getAgent('agent_reconnect');
-    await h.config.updateAgent(agent.id, { description: 'Answers billing questions.' }, agent.revision);
+    await h.config.updateAgent(agent.id, { description: 'Answers billing questions.' }, agent.revision, 'system');
     const reconnected = await authorize(h.app, link.setupId, link.cookie, {
       ownerKind: 'team',
       credential: 'replacement-token',

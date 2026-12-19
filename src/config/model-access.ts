@@ -145,6 +145,7 @@ interface BoundAccess {
  * its installation, whose admission each request the proxy sends asks again.
  */
 interface ModelAccessCell {
+  readonly engineModel?: string | undefined;
   readonly instanceId: string | undefined;
   readonly hosted: boolean;
   readonly installationId: string | undefined;
@@ -279,8 +280,13 @@ export function providerPrefix(model: string): string {
   return separator > 0 ? model.slice(0, separator) : model;
 }
 
+export function forbidsOrdinaryCredentials(funding: import('./agent-funding.ts').AgentFunding, purpose: ModelRequestPurpose) {
+  return purpose === 'reply' && funding.kind !== 'ordinary';
+}
+
 /** What the trusted host knows about one attempt before its first model call. */
 export type AttemptModelAccess = { readonly runId?: string; readonly runKind?: RunKind } & (
+  | { readonly env: PlatformEnv | undefined; readonly engineModel: string; readonly agentId: string }
   /** The grant persisted with the attempt's run. */
   | { readonly env: PlatformEnv | undefined; readonly grant: ModelAccessGrant; readonly agentId?: string }
   /** The run's model brings its own deployment credential (standalone lanes only). */
@@ -329,11 +335,12 @@ export function createModelAccessInterceptor(
     let grants: readonly ModelAccessGrant[] = [];
     if ('grant' in attempt) {
       grants = [attempt.grant];
-    } else if (!('deploymentLane' in attempt) && !hosted) {
+    } else if (!('engineModel' in attempt) && !('deploymentLane' in attempt) && !hosted) {
       grants = await options.installationGrants(attempt.env, runId);
     }
     const cell = await resolveCell(
       grants, attempt.env, hosted, context.instanceId, runId, attempt.agentId ?? null, 'reply', attempt.runKind,
+      'engineModel' in attempt ? attempt.engineModel : undefined,
     );
     const chatFee = cell.fees?.postChatFee();
     try {
@@ -503,6 +510,7 @@ async function resolveCell(
   agentId: string | null,
   purpose: ModelRequestPurpose,
   runKind?: RunKind,
+  engineModel?: string,
 ): Promise<ModelAccessCell> {
   const bound = new Map<ModelAccessProviderId, BoundAccess>();
   for (const grant of grants) {
@@ -520,7 +528,7 @@ async function resolveCell(
     ? new RunFees(runKind, { installationId, runId, agentId })
     : undefined;
   return Object.freeze({
-    instanceId, hosted, installationId, bound, env, attribution, purpose, compactionTurns: new Set<string>(), fees,
+    engineModel, instanceId, hosted, installationId, bound, env, attribution, purpose, compactionTurns: new Set<string>(), fees,
     records: new Set<Promise<void>>(), runAdmission: { by: 'none' as ModelAccessCell['runAdmission']['by'] },
   });
 }
@@ -710,6 +718,10 @@ export function modelAccessRequest<TModel extends Model<Api>, TOptions extends S
 ): ModelAccessRequest<TModel, TOptions> {
   const cell = cells.getStore();
   if (!cell) throw new ModelAccessError('scope_missing', `No model access is in scope for provider ${registeredId}.`);
+  if (cell.engineModel && cell.purpose === 'reply' &&
+      (cell.engineModel !== `${registeredId}/${model.id}` || registeredId !== model.provider)) {
+    throw new ModelAccessError('provider_mismatch', 'The native engine does not answer this request.');
+  }
   const providerId = modelAccessProviderId(registeredId);
   if (!providerId && cell.hosted) throw providerNotOffered(registeredId);
   const bound = providerId ? cell.bound.get(providerId) : undefined;

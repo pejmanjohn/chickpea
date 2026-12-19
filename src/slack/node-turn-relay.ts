@@ -534,7 +534,7 @@ function createNodeThreadDrain(
         if (!options.state) scheduleNodeTurnRelayRetry(env, TURN_STOP_HOLD_RETRY_MS);
         return false;
       }
-      if (!permitsQueuedTurn(env, job)) {
+      if (!await permitsQueuedTurn(env, job)) {
         if (markTurnError) await markTurnError(job.id);
         else await markTurnDelivered(job.id);
         if (job.turn.interactionIntent?.disposition === 'work') {

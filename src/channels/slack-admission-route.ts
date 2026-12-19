@@ -2,7 +2,7 @@ import { agentAppAnswersIn, agentAppPostingBot, chickpeaBotIsMember } from '../s
 import { provisionSlackInteractionMember, slackInteractionMayUseGrantedChannel } from '../auth/slack-admission.ts';
 import { effectiveSlackConfigFromAssignment } from '../config/effective-config.ts';
 import { resolveModelCredentialAttribution } from '../config/model-credential-refs.ts';
-import { permitsContributor, turnPayer } from '../slack/turn-payer.ts';
+import { fundedAssignment, permitsContributor, turnPayer, type TurnPayer } from '../slack/turn-payer.ts';
 import { resolveModelPolicyForAssignment } from '../config/model-policy.ts';
 import { ModelResolutionError } from '../config/errors.ts';
 import type { AssignmentSurface } from '../config/resolver.ts';
@@ -214,6 +214,7 @@ async function replyToRefusedMessageOnce(
 
 /** What routing and the Agent's configuration settled for a turn before anything is claimed. */
 interface RoutedAdmission {
+  payer: TurnPayer | undefined;
   assignment: ResolvedAssignment;
   routedBaseAssignment: ResolvedAssignment | undefined;
   /** A mention of a different Agent hands the thread over: no mid-run 👀 (R12). */
@@ -255,6 +256,7 @@ export async function resolveAdmissionAssignment(input: {
     state, evtKey, msgKey, threadKey,
   } = input;
   let assignment: ResolvedAssignment;
+  let payer: TurnPayer | undefined;
   let routedBaseAssignment: ResolvedAssignment | undefined;
   // A mention of a different Agent hands the thread over: no mid-run 👀 (R12).
   let routedHandoff = false;
@@ -309,11 +311,8 @@ export async function resolveAdmissionAssignment(input: {
         surface,
         actor: agentRoutingActor.routing,
         async mayTransfer(agent) {
-          if (!turnPayer(platformEnv, agent.id)) return true;
-          const candidate = await resolveModelPolicyForAssignment({
-            workspaceId: turn.workspaceId, channelId: turn.channelId, agent, agentId: agent.id,
-          }, store, stores.settings, process.env, installation, platformEnv);
-          return permitsContributor(turnPayer(platformEnv, candidate), agent.id, {
+          const payer = turnPayer(platformEnv, agent.id, await store.getAgentFunding(agent.id));
+          return !payer?.reason && permitsContributor(payer, agent.id, {
             userId: turn.userId, actorMembershipId: agentRoutingActor?.principal?.membershipId,
           });
         },
@@ -470,12 +469,16 @@ export async function resolveAdmissionAssignment(input: {
       const snapshotKey = guestAgent ? slackGuestThreadKey(threadKey, guestAgent.id) : threadKey;
       const existingSnapshot = stores.snapshots.get(snapshotKey);
       void existingSnapshot.catch(() => undefined);
-      const policyAssignment = await resolveModelPolicyForAssignment(
+      const funding = await store.getAgentFunding(routedAssignment.agentId);
+      payer = turnPayer(platformEnv, routedAssignment.agentId, funding);
+      const policyAssignment = funding.kind === 'engine'
+        ? fundedAssignment(routedAssignment, funding.modelPin)
+        : await resolveModelPolicyForAssignment(
         routedAssignment, store, stores.settings, process.env, installation, platformEnv,
       );
       const admittedCredential = {
         model: policyAssignment.model,
-        credential: resolveModelCredentialAttribution(
+        credential: payer ? Promise.resolve(null) : resolveModelCredentialAttribution(
           policyAssignment.model, platformEnv, stores.settings, stores.usage,
         ),
       };
@@ -523,7 +526,7 @@ export async function resolveAdmissionAssignment(input: {
       } else {
         agentSourceVisibility = 'private';
       }
-      const frozenAssignment = await withAdmittedModelCredential(await getOrReplaceSnapshotForRoute(
+      const snapshot = await getOrReplaceSnapshotForRoute(
         stores.snapshots,
         snapshotKey,
         guestAgent
@@ -536,7 +539,9 @@ export async function resolveAdmissionAssignment(input: {
         () => effectiveSlackConfigFromAssignment(policyAssignment),
         Date.now,
         existingSnapshot,
-      ), platformEnv, stores, admittedCredential);
+      );
+      const frozenAssignment = payer ? fundedAssignment({ ...snapshot, agent: routedAssignment.agent }, policyAssignment.model)
+        : await withAdmittedModelCredential(snapshot, platformEnv, stores, admittedCredential);
       assignment = {
         ...frozenAssignment,
         ...(routedAssignment.runtimeContract
@@ -584,7 +589,7 @@ export async function resolveAdmissionAssignment(input: {
     }
   }
   return {
-    assignment,
+    assignment, payer,
     routedBaseAssignment,
     routedHandoff,
     agentRoutingActor,

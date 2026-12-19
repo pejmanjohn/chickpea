@@ -372,7 +372,7 @@ test('an Agent disabled mid-turn fails the lease: the failure notice replaces th
     await h.run(async (input) => {
       await streamAnswer(h, input, ANSWER);
       const live = await h.config.getAgent(assignment.agentId);
-      await h.config.updateAgent(assignment.agentId, { enabled: false }, live.revision);
+      await h.config.updateAgent(assignment.agentId, { enabled: false }, live.revision, 'system');
       return answerResult(ANSWER);
     });
     assertStreamCorrectedToFailure(h, warnings);
@@ -391,7 +391,7 @@ test('an Agent disabled mid-turn posts a recovered notice in place of the draft,
   try {
     await h.run(async () => {
       const live = await h.config.getAgent(assignment.agentId);
-      await h.config.updateAgent(assignment.agentId, { enabled: false }, live.revision);
+      await h.config.updateAgent(assignment.agentId, { enabled: false }, live.revision, 'system');
       return answerResult(ANSWER);
     }, { beforeDelivery: async () => notice });
     const slack = JSON.stringify(h.slack);

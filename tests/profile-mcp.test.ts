@@ -202,7 +202,7 @@ test('a frozen MCP connection cannot resolve or send its credential after retarg
 
       const retargeted = await config.updateAgent(agentId, {
         mcpServers: [{ ...frozen, url: 'https://other.example.com/rpc' }],
-      }, created.revision);
+      }, created.revision, 'system');
       assert.notEqual(retargeted.mcpServers[0]?.credentialRef, frozen.credentialRef);
       await assert.rejects(auth!(), /policy changed/);
       await assert.rejects(definition!.fetch!('https://mcp.example.com/rpc', {
@@ -310,7 +310,7 @@ test('runtime-plan MCP rechecks policy after DNS resolution and before credentia
       await reached;
       await config.updateAgent(agentId, {
         mcpServers: [{ ...frozen, enabled: false }],
-      }, created.revision);
+      }, created.revision, 'system');
       releaseDns?.();
       await expectedFailure;
       assert.equal(outbound, 0);
@@ -390,7 +390,7 @@ test('runtime MCP rechecks its incarnation after an asynchronous header read', a
         ]);
         const retargeted = await config.updateAgent(agentId, {
           mcpServers: [{ ...frozen, url: 'https://mcp.example.com/retargeted' }],
-        }, created.revision);
+        }, created.revision, 'system');
         assert.notEqual(retargeted.mcpServers[0]?.credentialRef, ref.credentialRef);
         releaseHeaderRead?.();
         await expectedFailure;

@@ -115,7 +115,7 @@ async function handleFixture(t: TestContext) {
         botUserId: 'UHELPDESKBOT', installedAt: 1, installedBy: f.admin.binding.slackUserId,
       },
     },
-  }, helpdesk.revision);
+  }, helpdesk.revision, 'system');
   const desk = await f.config.createAgent({
     ...BASE, id: 'agent_desk', name: 'Desk', description: 'Desk Agent', instructions: 'Answer the front desk.',
     creatorMembershipId: f.admin.membership.id,
@@ -125,7 +125,7 @@ async function handleFixture(t: TestContext) {
       ...asUserGroup(desk.slackPresence), requestedHandle: 'desk', normalizedHandle: 'desk',
       desiredState: 'active', health: 'healthy', userGroupId: 'S0DESK',
     },
-  }, desk.revision);
+  }, desk.revision, 'system');
   const member = (await f.identity.provisionSlackMember({
     slackTeamId: teamId, slackUserId: 'UMEMBERS3A', displayName: 'Member',
   })).resolution!;
@@ -238,7 +238,7 @@ test("an archived Agent holds no handle: another Agent is renamed onto it, and a
   await withEnv({ CHICKPEA_TENANCY: undefined, SLACK_STATE_DB_PATH: ':memory:' }, async () => {
     const { slack, f, member, slackApply, handleOf } = await handleFixture(t);
     const helpdesk: CustomAgentConfig = await f.config.getAgent('agent_helpdesk');
-    await f.config.updateAgent(helpdesk.id, { lifecycle: 'archived' }, helpdesk.revision);
+    await f.config.updateAgent(helpdesk.id, { lifecycle: 'archived' }, helpdesk.revision, 'system');
 
     const [renamed] = await slackApply(f.admin.binding.slackUserId, 'change Desk to @support', [{
       itemId: 'rename', kind: 'update_agent', agentId: 'agent_desk',
@@ -268,7 +268,7 @@ test("an Agent that shared its handle with an app Agent before Chickpea kept han
     });
     await f.config.updateAgent(created.id, {
       slackPresence: { ...created.slackPresence!, requestedHandle: 'support', normalizedHandle: 'support' },
-    }, created.revision);
+    }, created.revision, 'system');
     const [outcome] = await slackApply(f.admin.binding.slackUserId, 'keep Support as @support', [{
       itemId: 'edit', kind: 'update_agent', agentId: 'agent_support',
       expectedRevision: (await f.config.getAgent('agent_support')).revision,
@@ -292,7 +292,7 @@ test("an Agent in Slack that shared its handle with an app Agent before Chickpea
         ...asUserGroup(created.slackPresence), requestedHandle: 'support', normalizedHandle: 'support',
         desiredState: 'active', health: 'healthy', userGroupId: 'S0SUPPORT',
       },
-    }, created.revision);
+    }, created.revision, 'system');
     const result = await service.applyWorkspaceChanges({
       context: context(f.admin), idempotencyKey: 's3a-sharer',
       operations: [{
@@ -313,11 +313,11 @@ test("restoring an Agent over MCP while another Agent in Slack took its handle i
   await withEnv({ CHICKPEA_TENANCY: undefined, SLACK_STATE_DB_PATH: ':memory:' }, async () => {
     const { f, slack, service, context, handleOf } = await handleFixture(t);
     const desk = await f.config.getAgent('agent_desk');
-    const archived = await f.config.updateAgent(desk.id, { lifecycle: 'archived' }, desk.revision);
+    const archived = await f.config.updateAgent(desk.id, { lifecycle: 'archived' }, desk.revision, 'system');
     const helpdesk = await f.config.getAgent('agent_helpdesk');
     await f.config.updateAgent(helpdesk.id, {
       slackPresence: { ...helpdesk.slackPresence!, requestedHandle: 'desk', normalizedHandle: 'desk' },
-    }, helpdesk.revision);
+    }, helpdesk.revision, 'system');
 
     const result = await service.applyWorkspaceChanges({
       context: context(f.admin), idempotencyKey: 's3a-restore',
@@ -341,7 +341,7 @@ test("creating an Agent on a handle an Agent not yet in Slack stores picks a fre
     });
     await f.config.updateAgent(draft.id, {
       slackPresence: { ...draft.slackPresence!, requestedHandle: 'triage', normalizedHandle: 'triage' },
-    }, draft.revision);
+    }, draft.revision, 'system');
     const result = await service.applyWorkspaceChanges({
       context: context(member), idempotencyKey: 's3a-stored', operations: [createSupport('agent_triage', 'triage')],
     });
@@ -360,7 +360,7 @@ test("restoring an Agent with no Slack connected is refused the same way while a
     });
     const archived = await f.config.updateAgent(desk.id, {
       lifecycle: 'archived', slackPresence: { ...desk.slackPresence!, requestedHandle: 'desk', normalizedHandle: 'desk' },
-    }, desk.revision);
+    }, desk.revision, 'system');
     const helpdesk = await f.config.createAgent({
       ...BASE, id: 'agent_helpdesk', name: 'Helpdesk', instructions: 'Answer tickets.', creatorMembershipId: f.admin.membership.id,
     });
@@ -373,7 +373,7 @@ test("restoring an Agent with no Slack connected is refused the same way while a
           botUserId: 'UHELPDESKBOT', installedAt: 1, installedBy: f.admin.binding.slackUserId,
         },
       },
-    }, helpdesk.revision);
+    }, helpdesk.revision, 'system');
     const service = new WorkspaceManagementService({
       identity: f.identity, config: f.config, management: f.management, setupBaseUrl: 'http://localhost', now: () => 1_800_000_000_000,
     });

@@ -169,7 +169,7 @@ test('an untagged root DM reaches Chickpea with the Agents this person may use, 
 test('an Owner\'s root DM lists another member\'s Agent in no Channel once its creator opens it to Owners and Admins', async () => {
   await withFrontDeskLane(async ({ stores, gateway, jobs, enqueueTurn }) => {
     const hr = await stores.config.getAgent('agent_hr');
-    await stores.config.updateAgent(hr.id, { unplacedDmAccess: 'creator_and_admins' }, hr.revision);
+    await stores.config.updateAgent(hr.id, { unplacedDmAccess: 'creator_and_admins' }, hr.revision, 'system');
     await processGatewaySlackEnvelope(directMessage('Ev1', '1793440000.000100', 'When is payroll?'),
       undefined, gateway, { stores, enqueueTurn });
     assert.deepEqual(jobs[0]!.assignment.frontDesk?.agents.map(({ id }) => id), [
@@ -308,7 +308,7 @@ test('a hand-off to an Agent the person can no longer use is refused, and Chickp
     assert.ok(chickpea.assignment.frontDesk?.agents.some(({ id }) => id === 'agent_support'));
     // Access changes between the list and the hand-off.
     const support = await stores.config.getAgent('agent_support');
-    await stores.config.updateAgent('agent_support', { creatorMembershipId: 'membership_someone_else' }, support.revision);
+    await stores.config.updateAgent('agent_support', { creatorMembershipId: 'membership_someone_else' }, support.revision, 'system');
     const dispatch = () => processSlackFrontDeskHandoff({
       turn: chickpea.turn, fromAgentId: CHICKPEA_AGENT_ID, agentId: 'agent_support', agentName: 'Support Desk',
     }, undefined, { stores, gatewayClient: lane.gateway, enqueueTurn: lane.enqueueTurn });
@@ -327,7 +327,7 @@ test('the failure line shows an Agent name as written, never as Slack markup', a
     await processGatewaySlackEnvelope(directMessage('Ev1', ROOT, 'Check order 4821 on the portal.'),
       undefined, lane.gateway, { stores, enqueueTurn: lane.enqueueTurn });
     const support = await stores.config.getAgent('agent_support');
-    await stores.config.updateAgent('agent_support', { enabled: false }, support.revision);
+    await stores.config.updateAgent('agent_support', { enabled: false }, support.revision, 'system');
     await processSlackFrontDeskHandoff({
       turn: jobs[0]!.turn, fromAgentId: CHICKPEA_AGENT_ID, agentId: 'agent_support', agentName: 'R&D @channel',
     }, undefined, { stores, gatewayClient: lane.gateway, enqueueTurn: lane.enqueueTurn });
@@ -345,7 +345,7 @@ test('a hand-off to an Agent whose model cannot resolve is admitted as a mention
       undefined, lane.gateway, { stores, enqueueTurn: lane.enqueueTurn });
     const chickpea = jobs[0]!;
     const support = await stores.config.getAgent('agent_support');
-    await stores.config.updateAgent('agent_support', { model: 'openai/gpt-not-in-any-catalog' }, support.revision);
+    await stores.config.updateAgent('agent_support', { model: 'openai/gpt-not-in-any-catalog' }, support.revision, 'system');
     const dispatch = () => processSlackFrontDeskHandoff({
       turn: chickpea.turn, fromAgentId: CHICKPEA_AGENT_ID, agentId: 'agent_support', agentName: 'Support Desk',
     }, undefined, { stores, gatewayClient: lane.gateway, enqueueTurn: lane.enqueueTurn });
@@ -773,7 +773,7 @@ test('a pick the person can no longer make turns the card into the failure line;
   await withFrontDeskLane(async (lane) => {
     const { chickpea } = await runHandOff(lane, ['agent_support', 'agent_research'], 'Both can look.');
     const support = await lane.stores.config.getAgent('agent_support');
-    await lane.stores.config.updateAgent('agent_support', { enabled: false }, support.revision);
+    await lane.stores.config.updateAgent('agent_support', { enabled: false }, support.revision, 'system');
     const { read, click } = await cardOf(lane, chickpea.turn);
     await click(0);
     assert.equal(lane.jobs.length, 1);

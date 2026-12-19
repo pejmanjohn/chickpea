@@ -1013,7 +1013,7 @@ test('inspect lists website logins without secrets, and removal confirms as in A
         { loginId: team.id, level: 'check', enabled: true },
         { loginId: personal.id, level: 'check', enabled: true },
       ],
-    }, agent.revision);
+    }, agent.revision, 'system');
 
     const { snapshot, agent: inspected } = await inspectAgent(f, mcpContext(f.owner), agent.id);
     assert.deepEqual(inspected.websiteLogins, [{
@@ -1129,7 +1129,7 @@ test('deleting an Agent over the management door refuses a member a login, even 
     await storeAsPersonalLogin(f.settings, login.id, holder.membership.id);
     const granted = await f.config.updateAgent(agent.id, {
       websiteLogins: [{ loginId: login.id, level: 'check', enabled: true }],
-    }, agent.revision);
+    }, agent.revision, 'system');
     const service = createLiveWorkspaceManagementService(undefined, {
       identity: f.identity,
       settings: f.settings,

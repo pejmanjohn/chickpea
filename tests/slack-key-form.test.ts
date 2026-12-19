@@ -583,7 +583,7 @@ test('a form key still saves after an unrelated Agent edit', async () => {
     const card = await postCard(stores, fixture);
     const { context } = formContext(stores);
     const current = await stores.config.getAgent(fixture.agent.id);
-    await stores.config.updateAgent(fixture.agent.id, { description: 'Runs ops.' }, current.revision);
+    await stores.config.updateAgent(fixture.agent.id, { description: 'Runs ops.' }, current.revision, 'system');
 
     await withConnectionNetwork(() => Response.json({ tasks: [] }), async () => {
       await saveKeyFromForm(context, await formSubmission(stores, card, setupOperationId!));
@@ -623,7 +623,7 @@ test('a row whose Agent was archived refuses the click, settles as changed, and 
     const fixture = await keyedAgent(stores, 'api.tasks.archived');
     await fixture.requestSetup('D1', 'im');
     const card = await postCard(stores, fixture);
-    await stores.config.archiveAgent(fixture.agent.id);
+    await stores.config.archiveAgent(fixture.agent.id, undefined, 'system');
 
     await install.deliver('interactions', click(card));
     await eventually(async () => install.calls.some(({ method }) => method === 'chat.postEphemeral'), 'the refusal is sent');

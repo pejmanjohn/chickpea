@@ -81,7 +81,7 @@ test('SqliteConfigStore round-trips every apiConnection field through create and
         presetId: 'linear-api-v2',
       }),
     ];
-    const updated = await store.updateAgent(created.id, { apiConnections: patchedConnections });
+    const updated = await store.updateAgent(created.id, { apiConnections: patchedConnections }, undefined, 'system');
 
     const updatedConnection = updated.apiConnections[0]!;
     assert.equal(validConnectionCredentialRef(updatedConnection.credentialRef), true);
