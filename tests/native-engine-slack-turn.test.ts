@@ -2257,6 +2257,14 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.deepEqual((await currentAgent()).skills, []);
         });
 
+        await parity('an unrecognized skill command', async engine => {
+          const agent = await config.updateAgent(AGENT, { skills: [skill] }, undefined, owner);
+          const result = await scripted(engine, 'Uninstall just your parcel-label skill.', [manageLabel()], 'The skill is still installed.');
+          assert.equal(cards(result.mark), 0);
+          assert.match(result.outputs[0]!, /must explicitly remove/);
+          assert.equal((await currentAgent()).revision, agent.revision);
+        });
+
         await parity('instructions', async engine => {
           const seen = standIn.seen;
           if (engine) {
