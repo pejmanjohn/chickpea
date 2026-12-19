@@ -26,6 +26,8 @@ import { readStagedSlackTurnInput } from '../src/agents/turn-input.ts';
 import { channel } from '../src/channels/slack.ts';
 import { configureModelRequestRecorder, currentModelRequestPurpose, observeModelAccess } from '../src/config/model-access.ts';
 import { registerPiProvider } from '../src/config/pi-provider-registry.ts';
+import { checkEngineAuthority, type EngineAuthorityRequest } from '../src/config/engine-authority.ts';
+import { buildTagStateStores } from '../src/state/tag-state-stores.ts';
 import type { PlatformEnv } from '../src/config/state-backend.ts';
 import { noteAgentAuthoringActivation } from '../src/management/workspace-change-tools.ts';
 import { memoryToolPolicyInterceptor, observeMemoryToolPolicy } from '../src/memory/tool-policy.ts';
@@ -405,8 +407,16 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
       configureModelRequestRecorder((record) => lane.stores.usage.recordModelRequest(record));
       const pi = piStandIn();
       const engines = JSON.stringify([{ agentId: AGENT, engine: 'claude-code', ownerMembershipId: lane.owner.membership.id }]);
+      const state = buildTagStateStores(lane.db, {}, { gatewayLeaseOwner: 'offline' });
+      let stateEntries = 0;
       const setVariable = (present: boolean) => {
         laneEnv = {
+          TAG_STATE: { getByName: () => ({
+            async engineAuthority(request: EngineAuthorityRequest) {
+              stateEntries++;
+              return { ok: true, value: checkEngineAuthority(state, structuredClone(request)) };
+            },
+          }) },
           ENGINE: {
             idFromName(name: string) { assert.equal(name, engineSandboxId(AGENT)); return name; },
             get: () => standIn.sandbox,
@@ -465,6 +475,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         const read = stagedReads.length;
         const events = engineEvents.length;
         const traceMark = traces.length;
+        const entryMark = stateEntries;
         const responding = deliver({
           type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel', user: input.user, ts,
           text: input.thread ? input.text : `<!subteam^SSPROUT|@sprout> ${input.text}`,
@@ -477,6 +488,9 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         const footerBlock = (writes.at(-1)?.body.blocks as Array<{ elements?: Array<{ text?: string }> }> | undefined)?.at(-1);
         const turnJobId = `msg:${PUBLIC_CHANNEL}:${ts}`;
         const runId = runs.get(turnJobId);
+        const gates = traces.slice(traceMark).flatMap(t => t.spans).filter(s => s.phase.startsWith('authorize_'));
+        assert.equal(stateEntries - entryMark, gates.length, 'one state entry per authorization');
+        for (const gate of gates) assert.equal(gate.count, 1, gate.phase);
         return {
           root, mark,
           instance: lane.db.get('SELECT agent_instance_id AS instance FROM turn_jobs WHERE id = ?', turnJobId)?.instance,
@@ -643,7 +657,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                 ...(span.count === undefined ? [] : ['count']), 'endMs', 'name', 'outcome', 'phase', 'startMs',
               ]);
               assert.ok(span.startMs >= 0 && span.endMs >= span.startMs);
-              if (span.phase.startsWith('authorize_')) assert.equal(span.count, 5);
+              if (span.phase.startsWith('authorize_')) assert.equal(span.count, 1);
               if (span.phase === 'readiness') assert.equal(span.count, 1);
             }
           }
@@ -834,6 +848,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: previous, expectedRevision: 0 });
           const turn = await say({ user: OWNER, text: `Replace the warehouse hours in memory. Remember: ${body}`, mode: 'memory' });
           assert.equal(turn.launches.length, 2, 'the save replaced the launch');
+          assert.equal(turn.traces.flatMap(t => t.spans).filter(s => s.phase === 'authorize_refresh').length, 2);
           const [first, second] = turn.launches;
           const original = first!.report().stdin;
           assert.ok(original.includes(previous));
@@ -878,6 +893,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
 
         await t.test('a declared answer reaches Slack while the CLI is still writing it', async () => {
           const turn = await streamedTurn('stream');
+          assert.ok(turn.traces.some(t => t.spans.some(s => s.phase === 'authorize_prefix')));
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, PARAGRAPH + '\n\n' + ENDING]]);
           assert.deepEqual(turn.replyRows, turn.reports.map(usageOf));
         });

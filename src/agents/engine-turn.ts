@@ -1,20 +1,17 @@
-import { isDeepStrictEqual } from 'node:util';
-
+import { engineAuthorityVia } from '../config/cf-state-proxies.ts';
 import {
-  getConfigStore, getIdentityStore, getMemoryStateStore, getSlackStateStore, type PlatformEnv,
-} from '../config/state-backend.ts';
-import type { CustomAgentConfig, McpConnectionConfig } from '../config/types.ts';
-import {
-  isActiveConnectionActor, projectEffectiveMcpConnections, resolveEffectiveConnectionAccounts,
-} from '../connections/runtime.ts';
+  engineAuthorityRequest, type EngineAuthorityDecision, type EngineAuthorityRequest,
+} from '../config/engine-authority.ts';
+import type { PlatformEnv } from '../config/state-backend.ts';
+import { tagStateStub } from '../config/state-rpc.ts';
 import type { AgentMemory } from '../memory/types.ts';
 import type { EngineRoute } from '../sandbox/native/engine-config.ts';
 import type { EngineReport } from '../sandbox/native/engine-contract.ts';
 import { opaqueTurnRef } from '../observability/runtime-latency.ts';
 import { engineHost, MainTiming, type EngineHost } from '../sandbox/native/engine-host.ts';
 import { engineRouteFor, engineRouteRefusal } from './engine-route.ts';
-import { compileMcpConnections, type RuntimePlanV2 } from './runtime-plan.ts';
-import { SlackHarnessTurn, slackMemoryCurrent } from './slack-harness.ts';
+import type { RuntimePlanV2 } from './runtime-plan.ts';
+import { SlackHarnessTurn } from './slack-harness.ts';
 import { readStagedSlackTurnInput, type SlackTurnInput } from './turn-input.ts';
 
 /**
@@ -27,27 +24,14 @@ import { readStagedSlackTurnInput, type SlackTurnInput } from './turn-input.ts';
 export interface EngineAuthority {
   staged(turnJobId: string): SlackTurnInput | undefined;
   route(agentId: string, canonicalModel: string): EngineRoute | undefined;
-  liveTurnJobId(instanceId: string, submissionId: string): Promise<string | undefined>;
-  agent(agentId: string): Promise<Pick<CustomAgentConfig, 'enabled' | 'lifecycle' | 'revision'>>;
-  memory(agentId: string): Promise<AgentMemory>;
-  activeMember(workspaceId: string, membershipId: string): Promise<boolean>;
-  /** The Agent's connections as the member may use them now. */
-  connections(workspaceId: string, agentId: string, membershipId: string): Promise<McpConnectionConfig[]>;
+  check(request: EngineAuthorityRequest): Promise<EngineAuthorityDecision>;
 }
 
 export function liveEngineAuthority(env: PlatformEnv | undefined): EngineAuthority {
   return {
     staged: (turnJobId) => readStagedSlackTurnInput(turnJobId),
     route: (agentId, canonicalModel) => engineRouteFor(env, agentId, canonicalModel),
-    liveTurnJobId: async (instanceId, submissionId) =>
-      (await getSlackStateStore(env).matchFlueObservation?.(instanceId, submissionId))?.turnJobId,
-    agent: (agentId) => getConfigStore(env).getAgent(agentId),
-    memory: (agentId) => getMemoryStateStore(env).getAgentMemory(agentId),
-    activeMember: (workspaceId, actorMembershipId) =>
-      isActiveConnectionActor({ identity: getIdentityStore(env), workspaceId, actorMembershipId }),
-    connections: async (workspaceId, agentId, actorMembershipId) => projectEffectiveMcpConnections(
-      await resolveEffectiveConnectionAccounts({ config: getConfigStore(env), workspaceId, agentId, actorMembershipId }),
-    ),
+    check: request => engineAuthorityVia(tagStateStub(env), request),
   };
 }
 
@@ -59,9 +43,7 @@ export interface EngineTurnContext {
   onStateRead?(): void;
 }
 
-export type EngineStepRefusal =
-  | 'not_staged' | 'route_changed' | 'not_owner' | 'turn_ended' | 'agent_changed' | 'memory_changed'
-  | 'member_inactive' | 'connection_changed';
+export type EngineStepRefusal = Exclude<EngineAuthorityDecision, 'allowed'>;
 
 /** The first reason the engine may not act for this turn now, if any. */
 export async function engineStepRefusal(turn: EngineTurnContext, saved?: AgentMemory): Promise<EngineStepRefusal | undefined> {
@@ -72,29 +54,24 @@ export async function engineStepRefusal(turn: EngineTurnContext, saved?: AgentMe
   const refused = engineRouteRefusal(authority.route(plan.agentId, plan.model), plan);
   // The requester is the route's owner from here on, so the plan names one.
   if (refused || !plan.actorMembershipId) return refused ?? 'not_owner';
-  const { workspaceId } = plan.conversation;
-  // Count live authority reads at invocation, including a synchronous failure.
-  const read = <T>(run: () => T) => { turn.onStateRead?.(); return run(); };
-  const member = plan.actorMembershipId;
-  const [live, agent, memory, active, connections] = await Promise.all([
-    read(() => authority.liveTurnJobId(turn.instanceId, turn.submissionId)),
-    read(() => authority.agent(plan.agentId)),
-    read(() => authority.memory(plan.agentId)),
-    read(() => authority.activeMember(workspaceId, member)),
-    read(() => authority.connections(workspaceId, plan.agentId, member)),
-  ]);
-  if (live !== turn.turnJobId) return 'turn_ended';
-  if (!agent.enabled || agent.lifecycle !== 'active' || agent.revision !== plan.configurationRevision?.agent) {
-    return 'agent_changed';
+  const request = engineAuthorityRequest(turn, plan, plan.actorMembershipId, saved);
+  turn.onStateRead?.();
+  // The harness also bounds authorization by the remaining launch lifetime.
+  const timeout = Promise.withResolvers<'turn_ended'>();
+  const timer = setTimeout(() => timeout.resolve('turn_ended'), 15_000);
+  try {
+    const decision = await Promise.race([authority.check(request), timeout.promise]);
+    switch (decision) {
+      case 'allowed': return undefined;
+      case 'not_staged': case 'route_changed': case 'not_owner': case 'agent_changed':
+      case 'memory_changed': case 'member_inactive': case 'connection_changed': return decision;
+      default: return 'turn_ended';
+    }
+  } catch {
+    return 'turn_ended';
+  } finally {
+    clearTimeout(timer);
   }
-  if (!slackMemoryCurrent(plan.memoryEpoch, memory, saved)) return 'memory_changed';
-  if (!active) return 'member_inactive';
-  // A plan holds only the connections its request selected, so each is compared by id.
-  const current = compileMcpConnections(connections);
-  if (plan.mcpConnections.some((held) => !isDeepStrictEqual(current.find(({ id }) => id === held.id), held))) {
-    return 'connection_changed';
-  }
-  return undefined;
 }
 
 export async function authorizeEngineStep(turn: EngineTurnContext, saved?: AgentMemory): Promise<boolean> {

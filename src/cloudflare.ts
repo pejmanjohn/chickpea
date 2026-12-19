@@ -1972,6 +1972,11 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return this.call((stores) => stores.turnJobs.recordFlueSettlement(id, settlement));
   }
 
+  async engineAuthority(request: Parameters<TagStateRpc['engineAuthority']>[0]) {
+    const { checkEngineAuthority } = await import('./config/engine-authority.ts');
+    return this.call(stores => checkEngineAuthority(stores, request));
+  }
+
   async slackFlueObservationMatch(instanceId: string, submissionId?: string) {
     return this.call((stores) =>
       stores.turnJobs.matchFlueObservation(instanceId, submissionId) ?? null,

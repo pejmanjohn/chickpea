@@ -1,0 +1,149 @@
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+
+import { engineRuntimeModel } from '../src/agents/engine-route.ts';
+import { engineStepRefusal, liveEngineAuthority } from '../src/agents/engine-turn.ts';
+import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
+import { checkEngineAuthority, type EngineAuthorityRequest } from '../src/config/engine-authority.ts';
+import { resolveEffectiveConnectionAccounts } from '../src/connections/runtime.ts';
+import { turnStopThreadKey } from '../src/slack/turn-jobs.ts';
+import { openStateDb } from '../src/state/node-state-db.ts';
+import { buildTagStateStores, localGatewayAppStores } from '../src/state/tag-state-stores.ts';
+import { turnJob } from './fixtures/state-db/maintenance.ts';
+import { createSlackOwner } from './helpers/slack-owner.ts';
+
+async function fixture(t: TestContext) {
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  const stores = buildTagStateStores(db, {}, { gatewayLeaseOwner: 'fixture' });
+  const ports = localGatewayAppStores(stores);
+  const { turnJobs, config } = stores;
+  const queued = turnJob('authority');
+  const { turn, assignment } = queued;
+  const { workspaceId } = turn;
+  const owner = await createSlackOwner(ports.identity, { teamId: workspaceId, userId: turn.userId });
+  const actorMembershipId = owner.membership.id;
+  turn.actorMembershipId = actorMembershipId;
+  const agentId = 'agent_sprout';
+  const model = 'anthropic/claude-sonnet-4-6';
+  const agent = config.createAgent({
+    id: agentId, name: 'Sprout', instructions: 'Private instructions', enabled: true,
+    creatorMembershipId: actorMembershipId, lifecycle: 'active', model,
+    skills: [], mcpServers: [], apiConnections: [], repositories: [],
+  });
+  Object.assign(assignment, { agent, agentId, model });
+  const account = config.putConnectionAccount({
+    id: 'connection_orders', providerId: 'orders-mcp', label: 'Orders', workspaceId,
+    ownerKind: 'team', createdByMembershipId: actorMembershipId, secretRefId: 'secret_orders', lifecycle: 'ready',
+    policy: {
+      kind: 'mcp', url: 'https://203.0.114.10/mcp', transport: 'streamable-http', authMode: 'none',
+      headerNames: [], discoveredTools: [{ name: 'lookup' }], allowedTools: ['lookup'],
+      toolPolicies: { lookup: { effect: 'read' } },
+    },
+  }, 0);
+  config.putAgentConnectionBinding({
+    agentId, connectionAccountId: account.id, providerId: account.providerId, allowedCapabilities: [], enabled: true,
+  });
+  const route = { agentId, ownerMembershipId: actorMembershipId, engine: 'claude-code' as const };
+  const runtimePlan = compileRuntimePlanV2({
+    turn, assignment, instructions: agent.instructions, memoryEpoch: 1, ...engineRuntimeModel(route, model),
+    effectiveConnections: await resolveEffectiveConnectionAccounts({ config: ports.config, workspaceId, actorMembershipId, agentId }),
+  });
+  assert.equal(runtimePlan.mcpConnections.length, 1);
+  turnJobs.enqueue(queued);
+  const { instanceId } = turnJobs.freezeRuntimePlan(queued.id, runtimePlan);
+  turnJobs.prepareFlueDispatch(queued.id, 'Fixture', { generation: queued.id });
+  const ids = { instanceId, submissionId: 'submission', turnJobId: queued.id };
+  const requests: EngineAuthorityRequest[] = [];
+  const reply = {
+    async run(request: EngineAuthorityRequest): Promise<unknown> {
+      return { ok: true, value: checkEngineAuthority(stores, request) };
+    },
+  };
+  const authority = liveEngineAuthority({ TAG_STATE: { getByName: () => ({
+    engineAuthority(request: EngineAuthorityRequest) {
+      requests.push(structuredClone(request));
+      return reply.run(request);
+    },
+  }) } });
+  authority.route = () => route;
+  authority.staged = () => ({ ...ids, runtimePlan });
+  const context = { ...ids, authority };
+  return { context, requests, reply, db, stores, queued, agent, account, actorMembershipId };
+}
+
+for (const [change, expected] of [
+  ['remove owner', 'member_inactive'], ['edit agent', 'agent_changed'], ['revoke connection', 'connection_changed'],
+  ['suspend access', 'member_inactive'], ['remove Slack binding', 'member_inactive'],
+  ['stop', 'turn_ended'], ['deliver', 'turn_ended'], ['replace memory', 'memory_changed'],
+] as const) {
+  test('the next authorization sees a live change after an await — ' + change, async t => {
+    const { context, requests, db, stores, queued, agent, account, actorMembershipId } = await fixture(t);
+    const { turnJobs, config } = stores;
+    assert.equal(await engineStepRefusal(context), undefined, 'unique dispatch before receipt');
+    turnJobs.recordFlueReceipt(queued.id, {
+      submissionId: context.submissionId, acceptedAt: '2026-09-26T12:00:00.000Z', uid: 'inst_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+    });
+    assert.equal(await engineStepRefusal(context), undefined);
+    await Promise.resolve();
+    switch (change) {
+      case 'remove owner':
+        db.run("UPDATE identity_memberships SET status = 'removed' WHERE membership_id = ?", actorMembershipId);
+        break;
+      case 'suspend access':
+        stores.identity.setMembershipAccessOverlay({
+          membershipId: actorMembershipId, organizationId: stores.identity.getOrganization()!.id, accessStatus: 'suspended',
+        });
+        break;
+      case 'remove Slack binding':
+        t.mock.method(stores.identity, 'resolveSlackIdentity', () => undefined);
+        break;
+      case 'edit agent': config.updateAgent(agent.id, { instructions: 'Edited' }, agent.revision); break;
+      case 'revoke connection': config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision); break;
+      case 'stop':
+        assert.equal(turnJobs.steer({
+          kind: 'stop', threadKey: turnStopThreadKey(queued.turn, queued.assignment), source: 'typed',
+          stopperUserId: queued.turn.userId!, cutoffTs: '1800000000.000002',
+        }).outcome, 'stopped');
+        break;
+      case 'deliver': turnJobs.markDelivered(queued.id); break;
+      case 'replace memory': stores.memory.putAgentMemory({ agentId: agent.id, expectedRevision: 0, body: 'New' }); break;
+    }
+    assert.equal(await engineStepRefusal(context), expected);
+    assert.equal(requests.length, 3);
+    assert.deepEqual(requests[0], requests[2]);
+  });
+}
+
+test('only the confirmed memory witness crosses the wire alongside identifiers and connection digests', async t => {
+  const { context, requests, stores, agent } = await fixture(t);
+  const saved = stores.memory.putAgentMemory({ agentId: agent.id, expectedRevision: 0, body: 'Private memory' });
+  assert.equal(await engineStepRefusal(context, saved), undefined);
+  assert.equal(await engineStepRefusal(context, { ...saved, body: 'Other' }), 'memory_changed');
+  assert.doesNotMatch(JSON.stringify(requests), /Private|Other|lookup|https|secret_orders/);
+  assert.notEqual(requests[0]!.saved!.nonce, requests[1]!.saved!.nonce);
+});
+
+test('missing jobs, failed calls, invalid envelopes, malformed decisions and timeouts fail closed without retry', async t => {
+  const { context, requests, reply } = await fixture(t);
+  const staged = context.authority.staged(context.turnJobId)!;
+  const missing = { turnJobId: 'missing', instanceId: 'missing_instance', submissionId: 'missing_submission' };
+  assert.equal(await engineStepRefusal({
+    ...missing, authority: { ...context.authority, staged: () => ({ ...staged, ...missing }) },
+  }), 'turn_ended');
+  for (const value of [null, {}, { ok: false }, { ok: 1, value: 'allowed' }, { ok: true, value: 'allowed', error: {} },
+    { ok: true }, { ok: true, value: true }, { ok: true, value: 'unknown' }]) {
+    reply.run = async () => value;
+    assert.equal(await engineStepRefusal(context), 'turn_ended');
+  }
+  reply.run = async () => { throw new Error('unavailable'); };
+  assert.equal(await engineStepRefusal(context), 'turn_ended');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const late = Promise.withResolvers<unknown>();
+  reply.run = () => late.promise;
+  const pending = engineStepRefusal(context);
+  t.mock.timers.tick(15_000);
+  assert.equal(await pending, 'turn_ended');
+  late.resolve({ ok: true, value: 'allowed' });
+  assert.equal(requests.length, 11);
+});

@@ -1,3 +1,4 @@
+import type { EngineAuthorityDecision, EngineAuthorityRequest } from './engine-authority.ts';
 import type {
   PracticeRunListing,
   PracticeRunsQuery,
@@ -649,6 +650,7 @@ export interface TagStateRpc {
     id: string,
     settlement: FlueSettlementCheckpointV1,
   ): Promise<StateRpcResult<FlueSettlementCheckpointV1>>;
+  engineAuthority(request: EngineAuthorityRequest): Promise<StateRpcResult<EngineAuthorityDecision>>;
   slackFlueObservationMatch(
     instanceId: string,
     submissionId?: string,

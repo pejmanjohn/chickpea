@@ -2567,6 +2567,20 @@
             ]
           }
         },
+        "engineAuthority": {
+          "params": [
+            {
+              "name": "request",
+              "type": "#EngineAuthorityRequest"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "#EngineAuthorityDecision"
+            ]
+          }
+        },
         "enqueueTurn": {
           "params": [
             {
@@ -8792,6 +8806,50 @@
         "envelope": "#SlackSecretEnvelope",
         "key": "string",
         "revision": "string"
+      }
+    },
+    "EngineAuthorityDecision": {
+      "union": [
+        "\"agent_changed\"",
+        "\"allowed\"",
+        "\"connection_changed\"",
+        "\"member_inactive\"",
+        "\"memory_changed\"",
+        "\"not_owner\"",
+        "\"not_staged\"",
+        "\"route_changed\"",
+        "\"turn_ended\""
+      ]
+    },
+    "EngineAuthorityRequest": {
+      "object": {
+        "actorMembershipId": "string",
+        "agentId": "string",
+        "agentRevision": {
+          "union": [
+            "number",
+            "undefined"
+          ]
+        },
+        "instanceId": "string",
+        "memoryEpoch": "number",
+        "saved?": {
+          "object": {
+            "digest": "string",
+            "nonce": "string"
+          }
+        },
+        "selected": {
+          "array": {
+            "object": {
+              "digest": "string",
+              "id": "string"
+            }
+          }
+        },
+        "submissionId": "string",
+        "turnJobId": "string",
+        "workspaceId": "string"
       }
     },
     "EnsureAuthControlInput": {

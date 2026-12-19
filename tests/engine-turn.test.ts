@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
 import { setup } from './fixtures/engine-container.ts';
 import type { EngineDeps } from '../src/sandbox/native/engine-container.ts';
 import type { EngineTrace } from '../src/sandbox/native/engine-timing.ts';
@@ -8,13 +9,14 @@ import type { EngineTrace } from '../src/sandbox/native/engine-timing.ts';
 import { fauxAssistantMessage, fauxToolCall, type Message, type UserMessage } from '@earendil-works/pi-ai';
 
 import type { EngineRoute } from '../src/sandbox/native/engine-config.ts';
-import { engineRuntimeModel } from '../src/agents/engine-route.ts';
+import { engineRouteRefusal, engineRuntimeModel } from '../src/agents/engine-route.ts';
 import {
   authorizeEngineStep, engineStepRefusal, openEngineTurn,
   type EngineAuthority, type EngineStepRefusal,
 } from '../src/agents/engine-turn.ts';
 import { compileMcpConnections, compileRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
-import type { CompletedSlackTool } from '../src/agents/slack-harness.ts';
+import { decideEngineAuthority } from '../src/config/engine-authority.ts';
+import { slackMemoryCurrent, type CompletedSlackTool } from '../src/agents/slack-harness.ts';
 import type { CustomAgentConfig, McpConnectionConfig, ResolvedAssignment } from '../src/config/types.ts';
 import { agentMemoryPromptBlock } from '../src/memory/runtime.ts';
 import { bindCurrentRequestConversation, memoryToolPolicyInterceptor, serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
@@ -65,9 +67,50 @@ function plan(change: Partial<RuntimePlanV2> = {}, actorMembershipId: string | n
   };
 }
 
-function authority(change: Partial<EngineAuthority> = {}, staged: RuntimePlanV2 = plan()) {
+// Test-only reference for the five parallel reads before the state RPC.
+interface OldAuthority extends Pick<EngineAuthority, 'staged' | 'route'> {
+  liveTurnJobId(instanceId: string, submissionId: string): Promise<string | undefined>;
+  agent(agentId: string): Promise<Pick<CustomAgentConfig, 'enabled' | 'lifecycle' | 'revision'>>;
+  memory(agentId: string): Promise<AgentMemory>;
+  activeMember(workspaceId: string, membershipId: string): Promise<boolean>;
+  /** The Agent's connections as the member may use them now. */
+  connections(workspaceId: string, agentId: string, membershipId: string): Promise<McpConnectionConfig[]>;
+}
+
+async function oldRefusal(turn: ReturnType<typeof context<OldAuthority>>, saved?: AgentMemory): Promise<EngineStepRefusal | undefined> {
+  const { authority } = turn;
+  const staged = authority.staged(turn.turnJobId);
+  if (staged?.submissionId !== turn.submissionId || staged.instanceId !== turn.instanceId) return 'not_staged';
+  const plan = staged.runtimePlan;
+  const refused = engineRouteRefusal(authority.route(plan.agentId, plan.model), plan);
+  // The requester is the route's owner from here on, so the plan names one.
+  if (refused || !plan.actorMembershipId) return refused ?? 'not_owner';
+  const { workspaceId } = plan.conversation;
+  const member = plan.actorMembershipId;
+  const [live, agent, memory, active, connections] = await Promise.all([
+    authority.liveTurnJobId(turn.instanceId, turn.submissionId),
+    authority.agent(plan.agentId),
+    authority.memory(plan.agentId),
+    authority.activeMember(workspaceId, member),
+    authority.connections(workspaceId, plan.agentId, member),
+  ]);
+  if (live !== turn.turnJobId) return 'turn_ended';
+  if (!agent.enabled || agent.lifecycle !== 'active' || agent.revision !== plan.configurationRevision?.agent) {
+    return 'agent_changed';
+  }
+  if (!slackMemoryCurrent(plan.memoryEpoch, memory, saved)) return 'memory_changed';
+  if (!active) return 'member_inactive';
+  // A plan holds only the connections its request selected, so each is compared by id.
+  const current = compileMcpConnections(connections);
+  if (plan.mcpConnections.some((held) => !isDeepStrictEqual(current.find(({ id }) => id === held.id), held))) {
+    return 'connection_changed';
+  }
+  return undefined;
+}
+
+function authority(change: Partial<OldAuthority> = {}, staged: RuntimePlanV2 = plan()) {
   const reads: string[] = [];
-  const base: EngineAuthority = {
+  const base: OldAuthority = {
     staged: () => ({ turnJobId: TURN, instanceId: INSTANCE, submissionId: SUBMISSION, runtimePlan: staged }),
     route: () => ROUTE,
     liveTurnJobId: async () => TURN,
@@ -77,14 +120,24 @@ function authority(change: Partial<EngineAuthority> = {}, staged: RuntimePlanV2 
     connections: async () => [orders],
   };
   const merged = { ...base, ...change };
-  const counted = Object.fromEntries(Object.entries(merged).map(([name, read]) => [name, (...args: never[]) => {
-    reads.push(name);
-    return (read as (...args: never[]) => unknown)(...args);
-  }])) as unknown as EngineAuthority;
-  return { authority: counted, reads };
+  const counted: EngineAuthority = {
+    staged(id) { reads.push('staged'); return merged.staged(id); },
+    route(id, model) { reads.push('route'); return merged.route(id, model); },
+    async check(request) {
+      reads.push('check');
+      const { workspaceId, agentId, actorMembershipId } = request;
+      return decideEngineAuthority(request, {
+        liveTurnJobId: await merged.liveTurnJobId(request.instanceId, request.submissionId),
+        agent: await merged.agent(agentId), memory: await merged.memory(agentId),
+        activeMember: await merged.activeMember(workspaceId, actorMembershipId),
+        connections: await merged.connections(workspaceId, agentId, actorMembershipId),
+      });
+    },
+  };
+  return { authority: counted, reads, old: merged };
 }
 
-const context = (given: EngineAuthority) => ({ turnJobId: TURN, instanceId: INSTANCE, submissionId: SUBMISSION, authority: given });
+const context = <T>(given: T) => ({ turnJobId: TURN, instanceId: INSTANCE, submissionId: SUBMISSION, authority: given });
 
 async function warnings<T>(run: () => Promise<T>): Promise<{ result: T; warned: unknown[][] }> {
   const warned: unknown[][] = [];
@@ -107,7 +160,7 @@ test('a step is authorized only while every row of the table holds, and each row
 
   const saved: AgentMemory = { agentId: AGENT, revision: 4, body: 'Orange calendar.' };
   const { runtimeModelRoute: _route, ...piPlan } = plan();
-  const rows: Array<[string, EngineStepRefusal, Partial<EngineAuthority>, RuntimePlanV2?]> = [
+  const rows: Array<[string, EngineStepRefusal, Partial<OldAuthority>, RuntimePlanV2?]> = [
     ['no staged input', 'not_staged', { staged: () => undefined }],
     ['staged for another submission', 'not_staged',
       { staged: () => ({ turnJobId: TURN, instanceId: INSTANCE, submissionId: 'submission_other', runtimePlan: plan() }) }],
@@ -126,15 +179,32 @@ test('a step is authorized only while every row of the table holds, and each row
     ['the memory changed', 'memory_changed', { memory: async () => saved }],
     ['the requester left', 'member_inactive', { activeMember: async () => false }],
     ['the connection was withdrawn', 'connection_changed', { connections: async () => [crm] }],
+    ['the credential reference changed', 'connection_changed',
+      { connections: async () => [{ ...orders, credentialRef: 'other' }] }],
+    ['the tool policy changed', 'connection_changed',
+      { connections: async () => [{ ...orders, toolPolicies: { lookup_order: { effect: 'write' } } }] }],
     ['the connection allows other tools', 'connection_changed',
       { connections: async () => [{ ...orders, allowedTools: ['lookup_order'] }] }],
   ];
   for (const [label, refusal, change, staged] of rows) {
-    const { authority: failing } = authority(change, staged);
+    const { authority: failing, old } = authority(change, staged);
+    assert.equal(await engineStepRefusal(context(failing)), await oldRefusal(context(old)), label);
     assert.equal(await engineStepRefusal(context(failing)), refusal, label);
     const { result, warned } = await warnings(() => authorizeEngineStep(context(failing)));
     assert.equal(result, false, label);
     assert.deepEqual(warned, [[{ event: 'chickpea.native_engine.step_refused', refusal }]], label);
+  }
+
+  for (const [label, memory, witness] of [
+    ['confirmed write', saved, saved],
+    ['withheld body', { ...saved, revision: 3, body: '' }, undefined],
+    ['same revision, different body', { ...saved, body: 'Different' }, saved],
+    ['different agent', { ...saved, agentId: 'other' }, saved],
+    ['wrong epoch', { ...saved, revision: 5 }, { ...saved, revision: 5 }],
+    ['write without confirmation', saved, undefined],
+  ] as const) {
+    const { authority: current, old } = authority({ memory: async () => memory });
+    assert.equal(await engineStepRefusal(context(current), witness), await oldRefusal(context(old), witness), label);
   }
 
   const writes = authority({ connections: async () => [{
@@ -213,7 +283,7 @@ const signal = new AbortController().signal;
 // Defect caught: a member who is not the owner waking the engine's container
 // or launching its CLI on the owner's subscription.
 test('a turn whose requester is not the owner wakes no container and launches nothing', async () => {
-  async function refused(label: string, staged: RuntimePlanV2, change: Partial<EngineAuthority>, refusal: string) {
+  async function refused(label: string, staged: RuntimePlanV2, change: Partial<OldAuthority>, refusal: string) {
     const { host, seen } = fakeHost([]);
     const turn = open({ authority: authority(change, staged).authority, host, plan: staged });
     const { warned } = await warnings(() =>
