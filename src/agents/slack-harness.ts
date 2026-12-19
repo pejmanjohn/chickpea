@@ -298,7 +298,7 @@ export class SlackHarnessTurn {
   }
 
   /** Flue records just the receipt. Keep the image only until this call returns. */
-  attachPicture(callId: string, picture: EngineImage, receipt: string) {
+  attachPicture(callId: string, picture: EngineImage, receipt: string | object) {
     const session = this.session;
     const pending = session?.pending;
     if (!session?.link.media || !pending || pending.callId !== callId) return 'unavailable';

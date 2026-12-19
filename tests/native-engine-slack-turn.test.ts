@@ -332,7 +332,13 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
       const pi = piStandIn();
       let resolutions = 0;
       let forbidCredential = false;
-      configureModelAccessResolver({ async resolve() {
+      let imageGrants: number | undefined;
+      configureModelAccessResolver({ async resolve(grant: { providerId: string; runId: string }) {
+        // Only the existing generation operation has a separate image-service grant.
+        if (imageGrants !== undefined && grant.providerId === 'openai' && grant.runId === 'image-generation') {
+          imageGrants++;
+          return { apiKey: 'offline-image-only', baseUrl: 'https://image.invalid' };
+        }
         resolutions++;
         if (forbidCredential) throw new Error('Unexpected workspace credential access.');
         return { apiKey: 'sk-ant-api03-offline-not-a-key' };
@@ -939,7 +945,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             'create_slack_task_list', 'share_slack_list', 'read_slack_thread', 'read_slack_channel', 'lookup_slack_user',
             'start_slack_group_dm', 'read_slack_canvas', 'create_slack_canvas', 'update_slack_canvas', 'create_slack_channel',
             'reply_in_thread', 'present_table', 'present_cards', 'present_chart', 'present_details', 'ask_user', 'offer_actions',
-            'request_form', 'update_card', 'stream_answer', 'generate_image', 'recover_image', READ,
+            'request_form', 'update_card', 'stream_answer', 'generate_image', 'recover_image', 'read_slack_file', READ,
           ], 'the CLI received the full mounted roster under its Flue names');
           assert.equal(report.env.CLAUDE_CODE_OAUTH_TOKEN, launch!.placeholder);
           assert.match(launch!.placeholder, /^sk-ant-oat01-cpe-[0-9a-f]{32}$/);
@@ -1461,8 +1467,17 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             seen.script = undefined;
           });
           const start = persisted.length;
-          return (markers: string[], extra: unknown[]) => {
-            const surfaces = [...logs, ...persisted.slice(start), everyRow(lane), JSON.stringify(extra),
+          return (markers: string[], extra: unknown[], retained = new Map<string, Buffer>()) => {
+            let rows = everyRow(lane);
+            // Generation already keeps one expiring original per saved handle.
+            // Account for precisely those chunks. Any other copy still fails.
+            for (const [id, bytes] of retained) {
+              const entry = JSON.stringify({ key: 'generated_images:v1:' + id + ':0', value: bytes.toString('base64') });
+              const masked = rows.replace(entry.slice(1, -1), '');
+              assert.ok(rows !== masked, 'the existing recovery copy was retained');
+              rows = masked;
+            }
+            const surfaces = [...logs, ...persisted.slice(start), rows, JSON.stringify(extra),
               ...attachments.map(bytes => bytes.toString('utf8')), ...attachments.map(bytes => bytes.toString('base64'))];
             assert.ok(logs.some(line => line.includes('native_engine.trace')));
             assert.ok(persisted.length > start);
@@ -1637,6 +1652,90 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           await limitation('I’ve viewed as many pictures as fit in one reply. Please ask about the rest in a new message.');
           assert.deepEqual(seen.viewed.slice(-9).map(parts => parts.length), [2, 2, 2, 2, 2, 2, 2, 2, 1]);
           checkPrivate([marker], [seen.viewed.map(parts => parts[0]), turn.traces, turn.finals, turn.engineEvents]);
+        });
+
+        await t.test('generate_image shows Claude the staged output of generation and editing without a vision call', async t => {
+          const checkPrivate = observePictures(t);
+          const { seen } = standIn;
+          imageGrants = 0;
+          t.after(() => { imageGrants = undefined; });
+          const outputs = Array.from({ length: 4 }, pictureFixture);
+          const requests: string[] = [];
+          const uploads: Buffer[] = [];
+          const retained = new Map<string, Buffer>();
+          const fetch = globalThis.fetch;
+          let editInput: Buffer | undefined;
+          t.mock.method(globalThis, 'fetch', async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+            const url = String(input);
+            if (url.startsWith('https://image.invalid/images/')) {
+              const count = typeof init?.body === 'string' ? JSON.parse(init.body).n : 1;
+              const data = outputs.slice(uploads.length, uploads.length + count).map(({ raw }) => ({ b64_json: raw.toString('base64') }));
+              requests.push(url.slice(url.lastIndexOf('/') + 1));
+              if (init?.body instanceof FormData) {
+                const file = init.body.get('image[]') as Blob;
+                editInput = Buffer.from(await file.arrayBuffer());
+              }
+              return Response.json({ data, output_format: 'png' });
+            }
+            if (url.endsWith('/files.getUploadURLExternal')) {
+              return Response.json({ ok: true, file_id: 'FTESTIMG' + uploads.length, upload_url: 'https://upload.invalid/file' });
+            }
+            if (url === 'https://upload.invalid/file') {
+              uploads.push(Buffer.from(await new Response(init?.body).arrayBuffer()));
+              return new Response('OK');
+            }
+            if (url.endsWith('/files.completeUploadExternal')) {
+              const id = 'FTESTIMG' + (uploads.length - 1);
+              return Response.json({ ok: true, files: [{ id, permalink: 'https://example.slack.com/files/UTEST/' + id }] });
+            }
+            return fetch(input, init);
+          });
+          const generate = async (prompt: string, count: number, thread?: string, input?: string) => {
+            seen.script = { calls: [{ name: 'generate_image', args: { prompt, count, ...(input ? { inputs: [input] } : {}) } }], reply: '' };
+            const turn = await say({ user: OWNER, text: prompt, ...(thread ? { thread } : {}), mode: 'picture-script' });
+            const parts = seen.viewed.at(-1)!;
+            const receipt = parts[0]!.text!;
+            assert.match(receipt, /"attached":true/);
+            const saved = receipt.match(/saved:[a-f0-9-]{36}/g) ?? [];
+            assert.equal(saved.length, count);
+            const bytes = outputs[retained.size]!.raw;
+            for (const id of saved) {
+              const index = retained.size;
+              assert.ok(uploads[index]?.equals(outputs[index]!.raw));
+              retained.set(id, outputs[index]!.raw);
+            }
+            assert.equal(uploads.length, retained.size);
+            assert.equal(turn.turnRow.credential, null);
+            assert.equal(turn.reports.length, 2);
+            assert.ok(JSON.stringify(lane.wire(turn.mark)).includes('https://example.slack.com/files/UTEST/FTESTIMG'));
+            if (seen.noMedia) {
+              assert.equal(parts.length, 1);
+              assert.match(receipt, /I can’t view pictures right now. Please try again later./);
+            } else {
+              assert.equal(parts[1]?.type, 'image');
+              assert.equal(parts[1]?.mimeType, 'image/png');
+              assert.ok(parts[1]?.data === bytes.toString('base64'));
+              assert.match(receipt, /Picture 1 .PNG. is attached/);
+              assert.doesNotMatch(receipt, /unavailable|verdict/i);
+              assert.match(JSON.stringify(turn.finals), /Purple/);
+            }
+            return { saved, root: turn.root };
+          };
+          const first = await generate('Draw two variations and check their colors.', 2);
+          seen.script = { calls: [{ name: 'read_slack_file', args: { file: first.saved[1]!, view: true } }], reply: '' };
+          await say({ user: OWNER, text: 'Look at the second one.', thread: first.root, mode: 'picture-script' });
+          assert.ok(seen.viewed.at(-1)?.[1]?.data === outputs[1]!.raw.toString('base64'));
+          await say({ user: OWNER, text: 'Look at the same handle in another thread.', mode: 'picture-script' });
+          assert.equal(seen.viewed.at(-1)?.length, 1);
+          assert.match(seen.viewed.at(-1)![0]!.text!, /can’t view pictures right now/);
+          await generate('Edit the first one and check the result.', 1, first.root, first.saved[0]);
+          assert.ok(editInput?.equals(outputs[0]!.raw));
+          seen.noMedia = true;
+          await generate('Draw a triangle.', 1);
+          assert.deepEqual(requests, ['generations', 'edits', 'generations']);
+          assert.equal(imageGrants, 3);
+          assert.equal(uploads.length, 4);
+          checkPrivate(outputs.map(x => x.marker), [seen.viewed.map(parts => parts[0]), traces, engineEvents], retained);
         });
 
         for (const engine of ['claude-code', 'codex'] as const) {

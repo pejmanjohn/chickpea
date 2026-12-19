@@ -40,3 +40,12 @@ export async function viewSlackPicture(
     return unavailable;
   }
 }
+
+/** A generation can stage several variations. Read another without staging it again. */
+export async function viewSavedPicture(
+  read: NonNullable<ReadSlackFileToolOptions['savedImage']>, handle: string, callId: string,
+) {
+  if (!currentPictureReceiver()) return unavailable;
+  const saved = await read(handle).catch(() => undefined);
+  return saved ? toolPicture(callId, saved.bytes) : unavailable;
+}

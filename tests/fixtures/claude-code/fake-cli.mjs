@@ -256,8 +256,10 @@ async function respond() {
   if (mode === 'script' || mode === 'picture-script') {
     const script = JSON.parse(readFileSync(reportFile + '.script', 'utf8'));
     let text;
+    // A later edit in the same thread must not reuse a durable generation call ID.
+    const prefix = mode === 'picture-script' ? 'toolu_picture_' + process.pid + '_' : 'toolu_edit_';
     for (const [index, { name, args }] of script.calls.entries()) {
-      await singleCall(use(name, args, 'toolu_edit_' + (report.resume ? 'resume_' : '') + index));
+      await singleCall(use(name, args, prefix + (report.resume ? 'resume_' : '') + index));
       text = await modelRequest();
     }
     answer(mode === 'picture-script' ? text : script.reply);

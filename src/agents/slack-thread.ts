@@ -1125,6 +1125,11 @@ export function useChickpeaSlackRuntimeCapabilities(
   const imageInventory = conversationThreadImageInventory(plan.conversation, threadImages);
   useReadSlackFileTool({
     pictures: canViewSlackPictures(plan),
+    ...(canViewSlackPictures(plan) && plan.imageCapability?.filled ? {
+      savedImage: async (handle: string) => createImageOutputStore(
+        getSettingsStore(await resolveAgentPlatformEnv()), artifactDestination(plan),
+      ).read(handle),
+    } : {}),
     instanceId: id,
     turnKey: signal?.turnJobId ?? '',
     currentMessageFileIds: signal?.attachmentFileIds,
@@ -2135,6 +2140,15 @@ export function runtimeRepositoryMatches(
   return current.fullName.toLowerCase() === planned.fullName.toLowerCase();
 }
 
+function artifactDestination(plan: RuntimePlanV2) {
+  return {
+    workspaceId: plan.conversation.workspaceId,
+    agentId: plan.agentId,
+    channelId: plan.artifactDestination.channelId,
+    ...(plan.artifactDestination.threadTs ? { threadTs: plan.artifactDestination.threadTs } : {}),
+  };
+}
+
 /**
  * Destination-bound artifact staging for hook-mounted runtime plans.
  * Files follow the frozen artifact destination, not the conversation key: a
@@ -2151,12 +2165,7 @@ export function createRuntimePlanArtifactTools(
 ) {
   let transport: Promise<SlackFileTransport | WebFileTransport> | undefined;
   let runClient: Promise<WebClient> | undefined;
-  const destination = {
-    workspaceId: plan.conversation.workspaceId,
-    agentId: plan.agentId,
-    channelId: plan.artifactDestination.channelId,
-    ...(plan.artifactDestination.threadTs ? { threadTs: plan.artifactDestination.threadTs } : {}),
-  };
+  const destination = artifactDestination(plan);
   // The bot the run speaks as, so a file it makes belongs to the bot whose reply shares it.
   const resolveRunClient = (): Promise<WebClient> => {
     runClient ??= (async () => (await import('../slack/agent-apps/files.ts'))
@@ -2232,6 +2241,7 @@ export function createRuntimePlanArtifactTools(
       reuseImageWithReceipt({ ...input, destination, accumulator, writeReceipts: writeArtifactReceipts }),
   };
   const imageOptions = !engineSchedule && imageCapability?.filled && reserveImageCall ? {
+    pictures: canViewSlackPictures(plan),
     acceptsImageInput: imageCapability.acceptsImageInput,
     ...(imageCapability.maxOutputsPerCall === undefined ? {} : {
       maxOutputsPerCall: imageCapability.maxOutputsPerCall,

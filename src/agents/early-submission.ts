@@ -181,9 +181,11 @@ export function mountedDeclarations(input: RenderFacts): Submission['tools'] {
     resolveFetch: unavailable, resolveFile: unavailable, streamMode: submissionUploadMode(),
   })));
   if (signal && plan.actorMembershipId && plan.connectionAuthorizations?.length) suffix.push(declaration(personalAuthorizationTool));
-  if (signal?.threadFileIds?.length) suffix.push(declaration(createReadSlackFileTool({
+  const savedImages = canViewSlackPictures(plan) && plan.imageCapability?.filled;
+  if (signal?.threadFileIds?.length || savedImages) suffix.push(declaration(createReadSlackFileTool({
     pictures: canViewSlackPictures(plan),
-    instanceId: '', turnKey: signal.turnJobId, fileIds: fileHandleIds(signal.threadFileIds, []), client: unavailable,
+    ...(savedImages ? { savedImage: unavailable } : {}),
+    instanceId: '', turnKey: signal?.turnJobId ?? '', fileIds: fileHandleIds(signal?.threadFileIds ?? [], []), client: unavailable,
   })));
   return [
     ...base, ...tenant,

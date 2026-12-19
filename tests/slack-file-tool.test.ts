@@ -340,3 +340,54 @@ test('a visual read returns only a short receipt, uses magic and keeps no image 
     assert.deepEqual(received, []);
   });
 });
+
+test('a saved variation needs no Slack download and sends only a receipt through the reader', async () => {
+  const { withEngineTurn } = await import('../src/agents/native-engine-provider.ts');
+  const file = 'saved:11111111-1111-1111-1111-111111111111';
+  const secret = 'private-output-marker';
+  let reads = 0;
+  let source = Buffer.from('GIF89a' + secret);
+  const tool = createReadSlackFileTool({
+    instanceId: 'outputs', turnKey: 'one', fileIds: fileHandleIds([], []), pictures: true,
+    client: async () => assert.fail('not a Slack file'),
+    savedImage: async id => {
+      reads++;
+      assert.equal(id, file);
+      if (!source.length) throw new Error(secret);
+      return { bytes: source, metadata: {}, expiresAt: 1 };
+    },
+  });
+  const call = (view: boolean) => tool.run({ data: { file, view }, toolCallId: 'view',
+    log: { info() {}, warn() {}, error() {} } });
+  const unavailable = 'I can’t view pictures right now. Please try again later.';
+  assert.equal(await call(true), unavailable);
+  const images: string[] = [];
+  await withEngineTurn({
+    pictureReceiver: {
+      maxBytes: source.length,
+      attach(id, image) {
+        assert.equal(id, 'view');
+        images.push(image.bytes);
+        if (images.length === 3) throw new Error(secret + image.bytes);
+        return images.length === 1 ? 'attached' : 'full';
+      },
+    },
+    harness: { async step() { throw new Error('unexpected model request'); } },
+    takeReport: () => undefined, async close() {},
+  }, async () => {
+    assert.equal(await call(false), 'Pass view: true to see this picture.');
+    assert.equal(reads, 0);
+    assert.equal(await call(true), 'Picture 1 (GIF) is attached to this result.');
+    assert.ok(images[0] === source.toString('base64'));
+    assert.equal(await call(true), 'I’ve viewed as many pictures as fit in one reply. Please ask about the rest in a new message.');
+    assert.equal(await call(true), unavailable);
+    source = Buffer.concat([source, Buffer.of(0)]);
+    assert.equal(await call(true), 'This picture is too large to view. Please send a smaller copy or a screenshot of the part that matters.');
+    source = Buffer.from(secret);
+    assert.equal(await call(true), 'I can’t view this picture format. Please send a PNG, JPEG, WebP or GIF.');
+    source = Buffer.alloc(0);
+    assert.equal(await call(true), unavailable);
+    assert.equal(images.length, 3);
+    assert.equal(reads, 6);
+  });
+});

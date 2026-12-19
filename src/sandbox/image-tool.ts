@@ -99,6 +99,8 @@ export type ImageClientResolution =
 export interface ImageArtifactToolOptions {
   outputStore?: ImageOutputStore;
   prepareOutput?: (...args: Parameters<typeof prepareImageOutput>) => PreparedImage | Promise<PreparedImage>;
+  /** The engine inspects the delivered picture on the result of this call. */
+  pictures?: boolean;
   inspectOutput?: (input: ImageInspectionInput) => Promise<ImageInspection>;
   /** From the frozen plan's capability: image input fields exist only here. */
   acceptsImageInput: boolean;
@@ -185,6 +187,7 @@ export type ImageArtifactResult =
       requestedBackground?: string;
       usage?: ImageCallUsage;
       files: ImageArtifactFile[];
+      picture?: string;
       unattached?: ImageArtifactUnattachedFile[];
     }
   | Extract<SlackArtifactStageOutcome, { attached: false; reason: 'missing-scope' | 'too-large' }>
@@ -387,6 +390,7 @@ export function createImageArtifactTool(options: ImageArtifactToolOptions) {
       const outputs = generated.outputs ?? [{ byteLength: generated.byteLength }];
       const filenames = imageFilenames(data.filename, generated.appliedFormat, outputs.length);
       const files: ImageArtifactFile[] = [];
+      let firstStaged: Uint8Array | undefined;
       const unattached: ImageArtifactUnattachedFile[] = [];
       let firstFailure: Extract<ImageArtifactResult, { attached: false }> | undefined;
       let correctionUsed = false;
@@ -434,7 +438,7 @@ export function createImageArtifactTool(options: ImageArtifactToolOptions) {
         let correctionSavedImage: string | undefined;
         if (prepared.ok) {
           const inspect = async (): Promise<ImageInspection> => {
-            if (!options.inspectOutput) return inspection;
+            if (options.pictures || !options.inspectOutput) return inspection;
             if (!referenceImages) {
               const resolved = await resolveImageInputs(options, data, signal);
               if ('failure' in resolved) return { status: 'unavailable', observations: 'The original references could not be retrieved for visual comparison.' };
@@ -564,6 +568,7 @@ export function createImageArtifactTool(options: ImageArtifactToolOptions) {
             };
           }
           const outcome = await options.stageArtifact({ bytes, filename: delivery.filename, kind: 'image' });
+          if (options.pictures && outcome.attached && !files.length) firstStaged = bytes;
           return outcome.attached
             ? { ok: true, byteLength: outcome.byteLength, file: {
               filename: delivery.filename, byteLength: delivery.byteLength, format: delivery.format,
@@ -594,7 +599,7 @@ export function createImageArtifactTool(options: ImageArtifactToolOptions) {
         }
       }
       if (files.length === 0) return imageToolOutput(firstFailure!);
-      return imageToolOutput({
+      const result: ImageArtifactResult = {
         attached: true,
         filename: files[0]!.filename,
         byteLength: files[0]!.byteLength,
@@ -606,7 +611,14 @@ export function createImageArtifactTool(options: ImageArtifactToolOptions) {
         ...(generated.usage ? { usage: generated.usage } : {}),
         files,
         ...(unattached.length > 0 ? { unattached } : {}),
-      });
+      };
+      if (options.pictures) {
+        // A result carries one picture. Match the first attached file named
+        // above, including on replay when staging returned only its receipt.
+        const { showGeneratedPicture } = await import('../agents/tool-picture.ts');
+        showGeneratedPicture(toolCallId, result, firstStaged ?? await readRetained(result.files[0]!.savedImage));
+      }
+      return imageToolOutput(result);
     },
   });
 }

@@ -483,3 +483,59 @@ test('the global cache evicts oldest bytes across scopes and keeps constraints s
     assert.equal((await a.read(plain.id))?.metadata.background, 'opaque');
   } finally { settings.close(); }
 });
+
+test('Claude sees the final staged variation once, including replay, without repeating a correction', async () => {
+  const { withEngineTurn } = await import('../src/agents/native-engine-provider.ts');
+  const original = await fixture();
+  const final = await fixture('webp', true);
+  const { options, state, settings } = await setup(original, () => assert.fail('unexpected vision call'));
+  try {
+    options.pictures = true;
+    // Only the first variation needs the existing deterministic background correction.
+    let prepared = 0;
+    options.prepareOutput = () => {
+      const corrected = ++prepared === 2;
+      return { bytes: corrected ? final : original, format: corrected ? 'webp' : 'png',
+        width: 1024, height: 1024, transparent: corrected, compressed: false, resized: false };
+    };
+    const data = { prompt: 'Make a cutout', background: 'transparent', count: 2 };
+    const tool = createImageArtifactTool(options);
+    const checkpoint = steps();
+    const run = () => invoke(tool, data, checkpoint);
+    const received: string[] = [];
+    const receiver = {
+      maxBytes: final.length,
+      attach(id: string, image: { mediaType: string; bytes: string }, receipt: unknown) {
+        assert.equal(id, 'call_test');
+        assert.equal(image.mediaType, 'image/webp');
+        assert.match(JSON.stringify(receipt), /"corrected":true/);
+        received.push(image.bytes);
+        return 'attached' as const;
+      },
+    };
+    await withEngineTurn({
+      pictureReceiver: receiver, harness: { async step() { throw new Error('unexpected model request'); } },
+      takeReport: () => undefined, async close() {},
+    }, async () => {
+      const first = await run();
+      assert.equal(first.output.files[0].corrected, true);
+      assert.equal(first.output.unattached.length, 1);
+      assert.match(first.output.picture, /WEBP.*attached/);
+      assert.deepEqual((await run()).output, first.output);
+      assert.deepEqual(state.stages, [final]);
+      assert.equal(state.edits, 1);
+      assert.equal(state.generations, 1);
+      const encoded = Buffer.from(final).toString('base64');
+      assert.equal(received.length, 2);
+      assert.ok(received.every(bytes => bytes === encoded));
+      assert.ok(!JSON.stringify([first, ...checkpoint.records]).includes(encoded));
+      receiver.maxBytes--;
+      assert.equal((await run()).output.picture,
+        'This picture is too large to view. Please send a smaller copy or a screenshot of the part that matters.');
+      await options.outputStore!.remove(first.output.files[0].savedImage);
+      assert.equal((await run()).output.picture, 'I can’t view pictures right now. Please try again later.');
+      assert.equal(received.length, 2);
+      assert.deepEqual([state.stages.length, state.generations, state.edits], [1, 1, 1]);
+    });
+  } finally { settings.close(); }
+});

@@ -194,6 +194,12 @@ test('first native submission against independent Flue messages and the harness 
                   assert.match(read.description, /view: true/);
                   assert.match(JSON.stringify(read.inputSchema), /"view":\{"type":"boolean"/);
                 }
+                if (plan.imageCapability?.filled && command.kind === 'start') {
+                  const read = command.turn.reads.find(tool => tool.name === 'read_slack_file');
+                  assert.ok(read);
+                  assert.match(read.description, /savedImage/);
+                  assert.match(JSON.stringify(read.inputSchema), /saved:/);
+                }
                 if (mixed && command.kind === 'start') {
                   const names = command.turn.reads.map(tool => tool.name);
                   for (const expected of ['create_board_task', 'list_board_tasks', 'read_slack_file', 'connection_request',
