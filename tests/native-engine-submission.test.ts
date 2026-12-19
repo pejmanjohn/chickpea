@@ -271,6 +271,10 @@ test('only the first static, standalone Slack message of the creator probes for 
   assert.equal(await chooseFirstStart(facts, plan, 'remote_mcp', true, true, skip, 'runner', skip), 'remote_mcp');
   assert.equal(await chooseFirstStart(facts, plan, 'static', true, true, async () => false, 'runner', skip), 'miss');
   assert.equal(await chooseFirstStart(facts, plan, 'static', true, true, async () => true, 'runner', async () => 'runner'), 'eligible');
+  await withCloudflareUserAgent(async () => {
+    assert.equal(await chooseFirstStart(facts, plan, 'static', true, true, skip, 'runner', skip), 'unverified_version');
+    assert.equal(await chooseFirstStart(facts, plan, 'static_if_same_build', true, true, skip, undefined, skip), 'missing_build');
+  });
   for (const [proof, reason] of [['runner', 'eligible'], ['other', 'different_build'], [undefined, 'missing_build']] as const) {
     assert.equal(await chooseFirstStart(facts, plan, 'static_if_same_build', true, true, async () => true,
       'runner', async () => proof), reason);

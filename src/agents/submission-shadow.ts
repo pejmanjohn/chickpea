@@ -28,7 +28,7 @@ export function shadowSubmission(
     const reason = classifySubmission(input);
     const body = render(input);
     const digests = submissionDigests(body);
-    capture?.(body);
+    if (reason === 'static' || reason === 'static_if_same_build') capture?.(body);
     return { lastInputAt, renderMs: Date.now() - started, reason, digests };
   } catch {
     return { lastInputAt, renderMs: Date.now() - started, reason: 'render_failed' };

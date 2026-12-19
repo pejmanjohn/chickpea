@@ -648,36 +648,30 @@ test('a runner validates every carried read against begin and refreshes only sta
   }
 });
 
-test('an engine hand-off reuses funding and only the binding, refreshing a changed binding alone', async () => {
+test('an engine hand-off reuses funding alone and leaves the binding to dispatch', async () => {
   const job = {
     id: 'turn_engine_bundle', attempts: 0,
     turn: { workspaceId: 'T1', channelId: 'C1', threadTs: '1.0', messageTs: '1.0', actorMembershipId: 'member' },
     assignment: { agentId: READY_AGENT, agent: { id: READY_AGENT } },
   } as unknown as PendingTurnJob;
-  let revision = 1;
   const calls: string[][] = [];
   const store = {
     async configReadTurnBatch(id: string, reads: readonly StateRead[]) {
       calls.push(reads.map(read => read.method));
       return fundedTurnReads({
         configGetAgentFunding: async () => okAnswer({ kind: 'engine' }),
-        stateReadBatch: async (batch: readonly StateRead[]) => {
-          assert.deepEqual(batch.map(r => r.method), ['slackAgentBindingGet']);
-          return [okAnswer({ revision })];
-        },
+        stateReadBatch: async () => assert.fail('engine funding must skip the batch'),
       } as unknown as TagStateRpc, id, reads);
     },
   };
   const env = { TAG_STATE: { getByName: () => store } } as unknown as PlatformEnv;
-  const binding = turnPlanReads(job, env).find(r => r.method === 'slackAgentBindingGet')!;
   const bundle = await bundleTurnReads(store, env, job);
-  for (revision of [1, 2]) {
-    const current = await beginReadVersions(store, env, job);
-    calls.length = 0;
-    const reads = prefetchTurnReads(env, job, undefined, undefined, bundle, current)!;
-    const unexpected = async (): Promise<never> => { throw new Error('unbatched read'); };
-    assert.deepEqual(await reads.read('configGetAgentFunding', [READY_AGENT], unexpected), okAnswer({ kind: 'engine' }));
-    assert.deepEqual(await reads.read(binding.method, binding.args, unexpected), okAnswer({ revision }));
-    assert.deepEqual(calls, revision === 1 ? [] : [['slackAgentBindingGet']]);
-  }
+  assert.deepEqual(bundle?.answers, [okAnswer({ kind: 'engine' })]);
+  const current = await beginReadVersions(store, env, job);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(batch => !batch.includes('slackAgentBindingGet')));
+  const reads = prefetchTurnReads(env, job, undefined, undefined, bundle, current)!;
+  const unexpected = async (): Promise<never> => { throw new Error('unbatched funding read'); };
+  assert.deepEqual(await reads.read('configGetAgentFunding', [READY_AGENT], unexpected), okAnswer({ kind: 'engine' }));
+  assert.equal(calls.length, 2, 'no refresh of the validated funding decision');
 });

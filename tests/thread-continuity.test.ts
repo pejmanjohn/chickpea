@@ -856,7 +856,7 @@ test('only a matching Agent build persists an early reference and a conflicting 
     Object.assign(object, { env: { CF_VERSION_METADATA: { id: build } } });
     const input = createSlackTurnInput({ turnJobId: 'candidate', instanceId, runtimePlan });
     const env = { FLUE: { idFromName: () => instanceId, get: () => object } };
-    await stageSlackTurnInputOnAgentObject(env, 'FLUE', { ...input, early }, 'same');
+    assert.equal(await stageSlackTurnInputOnAgentObject(env, 'FLUE', { ...input, early }, 'same'), build);
     const held = parseSlackTurnInput(readStagedTurnInputJson(sql, 'candidate'));
     assert.deepEqual(held.early, build === 'same' ? early : undefined);
     if (build === 'same') {

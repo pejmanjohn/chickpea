@@ -273,15 +273,14 @@ export interface FirstStartFacts {
 
 /** Every exclusion precedes the readiness probe. Only the exact E2 blank can return a hit. */
 export async function chooseFirstStart(facts: FirstStartFacts | undefined, plan: RuntimePlanV2,
-  reason: ShadowReason | 'static_if_same_build', standalone: boolean, fresh: boolean, parked: () => Promise<boolean>,
+  reason: ShadowReason, standalone: boolean, fresh: boolean, parked: () => Promise<boolean>,
   runnerBuild: string | undefined, stage: () => Promise<string | void>) {
   if (!facts?.runner || !standalone) return 'deployment';
   if (!fresh || facts.recovery || facts.attempt !== 1) return 'recovery';
   if (!facts.person || facts.command || plan.conversation.surface === 'test') return 'surface';
   if (!facts.creator || !plan.actorMembershipId) return 'owner';
   if (reason !== 'static' && reason !== 'static_if_same_build') return reason;
-  // The old Worker classifier cannot prove a fresh binding or a settled
-  // continuation. Plain static is only the in-process fixture verdict.
+  // Only the conditional verdict carries the Worker classifier’s freshness checks.
   if (reason === 'static' && isCloudflareTarget()) return 'unverified_version';
   if (facts.stopped()) return 'stopped';
   if (!runnerBuild) return 'missing_build';

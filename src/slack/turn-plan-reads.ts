@@ -149,8 +149,7 @@ function validated(
       Math.abs(Date.now() - bundle.at) > TURN_READS_MAX_AGE_MS ||
       !Array.isArray(bundle.answers) || bundle.answers.length !== current.length || !bounded(bundle)) return;
   const prior = versions(reads, bundle.answers);
-  // A funding change invalidates the whole batch. Native funding may also
-  // carry a binding, with null placeholders before that answer.
+  // A funding change invalidates the whole batch. Engine bundles carry funding alone.
   if (!current[0] || current[0] !== prior[0]) return;
   return reads.map((_, i) => current[i] && current[i] === prior[i] ? bundle.answers[i]! : null);
 }
@@ -183,8 +182,7 @@ export function prefetchTurnReads(
     if (timeline && held) timeline.bundleHits = held.filter(Boolean).length;
     const funding = held?.[0];
     const engine = funding?.ok && (funding.value as { kind?: string })?.kind === 'engine';
-    const permitted = (read: StateRead) => !engine || read.method === 'slackAgentBindingGet';
-    const missing = reads.slice(1).filter((read, i) => permitted(read) && !held?.[i + 1]);
+    const missing = engine ? [] : reads.slice(1).filter((_, i) => !held?.[i + 1]);
     if (held && (current?.length === 1 || !missing.length)) {
       return reads.map((read, index) => [read, held[index] ?? null] as const);
     }
@@ -196,7 +194,6 @@ export function prefetchTurnReads(
     let next = 1;
     return reads.map((read, i) => {
       if (i === 0) return [read, fresh[0] ?? null] as const;
-      if (!permitted(read)) return [read, null] as const;
       if (held?.[i]) return [read, same ? held[i] : null] as const;
       return [read, fresh[next++] ?? null] as const;
     });
