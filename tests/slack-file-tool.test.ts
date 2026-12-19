@@ -273,3 +273,66 @@ test('only an over-long text file\'s failure names a handle: broken text and unr
     { code: 'attachment_character_limit_exceeded', handle: undefined },
   ]);
 });
+
+test('a visual read returns only a short receipt, uses magic and keeps no image in the file cache', async () => {
+  const { withEngineTurn } = await import('../src/agents/native-engine-provider.ts');
+  const { MAX_ENGINE_IMAGE_BYTES } = await import('../src/sandbox/native/practice-worker.ts');
+  const fileId = 'F0PICTURE';
+  const png = Buffer.from('89504e470d0a1a0a', 'hex');
+  const maximum = Buffer.alloc(MAX_ENGINE_IMAGE_BYTES);
+  png.copy(maximum);
+  const received: string[] = [];
+  const reads: string[] = [];
+  let bytes = maximum;
+  let thumbnail: Buffer | undefined;
+  let refused: string | undefined;
+  const tool = createReadSlackFileTool({
+    instanceId: 'visual', turnKey: 'one', fileIds: fileHandleIds([fileId], []), pictures: true,
+    client: async () => ({
+      async readAttachment(id, limit, _signal, accept) {
+        const small = accept?.[0] === 'image_thumbnail';
+        reads.push(small ? 'thumbnail' : 'original');
+        if (refused) throw failure(refused);
+        const source = small ? thumbnail : bytes;
+        if (!source) throw failure('gateway_attachment_unsupported');
+        if (source.length > limit) throw failure('attachment_byte_limit_exceeded');
+        return { fileId: id, filename: 'photo.png', contentType: 'image/png',
+          representation: small ? 'image_thumbnail' : 'image_original', bytes: source };
+      },
+    }),
+  });
+  const view = () => tool.run({ data: { file: 'file:1', view: true }, toolCallId: 'call',
+    log: { info() {}, warn() {}, error() {} } });
+  await withEngineTurn({
+    attachPicture(id, image) {
+      received.push(id + ' ' + image.mediaType + ' ' + image.bytes);
+      return 'attached';
+    },
+    harness: { async step() { throw new Error('unexpected model request'); } },
+    takeReport: () => undefined, async close() {},
+  }, async () => {
+    for (const [type, source] of [
+      ['png', maximum], ['jpeg', Buffer.from('ffd8ff00', 'hex')], ['gif', Buffer.from('GIF89a')],
+      ['webp', Buffer.from('RIFF1234WEBP')],
+    ] as const) {
+      bytes = source;
+      assert.equal(await view(), 'Picture 1 (' + type.toUpperCase() + ') is attached to this result.');
+      assert.ok(received.pop() === 'call image/' + type + ' ' + source.toString('base64'));
+    }
+    assert.deepEqual(reads.splice(0), Array(4).fill('original'));
+    bytes = Buffer.alloc(MAX_ENGINE_IMAGE_BYTES + 1);
+    png.copy(bytes);
+    thumbnail = Buffer.from('GIF87a');
+    assert.match(String(await view()), /GIF.*attached/);
+    assert.deepEqual(reads.splice(0), ['original', 'thumbnail']);
+    assert.equal(received.pop(), 'call image/gif ' + thumbnail.toString('base64'));
+    for (thumbnail of [undefined, Buffer.from('bad'), maximum.subarray(0, 3), bytes]) {
+      assert.match(String(await view()), /too large.*smaller.*screenshot/);
+    }
+    bytes = Buffer.from('not really a picture');
+    assert.equal(JSON.parse(String(await view())).kind, 'image');
+    refused = 'unsupported_file_type';
+    assert.match(String(await view()), /PNG, JPEG, WebP or GIF/);
+    assert.deepEqual(received, []);
+  });
+});

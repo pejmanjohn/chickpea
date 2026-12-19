@@ -364,3 +364,41 @@ test('a Lists permission gap points a hosted workspace to an Owner in Admin; sta
   assert.deepEqual([hosted.includes(hostedText), hosted.includes(standaloneText)], [true, false], 'hosted');
   assert.deepEqual([standalone.includes(standaloneText), standalone.includes(hostedText)], [true, false], 'standalone');
 });
+
+test('a Claude upload lists its real handles and leaves all files unread until requested', async () => {
+  const plan: RuntimePlanV2 = { ...PLAN, runtimeModelRoute: { source: 'native_engine', engine: 'claude-code' } };
+  const accesses: string[] = [];
+  function UploadListing() {
+    useModel(MODEL);
+    useSlackAttachmentContext(plan, async () => undefined, async () => {
+      accesses.push('analysis');
+      return MODEL;
+    }, () => ({
+      async readAttachment() { accesses.push('file'); throw new Error('unexpected read'); },
+    }));
+    return 'Answer the request.';
+  }
+  const faux = fauxProvider({ models: [{ id: 'attachment-turn-tools' }] });
+  const captures: Context[] = [];
+  faux.setResponses([context => { captures.push(context); return fauxAssistantMessage('Done.'); }]);
+  const flue = await start({ agents: [UploadListing], providers: [faux.provider] });
+  try {
+    const message = slackMessage(true);
+    Object.assign(message.attributes, {
+      threadFileIds: 'FPRIOR0001,F00000000AA', attachmentFileIds: 'FDOC0001,F00000000AA', attachmentCount: '2',
+    });
+    const handle = init(UploadListing, { id: 'listed' });
+    await handle.read(await handle.dispatch({ message }));
+    assert.deepEqual(accesses, []);
+    assert.equal(captures.length, 1);
+    const last = conversationOf(captures[0]).at(-1);
+    const body = JSON.stringify(last);
+    assert.match(body, /slack_attachment_context/);
+    assert.match(body, /read_slack_file.*view: true/);
+    assert.match(body, /file:3 \| Upload 1 \| file/);
+    assert.match(body, /file:2 \| logo.png \| image\/png/);
+    assert.doesNotMatch(body, /analysis_failed|status=success/);
+  } finally {
+    await flue.stop();
+  }
+});

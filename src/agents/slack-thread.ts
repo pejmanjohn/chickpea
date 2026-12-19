@@ -241,6 +241,7 @@ import {
   bindCurrentRequestConversation,
   parseCurrentRequestEnvelope,
 } from '../memory/tool-policy.ts';
+import { canViewSlackPictures } from '../slack/thread-files.ts';
 import { useReadSlackFileTool } from '../slack/slack-file-tool.ts';
 import { useSlackAttachmentContext } from '../slack/attachment-context.ts';
 import { slackPresentationIntentCapability } from '../slack/presentation-intent.ts';
@@ -1123,6 +1124,7 @@ export function useChickpeaSlackRuntimeCapabilities(
   management?.skillUpload?.();
   const imageInventory = conversationThreadImageInventory(plan.conversation, threadImages);
   useReadSlackFileTool({
+    pictures: canViewSlackPictures(plan),
     instanceId: id,
     turnKey: signal?.turnJobId ?? '',
     currentMessageFileIds: signal?.attachmentFileIds,

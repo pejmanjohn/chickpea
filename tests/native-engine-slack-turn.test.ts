@@ -10,6 +10,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { json } from 'node:stream/consumers';
+import { crc32, deflateSync } from 'node:zlib';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -18,7 +19,7 @@ import {
   type AssistantMessage, type AssistantMessageEventStream, type Message, type Model, type StreamFunction,
 } from '@earendil-works/pi-ai';
 import { instrument, type FlueExecutionInterceptor } from '@flue/runtime';
-import { start } from '@flue/runtime/node';
+import { sqlite, start } from '@flue/runtime/node';
 import { Hono } from 'hono';
 
 import { enroll, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
@@ -64,7 +65,7 @@ import { AGENT_FAILURE_TEXT } from '../src/slack/web-client-presenter.ts';
 import { workModelInvocationInterceptor } from '../src/work/model-invocation.ts';
 import { installStubMcpServer } from './helpers/stub-mcp-server.ts';
 import { MCP_ACCOUNT, MCP_TOOLS, MCP_URL } from './helpers/test-run-lane.ts';
-import { AGENT, BOT, MEMBER, OWNER, PUBLIC_CHANNEL, TEAM, withLane, type Lane } from './helpers/web-chat-lane.ts';
+import { AGENT, BOT, MEMBER, OWNER, PUBLIC_CHANNEL, TEAM, everyRow, withLane, type Lane } from './helpers/web-chat-lane.ts';
 
 /**
  * One offline Slack lane on the Node target, with the Flue runtime and the
@@ -100,6 +101,26 @@ const seconds = Math.floor(Date.now() / 1000) - 60;
 let tick = 0;
 const timestamp = () => `${seconds}.${String(++tick).padStart(6, '0')}`;
 
+// One purple pixel and a private text chunk. Neither goes in the fake CLI's report.
+function pictureFixture() {
+  const chunk = (name: string, data: Buffer) => {
+    const bytes = Buffer.alloc(data.length + 12);
+    bytes.writeUInt32BE(data.length);
+    bytes.write(name, 4);
+    bytes.set(data, 8);
+    bytes.writeUInt32BE(crc32(bytes.subarray(4, -4)), bytes.length - 4);
+    return bytes;
+  };
+  const marker = 'private-picture-' + randomUUID();
+  const raw = Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    chunk('IHDR', Buffer.from('00000001000000010802000000', 'hex')),
+    chunk('tEXt', Buffer.from('Comment\0' + marker)),
+    chunk('IDAT', deflateSync(Buffer.from([0, 128, 0, 128]))), chunk('IEND', Buffer.alloc(0)),
+  ]);
+  return { raw, marker };
+}
+
 interface Launch {
   mode: string;
   placeholder: string;
@@ -122,6 +143,8 @@ interface Launch {
 async function engineSandboxStandIn(enabled: () => boolean) {
   const directory = mkdtempSync(join(tmpdir(), 'chickpea-engine-stand-in-'));
   const seen = {
+    noMedia: false, pictureResults: 0,
+    viewed: [] as { type: string; text?: string; data?: string; mimeType?: string }[][],
     stopped: 0, erased: 0, destroyed: 0, returned: 0,
     interrupt: undefined as ((point: string) => Promise<void>) | undefined,
     pressStop: undefined as (() => void) | undefined,
@@ -260,7 +283,9 @@ async function engineSandboxStandIn(enabled: () => boolean) {
         if (seen.mode === 'late-spend' && command?.kind === 'result' && command.seq === 4) {
           await modelRequest(seen.launches.at(-1)!.placeholder, MODEL_ID);
         }
+        if (command?.kind === 'result' && command.images) seen.pictureResults++;
         const result = await state.link(call);
+        if (call.op === 'claim' && seen.noMedia && result.ok) delete result.media;
         if (call.op === 'release' && result.ok && seen.lose === 'dispatch') {
           seen.lose = 'released';
           throw new Error('lost release reply');
@@ -291,10 +316,14 @@ async function engineSandboxStandIn(enabled: () => boolean) {
   const instances = new Map<string, ReturnType<typeof createInstance>>();
   const messages = createServer(async (req, res) => {
     if (req.method !== 'POST' || req.url !== '/v1/messages') return res.writeHead(404).end();
-    const body = await json(req) as { placeholder: string; model: string };
+    const body = await json(req) as { placeholder: string; model: string; viewed?: typeof seen.viewed[number] };
     const instance = [...instances.values()].find(item => item.grant()?.placeholder === body.placeholder);
     const report = await instance?.modelRequest(body.placeholder, body.model);
     if (!report) return res.writeHead(403).end();
+    if (body.viewed) {
+      seen.viewed.push(body.viewed);
+      return res.end(body.viewed[1]?.type === 'image' ? 'Purple.' : 'No picture.');
+    }
     if (seen.continueAnswer && (seen.mode.startsWith('host') ? report.seq === 1 : report.seq > 1)) {
       res.write(JSON.stringify(PARAGRAPH + '\n\n') + '\n');
       await seen.continueAnswer;
@@ -509,8 +538,10 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
       configureModelRequestRecorder((record) => lane.stores.usage.recordModelRequest(record));
       const pi = piStandIn();
       let resolutions = 0;
+      let forbidCredential = false;
       configureModelAccessResolver({ async resolve() {
         resolutions++;
+        if (forbidCredential) throw new Error('Unexpected workspace credential access.');
         return { apiKey: 'sk-ant-api03-offline-not-a-key' };
       } } as never);
       const engines = JSON.stringify([{ agentId: AGENT, engine: 'claude-code', ownerMembershipId: lane.owner.membership.id }]);
@@ -558,7 +589,26 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           return staged;
         },
       });
-      const runtime = await start({ agents: [ChickpeaSlack], providers: [] });
+      const db = sqlite();
+      const connect = db.connect.bind(db);
+      const persisted: string[] = [];
+      const attachments: Buffer[] = [];
+      db.connect = async () => {
+        const stores = await connect();
+        const { conversationStreamStore: stream, attachmentStore: store } = stores;
+        const append = stream.append.bind(stream);
+        const put = store.put.bind(store);
+        stream.append = input => {
+          if (forbidCredential) persisted.push(JSON.stringify(input.records));
+          return append(input);
+        };
+        store.put = input => {
+          if (forbidCredential) attachments.push(Buffer.from(input.bytes));
+          return put(input);
+        };
+        return stores;
+      };
+      const runtime = await start({ agents: [ChickpeaSlack], providers: [], db });
       const passThrough: FlueExecutionInterceptor = (_operation, _context, next) => next();
       const outcomes: unknown[] = [];
       const steps = new ModelStepMarks(Date.now, { info(record) {
@@ -735,7 +785,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
 
       /** One Slack message to the Agent and everything its turn left behind. */
       async function say(input: {
-        user: string; text: string; thread?: string; reactionTo?: string; mode?: string; during?: (root: string) => Promise<void>;
+        user: string; text: string; files?: object[]; thread?: string; reactionTo?: string; mode?: string; during?: (root: string) => Promise<void>;
       }) {
         standIn.seen.mode = input.mode ?? 'answer';
         const ts = timestamp();
@@ -757,6 +807,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         } : {
           type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel', user: input.user, ts,
           text: input.thread ? input.text : `<!subteam^SSPROUT|@sprout> ${input.text}`,
+          ...(input.files ? { files: input.files } : {}),
           ...(input.thread ? { thread_ts: input.thread } : {}),
         });
         await input.during?.(root);
@@ -1562,6 +1613,133 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             [['completed', turn.reports[0]!.responseId], ['error', null]]);
           assert.equal(standIn.grant(), undefined);
           assert.ok(!existsSync(join(turn.launches[0]!.report().env.HOME!)), 'the launch home is erased');
+        });
+
+        await t.test('a Slack picture reaches the CLI on upload and on an early follow-up', async t => {
+          const { raw, marker } = pictureFixture();
+          const logs: string[] = [];
+          for (const level of ['log', 'warn', 'info', 'error', 'debug'] as const) {
+            const write = console[level];
+            t.mock.method(console, level, (...args: unknown[]) => {
+              logs.push(JSON.stringify(args, (_key, value) => value instanceof Error ? value.stack : value));
+              write(...args);
+            });
+          }
+          forbidCredential = true;
+          let source = raw;
+          let thumb: Buffer | undefined;
+          let broken = false;
+          const thumbnailUrl = 'https://files.slack.com/files-tmb/TTEST-F123PHOTO-abc/sample_800.png';
+          const file = { id: 'F123PHOTO', name: 'sample.png', mimetype: 'image/png', size: raw.length };
+          const url = 'https://files.slack.com/files-pri/TTEST-F123PHOTO/sample.png';
+          const fetch = globalThis.fetch;
+          const { seen } = standIn;
+          let downloads = 0;
+          let lookups = 0;
+          globalThis.fetch = async (input, init) => {
+            if (String(input) === 'https://slack.com/api/files.info') {
+              lookups++;
+              assert.equal(String(init?.body), 'file=' + file.id);
+              return Response.json({ ok: true, file: { ...file, url_private: url, ...(thumb ? { thumb_800: thumbnailUrl } : {}) } });
+            }
+            if (String(input) === thumbnailUrl && thumb) return new Response(Uint8Array.from(thumb));
+            if (String(input) === url) {
+              if (broken) throw new Error(marker + raw.toString('base64'));
+              downloads++;
+              return new Response(source, { headers: { 'content-type': file.mimetype } });
+            }
+            return fetch(input, init);
+          };
+          try {
+            seen.worker = true;
+            seen.early = 'dynamic';
+            const ignored = await say({ user: OWNER, text: 'Just say OK.', files: [file], mode: 'plain-text' });
+            assert.deepEqual(ignored.finals, [[PUBLIC_CHANNEL, ignored.root, 'OK']]);
+            assert.equal(lookups, 0, 'the upload hook does not read files');
+            assert.match(ignored.launches[0]!.report().stdin, /New uploads.*view: true/);
+            const first = await say({ user: OWNER, text: 'What color is this?', files: [file], mode: 'picture' });
+            assert.deepEqual(first.finals, [[PUBLIC_CHANNEL, first.root, 'Purple.']]);
+            assert.equal(first.shadows[0]?.reason, 'attachment');
+            assert.match(first.launches[0]!.report().stdin, /file:1.*Upload 1/);
+            assert.equal(downloads, 1);
+            lane.slack.configure({ slack: { repliesPages: [{ messages: [
+              { user: OWNER, ts: first.root, text: 'What color is this?', files: [file] },
+            ] }] } });
+            seen.early = 'held';
+            seen.spends = seen.starts = seen.requested = 0;
+            const later = await say({ user: OWNER, text: 'Look at the picture again.', thread: first.root, mode: 'picture' });
+            assert.deepEqual(later.finals, [[PUBLIC_CHANNEL, first.root, 'Purple.']]);
+            assert.equal(later.shadows[0]?.mismatch, 'none');
+            assert.ok(later.shadows[0]?.match.tools);
+            assert.equal(later.link.filter(op => op === 'claim').length, 2);
+            assert.match(later.launches[0]!.report().stdin, /handle=file:1.*sample.png/);
+            assert.equal(downloads, 2);
+            assert.equal(seen.viewed.length, 2);
+            for (const content of seen.viewed) {
+              assert.equal(content.length, 2);
+              assert.equal(content[0]?.type, 'text');
+              assert.match(content[0]!.text!, /PNG.*attached/i);
+              assert.ok(content[0]!.text!.length < 300);
+              assert.equal(content[1]?.type, 'image');
+              assert.equal(content[1]?.mimeType, 'image/png');
+              assert.ok(content[1]?.data === raw.toString('base64'));
+            }
+            seen.early = '';
+            seen.worker = false;
+            const ask = (mode: string) => say({ user: OWNER, text: 'Look at the picture.', files: [file], mode });
+            seen.noMedia = true;
+            const old = await ask('picture');
+            assert.equal(downloads, 2, 'an older companion needs no download');
+            assert.equal(seen.pictureResults, 2);
+            assert.equal(old.reports.length, 2);
+            assert.match(seen.viewed.at(-1)![0]!.text!, /can’t view pictures right now/);
+            assert.equal(seen.viewed.at(-1)!.length, 1);
+            seen.noMedia = false;
+            const repair = await ask('picture-repair');
+            const resume = repair.launches[1]?.report().resume;
+            assert.ok(resume);
+            assert.match(JSON.stringify(resume.lines), /PNG.*attached/);
+            broken = true;
+            const fault = await ask('picture');
+            broken = false;
+            assert.match(seen.viewed.at(-1)![0]!.text!, /can’t view pictures right now/);
+            const surfaces = [...logs, ...persisted, everyRow(lane), JSON.stringify(resume), JSON.stringify(fault.engineEvents),
+              JSON.stringify(fault.finals), JSON.stringify(seen.viewed.at(-1)),
+              ...attachments.map(bytes => bytes.toString('utf8')), ...attachments.map(bytes => bytes.toString('base64'))];
+            assert.ok(logs.some(line => line.includes('native_engine.trace')));
+            assert.ok(persisted.some(line => line.includes('PNG') && line.includes('attached')));
+            for (const needle of [marker, raw.toString('base64'), ...[0, 1, 2].map(offset =>
+              Buffer.from(marker.slice(offset, offset + 18)).toString('base64'))]) {
+              assert.ok(!surfaces.some(text => text.includes(needle)), 'private picture escaped the link');
+            }
+            assert.equal(attachments.length, 0);
+            file.size = 1024 * 1024 + 1;
+            thumb = pictureFixture().raw;
+            const before = downloads;
+            const reduced = await ask('picture');
+            assert.deepEqual(reduced.finals, [[PUBLIC_CHANNEL, reduced.root, 'Purple.']]);
+            assert.ok(seen.viewed.at(-1)![1]!.data === thumb.toString('base64'));
+            thumb = undefined;
+            await ask('picture');
+            assert.equal(downloads, before);
+            assert.match(seen.viewed.at(-1)![0]!.text!, /too large.*smaller.*screenshot/);
+            source = Buffer.alloc(1024 * 1024);
+            raw.copy(source);
+            file.size = source.length;
+            const budget = await ask('picture-budget');
+            assert.deepEqual(budget.finals, [[PUBLIC_CHANNEL, budget.root, 'No picture.']]);
+            const last = seen.viewed.slice(-5);
+            assert.deepEqual(last.map(parts => parts.length), [2, 2, 2, 2, 1]);
+            assert.match(last[4]![0]!.text!, /as many pictures as fit.*new message/);
+            assert.deepEqual([resolutions, pi.requests], [0, []]);
+          } finally {
+            seen.noMedia = forbidCredential = false;
+            seen.viewed.length = 0;
+            seen.early = '';
+            seen.worker = false;
+            lane.slack.configure({ slack: { repliesPages: [{ messages: [] }] } });
+            globalThis.fetch = fetch;
+          }
         });
 
         for (const engine of ['claude-code', 'codex'] as const) {

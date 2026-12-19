@@ -281,6 +281,8 @@ export class SlackHarnessTurn {
     return { kind: 'start', turn: { ...prompt, reads: projected.reads, exactReadHistory: true } };
   }
 
+  get media() { return this.session?.link.media === true; }
+
   /** Flue records just the receipt. Keep the image only until this call returns. */
   attachPicture(callId: string, picture: EngineImage, receipt: string) {
     const session = this.session;

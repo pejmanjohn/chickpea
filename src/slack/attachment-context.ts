@@ -24,7 +24,7 @@ import {
   runWithAttachmentModelContext,
 } from './attachment-model-context.ts';
 import { safeFilename } from './message-text.ts';
-import { type FileHandle, parseThreadFileIds, READ_SLACK_FILE_TOOL_NAME } from './thread-files.ts';
+import { canViewSlackPictures, type FileHandle, parseThreadFileIds, READ_SLACK_FILE_TOOL_NAME } from './thread-files.ts';
 import type { GatewayAttachmentClient } from './gateway/client.ts';
 import { createSlackAttachmentClient } from './attachment-client.ts';
 
@@ -305,6 +305,10 @@ export function slackAttachmentTurnContext(
   return { attributes, ...(envelope ? { currentRequestEnvelope: envelope } : {}) };
 }
 
+const attachmentSignal = {
+  kind: 'signal', type: 'slack.attachment_context', tagName: 'slack_attachment_context',
+} as const;
+
 /** Build the single bounded, privacy-safe signal the main Agent will read. */
 export function formatSlackAttachmentSignal(
   result: SlackAttachmentAnalysisResult,
@@ -354,9 +358,7 @@ export function formatSlackAttachmentSignal(
     ? 'complete'
     : result.successCount === 0 ? 'failed' : 'partial';
   return {
-    kind: 'signal',
-    type: 'slack.attachment_context',
-    tagName: 'slack_attachment_context',
+    ...attachmentSignal,
     attributes: {
       ...turn.attributes,
       attachmentStatus,
@@ -378,6 +380,19 @@ export function useSlackAttachmentContext(
   const delivery = useDelivery();
   const intake = parseSlackAttachmentIntake(delivery, plan);
   if (intake.kind === 'none' && !isSlackAttachmentContextDelivery(delivery, plan)) return;
+
+  if (canViewSlackPictures(plan)) {
+    if (intake.kind === 'ready') {
+      const turn = slackAttachmentTurnContext(delivery);
+      useAgentStart(async ({ append }) => {
+        const { uploadListing } = await import('./upload-listing.ts');
+        const threadFileIds = parseThreadFileIds(turn.attributes.threadFileIds) ?? [];
+        append({ ...attachmentSignal, ...uploadListing(plan, turn, threadFileIds, intake.fileIds) });
+      });
+      return;
+    }
+    if (intake.kind === 'none' && delivery.kind === 'signal' && delivery.attributes?.attachmentStatus === 'available') return;
+  }
 
   useInstruction([
     'The current Slack request has one slack_attachment_context signal with a deterministic file manifest and, when analysis succeeded, bounded model-generated observations.',

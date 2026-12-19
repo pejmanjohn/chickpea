@@ -51,7 +51,7 @@ async function rpc(method, params, notify = false) {
     const text = await response.text();
     if (text) reply = JSON.parse(text);
   }
-  if (mode !== 'preview' || method !== 'tools/call') report.mcp.push({ method, status: response.status, body: reply });
+  if (mode !== 'preview' && !mode.startsWith('picture') || method !== 'tools/call') report.mcp.push({ method, status: response.status, body: reply });
   save();
   return reply;
 }
@@ -186,10 +186,11 @@ async function respond() {
     process.exit(0);
   }
 
+  let viewed;
   async function modelRequest(stream = false) {
     if (!process.env.ANTHROPIC_BASE_URL) return;
     const response = await fetch(process.env.ANTHROPIC_BASE_URL + '/v1/messages', {
-      method: 'POST', body: JSON.stringify({ placeholder: process.env.CLAUDE_CODE_OAUTH_TOKEN, model: flags.get('--model') }),
+      method: 'POST', body: JSON.stringify({ viewed, placeholder: process.env.CLAUDE_CODE_OAUTH_TOKEN, model: flags.get('--model') }),
     });
     if (!response.ok) process.exit(2);
     if (!stream) return response.text();
@@ -214,6 +215,8 @@ async function respond() {
       const [text, picture] = reply.result.content;
       report.previewReceived = text.type === 'text' && picture?.type === 'image' && picture.mimeType === 'image/png' &&
         Buffer.from(picture.data, 'base64').subarray(8).toString().startsWith('picture-private-');
+    } else if (mode.startsWith('picture')) {
+      viewed = reply.result.content;
     } else report.calls.push(reply);
     save();
     print({ type: 'user', message: { content: [{
@@ -250,7 +253,24 @@ async function respond() {
     return;
   }
   await modelRequest();
-  if (mode === 'vendor-error') {
+  if (mode.startsWith('picture')) {
+    let text;
+    if (!report.resume) {
+      const reads = mode === 'picture-budget' ? 5 : 1;
+      for (let i = 0; i < reads; i++) {
+        await singleCall(use('read_slack_file', { file: 'file:1', view: true }, 'toolu_picture_' + i));
+        text = await modelRequest();
+      }
+    }
+    if (mode === 'picture-repair') {
+      await singleCall(report.resume ? use('complete_file_delivery', { files: [] }, 'toolu_finish')
+        : use('bash', { command: 'printf finished' }, 'toolu_shell'));
+      viewed = undefined;
+      await modelRequest();
+      text = 'Purple.';
+    }
+    answer(text);
+  } else if (mode === 'vendor-error') {
     await singleCall(use('activate_skill', { name: 'agent-authoring' }));
     await modelRequest();
     print({ type: 'result', subtype: 'success', is_error: true, result: 'API Error: 401', session_id: session });

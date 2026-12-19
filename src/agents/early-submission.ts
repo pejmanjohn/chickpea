@@ -10,7 +10,7 @@ import { specs } from '../sandbox/native/engine-spec.ts';
 import { isWebConversationId } from '../slack/web-conversation-id.ts';
 import { messagePrincipal } from '../slack/run-principal.ts';
 import { createReadSlackFileTool } from '../slack/slack-file-tool.ts';
-import { fileHandleIds } from '../slack/thread-files.ts';
+import { canViewSlackPictures, fileHandleIds } from '../slack/thread-files.ts';
 import { boardTasksMount, boardTools } from './board-tool-mount.ts';
 import type { RuntimePlanV2 } from './runtime-plan.ts';
 import type { TurnEnvelopeAgentV1 } from './turn-envelope.ts';
@@ -182,6 +182,7 @@ export function mountedDeclarations(input: RenderFacts): Submission['tools'] {
   })));
   if (signal && plan.actorMembershipId && plan.connectionAuthorizations?.length) suffix.push(declaration(personalAuthorizationTool));
   if (signal?.threadFileIds?.length) suffix.push(declaration(createReadSlackFileTool({
+    pictures: canViewSlackPictures(plan),
     instanceId: '', turnKey: signal.turnJobId, fileIds: fileHandleIds(signal.threadFileIds, []), client: unavailable,
   })));
   return [

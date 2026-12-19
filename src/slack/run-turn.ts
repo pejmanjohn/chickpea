@@ -3,7 +3,7 @@ import { forbidsOrdinaryCredentials } from '../config/model-access.ts';
 import { permitsContributor, permitsPlan, resolvedAssignmentModel, turnPayer, type TurnPayer } from './turn-payer.ts';
 import { planAllowsConnectionFileUpload } from '../connections/file-upload-tool.ts';
 import { conversationThreadImageInventory } from './thread-images.ts';
-import { retainThreadFiles, threadFileManifest } from './thread-files.ts';
+import { canViewSlackPictures, retainThreadFiles, threadFileManifest } from './thread-files.ts';
 import type { ConversationStreamChunk } from '@flue/runtime';
 import type { RoutineSideEffectTracker } from '../routines/side-effects.ts';
 import type { WebClient } from '@slack/web-api';
@@ -2357,8 +2357,12 @@ async function runTurnAttempt(
     const threadImageManifest = threadImages && runtimePlanDecision
       ? conversationThreadImageInventory(runtimePlanDecision.runtimePlan.conversation, threadImages).manifest
       : '';
-    const threadFiles = retainThreadFiles(context.files ?? []);
-    const fileManifest = threadFileManifest(threadFiles, turn.messageTs);
+    const listed = canViewSlackPictures(runtimePlanDecision?.runtimePlan)
+      ? (await import('./upload-listing.ts')).pictureFiles(context, turn)
+      : undefined;
+    const threadFiles = listed?.files ?? retainThreadFiles(context.files ?? []);
+    const fileManifest = threadFileManifest(threadFiles, turn.messageTs, !!listed);
+    const listedImages = threadImages ?? listed?.images;
     // The store decides the same when the plan freezes, which is after it
     // took these messages (TurnJobStoreLogic.decideStartFoldRoles).
     const usesPersonalAccess = runtimePlanDecision === undefined ||
@@ -2529,7 +2533,7 @@ async function runTurnAttempt(
             ...(memoryRendered && preparedMemory?.promptBlock
               ? { memoryBlock: preparedMemory.promptBlock }
               : {}),
-            ...(threadImages ? { threadImages } : {}),
+            ...(listedImages?.length ? { threadImages: listedImages } : {}),
             ...(threadFiles.length ? { threadFileIds: threadFiles.map(({ id }) => id) } : {}),
             ...(admittedListIds.length ? { admittedListIds } : {}),
             ...(workspaceChangeTools ? { workspaceChangeTools } : {}),

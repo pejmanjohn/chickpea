@@ -57,7 +57,7 @@ test('first native submission against independent Flue messages and the harness 
       const managed = parts.connections.filter(({ account }) => account.policy.kind === 'managed');
       let mixedUid: string | null = null;
       let memoryUid: string | null = null;
-      for (const name of ['new', 'fold', 'edit', 'memory', 'held-memory', 'management', 'coding', 'image', 'image-limited', 'mixed', 'mixed-held', 'midnight', 'failure']) {
+      for (const name of ['new', 'thread-files', 'fold', 'edit', 'memory', 'held-memory', 'management', 'coding', 'image', 'image-limited', 'mixed', 'mixed-held', 'midnight', 'failure']) {
         const mixed = name.startsWith('mixed');
         await t.test(name, () => withEnv({ CHICKPEA_BOARD_ENABLED: mixed ? '1' : '0' }, async () => {
           if (mixed) await preloadManagedConnectionDetails([{ toolkit: 'gmail' }]);
@@ -105,7 +105,7 @@ test('first native submission against independent Flue messages and the harness 
               attributes: {
                 workspaceId, channelId, threadTs: threadTs!, slackUserId: userId, eventId, messageTs,
                 turnJobId: name, requesterText: turn.text, conversationKind: mixed ? 'channel' : 'im',
-                ...(mixed ? { threadFileIds: 'F000001' } : {}),
+                ...(mixed || name === 'thread-files' ? { threadFileIds: 'F000001' } : {}),
                 ...(name === 'management' ? { workspaceChangeTools: 'mounted' } : {}),
               },
             },
@@ -186,6 +186,12 @@ test('first native submission against independent Flue messages and the harness 
               job: { hostId: 'offline', harness: 'claude-code', instanceId: envelope.instanceId, submissionId: randomUUID(),
                 generation: 1, fundingId: 'offline', model: canonical, expiresAt: Date.now() + 30_000 },
               async exchange({ job, command }) {
+                if (name === 'thread-files' && command.kind === 'start') {
+                  const read = command.turn.reads.find(tool => tool.name === 'read_slack_file');
+                  assert.ok(read);
+                  assert.match(read.description, /view: true/);
+                  assert.match(JSON.stringify(read.inputSchema), /"view":\{"type":"boolean"/);
+                }
                 if (mixed && command.kind === 'start') {
                   const names = command.turn.reads.map(tool => tool.name);
                   for (const expected of ['create_board_task', 'list_board_tasks', 'read_slack_file', 'connection_request',
