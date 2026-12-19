@@ -300,3 +300,13 @@ test('a second tool without a model request leaves one completed zero-usage row 
     assert.deepEqual([missing.message.stopReason, missing.row.outcome], ['error', 'error']);
   }
 });
+
+test('Codex registration uses the subscription model limits and a keyless text provider', () => {
+  registerNativeEngineModel('codex', 'gpt-5.5');
+  const codex = registeredPiProvider('codex')!;
+  const selected = codex.getModels().find(m => m.id === 'gpt-5.5')!;
+  assert.equal(codex.name, 'Codex');
+  assert.deepEqual([selected.name, selected.api, selected.contextWindow, selected.maxTokens, selected.input],
+    ['GPT-5.5', 'openai-codex-responses', 272_000, 128_000, ['text']]);
+  assert.equal(selected.baseUrl, 'https://native-engine.invalid');
+});

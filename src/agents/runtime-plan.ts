@@ -1,3 +1,4 @@
+import { engines } from '../sandbox/native/engine-routes.ts';
 import { createHash } from 'node:crypto';
 
 import {
@@ -2026,7 +2027,7 @@ function parseFrozenRuntimeModelRoute(value: unknown): FrozenRuntimeModelRoute {
   }
   if (source === 'native_engine') {
     const { engine } = exactRecord(value, 'runtimeModelRoute', ['source', 'engine']);
-    return { source, engine: oneOf(engine, 'runtimeModelRoute.engine', ['claude-code'] as const) };
+    return { source, engine: oneOf(engine, 'runtimeModelRoute.engine', engines) };
   }
   if (source === 'openrouter_live_catalog') {
     return parseFrozenOpenRouterLiveModelRoute(value);

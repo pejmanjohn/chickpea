@@ -7,7 +7,9 @@ import {
 import type { FlueExecutionInterceptor } from '@flue/runtime';
 
 import { currentModelRequestPurpose } from '../config/model-access.ts';
-import { registeredPiProvider, registerPiProvider } from '../config/pi-provider-registry.ts';
+import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
+import { specs } from '../sandbox/native/engine-spec.ts';
+import { registerPiProvider } from '../config/pi-provider-registry.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import { nativeEnginesConfigured, type NativeEngineId } from '../sandbox/native/engine-config.ts';
 import type { EngineReport } from '../sandbox/native/engine-contract.ts';
@@ -35,22 +37,23 @@ const NO_USAGE: Usage = {
 };
 
 const turns = new AsyncLocalStorage<EngineTurn>();
-const registered = new Map<NativeEngineId, Map<string, Model<'anthropic-messages'>>>();
+const registered = new Map<NativeEngineId, Map<string, Model<Api>>>();
 
 /** Runs `operation` as the agent operation of `turn`. */
 export function withEngineTurn<T>(turn: EngineTurn, operation: () => Promise<T>): Promise<T> {
   return turns.run(turn, operation);
 }
 
-/** Registers the engine's provider with this model. Its limits are the Anthropic model's, and it has no price. */
+/** Registers the engine's provider with this model. Its limits come from the catalog, and it has no price. */
 export function registerNativeEngineModel(engine: NativeEngineId, modelId: string): void {
-  const models = registered.get(engine) ?? new Map<string, Model<'anthropic-messages'>>();
+  const models = registered.get(engine) ?? new Map<string, Model<Api>>();
   if (models.has(modelId)) return;
-  const anthropic = registeredPiProvider('anthropic')?.getModels().find(({ id }) => id === modelId);
+  const spec = specs[engine];
+  const source = resolveActiveCatalogRoute(spec.provider + modelId, spec.lane)?.model;
   models.set(modelId, {
-    id: modelId, name: anthropic?.name ?? modelId, provider: engine, api: 'anthropic-messages', baseUrl: ENGINE_BASE_URL,
-    reasoning: anthropic?.reasoning ?? false, input: ['text'],
-    contextWindow: anthropic?.contextWindow ?? 200_000, maxTokens: anthropic?.maxTokens ?? 32_000,
+    id: modelId, name: source?.name ?? modelId, provider: engine, api: source?.api ?? spec.api, baseUrl: ENGINE_BASE_URL,
+    reasoning: source?.reasoning ?? false, input: ['text'],
+    contextWindow: source?.contextWindow ?? 200_000, maxTokens: source?.maxTokens ?? 32_000,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   });
   registered.set(engine, models);
@@ -106,6 +109,7 @@ const engineStep: StreamFunction = (model, context, options) => {
       return await turn.harness.step(context.messages, signal, append);
     } finally {
       const report = turn.takeReport();
+      if (report?.state === 'unknown') throw new Error('Engine usage unavailable.');
       if (report) record({ responseId: report.responseId, usage: reportedUsage(report) });
     }
   });

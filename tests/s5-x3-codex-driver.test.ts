@@ -99,7 +99,7 @@ test('one claim binds the isolated catalog and releases text after the permit', 
   assert.deepEqual(f.methods(), ['initialize', 'initialized', 'thread/start']);
   assert.deepEqual(f.frames()[2].params, {
     cwd: join(f.home, 'work'), model: 'gpt-5.5', ephemeral: true, approvalPolicy: 'never', sandbox: 'read-only',
-    baseInstructions: 'private', developerInstructions: 'private', isolatedDynamicTools: true, environments: [],
+    baseInstructions: 'private', developerInstructions: '', isolatedDynamicTools: true, environments: [],
     dynamicTools: [{ ...echo, type: 'function', deferLoading: false }],
   });
   gate.resolve(1);
@@ -269,5 +269,14 @@ test('a changed dynamic catalog requires a new launch', async () => {
   run.retool(f.turn.reads);
   assert.throws(() => run.retool([]), /restored launch/);
   await assert.rejects(run.result);
+  await run.erase();
+});
+
+test('unknown notifications abort with only a closed category', async t => {
+  using f = fixture('unexpected');
+  const warn = t.mock.method(console, 'warn', () => {});
+  const run = (await codexDriver.prepare(f.launch)).claim(f.turn);
+  await assert.rejects(run.result);
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [[{ event: 'chickpea.codex.unknown_notification', kind: 'account' }]]);
   await run.erase();
 });

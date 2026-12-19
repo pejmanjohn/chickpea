@@ -64,7 +64,7 @@ test('the variable parses only as an array of exact routes, each Agent once', ()
     JSON.stringify([{ ...ROUTE, agentId: '' }]),
     JSON.stringify([{ ...ROUTE, ownerMembershipId: null }]),
     JSON.stringify([{ agentId: AGENT, engine: 'claude-code' }]),
-    JSON.stringify([{ ...ROUTE, engine: 'codex' }]),
+    JSON.stringify([{ ...ROUTE, engine: 'unknown' }]),
     JSON.stringify([{ ...ROUTE, extra: true }]),
     // Two entries for one Agent refuse the whole variable, even when they agree.
     JSON.stringify([ROUTE, { ...ROUTE, ownerMembershipId: 'membership_other' }]),
@@ -147,7 +147,26 @@ test('a native plan round-trips byte for byte', () => {
 
 // Defect caught: a plan that names the engine route but runs another model,
 // another engine, or carries fields this release does not know.
-test('the parser refuses a native route with any model but its Anthropic one, or any other shape', () => {
+test('Codex freezes only the approved subscription model and keeps the creator and deployment checks', async () => {
+  const route = { ...ROUTE, engine: 'codex' as const };
+  const choice = { ...funding, engine: route.engine, modelPin: 'openai/gpt-5.5' };
+  const runtime = engineRuntimeModel(route, choice.modelPin);
+  assert.equal(runtime.runtimeModel, 'codex/gpt-5.5');
+  const frozen = plan(choice.modelPin, runtime);
+  assert.equal(JSON.stringify(parseRuntimePlanV2(JSON.parse(JSON.stringify(frozen)))), JSON.stringify(frozen));
+  for (const other of ['openai/gpt-5.4', MODEL]) {
+    assert.throws(() => plan(other, engineRuntimeModel(route, other)), /Engine model route does not match/);
+  }
+  await withCloudflareUserAgent(async () => {
+    const env = laneEnv({ CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]) });
+    assert.deepEqual(turnPayer(env, AGENT, choice)?.route, route);
+    assert.equal(turnPayer(env, AGENT, { ...choice, ownerMembershipId: 'different' })?.reason, 'allow_list');
+    assert.equal(turnPayer({ ...env, CHICKPEA_TENANCY: 'installation' }, AGENT, choice)?.reason, 'deployment');
+    assert.equal(turnPayer(env, AGENT, { ...choice, modelPin: 'openai/gpt-5.4' })?.reason, 'model');
+  });
+});
+
+test('the parser refuses a Claude route with a mismatched model or any other shape', () => {
   const engine = { source: 'native_engine', engine: 'claude-code' };
   for (const [model, runtimeModel] of [
     ['openai/gpt-5.4', 'claude-code/gpt-5.4'],
@@ -161,7 +180,7 @@ test('the parser refuses a native route with any model but its Anthropic one, or
   }
   const stored = JSON.parse(JSON.stringify(plan(MODEL, engineRuntimeModel(ROUTE, MODEL))));
   for (const runtimeModelRoute of [
-    { source: 'native_engine', engine: 'codex' },
+    { source: 'native_engine', engine: 'unknown' },
     { source: 'native_engine' },
     { ...engine, ownerMembershipId: OWNER },
   ]) {

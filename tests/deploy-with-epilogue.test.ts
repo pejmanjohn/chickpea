@@ -947,6 +947,16 @@ test('target dry-run prints the selected immutable D1 and permanent generation',
   assert.deepEqual(commands(harness.logPath), ['wrangler:["deploy","--dry-run"]']);
 });
 
+test('main refuses Codex auth as a variable before starting Wrangler', context => {
+  const harness = createHarness();
+  context.after(() => rmSync(harness.root, { recursive: true, force: true }));
+  const result = runHarness(harness, ['--skip-build', '--dry-run', '--var', 'NATIVE_ENGINE_CODEX_AUTH:dummy'], {
+    CHICKPEA_DEPLOY_TARGET: 'amber',
+  });
+  assert.match(result.stderr, /Engine bindings cannot be supplied/);
+  assert.equal(existsSync(harness.logPath), false);
+});
+
 test('every QA target refuses CLI telemetry environment overrides before Wrangler runs', (context) => {
   for (const target of QA_LANES) for (const overrideArgs of [
     ['--var', 'CHICKPEA_TELEMETRY_ENVIRONMENT:production'],

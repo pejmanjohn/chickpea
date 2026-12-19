@@ -316,3 +316,41 @@ test('terminal erase needs the release proof for the exact turn and a closed spe
   assert.equal(atErase, before, 'the stopped session needs no second stopping transaction');
   assert.ok(result.ok && result.released);
 });
+
+for (const attach of [false, true]) {
+  test('intercept timeout during ' + (attach ? 'reattach' : 'cold claim') + ' frees the seat and fences late completion', async t => {
+    const f = setup(t);
+    const claims = new Map<string, string>();
+    f.deps.owner = () => ({
+      async claim(ref, expiresAt, _cap, epoch) { claims.set(ref, epoch); return { ok: true, expiresAt }; },
+      async release(ref, epoch) { assert.equal(claims.get(ref), epoch); claims.delete(ref); },
+    });
+    const job = jobFor();
+    if (attach) {
+      await f.started(job);
+      f.restart();
+    }
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const held = Promise.withResolvers<void>();
+    const waiting = Promise.withResolvers<void>();
+    const original = f.container.api.interceptOutboundHttps;
+    f.container.api.interceptOutboundHttps = () => { waiting.resolve(); return held.promise; };
+    const result = f.link(start(job));
+    await waiting.promise;
+    assert.equal(claims.size, 1);
+    t.mock.timers.tick(5000);
+    assert.deepEqual(await result, { ok: false, reason: 'lost' });
+    assert.equal(claims.size, 0);
+    assert.equal(f.container.state.running, false);
+    const slot = await f.deps.store.read();
+    assert.ok(slot.phase === 'retired');
+    f.clock.now = slot.collectAt;
+    await f.alarm();
+    f.container.api.interceptOutboundHttps = original;
+    await f.started(jobFor(f.clock.now + 60_000));
+    held.resolve();
+    await setImmediate();
+    assert.equal(f.container.calls.started.length, attach ? 2 : 1);
+    assert.equal(claims.size, 1);
+  });
+}

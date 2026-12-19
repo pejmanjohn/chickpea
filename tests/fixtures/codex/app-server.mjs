@@ -3,9 +3,9 @@ import { createInterface } from 'node:readline';
 
 const [mode, log, endpoint] = process.argv.slice(2);
 async function model() {
-  if (mode !== 'intercept') return;
+  if (mode !== 'intercept' && !mode.startsWith('slack-')) return;
   const { tokens } = JSON.parse(readFileSync(process.env.CODEX_HOME + '/auth.json', 'utf8'));
-  const response = await fetch(endpoint, { method: 'POST', body: JSON.stringify({ placeholder: tokens.access_token }) });
+  const response = await fetch(endpoint, { method: 'POST', body: JSON.stringify({ placeholder: tokens.access_token, model: 'gpt-5.5' }) });
   if (!response.ok) process.exit(2);
   await response.text();
 }
@@ -28,6 +28,7 @@ function finish() {
     turn: { id: 'turn', status: mode === 'failed' ? 'failed' : 'completed' },
   });
 }
+let slackRead;
 createInterface({ input: process.stdin }).on('line', async line => {
   appendFileSync(log, line + '\n');
   const { id, method } = JSON.parse(line);
@@ -35,6 +36,7 @@ createInterface({ input: process.stdin }).on('line', async line => {
   if (method === 'initialize') {
     send({ id, result: { userAgent: 'chickpea/0.179.0 (fixture)' } });
   } else if (method === 'thread/start') {
+    slackRead = JSON.parse(line).params.dynamicTools.find(tool => tool.name.includes('mcp__'))?.name;
     send({ id, result: {
       isolatedDynamicTools: mode !== 'defaults', model: 'gpt-5.5', modelProvider: 'bridge',
       thread: { id: 'thread', ephemeral: true, environments: [] }, approvalPolicy: 'never',
@@ -44,6 +46,12 @@ createInterface({ input: process.stdin }).on('line', async line => {
     send({ id, result: { turn: { id: 'turn', status: 'inProgress' } } });
     await model();
     switch (mode) {
+      case 'slack-tool': {
+        const call = tool(0, slackRead);
+        call.params.arguments = { order: '43' };
+        return send(call);
+      }
+      case 'unexpected': return notify('account/private-string', { detail: 'sensitive' });
       case 'approval': return send({ id: 1, method: 'item/commandExecution/requestApproval', params: ids });
       case 'undeclared': return send(tool(0, 'other'));
       case 'built-in': return notify('item/started', { item: { type: 'commandExecution' } });

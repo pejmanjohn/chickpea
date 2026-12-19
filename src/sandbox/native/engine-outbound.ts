@@ -5,7 +5,7 @@ import { engineUntil } from './engine-config.ts';
 import { engineId, legacyEngine, specs, validPlaceholder } from './engine-spec.ts';
 import type { EngineId } from './engine-driver.ts';
 import { codexAuth } from './codex-auth.ts';
-import { decideCodexEgress, codexUsageScanner } from './codex-outbound.ts';
+import { codexEndpoint, decideCodexEgress, codexUsageScanner } from './codex-outbound.ts';
 import type { EngineEgressCall, EngineEgressResult, EngineReport } from './engine-contract.ts';
 
 /**
@@ -462,6 +462,7 @@ const policies: Record<typeof specs[EngineId]['policy'], Policy> = {
   responses: {
     anthropicHeaders: false,
     identify(request) {
+      if (!codexEndpoint(request)) return;
       const placeholder = /^Bearer (\S+)$/.exec(request.headers.get('authorization') ?? '')?.[1];
       if (placeholder && validPlaceholder('codex', placeholder)) return { placeholder, local: request.method === 'GET' };
     },
@@ -480,10 +481,11 @@ const policies: Record<typeof specs[EngineId]['policy'], Policy> = {
       } };
     },
     scan(report, onByte) {
+      let responseId = '';
       return codexUsageScanner(async value => {
-        // A missing report remains an unaccounted spend. Never invent zero usage.
-        if (value.state === 'unknown') throw new Error('Incomplete usage.');
-        await report(value);
+        if (value.state !== 'unknown') responseId = value.responseId;
+        await report(value.state === 'final' ? value : { state: value.state, responseId,
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
       }, onByte);
     },
   },
@@ -521,8 +523,26 @@ async function answer(
   const spend = await timing.measure('provider', 'grant_spend',
     () => stub.engineEgress({ op: 'spend', placeholder, model: checked.model, seq: arrival.seq }), result => !result.allow);
   if (spend.allow) timing.refs = spend.timing;
-  if (!spend.allow || Date.now() >= until || request.signal.aborted) return denied('denied_grant');
-  const upstream = await timing.measure('provider', 'upstream_headers', () => checked.send(env, deps), response => !response.ok);
+  if (!spend.allow) return denied('denied_grant');
+  let latest: UsageReport | undefined;
+  const storeReport = async (report: UsageReport) => {
+    const stored = await timing.measure('provider', 'usage_report',
+      () => stub.engineEgress({ op: 'report', placeholder, report: { ...report, seq: spend.seq } }), result => !result.allow);
+    if (!stored.allow) throw new Error('The grant ended before its usage was stored.');
+    latest = report;
+  };
+  const interrupted = async () => {
+    if (policy.anthropicHeaders || (latest && latest.state !== 'started')) return;
+    await storeReport({ state: 'unknown', responseId: latest?.responseId ?? '',
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
+  };
+  if (Date.now() >= until || request.signal.aborted) {
+    await interrupted();
+    return denied('denied_grant');
+  }
+  const upstream = await timing.measure('provider', 'upstream_headers', () => checked.send(env, deps), response => !response.ok)
+    .catch(async error => { await interrupted(); throw error; });
+  if (!upstream.ok || !upstream.body) await interrupted();
   const headersAt = timing.now();
   const requestId = !policy.anthropicHeaders ? undefined : /^[\w-]{1,64}$/.exec(upstream.headers.get('request-id') ?? '')?.[0];
   const limits = policy.anthropicHeaders ? countedAs(upstream.headers) : undefined;
@@ -531,8 +551,10 @@ async function answer(
   const { status } = upstream;
   if (status < 200 || status > 299) {
     // An error body can quote the request and names the account, so the CLI gets a fixed one and the log gets its class.
-    const refusal = policy.anthropicHeaders ? await refusalClass(upstream.body) : {};
-    if (!policy.anthropicHeaders) void upstream.body?.cancel().catch(() => {});
+    const parsed = await refusalClass(upstream.body);
+    const refusal = policy.anthropicHeaders ? parsed : { errorType:
+      ['invalid_request_error', 'authentication_error', 'permission_error', 'rate_limit_error', 'server_error']
+        .find(type => type === parsed.errorType) ?? 'other' };
     if (status === 401) console.warn(JSON.stringify({ component: 'engine_egress', event: 'engine_token_rejected' }));
     const passable = status >= 300 && status <= 599 && status !== 304 ? status : 502;
     const retryAfter = policy.anthropicHeaders ? upstream.headers.get('retry-after') : null;
@@ -546,11 +568,7 @@ async function answer(
   const first = timing.start('provider', 'first_sse', headersAt);
   const last = timing.start('provider', 'last_byte', headersAt);
   let lastAt: number | undefined;
-  const scanner = policy.scan(async (report) => {
-    const stored = await timing.measure('provider', 'usage_report',
-      () => stub.engineEgress({ op: 'report', placeholder, report: { ...report, seq: spend.seq } }), result => !result.allow);
-    if (!stored.allow) throw new Error('The grant ended before its usage was stored.');
-  }, () => {
+  const scanner = policy.scan(storeReport, () => {
     lastAt = timing.now();
     first('ok', undefined, lastAt);
   });
@@ -568,7 +586,10 @@ async function answer(
       if (lastAt !== undefined) last(outcome, undefined, lastAt);
       timing.end();
     };
-    void body.pipeTo(scanner.writable).then(() => end('ok'), () => end('error'));
+    void body.pipeTo(scanner.writable, policy.anthropicHeaders ? {} : { signal: request.signal }).then(() => end('ok'), async () => {
+      try { await interrupted(); } catch { /* Stop also settles pending usage under the grant fence. */ }
+      end('error');
+    });
   }
   return {
     response: new Response(body ? scanner.readable : null, { status, headers: passed }),

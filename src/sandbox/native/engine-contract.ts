@@ -21,7 +21,7 @@ const report = v.strictObject({
   /** The permit that let the request through. */
   seq: v.pipe(count, v.minValue(1)),
   responseId: v.pipe(v.string(), v.maxLength(128)),
-  state: v.picklist(['started', 'final']),
+  state: v.picklist(['started', 'final', 'unknown']),
   usage: v.strictObject({ input: count, output: count, cacheRead: count, cacheWrite: count }),
 });
 

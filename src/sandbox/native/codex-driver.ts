@@ -71,6 +71,13 @@ function id(value: unknown) {
   return value;
 }
 
+const notifications = new Set([
+  'configWarning', 'remoteControl/status/changed', 'account/rateLimits/updated', 'thread/started',
+  'thread/status/changed', 'thread/settings/updated', 'turn/started', 'turn/completed',
+  'thread/tokenUsage/updated', 'item/agentMessage/delta', 'item/started', 'item/completed',
+  'item/reasoning/summaryTextDelta', 'item/reasoning/summaryPartAdded', 'item/reasoning/textDelta',
+]);
+
 function catalog(reads: DriverTurn['reads']) {
   const names = new Set<string>();
   return reads.map(({ name, description, inputSchema }) => {
@@ -271,23 +278,30 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
   function receive(msg: Record<string, unknown>) {
     if (!('method' in msg)) return response(msg);
     check(!('error' in msg) && !('result' in msg));
+    const method = msg.method;
+    check(typeof method === 'string');
+    if (!('id' in msg) && !notifications.has(method)) {
+      const kind = ['account', 'thread', 'turn', 'item', 'error', 'warning'].find(
+        prefix => method === prefix || method.startsWith(prefix + '/')) ?? 'other';
+      console.warn({ event: 'chickpea.codex.unknown_notification', kind });
+      check(false);
+    }
     const p = object(msg.params);
     if ('id' in msg) {
-      check(msg.method === 'item/tool/call' && !completed && turnId && p.threadId === threadId && p.turnId === turnId);
+      check(method === 'item/tool/call' && !completed && turnId && p.threadId === threadId && p.turnId === turnId);
       return enqueue(msg.id, p);
     }
-    check(typeof msg.method === 'string');
-    if (msg.method === 'configWarning') {
+    if (method === 'configWarning') {
       check(typeof p.summary === 'string' && p.summary.startsWith('Codex could not find bubblewrap on PATH.'));
       return;
     }
-    if (msg.method === 'remoteControl/status/changed') return check(p.status === 'disabled');
-    if (msg.method === 'account/rateLimits/updated') return;
-    if (msg.method === 'thread/started') return check(threadId && object(p.thread).id === threadId);
+    if (method === 'remoteControl/status/changed') return check(p.status === 'disabled');
+    if (method === 'account/rateLimits/updated') return;
+    if (method === 'thread/started') return check(threadId && object(p.thread).id === threadId);
     check(threadId && p.threadId === threadId);
-    if (msg.method === 'thread/status/changed' || msg.method === 'thread/settings/updated') return;
-    if (msg.method === 'turn/started') return check(turnId && object(p.turn).id === turnId);
-    if (msg.method === 'turn/completed') {
+    if (method === 'thread/status/changed' || method === 'thread/settings/updated') return;
+    if (method === 'turn/started') return check(turnId && object(p.turn).id === turnId);
+    if (method === 'turn/completed') {
       const done = object(p.turn);
       check(turnId && done.id === turnId && done.status === 'completed' &&
         done.error == null && text && !queued && !completed);
@@ -296,21 +310,21 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
       return;
     }
     check(turn && turnId && !completed && p.turnId === turnId);
-    if (msg.method === 'thread/tokenUsage/updated') {
+    if (method === 'thread/tokenUsage/updated') {
       check(!queued);
       continuation = false;
-    } else if (msg.method === 'item/agentMessage/delta') {
+    } else if (method === 'item/agentMessage/delta') {
       if (finalId && p.itemId === finalId && text === undefined) {
         check(typeof p.delta === 'string');
         turn.onAnswerDelta?.(p.delta);
       }
-    } else if (msg.method === 'item/started' || msg.method === 'item/completed') {
+    } else if (method === 'item/started' || method === 'item/completed') {
       const item = object(p.item);
       if (item.type === 'dynamicToolCall') {
         check(item.namespace == null && reads.some(r => r.name === item.tool));
       } else if (item.type === 'agentMessage') {
         if (item.phase !== 'final_answer') return;
-        if (msg.method === 'item/started') {
+        if (method === 'item/started') {
           check(!finalId && !queued);
           finalId = id(item.id);
           timing?.start('cli', 'first_answer')();
@@ -319,7 +333,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
           text = item.text;
         }
       } else check(item.type === 'userMessage' || item.type === 'reasoning');
-    } else check(msg.method.startsWith('item/reasoning/'));
+    } else check(method.startsWith('item/reasoning/'));
   }
 
   child.once('exit', () => timing?.start('cli', 'exit')());
@@ -359,7 +373,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
       check(model);
       reads = input.reads;
       await request('thread/start', {
-        model, cwd, ephemeral: true, baseInstructions: input.instructions, developerInstructions: input.instructions,
+        model, cwd, ephemeral: true, baseInstructions: input.instructions, developerInstructions: '',
         approvalPolicy: 'never', sandbox: 'read-only', environments: [], isolatedDynamicTools: true, dynamicTools: catalog(reads),
       });
       let message = input.message;

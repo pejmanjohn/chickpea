@@ -1,3 +1,4 @@
+import { pins } from '../sandbox/native/engine-routes.ts';
 import { deploymentRoute, turnPayer, type TurnPayer } from '../slack/turn-payer.ts';
 import type { AgentFunding } from '../config/agent-funding.ts';
 import type { FrozenRuntimeModelRoute, ResolvedRuntimeModel } from '../config/runtime-model.ts';
@@ -9,7 +10,7 @@ import type { SlackRunPresentation } from '../slack/run-presentations.ts';
 import type { RuntimePlanV2 } from './runtime-plan.ts';
 
 export type FrozenEngineRoute = Extract<FrozenRuntimeModelRoute, { source: 'native_engine' }>;
-type Unavailable = 'invalid_variable' | 'model_not_anthropic';
+type Unavailable = 'invalid_variable' | 'model_mismatch';
 
 /**
  * Tests only. The Node target is not Cloudflare, and its Agent side has no
@@ -28,7 +29,8 @@ export function engineRouteFor(given: PlatformEnv | undefined, agentId: string, 
   if (!nativeEnginesConfigured(env)) return undefined;
   const routes = parseEngineRoutes(env?.CHICKPEA_NATIVE_ENGINES);
   if (routes.length === 0) return unavailable('invalid_variable');
-  return /^anthropic\/./.test(canonicalModel) ? deploymentRoute(env, agentId) : unavailable('model_not_anthropic');
+  const route = deploymentRoute(env, agentId);
+  return !route || pins[route.engine].pattern.test(canonicalModel) ? route : unavailable('model_mismatch');
 }
 
 let reported = false;
@@ -47,7 +49,7 @@ export function engineRuntimeModel(
   canonicalModel: string,
 ): { runtimeModel: string; runtimeModelRoute: FrozenEngineRoute } {
   return {
-    runtimeModel: `${route.engine}/${canonicalModel.slice('anthropic/'.length)}`,
+    runtimeModel: `${route.engine}/${canonicalModel.split('/')[1]}`,
     runtimeModelRoute: { source: 'native_engine', engine: route.engine },
   };
 }

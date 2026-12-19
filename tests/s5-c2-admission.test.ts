@@ -44,6 +44,9 @@ const facts: EngineAdmissionFacts = {
 
 test('eligibility fails closed on every missing fact and projects only the engine reference', () => {
   assert.deepEqual(engineAdmission(facts), turn);
+  assert.deepEqual(engineAdmission({ ...facts, route: { ...route, engine: 'codex' }, model: 'openai/gpt-5.5' }),
+    { ...turn, engine: 'codex', apiModel: 'gpt-5.5' });
+  assert.equal(engineAdmission({ ...facts, route: { ...route, engine: 'codex' }, model: 'openai/gpt-5.4' }), 'model');
   for (const key of Object.keys(facts)) {
     assert.equal(typeof engineAdmission({ ...facts, [key]: undefined }), 'string', key);
   }

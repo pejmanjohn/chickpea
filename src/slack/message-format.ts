@@ -922,7 +922,7 @@ function contentBlockFor(rendered: RenderedSlackMessage): SlackMessageBlock {
 }
 
 /** A native engine's name, as its provider and a reply's footer give it. */
-export const NATIVE_ENGINE_NAMES = { 'claude-code': 'Claude Code' } as const;
+export const NATIVE_ENGINE_NAMES = { 'claude-code': 'Claude Code', codex: 'Codex' } as const;
 
 /**
  * The footer's model label. A turn in which a coding worker ran names the

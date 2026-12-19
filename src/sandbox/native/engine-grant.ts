@@ -78,7 +78,8 @@ export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall): Eng
     const { report } = call;
     const prior = grant.report;
     if (report.seq !== grant.spentSeq) return deny;
-    if (prior && (prior.responseId !== report.responseId || (prior.state === 'final' && report.state !== 'final') ||
+    if (prior && (prior.state === 'unknown' || (prior.state === 'final' && report.state !== 'final') ||
+      (prior.responseId !== report.responseId && !(grant.catalog && prior.state === 'started' && !prior.responseId)) ||
       (Object.keys(prior.usage) as (keyof typeof prior.usage)[]).some(key => report.usage[key] < prior.usage[key]))) return deny;
     grant.report = report;
     return { allow: true, seq: report.seq };
@@ -88,7 +89,10 @@ export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall): Eng
     if (call.model !== grant.turn.apiModel || grant.permittedSeq <= Math.max(grant.spentSeq, grant.closedSeq ?? 0) || grant.spent >= MAX_TURN_MODEL_REQUESTS) return deny;
     grant.spentSeq = grant.permittedSeq;
     grant.spent++;
-    delete grant.report;
+    // Commit a pending record with the spend, even if headers never arrive.
+    if (grant.catalog) grant.report = { seq: grant.spentSeq, responseId: '', state: 'started',
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+    else delete grant.report;
   }
   const binding = call.op === 'check' && grant.catalog && { model: grant.turn.apiModel, ...grant.catalog };
   return { allow: true, seq: grant.permittedSeq, ...(binding ? { binding } : {}) };

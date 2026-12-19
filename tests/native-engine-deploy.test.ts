@@ -34,6 +34,10 @@ const placeholder = 'disabled-parked-native-engine';
 const token = 'fake-private-engine-credential';
 const codexSecret = 'NATIVE_ENGINE_CODEX_AUTH';
 const secret = 'NATIVE_ENGINE_CLAUDE_TOKEN';
+function fixtureAuth(accountId = 'fixture-account', exp = now / 1000 + 86_401) {
+  const payload = Buffer.from(JSON.stringify({ exp, 'https://api.openai.com/auth': { chatgpt_account_id: accountId } }));
+  return { accessToken: 'fixture.' + payload.toString('base64url') + '.signature', accountId };
+}
 const vars = {
   CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(now + 86_400_000),
   CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: 'agent_a', engine: 'claude-code', ownerMembershipId: 'member_owner' }]),
@@ -69,13 +73,13 @@ function harness(t: TestContext) {
     migration: 'v2', missingTag: false, ownerClass: 'EngineOwner', ownerId: 'c'.repeat(32), ownerScript: name, omitOwner: false,
     expiresAt: now + 2 * 86_400_000, remaining: 86_400_000, moved: false, changedAfterUpload: false,
     sharedEnd: Infinity, buildMs: 0, lateUpload: false, ignoreSignal: false, lost: false, signalStep: 'deploy',
-    onlyListed: false, dropped: false, lag: false, missing: false, signal: '', stderr: token, badImage: '', failPark: false, failSettings: false, failDelete: false, duplicate: false,
+    onlyListed: false, dropped: false, lag: false, missing: false, signal: '', stderr: token, badImage: '', failPark: false, failedKey: '', failSettings: false, failDelete: false, duplicate: false,
     otherBinding: false, wrongService: false, routes: vars.CHICKPEA_NATIVE_ENGINES, rotateAfterListing: false,
     settings: { annotations: {}, compatibility_date: runtime.compatibility_date, compatibility_flags: runtime.compatibility_flags,
       logpush: false, placement: {}, tags: [], tail_consumers: [], usage_model: runtime.usage_model } as Record<string, unknown>,
     containers: containers() as ReturnType<typeof containers> | undefined,
     exists: true, app: true, wrongId: false, keepApp: false, name, appName: app, policy: 'durable_object', namespace: id,
-    tags: [tag], listingLags: 0, repo: app, exposed: false, bound: false, leftover: false, ended: false, rotated: false,
+    tags: [tag], listingLags: 0, repo: app, exposed: false, bound: false, mainKey: secret, leftover: false, ended: false, rotated: false,
     version: registration.servingVersion, nonce: 'nonce', vars, failUpload: false, failPush: false,
     configPath: '', context: '', upload: '', uploadedValue: '', clock: now,
   };
@@ -246,7 +250,7 @@ function harness(t: TestContext) {
           assert.equal(existsSync(state.upload), false);
         }
         if (state.missing) return Response.json({ success: false }, { status: 404 });
-        if (state.failPark) return Response.json({ success: false }, { status: 403 });
+        if (state.failPark || state.failedKey === key) return Response.json({ success: false }, { status: 403 });
         if (key === secret) state.uploadedValue = placeholder;
         else state.codex = placeholder;
         state.containers = undefined;
@@ -274,7 +278,7 @@ function harness(t: TestContext) {
         else if (path === '/workers/services/' + name + '?force=false') {
           if (state.failDelete) return Response.json({ success: false }, { status: 409 });
           state.exists = false;
-        } else if (path === '/workers/scripts/' + lane + '/secrets/' + secret) {
+        } else if (path === '/workers/scripts/' + lane + '/secrets/' + state.mainKey) {
           state.leftover = false;
           state.version = 'updated-main';
         }
@@ -303,7 +307,7 @@ function harness(t: TestContext) {
       const mainBindings = [
         { type: 'd1', id: 'db', name: 'AUTH_DB' },
         { name: 'TAG_STATE', type: 'durable_object_namespace', class_name: 'TagStateStore', namespace_id: 'state' },
-        ...(state.leftover || state.lag ? [{ name: secret, type: 'secret_text', text: token }] : []),
+        ...(state.leftover || state.lag ? [{ name: state.mainKey, type: 'secret_text', text: token }] : []),
         ...(state.bound ? [{ name: 'ENGINE' }, { name: 'CHICKPEA_NATIVE_ENGINES', type: 'plain_text', text: state.routes }] : []),
         ...(state.otherBinding ? [{ name: 'OTHER', script_name: name }] : []),
         ...(state.wrongService ? [{ name: 'OTHER', service: name }] : []),
@@ -606,6 +610,16 @@ test('real deploy refuses a leftover before building, only the fixed inert place
   await h.run('deploy');
   assert.equal(h.state.uploadedValue, placeholder);
   assert.equal(h.state.leftover, true);
+});
+
+test('Codex auth on main blocks upload and can be removed by exact name', async t => {
+  const h = harness(t);
+  h.state.mainKey = codexSecret;
+  h.state.leftover = true;
+  await assert.rejects(h.run('deploy'), /NATIVE_ENGINE_CODEX_AUTH remains/);
+  await h.run('remove-main-secret', '--secret', codexSecret);
+  assert.deepEqual(h.mutations, ['/workers/scripts/' + lane + '/secrets/' + codexSecret]);
+  assert.equal(h.state.leftover, false);
 });
 
 test('remove-main-secret refuses other targets and waits out stale readback without a second DELETE', async t => {
@@ -931,8 +945,10 @@ test('Codex routes require strict private JSON, upload both secrets and park bot
   const h = harness(t);
   h.env.CHICKPEA_NATIVE_ENGINES = vars.CHICKPEA_NATIVE_ENGINES.replace('claude-code', 'codex');
   await assert.rejects(h.run('deploy'), /require NATIVE_ENGINE_CODEX_AUTH/);
-  const auth = { accessToken: 'fixture.private.token', accountId: 'fixture-account' };
-  for (const value of [auth, '', '{}', placeholder, JSON.stringify({ ...auth, extra: true }),
+  const auth = fixtureAuth();
+  for (const value of [auth, JSON.stringify({ ...auth, accountId: 'other' }),
+    JSON.stringify(fixtureAuth('fixture-account', now / 1000 + 86_400)),
+    JSON.stringify({ ...auth, accessToken: 'fixture.private.token' }), '', '{}', placeholder, JSON.stringify({ ...auth, extra: true }),
     JSON.stringify({ ...auth, accountId: 'bad id' }), JSON.stringify({ ...auth, accessToken: 'bad\nvalue' })]) {
     writeFileSync(h.file, JSON.stringify({ [secret]: token, [codexSecret]: value }));
     await assert.rejects(h.run('deploy'), /Invalid NATIVE_ENGINE_CODEX_AUTH/);
@@ -956,13 +972,34 @@ test('failed secret PUT still attempts the second revocation and never claims su
   h.state.failPark = true;
   await assert.rejects(h.run('park'), /HTTP 403/);
   assert.deepEqual(h.state.puts, [secret, codexSecret]);
-  assert.equal(h.mutations.length, 2);
+  assert.equal(h.mutations.length, 3);
+  assert.deepEqual(h.state.vars, inert);
   assert.ok(!h.events.includes('commit'));
+});
+
+for (const failedKey of [secret, codexSecret]) {
+  test('the inert patch still runs after a failed ' + failedKey + ' PUT, preserving the first error', async t => {
+    const h = harness(t);
+    Object.assign(h.state, { failedKey, failSettings: true });
+    await assert.rejects(h.run('park'), /HTTP 403/);
+    assert.deepEqual(h.state.puts, [secret, codexSecret]);
+    assert.equal(h.mutations.at(-1), '/workers/scripts/' + name + '/settings');
+  });
+}
+
+test('a short account selector may occur within another identifier but cannot be a route value', async t => {
+  const h = harness(t);
+  h.state.expectedAuth = JSON.stringify(fixtureAuth('agent'));
+  writeFileSync(h.file, JSON.stringify({ [secret]: token, [codexSecret]: h.state.expectedAuth }));
+  h.env.CHICKPEA_NATIVE_ENGINES = vars.CHICKPEA_NATIVE_ENGINES.replace('agent_a', 'agent');
+  await assert.rejects(h.run('deploy'), /companion secret in variables/);
+  h.env.CHICKPEA_NATIVE_ENGINES = vars.CHICKPEA_NATIVE_ENGINES;
+  await h.run('deploy');
 });
 
 test('Codex custody rejects env input and redacts both components from upload failures', async t => {
   const h = harness(t);
-  const auth = { accessToken: 'fabricated-opaque', accountId: 'private-fixture' };
+  const auth = fixtureAuth('private-fixture');
   h.env.NATIVE_ENGINE_CODEX_AUTH = JSON.stringify(auth);
   await assert.rejects(h.run('deploy'), /private companion secrets file/);
   delete h.env.NATIVE_ENGINE_CODEX_AUTH;
@@ -976,4 +1013,15 @@ test('Codex custody rejects env input and redacts both components from upload fa
     return true;
   });
   assert.deepEqual(h.state.puts, [secret, codexSecret]);
+});
+
+test('a build cannot extend the activation past the validated token lifetime', async t => {
+  const h = harness(t);
+  h.env.CHICKPEA_ENGINE_UNTIL = String(now + 2 * 86_400_000);
+  h.state.buildMs = 2000;
+  h.state.expectedAuth = JSON.stringify(fixtureAuth());
+  writeFileSync(h.file, JSON.stringify({ [secret]: token, [codexSecret]: h.state.expectedAuth }));
+  await assert.rejects(h.run('deploy'), /Invalid NATIVE_ENGINE_CODEX_AUTH/);
+  assert.equal(h.state.upload, '');
+  assert.deepEqual(h.mutations, []);
 });

@@ -59,6 +59,7 @@ test('refuses group- or world-readable files, relative paths, and malformed cont
 
 test('refuses wrapper-managed names, bad identifiers, and empty values', () => {
   for (const [contents, pattern] of [
+    [JSON.stringify({ NATIVE_ENGINE_CODEX_AUTH: 'x' }), /managed by the deployment wrapper/],
     [JSON.stringify({ CHICKPEA_AUTH_SECRET: 'x' }), /managed by the deployment wrapper/],
     [JSON.stringify({ 'browserbase-key': 'x' }), /not a valid secret name/],
     [JSON.stringify({ BROWSERBASE_API_KEY: '   ' }), /non-empty string/],

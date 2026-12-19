@@ -495,7 +495,7 @@ test('a tool change or a large result cannot replace the engine when the link la
 
 // Real host, grant, daemon and store. The fixture CLI calls the first tool
 // between two permits. Stand in for the intercepted POST on each permit.
-async function answering(t: TestContext) {
+async function answering(t: TestContext, loseErase = false) {
   const fixture = setup(t);
   const { container, deps, egress, grant, link } = fixture;
   const tasks: Promise<void>[] = [];
@@ -516,7 +516,15 @@ async function answering(t: TestContext) {
     assert.deepEqual(await spend(), { allow: true, seq });
     assert.deepEqual(await egress({ op: 'report', placeholder: grant()!.placeholder, report: report(seq) }), { allow: true, seq });
   };
-  const host = engineHost(undefined, TURN, { sandbox: { engineLink: link } });
+  const calls: string[] = [];
+  const releases: EngineLinkResult[] = [];
+  const host = engineHost(undefined, TURN, { sandbox: { async engineLink(call) {
+    calls.push(call.op === 'exchange' ? call.request.command.kind : call.op);
+    const result = await link(call);
+    if (loseErase && result.ok && result.released) throw new Error('Lost terminal reply');
+    if (call.op === 'release') releases.push(result);
+    return result;
+  } } });
   const turn = open({ authority: authority().authority, host });
   const messages = [system, request('Order?')];
   const tool = await turn.harness.step(messages, signal);
@@ -525,7 +533,7 @@ async function answering(t: TestContext) {
   finish(messages, READ, 'toolu_1', { order: '43' }, 'shipped');
   const stop = new AbortController();
   const answer = () => turn.harness.step(messages, stop.signal);
-  return { ...fixture, engine, turn, answer, stop, tasks, traces, spend, last: report(3) };
+  return { ...fixture, calls, releases, engine, turn, answer, stop, tasks, traces, spend, last: report(3) };
 }
 
 test('Flue receives the answer and last usage while destroy is blocked, with the same turn still fenced', { timeout: 3000 }, async t => {
@@ -738,6 +746,16 @@ test('a native answer checks authority during erase, then again after revocation
   await turn.close();
   assert.equal(checks, 4);
   assert.deepEqual(during, ['start', 'erase']);
+});
+
+test('lost terminal erase reply withholds the answer and confirms release without a stop loop', async t => {
+  const { answer, turn, tasks, calls, releases, deps } = await answering(t, true);
+  await assert.rejects(answer);
+  await turn.close();
+  await Promise.all(tasks);
+  assert.equal((await deps.store.read()).phase, 'retired');
+  assert.deepEqual(releases, [{ ok: true }]);
+  assert.ok(calls.filter(kind => kind === 'stop').length <= 1);
 });
 
 test('a final erase closes the grant with one durable write and one round trip', async t => {

@@ -1,29 +1,21 @@
 import * as v from 'valibot';
-import type { FrozenRuntimeModelRoute } from '../../config/runtime-model.ts';
 import type { EngineSandbox } from './engine-host.ts';
 
-export type NativeEngineId = Extract<FrozenRuntimeModelRoute, { source: 'native_engine' }>['engine'];
-export interface EngineRoute {
-  readonly agentId: string;
-  readonly engine: NativeEngineId;
-  readonly ownerMembershipId: string;
-}
-
+// Used inside synchronous queue and funding transactions.
+export const pins = {
+  'claude-code': { pattern: /^anthropic\/claude-[a-z0-9]+(?:[.-][a-z0-9]+)*$/, lane: 'anthropic_api_key' },
+  codex: { pattern: /^openai\/gpt-5\.5$/, lane: 'openai_subscription' },
+} as const;
+export type NativeEngineId = keyof typeof pins;
+export const engines = Object.keys(pins) as NativeEngineId[];
 const text = v.pipe(v.string(), v.nonEmpty());
-const engineRoutes = v.pipe(
-  v.array(v.strictObject({ agentId: text, engine: v.picklist(['claude-code'] satisfies NativeEngineId[]), ownerMembershipId: text })),
-  // A second entry for one Agent would leave its engine or its paying owner ambiguous.
-  v.check((routes) => new Set(routes.map(({ agentId }) => agentId)).size === routes.length),
-);
+const route = v.strictObject({ agentId: text, engine: v.picklist(engines), ownerMembershipId: text });
+export type EngineRoute = Readonly<v.InferOutput<typeof route>>;
+const routes = v.pipe(v.array(route), v.check(list => new Set(list.map(r => r.agentId)).size === list.length));
 
-/** The variable's routes. Anything invalid, including an Agent named twice, gives none. */
 export function parseEngineRoutes(raw: unknown): readonly EngineRoute[] {
-  try {
-    const parsed = v.safeParse(engineRoutes, typeof raw === 'string' ? JSON.parse(raw) : raw);
-    return parsed.success ? parsed.output : [];
-  } catch {
-    return [];
-  }
+  try { return v.parse(routes, typeof raw === 'string' ? JSON.parse(raw) : raw); }
+  catch { return []; }
 }
 
 interface EngineNamespace {

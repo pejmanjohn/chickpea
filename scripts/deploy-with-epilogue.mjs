@@ -202,7 +202,7 @@ try {
         deployArgs.splice(i--, arg === '--var' ? 2 : 1);
         continue;
       }
-      if (/^(?:NATIVE_ENGINE_CLAUDE_TOKEN|ENGINE|CHICKPEA_(?:NATIVE_)?ENGINE_\w+)[:=]/.test(value)) {
+      if (/^(?:NATIVE_ENGINE_CLAUDE_TOKEN|NATIVE_ENGINE_CODEX_AUTH|ENGINE|CHICKPEA_(?:NATIVE_)?ENGINE_\w+)[:=]/.test(value)) {
         throw new Error('Engine bindings cannot be supplied as Worker variables.');
       }
     }
@@ -1333,8 +1333,12 @@ if (!deployArgs.includes('--dry-run')) {
       verifyRemoteAuthSchema(builtArtifact);
     }
     remoteWorker = inspectRemoteWorker(builtArtifact);
-    if (process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on' && remoteWorker.names.has('NATIVE_ENGINE_CLAUDE_TOKEN')) {
-      throw new Error('NATIVE_ENGINE_CLAUDE_TOKEN is still on main. Run native-engine-deploy.mjs remove-main-secret first.');
+    if (process.env.CHICKPEA_DEPLOY_NATIVE_ENGINE === 'on') {
+      for (const key of ['NATIVE_ENGINE_CLAUDE_TOKEN', 'NATIVE_ENGINE_CODEX_AUTH']) {
+        if (remoteWorker.names.has(key)) {
+          throw new Error(key + ' is still on main. Run native-engine-deploy.mjs remove-main-secret --secret ' + key + ' first.');
+        }
+      }
     }
     if (installationLane && remoteWorker.exists) {
       throw new Error('The reserved fresh-install Worker already exists. Preserve it for recovery; a fresh install must not overwrite existing Worker state.');

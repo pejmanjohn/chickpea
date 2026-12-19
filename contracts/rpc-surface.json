@@ -4858,7 +4858,12 @@
             "#FrozenOpenRouterLiveModelRoute",
             {
               "object": {
-                "engine": "\"claude-code\"",
+                "engine": {
+                  "union": [
+                    "\"claude-code\"",
+                    "\"codex\""
+                  ]
+                },
                 "source": "\"native_engine\""
               }
             },
@@ -5377,7 +5382,12 @@
             "agentRevision": "number",
             "comparison": "string",
             "createdAt": "number",
-            "engine": "\"claude-code\"",
+            "engine": {
+              "union": [
+                "\"claude-code\"",
+                "\"codex\""
+              ]
+            },
             "kind": "\"engine\"",
             "modelPin": "string",
             "ownerMembershipId": "string",
@@ -7389,7 +7399,12 @@
       "union": [
         {
           "object": {
-            "engine": "\"claude-code\"",
+            "engine": {
+              "union": [
+                "\"claude-code\"",
+                "\"codex\""
+              ]
+            },
             "kind": "\"engine\"",
             "modelPin": "string"
           }
@@ -7674,7 +7689,12 @@
             "#FrozenOpenRouterLiveModelRoute",
             {
               "object": {
-                "engine": "\"claude-code\"",
+                "engine": {
+                  "union": [
+                    "\"claude-code\"",
+                    "\"codex\""
+                  ]
+                },
                 "source": "\"native_engine\""
               }
             },
@@ -20306,7 +20326,12 @@
             "#FrozenOpenRouterLiveModelRoute",
             {
               "object": {
-                "engine": "\"claude-code\"",
+                "engine": {
+                  "union": [
+                    "\"claude-code\"",
+                    "\"codex\""
+                  ]
+                },
                 "source": "\"native_engine\""
               }
             },
@@ -20574,7 +20599,12 @@
             "#FrozenOpenRouterLiveModelRoute",
             {
               "object": {
-                "engine": "\"claude-code\"",
+                "engine": {
+                  "union": [
+                    "\"claude-code\"",
+                    "\"codex\""
+                  ]
+                },
                 "source": "\"native_engine\""
               }
             },

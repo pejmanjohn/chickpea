@@ -9,6 +9,9 @@ const RESPONSES = BASE + 'codex/responses';
 const STARTUP = new Set([
   BASE + 'codex/models?client_version=0.179.0', BASE + 'wham/accounts/check', BASE + 'wham/settings/user',
 ]);
+export function codexEndpoint({ method, url }: Request) {
+  return method === 'GET' ? STARTUP.has(url) : method === 'POST' && url === RESPONSES;
+}
 const LIMIT = 2 * 1024 * 1024;
 const refused = ['cookie', 'proxy-authorization', 'x-api-key', 'api-key', 'upgrade', 'sec-websocket-key', 'content-encoding'];
 const uuid = v.pipe(v.string(), v.uuid());
@@ -133,7 +136,7 @@ async function readBody(request: Request) {
 /** The dispatcher must check the launch for local reads and spend one fresh
  * permit for each responses decision before obtaining a credential. */
 export async function decideCodexEgress(request: Request, binding: CodexBinding): Promise<CodexDecision> {
-  const { method, url, headers, signal } = request;
+  const { method, headers, signal } = request;
   const { placeholder, model, effort } = binding;
   if (refused.some(key => headers.has(key)) || /\bupgrade\b/i.test(headers.get('connection') ?? '')) {
     return { kind: 'deny', reason: 'headers' };
@@ -141,8 +144,8 @@ export async function decideCodexEgress(request: Request, binding: CodexBinding)
   if (!/^cpe-codex-[a-f0-9]{32}$/.test(placeholder) ||
       !constantTimeTextEqual(headers.get('authorization') ?? '', 'Bearer ' + placeholder) ||
       headers.get('chatgpt-account-id') !== 'synthetic-account') return { kind: 'deny', reason: 'placeholder' };
-  if (method === 'GET' && STARTUP.has(url)) return { kind: 'local', placeholder, status: 404 };
-  if (method !== 'POST' || url !== RESPONSES) return { kind: 'deny', reason: 'route' };
+  if (!codexEndpoint(request)) return { kind: 'deny', reason: 'route' };
+  if (method === 'GET') return { kind: 'local', placeholder, status: 404 };
   const agent = headers.get('user-agent');
   if (headers.get('content-type') !== 'application/json' || headers.get('accept') !== 'text/event-stream' ||
       headers.get('originator') !== 'chickpea' || !agent ||
@@ -178,11 +181,11 @@ export async function decideCodexEgress(request: Request, binding: CodexBinding)
   } catch { return { kind: 'deny', reason: 'body_syntax' }; }
 }
 
-export type CodexUsage = { state: 'unknown' } | { state: 'final'; responseId: string; usage: EngineReport['usage'] };
+export type CodexUsage = { state: 'unknown' } | { state: 'started'; responseId: string } | { state: 'final'; responseId: string; usage: EngineReport['usage'] };
 const completion = v.object({
-  type: v.literal('response.completed'),
+  type: v.picklist(['response.completed', 'response.incomplete']),
   response: v.object({
-    id: v.pipe(v.string(), v.regex(/^[\w-]{1,128}$/)), status: v.literal('completed'),
+    id: v.pipe(v.string(), v.regex(/^[\w-]{1,128}$/)), status: v.picklist(['completed', 'incomplete']),
     usage: v.object({
       input_tokens: count, input_tokens_details: v.object({ cached_tokens: count }), output_tokens: count, total_tokens: count,
     }),
@@ -192,11 +195,20 @@ const completion = v.object({
 function usage(data: string): CodexUsage | undefined {
   let event: unknown;
   try { event = JSON.parse(data); } catch { return; }
+  const kind = v.safeParse(v.object({ type: v.string() }), event);
+  if (!kind.success) return;
+  if (kind.output.type === 'response.created') {
+    const created = v.safeParse(v.object({ response: v.object({ id: name }) }), event);
+    if (created.success) return { state: 'started', responseId: created.output.response.id };
+    return;
+  }
+  if (kind.output.type === 'response.failed' || kind.output.type === 'error') return { state: 'unknown' };
+  if (!['response.completed', 'response.incomplete'].includes(kind.output.type)) return;
   const parsed = v.safeParse(completion, event);
-  if (!parsed.success) return;
+  if (!parsed.success || parsed.output.type !== 'response.' + parsed.output.response.status) return { state: 'unknown' };
   const { id: responseId, usage: u } = parsed.output.response;
   const cached = u.input_tokens_details.cached_tokens;
-  if (cached > u.input_tokens || u.total_tokens !== u.input_tokens + u.output_tokens) return;
+  if (cached > u.input_tokens || u.total_tokens !== u.input_tokens + u.output_tokens) return { state: 'unknown' };
   return { state: 'final', responseId,
     usage: { input: u.input_tokens - cached, cacheRead: cached, output: u.output_tokens, cacheWrite: 0 } };
 }
@@ -205,6 +217,7 @@ function usage(data: string): CodexUsage | undefined {
  * event, including multiline data, independently of transport chunk sizes. */
 export function codexUsageScanner(report: (value: CodexUsage) => Promise<void>, onByte?: () => void): TransformStream<Uint8Array, Uint8Array> {
   let reported = false;
+  let started: string | undefined;
   let skipping = false;
   let line = '';
   let data = '';
@@ -212,7 +225,11 @@ export function codexUsageScanner(report: (value: CodexUsage) => Promise<void>, 
   const decoder = new TextDecoder();
   async function finish(value: CodexUsage = { state: 'unknown' }) {
     if (reported) return;
-    reported = true;
+    if (value.state !== 'unknown' && started && started !== value.responseId) value = { state: 'unknown' };
+    if (value.state === 'started') {
+      if (started) return;
+      started = value.responseId;
+    } else reported = true;
     await report(value);
   }
   const scanner: Transformer<Uint8Array, Uint8Array> & { cancel(): Promise<void> } = {
@@ -250,7 +267,8 @@ export function codexUsageScanner(report: (value: CodexUsage) => Promise<void>, 
       controller.enqueue(chunk);
     },
     flush: () => finish(),
-    cancel: () => finish(),
+    // Stop can fence the grant first. The outbound pipe retries interrupted accounting.
+    cancel: () => finish().catch(() => {}),
   };
   return new TransformStream(scanner);
 }

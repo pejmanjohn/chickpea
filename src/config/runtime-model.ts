@@ -1,3 +1,4 @@
+import { pins } from '../sandbox/native/engine-routes.ts';
 import { isCloudflareTarget } from './runtime-target.ts';
 import { planDependencies } from '../chatgpt-plan/connection.ts';
 import { bindChatgptPlanProvider, CHATGPT_PLAN_PROVIDER, registerChatgptPlanModel } from '../chatgpt-plan/provider.ts';
@@ -74,7 +75,7 @@ export type FrozenRuntimeModelRoute =
   | FrozenHostedCatalogModelRoute
   | FrozenOpenRouterLiveModelRoute
   | { source: 'chatgpt_plan' }
-  | { source: 'native_engine'; engine: 'claude-code' };
+  | { source: 'native_engine'; engine: keyof typeof pins };
 
 export interface FrozenHostedCatalogModelRoute {
   source: 'hosted_catalog';
@@ -242,7 +243,7 @@ export function validateFrozenRuntimeModelRoute(
     return;
   }
   if (route.source === 'native_engine') {
-    if (!/^anthropic\/./.test(canonicalModel) || runtimeModel !== `${route.engine}/${canonicalModel.slice(10)}`) throw new Error('Engine model route does not match.');
+    if (!pins[route.engine].pattern.test(canonicalModel) || runtimeModel !== `${route.engine}/${canonicalModel.split('/')[1]}`) throw new Error('Engine model route does not match.');
     return;
   }
   materializeFrozenRuntimeModelRoute(canonicalModel, runtimeModel, route);

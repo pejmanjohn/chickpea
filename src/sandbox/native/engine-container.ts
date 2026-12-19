@@ -19,6 +19,15 @@ import { type engineInstance, engineOwnerId, engineSandboxId } from './engine-co
 import { deadline, EngineStore } from './engine-store.ts';
 import { readProgress } from './practice-worker.ts';
 
+function stopGrant(grant: EngineGrant) {
+  grant.session = 'stopping';
+  if (grant.catalog && grant.report?.state === 'started') grant.report.state = 'unknown';
+}
+
+function pendingUsage(grant: EngineGrant) {
+  return grant.spentSeq && (!grant.report || grant.report.state === 'started');
+}
+
 export interface EngineContainer {
   readonly running: boolean;
   readonly images: Readonly<Record<string, string>>;
@@ -191,7 +200,7 @@ export class EngineState {
           const current = record.slot;
           if (!('grant' in current) || !same(current.grant.job, job)) return;
           if (current.phase !== 'active') record.slot = this.closing(current);
-          else if (current.grant.session === 'open') current.grant.session = 'stopping';
+          else if (current.grant.session === 'open') stopGrant(current.grant);
         });
       }
       let joined = false;
@@ -253,7 +262,7 @@ export class EngineState {
       });
       spend?.(result.allow ? 'ok' : 'refused');
       if (!result.allow) return deny;
-      if (call.op === 'report' && call.report.state === 'final') this.usageReady?.();
+      if (call.op === 'report' && call.report.state !== 'started') this.usageReady?.();
       if (call.op === 'spend') this.instance?.timing.firstRequest?.();
       const slot = await store.read();
       return slot.phase === 'active' && (call.op === 'report' || slot.epoch === this.verified) && container.running && this.valid(slot) &&
@@ -607,7 +616,7 @@ export class EngineState {
           await store.change(({ slot }) => {
             if (slot.phase !== 'active' || slot.epoch !== epoch || !this.valid(slot)) throw new Error('Lost grant.');
             if (command.kind === 'permit') slot.grant.permittedSeq = Math.max(slot.grant.permittedSeq, command.seq);
-            else if (slot.grant.session === 'open') slot.grant.session = 'stopping';
+            else if (slot.grant.session === 'open') stopGrant(slot.grant);
           });
         }
       }
@@ -657,7 +666,7 @@ export class EngineState {
         await store.change(({ slot }) => {
           if (slot.phase !== 'active' || slot.epoch !== epoch || !same(slot.grant.job, job)) throw new Error('Lost session.');
           if (progress.kind === 'erased') slot.grant.session = 'erased';
-          else if (slot.grant.session === 'open') slot.grant.session = 'stopping';
+          else if (slot.grant.session === 'open') stopGrant(slot.grant);
         });
       }
       // Register before reading so a final report cannot race the wait.
@@ -665,7 +674,7 @@ export class EngineState {
       const usage = poll && progress.kind === 'read' ? Promise.withResolvers<void>() : undefined;
       if (usage) this.usageReady = usage.resolve;
       let current = await this.current(epoch);
-      if (usage && poll && current.phase === 'active' && current.grant.spentSeq && current.grant.report?.state !== 'final') {
+      if (usage && poll && current.phase === 'active' && pendingUsage(current.grant)) {
         poll.signal.throwIfAborted();
         poll.signal.addEventListener('abort', () => usage.resolve(), { once: true });
         const timer = setTimeout(usage.resolve, Math.min(POLL_HOLD_MS, deadline(current) - now()));
@@ -675,8 +684,8 @@ export class EngineState {
         current = await this.current(epoch);
       }
       if (current.phase !== 'active' || !container.running || !same(current.grant.job, job)) throw new Error('Lost session.');
-      const { spent, report, spentSeq } = current.grant;
-      if (progress.kind === 'read' && spentSeq && report?.state !== 'final') {
+      const { spent, report } = current.grant;
+      if (progress.kind === 'read' && pendingUsage(current.grant)) {
         // The CLI can start a tool before the stream's final usage delta.
         // Keep the read pending at the daemon until accounting catches up.
         return { ok: true, spent, reply: { job, progress: { kind: 'running' } } };

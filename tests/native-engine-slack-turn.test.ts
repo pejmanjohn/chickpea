@@ -94,6 +94,7 @@ interface Launch {
   grantLaunches?: number;
   previousAllowed?: boolean;
   resultReads?: string[];
+  frames(): { method: string; params: { baseInstructions: string; developerInstructions: string; input: { text: string }[] } }[];
   report(): {
     pid: number;
     argv: string[];
@@ -153,10 +154,14 @@ async function engineSandboxStandIn(enabled: () => boolean) {
             const reportFile = join(home, 'report.json');
             const binary = join(home, 'claude');
             const { mode } = seen;
-            writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${FAKE_CLI}' '${mode}' '${reportFile}' '${READ}' "$@"\n`);
+            if (entry.driver.id === 'codex') {
+              const fake = fileURLToPath(new URL('./fixtures/codex/app-server.mjs', import.meta.url));
+              writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${fake}' 'slack-${mode}' '${reportFile}' '${fixtureMessagesUrl}/v1/messages' "$@"\n`);
+            } else writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${FAKE_CLI}' '${mode}' '${reportFile}' '${READ}' "$@"\n`);
             chmodSync(binary, 0o755);
             seen.launches.push({
               mode, placeholder: launch.placeholder,
+              frames: () => readFileSync(reportFile, 'utf8').trim().split('\n').map(line => JSON.parse(line)),
               report: () => JSON.parse(readFileSync(reportFile, 'utf8')),
             });
             return prepareExecution({
@@ -1030,6 +1035,46 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.equal(calls[0]!.result.content[0]!.text, page, 'the CLI received every line of the page');
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'Item 4999']]);
         });
+
+        decoy = true;
+        resolutions = 0;
+        const ordinary = pi.replies.length;
+        await enroll(lane.stores.config, AGENT, 'openai/gpt-5.5', 'codex');
+        laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', 'codex');
+        for (const mode of ['answer', 'tool']) {
+          await t.test('Codex subscription ' + mode, async () => {
+            if (mode === 'tool') orders.answers.push('parcel-in-transit');
+            const text = 'Please check order 43.';
+            const turn = await say({ user: OWNER, text, mode });
+            assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'OK']]);
+            assert.equal(turn.launches.length, 1);
+            const frames = turn.launches[0]!.frames();
+            const thread = frames.find(frame => frame.method === 'thread/start')!.params;
+            assert.ok(thread.baseInstructions.length > 0);
+            assert.equal(thread.developerInstructions, '');
+            assert.ok(frames.find(frame => frame.method === 'turn/start')!.params.input[0]!.text.includes(text));
+            assert.deepEqual(turn.reads, mode === 'tool' ? [MCP_TOOLS.read] : []);
+            if (mode === 'tool') assert.match(JSON.stringify(frames), /parcel-in-transit/);
+            assert.equal(turn.replyRows.length, mode === 'tool' ? 2 : 1);
+            for (const row of turn.replyRows) assert.deepEqual([row.provider, row.model], ['codex', 'gpt-5.5']);
+            assert.equal(turn.turnRow.credential, null);
+            assert.match(turn.footer!, /via Codex/);
+            assert.equal(resolutions, 0);
+          });
+        }
+        await t.test('Codex teammate is silent', async () => {
+          const turn = await say({ user: MEMBER, text: 'Check order 43.' });
+          assert.deepEqual([turn.launches, turn.finals], [[], []]);
+        });
+        setVariable(true);
+        await t.test('Codex funding and a Claude-only allow-list reserve one creator failure', async () => {
+          const turn = await say({ user: OWNER, text: 'Check order 43.' });
+          assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);
+          assert.deepEqual([turn.launches, turn.replyRows], [[], []]);
+          assert.equal(resolutions, 0);
+          assert.equal(pi.replies.length, ordinary);
+        });
+        await enroll(lane.stores.config, AGENT, AGENT_MODEL);
 
         await t.test('the connection is withdrawn between the tool call and the next step: the turn fails closed with no further model step', async () => {
           decoy = true;

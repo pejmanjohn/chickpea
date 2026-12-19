@@ -164,6 +164,7 @@ test('Codex refuses a changed catalog, a stale upload, a cross-engine replacemen
   const checked = Promise.withResolvers<void>();
   let reads = 0;
   let posts = 0;
+  const logs = t.mock.method(console, 'log', () => {});
   const env = {
     ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: f.egress }) },
     CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
@@ -174,7 +175,7 @@ test('Codex refuses a changed catalog, a stale upload, a cross-engine replacemen
   };
   const send = engineOutbound({ now: Date.now, async fetch() {
     posts++;
-    return new Response('rejected-credential', { status: 401, headers: { 'request-id': 'rejected-account' } });
+    return Response.json({ error: { type: 'authentication_error', message: 'rejected-credential' } }, { status: 401, headers: { 'request-id': 'rejected-account' } });
   } });
   const props = { containerId: owner, engine: 'codex' };
   const { ENGINE, CHICKPEA_TENANCY, CHICKPEA_ENGINE_UNTIL } = env;
@@ -198,6 +199,10 @@ test('Codex refuses a changed catalog, a stale upload, a cross-engine replacemen
   assert.equal(reads, 0);
   const refused = await send(responses(placeholder), env, props);
   assert.equal(refused.status, 401);
+  const log = JSON.parse(String(logs.mock.calls.at(-1)!.arguments[0]));
+  assert.equal(log.errorType, 'authentication_error');
+  assert.doesNotMatch(JSON.stringify(log), /rejected-credential/);
+  assert.equal(f.grant()?.report?.state, 'unknown');
   assert.doesNotMatch(await refused.text(), /rejected/);
   assert.equal(refused.headers.get('request-id'), null);
   assert.equal((await send(responses(placeholder), env, props)).status, 520);
@@ -239,4 +244,73 @@ test('Codex replacement holds restored history until a fresh permit, then inject
   await f.progress(next.job, { kind: 'stop' });
   await f.progress(next.job, { kind: 'erase' });
   assert.ok(await host.release());
+});
+
+for (const end of ['failed', 'stop', 'disconnect', 'incomplete'] as const) {
+  test('Codex ' + end + ' settles the spent permit even with a pending tool', { timeout: 3000 }, async t => {
+    const created = Promise.withResolvers<void>();
+    const f = setup(t, async () => ({
+      async execute(input, permit) {
+        await permit();
+        await created.promise;
+        return input.reads[0]!.call({}, 'pending');
+      },
+      async stop() { return true; },
+      async erase() {},
+    }));
+    const job = { ...jobFor(), harness: 'codex', model: 'openai/' + binding.model };
+    const command = { kind: 'start' as const, turn: { ...startCommand.turn, reads: binding.tools } };
+    assert.ok((await f.claimAndPermit({ op: 'claim', turn: codex, request: { job, command } })).ok);
+    const placeholder = f.grant()!.placeholder;
+    const stream = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = stream.writable.getWriter();
+    const handler = engineOutbound({ now: Date.now, async fetch() { return new Response(stream.readable); } });
+    const env = {
+      ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: f.egress }) },
+      CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+      NATIVE_ENGINE_CODEX_AUTH: JSON.stringify({ accessToken: 'fixture-token', accountId: 'fixture-account' }),
+    };
+    const response = await handler(responses(placeholder), env, { containerId: owner, engine: 'codex' });
+    const reader = response.body!.getReader();
+    const emit = async (event: object) => {
+      await writer.write(new TextEncoder().encode(sse(event)));
+      await reader.read();
+    };
+    await emit({ type: 'response.created', response: { id: 'resp' } });
+    assert.equal(f.grant()?.report?.state, 'started');
+    assert.equal(f.grant()?.report?.responseId, 'resp');
+    created.resolve();
+    const poll = f.link({ op: 'exchange', request: { job, command: { kind: 'poll' } } });
+    if (end === 'stop') {
+      await f.progress(job, { kind: 'stop' });
+      await reader.cancel();
+    } else if (end === 'disconnect') {
+      await writer.abort();
+      await assert.rejects(reader.read());
+    } else {
+      await emit({ type: 'response.' + end, response: { id: 'resp', status: end,
+        usage: { input_tokens: 12, input_tokens_details: { cached_tokens: 2 }, output_tokens: 3, total_tokens: 15 } } });
+      await writer.close();
+    }
+    const result = await poll;
+    if (end !== 'stop') assert.ok(result.ok && readProgress(job, result.reply).kind === 'read');
+    assert.equal(f.grant()?.report?.state, end === 'incomplete' ? 'final' : 'unknown');
+    assert.equal(f.grant()?.report?.responseId, 'resp');
+    assert.equal(f.grant()?.spent, 1);
+  });
+}
+
+test('off-route Codex traffic does not reach the grant', async () => {
+  let lookups = 0;
+  const env = {
+    ENGINE: { idFromString() { lookups++; throw new Error(); } },
+    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
+    NATIVE_ENGINE_CODEX_AUTH: 'unused',
+  };
+  const send = engineOutbound({ now: Date.now, async fetch() { throw new Error(); } });
+  for (const url of [endpoint + '?extra', 'https://other.invalid/']) {
+    const result = await send(new Request(url, { headers, method: 'POST' }), env, { engine: 'codex', containerId: owner });
+    assert.equal(result.status, 520);
+  }
+  assert.equal(lookups, 0);
 });

@@ -46,8 +46,8 @@ export function engineAdmission(f: EngineAdmissionFacts): EngineTurnRef | Skip {
   if (f.binding !== true) return 'binding';
   const { route, model, agentId, instanceId, turnJobId, flueSubmissionId } = f;
   if (!agentId || route?.agentId !== agentId || !Object.hasOwn(specs, route.engine)) return 'route';
-  const { provider } = specs[route.engine];
-  if (!model?.startsWith(provider) || !/^[a-zA-Z0-9._-]+$/.test(model.slice(provider.length))) return 'model';
+  const { provider, pattern } = specs[route.engine];
+  if (!model || !pattern.test(model)) return 'model';
   if (!f.actor || f.actor !== f.creator || f.actor !== route.ownerMembershipId) return 'owner';
   if (!turnJobId || !instanceId || !flueSubmissionId) return 'reference';
   return { turnJobId, instanceId, flueSubmissionId, agentId, ownerMembershipId: f.actor,

@@ -2,7 +2,7 @@ import { readAgentFunding, type AgentFunding } from '../config/agent-funding-rea
 import type { StateDb } from '../state/state-db.ts';
 import type { ConfigStore } from '../config/store.ts';
 import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
-import { nativeEnginesConfigured, parseEngineRoutes, type EngineRoute } from '../sandbox/native/engine-routes.ts';
+import { pins, nativeEnginesConfigured, parseEngineRoutes, type EngineRoute } from '../sandbox/native/engine-routes.ts';
 import { resolveAgentModel } from '../config/model-policy.ts';
 import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
@@ -51,7 +51,8 @@ export function turnPayer(env: PlatformEnv | undefined, agentId: string, funding
   if (route.engine !== funding.engine || route.ownerMembershipId !== owner.ownerMembershipId) {
     return { ...owner, reason: 'allow_list' };
   }
-  if (!resolveActiveCatalogRoute(funding.modelPin, 'anthropic_api_key', env)) return { ...owner, reason: 'model' };
+  const { pattern, lane } = pins[route.engine];
+  if (!pattern.test(funding.modelPin) || !resolveActiveCatalogRoute(funding.modelPin, lane, env)) return { ...owner, reason: 'model' };
   return { ...owner, route, choice: funding };
 }
 
@@ -73,7 +74,7 @@ export async function jobPayer(env: PlatformEnv | undefined, { agentId }: Resolv
 
 export function fundedAssignment(assignment: ResolvedAssignment, model: string) {
   const { modelCredential, ...rest } = assignment;
-  return { ...rest, model, modelAttribution: { source: 'pinned' as const, providerId: 'anthropic' } };
+  return { ...rest, model, modelAttribution: { source: 'pinned' as const, providerId: model.split('/')[0]! } };
 }
 
 export function hasTurnPayers(): boolean {

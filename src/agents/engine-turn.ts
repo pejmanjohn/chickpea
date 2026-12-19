@@ -1,3 +1,4 @@
+import { selected, specs, legacyEngine } from '../sandbox/native/engine-spec.ts';
 import { engineAuthorityVia } from '../config/cf-state-proxies.ts';
 import {
   engineAuthorityRequest, type EngineAuthorityDecision, type EngineAuthorityRequest,
@@ -109,14 +110,16 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   const timing = new MainTiming();
   let launches = 0;
   let releasing: Promise<boolean> | undefined;
+  const engine = selected(plan.runtimeModelRoute?.source === 'native_engine' ? plan.runtimeModelRoute : {});
+  const spec = specs[engine];
   const reference = (ownerMembershipId: string) => ({
     turnJobId, instanceId, flueSubmissionId: submissionId, agentId: plan.agentId,
-    ownerMembershipId, apiModel: plan.model.slice('anthropic/'.length),
+    ownerMembershipId, ...(engine === legacyEngine ? {} : { engine }), apiModel: plan.model.slice(spec.provider.length),
   });
   const release = () => {
     if (releasing) return releasing;
     const current = launches === 0 ? route() : undefined;
-    releasing = launches === 0 && plan.actorMembershipId && plan.model.startsWith('anthropic/') &&
+    releasing = launches === 0 && plan.actorMembershipId && plan.model.startsWith(spec.provider) &&
         (!current || current.ownerMembershipId === plan.actorMembershipId)
       ? host.release({ unclaimedOnly: true, turn: reference(plan.actorMembershipId) })
       : host.release();
@@ -127,7 +130,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
     // A legacy or size-limited stage has no prediction. Still count its first start.
     shadow: input.shadow ?? null,
     tools: 'mounted',
-    reserved: /^cp_/,
+    reserved: spec.reserved,
     cleanup: {
       // Keep the erased grant for one authorized file repair until operation exit.
       terminal: (completed, fileCheck) => fileCheck || !completed.some(({ name }) => FILE_DELIVERY_PENDING_TOOLS.has(name)),
@@ -151,7 +154,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
     open(expiresAt, reason) {
       const current = route();
       // A message folded into the turn could come from another requester.
-      const denied = launches >= 3 || (launches > 0 && reason !== 'memory' && reason !== 'file_check');
+      const denied = launches >= 3 || (launches > 0 && reason !== 'memory' && reason !== 'file_check' && !(reason === 'tools' && spec.fixedTools));
       const refusal = denied ? 'relaunch' : engineRouteRefusal(current, plan);
       if (refusal || !current) {
         console.warn({ event: 'chickpea.native_engine.launch_refused', refusal });

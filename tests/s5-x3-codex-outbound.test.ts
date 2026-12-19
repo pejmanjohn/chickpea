@@ -110,3 +110,14 @@ test('missing, interrupted or invalid usage stays unknown', async () => {
   await stream.readable.cancel();
   assert.deepEqual(reports, [{ state: 'unknown' }]);
 });
+
+test('creation, partial usage, failure and interruption settle once under the original identity', async () => {
+  const created = 'data: {"type":"response.created","response":{"id":"resp_1"}}\n\n';
+  const start = { state: 'started', responseId: 'resp_1' };
+  for (const status of ['completed', 'incomplete']) {
+    assert.deepEqual(await scan(created + 'data: ' + completed(usage).replaceAll('completed', status) + '\n\n'), [start, final]);
+  }
+  for (const tail of ['', '{"type":"response.failed"}', completed(usage).replace('resp_1', 'resp_2')]) {
+    assert.deepEqual(await scan(created + 'data: ' + tail + '\n\n'), [start, { state: 'unknown' }]);
+  }
+});

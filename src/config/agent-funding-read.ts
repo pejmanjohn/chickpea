@@ -3,11 +3,9 @@ import { validAgentCredentialIncarnation } from './connection-credential-binding
 import { UnknownAgentError } from './errors.ts';
 import type { ConfigStoreLogic } from './store.ts';
 
-// Canonical pins only. Driver availability and catalog support belong to routing.
-const modelPins = {
-  'claude-code': /^anthropic\/claude-[a-z0-9]+(?:[.-][a-z0-9]+)*$/,
-};
-export type FundingEngine = keyof typeof modelPins;
+import { pins, type NativeEngineId } from '../sandbox/native/engine-routes.ts';
+
+export type FundingEngine = NativeEngineId;
 export type Choice = { kind: 'ordinary' } | { kind: 'engine'; engine: FundingEngine; modelPin: string };
 
 export type AgentFunding = {
@@ -30,11 +28,11 @@ export type AgentFunding = {
 export type Store = Pick<ConfigStoreLogic, 'db'>;
 
 export function knownEngine(value: unknown): value is FundingEngine {
-  return typeof value === 'string' && Object.hasOwn(modelPins, value);
+  return typeof value === 'string' && Object.hasOwn(pins, value);
 }
 
 export function validPin(engine: FundingEngine, value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 128 && modelPins[engine].test(value);
+  return typeof value === 'string' && value.length <= 128 && pins[engine].pattern.test(value);
 }
 
 function positive(value: unknown): value is number {

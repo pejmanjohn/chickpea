@@ -29,7 +29,7 @@ const day = 86_400_000;
 
 const inert = { CHICKPEA_TENANCY: 'standalone', CHICKPEA_NATIVE_ENGINES: '[]', CHICKPEA_ENGINE_UNTIL: '0' };
 const commands = ['deploy', 'park', 'delete', 'remove-main-secret'];
-const usage = `Usage: node scripts/native-engine-deploy.mjs plan | verify | park | delete | remove-main-secret
+const usage = `Usage: node scripts/native-engine-deploy.mjs plan | verify | park | delete | remove-main-secret [--secret NATIVE_ENGINE_CLAUDE_TOKEN|NATIVE_ENGINE_CODEX_AUTH]
 Deploy: npm run verify:host -- --wait-ms 300000 npm run deploy -- native-engine --secrets-file PATH
 The dummy file contains only {"NATIVE_ENGINE_CLAUDE_TOKEN":"disabled-parked-native-engine"}.
 For remove-main-secret, first deploy main from this branch without the engine flag to stamp its current claim.
@@ -52,6 +52,20 @@ function activeVars(env, now, expiresAt, sharedEnd = Infinity) {
   return { vars, expiry };
 }
 
+// Stock Codex login/src/token_data.rs, parse_chatgpt_account_user_id.
+// Local consistency check only. The service verifies the signature.
+function matchesAccount(auth, until) {
+  try {
+    const parts = auth.accessToken.split('.');
+    if (parts.length !== 3 || !parts.every(part => /^[A-Za-z0-9_-]+$/.test(part))) return false;
+    const bytes = Buffer.from(parts[1], 'base64url');
+    if (bytes.toString('base64url') !== parts[1]) return false;
+    const claims = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    return claims['https://api.openai.com/auth']?.chatgpt_account_id === auth.accountId &&
+      Number.isSafeInteger(claims.exp) && claims.exp > Number(until) / 1000;
+  } catch { return false; }
+}
+
 function planSecret(file) {
   requireState(isAbsolute(file) && !realpathSync(file).startsWith(root + sep), 'Use an absolute private secrets file outside the checkout.');
   let data;
@@ -65,7 +79,7 @@ function planSecret(file) {
     && value.length <= 4096, 'Expected only a nonempty NATIVE_ENGINE_CLAUDE_TOKEN.');
   const auth = codexAuth(data[codexSecret]);
   requireState(!(codexSecret in data) || auth, 'Invalid NATIVE_ENGINE_CODEX_AUTH.');
-  return { values: data, sensitive: [value, ...(auth ? [data[codexSecret], auth.accessToken, auth.accountId] : [])] };
+  return { values: data, auth, sensitive: [value, ...(auth ? [data[codexSecret], auth.accessToken] : [])] };
 }
 
 function configFor(name, account_id, vars, image, instance) {
@@ -225,7 +239,6 @@ async function park(api, name, record) {
     try { await api(base + '/secrets', 'PUT', { body: JSON.stringify(replacement) }); }
     catch (error) { failure ??= error; }
   }
-  if (failure) throw failure;
   // Keep the owner binding on v2. A failed version lookup must not
   // prevent the original inert settings patch from being attempted.
   const lookup = () => api('/workers/services/' + name);
@@ -241,8 +254,10 @@ async function park(api, name, record) {
   try {
     await api(base + '/settings', 'PATCH', { body });
   } catch (error) {
+    if (failure) throw failure;
     throw new CompanionError('The token was replaced, but disabling the routes and deadline failed. ' + reason(error));
   }
+  if (failure) throw failure;
   try {
     const { resources, id } = await currentVersion(api, name);
     for (const { name } of replacements) {
@@ -354,9 +369,11 @@ export async function nativeEngineCommand(args, {
   const deploy = command === 'deploy';
   const plan = command === 'plan';
   const remove = command === 'remove-main-secret';
+  const explicitRemoval = remove && args.length === 3 && flag === '--secret' && [secret, codexSecret].includes(file);
+  const removal = explicitRemoval ? file : secret;
   const mutating = commands.includes(command);
   requireState((mutating || plan || command === 'verify')
-    && (deploy ? args.length === 3 && flag === '--secrets-file' : args.length === 1), usage);
+    && (deploy ? args.length === 3 && flag === '--secrets-file' : args.length === 1 || explicitRemoval), usage);
   assertEngineInputs(env);
   const target = env.CHICKPEA_DEPLOY_TARGET;
   const worktree = { worktreePath: root, ownerHeadMayMove: !deploy && !remove };
@@ -385,10 +402,16 @@ export async function nativeEngineCommand(args, {
         'Deploy by digest with a private secrets file', 'Verify the serving companion'] });
     return;
   }
-  const { values, sensitive } = deploy ? planSecret(file) : { values: {}, sensitive: [] };
+  const { values, auth: codex, sensitive } = deploy ? planSecret(file) : { values: {}, sensitive: [] };
   const supplied = codexSecret in values;
-  const containsSecret = value => sensitive.some(part => value.includes(part));
+  // Avoid matching short selectors inside unrelated identifiers. Retain
+  // substring checks for long IDs and for credentials of any length.
+  const containsSecret = value => sensitive.some(part => value.includes(part)) ||
+    (codex && (codex.accountId.length >= 8 ? value.includes(codex.accountId) :
+      value.split(/[^\w-]+/).includes(codex.accountId)));
   function checkSecrets(vars) {
+    requireState(!supplied || matchesAccount(codex, vars.CHICKPEA_ENGINE_UNTIL),
+      'Invalid NATIVE_ENGINE_CODEX_AUTH.');
     requireState(supplied || !JSON.parse(vars.CHICKPEA_NATIVE_ENGINES).some(route => route.engine === 'codex'),
       'Codex routes require NATIVE_ENGINE_CODEX_AUTH.');
     requireState(!Object.values(vars).some(containsSecret), 'Do not supply the companion secret in variables.');
@@ -405,7 +428,7 @@ export async function nativeEngineCommand(args, {
   // Cloudflare redacts secret_text. Only attribute a write to the exact serving version.
   const receipt = join(evidence, 'native-engine-secret-status.json');
   const record = (id, claude, codex) => writePrivateJson(receipt, { name, id, [secret]: claude, [codexSecret]: codex });
-  const redactions = [...sensitive, env.CLOUDFLARE_API_TOKEN];
+  const redactions = [...sensitive, codex?.accountId, env.CLOUDFLARE_API_TOKEN];
   let parking = command === 'park';
   let uploading = false;
   const status = { command, name, CHICKPEA_ENGINE_UNTIL: '0', startedAt: now() };
@@ -514,9 +537,9 @@ export async function nativeEngineCommand(args, {
       throw new CompanionError(secret + ' remains on main. Run native-engine-deploy.mjs remove-main-secret before deploying a real token.');
     }
     if (remove) {
-      if (!leftover) return print({ mainWorkerSecrets });
-      requireState(main.filter(item => item.name === secret).length === 1 && main.some(item => item.name === secret && item.type === 'secret_text'),
-        'Only the exact NATIVE_ENGINE_CLAUDE_TOKEN secret_text binding can be removed.');
+      if (!mainWorkerSecrets[removal]) return print({ mainWorkerSecrets });
+      requireState(main.filter(item => item.name === removal).length === 1 && main.some(item => item.name === removal && item.type === 'secret_text'),
+        'Only the exact ' + removal + ' secret_text binding can be removed.');
       mainMutation = await beginMain(target, registration, worktree);
     }
     checkInterrupted();
@@ -527,17 +550,17 @@ export async function nativeEngineCommand(args, {
       setupFlowUnprovenSince: null } }));
     writePrivateJson(statusPath, status);
     if (remove) {
-      await api('/workers/scripts/' + registration.workerName + '/secrets/' + secret, 'DELETE');
+      await api('/workers/scripts/' + registration.workerName + '/secrets/' + removal, 'DELETE');
       let after = await currentVersion(api, registration.workerName);
-      for (let retry = 0; retry < 4 && after.resources.bindings.some(item => item.name === secret); retry++) {
+      for (let retry = 0; retry < 4 && after.resources.bindings.some(item => item.name === removal); retry++) {
         await sleep(5000, undefined, { signal: interruption });
         fence();
         after = await currentVersion(api, registration.workerName);
       }
-      requireState(!after.resources.bindings.some(item => item.name === secret), secret + ' is still present on main.');
+      requireState(!after.resources.bindings.some(item => item.name === removal), removal + ' is still present on main.');
       fence();
       await mainMutation.complete(after.id, window);
-      print({ mainWorkerSecrets: { [secret]: false } });
+      print({ mainWorkerSecrets: { ...mainWorkerSecrets, [removal]: false } });
     } else if (parking) {
       const result = await park(api, name, record);
       if (!result.parked) {
