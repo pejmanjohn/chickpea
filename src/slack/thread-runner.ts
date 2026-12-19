@@ -260,6 +260,8 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
     // Only after the ownership check: this installation's identity, checked
     // again against the runner's own reads when the turn resolves it.
     seedGatewayIdentity(payload.gatewayIdentity);
+    const actor = payload.actor;
+    if (actor) await import('./actor-name.ts').then(m => m.seedActor(actor, job.threadKey)).catch(() => undefined);
     // The presentation first: the job never runs here without its copy.
     if (payload.presentation) {
       try {

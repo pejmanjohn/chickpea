@@ -3516,7 +3516,11 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
         const binding = job.runId ? stores.presentations.get(job.runId)?.bindingId : undefined;
         if (times) times.reads = Date.now();
         const reads = await import('./slack/turn-plan-reads.ts')
-          .then(m => m.bundleTurnReads(this, env, job, binding, times)).catch(() => undefined);
+          .then(m => {
+            const actor = m.carriedActor?.(job.turn);
+            if (actor) payload.actor = actor;
+            return m.bundleTurnReads(this, env, job, binding, times);
+          }).catch(() => undefined);
         if (times) times.bundled = Date.now();
         if (reads) payload.reads = reads;
       }

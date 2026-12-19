@@ -4821,6 +4821,14 @@
         "\"writing\""
       ]
     },
+    "ActorName": {
+      "object": {
+        "at": "number",
+        "name": "string",
+        "userId": "string",
+        "workspaceId": "string"
+      }
+    },
     "ActorTrustTier": {
       "union": [
         "\"member\"",
@@ -25815,6 +25823,7 @@
     },
     "ThreadRunnerJobPayload": {
       "object": {
+        "actor?": "#ActorName",
         "admissionStatus?": "#AdmissionStatusMark",
         "agentWake?": "#AdmissionAgentWake",
         "gatewayIdentity?": "#CarriedGatewayIdentity",

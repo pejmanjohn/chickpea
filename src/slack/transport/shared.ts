@@ -89,6 +89,9 @@ function sortChannels(channels: SlackChannel[]): SlackChannel[] {
   return channels.sort((a, b) => (a.name ?? a.id).localeCompare(b.name ?? b.id));
 }
 
+// Context names omit the top-level real_name fallback. Keep that distinction off the wire.
+export const memberContextNames = new WeakMap<SlackMember, string>();
+
 export function mapMember(user: SlackApiResult): SlackMember {
   const profile = record(user.profile);
   const handle = stringValue(user.name);
@@ -97,7 +100,7 @@ export function mapMember(user: SlackApiResult): SlackMember {
   const avatarUrl = ['image_192', 'image_72', 'image_48']
     .map((key) => stringValue(profile[key]))
     .find(Boolean);
-  return {
+  const member = {
     id: requiredString(user.id, 'users.info'),
     ...(stringValue(user.tz) ? { timezone: stringValue(user.tz) } : {}),
     ...(stringValue(user.team_id) ? { teamId: stringValue(user.team_id) } : {}),
@@ -113,6 +116,8 @@ export function mapMember(user: SlackApiResult): SlackMember {
     ultraRestricted: user.is_ultra_restricted === true,
     stranger: user.is_stranger === true,
   };
+  memberContextNames.set(member, stringValue(profile.display_name) || stringValue(profile.real_name) || handle);
+  return member;
 }
 
 export function mapPolicyChannel(channel: SlackApiResult): SlackChannel {

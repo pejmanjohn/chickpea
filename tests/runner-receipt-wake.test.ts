@@ -1,3 +1,5 @@
+import * as actorNames from '../src/slack/actor-name.ts';
+import { clearSlackContextNameCache, lookupSlackDisplayNames } from '../src/slack/context-names.ts';
 import { RunnerReadBundles } from '../src/slack/runner-read-bundles.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -230,7 +232,12 @@ function runnerOver(storage: FakeObjectStorage, clock: { now: number }, records:
       { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
     ).outputText,
     {
-      require: (name: string) => { assert.equal(name, './runner-read-bundles.ts'); return { RunnerReadBundles }; },
+      require: (name: string) => {
+        if (name === './actor-name.ts') return actorNames;
+        if (name === './wake-imports.ts') return { primeRunner() {} };
+        assert.equal(name, './runner-read-bundles.ts');
+        return { RunnerReadBundles };
+      },
       Date: { now: () => clock.now },
       console,
       DurableObject: class {
@@ -400,4 +407,19 @@ test('runner jobs omit hand-off reads, including on duplicate admission and rest
     await runner.admit(job(String(i)));
     assert.ok(runner.bundles?.begin(String(i), clock.now), 'expired entries free all slots');
   }
+});
+
+test('admit seeds the sender even without a read bundle and stores no name', async () => {
+  clearSlackContextNameCache();
+  const storage = new FakeObjectStorage();
+  const { runner, settled } = runnerOver(storage, { now: Date.now() }, []);
+  await settled();
+  const actor = { userId: 'U123', workspaceId: 'T1', name: 'Dana', at: Date.now() };
+  const threadKey = 'T1:C1:5000.000100:owner-i1';
+  await runner.admit({ id: 'j1', threadKey, payload: { actor }, sentAt: actor.at });
+  const names = await lookupSlackDisplayNames({} as never, 'T1', ['U123']);
+  assert.equal(names.get('U123'), 'Dana');
+  const db = new DoSqlStateDb(storage.asDurableObjectStorage());
+  assert.doesNotMatch(String(db.get('SELECT job_json FROM runner_jobs')?.job_json), /Dana/);
+  clearSlackContextNameCache();
 });

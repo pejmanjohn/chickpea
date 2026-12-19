@@ -149,19 +149,14 @@ export type ThreadRunnerTurnResult<K extends ThreadRunnerTurnKind> = ThreadRunne
 
 /** What the state store hands a thread runner with each turn it dispatches. */
 export interface ThreadRunnerJobPayload {
+  actor?: import('./actor-name.ts').ActorName;
   reads?: import('./turn-plan-reads.ts').TurnReadBundle;
   /**
    * The turn's presentation as the state store held it at hand-off. The
    * runner keeps the authoritative copy from then on.
    */
   presentation?: SlackRunPresentation;
-  /**
-   * The gateway bot identity the state store verified within the window
-   * (installation-execution.ts), taken into the runner's cache instead of an
-   * `auth.test` of its own. Absent from an older state store, or when the
-   * state store holds no fresh verification: the runner verifies as before.
-   * Never stored: `admit` keeps no payload.
-   */
+  /** Fresh gateway verification. Older stores omit it. The runner drops the payload before storage. */
   gatewayIdentity?: CarriedGatewayIdentity;
   /**
    * The wake the state store sent the turn's Agent object as it handed the

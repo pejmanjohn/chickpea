@@ -17,7 +17,7 @@ import { SLACK_USER_ID } from './ui/text.ts';
 
 const MAX_LOOKUPS_PER_TURN = 20;
 const LOOKUP_CONCURRENCY = 5;
-const CACHE_TTL_MS = 10 * 60_000;
+export const CACHE_TTL_MS = 10 * 60_000;
 const MAX_CACHE_ENTRIES = 2_000;
 
 const cache = new Map<string, { name: string | null; at: number }>();
@@ -87,6 +87,10 @@ function withName(message: SlackContextMessage, names: Map<string, string>): Sla
   if (message.authorName || message.role === 'app' || message.role === 'agent') return message;
   const name = names.get(message.userId);
   return name ? { ...message, authorName: name } : message;
+}
+
+export function seedContextName(workspace: string, id: string, name: string, at: number) {
+  if ((cache.get(cacheKey(workspace, id))?.at ?? -Infinity) < at) remember(workspace, id, name, at);
 }
 
 function remember(workspaceId: string, id: string, name: string | null, at: number): void {

@@ -92,6 +92,8 @@ export function turnPlanReads(
   return reads;
 }
 
+export { carriedActor } from './actor-name.ts';
+
 type Answer = StateRpcResult<unknown> | null;
 export interface TurnReadBundle {
   version: 1;

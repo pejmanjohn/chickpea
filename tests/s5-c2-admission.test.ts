@@ -197,6 +197,12 @@ for (const engine of [false, true]) {
     const f = fixture(t);
     const h = handoff(t, f);
     if (!engine) f.env.CHICKPEA_NATIVE_ENGINES = '[]';
+    let carried: unknown;
+    Object.assign(h.runner, { async admit({ payload }: { payload: { actor?: unknown } }) {
+      carried = payload.actor;
+      h.events.push('runner');
+      return { refused: false };
+    } });
     const sync = Promise.withResolvers<void>();
     Object.assign(h.probe.ctx, { storage: { sync: () => sync.promise } });
     Object.assign(h.probe, { async configReadTurnBatch() {
@@ -205,6 +211,7 @@ for (const engine of [false, true]) {
     const stages = new Map<string, timing.AdmissionTimes>();
     const alarmAt = Date.now();
     await withLane(async lane => {
+      lane.people.set('U1', { profile: { display_name: 'Dana', email: 'private@example.com' } });
       const event = delivery(AGENT_MENTION);
       const wake = receiptRunnerWake(event, lane.config);
       assert.ok(wake && h.probe.sendRunnerWake(wake));
@@ -224,6 +231,7 @@ for (const engine of [false, true]) {
     });
     assert.equal(await h.probe.dispatchToRunners(h.stores, true, false, alarmAt, stages), 1);
     assert.deepEqual(h.events, ['wake', 'trigger', 'status', 'runner'], 'sync never holds dispatch');
+    assert.deepEqual(carried, { workspaceId: 'T1', userId: 'U1', name: 'Dana', at: (carried as { at: number }).at });
     sync.resolve();
     await Promise.all(h.tasks);
     await setImmediate();

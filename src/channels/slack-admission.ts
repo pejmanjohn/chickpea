@@ -149,7 +149,11 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
     return NOT_ADMITTED;
   }
   if (!runtimeTransport || !runtimeClient || !resolvedBotUserId) return NOT_ADMITTED;
-  const member = runtimeTransport.lookupMember(turn.userId);
+  const member = runtimeTransport.lookupMember(turn.userId).then(async person => {
+    const at = Date.now();
+    if (!web) await import('../slack/actor-name.ts').then(m => m.noteActor(turn, person, at)).catch(() => undefined);
+    return person;
+  });
   void member.catch(() => undefined);
   let conversation: SlackConversation | undefined;
   try {
