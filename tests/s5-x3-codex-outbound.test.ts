@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { engineOutbound } from '../src/sandbox/native/engine-outbound.ts';
-import { codexUsageScanner, decideCodexEgress, type CodexUsage } from '../src/sandbox/native/codex-outbound.ts';
+import { catalogDigest, codexUsageScanner, decideCodexEgress, type CodexUsage } from '../src/sandbox/native/codex-outbound.ts';
 
 import { base, endpoint, turn, placeholder, model, binding, headers, meta, tool, message, body } from './fixtures/codex/request.ts';
 const decide = (patch: object = {}, extra: Record<string, string> = {}, url = endpoint) => decideCodexEgress(
@@ -199,4 +199,50 @@ test('Codex egress logs only fixed endpoint labels, with no data from unknown re
       ...(local ? { decision: 'local', seq: 0 } : { decision: label === 'other' ? 'denied_request' : 'denied_grant' }),
     });
   }
+});
+
+test('Codex refusals log the safe code and parameter independently, never provider prose or identifiers', async t => {
+  const logs = t.mock.method(console, 'log', () => {});
+  const env = {
+    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
+    NATIVE_ENGINE_CODEX_AUTH: JSON.stringify({ accessToken: 'fixture-token', accountId: 'fixture-account' }),
+    ENGINE: { idFromString: String, get: () => ({
+      async engineEgress() { return { allow: true, seq: 1, binding: { model, effort: binding.effort, digest: catalogDigest(binding.tools) } }; },
+    }) },
+  };
+  const code = 'invalid_function_parameters';
+  const param = 'tools[12].parameters';
+  async function check(error: object, expected: object) {
+    const send = engineOutbound({ now: () => 0, async fetch() {
+      return Response.json({ error: { type: 'invalid_request_error', message: 'private', detail: 'private', ...error } },
+        { status: 400, headers: { 'request-id': 'private' } });
+    } });
+    const response = await send(new Request(endpoint, { method: 'POST', headers, body: JSON.stringify(body) }),
+      env, { engine: 'codex', containerId: 'a'.repeat(64) });
+    assert.deepEqual(await response.json(), { type: 'error', error: { type: 'api_error', message: 'The model request failed.' } });
+    assert.deepEqual(JSON.parse(String(logs.mock.calls.at(-1)!.arguments[0])), {
+      component: 'engine_egress', event: 'request', decision: 'upstream_refused', path: 'responses', method: 'POST',
+      status: 400, ms: 0, seq: 1, errorType: 'invalid_request_error', ...expected,
+    });
+  }
+  await check({ code, param }, { errorCode: code, errorParam: param });
+  for (const field of ['model', 'instructions', 'reasoning.effort', 'input[0].content[2].type',
+    'session_id', 'tools.0.function.name', 'client_metadata.x-codex-turn-metadata']) {
+    await check({ code: 'unsupported-value', param: field }, { errorCode: 'unsupported-value', errorParam: field });
+  }
+  const limit = 'invalid_'.repeat(9) + 'argument';
+  await check({ code: limit, param: null }, { errorCode: limit });
+  for (const unsafe of [
+    null, {}, [code], 7, '', limit + 's', 'Bad', 'bad value', 'bad\n', 'bad/path', 'é', 'a@example.org',
+    'example.org', 'api.example.test', '127.0.0.1', 'input[0].example.com', 'acct_owner', 'org-abc123',
+    'input.127.0.0.1', 'tools[0].parameters.properties.private', 'bad_proj_owner', 'session-abc', 'xoxb-private',
+    'input[2].user_123', 'req_abc', 'sk-test-token', 'u0abc123xy', 'abcdef0123456789',
+    'input[0].a1234567-1234-4567-abcd-abcdef123456', '1234567890', 'a'.repeat(64),
+  ]) {
+    await check({ code: unsafe, param }, { errorParam: param });
+    await check({ code, param: unsafe }, { errorCode: code });
+  }
+  await check({ code: null, param: null, message: 'Third-party apps now draw from your extra usage' }, {});
+  await check({ type: 'private', code, param }, { errorType: 'other', errorCode: code, errorParam: param });
+  await check({ code, param, message: 'x'.repeat(17 * 1024) }, { errorType: 'other' });
 });

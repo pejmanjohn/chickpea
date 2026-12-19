@@ -392,7 +392,12 @@ function owner(props: unknown) {
 }
 
 type Counted = Partial<Record<typeof LIMIT_FIELDS[number], string>>;
-type RefusalClass = { errorType?: string; planRefusal?: typeof PLAN_REFUSALS[number][0] };
+type RefusalClass = {
+  errorType?: string;
+  planRefusal?: typeof PLAN_REFUSALS[number][0];
+  errorCode?: string;
+  errorParam?: string;
+};
 
 function countedAs(headers: Headers): Counted | undefined {
   const counted: Counted = {};
@@ -404,16 +409,21 @@ function countedAs(headers: Headers): Counted | undefined {
 }
 
 /** The class of an upstream refusal: its error type and whether it is one of the plan refusals. Never its text. */
-async function refusalClass(body: ReadableStream<Uint8Array> | null): Promise<RefusalClass> {
+async function refusalClass(body: ReadableStream<Uint8Array> | null, anthropic: boolean): Promise<RefusalClass> {
   try {
     const bytes = await readCapped(body, MAX_ERROR_BODY_BYTES);
     const parsed: unknown = bytes ? JSON.parse(new TextDecoder().decode(bytes)) : undefined;
     const error = isRecord(parsed) ? parsed.error : undefined;
     if (!isRecord(error)) return {};
     const { type, message } = error;
+    const kind = typeof type === 'string' && /^[a-z_]{1,40}$/.test(type) ? { errorType: type } : {};
+    if (!anthropic) {
+      const { codexErrorFields } = await import('./codex-refusal.ts');
+      return { ...kind, ...codexErrorFields(error) };
+    }
     const planRefusal = typeof message === 'string' ? PLAN_REFUSALS.find(([, text]) => text.test(message))?.[0] : undefined;
     return {
-      ...(typeof type === 'string' && /^[a-z_]{1,40}$/.test(type) ? { errorType: type } : {}),
+      ...kind,
       ...(planRefusal ? { planRefusal } : {}),
     };
   } catch {
@@ -576,7 +586,7 @@ async function answer(
   const { status } = upstream;
   if (status < 200 || status > 299) {
     // An error body can quote the request and names the account, so the CLI gets a fixed one and the log gets its class.
-    const parsed = await refusalClass(upstream.body);
+    const parsed = await refusalClass(upstream.body, policy.anthropicHeaders);
     // A generic 429 (even with rejected status) need not be a subscription window.
     const exhausted = status === 429 && (policy.anthropicHeaders
       ? parsed.errorType === 'rate_limit_error' && !parsed.planRefusal && limits?.status === 'rejected' &&
@@ -586,7 +596,7 @@ async function answer(
       await storeReport({ state: 'unknown', responseId: '', refusal: { v: 1, kind: 'plan_limit' },
         usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
     } else await interrupted();
-    const refusal = policy.anthropicHeaders ? parsed : { errorType:
+    const refusal = policy.anthropicHeaders ? parsed : { ...parsed, errorType:
       ['invalid_request_error', 'authentication_error', 'permission_error', 'rate_limit_error', 'server_error']
         .find(type => type === parsed.errorType) ?? 'other' };
     if (status === 401) console.warn(JSON.stringify({ component: 'engine_egress', event: 'engine_token_rejected' }));
@@ -657,6 +667,7 @@ export function engineOutbound(deps: EngineOutboundDeps) {
     }
     if (outcome.decision !== 'forwarded' || !outcome.response.body) timing.end();
     // One line per request, made of fixed words, numbers, Anthropic's own request ID and how Anthropic counted it.
+    // Codex refusals may also name a filtered error code and request parameter.
     // It never holds a request header value or a body.
     console.log(JSON.stringify({
       component: 'engine_egress', event: 'request', decision: outcome.decision,
@@ -664,6 +675,7 @@ export function engineOutbound(deps: EngineOutboundDeps) {
       method: LOGGED_METHODS.has(request.method) ? request.method : 'other', path: loggedPath(request.url),
       status: outcome.response.status, seq: outcome.seq, requestId: outcome.requestId, ms: deps.now() - began,
       limits: outcome.limits, errorType: outcome.errorType, planRefusal: outcome.planRefusal,
+      errorCode: outcome.errorCode, errorParam: outcome.errorParam,
     }));
     return outcome.response;
   };
