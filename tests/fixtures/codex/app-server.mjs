@@ -50,6 +50,12 @@ createInterface({ input: process.stdin }).on('line', async line => {
     send({ id, result: { turn: { id: 'turn', status: 'inProgress' } } });
     await model();
     switch (mode) {
+      case 'slack-script': {
+        const [request] = JSON.parse(readFileSync(log + '.script', 'utf8')).calls;
+        const call = tool(0, request.name);
+        call.params.arguments = request.args;
+        return send(call);
+      }
       case 'slack-tool': {
         const call = tool(0, slackRead);
         call.params.arguments = { order: '43' };
