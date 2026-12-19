@@ -120,7 +120,8 @@ test('engine_subscription v1 reads an independent encrypted row after a release 
   const { generateCredentialKeyring } = await import('../src/slack/credential-keyring.ts');
   const { encryptSlackSecretEnvelope } = await import('../src/slack/secret-envelope.ts');
   const { promisify } = await import('../src/state/async-facade.ts');
-  assert.deepEqual(contract.credentialPurposes, { engine_subscription: 1 });
+  // This frozen v1 case guards encrypted purposes outside the fixture scanner.
+  assert.deepEqual(contract.credentialPurposes, { engine_subscription: 2 });
   const db = releaseDatabase();
   const store = promisify(kit(db).settings, { close: () => db.close() });
   const keyring = generateCredentialKeyring();

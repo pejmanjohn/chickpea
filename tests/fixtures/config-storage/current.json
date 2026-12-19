@@ -64,7 +64,7 @@
       "website_login_state.*": 1
     },
     "credentialPurposes": {
-      "engine_subscription": 1
+      "engine_subscription": 2
     }
   },
   "view": {

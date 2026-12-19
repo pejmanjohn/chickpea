@@ -14,11 +14,7 @@ export type SlackCredentialPurpose =
   | 'slack_configuration_token'
   | 'connection_secret';
 
-/**
- * The purpose of an installation's model provider key. It is not a Slack
- * purpose: its envelope context and associated data are its own, so neither
- * kind of envelope can be opened as the other.
- */
+/** Model keys use separate associated data from Slack and engine subscriptions. */
 export type ModelCredentialPurpose = 'model_provider_key';
 
 export interface CredentialKeyring {

@@ -6,14 +6,18 @@ import {
 import type { FundingEngine } from './agent-funding.ts';
 import type { EncryptedCredentialRevision, EncryptedCredentialStore } from './settings-store.ts';
 
-// Load on demand. The caller supplies the standalone installation's own store,
-// its stable identity and the verified membership. No owner index in app_settings.
-export interface EngineCredentialScope {
+// Load on demand. Supply the standalone installation's own store and the
+// deploymentId from slack.gateway.deploymentIdentity.v1 (gateway/identity.ts).
+// Never substitute a shared object name such as "singleton".
+interface Installation {
   store: EncryptedCredentialStore;
-  keyring: CredentialKeyring | undefined;
   installationId: string;
-  ownerMembershipId: string;
   engine: FundingEngine;
+}
+
+export interface EngineCredentialScope extends Installation {
+  keyring: CredentialKeyring | undefined;
+  ownerMembershipId: string;
 }
 
 type Present = {
@@ -34,11 +38,13 @@ export class EngineCredentialError extends Error {
   }
 }
 
-function key({ installationId, ownerMembershipId, engine }: EngineCredentialScope): string {
-  if (engine !== 'claude-code' || [installationId, ownerMembershipId].some(id =>
-    typeof id !== 'string' || !id || id.length > 256 || id.trim() !== id)) {
-    throw new EngineCredentialError('invalid');
-  }
+function checkId(id: string): void {
+  if (typeof id !== 'string' || !id || id.length > 256 || id.trim() !== id) throw new EngineCredentialError('invalid');
+}
+
+function key({ installationId, engine }: Installation): string {
+  checkId(installationId);
+  if (engine !== 'claude-code') throw new EngineCredentialError('invalid');
   return `engine_subscription.${engine}`;
 }
 
@@ -61,9 +67,10 @@ function requireRing(ring: CredentialKeyring | undefined, id = ring?.currentKeyI
 // The random context makes every revision fresh even on reconnect. This
 // comparison catches a wrong caller context without decrypting at admission.
 // It is NOT authority: AES-GCM authenticates the whole tuple before use.
-function binding(scope: EngineCredentialScope, contextId: string): SlackSecretEnvelopeContext {
+function binding(scope: Omit<EngineCredentialScope, 'keyring'>, contextId: string): SlackSecretEnvelopeContext {
   const purpose = 'engine_subscription';
   const { installationId, ownerMembershipId, engine } = scope;
+  checkId(ownerMembershipId);
   const revision = createHash('sha256').update(JSON.stringify([
     purpose, installationId, ownerMembershipId, engine, contextId,
   ])).digest('base64url');
@@ -82,6 +89,7 @@ function metadata(scope: EngineCredentialScope, row: EncryptedCredentialRevision
 
 async function lookup(scope: EngineCredentialScope, expected?: string) {
   const name = key(scope);
+  checkId(scope.ownerMembershipId);
   const ring = requireRing(scope.keyring);
   const row = await scope.store.getEncryptedCredentialRevision(name);
   if (!row) return undefined;
@@ -110,28 +118,29 @@ async function current(scope: EngineCredentialScope, expected: string) {
 async function open(found: Awaited<ReturnType<typeof current>>): Promise<string> {
   try {
     const secrets = await decryptSlackSecretEnvelope(found.ring, found.context, found.row.envelope);
-    if (Object.keys(secrets).length !== 1 || !secrets.token) throw new Error();
-    validateToken(secrets.token);
+    // Vendor format is a connect-time rule. Keep older sealed bearers header-safe.
+    if (Object.keys(secrets).length !== 1 || !secrets.token || !/^[!-~]+$/.test(secrets.token)) throw new Error();
     return secrets.token;
   } catch {
     throw new EngineCredentialError('damaged');
   }
 }
 
-/** Only after a spend. The closure keeps the bearer out of inspection and serialization. */
+/** Only after a spend. Keep this closure local to outbound, never pass it over RPC. */
 export async function openEngineCredentialForOutboundOnly(scope: EngineCredentialScope, expectedRevision: string) {
   const token = await open(await current(scope, expectedRevision));
   return Object.freeze({ revealPlaintextForAuthorizationHeader: () => token });
 }
 
-async function save(scope: EngineCredentialScope, expectedRevision: string | null, token: string): Promise<Present> {
+async function save(
+  scope: EngineCredentialScope, expectedRevision: string | null, token: string, rewrapContext?: SlackSecretEnvelopeContext,
+): Promise<Present> {
   const name = key(scope);
-  const contextId = crypto.randomUUID();
-  const context = binding(scope, contextId);
+  const context = rewrapContext ?? binding(scope, crypto.randomUUID());
   const envelope = await encryptSlackSecretEnvelope(requireRing(scope.keyring), context, { token })
     .catch(() => { throw new EngineCredentialError('keyring_unavailable'); });
   const row = await scope.store.replaceEncryptedCredentialRevision({
-    key: name, expectedRevision, revision: context.revision, contextId, envelope,
+    key: name, expectedRevision, revision: context.revision, contextId: context.deploymentId, envelope,
   });
   if (!row) throw new EngineCredentialError('conflict');
   return metadata(scope, row);
@@ -145,14 +154,44 @@ export async function writeEngineCredential(scope: EngineCredentialScope, expect
 
 export async function disconnectEngineCredential(scope: EngineCredentialScope, expectedRevision: string): Promise<void> {
   await current(scope, expectedRevision);
+  await removeEngineCredential(scope, expectedRevision);
+}
+
+/** Trusted installation maintenance only. Never use a candidate match to authorize a spend. */
+export async function findEngineCredentialOwner(
+  scope: Installation, candidateMembershipIds: readonly string[],
+): Promise<{ kind: 'absent' } | { kind: 'unmatched'; revision: string } |
+    { kind: 'matched'; revision: string; ownerMembershipId: string }> {
+  const name = key(scope);
+  const row = await scope.store.getEncryptedCredentialRevision(name);
+  if (!row) return { kind: 'absent' };
+  if (row.key !== name || !/^[A-Za-z0-9_-]{43}$/.test(row.revision)) throw new EngineCredentialError('damaged');
+  const { revision, contextId } = row;
+  for (const ownerMembershipId of candidateMembershipIds) {
+    if (binding({ ...scope, ownerMembershipId }, contextId).revision === revision) {
+      return { kind: 'matched', revision, ownerMembershipId };
+    }
+  }
+  return { kind: 'unmatched', revision };
+}
+
+/** Owner-authorized recovery. The selected installation store is the deletion boundary. */
+export async function removeEngineCredential(scope: Installation, expectedRevision: string): Promise<void> {
+  if (typeof expectedRevision !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(expectedRevision)) {
+    throw new EngineCredentialError('invalid');
+  }
   if (!await scope.store.deleteEncryptedCredentialRevision(key(scope), expectedRevision)) {
     throw new EngineCredentialError('conflict');
   }
 }
 
+// Before retiring a key, rewrap engine_subscription for its matched owner or
+// remove the orphan by revision. Confirm zero old-key rows in the settings census.
+// Serialize key rotations. A rewrap keeps the pinned credential and its entire
+// binding, with a fresh AES-GCM nonce. Replacement still changes the revision.
 export async function rewrapEngineCredential(scope: EngineCredentialScope, expectedRevision: string) {
   const found = await current(scope, expectedRevision);
   const token = await open(found);
   if (found.row.envelope.keyId === found.ring.currentKeyId) return metadata(scope, found.row);
-  return save(scope, expectedRevision, token);
+  return save(scope, expectedRevision, token, found.context);
 }
