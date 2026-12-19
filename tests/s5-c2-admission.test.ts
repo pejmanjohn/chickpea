@@ -6,6 +6,9 @@ import { setImmediate } from 'node:timers/promises';
 import vm from 'node:vm';
 import ts from 'typescript';
 
+import * as timing from '../src/observability/handoff-timing.ts';
+import * as planReads from '../src/slack/turn-plan-reads.ts';
+import { withLane, delivery, AGENT_MENTION } from './helpers/gateway-admission-lane.ts';
 import { opaqueTurnRef } from '../src/observability/runtime-latency.ts';
 import { engineAdmission, type EngineAdmissionFacts } from '../src/sandbox/native/engine-prediction.ts';
 import { engineRuntimeModel } from '../src/agents/engine-route.ts';
@@ -17,6 +20,7 @@ import type { EngineLinkCall, EngineLinkResult, EngineTurnRef } from '../src/san
 import { engineHost, MainTiming } from '../src/sandbox/native/engine-host.ts';
 import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import type { EngineTrace } from '../src/sandbox/native/engine-timing.ts';
+import { receiptRunnerWake } from '../src/slack/receipt-runner-wake.ts';
 import { admissionAgentInstance } from '../src/slack/admission-agent-wake.ts';
 import {
   discardFolded, prepareAtHandoff, releaseAdmission, releaseStoredAdmission,
@@ -93,7 +97,9 @@ function fixture(t: TestContext) {
   const phase = async () => (await f.deps.store.read()).phase;
   const traces: EngineTrace[] = [];
   const decisions: unknown[] = [];
+  const marks: Record<string, unknown>[] = [];
   t.mock.method(console, 'info', (record: EngineTrace | { event: string }) => {
+    if (record.event === 'handoff_call') marks.push({ ...record });
     if (record.event === 'chickpea.native_engine.handoff') decisions.push(record);
     else if ('spans' in record) traces.push(record);
   });
@@ -115,7 +121,7 @@ function fixture(t: TestContext) {
     timing.flush('main', { turnRef: 'turn_' + 'a'.repeat(24), launchRef: timing.launchRef });
     return host;
   }
-  return { ...f, job, calls, sandbox, env, instanceId, ref, traces, decisions, prepare, claim, phase, gone };
+  return { ...f, job, calls, sandbox, env, instanceId, ref, traces, decisions, marks, prepare, claim, phase, gone };
 }
 
 function decision(outcome: string) {
@@ -128,12 +134,14 @@ type Fixture = ReturnType<typeof fixture>;
 const source = ts.createSourceFile('cloudflare.ts', readFileSync(new URL('../src/cloudflare.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 const store = source.statements.find((node): node is ts.ClassDeclaration =>
   ts.isClassDeclaration(node) && node.name?.text === 'TagStateStore')!;
-const methods = ['admitSlackTurn', 'afterSlackAdmission', 'admitToRunner', 'engineBackground', 'wakeAgentAtHandoff',
+const methods = ['sendRunnerWake', 'admitSlackTurn', 'afterSlackAdmission', 'admitToRunner', 'engineBackground', 'wakeAgentAtHandoff',
   'dispatchToRunners', 'deliverStopNotices'].map(name =>
   store.members.find(member => ts.isMethodDeclaration(member) && member.name.getText(source) === name)!.getText(source));
 const code = ts.transpileModule('class Probe { ' + methods.join('\n') + ' }\nProbe', {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
-}).outputText;
+}).outputText
+  .replaceAll("import('./observability/handoff-timing.ts')", 'Promise.resolve(timing)')
+  .replaceAll("import('./slack/turn-plan-reads.ts')", 'Promise.resolve(planReads)');
 
 function handoff(t: TestContext, f: Fixture) {
   const db = openStateDb(':memory:');
@@ -151,11 +159,12 @@ function handoff(t: TestContext, f: Fixture) {
   const tasks: Promise<void>[] = [];
   const events: string[] = [];
   const runner = {
+    async wake() {},
     async admit() { events.push('runner'); return { refused: false }; },
     async stop() { events.push('stop'); return true; },
   };
   const Probe = vm.runInNewContext(code, {
-    console, threadRunnerStub: () => runner, slackAgentThreadKey: () => 'thread',
+    console, timing, planReads, threadRunnerStub: () => runner, slackAgentThreadKey: () => 'thread',
     webTurnSupport: () => 'supported', effectiveTurnSlackInstallationId: () => 'T_TEST',
     carriedGatewayIdentity: () => undefined, installationOwnershipOf: () => undefined, isWebConversationId,
     admissionAgentInstance, CHICKPEA_SLACK_AGENT_BINDING: 'AGENT', wakeSlackAgentObject: async () => { events.push('wake'); },
@@ -166,7 +175,9 @@ function handoff(t: TestContext, f: Fixture) {
     boundedStopCall: async (stop: Promise<boolean>) => ({ acknowledged: await stop }), STOP_NOTICE_DELIVERY_TIMEOUT_MS: 100,
   }) as new () => {
     admitSlackTurn(input: object): Promise<{ ok: boolean }>;
-    dispatchToRunners(stores: unknown, newTurns: boolean, readmit?: boolean): Promise<number>;
+    sendRunnerWake(wake: { threadKey: string; turnJobId: string }): boolean;
+    dispatchToRunners(stores: unknown, newTurns: boolean, readmit?: boolean, alarmAt?: number,
+      stages?: Map<string, timing.AdmissionTimes>): Promise<number>;
     deliverStopNotices(): Promise<void>;
   };
   function restart() {
@@ -179,6 +190,65 @@ function handoff(t: TestContext, f: Fixture) {
   }
   const probe = restart();
   return { db, probe, restart, tasks, events, runner, turnJobs, stores, admit: () => probe.admitSlackTurn({ turnJob: f.job }) };
+}
+
+for (const engine of [false, true]) {
+  test('private hand-off clocks join an offline ' + (engine ? 'engine' : 'ordinary') + ' turn', async t => {
+    const f = fixture(t);
+    const h = handoff(t, f);
+    if (!engine) f.env.CHICKPEA_NATIVE_ENGINES = '[]';
+    const sync = Promise.withResolvers<void>();
+    Object.assign(h.probe.ctx, { storage: { sync: () => sync.promise } });
+    Object.assign(h.probe, { async configReadTurnBatch() {
+      return [{ ok: true, value: { kind: engine ? 'engine' : 'ordinary' } }];
+    } });
+    const stages = new Map<string, timing.AdmissionTimes>();
+    const alarmAt = Date.now();
+    await withLane(async lane => {
+      const event = delivery(AGENT_MENTION);
+      const wake = receiptRunnerWake(event, lane.config);
+      assert.ok(wake && h.probe.sendRunnerWake(wake));
+      await lane.admit(event, (key, times) => stages.set(key, { ready: alarmAt, ...times }));
+      const job = lane.jobs[0]!;
+      assert.equal(job.id, wake.turnJobId);
+      // Use the same message and receipt, with the fixture's funded author and route for prepare.
+      Object.assign(f.job, job, engine ? {
+        assignment: f.job.assignment, turn: { ...job.turn, actorMembershipId: ownerMembershipId },
+      } : {});
+      Object.assign(h.stores, { presentations: { get: () => undefined } });
+      Object.assign(f.env.ENGINE, { get: (id: string) => {
+        assert.equal(id, engineSandboxId(job.id));
+        return { async engineLink() { return { ok: true }; } };
+      } });
+      h.turnJobs.enqueue(f.job);
+    });
+    assert.equal(await h.probe.dispatchToRunners(h.stores, true, false, alarmAt, stages), 1);
+    assert.deepEqual(h.events, ['wake', 'trigger', 'runner'], 'sync never holds dispatch');
+    sync.resolve();
+    await Promise.all(h.tasks);
+    await setImmediate();
+    assert.deepEqual(f.marks.map(x => x.method).sort(), [
+      'agent_wake', ...(engine ? ['engine_prepare'] : []), 'runner_admit', 'runner_wake', 'storage_sync',
+    ]);
+    for (const mark of f.marks) {
+      assert.equal(mark.turnRef, opaqueTurnRef(f.job.id));
+      assert.equal(mark.ok, true);
+      assert.ok(Number(mark.returnedAt) >= Number(mark.sentAt));
+      for (const [key, value] of Object.entries(mark)) {
+        if (!['component', 'event', 'method', 'turnRef'].includes(key)) {
+          assert.ok(typeof value === 'boolean' || Number.isFinite(value), key);
+        }
+      }
+    }
+    const admit = f.marks.find(x => x.method === 'runner_admit')!;
+    assert.equal(admit.bundled, true);
+    assert.equal(admit.bundleOversize, false);
+    assert.equal(admit.alarmAt, alarmAt);
+    for (const stage of ['ready', 'claim', 'claimed', 'delivery', 'binding', 'normalized', 'conversation', 'routed',
+      'principal', 'decision', 'transaction', 'committed', 'enqueue', 'enqueued', 'completed', 'dispatch', 'assigned', 'reads', 'bundled']) {
+      assert.ok(Number.isFinite(admit[stage + 'Ms']), stage);
+    }
+  });
 }
 
 test('an allow-listed Agent without stored funding never prepares', async t => {

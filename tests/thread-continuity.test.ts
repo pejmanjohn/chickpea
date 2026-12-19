@@ -449,8 +449,10 @@ function agentObject(sql: TurnInputSql): AgentObject {
 // boot or loses the wake's clock; the host addresses another object or names
 // it first.
 test('a wake activates the Agent object without writing or starting it, and its staging finds it awake', async (t) => {
+  const entries: Record<string, unknown>[] = [];
   const boots: Record<string, unknown>[] = [];
   t.mock.method(console, 'info', (record: Record<string, unknown>) => {
+    if (record?.event === 'handoff_entry') entries.push(record);
     if (record?.event === 'agent_boot') boots.push(record);
   });
   const sql = sqlStorage();
@@ -466,6 +468,13 @@ test('a wake activates the Agent object without writing or starting it, and its 
 
   await object.chickpeaStageTurnInput(serializeSlackTurnInput(input), Date.now());
   assert.equal(parseSlackTurnInput(readStagedTurnInputJson(sql, 'turn_woken')).turnJobId, 'turn_woken');
+  await import('../src/observability/handoff-timing.ts');
+  const entry = entries.find(r => r.turnRef === opaqueTurnRef('turn_woken'));
+  assert.ok(entry);
+  assert.equal(entry.method, 'agent_wake');
+  assert.equal(entry.objectFirst, true);
+  assert.equal(typeof entry.isolateFirst, 'boolean');
+  assert.ok(Number(entry.enteredAt) >= Number(entry.constructedAt));
   assert.equal(boots.length, 1, 'staging reuses the activation the wake made');
   assert.equal(boots[0]?.firstMethod, 'wake');
   assert.equal(boots[0]?.turnRef, opaqueTurnRef('turn_woken'));

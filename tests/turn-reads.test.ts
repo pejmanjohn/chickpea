@@ -24,6 +24,7 @@ import type { ResolvedAssignment } from '../src/config/types.ts';
 import { prepareMemoryTurn } from '../src/memory/runtime.ts';
 import { freezeRuntimePlanForTurn } from '../src/slack/run-turn.ts';
 import type { PendingTurnJob } from '../src/slack/turn-jobs.ts';
+import { TurnTimeline } from '../src/observability/turn-timeline.ts';
 import { beginReadVersions, bundleTurnReads, prefetchTurnReads, turnPlanReads } from '../src/slack/turn-plan-reads.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
 import { useDeploymentKeyring } from './helpers/deployment-keyring.ts';
@@ -628,7 +629,9 @@ test('a runner validates every carried read against begin and refreshes only sta
       },
     };
     const env = { TAG_STATE: { getByName: () => store } } as unknown as PlatformEnv;
-    const bundle = await bundleTurnReads(store, env, job);
+    const timing: { bundleOversize?: boolean } = {};
+    const bundle = await bundleTurnReads(store, env, job, undefined, timing);
+    assert.equal(timing.bundleOversize, change === 'oversize');
     if (change === 'oversize') assert.equal(bundle, undefined);
     if (change === 'agent') revision++;
     if (change === 'grant') allowed = false;
@@ -639,10 +642,13 @@ test('a runner validates every carried read against begin and refreshes only sta
       ...(change === 'stop' ? { stop: { requestedAt: 1 } } : {}) } as PendingTurnJob;
     const current = await beginReadVersions(store, env, live);
     calls.length = 0;
-    const reads = prefetchTurnReads(env, live, undefined, undefined, bundle, current)!;
+    const timeline = new TurnTimeline();
+    const reads = prefetchTurnReads(env, live, undefined, timeline, bundle, current)!;
     const unexpected = async (): Promise<never> => { throw new Error('unbatched read'); };
     assert.deepEqual(await reads.read('configGetAgent', [READY_AGENT], unexpected), okAnswer({ revision }));
     assert.deepEqual(await reads.read('configListAgentChannelGrants', ['T1', 'C1'], unexpected), okAnswer([{ allowed }]));
+    assert.equal(timeline.bundleVersions, !!current?.length);
+    assert.equal(timeline.bundleValidated, ['none', 'agent', 'grant', 'binary', 'missing'].includes(change), change);
     if (change === 'none') assert.deepEqual(calls, []);
     else if (change === 'agent' || change === 'missing') assert.deepEqual(calls, [['configGetAgent']]);
     else if (change === 'binary') assert.deepEqual(calls, [['memoryExecute']]);

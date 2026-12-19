@@ -12,6 +12,7 @@ import type { SlackWebAdmission } from '../web-chat/types.ts';
 
 /** The gateway's execution, unless it names an Agent app or a direct installation's own bot. */
 export interface SlackEventExecution {
+  timing?: import('../observability/handoff-timing.ts').AdmissionTimes;
   transport: SlackTransport;
   client: ReturnType<typeof createSlackWebClient>;
   botUserId: string;

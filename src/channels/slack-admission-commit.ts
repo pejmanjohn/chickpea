@@ -280,10 +280,12 @@ export async function commitTurnAdmission(input: {
               }
             : {}),
         };
+        if (execution?.timing) execution.timing.transaction = Date.now();
         // A web conversation admits through its own store method; a refusal is left on the admission.
         const result = webTurn
           ? await (await import('../web-chat/turn-fence.ts')).admitWebCanonically(state, input.admission.web ??= {}, canonical)
           : await state.admitCanonical(canonical);
+        if (execution?.timing) execution.timing.committed = Date.now();
         if (!result.claimed) {
           if (input.admission.web?.refusal) return NOT_ADMITTED;
           if (ui) {
@@ -490,11 +492,13 @@ export async function commitTurnAdmission(input: {
     // An ask admitted inside the state store enqueues into its own queue
     // whatever the installation's transport; the stub is for a Worker.
     const enqueueTurn = execution?.enqueueTurn ?? ask?.enqueueTurn;
+    if (execution?.timing) execution.timing.enqueue = Date.now();
     const enqueued = enqueueTurn
       ? await enqueueTurn(job)
       : durableCanonicalTurnJob
         ? { ok: true as const, value: null }
         : await tagStateStub(platformEnv).enqueueTurn(job);
+    if (execution?.timing) execution.timing.enqueued = Date.now();
     if (!enqueued.ok) {
       // Enqueue failed before anything ran: free the claims so a Slack
       // redelivery can re-drive, and stay silent.

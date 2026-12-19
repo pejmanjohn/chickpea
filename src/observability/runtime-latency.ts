@@ -22,6 +22,8 @@ import type { ResidencyHoldChange } from '../state/residency-hold.ts';
  */
 
 export type RuntimeLatencyEvent =
+  | 'handoff_call'
+  | 'handoff_entry'
   | 'relay_alarm'
   | 'turn_latency'
   | 'answer_release'
@@ -364,9 +366,16 @@ class ObjectBootMarks<Method extends string> {
     method: Method,
     from: { sentAt?: number | undefined; turnJobId?: string | undefined } = {},
   ): void {
-    if (this.served) return;
-    this.served = true;
+    const id = from.turnJobId;
+    const first = !this.served;
     const at = this.now();
+    if (id && (method === 'wake' || method === 'admit')) {
+      const call = method === 'admit' ? 'runner_admit' : this.event === 'agent_boot' ? 'agent_wake' : 'runner_wake';
+      void import('./handoff-timing.ts').then(m => m.entered(id, call, at, this.constructStartedAt,
+        first, first && this.cold, this.sink)).catch(() => undefined);
+    }
+    if (!first) return;
+    this.served = true;
     const constructedAt = this.constructedAt ?? at;
     emitRuntimeLatency(this.event, {
       ...this.fields,

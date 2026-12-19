@@ -1,3 +1,4 @@
+import { returned } from '../../observability/handoff-timing.ts';
 import { randomUUID } from 'node:crypto';
 import { engineRouteFor } from '../../agents/engine-route.ts';
 import { deriveSlackTurnInstanceId } from '../../agents/runtime-plan.ts';
@@ -89,7 +90,10 @@ export async function preparePrediction(
     // A single empty prepare needs neither a demand job nor a reconnecting host.
     const target = connectEngine(env, engineSandboxId(job.id));
     dispatched = timing.now();
+    const sent = Date.now();
     const request = target.engineLink({ op: 'prepare', engine: selected(predicted), turn: predicted, readyBy: cutoff });
+    void request.then(() => returned(job.id, 'engine_prepare', sent, Date.now(), true),
+      () => returned(job.id, 'engine_prepare', sent, Date.now(), false));
     record('requested');
     const result = await Promise.race([request, late.promise]);
     finish(!result ? 'error' : result.ok ? 'ok' : 'refused');

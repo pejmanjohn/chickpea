@@ -1571,6 +1571,7 @@ export async function processGatewaySlackEnvelope(
   providedClient?: GatewayDeploymentClient,
   providedExecution?: {
     stores: AppStores;
+    timing?: SlackEventExecution['timing'];
     enqueueTurn?(job: TurnJob): Promise<StateRpcResult<null>>;
     durableIngress?: boolean;
   },
@@ -1589,6 +1590,7 @@ export async function processGatewaySlackEnvelope(
     binding.workspaceId !== envelope.workspaceId || binding.appId !== installation.appId ||
     binding.botUserId !== installation.botUserId
   ) return 'rejected';
+  if (providedExecution?.timing) providedExecution.timing.binding = Date.now();
   const transport = createGatewaySlackTransport(gateway);
   const client = createGatewaySlackWebClient(gateway);
   const payload: SlackEventFixture = {
@@ -1645,6 +1647,7 @@ export async function processGatewaySlackEnvelope(
     client,
     botUserId: installation.botUserId,
     stores,
+    ...(providedExecution?.timing ? { timing: providedExecution.timing } : {}),
     ...(providedExecution?.enqueueTurn ? { enqueueTurn: providedExecution.enqueueTurn } : {}),
     ...(providedExecution?.durableIngress ? { durableIngress: true } : {}),
   }, undefined, undefined, { installation });

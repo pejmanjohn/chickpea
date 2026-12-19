@@ -63,6 +63,8 @@ declare module 'cloudflare:workers' {
 
   interface DurableObjectStorage {
     sql: SqlStorage;
+    /** Observe pending write confirmation where the storage adapter supports it. */
+    sync?(): Promise<void>;
     /** Synchronous transaction; rolls back when `fn` throws. */
     transactionSync<T>(fn: () => T): T;
     /**

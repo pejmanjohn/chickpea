@@ -12,6 +12,8 @@ type Point = typeof required[number] | typeof agent[number] |
 export class TurnTimeline {
   private readonly points = new Map<Point, number>();
   bundleHits = 0;
+  bundleVersions = false;
+  bundleValidated = false;
   directMessage = false;
   historyRead = false;
   namesCacheMiss = false;
@@ -53,6 +55,8 @@ export class TurnTimeline {
       ...offsets,
       lastRequiredInputMs: inputs.length ? Math.max(...inputs) - admission : undefined,
       bundleHits: this.bundleHits,
+      bundleVersions: this.bundleVersions,
+      bundleValidated: this.bundleValidated,
       directMessage: this.directMessage,
       historyRead: this.historyRead,
       namesCacheMiss: this.namesCacheMiss,

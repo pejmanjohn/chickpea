@@ -1,4 +1,5 @@
 import { replyFunding } from './config/agent-funding-read.ts';
+import type { AdmissionTimes } from './observability/handoff-timing.ts';
 import type { AgentEditor } from './config/store.ts';
 import type { AgentFunding, AgentFundingChange, AgentFundingResult } from './config/agent-funding.ts';
 import { GatewayInboxConflictError } from './slack/gateway/inbox.ts';
@@ -2923,7 +2924,11 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       if (!this.runnerMode()) return false;
       const runner = threadRunnerStub(this.env as PlatformEnv, threadKey);
       if (!runner) return false;
-      void Promise.resolve(runner.wake(Date.now(), turnJobId)).catch(() => undefined);
+      const sent = Date.now();
+      const done = (ok: boolean, at = Date.now()) =>
+        void import('./observability/handoff-timing.ts')
+          .then(m => m.returned(turnJobId, 'runner_wake', sent, at, ok)).catch(() => undefined);
+      void Promise.resolve(runner.wake(sent, turnJobId)).then(() => done(true), () => done(false));
       return true;
     } catch {
       // The hand-off addresses the runner either way.
@@ -3131,6 +3136,8 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     const runnerMode = runnerBinding &&
       slackTurnExecutor(this.env as PlatformEnv) === 'runner';
     const handingOff = new Set<Promise<void>>();
+    const ready = Date.now();
+    const stages = new Map<string, AdmissionTimes>();
     /**
      * Hand the free turns listed now to their runners. Each admission starts
      * its own hand-off at once, side by side with any in flight: a row is
@@ -3144,7 +3151,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       // hand-off is in flight, so a row mid-admission is not admitted twice.
       if (!runnerMode && !(runnerBinding && stores.turnJobs.hasHandoffs())) return Promise.resolve();
       const readmit = readmitHandoffs && handingOff.size === 0;
-      const run: Promise<void> = this.dispatchToRunners(stores, runnerMode, readmit)
+      const run: Promise<void> = this.dispatchToRunners(stores, runnerMode, readmit, alarmStartedAt, stages)
         .then((dispatched) => { metrics.jobsDispatched += dispatched; }, () => undefined)
         .finally(() => { handingOff.delete(run); });
       handingOff.add(run);
@@ -3155,7 +3162,10 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       await handOff(true);
       while (handingOff.size > 0) await Promise.all([...handingOff]);
     };
-    const onAdmitted = runnerMode ? () => void handOff(false) : undefined;
+    const onAdmitted = runnerMode ? (key?: string, times?: AdmissionTimes) => {
+      if (key && times) stages.set(key, { ready, ...times });
+      void handOff(false);
+    } : undefined;
     /** Admit newly delivered events and hand their turns over at once. */
     const admitAndDispatch = async () => {
       let retry = false;
@@ -3165,6 +3175,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
         const admissions = this.admissionsSeen;
         retry = (await drainGatewayInbox(stores, this.env as PlatformEnv, onAdmitted)) || retry;
         await dispatchToRunners();
+        stages.clear();
         if (!runnerMode || this.admissionsSeen === admissions) break;
       }
       return retry;
@@ -3460,7 +3471,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
    * a runner keeps a job it already holds. False leaves the row a hand-off for
    * the next alarm to admit again.
    */
-  private async admitToRunner(job: PendingTurnJob, firstHandoff = false): Promise<boolean> {
+  private async admitToRunner(job: PendingTurnJob, firstHandoff = false, alarmAt?: number, times?: AdmissionTimes): Promise<boolean> {
     const stores = this.stores;
     const threadKey = slackAgentThreadKey(job.turn, job.assignment);
     const runner = threadRunnerStub(this.env as PlatformEnv, threadKey);
@@ -3479,6 +3490,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     const installation = installationOwnershipOf(this.env as PlatformEnv);
     // A web turn wakes no Agent and shows no status here: its runner decides the chat rule first.
     const web = isWebConversationId(job.turn.channelId);
+    const id = job.id;
     const agentWake = web ? undefined : this.wakeAgentAtHandoff(job, {
       installation, botUserId: slackInstallation?.botUserId, inventory: stores.objectInventory,
     });
@@ -3493,29 +3505,51 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       ...(gatewayIdentity ? { gatewayIdentity } : {}),
       ...(agentWake ? { agentWake } : {}),
     };
+    let sent: number | undefined;
+    let returnedAt: number | undefined;
     if (firstHandoff) this.firstHandoffs.add(job.id);
     try {
       if (firstHandoff && !web) {
         const binding = job.runId ? stores.presentations.get(job.runId)?.bindingId : undefined;
+        if (times) times.reads = Date.now();
         const reads = await import('./slack/turn-plan-reads.ts')
-          .then(m => m.bundleTurnReads(this, env, job, binding)).catch(() => undefined);
+          .then(m => m.bundleTurnReads(this, env, job, binding, times)).catch(() => undefined);
+        if (times) times.bundled = Date.now();
         if (reads) payload.reads = reads;
       }
       const presentation = job.runId ? stores.presentations.get(job.runId) : undefined;
       if (presentation) payload.presentation = presentation;
+      // The last bundle read can itself write (binding retention). Observe all
+      // pending writes at the send boundary without yielding to confirmation.
+      if (firstHandoff && alarmAt !== undefined) {
+        try {
+          const start = Date.now();
+          const done = (ok: boolean, at = Date.now()) =>
+            void import('./observability/handoff-timing.ts')
+              .then(m => m.returned(id, 'storage_sync', start, at, ok)).catch(() => undefined);
+          void this.ctx.storage.sync?.().then(() => done(true), () => done(false));
+        } catch { /* Timing is optional. */ }
+      }
+      sent = Date.now();
       const result = await runner.admit({
         id: job.id,
         threadKey,
         payload,
         ...(installation ? { installation } : {}),
-        sentAt: Date.now(),
+        sentAt: sent,
       });
+      returnedAt = Date.now();
       if (result.refused) throw new Error(result.refused);
     } catch {
       if (env?.ENGINE) this.engineBackground(releaseAdmission(env, job));
       console.warn('[chickpea] Thread runner admission failed; the hand-off is retried');
       return false;
     } finally {
+      if (sent !== undefined) {
+        const at = returnedAt ?? Date.now(), start = sent, bundled = !!payload.reads;
+        void import('./observability/handoff-timing.ts').then(m =>
+          m.returned(id, 'runner_admit', start, at, returnedAt !== undefined, alarmAt, times, bundled)).catch(() => undefined);
+      }
       if (firstHandoff) this.firstHandoffs.delete(job.id);
     }
     stores.turnJobs.confirmRunner(job.id);
@@ -3543,8 +3577,12 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       const instanceId = admissionAgentInstance(job, facts);
       if (!instanceId) return undefined;
       const sentAt = Date.now();
-      void wakeSlackAgentObject(this.env as PlatformEnv, CHICKPEA_SLACK_AGENT_BINDING, instanceId, job.id, sentAt)
-        .catch(() => undefined);
+      const id = job.id;
+      const done = (ok: boolean, at = Date.now()) =>
+        void import('./observability/handoff-timing.ts')
+          .then(m => m.returned(id, 'agent_wake', sentAt, at, ok)).catch(() => undefined);
+      void wakeSlackAgentObject(this.env as PlatformEnv, CHICKPEA_SLACK_AGENT_BINDING, instanceId, id, sentAt)
+        .then(() => done(true), () => done(false));
       return { instanceId, sentAt };
     } catch {
       // The freeze wakes the object instead.
@@ -3565,10 +3603,14 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     stores: TagStateStores,
     newTurns: boolean,
     readmitHandoffs = true,
+    alarmAt?: number,
+    stages?: Map<string, AdmissionTimes>,
   ): Promise<number> {
     let dispatched = 0;
-    const admitAll = async (jobs: PendingTurnJob[], firstHandoff: boolean) => {
-      const admitted = await Promise.all(jobs.map((job) => this.admitToRunner(job, firstHandoff)));
+    const admitAll = async (jobs: PendingTurnJob[], firstHandoff: boolean, dispatch = Date.now()) => {
+      const assigned = Date.now();
+      const admitted = await Promise.all(jobs.map(job => this.admitToRunner(job, firstHandoff, alarmAt,
+        { ...stages?.get(job.evtKey), dispatch, assigned })));
       dispatched += admitted.filter(Boolean).length;
     };
     if (readmitHandoffs) {
@@ -3576,12 +3618,13 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
         .filter((job) => !this.firstHandoffs.has(job.id)), false);
     }
     for (let page = 0; newTurns && page < RUNNER_DISPATCH_MAX_PAGES; page += 1) {
+      const dispatch = Date.now();
       const jobs = stores.turnJobs.listDispatchable({
         limit: MAX_TURN_DRAIN_BATCH,
         threadKey: (job) => slackAgentThreadKey(job.turn, job.assignment),
       }).filter((job) => stores.turnJobs.assignRunner(job.id));
       if (jobs.length === 0) break;
-      await admitAll(jobs, true);
+      await admitAll(jobs, true, dispatch);
     }
     return dispatched;
   }
@@ -4240,9 +4283,11 @@ async function drainGatewayInbox(
    * Called after each admitted delivery (runner mode: hand its turn over at
    * once). With it, different conversations are admitted side by side.
    */
-  onAdmitted?: () => void,
+  onAdmitted?: (key?: string, times?: AdmissionTimes) => void,
 ): Promise<boolean> {
+  const claim = Date.now();
   const pending = stores.gatewayInbox.claimPending(GATEWAY_INBOX_MAX_DRAIN_BATCH);
+  const claimed = Date.now();
   if (pending.length === 0) return stores.gatewayInbox.hasPending();
   const appStores = localGatewayAppStores(stores);
   let client: GatewayDeploymentClient;
@@ -4280,12 +4325,13 @@ async function drainGatewayInbox(
       ? stores.turnJobs.noteReceipt(item.delivery.envelope.eventId, item.acceptedAt)
       : undefined;
     try {
+      const timing: AdmissionTimes = { claim, claimed, delivery: Date.now() };
       const outcome = item.delivery.kind === 'event.deliver'
         ? await processGatewaySlackEnvelope(
             item.delivery.envelope,
             platformEnv,
             client,
-            uiExecution,
+            { ...uiExecution, timing },
           )
         : item.delivery.kind === 'interaction.agent_selected'
         ? await processGatewayAgentSelection(
@@ -4306,7 +4352,8 @@ async function drainGatewayInbox(
           );
       if (outcome === 'accepted') {
         stores.gatewayInbox.complete(item.id);
-        onAdmitted?.();
+        timing.completed = Date.now();
+        onAdmitted?.(item.delivery.kind === 'event.deliver' ? 'evt:' + item.delivery.envelope.eventId : undefined, timing);
       } else {
         stores.gatewayInbox.markRecoveryRequired(item.id, 'binding_revalidation_rejected');
       }

@@ -87,6 +87,8 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
       ...(ui.values?.length ? { values: ui.values } : {}),
     };
   }
+  const timing = execution?.timing;
+  if (timing) timing.normalized = Date.now();
   const state = stores.slackState;
   const liveChannelConfig = liveChannelConfigurationEnabled(platformEnv);
   const candidateTurn = turn.source === 'reaction_added';
@@ -163,6 +165,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
     : conversation ? Promise.resolve(conversation) : runtimeTransport.lookupChannel(turn.channelId);
   void channelFacts?.catch(() => undefined);
 
+  if (timing) timing.conversation = Date.now();
   const routed = await resolveAdmissionAssignment({
     admission: input,
     resolvedBotUserId,
@@ -177,6 +180,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
     msgKey,
     threadKey,
   });
+  if (timing) timing.routed = Date.now();
   if (!routed) return NOT_ADMITTED;
   let { assignment } = routed;
   const {
@@ -297,6 +301,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
     turn.actorMembershipId = admittedActorMembershipId;
   }
 
+  if (timing) timing.principal = Date.now();
   // Check the freshly resolved principal, never an identity copied by a host ask.
   if (payer && (admissionTruth.reason === 'slack_truth_unavailable' ||
       (admissionTruth.eligible && !admittedActorMembershipId))) {
@@ -629,6 +634,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
     assignment = { ...assignment, inAgentAppDm: true };
   }
 
+  if (timing) timing.decision = Date.now();
   return commitTurnAdmission({
     payer,
     admission: input,

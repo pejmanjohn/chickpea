@@ -6,6 +6,7 @@ import vm from 'node:vm';
 
 import ts from 'typescript';
 
+import type { AdmissionTimes } from '../../src/observability/handoff-timing.ts';
 import { processGatewaySlackEnvelope } from '../../src/channels/slack.ts';
 import {
   carriedGatewayIdentity,
@@ -199,7 +200,7 @@ export interface Lane {
   /** What Slack answers for each person (`users.info`), over a full member's defaults; change it between admissions. */
   people: Map<string, Record<string, unknown>>;
   /** Admit a delivery as the state store's inbox drain does; fails unless the drain completed it. */
-  admit(delivery: GatewayInboundDelivery): Promise<void>;
+  admit(delivery: GatewayInboundDelivery, onAdmitted?: (key: string, times: AdmissionTimes) => void): Promise<void>;
 }
 
 // The production inbox drain, which builds the execution each delivery is admitted with.
@@ -223,7 +224,7 @@ function drainWith(collaborators: Record<string, unknown>) {
     gatewayDeliveryRetryDelayMs: () => 0,
     recordGatewayDeliveryDeadLetter() {},
     ...collaborators,
-  }) as (stores: unknown, env: unknown, onAdmitted?: () => void) => Promise<boolean>;
+  }) as (stores: unknown, env: unknown, onAdmitted?: (key: string, times: AdmissionTimes) => void) => Promise<boolean>;
 }
 
 /**
@@ -322,7 +323,7 @@ export async function withLane(scenario: (lane: Lane) => Promise<void>): Promise
       calls,
       channel,
       people,
-      async admit(received) {
+      async admit(received, onAdmitted) {
         const completed: string[] = [];
         const failures: unknown[] = [];
         await drainWith({
@@ -343,7 +344,7 @@ export async function withLane(scenario: (lane: Lane) => Promise<void>): Promise
             retryOrRecover: () => 'pending',
             hasPending: () => false,
           },
-        }, undefined, () => undefined);
+        }, undefined, onAdmitted ?? (() => undefined));
         assert.deepEqual(failures, [], 'the drain admitted the delivery');
         assert.deepEqual(completed, [received.deliveryId]);
       },

@@ -274,7 +274,7 @@ test('a wake activates a fresh runner without storing anything, and the hand-off
   await runner.wake(9_400, 'msg:C1:5000.000100');
   assert.deepEqual(storage.tables(), [], 'a woken runner stores nothing');
   assert.equal(storage.alarm, null);
-  assert.deepEqual(records, [{
+  assert.deepEqual(records.filter(r => r.event === 'runner_boot'), [{
     component: 'runtime', event: 'runner_boot', firstMethod: 'wake', cold: true,
     turnRef: opaqueTurnRef('msg:C1:5000.000100'), sentToConstructMs: 600, constructMs: 0, constructToFirstCallMs: 0,
   }]);
@@ -285,7 +285,15 @@ test('a wake activates a fresh runner without storing anything, and the hand-off
   const restarted = runnerOver(storage, clock, []);
   await restarted.settled();
   assert.equal((await restarted.runner.admit({ id: 'msg:C1:5000.000100', threadKey: 'T1:C1:5000.000100:owner-i1', payload: {}, sentAt: 10_800 })).admitted, false);
-  assert.equal(records.length, 1, 'the hand-off found the woken activation');
+  await import('../src/observability/handoff-timing.ts');
+  assert.equal(records.filter(r => r.event === 'runner_boot').length, 1, 'the hand-off found the woken activation');
+  const entries = records.filter(r => r.event === 'handoff_entry');
+  assert.deepEqual(entries.map(r => [r.method, r.enteredAt, r.constructedAt, r.objectFirst, r.isolateFirst]), [
+    ['runner_wake', 10_000, 10_000, true, true],
+    ['runner_admit', 10_900, 10_000, false, false],
+    ['runner_admit', 10_900, 10_000, false, false],
+  ]);
+  assert.ok(entries.every(r => r.turnRef === opaqueTurnRef('msg:C1:5000.000100')));
   assert.deepEqual({ ...runner.takeHandoff('msg:C1:5000.000100').latency }, { handoffMs: 1_200, runnerWakeLeadMs: 300 });
   await runner.admit({ id: 'msg:C1:5000.000200', threadKey: 'T1:C1:5000.000100:owner-i1', payload: {}, sentAt: 10_800 });
   assert.deepEqual({ ...runner.takeHandoff('msg:C1:5000.000200').latency }, { handoffMs: 100 }, 'one wake leads one hand-off');

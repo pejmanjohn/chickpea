@@ -111,12 +111,15 @@ export async function bundleTurnReads(
   env: PlatformEnv,
   job: PendingTurnJob,
   bindingId?: string,
+  times?: import('../observability/handoff-timing.ts').AdmissionTimes,
 ): Promise<TurnReadBundle | undefined> {
   if (job.attempts !== 0 || job.stop || job.fold || job.dispatchEnvelope || job.turn.managementApprovalProposalId) return;
   const at = Date.now();
   const answers = await store.configReadTurnBatch(job.assignment.agentId, turnPlanReads(job, env, bindingId));
   const bundle = { version: 1 as const, jobId: job.id, at, answers };
-  return bounded(bundle) ? bundle : undefined;
+  const fits = bounded(bundle);
+  if (times) times.bundleOversize = !fits;
+  return fits ? bundle : undefined;
 }
 
 // Some lists have no aggregate revision. Bind every value (including its
@@ -194,7 +197,11 @@ export function prefetchTurnReads(
   }
   const answered = Promise.resolve().then(async () => {
     const id = job.assignment.agentId;
-    if (timeline && held) timeline.bundleHits = held.filter(Boolean).length;
+    if (timeline) {
+      timeline.bundleVersions = !!current?.length;
+      timeline.bundleValidated = !!held;
+      if (held) timeline.bundleHits = held.filter(Boolean).length;
+    }
     const funding = held?.[0];
     const engine = funding?.ok && (funding.value as { kind?: string })?.kind === 'engine';
     const missing = engine ? [] : reads.slice(1).filter((_, i) => !held?.[i + 1]);
