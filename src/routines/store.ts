@@ -818,9 +818,12 @@ export class RoutineStoreLogic {
 
   /** Null is ordinary, including a Channel save awaiting its first binding. */
   private scheduleEngine(id: string, requireBinding = false): EngineRun | null | false {
-    const ref = this.config.getAgentScheduleReference(id);
-    if (!ref) return requireBinding ? false : null;
-    const { agentId, runsAsMembershipId } = ref;
+    const row = this.db.get(`SELECT f.agent_id, s.runs_as_membership_id FROM config_agent_schedule_references s
+      LEFT JOIN config_agent_funding f ON f.agent_id = s.agent_id WHERE s.schedule_id = ?`, id);
+    if (!row) return requireBinding ? false : null;
+    if (row.agent_id === null) return null;
+    const agentId = String(row.agent_id);
+    const runsAsMembershipId = String(row.runs_as_membership_id);
     const route = this.config.scheduleRoute(agentId, runsAsMembershipId);
     if (route === 'ordinary') return null;
     if (route === 'unavailable') return false;
@@ -828,7 +831,9 @@ export class RoutineStoreLogic {
   }
 
   private requireScheduleAvailable(id: string, requireBinding = false) {
-    if (this.scheduleEngine(id, requireBinding) === false) scheduleUnavailable();
+    const engine = this.scheduleEngine(id, requireBinding);
+    if (engine === false) scheduleUnavailable();
+    return engine;
   }
 
   private currentEngineBinding(routine: RoutineDefinition) {
@@ -847,9 +852,9 @@ export class RoutineStoreLogic {
       marker.requesterMembershipId === (trigger === 'run_now' ? route.runsAsMembershipId : undefined);
   }
 
-  private editSchedule(id: string, editor: AgentEditor) {
-    if (editor === 'system') return;
-    const reference = this.config.getAgentScheduleReference(id);
+  private editSchedule(id: string, editor: AgentEditor, engine?: EngineRun | null) {
+    if (editor === 'system' || engine === null) return;
+    const reference = engine ?? this.config.getAgentScheduleReference(id);
     if (reference) this.config.suspendAgentFunding(reference.agentId, editor === 'unverified' ? '' : editor.membershipId);
   }
 
@@ -877,8 +882,7 @@ export class RoutineStoreLogic {
       if (replay?.subjectId) {
         return required(this.getRoutine(replay.subjectId), 'Saved routine replay was unavailable.');
       }
-      this.requireScheduleAvailable(draft.routineId);
-      this.editSchedule(draft.routineId, editor);
+      this.editSchedule(draft.routineId, editor, this.requireScheduleAvailable(draft.routineId));
       return this.applySavedDraft(draft, input, null, this.now());
     });
   }
@@ -923,8 +927,7 @@ export class RoutineStoreLogic {
         routine.id,
       ) as unknown as PendingAuthorityRow | undefined;
       if (routine.state === 'active' && !pending) return routine;
-      this.requireScheduleAvailable(routine.id);
-      this.editSchedule(routine.id, editor);
+      this.editSchedule(routine.id, editor, this.requireScheduleAvailable(routine.id));
       if (
         routine.state !== 'pending_authority' ||
         !pending ||
@@ -1001,8 +1004,7 @@ export class RoutineStoreLogic {
       const draft = confirmation.draft;
       let routine: RoutineDefinition;
       if (draft.action !== 'delete') {
-        this.requireScheduleAvailable(draft.routineId);
-        this.editSchedule(draft.routineId, editor);
+        this.editSchedule(draft.routineId, editor, this.requireScheduleAvailable(draft.routineId));
         routine = this.applySavedDraft(
           draft,
           {
@@ -1563,7 +1565,8 @@ export class RoutineStoreLogic {
         return required(this.getRoutine(replay.subjectId), 'Routine control replay was unavailable.');
       }
       const routine = this.requiredMutableRoutine(input.routineId, input.expectedVersion);
-      if (input.action === 'resume') this.requireScheduleAvailable(routine.id, routine.pausedReason === SCHEDULE_UNAVAILABLE);
+      const engine = input.action === 'resume'
+        ? this.requireScheduleAvailable(routine.id, routine.pausedReason === SCHEDULE_UNAVAILABLE) : undefined;
       const target = targetState(input.action);
       const at = this.now();
       if (input.action !== 'resume') {
@@ -1576,7 +1579,7 @@ export class RoutineStoreLogic {
         if (routine.state === target) this.cancelQueuedOccurrences(routine.id, input.action, at, true);
       }
       if (routine.state === target) return routine;
-      this.editSchedule(routine.id, editor);
+      this.editSchedule(routine.id, editor, engine);
       if (routine.state === 'pending_authority' && input.action !== 'disable') {
         throw routineError('routine_transition_invalid', 'Routine state transition is invalid.');
       }
@@ -1899,12 +1902,27 @@ export class RoutineStoreLogic {
         this.db.run(`UPDATE routine_runs SET status = 'cancelled', finished_at = ?,
           admission_owner = NULL, admission_lease_until = NULL WHERE id = ?`, input.now, String(row.id));
       }
-      // Active definitions are bounded by activeDeployment. Apply the batch limit after live route checks.
-      const candidates = this.db.all(
-        `SELECT *, EXISTS (${BOUND_FUNDING} routines.id) AS funded FROM routines
-         WHERE state = 'active' AND deleted_at IS NULL AND next_run_at <= ?
-         ORDER BY next_run_at, id`, input.now);
-      let scannedCount = 0;
+      // Page before advancing any cursor. Only a filtered page needs another read.
+      const limit = Math.min(input.limit, ROUTINE_LIMITS.dueClaimsPerHeartbeat);
+      const candidates: { routine: RoutineDefinition; engine: EngineRun | null }[] = [];
+      for (let offset = 0; candidates.length < limit;) {
+        const size = offset ? ROUTINE_LIMITS.dueClaimsPerHeartbeat : limit;
+        const page = this.db.all(
+          `SELECT *, EXISTS (${BOUND_FUNDING} routines.id) AS funded FROM routines
+           WHERE state = 'active' AND deleted_at IS NULL AND next_run_at <= ?
+           ORDER BY next_run_at, id LIMIT ? OFFSET ?`, input.now, size, offset);
+        for (const row of page) {
+          if (row.funded && !engines) continue;
+          const engine = row.funded ? this.scheduleEngine(String(row.id), true) : null;
+          if (engine === false) continue;
+          const routine = rowToRoutine(row as unknown as RoutineRow);
+          if (engine && !this.currentEngineBinding(routine)) continue;
+          candidates.push({ routine, engine });
+          if (candidates.length === limit) break;
+        }
+        if (page.length < size) break;
+        offset += size;
+      }
       const runs: RoutineRun[] = [];
       let deferredCount = 0;
       let activeCount = Number(
@@ -1913,14 +1931,7 @@ export class RoutineStoreLogic {
            WHERE status IN ('queued', 'admitting', 'running')`,
         )?.count ?? 0,
       );
-      for (const row of candidates) {
-        if (scannedCount >= Math.min(input.limit, ROUTINE_LIMITS.dueClaimsPerHeartbeat)) break;
-        if (row.funded && !engines) continue;
-        const engine = row.funded ? this.scheduleEngine(String(row.id), true) : null;
-        if (engine === false) continue;
-        const routine = rowToRoutine(row as unknown as RoutineRow);
-        if (engine && !this.currentEngineBinding(routine)) continue;
-        scannedCount++;
+      for (const { routine, engine } of candidates) {
         const due = this.dueSlots(routine, input.now);
         if (!due) continue;
         const activeForRoutine = Number(
@@ -1991,7 +2002,7 @@ export class RoutineStoreLogic {
         runs.push(run);
         if (!skipReason) activeCount += 1;
       }
-      return { runs, scannedCount, deferredCount };
+      return { runs, scannedCount: candidates.length, deferredCount };
     });
   }
 

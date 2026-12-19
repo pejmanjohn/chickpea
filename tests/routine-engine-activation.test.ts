@@ -254,3 +254,36 @@ test('a broken queue or stale reference cannot displace a valid due schedule eve
   const [run] = (await f.routines.claimDueSchedules(f.due)).runs;
   assert.equal(run?.routineId, f.routine.id);
 });
+
+test('ordinary edits, resumes and Run now stay within their statement budgets and claim only the requested page', async t => {
+  const f = await setup(t);
+  const { id } = f.routine;
+  const get = t.mock.method(f.db, 'get');
+  const all = t.mock.method(f.db, 'all');
+  const run = t.mock.method(f.db, 'run');
+  const statements = () => get.mock.callCount() + all.mock.callCount() + run.mock.callCount();
+  const measure = async (operation: () => Promise<unknown>) => {
+    const before = statements();
+    await operation();
+    return statements() - before;
+  };
+  const definition = (await f.routines.listRevisions(id))[0]!.definition!;
+  const me = { kind: 'member' as const, membershipId: CREATOR };
+  const save = await measure(() => f.routines.save({ ...f.actor, draft: { action: 'edit', routineId: id,
+    expectedVersion: 1, definition: { ...definition, taskText: 'Revised task.' }, nextRunAt: f.due.now,
+    projectedDailyStarts: 24, reservations: f.routine.reservationWindows }, idempotencyKey: 'save:edited' }, me));
+  const ref = (await f.config.getAgentScheduleReference(id))!;
+  await f.config.putAgentScheduleReference({ ...ref, boundRoutineVersion: 2 }, ref.revision, 'system');
+  const pause = await measure(() => f.routines.control({ ...f.actor, routineId: id, expectedVersion: 2,
+    action: 'pause', idempotencyKey: 'pause:own' }, me));
+  const resume = await measure(() => f.resume(3));
+  const manual = await measure(() => f.routines.createOccurrence({ routineId: id, routineVersion: 4,
+    runId: 'run_now', idempotencyKey: 'manual:now', triggerSource: 'run_now', requestedBy: CREATOR,
+    scheduledFor: START, queuedAt: START, deadlineAt: START + 60_000 }));
+  f.db.run("UPDATE routine_runs SET status='cancelled' WHERE id='run_now'");
+  for (let i = 0; i < 6; i++) await f.add('routine_bulk_' + i);
+  all.mock.resetCalls();
+  await f.routines.claimDueSchedules({ ...f.due, now: f.due.now + 2 * HOUR });
+  const rows = all.mock.calls.filter(call => /FROM routines\b/.test(call.arguments[0])).map(call => call.result?.length);
+  assert.deepEqual({ save, pause, resume, manual, rows }, { save: 14, pause: 13, resume: 16, manual: 19, rows: [1] });
+});
