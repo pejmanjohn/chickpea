@@ -1,3 +1,4 @@
+import { permitsContributor, turnPayer } from '../slack/turn-payer.ts';
 import { admissionSpeaker, agentSlackAppsHost } from '../slack/agent-apps/index.ts';
 import { provisionSlackInteractionMember } from '../auth/slack-admission.ts';
 import { resolveEffectiveSlackConfig } from '../config/effective-config.ts';
@@ -298,6 +299,17 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
   }
   if (admissionTruth.eligible && admittedActorMembershipId) {
     turn.actorMembershipId = admittedActorMembershipId;
+  }
+
+  // Check the freshly resolved principal, never an identity copied by a host ask.
+  const payer = turnPayer(platformEnv, assignment);
+  if (payer && (!admissionTruth.eligible || !permitsContributor(payer, assignment.agentId, {
+    userId: turn.userId, actorMembershipId: admittedActorMembershipId,
+  }))) {
+    if (ask?.kind === 'takeover') ask.outcome = 'silent';
+    // Each later mention still goes through its own admission.
+    if (turn.coAddressed?.position === 0) await input.admitCoAddressedTurns();
+    return NOT_ADMITTED;
   }
 
   // A click is structured data: it never enters the typed approve/stop

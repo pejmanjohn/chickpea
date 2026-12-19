@@ -1,3 +1,4 @@
+import { permitsQueuedTurn } from './turn-payer.ts';
 import type { WebClient } from '@slack/web-api';
 import { settlementFailureFacts } from './agent-failure-diagnostics.ts';
 
@@ -532,6 +533,14 @@ function createNodeThreadDrain(
       if (gate === 'hold') {
         if (!options.state) scheduleNodeTurnRelayRetry(env, TURN_STOP_HOLD_RETRY_MS);
         return false;
+      }
+      if (!permitsQueuedTurn(env, job)) {
+        if (markTurnError) await markTurnError(job.id);
+        else await markTurnDelivered(job.id);
+        if (job.turn.interactionIntent?.disposition === 'work') {
+          await state.setActiveWork(slackAgentThreadKey(job.turn, job.assignment), job.id, false);
+        }
+        return true;
       }
       const webSupport = webTurnSupport(job, Date.now(), options.webConversationLevel);
       if (webSupport === 'awaited') {

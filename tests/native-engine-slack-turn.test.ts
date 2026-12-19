@@ -731,23 +731,39 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.deepEqual(turn.replyRows, turn.reports.map(usageOf));
         });
 
-        await t.test('the requester is not the owner: no engine start, no grant, and the failure notice', async () => {
+        await t.test('the requester is not the owner: no job, notice, grant or usage', async () => {
           const turn = await say({ user: MEMBER, text: 'Where is order 43?' });
-          assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);
-          assert.deepEqual([turn.link, turn.launches.length, turn.reports.length, turn.reads], [[], 0, 0, []],
-            'the engine object was not addressed at all');
+          assert.deepEqual(turn.finals, []);
+          assert.deepEqual([turn.link, turn.launches, turn.reports, turn.reads], [[], [], [], []]);
           assert.equal(standIn.grant(), undefined);
-          assert.deepEqual(turn.traces.map(t => t.process), ['main']);
-          assert.ok(turn.traces[0]!.spans.some(s => s.outcome === 'refused'));
-          assert.deepEqual(turn.engineEvents, [{ event: 'chickpea.native_engine.launch_refused', refusal: 'not_owner' }]);
-          assert.equal(turn.footer, ENGINE_FOOTER, 'the plan froze the engine, and the notice says so');
-          assert.deepEqual(turn.replyRows.map(({ provider, outcome, id, input }) => [provider, outcome, id, input]),
-            [['claude-code', 'error', null, 0]], 'the step failed before any request');
-          assert.deepEqual(turn.turnRow, { status: 'failed', ...ENGINE_TURN });
+          assert.deepEqual([turn.traces, turn.engineEvents, turn.replyRows], [[], [], []]);
+          assert.deepEqual(turn.turnRow, {});
+          assert.equal(turn.instance, undefined);
+          assert.equal(turn.footer, undefined);
           assert.equal(pi.replies.length, 2, 'and the turn did not fall back to Pi');
         });
 
-        await t.test('a teammate\'s message during the owner\'s native turn waits for its own turn and starts no engine', async () => {
+        await t.test('an owner follows a silent teammate and the engine sees the teammate as history', async () => {
+          const earlier = 'The shipping deadline is Friday.';
+          const first = await say({ user: MEMBER, text: earlier });
+          assert.deepEqual(first.finals, []);
+          lane.slack.configure({ slack: { repliesPages: [{ messages: [
+            { user: MEMBER, ts: first.root, thread_ts: first.root, text: earlier },
+          ] }] } });
+          try {
+            orders.answers.push('due Wednesday');
+            const reply = await say({ user: OWNER, text: 'When is order 43 due?', thread: first.root });
+            assert.deepEqual(reply.finals, [[PUBLIC_CHANNEL, first.root, 'Order 43: due Wednesday']]);
+            const { stdin } = reply.launches[0]!.report();
+            assert.ok(stdin.includes(earlier));
+            assert.ok(stdin.includes('When is order 43 due?'));
+            assert.equal(reply.launches.length, 1);
+          } finally {
+            lane.slack.configure({ slack: { repliesPages: [{ messages: [] }] } });
+          }
+        });
+
+        await t.test('a teammate\'s message during the owner\'s native turn stays silent and starts no engine', async () => {
           orders.answers.push('out for delivery');
           let late: Record<string, unknown> | undefined;
           const turn = await say({
@@ -770,13 +786,13 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             await new Promise((resolve) => setTimeout(resolve, 20));
           }
           const finals = lane.slack.finals().filter((entry) => entry.index >= turn.mark).map((entry) => [entry.threadTs, entry.text]);
-          assert.deepEqual(finals, [[turn.root, 'Order 43: out for delivery'], [turn.root, AGENT_FAILURE_TEXT]],
-            'the owner is answered, and the teammate\'s message gets its own, refused turn');
+          assert.deepEqual(finals, [[turn.root, 'Order 43: out for delivery']]);
+          assert.equal(lane.db.get('SELECT id FROM turn_jobs WHERE id = ?', `msg:${PUBLIC_CHANNEL}:${late.ts}`), undefined);
           assert.deepEqual(standIn.seen.link.slice(-5), ['claim', 'result', 'permit', 'erase', 'release']);
           assert.equal(turn.launches.length, 1);
           assert.equal(standIn.seen.launches.at(-1), turn.launches[0], 'no engine started for the teammate');
           assert.ok(!turn.launches[0]!.report().stdin.includes('Also check order 44'), 'whose words never reached the owner\'s engine');
-          assert.deepEqual(engineEvents.at(-1), { event: 'chickpea.native_engine.launch_refused', refusal: 'not_owner' });
+          assert.deepEqual(turn.engineEvents, []);
         });
 
         await t.test('Stop while the engine is waiting: the turn ends as a stopped turn, and the engine is stopped, erased and released', async () => {

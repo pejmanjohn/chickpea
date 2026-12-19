@@ -6,7 +6,8 @@ import { after, before, test } from 'node:test';
 
 import type { WebClient } from '@slack/web-api';
 
-import { engineRuntimeModel } from '../src/agents/engine-route.ts';
+import { unusedEngineBinding } from './fixtures/engine-binding.ts';
+import { engineRuntimeModel, useOfflineEngineLaneForTests } from '../src/agents/engine-route.ts';
 import { compileRuntimePlanV2, deriveRuntimePlanInstanceId } from '../src/agents/runtime-plan.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
@@ -279,11 +280,14 @@ function frozenPlan(personal: boolean): NonNullable<RunTurnOptions['runtimePlanD
 }
 
 /** A frozen plan for the head whose Agent runs its Anthropic model in a native engine. */
+const route = { agentId: assignment.agentId, engine: 'claude-code', ownerMembershipId: 'mem_requester' } as const;
+const engineLane = { ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]) };
+const ownerTurn = () => ({ ...threadTurn(), actorMembershipId: route.ownerMembershipId });
+
 function nativePlan(): NonNullable<RunTurnOptions['runtimePlanDecision']> {
   const model = 'anthropic/claude-sonnet-4-6';
-  const route = { agentId: assignment.agentId, engine: 'claude-code', ownerMembershipId: 'mem_requester' } as const;
   const runtimePlan = compileRuntimePlanV2({
-    turn: threadTurn(), assignment: { ...assignment, model }, instructions: 'Answer directly.', memoryEpoch: 1,
+    turn: ownerTurn(), assignment: { ...assignment, model }, instructions: 'Answer directly.', memoryEpoch: 1,
     ...engineRuntimeModel(route, model),
   });
   return { runtimePlan, instanceId: deriveRuntimePlanInstanceId(runtimePlan) };
@@ -294,7 +298,9 @@ function nativePlan(): NonNullable<RunTurnOptions['runtimePlanDecision']> {
 // Pi turn losing its watermark.
 test('a native engine turn reads the whole bounded thread every turn; a Pi turn continues its transcript', async () => {
   for (const [label, decision, continues] of [['Pi', frozenPlan(false), true], ['native', nativePlan(), false]] as const) {
-    const h = await harness(threadTurn());
+    const turn = continues ? threadTurn() : ownerTurn();
+    const h = await harness(turn);
+    useOfflineEngineLaneForTests(continues ? undefined : engineLane);
     try {
       const continuationReads: unknown[][] = [];
       const [prompt] = await promptOf(h, {
@@ -304,12 +310,13 @@ test('a native engine turn reads the whole bounded thread every turn; a Pi turn 
           continuationReads.push(args);
           return { messageTs: ROOT_TS, slackUserId: 'U_LEAD' };
         },
-      });
+      }, turn);
       assert.equal(continuationReads.length, continues ? 1 : 0, `${label}: continuation read`);
       assert.equal(occurrences(prompt!, 'Launch is Thursday.'), continues ? 0 : 1, `${label}: the row before the previous turn`);
       assert.equal(occurrences(prompt!, 'Posted after the request.'), 0, label);
       assert.equal(occurrences(prompt!, 'Draft the launch email.'), 1, label);
     } finally {
+      useOfflineEngineLaneForTests(undefined);
       h.close();
     }
   }
@@ -519,6 +526,26 @@ test('a replay never claims follow-ups', async () => {
     await promptOf(h, { claimFold: folding(claims), replayText: 'Recorded answer.' });
     assert.deepEqual(claims, []);
   } finally {
+    h.close();
+  }
+});
+
+test('a mixed claim from an older store never reaches an engine prompt or a read receipt', async () => {
+  const h = await harness(ownerTurn());
+  useOfflineEngineLaneForTests(engineLane);
+  try {
+    const endings: unknown[] = [];
+    const prompts = await promptOf(h, {
+      runtimePlanDecision: nativePlan(),
+      claimFold: folding([], TEAMMATE_FOLLOW_UPS),
+      onDelivered: outcome => { endings.push(outcome); },
+    }, ownerTurn());
+    assert.deepEqual(prompts, []);
+    assert.deepEqual(h.reads, []);
+    assert.deepEqual(h.statuses, []);
+    assert.deepEqual(endings, ['no_op']);
+  } finally {
+    useOfflineEngineLaneForTests(undefined);
     h.close();
   }
 });

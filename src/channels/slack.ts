@@ -1978,7 +1978,7 @@ export async function processSlackFrontDeskHandoff(
     execution,
     ...(provided?.enqueueTurn ? { enqueueTurn: provided.enqueueTurn } : {}),
   });
-  if (outcome === 'admitted' || outcome === 'duplicate') return;
+  if (outcome === 'admitted' || outcome === 'duplicate' || outcome === 'silent') return;
   const client = execution?.client ?? await directSlackClient(platformEnv);
   if (!client) return;
   await postFrontDeskFailure({ client, stores, turn: request.turn, agentName: request.agentName }).catch(() => {
@@ -2029,7 +2029,7 @@ async function admitFrontDeskTakeover(input: {
       channel_type: 'im',
     },
   }, input.platformEnv, input.execution, admission);
-  if (before && (admission.outcome === 'refused' || admission.outcome === 'failed')) {
+  if (before && (admission.outcome === 'silent' || admission.outcome === 'refused' || admission.outcome === 'failed')) {
     await giveBackFrontDeskThread(config, turn, before, input.agentId).catch((err: unknown) => {
       console.warn('[chickpea] front desk thread was not given back:', sanitizeError(err));
     });

@@ -1,3 +1,4 @@
+import { permitsQueuedTurn } from './turn-payer.ts';
 import type { WebClient } from '@slack/web-api';
 
 import { reportInteractiveDelivery } from '../config/hosted-activity.ts';
@@ -197,6 +198,11 @@ export function createLedgerSlackRunHandler(
       await options.turns.markError(job.id);
       await clearActiveWork(options, job);
       return { kind: 'recovery_required', reasonCode: 'ledger_adapter_unsupported' };
+    }
+    if (!permitsQueuedTurn(options.platformEnv, job)) {
+      await options.turns.markError(job.id);
+      await clearActiveWork(options, job);
+      return { kind: 'settled', reasonCode: 'payer_refused', terminalDisposition: 'skipped' };
     }
     const webSupport = webTurnSupport(job, now(), options.webConversationLevel);
     const webAwaited: RunDriverHandlerResult = {

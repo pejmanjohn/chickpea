@@ -1,3 +1,4 @@
+import { permitsContributor, turnPayer, type TurnPayer } from './turn-payer.ts';
 import { parseFrontDeskHandoff } from './front-desk-tool.ts';
 import { RUN_RECEIPT_KEY_PREFIXES } from './run-receipt-keys.ts';
 import { parseSlackMemoryUpdate } from './memory-update-terminal.ts';
@@ -609,6 +610,48 @@ export class TurnJobStoreLogic {
     return Number(row?.used ?? 0);
   }
 
+  /** Verify every cycle, including edits and information-only rows, before reading any text. */
+  private foreignMembers(headId: string, payer: TurnPayer, requester: string): string[] {
+    return this.db.all(
+      `SELECT id, turn_json, json_extract(assignment_json, '$.agentId') AS agent
+       FROM turn_jobs WHERE thread_key = (SELECT thread_key FROM turn_jobs WHERE id = ?)
+         AND fold_json IS NOT NULL AND json_extract(fold_json, '$.headId') = ?`,
+      headId, headId,
+    ).flatMap((row) => {
+      try {
+        if (permitsContributor(payer, String(row.agent), storedTurn(row.turn_json), requester)) return [];
+      } catch { /* An unreadable member has no verified author. */ }
+      return [String(row.id)];
+    });
+  }
+
+  /** An ask or hand-back repeats the human's identity, but its source may have folded other people. */
+  permitsPaidJob(job: Pick<TurnJob, 'id' | 'turn' | 'assignment'>, payer: TurnPayer): boolean {
+    const { turn, assignment } = job;
+    if (!permitsContributor(payer, assignment.agentId, turn) ||
+        this.foreignMembers(job.id, payer, turn.userId).length) return false;
+    if (!turn.agentAsk && turn.frontDesk?.via !== 'handoff') return true;
+    const thread = stopThreadKeyOf(turn, assignment);
+    if (!thread) return false;
+    const origins = this.db.all(
+      `SELECT id, turn_json, json_extract(assignment_json, '$.agentId') AS agent,
+              json_extract(turn_json, '$.agentAsk.originMessageTs') AS origin
+       FROM turn_jobs WHERE thread_key = ? AND id != ?
+         AND ((message_ts = ? AND json_extract(turn_json, '$.agentAsk') IS NULL)
+           OR json_extract(turn_json, '$.agentAsk.originMessageTs') = ?)
+         AND (? IS NULL OR json_extract(assignment_json, '$.agentId') = ?)`,
+      thread, job.id, turn.agentAsk?.originMessageTs ?? turn.messageTs, turn.agentAsk?.originMessageTs ?? null,
+      turn.frontDesk?.fromAgentId ?? null, turn.frontDesk?.fromAgentId ?? null,
+    );
+    // A chain may outlive its root. No remaining bot report can replace it.
+    return origins.some(row => row.origin == null) && origins.every((row) => {
+      if (typeof row.agent !== 'string') return false;
+      const source = { ...payer, agentId: row.agent };
+      return permitsContributor(source, row.agent, storedTurn(row.turn_json), turn.userId) &&
+        !this.foreignMembers(String(row.id), source, turn.userId).length;
+    });
+  }
+
   /**
    * Whether `job`'s Agent already has a turn in this thread from the same
    * exchange that has not started (no attempt recorded yet, so it has not
@@ -619,10 +662,12 @@ export class TurnJobStoreLogic {
    * message posted after the stop runs as an ordinary turn.
    */
   hasQueuedExchangeTurn(job: Pick<TurnJob, 'turn' | 'assignment'>, originMessageTs: string): boolean {
+    const payer = turnPayer(undefined, job.assignment);
+    if (!permitsContributor(payer, job.assignment.agentId, job.turn)) return false;
     const threadKey = stopThreadKeyOf(job.turn, job.assignment);
     if (!threadKey) return false;
     return this.db.all(
-      `SELECT stop_json FROM turn_jobs
+      `SELECT stop_json, turn_json FROM turn_jobs
        WHERE thread_key = ? AND delivered = 0 AND status = 'pending' AND attempts = 0
          AND dispatch_envelope_json IS NULL
          AND json_extract(assignment_json, '$.agentId') = ?
@@ -633,7 +678,8 @@ export class TurnJobStoreLogic {
       job.assignment.agentId,
       originMessageTs,
       originMessageTs,
-    ).some((row) => this.effectiveStop(parseTurnStopRecord(row.stop_json))?.role !== 'held');
+    ).some((row) => this.effectiveStop(parseTurnStopRecord(row.stop_json))?.role !== 'held' &&
+      (!payer || permitsContributor(payer, job.assignment.agentId, storedTurn(row.turn_json), job.turn.userId)));
   }
 
   /**
@@ -1133,7 +1179,7 @@ export class TurnJobStoreLogic {
   } {
     const head = this.db.get(
       `SELECT rowid AS row_order, id, turn_json, assignment_json, delivered, status, execution_authority,
-         dispatch_started_at, agent_instance_id, stop_json, fold_json, thread_key, enqueued_at
+         dispatch_started_at, agent_instance_id, runtime_plan_json, stop_json, fold_json, thread_key, enqueued_at
        FROM turn_jobs WHERE id = ?`,
       request.headId,
     );
@@ -1147,6 +1193,23 @@ export class TurnJobStoreLogic {
       headAssignment = JSON.parse(String(head.assignment_json)) as ResolvedAssignment;
     } catch {
       return none;
+    }
+    const plan = head.runtime_plan_json ? JSON.parse(String(head.runtime_plan_json)) as RuntimePlanV2 : undefined;
+    const native = plan?.runtimeModelRoute?.source === 'native_engine';
+    const payer = turnPayer(undefined, native ? plan : headAssignment);
+    if (native && (!payer || !permitsContributor(payer, plan.agentId, {
+      userId: headTurn.userId, actorMembershipId: plan.actorMembershipId,
+    }))) return none;
+    if (payer) {
+      if (!permitsContributor(payer, headAssignment.agentId, headTurn)) return none;
+      const foreign = this.foreignMembers(request.headId, payer, headTurn.userId);
+      if (foreign.length && (plan || head.dispatch_started_at != null || request.phase !== 'start')) return none;
+      // Old, undispatched groups can be split. Detached rows face their own
+      // admission on dequeue. Never rewrite a frozen or dispatched request.
+      for (const id of foreign) this.db.run('UPDATE turn_jobs SET fold_json = NULL WHERE id = ?', id);
+      if ((headTurn.agentAsk || headTurn.frontDesk) && !this.permitsPaidJob({
+        id: request.headId, turn: headTurn, assignment: headAssignment,
+      }, payer)) return none;
     }
     let confirmed = 0;
     let informed = 0;
@@ -1218,9 +1281,9 @@ export class TurnJobStoreLogic {
     ]);
     // A cycle that already holds a message is a replay: it takes no new message, but it still takes edits.
     if (!members.some(({ record, message }) => record.cycle === cycle && !isEditTurn(message))) {
-      this.takeFoldMessages({ head, headTurn, headAssignment, threadKey, cycle, phase: request.phase, group, usesPersonalAccess });
+      this.takeFoldMessages({ payer, head, headTurn, headAssignment, threadKey, cycle, phase: request.phase, group, usesPersonalAccess });
     }
-    this.takeAttachedEdits({ headId: request.headId, headTurn, threadKey, cycle, phase: request.phase, group, usesPersonalAccess });
+    this.takeAttachedEdits({ payer, headId: request.headId, headTurn, threadKey, cycle, phase: request.phase, group, usesPersonalAccess });
     return claim(true);
   }
 
@@ -1231,6 +1294,7 @@ export class TurnJobStoreLogic {
    * check, since the attached pass takes it; any other edit ends the run.
    */
   private takeFoldMessages(input: {
+    payer: TurnPayer | undefined;
     head: Record<string, unknown>;
     headTurn: NormalizedSlackTurn;
     headAssignment: ResolvedAssignment;
@@ -1277,6 +1341,7 @@ export class TurnJobStoreLogic {
       }
       const stop = row.stop_json ? this.effectiveStop(parseTurnStopRecord(row.stop_json)) : undefined;
       const eligible = assignment.agentId === headAssignment.agentId &&
+        permitsContributor(input.payer, assignment.agentId, turn, headTurn.userId) &&
         foldableTurn(turn) &&
         Number(row.attempts) === 0 &&
         (row.dispatch_started_at === null || row.dispatch_started_at === undefined) &&
@@ -1311,6 +1376,7 @@ export class TurnJobStoreLogic {
    * receipt: its message's 👀 is that message's own row's.
    */
   private takeAttachedEdits(input: {
+    payer: TurnPayer | undefined;
     headId: string;
     headTurn: NormalizedSlackTurn;
     threadKey: string;
@@ -1328,7 +1394,7 @@ export class TurnJobStoreLogic {
       row.text.length + (row.edit && !readNow.has(row.messageTs) ? row.edit.previousText.length : 0);
     let chars = stamped.reduce((sum, row) => sum + cost(row), 0);
     for (const row of this.db.all(
-      `SELECT id, turn_json, attempts, dispatch_started_at, stop_json, fold_json
+      `SELECT id, turn_json, json_extract(assignment_json, '$.agentId') AS agent, attempts, dispatch_started_at, stop_json, fold_json
        FROM turn_jobs
        WHERE thread_key = ? AND ${PENDING_ROW} AND execution_authority = 'legacy'
          AND ${EDIT_TURN_JOB_ID_SQL} AND id != ?
@@ -1342,7 +1408,8 @@ export class TurnJobStoreLogic {
       } catch {
         continue;
       }
-      if (!isEditTurn(turn) || !group.has(turn.messageTs)) continue;
+      if (!isEditTurn(turn) || !group.has(turn.messageTs) ||
+          !permitsContributor(input.payer, String(row.agent), turn, headTurn.userId)) continue;
       const stop = row.stop_json ? this.effectiveStop(parseTurnStopRecord(row.stop_json)) : undefined;
       const fold = this.effectiveFold(parseTurnFoldRecord(row.fold_json));
       if (Number(row.attempts) !== 0 ||
@@ -1966,7 +2033,13 @@ export class TurnJobStoreLogic {
        LIMIT 1`,
       runId,
     ) as unknown as TurnJobRow | undefined;
-    return row ? this.decodeRow(row) : undefined;
+    if (!row) return undefined;
+    const records = parseTurnJobRecords(row);
+    if (!this.safeStoredGroup(row, records)) {
+      this.markRecoveryRequired(row.id, 'stored_turn_unreadable');
+      return undefined;
+    }
+    return this.decodeRow(row, records);
   }
 
   /** The conversation of a ledger run's ended turn. */
@@ -2109,11 +2182,24 @@ export class TurnJobStoreLogic {
     }));
   }
 
+  private verifyEngineGroup(id: string, plan: RuntimePlanV2): void {
+    if (plan.runtimeModelRoute?.source !== 'native_engine') return;
+    const row = this.db.get('SELECT turn_json, assignment_json FROM turn_jobs WHERE id = ?', id);
+    const payer = turnPayer(undefined, plan);
+    const turn = row && storedTurn(row.turn_json);
+    if (!row || !turn || !payer ||
+        !permitsContributor(payer, plan.agentId, { userId: turn.userId, actorMembershipId: plan.actorMembershipId }) ||
+        !this.permitsPaidJob({ id, turn, assignment: JSON.parse(String(row.assignment_json)) }, payer)) {
+      throw new Error('Unverified engine turn contributors.');
+    }
+  }
+
   /** First successful write owns the plan and target for every later retry. */
   freezeRuntimePlan(id: string, candidate: RuntimePlanV2): FrozenRuntimePlanDecision {
     const plan = parseRuntimePlanV2(candidate);
     return this.db.transaction(() => {
       const current = this.getFrozenRuntimePlan(id);
+      this.verifyEngineGroup(id, current?.runtimePlan ?? plan);
       if (current) return current;
       const instanceId = deriveRuntimePlanInstanceId(plan);
       this.objects?.recordAgentInstance('slack_agent', instanceId);
@@ -2266,6 +2352,8 @@ export class TurnJobStoreLogic {
     validateFlueObservation(observation);
     const existing = this.getDispatchEnvelope(id);
     if (existing) {
+      const plan = this.getFrozenRuntimePlan(id)?.runtimePlan;
+      if (plan) this.verifyEngineGroup(id, plan);
       if (existing.message.body !== message) {
         this.markRecoveryRequired(id, 'flue_dispatch_payload_conflict');
         throw new Error('Flue dispatch payload conflicts with the durable checkpoint.');
@@ -2286,6 +2374,7 @@ export class TurnJobStoreLogic {
       if (!decision) {
         throw new Error('RuntimePlanV2 must be frozen before Flue dispatch.');
       }
+      this.verifyEngineGroup(id, decision.runtimePlan);
       const binding = this.readAgentBinding(decision.runtimePlan.conversation.continuityKey);
       const continuing = binding?.instanceId === decision.instanceId ? binding : undefined;
       const row = this.db.get('SELECT turn_json FROM turn_jobs WHERE id = ?', id);
@@ -3115,7 +3204,28 @@ export class TurnJobStoreLogic {
       unreadable.push(row.id);
       return undefined;
     }
+    // A replay may deliver a cached answer without a start claim. Park
+    // mixed groups just like any other unsafe stored input.
+    if (!this.safeStoredGroup(row, records)) {
+      unreadable.push(row.id);
+      return undefined;
+    }
     return this.decodeRow(row, records);
+  }
+
+  private safeStoredGroup(row: TurnJobRow, records: TurnJobRecords): boolean {
+    const { turn, assignment, runtimePlan } = records;
+    const native = runtimePlan?.runtimeModelRoute?.source === 'native_engine';
+    const payer = turnPayer(undefined, native ? runtimePlan : assignment);
+    if (!payer) return !native;
+    // A foreign head runs only the executor's silent terminalization.
+    if (!permitsContributor(payer, assignment.agentId, turn)) return true;
+    // A first claim may still split an unfrozen group. A cached response,
+    // ask or dispatched turn can bypass that claim and must be safe already.
+    if (!turn.agentAsk && !turn.frontDesk && !runtimePlan && row.dispatch_started_at == null &&
+        !parseTurnProgress(row.progress_json).pullRequest && row.execution_authority === 'legacy' &&
+        rowExecutor(row) === 'runner') return true;
+    return this.permitsPaidJob({ id: row.id, turn, assignment }, payer);
   }
 
   /** Decode a one-page sweep, parking the rows this release cannot read. */

@@ -1,3 +1,4 @@
+import { permitsContributor, permitsQueuedTurn, resolvedAssignmentModel, turnPayer } from './turn-payer.ts';
 import { planAllowsConnectionFileUpload } from '../connections/file-upload-tool.ts';
 import { conversationThreadImageInventory } from './thread-images.ts';
 import { retainThreadFiles, threadFileManifest } from './thread-files.ts';
@@ -14,7 +15,6 @@ import { compileAgentRunPlan, resolveAgentRunPlan } from '../agents/run-plan-res
 import { agentTeammateHandles } from '../config/effective-config.ts';
 import { slackTenantInstructions } from '../agents/shared-prefix-layout.ts';
 import { CHICKPEA_AGENT_NAME } from '../config/agent-id.ts';
-import { resolveAgentModel } from '../config/model-policy.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
 import {
   getConfigStore,
@@ -557,12 +557,24 @@ export async function runTurn(
   platformEnv: PlatformEnv | undefined,
   options: RunTurnOptions = {},
 ): Promise<void> {
+  const plan = options.runtimePlanDecision?.runtimePlan;
+  if (!permitsQueuedTurn(platformEnv, { turn, assignment, runtimePlan: plan })) {
+    await options.onDelivered?.('no_op');
+    return;
+  }
   // A replay delivers a recorded answer and a turn stopped before its
   // dispatch reads nothing more: neither takes follow-ups.
   const claim = options.claimFold && options.turnId && options.replayText === undefined &&
       options.stopEnding?.beforeDispatch !== true
     ? await options.claimFold({ phase: 'start', headId: options.turnId })
     : undefined;
+  // The store checked membership before composing edits. Also reject a
+  // different Slack author returned by an older store before any judgment.
+  const payer = claim && turnPayer(platformEnv, plan?.runtimeModelRoute?.source === 'native_engine' ? plan : assignment);
+  if (payer && claim?.messages.some(message => !permitsContributor(payer, assignment.agentId, turn, message.userId))) {
+    await options.onDelivered?.('no_op');
+    return;
+  }
   // An edit of the head that joined before its prompt froze: the run reads only the newest text.
   const head = claim?.headText === undefined ? turn : { ...turn, text: claim.headText };
   const followUps = claim?.messages ?? [];
@@ -3468,20 +3480,6 @@ export async function deliverAgentFailureFinal(
 /** A setup's wake that fails before it replies still tells the person the setup finished. */
 function failureFinalText(turn: Pick<NormalizedSlackTurn, 'setupWake'>, text: string): string {
   return turn.setupWake ? `${turn.setupWake.notice}\n\n${text}` : text;
-}
-
-function resolvedAssignmentModel(assignment: ResolvedAssignment): string | undefined {
-  if (assignment.model) return assignment.model;
-  if (assignment.runtimeContract === 'chickpea-v1') return undefined;
-  return tryResolveAgentModel(assignment.agent);
-}
-
-function tryResolveAgentModel(agent: Parameters<typeof resolveAgentModel>[0]): string | undefined {
-  try {
-    return resolveAgentModel(agent);
-  } catch {
-    return undefined;
-  }
 }
 
 export function sanitizeError(err: unknown): string {

@@ -85,7 +85,7 @@ export interface SlackFrontDeskAdmission {
   outcome: FrontDeskAdmissionOutcome;
 }
 
-export type FrontDeskAdmissionOutcome = 'admitted' | 'duplicate' | 'refused' | 'failed';
+export type FrontDeskAdmissionOutcome = 'admitted' | 'duplicate' | 'refused' | 'failed' | 'silent';
 
 /** The claim key, and the queued turn's ID, of one Agent's turn on a message another Agent's turn holds. */
 export function askMessageKey(channelId: string, messageTs: string, agentId: string): string {

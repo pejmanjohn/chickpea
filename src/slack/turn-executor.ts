@@ -1,3 +1,4 @@
+import { permitsQueuedTurn } from './turn-payer.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { AppStores, PlatformEnv } from '../config/state-backend.ts';
 import type {
@@ -263,6 +264,13 @@ export async function executeTurnJob(
   if (gate === 'hold') {
     options.onRetry(TURN_STOP_HOLD_RETRY_MS);
     return false;
+  }
+  if (!permitsQueuedTurn(ports.env, job)) {
+    await ports.turnJobs.markError(job.id);
+    if (job.turn.interactionIntent?.disposition === 'work') {
+      await ports.slack.setActiveWork(slackAgentThreadKey(job.turn, job.assignment), job.id, false);
+    }
+    return true;
   }
   const webSupport = webTurnSupport(job, Date.now(), options.webConversationLevel);
   if (webSupport === 'awaited') {
