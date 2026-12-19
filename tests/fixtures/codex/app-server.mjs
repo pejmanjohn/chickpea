@@ -1,0 +1,59 @@
+import { appendFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+
+const [mode, log] = process.argv.slice(2);
+const send = frame => process.stdout.write(JSON.stringify(frame) + '\n');
+const ids = { threadId: 'thread', turnId: 'turn' };
+const notify = (method, params) => send({ method, params: { ...ids, ...params } });
+const tool = (id, name = 'echo') => ({
+  method: 'item/tool/call', id, params: {
+    ...ids, callId: 'call_' + id, namespace: null, tool: name, arguments: { n: id },
+  },
+});
+function finish() {
+  for (const phase of ['commentary', 'final_answer']) {
+    const item = { type: 'agentMessage', phase, id: phase };
+    notify('item/started', { item });
+    notify('item/agentMessage/delta', { itemId: phase, delta: phase === 'commentary' ? 'private' : 'OK' });
+    notify('item/completed', { item: { ...item, text: 'OK' } });
+  }
+  if (mode !== 'hold-completion') notify('turn/completed', {
+    turn: { id: 'turn', status: mode === 'failed' ? 'failed' : 'completed' },
+  });
+}
+createInterface({ input: process.stdin }).on('line', line => {
+  appendFileSync(log, line + '\n');
+  const { id, method } = JSON.parse(line);
+  if (mode === 'hold-' + method || method === 'initialized') return;
+  if (method === 'initialize') {
+    send({ id, result: { userAgent: 'chickpea/0.179.0 (fixture)' } });
+  } else if (method === 'thread/start') {
+    send({ id, result: {
+      isolatedDynamicTools: mode !== 'defaults', model: 'gpt-5.5', modelProvider: 'bridge',
+      thread: { id: 'thread', ephemeral: true, environments: [] }, approvalPolicy: 'never',
+      sandbox: { type: 'readOnly', networkAccess: false },
+    } });
+  } else if (method === 'turn/start') {
+    send({ id, result: { turn: { id: 'turn', status: 'inProgress' } } });
+    switch (mode) {
+      case 'approval': return send({ id: 1, method: 'item/commandExecution/requestApproval', params: ids });
+      case 'undeclared': return send(tool(0, 'other'));
+      case 'built-in': return notify('item/started', { item: { type: 'commandExecution' } });
+      case 'unknown-id': return send({ id, result: {} });
+      case 'wrong-turn': return notify('item/started', { turnId: 'other', item: { type: 'reasoning' } });
+      case 'double':
+      case 'duplicate':
+        return process.stdout.write([tool(0), tool(mode === 'double' ? 1 : 0)].map(m => JSON.stringify(m) + '\n').join(''));
+      case 'tool': return send(tool(0));
+      case 'hang': setInterval(() => {}, 1000); return;
+      default: return finish();
+    }
+  } else if (method === 'turn/interrupt') {
+    if (mode !== 'hang') send({ id, result: {} });
+  } else if (method === 'thread/inject_items') {
+    send({ id, result: {} });
+  } else if (mode !== 'double' || id === 1) {
+    notify('thread/tokenUsage/updated', {});
+    finish();
+  }
+});

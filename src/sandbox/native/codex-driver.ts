@@ -1,0 +1,436 @@
+import { execFileSync, spawn } from 'node:child_process';
+import { chownSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
+
+import type { RestoredCall, RestoredFileCheck } from './daemon-protocol.ts';
+import { CLAUDE_BINARY, DROP, SETPRIV, verifyCli } from './engine-bootstrap.ts';
+import type { DriverLaunch, DriverTurn, EngineDriver, PreparedProcess } from './engine-driver.ts';
+import { MAX_ENGINE_RESULT_LENGTH, ToolFailure } from './practice-worker.ts';
+
+export const CODEX_BINARY = '/opt/chickpea/engine/codex/bin/codex';
+export type CodexTurn = DriverTurn & { restore?: readonly RestoredCall[]; fileCheck?: RestoredFileCheck };
+
+// 0.179.0 uses four bytes per configured token (utils/string/src/truncate.rs).
+// A well-formed UTF-16 code unit costs at most three UTF-8 bytes.
+const config = `tool_output_token_limit=${MAX_ENGINE_RESULT_LENGTH}
+cli_auth_credentials_store="file"
+check_for_update_on_startup=false
+web_search="disabled"
+project_doc_max_bytes=0
+model_provider="bridge"
+[model_providers.bridge]
+name="Chickpea"
+base_url="https://chatgpt.com/backend-api/codex"
+wire_api="responses"
+requires_openai_auth=true
+supports_websockets=false
+request_max_retries=0
+stream_max_retries=0
+[analytics]
+enabled=false
+[feedback]
+enabled=false
+[otel]
+metrics_exporter="none"
+exporter="none"
+trace_exporter="none"
+[tools]
+update_plan.enabled=false
+[agents]
+enabled=false
+[features]
+shell_tool=false
+apps=false
+goals=false
+view_image=false
+image_generation=false
+plugins=false
+in_app_chat=false
+default_mode_request_user_input=false
+tool_search=false
+enable_request_compression=false
+`;
+
+function output(text: string) {
+  if (text.length > MAX_ENGINE_RESULT_LENGTH || !text.isWellFormed()) throw new Error('Invalid or oversized Codex tool result.');
+  return text;
+}
+
+// verifyCli currently asks for the Claude inode. Substitute the trusted pin
+// only for that lookup. Keep both /proc checks and the same-uid stat fallback.
+function identity(path: string) {
+  if (path === CLAUDE_BINARY) path = CODEX_BINARY;
+  try {
+    const { dev, ino } = statSync(path, { bigint: true });
+    return dev + ':' + ino;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EACCES') throw error;
+    return execFileSync(SETPRIV, [...DROP, '/usr/bin/stat', '-Lc', '%d:%i', path],
+      { env: {}, encoding: 'utf8', timeout: 250, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  }
+}
+
+function check(ok: unknown): asserts ok {
+  if (!ok) throw new Error('Unexpected Codex protocol message.');
+}
+
+function object(value: unknown) {
+  check(value && typeof value === 'object' && !Array.isArray(value));
+  return value as Record<string, unknown>;
+}
+
+function id(value: unknown) {
+  check(typeof value === 'string' && value && value.length <= 256);
+  return value;
+}
+
+function catalog(reads: DriverTurn['reads']) {
+  const names = new Set<string>();
+  return reads.map(({ name, description, inputSchema }) => {
+    check(/^[a-zA-Z0-9_-]{1,128}$/.test(name) && !names.has(name));
+    names.add(name);
+    return { type: 'function', name, description, inputSchema, deferLoading: false };
+  });
+}
+
+async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
+  const { home, uid, gid, signal, timing } = launch;
+  const cwd = join(home, 'work');
+  const cfg = join(home, 'cfg');
+  const tmp = join(home, 'tmp');
+  let owned = false;
+  let running = false;
+  function sweep() {
+    if (!launch.sweep()) throw new Error('Engine processes survived cleanup.');
+  }
+  async function erase() {
+    if (running) throw new Error('Codex is still running.');
+    sweep();
+    if (owned) rmSync(home, { recursive: true, force: true });
+    owned = false;
+  }
+  function start() {
+    signal?.throwIfAborted();
+    if (!launch.spawn && launch.binary !== CODEX_BINARY) throw new Error('Unexpected Codex executable.');
+    sweep();
+    for (const dir of [home, cfg, cwd, tmp]) {
+      mkdirSync(dir, { mode: 0o700 });
+      if (dir === home) owned = true;
+      chownSync(dir, uid, gid);
+    }
+    const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const auth = JSON.stringify({
+      auth_mode: 'chatgpt', OPENAI_API_KEY: null, last_refresh: new Date().toISOString(),
+      tokens: {
+        id_token: encode({ alg: 'none' }) + '.' + encode({ sub: 'synthetic' }) + '.fake',
+        access_token: launch.placeholder, refresh_token: 'synthetic-refresh', account_id: 'synthetic-account',
+      },
+    });
+    for (const [name, data] of [['config.toml', config], ['auth.json', auth]] as const) {
+      const file = join(cfg, name);
+      writeFileSync(file, data, { flag: 'wx', mode: 0o600 });
+      chownSync(file, uid, gid);
+    }
+    return (launch.spawn ?? spawn)(SETPRIV, [...DROP, launch.binary, 'app-server', '--listen', 'stdio://'], {
+      detached: true, cwd, env: {
+        HOME: home, TMPDIR: tmp, CODEX_HOME: cfg, CODEX_CA_CERTIFICATE: launch.caFile,
+        PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8',
+      },
+    });
+  }
+  let child: ReturnType<typeof start>;
+  try { child = start(); }
+  catch (error) { if (owned) await erase(); throw error; }
+  running = true;
+
+  const closed = Promise.withResolvers<void>();
+  const failed = Promise.withResolvers<never>();
+  const answer = Promise.withResolvers<string>();
+  void failed.promise.catch(() => {});
+  let stopping: Promise<boolean> | undefined;
+  let next = 0;
+  let pending: { method: string; resolve(): void } | undefined;
+  let threadId: string | undefined;
+  let turnId: string | undefined;
+  let turn: CodexTurn | undefined;
+  let model: string | undefined;
+  let reads: DriverTurn['reads'] = [];
+  let finalId: string | undefined;
+  let text: string | undefined;
+  let completed = false;
+  const calls = new Set<string>();
+  const rpcIds = new Set<unknown>();
+  let queued = 0;
+  let serial = Promise.resolve();
+  let permits = 0;
+  let continuation = false;
+
+  function live() {
+    check(!stopping && running && child.pid && child.exitCode === null && child.signalCode === null);
+    turn?.signal.throwIfAborted();
+  }
+  function send(frame: object) {
+    live();
+    child.stdin.write(JSON.stringify(frame) + '\n');
+  }
+  async function shutdown() {
+    failed.reject(new Error('Codex stopped.'));
+    if (running && child.pid) {
+      const pid = child.pid;
+      if (turnId && !completed && child.stdin.writable) {
+        child.stdin.write(JSON.stringify({ id: ++next, method: 'turn/interrupt', params: { threadId, turnId } }) + '\n');
+        await Promise.race([closed.promise, wait(250, undefined, { ref: false })]);
+      }
+      child.stdin.end();
+      await Promise.race([closed.promise, wait(250, undefined, { ref: false })]);
+      if (running) {
+        try { process.kill(-pid, 'SIGKILL'); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+      }
+    }
+    await closed.promise;
+    return true;
+  }
+  function stop() { return stopping ??= shutdown(); }
+  function abort() { void stop().catch(() => {}); }
+  function fail(error?: unknown) {
+    failed.reject(error instanceof Error ? error : new Error('Codex failed.'));
+    abort();
+  }
+  async function verify() {
+    live();
+    const pid = child.pid!;
+    await Promise.race([launch.verify ? launch.verify(pid) : verifyCli(pid, identity), failed.promise]);
+    live();
+  }
+  async function request(method: string, params: object) {
+    check(!pending);
+    const reply = Promise.withResolvers<void>();
+    pending = { method, resolve: reply.resolve };
+    send({ id: ++next, method, params });
+    const timeout = setTimeout(abort, 15_000);
+    try { await Promise.race([reply.promise, failed.promise]); }
+    finally { clearTimeout(timeout); }
+    live();
+  }
+  function response(msg: Record<string, unknown>) {
+    check(pending && msg.id === next && !('error' in msg));
+    const result = object(msg.result);
+    if (pending.method === 'initialize') {
+      check(typeof result.userAgent === 'string' && result.userAgent.startsWith('chickpea/0.179.0 '));
+    } else if (pending.method === 'thread/start') {
+      const thread = object(result.thread);
+      const sandbox = object(result.sandbox);
+      check(result.isolatedDynamicTools === true && result.model === model && result.modelProvider === 'bridge' &&
+        thread.ephemeral === true && Array.isArray(thread.environments) && !thread.environments.length &&
+        result.approvalPolicy === 'never' && sandbox.type === 'readOnly' && sandbox.networkAccess === false);
+      threadId = id(thread.id);
+    } else if (pending.method === 'turn/start') {
+      const started = object(result.turn);
+      check(started.status === 'inProgress');
+      turnId = id(started.id);
+    }
+    pending.resolve();
+    pending = undefined;
+  }
+  async function permit() {
+    live();
+    check(turn && permits < launch.maxModelRequests);
+    permits++;
+    await Promise.race([turn.requestPermit(), failed.promise]);
+    live();
+  }
+  function enqueue(rpc: unknown, p: Record<string, unknown>) {
+    const call = id(p.callId);
+    const args = object(p.arguments);
+    check(/^[\w-]{1,128}$/.test(call) && !finalId && !calls.has(call) && !rpcIds.has(rpc) && p.namespace == null &&
+      (typeof rpc === 'string' || Number.isSafeInteger(rpc)) && reads.some(r => r.name === p.tool));
+    calls.add(call);
+    rpcIds.add(rpc);
+    queued++;
+    serial = serial.then(async () => {
+      live();
+      const read = reads.find(r => r.name === p.tool);
+      check(read);
+      let result: string;
+      let success = true;
+      try { result = await read.call(args, call); }
+      catch (error) {
+        if (!(error instanceof ToolFailure)) throw error;
+        success = false;
+        result = error.output;
+      }
+      output(result);
+      // Codex drains all tools before thread/tokenUsage/updated. One
+      // continuation permit covers the whole batch, even for serial RPCs.
+      if (queued === 1 && !continuation) {
+        await permit();
+        continuation = true;
+      }
+      send({ id: rpc, result: { success, contentItems: [{ type: 'inputText', text: result }] } });
+      queued--;
+    }).catch(fail);
+  }
+  function receive(msg: Record<string, unknown>) {
+    if (!('method' in msg)) return response(msg);
+    check(!('error' in msg) && !('result' in msg));
+    const p = object(msg.params);
+    if ('id' in msg) {
+      check(msg.method === 'item/tool/call' && !completed && turnId && p.threadId === threadId && p.turnId === turnId);
+      return enqueue(msg.id, p);
+    }
+    check(typeof msg.method === 'string');
+    if (msg.method === 'configWarning') {
+      check(typeof p.summary === 'string' && p.summary.startsWith('Codex could not find bubblewrap on PATH.'));
+      return;
+    }
+    if (msg.method === 'remoteControl/status/changed') return check(p.status === 'disabled');
+    if (msg.method === 'account/rateLimits/updated') return;
+    if (msg.method === 'thread/started') return check(threadId && object(p.thread).id === threadId);
+    check(threadId && p.threadId === threadId);
+    if (msg.method === 'thread/status/changed' || msg.method === 'thread/settings/updated') return;
+    if (msg.method === 'turn/started') return check(turnId && object(p.turn).id === turnId);
+    if (msg.method === 'turn/completed') {
+      const done = object(p.turn);
+      check(turnId && done.id === turnId && done.status === 'completed' &&
+        done.error == null && text && !queued && !completed);
+      completed = true;
+      answer.resolve(text);
+      return;
+    }
+    check(turn && turnId && !completed && p.turnId === turnId);
+    if (msg.method === 'thread/tokenUsage/updated') {
+      check(!queued);
+      continuation = false;
+    } else if (msg.method === 'item/agentMessage/delta') {
+      if (finalId && p.itemId === finalId && text === undefined) {
+        check(typeof p.delta === 'string');
+        turn.onAnswerDelta?.(p.delta);
+      }
+    } else if (msg.method === 'item/started' || msg.method === 'item/completed') {
+      const item = object(p.item);
+      if (item.type === 'dynamicToolCall') {
+        check(item.namespace == null && reads.some(r => r.name === item.tool));
+      } else if (item.type === 'agentMessage') {
+        if (item.phase !== 'final_answer') return;
+        if (msg.method === 'item/started') {
+          check(!finalId && !queued);
+          finalId = id(item.id);
+        } else {
+          check(finalId && item.id === finalId && text === undefined && typeof item.text === 'string');
+          text = item.text;
+        }
+      } else check(item.type === 'userMessage' || item.type === 'reasoning');
+    } else check(msg.method.startsWith('item/reasoning/'));
+  }
+
+  child.once('close', () => { running = false; closed.resolve(); abort(); });
+  child.on('error', abort);
+  child.stdin.on('error', abort);
+  child.stderr.resume();
+  child.stdout.on('error', abort);
+  child.stdout.once('end', abort);
+  let buffer = '';
+  child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+    if (stopping) return;
+    buffer += chunk;
+    try {
+      check(buffer.length <= 2 * 1024 * 1024);
+      for (let end; !stopping && (end = buffer.indexOf('\n')) >= 0;) {
+        const line = buffer.slice(0, end);
+        buffer = buffer.slice(end + 1);
+        receive(object(JSON.parse(line)));
+      }
+    } catch { abort(); }
+  });
+
+  async function run(input: CodexTurn) {
+    turn = input;
+    input.signal.addEventListener('abort', abort, { once: true });
+    try {
+      await verify();
+      model = /^openai\/([a-zA-Z0-9._-]+)$/.exec(input.model)?.[1];
+      check(model);
+      reads = input.reads;
+      await request('thread/start', {
+        model, cwd, ephemeral: true, baseInstructions: input.instructions, developerInstructions: input.instructions,
+        approvalPolicy: 'never', sandbox: 'read-only', environments: [], isolatedDynamicTools: true, dynamicTools: catalog(reads),
+      });
+      let message = input.message;
+      if (input.restore?.length) {
+        const items: object[] = [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: message }] }];
+        for (const restored of input.restore) {
+          const call = id(restored.callId);
+          check(!calls.has(call));
+          calls.add(call);
+          items.push({ type: 'function_call', call_id: call, name: restored.name, arguments: JSON.stringify(restored.args) },
+            { type: 'function_call_output', call_id: call, output: output(restored.output) });
+        }
+        if (input.fileCheck) items.push({ type: 'message', role: 'assistant',
+          content: [{ type: 'output_text', text: input.fileCheck.previousAnswer }] });
+        await request('thread/inject_items', { threadId, items });
+        message = input.fileCheck?.continuation ?? 'Continue the same Slack request using the completed tool results above.';
+      } else check(!input.fileCheck);
+      await permit();
+      await verify();
+      await request('turn/start', { threadId, input: [{ type: 'text', text: message }], effort: input.effort ?? 'low' });
+      const result = await Promise.race([answer.promise, failed.promise]);
+      live();
+      return result;
+    } finally {
+      input.signal.removeEventListener('abort', abort);
+      await stop();
+    }
+  }
+  function retool(nextReads: DriverTurn['reads']) {
+    live();
+    if (!turnId || JSON.stringify(catalog(nextReads)) !== JSON.stringify(catalog(reads))) {
+      abort();
+      throw new Error('Codex tool changes require a restored launch.');
+    }
+    reads = nextReads;
+  }
+
+  signal?.addEventListener('abort', abort, { once: true });
+  try {
+    await verify();
+    await request('initialize', { clientInfo: { name: 'chickpea', version: '1' }, capabilities: { experimentalApi: true } });
+    send({ method: 'initialized' });
+    timing?.start('cli', 'prepared')();
+  } catch (error) {
+    await stop();
+    await erase();
+    throw error;
+  } finally { signal?.removeEventListener('abort', abort); }
+
+  let state: PreparedProcess['state'] = 'parked';
+  let disposal: Promise<void> | undefined;
+  function discard() { void handle.dispose().catch(() => {}); }
+  function detach() {
+    clearTimeout(expiry);
+    signal?.removeEventListener('abort', discard);
+  }
+  const handle: PreparedProcess = {
+    get state() { return state; },
+    claim(input) {
+      if (state !== 'parked') throw new Error('Codex process already consumed.');
+      live();
+      state = 'claimed';
+      detach();
+      return { result: run(input), stop, erase, retool };
+    },
+    dispose() {
+      if (state === 'claimed') throw new Error('Codex process already claimed.');
+      state = 'disposed';
+      detach();
+      return disposal ??= stop().then(erase);
+    },
+  };
+  const expiry = setTimeout(discard, 15_000);
+  signal?.addEventListener('abort', discard, { once: true });
+  void closed.promise.then(() => { if (state === 'parked') discard(); });
+  return handle;
+}
+
+export const codexDriver: EngineDriver = { id: 'codex', prepare };

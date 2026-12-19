@@ -1,0 +1,245 @@
+import * as v from 'valibot';
+
+import { constantTimeTextEqual } from '../../security/constant-time.ts';
+import type { EngineReport } from './engine-contract.ts';
+
+const BASE = 'https://chatgpt.com/backend-api/';
+const RESPONSES = BASE + 'codex/responses';
+const STARTUP = new Set([
+  BASE + 'codex/models?client_version=0.179.0', BASE + 'wham/accounts/check', BASE + 'wham/settings/user',
+]);
+const LIMIT = 2 * 1024 * 1024;
+const refused = ['cookie', 'proxy-authorization', 'x-api-key', 'api-key', 'upgrade', 'sec-websocket-key', 'content-encoding'];
+const uuid = v.pipe(v.string(), v.uuid());
+const identifier = v.pipe(v.string(), v.regex(/^[\w-]{1,256}$/));
+const count = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
+const name = v.pipe(v.string(), v.regex(/^[\w-]{1,128}$/));
+
+export interface CodexBinding {
+  placeholder: string;
+  model: string;
+  effort: string;
+  tools: readonly { name: string; description: string; inputSchema: object }[];
+}
+
+type Credential = { accessToken: string; accountId: string };
+type Refusal = 'route' | 'headers' | 'placeholder' | 'body_size' | 'body_syntax' | 'body_shape' | 'tools' | 'metadata';
+export type CodexDecision =
+  | { kind: 'deny'; reason: Refusal }
+  | { kind: 'local'; placeholder: string; status: 404 }
+  | { kind: 'responses'; placeholder: string; model: string; rebuild(credential: Credential): Request };
+
+const turnMetadata = v.strictObject({
+  installation_id: uuid, session_id: uuid, thread_id: uuid, agent_name: v.literal('/root'), turn_id: uuid,
+  window_id: v.string(), window_number: v.literal(0), context_window_id: uuid, request_kind: v.literal('turn'),
+  history_initialization: v.literal('new'), root_turn_id: uuid, sandbox: v.literal('seccomp'),
+  sandbox_mode: v.literal('read-only'), auto_review_enabled: v.literal(false), node_repl_auto_review_required: v.literal(false),
+  node_repl_disabled: v.literal(false), turn_started_at_unix_ms: count, analytics_enabled: v.literal(false),
+  model: v.pipe(v.string(), v.regex(/^[\w.-]{1,128}$/)), reasoning_effort: identifier,
+});
+const metadata = v.strictObject({
+  originator: v.literal('chickpea'), 'x-codex-installation-id': uuid, 'x-codex-window-id': v.string(),
+  'x-codex-turn-metadata': v.pipe(v.string(), v.maxLength(4096)), session_id: uuid, thread_id: uuid, turn_id: uuid, root_turn_id: uuid,
+});
+
+function validMetadata(meta: v.InferOutput<typeof metadata>, session: string, binding: CodexBinding) {
+  const raw: unknown = JSON.parse(meta['x-codex-turn-metadata']);
+  if (!bounded(raw)) return false;
+  const data = v.safeParse(turnMetadata, raw);
+  if (!data.success) return false;
+  const m = data.output;
+  return meta.session_id === session && meta.thread_id === session && meta.turn_id === meta.root_turn_id &&
+    m.session_id === session && m.thread_id === session && m.turn_id === meta.turn_id && m.root_turn_id === meta.turn_id &&
+    m.installation_id === meta['x-codex-installation-id'] && m.window_id === session + ':0' &&
+    meta['x-codex-window-id'] === m.window_id && m.model === binding.model && m.reasoning_effort === binding.effort;
+}
+
+const item = v.variant('type', [
+  v.strictObject({
+    type: v.literal('message'), id: identifier, role: v.picklist(['developer', 'user', 'assistant']),
+    phase: v.exactOptional(v.picklist(['commentary', 'final_answer'])),
+    content: v.array(v.strictObject({ type: v.picklist(['input_text', 'output_text']), text: v.string() })),
+  }),
+  v.strictObject({ type: v.literal('function_call'), id: identifier, name, arguments: v.string(), call_id: identifier }),
+  v.strictObject({ type: v.literal('function_call_output'), id: identifier, call_id: identifier, output: v.string() }),
+  v.strictObject({
+    type: v.literal('reasoning'), id: identifier, encrypted_content: v.pipe(v.string(), v.regex(/^[\w+/=-]+$/)),
+    summary: v.array(v.strictObject({ type: v.literal('summary_text'), text: v.string() })),
+  }),
+]);
+const bodyShape = v.strictObject({
+  model: v.pipe(v.string(), v.regex(/^[\w.-]{1,128}$/)), stream: v.literal(true), store: v.literal(false), input: v.pipe(v.array(item), v.nonEmpty()),
+  tools: v.array(v.strictObject({
+    type: v.literal('function'), name, description: v.string(), strict: v.literal(false), parameters: v.unknown(),
+  })),
+  tool_choice: v.literal('auto'), parallel_tool_calls: v.literal(true), reasoning: v.strictObject({ effort: identifier }),
+  include: v.strictTuple([v.literal('reasoning.encrypted_content')]), prompt_cache_key: uuid,
+  text: v.strictObject({ verbosity: v.literal('low') }), client_metadata: metadata,
+});
+
+function bounded(value: unknown, depth = 0): boolean {
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (!value || typeof value !== 'object') return true;
+  if (depth >= 128) return false;
+  if (Array.isArray(value)) return value.every(inner => bounded(inner, depth + 1));
+  // strictObject uses the in operator on its entries. Reject inherited
+  // names too, so none can pass through in the reserialized request.
+  return Object.entries(value).every(([key, inner]) => !Object.hasOwn(Object.prototype, key) && bounded(inner, depth + 1));
+}
+
+function canonical(value: unknown) {
+  return JSON.stringify(value, (_, field: unknown) => field && typeof field === 'object' && !Array.isArray(field)
+    ? Object.fromEntries(Object.entries(field).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : field);
+}
+
+function matchesTools(tools: v.InferOutput<typeof bodyShape>['tools'], binding: CodexBinding) {
+  const expected = new Map(binding.tools.map(tool => [tool.name, tool]));
+  if (expected.size !== binding.tools.length || expected.size !== tools.length) return false;
+  return tools.every(tool => {
+    const bound = expected.get(tool.name);
+    return bound && expected.delete(tool.name) && tool.description === bound.description &&
+      canonical(tool.parameters) === canonical(bound.inputSchema);
+  });
+}
+
+async function readBody(request: Request) {
+  const reader = request.body?.getReader();
+  if (!reader) return;
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let size = 0;
+  let body = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return body + decoder.decode();
+    size += value.byteLength;
+    if (size > LIMIT) {
+      void reader.cancel().catch(() => {});
+      return;
+    }
+    body += decoder.decode(value, { stream: true });
+  }
+}
+
+/** The dispatcher must check the launch for local reads and spend one fresh
+ * permit for each responses decision before obtaining a credential. */
+export async function decideCodexEgress(request: Request, binding: CodexBinding): Promise<CodexDecision> {
+  const { method, url, headers, signal } = request;
+  const { placeholder, model, effort } = binding;
+  if (refused.some(key => headers.has(key)) || /\bupgrade\b/i.test(headers.get('connection') ?? '')) {
+    return { kind: 'deny', reason: 'headers' };
+  }
+  if (!/^cpe-codex-[a-f0-9]{32}$/.test(placeholder) ||
+      !constantTimeTextEqual(headers.get('authorization') ?? '', 'Bearer ' + placeholder) ||
+      headers.get('chatgpt-account-id') !== 'synthetic-account') return { kind: 'deny', reason: 'placeholder' };
+  if (method === 'GET' && STARTUP.has(url)) return { kind: 'local', placeholder, status: 404 };
+  if (method !== 'POST' || url !== RESPONSES) return { kind: 'deny', reason: 'route' };
+  const agent = headers.get('user-agent');
+  if (headers.get('content-type') !== 'application/json' || headers.get('accept') !== 'text/event-stream' ||
+      headers.get('originator') !== 'chickpea' || !agent ||
+      !/^chickpea\/0\.179\.0 \([\w. -]{1,80}; x86_64\) unknown \(chickpea; 1\)$/.test(agent) ||
+      agent.includes(placeholder)) return { kind: 'deny', reason: 'headers' };
+  try {
+    const raw = await readBody(request);
+    if (raw === undefined) return { kind: 'deny', reason: 'body_size' };
+    const parsed: unknown = JSON.parse(raw);
+    if (!bounded(parsed)) return { kind: 'deny', reason: 'body_syntax' };
+    const checked = v.safeParse(bodyShape, parsed, { abortEarly: true });
+    if (!checked.success || checked.output.model !== model || checked.output.reasoning.effort !== effort) {
+      return { kind: 'deny', reason: 'body_shape' };
+    }
+    const { tools, client_metadata, prompt_cache_key } = checked.output;
+    if (!matchesTools(tools, binding)) return { kind: 'deny', reason: 'tools' };
+    if (!validMetadata(client_metadata, prompt_cache_key, binding)) return { kind: 'deny', reason: 'metadata' };
+    const body = JSON.stringify(parsed);
+    if (body.includes(placeholder)) return { kind: 'deny', reason: 'placeholder' };
+    return {
+      kind: 'responses', placeholder, model,
+      rebuild({ accessToken, accountId }) {
+        if (!/^\S+$/.test(accessToken) || !/^[\w-]+$/.test(accountId)) throw new Error('Invalid Codex credential.');
+        return new Request(RESPONSES, {
+          method: 'POST', redirect: 'manual', signal, body,
+          headers: {
+            accept: 'text/event-stream', 'content-type': 'application/json', originator: 'chickpea', 'user-agent': agent,
+            authorization: 'Bearer ' + accessToken, 'chatgpt-account-id': accountId,
+          },
+        });
+      },
+    };
+  } catch { return { kind: 'deny', reason: 'body_syntax' }; }
+}
+
+export type CodexUsage = { state: 'unknown' } | { state: 'final'; responseId: string; usage: EngineReport['usage'] };
+const completion = v.object({
+  type: v.literal('response.completed'),
+  response: v.object({
+    id: v.pipe(v.string(), v.regex(/^[\w-]{1,128}$/)), status: v.literal('completed'),
+    usage: v.object({
+      input_tokens: count, input_tokens_details: v.object({ cached_tokens: count }), output_tokens: count, total_tokens: count,
+    }),
+  }),
+});
+
+function usage(data: string): CodexUsage | undefined {
+  let event: unknown;
+  try { event = JSON.parse(data); } catch { return; }
+  const parsed = v.safeParse(completion, event);
+  if (!parsed.success) return;
+  const { id: responseId, usage: u } = parsed.output.response;
+  const cached = u.input_tokens_details.cached_tokens;
+  if (cached > u.input_tokens || u.total_tokens !== u.input_tokens + u.output_tokens) return;
+  return { state: 'final', responseId,
+    usage: { input: u.input_tokens - cached, cacheRead: cached, output: u.output_tokens, cacheWrite: 0 } };
+}
+
+/** Hold the completing chunk until accounting settles. Bound the entire SSE
+ * event, including multiline data, independently of transport chunk sizes. */
+export function codexUsageScanner(report: (value: CodexUsage) => Promise<void>): TransformStream<Uint8Array, Uint8Array> {
+  let reported = false;
+  let skipping = false;
+  let line = '';
+  let data = '';
+  let cr = false;
+  const decoder = new TextDecoder();
+  async function finish(value: CodexUsage = { state: 'unknown' }) {
+    if (reported) return;
+    reported = true;
+    await report(value);
+  }
+  const scanner: Transformer<Uint8Array, Uint8Array> & { cancel(): Promise<void> } = {
+    async transform(chunk, controller) {
+      if (!reported) {
+        const decoded = decoder.decode(chunk, { stream: true });
+        let from = 0;
+        for (let i = 0; i < decoded.length && !reported; i++) {
+          const char = decoded[i];
+          if (cr && char === '\n') { cr = false; from = i + 1; continue; }
+          cr = char === '\r';
+          if (!cr && char !== '\n') continue;
+          const piece = decoded.slice(from, i);
+          from = i + 1;
+          if (!line && !piece) {
+            if (!skipping && data) {
+              const result = usage(data);
+              if (result) await finish(result);
+            }
+            skipping = false;
+            data = '';
+          } else if (!skipping) {
+            line += piece;
+            if (line.length + data.length > LIMIT) skipping = true;
+            else if (line.startsWith('data:')) data += line.slice(5).replace(/^ /, '') + '\n';
+          }
+          line = '';
+        }
+        if (!reported && from < decoded.length) {
+          line += decoded.slice(from);
+          if (line.length + data.length > LIMIT) { skipping = true; line = ' '; }
+        }
+      }
+      controller.enqueue(chunk);
+    },
+    flush: () => finish(),
+    cancel: () => finish(),
+  };
+  return new TransformStream(scanner);
+}

@@ -1,0 +1,273 @@
+import assert from 'node:assert/strict';
+import { spawn, type SpawnOptionsWithoutStdio } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as wait } from 'node:timers/promises';
+
+import { CODEX_BINARY, codexDriver, type CodexTurn } from '../src/sandbox/native/codex-driver.ts';
+import { DROP, SETPRIV } from '../src/sandbox/native/engine-bootstrap.ts';
+import type { DriverLaunch } from '../src/sandbox/native/engine-driver.ts';
+import { engineEntry } from '../src/sandbox/native/engine-registry.ts';
+import { ToolFailure } from '../src/sandbox/native/practice-worker.ts';
+
+const echo = { name: 'echo', description: 'Return a word', inputSchema: { type: 'object' } };
+const restore = [{ name: 'echo', callId: 'old', args: { original: true }, output: 'previous' }];
+function fixture(mode = 'answer') {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-fixture-'));
+  const home = join(dir, 'home');
+  const log = join(dir, 'frames');
+  const frames = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+  const methods = () => frames().map(m => m.method);
+  const events: string[] = [];
+  let permits = 0;
+  const turn: CodexTurn = {
+    model: 'openai/gpt-5.5', effort: 'low', instructions: 'private', message: 'input', signal: new AbortController().signal,
+    requestPermit: async () => { events.push('permit'); return ++permits; },
+    onAnswerDelta: delta => events.push(delta),
+    reads: [{ ...echo, async call(args, callId) {
+      events.push('start ' + callId);
+      await wait(10);
+      events.push('end ' + callId);
+      return 'result ' + args.n;
+    } }],
+  };
+  const launch: DriverLaunch = {
+    home, uid: process.getuid!(), gid: process.getgid!(), caFile: '/fixture-ca',
+    placeholder: 'fabricated', maxModelRequests: 4, binary: CODEX_BINARY, sweep: () => true, verify: async () => {},
+    spawn: ((command: string, args: string[], options: SpawnOptionsWithoutStdio) => {
+      assert.equal(command, SETPRIV);
+      assert.deepEqual(args, [...DROP, CODEX_BINARY, 'app-server', '--listen', 'stdio://']);
+      assert.equal(options.detached, true);
+      assert.equal(options.cwd, join(home, 'work'));
+      assert.deepEqual(options.env, {
+        HOME: home, TMPDIR: join(home, 'tmp'), CODEX_HOME: join(home, 'cfg'), CODEX_CA_CERTIFICATE: '/fixture-ca',
+        PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8',
+      });
+      return spawn(process.execPath, [join(import.meta.dirname, 'fixtures/codex/app-server.mjs'), mode, log], options);
+    }) as typeof spawn,
+  };
+  return {
+    home, launch, frames, methods, turn, events,
+    async until(value: string) {
+      const deadline = Date.now() + 5000;
+      while (!methods().includes(value) && !events.includes(value)) {
+        assert.ok(Date.now() < deadline, 'waiting for ' + value);
+        await wait(10);
+      }
+    },
+    [Symbol.dispose]() { rmSync(dir, { recursive: true, force: true }); },
+  };
+}
+
+test('registry denies dispatch to disabled Codex', () => {
+  assert.throws(() => engineEntry('codex'), /Unknown/);
+  assert.throws(() => engineEntry('codex', { codex: {
+    binary: CODEX_BINARY, version: '0.179.0', placeholder: 'codex-chatgpt', driver: codexDriver, enabled: false,
+  } }));
+});
+
+test('private synthetic home, parked with only initialize, disposed once', async () => {
+  using f = fixture();
+  const p = await codexDriver.prepare(f.launch);
+  await f.until('initialized');
+  assert.equal(p.state, 'parked');
+  assert.deepEqual(f.methods(), ['initialize', 'initialized']);
+  assert.equal(statSync(f.home).mode & 0o777, 0o700);
+  const auth = join(f.home, 'cfg/auth.json');
+  assert.equal(statSync(auth).mode & 0o777, 0o600);
+  assert.equal(JSON.parse(readFileSync(auth, 'utf8')).tokens.access_token, 'fabricated');
+  const config = readFileSync(join(f.home, 'cfg/config.toml'), 'utf8');
+  for (const setting of ['shell_tool=false', 'supports_websockets=false', 'request_max_retries=0',
+    'stream_max_retries=0', 'tool_output_token_limit=128000', 'requires_openai_auth=true']) assert.ok(config.includes(setting));
+  await Promise.all([p.dispose(), p.dispose()]);
+  assert.equal(p.state, 'disposed');
+  assert.throws(() => p.claim(f.turn));
+  assert.ok(!existsSync(f.home));
+});
+
+test('one claim binds the isolated catalog and releases text after the permit', async () => {
+  using f = fixture();
+  const p = await codexDriver.prepare(f.launch);
+  const gate = Promise.withResolvers<number>();
+  f.turn.requestPermit = () => { f.events.push('permit'); return gate.promise; };
+  const run = p.claim(f.turn);
+  assert.throws(() => p.claim(f.turn));
+  assert.throws(() => p.dispose());
+  await f.until('permit');
+  assert.deepEqual(f.methods(), ['initialize', 'initialized', 'thread/start']);
+  assert.deepEqual(f.frames()[2].params, {
+    cwd: join(f.home, 'work'), model: 'gpt-5.5', ephemeral: true, approvalPolicy: 'never', sandbox: 'read-only',
+    baseInstructions: 'private', developerInstructions: 'private', isolatedDynamicTools: true, environments: [],
+    dynamicTools: [{ ...echo, type: 'function', deferLoading: false }],
+  });
+  gate.resolve(1);
+  assert.equal(await run.result, 'OK');
+  assert.deepEqual(f.events, ['permit', 'OK']);
+  assert.deepEqual(f.frames()[3].params, { threadId: 'thread', effort: 'low', input: [{ type: 'text', text: 'input' }] });
+  await run.erase();
+  assert.ok(!existsSync(f.home));
+});
+
+for (const mode of ['tool', 'double']) test('one continuation permit for ' + mode, async () => {
+  using f = fixture(mode);
+  const run = (await codexDriver.prepare(f.launch)).claim(f.turn);
+  assert.equal(await run.result, 'OK');
+  assert.deepEqual(f.events, ['permit', 'start call_0', 'end call_0',
+    ...(mode === 'double' ? ['start call_1', 'end call_1'] : []), 'permit', 'OK']);
+  assert.deepEqual(f.frames().slice(4), (mode === 'double' ? [0, 1] : [0]).map(id => ({
+    id, result: { success: true, contentItems: [{ type: 'inputText', text: 'result ' + id }] },
+  })));
+  await run.erase();
+});
+
+test('a tool failure is returned with its call identity and error status', async () => {
+  using f = fixture('tool');
+  f.turn.reads = [{ ...echo, async call() { throw new ToolFailure('unavailable'); } }];
+  const run = (await codexDriver.prepare(f.launch)).claim(f.turn);
+  assert.equal(await run.result, 'OK');
+  assert.deepEqual(f.frames()[4], { id: 0, result: { success: false, contentItems: [{ type: 'inputText', text: 'unavailable' }] } });
+  await run.erase();
+});
+
+test('restores confirmed history before asking to continue', async () => {
+  using f = fixture();
+  f.turn.restore = restore;
+  const run = (await codexDriver.prepare(f.launch)).claim(f.turn);
+  assert.equal(await run.result, 'OK');
+  const [, , , inject, start] = f.frames();
+  assert.equal(inject.method, 'thread/inject_items');
+  assert.deepEqual(inject.params.items, [
+    { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'input' }] },
+    { type: 'function_call', name: 'echo', arguments: '{"original":true}', call_id: 'old' },
+    { type: 'function_call_output', output: 'previous', call_id: 'old' },
+  ]);
+  assert.match(start.params.input[0].text, /^Continue/);
+  await run.erase();
+});
+
+for (const mode of ['approval', 'undeclared', 'built-in', 'wrong-turn', 'duplicate', 'unknown-id', 'failed', 'defaults']) {
+  test('refuses ' + mode, async () => {
+    using f = fixture(mode);
+    const run = (await codexDriver.prepare(f.launch)).claim(f.turn);
+    await assert.rejects(run.result);
+    assert.ok(!f.frames().some(m => m.result));
+    await run.erase();
+  });
+}
+
+test('oversized and malformed output fails before granting continuation', async () => {
+  for (const text of ['x'.repeat(128001), '\ud800']) {
+    using f = fixture('tool');
+    f.turn.reads = [{ ...echo, call: async () => text }];
+    const run = (await codexDriver.prepare(f.launch)).claim(f.turn);
+    await assert.rejects(run.result, /tool result/);
+    assert.deepEqual(f.events, ['permit']);
+    await run.erase();
+  }
+});
+
+test('failed privilege proof sends nothing and erases the new home', async () => {
+  using f = fixture();
+  f.launch.verify = async () => { throw new Error('unsafe'); };
+  await assert.rejects(codexDriver.prepare(f.launch), /unsafe/);
+  assert.deepEqual(f.frames(), []);
+  assert.ok(!existsSync(f.home));
+});
+
+test('claim rechecks privileges before thread instructions', async () => {
+  using f = fixture();
+  const p = await codexDriver.prepare(f.launch);
+  f.launch.verify = async () => { throw new Error('unsafe'); };
+  const run = p.claim(f.turn);
+  await assert.rejects(run.result, /unsafe/);
+  assert.ok(!f.methods().includes('thread/start'));
+  await run.erase();
+});
+
+test('abort while initializing and while parked', async () => {
+  for (const mode of ['hold-initialize', 'answer']) {
+    using f = fixture(mode);
+    const ac = new AbortController();
+    const pending = codexDriver.prepare({ ...f.launch, signal: ac.signal });
+    if (mode === 'answer') {
+      const p = await pending;
+      ac.abort();
+      assert.equal(p.state, 'disposed');
+      await p.dispose();
+    } else {
+      await f.until('initialize');
+      ac.abort();
+      await assert.rejects(pending);
+    }
+    assert.ok(!existsSync(f.home));
+  }
+});
+
+for (const stage of ['thread/start', 'thread/inject_items', 'permit', 'turn/start', 'tool', 'completion', 'hang']) {
+  test('stop at ' + stage, async () => {
+    const mode = ['tool', 'hang'].includes(stage) ? stage : 'hold-' + stage;
+    using f = fixture(mode);
+    if (stage === 'thread/inject_items') f.turn.restore = restore;
+    if (stage === 'permit') f.turn.requestPermit = () => { f.events.push('permit'); return new Promise(() => {}); };
+    if (stage === 'tool') f.turn.reads = [{ ...echo, call() { f.events.push('tool'); return new Promise(() => {}); } }];
+    const run = (await codexDriver.prepare(f.launch)).claim(f.turn);
+    const rejected = assert.rejects(run.result);
+    await f.until(stage === 'completion' ? 'OK' : stage === 'hang' ? 'turn/start' : stage);
+    if (stage === 'hang') await wait(50);
+    assert.equal(await run.stop(), true);
+    await rejected;
+    if (['completion', 'tool', 'hang'].includes(stage)) assert.ok(f.methods().includes('turn/interrupt'));
+    await run.erase();
+    assert.ok(!existsSync(f.home));
+  });
+}
+
+test('abort a blocked privilege proof without sending initialize', async () => {
+  using f = fixture();
+  const ac = new AbortController();
+  const pending = codexDriver.prepare({ ...f.launch, signal: ac.signal, verify: () => new Promise(() => {}) });
+  ac.abort();
+  await assert.rejects(pending);
+  assert.deepEqual(f.frames(), []);
+  assert.ok(!existsSync(f.home));
+});
+
+test('abort the second permit without releasing the result or running another call', async () => {
+  using f = fixture('tool');
+  const ac = new AbortController();
+  f.turn.signal = ac.signal;
+  let n = 0;
+  f.turn.requestPermit = async () => {
+    if (++n === 1) return n;
+    f.events.push('continuation');
+    return new Promise<number>(() => {});
+  };
+  const run = (await codexDriver.prepare(f.launch)).claim(f.turn);
+  await f.until('continuation');
+  ac.abort();
+  await assert.rejects(run.result);
+  assert.ok(f.methods().includes('turn/interrupt'));
+  assert.ok(!f.frames().some(frame => frame.result));
+  await run.erase();
+});
+
+test('request ceiling prevents releasing a further model request', async () => {
+  using f = fixture('tool');
+  const run = (await codexDriver.prepare({ ...f.launch, maxModelRequests: 1 })).claim(f.turn);
+  await assert.rejects(run.result);
+  assert.deepEqual(f.events, ['permit', 'start call_0', 'end call_0']);
+  assert.ok(!f.frames().some(frame => frame.result));
+  await run.erase();
+});
+
+test('a changed dynamic catalog requires a new launch', async () => {
+  using f = fixture('hold-completion');
+  const run = (await codexDriver.prepare(f.launch)).claim(f.turn);
+  await f.until('OK');
+  run.retool(f.turn.reads);
+  assert.throws(() => run.retool([]), /restored launch/);
+  await assert.rejects(run.result);
+  await run.erase();
+});
