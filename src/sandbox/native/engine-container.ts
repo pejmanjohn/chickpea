@@ -143,7 +143,7 @@ export class EngineState {
       }
       let joined = false;
       if (call.op === 'claim') {
-        if ('turn' in slot && !same(slot.turn, call.turn)) return refuse('busy');
+        if ('turn' in slot && slot.turn.turnJobId !== call.turn.turnJobId) return refuse('busy');
         if ('grant' in slot && now() < deadline(slot) &&
             (!same(slot.grant.turn, call.turn) || (!call.replaces && !same(slot.grant.job, job)))) return refuse('busy');
         // Record the winner before waiting on the boot queue. An alarm
@@ -242,7 +242,6 @@ export class EngineState {
       let slot: Live;
       if (grant) {
         grant.expiresAt = Math.min(expiresAt, held.expiresAt - MARGIN_MS);
-        if (prior === 'cold') grant.launches++;
         slot = { ...base, phase: 'binding', grant, readyBy: now() + 15_000 };
       } else {
         if (call.op !== 'prepare') throw new Error('Missing grant.');
@@ -250,8 +249,13 @@ export class EngineState {
           placeholder: 'sk-ant-oat01-cpe-' + randomBytes(16).toString('hex') };
       }
       const reserved = await store.change(record => {
-        if (record.slot.phase !== prior || (record.slot.phase === 'cold' && now() >= record.slot.collectAt) ||
-            !this.valid(slot)) return refuse('no_grant');
+        // A discard can arrive while the owner RPC is outstanding. It fences
+        // a late prepare, never a demand that is already reserving cold.
+        const current = record.slot;
+        const cancelled = current.phase === 'cold' && current.unlaunched && current.turn.turnJobId === call.turn.turnJobId;
+        if ((current.phase !== prior && !(grant && cancelled)) ||
+            (current.phase === 'cold' && !cancelled && now() >= current.collectAt) || !this.valid(slot)) return refuse('no_grant');
+        if (grant && current.phase === 'cold' && !cancelled) grant.launches = 2;
         record.slot = slot;
         return slot;
       });
@@ -390,9 +394,12 @@ export class EngineState {
     let slot = await store.read();
     if (slot.phase === 'closing') return refuse('busy');
     if (slot.phase === 'retired') return refuse('no_grant');
-    if ('turn' in slot && (call.op !== 'claim' || call.replaces || !same(slot.turn, call.turn))) return refuse('no_grant');
+    // Only an authorized first claim of this same job can replace a bad prediction.
+    // A cold slot retains the launch charge, but its predicted route is no longer binding.
+    if ('turn' in slot && (call.op !== 'claim' || call.replaces || slot.turn.turnJobId !== call.turn.turnJobId)) return refuse('no_grant');
     if (slot.phase === 'draining' || slot.phase === 'preparing' ||
-        (slot.phase === 'parked' && (!this.valid(slot) || this.instance?.epoch !== slot.epoch))) {
+        (slot.phase === 'parked' && (call.op !== 'claim' || !same(slot.turn, call.turn) ||
+          !this.valid(slot) || this.instance?.epoch !== slot.epoch))) {
       if (!await this.close(slot.epoch)) return refuse('busy');
       return this.command(call, at, false, opening);
     }
@@ -469,7 +476,8 @@ export class EngineState {
       const current = await this.current(epoch);
       if (current.phase !== 'active' || !container.running || !same(current.grant.job, job)) throw new Error('Lost session.');
       const { spent, report } = current.grant;
-      return { ok: true, reply: reply.reply, spent, ...(report ? { report } : {}) };
+      const found = joined ? 'booting' : slot.phase === 'parked' ? 'parked' : 'none';
+      return { ok: true, ...(call.op === 'claim' && !call.replaces ? { found } : {}), reply: reply.reply, spent, ...(report ? { report } : {}) };
     } catch {
       await this.close(epoch);
       return refuse('lost');
@@ -566,7 +574,7 @@ export class EngineState {
     });
   }
 
-  private async release({ first, opened, turn }: Release): Promise<EngineLinkResult> {
+  private async release({ first, opened, turn, unclaimedOnly }: Release): Promise<EngineLinkResult> {
     const { store } = this.deps;
     if (!matchesRoute(turn, first) || opened[0] !== first.submissionId) return refuse('no_grant');
     const timing = this.instance?.timing;
@@ -577,9 +585,19 @@ export class EngineState {
         const { allowed, now, until } = this.deps;
         if (!allowed(turn) || first.expiresAt > now() + ENGINE_GRANT_MAX_MS) return undefined;
         if (now() < Math.min(until, first.expiresAt)) {
-          record.slot = { phase: 'retired', firstId: first.submissionId, collectAt: first.expiresAt + MARGIN_MS };
+          record.slot = unclaimedOnly
+            ? { phase: 'cold', turn, unlaunched: true, collectAt: now() + 15_000 }
+            : { phase: 'retired', firstId: first.submissionId, collectAt: first.expiresAt + MARGIN_MS };
         }
         return null;
+      }
+      // Compare and revoke in the same transaction as claim adoption. A late
+      // discard has no authority over binding, active or terminal records.
+      if (unclaimedOnly) {
+        if (!('turn' in slot) || slot.turn.turnJobId !== turn.turnJobId ||
+            slot.phase === 'cold' || slot.phase === 'draining') return null;
+        record.slot = this.closing(slot);
+        return slot.epoch;
       }
       if (slot.phase === 'closing' || slot.phase === 'retired') return slot.firstId === first.submissionId ? null : undefined;
       if ('turn' in slot) {

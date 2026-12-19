@@ -14,6 +14,7 @@ const phases = [
   'daemon_result', 'daemon_stop', 'daemon_erase', 'spend_commit', 'revoke', 'destroy',
   'body_read', 'grant_check', 'grant_spend', 'upstream_headers', 'first_sse', 'last_byte', 'usage_report',
   'prepare', 'claim', 'prepare_requested', 'parked_verified', 'claim_received', 'claim_to_first_request',
+  'claim_parked', 'claim_booting', 'claim_none',
   'daemon_prepare', 'daemon_claim', 'daemon_restore',
 ] as const;
 const outcomes = ['ok', 'refused', 'error'] as const;

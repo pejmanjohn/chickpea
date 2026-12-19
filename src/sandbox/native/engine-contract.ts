@@ -50,6 +50,7 @@ export const engineLinkCall = v.variant('op', [
     })),
   }),
   v.strictObject({ op: v.literal('release'), turn: turnRef, first: job,
+    unclaimedOnly: v.exactOptional(v.literal(true)),
     opened: v.pipe(v.array(job.entries.submissionId), v.minLength(1), v.maxLength(MAX_TURN_LAUNCHES)) }),
 ]);
 
@@ -99,7 +100,9 @@ export const engineRecord = v.strictObject({
     v.strictObject({ phase: v.literal('preparing'), ...spare }),
     v.strictObject({ phase: v.literal('parked'), ...spare, boot: epoch, nonce: epoch }),
     v.strictObject({ phase: v.literal('draining'), epoch, claim, turn: turnRef, retryAt: count }),
-    v.strictObject({ phase: v.literal('cold'), turn: turnRef, collectAt: count }),
+    v.strictObject({ phase: v.literal('cold'), turn: turnRef, collectAt: count,
+      // Cancellation arrived before reservation. Fence a late prepare without charging a launch.
+      unlaunched: v.exactOptional(v.literal(true)) }),
     // Old starting records can only time out and close.
     v.strictObject({ phase: v.literal('starting'), ...live, claim, readyBy: count }),
     v.strictObject({ phase: v.literal('binding'), ...live, claim, readyBy: count }),
@@ -128,7 +131,7 @@ export type Prepare = Extract<EngineLinkCall, { op: 'prepare' }>;
 export type Claim = Extract<EngineLinkCall, { op: 'claim' }>;
 export type EngineLinkRefusal = 'capacity' | 'busy' | 'no_grant' | 'expired' | 'lost' | 'unavailable' | 'launch_limit';
 export type EngineLinkResult =
-  | { ok: true; reply?: unknown; spent?: number; report?: EngineReport }
+  | { ok: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport }
   | { ok: false; reason: EngineLinkRefusal };
 export type EngineEgressResult = { allow: true; seq: number; timing?: TimingRefs } | { allow: false };
 

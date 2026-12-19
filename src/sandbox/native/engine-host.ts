@@ -41,13 +41,18 @@ export class MainTiming extends EngineTiming {
   answer?: ReturnType<EngineTiming['start']>;
 }
 
+interface PredictedRelease {
+  turn: EngineTurnRef;
+  unclaimedOnly: boolean;
+}
+
 export interface EngineHost {
-  prepare(turn: EngineTurnRef): Promise<EngineLinkResult>;
+  prepare(turn: EngineTurnRef, readyBy?: number): Promise<EngineLinkResult>;
   open(turn: EngineTurnRef, expiresAt?: number, timing?: MainTiming): SlackHarnessLink;
   /** The usage report of the model request the current step permitted, once. Ends the step. */
   takeReport(): EngineReport | undefined;
   /** False if the companion did not confirm revocation in time. */
-  release(): Promise<boolean>;
+  release(predicted?: PredictedRelease): Promise<boolean>;
 }
 
 export function engineHost(
@@ -56,10 +61,11 @@ export function engineHost(
   dependencies: { sandbox?: EngineSandbox } = {},
 ): EngineHost {
   const id = engineSandboxId(turnJobId);
-  const sandbox = dependencies.sandbox ?? reconnectingSandboxStub(() => {
+  const connect = () => {
     if (!nativeEnginesConfigured(env) || deploymentServesManyInstallations(env)) throw new EngineLinkRefused('unavailable');
     return env.ENGINE.get(env.ENGINE.idFromName(id));
-  });
+  };
+  const sandbox = dependencies.sandbox ?? reconnectingSandboxStub(connect);
   const opened: string[] = [];
   let owner: { turn: EngineTurnRef; first: EngineJob } | undefined;
   let prediction: { turn: EngineTurnRef; first: EngineJob } | undefined;
@@ -73,9 +79,15 @@ export function engineHost(
   async function link(call: EngineLinkCall): Promise<EngineLinkResult> {
     timing?.firstLink?.();
     const phase = call.op === 'exchange' ? call.request.command.kind : call.op;
-    const finish = timing?.start('link', phase);
+    const start = timing?.now();
+    const finish = timing?.start('link', phase, start);
     try {
-      const result = await sandbox.engineLink(call);
+      // Speculation gets one attempt, including on a dropped connection.
+      const target = call.op === 'prepare' ? dependencies.sandbox ?? connect() : sandbox;
+      const result = await target.engineLink(call);
+      if (call.op === 'claim' && !call.replaces && result.ok && result.found) {
+        timing?.start('link', `claim_${result.found}`, start)('ok', undefined, start);
+      }
       finish?.(result.ok ? 'ok' : 'refused');
       return result;
     } catch {
@@ -84,13 +96,16 @@ export function engineHost(
     }
   }
 
-  async function release() {
-    const target = owner ?? prediction;
+  async function release(predicted?: PredictedRelease) {
+    const target = predicted ? { turn: predicted.turn, first: jobFor(predicted.turn) } : owner ?? prediction;
     if (!target) return true;
     const late = Promise.withResolvers<undefined>();
     const timer = setTimeout(late.resolve, RELEASE_DEADLINE_MS);
     try {
-      const result = await Promise.race([link({ op: 'release', ...target, opened: opened.length ? [...opened] : [target.first.submissionId] }), late.promise]);
+      const result = await Promise.race([link({
+        op: 'release', ...target, ...(predicted?.unclaimedOnly ? { unclaimedOnly: true } : {}),
+        opened: !predicted && opened.length ? [...opened] : [target.first.submissionId],
+      }), late.promise]);
       return result?.ok ?? false;
     } finally {
       clearTimeout(timer);
@@ -105,10 +120,10 @@ export function engineHost(
   }
 
   return {
-    async prepare(turn) {
+    async prepare(turn, readyBy = Date.now() + 15_000) {
       if (releasing || owner) return { ok: false, reason: 'no_grant' };
       prediction ??= { turn, first: jobFor(turn) };
-      return link({ op: 'prepare', engine: HARNESS, turn, readyBy: Date.now() + 15_000 });
+      return link({ op: 'prepare', engine: HARNESS, turn, readyBy });
     },
     open(turn, expiresAt, trace) {
       timing ??= trace;
@@ -161,6 +176,6 @@ export function engineHost(
       return taken;
     },
 
-    release: () => releasing ??= release(),
+    release: predicted => predicted ? release(predicted) : releasing ??= release(),
   };
 }

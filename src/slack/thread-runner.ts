@@ -577,6 +577,7 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
       startJudgment: startEarlyJudgment,
     };
     const result = await runThreadRunnerAlarm({
+      env,
       jobs,
       turns: rows,
       execute: async (job, control, onRetry, threadKey, start) => {

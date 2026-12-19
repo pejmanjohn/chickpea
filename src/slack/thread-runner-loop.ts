@@ -37,6 +37,8 @@ import {
   type PendingTurnJob,
   type RunnerTurnJobView,
 } from './turn-jobs.ts';
+import type { PlatformEnv } from '../config/state-backend.ts';
+import { releaseAdmission } from './engine-admission.ts';
 import { holdWebCleanup, holdWebTurn } from './thread-runner-web-turns.ts';
 
 /**
@@ -112,6 +114,7 @@ export interface ThreadRunnerTurnRows {
 }
 
 export interface ThreadRunnerLoopDeps {
+  env?: PlatformEnv;
   jobs: ThreadRunnerJobStore;
   turns: ThreadRunnerTurnRows;
   /** `executeTurnJob` with this runner's ports. */
@@ -444,7 +447,11 @@ async function runOne(
     settleFromView(deps, local.id, view, now);
     return true;
   }
+  const discard = () => {
+    if (deps.env?.ENGINE) void releaseAdmission(deps.env, view.job!).catch(() => undefined);
+  };
   if (view.executor !== 'runner') {
+    discard();
     deps.jobs.settle(local.id, 'released', now());
     return true;
   }
@@ -452,12 +459,16 @@ async function runOne(
   // runs: it waits, holding its thread, for that run's ending to settle it
   // (the row then reads settled) or release it.
   if (turnJobGate(view.job) === 'hold') {
+    discard();
     deps.jobs.settle(local.id, 'admitted', now(), now() + TURN_STOP_HOLD_RETRY_MS);
     return false;
   }
   const web = holdWebTurn(deps.jobs, local.id, view.job, now(), deps.webConversationLevel);
   if (web !== 'supported') return web === 'abandoned';
-  if (supersededBy(deps, start.servingVersion, generation, now)) return false;
+  if (supersededBy(deps, start.servingVersion, generation, now)) {
+    discard();
+    return false;
+  }
   deps.jobs.markRunning(local.id);
   let retryAfterMs: number | undefined;
   let retry = false;
@@ -504,6 +515,8 @@ async function runOne(
     }, local.threadKey, start);
   } finally {
     clearInterval(heartbeat);
+    // Covers preflight refusal, retry, yield and local endings before Flue.
+    discard();
     await deps.afterJob?.(view.job).catch(() => undefined);
     // What a stop of this job still owes moves on now that it has returned.
     deps.stops?.heartbeat(local.id);

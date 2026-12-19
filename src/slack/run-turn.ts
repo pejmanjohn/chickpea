@@ -79,6 +79,7 @@ import {
 import { replyFooterModelLabel } from './message-format.ts';
 import { createMidRunReplyHandler } from './midrun-reply.ts';
 import { isSandboxDisconnect } from '../sandbox/reconnect.ts';
+import { releaseAdmission } from './engine-admission.ts';
 import { nativeEnginesConfigured } from '../sandbox/native/engine-config.ts';
 import { isStateStoreDisconnect } from '../config/cf-state-proxies.ts';
 import {
@@ -719,6 +720,10 @@ async function runTurnAttempt(
   // A frozen assignment (from a thread snapshot) carries its model; otherwise
   // resolve it from the agent via policy.
   const resolvedModel = resolvedAssignmentModel(assignment);
+  const discardPrediction = () => {
+    if (!options.turnId || !platformEnv?.ENGINE) return;
+    void releaseAdmission(platformEnv, { id: options.turnId, turn, assignment }).catch(() => undefined);
+  };
   const ledgerAuthority = options.executionAuthority === 'ledger';
   const commandAddress = {
     botUserId: installationContext?.botUserId,
@@ -760,6 +765,7 @@ async function runTurnAttempt(
     assignment.runtimeContract === 'chickpea-v1' && !resolvedModel &&
     !turn.managementApprovalProposalId
   ) {
+    discardPrediction();
     const repairPresenter = new WebClientPresenter(client, {
       channelId: turn.channelId,
       threadTs: turn.threadTs,
@@ -807,6 +813,7 @@ async function runTurnAttempt(
         : {}),
     });
     if (routineText !== undefined) {
+      discardPrediction();
       const routinePresenter = new WebClientPresenter(client, {
         channelId: turn.channelId,
         threadTs: turn.threadTs,
@@ -1857,6 +1864,8 @@ async function runTurnAttempt(
 
   const dispatchExpected = modelRepairText === undefined && !turn.managementApprovalProposalId &&
     !memoryCommand && turn.interactionIntent?.disposition !== 'react_only';
+  if (!dispatchExpected || engineRoute?.source !== 'native_engine' || runtimePlanDecision?.runtimePlan.agentId !== assignment.agentId ||
+      runtimePlanDecision.runtimePlan.model !== resolvedModel) discardPrediction();
   const turnEnvelope = dispatchExpected && options.replayText === undefined &&
       !stoppedBeforeDispatch && !options.flueDispatch?.dispatchEnvelope
     ? turnEnvelopeBuilder(runtimePlanDecision?.runtimePlan, settingsStore, options.appStores?.config, platformEnv)
@@ -1947,6 +1956,7 @@ async function runTurnAttempt(
     // Nothing below acts before the basis is recorded; a retry restores it and
     // never judges again.
     const intent = await judgment?.basis ?? turn.interactionIntent;
+    if (dispatchExpected && intent?.disposition === 'react_only') discardPrediction();
     const leaseHeld = await leaseCheck;
     await openingStatusShown;
     if (preparedMemory?.ownerBound && !leaseHeld) {

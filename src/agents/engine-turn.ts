@@ -108,7 +108,18 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   const timing = new MainTiming();
   let launches = 0;
   let releasing: Promise<boolean> | undefined;
-  const release = () => releasing ??= host.release();
+  const reference = (ownerMembershipId: string) => ({
+    turnJobId, instanceId, flueSubmissionId: submissionId, agentId: plan.agentId,
+    ownerMembershipId, apiModel: plan.model.slice('anthropic/'.length),
+  });
+  const release = () => {
+    if (releasing) return releasing;
+    const current = launches === 0 ? route() : undefined;
+    releasing = current && current.ownerMembershipId === plan.actorMembershipId
+      ? host.release({ unclaimedOnly: true, turn: reference(current.ownerMembershipId) })
+      : host.release();
+    return releasing;
+  };
   const harness = new SlackHarnessTurn({
     turnJobId,
     tools: 'mounted',
@@ -144,10 +155,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
         throw new Error('The engine launch was refused.');
       }
       launches++;
-      return host.open({
-        turnJobId, instanceId, flueSubmissionId: submissionId, agentId: plan.agentId,
-        ownerMembershipId: current.ownerMembershipId, apiModel: plan.model.slice('anthropic/'.length),
-      }, expiresAt, timing);
+      return host.open(reference(current.ownerMembershipId), expiresAt, timing);
     },
   });
   return {

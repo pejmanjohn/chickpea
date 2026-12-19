@@ -1,0 +1,542 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test, type TestContext } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import vm from 'node:vm';
+import ts from 'typescript';
+
+import { engineRuntimeModel, useOfflineEngineLaneForTests } from '../src/agents/engine-route.ts';
+import { openEngineTurn } from '../src/agents/engine-turn.ts';
+import { compileRuntimePlanV2, deriveSlackTurnInstanceId } from '../src/agents/runtime-plan.ts';
+import { slackTurnSubmissionId } from '../src/agents/turn-input.ts';
+import { engineSandboxId } from '../src/sandbox/native/engine-config.ts';
+import type { EngineLinkCall, EngineLinkResult, EngineTurnRef } from '../src/sandbox/native/engine-contract.ts';
+import { engineHost, MainTiming } from '../src/sandbox/native/engine-host.ts';
+import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
+import type { EngineTrace } from '../src/sandbox/native/engine-timing.ts';
+import { admissionAgentInstance } from '../src/slack/admission-agent-wake.ts';
+import {
+  discardFolded, engineAdmission, prepareAtHandoff, releaseAdmission, releaseStoredAdmission, type EngineAdmissionFacts,
+} from '../src/slack/engine-admission.ts';
+import { runTurn, type RunTurnOptions } from '../src/slack/run-turn.ts';
+import { ThreadRunnerJobStore } from '../src/slack/thread-runner-jobs.ts';
+import { runThreadRunnerAlarm } from '../src/slack/thread-runner-loop.ts';
+import { TurnJobStoreLogic, type PendingTurnJob } from '../src/slack/turn-jobs.ts';
+import { isWebConversationId } from '../src/slack/web-conversation-id.ts';
+import { openStateDb } from '../src/state/node-state-db.ts';
+import { setup, startCommand, turn } from './fixtures/engine-container.ts';
+import { turnJob } from './fixtures/state-db/maintenance.ts';
+
+const { agentId, ownerMembershipId, turnJobId } = turn;
+const route = { agentId, ownerMembershipId, engine: 'claude-code' as const };
+const model = 'anthropic/' + turn.apiModel;
+const facts: EngineAdmissionFacts = {
+  firstHandoff: true, web: false, pending: true, runnable: true, queuedBehind: false, dispatched: false,
+  enabled: true, lifecycle: 'active', binding: true, turnJobId, instanceId: turn.instanceId,
+  flueSubmissionId: turn.flueSubmissionId, agentId, actor: ownerMembershipId, creator: ownerMembershipId, model, route,
+};
+
+test('eligibility fails closed on every missing fact and projects only the engine reference', () => {
+  assert.deepEqual(engineAdmission(facts), turn);
+  for (const key of Object.keys(facts)) {
+    assert.equal(typeof engineAdmission({ ...facts, [key]: undefined }), 'string', key);
+  }
+});
+
+function pending(): PendingTurnJob {
+  const job = turnJob(turnJobId);
+  return {
+    ...job, attempts: 0, progress: {}, executionAuthority: 'legacy',
+    turn: { ...job.turn, actorMembershipId: ownerMembershipId },
+    assignment: {
+      ...job.assignment, model, agentId, runtimeContract: 'chickpea-v1',
+      agent: { ...job.assignment.agent, id: agentId, enabled: true, lifecycle: 'active', creatorMembershipId: ownerMembershipId },
+    },
+  };
+}
+
+function fixture(t: TestContext) {
+  const f = setup(t);
+  const job = pending();
+  const instanceId = deriveSlackTurnInstanceId(job.turn, job.assignment, undefined);
+  const calls: EngineLinkCall[] = [];
+  const sandbox = { async engineLink(call: EngineLinkCall): Promise<EngineLinkResult> {
+    calls.push(call);
+    return f.link(call);
+  } };
+  const env = {
+    ENGINE: { idFromName: (name: string) => name, get: (id: string) => {
+      assert.equal(id, engineSandboxId(turnJobId));
+      return sandbox;
+    } },
+    CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]),
+  };
+  useOfflineEngineLaneForTests(env);
+  t.after(() => useOfflineEngineLaneForTests(undefined));
+  const prepare = () => prepareAtHandoff(env, job, true, false, instanceId, { queuedBehind: () => false });
+  const ref = async (): Promise<EngineTurnRef> => ({
+    ...turn, instanceId, flueSubmissionId: await slackTurnSubmissionId(instanceId, job.id),
+  });
+  const phase = async () => (await f.deps.store.read()).phase;
+  const traces: EngineTrace[] = [];
+  t.mock.method(console, 'info', (trace: EngineTrace) => traces.push(trace));
+  async function gone(expected = 'cold') {
+    for (let i = 0; i < 100 && await phase() !== expected; i++) await setImmediate();
+    assert.equal(await phase(), expected);
+    assert.equal(f.container.api.running, false);
+    assert.equal(f.container.calls.killed, 1);
+    assert.deepEqual(f.container.inputs, []);
+  }
+  async function claim(actual?: EngineTurnRef) {
+    const host = engineHost(env, job.id);
+    const timing = new MainTiming();
+    const target = actual ?? await ref();
+    const link = host.open(target, undefined, timing);
+    await link.exchange({ job: link.job, command: startCommand });
+    await setImmediate();
+    timing.flush('main', { turnRef: 'turn_' + 'a'.repeat(24), launchRef: timing.launchRef });
+    return host;
+  }
+  return { ...f, job, calls, sandbox, env, instanceId, ref, traces, prepare, claim, phase, gone };
+}
+
+type Fixture = ReturnType<typeof fixture>;
+
+// Run the production hand-off, including its atomic transition and its alarm replay, over SQLite.
+const source = ts.createSourceFile('cloudflare.ts', readFileSync(new URL('../src/cloudflare.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
+const store = source.statements.find((node): node is ts.ClassDeclaration =>
+  ts.isClassDeclaration(node) && node.name?.text === 'TagStateStore')!;
+const methods = ['admitSlackTurn', 'afterSlackAdmission', 'admitToRunner', 'engineBackground', 'wakeAgentAtHandoff',
+  'dispatchToRunners', 'deliverStopNotices'].map(name =>
+  store.members.find(member => ts.isMethodDeclaration(member) && member.name.getText(source) === name)!.getText(source));
+const code = ts.transpileModule('class Probe { ' + methods.join('\n') + ' }\nProbe', {
+  compilerOptions: { target: ts.ScriptTarget.ES2022 },
+}).outputText;
+
+function handoff(t: TestContext, f: Fixture) {
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  const turnJobs = new TurnJobStoreLogic(db);
+  const stores = {
+    turnJobs, config: { getWorkspaceInstallation() {} }, objectInventory: { recordAgentInstance() {} },
+    slack: { admitCanonical() {
+      if (turnJobs.runnerView(f.job.id).status !== 'missing') return { claimed: false };
+      turnJobs.enqueue(f.job);
+      return { claimed: true, admission: {} };
+    } },
+  };
+  const tasks: Promise<void>[] = [];
+  const events: string[] = [];
+  const runner = {
+    async admit() { events.push('runner'); return { refused: false }; },
+    async stop() { events.push('stop'); return true; },
+  };
+  const Probe = vm.runInNewContext(code, {
+    console, threadRunnerStub: () => runner, slackAgentThreadKey: () => 'thread',
+    webTurnSupport: () => 'supported', effectiveTurnSlackInstallationId: () => 'T_TEST',
+    carriedGatewayIdentity: () => undefined, installationOwnershipOf: () => undefined, isWebConversationId,
+    admissionAgentInstance, CHICKPEA_SLACK_AGENT_BINDING: 'AGENT', wakeSlackAgentObject: async () => { events.push('wake'); },
+    prepareAtHandoff: (...args: Parameters<typeof prepareAtHandoff>) => { events.push('trigger'); return prepareAtHandoff(...args); },
+    releaseAdmission, releaseStoredAdmission, MAX_TURN_DRAIN_BATCH: 16, RUNNER_DISPATCH_MAX_PAGES: 4,
+    deliverDueStopNotices: async ({ receiver }: { receiver: (notice: object) => Promise<boolean> }) =>
+      receiver({ executor: 'runner', turnJobId, runnerKey: 'thread' }),
+    boundedStopCall: async (stop: Promise<boolean>) => ({ acknowledged: await stop }), STOP_NOTICE_DELIVERY_TIMEOUT_MS: 100,
+  }) as new () => {
+    admitSlackTurn(input: object): Promise<{ ok: boolean }>;
+    dispatchToRunners(stores: unknown, newTurns: boolean): Promise<number>;
+    deliverStopNotices(): Promise<void>;
+  };
+  function restart() {
+    return Object.assign(new Probe(), {
+      env: f.env, stores, firstHandoffs: new Set(), ctx: { waitUntil: (task: Promise<void>) => tasks.push(task) },
+      runnerMode: () => true, call: (fn: (s: typeof stores) => unknown) => ({ ok: true, value: fn(stores) }),
+      hold: () => ({ holdFrom() {} }), keepWarmTickAt: () => undefined, armAlarmNoLaterThan() {}, admissionWakeAt() {},
+      showStatusAtHandoff: async () => { events.push('status'); },
+    });
+  }
+  const probe = restart();
+  return { db, probe, restart, tasks, events, runner, turnJobs, stores, admit: () => probe.admitSlackTurn({ turnJob: f.job }) };
+}
+
+for (const failure of [false, true]) {
+  test('status, runner and acknowledgment do not wait for a ' + (failure ? 'disconnected' : 'pending') + ' prepare', { timeout: 3000 }, async t => {
+    const f = fixture(t);
+    const h = handoff(t, f);
+    const gate = Promise.withResolvers<EngineLinkResult>();
+    f.sandbox.engineLink = async call => {
+      f.calls.push(call);
+      if (failure) throw Object.assign(new Error(), { retryable: true });
+      return gate.promise;
+    };
+    assert.ok((await h.admit()).ok);
+    assert.deepEqual(h.events, ['wake', 'trigger', 'status', 'runner']);
+    assert.ok((await h.admit()).ok);
+    assert.equal(await h.restart().dispatchToRunners(h.stores, true), 0);
+    gate.resolve({ ok: true });
+    await Promise.all(h.tasks);
+    const call = f.calls[0];
+    assert.ok(call?.op === 'prepare');
+    assert.deepEqual(f.calls, [{ op: 'prepare', turn: await f.ref(), engine: 'claude-code', readyBy: call.readyBy }]);
+    assert.equal(f.traces[0]?.spans[0]?.phase, 'prepare');
+  });
+}
+
+test('an unconfirmed hand-off discards speculation and the alarm re-admits after restart without preparing twice', async t => {
+  const f = fixture(t);
+  const h = handoff(t, f);
+  h.runner.admit = async () => { await Promise.all(h.tasks); return { refused: true }; };
+  await h.admit();
+  await Promise.all(h.tasks);
+  await f.gone();
+  h.runner.admit = async () => ({ refused: false });
+  assert.equal(await h.restart().dispatchToRunners(h.stores, true), 1);
+  assert.equal(f.calls.filter(call => call.op === 'prepare').length, 1);
+  await f.claim();
+  assert.equal(f.grant()?.launches, 2);
+});
+
+const cases: Array<[string, (f: Fixture) => void]> = [
+  ['web', f => { f.job.turn.channelId = 'Dweb_aaaaaaaaaaaaaaaa'; }],
+  ['already dispatched', f => { f.job.dispatchStartedAt = 0; }],
+  ['prior attempt', f => { f.job.attempts = 1; }],
+  ['disabled', f => { f.job.assignment.agent.enabled = false; }],
+  ['archived', f => { f.job.assignment.agent.lifecycle = 'archived'; }],
+  ['ordinary', f => { f.env.CHICKPEA_NATIVE_ENGINES = JSON.stringify([{ ...route, agentId: 'other' }]); }],
+  ['teammate', f => { f.job.turn.actorMembershipId = 'other'; }],
+  ['different payer', f => { f.env.CHICKPEA_NATIVE_ENGINES = JSON.stringify([{ ...route, ownerMembershipId: 'other' }]); }],
+  ['unsupported model', f => { f.job.assignment.model = 'openai/gpt'; }],
+  ['missing creator', f => { delete f.job.assignment.agent.creatorMembershipId; }],
+  ['missing binding', f => { Reflect.deleteProperty(f.env, 'ENGINE'); }],
+  ['missing effective model', f => { delete f.job.assignment.model; }],
+  ['missing lifecycle', f => { delete f.job.assignment.agent.lifecycle; }],
+];
+for (const [name, change] of cases) {
+  test('no speculative link for ' + name, async t => {
+    const f = fixture(t);
+    change(f);
+    await prepareAtHandoff(f.env, f.job, true, isWebConversationId(f.job.turn.channelId), f.instanceId, { queuedBehind: () => false });
+    assert.deepEqual(f.calls, []);
+  });
+}
+
+test('queued jobs, alarm retries, missing wakes and recovery after dispatch never prepare', async t => {
+  const f = fixture(t);
+  for (const [first, queued, wake] of [[true, true, true], [false, false, true], [true, false, false]] as const) {
+    await prepareAtHandoff(f.env, f.job, first, false, wake ? f.instanceId : undefined, { queuedBehind: () => queued });
+  }
+  const h = handoff(t, f);
+  h.turnJobs.enqueue(f.job);
+  h.turnJobs.assignRunner(f.job.id);
+  h.db.run('UPDATE turn_jobs SET dispatch_started_at = 1 WHERE id = ?', f.job.id);
+  await h.restart().dispatchToRunners(h.stores, true);
+  assert.deepEqual(f.calls, []);
+});
+
+test('expiry is enforced by the companion and does not block admission', async t => {
+  const f = fixture(t);
+  f.deps.until = f.clock.now;
+  const h = handoff(t, f);
+  assert.ok((await h.admit()).ok);
+  await Promise.all(h.tasks);
+  assert.equal(f.traces[0]?.spans[0]?.outcome, 'refused');
+  assert.equal(f.container.calls.started.length, 0);
+  assert.equal(h.turnJobs.runnerView(turnJobId).job?.handoff, undefined);
+});
+
+for (const dispatch of [false, true]) {
+  test('Stop outbox retires the unclaimed prediction ' + (dispatch ? 'during' : 'before') + ' dispatch', async t => {
+    const f = fixture(t);
+    const h = handoff(t, f);
+    await h.admit();
+    await Promise.all(h.tasks);
+    assert.equal(await f.phase(), 'parked');
+    if (dispatch) h.db.run('UPDATE turn_jobs SET dispatch_started_at = 1 WHERE id = ?', turnJobId);
+    await h.restart().deliverStopNotices();
+    await Promise.all(h.tasks);
+    assert.equal(h.events.at(-1), 'stop');
+    await f.gone('retired');
+    await assert.rejects(f.claim(), { reason: 'no_grant' });
+  });
+}
+
+for (const informationOnly of [false, true]) {
+  test('fold discards a distinct ' + (informationOnly ? 'informed' : 'absorbed') + ' member once, excluding the head', async t => {
+    const f = fixture(t);
+    await f.prepare();
+    const member = { turnJobId, userId: 'U1', messageTs: '100.001', text: 'Synthetic', ...(informationOnly ? { informationOnly: true as const } : {}) };
+    const claim = { messages: [member, member, { ...member, turnJobId: 'head', edit: { previousText: 'Before' } }], requesterText: '' };
+    const seen: string[] = [];
+    assert.equal(discardFolded(f.env, { runnerView(id) {
+      seen.push(id);
+      return { status: 'pending', job: f.job };
+    } }, 'head', claim), claim);
+    await f.gone();
+    assert.deepEqual(seen, [turnJobId]);
+    assert.equal(f.calls.length, 2);
+  });
+}
+
+for (const outcome of ['held', 'retry', 'failed preflight', 'local ending'] as const) {
+  test('the runner discards unclaimed work on ' + outcome, async t => {
+    const f = fixture(t);
+    await f.prepare();
+    const db = openStateDb(':memory:');
+    t.after(() => db.close());
+    const jobs = new ThreadRunnerJobStore(db);
+    jobs.admit({ id: turnJobId, threadKey: 'thread', payload: {} }, Date.now());
+    if (outcome === 'held') f.job.stop = { role: 'held', headId: 'previous', schemaVersion: 1, at: Date.now() };
+    const view = { status: 'pending' as const, executor: 'runner' as const, job: f.job };
+    let executed = false;
+    await runThreadRunnerAlarm({
+      env: f.env, jobs, carried: new Map(), failures: { count: 0 }, recheckMs: 1,
+      turns: { async begin() { return { view, settings: {} }; }, async view() { return view; },
+        async markDelivered() {}, async markError() {} },
+      async execute(_, __, retry) {
+        executed = true;
+        if (outcome === 'failed preflight') throw new Error('Preflight failed');
+        if (outcome === 'retry') retry(5000);
+        return outcome === 'local ending';
+      },
+      async clearActiveWork() {}, async armBackstop() {},
+    });
+    assert.equal(executed, outcome !== 'held');
+    await f.gone();
+  });
+}
+
+test('an Agent operation that never opens a link discards its parked turn on close', async t => {
+  const f = fixture(t);
+  await f.prepare();
+  const plan = compileRuntimePlanV2({
+    turn: f.job.turn, assignment: f.job.assignment, instructions: 'Help.', memoryEpoch: 1,
+    ...engineRuntimeModel(route, model),
+  });
+  const operation = openEngineTurn({
+    plan, turnJobId, instanceId: f.instanceId, submissionId: (await f.ref()).flueSubmissionId, env: f.env,
+    authority: { staged: () => undefined, route: () => route, check: async () => assert.fail('unexpected authorization') },
+  });
+  await operation.close();
+  await f.gone();
+});
+
+test('the first demand host takes the admission launch, spends once and survives both stale releases', async t => {
+  const f = fixture(t);
+  await f.prepare();
+  assert.equal(await f.phase(), 'parked');
+  assert.doesNotMatch(JSON.stringify(f.calls), /Synthetic|Help|instructions|message|reads|permit|token/);
+  assert.deepEqual(f.container.inputs, []);
+  const host = await f.claim();
+  assert.equal(f.container.launches.length, 1);
+  assert.deepEqual(f.container.inputs, [startCommand.turn.message]);
+  await releaseAdmission(f.env, f.job);
+  await releaseAdmission(f.env, f.job, true);
+  assert.equal(await f.phase(), 'active');
+  const spend = { op: 'spend' as const, placeholder: f.grant()!.placeholder, model: turn.apiModel, seq: 1 };
+  assert.deepEqual(await f.egress(spend), { allow: true, seq: 1 });
+  assert.deepEqual(await f.egress(spend), { allow: false });
+  assert.equal(f.container.calls.killed, 0);
+  const marks = f.traces.flatMap(trace => trace.spans.map(span => span.phase));
+  assert.ok(marks.includes('prepare') && marks.includes('claim_parked'));
+  assert.ok(await host.release());
+});
+
+for (const key of ['agentId', 'ownerMembershipId', 'apiModel', 'instanceId', 'flueSubmissionId'] as const) {
+  test('drift of ' + key + ' drains before cold verification and preserves the launch charge', async t => {
+    const f = fixture(t);
+    const events: string[] = [];
+    f.deps.owner = () => ({
+      async claim(_, expiresAt) { events.push('take'); return { ok: true, expiresAt }; },
+      async release() { assert.equal(f.container.api.running, false); events.push('release'); },
+    });
+    await f.prepare();
+    const stale = f.container.launches[0]!.placeholder;
+    const actual = { ...await f.ref(), [key]: 'changed' };
+    let verified = false;
+    f.container.state.verify = async () => {
+      assert.equal(f.container.calls.killed, 1);
+      assert.deepEqual(events, ['take', 'release', 'take']);
+      assert.equal(f.grant()?.permittedSeq, 0);
+      assert.deepEqual(f.container.inputs, []);
+      verified = true;
+    };
+    const host = await f.claim(actual);
+    assert.ok(verified);
+    assert.deepEqual(f.grant()?.turn, actual);
+    assert.equal(f.grant()?.launches, 2);
+    assert.equal(f.grant()?.permittedSeq, 1);
+    assert.deepEqual(await f.egress({ op: 'check', placeholder: stale }), { allow: false });
+    assert.deepEqual(f.container.inputs, [startCommand.turn.message]);
+    assert.ok(f.traces.some(trace => trace.spans.some(span => span.phase === 'claim_none')));
+    await host.release();
+  });
+}
+
+test('drift cannot replace an instance whose destruction is unconfirmed', async t => {
+  const f = fixture(t);
+  await f.prepare();
+  const lingering = await f.container.api.inspect();
+  f.container.api.inspect = async () => lingering;
+  await assert.rejects(f.claim({ ...await f.ref(), apiModel: 'changed' }), { reason: 'busy' });
+  assert.equal(await f.phase(), 'draining');
+  assert.equal(f.container.launches.length, 1);
+  assert.deepEqual(f.container.inputs, []);
+});
+
+test('discard arriving before reservation fences late preparation across eviction without charging a launch', async t => {
+  const f = fixture(t);
+  await releaseAdmission(f.env, f.job);
+  f.restart();
+  await f.prepare();
+  assert.equal(f.container.launches.length, 0);
+  await f.claim();
+  assert.equal(f.grant()?.launches, 1);
+});
+
+for (const wins of [false, true]) {
+  test('discard during boot ' + (wins ? 'cannot revoke the winning claim' : 'leaves the job cold'), async t => {
+    const f = fixture(t);
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    f.container.state.verify = async () => { entered.resolve(); await resume.promise; };
+    const preparing = f.prepare();
+    await entered.promise;
+    const claim = wins ? f.claim(await f.ref()) : undefined;
+    await setImmediate();
+    await releaseAdmission(f.env, f.job);
+    assert.equal(await f.phase(), wins ? 'binding' : 'draining');
+    assert.equal(f.grant()?.permittedSeq ?? 0, 0);
+    resume.resolve();
+    await preparing;
+    if (claim) {
+      await claim;
+      assert.equal(f.container.calls.killed, 0);
+      assert.ok(f.traces.some(trace => trace.spans.some(span => span.phase === 'claim_booting')));
+    } else {
+      await f.gone();
+      await f.claim();
+      assert.equal(f.grant()?.launches, 2);
+    }
+  });
+}
+
+test('installation recovery can reset the executor before attempt one without duplicating preparation', async t => {
+  const f = fixture(t);
+  const h = handoff(t, f);
+  await h.admit();
+  await Promise.all(h.tasks);
+  h.turnJobs.markRecoveryRequired(turnJobId, 'slack_installation_unavailable');
+  assert.equal(h.turnJobs.retrySlackInstallationRecovery(f.job.turn.workspaceId), 1);
+  assert.equal(await h.restart().dispatchToRunners(h.stores, true), 1);
+  await Promise.all(h.tasks);
+  assert.equal(f.calls.filter(call => call.op === 'prepare').length, 1);
+});
+
+test('discard racing an owner reservation cannot prevent a valid cold claim', async t => {
+  const f = fixture(t);
+  const reserving = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  f.deps.owner = () => ({
+    async claim(_, expiresAt) { reserving.resolve(); await resume.promise; return { ok: true, expiresAt }; },
+    async release() {},
+  });
+  const opening = f.claim();
+  await reserving.promise;
+  await releaseAdmission(f.env, f.job);
+  resume.resolve();
+  await opening;
+  assert.equal(f.grant()?.launches, 1);
+  assert.equal(f.grant()?.permittedSeq, 1);
+});
+
+for (const shortcut of ['approval', 'reaction'] as const) {
+  test('a later ' + shortcut + ' ends locally and discards the parked launch', async t => {
+    const f = fixture(t);
+    await f.prepare();
+    const ok = async () => ({ ok: true, ts: '1800000000.000002', messages: [] });
+    let answered = false;
+    const client = {
+      apiCall: ok, assistant: { threads: { setStatus: ok, setTitle: ok } },
+      reactions: { add: async () => { answered = true; return ok(); }, remove: ok },
+      conversations: { replies: ok, history: ok }, chat: { postMessage: ok, update: ok },
+    } as unknown as RunTurnOptions['client'];
+    const { turn, assignment } = f.job;
+    if (shortcut === 'approval') turn.managementApprovalProposalId = 'proposal';
+    else turn.interactionIntent = { disposition: 'react_only', reason: 'pure_ack', target: 'trigger', reaction: 'seen' };
+    const runtimePlan = compileRuntimePlanV2({
+      turn, assignment, instructions: 'Help.', memoryEpoch: 1, ...engineRuntimeModel(route, model),
+    });
+    await runTurn(turn, assignment, f.env, {
+      turnId: turnJobId, client: client!, publicUrl: null, usageRecordingEnabled: false,
+      runtimePlanDecision: { runtimePlan, instanceId: f.instanceId },
+      ...(shortcut === 'reaction' ? { replayText: 'unused' } : {}),
+      invokeManagementApproval: async () => { answered = true; return { kind: 'agent_welcome_queued', outboxId: 'outbox' }; },
+      agentPrompt: async () => assert.fail('unexpected dispatch'),
+    });
+    assert.ok(answered);
+    await f.gone();
+  });
+}
+
+test('production hand-off and harness share one launch, with start and permit checked before the first model request', async t => {
+  const f = fixture(t);
+  const h = handoff(t, f);
+  await h.admit();
+  await Promise.all(h.tasks);
+  assert.equal(await f.phase(), 'parked');
+  const { turn, assignment } = f.job;
+  const plan = compileRuntimePlanV2({ turn, assignment, memoryEpoch: 1, instructions: 'Help.', ...engineRuntimeModel(route, model) });
+  const instanceId = f.instanceId;
+  const submissionId = await slackTurnSubmissionId(instanceId, turnJobId);
+  let checks = 0;
+  const operation = openEngineTurn({
+    env: f.env, turnJobId, instanceId, submissionId, plan,
+    authority: {
+      staged: () => ({ turnJobId, instanceId, submissionId, runtimePlan: plan }),
+      route: () => route, check: async () => { checks++; return 'allowed'; },
+    },
+  });
+  let spent = false;
+  f.container.state.beforeFetch = async body => {
+    if (JSON.parse(body).kind !== 'claim') return;
+    assert.equal(checks, 2);
+    assert.deepEqual(await f.egress({ op: 'spend', placeholder: f.grant()!.placeholder, model: f.grant()!.turn.apiModel, seq: 1 }),
+      { allow: true, seq: 1 });
+    spent = true;
+  };
+  const envelope = serializeCurrentRequestEnvelope(turn.text, false, turn.userId, turn.messageTs, { schemaVersion: 2 });
+  try {
+    operation.beginStep?.();
+    const result = await operation.harness.step([
+      { role: 'system', timestamp: 0, content: 'Help.', toolsAdded: [
+        { name: 'lookup', description: 'Lookup', parameters: { type: 'object' } },
+      ] },
+      { role: 'user', timestamp: 0, content: `<slack_message type="slack.message" turnJobId="${turnJobId}" slackUserId="${turn.userId}" messageTs="${turn.messageTs}">\n${turn.text}\n${envelope}\n</slack_message>` },
+    ], new AbortController().signal);
+    assert.equal(result.kind, 'tool');
+    assert.equal(spent, true);
+    assert.equal(f.container.launches.length, 1);
+  } finally {
+    await operation.close();
+  }
+  assert.ok(f.traces.some(trace => trace.process === 'main' && trace.spans.some(span => span.phase === 'claim_parked')));
+});
+
+test('removing a route after prediction still lets the runner discard the original spare', async t => {
+  const f = fixture(t);
+  await f.prepare();
+  f.env.CHICKPEA_NATIVE_ENGINES = '[]';
+  f.deps.allowed = () => false;
+  await releaseAdmission(f.env, f.job);
+  await f.gone();
+});
+
+test('a rejected or uncertain claim for a different job cannot evict the parked turn', async t => {
+  const f = fixture(t);
+  await f.prepare();
+  const other = { ...await f.ref(), turnJobId: 'different' };
+  const host = engineHost(undefined, other.turnJobId, { sandbox: { engineLink: f.link } });
+  const link = host.open(other);
+  await assert.rejects(link.exchange({ job: link.job, command: startCommand }), { reason: 'busy' });
+  assert.equal(await f.phase(), 'parked');
+  assert.equal(f.container.calls.killed, 0);
+});
