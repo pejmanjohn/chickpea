@@ -31,6 +31,7 @@ type ThreadRecordStore = {
  * assembling the prompt does not list it again.
  */
 export async function hydrateTurnSlackContext(input: {
+  timeline?: import('../observability/turn-timeline.ts').TurnTimeline;
   client: WebClient;
   turn: NormalizedSlackTurn;
   /** Whether the installation's reads draw on a shared app's budget (sharesSlackAppReadBudget). */
@@ -66,6 +67,7 @@ export async function hydrateTurnSlackContext(input: {
   if (gated && input.pacedReads === false && !holdsRoot) {
     return withRecord(currentMessageOnlyContext(turn, [`slack_context.${turn.contextMode}:not_read`]));
   }
+  if (input.timeline) input.timeline.historyRead = !(gated && holdsRoot);
   const context = await hydrateSlackContextViaWebClient(client, turn, {
     readGate,
     self: {

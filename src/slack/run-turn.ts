@@ -50,8 +50,7 @@ import type { PlatformFundingRefusal } from '../config/platform-funding.ts';
 import type { TurnEnvelopeV1 } from '../agents/turn-envelope.ts';
 import { wakeSlackAgentObject } from '../agents/turn-input.ts';
 import type { AdmissionAgentWake } from './admission-agent-wake.ts';
-import { admissionStatusFresh } from './admission-activity.ts';
-import { buildTurnEnvelope } from './turn-envelope-builder.ts';
+import { admissionStatusFresh } from './admission-mark.ts';
 import {
   compileFrontDeskPlan,
   decideFrontDesk,
@@ -589,7 +588,9 @@ export async function runTurn(
   const followUps = claim?.messages ?? [];
   const receipts = claim?.receipts ?? [];
   if (!options.turnLatency) return runTurnAttempt(head, assignment, platformEnv, options, followUps, receipts, payer);
-  const tracker = new TurnLatencyTracker(options.turnLatency, {
+  const timeline = options.turnLatency.timeline ?? new (await import('../observability/turn-timeline.ts')).TurnTimeline();
+  timeline.directMessage = slackConversationKind(turn) === 'im';
+  const tracker = new TurnLatencyTracker({ ...options.turnLatency, timeline }, {
     ...(options.turnId ? { turnJobId: options.turnId } : {}),
     ...(options.runId ? { runId: options.runId } : {}),
     ...(options.runAttempt === undefined ? {} : { attempt: options.runAttempt }),
@@ -608,19 +609,20 @@ export async function runTurn(
     await tracker.observeStateRpcs(() => runTurnAttempt(head, assignment, platformEnv, {
       ...options,
       ...(answerRelease ? { answerMarks: answerRelease.marks } : {}),
+      turnLatency: { ...options.turnLatency!, timeline },
       onSlackWrite: (surface) => tracker.markSlackWrite(surface),
       onAnswerTextStreamed: () => tracker.markStreamedAnswerText(),
-      onAnswerVisible: () => tracker.markAnswerVisible(),
+      onAnswerVisible: () => { timeline.mark('slackAck'); tracker.markAnswerVisible(); },
       onTaskCardStreamed: () => tracker.markTaskCardStreamed(),
       onHostRelease: (record) => tracker.markHostRelease(record),
       onConversationChunk: (chunk, submissionId) => answerRelease?.onEvent(chunk, submissionId),
       onFollowUpsInformed: (count) => tracker.markFoldedInformed(count),
       onRead: () => tracker.markRead(),
       onMidRunReply: () => tracker.markMidRunReply(),
-      onAgentStaged: (ms) => tracker.markAgentStage(ms),
-      onTitle: (ms) => tracker.markTitle(ms),
+      onAgentStaged: (ms) => { timeline.mark('stageReturn'); tracker.markAgentStage(ms); },
+      onTitle: (ms) => { timeline.mark('titleDone'); tracker.markTitle(ms); },
       onAgentWake: (admissionSentAt) => tracker.markAgentWake(admissionSentAt),
-      onDispatchSent: () => tracker.markModelStart(),
+      onDispatchSent: () => { timeline.mark('dispatchSend'); tracker.markModelStart(); },
       onTurnWork: (work) => tracker.markWork(work),
       onStalledRead: () => tracker.markStalledRead(),
       onDelivered: async (outcome) => {
@@ -709,6 +711,7 @@ async function runTurnAttempt(
   receipts: readonly TurnReadReceipt[],
   payer: TurnPayer | undefined,
 ): Promise<void> {
+  const timeline = options.turnLatency?.timeline;
   // The person's words across the request's messages, for every reader that
   // weighs what was asked rather than which message asked it.
   const requestText = followUps.length > 0 ? foldedRequestText(turn, followUps) : turn.text;
@@ -903,6 +906,7 @@ async function runTurnAttempt(
           ? { onAnswerTextStreamed: options.onAnswerTextStreamed }
           : {}),
         ...(options.answerMarks ? { answerMarks: options.answerMarks } : {}),
+        ...(timeline ? { timeline } : {}),
         ...(options.onAnswerVisible ? { onAnswerVisible: options.onAnswerVisible } : {}),
         ...(options.onTaskCardStreamed
           ? { onTaskCardStreamed: options.onTaskCardStreamed }
@@ -989,6 +993,7 @@ async function runTurnAttempt(
         }
       : {}),
     ...(options.answerMarks ? { answerMarks: options.answerMarks } : {}),
+    ...(timeline ? { timeline } : {}),
     ...(options.onAnswerVisible ? { onAnswerVisible: options.onAnswerVisible } : {}),
   });
   const statusGeneration = options.turnId ?? `msg:${turn.channelId}:${turn.messageTs}`;
@@ -1104,7 +1109,9 @@ async function runTurnAttempt(
       if (activityWrite?.surface === 'assistant_status' && semanticStatusCarriesSession()) {
         await handOverToCustomStatus();
       }
+      timeline?.mark('openingStatusSent');
       const succeeded = await presenter.setStatus(update, activityWrite);
+      if (succeeded) timeline?.mark('openingStatusAck');
       if (succeeded) options.onSlackWrite?.('activity_status');
       try {
         const receipt = presenter.activityReceipt();
@@ -1333,7 +1340,10 @@ async function runTurnAttempt(
     // an early memory rejection would be unhandled meanwhile. If the freeze
     // fails first, memory preparation finishes in the background unused:
     // harmless, because nothing is persisted without the epoch.
-    const memoryEpoch = memory?.then((value) => value.memoryEpoch);
+    const memoryEpoch = memory?.then((value) => {
+      timeline?.mark('memory');
+      return value.memoryEpoch;
+    });
     memoryEpoch?.catch(() => undefined);
     const held = options.runtimePlanDecision?.runtimePlan;
     const [preparedMemory, frozen] = await Promise.all([
@@ -1353,6 +1363,7 @@ async function runTurnAttempt(
               ? { getBoundRuntimePlan: options.getBoundRuntimePlan }
               : {}),
           }).then((frozen) => {
+            timeline?.mark('planFreeze');
             wakeAgentObject(frozen.decision.instanceId);
             return frozen;
           }).catch(async (error: unknown) => {
@@ -1447,6 +1458,10 @@ async function runTurnAttempt(
           options,
         }),
       });
+  if (timeline && judgment) {
+    void judgment.basis.then(() => timeline.mark('judgmentBasis'), () => undefined);
+    void judgment.settled.then(trace => { timeline.awaitedClassifier = trace.recordedBy === 'model'; });
+  }
   const preparing = prepareTurn();
   const turnConfig = () => options.appStores?.config ?? getConfigStore(platformEnv);
   /** The Add key card for setups this turn issued; never fails the delivered reply. */
@@ -1489,6 +1504,7 @@ async function runTurnAttempt(
   const threadRecordFor = (frozenHandoff: readonly SlackPublicHandoffMessage[]) =>
     assignment.runtimeContract === 'chickpea-v1' && frozenHandoff.length === 0 ? turnConfig() : undefined;
   const readThread = async (threadRecord: ReturnType<typeof turnConfig> | undefined) => hydrateTurnSlackContext({
+    ...(timeline ? { timeline } : {}),
     client,
     turn,
     ...(installationContext ? { botUserId: installationContext.botUserId } : {}),
@@ -1497,6 +1513,9 @@ async function runTurnAttempt(
     state: options.appStores?.slackState ?? getSlackStateStore(platformEnv),
     ...(threadRecord ? { record: threadRecord } : {}),
     followUps,
+  }).then(context => {
+    timeline?.mark('history');
+    return context;
   });
   // The thread's messages wait for neither the memory nor the plan: only a
   // hand-off's context, which comes from the assignment, can stand in for
@@ -1901,7 +1920,7 @@ async function runTurnAttempt(
       runtimePlanDecision.runtimePlan.model !== resolvedModel) await discardPrediction();
   const turnEnvelope = dispatchExpected && options.replayText === undefined &&
       !stoppedBeforeDispatch && !options.flueDispatch?.dispatchEnvelope
-    ? turnEnvelopeBuilder(runtimePlanDecision?.runtimePlan, settingsStore, options.appStores?.config, platformEnv)
+    ? turnEnvelopeBuilder(runtimePlanDecision?.runtimePlan, settingsStore, options.appStores?.config, platformEnv, timeline)
     : {};
   const readTurnContext = async () => {
     const continuationRead = readThreadContinuation(options, runtimePlanDecision, turn);
@@ -1915,6 +1934,7 @@ async function runTurnAttempt(
     const hydratedContext = frozenHandoff.length > 0
       ? currentMessageOnlyContext(turn)
       : await (earlyThreadRead ?? readThread(threadRecord));
+    timeline?.mark('history');
     const context = await resolveSlackContextNames(
       client,
       turn.workspaceId,
@@ -1923,7 +1943,10 @@ async function runTurnAttempt(
         visibilityBarrierAt: preparedMemory?.visibilityBarrierAt ?? null,
         ...(threadRecord ? { store: threadRecord, agentId: assignment.agentId } : {}),
       }),
+      Date.now,
+      timeline,
     );
+    timeline?.mark('names');
     const continuation = await continuationRead;
     const promptContext = continuation
       ? slackContextSinceWatermark(context, continuation.messageTs, assignment.agentId)
@@ -1969,7 +1992,7 @@ async function runTurnAttempt(
     // config snapshot. Fence every visible Slack effect as well as model/tool
     // execution when the selected owner lease has already gone stale.
     const leaseCheck = preparedMemory?.ownerBound ? preparedMemory.validateLease() : undefined;
-    leaseCheck?.catch(() => undefined);
+    void leaseCheck?.then(() => timeline?.mark('memoryLease'), () => undefined);
     const contextRead = dispatchExpected ? readTurnContext() : undefined;
     const contextReadSettled = contextRead?.catch(() => undefined);
     // A click's or form's text is host-authored, and an ask or a later
@@ -1990,7 +2013,9 @@ async function runTurnAttempt(
     // never judges again.
     const intent = await judgment?.basis ?? turn.interactionIntent;
     if (dispatchExpected && intent?.disposition === 'react_only') await discardPrediction();
+    timeline?.mark('judgmentBasis');
     const leaseHeld = await leaseCheck;
+    timeline?.mark('memoryLease');
     await openingStatusShown;
     if (preparedMemory?.ownerBound && !leaseHeld) {
       // Fail closed, never silently: the durable relay only retires a turn job
@@ -2177,6 +2202,7 @@ async function runTurnAttempt(
       return;
     }
     if (usageRecordingEnabled && options.replayText === undefined) await openUsageRecorder();
+    timeline?.mark('usageAdmission');
     await titleSet;
     const working = intent?.disposition === 'work';
     // Empty for a `work` basis Clef decided: its labels can only come late.
@@ -2264,6 +2290,7 @@ async function runTurnAttempt(
     // Started with the judgment and bounded by it; the Agent's first render mounts the change tools on it.
     const workspaceChangeTools = runtimePlanDecision !== undefined &&
       (turn.managementProposalPending === true || await (judgment?.managementLikely ?? false));
+    timeline?.mark('managementJudgment');
     const handoffBlock = formatSlackPublicHandoff(frozenHandoff);
     const progressiveRelayFactory = options.prepareProgressiveRelay ??
       (agentViewPresentation
@@ -2296,6 +2323,7 @@ async function runTurnAttempt(
         frozenProgressiveEligibility = candidate;
       }
     }
+    timeline?.mark('presentationEligibility');
     const offeredEligibility =
       currentRequestPolicyVersion === 2 && frozenProgressiveEligibility?.allowed === true
         ? frozenProgressiveEligibility
@@ -2362,6 +2390,7 @@ async function runTurnAttempt(
           }
         : {}),
     });
+    timeline?.mark('promptAssembled');
     // Usage names the execution only once it exists. A creation queued behind
     // a slow Work store links when it lands; usage recorded before then names
     // none, never one that may not exist.
@@ -2495,6 +2524,7 @@ async function runTurnAttempt(
             ...(options.onObservationStarted
               ? { onObservationStarted: options.onObservationStarted }
               : {}),
+            ...(timeline ? { timeline } : {}),
             ...(options.onAgentStaged ? { onAgentStaged: options.onAgentStaged } : {}),
             ...(options.onDispatchSent ? { onDispatchSent: options.onDispatchSent } : {}),
             ...(isWebConversationId(turn.channelId)
@@ -3274,13 +3304,17 @@ function turnEnvelopeBuilder(
   settings: SettingsStore | undefined,
   config: AppStores['config'] | undefined,
   env: PlatformEnv | undefined,
+  timeline?: TurnLatencyContext['timeline'],
 ): { buildTurnEnvelope?: () => Promise<TurnEnvelopeV1 | undefined> } {
   if (!plan || !isCloudflareTarget()) return {};
-  const building = buildTurnEnvelope({
+  const building = import('./turn-envelope-builder.ts').then(({ buildTurnEnvelope }) => buildTurnEnvelope({
     plan,
     settings: settings ?? getSettingsStore(env),
     config: config ?? getConfigStore(env),
     ...(env ? { env } : {}),
+  })).then(envelope => {
+    timeline?.mark('envelopeReady');
+    return envelope;
   });
   building.catch(() => undefined);
   return { buildTurnEnvelope: () => building };

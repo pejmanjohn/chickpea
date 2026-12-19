@@ -2037,3 +2037,37 @@ test('HTTP gateway admission logs gateway_delivery with the signed issuedAt lag'
   assert.equal(queued, 1, 'only the earlier event was queued');
   assert.deepEqual(woken, ['event.deliver'], 'only the accepted event woke a runner at receipt');
 });
+
+test('turn timeline joins only first, numeric Agent marks and excludes cosmetic writes from the input maximum', async () => {
+  const { TurnTimeline } = await import('../src/observability/turn-timeline.ts');
+  for (const native of [false, true]) {
+    const timeline = new TurnTimeline();
+    const { records, sink } = captureSink();
+    const tracker = new TurnLatencyTracker(
+      { admittedAt: 100, lane: 'cloudflare', executor: 'runner', timeline },
+      { turnJobId: 'private-turn' }, () => 200, sink,
+    );
+    const points = [
+      'handoffSent', 'runnerAdmit', 'runnerAlarm', 'beginReturned', 'stateReadBatch',
+      'memory', 'planFreeze', 'memoryLease', 'history', 'names', 'judgmentBasis',
+      'managementJudgment', 'usageAdmission', 'presentationEligibility', 'promptAssembled',
+      'envelopeReady', 'stageStart', 'stageReturn', 'dispatchSend', 'openingStatusSent',
+      'openingStatusAck', 'titleDone', 'runnerResult', 'presenterSend', 'slackAck',
+    ] as const;
+    points.forEach((point, i) => timeline.mark(point, 100 + i));
+    timeline.fromAgent({ agentEntry: 120, prompt: 'private', channelId: 17,
+      ...(!native ? { modelRequestSent: 121, modelHeaders: 122 } : {}) });
+    timeline.fromAgent({ agentEntry: 140 });
+    tracker.emit('returned');
+    tracker.emit('returned');
+    assert.equal(records.length, 1);
+    const row = records[0]!;
+    points.forEach((point, i) => assert.equal(row[point + 'Ms'], i));
+    assert.equal(row.turnRef, opaqueTurnRef('private-turn'));
+    assert.equal(row.lastRequiredInputMs, points.indexOf('presentationEligibility'));
+    assert.equal(row.agentEntryMs, 20);
+    assert.equal(row.modelRequestSentMs, native ? undefined : 21);
+    assert.equal(row.modelHeadersMs, native ? undefined : 22);
+    assert.doesNotMatch(JSON.stringify(row), /private|promptMs|channelId/);
+  }
+});

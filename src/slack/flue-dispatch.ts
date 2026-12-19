@@ -295,6 +295,7 @@ export interface PromptSlackAgentInput {
    * The milliseconds staging this turn's input took. On Cloudflare that is
    * naming the thread's agent object and its staging call, which activate it.
    */
+  timeline?: import('../observability/turn-timeline.ts').TurnTimeline;
   onAgentStaged?: (ms: number) => void;
   /** A web turn's last fence, asked as its dispatch is sent, a saved envelope's too. False sends nothing. */
   dispatchAllowed?: () => Promise<boolean>;
@@ -660,6 +661,8 @@ export async function promptSlackThreadAgent(
       : Object.assign(new AgentPromptFailure(kind), { toolCallCount: toolCalls.count });
   }
 
+  input.timeline?.mark('runnerResult');
+  input.timeline?.fromAgent(reply.metadata?.chickpeaTiming);
   milestones?.replay(reply.data?.[WORKSPACE_MILESTONE_DATA_NAME]);
   await milestones?.drain();
 

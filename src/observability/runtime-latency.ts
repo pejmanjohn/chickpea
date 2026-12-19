@@ -459,6 +459,7 @@ export type TurnFirstWrite =
 export type TurnAnswerTextSurface = 'stream' | 'final';
 
 export interface TurnLatencyContext {
+  timeline?: import('./turn-timeline.ts').TurnTimeline;
   /** `turn_jobs.enqueued_at`: when the relay durably admitted the turn. */
   admittedAt?: number;
   /** `turn_jobs.received_at`: gateway inbox acceptance, else admission. */
@@ -660,6 +661,7 @@ export class TurnLatencyTracker {
     const model = modelToken(this.ids.model);
     emitRuntimeLatency('turn_latency', {
       ...this.answerMarks?.fields(since),
+      ...this.context.timeline?.fields(admittedAt),
       turnRef: opaqueTurnRef(this.ids.turnJobId),
       runRef: opaqueRunRef(this.ids.runId),
       lane: this.context.lane,

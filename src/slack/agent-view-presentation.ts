@@ -183,6 +183,7 @@ interface AgentViewPresentationOptions {
    * the reply's text: the stream start carrying it, the stop adding its rest,
    * or the update that replaces it.
    */
+  timeline?: import('../observability/turn-timeline.ts').TurnTimeline;
   onAnswerVisible?: () => void;
   answerMarks?: import('./answer-marks.ts').AnswerMarks;
   /**
@@ -1338,6 +1339,7 @@ export class SlackAgentViewPresentation {
       let started: Awaited<ReturnType<WebClient['chat']['startStream']>>;
       try {
         this.options.answerMarks?.send();
+        this.options.timeline?.mark('presenterSend');
         started = await this.options.client.chat.startStream(startPayload);
         this.options.answerMarks?.ack();
       } catch (error) {
@@ -1947,6 +1949,7 @@ export class SlackAgentViewPresentation {
       }
       try {
         this.options.answerMarks?.send();
+        this.options.timeline?.mark('presenterSend');
         started = await this.options.client.chat.startStream(startPayload);
         this.options.answerMarks?.ack();
       } catch (error) {

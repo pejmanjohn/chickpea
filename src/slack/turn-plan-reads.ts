@@ -101,7 +101,7 @@ export function turnPlanReads(
  *   state store applies with its own stores: a write this turn's proxies
  *   never see, before the Add key card reads the Agent and its connections.
  */
-export function prefetchTurnReads(env: PlatformEnv, job: PendingTurnJob, bindingId?: string): TurnReads | undefined {
+export function prefetchTurnReads(env: PlatformEnv, job: PendingTurnJob, bindingId?: string, timeline?: import('../observability/turn-timeline.ts').TurnTimeline): TurnReads | undefined {
   if (job.dispatchEnvelope || job.turn.managementApprovalProposalId) return undefined;
   const answered = Promise.resolve().then(async () => {
     const id = job.assignment.agentId;
@@ -112,5 +112,6 @@ export function prefetchTurnReads(env: PlatformEnv, job: PendingTurnJob, binding
       ? reads.map((read, index) => [read, answers[index] ?? null] as const)
       : undefined;
   }).catch(() => undefined);
+  void answered.then(() => timeline?.mark('stateReadBatch'));
   return new TurnReads(answered);
 }

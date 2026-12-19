@@ -59,6 +59,7 @@ import {
   OPENAI_PLATFORM_COMPAT_PROVIDER_ID,
   isRevisionedAlias,
 } from '../model-catalog/provider-alias.ts';
+import { markAgentTime } from '../usage/response-metadata.ts';
 import { modelStepProbe, type ModelStepProbe } from '../observability/runtime-latency.ts';
 import { isRecord } from '../security/content-validation.ts';
 import {
@@ -678,7 +679,9 @@ function carriesText(data: string, kind: FirstTextEvent): boolean {
  */
 function firstTextFetch(base: typeof fetch | undefined, kind: FirstTextEvent, mark: () => void): typeof fetch {
   return async (input, init) => {
+    markAgentTime('modelRequestSent');
     const response = await (base ?? globalThis.fetch)(input, init);
+    markAgentTime('modelHeaders');
     const copy = response.ok && mediaType(response.headers) === 'text/event-stream' ? response.clone().body : null;
     if (copy) {
       void readEventData(copy, (data) => {

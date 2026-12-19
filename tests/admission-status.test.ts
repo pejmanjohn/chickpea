@@ -83,7 +83,7 @@ const handoffProbe = (collaborators: Record<string, unknown> = {}) => vm.runInNe
 class HandoffProbe { ${[
       'admitSlackTurn', 'afterSlackAdmission', 'dispatchToRunners', 'admitToRunner', 'wakeAgentAtHandoff', 'showStatusAtHandoff',
       'armAlarmNoLaterThan', 'setAlarmNoLaterThan', 'admissionWakeAt', 'runnerMode', 'keepWarmTickAt', 'hold',
-    ].map(stateMethod).join('\n')} }\nHandoffProbe`,
+    ].map(stateMethod).join('\n').replace("await import('./slack/admission-activity.ts')", "globalThis")} }\nHandoffProbe`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
   ).outputText,
   {

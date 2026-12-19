@@ -54,6 +54,7 @@ export async function stageTurnInputForDispatch(
   }
   const now = input.now ?? Date.now;
   const startedAt = now();
+  input.timeline?.mark('stageStart');
   try {
     if (input.stageTurnInput) {
       await input.stageTurnInput(turnInput);

@@ -206,7 +206,7 @@ export interface TurnExecutionOptions {
   /** Which lane and executor the turn_latency record names, and what a runner's hand-off measured. */
   latency: Pick<
     TurnLatencyContext,
-    'lane' | 'executor' | 'handoffMs' | 'runnerWakeLeadMs' | 'admissionStatusMs' | 'admissionStatusAt'
+    'timeline' | 'lane' | 'executor' | 'handoffMs' | 'runnerWakeLeadMs' | 'admissionStatusMs' | 'admissionStatusAt'
   >;
   /** The wake admission sent this turn's Agent object as it handed the turn over (see RunTurnOptions). */
   agentWake?: AdmissionAgentWake;

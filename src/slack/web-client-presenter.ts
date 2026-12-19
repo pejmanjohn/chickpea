@@ -266,6 +266,7 @@ export interface SlackPresenterOptions {
   /** Successful non-ephemeral final, for the ownership handoff ledger. */
   onPublicDelivery?: (input: SlackPublicDelivery) => void | Promise<void>;
   /** Observability only: Slack acknowledged the final's text. */
+  timeline?: import('../observability/turn-timeline.ts').TurnTimeline;
   onAnswerVisible?: () => void;
   answerMarks?: import('./answer-marks.ts').AnswerMarks;
   /** Rehydrates the one V3 activity artifact after an isolate restart. */
@@ -1000,6 +1001,7 @@ export class WebClientPresenter {
     });
     try {
       this.options.answerMarks?.send();
+      this.options.timeline?.mark('presenterSend');
       const posted = await this.client.chat.postMessage(postPayload);
       this.options.answerMarks?.ack();
       this.observeAnswerVisible();

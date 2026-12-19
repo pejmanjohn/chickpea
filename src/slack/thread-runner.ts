@@ -76,7 +76,7 @@ import {
   runThreadRunnerAlarm,
 } from './thread-runner-loop.ts';
 import { parseAdmissionAgentWake, type AdmissionAgentWake } from './admission-agent-wake.ts';
-import { parseAdmissionStatusMark } from './admission-activity.ts';
+import { parseAdmissionStatusMark } from './admission-mark.ts';
 import { RunnerStops, runnerStopRecorded } from './runner-stops.ts';
 import type {
   RunnerTurnBegin,
@@ -100,7 +100,7 @@ bindTurnPayerEnv(() => env as unknown as PlatformEnv);
 const RUNNER_WAKE_LEAD_WINDOW_MS = 60_000;
 
 /** What a hand-off tells its turn's first attempt for `turn_latency`. */
-type HandoffLatency = Pick<TurnLatencyContext, 'handoffMs' | 'runnerWakeLeadMs' | 'admissionStatusMs' | 'admissionStatusAt'>;
+type HandoffLatency = Pick<TurnLatencyContext, 'timeline' | 'handoffMs' | 'runnerWakeLeadMs' | 'admissionStatusMs' | 'admissionStatusAt'>;
 
 /**
  * Per-thread Slack turn runner (binding `SLACK_THREAD_RUNNER`, migration v11),
@@ -125,6 +125,10 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
    */
   private readonly handoffs = new Map<string, HandoffLatency & {
     handoffMs: number;
+    sentAt: number;
+    enteredAt: number;
+    alarmAt?: number;
+    status: ReturnType<typeof parseAdmissionStatusMark>;
     agentWake?: AdmissionAgentWake;
   }>();
   /** The state store's send time of the last receipt wake this activation served, until a hand-off counts it. */
@@ -270,6 +274,7 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
       const agentWake = parseAdmissionAgentWake(payload.agentWake);
       const admissionStatus = parseAdmissionStatusMark(payload.admissionStatus);
       this.handoffs.set(job.id, {
+        sentAt, enteredAt, status: admissionStatus,
         handoffMs: enteredAt - sentAt,
         ...(lead !== undefined && lead >= 0 && lead <= RUNNER_WAKE_LEAD_WINDOW_MS ? { runnerWakeLeadMs: lead } : {}),
         ...(admissionStatus ? { admissionStatusMs: admissionStatus.waitedMs } : {}),
@@ -414,6 +419,7 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
 
   async alarm(): Promise<void> {
     this.boot.call('alarm');
+    for (const entry of this.handoffs.values()) entry.alarmAt ??= Date.now();
     await this.runSoon();
   }
 
@@ -488,7 +494,7 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
     const handoff = this.handoffs.get(jobId);
     this.handoffs.delete(jobId);
     if (!handoff) return { latency: {} };
-    const { agentWake, ...latency } = handoff;
+    const { agentWake, sentAt, enteredAt, alarmAt, status, ...latency } = handoff;
     return agentWake && Date.now() - agentWake.sentAt <= RUNNER_WAKE_LEAD_WINDOW_MS
       ? { latency, agentWake }
       : { latency };
@@ -504,6 +510,22 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
     const env = this.env as PlatformEnv;
     const versionId = cloudflareWorkerVersionId(env);
     const rows = this.stateStore();
+    const { TurnTimeline } = await import('../observability/turn-timeline.ts');
+    const begin = rows.begin.bind(rows);
+    rows.begin = async (id) => {
+      const start = await begin(id);
+      const entry = this.handoffs.get(id);
+      if (entry) {
+        const timeline = entry.timeline = new TurnTimeline();
+        timeline.mark('handoffSent', entry.sentAt);
+        timeline.mark('runnerAdmit', entry.enteredAt);
+        timeline.mark('runnerAlarm', entry.alarmAt ?? entry.enteredAt);
+        timeline.mark('beginReturned');
+        if (entry.status?.sentAt) timeline.mark('openingStatusSent', entry.status.sentAt);
+        if (entry.status?.ackAt) timeline.mark('openingStatusAck', entry.status.ackAt);
+      }
+      return start;
+    };
     const jobs = this.store();
     const local = this.presentationStore();
     const presentation = runnerPresentationState({
@@ -593,7 +615,7 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
         const handoff = this.takeHandoff(job.id);
         // The turn's first reads, in one round beside its fold claim.
         const reads = await import('./turn-plan-reads.ts').then(
-          ({ prefetchTurnReads }) => prefetchTurnReads(env, job, job.runId ? runBindingId(local, job.runId) : undefined),
+          ({ prefetchTurnReads }) => prefetchTurnReads(env, job, job.runId ? runBindingId(local, job.runId) : undefined, handoff.latency.timeline),
           () => undefined,
         );
         return withTurnReads(reads, () => executeTurnJob(job, ports, {

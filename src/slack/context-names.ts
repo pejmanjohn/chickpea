@@ -27,13 +27,14 @@ export async function resolveSlackContextNames(
   workspaceId: string,
   context: SlackTurnContext,
   now: () => number = Date.now,
+  timeline?: import('../observability/turn-timeline.ts').TurnTimeline,
 ): Promise<SlackTurnContext> {
   const ids = [...new Set(context.messages
     .filter((message) => message.role !== 'app' && message.role !== 'agent' && !message.authorName)
     .map((message) => message.userId)
     .filter((id) => SLACK_USER_ID.test(id)))];
   if (ids.length === 0) return context;
-  const names = await lookupSlackDisplayNames(client, workspaceId, ids, now);
+  const names = await lookupSlackDisplayNames(client, workspaceId, ids, now, timeline);
   if (names.size === 0) return context;
   return {
     ...context,
@@ -47,6 +48,7 @@ export async function lookupSlackDisplayNames(
   workspaceId: string,
   ids: readonly string[],
   now: () => number = Date.now,
+  timeline?: import('../observability/turn-timeline.ts').TurnTimeline,
 ): Promise<Map<string, string>> {
   const names = new Map<string, string>();
   const missing: string[] = [];
@@ -55,6 +57,7 @@ export async function lookupSlackDisplayNames(
     if (cached && now() - cached.at < CACHE_TTL_MS) {
       if (cached.name) names.set(id, cached.name);
     } else {
+      if (timeline) timeline.namesCacheMiss = true;
       missing.push(id);
     }
   }

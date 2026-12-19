@@ -284,10 +284,8 @@ import {
 import { receiptRunnerWake, type ReceiptRunnerWake, type ReceiptWakeDelivery } from './slack/receipt-runner-wake.ts';
 import { discardFolded, prepareAtHandoff, releaseAdmission, releaseStoredAdmission } from './slack/engine-admission.ts';
 import { admissionAgentInstance, type AdmissionAgentFacts, type AdmissionAgentWake } from './slack/admission-agent-wake.ts';
-import {
-  admissionStatusPresentation,
-  showAdmissionStatus,
-  type AdmissionStatusMark,
+import type {
+  AdmissionStatusMark,
 } from './slack/admission-activity.ts';
 import { CHICKPEA_SLACK_AGENT_BINDING } from './slack/bounded-agent-observation.ts';
 import { wakeSlackAgentObject } from './agents/turn-input.ts';
@@ -3550,6 +3548,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     try {
       const stores = this.stores;
       if (!stores || !job.runId) return undefined;
+      const { admissionStatusPresentation, showAdmissionStatus } = await import('./slack/admission-activity.ts');
       const presentation = admissionStatusPresentation(job, stores.presentations.get(job.runId), botUserId);
       if (!presentation || stores.turnJobs.queuedBehind(job.id)) return undefined;
       const resolveInstallation = this.createAlarmIdentityResolver(stores);

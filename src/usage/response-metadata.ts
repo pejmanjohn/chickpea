@@ -29,11 +29,19 @@ export interface ChickpeaResponseMetadata {
 }
 
 interface ResponseMetadataState {
+  timing?: { agentEntry: number; modelRequestSent?: number; modelHeaders?: number };
   returnedModel?: ChickpeaResponseMetadata['returnedModel'];
   cacheWrite1h?: number;
 }
 
 const responseMetadataState = new AsyncLocalStorage<ResponseMetadataState>();
+
+export function markAgentTime(point: 'agentEntry' | 'modelRequestSent' | 'modelHeaders'): void {
+  const state = responseMetadataState.getStore();
+  if (!state) return;
+  if (point === 'agentEntry') state.timing ??= { agentEntry: Date.now() };
+  else if (state.timing) state.timing[point] ??= Date.now();
+}
 
 /** Restore one metadata cell around the complete root-agent operation. */
 export const responseMetadataInterceptor: FlueExecutionInterceptor = async (
@@ -73,6 +81,7 @@ export function useChickpeaResponseMetadata(requestedModel: string): void {
   useResponseFinish(({ response }) => {
     const state = responseMetadataState.getStore();
     return {
+      ...(state?.timing ? { chickpeaTiming: state.timing } : {}),
       [CHICKPEA_RESPONSE_METADATA_KEY]: responseUsageMetadata(
         requestedModel,
         response.usage,
