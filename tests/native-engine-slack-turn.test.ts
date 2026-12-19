@@ -1,3 +1,4 @@
+import { look, openPicturePage } from './helpers/engine-picture.ts';
 import { portsForBegin } from '../src/slack/legacy-turn-store.ts';
 import type { TurnExecutionPorts } from '../src/slack/turn-executor.ts';
 import { releasedSettlement } from './helpers/mixed-build.ts';
@@ -10,10 +11,10 @@ import assert from 'node:assert/strict';
 import { createHmac, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 
 import {
-  createAssistantMessageEventStream, createProvider,
+  createAssistantMessageEventStream, createProvider, getCurrentTools,
   type AssistantMessage, type AssistantMessageEventStream, type JsonObject, type Message, type Model, type StreamFunction,
 } from '@earendil-works/pi-ai';
 import { instrument, type FlueExecutionInterceptor } from '@flue/runtime';
@@ -131,7 +132,7 @@ type PiReply = (model: Model<string>) => AssistantMessage['content'];
 function piStandIn() {
   const model = {
     id: MODEL_ID, name: MODEL_ID, api: 'anthropic-messages', provider: 'anthropic', baseUrl: 'https://provider.invalid',
-    reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    reasoning: false, input: ['text', 'image'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: 200_000, maxTokens: 8_192,
   } as Model<'anthropic-messages'>;
   const script: PiReply[] = [];
@@ -172,9 +173,14 @@ function piStandIn() {
     });
     return stream;
   };
+  const vision: Message[][] = [];
   const requests: string[] = [];
   const stream: StreamFunction = (sent, context, options) => {
     requests.push(currentModelRequestPurpose() ?? 'unknown');
+    if (currentModelRequestPurpose() === 'vision') {
+      vision.push(context.messages);
+      return answer(sent, [{ type: 'text', text: 'A violet circle.' }]);
+    }
     if (currentModelRequestPurpose() === 'attachment') return answer(sent, [{ type: 'text', text: 'A label skill.' }]);
     if (currentModelRequestPurpose() === 'intent') {
       if (JSON.stringify(context.messages).includes('Judge only whether the person')) {
@@ -197,7 +203,7 @@ function piStandIn() {
     id: 'anthropic', auth: { apiKey: { name: 'stand-in', resolve: async () => ({ auth: {} }) } },
     models: [model], api: { stream, streamSimple: stream },
   }));
-  return { script, replies, requests, pending };
+  return { script, replies, requests, pending, vision };
 }
 
 const ingress = new Hono().route('/channels/slack', channel.route());
@@ -590,7 +596,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         const entryMark = stateEntries;
         // Nine reads exceed the trace's 64-span window. Count authorizations
         // at their start for that turn, before the trace discards any spans.
-        const starts = input.mode === 'picture-budget' ? t.mock.method(MainTiming.prototype, 'start') : undefined;
+        const starts = input.mode === 'picture-budget' || (standIn.seen.script?.calls.length ?? 0) > 8 ? t.mock.method(MainTiming.prototype, 'start') : undefined;
         const responding = deliver(input.reactionTo ? {
           type: 'reaction_added', user: input.user, reaction: '+1', item_user: BOT, event_ts: ts,
           item: { type: 'message', channel: PUBLIC_CHANNEL, ts: input.reactionTo },
@@ -760,6 +766,35 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           mixed = undefined;
           assert.equal(checkpoints, 2);
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'Ready.']]);
+        });
+
+        await t.test('ordinary browser_look asks one tool-free question and returns only its answer', async t => {
+          const jpeg = await phonePicture(2048, randomUUID());
+          openPicturePage(t, () => jpeg);
+          laneEnv!.BROWSERBASE_API_KEY = 'bb_offline';
+          const before = pi.replies.length;
+          try {
+            pi.script.push(
+              () => [{ type: 'toolCall', id: 'call_look', name: look.name, arguments: look.args }],
+              () => [{ type: 'text', text: 'Violet.' }],
+            );
+            const turn = await say({ user: OWNER, text: look.args.question });
+            assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'Violet.']]);
+            assert.equal(pi.vision.length, 1);
+            assert.deepEqual(getCurrentTools(pi.vision[0]!), []);
+            const messages = pi.vision[0]!.filter(message => message.role !== 'system');
+            assert.equal(messages.length, 1);
+            assert.deepEqual(messages[0]!.content, [
+              { type: 'text', text: 'Question: ' + look.args.question },
+              { type: 'image', data: jpeg.toString('base64'), mimeType: 'image/jpeg' },
+            ]);
+            const result = JSON.stringify(pi.replies.at(-1));
+            assert.match(result, /A violet circle/);
+            assert.ok(!result.includes(jpeg.toString('base64')));
+          } finally {
+            delete laneEnv!.BROWSERBASE_API_KEY;
+            pi.replies.length = before;
+          }
         });
 
         // The no-Stop cases pin the pre-fence failure sequence, including
@@ -1409,9 +1444,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.ok(!existsSync(join(turn.launches[0]!.report().env.HOME!)), 'the launch home is erased');
         });
 
-        await t.test('a Slack picture reaches the CLI on upload and on an early follow-up', async t => {
-          const { raw, marker } = pictureFixture();
-          const jpegMarker = 'private-jpeg-' + randomUUID();
+        function observePictures(t: TestContext) {
           const logs: string[] = [];
           for (const level of ['log', 'warn', 'info', 'error', 'debug'] as const) {
             const write = console[level];
@@ -1421,6 +1454,33 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             });
           }
           forbidCredential = true;
+          const { seen } = standIn;
+          t.after(() => {
+            seen.oldDaemon = seen.noMedia = forbidCredential = false;
+            seen.viewed.length = 0;
+            seen.script = undefined;
+          });
+          const start = persisted.length;
+          return (markers: string[], extra: unknown[]) => {
+            const surfaces = [...logs, ...persisted.slice(start), everyRow(lane), JSON.stringify(extra),
+              ...attachments.map(bytes => bytes.toString('utf8')), ...attachments.map(bytes => bytes.toString('base64'))];
+            assert.ok(logs.some(line => line.includes('native_engine.trace')));
+            assert.ok(persisted.length > start);
+            for (const marker of markers) {
+              for (const needle of [marker, ...[0, 1, 2].map(offset =>
+                Buffer.from(marker.slice(offset, offset + 18)).toString('base64'))]) {
+                assert.ok(!surfaces.some(text => text.includes(needle)), 'private picture escaped the link');
+              }
+            }
+            assert.equal(attachments.length, 0);
+            assert.deepEqual([resolutions, pi.requests], [0, []]);
+          };
+        }
+
+        await t.test('a Slack picture reaches the CLI on upload and on an early follow-up', async t => {
+          const { raw, marker } = pictureFixture();
+          const jpegMarker = 'private-jpeg-' + randomUUID();
+          const checkPrivate = observePictures(t);
           let source = raw;
           let thumb: Buffer | undefined;
           let broken = false;
@@ -1529,27 +1589,54 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             const last = seen.viewed.slice(-9);
             assert.deepEqual(last.map(parts => parts.length), [2, 2, 2, 2, 2, 2, 2, 2, 1]);
             assert.match(last[8]![0]!.text!, /as many pictures as fit.*new message/);
-            const surfaces = [...logs, ...persisted, everyRow(lane), JSON.stringify(resume), JSON.stringify(fault.engineEvents),
-              JSON.stringify(fault.finals), failure, ...attachments.map(bytes => bytes.toString('utf8')),
-              ...attachments.map(bytes => bytes.toString('base64'))];
-            assert.ok(logs.some(line => line.includes('native_engine.trace')));
+            checkPrivate([marker, jpegMarker], [resume, fault.engineEvents, fault.finals, failure]);
             for (const format of ['PNG', 'JPEG']) assert.ok(persisted.some(line => line.includes(format) && line.includes('attached')));
-            for (const secret of [marker, jpegMarker]) {
-              for (const needle of [secret, ...[0, 1, 2].map(offset =>
-                Buffer.from(secret.slice(offset, offset + 18)).toString('base64'))]) {
-                assert.ok(!surfaces.some(text => text.includes(needle)), 'private picture escaped the link');
-              }
-            }
-            assert.equal(attachments.length, 0);
-            assert.deepEqual([resolutions, pi.requests], [0, []]);
           } finally {
-            seen.oldDaemon = seen.noMedia = forbidCredential = false;
-            seen.viewed.length = 0;
             seen.early = '';
             seen.worker = false;
             lane.slack.configure({ slack: { repliesPages: [{ messages: [] }] } });
             globalThis.fetch = fetch;
           }
+        });
+
+        await t.test('browser_look sends only the captured JPEG to the pending Claude call', async t => {
+          const checkPrivate = observePictures(t);
+          const marker = 'private-viewport-' + randomUUID();
+          let viewport = await phonePicture(2048, marker);
+          const socket = openPicturePage(t, () => viewport);
+          const { seen } = standIn;
+          laneEnv!.BROWSERBASE_API_KEY = 'bb_offline';
+          t.after(() => { delete laneEnv!.BROWSERBASE_API_KEY; });
+          seen.script = { calls: [look], reply: '' };
+          const ask = () => say({ user: OWNER, text: look.args.question, mode: 'picture-script' });
+          const turn = await ask();
+          assert.deepEqual(socket.sent.map(({ method, params }) => [method, params]),
+            [['Page.captureScreenshot', { format: 'jpeg', quality: 70 }]]);
+          assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'Purple.']]);
+          const result = seen.viewed[0]!;
+          assert.equal(result.length, 2);
+          assert.match(result[0]!.text!, /Picture 1 .JPEG. is attached/);
+          assert.deepEqual(result[1], { type: 'image', mimeType: 'image/jpeg', data: viewport.toString('base64') });
+          const limitation = async (sentence: string) => {
+            const failed = await ask();
+            assert.deepEqual(failed.finals, [[PUBLIC_CHANNEL, failed.root, 'No picture.']]);
+            const parts = seen.viewed.at(-1)!;
+            assert.equal(parts.length, 1);
+            assert.ok(parts[0]!.text!.includes(sentence));
+          };
+          seen.noMedia = true;
+          await limitation('I can’t view pictures right now. Please try again later.');
+          seen.noMedia = false;
+          viewport = Buffer.from(marker);
+          await limitation('I can’t view this picture format. Please send a PNG, JPEG, WebP or GIF.');
+          seen.oldDaemon = true;
+          viewport = await phonePicture(1024 * 1024 + 1, marker);
+          await limitation('This picture is too large to view. Please send a smaller copy or a screenshot of the part that matters.');
+          seen.oldDaemon = false;
+          seen.script.calls = Array(9).fill(look);
+          await limitation('I’ve viewed as many pictures as fit in one reply. Please ask about the rest in a new message.');
+          assert.deepEqual(seen.viewed.slice(-9).map(parts => parts.length), [2, 2, 2, 2, 2, 2, 2, 2, 1]);
+          checkPrivate([marker], [seen.viewed.map(parts => parts[0]), turn.traces, turn.finals, turn.engineEvents]);
         });
 
         for (const engine of ['claude-code', 'codex'] as const) {

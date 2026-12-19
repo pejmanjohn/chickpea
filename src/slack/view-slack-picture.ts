@@ -1,13 +1,9 @@
 import { currentPictureReceiver } from '../agents/native-engine-provider.ts';
+import { toolPicture, tooLarge, unavailable, unsupported } from '../agents/tool-picture.ts';
 import { sniffFileKind } from '../files/magic.ts';
 import { readForAnalysis, safeFailureCode, validateReadEnvelope } from './attachment-normalization.ts';
 import type { GatewayAttachmentRead } from './gateway/client.ts';
 import type { ReadSlackFileToolOptions } from './slack-file-tool.ts';
-
-const tooLarge = 'This picture is too large to view. Please send a smaller copy or a screenshot of the part that matters.';
-const unsupported = 'I can’t view this picture format. Please send a PNG, JPEG, WebP or GIF.';
-const unavailable = 'I can’t view pictures right now. Please try again later.';
-const full = 'I’ve viewed as many pictures as fit in one reply. Please ask about the rest in a new message.';
 
 /** A view never enters the opened-file cache. An ordinary file still gets its normal read. */
 export async function viewSlackPicture(
@@ -15,7 +11,7 @@ export async function viewSlackPicture(
 ): Promise<string | GatewayAttachmentRead> {
   const receiver = currentPictureReceiver();
   if (!receiver) return unavailable;
-  const { maxBytes, attach } = receiver;
+  const { maxBytes } = receiver;
   try {
     const client = await options.client();
     let read: GatewayAttachmentRead;
@@ -38,10 +34,7 @@ export async function viewSlackPicture(
     validateReadEnvelope(read, fileId, maxBytes);
     const kind = sniffFileKind(read.filename, read.bytes);
     if (kind.kind !== 'image') return read.representation === 'image_thumbnail' ? tooLarge : read;
-    const receipt = `Picture ${ordinal} (${kind.mimeType.slice(6).toUpperCase()}) is attached to this result.`;
-    const bytes = Buffer.from(read.bytes.buffer, read.bytes.byteOffset, read.bytes.byteLength).toString('base64');
-    const status = attach(callId, { mediaType: kind.mimeType, bytes }, receipt);
-    return status === 'attached' ? receipt : status === 'full' ? full : unavailable;
+    return toolPicture(callId, read.bytes, ordinal);
   } catch {
     signal?.throwIfAborted();
     return unavailable;

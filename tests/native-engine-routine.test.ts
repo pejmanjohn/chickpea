@@ -1,3 +1,4 @@
+import { look, openPicturePage } from './helpers/engine-picture.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -283,9 +284,12 @@ for (const scenario of cases) {
       [createNativeEngineInterceptor({ env: () => env })], [tool],
     ];
     const dispose = hooks.map(([interceptor, observe = () => {}]) => instrument({ interceptor, observe, dispose() {} }));
-    seen.mode = 'script';
+    const viewport = Buffer.from('ffd8ff123456', 'hex');
+    if (scenario === 'guard and ordinary') openPicturePage(t, () => viewport);
+    seen.mode = scenario === 'guard and ordinary' ? 'picture-script' : 'script';
     seen.limit = scenario === 'plan refusal';
     const before = scenario === 'own edit' ? [{ name: 'apply_workspace_changes', args: {} }]
+      : scenario === 'guard and ordinary' ? [look]
       : scenario === 'request 33' ? Array.from({ length: 32 }, () => inspect)
       : scenario === 'memory replacement' ? [inspect, { name: 'update_agent_memory', args: { expectedRevision: 1, body: '42' } }]
       : scenario === 'memory save' ? [inspect, { name: 'update_agent_memory', args: { expectedRevision: 0, body: '42' } }]
@@ -434,7 +438,8 @@ for (const scenario of cases) {
       if (scenario === 'guard and ordinary') {
         const listed = seen.launches[0]!.report().listed.map(name => name.replace(/^cp_\d+_/, ''));
         assert.ok(ordinary.includes('browser_look') && ordinary.includes('browser_snapshot'));
-        assert.deepEqual(listed.sort(), [...ordinary.filter(name => name !== 'browser_look'), 'recover_image'].sort());
+        assert.deepEqual(listed.sort(), [...ordinary, 'recover_image'].sort());
+        assert.deepEqual(seen.viewed[0]?.[1], { type: 'image', mimeType: 'image/jpeg', data: viewport.toString('base64') });
       }
       if (scenario === 'memory replacement') {
         assert.match(seen.launches[0]!.report().stdin, /Previously 37/);

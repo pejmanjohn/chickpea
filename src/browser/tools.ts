@@ -140,7 +140,7 @@ export interface BrowserToolsOptions {
     Promise<{ id: string; expiresAt: number } | undefined>;
   /** The Slack transport's upload cap, when known. */
   transportMaxBytes: () => Promise<number | undefined>;
-  inspectScreenshot?: (input: ScreenshotInspectionInput) => Promise<string>;
+  inspectScreenshot?: (input: ScreenshotInspectionInput, toolCallId: string) => Promise<string>;
   fetch?: typeof fetch;
   log?: Pick<FlueLogger, 'warn'>;
   now?: () => Date;
@@ -525,7 +525,7 @@ export function createBrowserTools(options: BrowserToolsOptions) {
     name: 'browser_look',
     description: LOOK_DESCRIPTION,
     input: LOOK_INPUT,
-    async run({ data, signal }) {
+    async run({ data, signal, toolCallId }) {
       if (!options.inspectScreenshot) return { output: { error: BROWSER_VISION_UNAVAILABLE_MESSAGE } };
       try {
         const { page } = await requireOpenPage(session);
@@ -536,7 +536,7 @@ export function createBrowserTools(options: BrowserToolsOptions) {
           bytes: shot.bytes,
           mimeType: 'image/jpeg',
           ...(signal ? { signal } : {}),
-        });
+        }, toolCallId);
         return { output: { answer: redact(answer) } };
       } catch (error) {
         if (error instanceof BrowserVisionUnavailableError) return { output: { error: BROWSER_VISION_UNAVAILABLE_MESSAGE } };

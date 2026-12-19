@@ -2289,9 +2289,13 @@ export function createRuntimePlanArtifactTools(
           (await resolveOutputStore()).save(bytes, { format: 'png', source: 'browser_screenshot' }),
         retainRecording: async (input) => (await resolveRecordingStore()).save(input),
         transportMaxBytes: async () => (await resolveFileTransport()).maxBytes,
-        // Same route as the image tool's inspection: the frozen chat model
-        // with the turn's model access.
-        inspectScreenshot: async (input) => {
+        // Claude sees the captured viewport on this call's result. Ordinary
+        // turns use the same route as the image tool's inspection: the frozen
+        // chat model with the turn's model access.
+        inspectScreenshot: async (input, toolCallId) => {
+          if (canViewSlackPictures(plan)) {
+            return (await import('./tool-picture.ts')).toolPicture(toolCallId, input.bytes);
+          }
           const env = await resolveAgentPlatformEnv();
           const model = await prepareRuntimePlanModel(plan, env, options.turn);
           return answerScreenshotQuestion(model.model, input);
@@ -2344,7 +2348,7 @@ export function createRuntimePlanArtifactTools(
       : []),
     ...(!options.fileCompletion?.repairing && imageOptions ? [createImageArtifactTool(imageOptions)] : []),
     ...(!options.fileCompletion?.repairing && (imageOptions || engineSchedule) ? [createRecoverImageTool(recovery)] : []),
-    ...browserTools.filter(tool => !engineSchedule || tool.name !== 'browser_look'),
+    ...browserTools.filter(tool => !engineSchedule || canViewSlackPictures(plan) || tool.name !== 'browser_look'),
     ...(uploadTool ? [uploadTool] : []),
   ];
 }

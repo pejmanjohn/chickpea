@@ -114,7 +114,7 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
             const reportFile = join(home, 'report.json');
             const binary = join(home, 'claude');
             const { mode } = seen;
-            if (mode === 'script') writeFileSync(reportFile + '.script', JSON.stringify(seen.script));
+            if (mode === 'script' || mode === 'picture-script') writeFileSync(reportFile + '.script', JSON.stringify(seen.script));
             if (entry.driver.id === 'codex') {
               const fake = fileURLToPath(new URL('../fixtures/codex/app-server.mjs', import.meta.url));
               writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${fake}' 'slack-${mode}' '${reportFile}' '${fixtureMessagesUrl}/v1/messages' "$@"\n`);

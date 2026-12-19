@@ -83,7 +83,7 @@ test('first native submission against independent Flue messages and the harness 
             ...(name === 'image-limited' ? { imageCapability: {
               role: 'image', filled: true, acceptsImageInput: false, maxOutputsPerCall: 1, supportsOutputControls: false,
             } } : {}),
-            ...(name === 'image' ? { imageCapability: { role: 'image', filled: true, acceptsImageInput: true } } : {}),
+            ...(mixed || name === 'image' ? { imageCapability: { role: 'image', filled: true, acceptsImageInput: true } } : {}),
           };
           const plan = compileRuntimePlanV2(input);
           const memory = withMemory ? { memoryBlock: 'Orders ship on Wednesdays.' } : {};
@@ -197,7 +197,7 @@ test('first native submission against independent Flue messages and the harness 
                 if (mixed && command.kind === 'start') {
                   const names = command.turn.reads.map(tool => tool.name);
                   for (const expected of ['create_board_task', 'list_board_tasks', 'read_slack_file', 'connection_request',
-                    'authorize_personal_connection', 'browser_open', 'attach_file_to_connection']) assert.ok(names.includes(expected), expected);
+                    'authorize_personal_connection', 'browser_open', 'browser_look', 'generate_image', 'recover_image', 'attach_file_to_connection']) assert.ok(names.includes(expected), expected);
                   assert.ok(names.some(n => n.includes('gmail')));
                 }
                 return { job, progress: command.kind === 'start' ? { kind: 'answer', text: 'Done.' } : { kind: 'erased' } };
