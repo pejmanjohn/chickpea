@@ -2250,6 +2250,23 @@ test("a follow-up Chickpea's app heard while a live app Agent works gets its �
     "Slack removes only the caller's own reaction, so a 👀 from Chickpea's bot would outlive the Agent's run");
 }));
 
+test("a follow-up while a live app Agent works gets no 👀 when the app's bot cannot be reached, and its receipt says none was added", async (t) => withHarness(t, async (h) => {
+  await admitSupportTurn(h, 'C1', '1900003700.000100', '1900003700.000200');
+  const stored = await readAppSecrets(h.secrets(), AGENT_APP);
+  assert.ok(stored);
+  await writeAppSecrets({ ...h.secrets(), keyring: generateCredentialKeyring('key_lost') }, AGENT_APP, 'agent_support', stored.secrets, stored.revision);
+  const followUp = await admitSupportTurn(h, 'C1', '1900003700.000100', '1900003700.000300');
+  assert.deepEqual(followUp.turn.speaker, { kind: 'own_bot', botUserId: AGENT_BOT_USER });
+  assert.deepEqual(reactedBy(h, '1900003700.000300'), [], "Chickpea's bot never adds a 👀 the Agent's run could not remove");
+  const job = await pendingTurn(h.stores, (pending) => pending.turn.messageTs === '1900003700.000300');
+  const acknowledgment = job?.progress.slackInteraction?.acknowledgment;
+  assert.deepEqual(
+    acknowledgment && { created: acknowledgment.created, cleanup: acknowledgment.cleanup },
+    { created: false, cleanup: 'done' },
+    'nothing later swaps or removes a 👀 that was never added',
+  );
+}));
+
 test("a follow-up while an Agent works through Chickpea gets its 👀 from Chickpea's bot", async (t) => withHarness(t, async (h) => {
   await admitSupportTurn(h, 'C1', '1900003600.000100', '1900003600.000200');
   const followUp = await admitSupportTurn(h, 'C1', '1900003600.000100', '1900003600.000300');

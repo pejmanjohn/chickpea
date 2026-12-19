@@ -146,6 +146,13 @@ the app's indicator is settled with its token and no `username` or
 `icon_url`. An app created before this subscription has no Stop button until
 its manifest is updated; people stop its runs by typing.
 
+Reactions have no `username` or `icon_url`: Slack credits each one to the
+bot token that adds it, and a bot removes only its own. So every reaction for
+a run (the 👀 and 👍 receipts, a `react_only` answer, and their removal) uses
+the run's speaker's token, including the mid-run 👀 that admission adds to a
+follow-up only Chickpea's app heard. An Agent without its own app reacts as
+Chickpea, whatever name its messages carry.
+
 ### Channels
 
 - Slack's own Add people or agents puts the app's bot in a Channel, and the
