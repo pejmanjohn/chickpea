@@ -1730,8 +1730,9 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   async configPutAgentConnectionBindingIfUnchanged(
     expected: AgentConnectionBinding,
     next: AgentConnectionBindingInput,
+    expectedAccountRevision?: number,
   ): Promise<StateRpcResult<AgentConnectionBinding | null>> {
-    return this.call((stores) => stores.config.putAgentConnectionBindingIfUnchanged(expected, next) ?? null);
+    return this.call((stores) => stores.config.putAgentConnectionBindingIfUnchanged(expected, next, expectedAccountRevision) ?? null);
   }
 
   async configListAgentScheduleReferences(

@@ -638,10 +638,11 @@ export interface ConfigStore {
     connectionAccountId: string,
   ): Promise<AgentConnectionBinding | undefined>;
   putAgentConnectionBinding(input: AgentConnectionBindingInput): Promise<AgentConnectionBinding>;
-  /** Writes `next` only while the stored binding reads as `expected`; undefined when another write came first. */
+  /** Compare the binding and, for account edits, its revision in the same transaction. */
   putAgentConnectionBindingIfUnchanged(
     expected: AgentConnectionBinding,
     next: AgentConnectionBindingInput,
+    expectedAccountRevision?: number,
   ): Promise<AgentConnectionBinding | undefined>;
   listAgentScheduleReferences(agentId: string): Promise<AgentScheduleReference[]>;
   summarizeAdoptionInventory(): Promise<AdoptionInventorySummary>;
@@ -2329,11 +2330,16 @@ export class ConfigStoreLogic {
   putAgentConnectionBindingIfUnchanged(
     expected: AgentConnectionBinding,
     next: AgentConnectionBindingInput,
+    expectedAccountRevision?: number,
   ): AgentConnectionBinding | undefined {
     if (next.connectionAccountId !== expected.connectionAccountId) {
       throw new Error('A binding is compared and written for one connection account');
     }
     return this.db.transaction(() => {
+      if (expectedAccountRevision !== undefined) {
+        const account = this.db.get('SELECT revision FROM config_connection_accounts WHERE id = ?', expected.connectionAccountId);
+        if (Number(account?.revision) !== expectedAccountRevision) return undefined;
+      }
       const current = this.getAgentConnectionBindingForAccount(expected.connectionAccountId);
       return current && sameAgentConnectionBinding(current, expected)
         ? this.putAgentConnectionBindingRow(next)

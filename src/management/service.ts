@@ -4835,6 +4835,49 @@ export class WorkspaceManagementService {
     };
   }
 
+  /** Record the binding edit under the same actor and key as other update_connection calls. */
+  async replaceManagedTools(context: ManagementActorContext, input: {
+    operationId: string;
+    idempotencyKey: string;
+    agentId: string;
+    connectionAccountId: string;
+    expectedRevision: number;
+    expectedCapabilities: readonly string[];
+    allowedCapabilities: string[];
+  }): Promise<void> {
+    const { actor, agent, stores } = await this.agentReader(context, input.agentId);
+    if (!stores.connectionAccounts) throw new ManagementError('invalid_request', 'Connection changes are unavailable in this workspace.');
+    const { operationId, idempotencyKey, ...selection } = input;
+    const itemId = 'managed-tools';
+    const reservation = await stores.management.reserveRequest({
+      operationId, organizationId: actor.organizationId, actorUserId: actor.userId, actorMembershipId: actor.membershipId,
+      originKey: managementActorOriginKey(actor), idempotencyKey: managementStorageIdempotencyKey(actor, idempotencyKey),
+      digest: operationId,
+      operations: [{ itemId, kind: 'update_agent', agentId: agent.id, expectedRevision: agent.revision, patch: {} }],
+      at: this.now(),
+    });
+    if (!reservation.created) {
+      if (reservation.request.result?.status === 'completed') return;
+      throw new ManagementError('operation_in_progress', 'Read the connection again before retrying this selection.');
+    }
+    try {
+      const { account } = await stores.connectionAccounts.setManagedCapabilities({
+        ...selection, principal: managementActorPrincipal(actor),
+      });
+      await stores.management.completeRequest(operationId, {
+        operationId, idempotencyKey, status: 'completed', activation: 'next_turn',
+        outcomes: [{
+          itemId, operationKind: 'update_agent', disposition: 'applied',
+          changed: [{ kind: 'connection', id: account.id, revision: account.revision }],
+        }],
+        effectiveRevision: await this.effectiveRevision(),
+      }, this.now());
+    } catch (error) {
+      await stores.management.failRequest(operationId, this.now());
+      throw error;
+    }
+  }
+
   /** For explain_agent and check_agent; hands out the stores only after the edit-authority check. */
   async agentReader(context: ManagementActorContext, agentId: string) {
     const actor = await this.requireLiveActor(context);

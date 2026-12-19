@@ -432,7 +432,8 @@ test('a throttled Git fetch waits and retries once, without retrying a push or i
   const ctx = { containerId: 'do_a' };
   let status = 429;
   let retryAfter: string | undefined;
-  const sent = github(t, () => new Response('answer', { status, headers: retryAfter ? { 'retry-after': retryAfter } : {} }));
+  const quota: Record<string, string> = {};
+  const sent = github(t, () => new Response('answer', { status, headers: retryAfter ? { ...quota, 'retry-after': retryAfter } : {} }));
   namedTokens(t);
   const waits: number[] = [];
   const start = Date.now();
@@ -470,6 +471,15 @@ test('a throttled Git fetch waits and retries once, without retrying a push or i
   assert.equal((await githubSandboxOutbound(refs, env, ctx)).status, 429);
   assert.equal(sent.length, 6);
   assert.deepEqual(waits, [60_000, 60_000]);
+  now += 120_000;
+  retryAfter = '60';
+  quota['x-ratelimit-reset'] = String(Math.floor(now / 1_000) + 600);
+  quota['x-ratelimit-remaining'] = '100';
+  assert.equal((await githubSandboxOutbound(new Request(refs.url), env, ctx)).status, 200);
+  status = 429;
+  quota['x-ratelimit-remaining'] = '0';
+  assert.equal((await githubSandboxOutbound(new Request(refs.url), env, ctx)).status, 429);
+  assert.deepEqual(waits, [60_000, 60_000, 60_000]);
 });
 
 test('a persistent throttle gets only one retry and a changed turn never replays the fetch', async (t) => {

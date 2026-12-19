@@ -211,6 +211,24 @@ test('get_agent treats a legacy empty managed binding as having no selected tool
   assert.deepEqual((await adsRow(call)).managedTools.names, []);
 });
 
+test('a lost managed replacement response can be replayed only for that exact call', async (t) => {
+  const { f, call, teamId } = await harness(t, 'replace-retry');
+  const selection = (await adsRow(call)).managedTools;
+  const input = {
+    agentId: AGENT, connectionId: ADS, version: await version(call), idempotencyKey: 'replace',
+    changes: { managedTools: { version: selection.version, names: [selection.names[0]] } },
+  };
+  const result = structured(await call('update_connection', input));
+  assert.equal(result.status, 'done');
+  const saved = await stored(f, teamId);
+  assert.deepEqual(structured(await call('update_connection', input)), result);
+  errorOf(await call('update_connection', { ...input, idempotencyKey: 'different' }), 'changed_since_read');
+  errorOf(await call('update_connection', { ...input, changes: { managedTools: {
+    version: (await adsRow(call)).managedTools.version, names: [selection.names[1]],
+  } } }), 'key_reused');
+  assert.deepEqual(await stored(f, teamId), saved);
+});
+
 test('the plugin can narrow managed tools without altering chosen customers, other Agents or a later edit', async (t) => {
   const { f, call, teamId } = await harness(t, 'select-tools');
   const before = await stored(f, teamId);
@@ -489,6 +507,33 @@ test('a binding changed between addTools\' read and its write is kept, and this 
   assert.deepEqual((await stored(f, teamId)).adsBinding.allowedCapabilities, READS.slice(0, 2));
   assert.equal((await mountedTools(f, teamId, AGENT)).includes(REPORT), false);
 });
+
+for (const change of ['selection', 'account'] as const) {
+  test(`a managed replacement never overwrites a concurrent ${change} change after saving the ceiling`, async (t) => {
+    const { f, call, teamId } = await harness(t, `replace-race-${change}`);
+    const selection = (await adsRow(call)).managedTools;
+    const put = f.config.putAgentConnectionBindingIfUnchanged.bind(f.config);
+    let raced = false;
+    t.mock.method(f.config, 'putAgentConnectionBindingIfUnchanged', async (...args: Parameters<typeof put>) => {
+      if (!raced) {
+        raced = true;
+        const { ads, adsBinding } = await stored(f, teamId);
+        if (change === 'selection') {
+          await f.config.putAgentConnectionBinding({ ...adsBinding, allowedCapabilities: READS.slice(0, 1) });
+        } else {
+          await f.config.putConnectionAccount({ ...ads, label: 'Edited' }, ads.revision);
+        }
+      }
+      return put(...args);
+    });
+    errorOf(await call('update_connection', {
+      agentId: AGENT, connectionId: ADS, version: await version(call), idempotencyKey: 'replace-race',
+      changes: { managedTools: { version: selection.version, names: [selection.names[1]] } },
+    }), 'changed_since_read');
+    assert.ok(raced);
+    assert.deepEqual((await stored(f, teamId)).adsBinding.allowedCapabilities, change === 'selection' ? READS.slice(0, 1) : READS);
+  });
+}
 
 test('the store refuses a capability its connector lacks, none at all, and another member\'s personal connection, before any write', async (t) => {
   const { f, teamId } = await harness(t, 'add-store');

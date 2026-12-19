@@ -226,7 +226,10 @@ export class RoutineSideEffectTracker {
 
   #step(call: ObservedCall): RunStep {
     const named = { kind: 'tool' as const, ...(call.service === undefined ? {} : { service: call.service }), tool: call.tool };
-    if (call.read && call.responseCut) return { ...named, outcome: 'ok', wrote: 'no', responseCut: call.responseCut };
+    if (call.read && call.responseCut) {
+      const read = { ...named, wrote: 'no' as const, responseCut: call.responseCut };
+      return call.answer === 'executed' ? { ...read, outcome: 'ok' } : { ...read, outcome: 'failed', reason: 'failed' };
+    }
     if (call.state === 'started') return { ...named, outcome: 'unknown', reason: 'unknown', wrote: 'unknown' };
     if (call.state === 'errored') return { ...named, outcome: 'failed', reason: 'failed', wrote: 'unknown' };
     switch (call.answer) {

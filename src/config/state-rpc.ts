@@ -542,6 +542,7 @@ export interface TagStateRpc {
   configPutAgentConnectionBindingIfUnchanged(
     expected: AgentConnectionBinding,
     next: AgentConnectionBindingInput,
+    expectedAccountRevision?: number,
   ): Promise<StateRpcResult<AgentConnectionBinding | null>>;
   configListAgentScheduleReferences(
     agentId: string,

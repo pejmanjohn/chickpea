@@ -2088,10 +2088,11 @@ export class CfConfigStore implements ConfigStore {
   async putAgentConnectionBindingIfUnchanged(
     expected: AgentConnectionBinding,
     next: AgentConnectionBindingInput,
+    expectedAccountRevision?: number,
   ): Promise<AgentConnectionBinding | undefined> {
     return orUndefined(await rpcVia(this.stub,
       'configPutAgentConnectionBindingIfUnchanged',
-      (stub) => stub.configPutAgentConnectionBindingIfUnchanged(expected, next),
+      (stub) => stub.configPutAgentConnectionBindingIfUnchanged(expected, next, expectedAccountRevision),
     ));
   }
 

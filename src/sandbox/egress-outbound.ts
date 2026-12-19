@@ -192,13 +192,14 @@ async function forwardGithub(
       if (response.status === 429 && (again || retry)) {
         const wait = seconds ?? GITHUB_SECONDARY_LIMIT_MIN_SECONDS;
         const reset = Number(response.headers.get('x-ratelimit-reset'));
-        const canWait = wait <= GITHUB_SECONDARY_LIMIT_MIN_SECONDS && reset * 1000 <= Date.now() + wait * 1000;
+        const quotaExhausted = response.headers.get('x-ratelimit-remaining') === '0';
+        const canWait = wait <= GITHUB_SECONDARY_LIMIT_MIN_SECONDS && (!quotaExhausted || reset * 1000 <= Date.now() + wait * 1000);
         console.info({
           event: 'chickpea.sandbox.git_fetch_throttled',
           phase: request.method === 'GET' ? 'discovery' : 'fetch',
           retry: retry ? 'exhausted' : canWait ? 'waiting' : 'long_hold',
           retryAfter: response.headers.has('retry-after'),
-          quotaExhausted: response.headers.get('x-ratelimit-remaining') === '0',
+          quotaExhausted,
           githubRequestIdPresent: response.headers.has('x-github-request-id'),
         });
         if (again && canWait && !again.signal.aborted) {

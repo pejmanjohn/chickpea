@@ -57,6 +57,17 @@ test('scheduled reads report cut results without retaining response contents, fi
   })));
 });
 
+test('a truncated HTTP error is still a failed read', async () => {
+  const { steps, summary } = await observed([
+    { id: 'a', tool: 'connection_request', input: { url: URL },
+      output: { ok: false, status: 500, responseTruncated: true, response: 'private' } },
+  ]);
+  assert.deepEqual(steps, [{
+    kind: 'tool', service: 'Meta Ads', tool: 'connection_request', outcome: 'failed', reason: 'failed', wrote: 'no', responseCut: 'partial',
+  }]);
+  assert.equal(summary.uncertainWrites, 0);
+});
+
 test('bounded MCP reads are visible without displacing a later write', async () => {
   const output = boundMcpToolResultText('x'.repeat(MCP_TOOL_RESULT_MAX_BYTES + 1))!.text;
   const { steps, moreSteps, summary } = await observed([

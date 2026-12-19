@@ -12,7 +12,7 @@ import type { ManagedCapabilityHeader, ManagedConnectorHeader } from '../../conn
 import { ManagedCapabilityChoiceError, managedCapabilityChoicesOf } from '../../connections/store.ts';
 import { connectionWorkspaceIds, managementActorPrincipal } from '../service.ts';
 import { ManagementError, type ManagementActorContext, type ManagementWorkspaceSnapshot } from '../types.ts';
-import { agentSummary, requireVersion, type ChangeResult } from './changes.ts';
+import { agentSummary, callOperationId, priorResult, requireVersion, type ChangeResult } from './changes.ts';
 import { fail, versionToken } from './conventions.ts';
 import { agentVersion, connectionRows, forManagedAgent, type FiveZeroDeps } from './reads.ts';
 import type * as schemas from './schemas.ts';
@@ -21,7 +21,7 @@ type Row = ReturnType<typeof connectionRows>[number];
 type SnapshotAgent = ManagementWorkspaceSnapshot['agents'][number];
 
 function selectionVersion({ account, binding }: ManagedConnection) {
-  return versionToken('managed_tools', account.id, account.revision, binding.agentId);
+  return versionToken('managed_tools', account.id, account.revision, JSON.stringify([binding.agentId, binding.allowedCapabilities]));
 }
 
 /** One of the Agent's managed accounts, with its binding and the capabilities its sign-in covers. */
@@ -105,6 +105,10 @@ export async function updateManagedTools(
       nextStep: 'Send the other changes in their own update_connection call.',
     });
   }
+  const operationId = callOperationId(context, 'update_connection', input);
+  const named = [...new Set(managedTools?.names ?? addTools)];
+  const saved = (): ChangeResult => ({ status: 'done', summary: `Saved the tool selection for this connection: ${named.join(', ')}.` });
+  if (managedTools && (await priorResult(deps, context, operationId))?.status === 'completed') return saved();
   requireVersion(agentVersion(snapshot, agent), input.version, agent.name, 'get_agent');
   const row = connectionRows(agent).find(({ connectionId }) => connectionId === input.connectionId);
   if (!row) fail('not_found', `${agent.name} no longer has that connection.`, { nextStep: 'Call get_agent for its connectionIds.' });
@@ -114,7 +118,6 @@ export async function updateManagedTools(
   if (!stores.connectionAccounts) throw new ManagementError('invalid_request', 'Connection changes are unavailable in this workspace.');
   const { connector } = connection;
   if (managedTools) requireVersion(selectionVersion(connection), managedTools.version, row.name, 'get_agent');
-  const named = [...new Set(managedTools?.names ?? addTools)];
   const byName = new Map(connector.capabilities.map((capability) => [capability.toolName, capability]));
   const unknown = named.filter((name) => !byName.has(name));
   if (unknown.length > 0) {
@@ -134,12 +137,14 @@ export async function updateManagedTools(
   let added: string[];
   try {
     if (managedTools) {
-      await stores.connectionAccounts.setManagedCapabilities({
-        ...target,
+      await deps.service.replaceManagedTools(context, {
+        agentId: agent.id, connectionAccountId: connection.account.id,
+        operationId, idempotencyKey: input.idempotencyKey,
         expectedRevision: connection.account.revision,
+        expectedCapabilities: connection.binding.allowedCapabilities,
         allowedCapabilities: asked.map(({ id }) => id),
       });
-      return { status: 'done', summary: `${agent.name} can use ${named.join(', ')} on ${row.name}.` };
+      return saved();
     }
     added = await stores.connectionAccounts.addManagedCapabilities({
       ...target,

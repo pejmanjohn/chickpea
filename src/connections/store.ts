@@ -1523,6 +1523,7 @@ export class ConnectionAccountService {
     agentId: string;
     connectionAccountId: string;
     expectedRevision: number;
+    expectedCapabilities?: readonly string[];
     allowedCapabilities: readonly string[];
   }): Promise<{ account: ConnectionAccount; binding: AgentConnectionBinding }> {
     const { account, binding } = await this.requireAgentOwnedAccount(input);
@@ -1533,7 +1534,8 @@ export class ConnectionAccountService {
     }
     const ceiling = account.policy.allowedCapabilities;
     // What the sign-in covers is read from this revision, so the save writes only over it.
-    if (account.revision !== input.expectedRevision) {
+    if (account.revision !== input.expectedRevision ||
+        (input.expectedCapabilities && JSON.stringify(input.expectedCapabilities) !== JSON.stringify(binding.allowedCapabilities))) {
       throw new ConnectionAccountRevisionConflictError(account.id, input.expectedRevision, account.revision);
     }
     const offered = new Set(choosableCapabilities(connector, account, await this.signInGroup(account)));
@@ -1568,11 +1570,12 @@ export class ConnectionAccountService {
     }
     let current: AgentConnectionBinding | undefined = binding;
     for (let attempt = 1; current?.agentId === binding.agentId && current.enabled && attempt <= 3; attempt += 1) {
+      if (JSON.stringify(current.allowedCapabilities) !== JSON.stringify(binding.allowedCapabilities)) break;
       if (resourceConstraintsUnreadable(current)) throw new ManagedCapabilityChoiceError('unavailable');
       const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(current, {
         ...current,
         allowedCapabilities: chosen,
-      });
+      }, updatedAccount.revision);
       if (updatedBinding) return { account: updatedAccount, binding: updatedBinding };
       current = await this.dependencies.config.getAgentConnectionBindingForAccount(account.id);
     }
@@ -1634,7 +1637,7 @@ export class ConnectionAccountService {
     const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(binding, {
       ...binding,
       allowedCapabilities: [...new Set([...binding.allowedCapabilities, ...asked])],
-    });
+    }, updatedAccount.revision);
     if (!updatedBinding) {
       throw new ConnectionAccountRevisionConflictError(account.id, account.revision, updatedAccount.revision);
     }

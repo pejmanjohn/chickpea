@@ -2050,6 +2050,11 @@
             {
               "name": "next",
               "type": "#AgentConnectionBindingInput"
+            },
+            {
+              "name": "expectedAccountRevision",
+              "optional": true,
+              "type": "number"
             }
           ],
           "returns": {
