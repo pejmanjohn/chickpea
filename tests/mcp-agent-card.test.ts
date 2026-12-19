@@ -37,6 +37,7 @@ const BASE_URL = 'https://chickpea.example.test';
 const CARD_TOOLS: Record<string, CardName> = {
   ...Object.fromEntries([
     'propose_agent', 'propose_agent_change', 'create_agent', 'undo_change', 'archive_agent',
+    'change_agent_setup', 'change_sandbox_settings', 'remove_unused_connection', 'set_slack_app_mode', 'update_onboarding',
     'delete_agent', 'remove_connection', 'remove_website_login', 'delete_schedule', 'remove_model_provider_key', 'update_member',
   ].map((tool) => [tool, 'agent-card' as const])),
   connect_service: 'connect-card',
@@ -119,8 +120,9 @@ test('a tool that can ask "Are you sure?" draws the Agent card, which is its con
     .filter(([, tool]) => /\breturns needs_confirmation\b/.test(tool.description))
     .map(([name]) => name);
   assert.deepEqual(confirming.sort(), [
-    'archive_agent', 'delete_agent', 'delete_schedule', 'remove_connection', 'remove_model_provider_key', 'remove_website_login',
-    'undo_change', 'update_agent', 'update_member',
+    'archive_agent', 'change_agent_setup', 'change_sandbox_settings', 'delete_agent', 'delete_schedule',
+    'remove_connection', 'remove_model_provider_key', 'remove_unused_connection', 'remove_website_login', 'set_slack_app_mode',
+    'undo_change', 'update_agent', 'update_member', 'update_onboarding',
   ]);
   for (const name of confirming.filter((name) => name !== 'update_agent')) {
     assert.equal(CARD_TOOLS[name], 'agent-card', `${name} can return needs_confirmation, so it needs card: 'agent-card'`);

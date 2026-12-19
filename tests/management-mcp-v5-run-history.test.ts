@@ -381,6 +381,20 @@ async function list(w: World, args: Record<string, unknown> = {}, who: 'owner' |
 }
 
 /** The Agent answers in a public Channel, so a Member may use it; whether they can change it is the edit policy's. */
+test('workspace reports aggregate public work without private schedules, Slack text or detail records', async (t) => {
+  const w = await world(t, 'report');
+  await createFixtureAgent(w.f, AGENT);
+  await w.run({ conversation: 'named_channel', channelId: 'C_PUBLIC', requester: 'owner', ask: 'Secret question', estimateMicros: 12500 });
+  await w.run({ conversation: 'direct_message', channelId: 'D_HIDDEN', requester: 'member', kind: 'routine_run' });
+  assert.equal(code(await w.member('get_workspace_usage', {})), 'not_allowed');
+  const result = structured(await w.call('get_workspace_usage', { groupBy: 'agent' }));
+  assert.equal((result.totals as { operations: number }).operations, 1);
+  assert.equal((result.groups as { key: string }[])[0]?.key, AGENT);
+  assert.doesNotMatch(JSON.stringify(result), /Secret question|D_HIDDEN|C_PUBLIC|operationId|credential/);
+  const filtered = structured(await w.call('get_workspace_usage', { status: 'failed' }));
+  assert.equal((filtered.totals as { operations: number }).operations, 0);
+});
+
 async function sharedAgent(w: World, editPolicy: 'creator_and_admins' | 'all_workspace_members' = 'creator_and_admins') {
   await createFixtureAgent(w.f, AGENT, { editPolicy });
   await w.f.config.putAgentChannelGrant({

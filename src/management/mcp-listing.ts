@@ -5,7 +5,7 @@
  * write neither. A conversation's own listing is recorded, with no request,
  * by mcp-listing-record.ts.
  */
-import { discoverMcpTools, type McpConnectInput, type McpDiscoveryResult } from '../config/mcp-test.ts';
+import type { McpConnectInput, McpDiscoveryResult } from '../config/mcp-test.ts';
 import type { McpConnectionToolInfo, McpToolsListed } from '../config/types.ts';
 import {
   checkConnection,
@@ -39,7 +39,7 @@ export async function checkMcpListing(
   server: McpConnectInput,
   options: ConnectionCheckOptions = {},
 ): Promise<CheckedMcpListing> {
-  const discover = options.discoverMcp ?? discoverMcpTools;
+  const discover = options.discoverMcp ?? (await import('../config/mcp-test.ts')).discoverMcpTools;
   const { listingWithoutCredential } = await import('../connections/reflected-credential.ts');
   const listed: { discovery?: McpDiscoveryResult } = {};
   const check = await checkConnection({ kind: 'mcp', server }, {

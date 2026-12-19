@@ -61,6 +61,28 @@ const agentChange = {
 };
 
 const ROUND_TRIPS: Readonly<Record<string, RoundTrip>> = {
+  change_agent_setup: {
+    read: 'get_agent_setup', fields: {
+      agentId: readKey('agentId'), version: out('version'), key: out('schedules.key'), channelId: out('channel.id'),
+      action: writeOnly('Which checklist step to take next.'), idempotencyKey: IDEMPOTENCY,
+    },
+  },
+  change_sandbox_settings: {
+    read: 'get_installation', fields: {
+      version: out('sandbox.version'), action: writeOnly('One request to configure the sandbox.'),
+      allowedHosts: out('sandbox.allowedHosts'), monthlySessionCap: out('sandbox.monthlySessionCap'),
+      readinessConfirmed: writeOnly('The user attests readiness for this enable only.'), idempotencyKey: IDEMPOTENCY,
+    },
+  },
+  set_slack_app_mode: {
+    read: 'get_installation', fields: { version: out('slackApps.version'), mode: out('slackApps.mode'), idempotencyKey: IDEMPOTENCY },
+  },
+  update_onboarding: {
+    read: 'get_onboarding', fields: { version: out('version'), action: writeOnly('Choose the next onboarding step.'), idempotencyKey: IDEMPOTENCY },
+  },
+  remove_unused_connection: {
+    read: 'list_workspace_connections', fields: { version: out('connections.unusedVersion'), connectionId: out('connections.connectionId'), idempotencyKey: IDEMPOTENCY },
+  },
   set_agent_dm_access: { read: 'get_agent', fields: { ...agentChange, dmAccess: out('dmAccess') } },
   set_website_login_access: {
     read: 'get_agent', fields: { ...agentChange, loginId: out('websiteLogins.loginId'), level: out('websiteLogins.level') },

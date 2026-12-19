@@ -81,7 +81,7 @@ const METRIC_TOKENS: Readonly<Record<string, ReadonlySet<string>>> = {
   ]),
   operation: new Set([
     'create_agent', 'update_agent', 'delete_agent', 'archive_agent', 'restore_agent', 'put_channel',
-    'grant_agent_channel', 'revoke_agent_channel', 'disconnect_connection', 'remove_website_login',
+    'grant_agent_channel', 'revoke_agent_channel', 'admin_change', 'disconnect_connection', 'remove_website_login',
     'update_member', 'remove_provider_credential', 'set_workspace_model', 'set_agent_image_model',
     'update_agent_memory', 'save_routine', 'control_routine', 'run_routine', 'delete_routine',
     'reassign_routine_agent',
@@ -129,7 +129,10 @@ const METRIC_TOKENS: Readonly<Record<string, ReadonlySet<string>>> = {
     'undo_workspace_change', 'get_operation', 'revoke_setup_link',
     'list_mcp_clients', 'revoke_mcp_client',
     // 5.0 tools (management/mcp-v5/tools.ts).
-    'list_workspace_connections', 'get_model_preferences', 'set_model_preferences', 'set_agent_dm_access',
+    'get_installation', 'change_sandbox_settings', 'set_slack_app_mode', 'get_onboarding',
+    'update_onboarding', 'get_agent_setup', 'change_agent_setup', 'get_workspace_usage',
+    'list_scheduled_activity', 'list_provider_models', 'list_repositories',
+    'list_workspace_connections', 'remove_unused_connection', 'get_model_preferences', 'set_model_preferences', 'set_agent_dm_access',
     'set_website_login_access', 'retry_agent_slack', 'get_connection_access', 'set_connection_access',
     'get_account', 'get_workspace', 'get_guide', 'list_agents', 'get_agent', 'list_services', 'get_service', 'list_models',
     'list_members', 'list_slack_channels', 'get_agent_memory', 'list_schedules', 'list_schedule_runs', 'get_setup_status',

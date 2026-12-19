@@ -59,6 +59,7 @@ export const SETTINGS_WRITERS: Readonly<Record<string, readonly string[]>> = {
   ],
   'src/connections/scope-step-up.ts': ['mcp.'],
   'src/images/output-store.ts': ['generated_images:v1:'],
+  'src/management/installation.ts': ['sandbox.allowedHosts', 'sandbox.enabled', 'sandbox.installRequested', 'sandbox.monthlySessionCap', 'slack.agent_apps.v1'],
   'src/management/setup-routes.ts': ['connection-account.', 'github.', 'management.'],
   'src/model-catalog/store.ts': ['model.catalog.'],
   'src/openai-subscription/credentials.ts': ['openai.subscription.', 'provider.'],

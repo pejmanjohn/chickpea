@@ -5,10 +5,13 @@ import { listWebsiteLogins } from '../../browser/logins.ts';
 import { AgentRevisionConflictError } from '../../config/errors.ts';
 import { deploymentServesManyInstallations } from '../../config/installation-scope.ts';
 import { providerPreferences } from '../../config/provider-preferences.ts';
+import { PROVIDER_KEY_IDS } from '../../config/provider-key-ids.ts';
 import { agentSlackHandle } from '../../slack/agent-asks.ts';
 import { adminSettingsLinks } from '../admin-links.ts';
 import { managementActorPrincipal } from '../service.ts';
-import { callOperationId, requireVersion } from './changes.ts';
+import { adminVersion } from '../administration.ts';
+import type { AdministrationChange } from '../types.ts';
+import { applyChange, callOperationId, changeResult, requireVersion } from './changes.ts';
 import { fail, versionToken } from './conventions.ts';
 import { forManagedAgent, type FiveZeroDeps } from './reads.ts';
 import { zAgentId, zIdempotencyKey, zVersion } from './schemas.ts';
@@ -94,6 +97,7 @@ export const accountsOutput = z.strictObject({
   connections: z.array(z.strictObject({
     connectionId: z.string(), name: z.string(), scope: z.enum(['team', 'personal']), status: z.string(),
     agentId: z.string().optional(), agentName: z.string().optional(), canReconnect: z.boolean(),
+    unusedVersion: zVersion.optional(),
   })),
   nextCursor: z.string().optional(), adminUrl: z.string().optional(),
 });
@@ -119,6 +123,7 @@ export async function listWorkspaceConnections(deps: FiveZeroDeps, input: z.outp
       scope: account.ownerKind === 'team' ? 'team' as const : 'personal' as const,
       ...(binding && agentName ? { agentId: binding.agentId, agentName } : {}),
       canReconnect: Boolean(binding?.enabled && agentName),
+      ...(!binding ? { unusedVersion: adminVersion(actor, 'unused:' + account.id, account.revision) } : {}),
     };
   }));
   return {
@@ -127,7 +132,67 @@ export async function listWorkspaceConnections(deps: FiveZeroDeps, input: z.outp
   };
 }
 
+export const confirmedInput = z.strictObject({ version: zVersion, idempotencyKey: zIdempotencyKey });
+export const unusedInput = confirmedInput.extend({ connectionId: z.string().min(1).max(191) });
+
+export async function confirmAdminEdit(
+  deps: FiveZeroDeps, tool: string, args: z.output<typeof confirmedInput>, change: AdministrationChange,
+) {
+  const context = await deps.context();
+  if (change.kind === 'agent_setup') await forManagedAgent(deps.service.agentReader(context, change.agentId));
+  else await deps.service.settingsReader(context);
+  const result = await applyChange(deps, context, {
+    tool, args, operations: async () => [{ kind: 'admin_change', itemId: tool, version: args.version, change }],
+  });
+  return changeResult(deps, context, result);
+}
+
 export const providerInput = z.strictObject({ provider: z.enum(['openrouter', 'workers-ai']) });
+export const catalogInput = z.strictObject({
+  provider: z.enum([...PROVIDER_KEY_IDS, 'workers-ai']), query: z.string().trim().max(256).optional(),
+  offset: z.number().int().nonnegative().optional(),
+});
+export const catalogOutput = z.strictObject({
+  models: z.array(z.strictObject({
+    id: z.string(), model: z.string(), name: z.string().optional(), contextLength: z.number().optional(),
+  })),
+  total: z.number(), nextOffset: z.number().optional(),
+});
+
+export async function listProviderModels(deps: FiveZeroDeps, input: z.output<typeof catalogInput>) {
+  const { stores: { settings, env } } = await deps.service.settingsReader(await deps.context());
+  if (!settings || (input.provider === 'workers-ai' &&
+      (deploymentServesManyInstallations(env) || deploymentServesManyInstallations(deps.env)))) {
+    fail('not_allowed', 'This model list is unavailable here.');
+  }
+  const { browseProviderModels } = await import('../../config/browse-provider-models.ts');
+  const { loadModelCatalog } = await import('../../model-catalog/index.ts');
+  const { models } = await browseProviderModels(input.provider, settings, env, {
+    refresh: false,
+    refreshCatalog: () => loadModelCatalog(settings, env),
+    async served() {
+      const { chatModelPickerProviders } = await import('../../config/model-choices.ts');
+      const { listInstallationModelProviders } = await import('../../config/provider-keys.ts');
+      await loadModelCatalog(settings, env);
+      const groups = await chatModelPickerProviders({
+        settings, env, runtimeProviders: await listInstallationModelProviders(env, settings), funding: 'platform',
+      });
+      return groups.find(provider => provider.id === input.provider)?.suggestions ?? [];
+    },
+  }).catch(() => fail('temporarily_unavailable', 'Check the provider in Admin before listing its models again.'));
+  const query = input.query?.toLowerCase() ?? '';
+  const results = models.filter(model => [model.id, model.display_name].some(value => value?.toLowerCase().includes(query)));
+  const start = input.offset ?? 0;
+  const page = results.slice(start, start + 30);
+  return {
+    models: page.map(({ id, display_name, context_length }) => ({
+      id, model: input.provider + '/' + id, ...(display_name ? { name: display_name } : {}),
+      ...(context_length ? { contextLength: context_length } : {}),
+    })),
+    total: results.length, ...(start + page.length < results.length ? { nextOffset: start + page.length } : {}),
+  };
+}
+
 export const preferencesOutput = providerInput.extend({
   version: zVersion, favorites: z.array(z.string()), enabled: z.boolean().optional(),
 });

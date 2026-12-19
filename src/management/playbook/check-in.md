@@ -4,6 +4,10 @@ Give the person a short report on their Agents: what needs attention, how the te
 
 <!-- include: rules -->
 
+For workspace reports, Owners and Admins can check `get_workspace_usage` and `list_scheduled_activity`. Report costs as estimates and name any limits on the results.
+
+Use `get_installation` for Slack, GitHub, browser and sandbox readiness. Only on request, explain the effects and confirm `change_sandbox_settings` or the Owner’s `set_slack_app_mode`. Verify the result. Keep tokens and sign-ins on the authenticated page.
+
 ## 1. Health
 
 **One Agent** ("check on Ops", "how is Ops doing", "is Ops healthy", a health check of one): find its `agentId` with `list_agents`, then call `check_agent` with it. Don't stop at `list_agents` or `get_agent`: `check_agent` checks every part (connections, model, Slack presence, Channels, schedules, repositories, website logins) and returns each problem with a `fix`. It tests each custom connection once and changes nothing. Report it in text: when every check passes, say so in a line or two that name what was checked, then go on to use.

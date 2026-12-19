@@ -7,6 +7,7 @@ import { WebClient } from '@slack/web-api';
 import type { McpAuthenticatedPrincipal } from '../src/auth/mcp-oauth-routes.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
 import { listScheduleRunsOutput } from '../src/management/mcp-v5/schedule-runs-schemas.ts';
+import { eventsOutput } from '../src/management/mcp-v5/workspace-reports.ts';
 import { liveRunHistorySources } from '../src/management/run-history-live.ts';
 import { SqliteUsageStore } from '../src/usage/store.ts';
 import type { WorkspaceManagementService, WorkspaceManagementServiceInput } from '../src/management/service.ts';
@@ -61,6 +62,7 @@ async function harness(t: TestContext, suffix: string) {
     withdraw: async () => {},
   };
   const f = await authorityFixture(suffix, {
+    discoverSlackChannels: async () => ({ channels: [{ id: CHANNEL, name: 'briefs', isPrivate: false }] }),
     directScheduleThreads: threads,
     runHistory: async () => ({
       ...liveRunHistorySources({
@@ -290,6 +292,24 @@ function fakeSlack() {
     landNextPostUnconfirmed() { unconfirmed = true; },
   };
 }
+
+test('the workspace event feed includes schedule and occurrence events only while Slack confirms the Channel', async (t) => {
+  const h = await harness(t, 'workspace-activity');
+  const schedule = await h.channelSchedule();
+  await h.run(schedule, MIDNIGHT);
+  errorOf(await h.member('list_scheduled_activity', {}), 'not_allowed');
+  const feed = eventsOutput.parse((await h.owner('list_scheduled_activity', { scheduleId: schedule.id })).structuredContent);
+  const kinds = feed.events.map((row: { event: string }) => row.event);
+  assert.ok(kinds.includes('routine.created'));
+  assert.ok(kinds.includes('routine.occurrence_created'));
+  assert.doesNotMatch(JSON.stringify(feed), /metadata|actorId|receipt|Summarize/);
+  t.mock.method(h.f.service, 'discoverSlackChannels', async () => ({ channels: [] }));
+  const audit = t.mock.method(h.f.routines, 'listAuditEvents');
+  const hidden = await h.owner('list_scheduled_activity', { channelId: schedule.channelId });
+  assert.deepEqual(eventsOutput.parse(hidden.structuredContent), { events: [], limited: false });
+  assert.deepEqual(eventsOutput.parse((await h.owner('list_scheduled_activity', {})).structuredContent).events, []);
+  assert.equal(audit.mock.callCount(), 0);
+});
 
 function byRun(runs: readonly Receipt[]): Map<string, Receipt> {
   return new Map(runs.map((run) => [run.runId, run]));

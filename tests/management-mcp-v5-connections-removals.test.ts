@@ -1527,9 +1527,11 @@ test('a new wildcard requires the specific GitHub account chosen from this works
   assert.doesNotMatch(JSON.stringify(listing), /123456|installationId/);
   const [account] = listing.accounts;
   assert.equal(account.repository, 'Acme/*');
+  errorOf(await as('admin')('list_repositories', { ...target, accountVersion: account.accountVersion }), 'not_allowed');
   const edit = { ...target, version: await version(call, target.agentId), repositories: [account], idempotencyKey: 'all' };
   errorOf(await as('admin')('set_agent_repositories', edit), 'not_allowed');
   installation++;
+  errorOf(await call('list_repositories', { ...target, accountVersion: account.accountVersion }), 'changed_since_read');
   errorOf(await call('set_agent_repositories', edit), 'changed_since_read');
   assert.deepEqual((await f.config.getAgent(target.agentId)).repositories, []);
   const fresh = structured(await call('list_repository_accounts', target));

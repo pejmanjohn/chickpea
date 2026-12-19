@@ -1239,6 +1239,26 @@ export async function listRepositoryAccounts(deps: FiveZeroDeps, input: In<typeo
   };
 }
 
+export async function listRepositories(deps: FiveZeroDeps, input: In<typeof schemas.repositoriesInput>) {
+  const context = await deps.context();
+  const accounts = await repositoryAccounts(deps, context, input.agentId);
+  const selected = accounts.find(account => account.accountVersion === input.accountVersion);
+  const connection = await deps.service.githubConnection(context);
+  const { connectionHoldsInstallation, listInstallationRepos } = await import('../../config/github-app.ts');
+  if (!selected || !connection || !connectionHoldsInstallation(connection, selected.id)) {
+    fail('changed_since_read', 'Choose the connected account again with list_repository_accounts.');
+  }
+  const page = input.page ?? 1;
+  const result = await listInstallationRepos(connection, selected.id, { page, singlePage: true, q: input.query ?? '' })
+    .catch(() => fail('temporarily_unavailable', 'Chickpea could not read that GitHub account. Check its installation.'));
+  return {
+    repositories: result.repositories.map(({ fullName, private: restricted, defaultBranch }) => ({
+      repository: fullName, private: restricted, defaultBranch,
+    })),
+    ...(result.truncated ? { nextPage: page + 1 } : {}),
+  };
+}
+
 async function repositoryGrants(
   deps: FiveZeroDeps, context: ManagementActorContext, agent: SnapshotAgent,
   asked: In<typeof schemas.setAgentRepositoriesInput>['repositories'],

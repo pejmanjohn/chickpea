@@ -1126,10 +1126,14 @@ export class ConnectionAccountService {
     principal: AuthPrincipal;
     connectionAccountId: string;
     onFailure?: RevokeFailureMode;
+    unusedRevision?: number;
   }): Promise<ConnectionAccount> {
     const account = await this.findAccount(input.connectionAccountId);
     this.requireManage(input.principal, account);
-    return this.revokeOwnedAccount(account, input.onFailure ?? 'stay_closed');
+    if (input.unusedRevision !== undefined && (account.lifecycle === 'revoked' || account.revision !== input.unusedRevision)) {
+      throw new ConnectionAccountRevisionConflictError(account.id, input.unusedRevision, account.revision);
+    }
+    return this.revokeOwnedAccount(account, input.onFailure ?? 'stay_closed', input.unusedRevision);
   }
 
   /**
@@ -1146,6 +1150,7 @@ export class ConnectionAccountService {
   private async revokeOwnedAccount(
     account: ConnectionAccount,
     onFailure: RevokeFailureMode,
+    unusedRevision?: number,
   ): Promise<ConnectionAccount> {
     if (account.lifecycle === 'revoked') {
       try {
@@ -1165,10 +1170,10 @@ export class ConnectionAccountService {
     // Pause dependents before making the account unavailable. If secret
     // deletion fails, needs_attention remains a fail-closed intermediate state.
     const scheduleIndex = await buildConnectionScheduleIndex(this.dependencies.config);
-    const needsAttention = await this.dependencies.config.putConnectionAccount(
-      { ...account, lifecycle: 'needs_attention' },
-      account.revision,
-    );
+    const needsAttention = unusedRevision === undefined
+      ? await this.dependencies.config.putConnectionAccount({ ...account, lifecycle: 'needs_attention' }, account.revision)
+      : await this.dependencies.config.beginUnusedDisconnect(account.id, unusedRevision);
+    if (!needsAttention) throw new ConnectionAccountRevisionConflictError(account.id, account.revision, account.revision);
     let revoked: ConnectionAccount | undefined;
     let remote: { provider: ManagedConnectionProvider; policy: ConnectionAccountManagedPolicy } | undefined;
     try {
@@ -1196,26 +1201,33 @@ export class ConnectionAccountService {
         }
       }
     } catch (error) {
-      if (onFailure === 'restore') await this.restoreUnrevokedAccount(account, needsAttention, scheduleIndex);
+      if (onFailure === 'restore') await this.restoreUnrevokedAccount(account, needsAttention, scheduleIndex, unusedRevision !== undefined);
+      else if (unusedRevision !== undefined) await this.dependencies.config.finishUnusedDisconnect(account.id, needsAttention.revision, 'needs_attention');
       throw error;
     }
     // A refusal, a timeout or an unreadable reply may follow a deletion that
     // happened, so from here on a failure leaves the account closed.
-    if (remote) {
-      const { provider, policy } = remote;
-      await provider.revoke({ policy }).catch((cause: unknown) => {
-        throw new ManagedConnectionRemoteRevokeError(policy.adapterId, cause);
-      });
+    try {
+      if (remote) {
+        const { provider, policy } = remote;
+        await provider.revoke({ policy }).catch((cause: unknown) => {
+          throw new ManagedConnectionRemoteRevokeError(policy.adapterId, cause);
+        });
+      }
+      await tombstoneConnectionAccountSecret(
+        account.secretRefId,
+        undefined,
+        this.dependencies.settings,
+      );
+    } catch (error) {
+      if (!revoked && unusedRevision !== undefined) {
+        await this.dependencies.config.finishUnusedDisconnect(account.id, needsAttention.revision, 'needs_attention');
+      }
+      throw error;
     }
-    await tombstoneConnectionAccountSecret(
-      account.secretRefId,
-      undefined,
-      this.dependencies.settings,
-    );
-    revoked ??= await this.dependencies.config.putConnectionAccount(
-      { ...needsAttention, lifecycle: 'revoked' },
-      needsAttention.revision,
-    );
+    revoked ??= unusedRevision === undefined
+      ? await this.dependencies.config.putConnectionAccount({ ...needsAttention, lifecycle: 'revoked' }, needsAttention.revision)
+      : await this.dependencies.config.finishUnusedDisconnect(account.id, needsAttention.revision, 'revoked');
     try {
       await markRevokedConnectionDependencies(
         this.dependencies.config,
@@ -1239,12 +1251,11 @@ export class ConnectionAccountService {
     account: ConnectionAccount,
     needsAttention: ConnectionAccount,
     scheduleIndex: ConnectionScheduleIndex,
+    reserved: boolean,
   ): Promise<void> {
     try {
-      await this.dependencies.config.putConnectionAccount(
-        { ...needsAttention, lifecycle: account.lifecycle },
-        needsAttention.revision,
-      );
+      if (reserved) await this.dependencies.config.finishUnusedDisconnect(account.id, needsAttention.revision, account.lifecycle);
+      else await this.dependencies.config.putConnectionAccount({ ...needsAttention, lifecycle: account.lifecycle }, needsAttention.revision);
       await resumeDependentSchedules(this.dependencies.config, account.id, scheduleIndex);
     } catch {
       console.warn(JSON.stringify({

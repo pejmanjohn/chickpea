@@ -671,6 +671,14 @@ export const repositoryAccountsOutput = z.strictObject({
   accounts: z.array(z.strictObject({ repository: z.string(), accountVersion: zVersion })),
   nextOffset: z.number().optional(),
 });
+export const repositoriesInput = z.strictObject({
+  agentId: zAgentId, accountVersion: zVersion, query: z.string().trim().max(256).optional(),
+  page: z.number().int().min(1).max(1000000).optional(),
+});
+export const repositoriesOutput = z.strictObject({
+  repositories: z.array(z.strictObject({ repository: z.string(), private: z.boolean(), defaultBranch: z.string() })),
+  nextPage: z.number().optional(),
+});
 export const setAgentRepositoriesInput = z.strictObject({
   agentId: zAgentId,
   version: zAgentVersion,

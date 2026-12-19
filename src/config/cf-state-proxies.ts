@@ -2042,6 +2042,19 @@ export class CfConfigStore implements ConfigStore {
     );
   }
 
+  async beginUnusedDisconnect(id: string, revision: number): Promise<ConnectionAccount | undefined> {
+    return (await rpcVia(this.stub, 'configBeginUnusedDisconnect', (stub) =>
+      withStoreFallback<StateRpcResult<ConnectionAccount | null>>(
+        'configBeginUnusedDisconnect',
+        () => stub.configBeginUnusedDisconnect(id, revision),
+        async () => ({ ok: true, value: null }),
+      ))) ?? undefined;
+  }
+
+  async finishUnusedDisconnect(id: string, revision: number, lifecycle: ConnectionAccount['lifecycle']): Promise<ConnectionAccount> {
+    return rpcVia(this.stub, 'configFinishUnusedDisconnect', (stub) => stub.configFinishUnusedDisconnect(id, revision, lifecycle));
+  }
+
   async saveManagedSelection(
     account: ConnectionAccount, expected: AgentConnectionBinding, next: AgentConnectionBindingInput,
   ): Promise<AgentOwnedConnection | undefined> {

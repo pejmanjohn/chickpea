@@ -1338,6 +1338,30 @@
             ]
           }
         },
+        "configBeginUnusedDisconnect": {
+          "params": [
+            {
+              "name": "id",
+              "type": "string"
+            },
+            {
+              "name": "revision",
+              "type": "number"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              {
+                "union": [
+                  "#ConnectionAccount",
+                  "null"
+                ]
+              }
+            ]
+          },
+          "fallback": true
+        },
         "configCreateAgent": {
           "params": [
             {
@@ -1529,6 +1553,28 @@
             "ref": "#StateRpcResult",
             "args": [
               "#WorkspaceInstallation"
+            ]
+          }
+        },
+        "configFinishUnusedDisconnect": {
+          "params": [
+            {
+              "name": "id",
+              "type": "string"
+            },
+            {
+              "name": "revision",
+              "type": "number"
+            },
+            {
+              "name": "lifecycle",
+              "type": "#ConnectionAccountLifecycle"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "#ConnectionAccount"
             ]
           }
         },
@@ -4354,6 +4400,105 @@
         "\"unknown\""
       ]
     },
+    "AdministrationChange": {
+      "union": [
+        {
+          "object": {
+            "action": {
+              "union": [
+                "\"cancel_install\"",
+                "\"disable\"",
+                "\"enable\"",
+                "\"request_install\""
+              ]
+            },
+            "kind": "\"sandbox\""
+          }
+        },
+        {
+          "object": {
+            "action": {
+              "union": [
+                "\"complete\"",
+                "\"resume\"",
+                "\"skip\""
+              ]
+            },
+            "kind": "\"onboarding\""
+          }
+        },
+        {
+          "object": {
+            "action": {
+              "union": [
+                {
+                  "object": {
+                    "channelId": "string",
+                    "kind": "\"channel\""
+                  }
+                },
+                {
+                  "object": {
+                    "key": "string",
+                    "kind": "\"remove_schedule\""
+                  }
+                },
+                {
+                  "object": {
+                    "kind": "\"dismiss\""
+                  }
+                },
+                {
+                  "object": {
+                    "kind": {
+                      "union": [
+                        "\"cancel\"",
+                        "\"recover\"",
+                        "\"start\""
+                      ]
+                    }
+                  }
+                }
+              ]
+            },
+            "agentId": "string",
+            "kind": "\"agent_setup\""
+          }
+        },
+        {
+          "object": {
+            "allowedHosts": {
+              "array": {
+                "union": [
+                  "\"files.pythonhosted.org\"",
+                  "\"pypi.org\"",
+                  "\"registry.npmjs.org\""
+                ]
+              }
+            },
+            "kind": "\"sandbox_limits\"",
+            "monthlySessionCap": "number"
+          }
+        },
+        {
+          "object": {
+            "connectionId": "string",
+            "kind": "\"disconnect_unused\""
+          }
+        },
+        {
+          "object": {
+            "kind": "\"slack_mode\"",
+            "mode": {
+              "union": [
+                "\"own_app\"",
+                "\"shared\""
+              ]
+            }
+          }
+        }
+      ]
+    },
     "AdmissionAgentWake": {
       "object": {
         "instanceId": "string",
@@ -7099,6 +7244,7 @@
         "kind": "\"chickpea_handoff\"",
         "requestedAction": {
           "union": [
+            "\"admin_change\"",
             "\"archive_agent\"",
             "\"control_routine\"",
             "\"create_agent\"",
@@ -11919,6 +12065,7 @@
               "itemId": "string",
               "operationKind": {
                 "union": [
+                  "\"admin_change\"",
                   "\"archive_agent\"",
                   "\"control_routine\"",
                   "\"create_agent\"",
@@ -12040,6 +12187,14 @@
                       "agent?": "#ManagementAgentLabel",
                       "kind": "\"reassign_routine_agent\"",
                       "routine?": "string"
+                    }
+                  },
+                  {
+                    "object": {
+                      "confirm": "string",
+                      "consequence": "string",
+                      "kind": "\"admin_change\"",
+                      "question": "string"
                     }
                   },
                   {
@@ -12154,6 +12309,7 @@
               "itemId": "string",
               "operationKind": {
                 "union": [
+                  "\"admin_change\"",
                   "\"archive_agent\"",
                   "\"control_routine\"",
                   "\"create_agent\"",
@@ -12275,6 +12431,14 @@
                       "agent?": "#ManagementAgentLabel",
                       "kind": "\"reassign_routine_agent\"",
                       "routine?": "string"
+                    }
+                  },
+                  {
+                    "object": {
+                      "confirm": "string",
+                      "consequence": "string",
+                      "kind": "\"admin_change\"",
+                      "question": "string"
                     }
                   },
                   {
@@ -12421,6 +12585,7 @@
     },
     "ManagementItemOutcome": {
       "object": {
+        "adminSummary?": "string",
         "changed?": {
           "array": "#ManagementObjectRef"
         },
@@ -12439,6 +12604,7 @@
         "links?": "#ManagementResultLinks",
         "operationKind": {
           "union": [
+            "\"admin_change\"",
             "\"archive_agent\"",
             "\"control_routine\"",
             "\"create_agent\"",
@@ -12545,6 +12711,7 @@
             "\"memory\"",
             "\"provider\"",
             "\"routine\"",
+            "\"settings\"",
             "\"workspace_model\""
           ]
         },
@@ -12822,6 +12989,17 @@
             "itemId": "string",
             "kind": "\"remove_website_login\"",
             "loginId": "string"
+          }
+        },
+        {
+          "object": {
+            "change": "#AdministrationChange",
+            "dependsOn?": {
+              "array": "string"
+            },
+            "itemId": "string",
+            "kind": "\"admin_change\"",
+            "version": "string"
           }
         },
         {
@@ -13237,6 +13415,17 @@
                 "itemId": "string",
                 "kind": "\"remove_website_login\"",
                 "loginId": "string"
+              }
+            },
+            {
+              "object": {
+                "change": "#AdministrationChange",
+                "dependsOn?": {
+                  "array": "string"
+                },
+                "itemId": "string",
+                "kind": "\"admin_change\"",
+                "version": "string"
               }
             },
             {

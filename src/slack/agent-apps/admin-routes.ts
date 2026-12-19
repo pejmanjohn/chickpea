@@ -13,7 +13,7 @@ import { isOwnerSession } from '../../auth/permissions.ts';
 import type { AuthPrincipal } from '../../auth/types.ts';
 import { UnknownAgentError } from '../../config/errors.ts';
 import type { PlatformEnv } from '../../config/state-backend.ts';
-import { tagStateStub } from '../../config/state-rpc.ts';
+import { stateStoreKnowsMode } from './mode-support.ts';
 import type { AgentChannelGrant, CustomAgentConfig } from '../../config/types.ts';
 import type { IdentityStore } from '../../identity/types.ts';
 import { requestOrigin } from '../../http/request-origin.ts';
@@ -25,22 +25,6 @@ import { TOKEN_PAGE_PATH } from './pages.ts';
 import type { AgentSlackApps } from './service.ts';
 import { AGENT_SLACK_APPS_MODES, type AgentSlackAppsSetting } from './setting.ts';
 import { SlackUnavailable } from './slack-api.ts';
-
-/**
- * Whether the installation's state store, which applies every change made
- * through Chickpea in Slack, runs code that knows the mode. A deploy leaves it
- * on the code before for minutes, and code from before the mode refuses the
- * question; a store that cannot be asked counts as not yet. Node has no state
- * store binding and one process.
- */
-async function stateStoreKnowsMode(env: PlatformEnv | undefined): Promise<boolean> {
-  if (!env?.TAG_STATE) return true;
-  try {
-    return (await tagStateStub(env).threadRunnerTurn({ kind: 'knowsAgentAppsMode' })).ok;
-  } catch {
-    return false;
-  }
-}
 
 /** The workspace API's root; see `createAgentSlackAppAdminRoutes` for each route and its JSON. */
 const API = '/admin/api/slack-apps';

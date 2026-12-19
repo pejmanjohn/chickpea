@@ -18,6 +18,7 @@ import {
   getCachedInstallationToken,
   getGithubConnection,
   getRepositoryInstallation,
+  listInstallationRepos,
   GITHUB_API_BASE,
   githubErrorIsRateLimited,
   githubErrorStatus,
@@ -189,6 +190,34 @@ test('mintAppJwt creates the expected claims and a verifiable RS256 signature', 
     ),
     true,
   );
+});
+
+test('repository browsing uses only metadata, including when the match is on the next page', async () => {
+  const app = { mode: 'app' as const, appId: '12345', appSlug: 'example', privateKeyPem: rsaKeys().pkcs8 };
+  const pages: string[] = [];
+  const fetchPage: typeof fetch = async (input, init) => {
+    if (init?.method === 'POST') {
+      assert.deepEqual(JSON.parse(String(init.body)), { permissions: { metadata: 'read' } });
+      return Response.json({ token: 'synthetic', expires_at: '2030-01-01T00:00:00Z' }, { status: 201 });
+    }
+    const url = new URL(String(input));
+    assert.equal(url.searchParams.get('per_page'), '40');
+    const page = url.searchParams.get('page')!;
+    pages.push(page);
+    const repositories = Array.from({ length: page === '1' ? 40 : 1 }, (_, i) => ({
+      full_name: page === '1' ? 'example/project' + i : 'example/needle', private: true, default_branch: 'main',
+    }));
+    return Response.json({ total_count: 41, repositories });
+  };
+  const opts = { singlePage: true as const, q: 'needle' };
+  const first = await listInstallationRepos(app, 42, opts, fetchPage);
+  assert.deepEqual(first.repositories, []);
+  assert.equal(first.truncated, true);
+  assert.deepEqual(pages, ['1']);
+  const last = await listInstallationRepos(app, 42, { ...opts, page: 2 }, fetchPage);
+  assert.deepEqual(last.repositories, [{ fullName: 'example/needle', private: true, defaultBranch: 'main' }]);
+  assert.equal(last.truncated, false);
+  assert.deepEqual(pages, ['1', '2']);
 });
 
 test('createInstallationToken down-scopes repositories and permissions', async () => {

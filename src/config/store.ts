@@ -207,6 +207,7 @@ function requiredConnectionArray<T>(raw: unknown, agentId: string, lane: string)
 const MAX_STORED_SLACK_PUBLIC_CONTEXT_ROWS = 200;
 const SLACK_PUBLIC_CONTEXT_RETENTION_MS = 30 * 24 * 60 * 60_000;
 const SLACK_PUBLIC_CONTEXT_PRUNE_INTERVAL_MS = 60_000;
+const UNUSED_DISCONNECT_RETRY_MS = 15 * 60_000;
 
 interface AgentRow {
   id: string;
@@ -626,6 +627,8 @@ export interface ConfigStore {
     expectedRevision?: number,
   ): Promise<ConnectionAccount>;
   createAgentOwnedConnection(input: AgentOwnedConnectionInput): Promise<AgentOwnedConnection>;
+  beginUnusedDisconnect(id: string, revision: number): Promise<ConnectionAccount | undefined>;
+  finishUnusedDisconnect(id: string, revision: number, lifecycle: ConnectionAccount['lifecycle']): Promise<ConnectionAccount>;
   saveManagedSelection(
     account: ConnectionAccount, expected: AgentConnectionBinding, next: AgentConnectionBindingInput,
   ): Promise<AgentOwnedConnection | undefined>;
@@ -2134,6 +2137,9 @@ export class ConfigStoreLogic {
       'SELECT * FROM config_connection_accounts WHERE id = ?',
       input.id,
     ) as unknown as ConnectionAccountRow | undefined;
+    if (current && this.disconnectReserved(input.id)) {
+      throw new ConnectionAccountRevisionConflictError(input.id, expectedRevision ?? 0, current.revision);
+    }
     refuseV2SlotsUnderEnvOverride(input, current && rowToConnectionAccount(current).policy);
     const now = Date.now();
     if (!current) {
@@ -2218,6 +2224,40 @@ export class ConfigStoreLogic {
       const account = this.putConnectionAccount(input.account, 0);
       const binding = this.putAgentConnectionBindingRow(input.binding);
       return { account, binding };
+    });
+  }
+
+  private disconnectReserved(id: string): boolean {
+    return Boolean(this.db.get('SELECT 1 FROM config_meta WHERE key = ?', 'unused_disconnect:' + id));
+  }
+
+  /** Reserve an unattached account before any remote revocation or secret deletion. */
+  beginUnusedDisconnect(id: string, revision: number): ConnectionAccount | undefined {
+    return this.db.transaction(() => {
+      if (this.getAgentConnectionBindingForAccount(id)) return undefined;
+      const row = this.db.get('SELECT * FROM config_connection_accounts WHERE id = ?', id) as unknown as ConnectionAccountRow | undefined;
+      if (!row || row.revision !== revision || row.lifecycle === 'revoked') return undefined;
+      // If a Worker died, only a newly confirmed removal may take over. The old
+      // revision can no longer finish and ordinary edits and binds stay fenced.
+      if (this.disconnectReserved(id)) {
+        if (row.lifecycle !== 'needs_attention' || Date.now() - row.updated_at < UNUSED_DISCONNECT_RETRY_MS) return undefined;
+        this.db.run('DELETE FROM config_meta WHERE key = ?', 'unused_disconnect:' + id);
+      }
+      const account = rowToConnectionAccount(row);
+      const reserved = this.putConnectionAccount({ ...account, lifecycle: 'needs_attention' }, revision);
+      this.db.run('INSERT INTO config_meta (key, value) VALUES (?, ?)', 'unused_disconnect:' + id, String(reserved.revision));
+      return reserved;
+    });
+  }
+
+  /** Release the fence and change state together. A failed write keeps the fence. */
+  finishUnusedDisconnect(id: string, revision: number, lifecycle: ConnectionAccount['lifecycle']): ConnectionAccount {
+    return this.db.transaction(() => {
+      const row = this.db.get('SELECT * FROM config_connection_accounts WHERE id = ?', id) as unknown as ConnectionAccountRow | undefined;
+      if (!row || row.revision !== revision || !this.db.run(
+        'DELETE FROM config_meta WHERE key = ? AND value = ?', 'unused_disconnect:' + id, String(revision),
+      ).changes) throw new ConnectionAccountRevisionConflictError(id, revision, row?.revision ?? 0);
+      return this.writeConnectionAccount({ ...rowToConnectionAccount(row), lifecycle }, revision);
     });
   }
 
@@ -2323,6 +2363,8 @@ export class ConfigStoreLogic {
         account.policy.accountRef,
       );
       if (holders.every(({ id }) => id === account.id)) return { kind: 'last_reference' as const };
+      // A sibling keeps the remote sign-in. This transaction ends the reservation.
+      this.db.run('DELETE FROM config_meta WHERE key = ? AND value = ?', 'unused_disconnect:' + account.id, String(account.revision));
       return {
         kind: 'released' as const,
         account: this.writeConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision),
@@ -2373,7 +2415,7 @@ export class ConfigStoreLogic {
   private putAgentConnectionBindingRow(input: AgentConnectionBindingInput): AgentConnectionBinding {
     this.requireActiveUserAgent(input.agentId);
     const account = this.db.get(
-      'SELECT provider_id, workspace_id FROM config_connection_accounts WHERE id = ?',
+      'SELECT provider_id, workspace_id, lifecycle, revision FROM config_connection_accounts WHERE id = ?',
       input.connectionAccountId,
     );
     if (!account) throw new Error(`Unknown connection account ${input.connectionAccountId}`);
@@ -2388,6 +2430,9 @@ export class ConfigStoreLogic {
       );
     }
     const existing = this.getAgentConnectionBindingForAccount(input.connectionAccountId);
+    if (!existing && (account.lifecycle === 'revoked' || this.disconnectReserved(input.connectionAccountId))) {
+      throw new Error('An unavailable connection account cannot be attached to an Agent.');
+    }
     if (existing && existing.agentId !== input.agentId) {
       throw new ConnectionAccountAlreadyBoundError(input.connectionAccountId, existing.agentId);
     }

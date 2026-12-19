@@ -81,6 +81,7 @@ function managementAuditTarget(operation: ManagementOperation): string {
     return `channel:${operation.workspaceId}:${operation.channelId}`;
   }
   if (operation.kind === 'update_member') return `membership:${operation.membershipId}`;
+  if (operation.kind === 'admin_change') return `workspace:${operation.change.kind}`;
   if (operation.kind === 'remove_provider_credential') return `provider:${operation.providerId}`;
   if (isRoutineOperation(operation)) {
     return `routine:${operation.routineId ?? `${operation.workspaceId}:${'channelId' in operation ? operation.channelId : 'current_dm_thread'}`}`;

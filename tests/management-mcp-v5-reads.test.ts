@@ -38,6 +38,7 @@ const SCHEMES = [{ type: 'oauth2', scopes: ['chickpea:workspace'] }];
 const CARD_TOOLS: Readonly<Record<string, string>> = {
   ...Object.fromEntries([
     'propose_agent', 'propose_agent_change', 'create_agent', 'undo_change', 'archive_agent',
+    'change_agent_setup', 'change_sandbox_settings', 'remove_unused_connection', 'set_slack_app_mode', 'update_onboarding',
     'delete_agent', 'remove_connection', 'remove_website_login', 'delete_schedule', 'remove_model_provider_key', 'update_member',
   ].map((tool) => [tool, CARD_URIS['agent-card']])),
   connect_service: CARD_URIS['connect-card'],
@@ -175,7 +176,8 @@ for (const protocol of [LEGACY, MODERN]) {
       } else {
         // check_agent's and test_connection's connection checks send one request each to hosts the workspace configured,
         // and inspect_connection contacts the URL it is given.
-        const openWorld = ['check_agent', 'test_connection', 'inspect_connection', 'get_connection_access', 'list_repository_accounts'].includes(tool.name);
+        const openWorld = ['check_agent', 'test_connection', 'inspect_connection', 'get_connection_access', 'list_repository_accounts',
+          'get_agent_setup', 'get_installation', 'list_provider_models', 'list_repositories', 'list_scheduled_activity'].includes(tool.name);
         assert.deepEqual(annotations, openWorld ? { ...READ_5, openWorldHint: true } : READ_5, tool.name);
       }
       assert.deepEqual(tool.securitySchemes, SCHEMES, `${tool.name}: descriptor securitySchemes`);

@@ -7,6 +7,10 @@ import { createMcpHandler } from '@modelcontextprotocol/server';
 import type { McpAuthenticatedPrincipal } from '../src/auth/mcp-oauth-routes.ts';
 import { AuthorizationError } from '../src/auth/permissions.ts';
 import { signInGroupPolicy } from '../src/config/sign-in-group.ts';
+import { beginOnboardingJourney, selectOnboardingProvider, startOnboardingTry } from '../src/config/onboarding-state.ts';
+import { AGENT as RECIPE, WORKSPACE, recipeAgent, recipeKit, waitingSetup } from './helpers/agent-recipe-setup.ts';
+import { configureAgentSlackApps } from '../src/slack/agent-apps/host.ts';
+import { primeProviderModelCache, invalidateProviderModelCache } from '../src/config/provider-models.ts';
 import type { ConnectionAccount, ConnectionAccountManagedPolicy } from '../src/config/types.ts';
 import { MANAGED_CONNECTOR_CATALOG } from '../src/connections/catalog/index.ts';
 import { createManagedConnectionProviderRegistry } from '../src/connections/managed.ts';
@@ -46,8 +50,8 @@ const CUSTOMERS = {
 };
 const CHOSEN = { customerIds: ['customer_synthetic'] };
 
-async function harness(t: TestContext, suffix: string, options: { member?: boolean; service?: Parameters<typeof createManagementAdapterFixture>[1] } = {}) {
-  const f = await createManagementAdapterFixture(suffix, options.service);
+async function harness(t: TestContext, suffix: string, options: { member?: boolean; service?: Parameters<typeof createManagementAdapterFixture>[1]; teamId?: string } = {}) {
+  const f = await createManagementAdapterFixture(suffix, options.service, options);
   t.after(() => f.close());
   if (options.member) {
     await f.identity.updateMembershipAuthority({
@@ -235,11 +239,184 @@ test('a private Channel placement closes the unplaced DM setting even if the Age
   }), 'not_allowed');
 });
 
+test('only the Owner can finish onboarding and only after choosing a model', async (t) => {
+  const { call, as, f, teamId } = await harness(t, 'onboard', { service: ({ settings }) => ({ settings }) });
+  const initial = await beginOnboardingJourney(f.settings);
+  const read = async () => structured(await call('get_onboarding'));
+  errorOf(await as('admin')('get_onboarding'), 'not_allowed');
+  const before = await read();
+  assert.equal(before.status, 'choose_model');
+  assert.equal((await call('update_onboarding', { action: 'complete', version: before.version, idempotencyKey: 'early' })).isError, true);
+  const selected = await selectOnboardingProvider(f.settings, { expectedRevision: initial.revision, workspaceId: teamId, providerId: 'anthropic' });
+  await startOnboardingTry(f.settings, {
+    expectedRevision: selected.revision, modelId: 'anthropic/test', slackUserId: f.owner.user.slackUserId!, agentId: AGENT,
+  });
+  for (const action of ['skip', 'resume', 'complete']) {
+    const current = await read();
+    assert.equal(current.status, 'active');
+    const proposal = structured(await call('update_onboarding', { action, version: current.version, idempotencyKey: action }));
+    assert.equal((await read()).version, current.version);
+    assert.equal(structured(await call('confirm_change', { confirmToken: proposal.confirmation.confirmToken })).status, 'done');
+    assert.equal((await read()).skipped, action === 'skip');
+  }
+  assert.equal((await read()).status, 'complete');
+});
+
+test('the creator starts only ready schedules after confirmation, then clears the remaining checklist', async (t) => {
+  const kit = recipeKit();
+  t.after(() => kit.db.close());
+  const { f, call, as } = await harness(t, 'checklist', {
+    teamId: WORKSPACE, service: { config: kit.config, pendingSetup: kit.dependencies, routines: kit.routines },
+  });
+  kit.dependencies.identity = f.identity;
+  await kit.create(undefined, recipeAgent({ creatorMembershipId: f.owner.membership.id }));
+  await kit.join();
+  const target = { agentId: RECIPE };
+  const read = async () => structured(await call('get_agent_setup', target));
+  errorOf(await as('admin')('get_agent_setup', target), 'not_allowed');
+  const original = await read();
+  assert.deepEqual(original.schedules[0].needs, [{ service: 'linear', state: 'not_connected' }]);
+  const propose = async (action: string, extra = {}) => structured(await call('change_agent_setup', {
+    ...target, version: (await read()).version, action, idempotencyKey: action, ...extra,
+  })).confirmation.confirmToken;
+  const start = await propose('start');
+  assert.deepEqual(kit.liveRoutines(), []);
+  const started = structured(await call('confirm_change', { confirmToken: start }));
+  assert.equal(started.status, 'done');
+  assert.match(started.summary, /Schedules started: 1. Still waiting: 1/);
+  assert.equal(kit.liveRoutines().length, 1);
+  assert.equal((await read()).schedules.length, 1);
+  const remove = await propose('remove_schedule', { key: 'weekly' });
+  structured(await call('confirm_change', { confirmToken: remove }));
+  const dismiss = await propose('dismiss');
+  const agent = await kit.config.getAgent(RECIPE);
+  await kit.config.updateAgent(RECIPE, { instructions: 'Summarize the latest totals.' }, agent.revision);
+  assert.equal((await call('confirm_change', { confirmToken: dismiss })).isError, true);
+  assert.equal((await read()).services.length, 1);
+  const final = structured(await call('change_agent_setup', {
+    ...target, version: (await read()).version, action: 'dismiss', idempotencyKey: 'fresh',
+  }));
+  structured(await call('confirm_change', { confirmToken: final.confirmation.confirmToken }));
+  assert.equal((await read()).status, 'complete');
+  assert.equal(kit.liveRoutines().length, 1);
+});
+
+test('a schedule start cannot silently switch accounts, and the creator can inspect a complete long task', async (t) => {
+  const kit = recipeKit();
+  t.after(() => kit.db.close());
+  const { f, call } = await harness(t, 'setup-account', {
+    teamId: WORKSPACE, service: { config: kit.config, pendingSetup: kit.dependencies, routines: kit.routines },
+  });
+  kit.dependencies.identity = f.identity;
+  const setup = waitingSetup();
+  setup.schedules[0]!.task = '🌍'.repeat(401) + ' Read my list.';
+  await kit.create(setup, recipeAgent({ creatorMembershipId: f.owner.membership.id }));
+  await kit.join();
+  await kit.connect('first');
+  const target = { agentId: RECIPE };
+  const original = structured(await call('get_agent_setup', target));
+  const [first] = original.schedules;
+  const more = structured(await call('get_agent_setup', { ...target, key: first.key, taskOffset: first.nextTaskOffset }));
+  assert.equal(first.task + more.schedules[0].task, setup.schedules[0]!.task);
+  assert.deepEqual(first.needs, []);
+  const start = structured(await call('change_agent_setup', {
+    ...target, version: original.version, action: 'start', idempotencyKey: 'start-original',
+  }));
+  const prior = (await kit.config.listConnectionAccounts(WORKSPACE))[0]!;
+  await kit.config.putConnectionAccount({ ...prior, lifecycle: 'needs_attention' }, prior.revision);
+  await kit.connect('second');
+  const fresh = structured(await call('get_agent_setup', target));
+  assert.deepEqual(fresh.schedules, original.schedules);
+  assert.notEqual(fresh.version, original.version);
+  assert.equal((await call('confirm_change', { confirmToken: start.confirmation.confirmToken })).isError, true);
+  assert.deepEqual(kit.liveRoutines(), []);
+});
+
+test('the provider catalog includes unstarred models and supports search and continuation for administrators', async (t) => {
+  const { call, as } = await harness(t, 'catalog', { member: true, service: ({ settings }) => ({ settings }) });
+  const provider = 'openrouter';
+  t.after(() => invalidateProviderModelCache(provider));
+  primeProviderModelCache(provider, Array.from({ length: 31 }, (_, i) => ({
+    id: 'model-' + i, display_name: i === 30 ? 'Newest' : 'Other',
+  })), undefined);
+  errorOf(await as('admin')('list_provider_models', { provider }), 'not_allowed');
+  const first = structured(await call('list_provider_models', { provider }));
+  assert.equal(first.total, 31);
+  assert.equal(first.models.length, 30);
+  const last = structured(await call('list_provider_models', { provider, offset: first.nextOffset }));
+  assert.deepEqual(last.models, [{ id: 'model-30', name: 'Newest', model: 'openrouter/model-30' }]);
+  assert.deepEqual(structured(await call('list_provider_models', { provider, query: 'NEW' })).models, last.models);
+});
+
+test('standalone sandbox configuration needs confirmation, compares every setting and never accepts an arbitrary host', async (t) => {
+  const { call, f, as } = await harness(t, 'sandbox', { member: true, service: ({ settings }) => ({ settings }) });
+  errorOf(await as('admin')('get_installation'), 'not_allowed');
+  const read = async () => structured(await call('get_installation')).sandbox;
+  const before = await read();
+  const input = { version: before.version, action: 'configure', allowedHosts: ['pypi.org'], monthlySessionCap: 12, idempotencyKey: 'limits' };
+  assert.equal((await call('change_sandbox_settings', { ...input, allowedHosts: ['example.org'] })).isError, true);
+  errorOf(await call('change_sandbox_settings', { version: before.version, action: 'enable', idempotencyKey: 'early' }), 'invalid_input');
+  const proposal = structured(await call('change_sandbox_settings', input));
+  assert.match(proposal.confirmation.preview, /pypi.org.*12/);
+  assert.deepEqual(await read(), before);
+  await f.settings.setSetting('sandbox.enabled', 'false');
+  assert.equal((await call('confirm_change', { confirmToken: proposal.confirmation.confirmToken })).isError, true);
+  assert.equal(await f.settings.getSetting('sandbox.monthlySessionCap'), undefined);
+  const fresh = structured(await call('change_sandbox_settings', { ...input, version: (await read()).version, idempotencyKey: 'fresh' }));
+  structured(await call('confirm_change', { confirmToken: fresh.confirmation.confirmToken }));
+  assert.deepEqual((await read()).allowedHosts, ['pypi.org']);
+  assert.equal((await read()).monthlySessionCap, 12);
+});
+
+test('only an Owner can see and confirm Slack app mode when the host offers it', async (t) => {
+  configureAgentSlackApps({ requestUrls: () => ({ events: '', interactions: '' }), redirectUri: '', allowUrl: () => '', addUrl: () => '' });
+  t.after(() => configureAgentSlackApps(undefined));
+  const { call, as } = await harness(t, 'slack-mode', { service: ({ settings }) => ({ settings }) });
+  const read = async () => structured(await call('get_installation')).slackApps;
+  const { version, mode } = await read();
+  assert.equal(mode, 'shared');
+  assert.equal(structured(await as('admin')('get_installation')).slackApps, undefined);
+  const edit = { mode: 'own_app', version, idempotencyKey: 'switch' };
+  assert.equal((await as('admin')('set_slack_app_mode', edit)).isError, true);
+  const proposal = structured(await call('set_slack_app_mode', edit));
+  assert.equal((await read()).mode, 'shared');
+  structured(await call('confirm_change', { confirmToken: proposal.confirmation.confirmToken }));
+  assert.equal((await read()).mode, 'own_app');
+});
+
+test('a failed Slack placement leaves shared mode saved and can be retried', async (t) => {
+  configureAgentSlackApps({ requestUrls: () => ({ events: '', interactions: '' }), redirectUri: '', allowUrl: () => '', addUrl: () => '' });
+  t.after(() => configureAgentSlackApps(undefined));
+  const kit = recipeKit();
+  t.after(() => kit.db.close());
+  await kit.create();
+  let attempts = 0;
+  const { call } = await harness(t, 'retry-shared', { teamId: WORKSPACE, service: ({ settings }) => ({
+    settings, config: kit.config, async placeWaitingAgents() {
+      if (++attempts === 1) throw new Error('test failure');
+    },
+  }) });
+  for (const idempotencyKey of ['first', 'second']) {
+    const { version, mode, waitingAgents } = structured(await call('get_installation')).slackApps;
+    assert.equal(mode, 'shared');
+    assert.equal(waitingAgents, 1);
+    const proposal = structured(await call('set_slack_app_mode', { mode, version, idempotencyKey }));
+    const result = structured(await call('confirm_change', { confirmToken: proposal.confirmation.confirmToken }));
+    assert.match(result.summary, idempotencyKey === 'first' ? /could not be confirmed/ : /still waiting: 1/);
+  }
+  assert.equal(attempts, 2);
+});
+
 test('hosted installations cannot read or change Workers AI', async (t) => {
   const { call, f } = await harness(t, 'hosted-preferences', { service: ({ settings }) => ({
     settings, env: { CHICKPEA_TENANCY: 'installation' },
   }) });
   const target = { provider: 'workers-ai' };
+  const hosted = structured(await call('get_installation'));
+  assert.equal(hosted.sandbox, undefined);
+  assert.equal(hosted.browserConnected, undefined);
+  assert.equal(hosted.links.sandbox, undefined);
+  assert.equal((await call('change_sandbox_settings', { action: 'disable', version: '0123456789abcdef', idempotencyKey: 'hosted' })).isError, true);
   errorOf(await call('get_model_preferences', target), 'not_allowed');
   errorOf(await call('set_model_preferences', {
     ...target, version: '0000000000000000', enabled: false, idempotencyKey: 'disable',
@@ -248,6 +425,73 @@ test('hosted installations cannot read or change Workers AI', async (t) => {
   const read = structured(await call('get_model_preferences', { provider: 'openrouter' }));
   assert.equal(read.enabled, undefined);
   assert.deepEqual(read.favorites, []);
+});
+
+test('only a fresh removal can take over an abandoned disconnect, fencing the late response', async (t) => {
+  const { f, teamId } = await harness(t, 'abandoned');
+  await seedSharedNotion(f, teamId, { unusedFirst: true });
+  const { account } = await notion(f, teamId, NOTION);
+  const abandoned = await f.config.beginUnusedDisconnect(account.id, account.revision);
+  assert.ok(abandoned);
+  const later = Date.now() + 16 * 60_000;
+  t.mock.method(Date, 'now', () => later);
+  await assert.rejects(f.config.putConnectionAccount({ ...abandoned, lifecycle: 'ready' }, abandoned.revision));
+  const retry = await f.config.beginUnusedDisconnect(account.id, abandoned.revision);
+  assert.ok(retry && retry.revision > abandoned.revision);
+  assert.equal(retry.lifecycle, 'needs_attention');
+  await assert.rejects(f.config.finishUnusedDisconnect(account.id, abandoned.revision, 'ready'));
+  await assert.rejects(f.config.putAgentConnectionBinding({
+    agentId: AGENT, connectionAccountId: account.id, providerId: 'notion', allowedCapabilities: NOTION_READS, enabled: true,
+  }));
+  assert.equal((await f.config.releaseSignInReference({ connectionAccountId: account.id, expectedRevision: retry.revision })).kind, 'released');
+});
+
+test('a reserved disconnect excludes a new binding and leaves a shared sign-in in use', async (t) => {
+  const { f, teamId } = await harness(t, 'reserved');
+  await seedSharedNotion(f, teamId, { unusedFirst: true });
+  const { account: sibling } = await notion(f, teamId, NOTION);
+  const reserved = await f.config.beginUnusedDisconnect(sibling.id, sibling.revision);
+  assert.ok(reserved);
+  assert.equal(await f.config.beginUnusedDisconnect(sibling.id, reserved.revision), undefined);
+  await assert.rejects(f.config.putConnectionAccount({ ...reserved, lifecycle: 'ready' }, reserved.revision));
+  await assert.rejects(f.config.finishUnusedDisconnect(sibling.id, sibling.revision, 'ready'));
+  await assert.rejects(f.config.putAgentConnectionBinding({
+    agentId: AGENT, connectionAccountId: sibling.id, providerId: 'notion', allowedCapabilities: NOTION_READS, enabled: true,
+  }), /cannot be attached/);
+  const restored = await f.config.finishUnusedDisconnect(sibling.id, reserved.revision, 'ready');
+  assert.equal(restored.lifecycle, 'ready');
+  const retry = await f.config.beginUnusedDisconnect(sibling.id, restored.revision);
+  assert.ok(retry);
+  assert.equal((await f.config.releaseSignInReference({ connectionAccountId: sibling.id, expectedRevision: retry.revision })).kind, 'released');
+  assert.equal((await notion(f, teamId, NOTION_SIBLING)).account.lifecycle, 'ready');
+});
+
+for (const attach of [false, true]) test('unused account removal requires confirmation and checks attachments again: ' + attach, async (t) => {
+  const { call, f, teamId, as } = await harness(t, 'unused-' + attach, { member: true });
+  const { ads, adsBinding } = await stored(f, teamId);
+  await f.config.putConnectionAccount({
+    ...ads, id: 'unused', label: 'Unused desk', secretRefId: 'unused_secret', providerId: 'custom',
+    policy: { kind: 'mcp', url: 'https://example.com/mcp', authMode: 'none', allowedTools: [], transport: 'streamable-http', headerNames: [], discoveredTools: [] },
+  });
+  const list = async () => structured(await call('list_workspace_connections')).connections as Array<{
+    connectionId: string; unusedVersion?: string;
+  }>;
+  const before = await list();
+  assert.equal(before.find(x => x.connectionId === ADS)?.unusedVersion, undefined);
+  const version = before.find(x => x.connectionId === 'unused')?.unusedVersion;
+  assert.ok(version);
+  const input = { connectionId: 'unused', version, idempotencyKey: 'remove-unused' };
+  errorOf(await as('admin')('remove_unused_connection', input), 'not_allowed');
+  const proposal = structured(await call('remove_unused_connection', input));
+  assert.equal(proposal.status, 'needs_confirmation');
+  assert.match(proposal.confirmation.preview, /Unused desk/);
+  assert.ok((await list()).some(x => x.connectionId === 'unused'));
+  if (attach) await f.config.putAgentConnectionBinding({ ...adsBinding, connectionAccountId: 'unused', providerId: 'custom' });
+  const result = await call('confirm_change', { confirmToken: proposal.confirmation.confirmToken });
+  if (attach) assert.equal(result.isError, true);
+  else assert.equal(structured(result).status, 'done');
+  assert.equal((await list()).some(x => x.connectionId === 'unused'), attach);
+  assert.equal((await stored(f, teamId)).ads.lifecycle, 'ready');
 });
 
 test('workspace accounts include unused team accounts, exclude other personal accounts and require admin authority', async (t) => {
@@ -837,7 +1081,7 @@ const NOTION_READS = ['notion.content.search', 'notion.pages.get'];
 async function seedSharedNotion(
   f: ManagementAdapterFixture,
   teamId: string,
-  options: { lane?: 'read' | 'write'; siblingAlso?: string[] } = {},
+  options: { lane?: 'read' | 'write'; siblingAlso?: string[]; unusedFirst?: boolean } = {},
 ): Promise<void> {
   const row = (agentId: string, id: string, capabilities: string[]) => ({
     account: {
@@ -855,7 +1099,7 @@ async function seedSharedNotion(
   });
   const first = row(AGENT, NOTION, NOTION_READS);
   const created = await f.config.putConnectionAccount(first.account);
-  await f.config.putAgentConnectionBinding(first.binding);
+  if (!options.unusedFirst) await f.config.putAgentConnectionBinding(first.binding);
   await f.config.applySignInGroup({
     adapterId: 'composio',
     accountRef: 'ca_notion_synthetic',

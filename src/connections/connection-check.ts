@@ -1,7 +1,7 @@
 import { createConnectionScopedFetch, matchesEgressPrefix } from '../config/egress.ts';
 import { classifyMcpError, mcpTransportStatus, safeMcpFailureText, type McpErrorCode } from '../config/mcp-errors.ts';
 import { McpOAuthError } from '../config/mcp-oauth.ts';
-import { discoverMcpTools, type McpConnectInput, type McpDiscoveryResult } from '../config/mcp-test.ts';
+import type { McpConnectInput, McpDiscoveryResult } from '../config/mcp-test.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
 import type { ApiConnectionCheckRequest, ConnectionAccountApiPolicy, McpConnectionToolInfo } from '../config/types.ts';
 import { bytesToBase64 } from '../security/base64url.ts';
@@ -406,7 +406,8 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
 
 async function checkMcp(target: McpCheckTarget, options: ConnectionCheckOptions): Promise<CheckedMcpConnection> {
   try {
-    const listing = await (options.discoverMcp ?? discoverMcpTools)(target.server);
+    const discover = options.discoverMcp ?? (await import('../config/mcp-test.ts')).discoverMcpTools;
+    const listing = await discover(target.server);
     const { listingWithoutCredential } = await import('./reflected-credential.ts');
     return { kind: 'ok', tools: (await listingWithoutCredential(listing, target.server)).tools };
   } catch (error) {

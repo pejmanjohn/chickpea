@@ -19,7 +19,7 @@ Work out the smallest change that does what the person asked:
 - Turning the Agent off or back on: `on`.
 - Model, its effort, or the image model: pick from `list_models`, and change them only when the person asks.
 - Who can edit it: `whoCanEdit`.
-- Before the first Channel, only the creator sets DM access. Use `set_agent_dm_access` or `links.dmAccess`. For GitHub, use `set_agent_repositories` or `links.repositories`. Ask before granting every current and future repository. Choose the account with `list_repository_accounts`.
+- Before the first Channel, only the creator sets DM access. Use `set_agent_dm_access` or `links.dmAccess`. For GitHub, use `set_agent_repositories` or `links.repositories`. Ask before granting every current and future repository. Pass the `accountVersion` from `list_repository_accounts` to `list_repositories`. Follow `nextPage` even on empty pages.
 
 Call `propose_agent_change` with `agentId`, the latest `version`, just those fields in `change`, and `continues: true` to check the save. Give a one-line `reason` for an edit based on evidence. This only previews. Show short fields before and after, and the quotes for instruction edits. If a passage matches zero or several times, read it again and copy more. Mention any confirmation (`needsConfirmation`) and ask whether to save.
 

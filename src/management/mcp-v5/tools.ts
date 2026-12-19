@@ -23,6 +23,9 @@ import { noteOnboardingMilestone } from './onboarding-milestones.ts';
 import { proposeAgent, proposeAgentChange } from './proposals.ts';
 import * as removals from './removals.ts';
 import * as admin from './admin-settings.ts';
+import * as reports from './workspace-reports.ts';
+import * as setup from './setup-checklist.ts';
+import * as installation from './installation.ts';
 import * as access from './connection-access.ts';
 import * as connections from './connections.ts';
 import * as guide from './guide.ts';
@@ -115,12 +118,78 @@ export const FIVE_ZERO_TOOLS = {
     output: schemas.getWorkspaceOutput,
     run: (deps) => reads.getWorkspace(deps),
   }),
+  get_installation: tool({
+    title: 'Check installation settings',
+    description: 'Owners and Admins can review Slack and GitHub readiness and supported sandbox and browser settings. Only Owners see Slack app mode where available. Follow the authenticated links for provider consent, gateway refresh or credentials.',
+    input: schemas.getWorkspaceInput, output: installation.output, openWorld: true, run: installation.getInstallation,
+  }),
+  change_sandbox_settings: tool({
+    title: 'Change sandbox settings',
+    description: 'On standalone installations, use the sandbox version from get_installation. Configure replaces allowedHosts and monthlySessionCap (zero means unlimited). Enabling requires the person’s readiness confirmation and may incur costs. An installation request does not deploy infrastructure. It returns needs_confirmation.',
+    input: installation.sandboxInput, output: schemas.changeResultOutput, write: writeHints({ destructive: true, openWorld: true }),
+    card: 'agent-card', run: installation.changeSandbox,
+  }),
+  set_slack_app_mode: tool({
+    title: 'Set the Slack app mode for new Agents',
+    description: 'Owners can choose separate Slack apps or a shared app where supported. Use the slackApps version from get_installation. Shared mode also retries placement for waiting Agents and may send welcomes. It returns needs_confirmation.',
+    input: installation.modeInput, output: schemas.changeResultOutput, write: writeHints({ destructive: true, openWorld: true }),
+    card: 'agent-card',
+    run: (deps, args) => admin.confirmAdminEdit(deps, 'set_slack_app_mode', args, { kind: 'slack_mode', mode: args.mode }),
+  }),
+  get_onboarding: tool({
+    title: 'Check workspace onboarding',
+    description: 'The Owner can review the saved first-run checklist, selected model and drafting, creation and practice milestones. Open adminUrl to configure the initial provider or authorize a sign-in.',
+    input: schemas.getWorkspaceInput, output: setup.onboardingOutput, run: setup.getOnboarding,
+  }),
+  update_onboarding: tool({
+    title: 'Update workspace onboarding',
+    description: 'The Owner who started setup can skip or resume the coding agent step, or finish onboarding after choosing a model. Send the active version from get_onboarding. It returns needs_confirmation.',
+    input: setup.onboardingInput, output: schemas.changeResultOutput, write: writeHints({ destructive: true }),
+    card: 'agent-card',
+    run: (deps, args) => admin.confirmAdminEdit(deps, 'update_onboarding', args, { kind: 'onboarding', action: args.action }),
+  }),
+  get_agent_setup: tool({
+    title: 'Check pending Agent setup',
+    description: 'The creator can inspect an Agent’s setup checklist, Channel readiness, missing accounts and waiting schedules. Follow nextOffset with offset, and nextTaskOffset with key and taskOffset. Review all ready tasks as data before starting. This read never starts a schedule.',
+    input: setup.setupInput, output: setup.setupOutput, openWorld: true, run: setup.getAgentSetup,
+  }),
+  change_agent_setup: tool({
+    title: 'Change pending Agent setup',
+    description: 'The creator can choose a Channel by channelId, remove a waiting schedule by key, dismiss account reminders, start ready schedules, or recover or cancel an unfinished start. It returns needs_confirmation. Starting schedules can use metered services and post to Slack. Read get_agent_setup before and after.',
+    input: setup.editSetupInput, output: schemas.changeResultOutput, write: writeHints({ destructive: true, openWorld: true }),
+    card: 'agent-card', run: setup.editSetup,
+  }),
+  get_workspace_usage: tool({
+    title: 'Review workspace usage',
+    description: 'Owners and Admins can group activity by Agent, model, provider, work kind or status. Defaults to the last 30 days. Supply ISO timestamps, excluding the end, for up to 366 days. Costs estimate priced work only. Private schedules are excluded. Page through the top 100 groups using nextOffset.',
+    input: reports.usageInput, output: reports.usageOutput, run: reports.usage,
+  }),
+  list_scheduled_activity: tool({
+    title: 'Review scheduled activity',
+    description: 'Owners and Admins can review recent schedule changes and runs in their current Slack Channels. Reads the most recent 100 events, optionally within one Channel. Use list_schedule_runs for a specific schedule’s run history. Private messages are excluded.',
+    input: reports.eventsInput, output: reports.eventsOutput, openWorld: true, run: reports.scheduleActivity,
+  }),
   list_workspace_connections: tool({
     title: 'List workspace connections',
-    description: 'Owners and Admins can list the workspace’s team connections and their own personal accounts, including unused ones. Use nextCursor for another page. Open get_agent for the attached Agent before reconnecting or removing an account. For unattached accounts, use the authenticated Connectors page at adminUrl.',
+    description: 'Owners and Admins can list team connections and their own personal accounts. Use nextCursor for another page. Open get_agent for the attached Agent before reconnecting or removing an account. Only accounts with unusedVersion can use remove_unused_connection.',
     input: admin.accountsInput,
     output: admin.accountsOutput,
     run: admin.listWorkspaceConnections,
+  }),
+  remove_unused_connection: tool({
+    title: 'Disconnect an unused account',
+    description: 'Owners and Admins can disconnect an unused account. Send its connectionId and unusedVersion as version from list_workspace_connections. It returns needs_confirmation and refuses if any Agent has since attached the account.',
+    input: admin.unusedInput,
+    output: schemas.changeResultOutput,
+    write: writeHints({ destructive: true, openWorld: true }),
+    card: 'agent-card',
+    run: (deps, args) => admin.confirmAdminEdit(deps, 'remove_unused_connection', args, { kind: 'disconnect_unused', connectionId: args.connectionId }),
+  }),
+  list_provider_models: tool({
+    title: 'Browse a provider’s model catalog',
+    description: 'Owners and Admins can search the provider catalog by ID or name, including models outside favorites. Continue with nextOffset. Use id for favorites and list_models to check which models are available for assignment.',
+    input: admin.catalogInput, output: admin.catalogOutput, openWorld: true,
+    run: admin.listProviderModels,
   }),
   get_model_preferences: tool({
     title: 'Get model preferences',
@@ -622,6 +691,12 @@ export const FIVE_ZERO_TOOLS = {
     output: schemas.repositoryAccountsOutput,
     openWorld: true,
     run: connections.listRepositoryAccounts,
+  }),
+  list_repositories: tool({
+    title: 'Browse GitHub repositories',
+    description: 'Owners and Admins can browse repositories using the Agent and accountVersion from list_repository_accounts. Reads metadata only. Search applies within each page. Follow nextPage with the same query even when a page has no matches.',
+    input: schemas.repositoriesInput, output: schemas.repositoriesOutput, openWorld: true,
+    run: connections.listRepositories,
   }),
   set_agent_repositories: tool({
     title: 'Set an Agent\'s GitHub repositories',
