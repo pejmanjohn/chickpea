@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import * as v from 'valibot';
 
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
+import { engineImage, MAX_CODEX_RESPONSES_BYTES, MAX_CODEX_TEXT_BYTES } from './practice-worker.ts';
 import type { EngineReport } from './engine-contract.ts';
 
 const BASE = 'https://chatgpt.com/backend-api/';
@@ -21,7 +22,7 @@ export function codexPathLabel(url: string) {
 export function codexEndpoint({ method, url }: Request) {
   return method === 'GET' ? STARTUP.has(url) : method === 'POST' && url === RESPONSES;
 }
-const LIMIT = 2 * 1024 * 1024;
+const MAX_EVENT_LENGTH = 2 * 1024 * 1024;
 const refused = ['cookie', 'proxy-authorization', 'x-api-key', 'api-key', 'upgrade', 'sec-websocket-key', 'content-encoding'];
 // Codex 0.179.0 negotiates these exact response omissions (core/src/client.rs).
 const exclusions = {
@@ -74,6 +75,11 @@ function validMetadata(meta: v.InferOutput<typeof metadata>, session: string, bi
     meta['x-codex-window-id'] === m.window_id && m.model === binding.model && m.reasoning_effort === binding.effort;
 }
 
+const imageUrl = v.pipe(v.string(), v.check(url => {
+  const prefix = /^data:(image\/\w+);base64,/.exec(url);
+  return !!prefix && v.is(engineImage, { mediaType: prefix[1], bytes: url.slice(prefix[0].length) });
+}));
+
 const item = (lite: boolean) => v.variant('type', [
   v.strictObject({
     type: v.literal('message'), id: identifier, role: v.picklist(['developer', 'user', 'assistant']),
@@ -82,7 +88,15 @@ const item = (lite: boolean) => v.variant('type', [
   }),
   v.strictObject({ type: v.literal('function_call'), id: identifier, name, arguments: v.string(), call_id: identifier,
     namespace: v.exactOptional(lite ? v.literal('functions') : v.never()) }),
-  v.strictObject({ type: v.literal('function_call_output'), id: identifier, call_id: identifier, output: v.string() }),
+  v.strictObject({
+    type: v.literal('function_call_output'), id: identifier, call_id: identifier,
+    output: v.union([v.string(), v.strictTuple([
+      v.strictObject({ type: v.literal('input_text'), text: v.string() }),
+      // Codex 0.179.0 removes the original-detail hint for Responses Lite.
+      v.strictObject({ type: v.literal('input_image'), image_url: imageUrl,
+        detail: lite ? v.exactOptional(v.never()) : v.literal('original') }),
+    ])]),
+  }),
   v.strictObject({
     type: v.literal('reasoning'), id: identifier, encrypted_content: v.pipe(v.string(), v.regex(/^[\w+/=-]+$/)),
     summary: v.array(v.strictObject({ type: v.literal('summary_text'), text: v.string() })),
@@ -116,14 +130,23 @@ const liteShape = v.strictObject({
   parallel_tool_calls: v.literal(false), reasoning: v.strictObject({ effort: identifier, context: v.literal('all_turns') }),
 });
 
-function bounded(value: unknown, depth = 0): boolean {
+function bounded(value: unknown, depth = 0, request?: { size: number }): boolean {
   if (typeof value === 'number') return Number.isFinite(value);
   if (!value || typeof value !== 'object') return true;
   if (depth >= 128) return false;
-  if (Array.isArray(value)) return value.every(inner => bounded(inner, depth + 1));
+  if (Array.isArray(value)) return value.every(inner => {
+    // Only the root input array receives the budget. The strict result tuple
+    // below must validate before any of these bytes can be forwarded.
+    if (request && inner?.type === 'function_call_output' && Array.isArray(inner.output)) {
+      const url = inner.output[1]?.image_url;
+      if (typeof url === 'string') request.size -= url.length - url.indexOf(',') - 1;
+    }
+    return bounded(inner, depth + 1);
+  });
   // strictObject uses the in operator on its entries. Reject inherited
   // names too, so none can pass through in the reserialized request.
-  return Object.entries(value).every(([key, inner]) => !Object.hasOwn(Object.prototype, key) && bounded(inner, depth + 1));
+  return Object.entries(value).every(([key, inner]) => !Object.hasOwn(Object.prototype, key) &&
+    bounded(inner, depth + 1, depth === 0 && key === 'input' ? request : undefined));
 }
 
 function canonical(value: unknown) {
@@ -187,9 +210,9 @@ async function readBody(request: Request) {
   let body = '';
   for (;;) {
     const { value, done } = await reader.read();
-    if (done) return body + decoder.decode();
+    if (done) return { text: body + decoder.decode(), size };
     size += value.byteLength;
-    if (size > LIMIT) {
+    if (size > MAX_CODEX_RESPONSES_BYTES) {
       void reader.cancel().catch(() => {});
       return;
     }
@@ -230,8 +253,11 @@ export async function decideCodexEgress(request: Request, binding: CodexBinding)
   try {
     const raw = await readBody(request);
     if (raw === undefined) return { kind: 'deny', reason: 'body_size' };
-    const parsed: unknown = JSON.parse(raw);
-    if (!bounded(parsed)) return { kind: 'deny', reason: 'body_syntax' };
+    let parsed: unknown;
+    try { parsed = JSON.parse(raw.text); }
+    catch { return { kind: 'deny', reason: raw.size > MAX_CODEX_TEXT_BYTES ? 'body_size' : 'body_syntax' }; }
+    if (!bounded(parsed, 0, raw)) return { kind: 'deny', reason: 'body_syntax' };
+    if (raw.size > MAX_CODEX_TEXT_BYTES) return { kind: 'deny', reason: 'body_size' };
     const lite = headers.get(LITE) === 'true';
     const checked = v.safeParse(lite ? liteShape : bodyShape, parsed, { abortEarly: true });
     if (!checked.success || checked.output.model !== model || checked.output.reasoning.effort !== effort) {
@@ -352,14 +378,14 @@ export function codexUsageScanner(
             data = '';
           } else if (!skipping) {
             line += piece;
-            if (line.length + data.length > LIMIT) skipping = true;
+            if (line.length + data.length > MAX_EVENT_LENGTH) skipping = true;
             else if (line.startsWith('data:')) data += line.slice(5).replace(/^ /, '') + '\n';
           }
           line = '';
         }
         if (!reported && from < decoded.length) {
           line += decoded.slice(from);
-          if (line.length + data.length > LIMIT) { skipping = true; line = ' '; }
+          if (line.length + data.length > MAX_EVENT_LENGTH) { skipping = true; line = ' '; }
         }
       }
       controller.enqueue(chunk);

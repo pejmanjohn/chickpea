@@ -182,11 +182,11 @@ test('only the first nonempty provider answer delta marks time, with split SSE a
   assert.equal(marks, 1);
 });
 
-test('function outputs remain strings even for the pinned inline image and text arrays', async () => {
+test('classic function outputs allow only text or the pinned text and picture pair', async () => {
   const text = { type: 'input_text', text: 'receipt' };
   const image = { type: 'input_image', detail: 'original', image_url: 'data:image/png;base64,iVBORw0KGgo=' };
   assert.equal((await decide()).kind, 'responses');
-  for (const output of [[], [text], [image], [text, image]]) {
+  for (const output of [[], [text], [image], [image, text]]) {
     const input = [...body.input.slice(0, 2), { ...body.input[2], output }];
     assert.deepEqual(await decide({ input }), { kind: 'deny', reason: 'body_shape' });
   }
@@ -361,7 +361,7 @@ test('only a verified Codex launch can read model metadata, without spending or 
   assert.doesNotMatch(JSON.stringify(logs.mock.calls.map(c => c.arguments)), /private|fixture|cpe-codex/);
 });
 
-test('Responses Lite carries exactly the grant tools in the leading functions namespace', async () => {
+function liteRequest() {
   const model = 'gpt-6.1-terra';
   const { tools, ...baseBody } = body;
   const namespace = { type: 'namespace', name: 'functions', description: '', tools };
@@ -377,6 +377,13 @@ test('Responses Lite carries exactly the grant tools in the leading functions na
   const check = (patch = {}, flag = 'true', digest = catalogDigest(binding.tools)) => decideCodexEgress(new Request(endpoint, {
     method: 'POST', headers: { ...headers, [lite]: flag }, body: JSON.stringify({ ...request, ...patch }),
   }), { ...binding, model, tools: digest });
+  return { request, check, added, lite };
+}
+
+test('Responses Lite carries exactly the grant tools in the leading functions namespace', async () => {
+  const { request, check, added, lite } = liteRequest();
+  const { tools } = body;
+  const namespace = added.tools[0]!;
   const checked = await check();
   assert.equal(checked.kind, 'responses');
   const rebuilt = checked.rebuild({ accessToken: 'fixture-token', accountId: 'fixture-account' });
@@ -394,4 +401,41 @@ test('Responses Lite carries exactly the grant tools in the leading functions na
     ...[{ name: 'other' }, { tools: [] }, { tools: [tool, tool] }, { tools: [{ ...tool, type: 'web_search' }] },
       { tools: [{ ...tool, parameters: {} }] }].map(patch => ({ input: [{ ...added, tools: [{ ...namespace, ...patch }] }, message] })),
   ]) assert.equal((await check(change)).kind, 'deny');
+});
+
+for (const lite of [false, true]) test((lite ? 'Lite' : 'classic') + ' permits only an inline picture after a tool receipt', async () => {
+  const { added, check, request } = liteRequest();
+  const send = lite ? check : decide;
+  const history = lite ? [added, message, { ...body.input[1], namespace: 'functions' }] : body.input.slice(0, 2);
+  const text = { type: 'input_text', text: 'receipt' };
+  const picture = (image_url: string) => ({ type: 'input_image', image_url, ...(lite ? {} : { detail: 'original' }) });
+  const result = (output: unknown) => ({ ...body.input[2], output });
+  const output = (parts: unknown[]) => send({ input: [...history, result(parts)] });
+  const image = picture('data:image/png;base64,iVBORw0KGgo=');
+  for (const url of [image.image_url, 'data:image/jpeg;base64,/9j/', 'data:image/gif;base64,R0lGODlh',
+    'data:image/webp;base64,UklGRgAAAABXRUJQ']) {
+    assert.equal((await output([text, picture(url)])).kind, 'responses');
+  }
+  for (const invalid of [
+    { ...image, detail: lite ? 'original' : 'high' }, { ...image, file_id: 'x' }, { type: 'input_audio', audio_url: image.image_url },
+    ...['https://example.org', 'data:text/plain;base64,iVBORw0KGgo=', 'data:image/svg+xml;base64,iVBORw0KGgo=',
+      'data:image/png,iVBORw0KGgo=', 'data:image/png;base64,', image.image_url + '\n', image.image_url.slice(0, -2) + 'p=',
+      'data:image/jpeg;base64,iVBORw0KGgo='].map(picture),
+  ]) assert.equal((await output([text, invalid])).kind, 'deny');
+  for (const parts of [[text, [image]], [image], [text], [image, text], [text, image, image], [{ ...text, image }, image]]) {
+    assert.equal((await output(parts)).kind, 'deny');
+  }
+  for (const misplaced of [image, { ...message, content: [text, image] }, { ...body.input[1], image },
+    { ...result('ok'), image }, { ...result([text, image]), error: true }]) {
+    assert.equal((await send({ input: [...history, misplaced] })).kind, 'deny');
+  }
+  const bytes = Buffer.alloc(8 * 1024 * 1024);
+  bytes.set([255, 216, 255]);
+  const large = picture('data:image/jpeg;base64,' + bytes.toString('base64'));
+  const payload = { ...(lite ? request : body), input: [...history, result([text, large])] };
+  const limit = 2 * 1024 * 1024 + 4 * Math.ceil(bytes.length / 3);
+  const padding = 'x'.repeat(limit - Buffer.byteLength(JSON.stringify(payload)));
+  assert.equal((await output([{ ...text, text: text.text + padding }, large])).kind, 'responses');
+  assert.deepEqual(await output([{ ...text, text: text.text + padding + 'x' }, large]), { kind: 'deny', reason: 'body_size' });
+  assert.deepEqual(await send({ input: [...history, result('x'.repeat(2 * 1024 * 1024))] }), { kind: 'deny', reason: 'body_size' });
 });

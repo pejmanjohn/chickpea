@@ -8,7 +8,7 @@ import { isCurrentRequestContinuationMarker, parseModelVisibleCurrentRequestEnve
 import type { AgentMemory } from '../memory/types.ts';
 import { MAX_PREVIOUS_ANSWER_LENGTH, MAX_RESTORED_CALLS, type RestoredFileCheck } from '../sandbox/native/daemon-protocol.ts';
 import {
-  MAX_ENGINE_MESSAGES_BYTES, MAX_LINK_RESULT_LENGTH, readProgress, type EngineImage, type EngineLinkRequest, type LinkRequest,
+  MAX_CODEX_RESPONSES_BYTES, MAX_ENGINE_MESSAGES_BYTES, MAX_LINK_RESULT_LENGTH, readProgress, type EngineImage, type EngineLinkRequest, type LinkRequest,
 } from '../sandbox/native/practice-worker.ts';
 import type { AnswerReleaseSetting } from '../slack/answer-release-setting.ts';
 import { appliedMemoryReceipt } from '../slack/memory-update-terminal.ts';
@@ -31,7 +31,8 @@ const MAX_COMPLETED_CALL_BYTES = 1024 * 1024;
 // Claude Code 2.1.345 passed through files up to 512,000 bytes. Above
 // that threshold the largest measured conversion was 672,988 base64 bytes.
 // Allow 768 KiB for each conversion, even when the original was much larger.
-function replayBytes(picture: EngineImage) {
+function replayBytes(picture: EngineImage, harness: string) {
+  if (harness === 'codex') return picture.bytes.length;
   return Buffer.byteLength(picture.bytes, 'base64') <= 512_000 ? picture.bytes.length : 768 * 1024;
 }
 
@@ -308,7 +309,9 @@ export class SlackHarnessTurn {
     // The CLI repeats previous results. Reserve 1 MiB for its prompt, tool
     // definitions, assistant messages and framing beyond the completed calls.
     const callBytes = Buffer.byteLength(JSON.stringify({ ...pending, output: JSON.stringify(receipt) }));
-    if (this.pictureReplayBytes + replayBytes(picture) + session.completedBytes + callBytes > MAX_ENGINE_MESSAGES_BYTES - 1024 * 1024) {
+    const { harness } = session.link.job;
+    const limit = harness === 'codex' ? MAX_CODEX_RESPONSES_BYTES : MAX_ENGINE_MESSAGES_BYTES;
+    if (this.pictureReplayBytes + replayBytes(picture, harness) + session.completedBytes + callBytes > limit - 1024 * 1024) {
       return 'full';
     }
     pending.picture = picture;
@@ -381,7 +384,7 @@ export class SlackHarnessTurn {
     }
     if (pending.picture && !command.error) {
       command.images = [pending.picture];
-      this.pictureReplayBytes += replayBytes(pending.picture);
+      this.pictureReplayBytes += replayBytes(pending.picture, session.link.job.harness);
     }
     return command;
   }
