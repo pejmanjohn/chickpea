@@ -87,7 +87,9 @@ export interface AgentRunPlanParts {
   runtimeModelRoute?: FrozenRuntimeModelRoute;
   /** Mounts `generate_image`; an unresolved role is unfilled. */
   imageCapability: RuntimePlanImageCapabilityV3;
-  /** Present when the coding workspace mounts this run. */
+  /** Present when the coding workspace mounts this run without a worker. */
+  directCodingWorkspace?: true;
+  /** A workspace with its own frozen worker route. */
   codingWorkspace?: { codingModel: RuntimePlanCodingModelV1 };
   /** The coding workspace is configured, but this deployment has no sandbox. */
   sandboxUnavailableFallback: boolean;
@@ -143,7 +145,8 @@ export async function resolveAgentRunPlan(input: AgentRunPlanRequest): Promise<A
     ]);
   // The route is frozen once every read is in, from the active catalog as it then stands.
   const runtimeModel = input.resolvedModel ?? withFrozenRoute(input.model, resolved!, env);
-  const codingModel = workspaceDecision.capability === 'available'
+  const available = workspaceDecision.capability === 'available';
+  const codingModel = available && runtimeModel.runtimeModelRoute?.source !== 'native_engine'
     ? await freezeCodingModelForTurn({
         workspaceId: input.workspaceId,
         agent: assignment.agent,
@@ -163,7 +166,7 @@ export async function resolveAgentRunPlan(input: AgentRunPlanRequest): Promise<A
     assignment,
     ...runtimeModel,
     imageCapability: imageCapabilityForResolution(imageRole),
-    ...(codingModel ? { codingWorkspace: { codingModel } } : {}),
+    ...(codingModel ? { codingWorkspace: { codingModel } } : available ? { directCodingWorkspace: true } : {}),
     sandboxUnavailableFallback: workspaceDecision.unavailableFallback,
     ...(browserCapability ? { browserCapability } : {}),
     websiteLogins,
@@ -197,7 +200,8 @@ export function compileAgentRunPlan(parts: AgentRunPlanParts, conversation: Agen
     runtimeModel: parts.runtimeModel,
     ...(parts.runtimeModelRoute ? { runtimeModelRoute: parts.runtimeModelRoute } : {}),
     imageCapability: parts.imageCapability,
-    ...(parts.codingWorkspace ? { codingWorkspace: true, codingModel: parts.codingWorkspace.codingModel } : {}),
+    ...(parts.directCodingWorkspace || parts.codingWorkspace ? { codingWorkspace: true } : {}),
+    ...(parts.codingWorkspace ? { codingModel: parts.codingWorkspace.codingModel } : {}),
     ...(parts.browserCapability
       ? { browserCapability: parts.browserCapability, websiteLogins: parts.websiteLogins }
       : {}),

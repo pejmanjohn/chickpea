@@ -56,21 +56,20 @@ export function engineRuntimeModel(
 
 /**
  * What a Slack turn's plan resolution takes for an engine's Agent: the engine
- * model, so no provider key is resolved, and no coding workspace, so no coding
- * worker inherits the engine route.
+ * model, so no provider key is resolved. Only a scheduled execution opts
+ * out of the usual coding workspace decision.
  */
 export function engineRunPlanOptions(
   env: PlatformEnv | undefined,
   agentId: string,
   funding: AgentFunding,
   actor: string | undefined,
-): Pick<AgentRunPlanRequest, 'resolvedModel' | 'decideCodingWorkspace'> {
+): Pick<AgentRunPlanRequest, 'resolvedModel'> {
   const payer = turnPayer(env, agentId, funding);
   if (!payer || actor !== payer.ownerMembershipId) return refuseReply('not_owner');
   if (funding.kind !== 'engine' || !payer.route) return refuseReply(payer.reason ?? 'funding');
   return {
     resolvedModel: engineRuntimeModel(payer.route, funding.modelPin),
-    decideCodingWorkspace: async () => ({ capability: 'unavailable', unavailableFallback: false }),
   };
 }
 

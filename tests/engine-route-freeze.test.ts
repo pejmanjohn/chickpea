@@ -5,12 +5,16 @@ import { test } from 'node:test';
 import { resolveAgentRunPlan, type AgentRunPlanRequest } from '../src/agents/run-plan-resolution.ts';
 import { parseRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import type { PlatformEnv } from '../src/config/state-backend.ts';
-import { enroll, unusedEngineBinding } from './fixtures/engine-binding.ts';
+import { scheduledAssignment } from '../src/routines/engine-dispatch.ts';
+import { GITHUB_SETTING_KEYS } from '../src/config/github-app.ts';
+import { SANDBOX_SETTING_KEYS } from '../src/config/sandbox-settings.ts';
+import { enroll, unusedEngineBinding, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
 import { freezeRuntimePlanForTurn } from '../src/slack/run-turn.ts';
+import { withEnv } from './helpers/env.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 import legacyFixture from './fixtures/runtime-plan/v0.1.26-attached-container.json' with { type: 'json' };
 import {
-  READY_AGENT,
+  ALICE, BOB, WORKSPACE, READY_AGENT,
   SLACK_FIXTURES,
   UNREADY_AGENT,
   withRunPlanLane,
@@ -131,9 +135,8 @@ test('the committed plan fixtures parse exactly as before', () => {
 });
 
 // Defect caught: an engine's Agent still resolving a provider key (so a
-// keyless installation fails), keeping a coding workspace that would inherit
-// the engine route, or freezing the Pi route.
-test('an engine route freezes the engine model, resolves no provider key and mounts no coding workspace', async () => {
+// keyless installation fails), bypassing workspace selection or freezing the Pi route.
+test('an engine route freezes the engine model, resolves no provider key and leaves workspace selection to admission', async () => {
   await withRunPlanLane(async (lane) => {
     const fixture = SLACK_FIXTURES.find(({ agentId }) => agentId === UNREADY_AGENT)!;
     await enroll(lane.stores.config, UNREADY_AGENT);
@@ -147,7 +150,7 @@ test('an engine route freezes the engine model, resolves no provider key and mou
       runtimeModel: 'claude-code/claude-sonnet-4-6',
       runtimeModelRoute: { source: 'native_engine', engine: 'claude-code' },
     });
-    assert.deepEqual(await decideCodingWorkspace!(), { capability: 'unavailable', unavailableFallback: false });
+    assert.equal(decideCodingWorkspace, undefined);
     assert.equal(frozen.plan!.model, 'anthropic/claude-sonnet-4-6');
     assert.equal(frozen.plan!.runtimeModel, 'claude-code/claude-sonnet-4-6');
     assert.deepEqual(frozen.plan!.runtimeModelRoute, { source: 'native_engine', engine: 'claude-code' });
@@ -185,3 +188,89 @@ test('a funded plan keeps the workspace image role and teammate asks available o
     assert.match(reserved.plan!.instructions, /@finance/);
   });
 });
+
+for (const engine of ['claude-code', 'codex'] as const) {
+  test(`${engine} freezes direct coding only for an eligible creator, without looking up a worker model`, async () => {
+    await withEnv({ GITHUB_APP_ID: undefined, GITHUB_APP_PRIVATE_KEY: undefined }, () => withRunPlanLane(async lane => {
+      const fixture = SLACK_FIXTURES.find(f => f.agentId === UNREADY_AGENT)!;
+      const { settings, config } = lane.stores;
+      const pin = engine === 'codex' ? 'openai/gpt-5.5' : 'anthropic/claude-sonnet-4-6';
+      const route = { agentId: UNREADY_AGENT, engine, ownerMembershipId: ALICE };
+      const env = { ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]), SANDBOX: {} };
+      const grant = { id: 'fixture', accountLogin: 'fixture', fullName: 'fixture/example', installationId: 1, enabled: true };
+      const assignment = await lane.assignment(fixture.agentId, fixture.place);
+      await settings.setSetting(GITHUB_SETTING_KEYS.appId, '42');
+      await settings.setSetting(SANDBOX_SETTING_KEYS.enabled, 'true');
+      await config.putWorkspaceModelRole({ workspaceId: WORKSPACE, role: 'coding',
+        modelId: engine === 'codex' ? 'anthropic/claude-sonnet-4-6' : 'openai/gpt-5.5' }, 0);
+      await enroll(config, UNREADY_AGENT, pin, engine);
+      const funding = await config.getAgentFunding(UNREADY_AGENT);
+      const forbidden: string[] = [];
+      const unexpected = (what: string): never => { forbidden.push(what); throw new Error(what); };
+      const safeSettings = new Proxy(settings, {
+        get(target, name) {
+          if (name === 'getSetting' || name === 'getSettings') return (keys: string | string[]) => {
+            if ([keys].flat().some(key => /^(?:model_)?provider\./.test(key))) unexpected('model key');
+            return typeof keys === 'string' ? target.getSetting(keys) : target.getSettings(keys);
+          };
+          return Reflect.get(target, name);
+        },
+      });
+      const resolveRunPlan = (request: AgentRunPlanRequest) => resolveAgentRunPlan({
+        ...request, settings: safeSettings, resolveModel: async () => unexpected('ordinary route'),
+        roles: {
+          getAgentModelRole: (id, role) => role === 'coding' ? unexpected('agent coding role') : config.getAgentModelRole(id, role),
+          getWorkspaceModelRole: (id, role) => role === 'coding' ? unexpected('workspace coding role') : config.getWorkspaceModelRole(id, role),
+        },
+      });
+      const turn = lane.turn(fixture);
+      const options = {
+        turn, assignment: { ...assignment, agent: { ...assignment.agent, repositories: [grant] } },
+        platformEnv: env, configStore: config, settingsStore: safeSettings, memoryEpoch: Promise.resolve(1), resolveRunPlan,
+      };
+      const freeze = (overrides: Partial<Parameters<typeof freezeRuntimePlanForTurn>[0]> = {}) =>
+        freezeRuntimePlanForTurn({ ...options, ...overrides });
+      useOfflineEngineLaneForTests(env);
+      try {
+        await withCloudflareUserAgent(async () => {
+          assert.equal((await freeze()).decision.runtimePlan.codingWorkspace, undefined, 'no App');
+          await settings.setSetting(GITHUB_SETTING_KEYS.privateKey, 'offline');
+          const first = await freeze();
+          const plan = first.decision.runtimePlan;
+          assert.deepEqual(plan.codingWorkspace, { available: true });
+          assert.equal(plan.modelCredential, undefined);
+          assert.deepEqual(plan.runtimeModelRoute, { source: 'native_engine', engine });
+          assert.deepEqual(parseRuntimePlanV2(JSON.parse(JSON.stringify(plan))), plan);
+          assert.equal(first.unavailableFallback, false);
+          const { SANDBOX, ...core } = env;
+          const missing = await freeze({ platformEnv: core });
+          assert.equal(missing.decision.runtimePlan.codingWorkspace, undefined);
+          assert.equal(missing.unavailableFallback, true);
+          for (const repositories of [[], [{ ...grant, enabled: false }], [{ ...grant, accountLogin: 'bad/name' }]]) {
+            const result = await freeze({ assignment: { ...assignment, agent: { ...assignment.agent, repositories } } });
+            assert.equal(result.decision.runtimePlan.codingWorkspace, undefined);
+          }
+          const scheduled = scheduledAssignment(env, options.assignment, ALICE, funding);
+          const parts = await resolveRunPlan({ ...scheduled.engine, assignment: scheduled.assignment,
+            workspaceId: WORKSPACE, model: pin, connections: { admitted: [] }, env, settings, roles: config });
+          assert.equal(parts.codingWorkspace, undefined);
+          assert.equal(parts.directCodingWorkspace, undefined);
+          await assert.rejects(freeze({ turn: { ...turn, actorMembershipId: BOB } }), { reason: 'not_owner' });
+          await assert.rejects(freeze({ platformEnv: { ...env, CHICKPEA_NATIVE_ENGINES: '[]' } }), { reason: 'deployment' });
+          await settings.setSetting(SANDBOX_SETTING_KEYS.enabled, 'false');
+          assert.equal((await freeze()).decision.runtimePlan.codingWorkspace, undefined);
+          const replay = await freeze({ persist(candidate) {
+            assert.equal(candidate.codingWorkspace, undefined);
+            return first.decision;
+          } });
+          assert.deepEqual(replay.decision, first.decision);
+        });
+        await settings.setSetting(SANDBOX_SETTING_KEYS.enabled, 'true');
+        assert.equal((await freeze()).decision.runtimePlan.codingWorkspace, undefined, 'Node');
+        assert.deepEqual(forbidden, []);
+      } finally {
+        useOfflineEngineLaneForTests(undefined);
+      }
+    }));
+  });
+}

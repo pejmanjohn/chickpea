@@ -14,7 +14,13 @@ export function scheduledAssignment(
 ) {
   const engine = engineRunPlanOptions(env, assignment.agentId, funding, actor);
   if (funding.kind !== 'engine') throw new Error('Engine funding unavailable.');
-  return { assignment: fundedAssignment(assignment, funding.modelPin), engine };
+  return {
+    assignment: fundedAssignment(assignment, funding.modelPin),
+    engine: {
+      ...engine,
+      decideCodingWorkspace: async () => ({ capability: 'unavailable' as const, unavailableFallback: false }),
+    },
+  };
 }
 
 /** Delivery checks live access but cannot move a dispatched run onto a new payer. */
