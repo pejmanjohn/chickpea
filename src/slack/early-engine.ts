@@ -93,7 +93,7 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
   const candidate = async () => {
     if (!body || !shadow.digests || !firstStart) return;
     await input.executionPrepared;
-    if (firstStart.stopped()) throw new Error('Turn stopped before start.');
+    if (firstStart.stopped()) return;
     if (!bounds || typeof tagStateStub(env).engineStart !== 'function') return;
     const early: EarlyReference = { executionId: randomUUID(), permit: 1, lastInputAt: shadow.lastInputAt,
       ...bounds, digests: shadow.digests };

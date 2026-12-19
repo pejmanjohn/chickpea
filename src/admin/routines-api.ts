@@ -217,7 +217,7 @@ export function createRoutineAdminApi(options: RoutineAdminApiOptions): Hono {
           channelId: routine.channelId,
           previewHash: confirmation.previewHash,
           idempotencyKey: `admin:routine:delete:${idempotencyKey}`,
-        }, { kind: 'member', membershipId: requestPrincipal(c.req.raw)?.membershipId ?? '' });
+        }, ((p) => p ? { kind: 'member' as const, membershipId: p.membershipId } : 'unverified' as const)(requestPrincipal(c.req.raw)));
         const access = await accessFor(c).resolve(deleted);
         const isReadable = routineContentReadable(access);
         return c.json({
@@ -237,7 +237,7 @@ export function createRoutineAdminApi(options: RoutineAdminApiOptions): Hono {
         actorClass: 'operator',
         reasonCode: 'admin_control',
         idempotencyKey: `admin:routine:${parsed.output.action}:${idempotencyKey}`,
-      }, { kind: 'member', membershipId: requestPrincipal(c.req.raw)?.membershipId ?? '' });
+      }, ((p) => p ? { kind: 'member' as const, membershipId: p.membershipId } : 'unverified' as const)(requestPrincipal(c.req.raw)));
       const access = await accessFor(c).resolve(updated);
       const isReadable = routineContentReadable(access);
       return c.json({

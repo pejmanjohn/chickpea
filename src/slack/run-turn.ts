@@ -2647,7 +2647,7 @@ async function runTurnAttempt(
         review.error = err;
         // A stop's abort took effect (live or replayed): the stopped ending,
         // never the failure text or a replayed pull-request answer.
-        if (err instanceof AgentRunAborted && options.stopEnding) {
+        if (options.stopEnding && (err instanceof AgentRunAborted || options.locallyStopped?.())) {
           stopping = true;
           const facts = await options.stopEnding.finish();
           if (facts) {

@@ -117,6 +117,7 @@ interface Launch {
 async function engineSandboxStandIn(enabled: () => boolean) {
   const directory = mkdtempSync(join(tmpdir(), 'chickpea-engine-stand-in-'));
   const seen = {
+    pressStop: undefined as (() => void) | undefined,
     early: '' as '' | 'baseline' | 'runner' | 'flue' | 'miss' | 'older' | 'missing' | 'held' | 'retry' | 'expired' | 'dynamic',
     events: [] as string[], worker: false,
     stage: 0, requested: 0, spends: 0, released: 0, consumers: new Set<string>(), starts: 0,
@@ -251,6 +252,10 @@ async function engineSandboxStandIn(enabled: () => boolean) {
         if (result.ok && (result.released || call.op === 'release' && !call.unclaimedOnly)) seen.released++;
         if (call.op === 'claim' && call.attachBy && result.ok) {
           if (call.consumer) seen.consumers.add(call.consumer);
+          if (call.consumer && seen.lose === 'stop-attached') {
+            seen.pressStop!();
+            throw new Error('Engine closed after Stop');
+          }
           if (seen.lose === (call.consumer ? 'attach' : 'start')) {
             seen.lose = '';
             throw Object.assign(new Error('lost response'), { retryable: true });
@@ -490,6 +495,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           TAG_STATE: { getByName: () => ({
             async engineStart(request: EngineStart) {
               standIn.seen.starts++;
+              if (standIn.seen.lose === 'stop-authority') standIn.seen.pressStop!();
               if (standIn.seen.lose === 'refused') return { ok: true, value: null };
               const value = authorizeEngineStart(state, laneEnv, structuredClone(request));
               if (standIn.seen.lose === 'authority') {
@@ -552,6 +558,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           return runTurn(turn, assignment, laneEnv, {
             ...options,
             ...(seen.early ? {
+              locallyStopped: () => state.turnJobs.runnerView(options!.turnId!).job?.stop?.role === 'stopped',
               ...(seen.early === 'baseline' ? {} : { engineRunnerAttempt: seen.early === 'retry' ? 2 : 1 }),
               agentPrompt: async input => {
                 // Use the Worker classifier and eligibility gate between the real
@@ -1502,6 +1509,36 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             seen.worker = false;
           }
         });
+
+        for (const phase of ['stop-authority', 'stop-attached']) {
+          await t.test('early Stop ends with exactly one stopped note — ' + phase, async () => {
+            const seen = standIn.seen;
+            seen.early = 'runner';
+            seen.worker = true;
+            seen.lose = phase;
+            seen.requested = seen.starts = seen.spends = 0;
+            seen.consumers.clear();
+            try {
+              const turn = await say({ user: OWNER, text: 'When will the warehouse open?', mode: 'plain-text',
+                async during(root) {
+                  seen.pressStop = () => {
+                    assert.equal(state.turnJobs.steer({
+                      kind: 'stop', threadKey: `${TEAM}:${PUBLIC_CHANNEL}:${root}`, source: 'typed',
+                      stopperUserId: OWNER, cutoffTs: timestamp(),
+                    }).outcome, 'stopped');
+                  };
+                },
+              });
+              assert.equal(seen.starts, 1);
+              assert.equal(seen.consumers.size, Number(phase === 'stop-attached'));
+              assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, `Stopped by <@${OWNER}>.`]]);
+            } finally {
+              seen.pressStop = undefined;
+              seen.early = seen.lose = '';
+              seen.worker = false;
+            }
+          });
+        }
 
         for (const fault of ['refused', 'dispatch', 'lost-spare', 'vendor-error', 'armed', 'old-state', 'missing-method']) {
           await t.test('early failure or fallback — ' + fault, async () => {

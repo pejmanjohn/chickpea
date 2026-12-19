@@ -2918,6 +2918,7 @@ implements SettingsStore, EncryptedCredentialListingStore, EncryptedCredentialCe
       if (!await this.putCredentialInSteps(put, expected)) return false;
     }
     const settings: SettingsPatch = {
+      ...(patch.agentEdit ? { agentEdit: patch.agentEdit } : {}),
       ...(patch.expected ? { expected: patch.expected } : {}),
       ...(patch.expectedAll?.length ? { expectedAll: patch.expectedAll } : {}),
       ...(patch.set?.length ? { set: patch.set } : {}),
