@@ -128,6 +128,7 @@ const engineStep: StreamFunction = (model, context, options) => {
         stop.abort();
       }
       const report = turn.takeReport();
+      if (report?.refusal?.v === 1 && report.refusal.kind === 'plan_limit') await turn.onPlanLimit?.();
       if (report?.state === 'unknown') throw new Error('Engine usage unavailable.');
       if (report) record({ responseId: report.responseId, usage: reportedUsage(report) });
     }

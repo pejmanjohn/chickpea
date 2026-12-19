@@ -87,7 +87,7 @@ export interface OccurrenceTarget {
 export function occurrenceHost(
   env: Record<string, unknown> | undefined,
   target: OccurrenceTarget,
-  dependencies: { sandbox?: EngineSandbox } = {},
+  dependencies: { sandbox?: EngineSandbox; onPlanLimit?(): Promise<void> } = {},
 ) {
   const { engine, instanceId, agentId, firstJobId, expiresAt } = target;
   const turn: EngineTurnRef = {
@@ -108,7 +108,7 @@ export function occurrenceHost(
 function createHost(
   env: Record<string, unknown> | undefined,
   turnJobId: string,
-  dependencies: { sandbox?: EngineSandbox },
+  dependencies: { sandbox?: EngineSandbox; onPlanLimit?(): Promise<void> },
   firstJobId?: string,
 ): EngineHost & { stop(turn: EngineTurnRef, expiresAt: number): Promise<boolean> } {
   const id = engineSandboxId(turnJobId);
@@ -156,6 +156,11 @@ function createHost(
         ...(consumer ? { consumer } : {}), ...(predicted?.unclaimedOnly ? { unclaimedOnly: true } : {}),
         opened: !stop && !predicted && opened.length ? [...opened] : [target.first.submissionId],
       }), late.promise]);
+      if (firstJobId && result?.ok && result.spent && result.spent > accounted) {
+        spent = result.spent;
+        report = result.report;
+        if (report?.refusal?.v === 1 && report.refusal.kind === 'plan_limit') await dependencies.onPlanLimit?.();
+      }
       return result?.ok === true;
     } finally {
       clearTimeout(timer);
@@ -221,7 +226,9 @@ function createHost(
               console.info({ event: 'chickpea.native_engine.early_attach', turnRef: opaqueTurnRef(turnJobId),
                 attachRequestedAt, ...(result.ok ? { attachAcceptedAt: Date.now() } : {}), mismatch });
             } else {
-              result = await link({ op: 'claim', turn, request: { job: request.job, command }, ...(replaces ? { replaces, ...history } : {}) });
+              result = await link({ op: 'claim', turn, request: { job: request.job, command },
+                ...(firstJobId ? { occurrenceReport: 1 as const } : {}), ...(replaces ? { replaces, ...history } : {}) });
+              if (firstJobId && result.ok && result.occurrenceReport !== 1) throw new EngineLinkRefused('unavailable');
             }
           } else {
             if (command.kind === 'permit') {
@@ -244,7 +251,7 @@ function createHost(
           if (command.kind === 'stop' || command.kind === 'erase') maxImageBytes = 0;
           spent = Math.max(spent, result.spent);
           // The companion attaches its newest report to every answer. Only this step's request counts.
-          if (result.report?.seq === permit) report = result.report;
+          if (result.report?.refusal || result.report?.seq === permit) report = result.report;
           return result.reply;
         },
       };
@@ -255,7 +262,7 @@ function createHost(
       report = undefined;
       permit = undefined;
       // A second tool in the same response can close a step without a spend.
-      if (spent > accounted + (taken ? 1 : 0)) throw new Error('Unreported model request.');
+      if (!taken?.refusal && spent > accounted + (taken ? 1 : 0)) throw new Error('Unreported model request.');
       accounted = spent;
       return taken;
     },

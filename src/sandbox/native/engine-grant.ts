@@ -3,7 +3,7 @@ import { constantTimeTextEqual } from '../../security/constant-time.ts';
 import { ENGINE_DAEMON_PROTOCOL, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
 import { selected, specs } from './engine-spec.ts';
 import { catalogDigest } from './codex-outbound.ts';
-import { engineSandboxId } from './engine-config.ts';
+import { engineSandboxId, isOccurrenceRef } from './engine-config.ts';
 import {
   MAX_TURN_LAUNCHES, MAX_TURN_MODEL_REQUESTS,
   type EngineEgressCall, type EngineEgressResult, type EngineGrant, type EngineJob, type EngineLinkRefusal,
@@ -44,6 +44,7 @@ export function launchGrant(
   if (!matchesRoute(turn, job) || (restoredFileCheck && !restore?.length) || (!replaces && restore)) return 'no_grant';
   const digest = launchDigest(key, call);
   if (previous) {
+    if (previous.report?.refusal) return 'no_grant';
     if (!same(turn, previous.turn)) return 'busy';
     if (same(job, previous.job)) return previous.launchDigest === digest &&
       (previous.session === 'open' || (call.consumer && !previous.consumer && previous.session === 'stopping')) ? previous : 'no_grant';
@@ -77,11 +78,13 @@ export function prepareMessage(call: Claim, grant: EngineGrant): DaemonRequest {
 
 export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall): EngineEgressResult {
   const deny = { allow: false } as const;
-  if (grant.session !== 'open' || !constantTimeTextEqual(call.placeholder, grant.placeholder)) return deny;
+  if (grant.session !== 'open' || grant.report?.refusal || !constantTimeTextEqual(call.placeholder, grant.placeholder)) return deny;
   if (call.op === 'report') {
     const { report } = call;
     const prior = grant.report;
     if (report.seq !== grant.spentSeq) return deny;
+    if (report.refusal && (!isOccurrenceRef(grant.turn.turnJobId) || report.state !== 'unknown' ||
+        report.responseId || Object.values(report.usage).some(Boolean))) return deny;
     if (prior && (prior.state === 'unknown' || (prior.state === 'final' && report.state !== 'final') ||
       (prior.responseId !== report.responseId && !(grant.catalog && prior.state === 'started' && !prior.responseId)) ||
       (Object.keys(prior.usage) as (keyof typeof prior.usage)[]).some(key => report.usage[key] < prior.usage[key]))) return deny;
@@ -99,5 +102,7 @@ export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall): Eng
     else delete grant.report;
   }
   const binding = call.op === 'check' && grant.catalog && { model: grant.turn.apiModel, ...grant.catalog };
-  return { allow: true, seq: grant.permittedSeq, ...(binding ? { binding } : {}) };
+  return { allow: true, seq: grant.permittedSeq,
+    ...(call.op === 'spend' && isOccurrenceRef(grant.turn.turnJobId) ? { occurrenceReport: 1 as const } : {}),
+    ...(binding ? { binding } : {}) };
 }

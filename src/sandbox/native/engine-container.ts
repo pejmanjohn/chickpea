@@ -245,7 +245,8 @@ export class EngineState {
       if (job.generation !== 1 || job.expiresAt > now() + ENGINE_GRANT_MAX_MS) return refuse('unavailable');
       if (call.op === 'claim' && (!allowed(call.turn) || !matchesRoute(call.turn, job))) return refuse('no_grant');
       if (call.op === 'claim') {
-        if (isOccurrenceRef(call.turn.turnJobId) && call.attachBy !== undefined) return refuse('no_grant');
+        const scheduled = isOccurrenceRef(call.turn.turnJobId);
+        if (scheduled !== (call.occurrenceReport === 1) || (scheduled && call.attachBy !== undefined)) return refuse('no_grant');
         if (call.consumer && !call.attachBy || call.attachBy !== undefined &&
             (call.replaces || call.attachBy <= now() || call.attachBy > now() + 15_000 || call.attachBy > job.expiresAt)) return refuse('no_grant');
         demand = call.turn;
@@ -296,7 +297,9 @@ export class EngineState {
         opening = undefined;
         return this.command(call, at, joined, timing, slot.phase === 'parked' ? slot.epoch : undefined);
       });
-      if (call.op !== 'claim' || !result.ok || selected(call.turn) !== 'claude-code') return result;
+      if (call.op !== 'claim' || !result.ok) return result;
+      if (call.occurrenceReport) result.occurrenceReport = 1;
+      if (selected(call.turn) !== 'claude-code') return result;
       return { ...result, media: true, ...(this.instance?.maxImageBytes ? { maxImageBytes: this.instance.maxImageBytes } : {}) };
     } catch {
       admitted?.('error');
@@ -762,6 +765,7 @@ export class EngineState {
       } else {
         if (slot.phase !== 'active' || !same(job, slot.grant.job)) return refuse('no_grant');
         if (slot.grant.consumer && slot.grant.consumer !== call.consumer) return refuse('no_grant');
+        if (slot.grant.report?.refusal && (command.kind === 'permit' || command.kind === 'result')) return refuse('no_grant');
         if (slot.grant.cancelAt && command.kind !== 'stop' && command.kind !== 'erase') return refuse('no_grant');
         if (slot.grant.attachBy && !slot.grant.consumer && command.kind !== 'stop' && command.kind !== 'erase') return refuse('no_grant');
         if (call.release && (!ownsGrant(call.release, slot.grant) || slot.grant.session !== 'stopping')) return refuse('no_grant');
@@ -776,6 +780,7 @@ export class EngineState {
         if (command.kind === 'permit' || (slot.grant.session === 'open' && (command.kind === 'stop' || command.kind === 'erase'))) {
           await store.change(({ slot }) => {
             if (slot.phase !== 'active' || slot.epoch !== epoch || !this.valid(slot)) throw new Error('Lost grant.');
+            if (command.kind === 'permit' && slot.grant.report?.refusal) throw new Error('Lost grant.');
             if (command.kind === 'permit' && slot.grant.session === 'open') slot.grant.permittedSeq = Math.max(slot.grant.permittedSeq, command.seq);
             else if (slot.grant.session === 'open') stopGrant(slot.grant);
           });
@@ -1035,7 +1040,10 @@ export class EngineState {
       // cleanup on retry without inventing a terminal release proof.
       ...(slot.grant.session === 'erased' && slot.grant.stopped ? { erased: {
         cleanup: cleanupDigest(slot.grant), spent: slot.grant.spent, ...(slot.grant.report ? { report: slot.grant.report } : {}),
-      } } : {}),
+      } } : isOccurrenceRef(slot.grant.turn.turnJobId) && slot.grant.report ? {
+        // Lost CLI. Keep the report without either proof that could acknowledge erase.
+        erased: { spent: slot.grant.spent, report: slot.grant.report },
+      } : {}),
       collectAt: collectionTime(this.deps, { expiresAt }) };
   }
 
@@ -1121,7 +1129,10 @@ export class EngineState {
       if (slot.phase === 'closing' || slot.phase === 'retired') {
         if (slot.firstId !== first.submissionId) return undefined;
         spent = slot.spent;
-        if (spent && slot.erased?.cleanup === cleanupDigest({ job: first })) orphan = slot.erased.report;
+        if (isOccurrenceRef(turn.turnJobId) && slot.erased) {
+          spent = slot.erased.spent;
+          orphan = slot.erased.report;
+        } else if (spent && slot.erased?.cleanup === cleanupDigest({ job: first })) orphan = slot.erased.report;
         return null;
       }
       if ('turn' in slot) {
@@ -1145,7 +1156,10 @@ export class EngineState {
         slot.grant.cancelAt ??= this.deps.now() + RETRY_MS;
         return slot.grant;
       }
-      if (slot.grant.attachBy && !slot.grant.consumer) spent = slot.grant.spent;
+      if (isOccurrenceRef(turn.turnJobId)) {
+        spent = slot.grant.spent;
+        orphan = slot.grant.report;
+      } else if (slot.grant.attachBy && !slot.grant.consumer) spent = slot.grant.spent;
       record.slot = this.closing(slot);
       return slot.epoch;
     });

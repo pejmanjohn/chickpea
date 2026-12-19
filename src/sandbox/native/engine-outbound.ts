@@ -567,7 +567,7 @@ async function answer(
   }
   const upstream = await timing.measure('provider', 'upstream_headers', () => checked.send(env, deps), response => !response.ok)
     .catch(async error => { await interrupted(); throw error; });
-  if (!upstream.ok || !upstream.body) await interrupted();
+  if (upstream.ok && !upstream.body) await interrupted();
   const headersAt = timing.now();
   const requestId = !policy.anthropicHeaders ? undefined : /^[\w-]{1,64}$/.exec(upstream.headers.get('request-id') ?? '')?.[0];
   const limits = policy.anthropicHeaders ? countedAs(upstream.headers) : undefined;
@@ -577,6 +577,15 @@ async function answer(
   if (status < 200 || status > 299) {
     // An error body can quote the request and names the account, so the CLI gets a fixed one and the log gets its class.
     const parsed = await refusalClass(upstream.body);
+    // A generic 429 (even with rejected status) need not be a subscription window.
+    const exhausted = status === 429 && (policy.anthropicHeaders
+      ? parsed.errorType === 'rate_limit_error' && !parsed.planRefusal && limits?.status === 'rejected' &&
+        ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet'].includes(limits['representative-claim'] ?? '')
+      : parsed.errorType === 'usage_limit_reached');
+    if (spend.occurrenceReport === 1 && exhausted) {
+      await storeReport({ state: 'unknown', responseId: '', refusal: { v: 1, kind: 'plan_limit' },
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
+    } else await interrupted();
     const refusal = policy.anthropicHeaders ? parsed : { errorType:
       ['invalid_request_error', 'authentication_error', 'permission_error', 'rate_limit_error', 'server_error']
         .find(type => type === parsed.errorType) ?? 'other' };

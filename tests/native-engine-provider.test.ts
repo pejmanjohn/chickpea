@@ -310,3 +310,16 @@ test('Codex registration uses the subscription model limits and a keyless text p
     ['GPT-5.5', 'openai-codex-responses', 272_000, 128_000, ['text']]);
   assert.equal(selected.baseUrl, 'https://native-engine.invalid');
 });
+
+test('a plan refusal reaches the occurrence even when the CLI failed and its usage is unknown', async () => {
+  const reports: string[] = [];
+  const { turn } = engineTurn(async () => { throw new Error('CLI exited'); }, {
+    ...finalReport, state: 'unknown', refusal: { v: 1, kind: 'plan_limit' },
+  });
+  turn.onPlanLimit = async () => { reports.push('plan_limit'); };
+  const { message, row } = await request('reply', turn);
+  assert.deepEqual(reports, ['plan_limit']);
+  assert.equal(message.stopReason, 'error');
+  assert.deepEqual(tokens(row), [0, 0, 0, 0]);
+  assert.doesNotMatch(JSON.stringify(message), /plan_limit|CLI exited/);
+});

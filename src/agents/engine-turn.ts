@@ -92,6 +92,7 @@ export interface EngineTurn {
   readonly pictureReceiver?: SlackHarnessTurn['pictureReceiver'];
   beginStep?(): void;
   stopped?(): boolean;
+  onPlanLimit?(): Promise<void>;
   readonly harness: Pick<SlackHarnessTurn, 'step'>;
   /** The Worker's own count of the step's model request, once. */
   takeReport(): EngineReport | undefined;

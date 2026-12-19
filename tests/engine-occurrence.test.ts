@@ -88,12 +88,12 @@ test('a scheduled claim cannot prepare, attach early or exceed a full owner pool
   const turn = host.turn;
   assert.equal((await link({ op: 'prepare', turn, engine: 'claude-code', readyBy: clock.now + 1000 })).ok, false);
   const request = { job: host.open().job, command: startCommand };
-  assert.equal((await link({ op: 'claim', turn, request, attachBy: clock.now + 1000 })).ok, false);
+  assert.equal((await link({ op: 'claim', turn, occurrenceReport: 1, request, attachBy: clock.now + 1000 })).ok, false);
   deps.owner = () => ({
     async claim(_ref, _expires, cap) { assert.equal(cap, 4); return { ok: false, reason: 'capacity' }; },
     async release() {},
   });
-  assert.deepEqual(await link({ op: 'claim', turn, request }), { ok: false, reason: 'capacity' });
+  assert.deepEqual(await link({ op: 'claim', turn, occurrenceReport: 1, request }), { ok: false, reason: 'capacity' });
   assert.equal(container.calls.started.length, 0);
   assert.ok(logs.mock.callCount() > 0);
   assert.ok(!JSON.stringify(logs.mock.calls.map(call => call.arguments)).includes(target.firstJobId));

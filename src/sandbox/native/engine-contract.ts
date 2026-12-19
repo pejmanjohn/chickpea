@@ -21,6 +21,7 @@ const report = v.strictObject({
   /** The permit that let the request through. */
   seq: v.pipe(count, v.minValue(1)),
   responseId: v.pipe(v.string(), v.maxLength(128)),
+  refusal: v.exactOptional(v.strictObject({ v: v.literal(1), kind: v.literal('plan_limit') })),
   state: v.picklist(['started', 'final', 'unknown']),
   usage: v.strictObject({ input: count, output: count, cacheRead: count, cacheWrite: count }),
 });
@@ -36,7 +37,7 @@ export const engineLinkCall = v.variant('op', [
     probe: v.exactOptional(v.literal(true)),
   }),
   v.strictObject({
-    op: v.literal('claim'), turn: turnRef,
+    op: v.literal('claim'), turn: turnRef, occurrenceReport: v.exactOptional(v.literal(1)),
     // Both senders present the same launch. Only Flue owns a consumer.
     attachBy: v.exactOptional(count),
     consumer: v.exactOptional(v.pipe(v.string(), v.uuid())),
@@ -153,9 +154,9 @@ export type Prepare = Extract<EngineLinkCall, { op: 'prepare' }>;
 export type Claim = Extract<EngineLinkCall, { op: 'claim' }>;
 export type EngineLinkRefusal = 'capacity' | 'busy' | 'no_grant' | 'expired' | 'lost' | 'unavailable' | 'launch_limit';
 export type EngineLinkResult =
-  | { ok: true; media?: true; maxImageBytes?: number; released?: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport }
+  | { ok: true; occurrenceReport?: 1; media?: true; maxImageBytes?: number; released?: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport }
   | { ok: false; reason: EngineLinkRefusal };
-export type EngineEgressResult = { allow: true; seq: number; binding?: { model: string; effort: string; digest: string }; timing?: TimingRefs } | { allow: false };
+export type EngineEgressResult = { allow: true; seq: number; occurrenceReport?: 1; binding?: { model: string; effort: string; digest: string }; timing?: TimingRefs } | { allow: false };
 
 export interface EngineRpc {
   engineLink(call: EngineLinkCall): Promise<EngineLinkResult>;
