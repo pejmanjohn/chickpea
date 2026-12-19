@@ -1,4 +1,4 @@
-import { resolveBrowserSettings } from '../browser/settings.ts';
+import { browserCapabilityForTurn } from '../browser/capability.ts';
 import { getGithubConnection } from '../config/github-app.ts';
 import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
 import { parseSandboxAllowedHosts, SANDBOX_SETTING_KEYS as keys } from '../config/sandbox-settings.ts';
@@ -6,10 +6,10 @@ import { isCloudflareTarget } from '../config/state-backend.ts';
 import { validEnabledRepositoryGrants } from '../sandbox/egress-handler.ts';
 import { probeSandboxContainer, sandboxBindingInstalled } from '../sandbox/select.ts';
 import { parseMonthlySessionCap } from '../sandbox/session-cap.ts';
-import { agentSlackAppsHost, agentSlackAppsMayCreate } from '../slack/agent-apps/host.ts';
-import { waitsForOwnApp } from '../slack/agent-apps/lifecycle.ts';
-import { stateStoreKnowsMode } from '../slack/agent-apps/mode-support.ts';
-import { AGENT_SLACK_APPS_SETTING_KEY, parseAgentSlackAppsSetting } from '../slack/agent-apps/setting.ts';
+import {
+  AGENT_SLACK_APPS_SETTING_KEY, agentSlackAppsHost, agentSlackAppsMayCreate,
+  parseAgentSlackAppsSetting, stateStoreKnowsMode, waitsForOwnApp,
+} from '../slack/agent-apps/index.ts';
 import { adminVersion, type Prepared } from './administration.ts';
 import type { WorkspaceManagementServiceInput as Stores } from './service.ts';
 import { ManagementError, type AdministrationChange, type LiveManagementActor } from './types.ts';
@@ -68,7 +68,7 @@ export async function installation(stores: Stores, actor: LiveManagementActor) {
     github: github?.mode ?? 'unavailable', hasRepositoryGrant: validEnabledRepositoryGrants(agents.flatMap(a => a.repositories)).length > 0,
     slackApps: (await slackMode(stores, actor))?.view,
     ...(!hosted ? {
-      browserConnected: (await resolveBrowserSettings(settings, env)).connected,
+      browserConnected: Boolean(await browserCapabilityForTurn(settings, env)),
       sandbox: (await sandbox(stores, actor))?.view,
     } : {}),
   };
