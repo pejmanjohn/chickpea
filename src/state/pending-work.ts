@@ -1,7 +1,6 @@
 import { init } from '@flue/runtime';
 
 import type { PlatformEnv } from '../config/state-backend.ts';
-import { REFUSED_SKIP, settleRefusedWithoutPreparation } from '../routines/execution.ts';
 import type { RoutinePersistenceTelemetrySink } from '../routines/telemetry.ts';
 import type { RoutineAdmissionAttempt, RoutineRun } from '../routines/types.ts';
 import { abortSlackThreadAgent, type SlackThreadAgentTarget } from '../slack/flue-dispatch.ts';
@@ -73,6 +72,7 @@ export async function cancelStatePendingWork(
   readonly agentsUnaddressable: number;
   readonly occurrences: readonly CancelledOccurrence[];
 }> {
+  const { REFUSED_SKIP } = await import('../routines/execution.ts');
   // First: a board that fails to load stops the restore before any turn
   // loses the Flue submission it would abort.
   const boardPosts = (await stores.board()).cancelPendingOutbox(at);
@@ -118,6 +118,7 @@ export async function settleCancelledOccurrences(
     readonly persistenceTelemetrySink?: RoutinePersistenceTelemetrySink;
   },
 ): Promise<void> {
+  const { settleRefusedWithoutPreparation } = await import('../routines/execution.ts');
   for (const { run, admission } of occurrences) {
     await settleRefusedWithoutPreparation({ env, run, admission, attempt: admission.attempt }, dependencies);
   }

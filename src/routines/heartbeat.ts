@@ -3,7 +3,6 @@ import { getRoutineStore } from '../config/state-backend.ts';
 import type { ProductTelemetryCapture } from '../telemetry/client.ts';
 import { tagStateStub } from '../config/state-rpc.ts';
 import { drainRoutinePauseNotices } from './delivery.ts';
-import { executeRoutineOccurrence } from './execution.ts';
 import type { RoutineStore } from './types.ts';
 
 /** Shared Cloudflare/Node routine heartbeat with the same claim and missed-slot policy. */
@@ -20,6 +19,7 @@ export async function runRoutineHeartbeat(input: {
       await tagStateStub(input.env).routinesExecute({ kind: 'drain_engine_stops', v: 1 });
     } catch { /* Older stores have no drain. The next heartbeat retries. */ }
   }
+  const { executeRoutineOccurrence } = await import('./execution.ts');
   const { RoutineAdmissionController } = await import('./admission.ts');
   const { RoutineScheduler } = await import('./scheduler.ts');
   const admissions = new RoutineAdmissionController(store, {
