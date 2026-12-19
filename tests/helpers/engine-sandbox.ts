@@ -69,6 +69,9 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
     onWaiting: undefined as (() => void) | undefined,
     /** The next launch's fake CLI mode. */
     mode: 'answer',
+    toolResults: [] as string[],
+    catalogs: [] as string[][],
+    repair: undefined as ScriptCall[] | undefined,
     script: undefined as { calls: ScriptCall[]; reply: string } | undefined,
     continueAnswer: undefined as Promise<void> | undefined,
     continueTool: undefined as Promise<void> | undefined,
@@ -193,6 +196,13 @@ export async function engineSandboxStandIn(enabled: () => boolean) {
         }
         if (!grant()?.spent) seen.callsBeforeSpend.push(command?.kind ?? call.op);
         if (command?.kind !== 'poll') seen.link.push(command?.kind ?? call.op);
+        if (seen.mode === 'script') {
+          if (command?.kind === 'result') seen.toolResults.push(command.output);
+          if (call.op === 'claim') {
+            seen.catalogs.push(call.request.command.turn.reads.map(t => t.name));
+            if (call.restoredFileCheck && seen.repair) seen.script = { calls: seen.repair, reply: 'OK' };
+          }
+        }
         if (command?.kind === 'result' && command.reads) {
           seen.launches.at(-1)!.resultReads = command.reads.map(({ name }) => name);
         }

@@ -38,7 +38,7 @@ function harness(
   tools: ConstructorParameters<typeof SlackHarnessTurn>[0]['tools'] = [{ name: tool.name, alias: 'lookup' }],
   capabilities: Pick<SlackHarnessLink, 'media' | 'maxResultLength' | 'retool' | 'firstPermit'> = {},
   reserved?: RegExp,
-  freshFileCheck = false,
+  fileCheckMode: boolean | 'workspace' = false,
   host = false,
 ) {
   const sent: LinkRequest['command'][] = [];
@@ -46,7 +46,8 @@ function harness(
   const restores: (readonly CompletedSlackTool[])[] = [];
   const checks: (RestoredFileCheck | undefined)[] = [];
   const turn = new SlackHarnessTurn({
-    turnJobId, tools, authorize, freshFileCheck, hostRelease: () => host && { holdChars: 120 }, ...(reserved ? { reserved } : {}),
+    turnJobId, tools, authorize, freshFileCheck: fileCheckMode === true, exportOnlyRepair: fileCheckMode === 'workspace',
+    hostRelease: () => host && { holdChars: 120 }, ...(reserved ? { reserved } : {}),
     open(expiresAt, reason) {
       reasons.push(reason);
       return {
@@ -196,6 +197,27 @@ test('a file check keeps up to 64 calls, including unmounted tools, and up to 12
       await turn.close();
     }
   });
+});
+
+test('a workspace file check restores completed commands but presents only export tools before Flue rerenders', async () => {
+  const { turn, sent, restores } = harness([
+    { kind: 'model', seq: 1 }, { ...read, name: 'workspace_exec', args: { command: 'make' } },
+    { kind: 'model', seq: 3 }, { kind: 'answer', text: 'draft' },
+    { kind: 'model', seq: 1 }, { kind: 'answer', text: 'done' },
+  ], undefined, undefined, 'mounted', {}, undefined, 'workspace');
+  const toolsAdded = ['workspace_exec', 'bash', 'post_artifact', 'complete_file_delivery'].map(name => ({ ...tool, name }));
+  const messages: Message[] = [{ ...system, toolsAdded }, question];
+  await turn.step(messages, signal);
+  messages.push(fauxAssistantMessage(fauxToolCall('workspace_exec', { command: 'make' }, { id: 'call' }),
+    { stopReason: 'toolUse' }), { ...result, toolName: 'workspace_exec' });
+  await turn.step(messages, signal);
+  await withConversation(async () => {
+    await turn.step([...messages, fauxAssistantMessage('draft'), fileCheck()], signal);
+  });
+  await turn.close();
+  const start = sent.findLast(command => command.kind === 'start');
+  assert.deepEqual(start?.turn.reads.map(t => t.name), ['post_artifact', 'complete_file_delivery']);
+  assert.equal(restores[0]?.[0]?.name, 'workspace_exec');
 });
 
 test('the Codex lab can still start a fresh export without the transcript', async () => {

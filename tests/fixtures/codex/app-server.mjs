@@ -30,6 +30,16 @@ function finish() {
   });
 }
 let slackRead;
+let script;
+let restored = 0;
+function scriptedCall(index) {
+  const request = script.calls[index];
+  if (!request) return finish();
+  const call = tool(index, request.name);
+  call.params.callId = 'call_' + (restored + index);
+  call.params.arguments = request.args;
+  send(call);
+}
 createInterface({ input: process.stdin }).on('line', async line => {
   appendFileSync(log, line + '\n');
   const { id, method, params } = JSON.parse(line);
@@ -52,12 +62,9 @@ createInterface({ input: process.stdin }).on('line', async line => {
     send({ id, result: { turn: { id: 'turn', status: 'inProgress' } } });
     await model();
     switch (mode) {
-      case 'slack-script': {
-        const [request] = JSON.parse(readFileSync(log + '.script', 'utf8')).calls;
-        const call = tool(0, request.name);
-        call.params.arguments = request.args;
-        return send(call);
-      }
+      case 'slack-script':
+        script = JSON.parse(readFileSync(log + '.script', 'utf8'));
+        return scriptedCall(0);
       case 'slack-tool': {
         const call = tool(0, slackRead);
         call.params.arguments = { order: '43' };
@@ -95,10 +102,12 @@ createInterface({ input: process.stdin }).on('line', async line => {
   } else if (method === 'turn/interrupt') {
     if (mode !== 'hang') send({ id, result: {} });
   } else if (method === 'thread/inject_items') {
+    restored = JSON.parse(line).params.items.filter(item => item.type === 'function_call').length;
     send({ id, result: {} });
   } else if (mode !== 'double' || id === 1) {
     notify('thread/tokenUsage/updated', {});
     await model();
+    if (script) return scriptedCall(id + 1);
     finish();
   }
 });

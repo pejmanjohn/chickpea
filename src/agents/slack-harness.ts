@@ -60,6 +60,7 @@ export interface SlackSubmission {
   reserved?: RegExp;
   /** The Codex lab starts a separate export step without a transcript. */
   freshFileCheck?: boolean;
+  exportOnlyRepair?: boolean;
   /** Native steps must erase before returning even a draft to Flue. */
   cleanup?: {
     terminal(completed: readonly CompletedSlackTool[], fileCheck: boolean): boolean;
@@ -125,8 +126,10 @@ function confirmedSave(completed: readonly CompletedSlackTool[], write: Complete
 // Codex reserves mcp__ and message_user. Reserve cp_ for generated aliases.
 function bindTools(messages: Message[], submission: SlackSubmission, fileCheck?: string) {
   const { tools: selection, reserved = /^(mcp__|cp_|message_user$)/ } = submission;
-  const mounted = getCurrentTools(messages).filter((tool) =>
-    !fileCheck || !submission.freshFileCheck || FILE_REPAIR_TOOLS.has(tool.name));
+  // Flue can append the check before rerendering. Keep the repair catalog
+  // stable when the next render withdraws the workspace tools.
+  const repairing = fileCheck && (submission.freshFileCheck || submission.exportOnlyRepair);
+  const mounted = getCurrentTools(messages).filter(tool => !repairing || FILE_REPAIR_TOOLS.has(tool.name));
   const bindings = selection === 'mounted' ? mounted.map(({ name }, index) => ({
     name,
     alias: /^[A-Za-z0-9_-]{1,64}$/.test(name) && !reserved.test(name)

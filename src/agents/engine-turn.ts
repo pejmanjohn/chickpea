@@ -143,6 +143,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
     shadow: input.early ? { renderMs: 0, reason: 'static', ...(input.shadow && typeof input.shadow === 'object' ? input.shadow : {}),
       ...input.early } : input.shadow ?? null,
     tools: 'mounted',
+    exportOnlyRepair: !!plan.codingWorkspace,
     hostRelease: () => hostAnswerRelease(input.env, undefined, plan.conversation.channelId),
     reserved: spec.reserved,
     cleanup: {
