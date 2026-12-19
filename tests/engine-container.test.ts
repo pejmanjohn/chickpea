@@ -169,3 +169,18 @@ test('a predecessor release cannot close a replacement and a turn release revoke
   assert.ok((await link(close)).ok);
   assert.equal(container.calls.killed, 1);
 });
+
+test('a refused start flushes once without touching the container', async t => {
+  const { link, deps, container } = setup(t);
+  const logs = t.mock.method(console, 'info', () => {});
+  deps.allowed = () => false;
+  const call = start();
+  assert.deepEqual(await link(call), { ok: false, reason: 'no_grant' });
+  await link(release(call.request.job));
+  assert.equal(container.calls.started.length, 0);
+  assert.equal(logs.mock.callCount(), 1);
+  const [record] = logs.mock.calls[0]!.arguments;
+  assert.equal(record.process, 'companion');
+  assert.equal(record.launchRef, call.request.job.submissionId);
+  assert.equal(record.spans[0].outcome, 'refused');
+});

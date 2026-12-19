@@ -10,7 +10,8 @@ import {
 import type { AgentMemory } from '../memory/types.ts';
 import type { EngineRoute } from '../sandbox/native/engine-config.ts';
 import type { EngineReport } from '../sandbox/native/engine-contract.ts';
-import { engineHost, type EngineHost } from '../sandbox/native/engine-host.ts';
+import { opaqueTurnRef } from '../observability/runtime-latency.ts';
+import { engineHost, MainTiming, type EngineHost } from '../sandbox/native/engine-host.ts';
 import { engineRouteFor, engineRouteRefusal } from './engine-route.ts';
 import { compileMcpConnections, type RuntimePlanV2 } from './runtime-plan.ts';
 import { SlackHarnessTurn, slackMemoryCurrent } from './slack-harness.ts';
@@ -55,6 +56,7 @@ export interface EngineTurnContext {
   instanceId: string;
   submissionId: string;
   authority: EngineAuthority;
+  onStateRead?(): void;
 }
 
 export type EngineStepRefusal =
@@ -71,12 +73,15 @@ export async function engineStepRefusal(turn: EngineTurnContext, saved?: AgentMe
   // The requester is the route's owner from here on, so the plan names one.
   if (refused || !plan.actorMembershipId) return refused ?? 'not_owner';
   const { workspaceId } = plan.conversation;
+  // Count live authority reads at invocation, including a synchronous failure.
+  const read = <T>(run: () => T) => { turn.onStateRead?.(); return run(); };
+  const member = plan.actorMembershipId;
   const [live, agent, memory, active, connections] = await Promise.all([
-    authority.liveTurnJobId(turn.instanceId, turn.submissionId),
-    authority.agent(plan.agentId),
-    authority.memory(plan.agentId),
-    authority.activeMember(workspaceId, plan.actorMembershipId),
-    authority.connections(workspaceId, plan.agentId, plan.actorMembershipId),
+    read(() => authority.liveTurnJobId(turn.instanceId, turn.submissionId)),
+    read(() => authority.agent(plan.agentId)),
+    read(() => authority.memory(plan.agentId)),
+    read(() => authority.activeMember(workspaceId, member)),
+    read(() => authority.connections(workspaceId, plan.agentId, member)),
   ]);
   if (live !== turn.turnJobId) return 'turn_ended';
   if (!agent.enabled || agent.lifecycle !== 'active' || agent.revision !== plan.configurationRevision?.agent) {
@@ -99,6 +104,7 @@ export async function authorizeEngineStep(turn: EngineTurnContext, saved?: Agent
 }
 
 export interface EngineTurn {
+  beginStep?(): void;
   readonly harness: Pick<SlackHarnessTurn, 'step'>;
   /** The Worker's own count of the step's model request, once. */
   takeReport(): EngineReport | undefined;
@@ -121,12 +127,27 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   const authority = input.authority ?? liveEngineAuthority(input.env);
   const host = input.host ?? engineHost(input.env, plan.agentId);
   const route = () => authority.route(plan.agentId, plan.model);
+  const timing = new MainTiming();
   let launches = 0;
   const harness = new SlackHarnessTurn({
     turnJobId,
     tools: 'mounted',
     reserved: /^cp_/,
-    authorize: (saved) => authorizeEngineStep({ turnJobId, instanceId, submissionId, authority }, saved),
+    async authorize(saved, phase) {
+      if (phase === 'answer') timing.answer = timing.start('close', 'answer_to_flue');
+      const finish = timing.start('link', `authorize_${phase}`);
+      let count = 0;
+      try {
+        const allowed = await authorizeEngineStep({
+          turnJobId, instanceId, submissionId, authority, onStateRead: () => { count++; },
+        }, saved);
+        finish(allowed ? 'ok' : 'refused', count);
+        return allowed;
+      } catch (error) {
+        finish('error', count);
+        throw error;
+      }
+    },
     open(expiresAt, reason) {
       const current = route();
       // A message folded into the turn could come from another requester.
@@ -140,11 +161,14 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
       return host.open({
         turnJobId, instanceId, flueSubmissionId: submissionId, agentId: plan.agentId,
         ownerMembershipId: current.ownerMembershipId, apiModel: plan.model.slice('anthropic/'.length),
-      }, expiresAt);
+      }, expiresAt, timing);
     },
   });
   return {
     harness,
+    beginStep() {
+      timing.firstLink = timing.start('link', 'step_to_link');
+    },
     takeReport: () => host.takeReport(),
     async close() {
       const started = Date.now();
@@ -155,7 +179,14 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
         console.warn({ event: 'chickpea.native_engine.cleanup_unconfirmed' });
       }
       const sessionMs = Date.now() - started;
-      const released = await host.release();
+      let released = false;
+      try {
+        released = await host.release();
+      } finally {
+        timing.firstLink?.('refused');
+        timing.answer?.(released ? 'ok' : 'error');
+        timing.flush('main', { turnRef: opaqueTurnRef(turnJobId)!, launchRef: timing.launchRef });
+      }
       if (!released) console.warn({ event: 'chickpea.native_engine.cleanup_unconfirmed' });
       console.log({ event: 'chickpea.native_engine.closed', sessionMs, releaseMs: Date.now() - started - sessionMs, released });
     },

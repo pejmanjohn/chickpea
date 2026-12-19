@@ -9,6 +9,7 @@ import {
   type EngineJob,
   type EngineLinkCall, type EngineLinkRefusal, type EngineLinkResult, type EngineReport, type EngineTurnRef,
 } from './engine-contract.ts';
+import { EngineTiming } from './engine-timing.ts';
 import { MAX_ENGINE_RESULT_LENGTH } from './practice-worker.ts';
 
 /**
@@ -34,8 +35,14 @@ export class EngineLinkRefused extends Error {
   }
 }
 
+export class MainTiming extends EngineTiming {
+  launchRef = randomUUID();
+  firstLink?: ReturnType<EngineTiming['start']>;
+  answer?: ReturnType<EngineTiming['start']>;
+}
+
 export interface EngineHost {
-  open(turn: EngineTurnRef, expiresAt?: number): SlackHarnessLink;
+  open(turn: EngineTurnRef, expiresAt?: number, timing?: MainTiming): SlackHarnessLink;
   /** The usage report of the model request the current step permitted, once. Ends the step. */
   takeReport(): EngineReport | undefined;
   /** False if the companion did not confirm destruction in time. */
@@ -55,15 +62,22 @@ export function engineHost(
   const opened: string[] = [];
   let owner: { turn: EngineTurnRef; first: EngineJob } | undefined;
   let releasing: Promise<boolean> | undefined;
+  let timing: MainTiming | undefined;
   let spent = 0;
   let accounted = 0;
   let permit: number | undefined;
   let report: EngineReport | undefined;
 
   async function link(call: EngineLinkCall): Promise<EngineLinkResult> {
+    timing?.firstLink?.();
+    const phase = call.op === 'release' ? 'release' : call.request.command.kind;
+    const finish = timing?.start('link', phase);
     try {
-      return await sandbox.engineLink(call);
+      const result = await sandbox.engineLink(call);
+      finish?.(result.ok ? 'ok' : 'refused');
+      return result;
     } catch {
+      finish?.('error');
       return { ok: false, reason: 'unavailable' };
     }
   }
@@ -81,13 +95,15 @@ export function engineHost(
   }
 
   return {
-    open(turn, expiresAt) {
+    open(turn, expiresAt, trace) {
+      timing ??= trace;
       if (releasing) throw new EngineLinkRefused('no_grant');
       const job = {
         hostId: id, harness: HARNESS, model: `anthropic/${turn.apiModel}`, fundingId: turn.ownerMembershipId,
         instanceId: turn.instanceId, submissionId: randomUUID(), generation: 1,
         expiresAt: expiresAt ?? Date.now() + ENGINE_TURN_MAX_MS,
       };
+      if (!owner && timing) timing.launchRef = job.submissionId;
       owner ??= { turn, first: job };
       const replaces = opened.at(-1);
       let history: { restore: CompletedSlackTool[]; restoredFileCheck?: RestoredFileCheck } = { restore: [] };

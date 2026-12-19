@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { test } from 'node:test';
 
+import { EngineTiming } from '../src/sandbox/native/engine-timing.ts';
 import { engineDaemon, runsAs, serveEngineDaemon, sweepEngineUser, type DaemonOutput } from '../src/sandbox/native/daemon.ts';
 import { ENGINE_DAEMON_PROTOCOL, type EngineLaunch } from '../src/sandbox/native/daemon-protocol.ts';
 import { readProgress, type WorkerExecution } from '../src/sandbox/native/practice-worker.ts';
@@ -250,4 +251,29 @@ test('a sweep checks again after signalling and refuses persistent survivors in 
   assert.deepEqual(signals, [['12'], ['13']]);
   assert.equal(sweepEngineUser('linux', 0, 1000, () => ['14'], signal), false);
   assert.ok(signals.length < 100);
+});
+
+test('a near-limit terminal reply keeps the answer and returns the timing snapshot on erase', async () => {
+  const timing = new EngineTiming();
+  for (let i = 0; i < 64; i++) timing.start('cli', 'permit_wait')();
+  const job = jobFor();
+  const text = '界'.repeat(174_550);
+  const handle = engineDaemon({
+    boot: 'boot-1', key, timing,
+    execution: () => ({ async execute() { return text; }, async stop() { return true; }, async erase() {} }),
+  });
+  const send = async (command: typeof start | typeof poll) => {
+    const body = JSON.stringify({ v: ENGINE_DAEMON_PROTOCOL, request: { job, command },
+      ...(command.kind === 'start' ? { kind: 'start', launch } : { kind: 'command', holdMs: 0 }) });
+    const { body: reply } = await handle({ method: 'POST', path: '/link', key, body });
+    assert.ok(reply?.ok && 'reply' in reply);
+    assert.ok(Buffer.byteLength(JSON.stringify(reply)) <= 512 * 1024);
+    return reply;
+  };
+  await send(start);
+  await new Promise(resolve => setImmediate(resolve));
+  const answer = await send(poll);
+  assert.equal(answer.timing, undefined);
+  assert.deepEqual(readProgress(job, answer.reply), { kind: 'answer', text });
+  assert.deepEqual((await send({ kind: 'erase' })).timing, timing.snapshot());
 });

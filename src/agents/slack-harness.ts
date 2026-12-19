@@ -14,6 +14,7 @@ import { FILE_REPAIR_TOOLS } from '../slack/presentation-tool-policy.ts';
 import { promptMemoryText } from '../slack/web-client-context.ts';
 
 type Command = LinkRequest['command'];
+type StepCommand = Extract<Command, { kind: 'start' | 'result' | 'permit' | 'poll' }>;
 export type ToolBinding = { name: string; alias: string };
 type ToolCall = { name: string; callId: string; args: Record<string, unknown> };
 export type CompletedSlackTool = ToolCall & { output: string; error?: true };
@@ -33,13 +34,15 @@ export interface SlackHarnessLink {
   exchange(request: LinkRequest): Promise<unknown>;
 }
 
+type Authorization = 'start' | 'permit' | 'result' | 'answer' | 'read' | 'prefix' | 'refresh';
+
 export interface SlackSubmission {
   turnJobId: string;
   tools: 'mounted' | readonly ToolBinding[];
   reserved?: RegExp;
   /** The Codex lab starts a separate export step without a transcript. */
   freshFileCheck?: boolean;
-  authorize(saved?: AgentMemory): Promise<boolean>;
+  authorize(saved: AgentMemory | undefined, phase: Authorization): Promise<boolean>;
   open(expiresAt?: number, reason?: RelaunchReason): SlackHarnessLink;
 }
 
@@ -198,14 +201,14 @@ export class SlackHarnessTurn {
     if (session !== this.session || Date.now() >= session.link.job.expiresAt) throw new Error('Slack worker expired.');
   }
 
-  private async authorize(session: Session, signal: AbortSignal) {
+  private async authorize(session: Session, signal: AbortSignal, phase: Authorization) {
     this.check(session, signal);
-    const allowed = await bounded(this.submission.authorize(session.saved), session.link.job.expiresAt, signal);
+    const allowed = await bounded(this.submission.authorize(session.saved, phase), session.link.job.expiresAt, signal);
     this.check(session, signal);
     if (!allowed) throw new Error('Slack turn access ended.');
   }
 
-  private async start(messages: Message[], signal: AbortSignal): Promise<Command> {
+  private async start(messages: Message[], signal: AbortSignal): Promise<StepCommand> {
     const prompt = slackHarnessPrompt(messages, this.submission.turnJobId);
     if (prompt.fileCheck) {
       const session = this.session;
@@ -236,7 +239,7 @@ export class SlackHarnessTurn {
     return { kind: 'start', turn: { ...prompt, reads: bindings.reads, exactReadHistory: true } };
   }
 
-  private async result(messages: Message[], index: number, signal: AbortSignal): Promise<Command> {
+  private async result(messages: Message[], index: number, signal: AbortSignal): Promise<StepCommand> {
     const result = messages[index];
     const reply = messages[index - 1];
     const call = reply?.role === 'assistant' && reply.content.length === 1 ? reply.content[0] : undefined;
@@ -297,7 +300,7 @@ export class SlackHarnessTurn {
   private async refresh(
     session: Session, bindings: Session['bindings'], messages: Message[], signal: AbortSignal, reason: RelaunchReason,
     fileCheck?: RestoredFileCheck,
-  ): Promise<Command> {
+  ): Promise<StepCommand> {
     const aliases = new Map([...bindings.tools].map(([alias, tool]) => [tool, alias]));
     const completed = session.completed.map((item) => {
       // Flue unmounts some tools during repair. Their calls are history, never new bindings.
@@ -305,7 +308,7 @@ export class SlackHarnessTurn {
       if (!alias) throw new Error('Slack tool withdrawn during the turn.');
       return { ...item, name: alias };
     });
-    await this.authorize(session, signal);
+    await this.authorize(session, signal, 'refresh');
     await this.close();
     const previous = session.link.job;
     signal.throwIfAborted();
@@ -317,7 +320,7 @@ export class SlackHarnessTurn {
       throw new Error('Unexpected Slack replacement.');
     }
     this.session = { ...session, link, bindings, nextSeq: 1, answer: undefined };
-    await this.authorize(this.session, signal);
+    await this.authorize(this.session, signal, 'refresh');
     if (completed.length) {
       if (!link.restore) throw new Error('Unexpected Slack replacement.');
       link.restore(completed, fileCheck);
@@ -350,7 +353,7 @@ export class SlackHarnessTurn {
     let permitted: number | undefined;
     let sent = '';
     for (;;) {
-      if (command.kind !== 'poll') await this.authorize(session, signal);
+      if (command.kind !== 'poll') await this.authorize(session, signal, command.kind);
       else this.check(session, signal);
       const event = await send(session.link, command, signal);
       this.check(session, signal);
@@ -360,7 +363,7 @@ export class SlackHarnessTurn {
           const { seq, text } = event.prefix;
           if (!stream || seq !== permitted || !text.startsWith(sent)) throw new Error('Unexpected Slack answer prefix.');
           if (text.length > sent.length) {
-            await this.authorize(session, signal);
+            await this.authorize(session, signal, 'prefix');
             stream(text.slice(sent.length));
             sent = text;
             delay = 400;
@@ -374,7 +377,7 @@ export class SlackHarnessTurn {
         if (!permitted || !event.text.startsWith(sent)) {
           throw new Error('Unexpected Slack answer.');
         }
-        await this.authorize(session, signal);
+        await this.authorize(session, signal, 'answer');
         session.answer = event.text;
         return event;
       }
@@ -392,7 +395,7 @@ export class SlackHarnessTurn {
       // An MCP client need not expose the provider's call id.
       const callId = event.callId ?? session.link.job.submissionId + '_' + seq;
       if (!permitted || !name || this.calls.has(callId)) throw new Error('Unexpected Slack tool.');
-      await this.authorize(session, signal);
+      await this.authorize(session, signal, 'read');
       this.calls.add(callId);
       session.pending = { seq, name, callId, args: structuredClone(args) };
       return { kind: 'tool', name, callId, args, ...(afterTool ? { afterTool: true } : {}) };

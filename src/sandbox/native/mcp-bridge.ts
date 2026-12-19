@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 
 import type { PrivateTurn } from '../../agents/native-practice.ts';
+import type { EngineTiming } from './engine-timing.ts';
 import { MAX_ENGINE_RESULT_LENGTH, ToolFailure } from './practice-worker.ts';
 
 const MAX_BODY = 1024 * 1024;
@@ -39,6 +40,7 @@ const event = (data: unknown) => 'event: message\ndata: ' + JSON.stringify(data)
 export async function startMcpBridge(
   reads: PrivateTurn['reads'],
   beforeResult: () => Promise<void>,
+  timing?: EngineTiming,
 ) {
   const path = '/' + randomUUID();
   let calling = false;
@@ -96,11 +98,17 @@ export async function startMcpBridge(
   async function handle(req: IncomingMessage, res: ServerResponse) {
     if (req.url !== path) return void res.writeHead(404).end();
     if (req.method !== 'POST') return void res.writeHead(405).end();
+    const started = timing?.now();
     const rpc = record(JSON.parse(await readBody(req))) as Rpc | undefined;
     if (!rpc || typeof rpc.method !== 'string') return void res.writeHead(400).end();
     if (rpc.id === undefined) return void res.writeHead(202).end();
     const reply = { jsonrpc: '2.0', id: rpc.id };
     const params = record(rpc.params);
+    if (timing && (rpc.method === 'initialize' || rpc.method === 'tools/list')) {
+      const finish = timing.start('cli', rpc.method === 'initialize' ? 'mcp_initialize' : 'mcp_tools_list', started);
+      res.once('finish', () => finish());
+      res.once('close', () => finish('error'));
+    }
     if (rpc.method === 'initialize') {
       return json(res, { ...reply, result: {
         protocolVersion: params?.protocolVersion, capabilities: { tools: { listChanged: true } },

@@ -8,6 +8,7 @@ import {
   githubSandboxOutbound,
   packageRegistrySandboxOutbound, SANDBOX_BLOCKED_STATUS, type SandboxEgressStub,
 } from '../src/sandbox/egress-outbound.ts';
+import type { EngineTrace } from '../src/sandbox/native/engine-timing.ts';
 import type { EngineEgressCall, EngineEgressResult } from '../src/sandbox/native/engine-contract.ts';
 import {
   decideEngineEgress, ENGINE_MAX_OUTPUT_TOKENS, engineOutbound, usageScanner,
@@ -835,4 +836,36 @@ test('a denied Messages request writes nothing and the token getter observes a c
   };
   assert.equal((await send()).status, 200);
   assert.deepEqual(reads, [{ spent: 1, synced: true }]);
+});
+
+test('outbound timing follows the original stream through both usage reports and the final byte', async t => {
+  const timing = { turnRef: 'turn_' + 'a'.repeat(24), launchRef: 'e197fd5c-8d89-4e7a-bcd8-807fffc73f1b' };
+  const { send, output } = setup(t, { env: { ENGINE: {
+    idFromString: (id: string) => id,
+    get: () => ({ engineEgress: async () => ({ allow: true, seq: SEQ, timing }) }),
+  } } });
+  const records: EngineTrace[] = [];
+  const capture = console.info;
+  console.info = (record: EngineTrace) => records.push(record);
+  try {
+    const { text } = await send(h0Request());
+    assert.equal(text, STREAM);
+    await send(h0Request({ method: 'GET', url: 'https://api.anthropic.com/api/settings' }));
+  } finally {
+    console.info = capture;
+  }
+  assert.equal(records.length, 2);
+  assert.deepEqual(records[0]!.spans.map(s => s.phase), [
+    'body_read', 'grant_spend', 'upstream_headers', 'first_sse', 'usage_report', 'usage_report', 'last_byte',
+  ]);
+  assert.deepEqual(records[1]!.spans.map(s => s.phase), ['grant_check']);
+  for (const record of records) {
+    assert.equal(record.process, 'outbound');
+    assert.equal(record.launchRef, timing.launchRef);
+    assert.equal(record.turnRef, timing.turnRef);
+    output.clean(JSON.stringify(record), 'timing');
+    for (const span of record.spans) {
+      assert.deepEqual(Object.keys(span).sort(), ['endMs', 'name', 'outcome', 'phase', 'startMs']);
+    }
+  }
 });

@@ -6,10 +6,12 @@ import { createInterface } from 'node:readline';
 
 import type { RestoredCall, RestoredFileCheck } from './daemon-protocol.ts';
 import { BUNDLE, DROP, SETPRIV, verifyCli } from './engine-bootstrap.ts';
+import { EngineTiming } from './engine-timing.ts';
 import { startMcpBridge } from './mcp-bridge.ts';
 import type { WorkerExecution } from './practice-worker.ts';
 
 export interface ClaudeCodeLaunch {
+  timing?: EngineTiming;
   binary: string;
   home: string;
   placeholder: string;
@@ -79,7 +81,7 @@ function readLine(line: string, onStream: () => void, onDelta: (text: string) =>
 }
 
 export function claudeCodeExecution(launch: ClaudeCodeLaunch): WorkerExecution {
-  const { home, uid, gid } = launch;
+  const { home, uid, gid, timing = new EngineTiming() } = launch;
   const spawn = launch.spawn ?? nodeSpawn;
   if (launch.fixtureMessagesUrl !== undefined && !LOOPBACK_URL.test(launch.fixtureMessagesUrl)) {
     throw new Error('Fixture Messages URL must be loopback.');
@@ -127,9 +129,11 @@ export function claudeCodeExecution(launch: ClaudeCodeLaunch): WorkerExecution {
       const model = /^anthropic\/([a-zA-Z0-9._-]+)$/.exec(turn.model)?.[1];
       if (!model) throw new Error('Unsupported Claude Code model route.');
       turn.signal.throwIfAborted();
-      sweep();
-      owned(home);
-      owned(join(home, '.claude'));
+      timing.sync('cli', 'home_ready', () => {
+        sweep();
+        owned(home);
+        owned(join(home, '.claude'));
+      });
       const systemPrompt = join(home, 'system-prompt.md');
       let resume: string | undefined;
       function removeHistory() {
@@ -138,17 +142,18 @@ export function claudeCodeExecution(launch: ClaudeCodeLaunch): WorkerExecution {
         resume = undefined;
       }
       try {
-        bridge = await startMcpBridge([], async () => { await requestPermit(); });
-        await requestPermit();
+        const permit = async () => { await timing.measure('cli', 'permit_wait', requestPermit); };
+        bridge = await timing.measure('cli', 'bridge_listening', () => startMcpBridge([], permit, timing));
+        await permit();
         if (stopped) throw new Error('Claude Code stopped.');
         const sessionId = randomUUID();
-        owned(systemPrompt, turn.instructions + '\n\n' + TOOL_INSTRUCTION);
+        timing.sync('cli', 'prompt_written', () => owned(systemPrompt, turn.instructions + '\n\n' + TOOL_INSTRUCTION));
         if (launch.restore?.length) {
           resume = join(home, sessionId + '.jsonl');
           owned(resume, history(home, sessionId, turn.message, launch.restore, launch.fileCheck?.previousAnswer));
         }
         const config = { mcpServers: { chickpea: { type: 'http', url: bridge.url } } };
-        const cli = spawn(SETPRIV, [...DROP, launch.binary,
+        const cli = timing.sync('cli', 'spawn', () => spawn(SETPRIV, [...DROP, launch.binary,
           '--no-session-persistence', '--strict-mcp-config', '--mcp-config', JSON.stringify(config),
           '--permission-mode', 'dontAsk', '--tools', '', '--allowedTools', 'mcp__chickpea', '--model', model,
           ...(resume ? ['--resume', resume] : []),
@@ -164,11 +169,16 @@ export function claudeCodeExecution(launch: ClaudeCodeLaunch): WorkerExecution {
             CLAUDE_CODE_MAX_RETRIES: '0', MCP_TOOL_TIMEOUT: '600000', NODE_EXTRA_CA_CERTS: launch.caFile, REQUESTS_CA_BUNDLE: BUNDLE,
             ...(launch.fixtureMessagesUrl ? { ANTHROPIC_BASE_URL: launch.fixtureMessagesUrl } : {}),
           },
-        });
+        }));
+        const exit = timing.start('cli', 'exit');
+        const close = timing.start('cli', 'close');
+        const stdout = timing.start('cli', 'first_stdout');
+        const answer = timing.start('cli', 'first_answer');
+        cli.once('exit', code => exit(code === 0 ? 'ok' : 'error'));
         child = cli;
         running = true;
         closed = new Promise<void>((resolve) => {
-          cli.once('close', () => resolve());
+          cli.once('close', code => { close(code === 0 ? 'ok' : 'error'); resolve(); });
           cli.once('error', () => { if (cli.pid === undefined) resolve(); });
         }).then(() => { running = false; });
         let outcome: ReturnType<typeof readLine>;
@@ -176,7 +186,8 @@ export function claudeCodeExecution(launch: ClaudeCodeLaunch): WorkerExecution {
         cli.stdin.on('error', () => {});
         try {
           if (!cli.pid) throw new Error('Engine launch failed.');
-          await (launch.verify ?? verifyCli)(cli.pid);
+          const pid = cli.pid;
+          await timing.measure('cli', 'privilege_check', () => (launch.verify ?? verifyCli)(pid));
           if (stopped || !running) throw new Error('Claude Code stopped.');
           turn.signal.throwIfAborted();
           bridge.retool(turn.reads);
@@ -184,10 +195,15 @@ export function claudeCodeExecution(launch: ClaudeCodeLaunch): WorkerExecution {
           await stop();
           throw error;
         }
+        cli.stdout.once('data', () => stdout());
         createInterface({ input: cli.stdout }).on('line', (line) => {
-          outcome ??= readLine(line, removeHistory, (text) => turn.onAnswerDelta?.(text));
+          outcome ??= readLine(line, removeHistory, (text) => {
+            if (text) answer();
+            turn.onAnswerDelta?.(text);
+          });
+          if (outcome && 'answer' in outcome && outcome.answer) answer();
         });
-        cli.stdin.end(resume ? launch.fileCheck?.continuation ?? CONTINUATION : turn.message);
+        timing.sync('cli', 'stdin_sent', () => cli.stdin.end(resume ? launch.fileCheck?.continuation ?? CONTINUATION : turn.message));
         await closed;
         if (cli.exitCode !== 0 || !outcome || !('answer' in outcome)) throw new Error('Claude Code turn did not complete.');
         return outcome.answer;

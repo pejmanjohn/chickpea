@@ -50,7 +50,9 @@ export const daemonRequest = v.variant('kind', [
 export const DAEMON_ERRORS = ['busy', 'foreign', 'invalid', 'internal'] as const;
 
 export const daemonReply = v.variant('ok', [
-  v.strictObject({ v: version, boot: text, ok: v.literal(true), reply: v.unknown() }),
+  v.strictObject({ v: version, boot: text, ok: v.literal(true), reply: v.unknown(),
+    timing: v.exactOptional(v.pipe(v.array(v.number()), v.maxLength(258))),
+  }),
   v.strictObject({ v: version, boot: text, ok: v.literal(false), error: v.picklist(DAEMON_ERRORS) }),
 ]);
 

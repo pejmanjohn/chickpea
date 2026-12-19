@@ -99,6 +99,7 @@ const engineStep: StreamFunction = (model, context, options) => {
   if (purpose === 'compaction') return answered(model, TRANSCRIPT_OMITTED_NOTICE);
   const turn = turns.getStore();
   if (purpose !== 'reply' || !turn) return refused(model);
+  turn.beginStep?.();
   const signal = options?.signal ?? new AbortController().signal;
   return slackHarnessStream(model, signal, async (append, record) => {
     try {

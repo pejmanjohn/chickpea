@@ -13,6 +13,7 @@ import {
   daemonRequest, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS,
   type DaemonError, type DaemonHealth, type DaemonReply, type DaemonRequest, type EngineLaunch,
 } from './daemon-protocol.ts';
+import { EngineTiming } from './engine-timing.ts';
 import { MAX_ENGINE_RESULT_LENGTH, PracticeWorker, type LinkRequest, type WorkerExecution } from './practice-worker.ts';
 
 const HARNESS = 'claude-code';
@@ -22,6 +23,7 @@ const HOLD_INTERVAL_MS = 10;
 export interface DaemonOptions {
   boot: string;
   key: string;
+  timing?: EngineTiming;
   execution(launch: EngineLaunch): WorkerExecution;
 }
 
@@ -50,7 +52,15 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
   let session: Session | undefined;
   let starting = Promise.resolve();
 
-  const ok = (reply: unknown): DaemonOutput => ({ status: 200, body: { v: ENGINE_DAEMON_PROTOCOL, boot, ok: true, reply } });
+  function ok(reply: Reply): DaemonOutput {
+    const body = { v: ENGINE_DAEMON_PROTOCOL, boot, ok: true, reply } as const;
+    if (options.timing && settled(reply.progress.kind)) {
+      const timed = { ...body, timing: options.timing.snapshot() };
+      // A near-limit answer must still fit the existing response budget.
+      if (Buffer.byteLength(JSON.stringify(timed)) <= 512 * 1024) return { status: 200, body: timed };
+    }
+    return { status: 200, body };
+  }
   const refuse = (error: DaemonError): DaemonOutput => ({ status: 200, body: { v: ENGINE_DAEMON_PROTOCOL, boot, ok: false, error } });
 
   async function receive(current: Session, request: LinkRequest): Promise<Reply> {
@@ -241,11 +251,13 @@ async function main() {
   endQuietlyOnFatalError();
   const key = consumeKey(process.env);
   checkImage();
-  await trustContainerCA();
+  const timing = new EngineTiming(true);
+  const listening = timing.start('boot', 'listening', 0);
+  await timing.measure('boot', 'ca_trust', trustContainerCA);
   serveEngineDaemon(engineDaemon({
-    boot: randomUUID(), key,
+    boot: randomUUID(), key, timing,
     execution: claudeCodeLaunches(ENGINE_HOMES_DIR, {
-      binary: CLAUDE_BINARY, uid: ENGINE_UID, gid: ENGINE_UID, caFile: CONTAINER_CA,
+      timing, binary: CLAUDE_BINARY, uid: ENGINE_UID, gid: ENGINE_UID, caFile: CONTAINER_CA,
       sweep() {
         checkImage();
         return sweepEngineUser(process.platform, process.getuid?.(), ENGINE_UID, engineProcesses, (pids) => {
@@ -257,7 +269,7 @@ async function main() {
         });
       },
     }),
-  }));
+  })).once('listening', () => listening());
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) void main();

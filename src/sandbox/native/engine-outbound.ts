@@ -1,5 +1,6 @@
 import * as v from 'valibot';
 
+import { EngineTiming, type TimingRefs } from './engine-timing.ts';
 import { engineUntil } from './engine-config.ts';
 import { enginePlaceholder } from './daemon-protocol.ts';
 import type { EngineEgressCall, EngineEgressResult, EngineReport } from './engine-contract.ts';
@@ -292,7 +293,10 @@ function join(a: Uint8Array, b: Uint8Array): Uint8Array {
  * either line is held until its report is stored, so the CLI cannot act on a
  * finished message whose usage was not recorded.
  */
-export function usageScanner(onReport: (report: UsageReport) => Promise<void>): TransformStream<Uint8Array, Uint8Array> {
+export function usageScanner(
+  onReport: (report: UsageReport) => Promise<void>,
+  onByte?: () => void,
+): TransformStream<Uint8Array, Uint8Array> {
   const decoder = new TextDecoder();
   // Copied, because a chunk already passed on may be detached.
   let unfinished = NO_BYTES;
@@ -323,6 +327,7 @@ export function usageScanner(onReport: (report: UsageReport) => Promise<void>): 
 
   return new TransformStream({
     async transform(chunk, controller) {
+      if (chunk.byteLength) onByte?.();
       let from = 0;
       while (from < chunk.byteLength) {
         const end = chunk.indexOf(10, from);
@@ -402,8 +407,16 @@ function json(status: number, body: string, retryAfter?: string | null): Respons
   });
 }
 
+class OutboundTiming extends EngineTiming {
+  refs: TimingRefs | undefined;
+
+  end() {
+    if (this.refs) this.flush('outbound', this.refs);
+  }
+}
+
 async function answer(
-  request: Request, rawEnv: unknown, props: unknown, deps: EngineOutboundDeps,
+  request: Request, rawEnv: unknown, props: unknown, deps: EngineOutboundDeps, timing: OutboundTiming,
 ): Promise<Outcome> {
   const containerId = owner(props);
   const env = rawEnv as OutboundEnv;
@@ -417,17 +430,21 @@ async function answer(
   const stub = env.ENGINE.get(id);
 
   if (decision.kind === 'local') {
-    const check = await stub.engineEgress({ op: 'check', placeholder });
+    const check = await timing.measure('provider', 'grant_check',
+      () => stub.engineEgress({ op: 'check', placeholder }), result => !result.allow);
+    if (check.allow) timing.refs = check.timing;
     return check.allow ? { response: json(404, NOT_FOUND_BODY), decision: 'local', seq: check.seq } : denied('denied_grant');
   }
 
   const headers = forwardedHeaders(request.headers);
   if (typeof headers === 'string') return refused(headers);
-  const bytes = await readCapped(request.body);
+  const bytes = await timing.measure('provider', 'body_read', () => readCapped(request.body), value => !value);
   if (!bytes) return refused('body_size');
   const checked = checkedMessagesBody(bytes);
   if (typeof checked === 'string') return refused(checked);
-  const spend = await stub.engineEgress({ op: 'spend', placeholder, model: checked.model });
+  const spend = await timing.measure('provider', 'grant_spend',
+    () => stub.engineEgress({ op: 'spend', placeholder, model: checked.model }), result => !result.allow);
+  if (spend.allow) timing.refs = spend.timing;
   if (!spend.allow) return denied('denied_grant');
 
   // The owner's token is read here and nowhere earlier, after every check has passed and a permit is spent.
@@ -436,9 +453,10 @@ async function answer(
   if (typeof token !== 'string' || !token.trim()) return denied('failed');
   headers.set('authorization', `Bearer ${token}`);
   // The request's signal ends the upstream call when the CLI is gone, as after a Stop.
-  const upstream = await deps.fetch(decision.beta ? MESSAGES_URL + BETA_QUERY : MESSAGES_URL, {
+  const upstream = await timing.measure('provider', 'upstream_headers', () => deps.fetch(decision.beta ? MESSAGES_URL + BETA_QUERY : MESSAGES_URL, {
     method: 'POST', headers, body: checked.body, redirect: 'manual', signal: request.signal,
-  });
+  }), response => !response.ok);
+  const headersAt = timing.now();
   const requestId = /^[\w-]{1,64}$/.exec(upstream.headers.get('request-id') ?? '')?.[0];
   const limits = countedAs(upstream.headers);
   const sent = { seq: spend.seq, ...(requestId ? { requestId } : {}), ...(limits ? { limits } : {}) };
@@ -456,17 +474,35 @@ async function answer(
     };
   }
 
+  // Timestamp bytes as they enter the existing scanner, before any usage RPC.
+  const first = timing.start('provider', 'first_sse', headersAt);
+  const last = timing.start('provider', 'last_byte', headersAt);
+  let lastAt: number | undefined;
   const scanner = usageScanner(async (report) => {
-    const stored = await stub.engineEgress({ op: 'report', placeholder, report: { ...report, seq: spend.seq } });
+    const stored = await timing.measure('provider', 'usage_report',
+      () => stub.engineEgress({ op: 'report', placeholder, report: { ...report, seq: spend.seq } }), result => !result.allow);
     if (!stored.allow) throw new Error('The grant ended before its usage was stored.');
+  }, () => {
+    lastAt = timing.now();
+    first('ok', undefined, lastAt);
   });
   const passed = new Headers();
   for (const name of RESPONSE_HEADERS) {
     const value = upstream.headers.get(name);
     if (value !== null) passed.set(name, value);
   }
+  // Observe the same pipe's completion (including cancellation) without a
+  // second consumer, buffering, or delaying the return of the response.
+  const body = upstream.body;
+  if (body) {
+    const end = (outcome: 'ok' | 'error') => {
+      if (lastAt !== undefined) last(outcome, undefined, lastAt);
+      timing.end();
+    };
+    void body.pipeTo(scanner.writable).then(() => end('ok'), () => end('error'));
+  }
   return {
-    response: new Response(upstream.body?.pipeThrough(scanner) ?? null, { status, headers: passed }),
+    response: new Response(body ? scanner.readable : null, { status, headers: passed }),
     decision: 'forwarded', ...sent,
   };
 }
@@ -487,12 +523,14 @@ export interface EngineOutboundDeps {
 export function engineOutbound(deps: EngineOutboundDeps) {
   return async (request: Request, rawEnv: unknown, props: unknown) => {
     const began = deps.now();
+    const timing = new OutboundTiming();
     let outcome: Outcome;
     try {
-      outcome = await answer(request, rawEnv, props, deps);
+      outcome = await answer(request, rawEnv, props, deps, timing);
     } catch {
       outcome = denied('failed');
     }
+    if (outcome.decision !== 'forwarded' || !outcome.response.body) timing.end();
     // One line per request, made of fixed words, numbers, Anthropic's own request ID and how Anthropic counted it.
     // It never holds a request header value or a body.
     console.log(JSON.stringify({

@@ -1,5 +1,6 @@
 import * as v from 'valibot';
 import { enginePlaceholder, restoredCalls, restoredFileCheck } from './daemon-protocol.ts';
+import type { TimingRefs } from './engine-timing.ts';
 import { linkRequest } from './practice-worker.ts';
 
 export const MAX_TURN_MODEL_REQUESTS = 32;
@@ -98,7 +99,7 @@ export type EngineLinkRefusal = 'busy' | 'no_grant' | 'expired' | 'lost' | 'unav
 export type EngineLinkResult =
   | { ok: true; reply?: unknown; spent?: number; report?: EngineReport }
   | { ok: false; reason: EngineLinkRefusal };
-export type EngineEgressResult = { allow: true; seq: number } | { allow: false };
+export type EngineEgressResult = { allow: true; seq: number; timing?: TimingRefs } | { allow: false };
 
 export interface EngineRpc {
   engineLink(call: EngineLinkCall): Promise<EngineLinkResult>;

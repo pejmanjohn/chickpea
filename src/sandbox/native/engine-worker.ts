@@ -46,7 +46,13 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
   }
 
   engineLink(call: EngineLinkCall) { return this.#state.link(call); }
-  engineEgress(call: EngineEgressCall) { return this.#state.egress(call); }
+  async engineEgress(call: EngineEgressCall) {
+    // Outbound runs in a different invocation. Return only opaque correlation
+    // with an allowed check or spend, without another RPC or storage read.
+    const timing = this.#state.timingRefs;
+    const result = await this.#state.egress(call);
+    return result.allow && timing && this.#state.timingRefs === timing && call.op !== 'report' ? { ...result, timing } : result;
+  }
   alarm() { return this.#state.alarm(); }
 }
 

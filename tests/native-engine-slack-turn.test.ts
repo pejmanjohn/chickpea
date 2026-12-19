@@ -30,6 +30,7 @@ import type { PlatformEnv } from '../src/config/state-backend.ts';
 import { noteAgentAuthoringActivation } from '../src/management/workspace-change-tools.ts';
 import { memoryToolPolicyInterceptor, observeMemoryToolPolicy } from '../src/memory/tool-policy.ts';
 import type { Fetcher } from '@cloudflare/workers-types';
+import { EngineTiming, type EngineTrace } from '../src/sandbox/native/engine-timing.ts';
 import { EngineMemory } from './fixtures/engine-storage.ts';
 import { EngineStore } from '../src/sandbox/native/engine-store.ts';
 import { EngineState, type EngineContainer } from '../src/sandbox/native/engine-container.ts';
@@ -139,7 +140,9 @@ async function engineSandboxStandIn(enabled: () => boolean) {
     },
     start(options) {
       labels = options.labels;
+      const timing = new EngineTiming();
       daemon = { handle: engineDaemon({
+        timing,
         boot: randomUUID(), key: options.env.CHICKPEA_ENGINE_KEY!,
         execution(launch) {
           const home = mkdtempSync(join(directory, 'launch-'));
@@ -153,7 +156,7 @@ async function engineSandboxStandIn(enabled: () => boolean) {
             report: () => JSON.parse(readFileSync(reportFile, 'utf8')),
           });
           return claudeCodeExecution({
-            ...launch, ...fixtureLauncher, sweep: () => true, fixtureMessagesUrl, binary, home: join(home, 'home'), uid: process.getuid!(), gid: process.getgid!(),
+            timing, ...launch, ...fixtureLauncher, sweep: () => true, fixtureMessagesUrl, binary, home: join(home, 'home'), uid: process.getuid!(), gid: process.getgid!(),
             caFile: '/etc/cloudflare/certs/cloudflare-containers-ca.crt',
           });
         },
@@ -377,6 +380,12 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
     assert.equal(new URL(input instanceof Request ? input.url : String(input)).hostname, '127.0.0.1', 'the lane is offline');
     return originalFetch(input, init);
   };
+  const info = console.info;
+  const traces: EngineTrace[] = [];
+  console.info = (record, ...args) => {
+    if (record?.event === 'chickpea.native_engine.trace') traces.push(structuredClone(record));
+    else info(record, ...args);
+  };
   const warn = console.warn;
   const engineEvents: Array<Record<string, unknown>> = [];
   console.warn = (...args: unknown[]) => {
@@ -455,6 +464,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         const reports = standIn.seen.reports.length;
         const read = stagedReads.length;
         const events = engineEvents.length;
+        const traceMark = traces.length;
         const responding = deliver({
           type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel', user: input.user, ts,
           text: input.thread ? input.text : `<!subteam^SSPROUT|@sprout> ${input.text}`,
@@ -494,6 +504,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           reports: standIn.seen.reports.slice(reports),
           stagedReads: stagedReads.slice(read),
           engineEvents: engineEvents.slice(events),
+          traces: traces.slice(traceMark),
         };
       }
 
@@ -610,6 +621,32 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           orders.answers.push(firstRaw);
           const turn = await say({ user: OWNER, text: 'Where is order 43?' });
           nativeThread = turn.root;
+          assert.deepEqual(turn.traces.map(t => t.process).sort(), ['companion', 'daemon', 'main']);
+          assert.equal(new Set(turn.traces.map(t => t.turnRef)).size, 1);
+          assert.equal(new Set(turn.traces.map(t => t.launchRef)).size, 1);
+          const expected = {
+            main: ['step_to_link', 'authorize_start', 'authorize_permit', 'authorize_result', 'authorize_read',
+              'authorize_answer', 'start', 'permit', 'result', 'poll', 'erase', 'release', 'answer_to_flue'],
+            companion: ['reserve', 'container_start', 'inactivity_timeout', 'intercept_http', 'intercept_https',
+              'readiness', 'active_commit', 'daemon_start', 'daemon_poll', 'daemon_permit', 'daemon_result',
+              'daemon_erase', 'spend_commit', 'revoke', 'destroy'],
+            daemon: ['home_ready', 'bridge_listening', 'permit_wait', 'prompt_written', 'spawn', 'privilege_check',
+              'stdin_sent', 'mcp_initialize', 'mcp_tools_list', 'first_stdout', 'first_answer', 'exit', 'close'],
+            outbound: [],
+          };
+          for (const trace of turn.traces) {
+            assert.match(trace.turnRef, /^turn_[a-f0-9]{24}$/);
+            assert.equal(trace.dropped, 0);
+            for (const phase of expected[trace.process]) assert.ok(trace.spans.some(s => s.phase === phase), phase);
+            for (const span of trace.spans) {
+              assert.deepEqual(Object.keys(span).sort(), [
+                ...(span.count === undefined ? [] : ['count']), 'endMs', 'name', 'outcome', 'phase', 'startMs',
+              ]);
+              assert.ok(span.startMs >= 0 && span.endMs >= span.startMs);
+              if (span.phase.startsWith('authorize_')) assert.equal(span.count, 5);
+              if (span.phase === 'readiness') assert.equal(span.count, 1);
+            }
+          }
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, `Order 43: ${firstRaw}`]]);
           assert.equal(turn.footer, ENGINE_FOOTER);
           assert.deepEqual(turn.reads, [MCP_TOOLS.read], 'one tool call reached the connection, through Flue');
@@ -663,6 +700,8 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.deepEqual([turn.link, turn.launches.length, turn.reports.length, turn.reads], [[], 0, 0, []],
             'the engine object was not addressed at all');
           assert.equal(standIn.grant(), undefined);
+          assert.deepEqual(turn.traces.map(t => t.process), ['main']);
+          assert.ok(turn.traces[0]!.spans.some(s => s.outcome === 'refused'));
           assert.deepEqual(turn.engineEvents, [{ event: 'chickpea.native_engine.launch_refused', refusal: 'not_owner' }]);
           assert.equal(turn.footer, ENGINE_FOOTER, 'the plan froze the engine, and the notice says so');
           assert.deepEqual(turn.replyRows.map(({ provider, outcome, id, input }) => [provider, outcome, id, input]),
@@ -720,6 +759,8 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             },
           });
           standIn.seen.onWaiting = undefined;
+          assert.deepEqual(turn.traces.map(t => t.process).sort(), ['companion', 'daemon', 'main']);
+          assert.ok(turn.traces.some(t => t.spans.some(s => s.phase === 'daemon_stop')));
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, `Stopped by <@${OWNER}>.`]]);
           assert.deepEqual(turn.link, ['start', 'permit', 'result', 'permit', 'stop', 'erase', 'release']);
           assert.deepEqual(turn.replyRows, turn.reports.map(usageOf), 'the request cut by the stop is recorded as stopped');
@@ -908,6 +949,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
     }, timestamp);
   } finally {
     useOfflineEngineLaneForTests(undefined);
+    console.info = info;
     console.warn = warn;
     globalThis.fetch = originalFetch;
     mcp.restore();
