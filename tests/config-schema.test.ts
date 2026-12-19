@@ -711,7 +711,7 @@ test('Stage 2 materializes one immutable Chickpea principal outside user-Agent l
         agentId: 'agent_chickpea',
         status: 'active',
         createdByMembershipId: 'membership_owner',
-      }),
+      }, undefined, 'system'),
       /cannot receive user-configured capabilities/,
     );
   } finally {
@@ -1107,9 +1107,9 @@ test('a private draft may hold only a pending publication grant until activation
       agentId: draft.id,
       status: 'pending',
       createdByMembershipId: 'membership_1',
-    }, 0);
+    }, 0, 'system');
     assert.throws(
-      () => store.putAgentChannelGrant({ ...pending, status: 'active' }, pending.revision),
+      () => store.putAgentChannelGrant({ ...pending, status: 'active' }, pending.revision, 'system'),
       /not active/,
     );
     const active = store.updateAgent(
@@ -1119,7 +1119,7 @@ test('a private draft may hold only a pending publication grant until activation
     );
     assert.equal(active.enabled, true);
     assert.equal(
-      store.putAgentChannelGrant({ ...pending, status: 'active' }, pending.revision).status,
+      store.putAgentChannelGrant({ ...pending, status: 'active' }, pending.revision, 'system').status,
       'active',
     );
   } finally {

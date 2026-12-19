@@ -1,5 +1,5 @@
 {
-  "scenario": "6b740eed8a4342c6016df08950047e036ca9db6162c56735050a8aa57d75a626",
+  "scenario": "9d2087948fe0888216255743b4296a330047eb63a0abe2a59ad36f2f0f16f010",
   "contract": {
     "schemaVersion": 12,
     "schemaMarker": "agent-first-v1",
@@ -16,7 +16,7 @@
       "config_agent_channel_grants": 1,
       "config_agent_connection_bindings": 2,
       "config_agent_deletion_receipts": 1,
-      "config_agent_funding": 4,
+      "config_agent_funding": 5,
       "config_agent_model_roles": 1,
       "config_agent_recipe_creates": 1,
       "config_agent_schedule_references": 1,

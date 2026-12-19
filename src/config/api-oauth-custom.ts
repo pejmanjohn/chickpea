@@ -720,6 +720,7 @@ export class CustomSignInDestinationChangedError extends Error {
  * caller wrote to the account before the mint (R8), and to this app record.
  */
 export async function storeClientCredentialsApp(input: {
+  agentEdit: import('./settings-store.ts').AgentSettingsEdit;
   settings: SettingsStore;
   accountId: string;
   /** The app record's raw value when the setup read it, or null when there was none. */
@@ -741,6 +742,7 @@ export async function storeClientCredentialsApp(input: {
       }))
     : undefined;
   const stored = await input.settings.applySettingsPatch({
+    agentEdit: input.agentEdit,
     expected: { key: keys.client, value: input.expectedClientRaw },
     set: [{ key: keys.client, value: clientRaw }, ...(tokensRaw ? [{ key: keys.tokens, value: tokensRaw }] : [])],
     delete: [keys.pending, keys.lease, ...(tokensRaw ? [] : [keys.tokens])],
@@ -748,6 +750,7 @@ export async function storeClientCredentialsApp(input: {
   if (!stored) throw new CustomSignInWriteRaceError();
   if (await input.retired() === true) {
     await input.settings.applySettingsPatch({
+      agentEdit: input.agentEdit,
       expected: { key: keys.client, value: clientRaw },
       delete: [keys.client, keys.tokens, keys.lease],
     });
@@ -1080,11 +1083,12 @@ export async function saveCustomApiOAuthClientId(
   accountId: string,
   server: ApiOAuthServer | undefined,
   clientId: string,
+  agentEdit: import('./settings-store.ts').AgentSettingsEdit,
 ): Promise<boolean> {
   const { MAX_OAUTH_CLIENT_ID_LENGTH, validOAuthClientCredential } = await import('./mcp-oauth-clients.ts');
   if (!validOAuthClientCredential(clientId, MAX_OAUTH_CLIENT_ID_LENGTH)) return false;
   const key = customOAuthKeys(accountId).client;
-  await settings.applySettingsPatch({
+  await settings.applySettingsPatch({ agentEdit,
     expected: { key, value: null },
     set: [{
       key,
@@ -1176,6 +1180,7 @@ export class CustomSignInReturnError extends Error {
  * setup and an expiry. Returns the authorization URL, which carries no secret.
  */
 export async function startCustomApiOAuthAuthorization(input: {
+  agentEdit: import('./settings-store.ts').AgentSettingsEdit;
   settings: SettingsStore;
   account: CustomSignInAccount;
   expectedClientRaw: string | null;
@@ -1217,6 +1222,7 @@ export async function startCustomApiOAuthAuthorization(input: {
     accountRevision: account.revision,
   };
   const stored = await input.settings.applySettingsPatch({
+    agentEdit: input.agentEdit,
     expected: { key: keys.client, value: input.expectedClientRaw },
     set: [{ key: keys.client, value: clientRaw }, { key: keys.pending, value: JSON.stringify(pending) }],
     delete: [keys.tokens, keys.lease],
@@ -1224,6 +1230,7 @@ export async function startCustomApiOAuthAuthorization(input: {
   if (!stored) throw new CustomSignInWriteRaceError();
   if (await input.retired() === true) {
     await input.settings.applySettingsPatch({
+      agentEdit: input.agentEdit,
       expected: { key: keys.client, value: clientRaw },
       delete: [keys.client, keys.pending, keys.tokens, keys.lease],
     });
@@ -1281,6 +1288,7 @@ function responseIssuerAccepted(pending: CustomApiOAuthPending, iss: string | nu
  */
 export async function completeCustomApiOAuthAuthorization<Account extends CustomSignInAccount>(
   input: {
+    agentEdit: import('./settings-store.ts').AgentSettingsEdit;
     state: string;
     code: string;
     /** RFC 9207's `iss` on the response, or null when it carried none. */
@@ -1298,6 +1306,7 @@ export async function completeCustomApiOAuthAuthorization<Account extends Custom
   if (!responseIssuerAccepted(pending, input.iss)) throw new CustomSignInReturnError('oauth_issuer_mismatch');
   const keys = customOAuthKeys(accountId);
   const consumed = await dependencies.settings.applySettingsPatch({
+    agentEdit: input.agentEdit,
     expected: { key: keys.pending, value: live.raw },
     delete: [keys.pending],
   });
@@ -1353,6 +1362,7 @@ export async function completeCustomApiOAuthAuthorization<Account extends Custom
     tokenEndpoint: pending.tokenEndpoint,
   };
   const written = await dependencies.settings.applySettingsPatch({
+    agentEdit: input.agentEdit,
     expected: { key: keys.tokens, value: null },
     expectedAll: [{ key: keys.client, value: stored.raw }],
     set: [
@@ -1364,6 +1374,7 @@ export async function completeCustomApiOAuthAuthorization<Account extends Custom
   const after = await current();
   if (!after) {
     await dependencies.settings.applySettingsPatch({
+      agentEdit: input.agentEdit,
       expected: { key: keys.tokens, value: JSON.stringify(tokens) },
       delete: [keys.tokens],
     });
@@ -1400,12 +1411,14 @@ export async function forgetCustomApiOAuthClientSecret(
   settings: SettingsStore,
   accountId: string,
   clientBinding: string,
+  agentEdit: import('./settings-store.ts').AgentSettingsEdit,
 ): Promise<void> {
   const key = customOAuthKeys(accountId).client;
   const raw = await settings.getSetting(key);
   const client = raw === undefined || oauthClientBinding(raw) !== clientBinding ? undefined : parseCustomApiOAuthClient(raw);
   if (!client || client.clientInformation.client_secret === undefined) return;
   await settings.applySettingsPatch({
+    agentEdit,
     expected: { key, value: raw! },
     set: [{ key, value: customApiOAuthClientRaw({ ...client, clientInformation: clientInformationWithoutSecret(client.clientInformation) }) }],
   });

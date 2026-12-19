@@ -115,7 +115,7 @@ async function harness(t: TestContext, suffix: string) {
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_SUPPORT', agentId: 'agent_support', status: 'active',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'support',
-  });
+  }, undefined, 'system');
   return { f, teamId, connect, modern, modernRequest, fetchAs, post, send };
 }
 
@@ -955,7 +955,7 @@ test('an Agent\'s Channels in a change result are the ones it answers in', async
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_JOINING', agentId: 'agent_support', status: 'pending',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'joining',
-  });
+  }, undefined, 'system');
   const { call } = await connect({});
   const described = await call('update_agent', { agentId: 'agent_support', version: await version(call, 'agent_support'), description: 'Answers billing questions.', idempotencyKey: 'describe' });
   assert.deepEqual(described.structuredContent!.agent.channels, [{ channelId: 'C_SUPPORT', name: 'support' }]);

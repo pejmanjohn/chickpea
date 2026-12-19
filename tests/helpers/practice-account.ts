@@ -14,12 +14,12 @@ async function ordersAccount() {
 
 export async function changePracticePolicy(change: Partial<ConnectionAccountMcpPolicy>) {
   const account = await ordersAccount();
-  await getConfigStore().putConnectionAccount({ ...account, policy: { ...account.policy, ...change } }, account.revision);
+  await getConfigStore().putConnectionAccount({ ...account, policy: { ...account.policy, ...change } }, account.revision, 'system');
 }
 
 export async function disconnectOrders() {
   const account = await ordersAccount();
-  await getConfigStore().putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision);
+  await getConfigStore().putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision, 'system');
 }
 
 export async function usePracticeKey(generation: keyof typeof markers) {
@@ -29,7 +29,7 @@ export async function usePracticeKey(generation: keyof typeof markers) {
   const binding = (await config.listAgentConnectionBindings(AGENT.id)).find((entry) => entry.connectionAccountId === account.id);
   assert.ok(binding);
   const ready = await saveConnectionCredential({ config, settings: getSettingsStore() }, { account, binding },
-    markers[generation], { surface: 'other', retired: async () => false });
+    markers[generation], { editor: 'system', surface: 'other', retired: async () => false });
   assert.equal(ready.revision, account.revision + 1);
 }
 

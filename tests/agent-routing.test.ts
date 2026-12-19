@@ -64,11 +64,11 @@ async function fixture() {
   await store.putAgentChannelGrant({
     workspaceId: 'T1', channelId: 'C1', agentId: support.id, status: 'active',
     createdByMembershipId: 'membership_owner', channelLabel: 'support', channelIsPrivate: false,
-  });
+  }, undefined, 'system');
   await store.putAgentChannelGrant({
     workspaceId: 'T1', channelId: 'C1', agentId: finance.id, status: 'active',
     createdByMembershipId: 'membership_owner', channelLabel: 'support', channelIsPrivate: false,
-  });
+  }, undefined, 'system');
   return { store, first, support, finance };
 }
 
@@ -369,7 +369,7 @@ test('a proven Agent with a stale group id, mentioned in a Channel it has not be
     await store.putAgentChannelGrant({
       workspaceId: 'T1', channelId: 'C3', agentId: 'agent_finance', status: 'active',
       createdByMembershipId: 'membership_owner', channelLabel: 'finance', channelIsPrivate: false,
-    });
+    }, undefined, 'system');
     let lookups = 0;
     const transport = {
       lookupUserGroup: async (groupId: string) => {
@@ -852,7 +852,7 @@ test('a switched-off Agent\'s handle discloses only permitted alternatives and k
     await resolveAgentRoute({
       turn: turn(), surface: 'channel', actor: { channelMember: true, fullMember: true }, config: store,
     });
-    await store.deleteAgentChannelGrant('T1', 'C1', finance.id);
+    await store.deleteAgentChannelGrant('T1', 'C1', finance.id, 'system');
     await store.updateAgent(finance.id, { enabled: false }, finance.revision, 'system');
     const denied = await resolveAgentRoute({
       turn: turn({
@@ -1074,7 +1074,7 @@ test('one message addresses at most six Agents, in mention order', async () => {
       await store.putAgentChannelGrant({
         workspaceId: 'T1', channelId: 'C1', agentId: id, status: 'active',
         createdByMembershipId: 'membership_owner', channelLabel: 'support', channelIsPrivate: false,
-      });
+      }, undefined, 'system');
       handles.push(`<!subteam^SEXTRA${index}|@extra-${index}>`);
     }
     const routed = await resolveAgentRoute({
@@ -1806,7 +1806,7 @@ test('a mentioned Agent with no grant in this Channel is named so it can be adde
   try {
     const actor = { channelMember: true, fullMember: true };
     await resolveAgentRoute({ turn: turn(), surface: 'channel', actor, config: store });
-    await store.deleteAgentChannelGrant('T1', 'C1', finance.id);
+    await store.deleteAgentChannelGrant('T1', 'C1', finance.id, 'system');
     const result = await resolveAgentRoute({
       turn: turn({
         eventId: 'Ev2', messageTs: '100.2', text: '<!subteam^SFINANCE|@finance> take over',

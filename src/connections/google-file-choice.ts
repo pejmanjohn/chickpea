@@ -129,6 +129,7 @@ export async function updateGoogleFileChoice(
   config: BindingAccess,
   connectionAccountId: string,
   change: GoogleFileChange,
+  editor: import('../config/store.ts').AgentEditor,
 ): Promise<GoogleFileChoice> {
   for (let attempt = 1; ; attempt += 1) {
     const binding = await config.getAgentConnectionBindingForAccount(connectionAccountId);
@@ -137,7 +138,7 @@ export async function updateGoogleFileChoice(
     const current = readGoogleFileChoice(binding);
     const next = applyGoogleFileChange(current, change);
     if (next === current) return current;
-    if (await config.putAgentConnectionBindingIfUnchanged(binding, withGoogleFileChoice(binding, next))) return next;
+    if (await config.putAgentConnectionBindingIfUnchanged(binding, withGoogleFileChoice(binding, next), editor)) return next;
     if (attempt === 3) throw new GoogleFileChoiceError('changed');
   }
 }
@@ -162,7 +163,7 @@ export async function keepCreatedFile(
 ): Promise<boolean> {
   const kept = creation.recognized && await updateGoogleFileChoice(config, connectionAccountId, {
     kind: 'keep_created', id: creation.id, label: creation.label,
-  }).then(() => true, () => false);
+  }, 'system').then(() => true, () => false);
   if (kept) return true;
   console.warn(JSON.stringify({
     event: 'chickpea.managed_connection.created_file_keep_deferred',

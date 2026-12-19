@@ -164,13 +164,15 @@ test('external edits suspend before the effect and after concurrent confirmation
   assert.equal((await config.getAgentFunding(AGENT)).kind, 'unavailable');
 });
 
-test('a payer remains reserved even with a future kind field, including for images', () => {
+test('the inference guard stays closed even for a future payer shape or an image purpose', () => {
   const payer = { agentId: AGENT, ownerMembershipId: CREATOR, kind: 'ordinary' };
   assert.equal(forbidsOrdinaryCredentials({ payer }, 'intent'), true);
   assert.equal(forbidsOrdinaryCredentials({ payer }, 'image'), true);
 });
 
-test('a legacy credential save without an editor suspends on initial save and rotation', async t => {
+for (const editor of ['system', 'unverified', { kind: 'creator', membershipId: CREATOR },
+  { kind: 'member', membershipId: ADMIN }] as const) {
+test('credential readiness and rotation respect the editor ' + (typeof editor === 'string' ? editor : editor.kind), async t => {
   const { config, configLogic, db } = recipeKit();
   t.after(() => db.close());
   const agent = await config.createAgent(recipeAgent({ apiConnections: [{
@@ -181,7 +183,9 @@ test('a legacy credential save without an editor suspends on initial save and ro
   const target = { agentId: AGENT, connectionId: 'billing', credentialRef: agent.apiConnections[0]!.credentialRef! };
   for (const pending of [true, false]) {
     await enroll(config, AGENT);
-    assert.equal(configLogic.markApiCredentialReady(target), pending);
-    assert.equal((await config.getAgentFunding(AGENT)).kind, 'unavailable');
+    assert.equal(configLogic.markApiCredentialReady(target, editor), pending);
+    const carries = editor === 'system' || (typeof editor !== 'string' && editor.kind === 'creator');
+    assert.equal((await config.getAgentFunding(AGENT)).kind, carries ? 'engine' : 'unavailable');
   }
 });
+}

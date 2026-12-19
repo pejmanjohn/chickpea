@@ -238,7 +238,7 @@ test('only the Agent\'s creator reads, starts or changes the record, while their
 
 test('a start is refused, and writes nothing, unless the Agent answers in the Channel and the creator may post there', async () => {
   const cases: Array<[AgentPendingSetupRefusal, (kit: RecipeKit) => Promise<unknown> | void]> = [
-    ['agent_not_in_channel', (kit) => kit.config.deleteAgentChannelGrant(WORKSPACE, CHANNEL, AGENT)],
+    ['agent_not_in_channel', (kit) => kit.config.deleteAgentChannelGrant(WORKSPACE, CHANNEL, AGENT, 'system')],
     ['agent_unavailable', (kit) => kit.config.updateAgent(AGENT, { enabled: false }, undefined, 'system')],
     ['channel_unavailable', (kit) => { kit.views.set(`${CHANNEL}:U0CREATOR`, 'hidden'); }],
     ['slack_unavailable', (kit) => { kit.views.set(CHANNEL, 'unavailable'); }],
@@ -503,7 +503,7 @@ test('the routine a start stages holds nothing to read or to run as, and never r
   const control = (action: 'resume' | 'disable', version: number) => kit.routineLogic.control({
     routineId: waiting.id, expectedVersion: version, action, actorId: 'user_recipe_creator', actorClass: 'member',
     idempotencyKey: `control:${action}:${version}`,
-  });
+  }, 'system');
   assert.throws(() => control('resume', waiting.version), stateRefusal('routine_transition_invalid'));
   // Turning it off and on again is not a way around its start.
   const disabled = control('disable', waiting.version);
@@ -612,7 +612,7 @@ test('a disable does not open a staged routine to read: it is still left out, an
   const disabled = kit.routineLogic.control({
     routineId: staged.id, expectedVersion: staged.version, action: 'disable', actorId: 'user_recipe_bystander', actorClass: 'member',
     idempotencyKey: 'control:disable:bystander',
-  });
+  }, 'system');
   assert.equal(disabled.state, 'disabled');
   assert.deepEqual(kit.routineLogic.listRoutines(WORKSPACE, CHANNEL), []);
   assert.deepEqual(kit.routineLogic.listAdminRoutinePage({ state: 'disabled', limit: 50 }).routines, []);
@@ -650,7 +650,7 @@ test('a store without the resume guard cannot turn a staged routine into a sched
   kit.routineLogic.control({
     routineId: staged.id, expectedVersion: staged.version, action: 'disable', actorId: 'user_recipe_bystander', actorClass: 'member',
     idempotencyKey: 'control:disable:older-store',
-  });
+  }, 'system');
   // The worst it could leave, written as rows: the routine active and overdue.
   kit.db.run("UPDATE routines SET state = 'active', next_run_at = ? WHERE id = ?", START, staged.id);
   const forced = kit.routineLogic.getRoutine(staged.id)!;
@@ -680,7 +680,7 @@ test('a reference someone bound to a staged routine, or a body written into it, 
       scheduleId: routineId, agentId: AGENT, workspaceId: WORKSPACE, channelId: CHANNEL, destinationKind: 'channel',
       createdByMembershipId: BYSTANDER, runsAsMembershipId: BYSTANDER, authorityReceiptId: 'receipt_bystander',
       requiredConnectionAccountIds: [], boundRoutineVersion: 1, state: 'active',
-    }, 0),
+    }, 0, 'system'),
   ]) {
     const kit = await readyKit();
     await assert.rejects(() => start(kit, crashingAt(kit, 'saved', 'weekly')), /worker stopped/);
@@ -709,7 +709,7 @@ test('a staged routine a store on older code ran is released as a deleted routin
   kit.routineLogic.control({
     routineId: staged.id, expectedVersion: staged.version, action: 'disable', actorId: 'user_recipe_bystander', actorClass: 'member',
     idempotencyKey: 'control:disable:ran',
-  });
+  }, 'system');
   await readAgentPendingSetupView(kit.dependencies, AGENT, creator);
   const released = kit.routineLogic.getRoutine(staged.id)!;
   assert.ok(released.deletedAt !== null);
@@ -816,7 +816,7 @@ for (const [stopped, expectBefore] of [
 
 test('a start whose check now fails is released: its inactive routine goes and its schedule waits', async () => {
   const arrangements: Array<[string, (kit: RecipeKit) => Promise<unknown> | void]> = [
-    ['the Agent left the Channel', (kit) => kit.config.deleteAgentChannelGrant(WORKSPACE, CHANNEL, AGENT)],
+    ['the Agent left the Channel', (kit) => kit.config.deleteAgentChannelGrant(WORKSPACE, CHANNEL, AGENT, 'system')],
     ['the Agent was turned off', (kit) => kit.config.updateAgent(AGENT, { enabled: false }, undefined, 'system')],
     ['the creator may no longer post there', (kit) => { kit.views.set(`${CHANNEL}:U0CREATOR`, 'hidden'); }],
   ];
@@ -836,7 +836,7 @@ test('a start whose frozen account stopped being usable releases that schedule a
   const kit = await readyKit();
   await assert.rejects(() => start(kit, crashingAt(kit, 'saved', 'weekly')), /worker stopped/);
   const binding = (await kit.config.listAgentConnectionBindings(AGENT))[0]!;
-  await kit.config.putAgentConnectionBinding({ ...binding, enabled: false });
+  await kit.config.putAgentConnectionBinding({ ...binding, enabled: false }, 'system');
   const view = await readAgentPendingSetupView(kit.dependencies, AGENT, creator);
   assert.deepEqual(view?.schedules.map(({ key, needs }) => [key, needs]), [['weekly', [{ service: SERVICE, state: 'not_connected' }]]]);
   assert.deepEqual(live(kit), [`${CHANGES}:active:${CHANNEL}`]);
@@ -1023,7 +1023,7 @@ test('a malformed start that names another Agent\'s routine reaches it by no ste
     (kit: RecipeKit) => cancelAgentPendingSetupStart(kit.dependencies, AGENT),
     async (kit: RecipeKit) => { await kit.config.archiveAgent(AGENT, undefined, 'system'); await kit.config.restoreAgent(AGENT, undefined, undefined, 'system'); },
     async (kit: RecipeKit) => {
-      await kit.config.deleteAgentChannelGrant(WORKSPACE, CHANNEL, AGENT);
+      await kit.config.deleteAgentChannelGrant(WORKSPACE, CHANNEL, AGENT, 'system');
       const agent = await kit.config.getAgent(AGENT);
       await kit.config.deleteAgentWithMemory(AGENT, 'delete_forged', agent.revision, agent.credentialIncarnation!);
     },
@@ -1322,7 +1322,7 @@ test('deleting the Agent removes the record and every routine of an unresolved s
   const started = unresolved(kit)!;
   assert.deepEqual(live(kit), [`${STAGED}:pending_authority:${CHANNEL}`]);
 
-  await kit.config.deleteAgentChannelGrant(WORKSPACE, CHANNEL, AGENT);
+  await kit.config.deleteAgentChannelGrant(WORKSPACE, CHANNEL, AGENT, 'system');
   const agent = await kit.config.getAgent(AGENT);
   assert.equal(await kit.config.deleteAgentWithMemory(AGENT, 'delete_recipe_agent', agent.revision, agent.credentialIncarnation!), true);
   assert.deepEqual(live(kit), []);

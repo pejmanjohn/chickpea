@@ -46,7 +46,7 @@ async function world(t: TestContext, suffix: string) {
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_SUPPORT', agentId: 'agent_support', status: 'active',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'support',
-  });
+  }, undefined, 'system');
   const installation = await f.config.ensureWorkspaceInstallation({ workspaceId: teamId, transportMode: 'gateway', teamId, appId: 'A0CHICKPEA', defaultAgentId: 'agent_research' });
   await f.config.updateWorkspaceInstallation(teamId, { appId: 'A0CHICKPEA' }, installation.revision);
   const version = async (agentId: string) => (await call('get_agent', { agentId })).structuredContent!.version as string;
@@ -257,13 +257,13 @@ test('a reconnect says it is signed in again, in the person\'s words', async (t)
     id: 'connection_hubspot_team', workspaceId: teamId, ownerKind: 'team', providerId: 'hubspot', label: 'HubSpot · Team',
     lifecycle: 'needs_attention', createdByMembershipId: f.owner.membership.id, secretRefId: 'secret_hubspot_team',
     policy: { kind: 'managed', adapterId: 'composio', toolkit: 'hubspot', principalRef: 'chickpea:team', accountRef: 'account_hubspot_team', allowedCapabilities: ['hubspot.read'] },
-  } as never);
-  await f.config.putAgentConnectionBinding({ agentId: 'agent_research', connectionAccountId: account.id, providerId: account.providerId, allowedCapabilities: [], enabled: true });
+  } as never, undefined, 'system');
+  await f.config.putAgentConnectionBinding({ agentId: 'agent_research', connectionAccountId: account.id, providerId: account.providerId, allowedCapabilities: [], enabled: true }, 'system');
   const card = cardHost(CONNECT_CARD, call, clock);
   await card.result(await call('reconnect_service', { agentId: 'agent_research', connectionId: account.id, continues: true }));
   await card.dispatch({ type: 'reread', now: clock.now });
   await card.press('connect');
-  await f.config.putConnectionAccount({ ...account, lifecycle: 'ready' } as never, account.revision);
+  await f.config.putConnectionAccount({ ...account, lifecycle: 'ready' } as never, account.revision, 'system');
   await card.dispatch({ type: 'reread', now: clock.now });
   assert.equal(card.state.view.kind, 'connected');
   assert.deepEqual(messages(card.effects), [carried('"HubSpot" is signed in again for "Research". Carry on.')]);

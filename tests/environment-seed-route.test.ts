@@ -234,7 +234,7 @@ test('fixtures mode keeps one standing, unpublished fixtures Agent whose connect
     const connectionId = first.body.connections[0].connectionId as string;
     const binding = (await lane.store.getAgentConnectionBindingForAccount(connectionId))!;
     await assert.rejects(
-      lane.store.putAgentConnectionBinding({ ...binding, agentId: 'qa-agent' }),
+      lane.store.putAgentConnectionBinding({ ...binding, agentId: 'qa-agent' }, 'system'),
       /already belongs to Agent qa-fixtures/,
     );
     assert.equal((await lane.store.listAgentConnectionBindings('qa-agent')).length, 0);

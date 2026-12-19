@@ -176,14 +176,14 @@ async function sheetsBinding(
       allowedCapabilities: ['sheets.values.get', 'sheets.spreadsheets.create'],
     },
     secretRefId: 'secret_sheets', lifecycle: 'ready',
-  }, 0);
+  }, 0, 'system');
   const binding: AgentConnectionBindingInput = {
     agentId: 'agent_sheets', connectionAccountId: 'connection_sheets', providerId: 'google',
     allowedCapabilities: ['sheets.values.get', 'sheets.spreadsheets.create'],
     ...(resourceConstraints ? { resourceConstraints } : {}),
     enabled: true,
   };
-  await config.putAgentConnectionBinding(binding);
+  await config.putAgentConnectionBinding(binding, 'system');
   return { config, binding };
 }
 
@@ -194,18 +194,18 @@ test('the choice and its names are written together, and a name goes with its fi
   const { config } = await sheetsBinding({ labels: ['label_kept'] });
   await updateGoogleFileChoice(config, 'connection_sheets', {
     kind: 'edit', add: new Map([[BUDGET, label('Budget')], [REPORT, label('Report')]]), remove: new Set(),
-  });
+  }, 'system');
   assert.deepEqual(await read(config), only([BUDGET, label('Budget')], [REPORT, label('Report')]));
   const stored = (await config.getAgentConnectionBindingForAccount('connection_sheets'))!;
   assert.deepEqual(stored.resourceConstraints, {
     labels: ['label_kept'], googleFiles: [googleFileEntry(BUDGET), googleFileEntry(REPORT)],
   });
 
-  await updateGoogleFileChoice(config, 'connection_sheets', { kind: 'edit', add: new Map(), remove: new Set([BUDGET]) });
+  await updateGoogleFileChoice(config, 'connection_sheets', { kind: 'edit', add: new Map(), remove: new Set([BUDGET]) }, 'system');
   const narrowed = (await config.getAgentConnectionBindingForAccount('connection_sheets'))!;
   assert.deepEqual(narrowed.resourceLabels, { googleFiles: { [googleFileEntry(REPORT)]: label('Report') } });
 
-  await config.putAgentConnectionBinding({ ...narrowed, resourceConstraints: { labels: ['label_kept'] } });
+  await config.putAgentConnectionBinding({ ...narrowed, resourceConstraints: { labels: ['label_kept'] } }, 'system');
   const unlimited = (await config.getAgentConnectionBindingForAccount('connection_sheets'))!;
   assert.equal(unlimited.resourceLabels, undefined, 'a write that drops the entries drops their names');
 
@@ -214,7 +214,7 @@ test('the choice and its names are written together, and a name goes with its fi
       ...unlimited,
       resourceConstraints: { googleFiles: [googleFileEntry(BUDGET)] },
       resourceLabels: { googleFiles: { [googleFileEntry(BUDGET)]: { name: 'x'.repeat(241) } } },
-    }),
+    }, 'system'),
     /resource labels are invalid/,
   );
   await assert.rejects(
@@ -222,7 +222,7 @@ test('the choice and its names are written together, and a name goes with its fi
       ...unlimited,
       resourceConstraints: { googleFiles: [googleFileEntry(BUDGET)] },
       resourceLabels: { googleFiles: { [googleFileEntry(BUDGET)]: { name: 'Budget', owner: 'x' } as never } },
-    }),
+    }, 'system'),
     /resource labels are invalid/,
   );
 });
@@ -230,8 +230,8 @@ test('the choice and its names are written together, and a name goes with its fi
 test('a write over a binding whose names changed since it was read is refused', async () => {
   const { config } = await sheetsBinding({ googleFiles: [googleFileEntry(BUDGET)] });
   const before = (await config.getAgentConnectionBindingForAccount('connection_sheets'))!;
-  await updateGoogleFileChoice(config, 'connection_sheets', { kind: 'refresh', labels: new Map([[BUDGET, label('Budget')]]) });
-  assert.equal(await config.putAgentConnectionBindingIfUnchanged(before, { ...before, allowedCapabilities: ['sheets.values.get'] }),
+  await updateGoogleFileChoice(config, 'connection_sheets', { kind: 'refresh', labels: new Map([[BUDGET, label('Budget')]]) }, 'system');
+  assert.equal(await config.putAgentConnectionBindingIfUnchanged(before, { ...before, allowedCapabilities: ['sheets.values.get'] }, 'system'),
     undefined);
 });
 
@@ -261,12 +261,12 @@ test('an Admin edit and a file the Agent created in between both survive', async
       const before = interleave;
       interleave = undefined;
       await before?.();
-      return config.putAgentConnectionBindingIfUnchanged(expected, next);
+      return config.putAgentConnectionBindingIfUnchanged(expected, next, 'system');
     },
   };
   await updateGoogleFileChoice(racing, 'connection_sheets', {
     kind: 'edit', add: new Map([[REPORT, label('Report')]]), remove: new Set([BUDGET]),
-  });
+  }, 'system');
   assert.deepEqual(await read(config), only([DRAFT, label('Draft', { byAgent: true })], [REPORT, label('Report')]));
 });
 
@@ -281,14 +281,14 @@ test('the writer gives up after three lost races and never saves an unreadable m
     },
   };
   await assert.rejects(
-    updateGoogleFileChoice(losing, 'connection_sheets', { kind: 'allow_all' }),
+    updateGoogleFileChoice(losing, 'connection_sheets', { kind: 'allow_all' }, 'system'),
     (error) => error instanceof GoogleFileChoiceError && error.code === 'changed',
   );
   assert.equal(attempts, 3);
 
   const unreadable = await sheetsBinding({ unreadable: [] });
   await assert.rejects(
-    updateGoogleFileChoice(unreadable.config, 'connection_sheets', { kind: 'allow_all' }),
+    updateGoogleFileChoice(unreadable.config, 'connection_sheets', { kind: 'allow_all' }, 'system'),
     (error) => error instanceof GoogleFileChoiceError && error.code === 'unreadable',
   );
   assert.deepEqual(

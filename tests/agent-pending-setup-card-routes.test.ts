@@ -177,7 +177,7 @@ test('an unresolved start finished by a later press reports only what still wait
   kit.routineLogic.control({
     routineId: staged!.id, expectedVersion: staged!.version, action: 'disable', actorId: 'user_recipe_bystander',
     actorClass: 'member', idempotencyKey: 'control:disable:under-start',
-  });
+  }, 'system');
   kit.views.delete(CHANNEL);
   const result = await startAgentPendingSetup(kit.dependencies, AGENT, creator);
   assert.deepEqual([...result.started].sort(), ['changes', 'weekly']);

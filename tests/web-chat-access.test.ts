@@ -95,7 +95,7 @@ test('a person who may DM the Agent but not edit it may not chat', async (t) => 
   // In a public Channel the Agent answers every full member in a DM; editing it is still its creator's and the Admins'.
   await w.config.putAgentChannelGrant({
     workspaceId: TEAM, channelId: 'C_PUBLIC', agentId: AGENT, status: 'active', createdByMembershipId: w.owner.membership.id,
-  });
+  }, undefined, 'system');
   assert.deepEqual(await w.access(member), ['allowed', 'denied']);
   assert.deepEqual(await w.access(), ['allowed', 'allowed']);
 });

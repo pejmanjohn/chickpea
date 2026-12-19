@@ -265,7 +265,7 @@ test('a custom sign-in never gets Google\'s page, and Google\'s page never write
   // A link made before the custom lane had its own action, as an older build issued it: the same capability, Google's
   // action, for the row once the service turned it off and kept its app (unauthorized_client does).
   const demoted = await account();
-  await f.config.putConnectionAccount({ ...demoted, lifecycle: 'needs_attention' }, demoted.revision);
+  await f.config.putConnectionAccount({ ...demoted, lifecycle: 'needs_attention' }, demoted.revision, 'system');
   const oldId = `setup_old_${replace.issued.setupOperationId.slice(-12)}`;
   await f.management.putSetup({ record: { ...replace.issued, setupOperationId: oldId, action: 'api_oauth' } });
   const old = await openSetup({ url: replace.url, setupToken: oldId });

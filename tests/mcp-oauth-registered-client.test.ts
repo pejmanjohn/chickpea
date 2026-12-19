@@ -274,14 +274,14 @@ test('the person\'s app wins over dynamic registration and CIMD', async () => {
 test('connect_service\'s client ID is saved for the page, bound to the issuer inspection found, and a retry keeps a saved secret', async () => {
   const server = fakeServer({ authMethods: ['client_secret_basic'], acceptSecret: CLIENT_SECRET });
   const deps = dependencies(server.fetchFn);
-  await saveRegisteredMcpOAuthClientId(REF, { clientId: CLIENT_ID, issuer: ISSUER }, deps.settings);
+  await saveRegisteredMcpOAuthClientId(REF, { clientId: CLIENT_ID, issuer: ISSUER }, deps.settings, 'system');
   assert.deepEqual(await readRegisteredMcpOAuthClient(REF, deps.settings), { clientId: CLIENT_ID, issuer: ISSUER, secretSaved: false });
   await signIn(deps, { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, expectedIssuer: ISSUER });
-  await saveRegisteredMcpOAuthClientId(REF, { clientId: CLIENT_ID, issuer: ISSUER }, deps.settings);
+  await saveRegisteredMcpOAuthClientId(REF, { clientId: CLIENT_ID, issuer: ISSUER }, deps.settings, 'system');
   assert.equal((await readRegisteredMcpOAuthClient(REF, deps.settings))?.secretSaved, true);
   // Without an issuer, the page has none to show, so the first sign-in shows the one it finds.
   const fresh = dependencies(server.fetchFn);
-  await saveRegisteredMcpOAuthClientId(REF, { clientId: CLIENT_ID }, fresh.settings);
+  await saveRegisteredMcpOAuthClientId(REF, { clientId: CLIENT_ID }, fresh.settings, 'system');
   await rejects(startMcpOAuthAuthorization({ ref: REF, serverUrl: SERVER_URL, callbackUrl: CALLBACK_URL }, fresh),
     'oauth_client_required', 'confirm_issuer');
 });
@@ -568,8 +568,8 @@ test('a client record from before client kinds reads by its shape: a registratio
 test('a retried connect_service never replaces an app a sign-in already used', async () => {
   const server = fakeServer({ authMethods: ['client_secret_basic'], acceptSecret: CLIENT_SECRET });
   const deps = dependencies(server.fetchFn);
-  await saveRegisteredMcpOAuthClientId(REF, { clientId: 'typo', issuer: ISSUER }, deps.settings);
+  await saveRegisteredMcpOAuthClientId(REF, { clientId: 'typo', issuer: ISSUER }, deps.settings, 'system');
   await signIn(deps, { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, expectedIssuer: ISSUER });
-  await saveRegisteredMcpOAuthClientId(REF, { clientId: 'typo', issuer: ISSUER }, deps.settings);
+  await saveRegisteredMcpOAuthClientId(REF, { clientId: 'typo', issuer: ISSUER }, deps.settings, 'system');
   assert.deepEqual(await readRegisteredMcpOAuthClient(REF, deps.settings), { clientId: CLIENT_ID, issuer: ISSUER, secretSaved: true });
 });

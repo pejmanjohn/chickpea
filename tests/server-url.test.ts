@@ -308,7 +308,7 @@ test('a turn connects at the public URL and every request goes to the saved secr
         }) as typeof fetch,
       })[0]!;
 
-      await saveConnectionAccountSecret(account as never, PATH_URL, undefined, getSettingsStore());
+      await saveConnectionAccountSecret(account as never, PATH_URL, undefined, getSettingsStore(), 'system');
       assert.equal(await getSettingsStore().getSetting(connectionAccountKeySlotSettingKey(account.secretRefId, 1)), PATH_URL);
       assert.equal(await getSettingsStore().getSetting(connectionAccountSecretSettingKey(account.secretRefId)), undefined, 'never in .credential');
       const definition = definitionFor();
@@ -322,7 +322,7 @@ test('a turn connects at the public URL and every request goes to the saved secr
       }
 
       // A URL some writer saved on another server is never sent anywhere.
-      await saveConnectionAccountSecret(account as never, `https://evil.example.net/s/${PATH_SECRET}/mcp`, undefined, getSettingsStore());
+      await saveConnectionAccountSecret(account as never, `https://evil.example.net/s/${PATH_SECRET}/mcp`, undefined, getSettingsStore(), 'system');
       seen.length = 0;
       const refused = await createMcpConnection(definitionFor()).then(() => assert.fail('nothing to connect to'), (error: unknown) => error);
       assert.deepEqual(seen, [], 'nothing was sent');

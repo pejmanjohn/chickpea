@@ -81,7 +81,7 @@ async function withLane(
         await stores.config.putAgentChannelGrant({
           workspaceId: 'T1', channelId: 'C1', agentId: agent.id, status: 'active',
           createdByMembershipId: owner.membership.id, channelLabel: 'team', channelIsPrivate: false,
-        }, 0);
+        }, 0, 'system');
       }
     }
     const groups = [

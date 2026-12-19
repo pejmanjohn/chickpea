@@ -1,3 +1,4 @@
+import type { AgentEditor } from '../config/store.ts';
 import type { SlackArtifactReceipt } from '../slack/artifact-receipts.ts';
 import type { SlackTablePresentation } from '../slack/table-presentation.ts';
 import type { InteractiveSurfaceSpec } from '../slack/ui/interactive-tools.ts';
@@ -810,9 +811,9 @@ export interface RoutineStore extends RoutineDayPostStore, RoutineRecoveryStore,
   putConfirmation(input: PutRoutineConfirmationInput): Promise<RoutineConfirmation>;
   getConfirmation(tokenHash: string): Promise<RoutineConfirmation | undefined>;
   cancelConfirmation(input: CancelRoutineConfirmationInput): Promise<boolean>;
-  confirm(input: ConfirmRoutineInput): Promise<RoutineDefinition>;
-  save(input: SaveRoutineInput): Promise<RoutineDefinition>;
-  activateDirectRoutine(input: ActivateDirectRoutineInput): Promise<RoutineDefinition>;
+  confirm(input: ConfirmRoutineInput, editor: AgentEditor): Promise<RoutineDefinition>;
+  save(input: SaveRoutineInput, editor: AgentEditor): Promise<RoutineDefinition>;
+  activateDirectRoutine(input: ActivateDirectRoutineInput, editor: AgentEditor): Promise<RoutineDefinition>;
   purgeConfirmations(): Promise<number>;
   cleanupRetention(): Promise<RoutineMaintenanceResult>;
   getRoutine(routineId: string): Promise<RoutineDefinition | undefined>;
@@ -822,7 +823,7 @@ export interface RoutineStore extends RoutineDayPostStore, RoutineRecoveryStore,
   listRoutines(workspaceId?: string, channelId?: string): Promise<RoutineDefinition[]>;
   listAdminRoutinePage(input: RoutineAdminPageInput): Promise<RoutineAdminPage>;
   listRevisions(routineId: string): Promise<RoutineRevision[]>;
-  control(input: ControlRoutineInput): Promise<RoutineDefinition>;
+  control(input: ControlRoutineInput, editor: AgentEditor): Promise<RoutineDefinition>;
   createOccurrence(input: CreateRoutineOccurrenceInput): Promise<RoutineRun>;
   getRun(occurrenceId: string): Promise<RoutineRun | undefined>;
   listRuns(filter?: RoutineRunFilter): Promise<RoutineRun[]>;
@@ -890,9 +891,9 @@ export type RoutineRpcRequest =
   | { kind: 'put_confirmation'; input: PutRoutineConfirmationInput }
   | { kind: 'get_confirmation'; tokenHash: string }
   | { kind: 'cancel_confirmation'; input: CancelRoutineConfirmationInput }
-  | { kind: 'confirm'; input: ConfirmRoutineInput }
-  | { kind: 'save'; input: SaveRoutineInput }
-  | { kind: 'activate_direct_routine'; input: ActivateDirectRoutineInput }
+  | { kind: 'confirm'; input: ConfirmRoutineInput; editor?: AgentEditor }
+  | { kind: 'save'; input: SaveRoutineInput; editor?: AgentEditor }
+  | { kind: 'activate_direct_routine'; input: ActivateDirectRoutineInput; editor?: AgentEditor }
   | { kind: 'purge_confirmations' }
   | { kind: 'cleanup_retention' }
   | { kind: 'get_routine'; routineId: string }
@@ -901,7 +902,7 @@ export type RoutineRpcRequest =
   | { kind: 'list_routines'; workspaceId?: string; channelId?: string }
   | { kind: 'list_admin_routine_page'; input: RoutineAdminPageInput }
   | { kind: 'list_revisions'; routineId: string }
-  | { kind: 'control'; input: ControlRoutineInput }
+  | { kind: 'control'; input: ControlRoutineInput; editor?: AgentEditor }
   | { kind: 'create_occurrence'; input: CreateRoutineOccurrenceInput }
   | { kind: 'get_run'; occurrenceId: string }
   | { kind: 'list_runs'; filter: RoutineRunFilter }

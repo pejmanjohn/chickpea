@@ -156,7 +156,7 @@ for (const failure of [401, 403, 307, 'disconnected'] as const) {
 test('removing the saved key after discovery prevents sending the read', (t) =>
   account(t, async ({ ask, seen }) => {
     await assert.rejects(ask(async (read) => {
-      await tombstoneConnectionAccountSecret(MCP_SECRET_REF);
+      await tombstoneConnectionAccountSecret(MCP_SECRET_REF, undefined, undefined, 'system');
       return read.call({});
     }), /Practice read unavailable/);
     assert.deepEqual(seen, discovery);

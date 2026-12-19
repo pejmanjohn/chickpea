@@ -513,8 +513,8 @@ async function connect(w: Awaited<ReturnType<typeof world>>, agentId: string, ac
   await f.config.putConnectionAccount({
     ownerKind: 'team', workspaceId: teamId, createdByMembershipId: f.owner.membership.id, secretRefId: `secret_${account.id}`,
     lifecycle: 'ready', ...account,
-  } as never, 0);
-  await f.config.putAgentConnectionBinding({ agentId, connectionAccountId: account.id, providerId: account.providerId, allowedCapabilities: [], enabled: true });
+  } as never, 0, 'system');
+  await f.config.putAgentConnectionBinding({ agentId, connectionAccountId: account.id, providerId: account.providerId, allowedCapabilities: [], enabled: true }, 'system');
 }
 
 /** The newest sentence the card told the host's model. */

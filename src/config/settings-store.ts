@@ -1,3 +1,4 @@
+import { suspendFunding } from './agent-funding-read.ts';
 import { openStateDb, resolveStateDbPath } from '../state/node-state-db.ts';
 import { promisify } from '../state/async-facade.ts';
 import { schemaInstallRequired, type StateDb } from '../state/state-db.ts';
@@ -191,7 +192,10 @@ export interface SettingWrite {
   value: string;
 }
 
+export type AgentSettingsEdit = 'system' | { agentId: string; editor: import('./store.ts').AgentEditor };
+
 export interface SettingsPatch {
+  agentEdit?: AgentSettingsEdit;
   /** `null` is the clone-safe sentinel for an absent setting. */
   expected?: { key: string; value: string | null };
   /** Additional fences for operations whose authority spans related settings. */
@@ -293,6 +297,7 @@ export class SettingsStoreLogic {
     const { writes, deletes } = settingsPatchWrites(patch);
     return this.db.transaction(() => {
       if (!this.settingsFencesHold(patch)) return false;
+      this.applyAgentEdit(patch.agentEdit);
       this.writeSettings(writes, deletes);
       return true;
     });
@@ -326,6 +331,7 @@ export class SettingsStoreLogic {
         if ((this.getEncryptedCredentialRevision(fence.key)?.revision ?? null) !== fence.revision) return false;
       }
       if (!this.settingsFencesHold(patch)) return false;
+      this.applyAgentEdit(patch.agentEdit);
       this.writeSettings(writes, deletes);
       for (const key of credentialDeletes) {
         this.db.run('DELETE FROM app_encrypted_credential_revisions WHERE credential_key = ?', key);
@@ -336,6 +342,14 @@ export class SettingsStoreLogic {
       }
       return true;
     });
+  }
+
+  private applyAgentEdit(edit: AgentSettingsEdit | undefined): void {
+    if (!edit || edit === 'system' || edit.editor === 'system') return;
+    // Standalone Node can keep settings in a separate SQLite file. In that
+    // case the account write or external edit guard owns the config fence.
+    if (!this.db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='config_agent_funding'")) return;
+    suspendFunding(this.db, edit.agentId, edit.editor === 'unverified' ? '' : edit.editor.membershipId);
   }
 
   private settingsFencesHold(patch: SettingsPatch): boolean {

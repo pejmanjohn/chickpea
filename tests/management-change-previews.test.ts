@@ -158,7 +158,7 @@ async function grant(f: Fixture, agentId: string, channelId: string, channelLabe
     status: 'active',
     createdByMembershipId: f.owner.membership.id,
     channelLabel,
-  });
+  }, undefined, 'system');
 }
 
 type StoredAccount = Omit<ConnectionAccount, 'revision' | 'updatedAt'>;
@@ -189,7 +189,7 @@ async function bindConnection(
       lifecycle: state.lifecycle ?? 'ready',
     },
     binding: { agentId, connectionAccountId: id, providerId: connection.id, allowedCapabilities: [], enabled: true },
-  });
+  }, 'system');
   return withoutBookkeeping(account);
 }
 
@@ -466,7 +466,7 @@ test('a saved routine preview names its Channel, never the Slack Channel ID', ()
       agentId: agent.id,
       status: 'active',
       createdByMembershipId: f.owner.membership.id,
-    });
+    }, undefined, 'system');
     const unnamed = await propose(f, 'routine-unnamed', [{ ...routine, channelId: 'C0UNNAMED1' }]);
     assert.match(unnamed.markdown, /\*\*Morning triage — Destination\*\*\n> New messages in a Slack Channel\n/);
     assert.doesNotMatch(unnamed.markdown, /C0UNNAMED1/);

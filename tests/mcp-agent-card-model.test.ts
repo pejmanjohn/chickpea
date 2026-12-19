@@ -239,7 +239,7 @@ test('a destructive confirmation waits for the click: no mount, focus or timer c
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_SUPPORT', agentId: 'agent_support', status: 'active',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'support',
-  });
+  }, undefined, 'system');
   const read = (await call('get_agent', { agentId: 'agent_support' })).structuredContent!;
   const pending = await call('update_agent', { agentId: 'agent_support', version: read.version, on: false, idempotencyKey: 'off' });
   const { ask } = pending.structuredContent!.confirmation;
@@ -270,7 +270,7 @@ test('Keep changes nothing, and an expired confirmation cannot be confirmed', as
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_SUPPORT', agentId: 'agent_support', status: 'active',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'support',
-  });
+  }, undefined, 'system');
   const read = (await call('get_agent', { agentId: 'agent_support' })).structuredContent!;
   const pending = await call('update_agent', { agentId: 'agent_support', version: read.version, on: false, idempotencyKey: 'off' });
 
@@ -324,7 +324,7 @@ test('a retried confirm\'s second answer, or its timeout, never moves the card w
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_SUPPORT', agentId: 'agent_support', status: 'active',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'support',
-  });
+  }, undefined, 'system');
   const read = (await call('get_agent', { agentId: 'agent_support' })).structuredContent!;
   await agentCard.result(await call('update_agent', { agentId: 'agent_support', version: read.version, on: false, idempotencyKey: 'off' }));
   agentCard.hold = ({ tool }) => tool === 'confirm_change' || tool === 'undo_change';
@@ -730,7 +730,7 @@ test('a session that draws cards confirms, keeps and undoes with tokens only the
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_SUPPORT', agentId: 'agent_support', status: 'active',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'support',
-  });
+  }, undefined, 'system');
   const version = async () => (await call('get_agent', { agentId: 'agent_support' })).structuredContent!.version;
   const off = await call('update_agent', { agentId: 'agent_support', version: await version(), on: false, idempotencyKey: 'off' });
   const held = (off._meta?.['chickpea/held'] as { confirmToken: string }).confirmToken;
@@ -773,7 +773,7 @@ test('on a card host the model\'s own turn-off draws no card, and goes through t
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_SUPPORT', agentId: 'agent_support', status: 'active',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'support',
-  });
+  }, undefined, 'system');
   const version = async () => (await call('get_agent', { agentId: 'agent_support' })).structuredContent!.version;
   const own = await call('update_agent', { agentId: 'agent_support', version: await version(), on: false, idempotencyKey: 'own-off' });
   assert.equal(own.structuredContent!.status, 'needs_confirmation');
@@ -859,7 +859,7 @@ test('a save says what it did and where to try the Agent: a DM, or a mention in 
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_SUPPORT', agentId: 'agent_research', status: 'active',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'support',
-  });
+  }, undefined, 'system');
   const described = card(call, clock);
   await described.result(await call('update_agent', { agentId: 'agent_research', version: await version(), description: 'Finds sources.', idempotencyKey: 'describe' }));
   assert.deepEqual([described.shown.title, described.shown.subtitle], ['Saved Research', [{ text: 'Try it: mention @research in #support.' }]]);
@@ -885,7 +885,7 @@ async function heldServer(t: TestContext, suffix: string) {
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_SUPPORT', agentId: 'agent_support', status: 'active',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'support',
-  });
+  }, undefined, 'system');
   const version = async () => (await call('get_agent', { agentId: 'agent_support' })).structuredContent!.version as string;
   return { ...server, version };
 }

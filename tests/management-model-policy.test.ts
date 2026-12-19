@@ -262,7 +262,7 @@ test('inspect shows the Workspace models, what each Agent runs, and a catalog fr
     await f.config.putWorkspaceModelRole({ workspaceId, role: 'coding', modelId: SOL, effort: 'medium' });
     await f.config.createAgent(agentInput(f, 'agent_inherits'));
     await f.config.createAgent(agentInput(f, 'agent_pinned', { model: SOL, modelEffort: 'xhigh' }));
-    await f.config.putAgentModelRole({ agentId: 'agent_pinned', role: 'image', modelId: CHATGPT_IMAGE });
+    await f.config.putAgentModelRole({ agentId: 'agent_pinned', role: 'image', modelId: CHATGPT_IMAGE }, undefined, 'system');
 
     const snapshot = await inspect(service, ownerMcpContext(f));
 
@@ -582,7 +582,7 @@ test('undoing an Agent image model is refused once someone else has changed the 
         current.id, {}, [{ role: 'image', modelId: CHATGPT_IMAGE }], current.revision, 'system')],
       // The role table alone leaves the Agent's revision where it was.
       ['the role table alone', (current) => f.config.putAgentModelRole({
-        agentId: current.id, role: 'image', modelId: CHATGPT_IMAGE })],
+        agentId: current.id, role: 'image', modelId: CHATGPT_IMAGE }, undefined, 'system')],
       ['an edit to the Agent', (current) => f.config.updateAgent(
         current.id, { instructions: 'Answer the team, briefly.' }, current.revision, 'system')],
     ];
@@ -693,7 +693,7 @@ test('on an ask turn an Agent image model waits for the person on its own, and t
     const desk = await f.config.createAgent(agentInput(f, 'agent_desk', { name: 'Desk' }));
     await f.config.putAgentChannelGrant({
       workspaceId, channelId, agentId: desk.id, status: 'active', createdByMembershipId: f.owner.membership.id,
-    });
+    }, undefined, 'system');
     const signal = (turn: Parameters<typeof slackTurnSignal>[0]['turn']) => slackTurnSignal({
       turn,
       agentId: desk.id,

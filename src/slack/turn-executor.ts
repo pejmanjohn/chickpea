@@ -338,7 +338,6 @@ export async function executeTurnJob(
   const client = installationContext.client;
   const attempt = job.attempts + 1;
   const agentAsks = createAgentAskCollector({
-    reserved: turnFunding.kind !== 'ordinary' || job.runtimePlan?.runtimeModelRoute?.source === 'native_engine',
     turn: job.turn,
     assignment: job.assignment,
     dispatch: ports.dispatchAgentAsks,

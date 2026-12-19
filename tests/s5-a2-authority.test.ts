@@ -46,10 +46,10 @@ async function fixture(t: TestContext, early = false) {
       headerNames: [], discoveredTools: [{ name: 'lookup' }], allowedTools: ['lookup'],
       toolPolicies: { lookup: { effect: 'read' } },
     },
-  }, 0);
+  }, 0, 'system');
   config.putAgentConnectionBinding({
     agentId, connectionAccountId: account.id, providerId: account.providerId, allowedCapabilities: [], enabled: true,
-  });
+  }, 'system');
   const route = { agentId, ownerMembershipId: actorMembershipId, engine: 'claude-code' as const };
   const env = { CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]), ENGINE: unusedEngineBinding };
   useOfflineEngineLaneForTests(env);
@@ -112,7 +112,7 @@ for (const [change, expected] of [
         t.mock.method(stores.identity, 'resolveSlackIdentity', () => undefined);
         break;
       case 'edit agent': config.updateAgent(agent.id, { instructions: 'Edited' }, agent.revision, 'system'); break;
-      case 'revoke connection': config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision); break;
+      case 'revoke connection': config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision, 'system'); break;
       case 'stop':
         assert.equal(turnJobs.steer({
           kind: 'stop', threadKey: turnStopThreadKey(queued.turn, queued.assignment), source: 'typed',
@@ -120,7 +120,7 @@ for (const [change, expected] of [
         }).outcome, 'stopped');
         break;
       case 'deliver': turnJobs.markDelivered(queued.id); break;
-      case 'replace memory': stores.memory.putAgentMemory({ agentId: agent.id, expectedRevision: 0, body: 'New' }); break;
+      case 'replace memory': stores.memory.putAgentMemory({ agentId: agent.id, expectedRevision: 0, body: 'New' }, 'system'); break;
     }
     assert.equal(await engineStepRefusal(context), expected);
     assert.equal(requests.length, 3);
@@ -130,7 +130,7 @@ for (const [change, expected] of [
 
 test('only the confirmed memory witness crosses the wire alongside identifiers and connection digests', async t => {
   const { context, requests, stores, agent } = await fixture(t);
-  const saved = stores.memory.putAgentMemory({ agentId: agent.id, expectedRevision: 0, body: 'Private memory' });
+  const saved = stores.memory.putAgentMemory({ agentId: agent.id, expectedRevision: 0, body: 'Private memory' }, 'system');
   assert.equal(await engineStepRefusal(context, saved), undefined);
   assert.equal(await engineStepRefusal(context, { ...saved, body: 'Other' }), 'memory_changed');
   assert.doesNotMatch(JSON.stringify(requests), /Private|Other|lookup|https|secret_orders/);

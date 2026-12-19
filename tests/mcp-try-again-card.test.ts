@@ -301,8 +301,8 @@ test('a connection the run left out is named under the answer; the save\'s Undo 
     id: 'connection_docs', providerId: 'docs', label: 'Docs MCP', ownerKind: 'team', workspaceId: teamId, createdByMembershipId: f.owner.membership.id,
     secretRefId: 'secret_docs', lifecycle: 'ready',
     policy: { kind: 'mcp', url: 'https://mcp.docs.example/mcp', transport: 'streamable-http', authMode: 'bearer', headerNames: [], allowedTools: ['search'], discoveredTools: [{ name: 'search' }] },
-  } as never, 0);
-  await f.config.putAgentConnectionBinding({ agentId: AGENT, connectionAccountId: 'connection_docs', providerId: 'docs', allowedCapabilities: [], enabled: true });
+  } as never, 0, 'system');
+  await f.config.putAgentConnectionBinding({ agentId: AGENT, connectionAccountId: 'connection_docs', providerId: 'docs', allowedCapabilities: [], enabled: true }, 'system');
   const LEFT_OUT = [
     { kind: 'note', text: 'It read Stripe.' },
     { kind: 'note', text: 'Docs MCP wasn\'t used: none of its tools are marked as ones that only read.', tone: 'warn' },

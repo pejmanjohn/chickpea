@@ -316,13 +316,13 @@ test('turning off an Agent asks in plain words, naming the Channels that go quie
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_SUPPORT', agentId: 'agent_support', status: 'active',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'support',
-  });
+  }, undefined, 'system');
   // A Channel whose name Chickpea does not have is named in words, never by its ID.
   await f.config.putChannel({ workspaceId: teamId, channelId: 'C0PRIVATE1', lifecycle: 'active' });
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C0PRIVATE1', agentId: 'agent_support', status: 'active',
     createdByMembershipId: f.owner.membership.id,
-  });
+  }, undefined, 'system');
   const off = await call('update_agent', {
     agentId: 'agent_support', version: await version(call, 'agent_support'), on: false, idempotencyKey: 'off',
   });

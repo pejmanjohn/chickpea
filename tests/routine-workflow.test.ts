@@ -320,7 +320,7 @@ async function admittedFixture(
     idempotencyKey: `create:${suffix}`,
     ...(sourceVisibility ? { sourceVisibility } : {}),
     ...(destination ? { destination } : {}),
-  });
+  }, 'system');
   await beforeOccurrence?.(saved);
   const run = await store.createOccurrence({
     runId: `rrun_${suffix}`,
@@ -367,7 +367,7 @@ async function linkAgentSchedule(
     createdByMembershipId: 'membership_routine_owner',
     channelLabel: 'routine-reliability-lab',
     channelIsPrivate: false,
-  });
+  }, undefined, 'system');
   await store.putAgentScheduleReference({
     boundRoutineVersion: routine.authorityBindingVersion ?? routine.version,
     scheduleId: routine.id,
@@ -379,7 +379,7 @@ async function linkAgentSchedule(
     authorityReceiptId: 'receipt_routine_reliability',
     requiredConnectionAccountIds: [],
     state: 'active',
-  });
+  }, undefined, 'system');
 }
 
 function dependencies(events: string[] = []) {
@@ -1572,7 +1572,7 @@ test('a private schedule whose thread can no longer take its result is not credi
       reservations: [{ windowStart: NOW, count: 1 }],
     },
     idempotencyKey: 'create:direct-credit', sourceVisibility: 'private',
-  });
+  }, 'system');
   const digest = routineDestinationBindingDigest(pending.id, pending.workspaceId, destination);
   const reference = await configStore.putAgentScheduleReference({
     boundRoutineVersion: pending.authorityBindingVersion ?? pending.version,
@@ -1581,11 +1581,11 @@ test('a private schedule whose thread can no longer take its result is not credi
     destinationBindingDigest: digest, createdByMembershipId: destination.ownerMembershipId,
     runsAsMembershipId: destination.ownerMembershipId,
     authorityReceiptId: 'receipt_direct', requiredConnectionAccountIds: [], state: 'active',
-  });
+  }, undefined, 'system');
   const routine = await store.activateDirectRoutine({
     routineId: pending.id, expectedVersion: pending.version,
     expectedReferenceRevision: reference.revision, destinationBindingDigest: digest,
-  });
+  }, 'system');
   const run = await store.createOccurrence({
     runId: 'rrun_direct_credit', idempotencyKey: 'run:direct-credit',
     routineId: routine.id, routineVersion: routine.version, scheduledFor: NOW,
@@ -2024,7 +2024,7 @@ test('a direct schedule with permanently missing Agent authority fails and auto-
         reservations: [{ windowStart: NOW, count: 1 }],
       },
       idempotencyKey: 'create:direct-assignment-missing', sourceVisibility: 'private',
-    });
+    }, 'system');
     const digest = routineDestinationBindingDigest(routine.id, routine.workspaceId, destination);
     const reference = await configStore.putAgentScheduleReference({
       boundRoutineVersion: routine.authorityBindingVersion ?? routine.version,
@@ -2033,11 +2033,11 @@ test('a direct schedule with permanently missing Agent authority fails and auto-
       destinationBindingDigest: digest, createdByMembershipId: destination.ownerMembershipId,
       runsAsMembershipId: destination.ownerMembershipId,
       authorityReceiptId: 'receipt_direct', requiredConnectionAccountIds: [], state: 'active',
-    });
+    }, undefined, 'system');
     await store.activateDirectRoutine({
       routineId: routine.id, expectedVersion: routine.version,
       expectedReferenceRevision: reference.revision, destinationBindingDigest: digest,
-    });
+    }, 'system');
     const run = await store.createOccurrence({
       runId: 'rrun_direct_assignment_missing', idempotencyKey: 'run:direct-assignment-missing',
       routineId: routine.id, routineVersion: routine.version, scheduledFor: NOW,
@@ -2103,7 +2103,7 @@ test('a definitive private-thread rejection pauses recurring work and posts one 
         reservations: [{ windowStart: NOW, count: 1 }],
       },
       idempotencyKey: 'create:direct-thread-recovery', sourceVisibility: 'private',
-    });
+    }, 'system');
     const digest = routineDestinationBindingDigest(pending.id, pending.workspaceId, destination);
     const reference = await configStore.putAgentScheduleReference({
       boundRoutineVersion: pending.authorityBindingVersion ?? pending.version,
@@ -2112,11 +2112,11 @@ test('a definitive private-thread rejection pauses recurring work and posts one 
       destinationBindingDigest: digest, createdByMembershipId: destination.ownerMembershipId,
       runsAsMembershipId: destination.ownerMembershipId,
       authorityReceiptId: 'receipt_direct', requiredConnectionAccountIds: [], state: 'active',
-    });
+    }, undefined, 'system');
     const routine = await store.activateDirectRoutine({
       routineId: pending.id, expectedVersion: pending.version,
       expectedReferenceRevision: reference.revision, destinationBindingDigest: digest,
-    });
+    }, 'system');
     const run = await store.createOccurrence({
       runId: 'rrun_direct_thread_recovery', idempotencyKey: 'run:direct-thread-recovery',
       routineId: routine.id, routineVersion: routine.version, scheduledFor: NOW,
@@ -2242,7 +2242,7 @@ test('a Slack outage during the private-use check leaves a DM routine on; leavin
           reservations: [{ windowStart: NOW, count: 1 }],
         },
         idempotencyKey: `create:private-use-${suffix}`, sourceVisibility: 'private',
-      });
+      }, 'system');
       const digest = routineDestinationBindingDigest(pending.id, pending.workspaceId, destination);
       const reference = await configStore.putAgentScheduleReference({
         boundRoutineVersion: pending.authorityBindingVersion ?? pending.version,
@@ -2251,11 +2251,11 @@ test('a Slack outage during the private-use check leaves a DM routine on; leavin
         destinationBindingDigest: digest, createdByMembershipId: destination.ownerMembershipId,
         runsAsMembershipId: destination.ownerMembershipId,
         authorityReceiptId: 'receipt_private_use', requiredConnectionAccountIds: [], state: 'active',
-      });
+      }, undefined, 'system');
       const routine = await store.activateDirectRoutine({
         routineId: pending.id, expectedVersion: pending.version,
         expectedReferenceRevision: reference.revision, destinationBindingDigest: digest,
-      });
+      }, 'system');
       const run = await store.createOccurrence({
         runId: `rrun_private_use_${suffix}`, idempotencyKey: `run:private-use-${suffix}`,
         routineId: routine.id, routineVersion: routine.version, scheduledFor: NOW,

@@ -132,10 +132,10 @@ async function teammate(f: ManagementAdapterFixture, id: string, creatorMembersh
   ]) {
     await f.config.putConnectionAccount({
       ...account, workspaceId: TEAM, ownerKind: 'team', createdByMembershipId: creatorMembershipId, secretRefId: `secret_${account.id}`,
-    } as never, 0);
+    } as never, 0, 'system');
     await f.config.putAgentConnectionBinding({
       agentId: id, connectionAccountId: account.id, providerId: account.providerId, allowedCapabilities: [], enabled: true,
-    });
+    }, 'system');
   }
 }
 

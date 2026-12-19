@@ -179,7 +179,7 @@ test('a turn stops sending once a write since its read swaps two hosts\' paths',
     await f.config.putConnectionAccount({
       ...stored,
       policy: { ...stored.policy, hostPaths: [{ host: TARGET_HOST, pathPrefixes: [FILES_PREFIX] }, { host: SECOND_TARGET_HOST, pathPrefixes: [API_PREFIX] }] },
-    }, stored.revision);
+    }, stored.revision, 'system');
     assert.equal(await first!.authorize?.(), false, 'the mounted scopes no longer say where the key may go');
   });
 });

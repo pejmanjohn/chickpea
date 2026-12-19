@@ -757,9 +757,9 @@ test('a creator edit carries funding but the Flue lookup refuses the previous en
     assert.ok('engineModel' in await lookup());
     const { engineAccess } = await import('../src/agents/engine-route.ts');
     const current = await config.getAgentFunding(agentId);
-    assert.throws(() => engineAccess(env, {
+    assert.doesNotThrow(() => engineAccess(env, {
       ...plan, imageCapability: { role: 'image', filled: true, acceptsImageInput: true },
-    }, current, turnJobId), { reason: 'route_changed' });
+    }, current, turnJobId));
     await config.updateAgent(agentId, {}, revision, { kind: 'creator', membershipId: ownerMembershipId });
     assert.equal((await config.getAgentFunding(agentId)).kind, 'engine');
     await assert.rejects(lookup(), { reason: 'route_changed' });
@@ -822,7 +822,7 @@ test('the routine lookup binds the running occurrence\'s frozen plan, owned by t
             timezone: 'America/Los_Angeles', outputPolicy: 'post', authorityMode: 'live_channel_v1',
           },
         },
-      });
+      }, 'system');
       const run = await store.createOccurrence({
         runId: `rrun_lookup_${suffix}`, idempotencyKey: `routine:lookup:${suffix}`, routineId: routine.id,
         routineVersion: routine.version, scheduledFor: now, triggerSource: 'run_now',

@@ -72,7 +72,7 @@ async function withLane(scenario: (lane: Lane) => Promise<void>): Promise<void> 
       await stores.config.putAgentChannelGrant({
         workspaceId: 'T1', channelId: 'C1', agentId: agent.id, status: 'active',
         createdByMembershipId: owner.membership.id, channelLabel: 'team', channelIsPrivate: false,
-      }, 0);
+      }, 0, 'system');
     }
     const liveChannel = { id: 'C1', name: 'team', is_channel: true, is_private: false, is_member: true, is_archived: false };
     const posts: Array<Record<string, unknown>> = [];

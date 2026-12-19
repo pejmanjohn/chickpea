@@ -438,7 +438,7 @@ test('MCP asks before each destructive change and applies it on confirmation', (
       status: 'active',
       createdByMembershipId: f.owner.membership.id,
       channelLabel: 'routine',
-    });
+    }, undefined, 'system');
     assertApplied(await apply(f, f.owner, 'save-routine', [{
       itemId: 'routine',
       kind: 'save_routine',

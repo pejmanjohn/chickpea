@@ -109,13 +109,13 @@ async function sheetsAgent(resourceConstraints?: Record<string, string[]>, datab
       allowedCapabilities: [...CAPABILITIES, 'sheets.spreadsheets.search'],
     },
     secretRefId: 'secret_a', lifecycle: 'ready',
-  }, 0);
+  }, 0, 'system');
   await config.putAgentConnectionBinding({
     agentId: 'agent', connectionAccountId: 'a', providerId: 'google',
     allowedCapabilities: [...CAPABILITIES, 'sheets.spreadsheets.search'],
     ...(resourceConstraints ? { resourceConstraints } : {}),
     enabled: true,
-  });
+  }, 'system');
   return config;
 }
 
@@ -209,12 +209,12 @@ test('a copy from a chosen template joins as the new file, never as the template
       allowedCapabilities: ['slides.presentations.copy_template'],
     },
     secretRefId: 'secret_a', lifecycle: 'ready',
-  }, 0);
+  }, 0, 'system');
   await config.putAgentConnectionBinding({
     agentId: 'agent', connectionAccountId: 'a', providerId: 'google',
     allowedCapabilities: ['slides.presentations.copy_template'],
     resourceConstraints: { googleFiles: [googleFileEntry(BUDGET)] }, enabled: true,
-  });
+  }, 'system');
   const provider = new ComposioManagedConnectionProvider({
     apiKey: 'test-key',
     createClient: async () => ({
@@ -255,7 +255,7 @@ test('signing in again or choosing tools keeps the files, even when the Agent cr
     resourceConstraints: { googleFiles: [googleFileEntry(BUDGET)] },
     resourceLabels: { googleFiles: { [googleFileEntry(BUDGET)]: { name: 'Budget', mimeType: SHEET } } },
   };
-  await config.putAgentConnectionBinding(limited);
+  await config.putAgentConnectionBinding(limited, 'system');
   const account = (await config.listConnectionAccounts('T'))[0]!;
   const reconnected = await service.replaceManagedAuthorization({
     principal: principal(), agentId: 'agent', connectionAccountId: 'a', expectedRevision: account.revision,
@@ -280,7 +280,7 @@ test('signing in again or choosing tools keeps the files, even when the Agent cr
           ...current,
           resourceConstraints: { googleFiles: [...current.resourceConstraints!.googleFiles!, googleFileEntry(CREATED)] },
           resourceLabels: { googleFiles: { ...current.resourceLabels!.googleFiles, ...created } },
-        });
+        }, 'system');
         return target.putAgentConnectionBindingIfUnchanged(...args);
       };
     },

@@ -143,7 +143,7 @@ async function handoff(lane, binaryMount, mcp) {
     return settled;
   }
   const memory = getMemoryStateStore();
-  await memory.putAgentMemory({ agentId: AGENT.id, body: originalMemory, expectedRevision: 0 });
+  await memory.putAgentMemory({ agentId: AGENT.id, body: originalMemory, expectedRevision: 0 }, 'system');
   pi.setResponses([() => assert.fail('unexpected Pi inference')]);
   const one = await privateQuestion(installation, lane, codexModel, first);
   const opened = await run(one, 'codex');
@@ -163,7 +163,7 @@ async function handoff(lane, binaryMount, mcp) {
   assert.equal(launches.size, 1);
   console.log('PASS replay and cross-owner continuation caused no extra executions');
 
-  await memory.putAgentMemory({ agentId: AGENT.id, body: currentMemory, expectedRevision: 1 });
+  await memory.putAgentMemory({ agentId: AGENT.id, body: currentMemory, expectedRevision: 1 }, 'system');
   pi.setResponses([
     (context) => {
       const content = JSON.stringify(context.messages);

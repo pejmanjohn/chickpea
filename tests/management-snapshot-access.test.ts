@@ -103,7 +103,7 @@ async function grant(f: ManagementAdapterFixture, agentId: string, channelId: st
     agentId,
     status: 'active',
     createdByMembershipId: f.owner.membership.id,
-  });
+  }, undefined, 'system');
 }
 
 function slackFacts(
@@ -254,7 +254,7 @@ test('a call that changed more than the confirmed item offers no undo, as an imm
 test('forgetting an Agent\'s memory over MCP can be undone', () =>
   withFixture('memory-undo', async (f) => {
     const agent = await createAgent(f, 'agent_memory');
-    const saved = await f.memory.putAgentMemory({ agentId: agent.id, expectedRevision: 0, body: 'Refunds go to account 99.' });
+    const saved = await f.memory.putAgentMemory({ agentId: agent.id, expectedRevision: 0, body: 'Refunds go to account 99.' }, 'system');
     const forgotten = await apply(f, mcp(f.owner), 'forget', [{
       itemId: 'forget',
       kind: 'update_agent_memory',

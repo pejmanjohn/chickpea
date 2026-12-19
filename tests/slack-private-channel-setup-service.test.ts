@@ -242,7 +242,7 @@ test('setup lists editable draft Agents that are on without mutating and Add pub
     const consumed = await f.management.getPrivateChannelSetupIntent(begun.setupId);
     assert.equal(consumed?.status, 'completed');
     assert.deepEqual(consumed?.result, { agentId: 'agent_draft', handle: 'draft-agent' });
-    await f.config.deleteAgentChannelGrant(WORKSPACE, CHANNEL, 'agent_draft');
+    await f.config.deleteAgentChannelGrant(WORKSPACE, CHANNEL, 'agent_draft', 'system');
     assert.deepEqual(await f.service.add({
       ...beginInput, setupId: begun.setupId, agentId: 'agent_draft',
     }), { kind: 'no_longer_added' });

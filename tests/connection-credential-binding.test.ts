@@ -355,7 +355,7 @@ test('Agent deletion removes memory atomically on the shared state database', ()
       expectedRevision: 0,
       idempotencyKey: 'memory-write-before-delete',
       idempotencyDigest: 'memory-write-before-delete-v1',
-    });
+    }, 'system');
 
     assert.equal(store.deleteAgentWithMemory(
       created.id,

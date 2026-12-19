@@ -618,7 +618,7 @@ async function executeAgentMemoryCommand(
       expectedRevision: memory.revision,
       idempotencyKey: `slack-memory:${turn.eventId}`,
       idempotencyDigest: memoryMutationDigest(command),
-    });
+    }, turn.actorMembershipId ? { kind: 'member', membershipId: turn.actorMembershipId } : 'unverified');
     return `Saved Agent memory (revision ${saved.revision}).`;
   }
   if (command.kind === 'update') {
@@ -636,7 +636,7 @@ async function executeAgentMemoryCommand(
       expectedRevision: memory.revision,
       idempotencyKey: `slack-memory:${turn.eventId}`,
       idempotencyDigest: memoryMutationDigest(command),
-    });
+    }, turn.actorMembershipId ? { kind: 'member', membershipId: turn.actorMembershipId } : 'unverified');
     return `Updated Agent memory (revision ${saved.revision}).`;
   }
   if (command.kind === 'clear_request') {

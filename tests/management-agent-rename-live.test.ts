@@ -389,7 +389,7 @@ async function offDeskFixture(t: TestContext) {
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_SUPPORT', agentId: 'agent_desk', status: 'active',
     createdByMembershipId: f.admin.membership.id, channelLabel: 'support',
-  });
+  }, undefined, 'system');
   const principal: McpAuthenticatedPrincipal = {
     betterAuthUserId: f.admin.binding.betterAuthUserId ?? 'ba_admin',
     userId: f.admin.user.id,

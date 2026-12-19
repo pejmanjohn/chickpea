@@ -136,7 +136,7 @@ export async function bindRoutineAgentAuthority(input: Omit<RoutineAuthorityChec
       : connectionPauseAccountIds.length > 0 || current?.connectionPausePreservesState ||
         (current?.state === 'needs_attention' && !current.connectionPauseAccountIds?.length)
         ? 'needs_attention' : 'active',
-  }, current?.revision ?? 0);
+  }, current?.revision ?? 0, { kind: 'member', membershipId: input.actorMembershipId });
 }
 
 export async function checkRoutineAgentAuthority(
@@ -300,7 +300,7 @@ export async function reassignRoutineAgentAuthority(input: {
     state: current.state === 'archived'
       ? 'archived'
       : connectionPauseAccountIds.length > 0 ? 'needs_attention' : 'active',
-  }, current.revision);
+  }, current.revision, { kind: 'member', membershipId: input.runsAsMembershipId });
 }
 
 /** Chickpea-only ownership change for a direct schedule; the private destination stays immutable. */
@@ -353,7 +353,7 @@ export async function reassignDirectRoutineAgent(input: {
     state: current.state === 'archived'
       ? 'archived'
       : connectionPauseAccountIds.length > 0 ? 'needs_attention' : 'active',
-  }, current.revision);
+  }, current.revision, { kind: 'member', membershipId: input.ownerMembershipId });
 }
 
 /** Re-read every authority input immediately before an unattended run. */
@@ -440,7 +440,7 @@ export async function markRoutineAuthorityNeedsAttention(
   const config = getConfigStore(env);
   const current = await config.getAgentScheduleReference(routineId);
   if (!current || current.state !== 'active') return;
-  await config.putAgentScheduleReference({ ...current, state: 'needs_attention' }, current.revision);
+  await config.putAgentScheduleReference({ ...current, state: 'needs_attention' }, current.revision, 'system');
 }
 
 /** Revalidate the exact Slack-bound product member before Routine control. */

@@ -148,10 +148,10 @@ async function harness(t: TestContext, suffix: string, options: HarnessOptions =
       discoveredTools, allowedTools: compiled.allowedTools, toolPolicies: compiled.toolPolicies,
       ...options.policy,
     },
-  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>);
+  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>, undefined, 'system');
   await f.config.putAgentConnectionBinding({
     agentId: AGENT, connectionAccountId: account.id, providerId: presetId, allowedCapabilities: [], enabled: true,
-  });
+  }, 'system');
   const { generation } = await saveConfiguredMcpOAuthClient(META_URL, { clientId: '1234567890' }, f.settings);
   const tokenKey = mcpOAuthSettingKeys(connectionAccountOAuthRef(account.id))[2];
   await f.settings.setSetting(tokenKey, JSON.stringify({
@@ -457,7 +457,7 @@ test('addTools refuses a grant whose tools are limited to different ad accounts,
         ads_get_ad_entities: { effect: 'read', argumentConstraints: { ad_account_id: ['act_3333333333'] } },
       },
     },
-  }, account.revision);
+  }, account.revision, 'system');
   const refused = errorOf(await h.update({ addTools: [ACTIVITY] }), 'invalid_input');
   assert.equal(refused.message, 'Meta Ads\' tools are limited to different ad accounts, so update_connection can\'t tell which ones a new tool may use. Choose it on the Agent\'s page in Admin.');
   assert.deepEqual((await h.row()).reviewedTools.approvedAccountIds, [...ACCOUNTS, 'act_3333333333']);
@@ -522,7 +522,7 @@ test('a Meta connection that changes while Meta is listed keeps what it has: the
   h.meta.whileListing = async () => {
     h.meta.whileListing = undefined;
     const account = await h.stored();
-    await h.f.config.putConnectionAccount({ ...account, label: 'Meta Ads' }, account.revision);
+    await h.f.config.putConnectionAccount({ ...account, label: 'Meta Ads' }, account.revision, 'system');
   };
   const result = await h.update({ addTools: [ACTIVITY] });
   assert.equal(result.isError, true, JSON.stringify(result));

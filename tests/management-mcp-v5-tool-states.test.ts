@@ -76,10 +76,10 @@ async function harness(t: TestContext, suffix: string, policy: Partial<Connectio
       discoveredTools: V2.map((name) => ({ name })), allowedTools: V1, toolsListed: { at: listedAt, total: V2.length },
       ...policy,
     },
-  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>);
+  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>, undefined, 'system');
   await f.config.putAgentConnectionBinding({
     agentId: AGENT, connectionAccountId: account.id, providerId: 'drift', allowedCapabilities: [], enabled: true,
-  });
+  }, 'system');
   const as = (member = false): Call => {
     const person = member ? f.admin : f.owner;
     const principal: McpAuthenticatedPrincipal = {
@@ -217,7 +217,7 @@ test('addTools and refreshTools go alone: not beside allowedTools or a change to
 test('a not-ready connection is not listed: refreshTools says why and writes nothing', async (t) => {
   const { drift, stored, update, f, workspaceId } = await harness(t, 'not-ready');
   const account = await stored();
-  await f.config.putConnectionAccount({ ...account, lifecycle: 'needs_attention' }, account.revision);
+  await f.config.putConnectionAccount({ ...account, lifecycle: 'needs_attention' }, account.revision, 'system');
   const refused = errorOf(await update({ refreshTools: true }), 'invalid_input');
   assert.equal(refused.message, 'Drift isn\'t ready, so Chickpea can\'t list its tools. Finish its setup, then try again.');
   assert.deepEqual(drift.listings, []);
@@ -297,13 +297,13 @@ test('get_setup_status tells a catalog link that failed apart from the service, 
 
   // A service that isn't connected keeps the failure's own next step.
   const ready = await stored();
-  await f.config.putConnectionAccount({ ...ready, lifecycle: 'needs_attention' }, ready.revision);
+  await f.config.putConnectionAccount({ ...ready, lifecycle: 'needs_attention' }, ready.revision, 'system');
   const broken = structured(await call('get_setup_status', { setupToken: 'setup_failed_link' }));
   assert.doesNotMatch(broken.reason.nextStep, /is connected now/);
 
   // A sign-in that stopped for a tool review in Admin keeps its own next step: that review is what is left.
   const fixed = await stored();
-  await f.config.putConnectionAccount({ ...fixed, lifecycle: 'ready' }, fixed.revision);
+  await f.config.putConnectionAccount({ ...fixed, lifecycle: 'ready' }, fixed.revision, 'system');
   const scripted = f.service.getOperation;
   f.service.getOperation = async (context, token) => {
     const result = await scripted(context, token);
@@ -318,7 +318,7 @@ test('get_setup_status tells a catalog link that failed apart from the service, 
 test('a tool choice on a connection that isn\'t ready is checked from storage, with no listing', async (t) => {
   const { drift, f, stored, update } = await harness(t, 'not-ready-choice');
   const account = await stored();
-  await f.config.putConnectionAccount({ ...account, lifecycle: 'needs_attention' }, account.revision);
+  await f.config.putConnectionAccount({ ...account, lifecycle: 'needs_attention' }, account.revision, 'system');
   const refused = errorOf(await update({ allowedTools: [...V1, 'drift_epsilon'] }), 'invalid_input');
   assert.match(refused.message, /does not offer drift_epsilon/);
   assert.deepEqual(drift.listings, [], 'nothing was asked of the server');
@@ -357,7 +357,7 @@ test('a connection that changes while its server is listed keeps what it has: th
   drift.tools = [...V2, 'drift_epsilon'];
   drift.whileListing = async () => {
     const account = await stored();
-    await f.config.putConnectionAccount({ ...account, label: 'Drift, renamed' }, account.revision);
+    await f.config.putConnectionAccount({ ...account, label: 'Drift, renamed' }, account.revision, 'system');
   };
   errorOf(await update({ addTools: ['drift_epsilon'] }), 'changed_since_read');
   const after = await stored();
@@ -376,7 +376,7 @@ test('a listing that removes a tool says so: a connection no listing recorded ke
   assert.ok(account.policy.kind === 'mcp');
   if (account.policy.kind !== 'mcp') return;
   const { toolsListed: _recorded, ...policy } = account.policy;
-  await f.config.putConnectionAccount({ ...account, policy }, account.revision);
+  await f.config.putConnectionAccount({ ...account, policy }, account.revision, 'system');
   const result = structured(await update({ refreshTools: true }));
   const after = await stored();
   assert.deepEqual(after.policy.kind === 'mcp' && after.policy.allowedTools, ['drift_alpha', 'drift_gamma'], 'the one grant rule, as any listing writer');

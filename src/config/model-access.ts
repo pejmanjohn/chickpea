@@ -282,8 +282,10 @@ export function providerPrefix(model: string): string {
   return separator > 0 ? model.slice(0, separator) : model;
 }
 
-/** A blocked choice still reserves its turn. A running engine keeps the
- * reservation if the creator clears funding during a tool call. */
+/** A subscription reserves the turn's own inference, including judges, summaries,
+ * compaction and attachments, even if blocked or cleared mid-turn. Separate tools
+ * (image, search, browser and connections) use their configured accounts. A
+ * teammate answers on its own turn under its own funding. */
 export function forbidsOrdinaryCredentials(
   reservation: { funding: import('./agent-funding.ts').AgentFunding } |
     { payer: import('../slack/turn-payer.ts').TurnPayer | undefined },

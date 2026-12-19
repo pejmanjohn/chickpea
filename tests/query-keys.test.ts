@@ -528,7 +528,7 @@ test('MCP: a turn sends a server\'s query key in the query only, never as a bear
       t.mock.method(identity, 'resolveSlackIdentity', async () => ({ user: { id: 'user' }, membership: { id: 'member' }, binding: { membershipId: 'member' } }) as never);
       t.mock.method(config, 'listConnectionAccounts', async () => [account] as never);
       t.mock.method(config, 'listAgentConnectionBindings', async () => [binding] as never);
-      await saveConnectionAccountSecret(account as never, KEY, undefined, getSettingsStore());
+      await saveConnectionAccountSecret(account as never, KEY, undefined, getSettingsStore(), 'system');
       const seen: Array<{ url: string; authorization: string | null }> = [];
       const [definition] = resolveRuntimePlanMcpConnections('agent_query', [{
         id: account.id, url: policy.url, transport: 'streamable-http', authMode: 'bearer', headerNames: [], allowedTools: ['search'], optional: true,

@@ -81,6 +81,7 @@ export type SlackScheduleCommand =
     }
   | {
       kind: 'control';
+      actorMembershipId: string;
       actionKey: string;
       itemId: string;
       actorUserId: string;
@@ -163,7 +164,7 @@ export async function executeSlackScheduleCommand(
         actorClass: command.actorClass ?? 'operator',
         reasonCode: 'workspace_management',
         idempotencyKey: effectKey(command, `control:${command.action}`),
-      });
+      }, { kind: 'member', membershipId: command.actorMembershipId });
       return { effect: 'controlled', routine };
     }
 
@@ -295,7 +296,7 @@ export async function executeSlackScheduleCommand(
             }
           : { authoritySource: 'current_request' as const }),
       } } : {}),
-    }, effectKey(command, 'save'));
+    }, effectKey(command, 'save'), { kind: 'member', membershipId: command.actorMembershipId });
 
     if (routine.version > intendedVersion && routine.authorityBindingVersion !== intendedVersion) {
       return { effect: 'saved', routine, created: false };
@@ -326,7 +327,7 @@ export async function executeSlackScheduleCommand(
           expectedVersion: routine.version,
           expectedReferenceRevision: reference.revision,
           destinationBindingDigest: digest,
-        });
+        }, { kind: 'member', membershipId: command.actorMembershipId });
         return { effect: 'saved', routine: activated, created };
       }
     } catch {
@@ -345,7 +346,7 @@ export async function executeSlackScheduleCommand(
               actorClass: 'operator',
               reasonCode: 'schedule_authority_missing',
               idempotencyKey: effectKey(command, 'authority-failed'),
-            }),
+            }, { kind: 'member', membershipId: command.actorMembershipId }),
           );
       throw new SlackScheduleCommandError(
         'schedule_authority_missing',

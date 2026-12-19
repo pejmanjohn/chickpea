@@ -261,6 +261,7 @@ export class ConnectionSecretSettingsStore implements CustodySettingsStore {
       if (isConnectionSecretSettingKey(key)) deleteCredentials.add(connectionSecretCredentialKey(key));
     }
     return {
+      ...(patch.agentEdit ? { agentEdit: patch.agentEdit } : {}),
       ...(expectedAll.length ? { expectedAll } : {}),
       ...(expectedCredentials.length ? { expectedCredentials } : {}),
       ...(set.length ? { set } : {}),

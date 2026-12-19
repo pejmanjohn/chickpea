@@ -45,7 +45,7 @@ test(`partial schedule edit preserves canonical timing: ${edit}`, async () => {
       agentId: agent.id,
       status: 'active',
       createdByMembershipId: owner.membership.id,
-    });
+    }, undefined, 'system');
     const dependencies = {
       routines,
       config,

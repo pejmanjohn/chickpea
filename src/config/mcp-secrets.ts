@@ -202,31 +202,30 @@ export async function describeMcpSecretSources(
 export async function saveMcpSecrets(
   ref: McpCredentialRef,
   input: { bearerToken?: string; headers?: Record<string, string> },
-  env?: PlatformEnv,
-  store?: SettingsStore,
+  env: PlatformEnv | undefined,
+  store: SettingsStore | undefined,
+  agentEdit: import('./settings-store.ts').AgentSettingsEdit,
 ): Promise<void> {
   const settings = store ?? getSettingsStore(env);
-  if (input.bearerToken !== undefined) {
-    await settings.setSetting(mcpBearerSettingKey(ref), input.bearerToken);
-  }
+  const set = [];
+  if (input.bearerToken !== undefined) set.push({ key: mcpBearerSettingKey(ref), value: input.bearerToken });
   for (const [name, value] of Object.entries(input.headers ?? {})) {
-    if (value !== undefined) {
-      await settings.setSetting(mcpHeaderSettingKey(ref, name), value);
-    }
+    if (value !== undefined) set.push({ key: mcpHeaderSettingKey(ref, name), value });
   }
+  if (set.length) await settings.applySettingsPatch({ agentEdit, set });
 }
 
 export async function deleteMcpSecrets(
   ref: McpCredentialRef,
   headerNames: string[],
-  env?: PlatformEnv,
-  store?: SettingsStore,
+  env: PlatformEnv | undefined,
+  store: SettingsStore | undefined,
+  agentEdit: import('./settings-store.ts').AgentSettingsEdit,
 ): Promise<void> {
   const settings = store ?? getSettingsStore(env);
-  await settings.deleteSetting(mcpBearerSettingKey(ref));
-  for (const name of headerNames) {
-    await settings.deleteSetting(mcpHeaderSettingKey(ref, name));
-  }
+  await settings.applySettingsPatch({
+    agentEdit, delete: [mcpBearerSettingKey(ref), ...headerNames.map(name => mcpHeaderSettingKey(ref, name))],
+  });
 }
 
 /**

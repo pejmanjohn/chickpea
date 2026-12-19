@@ -13,6 +13,7 @@ import {
   oauthSleep,
   parseOAuthLease,
   PENDING_TTL_MS,
+  oauthEdit,
   publishFencedOAuthState,
   REFRESH_SKEW_MS,
   type StoredOAuthLease,
@@ -196,9 +197,10 @@ export async function saveApiOAuthClient(
   ref: ApiOAuthRef,
   input: { provider: ApiOAuthProvider; clientId: string; clientSecret: string },
   settings: SettingsStore,
+  agentEdit: import('./settings-store.ts').AgentSettingsEdit,
 ): Promise<void> {
   validateRef(ref);
-  await settings.setSetting(apiOAuthSettingKeys(ref)[0], newClientRaw(input));
+  await settings.applySettingsPatch({ agentEdit, set: [{ key: apiOAuthSettingKeys(ref)[0], value: newClientRaw(input) }] });
 }
 
 /** Replace a BYO client and revoke every authorization minted by its predecessor atomically. */
@@ -206,10 +208,11 @@ export async function replaceApiOAuthClient(
   ref: ApiOAuthRef,
   input: { provider: ApiOAuthProvider; clientId: string; clientSecret: string },
   settings: SettingsStore,
+  agentEdit: import('./settings-store.ts').AgentSettingsEdit,
 ): Promise<void> {
   validateRef(ref);
   const [client, pending, tokens, refreshLease] = apiOAuthSettingKeys(ref);
-  await settings.applySettingsPatch({
+  await settings.applySettingsPatch({ agentEdit,
     set: [{ key: client, value: newClientRaw(input) }],
     delete: [pending, tokens, refreshLease],
   });
@@ -220,9 +223,10 @@ export async function copyApiOAuthClient(
   source: ApiOAuthRef,
   target: ApiOAuthRef,
   settings: SettingsStore,
+  agentEdit: import('./settings-store.ts').AgentSettingsEdit,
 ): Promise<void> {
   const client = await readClient(source, settings);
-  await saveApiOAuthClient(target, client, settings);
+  await saveApiOAuthClient(target, client, settings, agentEdit);
 }
 
 export async function describeApiOAuthSources(
@@ -239,8 +243,9 @@ export async function describeApiOAuthSources(
 export async function deleteApiOAuthSettings(
   ref: ApiOAuthRef,
   settings: SettingsStore,
+  agentEdit: import('./settings-store.ts').AgentSettingsEdit,
 ): Promise<void> {
-  await settings.applySettingsPatch({ delete: apiOAuthSettingKeys(ref) });
+  await settings.applySettingsPatch({ agentEdit, delete: apiOAuthSettingKeys(ref) });
 }
 
 /** Clear authorization state while preserving the operator's BYO client. */
@@ -317,6 +322,7 @@ export async function startApiOAuthAuthorization(
     pending,
     dependencies.settings,
     {
+      agentEdit: oauthEdit(input.ref, input.authorizationAuthority),
       parseCurrent: parsePending,
       superseded: attemptSuperseded,
       unavailable: () =>
@@ -330,7 +336,7 @@ export async function startApiOAuthAuthorization(
     );
   } catch (error) {
     if (isConnectionMissing(error)) {
-      await deleteApiOAuthSettings(input.ref, dependencies.settings);
+      await deleteApiOAuthSettings(input.ref, dependencies.settings, 'system');
     }
     throw error;
   }
@@ -407,6 +413,7 @@ export async function completeApiOAuthAuthorization(
       ...(pending.oauthAttemptId ? { oauthAttemptId: pending.oauthAttemptId } : {}),
     };
     await publishFencedOAuthState(tokenKey, bundle, dependencies.settings, {
+      agentEdit: oauthEdit(ref, pending.authorizationAuthority),
       parseCurrent: parseTokenBundle,
       superseded: attemptSuperseded,
       unavailable: () =>
@@ -423,7 +430,7 @@ export async function completeApiOAuthAuthorization(
       );
     } catch (error) {
       if (isConnectionMissing(error)) {
-        await deleteApiOAuthSettings(ref, dependencies.settings);
+        await deleteApiOAuthSettings(ref, dependencies.settings, 'system');
       }
       throw error;
     }

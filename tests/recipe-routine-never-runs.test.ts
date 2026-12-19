@@ -52,7 +52,7 @@ function waitingChannelRoutine() {
     agentId: AGENT,
     status: 'active',
     createdByMembershipId: 'membership_probe',
-  });
+  }, undefined, 'system');
   const saved = routines.save({
     actorId: 'U0PROBE',
     actorClass: 'member',
@@ -77,7 +77,7 @@ function waitingChannelRoutine() {
       projectedDailyStarts: 24,
       reservations: [{ windowStart: DUE, count: 1 }],
     },
-  });
+  }, 'system');
   config.putAgentScheduleReference({
     scheduleId: ROUTINE,
     agentId: AGENT,
@@ -90,7 +90,7 @@ function waitingChannelRoutine() {
     requiredConnectionAccountIds: [],
     boundRoutineVersion: saved.version,
     state: 'active',
-  });
+  }, undefined, 'system');
   // Only the state changes: the due time, the reservations and the reference stay as an active routine's.
   db.run("UPDATE routines SET state = 'pending_authority' WHERE id = ?", ROUTINE);
   // The row every routine in this state has, which records what its activation would set.
@@ -160,7 +160,7 @@ test('no control makes it active: resume and pause are refused, and a disable ca
     actorId: 'U0PROBE',
     actorClass: 'member',
     idempotencyKey: `probe:control:${suffix}`,
-  });
+  }, 'system');
   assert.throws(() => control('resume', 'resume'), refuses('routine_transition_invalid'));
   assert.throws(() => control('pause', 'pause'), refuses('routine_transition_invalid'));
   assert.equal(read().state, 'pending_authority');
@@ -200,7 +200,7 @@ test('an edit is refused while it waits', () => {
       projectedDailyStarts: 24,
       reservations: [{ windowStart: DUE, count: 1 }],
     },
-  }), refuses('routine_authority_pending'));
+  }, 'system'), refuses('routine_authority_pending'));
 });
 
 test('the DM activation cannot make a Channel routine active', () => {
@@ -210,7 +210,7 @@ test('the DM activation cannot make a Channel routine active', () => {
     expectedVersion: read().version,
     expectedReferenceRevision: 1,
     destinationBindingDigest: 'a'.repeat(64),
-  }), refuses('routine_authority_binding_invalid'));
+  }, 'system'), refuses('routine_authority_binding_invalid'));
   assert.equal(read().state, 'pending_authority');
 });
 

@@ -247,7 +247,7 @@ export async function grant(f: Fixture, agentId: string, channelId: string): Pro
     status: 'active',
     createdByMembershipId: f.owner.membership.id,
     channelLabel: channelId.toLowerCase(),
-  });
+  }, undefined, 'system');
 }
 
 export function dmRoutine(f: Fixture, agentId: string, itemId = 'dm-routine'): ManagementOperation {

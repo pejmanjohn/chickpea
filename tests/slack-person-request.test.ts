@@ -58,7 +58,7 @@ async function setup(suffix: string) {
     await f.config.putAgentChannelGrant({
       workspaceId, channelId: CHANNEL, agentId: agent.id,
       status: 'active', createdByMembershipId: f.owner.membership.id,
-    });
+    }, undefined, 'system');
     return agent;
   };
   const signal = (agentId: string, turn: SignalTurn): SlackManagementSignal => slackTurnSignal({

@@ -101,6 +101,7 @@ test('Google BYO OAuth keeps client credentials write-only and starts PKCE with 
       REF,
       { provider: 'google', clientId: 'google-client-id', clientSecret: 'google-client-secret' },
       settings,
+      'system',
     );
     assert.deepEqual(await describeApiOAuthSources(REF, settings), {
       client: 'stored',
@@ -146,6 +147,7 @@ test('a transient post-write connection check preserves existing OAuth settings'
       REF,
       { provider: 'google', clientId: 'google-client-id', clientSecret: 'google-client-secret' },
       settings,
+      'system',
     );
     await settings.setSetting(apiOAuthSettingKeys(REF)[2], 'existing-token-bundle');
 
@@ -182,6 +184,7 @@ test('Google callback consumes state, stores tokens, and returns only bounded ac
       REF,
       { provider: 'google', clientId: 'google-client-id', clientSecret: 'google-client-secret' },
       settings,
+      'system',
     );
     const started = await startApiOAuthAuthorization(
       {
@@ -234,6 +237,7 @@ test('Agent API OAuth callback preserves the bound credential namespace', async 
       BOUND_REF,
       { provider: 'google', clientId: 'google-client-id', clientSecret: 'google-client-secret' },
       settings,
+      'system',
     );
     const started = await startApiOAuthAuthorization(
       { ref: BOUND_REF, provider: 'google', callbackUrl: CALLBACK_URL, scopes: SCOPES },
@@ -293,6 +297,7 @@ test('Google callback rejects stale initiating authority before provider exchang
       REF,
       { provider: 'google', clientId: 'google-client-id', clientSecret: 'google-client-secret' },
       settings,
+      'system',
     );
     const started = await startApiOAuthAuthorization(
       {
@@ -335,6 +340,7 @@ test('Google callback fails closed for pending state minted before authority bin
       REF,
       { provider: 'google', clientId: 'google-client-id', clientSecret: 'google-client-secret' },
       settings,
+      'system',
     );
     const started = await startApiOAuthAuthorization({
       ref: REF, provider: 'google', callbackUrl: CALLBACK_URL, scopes: SCOPES,
@@ -377,6 +383,7 @@ test('Google callback rechecks authority after exchange before storing minted to
       REF,
       { provider: 'google', clientId: 'google-client-id', clientSecret: 'google-client-secret' },
       settings,
+      'system',
     );
     const started = await startApiOAuthAuthorization({
       ref: REF, provider: 'google', callbackUrl: CALLBACK_URL, scopes: SCOPES,
@@ -425,6 +432,7 @@ async function assertClientReplacementFencesInFlightExchange(
       REF,
       { provider: 'google', clientId: 'google-client-id', clientSecret: 'google-client-secret' },
       settings,
+      'system',
     );
     const started = await startApiOAuthAuthorization(
       { ref: REF, provider: 'google', callbackUrl: CALLBACK_URL, scopes: SCOPES },
@@ -440,7 +448,7 @@ async function assertClientReplacementFencesInFlightExchange(
     await exchangeStarted;
 
     for (const replacement of replacements) {
-      await saveApiOAuthClient(REF, { provider: 'google', ...replacement }, settings);
+      await saveApiOAuthClient(REF, { provider: 'google', ...replacement }, settings, 'system');
     }
     releaseExchange();
 
@@ -496,6 +504,7 @@ test('OAuth client replacement during identity lookup revokes old tokens and sup
       REF,
       { provider: 'google', clientId: 'google-client-id', clientSecret: 'google-client-secret' },
       settings,
+      'system',
     );
     const started = await startApiOAuthAuthorization(
       { ref: REF, provider: 'google', callbackUrl: CALLBACK_URL, scopes: SCOPES },
@@ -511,6 +520,7 @@ test('OAuth client replacement during identity lookup revokes old tokens and sup
       REF,
       { provider: 'google', clientId: 'replacement-client', clientSecret: 'replacement-secret' },
       settings,
+      'system',
     );
     releaseIdentity();
 
@@ -537,6 +547,7 @@ test('failed Google exchange retains the initiating Agent callback context', asy
       REF,
       { provider: 'google', clientId: 'google-client-id', clientSecret: 'google-client-secret' },
       settings,
+      'system',
     );
     const started = await startApiOAuthAuthorization(
       {
@@ -574,6 +585,7 @@ test('a superseded Agent-owned Google OAuth attempt cannot exchange or replace n
       REF,
       { provider: 'google', clientId: 'google-client-id', clientSecret: 'google-client-secret' },
       settings,
+      'system',
     );
     const dependencies = {
       settings,
@@ -626,6 +638,7 @@ test('an older Google OAuth start cannot replace a newer pending authorization',
       REF,
       { provider: 'google', clientId: 'google-client-id', clientSecret: 'google-client-secret' },
       settings,
+      'system',
     );
     await startApiOAuthAuthorization({
       ref: REF,
@@ -674,6 +687,7 @@ test('a slower Agent-owned Google OAuth callback cannot overwrite newer credenti
       REF,
       { provider: 'google', clientId: 'google-client-id', clientSecret: 'google-client-secret' },
       settings,
+      'system',
     );
     const older = await startApiOAuthAuthorization({
       ref: REF,
@@ -741,6 +755,7 @@ test('expired Google tokens refresh once across concurrent callers and preserve 
       REF,
       { provider: 'google', clientId: 'google-client-id', clientSecret: 'google-client-secret' },
       settings,
+      'system',
     );
     const started = await startApiOAuthAuthorization(
       { ref: REF, provider: 'google', callbackUrl: CALLBACK_URL, scopes: SCOPES },
@@ -783,6 +798,7 @@ test('an expired refresh lease can be recovered without timing out first', async
       REF,
       { provider: 'google', clientId: 'google-client-id', clientSecret: 'google-client-secret' },
       settings,
+      'system',
     );
     const started = await startApiOAuthAuthorization(
       { ref: REF, provider: 'google', callbackUrl: CALLBACK_URL, scopes: SCOPES },
@@ -828,6 +844,7 @@ test('an invalid Google refresh grant deletes unusable tokens and requires reaut
       REF,
       { provider: 'google', clientId: 'google-client-id', clientSecret: 'google-client-secret' },
       settings,
+      'system',
     );
     const started = await startApiOAuthAuthorization(
       { ref: REF, provider: 'google', callbackUrl: CALLBACK_URL, scopes: SCOPES },
@@ -895,6 +912,7 @@ test('an invalid-grant refresh loser returns the token stored by the winning ref
       REF,
       { provider: 'google', clientId: 'google-client-id', clientSecret: 'google-client-secret' },
       settings,
+      'system',
     );
     const started = await startApiOAuthAuthorization(
       { ref: REF, provider: 'google', callbackUrl: CALLBACK_URL, scopes: SCOPES },

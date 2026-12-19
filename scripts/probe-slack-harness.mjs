@@ -141,10 +141,10 @@ async function provision(lane) {
       discoveredTools: Object.values(MCP_TOOLS).map((name) => ({ name })), allowedTools: [MCP_TOOLS.read],
       toolPolicies: { [MCP_TOOLS.read]: { effect: 'read' }, [MCP_TOOLS.write]: { effect: 'write' } },
     },
-  }, 0);
+  }, 0, 'system');
   await config.putAgentConnectionBinding({
     agentId: AGENT, connectionAccountId: MCP_ACCOUNT, providerId: 'orders-mcp', allowedCapabilities: [], enabled: true,
-  });
+  }, 'system');
 }
 
 async function authorize(lane, observation, saved) {
@@ -405,7 +405,7 @@ async function scenario(lane, mount, orders) {
           assert.equal(messages.at(-1).content[0].text, raw);
           const { config } = lane.stores;
           const account = (await config.listConnectionAccounts(TEAM)).find(({ id }) => id === MCP_ACCOUNT);
-          await config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision);
+          await config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision, 'system');
           route.revoked = true;
         }
         const step = await route.worker.step(messages, options.signal, append);
@@ -708,9 +708,9 @@ async function scenario(lane, mount, orders) {
     }
     if (progressive) return await streaming({ lane, timestamp, routes, deliver, claude });
     if (full) return await capabilities({ lane, timestamp, routes, deliver, signed, claude, orders });
-    await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: earlier, expectedRevision: 0 });
+    await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: earlier, expectedRevision: 0 }, 'system');
     const root = await say(null, OWNER, question, 'pi', firstAnswer);
-    await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: current, expectedRevision: 1 });
+    await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: current, expectedRevision: 1 }, 'system');
     await joinThread();
     const direct = await say(null, OWNER, 'What was the private order number?', 'pi', 'Your private order is 42.', { dm: true });
     await say(direct, OWNER, 'Check that private shipment.', 'codex', 'Your package is due Tuesday.', { dm: true, retry: 'receipt' });

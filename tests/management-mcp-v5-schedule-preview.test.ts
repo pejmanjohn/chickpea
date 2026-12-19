@@ -154,7 +154,7 @@ async function harness(t: TestContext, suffix: string) {
   });
   await createAgent(f, f.member, AGENT, { name: 'Research', model: MODEL });
   await grant(f, AGENT, CHANNEL);
-  await memory.putAgentMemory({ agentId: AGENT, body: MEMORY, expectedRevision: 0 });
+  await memory.putAgentMemory({ agentId: AGENT, body: MEMORY, expectedRevision: 0 }, 'system');
   const members = new Set([f.owner.user.slackUserId, 'UCHICKPEA1']);
   const channel: { shared?: boolean; membersError?: string } = {};
   const slack = fakeSlack(() => [...members], channel);
@@ -215,13 +215,13 @@ async function harness(t: TestContext, suffix: string) {
           reservations: [{ windowStart: MIDNIGHT + 33 * HOUR, count: 1 }],
         },
         idempotencyKey: `create:brief:${outputPolicy}:${channelId}:${person.membership.id}`,
-      });
+      }, 'system');
       await f.config.putAgentScheduleReference({
         scheduleId: routine.id, agentId: AGENT, workspaceId: f.workspaceId, channelId,
         createdByMembershipId: person.membership.id, runsAsMembershipId: person.membership.id,
         authorityReceiptId: `receipt_${routine.id}`, requiredConnectionAccountIds, state: 'active',
         boundRoutineVersion: routine.version,
-      });
+      }, undefined, 'system');
       return routine;
     },
     /** A real run of `routine` due at `at`, which posts through the routines' own delivery with `changeKey`. */
@@ -444,8 +444,8 @@ test('a preview mounts only the schedule\'s own connections, narrowed to their r
         allowedTools: ['search', 'delete_page'],
         discoveredTools: [{ name: 'search', readOnlyHint: true }, { name: 'delete_page' }],
       },
-    } as never, 0);
-    await h.f.config.putAgentConnectionBinding({ agentId: AGENT, connectionAccountId: id, providerId, allowedCapabilities: [], enabled: true });
+    } as never, 0, 'system');
+    await h.f.config.putAgentConnectionBinding({ agentId: AGENT, connectionAccountId: id, providerId, allowedCapabilities: [], enabled: true }, 'system');
   }
   const routine = await h.schedule('post', ['connection_docs']);
   h.settles({ outcome: 'succeeded', message: POST });

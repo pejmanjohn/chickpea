@@ -398,10 +398,10 @@ async function provision(lane: Lane) {
       discoveredTools: Object.values(MCP_TOOLS).map((name) => ({ name })), allowedTools: [MCP_TOOLS.read],
       toolPolicies: { [MCP_TOOLS.read]: { effect: 'read' }, [MCP_TOOLS.write]: { effect: 'write' } },
     },
-  }, 0);
+  }, 0, 'system');
   await config.putAgentConnectionBinding({
     agentId: AGENT, connectionAccountId: MCP_ACCOUNT, providerId: 'orders-mcp', allowedCapabilities: [], enabled: true,
-  });
+  }, 'system');
 }
 
 interface UsageRow {
@@ -873,8 +873,8 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.equal(turn.timing[0]?.turnRef, turn.traces[0]?.turnRef);
           nativeThread = turn.root;
           roles.mock.restore();
-          assert.equal(roles.mock.calls.some(call => call.arguments[1] === 'image'), false,
-            'the subscription freeze never tries to fill the configured image role');
+          assert.equal(roles.mock.calls.some(call => call.arguments[1] === 'image'), true,
+            'the configured image service remains available');
           assert.deepEqual([resolutions, pi.requests], [0, []]);
           assert.deepEqual(turn.traces.map(t => t.process).sort(), ['companion', 'daemon', 'main']);
           assert.equal(new Set(turn.traces.map(t => t.turnRef)).size, 1);
@@ -927,7 +927,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             'create_slack_task_list', 'share_slack_list', 'read_slack_thread', 'read_slack_channel', 'lookup_slack_user',
             'start_slack_group_dm', 'read_slack_canvas', 'create_slack_canvas', 'update_slack_canvas', 'create_slack_channel',
             'reply_in_thread', 'present_table', 'present_cards', 'present_chart', 'present_details', 'ask_user', 'offer_actions',
-            'request_form', 'update_card', 'stream_answer', READ,
+            'request_form', 'update_card', 'stream_answer', 'generate_image', 'recover_image', READ,
           ], 'the CLI received the full mounted roster under its Flue names');
           assert.equal(report.env.CLAUDE_CODE_OAUTH_TOKEN, launch!.placeholder);
           assert.match(launch!.placeholder, /^sk-ant-oat01-cpe-[0-9a-f]{32}$/);
@@ -1144,7 +1144,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         await t.test('replacing memory resumes a withheld inspection and the save receipt under a new grant placeholder', async () => {
           const previous = 'The warehouse opens at six.';
           const body = 'The warehouse opens at nine.';
-          await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: previous, expectedRevision: 0 });
+          await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: previous, expectedRevision: 0 }, 'system');
           const turn = await say({ user: OWNER, text: `Replace the warehouse hours in memory. Remember: ${body}`, mode: 'memory' });
           assert.equal(turn.shadows.length, 1);
           assert.equal(turn.shadows[0]?.reason, 'remote_mcp');
@@ -1377,7 +1377,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           orders.during = async () => {
             const { config } = lane.stores;
             const account = (await config.listConnectionAccounts(TEAM)).find(({ id }) => id === MCP_ACCOUNT)!;
-            await config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision);
+            await config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision, 'system');
           };
           const turn = await say({ user: OWNER, text: 'Recheck order 43.' });
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);

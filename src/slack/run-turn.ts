@@ -3443,7 +3443,7 @@ export async function freezeRuntimePlanForTurn(input: {
     turn: input.turn,
     // The constant guidance opens the agent's system prompt in code
     // (shared-prefix.ts); the plan carries only what names this Agent.
-    instructions: slackTenantInstructions(engine ? { ...input.assignment, teammates: [] } : input.assignment),
+    instructions: slackTenantInstructions(input.assignment),
     memoryEpoch: await input.memoryEpoch,
     request: selectConnectionsForRequest({
       connections: parts.connections,

@@ -1,4 +1,4 @@
-import type { SettingsStore } from './settings-store.ts';
+import type { AgentSettingsEdit, SettingsStore } from './settings-store.ts';
 
 /**
  * State shared by the two OAuth state machines (`api-oauth.ts` for BYO provider
@@ -102,6 +102,12 @@ export function parseOAuthLease(
   return { owner: value.owner, expiresAt: value.expiresAt };
 }
 
+export function oauthEdit(ref: { agentId: string }, authority: { agentId: string; membershipId: string } | undefined): AgentSettingsEdit {
+  return authority
+    ? { agentId: authority.agentId, editor: { kind: 'member', membershipId: authority.membershipId } }
+    : { agentId: ref.agentId, editor: 'unverified' };
+}
+
 /**
  * Publish an attempt-fenced OAuth record under compare-and-set. Stored state
  * belonging to a newer attempt is never overwritten, and a lost swap is retried
@@ -113,6 +119,7 @@ export async function publishFencedOAuthState<Stored extends OAuthAttemptFence>(
   value: Stored,
   settings: SettingsStore,
   handlers: {
+    agentEdit: AgentSettingsEdit;
     parseCurrent: (raw: string) => OAuthAttemptFence;
     superseded: () => Error;
     unavailable: () => Error;
@@ -131,6 +138,7 @@ export async function publishFencedOAuthState<Stored extends OAuthAttemptFence>(
       if (isNewerOAuthAttempt(current, value)) throw handlers.superseded();
     }
     const stored = await settings.applySettingsPatch({
+      agentEdit: handlers.agentEdit,
       expected: { key, value: currentRaw ?? null },
       ...(handlers.expectedAll ? { expectedAll: handlers.expectedAll } : {}),
       set: [{ key, value: nextRaw }],

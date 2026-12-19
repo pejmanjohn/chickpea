@@ -163,7 +163,7 @@ async function seedDirectAcceptanceRoutine(
     },
     idempotencyKey: `acceptance:create:${suffix}`,
     sourceVisibility: 'private',
-  });
+  }, 'system');
   const destinationBindingDigest = routineDestinationBindingDigest(
     pending.id,
     pending.workspaceId,
@@ -182,13 +182,13 @@ async function seedDirectAcceptanceRoutine(
     authorityReceiptId: `receipt_direct_${suffix}`,
     requiredConnectionAccountIds: [],
     state: 'active',
-  });
+  }, undefined, 'system');
   const routine = await store.activateDirectRoutine({
     routineId: pending.id,
     expectedVersion: pending.version,
     expectedReferenceRevision: reference.revision,
     destinationBindingDigest,
-  });
+  }, 'system');
   return { store, configStore, routine, ownerAgentId };
 }
 
@@ -362,7 +362,7 @@ test('scheduled work crosses creation, v2 receipt, restart, reattached read, and
       nextRunAt: projection.nextRunAt,
       projectedDailyStarts: projection.projectedDailyStarts,
       reservations: projection.reservations,
-    }, 'acceptance:seed');
+    }, 'acceptance:seed', 'system');
 
     now += 60_000;
     const interrupted = handle(new DOMException('reader restarted', 'AbortError'));
@@ -428,7 +428,7 @@ async function hourlyChannelRoutine(store: SqliteRoutineStore, now: () => number
     nextRunAt: projection.nextRunAt,
     projectedDailyStarts: projection.projectedDailyStarts,
     reservations: projection.reservations,
-  }, key);
+  }, key, 'system');
 }
 
 /** An installation of a deployment serving many, admitted or refused by a registry the test edits. */
@@ -931,7 +931,7 @@ test('a one-time job first claimed after its admission grace fails and posts the
         nextRunAt: dueAt, projectedDailyStarts: 0, reservations: [{ windowStart: dueAt, count: 1 }],
       },
       idempotencyKey: 'missed-once:create',
-    });
+    }, 'system');
     const posts: Array<Record<string, unknown>> = [];
     const client = { chat: { postMessage: async (input: Record<string, unknown>) => {
       posts.push(input);

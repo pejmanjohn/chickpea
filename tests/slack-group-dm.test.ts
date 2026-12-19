@@ -106,7 +106,7 @@ async function withHarness(run: (harness: Harness) => Promise<void>): Promise<vo
       await stores.config.putAgentChannelGrant({
         workspaceId: 'T1', channelId, agentId, status: 'active',
         createdByMembershipId: owner.membership.id, channelLabel: channelId, channelIsPrivate,
-      }, 0);
+      }, 0, 'system');
     }
 
     const binding = { workspaceId: 'T1', appId: 'A1', botUserId: 'UBOT', bindingId: 'binding1' };

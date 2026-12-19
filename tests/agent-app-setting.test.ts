@@ -616,8 +616,8 @@ test('the read lists each user Agent with its name, handle, avatar, Channels and
     const created = await config.createAgent(agent(id, id.replace('agent_', ''), group(id.replace('agent_', ''))));
     await config.updateAgent(id, { slackPresence: presence }, created.revision, 'system');
   }
-  await config.putAgentChannelGrant({ workspaceId: TEAM, channelId: 'C1', agentId: 'agent_support', status: 'active', createdByMembershipId: 'm', channelLabel: 'support', channelIsPrivate: false });
-  await config.putAgentChannelGrant({ workspaceId: TEAM, channelId: 'G2', agentId: 'agent_support', status: 'pending', createdByMembershipId: 'm', channelIsPrivate: true });
+  await config.putAgentChannelGrant({ workspaceId: TEAM, channelId: 'C1', agentId: 'agent_support', status: 'active', createdByMembershipId: 'm', channelLabel: 'support', channelIsPrivate: false }, undefined, 'system');
+  await config.putAgentChannelGrant({ workspaceId: TEAM, channelId: 'G2', agentId: 'agent_support', status: 'pending', createdByMembershipId: 'm', channelIsPrivate: true }, undefined, 'system');
   const archived = await config.createAgent({ ...agent('agent_gone', 'Gone', group('gone')), lifecycle: 'archived' });
   assert.equal(archived.lifecycle, 'archived');
 

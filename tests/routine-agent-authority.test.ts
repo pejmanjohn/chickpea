@@ -51,12 +51,12 @@ test('exact schedule dependencies govern disconnects, mounting, metadata edits, 
       editPolicy: 'creator_and_admins', skills: [], mcpServers: [], apiConnections: [], repositories: [] });
     await config.ensureWorkspaceInstallation({ workspaceId: WORKSPACE, transportMode: 'direct', defaultAgentId: agent.id });
     await config.putAgentChannelGrant({ workspaceId: WORKSPACE, channelId: CHANNEL, agentId: agent.id,
-      status: 'active', createdByMembershipId: owner.membership.id });
+      status: 'active', createdByMembershipId: owner.membership.id }, undefined, 'system');
     const source = await putConnection(config, 'connection_source', 'team', owner.membership.id);
     const unrelated = await putConnection(config, 'connection_unused', 'team', owner.membership.id);
     for (const account of [source, unrelated]) await config.putAgentConnectionBinding({
       agentId: agent.id, connectionAccountId: account.id, providerId: account.providerId, allowedCapabilities: [], enabled: true,
-    });
+    }, 'system');
     const routine = routineDefinition();
     const assignment: ResolvedAssignment = { workspaceId: WORKSPACE, channelId: CHANNEL, agentId: agent.id, agent };
     const bind = (definition: RoutineDefinition, ids?: string[]) => bindRoutineAgentAuthority({ routine: definition,
@@ -85,7 +85,7 @@ test('exact schedule dependencies govern disconnects, mounting, metadata edits, 
     assert.equal((await config.getAgentScheduleReference(empty.scheduleId))?.state, 'active');
     const added = await putConnection(config, 'connection_later', 'team', owner.membership.id);
     await config.putAgentConnectionBinding({ agentId: agent.id, connectionAccountId: added.id,
-      providerId: added.providerId, allowedCapabilities: [], enabled: true });
+      providerId: added.providerId, allowedCapabilities: [], enabled: true }, 'system');
     const metadata = await bind({ ...routine, version: 2, name: 'Renamed' });
     assert.deepEqual(metadata.requiredConnectionAccountIds, [source.id]);
     await service.disconnectForAgent({ principal, agentId: agent.id, connectionAccountId: source.id });
@@ -101,7 +101,7 @@ test('exact schedule dependencies govern disconnects, mounting, metadata edits, 
     assert.deepEqual((await bind(routine, [source.id])).requiredConnectionAccountIds, [added.id], 'stale save replay cannot restore an old set');
     const { boundRoutineVersion: _boundVersion, ...legacy } = first;
     const legacyRoutine = { ...routine, id: 'routine_legacy_broad' };
-    await config.putAgentScheduleReference({ ...legacy, scheduleId: legacyRoutine.id, requiredConnectionAccountIds: [added.id], state: 'active' }, 0);
+    await config.putAgentScheduleReference({ ...legacy, scheduleId: legacyRoutine.id, requiredConnectionAccountIds: [added.id], state: 'active' }, 0, 'system');
     assert.deepEqual((await bind({ ...legacyRoutine, version: 2, name: 'Legacy rename' })).requiredConnectionAccountIds, [added.id]);
     assert.deepEqual((await bind({ ...legacyRoutine, version: 3 }, [])).requiredConnectionAccountIds, []);
   } finally { config.close(); identity.close(); settings.close(); }
@@ -117,7 +117,7 @@ test('only a creation binds a routine that has no schedule reference', async () 
       editPolicy: 'creator_and_admins', skills: [], mcpServers: [], apiConnections: [], repositories: [] });
     await config.ensureWorkspaceInstallation({ workspaceId: WORKSPACE, transportMode: 'direct', defaultAgentId: agent.id });
     await config.putAgentChannelGrant({ workspaceId: WORKSPACE, channelId: CHANNEL, agentId: agent.id,
-      status: 'active', createdByMembershipId: owner.membership.id });
+      status: 'active', createdByMembershipId: owner.membership.id }, undefined, 'system');
     const bind = (definition: RoutineDefinition) => bindRoutineAgentAuthority({ routine: definition,
       assignment: { workspaceId: WORKSPACE, channelId: CHANNEL, agentId: agent.id, agent },
       actorMembershipId: owner.membership.id, env: undefined, requiredConnectionAccountIds: [],
@@ -147,7 +147,7 @@ test('the Durable Object stores delete an Agent\'s live routines with the Agent'
     editPolicy: 'creator_and_admins', skills: [], mcpServers: [], apiConnections: [], repositories: [] });
   await config.ensureWorkspaceInstallation({ workspaceId: WORKSPACE, transportMode: 'direct', defaultAgentId: keeper.id });
   await config.putAgentChannelGrant({ workspaceId: WORKSPACE, channelId: CHANNEL, agentId: agent.id,
-    status: 'active', createdByMembershipId: owner.membership.id });
+    status: 'active', createdByMembershipId: owner.membership.id }, undefined, 'system');
   const { routine } = await executeSlackScheduleCommand({ kind: 'save', saveSurface: 'slack', actionKey: 'rsaction_do_delete', itemId: 'save',
     workspaceId: WORKSPACE, channelId: CHANNEL, agentId: agent.id,
     actorUserId: owner.user.id, actorMembershipId: owner.membership.id,
@@ -341,7 +341,7 @@ test('Agent schedules capture one Runs as authority and safely reassign future r
     await config.putAgentChannelGrant({
       workspaceId: WORKSPACE, channelId: CHANNEL, agentId: agent.id, status: 'active',
       createdByMembershipId: owner.membership.id,
-    });
+    }, undefined, 'system');
     await config.ensureWorkspaceInstallation({
       workspaceId: WORKSPACE,
       transportMode: 'direct',
@@ -359,7 +359,7 @@ test('Agent schedules capture one Runs as authority and safely reassign future r
       await config.putAgentConnectionBinding({
         agentId: agent.id, connectionAccountId: account.id, providerId: account.providerId,
         allowedCapabilities: [], enabled: true,
-      });
+      }, 'system');
     }
 
     const routine = routineDefinition();
@@ -378,12 +378,13 @@ test('Agent schedules capture one Runs as authority and safely reassign future r
     await config.putConnectionAccount(
       { ...ownerPersonal, lifecycle: 'needs_attention' },
       ownerPersonal.revision,
+      'system',
     );
     const connectorPaused = await config.putAgentScheduleReference({
       ...first,
       state: 'needs_attention',
       connectionPauseAccountIds: [ownerPersonal.id],
-    }, first.revision);
+    }, first.revision, 'system');
     const editedDuringOutage = await bindRoutineAgentAuthority({
       routine: { ...routine, version: 2, taskText: 'Review support carefully.' },
       assignment,
@@ -423,7 +424,7 @@ test('Agent schedules capture one Runs as authority and safely reassign future r
       providerId: replacementPersonal.providerId,
       allowedCapabilities: [],
       enabled: true,
-    });
+    }, 'system');
     assert.equal(connectorPaused.scheduleId, editedDuringOutage.scheduleId);
     await reassignRoutineAgentAuthority({
       scheduleId: routine.id,
@@ -535,7 +536,7 @@ test('Agent schedules capture one Runs as authority and safely reassign future r
     await config.putAgentConnectionBinding({
       agentId: agent.id, connectionAccountId: replacementBob.id,
       providerId: replacementBob.providerId, allowedCapabilities: [], enabled: true,
-    });
+    }, 'system');
     const editedAfterRevoke = await bindRoutineAgentAuthority({
       routine: { ...routine, version: 4, taskText: 'Use the explicitly selected replacement mailbox.' },
       requiredConnectionAccountIds: [team.id, replacementBob.id],
@@ -551,7 +552,7 @@ test('Agent schedules capture one Runs as authority and safely reassign future r
     const archived = await config.putAgentScheduleReference({
       ...editedAfterRevoke,
       state: 'archived',
-    }, editedAfterRevoke.revision);
+    }, editedAfterRevoke.revision, 'system');
     const reassignedArchived = await reassignRoutineAgentAuthority({
       scheduleId: routine.id,
       runsAsMembershipId: bob.resolution.membership.id,
@@ -611,7 +612,7 @@ test('routine authority uses only the Runs as member account exactly bound to th
     await config.putAgentChannelGrant({
       workspaceId: WORKSPACE, channelId: CHANNEL, agentId: agent.id, status: 'active',
       createdByMembershipId: owner.membership.id,
-    });
+    }, undefined, 'system');
     const ownerTemplate = await putConnection(
       config, 'connection_owner_template', 'member', owner.membership.id,
       owner.membership.id, true,
@@ -624,12 +625,12 @@ test('routine authority uses only the Runs as member account exactly bound to th
       agentId: agent.id, connectionAccountId: ownerTemplate.id,
       providerId: ownerTemplate.providerId,
       allowedCapabilities: ['gmail.messages.search'], enabled: true,
-    });
+    }, 'system');
     await config.putAgentConnectionBinding({
       agentId: agent.id, connectionAccountId: bobGmail.id,
       providerId: bobGmail.providerId,
       allowedCapabilities: ['gmail.messages.search'], enabled: true,
-    });
+    }, 'system');
     const routine = { ...routineDefinition(), id: 'routine_substituted' };
     const assignment: ResolvedAssignment = {
       workspaceId: WORKSPACE, channelId: CHANNEL, agentId: agent.id, agent,
@@ -673,7 +674,7 @@ test('routine authority uses only the Runs as member account exactly bound to th
     const attentionBeforeOutage = await config.putAgentScheduleReference({
       ...recovered!,
       state: 'needs_attention',
-    }, recovered!.revision);
+    }, recovered!.revision, 'system');
     assert.equal(attentionBeforeOutage.connectionPauseAccountIds, undefined);
     assert.deepEqual(await markManagedProviderAccountsUnavailable(config, {
       adapterId: 'composio',
@@ -711,12 +712,12 @@ test('routine authority uses only the Runs as member account exactly bound to th
         allowedCapabilities: ['googleads.campaigns.list'],
       },
       secretRefId: 'secret_bob_pending_ads', lifecycle: 'pending',
-    }, 0);
+    }, 0, 'system');
     await config.putAgentConnectionBinding({
       agentId: agent.id, connectionAccountId: pendingAds.id,
       providerId: pendingAds.providerId,
       allowedCapabilities: ['googleads.campaigns.list'], enabled: true,
-    });
+    }, 'system');
     const reassignedWithPendingAccount = await reassignRoutineAgentAuthority({
       scheduleId: routine.id,
       runsAsMembershipId: bob.resolution.membership.id,
@@ -803,7 +804,7 @@ async function putConnection(
     },
     secretRefId: `secret_${id}`,
     lifecycle: 'ready',
-  });
+  }, undefined, 'system');
 }
 
 function routineDefinition(): RoutineDefinition {
@@ -836,10 +837,10 @@ for (const legacy of [false, true]) {
         editPolicy: 'creator_and_admins', skills: [], mcpServers: [], apiConnections: [], repositories: [] });
       await config.ensureWorkspaceInstallation({ workspaceId: WORKSPACE, transportMode: 'direct', defaultAgentId: agent.id });
       await config.putAgentChannelGrant({ workspaceId: WORKSPACE, channelId: CHANNEL, agentId: agent.id,
-        status: 'active', createdByMembershipId: owner.membership.id });
+        status: 'active', createdByMembershipId: owner.membership.id }, undefined, 'system');
       const account = await putConnection(config, 'connection_fence', 'team', owner.membership.id);
       await config.putAgentConnectionBinding({ agentId: agent.id, connectionAccountId: account.id,
-        providerId: account.providerId, enabled: true, allowedCapabilities: [] });
+        providerId: account.providerId, enabled: true, allowedCapabilities: [] }, 'system');
       const dependencies = { config, routines, identity, env: undefined, schedulingAvailable: true };
       const save = { kind: 'save' as const, saveSurface: 'slack' as const, actionKey: 'rsaction_fence_create', itemId: 'save',
         workspaceId: WORKSPACE, channelId: CHANNEL, agentId: agent.id,
@@ -854,7 +855,7 @@ for (const legacy of [false, true]) {
         finally { db.close(); }
         const reference = (await config.getAgentScheduleReference(first.id))!;
         const { boundRoutineVersion: _version, ...prior } = reference;
-        await config.putAgentScheduleReference(prior, reference.revision);
+        await config.putAgentScheduleReference(prior, reference.revision, 'system');
         first = (await routines.getRoutine(first.id))!;
         assert.equal(first.authorityBindingVersion, undefined);
       }
@@ -881,9 +882,9 @@ for (const legacy of [false, true]) {
       assert.equal((await routines.getRoutine(first.id))!.version, saved.version);
       await assert.rejects(resolveRoutineAgentAuthority(saved, undefined, { config, identity }), RoutineAuthorityError);
       const paused = await routines.control({ routineId: saved.id, expectedVersion: saved.version,
-        actorId: owner.user.id, actorClass: 'operator', action: 'pause', idempotencyKey: 'fence_pause' });
+        actorId: owner.user.id, actorClass: 'operator', action: 'pause', idempotencyKey: 'fence_pause' }, 'system');
       const resumed = await routines.control({ routineId: saved.id, expectedVersion: paused.version,
-        actorId: owner.user.id, actorClass: 'operator', action: 'resume', idempotencyKey: 'fence_resume' });
+        actorId: owner.user.id, actorClass: 'operator', action: 'resume', idempotencyKey: 'fence_resume' }, 'system');
       assert.equal(resumed.version, 4);
       assert.equal(resumed.authorityBindingVersion, 2);
       await assert.rejects(resolveRoutineAgentAuthority(resumed, undefined, { config, identity }), RoutineAuthorityError);
@@ -896,9 +897,9 @@ for (const legacy of [false, true]) {
       assert.equal(replay.routine.authorityBindingVersion, 2);
       assert.equal((await config.getAgentScheduleReference(first.id))!.boundRoutineVersion, 2);
       const finalPause = await routines.control({ routineId: first.id, expectedVersion: resumed.version,
-        actorId: owner.user.id, actorClass: 'operator', action: 'pause', idempotencyKey: 'fence_pause_after' });
+        actorId: owner.user.id, actorClass: 'operator', action: 'pause', idempotencyKey: 'fence_pause_after' }, 'system');
       const finalResume = await routines.control({ routineId: first.id, expectedVersion: finalPause.version,
-        actorId: owner.user.id, actorClass: 'operator', action: 'resume', idempotencyKey: 'fence_resume_after' });
+        actorId: owner.user.id, actorClass: 'operator', action: 'resume', idempotencyKey: 'fence_resume_after' }, 'system');
       assert.deepEqual((await resolveRoutineAgentAuthority(finalResume, undefined, { config, identity })).effectiveConnections, []);
       const { requiredConnectionAccountIds: _requirements, ...metadataSave } = save;
       const retryableMetadata = { ...metadataSave, routineId: first.id, expectedVersion: finalResume.version,

@@ -212,7 +212,7 @@ try {
     projectedDailyStarts: 5,
     reservations: [{ windowStart: Date.now() + 3_600_000, count: 1 }],
     sourceVisibility: 'public',
-  }, 'admin-ui-routine-create');
+  }, 'admin-ui-routine-create', 'system');
   await routines.createOccurrence({
     runId: 'rrun_admin_ui_release',
     idempotencyKey: 'admin-ui-routine-run',
@@ -472,7 +472,7 @@ try {
     authorityReceiptId: 'receipt_admin_ui_release',
     requiredConnectionAccountIds: [],
     state: 'active',
-  });
+  }, undefined, 'system');
   const agentSchedules = await adminJson(app, `/admin/api/agents/${AGENT_ID}/schedules`);
   const resumedAgentSchedule = await adminJson(
     app,

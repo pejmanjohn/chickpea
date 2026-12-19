@@ -278,7 +278,7 @@ async function connect(f: Fixture, agentId: string, seed: ConnectionSeed): Promi
     pendingSetup: true,
   });
   return seed.lifecycle
-    ? f.config.putConnectionAccount({ ...account, lifecycle: seed.lifecycle }, account.revision)
+    ? f.config.putConnectionAccount({ ...account, lifecycle: seed.lifecycle }, account.revision, 'system')
     : account;
 }
 
@@ -305,9 +305,9 @@ async function secretOf(f: Fixture, account: ConnectionAccount): Promise<string 
 
 /** What a completed setup link leaves behind: the credential, and the account in use again. */
 async function completeSetup(f: Fixture, account: ConnectionAccount, credential: string): Promise<void> {
-  await saveConnectionAccountSecret(account.secretRefId, credential, undefined, f.settings);
+  await saveConnectionAccountSecret(account.secretRefId, credential, undefined, f.settings, 'system');
   await f.config.putConnectionAccount({ ...account, lifecycle: 'ready', identity: { accountName: 'setup' } },
-    account.revision);
+    account.revision, 'system');
 }
 
 async function withFixture(
@@ -853,7 +853,7 @@ test('a recipe overwrite that disables an Agent in Channels asks first over MCP'
       status: 'active',
       createdByMembershipId: f.owner.membership.id,
       channelLabel: 'research',
-    });
+    }, undefined, 'system');
     const recipe = await exportRecipe(f, [researcher.id]);
     recipe.agents[0]!.enabled = false;
     const preview = await previewRecipe(f, recipe, 'update');

@@ -304,7 +304,7 @@ test('repair and the reconciler never create or rebind a group for an app Agent 
     config.putAgentChannelGrant({
       workspaceId: 'TACME', channelId: 'C1', agentId: 'agent_support', status: 'active',
       createdByMembershipId: 'membership_ada', channelIsPrivate: false,
-    }, 0);
+    }, 0, 'system');
     for (const userGroupId of ['S1', 'SRECREATED']) {
       const result = await repairMentionedAgentUserGroup({
         workspaceId: 'TACME', channelId: 'C1', userGroupId, config: config as never,

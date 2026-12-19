@@ -171,13 +171,13 @@ test('each part goes in its own v2 slot, every other slot is cleared, and a miss
   try {
     const ref = { secretRefId: 'secret_metrics', policy: metricsPolicy() };
     for (const slot of connectionAccountSlotSettingKeys(ref.secretRefId)) await settings.setSetting(slot, 'stale');
-    await saveConnectionAccountSecret(ref, VALUES, undefined, settings);
+    await saveConnectionAccountSecret(ref, VALUES, undefined, settings, 'system');
     assert.equal(await settings.getSetting(connectionAccountSecretSettingKey(ref.secretRefId)), undefined);
     for (const [index, value] of [...VALUES, undefined].entries()) {
       assert.equal(await settings.getSetting(connectionAccountKeySlotSettingKey(ref.secretRefId, index + 1)), value);
     }
     assert.deepEqual(await resolveConnectionAccountSecret(ref, undefined, settings), [...VALUES]);
-    await assert.rejects(saveConnectionAccountSecret(ref, [APP_ID, SECRET], undefined, settings), /empty/, 'too few parts write nothing');
+    await assert.rejects(saveConnectionAccountSecret(ref, [APP_ID, SECRET], undefined, settings, 'system'), /empty/, 'too few parts write nothing');
     assert.deepEqual(await resolveConnectionAccountSecret(ref, undefined, settings), [...VALUES]);
     await settings.deleteSetting(connectionAccountKeySlotSettingKey(ref.secretRefId, 2));
     assert.equal(await resolveConnectionAccountSecret(ref, undefined, settings), undefined, 'a key with a part missing is none');

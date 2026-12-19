@@ -160,7 +160,7 @@ test('an engine route freezes the engine model, resolves no provider key and mou
   });
 });
 
-test('a funded plan omits the workspace image role and teammate asks available on the ordinary control', async () => {
+test('a funded plan keeps the workspace image role and teammate asks available on the ordinary control', async () => {
   await withRunPlanLane(async lane => {
     const env = ENGINE_LANE;
     const engine = SLACK_FIXTURES.find(({ agentId }) => agentId === UNREADY_AGENT)!;
@@ -181,7 +181,7 @@ test('a funded plan omits the workspace image role and teammate asks available o
     assert.equal(ordinary.plan?.imageCapability?.filled, true);
     assert.match(ordinary.plan!.instructions, /@finance/);
     const reserved = await withCloudflareUserAgent(() => freeze(named, engine, env));
-    assert.deepEqual(reserved.plan?.imageCapability, { role: 'image', filled: false, acceptsImageInput: false });
-    assert.doesNotMatch(reserved.plan!.instructions, /@finance/);
+    assert.deepEqual(reserved.plan?.imageCapability, ordinary.plan?.imageCapability);
+    assert.match(reserved.plan!.instructions, /@finance/);
   });
 });

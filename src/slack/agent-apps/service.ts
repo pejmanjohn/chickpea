@@ -1330,7 +1330,7 @@ export class AgentSlackApps {
       // Slack no longer shows Chickpea's bot the Channel (a private one it has left, or one deleted): the wait stays.
       if (!channel) continue;
       if (channel.archived) {
-        await config.deleteAgentChannelGrant(grant.workspaceId, grant.channelId, agent.id);
+        await config.deleteAgentChannelGrant(grant.workspaceId, grant.channelId, agent.id, 'system');
         continue;
       }
       const writer = await this.deps.memberInSlack(grant.createdByMembershipId);
@@ -1345,7 +1345,7 @@ export class AgentSlackApps {
         }
       }
       try {
-        await config.putAgentChannelGrant({ ...grant, status: 'active' }, grant.revision);
+        await config.putAgentChannelGrant({ ...grant, status: 'active' }, grant.revision, 'system');
       } catch (error) {
         // A rerun of this step got there first; anything else is the job's to retry.
         const now = (await config.listAgentChannelGrants(grant.workspaceId, grant.channelId)).find((g) => g.agentId === agent.id);

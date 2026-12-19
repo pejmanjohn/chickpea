@@ -1405,7 +1405,7 @@ test('a Channel-origin direct create atomically includes its trusted source-Chan
         status: 'active',
         createdByMembershipId: actor.membershipId,
         channelLabel: 'agent-create',
-      }, 0);
+      }, 0, 'system');
       return { agent: await f.config.getAgent(agentId), grant };
     },
   });
@@ -1502,7 +1502,7 @@ test('a Channel-origin create reports the Agent revision its source-Channel publ
         status: 'active',
         createdByMembershipId: actor.membershipId,
         channelLabel: 'agent-revision',
-      }, 0);
+      }, 0, 'system');
       const current = await f.config.getAgent(agentId);
       const agent = await f.config.updateAgent(agentId, {
         slackPresence: { ...current.slackPresence!, observedAt: 1_800_000_000_001 },
@@ -3136,7 +3136,7 @@ test('a confirmed disable of an Agent with Channel reach keeps its Channel grant
       agentId: agent.id,
       status: 'active',
       createdByMembershipId: f.admin.membership.id,
-    });
+    }, undefined, 'system');
     const proposed = await f.service.proposeWorkspaceChanges({
       context,
       ...authoringProposalMetadata('disable-agent'),
@@ -3681,7 +3681,7 @@ test('confirmation preflights deterministic failures before an earlier item writ
       agentId: second.id,
       status: 'active',
       createdByMembershipId: f.admin.membership.id,
-    }, 0);
+    }, 0, 'system');
     await assert.rejects(
       () => f.service.confirmWorkspaceChange({ context, proposalId: proposed.proposalId }),
       (error: unknown) => error instanceof ManagementError && error.code === 'invalid_request',
@@ -3739,7 +3739,7 @@ test('a full member creates an owned Agent and then publishes it to a Channel', 
         status: 'active',
         createdByMembershipId: actor.membershipId,
         channelLabel: 'support',
-      }, 0);
+      }, 0, 'system');
       return { agent: await f.config.getAgent(agentId), grant };
     },
   });
@@ -3865,7 +3865,7 @@ test('confirmed publication may import a live Slack Channel that is not in Chick
         status: 'active',
         createdByMembershipId: actor.membershipId,
         channelLabel: 'new-in-slack',
-      }, 0);
+      }, 0, 'system');
       return { agent: await f.config.getAgent(agentId), grant };
     },
   });
@@ -3937,7 +3937,7 @@ test('members inspect and mutate only Agents permitted by canEditAgent', async (
     agentId: 'agent_private',
     status: 'active',
     createdByMembershipId: first.membership.id,
-  }, 0);
+  }, 0, 'system');
   const context: ManagementActorContext = {
     userId: second.user.id,
     membershipId: second.membership.id,
@@ -3994,7 +3994,7 @@ test('all-workspace editing does not bypass private Channel use', async () => {
     agentId: agent.id,
     status: 'active',
     createdByMembershipId: creator.membership.id,
-  }, 0);
+  }, 0, 'system');
   const context: ManagementActorContext = {
     userId: editor.user.id,
     membershipId: editor.membership.id,
@@ -4068,7 +4068,7 @@ test('public placement permits use without exposing Agent management', async () 
     agentId: agent.id,
     status: 'active',
     createdByMembershipId: creator.membership.id,
-  }, 0);
+  }, 0, 'system');
   const context: ManagementActorContext = {
     userId: user.user.id,
     membershipId: user.membership.id,
@@ -4133,7 +4133,7 @@ test('an admin manages a private-only Agent without gaining private use', async 
     agentId: agent.id,
     status: 'active',
     createdByMembershipId: creator.membership.id,
-  }, 0);
+  }, 0, 'system');
   const context: ManagementActorContext = {
     userId: f.admin.user.id,
     membershipId: f.admin.membership.id,
@@ -4189,7 +4189,7 @@ test('inspection exposes the Agent Channel grant revision separately from its Ch
       agentId: agent.id,
       status: 'active',
       createdByMembershipId: f.admin.membership.id,
-    }, 0);
+    }, 0, 'system');
 
     const snapshot = await f.service.inspectWorkspace({
       userId: f.admin.user.id,
@@ -4525,14 +4525,14 @@ test('a Channel publication resumes an interrupted pending Slack reconciliation'
           status: 'pending',
           createdByMembershipId: actor.membershipId,
           channelLabel: 'resume',
-        }, 0);
+        }, 0, 'system');
         throw new AgentPresenceError(
           'slack_unavailable',
           'Slack disconnected after the pending grant was saved.',
           { retryable: true },
         );
       }
-      const grant = await f.config.putAgentChannelGrant({ ...current, status: 'active' }, current.revision);
+      const grant = await f.config.putAgentChannelGrant({ ...current, status: 'active' }, current.revision, 'system');
       return { agent: await f.config.getAgent(agentId), grant };
     },
   });

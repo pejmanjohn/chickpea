@@ -100,7 +100,7 @@ async function withHarness(run: (harness: Harness) => Promise<void>): Promise<vo
     await stores.config.putAgentChannelGrant({
       workspaceId: 'T1', channelId: 'C1', agentId: 'agent_ops', status: 'active',
       createdByMembershipId: owner.membership.id, channelLabel: 'ops', channelIsPrivate: false,
-    }, 0);
+    }, 0, 'system');
 
     const binding = { workspaceId: 'T1', appId: 'A1', botUserId: 'UBOT', bindingId: 'binding1' };
     const channel = {
@@ -371,7 +371,7 @@ test('covers AE4: a press by someone who may not use the thread\'s Agent gets a 
   await withHarness(async (harness) => {
     await startRun(harness);
     // The Agent lost its place in the Channel mid-run: nobody may talk to it there.
-    await harness.stores.config.deleteAgentChannelGrant('T1', 'C1', 'agent_ops');
+    await harness.stores.config.deleteAgentChannelGrant('T1', 'C1', 'agent_ops', 'system');
     await harness.press({ eventTs: '1800000010.000100', user: 'U2' });
 
     assert.equal(await stopRecordOf(harness), undefined, 'the run continues');
@@ -404,7 +404,7 @@ test('after a handoff to Chickpea, a press by someone who may not use the runnin
     });
     assert.equal(harness.jobs.at(-1)?.assignment.agentId, 'agent_chickpea');
     // @ops leaves its public Channel: in a group DM nobody may use it now.
-    await harness.stores.config.deleteAgentChannelGrant('T1', 'C1', 'agent_ops');
+    await harness.stores.config.deleteAgentChannelGrant('T1', 'C1', 'agent_ops', 'system');
 
     await harness.press({ channel: GROUP_DM, threadTs: rootTs, eventTs: '1800000320.000100', user: 'U2' });
     const pending = await harness.pending();
@@ -602,7 +602,7 @@ test('a customer-owned app\'s signed Stop event (direct transport) stops the run
     await stores.config.putAgentChannelGrant({
       workspaceId: 'T1', channelId: 'C1', agentId: 'agent_ops', status: 'active',
       createdByMembershipId: ownerMembershipId, channelLabel: 'ops', channelIsPrivate: false,
-    }, 0);
+    }, 0, 'system');
     const agent = await stores.config.getAgent('agent_ops');
     await stores.config.putAgentThreadRoute({
       workspaceId: 'T1', channelId: 'C1', threadTs: ROOT_TS, agentId: 'agent_ops',

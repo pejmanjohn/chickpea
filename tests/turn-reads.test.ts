@@ -397,7 +397,7 @@ test('the batch prepares the memory and plan the separate reads prepare, for eac
   await withRunPlanLane(async (lane) => {
     await lane.stores.memory.putAgentMemory({
       agentId: READY_AGENT, expectedRevision: 0, body: 'The queue closes at five.', actorMembershipId: ALICE,
-    } as never);
+    } as never, 'system');
     for (const fixture of SLACK_FIXTURES) {
       const env = fixture.browserAndSearch ? lane.platformEnv(fixture)! : ({} as PlatformEnv);
       const { separate, batched, prepared } = await assertSamePreparation(lane, fixture, env, fixture.name);

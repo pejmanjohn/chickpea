@@ -215,8 +215,8 @@ test('an API connection added over MCP is an Admin connection account that reach
 
     // The setup link stores the credential in the account and marks it ready.
     const account = await accountFor(f, agent.id, 'billing');
-    await saveConnectionAccountSecret(account.secretRefId, 'sk-billing', undefined, f.settings);
-    await f.config.putConnectionAccount({ ...account, lifecycle: 'ready' }, account.revision);
+    await saveConnectionAccountSecret(account.secretRefId, 'sk-billing', undefined, f.settings, 'system');
+    await f.config.putConnectionAccount({ ...account, lifecycle: 'ready' }, account.revision, 'system');
 
     const effective = await resolveEffectiveConnectionAccounts({
       config: f.config,
@@ -273,8 +273,8 @@ test('a management edit that changes or removes a connection retires its credent
       patch: { apiConnections: [billing] },
     }]);
     const account = await accountFor(f, agent.id, 'billing');
-    await saveConnectionAccountSecret(account.secretRefId, 'sk-billing', undefined, f.settings);
-    await f.config.putConnectionAccount({ ...account, lifecycle: 'ready' }, account.revision);
+    await saveConnectionAccountSecret(account.secretRefId, 'sk-billing', undefined, f.settings, 'system');
+    await f.config.putConnectionAccount({ ...account, lifecycle: 'ready' }, account.revision, 'system');
     const secretKey = connectionAccountSecretSettingKey(account.secretRefId);
 
     const renamed = await inspectAgent(f, agent.id);
@@ -299,7 +299,7 @@ test('a management edit that changes or removes a connection retires its credent
     assert.equal(await f.settings.getSetting(secretKey), undefined, 'a new host retires the credential');
     assert.equal((await accountFor(f, agent.id, 'billing')).lifecycle, 'pending');
 
-    await saveConnectionAccountSecret(account.secretRefId, 'sk-invoices', undefined, f.settings);
+    await saveConnectionAccountSecret(account.secretRefId, 'sk-invoices', undefined, f.settings, 'system');
     const current = await inspectAgent(f, agent.id);
     const pending = await apply(f, 'remove-billing', [{
       itemId: 'remove',
@@ -487,7 +487,7 @@ test('a value prefix stored before the rule is kept on the next save at both doo
         },
       },
       binding: { agentId: agent.id, connectionAccountId: 'connection_legacy', providerId: 'legacy', allowedCapabilities: [], enabled: true },
-    });
+    }, 'system');
     const edit = async (
       idempotencyKey: string,
       change: (connection: ManagementApiConnection) => ManagementApiConnection,
@@ -656,7 +656,7 @@ test('Admin-made connections round-trip through management: a reviewed connector
         binding: {
           agentId: agent.id, connectionAccountId: id, providerId, allowedCapabilities: [], enabled: true,
         },
-      });
+      }, 'system');
     await bind('connection_bugsnag', 'bugsnag', 'Bugsnag', {
       kind: 'mcp', url: BUGSNAG_MCP_SERVER_URL, transport: 'streamable-http', authMode: 'oauth', headerNames: [],
       oauthScope: 'api', toolAccessMode: 'review', discoveredTools: [{ name: 'list_errors' }, { name: 'delete_project' }],
@@ -704,7 +704,7 @@ test('a 4.x write that leaves out a reviewed connector\'s toolPolicies keeps the
         },
       },
       binding: { agentId: agent.id, connectionAccountId: 'connection_bugsnag', providerId: 'bugsnag', allowedCapabilities: [], enabled: true },
-    });
+    }, 'system');
     const bugsnag = async () => (await accountFor(f, agent.id, 'bugsnag')).policy;
     const stored = await bugsnag();
     const edit = async (idempotencyKey: string, change: (connection: ManagementMcpConnection) => ManagementMcpConnection) => {
@@ -744,7 +744,7 @@ test('a 4.x write marks a catalog MCP service\'s tools, and a read mark its serv
         },
       },
       binding: { agentId: agent.id, connectionAccountId: 'connection_linear', providerId: 'linear', allowedCapabilities: [], enabled: true },
-    });
+    }, 'system');
     const current = await inspectAgent(f, agent.id);
     // This door has no write-time check on the server's hint, so it stores both marks.
     const marked = await apply(f, 'mark', [{
@@ -779,7 +779,7 @@ async function seedOauthAccounts(f: Fixture, agent: CustomAgentConfig): Promise<
       binding: {
         agentId: agent.id, connectionAccountId: id, providerId, allowedCapabilities: [], enabled: true,
       },
-    });
+    }, 'system');
   await bind('connection_docs', 'docs', 'Docs', {
     kind: 'mcp', url: 'https://mcp.docs.example/mcp', transport: 'streamable-http', authMode: 'oauth',
     headerNames: [], discoveredTools: [{ name: 'search' }], allowedTools: ['search'],

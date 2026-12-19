@@ -165,11 +165,16 @@ test('a key the service rejects is saved unused, offers Try again and wakes the 
       state: form.state.values, triggerId: null,
     };
 
+    // The form was issued while the Agent was ordinary. Another member
+    // owns the subscription that was enabled before this submission.
+    await stores.config.updateAgent(fixture.agent.id, { creatorMembershipId: 'another_creator' }, undefined, 'system');
+    await (await import('./fixtures/engine-binding.ts')).enroll(stores.config, fixture.agent.id);
     await withConnectionNetwork(() => Response.json({ message: 'invalid token' }, { status: 401 }), async (requests) => {
       await saveKeyFromForm(context, submitted);
       assert.deepEqual(requests.map(({ url, headers }) => [url, headers.get('authorization')]),
         [['https://api.tasks.example/v1', `Bearer ${KEY}`]], 'only the service sees the key');
     });
+    assert.equal((await stores.config.getAgentFunding(fixture.agent.id)).kind, 'unavailable');
     const rejected = await surface(stores, card.id);
     assert.ok(isKeyCard(rejected));
     assert.deepEqual(rejected.spec.rows[0]!.state, { is: 'pending', reason: 'api.tasks.example rejected this key.' });
@@ -204,9 +209,11 @@ test('a key the service rejects is saved unused, offers Try again and wakes the 
     assert.deepEqual(woken.map(({ setupOperationId: id }) => id), [`${setupOperationId}.pending`, `${setupOperationId}.pending`],
       'every failed check of one setup asks for the same wake, which the thread admits once');
 
+    await (await import('./fixtures/engine-binding.ts')).enroll(stores.config, fixture.agent.id);
     await withConnectionNetwork(() => Response.json({ tasks: [] }), async () => {
       await saveKeyFromForm(context, submitted);
     });
+    assert.equal((await stores.config.getAgentFunding(fixture.agent.id)).kind, 'unavailable');
     const added = await surface(stores, card.id);
     assert.ok(isKeyCard(added));
     assert.deepEqual(added.spec.rows[0]!.state, { is: 'added' }, 'Try again checks the row again and saves');
@@ -436,7 +443,7 @@ async function workingConnection(stores: Stores) {
     destinationKind: 'channel', destinationBindingDigest: null,
     createdByMembershipId: fixture.owner.membership.id, runsAsMembershipId: fixture.owner.membership.id,
     authorityReceiptId: 'authority_tasks', requiredConnectionAccountIds: [ready.id], state: 'active',
-  });
+  }, undefined, 'system');
   const now = async () => {
     const account = (await stores.config.listConnectionAccounts('T1')).find(({ id }) => id === ready.id)!;
     return {
@@ -604,7 +611,7 @@ test('a row whose connection changed refuses the click, settles as changed, and 
     await fixture.requestSetup('D1', 'im');
     const card = await postCard(stores, fixture);
     const account = (await stores.config.listConnectionAccounts('T1')).find(({ label }) => label === 'Tasks')!;
-    await stores.config.putConnectionAccount({ ...account, label: 'Tasks (old)' }, account.revision);
+    await stores.config.putConnectionAccount({ ...account, label: 'Tasks (old)' }, account.revision, 'system');
 
     await install.deliver('interactions', click(card));
     await eventually(async () => install.calls.some(({ method }) => method === 'chat.postEphemeral'), 'the refusal is sent');

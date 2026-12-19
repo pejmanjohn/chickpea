@@ -1,3 +1,4 @@
+import type { AgentEditor } from '../config/store.ts';
 import { AuditStoreLogic } from '../audit/store.ts';
 import { parseSlackArtifactReceipts } from '../slack/artifact-receipts.ts';
 import type { AuditEvent, AuditEventFilter } from '../audit/types.ts';
@@ -401,11 +402,11 @@ export class RoutineStoreLogic {
       case 'cancel_confirmation':
         return { kind: 'boolean', value: this.cancelConfirmation(request.input) };
       case 'confirm':
-        return { kind: 'routine', routine: this.confirm(request.input) };
+        return { kind: 'routine', routine: this.confirm(request.input, request.editor ?? 'unverified') };
       case 'save':
-        return { kind: 'routine', routine: this.save(request.input) };
+        return { kind: 'routine', routine: this.save(request.input, request.editor ?? 'unverified') };
       case 'activate_direct_routine':
-        return { kind: 'routine', routine: this.activateDirectRoutine(request.input) };
+        return { kind: 'routine', routine: this.activateDirectRoutine(request.input, request.editor ?? 'unverified') };
       case 'purge_confirmations':
         return { kind: 'purged', count: this.purgeConfirmations() };
       case 'cleanup_retention':
@@ -426,7 +427,7 @@ export class RoutineStoreLogic {
       case 'list_revisions':
         return { kind: 'revisions', revisions: this.listRevisions(request.routineId) };
       case 'control':
-        return { kind: 'routine', routine: this.control(request.input) };
+        return { kind: 'routine', routine: this.control(request.input, request.editor ?? 'unverified') };
       case 'create_occurrence':
         return { kind: 'run', run: this.createOccurrence(request.input) };
       case 'get_run':
@@ -777,7 +778,13 @@ export class RoutineStoreLogic {
     });
   }
 
-  save(input: SaveRoutineInput): RoutineDefinition {
+  private editSchedule(id: string, editor: AgentEditor) {
+    if (editor === 'system') return;
+    const reference = this.config.getAgentScheduleReference(id);
+    if (reference) this.config.suspendAgentFunding(reference.agentId, editor === 'unverified' ? '' : editor.membershipId);
+  }
+
+  save(input: SaveRoutineInput, editor: AgentEditor): RoutineDefinition {
     validateRoutineScope(input.workspaceId, input.channelId, input.actorId);
     assertIdempotencyKey(input.idempotencyKey);
     if (!['member', 'operator', 'system'].includes(input.actorClass)) {
@@ -801,11 +808,12 @@ export class RoutineStoreLogic {
       if (replay?.subjectId) {
         return required(this.getRoutine(replay.subjectId), 'Saved routine replay was unavailable.');
       }
+      this.editSchedule(draft.routineId, editor);
       return this.applySavedDraft(draft, input, null, this.now());
     });
   }
 
-  activateDirectRoutine(input: ActivateDirectRoutineInput): RoutineDefinition {
+  activateDirectRoutine(input: ActivateDirectRoutineInput, editor: AgentEditor): RoutineDefinition {
     if (
       !isOpaqueRoutineId(input.routineId) ||
       !Number.isSafeInteger(input.expectedVersion) ||
@@ -845,6 +853,7 @@ export class RoutineStoreLogic {
         routine.id,
       ) as unknown as PendingAuthorityRow | undefined;
       if (routine.state === 'active' && !pending) return routine;
+      this.editSchedule(routine.id, editor);
       if (
         routine.state !== 'pending_authority' ||
         !pending ||
@@ -893,7 +902,7 @@ export class RoutineStoreLogic {
     });
   }
 
-  confirm(input: ConfirmRoutineInput): RoutineDefinition {
+  confirm(input: ConfirmRoutineInput, editor: AgentEditor): RoutineDefinition {
     validateRoutineScope(input.workspaceId, input.channelId, input.actorId);
     assertIdempotencyKey(input.idempotencyKey);
     return this.db.transaction(() => {
@@ -921,6 +930,7 @@ export class RoutineStoreLogic {
       const draft = confirmation.draft;
       let routine: RoutineDefinition;
       if (draft.action !== 'delete') {
+        this.editSchedule(draft.routineId, editor);
         routine = this.applySavedDraft(
           draft,
           {
@@ -949,7 +959,7 @@ export class RoutineStoreLogic {
           JSON.stringify({ action: 'delete', routineId: current.id, expectedVersion: current.version }),
           confirmation.id,
         );
-        this.config.retireAgentScheduleReference(current.id);
+        this.config.retireAgentScheduleReferenceInTransaction(current.id, editor);
         routine = this.tombstoneRoutine(current, {
           actorId: input.actorId,
           actorClass: confirmation.actorClass,
@@ -1466,7 +1476,7 @@ export class RoutineStoreLogic {
       .map((row) => rowToRevision(row as unknown as RevisionRow));
   }
 
-  control(input: ControlRoutineInput): RoutineDefinition {
+  control(input: ControlRoutineInput, editor: AgentEditor): RoutineDefinition {
     if (!isOpaqueRoutineId(input.routineId) || !isOpaqueRoutineId(input.actorId)) {
       throw routineError('routine_control_invalid', 'Routine control is invalid.');
     }
@@ -1482,6 +1492,7 @@ export class RoutineStoreLogic {
       const routine = this.requiredMutableRoutine(input.routineId, input.expectedVersion);
       const target = targetState(input.action);
       if (routine.state === target) return routine;
+      this.editSchedule(routine.id, editor);
       if (routine.state === 'pending_authority' && input.action !== 'disable') {
         throw routineError('routine_transition_invalid', 'Routine state transition is invalid.');
       }

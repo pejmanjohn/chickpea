@@ -113,6 +113,7 @@ export async function saveKeyFromChat(
     platformEnv: input.env,
     productTelemetry: input.productTelemetry,
   }, entry, key.saved, { ok: true, ...(checked.policy ? { changes: { policy: checked.policy } } : {}) }, {
+    editor: { kind: 'member', membershipId: input.actor.actorMembershipId },
     surface: input.surface,
     now: Date.now(),
     retired: async () => {

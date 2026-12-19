@@ -486,7 +486,7 @@ async function withServerUrlTurn(
       t.mock.method(identity, 'resolveSlackIdentity', async () => ({ user: { id: 'user' }, membership: { id: 'member' }, binding: { membershipId: 'member' } }) as never);
       t.mock.method(config, 'listConnectionAccounts', async () => [account] as never);
       t.mock.method(config, 'listAgentConnectionBindings', async () => [binding] as never);
-      await saveConnectionAccountSecret(account as never, PATH_URL, undefined, getSettingsStore());
+      await saveConnectionAccountSecret(account as never, PATH_URL, undefined, getSettingsStore(), 'system');
       await run(() => resolveRuntimePlanMcpConnections('agent_url', [{
         id: account.id, url: PUBLIC, transport: 'streamable-http', authMode: 'bearer', headerNames: [], allowedTools: ['search'], optional: true,
       }], undefined, { workspaceId: 'T_URL', actorMembershipId: 'member' }, {

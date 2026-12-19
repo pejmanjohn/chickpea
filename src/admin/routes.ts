@@ -2378,6 +2378,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         }
         const prepared = await prepareSeededCatalogConnection(preset, fields);
         await replaceCatalogConnection({
+          editor: { kind: 'member', membershipId: owner.principal.membershipId },
           config: configStore,
           settings: settings(c),
           ...(c.env ? { platformEnv: c.env as PlatformEnv } : {}),
@@ -3541,9 +3542,9 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(c.req.method)) {
       try {
         await requireCurrentAgentEdit(c, agentId, principal);
-        // Funding is creator-only. Discovery and file search do not edit the Agent.
+        // Only split-store writes still need an outer guard.
         const suffix = c.req.path.slice(match[0].length);
-        if (suffix !== '/funding' && suffix !== '/mcp/test' && !/^\/connections\/[^/]+\/files\/search$/.test(suffix)) {
+        if (/^\/(?:memory$|(?:mcp|api-connections)\/(?:secrets|oauth)\/|connections(?:$|\/(?![^/]+\/files\/search$)))/.test(suffix)) {
           editedAgent.set(c, agentId);
         }
       } catch (error) {
@@ -3680,10 +3681,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
             return c.json({ error: 'forbidden' }, 403);
           }
         }
-        const control = c.req.method === 'POST' && /^\/admin\/api\/audit\/scheduled_work\/routines\/([^/]+)\/control$/.exec(c.req.path);
-        const agentId = control
-          ? (await store(c).getAgentScheduleReference(decodeURIComponent(control[1]!)))?.agentId
-          : editedAgent.get(c);
+        const agentId = editedAgent.get(c);
         if (agentId) {
           const { withAgentEdit } = await import('../config/agent-edit.ts');
           return await withAgentEdit(store(c), principal.membershipId, [agentId], next);
@@ -4777,6 +4775,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       }
       await requireCurrentOAuthAuthorization(c, authorizationAuthority, 'mcp', ref);
       await verifyAndStoreMcpOAuthConnection({
+        membershipId: authorizationAuthority.membershipId,
         ref,
         configStore: store(c),
         ...((c.env as PlatformEnv | undefined) !== undefined
@@ -4797,7 +4796,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           (error instanceof McpOAuthError && error.code === 'authorization_expired')) {
         await invalidateMcpOAuthAuthorization(ref, settings(c)).catch(() => undefined);
       } else if (error instanceof McpOAuthError && error.code === 'connection_missing') {
-        await deleteMcpOAuthSettings(ref, settings(c)).catch(() => undefined);
+        await deleteMcpOAuthSettings(ref, settings(c), 'system').catch(() => undefined);
       }
       console.warn(
         `[chickpea] MCP OAuth verification failed (${ref.connectionId}): ` +
@@ -4862,7 +4861,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           continuation: pendingContinuation,
           identity: identity(c),
         }))) {
-          await deleteApiOAuthSettings(completed.ref, settings(c));
+          await deleteApiOAuthSettings(completed.ref, settings(c), 'system');
           throw new OAuthContinuationError('wrong_actor');
         }
       }
@@ -4883,6 +4882,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           throw new ApiOAuthError('oauth_attempt_superseded', 'OAuth attempt was superseded');
         }
         await replaceReadyApiOAuthConnection(
+          completed.authorizationAuthority.membershipId,
           store(c),
           completed.ref,
           completed.provider,
@@ -4895,7 +4895,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         // changed. A transient config-store error must not destroy the
         // operator's write-only client and freshly minted tokens.
         if (error instanceof ApiOAuthError && error.code === 'connection_missing') {
-          await deleteApiOAuthSettings(completed.ref, settings(c));
+          await deleteApiOAuthSettings(completed.ref, settings(c), 'system');
         }
         throw error;
       }
@@ -6649,7 +6649,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           )
         : account.policy.oauthScope ?? parsed.output.scope;
       const pendingAccount = await replacePendingMcpOAuthConnection(
-        store(c), ref, account.policy.url, oauthScope,
+        store(c), principalByContext.get(c)!.membershipId, ref, account.policy.url, oauthScope,
       );
       const result = await startMcpOAuth(
         {
@@ -6734,9 +6734,9 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         agentId, oauthKeys, c.env as PlatformEnv | undefined, settings(c),
       );
       await replacePendingApiOAuthConnection(store(c), principalByContext.get(c)!.membershipId, ref, parsed.output.provider);
-      await replaceApiOAuthClient(ref, parsed.output, settings(c));
+      await replaceApiOAuthClient(ref, parsed.output, settings(c), { agentId: c.req.param('agentId'), editor: { kind: 'member', membershipId: principalByContext.get(c)!.membershipId } });
       if (!(await isCurrentApiOAuthConnection(store(c), ref, parsed.output.provider))) {
-        await deleteApiOAuthSettings(ref, settings(c));
+        await deleteApiOAuthSettings(ref, settings(c), { agentId: c.req.param('agentId'), editor: { kind: 'member', membershipId: principalByContext.get(c)!.membershipId } });
         await unstageConnectorSettingCleanup(
           agentId, oauthKeys, c.env as PlatformEnv | undefined, settings(c),
         );
@@ -6750,7 +6750,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       const retired = await connectionCredentialWasRetired(
         store(c), 'api', agentId, connectionId, ref.credentialRef,
       );
-      if (retired === true) await deleteApiOAuthSettings(ref, settings(c)).catch(() => undefined);
+      if (retired === true) await deleteApiOAuthSettings(ref, settings(c), { agentId: c.req.param('agentId'), editor: { kind: 'member', membershipId: principalByContext.get(c)!.membershipId } }).catch(() => undefined);
       await unstageConnectorSettingCleanup(
         agentId, oauthKeys, c.env as PlatformEnv | undefined, settings(c),
       ).catch(() => undefined);
@@ -6852,9 +6852,9 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       }
       const ref = connectionAccountOAuthRef(account.id);
       await replacePendingApiOAuthConnection(store(c), principalByContext.get(c)!.membershipId, ref, parsed.output.provider);
-      await replaceApiOAuthClient(ref, parsed.output, settings(c));
+      await replaceApiOAuthClient(ref, parsed.output, settings(c), { agentId: c.req.param('agentId'), editor: { kind: 'member', membershipId: principalByContext.get(c)!.membershipId } });
       if (!(await isCurrentApiOAuthConnection(store(c), ref, parsed.output.provider))) {
-        await deleteApiOAuthSettings(ref, settings(c));
+        await deleteApiOAuthSettings(ref, settings(c), { agentId: c.req.param('agentId'), editor: { kind: 'member', membershipId: principalByContext.get(c)!.membershipId } });
         return c.json({ error: 'connection_changed' }, 409);
       }
       return c.json({ source: 'stored' });
@@ -8888,7 +8888,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           agentId: created.id,
           role: 'image',
           modelId: parsed.output.imageModel,
-        });
+        }, undefined, { kind: 'member', membershipId: principalByContext.get(c)!.membershipId });
       }
       try {
         const actor = await agentActor(c);
@@ -9252,6 +9252,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       },
       platformEnv,
       settingsStore,
+      { agentId: c.req.param('agentId'), editor: { kind: 'member', membershipId: principalByContext.get(c)!.membershipId } },
     );
     if (input.clearBearer) {
       await settingsStore.deleteSetting(mcpBearerSettingKey(ref));
@@ -9272,7 +9273,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           store(c), 'mcp', agentId, connectionId, ref.credentialRef,
         );
         if (retired === true) {
-          await deleteMcpSecrets(ref, cleanupHeaderNames, platformEnv, settingsStore);
+          await deleteMcpSecrets(ref, cleanupHeaderNames, platformEnv, settingsStore, { agentId: c.req.param('agentId'), editor: { kind: 'member', membershipId: principalByContext.get(c)!.membershipId } });
           await unstageMcpSecretCleanup(
             agentId,
             [
@@ -9293,7 +9294,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     }
     if (!currentConnection || currentConnection.credentialRef !== ref.credentialRef) {
       try {
-        await deleteMcpSecrets(ref, cleanupHeaderNames, platformEnv, settingsStore);
+        await deleteMcpSecrets(ref, cleanupHeaderNames, platformEnv, settingsStore, { agentId: c.req.param('agentId'), editor: { kind: 'member', membershipId: principalByContext.get(c)!.membershipId } });
         await unstageMcpSecretCleanup(
           agentId,
           [
@@ -9308,7 +9309,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       return c.json({ error: currentConnection ? 'connection_changed' : 'not_found' }, currentConnection ? 409 : 404);
     }
     if (input.clearOAuth) {
-      await deleteMcpOAuthSettings(ref, settingsStore);
+      await deleteMcpOAuthSettings(ref, settingsStore, { agentId: c.req.param('agentId'), editor: { kind: 'member', membershipId: principalByContext.get(c)!.membershipId } });
     }
 
     await unstageMcpSecretCleanup(
@@ -9377,10 +9378,11 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         input.credential,
         platformEnv,
         settingsStore,
+        { agentId: c.req.param('agentId'), editor: { kind: 'member', membershipId: principalByContext.get(c)!.membershipId } },
       );
     }
     if (input.clearCredential) {
-      await clearConnectorCredential(ref, platformEnv, settingsStore);
+      await clearConnectorCredential(ref, platformEnv, settingsStore, { agentId: c.req.param('agentId'), editor: { kind: 'member', membershipId: principalByContext.get(c)!.membershipId } });
     }
 
     let currentConnection: CustomAgentConfig['apiConnections'][number] | undefined;
@@ -9431,7 +9433,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         platformEnv,
         settingsStore,
       );
-      await deleteApiOAuthSettings(ref, settingsStore);
+      await deleteApiOAuthSettings(ref, settingsStore, { agentId: c.req.param('agentId'), editor: { kind: 'member', membershipId: principalByContext.get(c)!.membershipId } });
       await unstageConnectorSettingCleanup(
         agentId,
         oauthKeys,
@@ -9479,8 +9481,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     if (ref.credentialBinding !== parsed.output.expectedCredentialBinding) {
       return c.json({ error: 'connection_changed' }, 409);
     }
-    await clearConnectorCredential(ref, platformEnv, settingsStore);
-    await deleteApiOAuthSettings(ref, settingsStore);
+    await clearConnectorCredential(ref, platformEnv, settingsStore, { agentId: c.req.param('agentId'), editor: { kind: 'member', membershipId: principalByContext.get(c)!.membershipId } });
+    await deleteApiOAuthSettings(ref, settingsStore, { agentId: c.req.param('agentId'), editor: { kind: 'member', membershipId: principalByContext.get(c)!.membershipId } });
     await unstageConnectorSecretCleanup(agentId, [ref], platformEnv, settingsStore);
     return c.json({
       source: await describeConnectorCredentialSource(ref, platformEnv, settingsStore),
@@ -9515,8 +9517,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     if (ref.credentialBinding !== parsed.output.expectedCredentialBinding) {
       return c.json({ error: 'connection_changed' }, 409);
     }
-    await deleteMcpSecrets(ref, parsed.output.headerNames, platformEnv, settingsStore);
-    await deleteMcpOAuthSettings(ref, settingsStore);
+    await deleteMcpSecrets(ref, parsed.output.headerNames, platformEnv, settingsStore, { agentId: c.req.param('agentId'), editor: { kind: 'member', membershipId: principalByContext.get(c)!.membershipId } });
+    await deleteMcpOAuthSettings(ref, settingsStore, { agentId: c.req.param('agentId'), editor: { kind: 'member', membershipId: principalByContext.get(c)!.membershipId } });
     await unstageMcpSecretCleanup(
       agentId,
       [
@@ -9836,6 +9838,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         const keys = await import('./connection-key-replacement.ts');
         // The connection exists now, so a key save that fails answers with it, never as if nothing were created.
         const saved = await keys.saveAwaitedKey({
+          editor: { kind: 'member', membershipId: principalByContext.get(c)!.membershipId },
           stores: {
             config: store(c),
             settings: settings(c),
@@ -9898,9 +9901,9 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       } = account.policy;
       const updated = await switchConnectionAccountToSignIn(store(c), account, {
         ...oauthPolicy, authMode: 'oauth', headerNames: [], discoveredTools: [], allowedTools: [],
-      }, parsed.output.expectedRevision);
+      }, parsed.output.expectedRevision, { kind: 'member', membershipId: principalByContext.get(c)!.membershipId });
       // A sign-in never inherits a key, in use or not. The write is fenced first, so a stale request deletes nothing.
-      await tombstoneConnectionAccountSecret(account.secretRefId, c.env as PlatformEnv | undefined, settings(c));
+      await tombstoneConnectionAccountSecret(account.secretRefId, c.env as PlatformEnv | undefined, settings(c), { agentId: c.req.param('agentId'), editor: { kind: 'member', membershipId: principalByContext.get(c)!.membershipId } });
       return c.json({ account: toConnectionAccountView(updated) });
     } catch (error) {
       if (error instanceof AuthorizationError) return c.json({ error: 'forbidden' }, 403);
@@ -9979,6 +9982,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       }
       const telemetry = productTelemetry(c);
       const form = {
+        editor: { kind: 'member' as const, membershipId: principalByContext.get(c)!.membershipId },
         stores: {
           config: store(c),
           settings: settings(c),
@@ -10216,7 +10220,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         (account.policy.toolPolicies && keptToolPolicies(account.policy, allowedTools));
       const updated = await store(c).putConnectionAccount({
         ...account, policy: { ...account.policy, allowedTools, ...(toolPolicies ? { toolPolicies } : {}) },
-      }, parsed.output.expectedRevision);
+      }, parsed.output.expectedRevision, { kind: 'member', membershipId: principalByContext.get(c)!.membershipId });
       return c.json({ account: toConnectionAccountView(updated) });
     } catch (error) {
       if (error instanceof MetaAdsAccessPolicyError || error instanceof BugsnagAccessPolicyError) return c.json({ error: 'invalid_tool_selection', message: error.message }, 400);
@@ -10270,7 +10274,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       const updated = await store(c).putConnectionAccount({
         ...account,
         policy: { ...account.policy, discoveredTools, allowedTools, ...(toolsListed ? { toolsListed } : {}), ...(toolPolicies ? { toolPolicies } : {}) },
-      }, account.revision);
+      }, account.revision, { kind: 'member', membershipId: principalByContext.get(c)!.membershipId });
       return c.json({ account: toConnectionAccountView(updated), ...(note ? { notice: note } : {}) });
     } catch (error) {
       if (error instanceof AgentWriteRuleError || error instanceof ManagementError) {
@@ -10686,7 +10690,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           channelId: routine.channelId,
           previewHash,
           idempotencyKey: operationKey,
-        });
+        }, { kind: 'member', membershipId: principalByContext.get(c)!.membershipId });
         return c.json({
           schedule: { id: deleted.id, status: 'deleted', version: deleted.version },
           irreversible: true,
@@ -10719,7 +10723,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         actorClass: 'operator',
         reasonCode: 'admin_control',
         idempotencyKey: operationKey,
-      });
+      }, { kind: 'member', membershipId: principalByContext.get(c)!.membershipId });
       return c.json({
         schedule: {
           id: updated.id,
@@ -10802,7 +10806,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
             actorClass: 'operator',
             reasonCode: 'authority_reassigned',
             idempotencyKey: `admin:schedule-reassign:${reference.authorityReceiptId}`,
-          })
+          }, { kind: 'member', membershipId: principalByContext.get(c)!.membershipId })
         : routine;
       return c.json({ reference, routine: resumed ?? null });
     } catch (error) {
@@ -10895,7 +10899,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         agentId: agent.id,
         body: parsed.output.body,
         expectedRevision: parsed.output.expectedRevision,
-      });
+      }, { kind: 'member', membershipId: principalByContext.get(c)!.membershipId });
       return c.json({ memory: saved });
     } catch (error) {
       if (error instanceof AuthorizationError) return c.json({ error: 'forbidden' }, 403);
@@ -11208,6 +11212,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         c.req.param('workspaceId'),
         c.req.param('channelId'),
         agentId,
+        { kind: 'member', membershipId: principalByContext.get(c)!.membershipId },
       );
       return c.json({ removed });
     } catch (error) {
@@ -12904,6 +12909,7 @@ async function isCurrentApiOAuthConnection(
 }
 
 async function replaceReadyApiOAuthConnection(
+  membershipId: string,
   configStore: ConfigStore,
   ref: ApiOAuthRef,
   provider: ApiOAuthProvider,
@@ -12930,7 +12936,7 @@ async function replaceReadyApiOAuthConnection(
       ...account,
       lifecycle: 'ready',
       ...(identity ? { identity } : {}),
-    }, account.revision);
+    }, account.revision, { kind: 'member', membershipId });
     return;
   }
   const agent = await configStore.getAgent(ref.agentId);
@@ -12958,7 +12964,7 @@ async function replaceReadyApiOAuthConnection(
   await configStore.updateAgent(ref.agentId, {
     apiConnections,
     credentialRequirements: { api: { [current.id]: current.credentialRef! } },
-  }, agent.revision, 'system');
+  }, agent.revision, agentEditor(agent, membershipId));
 }
 
 async function replacePendingApiOAuthConnection(
@@ -12983,7 +12989,7 @@ async function replacePendingApiOAuthConnection(
       ...withoutIdentity,
       lifecycle: 'pending',
       policy: { ...withoutIdentity.policy, oauthAttemptId: randomUUID() },
-      }, account.revision),
+      }, account.revision, { kind: 'member', membershipId }),
     };
   }
   const agent = await configStore.getAgent(ref.agentId);
@@ -13016,6 +13022,7 @@ async function replacePendingApiOAuthConnection(
 
 async function replacePendingMcpOAuthConnection(
   configStore: ConfigStore,
+  membershipId: string,
   ref: { agentId: string; connectionId: string },
   serverUrl: string,
   oauthScope?: string,
@@ -13051,7 +13058,7 @@ async function replacePendingMcpOAuthConnection(
       ...(oauthScope ? { oauthScope } : {}),
       oauthAttemptId: randomUUID(),
     },
-  }, account.revision);
+  }, account.revision, { kind: 'member', membershipId });
 }
 
 async function findConnectionAccount(
@@ -13125,6 +13132,7 @@ function sameStringSet(left: readonly string[], right: readonly string[]): boole
 }
 
 interface VerifyMcpOAuthConnectionInput {
+  membershipId: string;
   ref: { agentId: string; connectionId: string; credentialRef?: string };
   configStore: ConfigStore;
   platformEnv?: PlatformEnv;
@@ -13248,7 +13256,7 @@ async function verifyAndStoreMcpOAuthConnection(
       );
     }
     await authorizeRequest();
-    await replaceVerifiedMcpConnection(input.configStore, input.ref, connection, {
+    await replaceVerifiedMcpConnection(input.membershipId, input.configStore, input.ref, connection, {
       lifecycleStatus: 'ready',
       statusText:
         `Connected · ${discovery.tools.length} tool` +
@@ -13259,7 +13267,7 @@ async function verifyAndStoreMcpOAuthConnection(
     }, input.accountRevision, input.oauthAttemptId);
   } catch (error) {
     if (!(error instanceof AuthorizationError)) {
-      await replaceVerifiedMcpConnection(input.configStore, input.ref, connection, {
+      await replaceVerifiedMcpConnection(input.membershipId, input.configStore, input.ref, connection, {
         lifecycleStatus: 'failed',
         statusText: (await adminMcpFailure(error, connection.url, 'sign_in')).message,
         lastCheckedAt: Date.now(),
@@ -13285,6 +13293,7 @@ type VerifiedMcpConnectionResult = Pick<
   );
 
 async function replaceVerifiedMcpConnection(
+  membershipId: string,
   configStore: ConfigStore,
   ref: { agentId: string; connectionId: string; credentialRef?: string },
   original: McpConnectionConfig,
@@ -13328,7 +13337,7 @@ async function replaceVerifiedMcpConnection(
       lifecycle: 'ready',
       policy: { ...withListing(policy, result.discovery, Date.now()), allowedTools },
       ...(result.identity ? { identity: result.identity } : {}),
-    }, account.revision);
+    }, account.revision, { kind: 'member', membershipId });
     return;
   }
   const latest = await configStore.getAgent(ref.agentId);
@@ -13361,7 +13370,7 @@ async function replaceVerifiedMcpConnection(
   await configStore.updateAgent(ref.agentId, {
     mcpServers,
     credentialRequirements: { mcp: { [current.id]: current.credentialRef! } },
-  }, latest.revision, 'system');
+  }, latest.revision, agentEditor(latest, membershipId));
 }
 
 async function restartCloudflareGatewaySession(rawEnv: unknown): Promise<void> {
@@ -14926,8 +14935,9 @@ async function retireReplacedAgentConnectionCredentials(
         connection.headerNames,
         env,
         settingsStore,
+        'system',
       );
-      await deleteMcpOAuthSettings(ref, settingsStore);
+      await deleteMcpOAuthSettings(ref, settingsStore, 'system');
     }
     await unstageMcpSecretCleanup(agentId, mcpKeys, settingsStore);
   }
@@ -14941,7 +14951,7 @@ async function retireReplacedAgentConnectionCredentials(
     await deleteConnectorSecrets(agentId, refs, env, settingsStore);
     for (const connection of retiredApi) {
       if (connection.authMode !== 'oauth') continue;
-      await deleteApiOAuthSettings(boundApiCredentialRef(agentId, connection), settingsStore);
+      await deleteApiOAuthSettings(boundApiCredentialRef(agentId, connection), settingsStore, 'system');
     }
     await unstageConnectorSecretCleanup(agentId, refs, env, settingsStore);
     await unstageConnectorSettingCleanup(

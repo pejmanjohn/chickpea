@@ -384,7 +384,7 @@ test('a tool choice keeps a granted tool the server no longer lists, asking the 
   await h.f.config.putConnectionAccount({
     ...pending, lifecycle: 'ready',
     policy: { ...pending.policy, toolsListed: { at: 1_800_000_000_000, total: 2 } } as ConnectionAccountMcpPolicy,
-  }, pending.revision);
+  }, pending.revision, 'system');
   const choose = (allowedTools: string[], idempotencyKey: string) => withConnectionNetwork(() => {
     throw new Error('no request is made');
   }, async (requests) => {
@@ -412,7 +412,7 @@ test('a tool choice on a listed connection is checked whether or not it is ready
   await h.f.config.putConnectionAccount({
     ...pending, lifecycle: 'needs_attention',
     policy: { ...pending.policy, toolsListed: { at: 1_800_000_000_000, total: 2 } } as ConnectionAccountMcpPolicy,
-  }, pending.revision);
+  }, pending.revision, 'system');
   const update = async (changes: Record<string, unknown>, idempotencyKey: string) => withConnectionNetwork(() => {
     throw new Error('no request is made');
   }, async (requests) => {
@@ -469,7 +469,7 @@ test('an MCP key stays through a header, prefix or transport change that works, 
   await h.f.config.putConnectionAccount({
     ...tracker,
     policy: { ...trackerPolicy, pendingKey: { code: 'key_rejected', summary: 'Tracker rejected the key.', checkedAt: 1 } },
-  }, tracker.revision);
+  }, tracker.revision, 'system');
   await h.f.settings.setSetting(connectionAccountSecretSettingKey(tracker.secretRefId), KEY);
   const context = {
     userId: h.f.owner.user.id, membershipId: h.f.owner.membership.id, organizationId: h.f.owner.membership.organizationId,
@@ -495,7 +495,7 @@ test('an MCP key stays through a header, prefix or transport change that works, 
   // A header key's prefix is the server's own field on the account, set the way presets set it.
   const { policy } = await h.account(tracker.id);
   await h.f.config.putConnectionAccount({ ...await h.account(tracker.id), policy: { ...policy, credentialValuePrefix: 'Token ' } as typeof policy },
-    (await h.account(tracker.id)).revision);
+    (await h.account(tracker.id)).revision, 'system');
   const transport = await edit('transport', { transport: 'sse' });
   assert.match(transport.warning ?? '', /saved key works with these settings, so it is ready now/);
   const ready = await h.account(tracker.id);
@@ -539,7 +539,7 @@ test('a ready connection never reads as a saved key that is not working', async 
   const h = await harness(t, 'ready-status');
   const ledger = await h.connect('ledger', apiPolicy(), KEY);
   const stale = { code: 'key_rejected', summary: 'Ledger rejected this key.', checkedAt: 1 };
-  await h.f.config.putConnectionAccount({ ...ledger, policy: { ...apiPolicy(), pendingKey: stale } }, ledger.revision);
+  await h.f.config.putConnectionAccount({ ...ledger, policy: { ...apiPolicy(), pendingKey: stale } }, ledger.revision, 'system');
   const context = {
     userId: h.f.owner.user.id, membershipId: h.f.owner.membership.id, organizationId: h.f.owner.membership.organizationId,
     origin: { kind: 'mcp' as const, clientId: 'codex' },
@@ -558,7 +558,7 @@ test('checkPath alone checks a catalog API connection\'s saved key, and nothing 
   const policy = tasks.policy as Extract<ConnectionAccountPolicy, { kind: 'api' }>;
   await h.f.config.putConnectionAccount({
     ...tasks, policy: { ...policy, pendingKey: { code: 'path_not_found', summary: 'Asana had nothing there.', checkedAt: 1 } },
-  }, tasks.revision);
+  }, tasks.revision, 'system');
   await h.f.settings.setSetting(connectionAccountSecretSettingKey(tasks.secretRefId), KEY);
   const refused = await h.call('update_connection', {
     agentId: AGENT, connectionId: 'asana', version: await h.version(), changes: { headerName: 'Authorization' }, idempotencyKey: 'catalog-header',
@@ -860,7 +860,7 @@ test('a replacement key is not saved when its connection moves between the check
   const config = interleaved(h.f.config);
   config.afterNextAccountWrite(() => moveConnection(h, working.id, elsewhere));
   await withConnectionNetwork(reportsApi({ header: 'authorization', prefix: 'Bearer ' }), async (requests) => {
-    await assert.rejects(replaceConnectionKey({
+    await assert.rejects(replaceConnectionKey({ editor: 'system',
       stores: { config: config.store, settings: recordingSlot(h.f.settings, connectionAccountSecretSettingKey(working.secretRefId), written) },
       ...await entryOf(h, working), credential: KEY, connectionCheck: { cloudflare: true },
     }), ConnectionDestinationChangedError, 'Admin answers 409: the connection changed');
@@ -914,7 +914,7 @@ test('a key saved unused is not saved when its connection moves between the chec
   const config = interleaved(h.f.config);
   config.afterNextAccountWrite(() => moveConnection(h, waiting.id, elsewhere));
   // The service reads X-Api-Key, so the key in Authorization fails its check and would be saved unused.
-  await withConnectionNetwork(reportsApi(), async () => assert.rejects(saveAwaitedKey({
+  await withConnectionNetwork(reportsApi(), async () => assert.rejects(saveAwaitedKey({ editor: 'system',
     stores: { config: config.store, settings: recordingSlot(h.f.settings, connectionAccountSecretSettingKey(waiting.secretRefId), written) },
     ...await entryOf(h, waiting), credential: KEY, connectionCheck: { cloudflare: true },
   }), ConnectionDestinationChangedError));
@@ -950,7 +950,7 @@ test('a key that could not be saved leaves no reason behind saying it was', asyn
       return typeof value === 'function' ? value.bind(target) : value;
     },
   });
-  await withConnectionNetwork(reportsApi(), async () => assert.rejects(saveAwaitedKey({
+  await withConnectionNetwork(reportsApi(), async () => assert.rejects(saveAwaitedKey({ editor: 'system',
     stores: { config, settings: h.f.settings }, ...await entryOf(h, waiting), credential: KEY, connectionCheck: { cloudflare: true },
   }), ConnectionDestinationChangedError));
   const after = await h.account(waiting.id);
@@ -1011,7 +1011,7 @@ test('a key that lands as its connection moves is removed, by the edit and by it
     if (checks++ === 0) await moveConnection(h, ledger.id, (policy) => ({ ...policy, allowedHosts: ['third.example.com'] }) as NativePolicy);
     return moved;
   };
-  await assert.rejects(saveKeyWhereChecked(h.f, entry.account, KEY, retired), ConnectionDestinationChangedError);
+  await assert.rejects(saveKeyWhereChecked(h.f, entry.account, KEY, retired, undefined, 'system'), ConnectionDestinationChangedError);
   assert.equal(checks, 2, 'checked before and after the write');
   assert.equal(await h.savedKey(ledger.id), undefined);
 });

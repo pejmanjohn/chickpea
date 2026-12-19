@@ -266,7 +266,7 @@ test('directory repair never writes a user group onto an Agent app', async () =>
     await config.putAgentChannelGrant({
       workspaceId: 'TACME', channelId: 'C_SUPPORT', agentId: 'agent_support', status: 'active',
       createdByMembershipId: 'membership_ada', channelIsPrivate: false,
-    }, 0);
+    }, 0, 'system');
     const result = await repairMentionedAgentUserGroup({
       workspaceId: 'TACME',
       channelId: 'C_SUPPORT',

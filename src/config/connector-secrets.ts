@@ -69,8 +69,9 @@ export function connectionAccountSecretEnvVar(secretRefId: string): string {
 export async function saveConnectionAccountSecret(
   ref: string | ConnectionAccountSecretRef,
   value: TypedKey,
-  env?: PlatformEnv,
-  store?: SettingsStore,
+  env: PlatformEnv | undefined,
+  store: SettingsStore | undefined,
+  agentEdit: import('./settings-store.ts').AgentSettingsEdit,
 ): Promise<void> {
   const { secretRefId, policy } = typeof ref === 'string' ? { secretRefId: ref, policy: undefined } : ref;
   const v2 = v2Policy(policy);
@@ -82,7 +83,7 @@ export async function saveConnectionAccountSecret(
     value: one,
   }));
   const settings = store ?? getSettingsStore(env);
-  const applied = await settings.applySettingsPatch({
+  const applied = await settings.applySettingsPatch({ agentEdit,
     set,
     delete: connectionAccountSlotSettingKeys(secretRefId).filter((slot) => !set.some(({ key }) => key === slot)),
   });
@@ -133,11 +134,12 @@ export function connectionAccountSecretOverridden(secretRefId: string, env?: Pla
  */
 export async function tombstoneConnectionAccountSecret(
   secretRefId: string,
-  env?: PlatformEnv,
-  store?: SettingsStore,
+  env: PlatformEnv | undefined,
+  store: SettingsStore | undefined,
+  agentEdit: import('./settings-store.ts').AgentSettingsEdit,
 ): Promise<void> {
   const settings = store ?? getSettingsStore(env);
-  if (!await settings.applySettingsPatch({ delete: connectionAccountSlotSettingKeys(secretRefId) })) {
+  if (!await settings.applySettingsPatch({ agentEdit, delete: connectionAccountSlotSettingKeys(secretRefId) })) {
     throw new Error('A connection secret delete did not apply; retry it.');
   }
 }
@@ -286,20 +288,22 @@ export async function resolveConnectorCredential(
 export async function saveConnectorCredential(
   ref: ConnectorCredentialRef,
   value: string,
-  env?: PlatformEnv,
-  store?: SettingsStore,
+  env: PlatformEnv | undefined,
+  store: SettingsStore | undefined,
+  agentEdit: import('./settings-store.ts').AgentSettingsEdit,
 ): Promise<void> {
   const settings = store ?? getSettingsStore(env);
-  await settings.setSetting(connectorCredentialSettingKey(ref), value);
+  await settings.applySettingsPatch({ agentEdit, set: [{ key: connectorCredentialSettingKey(ref), value }] });
 }
 
 export async function clearConnectorCredential(
   ref: ConnectorCredentialRef,
-  env?: PlatformEnv,
-  store?: SettingsStore,
+  env: PlatformEnv | undefined,
+  store: SettingsStore | undefined,
+  agentEdit: import('./settings-store.ts').AgentSettingsEdit,
 ): Promise<void> {
   const settings = store ?? getSettingsStore(env);
-  await settings.deleteSetting(connectorCredentialSettingKey(ref));
+  await settings.applySettingsPatch({ agentEdit, delete: [connectorCredentialSettingKey(ref)] });
 }
 
 export async function describeConnectorCredentialSource(

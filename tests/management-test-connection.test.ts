@@ -150,7 +150,7 @@ async function expiredOAuthConnection(t: TestContext, f: Fixture) {
   const created = await f.createConnection({
     by: f.admin, ownerKind: 'team', policy: mcpPolicy(url, { authMode: 'oauth' }),
   });
-  const account = await f.config.putConnectionAccount({ ...created, lifecycle: 'ready' }, created.revision);
+  const account = await f.config.putConnectionAccount({ ...created, lifecycle: 'ready' }, created.revision, 'system');
   const tokenKey = mcpOAuthSettingKeys(connectionAccountOAuthRef(account.id))[2];
   await f.settings.setSetting(tokenKey, JSON.stringify({
     serverUrl: url, authorizationServerUrl: 'https://auth.example.com',
@@ -308,7 +308,7 @@ test('test_connection tests an Admin-created OAuth MCP connection once its sign-
       tokens: { access_token: 'oauth-access-token', token_type: 'Bearer', expires_in: 3600 },
       obtainedAt: Date.now(),
     }));
-    await f.config.putConnectionAccount({ ...account, lifecycle: 'ready' }, account.revision);
+    await f.config.putConnectionAccount({ ...account, lifecycle: 'ready' }, account.revision, 'system');
 
     assert.deepEqual(toolNames(await f.testAs(f.member, account.id)), ['fixture_status']);
   } finally { f.close(); }
@@ -320,7 +320,7 @@ test('an Admin save during a test\'s OAuth refresh keeps the refreshed team toke
     const { account, refresh, storedTokens } = await expiredOAuthConnection(t, f);
     refresh.during = async () => {
       const current = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ id }) => id === account.id)!;
-      await f.config.putConnectionAccount({ ...current, label: 'Renamed MCP' }, current.revision);
+      await f.config.putConnectionAccount({ ...current, label: 'Renamed MCP' }, current.revision, 'system');
     };
 
     // The test in flight is refused because the connection changed under it.
@@ -462,7 +462,7 @@ test('test_connection checks an API connection with its saved key: one GET insid
 
     const rotated = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ id }) => id === account.id)!;
     const { saveConnectionAccountSecret } = await import('../src/config/connector-secrets.ts');
-    await saveConnectionAccountSecret(rotated.secretRefId, 'sk-reports-revoked', undefined, f.settings);
+    await saveConnectionAccountSecret(rotated.secretRefId, 'sk-reports-revoked', undefined, f.settings, 'system');
     const rejected = await withConnectionNetwork(
       () => Response.json({ message: 'Invalid token sk-reports-revoked' }, { status: 401 }),
       async () => outcome(await f.testAs(f.member, account.id)),

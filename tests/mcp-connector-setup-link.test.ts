@@ -636,14 +636,14 @@ test('an MCP reconnect signs the same managed account in again, and an unknown a
     },
     secretRefId: 'secret_hubspot_team',
     lifecycle: 'needs_attention',
-  });
+  }, undefined, 'system');
   await h.config.putAgentConnectionBinding({
     agentId: h.agent.id,
     connectionAccountId: account.id,
     providerId: account.providerId,
     allowedCapabilities: capabilities,
     enabled: true,
-  });
+  }, 'system');
   const context = h.mcp(h.owner);
   const prepared = await h.service.prepareConnectorSetup(context, {
     agentId: h.agent.id,
@@ -720,11 +720,11 @@ test('a connect link names whose account it is only when its page fixes that, so
     },
     secretRefId: 'secret_hubspot_team',
     lifecycle: 'needs_attention',
-  });
+  }, undefined, 'system');
   await h.config.putAgentConnectionBinding({
     agentId: h.agent.id, connectionAccountId: account.id, providerId: account.providerId,
     allowedCapabilities: ['hubspot.contacts.search'], enabled: true,
-  });
+  }, 'system');
   const again = await reconnectService(deps, { agentId: h.agent.id, connectionId: account.id });
   assert.equal(again.setup?.owner, 'team');
   const againPage = (await h.page(again.setup!.setupToken!, cookieOf(await h.exchange(again.setup!.url)))).html;

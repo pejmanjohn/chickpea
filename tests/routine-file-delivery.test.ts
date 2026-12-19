@@ -288,7 +288,7 @@ test('a routine run settles when a newer host staged a receipt of an unknown kin
     const routine = await store.save({
       actorId: 'U_MEMBER', actorClass: 'member', workspaceId: 'T12345678', channelId: 'C12345678',
       draft: futureDraft(), idempotencyKey: 'routine:future:save',
-    });
+    }, 'system');
     const run = await store.createOccurrence({
       runId: 'rrun_future', idempotencyKey: 'routine:future:run', routineId: routine.id,
       routineVersion: routine.version, scheduledFor: now, triggerSource: 'run_now',

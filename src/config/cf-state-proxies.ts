@@ -1864,11 +1864,12 @@ export class CfConfigStore implements ConfigStore {
 
   async putAgentModelRole(
     input: AgentModelRoleInput,
-    expectedRevision?: number,
+    expectedRevision: number | undefined,
+    editor: AgentEditor,
   ): Promise<AgentModelRole> {
     return rpcVia(this.stub,
       'configPutAgentModelRole',
-      (stub) => stub.configPutAgentModelRole(input, expectedRevision),
+      (stub) => stub.configPutAgentModelRole(input, expectedRevision, editor),
     );
   }
 
@@ -1929,11 +1930,12 @@ export class CfConfigStore implements ConfigStore {
 
   async putAgentChannelGrant(
     input: AgentChannelGrantInput,
-    expectedRevision?: number,
+    expectedRevision: number | undefined,
+    editor: AgentEditor,
   ): Promise<AgentChannelGrant> {
     return rpcVia(this.stub,
       'configPutAgentChannelGrant',
-      (stub) => stub.configPutAgentChannelGrant(input, expectedRevision),
+      (stub) => stub.configPutAgentChannelGrant(input, expectedRevision, editor),
     );
   }
 
@@ -1941,10 +1943,11 @@ export class CfConfigStore implements ConfigStore {
     workspaceId: string,
     channelId: string,
     agentId: string,
+    editor: AgentEditor,
   ): Promise<boolean> {
     return rpcVia(this.stub,
       'configDeleteAgentChannelGrant',
-      (stub) => stub.configDeleteAgentChannelGrant(workspaceId, channelId, agentId),
+      (stub) => stub.configDeleteAgentChannelGrant(workspaceId, channelId, agentId, editor),
     );
   }
 
@@ -2055,37 +2058,39 @@ export class CfConfigStore implements ConfigStore {
 
   async putConnectionAccount(
     input: ConnectionAccountInput,
-    expectedRevision?: number,
+    expectedRevision: number | undefined,
+    editor: AgentEditor,
   ): Promise<ConnectionAccount> {
     return rpcVia(this.stub,
       'configPutConnectionAccount',
-      (stub) => stub.configPutConnectionAccount(input, expectedRevision),
+      (stub) => stub.configPutConnectionAccount(input, expectedRevision, editor),
     );
   }
 
   async createAgentOwnedConnection(
     input: AgentOwnedConnectionInput,
+    editor: AgentEditor,
   ): Promise<AgentOwnedConnection> {
     return rpcVia(this.stub,
       'configCreateAgentOwnedConnection',
-      (stub) => stub.configCreateAgentOwnedConnection(input),
+      (stub) => stub.configCreateAgentOwnedConnection(input, editor),
     );
   }
 
-  async applySignInGroup(change: SignInGroupChange): Promise<ConnectionAccount[]> {
+  async applySignInGroup(change: SignInGroupChange, editor: AgentEditor): Promise<ConnectionAccount[]> {
     return rpcVia(this.stub,
       'configApplySignInGroup',
-      (stub) => stub.configApplySignInGroup(change),
+      (stub) => stub.configApplySignInGroup(change, editor),
     );
   }
 
   async releaseSignInReference(input: {
     connectionAccountId: string;
     expectedRevision: number;
-  }): Promise<SignInReferenceRelease> {
+  }, editor: AgentEditor): Promise<SignInReferenceRelease> {
     return rpcVia(this.stub,
       'configReleaseSignInReference',
-      (stub) => stub.configReleaseSignInReference(input),
+      (stub) => stub.configReleaseSignInReference(input, editor),
     );
   }
 
@@ -2108,20 +2113,22 @@ export class CfConfigStore implements ConfigStore {
 
   async putAgentConnectionBinding(
     input: AgentConnectionBindingInput,
+    editor: AgentEditor,
   ): Promise<AgentConnectionBinding> {
     return rpcVia(this.stub,
       'configPutAgentConnectionBinding',
-      (stub) => stub.configPutAgentConnectionBinding(input),
+      (stub) => stub.configPutAgentConnectionBinding(input, editor),
     );
   }
 
   async putAgentConnectionBindingIfUnchanged(
     expected: AgentConnectionBinding,
     next: AgentConnectionBindingInput,
+    editor: AgentEditor,
   ): Promise<AgentConnectionBinding | undefined> {
     return orUndefined(await rpcVia(this.stub,
       'configPutAgentConnectionBindingIfUnchanged',
-      (stub) => stub.configPutAgentConnectionBindingIfUnchanged(expected, next),
+      (stub) => stub.configPutAgentConnectionBindingIfUnchanged(expected, next, editor),
     ));
   }
 
@@ -2150,20 +2157,21 @@ export class CfConfigStore implements ConfigStore {
 
   async putAgentScheduleReference(
     input: AgentScheduleReferenceInput,
-    expectedRevision?: number,
+    expectedRevision: number | undefined,
+    editor: AgentEditor,
   ): Promise<AgentScheduleReference> {
     return withScheduleReferenceDestination(
       await rpcVia(this.stub,
         'configPutAgentScheduleReference',
-        (stub) => stub.configPutAgentScheduleReference(input, expectedRevision),
+        (stub) => stub.configPutAgentScheduleReference(input, expectedRevision, editor),
       ),
     );
   }
 
-  async retireAgentScheduleReference(scheduleId: string): Promise<boolean> {
+  async retireAgentScheduleReference(scheduleId: string, editor: AgentEditor): Promise<boolean> {
     return rpcVia(this.stub,
       'configRetireAgentScheduleReference',
-      (stub) => stub.configRetireAgentScheduleReference(scheduleId),
+      (stub) => stub.configRetireAgentScheduleReference(scheduleId, editor),
     );
   }
 
@@ -2971,8 +2979,8 @@ export class CfMemoryStateStore implements MemoryStateStore {
     return response.memory;
   }
 
-  async putAgentMemory(input: PutAgentMemoryInput): Promise<AgentMemory> {
-    const response = await this.execute({ kind: 'put_agent_memory', input });
+  async putAgentMemory(input: PutAgentMemoryInput, editor: AgentEditor): Promise<AgentMemory> {
+    const response = await this.execute({ kind: 'put_agent_memory', input, editor });
     return response.memory;
   }
 
@@ -3084,14 +3092,14 @@ export class CfRoutineStore implements RoutineStore {
     if (response.kind !== 'boolean') throw unexpectedRoutineResponse();
     return response.value;
   }
-  async confirm(input: ConfirmRoutineInput): Promise<RoutineDefinition> {
-    return this.requiredRoutine(await this.execute({ kind: 'confirm', input }));
+  async confirm(input: ConfirmRoutineInput, editor: AgentEditor): Promise<RoutineDefinition> {
+    return this.requiredRoutine(await this.execute({ kind: 'confirm', input, editor }));
   }
-  async save(input: SaveRoutineInput): Promise<RoutineDefinition> {
-    return this.requiredRoutine(await this.execute({ kind: 'save', input }));
+  async save(input: SaveRoutineInput, editor: AgentEditor): Promise<RoutineDefinition> {
+    return this.requiredRoutine(await this.execute({ kind: 'save', input, editor }));
   }
-  async activateDirectRoutine(input: ActivateDirectRoutineInput): Promise<RoutineDefinition> {
-    return this.requiredRoutine(await this.execute({ kind: 'activate_direct_routine', input }));
+  async activateDirectRoutine(input: ActivateDirectRoutineInput, editor: AgentEditor): Promise<RoutineDefinition> {
+    return this.requiredRoutine(await this.execute({ kind: 'activate_direct_routine', input, editor }));
   }
   async purgeConfirmations(): Promise<number> {
     const response = await this.execute({ kind: 'purge_confirmations' });
@@ -3135,8 +3143,8 @@ export class CfRoutineStore implements RoutineStore {
     if (response.kind !== 'revisions') throw unexpectedRoutineResponse();
     return response.revisions;
   }
-  async control(input: ControlRoutineInput): Promise<RoutineDefinition> {
-    return this.requiredRoutine(await this.execute({ kind: 'control', input }));
+  async control(input: ControlRoutineInput, editor: AgentEditor): Promise<RoutineDefinition> {
+    return this.requiredRoutine(await this.execute({ kind: 'control', input, editor }));
   }
   async createOccurrence(input: CreateRoutineOccurrenceInput): Promise<RoutineRun> {
     return this.requiredRun(await this.execute({ kind: 'create_occurrence', input }));

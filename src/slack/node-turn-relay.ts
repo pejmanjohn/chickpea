@@ -704,7 +704,6 @@ function createNodeThreadDrain(
       const slackClient = installationContext?.client ?? options.client;
       const dispatcher = agentAskDispatcher;
       const agentAsks = createAgentAskCollector({
-        reserved: turnFunding.kind !== 'ordinary' || job.runtimePlan?.runtimeModelRoute?.source === 'native_engine',
         turn: job.turn,
         assignment: job.assignment,
         dispatch: dispatcher ? (request) => dispatcher(request, env) : undefined,

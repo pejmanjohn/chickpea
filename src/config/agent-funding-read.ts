@@ -65,3 +65,10 @@ export function decodeFunding(row: Record<string, unknown>, comparison: string):
     createdAt: row.created_at, updatedAt: row.updated_at,
   };
 }
+
+/** The caller owns the transaction. The Agent definition keeps its own CAS. */
+export function suspendFunding(db: Store['db'], id: string, membershipId: string): void {
+  db.run(`UPDATE config_agent_funding SET agent_revision = agent_revision - 1
+      WHERE agent_id = ? AND owner_membership_id <> ? AND agent_revision =
+        (SELECT revision FROM config_agents WHERE id = ?)`, id, membershipId, id);
+}

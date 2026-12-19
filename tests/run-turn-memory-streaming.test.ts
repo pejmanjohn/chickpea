@@ -109,7 +109,7 @@ async function harness(turn: NormalizedSlackTurn, memoryBody: string, fixture?: 
   await config.updateWorkspaceInstallation(assignment.workspaceId, { health: 'healthy' }, installation.revision);
   const memory = fixture?.memory ?? new SqliteMemoryStateStore(':memory:');
   if (memoryBody) {
-    await memory.putAgentMemory({ agentId: assignment.agentId, body: memoryBody, expectedRevision: 0 });
+    await memory.putAgentMemory({ agentId: assignment.agentId, body: memoryBody, expectedRevision: 0 }, 'system');
   }
   const work = new SqliteWorkStore(':memory:');
   const admitted = await work.admitShadowRun(prepareSlackShadowAdmission({
@@ -362,7 +362,7 @@ test('memory another writer forgets mid-turn never holds back the answer: the st
       await streamAnswer(h, input, ANSWER);
       // An Owner saves an empty body in Admin while the answer streams.
       const live = await h.memory.getAgentMemory(assignment.agentId);
-      await h.memory.putAgentMemory({ agentId: assignment.agentId, body: '', expectedRevision: live.revision });
+      await h.memory.putAgentMemory({ agentId: assignment.agentId, body: '', expectedRevision: live.revision }, 'system');
       return answerResult(ANSWER);
     });
     assertStreamClosedAsReply(h);
@@ -466,7 +466,7 @@ test('an own write over memory another writer changed never holds back the answe
   try {
     await h.run(async (input) => {
       // An Owner forgets everything in Admin before the turn's own write lands.
-      await f.memory.putAgentMemory({ agentId: assignment.agentId, body: '', expectedRevision: 1 });
+      await f.memory.putAgentMemory({ agentId: assignment.agentId, body: '', expectedRevision: 1 }, 'system');
       const memoryUpdate = await writeOwnMemory(f, h, turn, 2, 'Use readable dates.');
       await streamAnswer(h, input, ANSWER);
       return { ...answerResult(ANSWER), memoryUpdate };
@@ -522,7 +522,7 @@ test('memory another writer appends while a run answers never holds back its ans
       const live = await h.memory.getAgentMemory(assignment.agentId);
       await h.memory.putAgentMemory({
         agentId: assignment.agentId, body: `${MEMORY}\n\nThe sprint review is on Fridays.`, expectedRevision: live.revision,
-      });
+      }, 'system');
       await relay?.closeAndDrain();
       return { ...answerResult(ANSWER), tablePresentations: [table], artifacts: [file] };
     });

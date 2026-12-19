@@ -112,7 +112,7 @@ async function grantChannel(f: ManagementAdapterFixture, teamId: string, agentId
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId, agentId, status: 'active',
     createdByMembershipId: f.owner.membership.id, channelLabel: channelId.slice(2).toLowerCase(),
-  });
+  }, undefined, 'system');
 }
 
 /** A team HubSpot sign-in bound to the Agent, as Admin's catalog connect leaves it. */
@@ -124,10 +124,10 @@ async function bindTeamHubspot(f: ManagementAdapterFixture, teamId: string, agen
       kind: 'managed', adapterId: 'composio', toolkit: 'hubspot', principalRef: 'chickpea:organization:test',
       accountRef: 'account_hubspot', allowedCapabilities: ['hubspot.contacts.search'],
     },
-  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>);
+  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>, undefined, 'system');
   await f.config.putAgentConnectionBinding({
     agentId, connectionAccountId: account.id, providerId: account.providerId, allowedCapabilities: [], enabled: true,
-  });
+  }, 'system');
   return account;
 }
 
@@ -165,10 +165,10 @@ async function bindCatalogLinear(
       kind: 'mcp', url: `https://mcp.${preset}.example/mcp`, transport: 'streamable-http', authMode: 'oauth', headerNames: [],
       discoveredTools: [], allowedTools: [], oauthScope: 'read', presetId: preset,
     },
-  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>);
+  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>, undefined, 'system');
   await f.config.putAgentConnectionBinding({
     agentId: 'agent_research', connectionAccountId: account.id, providerId: preset, allowedCapabilities: [], enabled: true,
-  });
+  }, 'system');
   return account;
 }
 
@@ -191,10 +191,10 @@ async function bindReadyCatalog(
       kind: 'mcp', url: `https://mcp.${preset}.example/mcp`, transport: 'streamable-http', authMode: 'oauth', headerNames: [],
       discoveredTools: LINEAR_TOOLS, allowedTools: LINEAR_TOOLS.map(({ name }) => name), oauthScope: 'read', presetId: preset,
     },
-  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>);
+  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>, undefined, 'system');
   await f.config.putAgentConnectionBinding({
     agentId, connectionAccountId: account.id, providerId: preset, allowedCapabilities: [], enabled: true,
-  });
+  }, 'system');
   return account;
 }
 
@@ -302,10 +302,10 @@ test('without an owner, connect_service links the page that asks, and refuses on
       kind: 'managed', adapterId: 'composio', toolkit: 'hubspot', principalRef: 'chickpea:organization:test',
       accountRef: 'account_hubspot_mine', allowedCapabilities: ['hubspot.contacts.search'],
     },
-  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>);
+  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>, undefined, 'system');
   await f.config.putAgentConnectionBinding({
     agentId: 'agent_research', connectionAccountId: mine.id, providerId: mine.providerId, allowedCapabilities: [], enabled: true,
-  });
+  }, 'system');
   const linked = calls.length;
   const refused = errorOf(await call('connect_service', { agentId: 'agent_research', service: 'HubSpot', idempotencyKey: 'both' }), 'invalid_input');
   assert.deepEqual(refused.fix, {
@@ -584,17 +584,17 @@ test('reconnect_service replaces a saved optional key, such as Exa\'s, and still
       credentialHeaderName: 'x-api-key', credentialOptional: true,
       discoveredTools: [{ name: 'web_search_exa' }], allowedTools: ['web_search_exa'], presetId: 'exa',
     },
-  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>);
+  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>, undefined, 'system');
   await f.config.putAgentConnectionBinding({
     agentId: 'agent_research', connectionAccountId: exa.id, providerId: 'exa', allowedCapabilities: [], enabled: true,
-  });
+  }, 'system');
   const reconnect = (connectionId: string) => call('reconnect_service', { agentId: 'agent_research', connectionId });
 
   // Exa used without a key has none to replace, as before.
   const keyless = errorOf(await reconnect('exa'), 'invalid_input');
   assert.equal(keyless.message, 'This MCP connection does not require setup.');
 
-  await saveConnectionAccountSecret(exa.secretRefId, 'exa-test-key', undefined, f.settings);
+  await saveConnectionAccountSecret(exa.secretRefId, 'exa-test-key', undefined, f.settings, 'system');
   const keyed = structured(await reconnect('exa'));
   assert.equal(keyed.status, 'needs_setup');
   assert.match(keyed.summary, /Open the link to reconnect Exa\.$/);
@@ -614,7 +614,7 @@ test('reconnect_service replaces a saved optional key, such as Exa\'s, and still
     idempotencyKey: 'docs',
   }));
   const docs = (await f.config.listConnectionAccounts(teamId)).find(({ label }) => label === 'Docs')!;
-  await saveConnectionAccountSecret(docs.secretRefId, 'stray-secret', undefined, f.settings);
+  await saveConnectionAccountSecret(docs.secretRefId, 'stray-secret', undefined, f.settings, 'system');
   const open = errorOf(await reconnect('docs'), 'invalid_input');
   assert.equal(open.message, 'This MCP connection does not require setup.');
 });
@@ -633,11 +633,11 @@ test('check_agent sends an optional-key connection a failed removal left needing
         credentialHeaderName: 'x-api-key', credentialOptional: true,
         discoveredTools: [{ name: 'search' }], allowedTools: ['search'], ...presetId ? { presetId } : {},
       },
-    } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>);
+    } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>, undefined, 'system');
     await f.config.putAgentConnectionBinding({
       agentId: 'agent_research', connectionAccountId: account.id, providerId, allowedCapabilities: [], enabled: true,
-    });
-    await saveConnectionAccountSecret(account.secretRefId, `${providerId}-key`, undefined, f.settings);
+    }, 'system');
+    await saveConnectionAccountSecret(account.secretRefId, `${providerId}-key`, undefined, f.settings, 'system');
     return account;
   };
   const failedRemoval = async (connectionId: string) => {
@@ -666,9 +666,9 @@ test('check_agent sends an optional-key connection a failed removal left needing
   f.settings.applySettingsPatch = applySettingsPatch;
   // Search's key is gone: the removal stopped after retiring it, as a newer write to the account won.
   const putConnectionAccount = f.config.putConnectionAccount.bind(f.config);
-  f.config.putConnectionAccount = async (account, revision) => {
+  f.config.putConnectionAccount = async (account, revision, editor) => {
     if (account.id === search.id && account.lifecycle === 'revoked') throw new Error('revision moved');
-    return putConnectionAccount(account, revision);
+    return putConnectionAccount(account, revision, editor);
   };
   await failedRemoval('search');
   f.config.putConnectionAccount = putConnectionAccount;
@@ -750,10 +750,10 @@ test('a member cannot connect or reconnect a team connection, or change an Agent
       kind: 'mcp', url: 'https://mcp.search.example/mcp', transport: 'streamable-http', authMode: 'none', headerNames: ['x-api-key'],
       credentialHeaderName: 'x-api-key', credentialOptional: true, discoveredTools: [{ name: 'search' }], allowedTools: ['search'],
     },
-  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>);
+  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>, undefined, 'system');
   await f.config.putAgentConnectionBinding({
     agentId: 'agent_shared', connectionAccountId: search.id, providerId: 'search', allowedCapabilities: [], enabled: true,
-  });
+  }, 'system');
   errorOf(await member('reconnect_service', { agentId: 'agent_shared', connectionId: 'search' }), 'not_allowed');
   const fixOf = async (call: typeof member) => structured(await call('check_agent', { agentId: 'agent_shared' })).checks
     .find((check: { part: string; name: string }) => check.part === 'connection' && check.name === 'Search').fix;
@@ -806,10 +806,10 @@ test('update_connection changes a custom connection, links its key again when it
       kind: 'mcp', url: 'https://mcp.linear.app/mcp', transport: 'streamable-http', authMode: 'oauth', headerNames: [],
       discoveredTools: [{ name: 'list_issues' }], allowedTools: ['list_issues'], oauthScope: 'read', presetId: 'linear',
     },
-  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>);
+  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>, undefined, 'system');
   await f.config.putAgentConnectionBinding({
     agentId: 'agent_research', connectionAccountId: 'connection_linear', providerId: 'linear', allowedCapabilities: [], enabled: true,
-  });
+  }, 'system');
   const catalog = errorOf(await call('update_connection', {
     agentId: 'agent_research', connectionId: 'linear', version: await version(call, 'agent_research'),
     changes: { guide: 'x' }, idempotencyKey: 'catalog',
@@ -831,7 +831,7 @@ test('update_connection marks a custom MCP connection\'s tools as reads or write
   await f.config.putConnectionAccount({
     ...account!,
     policy: { ...account!.policy, toolPolicies: { read_page: { effect: 'write', argumentConstraints: { space: ['eng'] } } } } as never,
-  }, account!.revision);
+  }, account!.revision, 'system');
 
   const marked = structured(await call('update_connection', {
     agentId: 'agent_research', connectionId: 'docs', version: await version(call, 'agent_research'),
@@ -908,7 +908,7 @@ test('a mark goes with its tool\'s allowance: a tool update_connection allows ag
   const sandboxed = { effect: 'write', argumentConstraints: { space: ['sandbox'] } };
   await f.config.putConnectionAccount({
     ...limited!, policy: { ...limited!.policy, toolPolicies: { search: { effect: 'read' }, delete_page: sandboxed } } as never,
-  }, limited!.revision);
+  }, limited!.revision, 'system');
   await change({ allowedTools: ['search', 'read_page'] }, 'narrow-limited');
   assert.deepEqual(await marks(), { search: { effect: 'read' }, delete_page: sandboxed }, 'a dis-allowed tool keeps its limit');
   await change({ allowedTools: ['search', 'read_page', 'delete_page'] }, 'widen-limited');
@@ -919,7 +919,7 @@ test('a mark goes with its tool\'s allowance: a tool update_connection allows ag
   await f.config.putConnectionAccount({
     ...account!,
     policy: { ...account!.policy, allowedTools: ['search'], toolPolicies: { search: { effect: 'read' }, read_page: { effect: 'read' } } } as never,
-  }, account!.revision);
+  }, account!.revision, 'system');
   await change({ allowedTools: ['search', 'read_page'] }, 'stale');
   assert.deepEqual(await marks(), { search: { effect: 'read' } });
 });
@@ -1060,7 +1060,7 @@ test('a catalog tool its server says changes things is never marked as a read, a
   await f.config.putConnectionAccount({
     ...current,
     policy: { ...current.policy, discoveredTools: LINEAR_TOOLS.map((tool) => tool.name === 'list_issues' ? { ...tool, readOnlyHint: false } : tool) },
-  }, current.revision);
+  }, current.revision, 'system');
   const tools = (structured(await call('get_agent', { agentId: 'agent_research' })).connections as Array<Record<string, any>>)
     .find(({ connectionId }) => connectionId === 'linear')!.tools;
   assert.deepEqual(tools, { allowedTools: ['list_issues', 'get_issue', 'save_issue'], writeTools: ['save_issue'] });
@@ -1085,10 +1085,10 @@ test('a custom MCP tool its server says changes things is never marked as a read
       kind: 'mcp', url: 'https://docs.example/mcp', transport: 'streamable-http', authMode: 'none', headerNames: [],
       discoveredTools: LINEAR_TOOLS, allowedTools: LINEAR_TOOLS.map(({ name }) => name),
     },
-  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>);
+  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>, undefined, 'system');
   await f.config.putAgentConnectionBinding({
     agentId: 'agent_research', connectionAccountId: account.id, providerId: 'docs', allowedCapabilities: [], enabled: true,
-  });
+  }, 'system');
   const stored = async () => {
     const [current] = (await f.config.listConnectionAccounts(teamId)).filter(({ id }) => id === account.id);
     if (current?.policy.kind !== 'mcp') throw new Error('not an MCP account');
@@ -1108,7 +1108,7 @@ test('a custom MCP tool its server says changes things is never marked as a read
   await f.config.putConnectionAccount({
     ...current,
     policy: { ...current.policy, discoveredTools: LINEAR_TOOLS.map((tool) => tool.name === 'list_issues' ? { ...tool, readOnlyHint: false } : tool) },
-  }, current.revision);
+  }, current.revision, 'system');
   const { custom } = (structured(await call('get_agent', { agentId: 'agent_research' })).connections as Array<Record<string, any>>)
     .find(({ connectionId }) => connectionId === 'docs')!;
   assert.deepEqual(custom, {
@@ -1120,7 +1120,7 @@ test('marking a catalog service that waits for its sign-in gives no key link: re
   const { f, teamId, call } = await harness(t, 'catalog-marks-pending');
   await installAgent(f);
   const ready = await bindReadyCatalog(f, teamId, 'agent_research', 'linear');
-  const account = await f.config.putConnectionAccount({ ...ready, lifecycle: 'pending' }, ready.revision);
+  const account = await f.config.putConnectionAccount({ ...ready, lifecycle: 'pending' }, ready.revision, 'system');
   const marked = structured(await call('update_connection', {
     agentId: 'agent_research', connectionId: 'linear', version: await version(call, 'agent_research'),
     changes: { readTools: ['list_issues'] }, idempotencyKey: 'mark-pending',
@@ -1167,10 +1167,10 @@ test('a reviewed catalog connector lists no tools to mark, and update_connection
       kind: 'mcp', url: BUGSNAG_MCP_SERVER_URL, transport: 'streamable-http', authMode: 'oauth', headerNames: [], oauthScope: 'api',
       toolAccessMode: 'review', presetId: 'bugsnag', discoveredTools: [{ name: 'list_errors', readOnlyHint: true }], allowedTools: ['list_errors'],
     },
-  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>);
+  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>, undefined, 'system');
   await f.config.putAgentConnectionBinding({
     agentId: 'agent_research', connectionAccountId: account.id, providerId: 'bugsnag', allowedCapabilities: [], enabled: true,
-  });
+  }, 'system');
   const row = (structured(await call('get_agent', { agentId: 'agent_research' })).connections as Array<Record<string, any>>)
     .find(({ connectionId }) => connectionId === 'bugsnag')!;
   assert.deepEqual(row, {
@@ -1214,7 +1214,7 @@ test('a tool a catalog server adds later is a read by its server\'s word until s
       discoveredTools: [...LINEAR_TOOLS, { name: 'list_projects', readOnlyHint: true }],
       allowedTools: [...current!.policy.allowedTools, 'list_projects'],
     },
-  }, current!.revision);
+  }, current!.revision, 'system');
   const tools = async () => (structured(await call('get_agent', { agentId: 'agent_research' })).connections as Array<Record<string, any>>)
     .find(({ connectionId }) => connectionId === 'linear')!.tools;
   const allowedTools = ['list_issues', 'get_issue', 'save_issue', 'list_projects'];
@@ -1241,7 +1241,7 @@ test('a custom API whose stored prefix predates the rule still renames and gains
       },
     },
     binding: { agentId: 'agent_research', connectionAccountId: 'connection_legacy', providerId: 'legacy', allowedCapabilities: [], enabled: true },
-  });
+  }, 'system');
   const renamed = structured(await call('update_connection', {
     agentId: 'agent_research', connectionId: 'legacy', version: await version(call, 'agent_research'),
     changes: { name: 'Old API' }, idempotencyKey: 'rename',

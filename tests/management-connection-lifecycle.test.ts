@@ -159,14 +159,14 @@ async function bindAccount(
     workspaceId: TEAM,
     createdByMembershipId: f.owner.membership.id,
     secretRefId: `secret_${account.id}`,
-  });
+  }, undefined, 'system');
   await f.config.putAgentConnectionBinding({
     agentId,
     connectionAccountId: stored.id,
     providerId: stored.providerId,
     allowedCapabilities: [],
     enabled: true,
-  });
+  }, 'system');
   return stored;
 }
 
@@ -704,7 +704,7 @@ test('removing one Agent from a shared managed sign-in keeps the remote account 
           enabled: true,
         },
       },
-    });
+    }, 'system');
 
     const first = await removeConnection(service, mcpContext(f.owner), ops.id, opsNotion.id);
     assert.equal(first.ok, true, JSON.stringify(first));
@@ -852,7 +852,7 @@ async function scheduleOn(f: Fixture, agentId: string, connectionId: string) {
     authorityReceiptId: `authority_${connectionId}`,
     requiredConnectionAccountIds: [connectionId],
     state: 'active',
-  });
+  }, undefined, 'system');
 }
 
 async function scheduleOf(f: Fixture, agentId: string, connectionId: string) {

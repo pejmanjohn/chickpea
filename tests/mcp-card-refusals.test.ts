@@ -70,7 +70,7 @@ async function world(t: TestContext, suffix: string, options: { cards?: boolean 
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_SUPPORT', agentId: 'agent_support', status: 'active',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'support',
-  });
+  }, undefined, 'system');
   const version = async () => (await call('get_agent', { agentId: 'agent_support' })).structuredContent!.version as string;
   let keys = 0;
   const turnOff = async () => {

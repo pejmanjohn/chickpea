@@ -157,6 +157,12 @@ test('a member edits, runs or creates a Channel routine only in a private Channe
       assert.equal(result.outcomes[0]?.code, 'forbidden', what);
     };
 
+    await (await import('./fixtures/engine-binding.ts')).enroll(f.config, agent.id);
+    // No model is configured here. The run reaches authority resolution and fails without editing.
+    await assert.rejects(apply(f, mcp(f.owner), 'owner-run-other', [{
+      itemId: 'run', kind: 'run_routine', workspaceId: f.workspaceId, channelId: 'G_OTHER', routineId: routine.id,
+    }]), { code: 'schedule_command_failed' });
+    assert.equal((await f.config.getAgentFunding(agent.id)).kind, 'engine', 'running a schedule is not an edit');
     refused(await apply(f, mcp(f.member), 'member-run-other', [{
       itemId: 'run',
       kind: 'run_routine',

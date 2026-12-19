@@ -29,7 +29,7 @@ test('Channel creation separates request thread from saved delivery and edits pr
     await config.putAgentChannelGrant({
       workspaceId: 'T_DESTINATION', channelId: 'C_DESTINATION', agentId: agent.id,
       status: 'active', createdByMembershipId: owner.membership.id,
-    });
+    }, undefined, 'system');
     const service = new WorkspaceManagementService({
       identity, config, management, routines, routineSchedulingAvailable: true, now: () => NOW,
     });
@@ -158,7 +158,7 @@ test('a schedule is saved with the person\'s request as its source, and an ask c
     await config.putAgentChannelGrant({
       workspaceId: 'T_DESTINATION', channelId: 'C_DESTINATION', agentId: agent.id,
       status: 'active', createdByMembershipId: owner.membership.id,
-    });
+    }, undefined, 'system');
     const service = new WorkspaceManagementService({
       identity, config, management, routines, routineSchedulingAvailable: true, now: () => NOW,
     });

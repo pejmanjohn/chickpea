@@ -360,6 +360,7 @@ export class AgentPresenceReconciler {
           channelIsPrivate: channel.private,
         },
         existingGrant?.revision ?? 0,
+        { kind: 'member', membershipId: input.actorMembershipId },
       );
     };
     // A bot cannot enumerate membership in a private Channel it cannot see.
@@ -433,6 +434,7 @@ export class AgentPresenceReconciler {
     const grant = await config.putAgentChannelGrant(
       { ...pendingGrant, status: 'active' },
       pendingGrant.revision,
+      { kind: 'member', membershipId: input.actorMembershipId },
     );
     const appBot = await this.dependencies.agentApps?.bringBotIn(published, { id: input.channelId, private: channel.private });
     if (pendingGrant.status !== 'active') {

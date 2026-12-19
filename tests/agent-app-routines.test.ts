@@ -506,17 +506,17 @@ test('a schedule in the Agent\'s own DM skips while its app is not live, stays o
       nextRunAt: NOW, projectedDailyStarts: 1, reservations: [{ windowStart: NOW, count: 1 }],
     },
     idempotencyKey: 'create:agent-dm', sourceVisibility: 'private',
-  });
+  }, 'system');
   const digest = routineDestinationBindingDigest(saved.id, TEAM, destination);
   const reference = await configStore.putAgentScheduleReference({
     boundRoutineVersion: saved.authorityBindingVersion ?? saved.version, scheduleId: saved.id,
     agentId: 'agent_support', workspaceId: TEAM, channelId: AGENT_DM, destinationKind: 'direct_thread',
     destinationBindingDigest: digest, createdByMembershipId: 'membership_owner', runsAsMembershipId: 'membership_owner',
     authorityReceiptId: 'receipt_owner', requiredConnectionAccountIds: [], state: 'active',
-  });
+  }, undefined, 'system');
   const routine = await store.activateDirectRoutine({
     routineId: saved.id, expectedVersion: saved.version, expectedReferenceRevision: reference.revision, destinationBindingDigest: digest,
-  });
+  }, 'system');
   const occurrence = async (suffix: string, scheduledFor: number) => {
     const run = await store.createOccurrence({
       runId: `rrun_${suffix}`, idempotencyKey: `run:${suffix}`, routineId: routine.id, routineVersion: routine.version,
@@ -595,7 +595,7 @@ async function storedChannelSchedule(t: TestContext) {
       nextRunAt: NOW, projectedDailyStarts: 1, reservations: [{ windowStart: NOW, count: 1 }],
     },
     idempotencyKey: 'create:channel',
-  });
+  }, 'system');
   let slot = 0;
   const reply = (text: string): AgentReply => ({
     submissionId: 'submission_test', uid: 'uid_test', text,
@@ -974,17 +974,17 @@ test("a one-time schedule in the Agent's own DM waits for its app until its dead
       nextRunAt: NOW, projectedDailyStarts: 0, reservations: [{ windowStart: NOW, count: 1 }],
     },
     idempotencyKey: 'create:agent-dm-once', sourceVisibility: 'private',
-  });
+  }, 'system');
   const digest = routineDestinationBindingDigest(saved.id, TEAM, destination);
   const reference = await configStore.putAgentScheduleReference({
     boundRoutineVersion: saved.authorityBindingVersion ?? saved.version, scheduleId: saved.id,
     agentId: 'agent_support', workspaceId: TEAM, channelId: AGENT_DM, destinationKind: 'direct_thread',
     destinationBindingDigest: digest, createdByMembershipId: 'membership_owner', runsAsMembershipId: 'membership_owner',
     authorityReceiptId: 'receipt_owner', requiredConnectionAccountIds: [], state: 'active',
-  });
+  }, undefined, 'system');
   const routine = await store.activateDirectRoutine({
     routineId: saved.id, expectedVersion: saved.version, expectedReferenceRevision: reference.revision, destinationBindingDigest: digest,
-  });
+  }, 'system');
   const run = await store.createOccurrence({
     runId: 'rrun_once', idempotencyKey: 'run:once', routineId: routine.id, routineVersion: routine.version,
     scheduledFor: NOW, triggerSource: 'once', queuedAt: NOW, deadlineAt: NOW + 60_000,

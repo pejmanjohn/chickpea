@@ -701,7 +701,7 @@ async function scheduleUsing(f: Fixture, accountId: string): Promise<() => Promi
     destinationKind: 'channel', destinationBindingDigest: null,
     createdByMembershipId: f.admin.membership.id, runsAsMembershipId: f.admin.membership.id,
     authorityReceiptId: 'authority_kb_digest', requiredConnectionAccountIds: [accountId], state: 'active',
-  });
+  }, undefined, 'system');
   return async () => (await f.config.getAgentScheduleReference(SCHEDULE_ID))?.state;
 }
 
@@ -840,7 +840,7 @@ test('request_setup on a working connection gives a Replace key link that checks
     await markConnectionAccountReady({ config: f.config }, {
       account: await f.account(),
       binding: (await f.config.listAgentConnectionBindings(f.agent.id)).find(({ connectionAccountId }) => connectionAccountId === before.id)!,
-    }, {}, 'admin');
+    }, {}, 'admin', 'system');
 
     const replaced = await submitSetupLink(f, await ask(), OTHER_KEY, hubspot(OTHER_KEY));
     assert.equal(replaced.status, 303, replaced.page);
@@ -1093,7 +1093,7 @@ test('save_connection_key without a key checks the saved key that is not in use 
     await f.config.putConnectionAccount({
       ...pending,
       policy: { ...pending.policy, pendingKey: { code: 'path_not_found', summary: 'Nothing at the prefix.', checkedAt: 1 } },
-    } as never, pending.revision);
+    } as never, pending.revision, 'system');
     await f.settings.setSetting(connectionAccountSecretSettingKey(pending.secretRefId), KEY);
     const { path: _path, key: _key, ...bare } = SAVE;
 

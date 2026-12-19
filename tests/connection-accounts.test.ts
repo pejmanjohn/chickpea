@@ -324,7 +324,7 @@ test('a connection account cannot be bound to a second Agent', async () => {
         providerId: account.providerId,
         allowedCapabilities: [],
         enabled: true,
-      }),
+      }, 'system'),
       (error: unknown) => {
         assert.ok(error instanceof ConnectionAccountAlreadyBoundError);
         assert.equal(error.accountId, account.id);
@@ -870,7 +870,7 @@ test('a member-owned binding never substitutes another member unbound account', 
         ],
       },
       secretRefId: 'secret_bob_unbound', lifecycle: 'ready',
-    }, 0);
+    }, 0, 'system');
 
     const effective = await resolveEffectiveConnectionAccounts({
       config, workspaceId: 'T_CONNECTIONS', agentId: 'agent_mail',
@@ -1282,7 +1282,7 @@ test('personal MCP accounts cannot substitute a different credential header poli
         credentialValuePrefix: 'Token ',
       },
       secretRefId: 'secret_bob_sentry_unbound', lifecycle: 'ready',
-    }, 0);
+    }, 0, 'system');
 
     const effective = await resolveEffectiveConnectionAccounts({
       config, workspaceId: 'T_CONNECTIONS', agentId: 'agent_errors',
@@ -1318,7 +1318,7 @@ test('revocation and retry keep the exact schedule dependency after tombstoning 
       channelId: 'C_SUPPORT', createdByMembershipId: 'membership_creator',
       runsAsMembershipId: 'membership_creator', authorityReceiptId: 'schedule_authority_creator',
       requiredConnectionAccountIds: [account.id], state: 'active',
-    });
+    }, undefined, 'system');
     await service.revoke({
       principal: principal('membership_creator', 'admin'), connectionAccountId: account.id,
     });
@@ -1517,7 +1517,7 @@ test('missing actor account starts one account-owned OAuth flow from the Agent p
     });
     await saveApiOAuthClient(connectionAccountOAuthRef(template.id), {
       provider: 'google', clientId: 'deployment-client', clientSecret: 'deployment-secret',
-    }, settings);
+    }, settings, 'system');
 
     const started = await startPersonalConnectionAuthorization({
       workspaceId: 'T_CONNECTIONS', agentId: 'agent_mail',
@@ -1682,7 +1682,7 @@ test('a member\'s new account never inherits why the template\'s own sign-in was
         attention: { code: 'sign_in_expired', at: 1_800_000_000_000 },
         pendingKey: { code: 'key_rejected', summary: 'Google rejected the key.', checkedAt: 1_800_000_000_000 },
       } as typeof template.policy,
-    }, template.revision);
+    }, template.revision, 'system');
     assert.equal(expired.policy.kind === 'api' && expired.policy.attention?.code, 'sign_in_expired');
 
     // With no OAuth app to copy, the new account stays as it was created.

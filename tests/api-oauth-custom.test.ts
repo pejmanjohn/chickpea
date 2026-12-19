@@ -300,7 +300,7 @@ async function store() {
     config.putConnectionAccount({
       id, workspaceId: 'T_LEDGER', ownerKind: 'team', createdByMembershipId: 'membership_owner', providerId: id,
       label: id, lifecycle, secretRefId: `secret_${id}`, policy,
-    }, 0);
+    }, 0, 'system');
   return { config, put };
 }
 
@@ -333,7 +333,7 @@ test('an Agent edit that moves a custom sign-in rotates its attempt; any other e
       oauthScopes: ['https://www.googleapis.com/auth/gmail.readonly'], ...googleWorkspaceApiPolicy(['https://www.googleapis.com/auth/gmail.readonly']),
     }]] as const) {
       await put(id, policy as ConnectionAccountApiPolicy);
-      await config.putAgentConnectionBinding({ agentId: 'agent_ledger', connectionAccountId: id, providerId: id, allowedCapabilities: [], enabled: true });
+      await config.putAgentConnectionBinding({ agentId: 'agent_ledger', connectionAccountId: id, providerId: id, allowedCapabilities: [], enabled: true }, 'system');
     }
     const lanes = agentConnections(await config.listConnectionAccounts('T_LEDGER'), await config.listAgentConnectionBindings('agent_ledger'), 'membership_owner');
     const policyOf = (desired: ApiConnectionConfig[], id: string, fence: 'destination' | 'policy' = 'destination') => {
@@ -395,7 +395,7 @@ test('a fence break deletes the sign-in\'s records again after its write, so an 
     };
     for (const [id, policy] of [['connection_ledger', CUSTOM_POLICY], ['connection_keyed', keyPolicy]] as const) {
       await put(id, policy);
-      await config.putAgentConnectionBinding({ agentId: 'agent_ledger', connectionAccountId: id, providerId: id, allowedCapabilities: [], enabled: true });
+      await config.putAgentConnectionBinding({ agentId: 'agent_ledger', connectionAccountId: id, providerId: id, allowedCapabilities: [], enabled: true }, 'system');
     }
     const keys = (id: string) => apiOAuthSettingKeys(connectionAccountOAuthRef(id));
     await settings.setSetting(keys('connection_ledger')[2], JSON.stringify(TOKENS));

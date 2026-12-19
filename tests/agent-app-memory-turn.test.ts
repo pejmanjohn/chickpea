@@ -113,8 +113,8 @@ async function withHarness(t: TestContext, run: (h: Harness) => Promise<void>): 
   await stores.config.putAgentChannelGrant({
     workspaceId: TEAM, channelId: 'C1', agentId: agent.id, status: 'active',
     createdByMembershipId: 'membership_owner', channelLabel: 'team', channelIsPrivate: false,
-  });
-  await getMemoryStateStore(env).putAgentMemory({ agentId: agent.id, body: MEMORY, expectedRevision: 0 });
+  }, undefined, 'system');
+  await getMemoryStateStore(env).putAgentMemory({ agentId: agent.id, body: MEMORY, expectedRevision: 0 }, 'system');
   await writeAppSecrets(
     { credentials: stores.settings as unknown as EncryptedCredentialStore, keyring: loadCredentialKeyring(), slack: createAgentAppSlackApi() },
     APP_ID, agent.id, { clientSecret: 'cs', signingSecret: 'ss', botToken: AGENT_BOT }, null,
@@ -319,7 +319,7 @@ test('memory another run saves after a turn read it, before its first lease chec
   // The selection metric is the last step of reading the turn's memory.
   t.mock.method(console, 'info', (...args: unknown[]) => {
     if (saved || args[0] !== '[chickpea] memory_metric' || !String(args[1]).includes('"selection"')) return;
-    saved = store.putAgentMemory({ agentId: h.agent.id, body: `${MEMORY}\nRefunds close within a week.`, expectedRevision: 1 });
+    saved = store.putAgentMemory({ agentId: h.agent.id, body: `${MEMORY}\nRefunds close within a week.`, expectedRevision: 1 }, 'system');
   });
   const { memoryBlocks, posted } = await runAsTheAppBot(h, dmTurn(40));
   assert.ok(saved, 'another run saved after this turn read its memory');

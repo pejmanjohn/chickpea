@@ -128,7 +128,7 @@ async function grantChannel(f: ManagementAdapterFixture, teamId: string, agentId
     status: 'active',
     createdByMembershipId: f.owner.membership.id,
     channelLabel: channelId.slice(2).toLowerCase(),
-  });
+  }, undefined, 'system');
 }
 
 /** The owner signed in through one app, as the 5.0 tools reach the service. */
@@ -524,7 +524,7 @@ function keepsChannelWaiting(
     const { config } = fixture();
     const grant = await config.putAgentChannelGrant({
       workspaceId, channelId, agentId, status: 'pending', createdByMembershipId: actor.membershipId, channelLabel: 'support', channelIsPrivate,
-    }, 0);
+    }, 0, 'system');
     return { agent: await config.getAgent(agentId), grant };
   };
 }
@@ -798,7 +798,7 @@ test('create_agent returns the version its Channel grants leave, and a confirm a
       published += 1;
       const grant = await fixture.config.putAgentChannelGrant({
         workspaceId, channelId, agentId, status: 'active', createdByMembershipId: actor.membershipId, channelLabel: 'support',
-      });
+      }, undefined, 'system');
       const agent = await fixture.config.updateAgent(agentId, { description: 'Joined.' }, undefined, 'system');
       return { grant, agent };
     },

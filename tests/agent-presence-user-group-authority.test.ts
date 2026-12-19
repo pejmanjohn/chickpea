@@ -111,7 +111,7 @@ async function agentPublishedWhereSlackRefusesTheBot(t: TestContext) {
     workspaceId: 'TACME', agentId: 'agent_support', channelId: 'C_SUPPORT',
     actorMembershipId: 'membership_ada', actorSlackUserId: 'UADA',
   });
-  await config.deleteAgentChannelGrant('TACME', 'C_SUPPORT', 'agent_support');
+  await config.deleteAgentChannelGrant('TACME', 'C_SUPPORT', 'agent_support', 'system');
   return { config, slack, reconciler };
 }
 

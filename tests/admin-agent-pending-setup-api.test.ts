@@ -116,7 +116,7 @@ test('a start is refused with its reason when the Channel or Slack does not allo
   assert.equal(unavailable.status, 503);
   assert.deepEqual(await unavailable.json(), { error: 'slack_unavailable' });
   kit.views.delete(`${CHANNEL}:U0CREATOR`);
-  await kit.config.deleteAgentChannelGrant(WORKSPACE, CHANNEL, AGENT);
+  await kit.config.deleteAgentChannelGrant(WORKSPACE, CHANNEL, AGENT, 'system');
   const absent = await post('/start');
   assert.equal(absent.status, 409);
   assert.deepEqual(await absent.json(), { error: 'agent_not_in_channel' });

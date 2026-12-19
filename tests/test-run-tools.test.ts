@@ -233,10 +233,10 @@ async function connect(
   await f.config.putConnectionAccount({
     ownerKind: 'team', workspaceId: teamId, createdByMembershipId: f.owner.membership.id, secretRefId: `secret_${account.id}`,
     lifecycle: 'ready', ...account,
-  } as never, 0);
+  } as never, 0, 'system');
   await f.config.putAgentConnectionBinding({
     agentId, connectionAccountId: account.id, providerId: account.providerId, allowedCapabilities: [], enabled: true,
-  });
+  }, 'system');
 }
 
 test('Node and a standalone deployment have no test runs, which no retry changes', async (t) => {
@@ -425,11 +425,11 @@ test('a Google Ads Agent practices with its writes as checks: listed in checked,
       allowedCapabilities: capabilities,
       resourceConstraints: { customerIds: [{ handle: 'customer_acme', providerRef: '1234567890', label: 'Acme', currencyCode: 'USD' }] },
     },
-  } as never, 0);
+  } as never, 0, 'system');
   await f.config.putAgentConnectionBinding({
     agentId: 'agent_tested', connectionAccountId: 'connection_ads', providerId: 'google', allowedCapabilities: capabilities,
     resourceConstraints: { customerIds: ['customer_acme'] }, enabled: true,
-  } as never);
+  } as never, 'system');
   instances.settleEvery = {
     kind: 'answered', reply: 'Google Ads checked the pause and would accept it; nothing changed.', read: ['Google Ads'],
     steps: [{ kind: 'tool', service: 'Google Ads', tool: 'google_ads_pause_campaign', outcome: 'ok', checked: true }],
@@ -491,7 +491,7 @@ test('a practice run uses a catalog MCP service\'s reads: a person\'s marks, and
       discoveredTools: [...tools, { name: 'list_projects', readOnlyHint: true }],
       allowedTools: [...account!.policy.allowedTools, 'list_projects'],
     },
-  }, account!.revision);
+  }, account!.revision, 'system');
   assert.deepEqual((await practice('Which projects are late?')).mounted, [['get_issue', 'list_issues', 'list_projects']]);
 });
 
@@ -542,7 +542,7 @@ test('a caller who can no longer change the Agent no longer reads its run', asyn
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_SUPPORT', agentId: 'agent_tested', status: 'active',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'support', channelIsPrivate: false,
-  });
+  }, undefined, 'system');
   instances.settleEvery = { kind: 'answered', reply: 'Done.', read: [], steps: [] };
   const timing = { now: () => clock.now(), sleep: async (ms: number) => clock.advance(ms) };
   const run = await practiceAgent(deps(f.admin), { agentId: 'agent_tested', idempotencyKey: 'key_admin' }, timing);
@@ -603,7 +603,7 @@ test('a member who can use an Agent but not change it is told so; one who cannot
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_SUPPORT', agentId: 'agent_tested', status: 'active',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'support', channelIsPrivate: false,
-  });
+  }, undefined, 'system');
   error = await tryAsMember('agent_tested');
   assert.deepEqual([error.code, error.message], ['not_allowed', 'Only someone who can change Ops can practice with it.']);
 });
@@ -952,7 +952,7 @@ test('with no way to ask Slack, or no answer on who is in a private Channel, it 
   await unknown.f.config.putAgentChannelGrant({
     workspaceId: unknown.teamId, channelId: 'C_GONE', agentId: 'agent_tested', status: 'active',
     createdByMembershipId: unknown.f.owner.membership.id, channelLabel: 'gone', channelIsPrivate: true,
-  });
+  }, undefined, 'system');
   const refused = errorOf(await unknown.call('practice_agent', { agentId: 'agent_tested', question: 'Hi?' }));
   assert.deepEqual([refused.code, refused.message],
     ['temporarily_unavailable', 'Couldn\'t check with Slack whether you can message Ops. Try again in a minute.']);
@@ -972,7 +972,7 @@ test('an Agent only in a private Channel: an editor outside it is refused, a mem
     await f.config.putAgentChannelGrant({
       workspaceId: teamId, channelId: 'C_FINANCE', agentId: 'agent_tested', status: 'active',
       createdByMembershipId: f.owner.membership.id, channelLabel: 'finance', channelIsPrivate: true,
-    });
+    }, undefined, 'system');
     instances.settleEvery = { kind: 'answered', reply: 'Ledger read.', read: [], steps: [] };
   }
   const refused = errorOf(await outside.call('practice_agent', { agentId: 'agent_tested', question: 'Balance?' }));
@@ -1068,7 +1068,7 @@ test('two people practice at once, and one person in two conversations', async (
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_SUPPORT', agentId: 'agent_tested', status: 'active',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'support', channelIsPrivate: false,
-  });
+  }, undefined, 'system');
   const owner = await callAs(f.owner)('practice_agent', { agentId: 'agent_tested', question: 'One?' });
   const admin = await callAs(f.admin)('practice_agent', { agentId: 'agent_tested', question: 'One?' });
   const again = await callAs(f.owner)('practice_agent', { agentId: 'agent_tested', question: 'Two?' });
@@ -1271,7 +1271,7 @@ async function sharedAgent(t: TestContext, suffix: string, options: Options = {}
   await made.f.config.putAgentChannelGrant({
     workspaceId: made.teamId, channelId: 'C_SUPPORT', agentId: 'agent_tested', status: 'active',
     createdByMembershipId: made.f.owner.membership.id, channelLabel: 'support', channelIsPrivate: false,
-  });
+  }, undefined, 'system');
   return made;
 }
 

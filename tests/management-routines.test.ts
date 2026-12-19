@@ -63,7 +63,7 @@ test('management-created schedules accept active grant-only destinations and bin
       status: 'active',
       createdByMembershipId: owner.membership.id,
       channelLabel: 'support',
-    });
+    }, undefined, 'system');
     assert.equal(await config.getChannel('T_MANAGEMENT_ROUTINE', 'C_SUPPORT'), undefined);
     const service = new WorkspaceManagementService({
       identity,
@@ -225,7 +225,7 @@ async function saveSurfaceFixture(now: () => number, labeled = true) {
   await config.putAgentChannelGrant({
     workspaceId: SURFACE_TEAM, channelId: SURFACE_CHANNEL, agentId: SURFACE_AGENT, status: 'active',
     createdByMembershipId: owner.membership.id, ...(labeled ? { channelLabel: 'pipeline' } : {}),
-  });
+  }, undefined, 'system');
   const service = new WorkspaceManagementService({
     identity, config, management, routines, routineSchedulingAvailable: true, now,
     randomId: (() => { let sequence = 0; return () => `save_surface_${++sequence}`; })(),
@@ -446,7 +446,7 @@ test('an edit the schedule\'s Runs as authority refuses leaves the routine as it
       status: 'active',
       createdByMembershipId: member.membership.id,
       channelLabel: 'digest',
-    });
+    }, undefined, 'system');
     const context = (person: { user: { id: string }; membership: { id: string; organizationId: string } }) => ({
       userId: person.user.id,
       membershipId: person.membership.id,
@@ -548,7 +548,7 @@ test('a routed Agent manages and inspects only its own routines', async () => {
       agentId: agent.id,
       status: 'active',
       createdByMembershipId: f.admin.membership.id,
-    });
+    }, undefined, 'system');
   }
   let sequence = 0;
   const signal = {
@@ -917,7 +917,7 @@ test('private DM routines need no deployment flag and use trusted thread managem
       actorClass: 'operator',
       reasonCode: 'test_reactivate',
       idempotencyKey: 'test:reactivate-before-authority-failure',
-    });
+    }, 'system');
     const originalPutReference = config.putAgentScheduleReference.bind(config);
     config.putAgentScheduleReference = (() => {
       throw new Error('simulated authority write failure');

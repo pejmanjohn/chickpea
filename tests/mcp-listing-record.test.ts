@@ -71,10 +71,10 @@ async function seed(config: ConfigStore, accountPolicy: ConnectionAccountMcpPoli
   const account = await config.putConnectionAccount({
     id: ACCOUNT, workspaceId: WORKSPACE, ownerKind: 'team', createdByMembershipId: MEMBER,
     providerId: 'drift', label: 'Drift', policy: accountPolicy, secretRefId: 'secret_drift', lifecycle: 'ready', ...extra,
-  }, 0);
+  }, 0, 'system');
   await config.putAgentConnectionBinding({
     agentId: AGENT, connectionAccountId: account.id, providerId: 'drift', allowedCapabilities: [], enabled: true,
-  });
+  }, 'system');
   return account;
 }
 
@@ -139,7 +139,7 @@ test('a listing that began under an older revision writes nothing', async (t) =>
   captureDrift(t);
   await withStore(t, async (config) => {
     const account = await seed(config, policy());
-    const rekeyed = await config.putConnectionAccount({ ...account }, account.revision);
+    const rekeyed = await config.putConnectionAccount({ ...account }, account.revision, 'system');
     assert.equal(await recordMcpListing(observed(config, account, V2)), 'skipped');
     assert.equal((await read(config)).revision, rekeyed.revision);
   });
@@ -426,7 +426,7 @@ test('a Slack turn\'s own listing is read against the key its requests carried',
   const drift = captureDrift(t);
   await withStore(t, async (config) => {
     const account = await seed(config, policy({ authMode: 'bearer', toolsListed: { at: Date.now() - 11 * MINUTE, total: 2 } }));
-    await saveConnectionAccountSecret(account.secretRefId, KEY);
+    await saveConnectionAccountSecret(account.secretRefId, KEY, undefined, undefined, 'system');
     const seen: Array<string | null> = [];
     const listing = driftServer([ECHOING]);
     const server = { ...listing, fetch: (async (input, init) => {
@@ -472,7 +472,7 @@ test('a re-key after the listing\'s first request was sent makes the record writ
       const server = driftServer(pages, async (cursor) => {
         if (!rekey || cursor !== undefined) return;
         const current = await read(config);
-        rekeyed = await config.putConnectionAccount({ ...current }, current.revision);
+        rekeyed = await config.putConnectionAccount({ ...current }, current.revision, 'system');
       });
       const { outcomes } = await mount(t, config, server);
       const after = await read(config);

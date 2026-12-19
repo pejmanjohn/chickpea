@@ -163,8 +163,6 @@ export function mentionedHandleWords(text: string): string[] {
  * the reply that made them.
  */
 export function createAgentAskCollector(input: {
-  /** A delivered mention must not launch a teammate on workspace credentials. */
-  reserved?: boolean;
   turn: NormalizedSlackTurn;
   assignment: ResolvedAssignment;
   dispatch?: SlackAgentAskDispatcher | undefined;
@@ -179,7 +177,7 @@ export function createAgentAskCollector(input: {
 } {
   const deliveries: Array<{ messageTs: string; text: string }> = [];
   // A web conversation has one Agent: its replies ask nobody.
-  const eligible = !input.reserved && Boolean(input.dispatch) && !isWebConversationId(input.turn.channelId) &&
+  const eligible = Boolean(input.dispatch) && !isWebConversationId(input.turn.channelId) &&
     turnMayAskAgents(input.assignment);
   // A guest in a chain the thread's own Agent started: its answer goes back.
   const answersOwner = eligible && input.assignment.threadGuest === true &&

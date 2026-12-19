@@ -859,7 +859,7 @@ async function harness(destination?: RoutineDestination) {
       nextRunAt: MORNING, projectedDailyStarts: 1, reservations: [{ windowStart: MORNING, count: 1 }],
     },
     idempotencyKey: 'create:daily-brief',
-  });
+  }, 'system');
   const slack = fakeSlack(() => clock);
   let runs = 0;
   /** A result run's settlement, which delivery finds it by, as the run's execution records before it posts. */

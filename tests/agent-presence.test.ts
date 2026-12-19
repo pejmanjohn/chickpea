@@ -1729,7 +1729,7 @@ test('a workspace default Agent\'s denied archive takes its replacement now, so 
     const reconciler = new AgentPresenceReconciler({ config, transport, announce: null });
     await reconciler.publish({ workspaceId: 'TACME', agentId: 'agent_support', channelId: 'C_SUPPORT',
       actorMembershipId: 'membership_ada', actorSlackUserId: 'UADA' });
-    await config.deleteAgentChannelGrant('TACME', 'C_SUPPORT', 'agent_support');
+    await config.deleteAgentChannelGrant('TACME', 'C_SUPPORT', 'agent_support', 'system');
     transport.disableError = new SlackTransportError('usergroups.disable', 'permission_denied');
     await assert.rejects(
       () => reconciler.archive('agent_support', 'system', { replacementDefaultAgentId: 'agent_backup' }),
@@ -1752,7 +1752,7 @@ test('archive finishes when the Agent\'s user group no longer exists in Slack', 
     const reconciler = new AgentPresenceReconciler({ config, transport, announce: null });
     await reconciler.publish({ workspaceId: 'TACME', agentId: 'agent_support', channelId: 'C_SUPPORT',
       actorMembershipId: 'membership_ada', actorSlackUserId: 'UADA' });
-    await config.deleteAgentChannelGrant('TACME', 'C_SUPPORT', 'agent_support');
+    await config.deleteAgentChannelGrant('TACME', 'C_SUPPORT', 'agent_support', 'system');
     transport.groups = [];
     transport.disableError = new SlackTransportError('usergroups.disable', 'no_such_subteam');
     const archived = await reconciler.archive('agent_support', 'system');
@@ -1769,7 +1769,7 @@ test('archive takes only Slack\'s documented not-found code as proof a missing u
     const reconciler = new AgentPresenceReconciler({ config, transport, announce: null });
     await reconciler.publish({ workspaceId: 'TACME', agentId: 'agent_support', channelId: 'C_SUPPORT',
       actorMembershipId: 'membership_ada', actorSlackUserId: 'UADA' });
-    await config.deleteAgentChannelGrant('TACME', 'C_SUPPORT', 'agent_support');
+    await config.deleteAgentChannelGrant('TACME', 'C_SUPPORT', 'agent_support', 'system');
     transport.groups = [];
     // Not a Slack code: the group may still be live, so archive does not finish.
     transport.disableError = new SlackTransportError('usergroups.disable', 'subteam_not_found');
@@ -1790,7 +1790,7 @@ test('archive refuses a not-found answer for a user group Slack still lists', as
     const reconciler = new AgentPresenceReconciler({ config, transport, announce: null });
     await reconciler.publish({ workspaceId: 'TACME', agentId: 'agent_support', channelId: 'C_SUPPORT',
       actorMembershipId: 'membership_ada', actorSlackUserId: 'UADA' });
-    await config.deleteAgentChannelGrant('TACME', 'C_SUPPORT', 'agent_support');
+    await config.deleteAgentChannelGrant('TACME', 'C_SUPPORT', 'agent_support', 'system');
     assert.equal(transport.groups[0]?.disabled, false);
     for (const code of ['no_such_subteam', 'subteam_not_found']) {
       transport.disableError = new SlackTransportError('usergroups.disable', code);
@@ -1810,7 +1810,7 @@ test('restore finishes when Slack says the handle is already enabled', async () 
     const reconciler = new AgentPresenceReconciler({ config, transport, announce: null });
     await reconciler.publish({ workspaceId: 'TACME', agentId: 'agent_support', channelId: 'C_SUPPORT',
       actorMembershipId: 'membership_ada', actorSlackUserId: 'UADA' });
-    await config.deleteAgentChannelGrant('TACME', 'C_SUPPORT', 'agent_support');
+    await config.deleteAgentChannelGrant('TACME', 'C_SUPPORT', 'agent_support', 'system');
     assert.equal((await reconciler.archive('agent_support', 'system')).lifecycle, 'archived');
     // Someone re-enabled the group in Slack before the Agent was restored.
     transport.enableError = new SlackTransportError('usergroups.enable', 'already_enabled');
@@ -1856,7 +1856,7 @@ test('archive retry finishes when Slack says an Owner already deactivated the ha
     const reconciler = new AgentPresenceReconciler({ config, transport, announce: null });
     await reconciler.publish({ workspaceId: 'TACME', agentId: 'agent_support', channelId: 'C_SUPPORT',
       actorMembershipId: 'membership_ada', actorSlackUserId: 'UADA' });
-    await config.deleteAgentChannelGrant('TACME', 'C_SUPPORT', 'agent_support');
+    await config.deleteAgentChannelGrant('TACME', 'C_SUPPORT', 'agent_support', 'system');
     transport.disableError = new SlackTransportError('usergroups.disable', 'permission_denied');
     await assert.rejects(() => reconciler.archive('agent_support', 'system'), AgentPresenceError);
     // The Owner deactivated it in Slack, but the group list has not caught up.
@@ -1879,7 +1879,7 @@ for (const externallyDisabled of [false, true]) {
       const reconciler = new AgentPresenceReconciler({ config, transport, announce: null });
       await reconciler.publish({ workspaceId: 'TACME', agentId: 'agent_support', channelId: 'C_SUPPORT',
         actorMembershipId: 'membership_ada', actorSlackUserId: 'UADA' });
-      await config.deleteAgentChannelGrant('TACME', 'C_SUPPORT', 'agent_support');
+      await config.deleteAgentChannelGrant('TACME', 'C_SUPPORT', 'agent_support', 'system');
       assert.equal(transport.disableCalls, 0, 'removing the last grant does not disable Slack');
       transport.disableError = new SlackTransportError('usergroups.disable', 'permission_denied');
       await assert.rejects(() => reconciler.archive('agent_support', 'system'), AgentPresenceError);

@@ -1542,8 +1542,9 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   async configPutAgentModelRole(
     input: AgentModelRoleInput,
     expectedRevision?: number,
+    editor?: AgentEditor,
   ): Promise<StateRpcResult<AgentModelRole>> {
-    return this.call((stores) => stores.config.putAgentModelRole(input, expectedRevision));
+    return this.call((stores) => stores.config.putAgentModelRole(input, expectedRevision, editor ?? 'unverified'));
   }
 
   async configUpdateAgentWithModelRoles(
@@ -1593,17 +1594,19 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   async configPutAgentChannelGrant(
     input: AgentChannelGrantInput,
     expectedRevision?: number,
+    editor?: AgentEditor,
   ): Promise<StateRpcResult<AgentChannelGrant>> {
-    return this.call((stores) => stores.config.putAgentChannelGrant(input, expectedRevision));
+    return this.call((stores) => stores.config.putAgentChannelGrant(input, expectedRevision, editor ?? 'unverified'));
   }
 
   async configDeleteAgentChannelGrant(
     workspaceId: string,
     channelId: string,
     agentId: string,
+    editor?: AgentEditor,
   ): Promise<StateRpcResult<boolean>> {
     return this.call((stores) =>
-      stores.config.deleteAgentChannelGrant(workspaceId, channelId, agentId),
+      stores.config.deleteAgentChannelGrant(workspaceId, channelId, agentId, editor ?? 'unverified'),
     );
   }
 
@@ -1701,27 +1704,30 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   async configPutConnectionAccount(
     input: ConnectionAccountInput,
     expectedRevision?: number,
+    editor?: AgentEditor,
   ): Promise<StateRpcResult<ConnectionAccount>> {
-    return this.call((stores) => stores.config.putConnectionAccount(input, expectedRevision));
+    return this.call((stores) => stores.config.putConnectionAccount(input, expectedRevision, editor ?? 'unverified'));
   }
 
   async configCreateAgentOwnedConnection(
     input: AgentOwnedConnectionInput,
+    editor?: AgentEditor,
   ): Promise<StateRpcResult<AgentOwnedConnection>> {
-    return this.call((stores) => stores.config.createAgentOwnedConnection(input));
+    return this.call((stores) => stores.config.createAgentOwnedConnection(input, editor ?? 'unverified'));
   }
 
   async configApplySignInGroup(
     change: SignInGroupChange,
+    editor?: AgentEditor,
   ): Promise<StateRpcResult<ConnectionAccount[]>> {
-    return this.call((stores) => stores.config.applySignInGroup(change));
+    return this.call((stores) => stores.config.applySignInGroup(change, editor ?? 'unverified'));
   }
 
   async configReleaseSignInReference(input: {
     connectionAccountId: string;
     expectedRevision: number;
-  }): Promise<StateRpcResult<SignInReferenceRelease>> {
-    return this.call((stores) => stores.config.releaseSignInReference(input));
+  }, editor?: AgentEditor): Promise<StateRpcResult<SignInReferenceRelease>> {
+    return this.call((stores) => stores.config.releaseSignInReference(input, editor ?? 'unverified'));
   }
 
   async configListAgentConnectionBindings(
@@ -1740,15 +1746,17 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
 
   async configPutAgentConnectionBinding(
     input: AgentConnectionBindingInput,
+    editor?: AgentEditor,
   ): Promise<StateRpcResult<AgentConnectionBinding>> {
-    return this.call((stores) => stores.config.putAgentConnectionBinding(input));
+    return this.call((stores) => stores.config.putAgentConnectionBinding(input, editor ?? 'unverified'));
   }
 
   async configPutAgentConnectionBindingIfUnchanged(
     expected: AgentConnectionBinding,
     next: AgentConnectionBindingInput,
+    editor?: AgentEditor,
   ): Promise<StateRpcResult<AgentConnectionBinding | null>> {
-    return this.call((stores) => stores.config.putAgentConnectionBindingIfUnchanged(expected, next) ?? null);
+    return this.call((stores) => stores.config.putAgentConnectionBindingIfUnchanged(expected, next, editor ?? 'unverified') ?? null);
   }
 
   async configListAgentScheduleReferences(
@@ -1770,14 +1778,16 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   async configPutAgentScheduleReference(
     input: AgentScheduleReferenceInput,
     expectedRevision?: number,
+    editor?: AgentEditor,
   ): Promise<StateRpcResult<AgentScheduleReference>> {
-    return this.call((stores) => stores.config.putAgentScheduleReference(input, expectedRevision));
+    return this.call((stores) => stores.config.putAgentScheduleReference(input, expectedRevision, editor ?? 'unverified'));
   }
 
   async configRetireAgentScheduleReference(
     scheduleId: string,
+    editor?: AgentEditor,
   ): Promise<StateRpcResult<boolean>> {
-    return this.call((stores) => stores.config.retireAgentScheduleReference(scheduleId));
+    return this.call((stores) => stores.config.retireAgentScheduleReference(scheduleId, editor ?? 'unverified'));
   }
 
   async configListChannels(): Promise<StateRpcResult<ChannelConfig[]>> {

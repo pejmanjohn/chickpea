@@ -129,7 +129,7 @@ async function seedRoutine(store: RoutineStore, name = 'Support steward'): Promi
     nextRunAt: projection.nextRunAt,
     projectedDailyStarts: projection.projectedDailyStarts,
     reservations: projection.reservations,
-  }, 'routine:test:seed:support-steward');
+  }, 'routine:test:seed:support-steward', 'system');
 }
 
 test('exact Routine commands parse without model interpretation', () => {
@@ -370,7 +370,7 @@ test('exact DM commands need no deployment flag and stay scoped across threads',
       },
       nextRunAt: projection.nextRunAt, projectedDailyStarts: projection.projectedDailyStarts,
       reservations: projection.reservations, sourceVisibility: 'private',
-    }, 'routine:test:seed:direct');
+    }, 'routine:test:seed:direct', 'system');
     type AuthorityBinder = NonNullable<NonNullable<
       Parameters<typeof handleRoutineSlackRequestImpl>[2]
     >['bindAuthority']>;
@@ -387,7 +387,7 @@ test('exact DM commands need no deployment flag and stay scoped across threads',
         destinationKind: 'direct_thread', destinationBindingDigest: digest,
         createdByMembershipId: 'membership_test', runsAsMembershipId: 'membership_test',
         authorityReceiptId: `receipt_${routine.id}`, requiredConnectionAccountIds: [], state: 'active',
-      });
+      }, undefined, 'system');
     };
     const reference = await bind({
       routine: pending,
@@ -399,7 +399,7 @@ test('exact DM commands need no deployment flag and stay scoped across threads',
       routineId: pending.id, expectedVersion: pending.version,
       expectedReferenceRevision: reference.revision,
       destinationBindingDigest: reference.destinationBindingDigest!,
-    });
+    }, 'system');
     let eventSequence = 0;
     const directTurn = (
       text: string,
@@ -556,7 +556,7 @@ test('a clone whose required connection the member no longer holds writes nothin
     await config.putAgentChannelGrant({
       workspaceId: 'T_TEST', channelId: 'C_TEST', agentId: agent.id,
       status: 'active', createdByMembershipId: owner.membership.id,
-    });
+    }, undefined, 'system');
     const account = await config.putConnectionAccount({
       id: 'connection_crm', workspaceId: 'T_TEST', ownerKind: 'team', createdByMembershipId: owner.membership.id,
       providerId: 'test-provider', label: 'CRM', secretRefId: 'secret_crm', lifecycle: 'ready',
@@ -564,7 +564,7 @@ test('a clone whose required connection the member no longer holds writes nothin
         kind: 'api', allowedHosts: ['api.example.test'], pathPrefixes: ['/'],
         headerName: 'Authorization', allowedMethods: ['GET'], authMode: 'credential',
       },
-    });
+    }, undefined, 'system');
     const source = await seedRoutine(store);
     await config.putAgentScheduleReference({
       scheduleId: source.id, agentId: agent.id, workspaceId: 'T_TEST', channelId: 'C_TEST',
@@ -572,7 +572,7 @@ test('a clone whose required connection the member no longer holds writes nothin
       createdByMembershipId: owner.membership.id, runsAsMembershipId: owner.membership.id,
       authorityReceiptId: 'schedule_authority_clone', requiredConnectionAccountIds: [account.id],
       boundRoutineVersion: source.version, state: 'active',
-    });
+    }, undefined, 'system');
     const channelAssignment: ResolvedAssignment = {
       workspaceId: 'T_TEST', channelId: 'C_TEST', agentId: agent.id, agent,
     };
@@ -594,7 +594,7 @@ test('a clone whose required connection the member no longer holds writes nothin
     await config.putAgentConnectionBinding({
       agentId: agent.id, connectionAccountId: account.id, providerId: account.providerId,
       allowedCapabilities: [], enabled: true,
-    });
+    }, 'system');
     assert.match(await clone('Ev_CLONE_ACCEPTED') ?? '', /Routine created/);
     const copies = (await store.listRoutines('T_TEST', 'C_TEST')).filter(({ id }) => id !== source.id);
     assert.equal(copies.length, 1);
@@ -661,7 +661,7 @@ test('a saved request reads a user-group mention as the group\'s name', async ()
         threadTs: '1785000000.000100',
         authoritySource: 'current_request',
       },
-    }, 'routine:test:seed:support-digest');
+    }, 'routine:test:seed:support-digest', 'system');
     const detail = await handleRoutineSlackRequest(turn(`!routines show ${routine.id}`), store, { config }) ?? '';
     const name = (handle: string) => `@${SLACK_MENTION_BREAK}${handle}`;
     assert.ok(detail.includes(

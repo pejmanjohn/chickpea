@@ -172,7 +172,7 @@ async function seed(stores: AppStores): Promise<void> {
     await config.putAgentChannelGrant({
       workspaceId: WORKSPACE, channelId: CHANNEL, agentId, status: 'active',
       createdByMembershipId: ALICE, channelLabel: 'ops', channelIsPrivate: false,
-    });
+    }, undefined, 'system');
   }
   const apiPolicy = (host: string) => ({
     kind: 'api' as const, allowedHosts: [host], pathPrefixes: ['/api/'], headerName: 'Authorization',
@@ -189,11 +189,11 @@ async function seed(stores: AppStores): Promise<void> {
   for (const account of accounts) {
     await config.putConnectionAccount({
       ...account, workspaceId: WORKSPACE, createdByMembershipId: ALICE, secretRefId: `secret_${account.id}`,
-    }, 0);
+    }, 0, 'system');
     await config.putAgentConnectionBinding({
       agentId: READY_AGENT, connectionAccountId: account.id, providerId: account.providerId,
       allowedCapabilities: [], enabled: true,
-    });
+    }, 'system');
   }
 }
 
@@ -297,7 +297,7 @@ async function admittedRoutine(store: SqliteRoutineStore, suffix: string) {
       },
     },
     idempotencyKey: `create:${suffix}`,
-  });
+  }, 'system');
   const run = await store.createOccurrence({
     runId: `rrun_${suffix}`, idempotencyKey: `run:${suffix}`, routineId, routineVersion: 1,
     scheduledFor: ROUTINE_NOW, triggerSource: 'schedule', queuedAt: ROUTINE_NOW, deadlineAt: ROUTINE_NOW + 60_000,

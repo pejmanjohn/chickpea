@@ -218,7 +218,7 @@ async function exercise(lane, mount, mcp, onRead) {
   const newMemory = 'Use shipping calendar 284.';
   let opened;
   if (device) {
-    await memory.putAgentMemory({ agentId: AGENT.id, body: oldMemory, expectedRevision: 0 });
+    await memory.putAgentMemory({ agentId: AGENT.id, body: oldMemory, expectedRevision: 0 }, 'system');
     pi.setResponses([
       fauxAssistantMessage([fauxToolCall(ORDER_READ, { order: 'recent' })], { stopReason: 'toolUse' }),
       (context) => {
@@ -242,7 +242,7 @@ async function exercise(lane, mount, mcp, onRead) {
   });
   assert.equal(pi.state.callCount, device ? 2 : 1);
   if (claude) {
-    await memory.putAgentMemory({ agentId: AGENT.id, body: newMemory, expectedRevision: 1 });
+    await memory.putAgentMemory({ agentId: AGENT.id, body: newMemory, expectedRevision: 1 }, 'system');
     const answer = 'Order 43 is ready on Thursday.';
     const question = 'What about the next order, 43?';
     placement = open({ engine: claudeEngine, managed: async () => assert.fail('Unexpected managed work') });
@@ -348,11 +348,11 @@ async function exercise(lane, mount, mcp, onRead) {
   const withdrawn = 'Is the Wednesday exception available?';
   const withheld = 'Wednesday exception approved.';
   const summary = 'Read: Orders MCP (lookup_order, ok)';
-  await memory.putAgentMemory({ agentId: AGENT.id, body: oldMemory, expectedRevision: 0 });
+  await memory.putAgentMemory({ agentId: AGENT.id, body: oldMemory, expectedRevision: 0 }, 'system');
   const stale = await managedTurn({
     question: withdrawn, answer: withheld,
     inspect(prompt) { assert.ok(prompt.includes(oldMemory)); },
-    beforeRelease: () => memory.putAgentMemory({ agentId: AGENT.id, body: newMemory, expectedRevision: 1 }),
+    beforeRelease: () => memory.putAgentMemory({ agentId: AGENT.id, body: newMemory, expectedRevision: 1 }, 'system'),
   });
   assert.equal(stale.turn, 6);
   assert.equal(stale.failure, 'failed');

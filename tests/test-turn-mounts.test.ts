@@ -556,7 +556,7 @@ test('a GET or HEAD that overrides its method never resolves a connection, on a 
 test("a test run's connection scopes allow only reads, so a POST is refused with readsOnly forced off", async (t) => {
   useDeploymentKeyring(t);
   await withTestRunLane(async (lane) => {
-    await saveConnectionAccountSecret(`secret_${API_ACCOUNT}`, 'sk-orders');
+    await saveConnectionAccountSecret(`secret_${API_ACCOUNT}`, 'sk-orders', undefined, undefined, 'system');
     const testRun = await testPlan(lane);
     const slack = compileAgentRunPlan(await renderableParts(lane), { turn: lane.turn, instructions: 'Answer.', memoryEpoch: 1 });
     const access = (plan: RuntimePlanV2) => resolveRuntimePlanConnectionAccess(plan, { timeoutMs: 1_000 });
@@ -590,7 +590,7 @@ test("a test run's connection scopes allow only reads, so a POST is refused with
 async function redeclare(toolPolicies: Record<string, { effect: 'read' | 'write' }>): Promise<void> {
   const config = getConfigStore();
   const account = (await config.listConnectionAccounts(WORKSPACE)).find(({ id }) => id === MCP_ACCOUNT)!;
-  await config.putConnectionAccount({ ...account, policy: { ...account.policy, toolPolicies } } as never, account.revision);
+  await config.putConnectionAccount({ ...account, policy: { ...account.policy, toolPolicies } } as never, account.revision, 'system');
 }
 
 test('a test run stops calling an MCP tool once an Admin no longer declares it a read', async () => {
@@ -624,7 +624,7 @@ async function rediscover(tool: string, readOnlyHint: boolean): Promise<void> {
   const account = (await config.listConnectionAccounts(WORKSPACE)).find(({ id }) => id === MCP_ACCOUNT)!;
   if (account.policy.kind !== 'mcp') throw new Error('not the lane\'s MCP account');
   const discoveredTools = account.policy.discoveredTools.map((entry) => entry.name === tool ? { ...entry, readOnlyHint } : entry);
-  await config.putConnectionAccount({ ...account, policy: { ...account.policy, discoveredTools } }, account.revision);
+  await config.putConnectionAccount({ ...account, policy: { ...account.policy, discoveredTools } }, account.revision, 'system');
 }
 
 test('a test run stops calling a tool marked as a read once its server says it changes things', async () => {

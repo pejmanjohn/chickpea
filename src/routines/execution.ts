@@ -1116,7 +1116,7 @@ async function pauseForAuthorityFailure(
       actorClass: 'system',
       reasonCode: failureClass,
       idempotencyKey: `routine:authority-pause:${routine.id}:${routine.version}:${failureClass}`,
-    }).catch(() => undefined),
+    }, 'system').catch(() => undefined),
   ]);
 }
 

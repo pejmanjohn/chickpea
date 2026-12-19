@@ -106,7 +106,7 @@ async function withHarness(
       await stores.config.putAgentChannelGrant({
         workspaceId: 'T1', channelId: 'C1', agentId, status: 'active',
         createdByMembershipId: owner.membership.id, channelLabel: 'ops', channelIsPrivate: false,
-      }, 0);
+      }, 0, 'system');
     }
 
     const binding = { workspaceId: 'T1', appId: 'A1', botUserId: 'UBOT', bindingId: 'binding1' };
@@ -400,7 +400,7 @@ test('covers AE4: a stop from someone who may not use the thread\'s Agent gets a
   await withHarness(async (harness) => {
     await startRun(harness);
     // The Agent lost its place in the Channel mid-run: nobody may talk to it there.
-    await harness.stores.config.deleteAgentChannelGrant('T1', 'C1', 'agent_ops');
+    await harness.stores.config.deleteAgentChannelGrant('T1', 'C1', 'agent_ops', 'system');
     await harness.deliver({ ts: '1800000010.000100', threadTs: ROOT_TS, user: 'U2', text: 'stop' });
 
     assert.equal(await stopRecordOf(harness), undefined, 'the run continues');
@@ -447,7 +447,7 @@ async function startGroupRun(harness: Harness, rootTs: string): Promise<string> 
 
 /** @ops leaves its public Channel mid-run: in a group DM nobody may use it now. */
 async function narrowOps(harness: Harness): Promise<void> {
-  await harness.stores.config.deleteAgentChannelGrant('T1', 'C1', 'agent_ops');
+  await harness.stores.config.deleteAgentChannelGrant('T1', 'C1', 'agent_ops', 'system');
 }
 
 async function stopOfRow(harness: Harness, id: string) {
@@ -613,7 +613,7 @@ test('the Node path refuses a stop across a handoff the same way and lets someon
     await harness.stores.config.putAgentChannelGrant({
       workspaceId: 'T1', channelId: 'C1', agentId: 'agent_ops', status: 'active',
       createdByMembershipId: harness.ownerMembershipId, channelLabel: 'ops', channelIsPrivate: false,
-    }, 0);
+    }, 0, 'system');
     await harness.deliver({
       channel: GROUP_DM, channelType: 'mpim', ts: '1800001030.000100', threadTs: rootTs, text: '<@UBOT> stop',
     });
@@ -631,7 +631,7 @@ test('in a Channel, a plain "stop" after a handoff to Chickpea stops the Agent\'
     const handoff = 'msg:C1:1800000010.000100';
 
     // The Agent lost its place in the Channel mid-run: nobody may talk to it there.
-    await harness.stores.config.deleteAgentChannelGrant('T1', 'C1', 'agent_ops');
+    await harness.stores.config.deleteAgentChannelGrant('T1', 'C1', 'agent_ops', 'system');
     await harness.deliver({ ts: '1800000020.000100', threadTs: ROOT_TS, user: 'U2', text: 'stop' });
     assert.equal(await stopRecordOf(harness), undefined, 'the run continues');
     assert.equal(await stopOfRow(harness, handoff), undefined);
@@ -644,7 +644,7 @@ test('in a Channel, a plain "stop" after a handoff to Chickpea stops the Agent\'
     await harness.stores.config.putAgentChannelGrant({
       workspaceId: 'T1', channelId: 'C1', agentId: 'agent_ops', status: 'active',
       createdByMembershipId: harness.ownerMembershipId, channelLabel: 'ops', channelIsPrivate: false,
-    }, 0);
+    }, 0, 'system');
     await harness.deliver({ ts: '1800000030.000100', threadTs: ROOT_TS, user: 'U2', text: 'stop' });
     const stop = await stopRecordOf(harness);
     assert.equal(stop?.role === 'stopped' && stop.stopperUserId, 'U2');

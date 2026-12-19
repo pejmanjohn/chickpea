@@ -126,17 +126,14 @@ export async function resolveAgentRunPlan(input: AgentRunPlanRequest): Promise<A
           })
         : undefined,
       input.resolvedModel ? undefined : resolveModel(assignment.agentId, input.model, { settings, ...(env ? { env } : {}) }),
-      // Image generation would use a separate workspace credential.
-      input.resolvedModel?.runtimeModelRoute?.source === 'native_engine'
-        ? { unset: true, reason: 'role_unset' } as const
-        : resolveAgentModelRoleFromStore({
-            role: 'image',
-            workspaceId: input.workspaceId,
-            agent: { id: assignment.agent.id, kind: assignment.agent.kind },
-            reader: input.roles,
-            ...(env ? { env } : {}),
-            settings,
-          }),
+      resolveAgentModelRoleFromStore({
+        role: 'image',
+        workspaceId: input.workspaceId,
+        agent: { id: assignment.agent.id, kind: assignment.agent.kind },
+        reader: input.roles,
+        ...(env ? { env } : {}),
+        settings,
+      }),
       // A connected hosted browser mounts the browser tools. The key stays in
       // settings and is read again at call time; only the capability is frozen.
       browserCapabilityForTurn(settings, env),

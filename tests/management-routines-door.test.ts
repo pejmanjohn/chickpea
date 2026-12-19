@@ -171,7 +171,7 @@ test('an editor takes over a Channel routine whose Runs as authority broke, and 
       actorClass: 'operator',
       reasonCode: 'schedule_authority_missing',
       idempotencyKey: 'test:authority-pause',
-    });
+    }, 'system');
     const [inspected] = await routinesFor(f, mcp(f.owner));
     assert.equal(inspected?.state, 'paused');
     assert.equal(inspected.pausedReason, 'schedule_authority_missing');

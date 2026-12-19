@@ -73,10 +73,10 @@ async function bindManaged(
       kind: 'managed', adapterId: 'composio', toolkit, principalRef: `chickpea:${options.ownerKind}`,
       accountRef: `account_${toolkit}_${options.ownerKind}`, allowedCapabilities: [`${toolkit}.read`],
     },
-  } as never);
+  } as never, undefined, 'system');
   await f.config.putAgentConnectionBinding({
     agentId: 'agent_research', connectionAccountId: account.id, providerId: account.providerId, allowedCapabilities: [], enabled: true,
-  });
+  }, 'system');
   return account;
 }
 
@@ -201,7 +201,7 @@ test('Reconnect: a connection that was ready says nothing about the new sign-in;
   assert.deepEqual(rows(connect.shown), ['HubSpot · For everyone who uses Research · [Reconnect]']);
   await connect.dispatch({ type: 'reread', now: clock.now });
   await connect.press('connect');
-  await f.config.putConnectionAccount({ ...broken, lifecycle: 'ready' } as never, broken.revision);
+  await f.config.putConnectionAccount({ ...broken, lifecycle: 'ready' } as never, broken.revision, 'system');
   await connect.dispatch({ type: 'reread', now: clock.now });
   assert.equal(connect.state.view.kind, 'connected', 'it needed attention, and now it is ready');
   assert.deepEqual(rows(connect.shown), ['HubSpot is connected · [Open in Slack]']);
@@ -370,7 +370,7 @@ test('a custom connection, once ready, is checked with one request, and the card
   await connect.press('connect');
 
   const [account] = (await f.config.listConnectionAccounts(f.owner.binding.slackTeamId!)).filter(({ label }) => label === 'Statusboard API');
-  await f.config.putConnectionAccount({ ...account!, lifecycle: 'ready' } as never, account!.revision);
+  await f.config.putConnectionAccount({ ...account!, lifecycle: 'ready' } as never, account!.revision, 'system');
   await connect.dispatch({ type: 'tick', now: clock.now });
   assert.equal(connect.state.view.kind, 'connected');
   assert.deepEqual(rows(connect.shown), ['Statusboard API is connected · Chickpea checked it. It answered. · [Open in Slack]']);
@@ -513,7 +513,7 @@ test('connected, with no Slack link to open, it says where to try the Agent: a m
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_SUPPORT', agentId: 'agent_research', status: 'active',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'support',
-  });
+  }, undefined, 'system');
   const result = await call('connect_service', { agentId: 'agent_research', service: 'Gmail', owner: 'me', idempotencyKey: 'gmail-try' });
   const { links: _links, ...agent } = result.structuredContent!.agent;
   assert.deepEqual(agent.channels, [{ channelId: 'C_SUPPORT', name: 'support' }]);

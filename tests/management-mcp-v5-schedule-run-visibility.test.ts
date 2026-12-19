@@ -147,12 +147,12 @@ async function harness(t: TestContext, suffix: string) {
           reservations: [{ windowStart: NOW + 9 * HOUR, count: 1 }],
         },
         idempotencyKey: `create:brief:${channelId}`,
-      });
+      }, 'system');
       await f.config.putAgentScheduleReference({
         scheduleId: routine.id, agentId: AGENT, workspaceId: f.workspaceId, channelId,
         createdByMembershipId: f.owner.membership.id, runsAsMembershipId: f.owner.membership.id,
         authorityReceiptId: 'receipt_brief', requiredConnectionAccountIds: [], state: 'active',
-      });
+      }, undefined, 'system');
       return routine;
     },
     /**

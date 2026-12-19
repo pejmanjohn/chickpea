@@ -137,7 +137,7 @@ async function host(dir, phase, point, binaryMount) {
           return secretField;
         },
       });
-      await getMemoryStateStore().putAgentMemory({ agentId: AGENT.id, body: memoryText, expectedRevision: 0 });
+      await getMemoryStateStore().putAgentMemory({ agentId: AGENT.id, body: memoryText, expectedRevision: 0 }, 'system');
       const request = await privateQuestion(installation, lane, route.model, 'Order 42?');
       assert.equal((await lifecycle.start(request)).kind, 'admitted');
       await work;
@@ -159,14 +159,14 @@ async function host(dir, phase, point, binaryMount) {
   assert.equal(job.instanceId, instanceId);
   for (const [key, value] of Object.entries(route)) assert.equal(job[key], value);
   if (point === 'memory-changed') {
-    await getMemoryStateStore().putAgentMemory({ agentId: AGENT.id, body: 'The calendar changed.', expectedRevision: 1 });
+    await getMemoryStateStore().putAgentMemory({ agentId: AGENT.id, body: 'The calendar changed.', expectedRevision: 1 }, 'system');
   }
   if (point === 'read-revoked') {
     const config = getConfigStore();
     const account = (await config.listConnectionAccounts(WORKSPACE)).find(({ id }) => id === MCP_ACCOUNT);
     await config.putConnectionAccount({
       ...account, policy: { ...account.policy, toolPolicies: { lookup_order: { effect: 'write' } } },
-    }, account.revision);
+    }, account.revision, 'system');
   }
   const cancel = point === 'cancel' || phase === 'lose-cancel';
   if (!cancel) {

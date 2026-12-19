@@ -107,12 +107,6 @@ test('the collector hands over handle-bearing replies once, after delivery, and 
     teammates: [{ name: 'Finance', handle: 'finance', userGroupId: 'SFINANCE' }],
   } as ResolvedAssignment;
   const requests: SlackAgentAskRequest[] = [];
-  const reserved = createAgentAskCollector({
-    turn: turn({}), assignment, reserved: true, dispatch: async request => { requests.push(request); },
-  });
-  reserved.note({ messageTs: '100.3', text: '@finance what is Q3?' });
-  await reserved.flush();
-  assert.equal(requests.length, 0, 'a subscription reply cannot initiate a workspace-funded turn');
   const collector = createAgentAskCollector({
     turn: turn({ requesterTimezone: 'America/New_York' }),
     assignment,
@@ -328,7 +322,7 @@ async function routingFixture() {
     await store.putAgentChannelGrant({
       workspaceId: 'T1', channelId: 'C1', agentId: agent.id, status: 'active',
       createdByMembershipId: 'membership_owner', channelLabel: 'support', channelIsPrivate: false,
-    });
+    }, undefined, 'system');
   }
   await store.putAgentThreadRoute({
     workspaceId: 'T1', channelId: 'C1', threadTs: '100.1', agentId: support.id,
@@ -436,7 +430,7 @@ async function withGatewayLane(
       await stores.config.putAgentChannelGrant({
         workspaceId: 'T1', channelId: 'C1', agentId: agent.id, status: 'active',
         createdByMembershipId: owner.membership.id, channelLabel: 'team', channelIsPrivate: false,
-      }, 0);
+      }, 0, 'system');
     }
     const posts: Array<Record<string, unknown>> = [];
     const binding = { workspaceId: 'T1', appId: 'A1', botUserId: 'UBOT', bindingId: 'binding1' };
@@ -1394,6 +1388,35 @@ test('co-addressing checks the engine independently, including when it is mentio
     assert.deepEqual(jobs.map(job => job.assignment.agentId), ['agent_support', 'agent_support']);
     assert.deepEqual(posts, []);
   }, { engineFinance: true, financeCreator: 'someone_else' });
+});
+
+test('the funded guest hands its answer back to the ordinary owner through the collector', async () => {
+  await withGatewayLane(async ({ stores, gateway, jobs, enqueueTurn }) => {
+    const ownerMembershipId = (await stores.config.getAgent('agent_finance')).creatorMembershipId!;
+    const env = { ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([
+      { agentId: 'agent_finance', engine: 'claude-code', ownerMembershipId },
+    ]) };
+    const provided = { stores, gatewayClient: gateway, enqueueTurn };
+    await processGatewaySlackEnvelope({
+      workspaceId: 'T1', eventId: 'Ev9150', eventTime: 9150,
+      event: { type: 'message', channel: 'C1', channel_type: 'channel', user: 'U1', ts: '9150.000100',
+        text: '<!subteam^SSUPPORT|@support> check a refund' },
+    }, env, gateway, { stores, enqueueTurn });
+    await processSlackAgentAsks({
+      turn: jobs[0]!.turn, fromAgentId: 'agent_support', fromThreadOwner: true,
+      deliveries: [{ messageTs: '9150.000200', text: '@finance was the refund paid?' }],
+    }, env, provided);
+    const guest = jobs[1]!;
+    assert.equal(guest.assignment.agentId, 'agent_finance');
+    const collector = createAgentAskCollector({
+      turn: guest.turn, assignment: guest.assignment,
+      dispatch: async request => { await processSlackAgentAsks(request, env, provided); },
+    });
+    collector.note({ messageTs: '9150.000300', text: 'Yes.' });
+    await collector.flush('succeeded');
+    assert.equal(jobs[2]?.assignment.agentId, 'agent_support');
+    assert.equal(jobs[2]?.turn.agentAsk?.handedBack, true);
+  }, { engineFinance: true });
 });
 
 test('an ordinary guest cannot hand a reply back on a changed payer’s subscription', async () => {

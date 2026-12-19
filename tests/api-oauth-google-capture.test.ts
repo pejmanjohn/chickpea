@@ -34,7 +34,7 @@ test('Google\'s authorize, token, identity and refresh requests are pinned byte 
   };
   const dependencies = { settings, fetchFn, now: () => now, randomId: () => `nonce-${++nonce}` };
   try {
-    await saveApiOAuthClient(REF, { provider: 'google', clientId: 'google-client-id', clientSecret: 'google-client-secret' }, settings);
+    await saveApiOAuthClient(REF, { provider: 'google', clientId: 'google-client-id', clientSecret: 'google-client-secret' }, settings, 'system');
     const started = await startApiOAuthAuthorization({
       ref: REF, provider: 'google', callbackUrl: CALLBACK_URL,
       scopes: ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/calendar.events'],

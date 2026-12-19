@@ -1,3 +1,4 @@
+import type { AgentEditor } from '../config/store.ts';
 export class MemoryStateError extends Error {
   override readonly name: string = 'MemoryStateError';
 
@@ -28,12 +29,12 @@ export interface PutAgentMemoryInput {
 
 export type MemoryRpcRequest =
   | { kind: 'get_agent_memory'; agentId: string }
-  | { kind: 'put_agent_memory'; input: PutAgentMemoryInput };
+  | { kind: 'put_agent_memory'; input: PutAgentMemoryInput; editor?: AgentEditor };
 
 export type MemoryRpcResponse = { kind: 'agent_memory'; memory: AgentMemory };
 
 export interface MemoryStateStore {
   getAgentMemory(agentId: string): Promise<AgentMemory>;
-  putAgentMemory(input: PutAgentMemoryInput): Promise<AgentMemory>;
+  putAgentMemory(input: PutAgentMemoryInput, editor: AgentEditor): Promise<AgentMemory>;
   close?(): void;
 }

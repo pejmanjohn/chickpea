@@ -252,7 +252,7 @@ async function harness(t: TestContext, suffix: string, options: {
       },
     },
     idempotencyKey: `create:${suffix}`,
-  });
+  }, 'system');
   const created = await store.createOccurrence({
     runId: `rrun_${suffix}`, idempotencyKey: `run:${suffix}`, routineId: routine.id, routineVersion: 1,
     scheduledFor: NOW, triggerSource: 'schedule', queuedAt: NOW, deadlineAt: NOW + ROUTINE_LIMITS.occurrenceDeadlineMs,

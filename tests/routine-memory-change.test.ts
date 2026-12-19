@@ -77,8 +77,8 @@ async function harness(t: TestContext, suffix: string): Promise<Harness> {
   await configStore.putAgentChannelGrant({
     workspaceId: WORKSPACE, channelId: CHANNEL, agentId: config.agentId, status: 'active',
     createdByMembershipId: 'membership_rmem', channelLabel: 'ops', channelIsPrivate: false,
-  });
-  await memory.putAgentMemory({ agentId: config.agentId, body: MEMORY, expectedRevision: 0 });
+  }, undefined, 'system');
+  await memory.putAgentMemory({ agentId: config.agentId, body: MEMORY, expectedRevision: 0 }, 'system');
 
   const history: Array<Record<string, unknown>> = [];
   const posts: string[] = [];
@@ -121,7 +121,7 @@ async function harness(t: TestContext, suffix: string): Promise<Harness> {
       },
     },
     idempotencyKey: `create:${suffix}`,
-  });
+  }, 'system');
   const occurrence = await store.createOccurrence({
     runId: `rrun_${suffix}`, idempotencyKey: `run:${suffix}`, routineId: routine.id, routineVersion: 1,
     scheduledFor: NOW, triggerSource: 'schedule', queuedAt: NOW, deadlineAt: NOW + 60_000,
@@ -169,7 +169,7 @@ async function anotherRunSaves(h: Harness): Promise<void> {
   const live = await h.memory.getAgentMemory(config.agentId);
   await h.memory.putAgentMemory({
     agentId: config.agentId, body: `${live.body}\n\nOpen tickets are counted on weekdays.`, expectedRevision: live.revision,
-  });
+  }, 'system');
 }
 
 function interrupted(): never {
@@ -204,7 +204,7 @@ test('a routine resumed after another run saved its memory delivers its result',
 test('a routine resumed after its first memory was saved delivers its result', async (t) => {
   const h = await harness(t, 'first-memory');
   const live = await h.memory.getAgentMemory(config.agentId);
-  await h.memory.putAgentMemory({ agentId: config.agentId, body: '', expectedRevision: live.revision });
+  await h.memory.putAgentMemory({ agentId: config.agentId, body: '', expectedRevision: live.revision }, 'system');
   assert.equal(await h.attempt(async () => interrupted()), 'resumable');
   await anotherRunSaves(h);
   assert.equal(await h.attempt(async () => result()), 'completed');
@@ -231,7 +231,7 @@ test('a routine whose Channel grant stops being active while it runs still fails
     await h.configStore.putAgentChannelGrant({
       workspaceId: WORKSPACE, channelId: CHANNEL, agentId: config.agentId, status: 'needs_attention',
       createdByMembershipId: 'membership_rmem', channelLabel: 'ops', channelIsPrivate: false,
-    });
+    }, undefined, 'system');
     return result();
   }), 'completed');
   const run = await h.run();

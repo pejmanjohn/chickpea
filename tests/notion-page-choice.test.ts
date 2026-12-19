@@ -235,7 +235,7 @@ async function sharedTeamSignIn(notion: Workspace) {
         allowedCapabilities: capabilities, enabled: true,
       },
     },
-  });
+  }, 'system');
 }
 
 test('an Agent is offered the roots its sign-in lists, and may limit itself to those only', async () => {
@@ -365,7 +365,7 @@ test('a capability change landing while a page choice is saved is never written 
     const before = (await notion.accountOf('agent_ops')).binding;
     const narrowed = before.allowedCapabilities.slice(0, -1);
     assert.ok(narrowed.length > 0 && narrowed.length < before.allowedCapabilities.length);
-    notion.beforeNextBindingWrite(() => notion.config.putAgentConnectionBinding({ ...before, allowedCapabilities: narrowed }));
+    notion.beforeNextBindingWrite(() => notion.config.putAgentConnectionBinding({ ...before, allowedCapabilities: narrowed }, 'system'));
     await assert.rejects(
       notion.choose('agent_ops', { mode: 'only', pages: [TEAM_PLAN.id] }),
       (error) => error instanceof ManagedResourceSelectionError && error.code === 'stale',
@@ -383,7 +383,7 @@ test('a binding whose stored map could not be read is not saved back as a choice
   try {
     await notion.connect('ca_team');
     const { binding } = await notion.accountOf('agent_ops');
-    await notion.config.putAgentConnectionBinding({ ...binding, resourceConstraints: { unreadable: [] } });
+    await notion.config.putAgentConnectionBinding({ ...binding, resourceConstraints: { unreadable: [] } }, 'system');
     await assert.rejects(
       notion.choose('agent_ops', { mode: 'only', pages: [TEAM_PLAN.id] }),
       (error) => error instanceof ManagedResourceSelectionError && error.code === 'invalid',

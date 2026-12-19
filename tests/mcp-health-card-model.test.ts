@@ -43,7 +43,7 @@ async function seedOps(f: ManagementAdapterFixture, teamId: string) {
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_SUPPORT', agentId: 'agent_ops', status: 'active',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'support', channelIsPrivate: false,
-  });
+  }, undefined, 'system');
   const api = (host: string) => ({
     kind: 'api' as const, allowedHosts: [host], pathPrefixes: ['/api/'], headerName: 'Authorization',
     allowedMethods: ['GET' as const], authMode: 'credential' as const,
@@ -64,10 +64,10 @@ async function seedOps(f: ManagementAdapterFixture, teamId: string) {
     stored[account.id] = await f.config.putConnectionAccount({
       ...account, ownerKind: 'team', workspaceId: teamId, createdByMembershipId: f.owner.membership.id,
       secretRefId: `secret_${account.id}`,
-    } as never, 0);
+    } as never, 0, 'system');
     await f.config.putAgentConnectionBinding({
       agentId: 'agent_ops', connectionAccountId: account.id, providerId: account.providerId, allowedCapabilities: [], enabled: true,
-    });
+    }, 'system');
   }
   return stored;
 }
@@ -285,7 +285,7 @@ test('coming back into view reads the Agent: a connection that became ready read
   await health.press(fixOf(health.shown, 'Linear'));
 
   const linear = (await f.config.listConnectionAccounts(teamId)).find(({ id }) => id === 'connection_linear')!;
-  await f.config.putConnectionAccount({ ...linear, lifecycle: 'ready' } as never, stored.connection_linear!.revision);
+  await f.config.putConnectionAccount({ ...linear, lifecycle: 'ready' } as never, stored.connection_linear!.revision, 'system');
   await health.dispatch({ type: 'reread', now: clock.now });
   assert.equal(health.shown.title, '2 things need attention');
   assert.deepEqual(rows(health.shown).slice(0, 2), [
@@ -309,7 +309,7 @@ test('unknown reads as unknown, never healthy; a clean check reads healthy', asy
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_PRIVATE', agentId: 'agent_quiet', status: 'active',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'private', channelIsPrivate: true,
-  });
+  }, undefined, 'system');
   const quiet = card();
   await quiet.result(await call('check_agent', { agentId: 'agent_quiet' }));
   assert.equal(quiet.shown.title, 'No problems found');
@@ -373,7 +373,7 @@ test('a Channel Chickpea has no name for reads as "a private Channel", never its
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C0UNNAMED01', agentId: 'agent_quiet', status: 'active',
     createdByMembershipId: f.owner.membership.id, channelIsPrivate: true,
-  });
+  }, undefined, 'system');
   const result = await call('check_agent', { agentId: 'agent_quiet', place: 'C0UNNAMED01' });
   const checks = result.structuredContent!.checks as Array<{ part: string; name: string; channelId?: string }>;
   assert.deepEqual(

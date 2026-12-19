@@ -155,7 +155,7 @@ async function grantChannel(f: ManagementAdapterFixture, agentId: string, status
     agentId,
     status,
     createdByMembershipId: f.owner.membership.id,
-  });
+  }, undefined, 'system');
 }
 
 for (const protocol of [LEGACY, MODERN]) {
@@ -645,8 +645,8 @@ test('one Agent\'s connections read alone match the workspace snapshot, and only
         id, workspaceId: teamId, ownerKind: owner ? 'member' : 'team', ...owner ? { ownerMembershipId: owner } : {},
         createdByMembershipId: owner ?? f.owner.membership.id, providerId: id, label: id, lifecycle, secretRefId: `secret_${id}`,
         policy: { kind: 'api', allowedHosts: [`${kind}.example`], pathPrefixes: [], headerName: 'Authorization', allowedMethods: ['GET'], authMode: 'credential' },
-      } as never, 0);
-      await f.config.putAgentConnectionBinding({ agentId, connectionAccountId: id, providerId: id, allowedCapabilities: [], enabled: true });
+      } as never, 0, 'system');
+      await f.config.putAgentConnectionBinding({ agentId, connectionAccountId: id, providerId: id, allowedCapabilities: [], enabled: true }, 'system');
     }
   }
   const snapshot = (await f.service.inspectWorkspace(member)).agents.find(({ id }) => id === 'agent_shared')!;

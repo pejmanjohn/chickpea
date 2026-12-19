@@ -595,7 +595,7 @@ test('reconnect and revoke reach only their owner and keep resource restrictions
           allowedCapabilities: ['analytics.reports.run'],
           resourceConstraints: { propertyIds: ['property_primary'] }, enabled: true,
         },
-      });
+      }, 'system');
 
       // B has the same local IDs but none of A's accounts: nothing to reach.
       const contextB = await project.providerContext(b.env, b.settings);
@@ -1147,7 +1147,7 @@ test('hosted Admin Retry refuses before inspecting any account, even mid-reconci
           accountRef: 'ca_admin_gmail', allowedCapabilities: ['gmail.profile.read'],
           providerGeneration: 1, providerLineage: 'a'.repeat(24),
         },
-      }, 0);
+      }, 0, 'system');
       // A damaged record reads as a pending reconciliation of the shared project.
       platform.values.set(PREPARATION, '{not json');
       const writes = platform.writes;

@@ -106,7 +106,7 @@ async function dispatchedOccurrence(
         projectedDailyStarts: triggerSource === 'once' ? 0 : 1, reservations: [{ windowStart: DUE_AT, count: 1 }] },
       idempotencyKey: 'create:top_chart',
       ...(destination ? { destination } : {}),
-    });
+    }, 'system');
     const run = await store.createOccurrence({
       runId: 'rrun_top_chart', idempotencyKey: 'run:top_chart', routineId: 'routine_top_chart',
       routineVersion: 1, scheduledFor: DUE_AT, triggerSource, queuedAt: DUE_AT, deadlineAt: DUE_AT + 60_000,

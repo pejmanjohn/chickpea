@@ -55,11 +55,11 @@ async function fixture() {
       headerNames: [], discoveredTools: [{ name: 'list_errors' }], allowedTools: ['list_errors'],
       oauthAttemptId: '6f1c1f5e-7a55-4c55-9a4c-3f1f2d8b9e10',
     },
-  }, 0);
+  }, 0, 'system');
   await config.putAgentConnectionBinding({
     agentId, connectionAccountId: account.id, providerId: 'bugsnag',
     allowedCapabilities: ['list_errors'], enabled: true,
-  });
+  }, 'system');
   for (const [scheduleId, requiredConnectionAccountIds] of [
     ['schedule_triage', [account.id]], ['schedule_digest', []],
   ] as const) {
@@ -68,7 +68,7 @@ async function fixture() {
       createdByMembershipId: actorMembershipId, runsAsMembershipId: actorMembershipId,
       authorityReceiptId: `authority_${scheduleId}`,
       requiredConnectionAccountIds: [...requiredConnectionAccountIds], state: 'active',
-    });
+    }, undefined, 'system');
   }
   const ref = connectionAccountOAuthRef(account.id);
   const tokenKey = mcpOAuthSettingKeys(ref)[2];
@@ -125,7 +125,7 @@ test('later turns name a demoted team MCP connection for an admin until it is re
     ]);
 
     const [account] = await f.config.listConnectionAccounts('T_MCP');
-    const ready = await f.config.putConnectionAccount({ ...account!, lifecycle: 'ready' }, account!.revision);
+    const ready = await f.config.putConnectionAccount({ ...account!, lifecycle: 'ready' }, account!.revision, 'system');
     assert.equal(ready.policy.kind === 'mcp' && ready.policy.attention, undefined, 'a ready write drops the reason');
     const reconnected = await resolveConnectionAccountContext(f.context);
     assert.equal(reconnected.effective.length, 1);
@@ -142,12 +142,12 @@ test('an abandoned admin reconnect of a working team MCP account is named until 
       ...f.account,
       lifecycle: 'pending',
       policy: { ...f.account.policy, oauthAttemptId: '0b4f2a8e-1c3d-4e5f-8a9b-7c6d5e4f3a2b' },
-    }, f.account.revision);
+    }, f.account.revision, 'system');
     const abandoned = await resolveConnectionAccountContext(f.context);
     assert.deepEqual(abandoned.effective, []);
     assert.deepEqual(abandoned.teamReconnects, [{ providerId: 'bugsnag', label: 'BugSnag' }]);
 
-    await f.config.putConnectionAccount({ ...started, lifecycle: 'ready' }, started.revision);
+    await f.config.putConnectionAccount({ ...started, lifecycle: 'ready' }, started.revision, 'system');
     assert.deepEqual((await resolveConnectionAccountContext(f.context)).teamReconnects, []);
   } finally { f.close(); }
 });
@@ -221,10 +221,10 @@ for (const winner of ['reconnected', 'refreshed', 'disconnected'] as const) {
     try {
       const result = f.resolve(async () => {
         if (winner === 'reconnected') {
-          await f.config.putConnectionAccount({ ...f.account }, f.account.revision);
+          await f.config.putConnectionAccount({ ...f.account }, f.account.revision, 'system');
         }
         if (winner === 'disconnected') {
-          await f.config.putConnectionAccount({ ...f.account, lifecycle: 'revoked' }, f.account.revision);
+          await f.config.putConnectionAccount({ ...f.account, lifecycle: 'revoked' }, f.account.revision, 'system');
           await f.settings.deleteSetting(f.tokenKey);
         } else {
           await f.settings.setSetting(f.tokenKey, winnerToken);
@@ -250,7 +250,7 @@ test('a rejection reported after a reconnect advanced the account revision does 
     const result = f.resolve(async () => {
       // A reconnect finished while the refresh was in flight, but its token
       // write landed after this caller's delete.
-      await f.config.putConnectionAccount({ ...f.account }, f.account.revision);
+      await f.config.putConnectionAccount({ ...f.account }, f.account.revision, 'system');
       return rejectGrant(TOKEN_ENDPOINT);
     });
     await assert.rejects(result, { code: 'reauthorization_required' });
@@ -262,7 +262,7 @@ test('a rejection reported after a reconnect advanced the account revision does 
 test('a missing credential during a reconnect leaves the pending account alone', async () => {
   const f = await fixture();
   try {
-    const pending = await f.config.putConnectionAccount({ ...f.account, lifecycle: 'pending' }, f.account.revision);
+    const pending = await f.config.putConnectionAccount({ ...f.account, lifecycle: 'pending' }, f.account.revision, 'system');
     await f.settings.deleteSetting(f.tokenKey);
     await assert.rejects(
       f.resolve(async () => assert.fail('no provider request without a credential')),

@@ -10,6 +10,7 @@ import { ROUTINE_LIMITS } from '../src/routines/limits.ts';
 import { normalizeRoutineSchedule } from '../src/routines/schedule.ts';
 import { RoutineService } from '../src/routines/service.ts';
 import { agentRoutineDeletion, RoutineStoreLogic, SqliteRoutineStore } from '../src/routines/store.ts';
+import { enroll } from './fixtures/engine-binding.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
 import {
   RoutineStateError,
@@ -79,7 +80,7 @@ async function confirmDraft(
     channelId: 'C_TEST',
     previewHash,
     idempotencyKey: `routine:confirm:${suffix}`,
-  });
+  }, 'system');
 }
 
 test('routine schema is additive and portable across the target-neutral StateDb contract', () => {
@@ -154,23 +155,23 @@ test('revisions an older build wrote read back with no save surface, beside new 
     store.save({
       actorId: 'U_MEMBER', actorClass: 'operator', workspaceId: 'T_TEST', channelId: 'C_TEST',
       draft: createDraft(routineId), saveSurface, idempotencyKey: `save:${routineId}`,
-    });
+    }, 'system');
     assert.equal(store.listRevisions(routineId)[0]?.saveSurface, saveSurface);
   }
   store.save({
     actorId: 'U_MEMBER', actorClass: 'operator', workspaceId: 'T_TEST', channelId: 'C_TEST',
     draft: createDraft('routine_unrecorded'), idempotencyKey: 'save:routine_unrecorded',
-  });
+  }, 'system');
   assert.equal(store.listRevisions('routine_unrecorded')[0]?.saveSurface, undefined, 'a save that names no surface records none');
   assert.throws(() => store.save({
     actorId: 'U_MEMBER', actorClass: 'operator', workspaceId: 'T_TEST', channelId: 'C_TEST',
     draft: createDraft('routine_unknown'), saveSurface: 'email' as never, idempotencyKey: 'save:routine_unknown',
-  }), /surface is invalid/);
+  }, 'system'), /surface is invalid/);
   const slack = store.getRoutine('routine_slack')!;
   store.control({
     routineId: slack.id, expectedVersion: slack.version, action: 'pause', actorId: 'U_MEMBER', actorClass: 'operator',
     idempotencyKey: 'control:routine_slack:pause',
-  });
+  }, 'system');
   assert.deepEqual(store.listRevisions('routine_slack').map(({ saveSurface }) => saveSurface), ['slack', undefined],
     'a control is not a save and records no surface');
   sqlite.close();
@@ -416,7 +417,10 @@ test('schedule action leases recover and terminal results replay without conflic
   }
 });
 
-test('direct routines stay inert until their exact Agent reference is bound and activated', async () => {
+for (const editor of ['system', { kind: 'creator', membershipId: 'membership_owner' },
+  { kind: 'member', membershipId: 'membership_other' }] as const) {
+test('direct routines require the exact Agent reference and respect the editor on commit ' +
+  (typeof editor === 'string' ? editor : editor.kind), async () => {
   const dir = mkdtempSync(join(tmpdir(), 'chickpea-routine-direct-activation-'));
   const path = join(dir, 'state.db');
   let clock = CREATED_AT;
@@ -449,7 +453,7 @@ test('direct routines stay inert until their exact Agent reference is bound and 
       }),
       idempotencyKey: 'routine:direct:pending',
       sourceVisibility: 'private',
-    });
+    }, 'system');
 
     assert.equal(pending.state, 'pending_authority');
     assert.equal(pending.nextRunAt, null);
@@ -484,7 +488,7 @@ test('direct routines stay inert until their exact Agent reference is bound and 
         actorId: 'U_MEMBER',
         actorClass: 'member',
         idempotencyKey: 'routine:direct:pending:resume',
-      }),
+      }, 'system'),
       (error: unknown) => (
         error instanceof RoutineStateError && error.code === 'routine_transition_invalid'
       ),
@@ -501,7 +505,7 @@ test('direct routines stay inert until their exact Agent reference is bound and 
         expectedVersion: pending.version,
         expectedReferenceRevision: 1,
         destinationBindingDigest: digest,
-      }),
+      }, 'system'),
       (error: unknown) => (
         error instanceof RoutineStateError && error.code === 'routine_authority_binding_invalid'
       ),
@@ -520,15 +524,20 @@ test('direct routines stay inert until their exact Agent reference is bound and 
       authorityReceiptId: 'receipt_direct_owner',
       requiredConnectionAccountIds: [],
       state: 'active',
-    });
+    }, undefined, 'system');
     assert.equal(reference.destinationKind, 'direct_thread');
     assert.equal(reference.destinationBindingDigest, digest);
+    const owner = 'agent_direct_owner';
+    const verify = async () => assert.equal((await config.getAgentFunding(owner)).kind,
+      editor !== 'system' && editor.kind === 'member' ? 'unavailable' : 'engine');
+    await enroll(config, owner);
     const active = await store.activateDirectRoutine({
       routineId: pending.id,
       expectedVersion: pending.version,
       expectedReferenceRevision: reference.revision,
       destinationBindingDigest: digest,
-    });
+    }, editor);
+    await verify();
 
     assert.equal(active.state, 'active');
     assert.equal(active.nextRunAt, NEXT_RUN);
@@ -539,9 +548,31 @@ test('direct routines stay inert until their exact Agent reference is bound and 
         expectedVersion: pending.version,
         expectedReferenceRevision: reference.revision,
         destinationBindingDigest: digest,
-      }),
+      }, 'system'),
       active,
     );
+
+    const actor = { actorId: 'U_MEMBER', actorClass: 'member' as const, workspaceId: 'T_TEST', channelId: 'C_TEST' };
+    const draft = createDraft('routine_edit_funding');
+    await config.putAgentScheduleReference({
+      scheduleId: draft.routineId, agentId: owner, workspaceId: actor.workspaceId, channelId: actor.channelId,
+      createdByMembershipId: destination.ownerMembershipId, runsAsMembershipId: destination.ownerMembershipId,
+      authorityReceiptId: 'receipt_edit_funding', requiredConnectionAccountIds: [], state: 'active',
+    }, 0, 'system');
+    await enroll(config, owner);
+    const saved = await store.save({ ...actor, draft, idempotencyKey: 'routine:funding:save' }, editor);
+    await verify();
+    await enroll(config, owner);
+    const paused = await store.control({ ...actor, action: 'pause', routineId: saved.id,
+      expectedVersion: saved.version, idempotencyKey: 'routine:funding:pause' }, editor);
+    await verify();
+    const deletion = { action: 'delete' as const, routineId: saved.id, expectedVersion: paused.version };
+    const tokenHash = hashRoutineValue('delete-funding');
+    const previewHash = hashRoutineValue(JSON.stringify(deletion));
+    await store.putConfirmation({ ...actor, confirmationId: 'rconfirm_funding', tokenHash, previewHash, draft: deletion });
+    await enroll(config, owner);
+    await store.confirm({ ...actor, tokenHash, previewHash, idempotencyKey: 'routine:funding:confirm' }, editor);
+    await verify();
 
     const oncePending = await store.save({
       actorId: 'U_MEMBER',
@@ -560,7 +591,7 @@ test('direct routines stay inert until their exact Agent reference is bound and 
       }),
       idempotencyKey: 'routine:direct:once',
       sourceVisibility: 'private',
-    });
+    }, 'system');
     const onceDigest = routineDestinationBindingDigest(
       oncePending.id,
       oncePending.workspaceId,
@@ -578,13 +609,13 @@ test('direct routines stay inert until their exact Agent reference is bound and 
       authorityReceiptId: 'receipt_direct_once',
       requiredConnectionAccountIds: [],
       state: 'active',
-    });
+    }, undefined, 'system');
     const once = await store.activateDirectRoutine({
       routineId: oncePending.id,
       expectedVersion: oncePending.version,
       expectedReferenceRevision: onceReference.revision,
       destinationBindingDigest: onceDigest,
-    });
+    }, 'system');
     const run = await store.createOccurrence({
       runId: 'rrun_direct_once',
       idempotencyKey: 'routine:direct:once:slot',
@@ -728,6 +759,8 @@ test('direct routines stay inert until their exact Agent reference is bound and 
   }
 });
 
+}
+
 test('a direct binding mismatch stays inert and cannot fall back to Channel authority', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'chickpea-routine-direct-mismatch-'));
   const path = join(dir, 'state.db');
@@ -752,7 +785,7 @@ test('a direct binding mismatch stays inert and cannot fall back to Channel auth
         definition: definition({ authorityMode: 'live_direct_member_v1' }),
       }),
       idempotencyKey: 'routine:direct:mismatch', sourceVisibility: 'private',
-    });
+    }, 'system');
     const expectedDigest = routineDestinationBindingDigest(pending.id, pending.workspaceId, destination);
     const wrongDigest = hashRoutineValue('different direct destination');
     const reference = await config.putAgentScheduleReference({
@@ -762,7 +795,7 @@ test('a direct binding mismatch stays inert and cannot fall back to Channel auth
       createdByMembershipId: destination.ownerMembershipId,
       runsAsMembershipId: destination.ownerMembershipId,
       authorityReceiptId: 'receipt_wrong_destination', requiredConnectionAccountIds: [], state: 'active',
-    });
+    }, undefined, 'system');
 
     await assert.rejects(
       () => store.activateDirectRoutine({
@@ -770,7 +803,7 @@ test('a direct binding mismatch stays inert and cannot fall back to Channel auth
         expectedVersion: pending.version,
         expectedReferenceRevision: reference.revision,
         destinationBindingDigest: expectedDigest,
-      }),
+      }, 'system'),
       (error: unknown) => (
         error instanceof RoutineStateError && error.code === 'routine_authority_binding_invalid'
       ),
@@ -795,8 +828,8 @@ test('direct save is idempotent and keeps deletion behind confirmation', async (
     idempotencyKey: 'routine:save:direct',
   };
   try {
-    const routine = await store.save(input);
-    assert.deepEqual(await store.save(input), routine);
+    const routine = await store.save(input, 'system');
+    assert.deepEqual(await store.save(input, 'system'), routine);
     assert.equal((await store.listRoutines('T_TEST', 'C_TEST')).length, 1);
     assert.equal((await store.listRevisions(routine.id)).length, 1);
     assert.equal((await store.listAuditEvents({ subjectId: routine.id })).length, 1);
@@ -810,7 +843,7 @@ test('direct save is idempotent and keeps deletion behind confirmation', async (
           expectedVersion: routine.version,
         } as never,
         idempotencyKey: 'routine:save:forged-delete',
-      }),
+      }, 'system'),
       (error: unknown) => (
         error instanceof RoutineStateError && error.code === 'routine_confirmation_required'
       ),
@@ -862,7 +895,7 @@ test('confirmation atomically creates a versioned routine and body-free schedule
       channelId: 'C_TEST',
       previewHash: hashRoutineValue(JSON.stringify(draft)),
       idempotencyKey: 'routine:confirm:create',
-    });
+    }, 'system');
 
     assert.deepEqual(replay, routine);
     assert.equal(routine.state, 'active');
@@ -904,7 +937,7 @@ test('confirmation is actor, scope, preview, expiry, version, and replay bound',
         () => store.confirm({
           tokenHash, actorId: 'U_MEMBER', workspaceId: 'T_TEST', channelId: 'C_TEST',
           previewHash, idempotencyKey: `invalid-${Object.keys(patch)[0]}`, ...patch,
-        }),
+        }, 'system'),
         (error: unknown) => error instanceof RoutineStateError && error.code === 'routine_confirmation_invalid',
       );
     }
@@ -913,7 +946,7 @@ test('confirmation is actor, scope, preview, expiry, version, and replay bound',
       () => store.confirm({
         tokenHash, actorId: 'U_MEMBER', workspaceId: 'T_TEST', channelId: 'C_TEST',
         previewHash, idempotencyKey: 'expired',
-      }),
+      }, 'system'),
       (error: unknown) => error instanceof RoutineStateError && error.code === 'routine_confirmation_expired',
     );
     assert.equal(await store.cancelConfirmation({
@@ -951,13 +984,13 @@ test('pause releases reservations and resume reacquires them with optimistic ver
     const paused = await store.control({
       routineId: routine.id, expectedVersion: 1, action: 'pause', actorId: 'U_MEMBER',
       actorClass: 'member', idempotencyKey: 'routine:pause:test',
-    });
+    }, 'system');
     assert.equal(paused.state, 'paused');
     assert.equal(paused.version, 2);
     const resumed = await store.control({
       routineId: routine.id, expectedVersion: 2, action: 'resume', actorId: 'U_MEMBER',
       actorClass: 'member', idempotencyKey: 'routine:resume:test',
-    });
+    }, 'system');
     assert.equal(resumed.state, 'active');
     assert.equal(resumed.version, 3);
     assert.deepEqual((await store.listRevisions(routine.id)).map((revision) => revision.version), [1, 2, 3]);
@@ -965,7 +998,7 @@ test('pause releases reservations and resume reacquires them with optimistic ver
       () => store.control({
         routineId: routine.id, expectedVersion: 1, action: 'disable', actorId: 'U_MEMBER',
         actorClass: 'member', idempotencyKey: 'routine:disable:stale',
-      }),
+      }, 'system'),
       (error: unknown) => error instanceof RoutineStateError && error.code === 'routine_version_conflict',
     );
   } finally {
@@ -986,19 +1019,19 @@ test('control revisions retain request provenance and deletion scrubs every copi
         authoritySource: 'current_request',
       },
       idempotencyKey: 'routine:control-provenance:create',
-    });
+    }, 'system');
     const paused = await store.control({
       routineId: routine.id, expectedVersion: routine.version, action: 'pause', actorId: 'U_MEMBER',
       actorClass: 'member', idempotencyKey: 'routine:control-provenance:pause',
-    });
+    }, 'system');
     const resumed = await store.control({
       routineId: routine.id, expectedVersion: paused.version, action: 'resume', actorId: 'U_MEMBER',
       actorClass: 'member', idempotencyKey: 'routine:control-provenance:resume',
-    });
+    }, 'system');
     const disabled = await store.control({
       routineId: routine.id, expectedVersion: resumed.version, action: 'disable', actorId: 'U_MEMBER',
       actorClass: 'member', idempotencyKey: 'routine:control-provenance:disable',
-    });
+    }, 'system');
     const revisions = await store.listRevisions(routine.id);
     assert.deepEqual(revisions.map((revision) => revision.provenance?.requestText), [
       sourceText, sourceText, sourceText, sourceText,
@@ -1019,7 +1052,7 @@ test('control revisions retain request provenance and deletion scrubs every copi
     await service.confirm({
       token: confirmation.token, actorId: 'U_MEMBER', workspaceId: 'T_TEST', channelId: 'C_TEST',
       previewHash: confirmation.previewHash, idempotencyKey: 'routine:control-provenance:delete',
-    });
+    }, 'system');
     assert.deepEqual(
       (await store.listRevisions(routine.id)).map((revision) => revision.provenance?.requestText),
       [null, null, null, null, undefined],
@@ -1051,12 +1084,12 @@ test('a confirmation draft cannot overwrite a concurrent routine edit or control
     await store.control({
       routineId: routine.id, expectedVersion: 1, action: 'pause', actorId: 'U_MEMBER',
       actorClass: 'member', idempotencyKey: 'routine:edit-race:pause',
-    });
+    }, 'system');
     await assert.rejects(
       () => store.confirm({
         tokenHash, actorId: 'U_MEMBER', workspaceId: 'T_TEST', channelId: 'C_TEST',
         previewHash, idempotencyKey: 'routine:edit-race:confirm',
-      }),
+      }, 'system'),
       (error: unknown) => error instanceof RoutineStateError && error.code === 'routine_version_conflict',
     );
     assert.equal((await store.getRoutine(routine.id))?.name, routine.name);
@@ -1202,7 +1235,7 @@ test('resume reprojects the schedule and reservations from current time', async 
       actorId: 'U_MEMBER',
       actorClass: 'member',
       idempotencyKey: 'routine:pause:resume-projection',
-    });
+    }, 'system');
     now += 14 * 24 * 60 * 60 * 1_000;
     routine = await store.control({
       routineId: routine.id,
@@ -1211,7 +1244,7 @@ test('resume reprojects the schedule and reservations from current time', async 
       actorId: 'U_MEMBER',
       actorClass: 'member',
       idempotencyKey: 'routine:resume:resume-projection',
-    });
+    }, 'system');
 
     assert.equal(routine.state, 'active');
     assert.notEqual(routine.nextRunAt, originalNextRunAt);
@@ -1681,7 +1714,7 @@ test('a recurring private routine reserves one content-free root notice when fai
         definition: definition({ authorityMode: 'live_direct_member_v1' }),
       }),
       idempotencyKey: 'routine:private:pause-notice', sourceVisibility: 'private',
-    });
+    }, 'system');
     const digest = routineDestinationBindingDigest(pending.id, pending.workspaceId, destination);
     const reference = await config.putAgentScheduleReference({
       scheduleId: pending.id, agentId: 'agent_private_notice', workspaceId: pending.workspaceId,
@@ -1689,11 +1722,11 @@ test('a recurring private routine reserves one content-free root notice when fai
       destinationBindingDigest: digest, createdByMembershipId: destination.ownerMembershipId,
       runsAsMembershipId: destination.ownerMembershipId,
       authorityReceiptId: 'receipt_private_notice', requiredConnectionAccountIds: [], state: 'active',
-    });
+    }, undefined, 'system');
     const routine = await store.activateDirectRoutine({
       routineId: pending.id, expectedVersion: pending.version,
       expectedReferenceRevision: reference.revision, destinationBindingDigest: digest,
-    });
+    }, 'system');
 
     for (let index = 0; index < 3; index += 1) {
       const run = await store.createOccurrence({
@@ -1739,7 +1772,7 @@ test('a recurring private routine reserves one content-free root notice when fai
         definition: definition({ authorityMode: 'live_direct_member_v1' }),
       }),
       idempotencyKey: 'routine:private:unknown-notice', sourceVisibility: 'private',
-    });
+    }, 'system');
     const unknownDigest = routineDestinationBindingDigest(
       unknownPending.id,
       unknownPending.workspaceId,
@@ -1753,12 +1786,12 @@ test('a recurring private routine reserves one content-free root notice when fai
       runsAsMembershipId: destination.ownerMembershipId,
       authorityReceiptId: 'receipt_private_unknown', requiredConnectionAccountIds: [],
       state: 'active',
-    });
+    }, undefined, 'system');
     const unknownRoutine = await store.activateDirectRoutine({
       routineId: unknownPending.id, expectedVersion: unknownPending.version,
       expectedReferenceRevision: unknownReference.revision,
       destinationBindingDigest: unknownDigest,
-    });
+    }, 'system');
     const unknownRun = await store.createOccurrence({
       runId: 'rrun_private_unknown_notice', idempotencyKey: 'private-unknown-notice',
       routineId: unknownRoutine.id, routineVersion: unknownRoutine.version,
@@ -1850,7 +1883,7 @@ test('confirmed deletion scrubs product-owned bodies but retains hashes, runs, a
       authorityReceiptId: 'receipt_delete_reference',
       requiredConnectionAccountIds: [],
       state: 'active',
-    });
+    }, undefined, 'system');
     await store.createOccurrence({
       runId: 'rrun_delete', idempotencyKey: 'delete-run', routineId: routine.id,
       routineVersion: routine.version, scheduledFor: NEXT_RUN, triggerSource: 'schedule',
@@ -1907,7 +1940,7 @@ test('audit failure rolls back confirmation consumption, routine, revision, and 
     () => logic.confirm({
       tokenHash, actorId: 'U_MEMBER', workspaceId: 'T_TEST', channelId: 'C_TEST',
       previewHash, idempotencyKey: 'routine:audit-failure',
-    }),
+    }, 'system'),
     /audit unavailable/,
   );
   assert.equal(db.get('SELECT COUNT(*) AS count FROM routines')?.count, 0);

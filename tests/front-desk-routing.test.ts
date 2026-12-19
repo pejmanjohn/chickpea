@@ -631,7 +631,7 @@ async function addSharedAgent(lane: FrontDeskLane, id: string, name: string, han
   await lane.stores.config.createAgent(agentInput(id, name, handle, 'membership_someone_else', `Handles ${handle} work.`));
   await lane.stores.config.putAgentChannelGrant({
     workspaceId: 'T1', channelId: 'C1', agentId: id, status: 'active', createdByMembershipId: 'membership_someone_else',
-  }, 0);
+  }, 0, 'system');
 }
 
 /** A reply the Agent gave the person in this DM, `ageMs` ago. */

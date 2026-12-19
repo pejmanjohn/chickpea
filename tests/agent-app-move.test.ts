@@ -262,7 +262,7 @@ async function fixture(
     await config.putAgentChannelGrant({
       workspaceId: TEAM, channelId, agentId: 'agent_support', status: 'active', createdByMembershipId: 'm_owner',
       channelIsPrivate: CHANNELS.get(channelId)?.private ?? false,
-    }, 0);
+    }, 0, 'system');
   }
   const calls = new Calls();
   const slack = new FakeSlack(calls);
@@ -1136,7 +1136,7 @@ test('an Agent born as its own app gets every Channel it was added to while wait
     await f.config.putChannel({ workspaceId: TEAM, channelId, lifecycle: 'active' }, 0);
     await f.config.putAgentChannelGrant({
       workspaceId: TEAM, channelId, agentId: 'agent_support', status: 'pending', createdByMembershipId: by, channelIsPrivate: false,
-    }, 0);
+    }, 0, 'system');
   }
 
   f.main.left.add('COTHER:U_m_left');
@@ -1170,7 +1170,7 @@ test('a waiting Channel whose members Slack refuses to list stays waiting, and t
     await f.config.putChannel({ workspaceId: TEAM, channelId, lifecycle: 'active' }, 0);
     await f.config.putAgentChannelGrant({
       workspaceId: TEAM, channelId, agentId: 'agent_support', status: 'pending', createdByMembershipId: 'm_creator', channelIsPrivate: false,
-    }, 0);
+    }, 0, 'system');
   }
   f.main.membersRefused.add('CDEALS');
 

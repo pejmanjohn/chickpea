@@ -163,12 +163,12 @@ async function seedOps(f: ManagementAdapterFixture, teamId: string, extra: Recor
     repositories: [{ id: 'repo_api', installationId: null, accountLogin: 'acme', fullName: 'acme/api', enabled: true }],
     ...extra,
   });
-  await f.memory.putAgentMemory?.({ agentId: 'agent_ops', body: 'Escalate refunds over $500 to #finance.', expectedRevision: 0 } as never);
+  await f.memory.putAgentMemory?.({ agentId: 'agent_ops', body: 'Escalate refunds over $500 to #finance.', expectedRevision: 0 } as never, 'system');
   await f.config.putChannel({ workspaceId: teamId, channelId: 'C_SUPPORT', label: 'support', lifecycle: 'active' });
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_SUPPORT', agentId: 'agent_ops', status: 'active',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'support', channelIsPrivate: false,
-  });
+  }, undefined, 'system');
   const api = (host: string) => ({
     kind: 'api' as const, allowedHosts: [host], pathPrefixes: ['/api/'], headerName: 'Authorization',
     allowedMethods: ['GET' as const], authMode: 'credential' as const,
@@ -193,10 +193,10 @@ async function seedOps(f: ManagementAdapterFixture, teamId: string, extra: Recor
     await f.config.putConnectionAccount({
       ...account, ownerKind: 'team', workspaceId: teamId, createdByMembershipId: f.owner.membership.id,
       secretRefId: `secret_${account.id}`,
-    } as never, 0);
+    } as never, 0, 'system');
     await f.config.putAgentConnectionBinding({
       agentId: 'agent_ops', connectionAccountId: account.id, providerId: account.providerId, allowedCapabilities: [], enabled: true,
-    });
+    }, 'system');
   }
 }
 
@@ -341,11 +341,11 @@ test('explain_agent says which missing service tools update_connection adds, and
       signIn: { accessLane: 'write', signedBy: f.owner.membership.id },
     },
     secretRefId: 'secret_connection_drive', lifecycle: 'ready',
-  } as never, 0);
+  } as never, 0, 'system');
   await f.config.putAgentConnectionBinding({
     agentId: 'agent_ops', connectionAccountId: drive.id, providerId: drive.providerId,
     allowedCapabilities: ['drive.files.search'], enabled: true,
-  });
+  }, 'system');
   const addable = 'The service offers it, but this Agent\'s connection does not include it. update_connection addTools adds it.';
 
   assert.deepEqual(group(await explain(call, { agentId: 'agent_ops' }), 'Team Drive')?.missing, [
@@ -356,7 +356,7 @@ test('explain_agent says which missing service tools update_connection adds, and
 
   await f.config.putConnectionAccount({
     ...drive, policy: { ...drive.policy, signIn: { accessLane: 'read', signedBy: f.owner.membership.id } },
-  } as never, drive.revision);
+  } as never, drive.revision, 'system');
   assert.deepEqual(group(await explain(call, { agentId: 'agent_ops' }), 'Team Drive')?.missing, [
     { tool: 'google_drive_get_file_metadata', why: 'not_chosen', detail: addable },
     { tool: 'google_drive_read_file', why: 'not_chosen', detail: addable },
@@ -380,11 +380,11 @@ test('explain_agent as another member names their own accounts by service only, 
       accountRef: 'account_drive', allowedCapabilities: ['drive.files.search'],
     },
     secretRefId: 'secret_connection_drive', lifecycle: 'ready',
-  } as never, 0);
+  } as never, 0, 'system');
   await f.config.putAgentConnectionBinding({
     agentId: 'agent_ops', connectionAccountId: drive.id, providerId: drive.providerId,
     allowedCapabilities: ['drive.files.search'], enabled: true,
-  });
+  }, 'system');
   // A personal API key the Owner saved, which every other member connects for themselves.
   const crm = await f.config.putConnectionAccount({
     id: 'connection_owner_crm', workspaceId: teamId, ownerKind: 'member', ownerMembershipId: f.owner.membership.id,
@@ -394,10 +394,10 @@ test('explain_agent as another member names their own accounts by service only, 
       allowedMethods: ['GET'], authMode: 'credential',
     },
     secretRefId: 'secret_connection_crm', lifecycle: 'ready',
-  } as never, 0);
+  } as never, 0, 'system');
   await f.config.putAgentConnectionBinding({
     agentId: 'agent_ops', connectionAccountId: crm.id, providerId: crm.providerId, allowedCapabilities: [], enabled: true,
-  });
+  }, 'system');
 
   const asAdmin = await explain(call, { agentId: 'agent_ops', asPerson: ADMIN_SLACK_USER });
   assert.deepEqual(asAdmin.person, { name: 'Admin', you: false });
@@ -419,7 +419,7 @@ test('explain_agent as another member names their own accounts by service only, 
     assert.equal(checkedAsAdmin.includes(hidden), false, `check_agent: ${hidden} leaked`);
   }
 
-  await f.config.putConnectionAccount({ ...drive, lifecycle: 'needs_attention' } as never, drive.revision);
+  await f.config.putConnectionAccount({ ...drive, lifecycle: 'needs_attention' } as never, drive.revision, 'system');
   assert.deepEqual(group(await explain(call, { agentId: 'agent_ops', asPerson: ADMIN_SLACK_USER }), 'Their own Google Drive'), {
     group: 'Their own Google Drive', tools: [], tokens: 0,
     missing: [{ tool: '*', why: 'not_connected', detail: 'Admin\'s own account is not connected.' }],
@@ -448,10 +448,10 @@ test('explain_agent as another member shows their own connection\'s guide by ser
       allowedMethods: ['GET'], authMode: 'credential', guide: 'List deals with GET /v1/deals before answering.',
     },
     secretRefId: 'secret_connection_admin_crm', lifecycle: 'ready',
-  } as never, 0);
+  } as never, 0, 'system');
   await f.config.putAgentConnectionBinding({
     agentId: 'agent_ops', connectionAccountId: crm.id, providerId: crm.providerId, allowedCapabilities: [], enabled: true,
-  });
+  }, 'system');
 
   const asAdmin = await explain(call, { agentId: 'agent_ops', asPerson: ADMIN_SLACK_USER });
   const serialized = JSON.stringify(asAdmin);
@@ -506,19 +506,19 @@ test('check_agent tests custom connections once each, reads catalog ones from st
       accountRef: 'account_notion', allowedCapabilities: ['notion.databases.query'],
     },
     secretRefId: 'secret_connection_notion', lifecycle: 'ready',
-  } as never, 0);
+  } as never, 0, 'system');
   await f.config.putAgentConnectionBinding({
     agentId: 'agent_ops', connectionAccountId: notion.id, providerId: notion.providerId,
     allowedCapabilities: ['notion.databases.query'], enabled: true,
-  });
+  }, 'system');
   const pending = await f.config.putConnectionAccount({
     id: 'connection_statuspage', workspaceId: teamId, ownerKind: 'team', createdByMembershipId: f.owner.membership.id,
     providerId: 'statuspage', label: 'Statuspage', lifecycle: 'pending', secretRefId: 'secret_connection_statuspage',
     policy: { kind: 'api', allowedHosts: ['api.statuspage.example'], pathPrefixes: [], headerName: 'Authorization', allowedMethods: ['GET'], authMode: 'credential' },
-  } as never, 0);
+  } as never, 0, 'system');
   await f.config.putAgentConnectionBinding({
     agentId: 'agent_ops', connectionAccountId: pending.id, providerId: pending.providerId, allowedCapabilities: [], enabled: true,
-  });
+  }, 'system');
   const checked = await check(call, { agentId: 'agent_ops' });
   assert.deepEqual([...tested].sort(), ['connection_docs', 'connection_zendesk'], 'only custom connections get a request; no catalog call');
   const byName = new Map(part(checked, 'connection').map((entry) => [entry.name, entry]));
@@ -587,10 +587,10 @@ test('check_agent reports an id two connections share as unknown, in words a 5.0
       kind: 'api', allowedHosts: ['api.docs.example'], pathPrefixes: ['/v1/'], headerName: 'Authorization',
       allowedMethods: ['GET'], authMode: 'credential',
     },
-  } as never, 0);
+  } as never, 0, 'system');
   await f.config.putAgentConnectionBinding({
     agentId: 'agent_ops', connectionAccountId: 'connection_docs_api', providerId: 'docs', allowedCapabilities: [], enabled: true,
-  });
+  }, 'system');
   const shared = part(await check(call, { agentId: 'agent_ops' }), 'connection').filter(({ connectionId }) => connectionId === 'docs');
   assert.deepEqual(shared.map(({ name }) => name).sort(), ['Docs API', 'Docs MCP']);
   assert.equal(tested.includes('docs'), false, 'nothing was sent for an id that names two connections');
@@ -606,11 +606,11 @@ test('check_agent reports Slack presence and each Channel grant', async (t) => {
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_NEW', agentId: 'agent_ops', status: 'pending',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'new', channelIsPrivate: false,
-  });
+  }, undefined, 'system');
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_GONE', agentId: 'agent_ops', status: 'needs_attention',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'gone', channelIsPrivate: false,
-  });
+  }, undefined, 'system');
   const checked = await check(call, { agentId: 'agent_ops' });
   assert.deepEqual(part(checked, 'slack'), [{
     part: 'slack', name: '@ops', status: 'failing', detail: 'Another Slack group already uses this handle.',
@@ -630,7 +630,7 @@ test('a Channel add held by the Agent\'s failed Slack presence says why, not tha
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_NEW', agentId: 'agent_ops', status: 'pending',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'new', channelIsPrivate: false,
-  });
+  }, undefined, 'system');
   const paidPlan = 'Slack needs a paid plan before an Agent can have its own handle.';
   const held = part(await check(call, { agentId: 'agent_ops' }), 'channel').find(({ channelId }) => channelId === 'C_NEW');
   assert.deepEqual([held?.status, held?.detail, held?.fix], ['failing', `Not in this Channel yet. ${paidPlan}`,
@@ -753,13 +753,13 @@ test('check_agent\'s admission: who may DM it, the Agent\'s state, the Channel g
   await f.config.putAgentChannelGrant({
     workspaceId: teamId, channelId: 'C_SUPPORT', agentId: 'agent_ops', status: 'active',
     createdByMembershipId: f.owner.membership.id, channelLabel: 'support', channelIsPrivate: true,
-  });
+  }, undefined, 'system');
   const privateOnly = await admission({});
   assert.equal(privateOnly.status, 'unknown');
   assert.match(privateOnly.detail, /Slack says whether this person is one when the message arrives\. It is the workspace's default Agent, so a DM to Chickpea reaches it\.$/);
 
   // In no Channel: its creator may DM it, and Owners and Admins only when its creator allows it.
-  await f.config.deleteAgentChannelGrant(teamId, 'C_SUPPORT', 'agent_ops');
+  await f.config.deleteAgentChannelGrant(teamId, 'C_SUPPORT', 'agent_ops', 'system');
   const creator = await admission({});
   assert.equal(creator.status, 'ok', 'the Owner created it');
   assert.match(creator.detail, /^It is in no Channel, so only its creator may DM it, and you are its creator\./);
@@ -794,7 +794,7 @@ test('check_agent\'s admission: who may DM it, the Agent\'s state, the Channel g
     await f.config.putAgentChannelGrant({
       workspaceId: teamId, channelId: 'C_SUPPORT', agentId, status: 'active',
       createdByMembershipId: f.owner.membership.id, channelLabel: 'support', channelIsPrivate: false,
-    });
+    }, undefined, 'system');
   }
   const shared = await admission({ place: 'C_SUPPORT' });
   assert.deepEqual([shared.status, shared.name, shared.channelId], ['ok', 'you, in #support', 'C_SUPPORT']);
@@ -841,7 +841,7 @@ test('a member never learns a private Channel Admin hides from them, even one th
     await f.config.putAgentChannelGrant({
       workspaceId: teamId, channelId, agentId: 'agent_mine', status: 'active',
       createdByMembershipId: f.owner.membership.id, channelLabel: label, channelIsPrivate: isPrivate,
-    });
+    }, undefined, 'system');
   }
   const agent = structured(await call('get_agent', { agentId: 'agent_mine' })) as { channels: Array<{ channelId: string }> };
   assert.deepEqual(agent.channels.map(({ channelId }) => channelId), ['C_OPEN'], 'get_agent hides it');
@@ -874,7 +874,7 @@ type ScheduleListed = { scheduleId: string; state: string; why?: string; nextRun
 /** A stored account rewritten in place, as a later write would leave it. */
 async function rewrite(f: ManagementAdapterFixture, teamId: string, id: string, change: (account: ConnectionAccount) => Partial<ConnectionAccount>) {
   const account = (await f.config.listConnectionAccounts(teamId)).find((each) => each.id === id)!;
-  return f.config.putConnectionAccount({ ...account, ...change(account) } as never, account.revision);
+  return f.config.putConnectionAccount({ ...account, ...change(account) } as never, account.revision, 'system');
 }
 
 // U7a-1a lane check: a demotion paused a schedule, Admin showed it paused, and the MCP door still said it was on.
@@ -961,10 +961,10 @@ test('check_agent says why, and what fixes it, for every reason Chickpea records
     id: 'connection_statuspage', workspaceId: teamId, ownerKind: 'team', createdByMembershipId: f.owner.membership.id,
     providerId: 'statuspage', label: 'Statuspage', lifecycle: 'pending', secretRefId: 'secret_connection_statuspage',
     policy: { kind: 'api', allowedHosts: ['api.statuspage.example'], pathPrefixes: ['/v1'], headerName: 'Authorization', allowedMethods: ['GET'], authMode: 'credential' },
-  } as never, 0);
+  } as never, 0, 'system');
   await f.config.putAgentConnectionBinding({
     agentId: 'agent_ops', connectionAccountId: pending.id, providerId: pending.providerId, allowedCapabilities: [], enabled: true,
-  });
+  }, 'system');
   const row = async (name: string) => {
     const checked = structured(await call('check_agent', { agentId: 'agent_ops' }));
     return part(checked as unknown as Checked, 'connection').find((entry) => entry.name === name)!;

@@ -3572,7 +3572,7 @@ test(`a successful own-turn memory write ${verb} ${scenario.name}`, async () => 
       editPolicy: 'creator_and_admins',
     });
     if (scenario.before) {
-      await f.memory.putAgentMemory({ agentId: agent.id, expectedRevision: 0, body: scenario.before });
+      await f.memory.putAgentMemory({ agentId: agent.id, expectedRevision: 0, body: scenario.before }, 'system');
     }
     const expectedRevision = scenario.before ? 1 : 0;
     const workspaceId = f.admin.binding.slackTeamId;
@@ -3628,19 +3628,19 @@ test(`a successful own-turn memory write ${verb} ${scenario.name}`, async () => 
       managementApproval: { identity: f.identity, config: f.config, management: f.management, service: f.service },
       async agentPrompt(): Promise<AgentDispatchResult> {
         if ('concurrent' in scenario) {
-          await f.memory.putAgentMemory({ agentId: agent.id, expectedRevision, body: '' });
+          await f.memory.putAgentMemory({ agentId: agent.id, expectedRevision, body: '' }, 'system');
         }
         let { receipt: memoryUpdate } = reattached ?? await performWrite();
         assert.ok(memoryUpdate);
         if (scenario.first !== undefined) {
           if (scenario.between) {
-            await f.memory.putAgentMemory({ agentId: agent.id, expectedRevision: memoryUpdate.revision, body: '' });
+            await f.memory.putAgentMemory({ agentId: agent.id, expectedRevision: memoryUpdate.revision, body: '' }, 'system');
           }
           ({ receipt: memoryUpdate } = await performWrite(memoryUpdate.revision + (scenario.between ? 1 : 0), scenario.body));
           assert.ok(memoryUpdate);
         }
         if (scenario.afterWrite === 'forget') {
-          await f.memory.putAgentMemory({ agentId: agent.id, expectedRevision: memoryUpdate.revision, body: '' });
+          await f.memory.putAgentMemory({ agentId: agent.id, expectedRevision: memoryUpdate.revision, body: '' }, 'system');
         } else if (scenario.afterWrite === 'disable') {
           const live = await f.config.getAgent(agent.id);
           await f.config.updateAgent(agent.id, { enabled: false }, live.revision, 'system');

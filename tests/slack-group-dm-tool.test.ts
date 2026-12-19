@@ -485,7 +485,7 @@ async function standingFixture(suffix: string) {
   const grant = (channelId: string) => f.config.putAgentChannelGrant({
     workspaceId: signal.workspaceId, channelId, agentId: agent.id, status: 'active',
     createdByMembershipId: f.admin.membership.id, channelLabel: channelId,
-  }, 0);
+  }, 0, 'system');
   const channels = (facts: Record<string, { private: boolean } | Error>): PrivateAgentPlacementFacts => ({
     lookupChannel: async (id) => {
       const fact = facts[id];
@@ -571,7 +571,7 @@ test("each scheduled group DM rechecks the runs-as member, the Agent and the des
     };
     await grant('C0PROJECT');
     assert.equal(await refusalCode(standing({ signal: scheduled })), 'allowed');
-    await f.config.deleteAgentChannelGrant(signal.workspaceId, 'C0PROJECT', agent.id);
+    await f.config.deleteAgentChannelGrant(signal.workspaceId, 'C0PROJECT', agent.id, 'system');
     assert.equal(await refusalCode(standing({ signal: scheduled })), 'agent_unavailable', 'its grant was revoked');
     await grant('C0PROJECT');
     assert.equal(await refusalCode(standing({ signal: scheduled, agent: { ...agent, enabled: false } })), 'agent_unavailable', 'turned off');

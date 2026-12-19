@@ -261,7 +261,7 @@ export function activateRecipeRoutine(store: RecipeRoutineStore, input: RecipeRo
     store.ensureRoutineWorkBinding(routine.id, routine.workspaceId, channelId, 'unknown', at);
     store.insertRevision(routine.id, routine.version, definition, routine.creatorUserId, 'operator', null, at, 'admin');
     // The reference is published with the routine, with the accounts the start froze: none is resolved again.
-    store.config.putAgentScheduleReference({
+    store.config.putAgentScheduleReferenceInTransaction({
       scheduleId: routine.id,
       agentId: input.agentId,
       workspaceId: routine.workspaceId,
@@ -273,7 +273,7 @@ export function activateRecipeRoutine(store: RecipeRoutineStore, input: RecipeRo
       requiredConnectionAccountIds: frozen,
       boundRoutineVersion: routine.version,
       state: 'active',
-    }, 0);
+    }, 0, { kind: 'member', membershipId: actorMembershipId });
     const active = store.getRoutine(routine.id)!;
     store.appendRoutineAudit(
       `routine:recipe-saved:${routine.id}`, 'routine.created', active,

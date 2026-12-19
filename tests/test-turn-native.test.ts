@@ -16,7 +16,7 @@ async function scenario(run: (fixture: ReturnType<typeof fixtureFor>) => Promise
   const server = installStubMcpServer(MCP_URL, Object.values(MCP_TOOLS));
   try {
     await withTestRunLane(async (lane) => {
-      await getMemoryStateStore().putAgentMemory({ agentId: AGENT.id, body: 'Order cut-off is noon.', expectedRevision: 0 });
+      await getMemoryStateStore().putAgentMemory({ agentId: AGENT.id, body: 'Order cut-off is noon.', expectedRevision: 0 }, 'system');
       const request = await privateQuestion(hostedInstallation('inst_native'), lane, 'openai/gpt-5.4', 'Order 42?');
       await run(fixtureFor(request, server.calls));
     });
@@ -74,7 +74,7 @@ test('a revoked read never reaches the MCP server even after discovery', () =>
       assert.ok(account?.policy.kind === 'mcp');
       await config.putConnectionAccount({
         ...account, policy: { ...account.policy, toolPolicies: { lookup_order: { effect: 'write' } } },
-      }, account.revision);
+      }, account.revision, 'system');
       return reads[0]!.call({});
     };
     await assert.rejects(ask(), /policy changed/);

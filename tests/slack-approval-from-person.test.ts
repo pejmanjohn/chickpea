@@ -82,7 +82,7 @@ async function setup(
   await f.config.putAgentChannelGrant({
     workspaceId, channelId: channel, agentId: desk.id,
     status: 'active', createdByMembershipId: f.owner.membership.id,
-  });
+  }, undefined, 'system');
   let messages = 0;
   const turn = (text: string, fields: Partial<NormalizedSlackTurn> = {}): NormalizedSlackTurn => {
     messages += 1;
@@ -368,7 +368,7 @@ test('an approved Channel for an Agent not in Slack yet is kept, and the person 
       }, current.revision, 'system');
       const grant = await config.putAgentChannelGrant({
         workspaceId: team, channelId, agentId, status: 'pending', createdByMembershipId: actor.membershipId, channelLabel: 'desk-pub', channelIsPrivate: false,
-      }, 0);
+      }, 0, 'system');
       return { agent, grant };
     },
   }));
@@ -397,7 +397,7 @@ test('an approved private Channel for an Agent not in Slack yet tells the person
       }, current.revision, 'system');
       const grant = await config.putAgentChannelGrant({
         workspaceId: team, channelId, agentId, status: 'pending', createdByMembershipId: actor.membershipId, channelLabel: 'desk-lab', channelIsPrivate: true,
-      }, 0);
+      }, 0, 'system');
       return { agent, grant };
     },
   }));

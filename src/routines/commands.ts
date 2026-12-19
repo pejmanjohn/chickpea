@@ -235,8 +235,6 @@ async function executeRoutineCommand(
     turn, store, config, resolveIdentity, env, capability, now, canManageChannel, botToken, slackClient, assignment,
     bindAuthority, checkAuthority, resolveAuthority,
   } = context;
-  const edit = async <T>(id: string | undefined, write: () => Promise<T>) =>
-    (await import('../config/agent-edit.ts')).withAgentEdit(config, turn.actorMembershipId!, [id], write);
   const service = new RoutineService(store);
   if (command.kind === 'help' || command.kind === 'invalid') return renderRoutineHelp();
   if (command.kind === 'list') {
@@ -297,15 +295,14 @@ async function executeRoutineCommand(
       throw new RoutineStateError('routine_connections_required',
         'This older schedule confirmation cannot be applied. Ask the Agent to create or edit the schedule again and select the connections it needs.');
     }
-    const target = await config.getAgentScheduleReference(confirmation.draft.routineId);
-    const routine = await edit(target?.agentId, () => service.confirm({
+    const routine = await service.confirm({
       token: command.token,
       actorId: turn.userId,
       workspaceId: turn.workspaceId,
       channelId: turn.channelId,
       previewHash: confirmation.previewHash,
       idempotencyKey: `routine:slack:${turn.eventId}:confirm`,
-    }));
+    }, { kind: 'member', membershipId: turn.actorMembershipId! });
     return `🗑️ **Routine deleted**\n**ID:** \`${routine.id}\`\nIts saved body was scrubbed; body-free audit and run metadata is retained.`;
   }
   if (command.kind === 'cancel') {
@@ -345,9 +342,9 @@ async function executeRoutineCommand(
     return renderRoutineDetail(routine, runs, provenance, userGroupHandles);
   }
   if (command.kind === 'control') {
-    const target = await config.getAgentScheduleReference(routine.id);
-    const result = await edit(target?.agentId, () => executeSlackScheduleCommand({
+    const result = await executeSlackScheduleCommand({
       kind: 'control',
+      actorMembershipId: turn.actorMembershipId!,
       actionKey: turn.eventId,
       itemId: `${command.action}:${routine.id}`,
       actorUserId: turn.userId,
@@ -362,7 +359,7 @@ async function executeRoutineCommand(
       env,
       schedulingAvailable: capability.available,
       now,
-    }));
+    });
     const updated = result.routine;
     const verb = command.action === 'pause' ? 'paused' : command.action === 'resume' ? 'resumed' : 'disabled';
     const icon = command.action === 'pause' ? '⏸️' : command.action === 'resume' ? '▶️' : '⏹️';
@@ -476,11 +473,11 @@ async function executeRoutineCommand(
             botToken,
             slackClient,
           ),
-    }, `routine:slack:${turn.eventId}:clone:${routine.id}`);
-    const activated = await edit(owningAssignment.agentId, () => bindSavedRoutineAuthority(
+    }, `routine:slack:${turn.eventId}:clone:${routine.id}`, { kind: 'member', membershipId: turn.actorMembershipId! });
+    const activated = await bindSavedRoutineAuthority(
       created, owningAssignment, actorMembershipId, turn, env, service, store, bindAuthority,
       sourceReference.requiredConnectionAccountIds,
-    ));
+    );
     return renderRoutineSaved(activated, { action: 'create' });
   }
   const receipt = await service.createConfirmation({
@@ -525,7 +522,7 @@ async function bindSavedRoutineAuthority(
           routine.workspaceId,
           routine.destination,
         ),
-      });
+      }, { kind: 'member', membershipId: turn.actorMembershipId! });
     }
     return routine;
   } catch (error) {
@@ -538,7 +535,7 @@ async function bindSavedRoutineAuthority(
         actorClass: 'member',
         reasonCode: 'schedule_authority_missing',
         idempotencyKey: `routine:authority-failed:${routine.id}:${routine.version}`,
-      }).catch(() => undefined);
+      }, { kind: 'member', membershipId: turn.actorMembershipId! }).catch(() => undefined);
     }
     throw error;
   }

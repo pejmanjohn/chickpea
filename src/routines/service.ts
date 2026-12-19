@@ -1,3 +1,4 @@
+import type { AgentEditor } from '../config/store.ts';
 import {
   createConfirmationId,
   createConfirmationToken,
@@ -123,6 +124,7 @@ export class RoutineService {
   async save(
     request: RoutineSaveRequest,
     idempotencyKey: string,
+    editor: AgentEditor,
   ): Promise<RoutineDefinition> {
     const draft = await this.buildSaveDraft(request);
     const input: SaveRoutineInput = {
@@ -137,10 +139,10 @@ export class RoutineService {
       idempotencyKey,
       sourceVisibility: request.sourceVisibility ?? 'unknown',
     };
-    return this.store.save(input);
+    return this.store.save(input, editor);
   }
 
-  async confirm(input: Omit<ConfirmRoutineInput, 'tokenHash'> & { token: string }): Promise<RoutineDefinition> {
+  async confirm(input: Omit<ConfirmRoutineInput, 'tokenHash'> & { token: string }, editor: AgentEditor): Promise<RoutineDefinition> {
     return this.store.confirm({
       actorId: input.actorId,
       workspaceId: input.workspaceId,
@@ -148,14 +150,14 @@ export class RoutineService {
       previewHash: input.previewHash,
       idempotencyKey: input.idempotencyKey,
       tokenHash: hashRoutineValue(input.token),
-    });
+    }, editor);
   }
 
-  async control(input: ControlRoutineInput): Promise<RoutineDefinition> {
+  async control(input: ControlRoutineInput, editor: AgentEditor): Promise<RoutineDefinition> {
     if (!isOpaqueRoutineId(input.routineId) || !isOpaqueRoutineId(input.actorId)) {
       throw new RoutineStateError('routine_control_invalid', 'Routine control is invalid.');
     }
-    return this.store.control(input);
+    return this.store.control(input, editor);
   }
 
   private async buildSaveDraft(

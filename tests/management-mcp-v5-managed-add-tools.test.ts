@@ -112,11 +112,11 @@ async function seedAds(f: ManagementAdapterFixture, teamId: string): Promise<voi
         accountRef, allowedCapabilities: READS, resourceConstraints: CUSTOMERS,
         signIn: { accessLane: 'read', signedBy: f.owner.membership.id },
       },
-    });
+    }, undefined, 'system');
     await f.config.putAgentConnectionBinding({
       agentId, connectionAccountId: id, providerId: 'google',
       allowedCapabilities: READS, resourceConstraints: CHOSEN, enabled: true,
-    });
+    }, 'system');
   }
 }
 
@@ -129,7 +129,7 @@ async function resignIn(f: ManagementAdapterFixture, teamId: string, change: Par
     accountRef: policy.accountRef,
     members: [{ connectionAccountId: ADS, expectedRevision: current.revision }],
     shared: signInGroupPolicy({ ...policy, ...change }),
-  });
+  }, 'system');
 }
 
 function structured(result: ToolResult): Record<string, any> {
@@ -343,7 +343,7 @@ test('addTools refuses an unknown tool, a write on a read sign-in, a connection 
 
   // Not ready: it needs to be signed in again.
   const ads = (await stored(f, teamId)).ads;
-  await f.config.putConnectionAccount({ ...ads, lifecycle: 'needs_attention' }, ads.revision);
+  await f.config.putConnectionAccount({ ...ads, lifecycle: 'needs_attention' }, ads.revision, 'system');
   const broken = (await stored(f, teamId)).ads;
   assert.equal((await adsRow(call)).availableTools, undefined, 'a connection that is not ready offers nothing');
   const notReady = errorOf(await add([REPORT], 'not-ready'), 'invalid_input');
@@ -386,10 +386,10 @@ test('addTools reaches each kind\'s handler: a managed service\'s catalog read, 
       discoveredTools: [{ name: 'docs_search' }, { name: 'docs_fetch' }], allowedTools: ['docs_search'],
       toolsListed: { at: Date.now() - 60 * 60_000, total: 2 },
     },
-  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>);
+  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>, undefined, 'system');
   await f.config.putAgentConnectionBinding({
     agentId: AGENT, connectionAccountId: docs.id, providerId: 'docs', allowedCapabilities: [], enabled: true,
-  });
+  }, 'system');
   const docsGrant = async () => {
     const account = (await f.config.listConnectionAccounts(teamId)).find(({ id }) => id === docs.id)!;
     return account.policy.kind === 'mcp' ? account.policy.allowedTools : undefined;
@@ -453,7 +453,7 @@ test('a binding changed between addTools\' read and its write is kept, and this 
   const narrowed = { ...(await stored(f, teamId)).adsBinding, allowedCapabilities: READS.slice(0, 2) };
   t.mock.method(f.config, 'putConnectionAccount', async (...args: Parameters<typeof put>) => {
     // Admin's tool editor narrows this Agent first.
-    if (args[0].id === ADS) await f.config.putAgentConnectionBinding(narrowed);
+    if (args[0].id === ADS) await f.config.putAgentConnectionBinding(narrowed, 'system');
     return put(...args);
   });
   errorOf(await call('update_connection', {
@@ -476,11 +476,11 @@ test('the store refuses a capability its connector lacks, none at all, and anoth
       accountRef: 'ca_ads_personal', allowedCapabilities: READS, resourceConstraints: CUSTOMERS,
       signIn: { accessLane: 'read', signedBy: f.admin.membership.id },
     },
-  });
+  }, undefined, 'system');
   await f.config.putAgentConnectionBinding({
     agentId: AGENT, connectionAccountId: personal.id, providerId: 'google',
     allowedCapabilities: READS, resourceConstraints: CHOSEN, enabled: true,
-  });
+  }, 'system');
   const before = await stored(f, teamId);
   const ownerPrincipal = {
     userId: f.owner.user.id, membershipId: f.owner.membership.id, organizationId: f.owner.membership.organizationId,
@@ -548,15 +548,15 @@ async function seedSharedNotion(
     binding: { agentId, connectionAccountId: id, providerId: 'notion', allowedCapabilities: capabilities, enabled: true },
   });
   const first = row(AGENT, NOTION, NOTION_READS);
-  const created = await f.config.putConnectionAccount(first.account);
-  await f.config.putAgentConnectionBinding(first.binding);
+  const created = await f.config.putConnectionAccount(first.account, undefined, 'system');
+  await f.config.putAgentConnectionBinding(first.binding, 'system');
   await f.config.applySignInGroup({
     adapterId: 'composio',
     accountRef: 'ca_notion_synthetic',
     members: [{ connectionAccountId: NOTION, expectedRevision: created.revision }],
     shared: signInGroupPolicy(created.policy as ConnectionAccountManagedPolicy),
     join: row(OTHER, NOTION_SIBLING, [...NOTION_READS, ...(options.siblingAlso ?? [])]),
-  });
+  }, 'system');
 }
 
 async function notion(f: ManagementAdapterFixture, teamId: string, id: string) {
@@ -617,7 +617,7 @@ test('addTools turns back on a write the account allows for this Agent, and take
   await f.config.putConnectionAccount({
     ...account,
     policy: { ...(account.policy as ConnectionAccountManagedPolicy), allowedCapabilities: ceiling },
-  }, account.revision);
+  }, account.revision, 'system');
   const before = await stored(f, teamId);
   assert.deepEqual(before.adsBinding.allowedCapabilities, READS);
 
@@ -657,11 +657,11 @@ test('a write on a personal connection is added by its owner only', async (t) =>
       accountRef: 'ca_ads_personal', allowedCapabilities: READS, resourceConstraints: CUSTOMERS,
       signIn: { accessLane: 'write', signedBy: f.admin.membership.id },
     },
-  });
+  }, undefined, 'system');
   await f.config.putAgentConnectionBinding({
     agentId: AGENT, connectionAccountId: personal.id, providerId: 'google',
     allowedCapabilities: READS, resourceConstraints: CHOSEN, enabled: true,
-  });
+  }, 'system');
   const read = async () => ({
     account: (await f.config.listConnectionAccounts(teamId)).find(({ id }) => id === personal.id)!,
     binding: (await f.config.getAgentConnectionBindingForAccount(personal.id))!,

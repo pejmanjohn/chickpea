@@ -60,7 +60,7 @@ test('a key removed and saved again serves the next turn of an older thread; the
       workspaceId: 'T1', channelId: 'C1', agentId: 'agent_support', status: 'active',
       createdByMembershipId: owner.membership.id, channelLabel: 'support',
       channelIsPrivate: false,
-    }, 0);
+    }, 0, 'system');
     await saveProviderApiKey('openai', 'stored-openai-key', undefined, stores.settings, stores.usage);
 
     const binding = { workspaceId: 'T1', appId: 'A1', botUserId: 'UBOT', bindingId: 'binding1' };

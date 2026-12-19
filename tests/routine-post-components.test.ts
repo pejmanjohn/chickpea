@@ -185,7 +185,7 @@ async function withFixture(body: (f: Fixture) => Promise<void>): Promise<void> {
     await stores.config.putAgentChannelGrant({
       workspaceId: TEAM, channelId: CHANNEL, agentId: AGENT.id, status: 'active',
       createdByMembershipId: owner.membership.id, channelLabel: 'ads', channelIsPrivate: false,
-    }, 0);
+    }, 0, 'system');
     const channel = { id: CHANNEL, name: 'ads', is_channel: true, is_private: false, is_member: true, is_archived: false };
     const calls: Array<{ operation: string; input: Record<string, unknown> }> = [];
     const gateway = {
@@ -308,7 +308,7 @@ async function runOccurrence(f: Fixture, input: {
         },
       },
       idempotencyKey: `create:${input.id}`,
-    });
+    }, 'system');
     if (references && destination?.kind === 'direct_thread') {
       await references.createAgent({ ...AGENT, creatorMembershipId: f.ownerMembershipId });
       const digest = routineDestinationBindingDigest(saved.id, TEAM, destination);
@@ -317,10 +317,10 @@ async function runOccurrence(f: Fixture, input: {
         agentId: AGENT.id, workspaceId: TEAM, channelId: DM, destinationKind: 'direct_thread',
         destinationBindingDigest: digest, createdByMembershipId: f.ownerMembershipId, runsAsMembershipId: f.ownerMembershipId,
         authorityReceiptId: 'receipt_runs_as', requiredConnectionAccountIds: [], state: 'active',
-      });
+      }, undefined, 'system');
       await store.activateDirectRoutine({
         routineId: saved.id, expectedVersion: saved.version, expectedReferenceRevision: reference.revision, destinationBindingDigest: digest,
-      });
+      }, 'system');
     }
     const run = await store.createOccurrence({
       runId: input.id, idempotencyKey: `run:${input.id}`, routineId: `routine_${input.id}`, routineVersion: 1,
