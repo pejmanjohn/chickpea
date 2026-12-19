@@ -164,6 +164,7 @@
     "verify:live:case": "node --import tsx qa/live/cli.ts case",
     "verify:live:smoke": "node --import tsx qa/live/cli.ts smoke",
     "verify:live:deep": "node --import tsx qa/live/cli.ts deep",
+    "evaluate:management-mcp": "node --import tsx scripts/evaluate-management-mcp.mjs",
     "evaluate:agent-authoring": "node --import tsx scripts/evaluate-agent-authoring.mjs",
     "evaluate:agent-authoring:lean": "node --import tsx scripts/evaluate-agent-authoring.mjs --mount lean",
     "evaluate:schedule-contract": "node --import tsx scripts/evaluate-schedule-contract.mjs",
