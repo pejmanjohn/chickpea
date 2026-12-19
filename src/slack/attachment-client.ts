@@ -103,6 +103,15 @@ export async function readDirectSlackAttachment(input: {
     contentType = 'application/pdf';
     source = file.converted_pdf ?? file.office_pdf;
   } else throw new AttachmentReadError('unsupported_file_type', 415);
+  if (representation === 'image_original' && accept.includes('image_thumbnail')) {
+    const { slackThumbnail } = await import('./attachment-thumbnail.ts');
+    const thumbnail = await slackThumbnail(file, async source => {
+      const response = await download(source);
+      return boundedBytes(response, input.maxBytes);
+    }, signal);
+    if (!thumbnail) throw new AttachmentReadError('attachment_byte_limit_exceeded', 413);
+    return { fileId: input.fileId, filename, representation: 'image_thumbnail', ...thumbnail };
+  }
   if (!accept.includes(representation)) throw new AttachmentReadError('unsupported_file_type', 415);
   if (representation === 'slack_pdf_conversion' && !source) throw new AttachmentReadError('conversion_pending', 409);
   if (representation !== 'slack_pdf_conversion' && typeof file.size === 'number' && file.size > input.maxBytes) {
@@ -111,14 +120,18 @@ export async function readDirectSlackAttachment(input: {
   if (!/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(contentType)) {
     throw new AttachmentReadError('invalid_attachment_content_type', 502);
   }
-  const url = attachmentUrl(source, input.fileId);
-  const response = await fetcher(url, { headers: { authorization: `Bearer ${token}` },
-    redirect: 'manual', signal });
-  if (response.status !== 200) {
-    await response.body?.cancel();
-    throw new AttachmentReadError(response.status >= 300 && response.status < 400
-      ? 'attachment_redirect_rejected' : 'attachment_download_failed', 502);
+  async function download(source: unknown) {
+    const url = attachmentUrl(source, input.fileId);
+    const response = await fetcher(url, { headers: { authorization: `Bearer ${token}` },
+      redirect: 'manual', signal });
+    if (response.status !== 200) {
+      await response.body?.cancel();
+      throw new AttachmentReadError(response.status >= 300 && response.status < 400
+        ? 'attachment_redirect_rejected' : 'attachment_download_failed', 502);
+    }
+    return response;
   }
+  const response = await download(source);
   const returnedType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
   if (returnedType && returnedType !== contentType && !GENERIC_DOWNLOAD_TYPES.has(returnedType) &&
       !(representation === 'zip_original' && returnedType === 'application/x-zip-compressed')) {

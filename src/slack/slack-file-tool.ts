@@ -171,6 +171,7 @@ async function openSlackFile(
       if (read.representation === 'pdf_original') return { kind: 'pdf', name, ...extracted };
       return { kind: 'document', name, text: extracted.text, note: [DOCUMENT_NOTE, extracted.note].filter(Boolean).join(' ') };
     }
+    case 'image_thumbnail':
     case 'image_original':
       return { kind: 'image', name };
   }

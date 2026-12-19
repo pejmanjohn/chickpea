@@ -1932,3 +1932,26 @@ function json(value: unknown, status = 200): Response {
     headers: { 'content-type': 'application/json' },
   });
 }
+
+test('a thumbnail is a signed, opt-in attachment representation only', async () => {
+  const { client, gateway, requests, close } = await attachmentClient(request => new Response('GIF89a', {
+    headers: {
+      'content-type': 'image/gif', 'x-chickpea-complete': 'true', 'x-chickpea-content-length': '6',
+      'x-chickpea-file-id': String(request.fileId), 'x-chickpea-filename': Buffer.from('slide.png').toString('base64url'),
+      'x-chickpea-protocol-version': String(CHICKPEA_GATEWAY_PROTOCOL_VERSION),
+      'x-chickpea-representation': 'image_thumbnail', 'x-chickpea-request-id': String(request.requestId),
+    },
+  }));
+  try {
+    const read = await client.readAttachment('F_SLIDE', 6, undefined, ['image_thumbnail']);
+    assert.equal(read.representation, 'image_thumbnail');
+    assert.deepEqual(requests[0]?.accept, ['image_thumbnail']);
+    assert.ok(await verifyGatewayRequestSignature({ publicKey: gateway.publicKey!, request: requests[0] as never }));
+    await assert.rejects(client.readAttachment('F_SLIDE', 6),
+      (e: unknown) => e instanceof SlackTransportError && e.code === 'invalid_attachment_representation');
+    await assert.rejects(client.readAttachment('F_SLIDE', 5, undefined, ['image_thumbnail']),
+      (e: unknown) => e instanceof SlackTransportError && e.code === 'attachment_byte_limit_exceeded');
+  } finally {
+    close();
+  }
+});
