@@ -7,7 +7,6 @@ import { fauxAssistantMessage, fauxToolCall, type Message, type ToolResultMessag
 import { SlackHarnessTurn, slackHarnessPrompt, slackMemoryCurrent, type CompletedSlackTool, type SlackHarnessLink } from '../src/agents/slack-harness.ts';
 import { agentMemoryPromptBlock } from '../src/memory/runtime.ts';
 import { promptMemoryText } from '../src/slack/web-client-context.ts';
-import type { AgentMemory } from '../src/memory/types.ts';
 import { CHICKPEA_SLACK_AGENT_NAME } from '../src/agents/names.ts';
 import { bindCurrentRequestConversation, memoryToolPolicyInterceptor, serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import type { RestoredFileCheck } from '../src/sandbox/native/daemon-protocol.ts';
@@ -28,12 +27,12 @@ const result: ToolResultMessage = {
   role: 'toolResult', toolName: tool.name, toolCallId: 'call', isError: false, timestamp: 0,
   content: [{ type: 'text', text: 'blue' }],
 };
-const read: LinkProgress = { kind: 'read', seq: 2, name: 'lookup', callId: 'call', args: { order: '42' } };
+const read: Extract<LinkProgress, { kind: 'read' }> = { kind: 'read', seq: 2, name: 'lookup', callId: 'call', args: { order: '42' } };
 const call = (order = '42') => fauxAssistantMessage(fauxToolCall(tool.name, { order }, { id: 'call' }), { stopReason: 'toolUse' });
 
 function harness(
-  progress: (LinkProgress | Promise<LinkProgress>)[],
-  authorize: (saved?: AgentMemory) => Promise<boolean> = async () => true,
+  progress: (LinkProgress | Promise<LinkProgress> | (() => LinkProgress))[],
+  authorize: ConstructorParameters<typeof SlackHarnessTurn>[0]['authorize'] = async () => true,
   stop = (): LinkProgress => ({ kind: 'stopped' }),
   tools: ConstructorParameters<typeof SlackHarnessTurn>[0]['tools'] = [{ name: tool.name, alias: 'lookup' }],
   capabilities: Pick<SlackHarnessLink, 'maxResultLength' | 'retool'> = {},
@@ -57,7 +56,8 @@ function harness(
           sent.push(command);
           if (command.kind === 'stop') return { job, progress: stop() };
           if (command.kind === 'erase') return { job, progress: { kind: 'erased' } };
-          return { job, progress: await progress.shift() };
+          const next = progress.shift();
+          return { job, progress: typeof next === 'function' ? next() : await next };
         },
       };
     },
@@ -243,7 +243,73 @@ test('a Slack step can spend only one permit and the next step must earn a new o
   }
 });
 
+async function streamingTurn(events: Parameters<typeof harness>[0], authorize: Parameters<typeof harness>[1]) {
+  const name = 'stream_answer';
+  const messages = [{ ...system, toolsAdded: [{ ...tool, name }] }, question];
+  const { turn } = harness([
+    { kind: 'model', seq: 1 }, { ...read, name, args: {} }, { kind: 'model', seq: 3 }, ...events,
+  ], authorize, undefined, 'mounted');
+  assert.equal((await turn.step(messages, signal)).kind, 'tool');
+  const reply = fauxAssistantMessage(fauxToolCall(name, {}, { id: 'call' }), { stopReason: 'toolUse' });
+  const history: Message[] = [...messages, reply, { ...result, toolName: name,
+    content: [{ type: 'text', text: JSON.stringify(SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT) }] }];
+  return (append: (delta: string) => void, abort = signal) => turn.step(history, abort, append);
+}
+
+const piece = (length: number): LinkProgress => ({ kind: 'running', prefix: { seq: 3, text: 'x'.repeat(length) } });
+
+test('a hundred pieces per second need four prefix checks and a separate immediate answer check', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const checks: number[] = [];
+  const released: number[][] = [];
+  const answer = { kind: 'answer' as const, text: 'x'.repeat(101) };
+  const run = await streamingTurn([...Array.from({ length: 100 }, (_, i) => () => {
+    t.mock.timers.tick(10);
+    return piece(i + 1);
+  }), answer], async (_, phase) => {
+    if (phase === 'prefix' || phase === 'answer') checks.push(Date.now());
+    return true;
+  });
+  assert.deepEqual(await run(delta => released.push([Date.now(), delta.length])), answer);
+  assert.deepEqual(checks, [1010, 1260, 1510, 1760, 2000]);
+  assert.deepEqual(released, [[1010, 1], [1260, 25], [1510, 25], [1760, 25]]);
+});
+
+test('revocation during a held poll suppresses the pending prefix at the next window', { timeout: 2000 }, async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
+  const pending = Promise.withResolvers<LinkProgress>();
+  const checks: number[] = [];
+  const parts: string[] = [];
+  const run = await streamingTurn([piece(1), piece(2), pending.promise], async (_, phase) => {
+    if (phase === 'prefix') checks.push(Date.now());
+    return Date.now() < 1100;
+  });
+  const result = assert.rejects(run(delta => parts.push(delta)), /access ended/);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  t.mock.timers.tick(250);
+  await result;
+  assert.deepEqual(checks, [1000, 1250]);
+  assert.deepEqual(parts, ['x']);
+  pending.resolve(piece(3));
+});
+
+test('Stop during a batch authorization suppresses all held text', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const abort = new AbortController();
+  const parts: string[] = [];
+  const run = await streamingTurn([piece(1), piece(2), () => {
+    t.mock.timers.tick(250);
+    return piece(3);
+  }], async (_, phase) => {
+    if (phase === 'prefix' && Date.now() >= 1250) abort.abort();
+    return true;
+  });
+  await assert.rejects(run(delta => parts.push(delta), abort.signal), { name: 'AbortError' });
+  assert.deepEqual(parts, ['x']);
+});
+
 test('only an acknowledged declaration releases new text from its own authorized permit', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
   const waits: number[] = [];
   t.mock.method(timers, 'setTimeout', async (ms: number) => { waits.push(ms); });
   const name = 'stream_answer';
@@ -280,7 +346,7 @@ test('only an acknowledged declaration releases new text from its own authorized
     } else if (scenario === 'beforeText') {
       assert.deepEqual(await outcome, { kind: 'tool', name, callId: 'other', args: read.args, afterTool: true });
     } else await assert.rejects(outcome, /Unexpected Slack answer|lost its place|access ended/, scenario);
-    assert.deepEqual(parts, scenario === 'repeated' ? ['Blue', ' and'] :
+    assert.deepEqual(parts, scenario === 'repeated' ? ['Blue'] :
       scenario === 'foreign' || refused || scenario === 'beforeText' ? [] : ['Blue'], scenario);
     assert.deepEqual(sent.filter(({ kind }) => kind === 'permit'), [
       { kind: 'permit', seq: 1 }, { kind: 'permit', seq: 3, ...(refused ? {} : { streamAnswer: true }) },

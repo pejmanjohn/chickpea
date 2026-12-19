@@ -22,6 +22,7 @@ export type SlackHarnessStep =
   | { kind: 'answer'; text: string }
   | ({ kind: 'tool'; afterTool?: true } & ToolCall);
 
+const PREFIX_WINDOW_MS = 250;
 const MAX_COMPLETED_CALL_BYTES = 1024 * 1024;
 
 type RelaunchReason = 'memory' | 'file_check' | 'tools' | 'result';
@@ -199,6 +200,7 @@ export function slackHarnessPrompt(messages: Message[], turnJobId: string) {
 export class SlackHarnessTurn {
   private session?: Session;
   private busy = false;
+  private nextPrefix = 0;
   private readonly calls = new Set<string>();
 
   constructor(private readonly submission: SlackSubmission) {}
@@ -359,13 +361,32 @@ export class SlackHarnessTurn {
       declaration.output === JSON.stringify(SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT) ? onDelta : undefined;
     let permitted: number | undefined;
     let sent = '';
+    let latest = '';
+    const flush = async () => {
+      if (!stream || latest === sent || Date.now() < this.nextPrefix) return;
+      this.nextPrefix = Date.now() + PREFIX_WINDOW_MS;
+      await this.authorize(session, signal, 'prefix');
+      stream(latest.slice(sent.length));
+      sent = latest;
+    };
     for (;;) {
       if (command.kind !== 'poll') await this.authorize(session, signal, command.kind);
       else this.check(session, signal);
       if (command.kind === 'start' && session.link.firstPermit) {
         await this.authorize(session, signal, 'permit');
       }
-      const event = await send(session.link, command, signal);
+      const response = send(session.link, command, signal);
+      // Keep polling for a larger cumulative prefix or the final answer. A
+      // held poll must not delay a pending batch past its next check.
+      while (latest !== sent) {
+        const window = Promise.withResolvers<void>();
+        const timer = setTimeout(window.resolve, Math.max(0, this.nextPrefix - Date.now()));
+        try {
+          if (await Promise.race([response, window.promise])) break;
+        } finally { clearTimeout(timer); }
+        await flush();
+      }
+      const event = await response;
       // A cold or joined launch asks for permit one only after proof. A
       // process already parked at claim consumed the inline authorization.
       if (command.kind === 'start' && session.link.firstPermit && event.kind !== 'model') permitted = session.nextSeq++;
@@ -374,20 +395,18 @@ export class SlackHarnessTurn {
         let delay = 25;
         if (event.kind === 'running' && event.prefix) {
           const { seq, text } = event.prefix;
-          if (!stream || seq !== permitted || !text.startsWith(sent)) throw new Error('Unexpected Slack answer prefix.');
-          if (text.length > sent.length) {
-            await this.authorize(session, signal, 'prefix');
-            stream(text.slice(sent.length));
-            sent = text;
-            delay = 0;
-          }
+          if (!stream || seq !== permitted || !text.startsWith(latest)) throw new Error('Unexpected Slack answer prefix.');
+          if (text.length > latest.length) delay = 0;
+          latest = text;
+          await flush();
         }
-        if (delay) await timers.setTimeout(delay, undefined, { signal });
+        if (latest !== sent) delay = Math.min(delay, this.nextPrefix - Date.now());
+        if (delay > 0) await timers.setTimeout(delay, undefined, { signal });
         command = { kind: 'poll' };
         continue;
       }
       if (event.kind === 'answer') {
-        if (!permitted || !event.text.startsWith(sent)) {
+        if (!permitted || !event.text.startsWith(latest)) {
           throw new Error('Unexpected Slack answer.');
         }
         await this.authorize(session, signal, 'answer');
@@ -400,7 +419,7 @@ export class SlackHarnessTurn {
         }
         return event;
       }
-      if (sent || (event.kind !== 'model' && event.kind !== 'read') || event.seq !== session.nextSeq++) {
+      if (latest || (event.kind !== 'model' && event.kind !== 'read') || event.seq !== session.nextSeq++) {
         throw new Error('Slack worker ended or lost its place.');
       }
       if (event.kind === 'model') {

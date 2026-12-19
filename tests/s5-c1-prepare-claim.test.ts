@@ -567,9 +567,12 @@ test('eviction admits usage for a spent request only and holds its read for fina
   assert.equal((await f.egress({ op: 'check', placeholder })).allow, false);
   assert.equal((await f.egress({ op: 'report', placeholder, report: { ...report, seq: 2 } })).allow, false);
   assert.ok((await f.egress({ op: 'report', placeholder, report })).allow);
-  assert.equal((await f.progress(job, { kind: 'poll' })).kind, 'running');
+  const reading = f.progress(job, { kind: 'poll' });
+  await setImmediate();
+  assert.equal(await Promise.race([reading, 'held']), 'held');
   const final = { ...report, state: 'final' as const, usage: { ...usage, output: 20 } };
   assert.ok((await f.egress({ op: 'report', placeholder, report: final })).allow);
+  assert.equal((await reading).kind, 'read');
   const replay = await f.link({ op: 'claim', turn, request: { job, command: startCommand } });
   assert.ok(replay.ok);
   assert.deepEqual(replay.report, final);
@@ -634,4 +637,97 @@ test('a hung daemon fetch observes the request deadline and cannot supply late p
     assert.equal(f.container.inputs.length, 0);
     assert.equal(f.container.calls.killed, 1);
   } finally { clearTimeout(timeout); blocked.resolve(); }
+});
+
+test('a claim queued behind owner acquisition waits for permit one after proof', async t => {
+  const f = fixture(t);
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const owner = f.deps.owner('');
+  f.deps.owner = () => ({ ...owner, async claim(...args) {
+    entered.resolve();
+    await resume.promise;
+    return owner.claim(...args);
+  } });
+  const preparing = f.prepare();
+  await entered.promise;
+  const job = jobFor();
+  const opening = f.link({ op: 'claim', turn, request: { job, command: startCommand } });
+  await setImmediate();
+  assert.equal(await f.phase(), 'absent');
+  resume.resolve();
+  assert.ok((await preparing).ok);
+  const result = await opening;
+  assert.ok(result.ok);
+  assert.equal(f.grant()?.permittedSeq, 0);
+  assert.deepEqual(f.container.inputs, []);
+  assert.deepEqual(f.wire(), ['prepare']);
+  assert.equal((await f.spend()).allow, false);
+  await f.progress(job, { kind: 'permit', seq: 1 });
+  assert.deepEqual(f.container.inputs, [startCommand.turn.message]);
+});
+
+test('a short owner extension refuses a parked claim before permit or input', async t => {
+  const f = fixture(t);
+  await f.prepare();
+  const owner = f.deps.owner('');
+  f.deps.owner = () => ({ ...owner, async claim(_, expiresAt) { return { ok: true, expiresAt: expiresAt - 1 }; } });
+  assert.equal((await f.claim()).ok, false);
+  assert.deepEqual(f.container.inputs, []);
+  assert.deepEqual(f.wire(), ['prepare']);
+  assert.equal((await f.spend()).allow, false);
+  assert.deepEqual(f.events, ['take', 'release']);
+});
+
+test('a drained spare charges delayed demand until the deployment cutoff and clears there', async t => {
+  for (const claim of [false, true]) {
+    const f = fixture(t);
+    await f.prepare();
+    f.clock.now += 15_000;
+    await f.alarm();
+    assert.equal(f.storage.alarm, f.deps.until);
+    f.clock.now = f.deps.until - 1000;
+    await f.alarm();
+    assert.equal(await f.phase(), 'cold');
+    if (claim) {
+      assert.ok((await f.claim(jobFor(f.clock.now + 600_000))).ok);
+      assert.equal(f.grant()?.launches, 2);
+    } else {
+      f.clock.now = f.deps.until;
+      await f.alarm();
+      assert.equal(f.storage.value, undefined);
+      assert.equal(f.storage.alarm, null);
+      assert.equal((await f.claim(jobFor(f.clock.now + 600_000))).ok, false);
+    }
+  }
+});
+
+test('Stop during a speculative drain releases the seat even with a waiting demand', async t => {
+  const f = fixture(t);
+  await f.prepare();
+  const job = jobFor();
+  const destroy = f.container.api.destroy;
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  f.container.api.destroy = async () => { entered.resolve(); await resume.promise; await destroy(); };
+  f.clock.now += 15_000;
+  const demand = f.claim(job);
+  await entered.promise;
+  assert.ok((await f.release(job)).ok);
+  resume.resolve();
+  assert.equal((await demand).ok, false);
+  assert.equal(await f.phase(), 'retired');
+  assert.deepEqual(f.events, ['take', 'release']);
+  assert.deepEqual(f.container.inputs, []);
+});
+
+test('Stop interrupts a read waiting for final usage', { timeout: 1500 }, async t => {
+  const f = fixture(t);
+  const { job } = await f.started();
+  assert.ok((await f.spend()).allow);
+  const reading = f.link({ op: 'exchange', request: { job, command: { kind: 'poll' } } });
+  await setImmediate();
+  assert.equal(await Promise.race([reading, 'held']), 'held');
+  assert.equal((await f.progress(job, { kind: 'stop' })).kind, 'stopped');
+  assert.equal((await reading).ok, false);
 });

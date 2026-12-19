@@ -5,6 +5,7 @@ import type { OwnerRpc } from './engine-contract.ts';
 import type { EngineStorage } from './engine-store.ts';
 
 const KEY = 'claims';
+const OWNER_CLOCK_SKEW_MS = 5_000;
 const name = v.pipe(v.string(), v.regex(/^turn\/v2\/[a-f0-9]{64}$/));
 const expiry = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
 const token = v.pipe(v.string(), v.uuid());
@@ -46,7 +47,7 @@ export class EngineOwner extends DurableObject implements OwnerRpc {
     v.parse(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(32)), cap);
     return this.#change((held, now) => {
       const prior = held.get(ref);
-      if (expiresAt <= now || expiresAt > now + ENGINE_TURN_MAX_MS + 60_000 || (prior === undefined && held.size >= cap)) {
+      if (expiresAt <= now || expiresAt > now + ENGINE_TURN_MAX_MS + 60_000 + OWNER_CLOCK_SKEW_MS || (prior === undefined && held.size >= cap)) {
         return { ok: false, reason: 'capacity' } as const;
       }
       // Same-epoch extension promotes a short speculative reservation. A

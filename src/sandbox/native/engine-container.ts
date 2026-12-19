@@ -47,15 +47,24 @@ type Command = Exclude<EngineLinkCall, Release | Prepare>;
 const refuse = (reason: EngineLinkRefusal): EngineLinkResult => ({ ok: false, reason });
 const deny = { allow: false } as const;
 const live = (slot: Slot): slot is Live => 'key' in slot;
+const POLL_HOLD_MS = 2_000;
 const RETRY_MS = 5_000;
 // Twelve retry intervals after spend authority ends. An abandoned owner
 // claim and a retired turn both have a bounded storage lifetime.
 const MARGIN_MS = 12 * RETRY_MS;
 const BOOT_MS = 25_000;
 const PROOF_MS = 20_000;
-// A queued Slack job can recover for 30 days. Keep its single speculative
-// launch charge independently of the much shorter owner reservation.
-const RECOVERY_MS = 30 * 24 * 60 * 60 * 1000;
+
+// A cold job gets its deadline only on demand. Until then the deployment
+// cutoff is the last instant at which a new claim can arrive.
+function collectionTime(deps: EngineDeps, fence: 'unlaunched' | 'cold' | { expiresAt: number; prior?: number }) {
+  switch (fence) {
+    case 'unlaunched': return Math.min(deps.until, deps.now() + 15_000);
+    case 'cold': return deps.until;
+    default: return Math.max(fence.prior ?? 0, fence.expiresAt + MARGIN_MS);
+  }
+}
+
 type Delivery = Extract<DaemonRequest, { kind: 'claim' }>;
 
 async function within<T>(work: Promise<T>, ms: number) {
@@ -96,6 +105,7 @@ export class EngineState {
   private joined?: { epoch: string; boot: string; nonce: string };
   private pending?: { epoch: string; boot: string; message: Delivery };
   private poll?: AbortController;
+  private usageReady?: () => void;
   private demands = new Set<EngineTurnRef>();
   private tail = Promise.resolve();
   private verified: string | undefined;
@@ -222,6 +232,7 @@ export class EngineState {
       });
       spend?.(result.allow ? 'ok' : 'refused');
       if (!result.allow) return deny;
+      if (call.op === 'report' && call.report.state === 'final') this.usageReady?.();
       if (call.op === 'spend') this.instance?.timing.firstRequest?.();
       const slot = await store.read();
       return slot.phase === 'active' && (call.op === 'report' || slot.epoch === this.verified) && container.running && this.valid(slot) &&
@@ -549,7 +560,7 @@ export class EngineState {
           return { ok: true, spent, ...(report ? { report } : {}), reply: { job, progress: { kind: 'running' } } };
         }
         if ((command.kind === 'permit' || command.kind === 'result') && command.seq === 1) return refuse('no_grant');
-        message = { v: ENGINE_DAEMON_PROTOCOL, kind: 'command', holdMs: command.kind === 'poll' ? 2_000 : 0, request: call.request };
+        message = { v: ENGINE_DAEMON_PROTOCOL, kind: 'command', holdMs: command.kind === 'poll' ? POLL_HOLD_MS : 0, request: call.request };
         if (command.kind === 'permit' || command.kind === 'stop' || command.kind === 'erase') {
           await store.change(({ slot }) => {
             if (slot.phase !== 'active' || slot.epoch !== epoch || !this.valid(slot)) throw new Error('Lost grant.');
@@ -591,7 +602,20 @@ export class EngineState {
           else if (slot.grant.session === 'open') slot.grant.session = 'stopping';
         });
       }
-      const current = await this.current(epoch);
+      // Register before reading so a final report cannot race the wait.
+      // Only a poll may hold the serial queue, and Stop interrupts it.
+      const usage = poll && progress.kind === 'read' ? Promise.withResolvers<void>() : undefined;
+      if (usage) this.usageReady = usage.resolve;
+      let current = await this.current(epoch);
+      if (usage && poll && current.phase === 'active' && current.grant.spentSeq && current.grant.report?.state !== 'final') {
+        poll.signal.throwIfAborted();
+        poll.signal.addEventListener('abort', () => usage.resolve(), { once: true });
+        const timer = setTimeout(usage.resolve, Math.min(POLL_HOLD_MS, deadline(current) - now()));
+        try { await usage.promise; }
+        finally { clearTimeout(timer); }
+        poll.signal.throwIfAborted();
+        current = await this.current(epoch);
+      }
       if (current.phase !== 'active' || !container.running || !same(current.grant.job, job)) throw new Error('Lost session.');
       const { spent, report, spentSeq } = current.grant;
       if (progress.kind === 'read' && spentSeq && report?.state !== 'final') {
@@ -603,9 +627,12 @@ export class EngineState {
       return { ok: true, ...(call.op === 'claim' && !call.replaces ? { found } : {}), reply: reply.reply, spent, ...(report ? { report } : {}) };
     } catch {
       if (poll?.signal.aborted) return refuse('no_grant');
+      // A failed claim will not take the seat after destruction.
+      if (call.op === 'claim') this.demands.delete(call.turn);
       await this.close(epoch);
       return refuse('lost');
     } finally {
+      delete this.usageReady;
       if (poll) delete this.poll;
     }
   }
@@ -699,11 +726,12 @@ export class EngineState {
     if ('turn' in slot) {
       const { epoch, claim, turn } = slot;
       return stop ? { phase: 'closing', epoch, claim, firstId: stop.submissionId, retryAt,
-        collectAt: Math.max(claim.expiresAt, stop.expiresAt + MARGIN_MS) }
+        collectAt: collectionTime(this.deps, { expiresAt: stop.expiresAt, prior: claim.expiresAt }) }
         : { phase: 'draining', epoch, claim, turn, retryAt };
     }
     const { submissionId, expiresAt } = slot.grant.first;
-    return { phase: 'closing', epoch: slot.epoch, retryAt, firstId: submissionId, claim: slot.claim, collectAt: expiresAt + MARGIN_MS };
+    return { phase: 'closing', epoch: slot.epoch, retryAt, firstId: submissionId, claim: slot.claim,
+      collectAt: collectionTime(this.deps, { expiresAt }) };
   }
 
   private revoke(epoch?: string) {
@@ -733,8 +761,8 @@ export class EngineState {
         if (!allowed(turn) || first.expiresAt > now() + ENGINE_GRANT_MAX_MS) return undefined;
         if (now() < Math.min(until, first.expiresAt)) {
           record.slot = unclaimedOnly
-            ? { phase: 'cold', turn: { turnJobId: turn.turnJobId }, unlaunched: true, collectAt: now() + 15_000 }
-            : { phase: 'retired', firstId: first.submissionId, collectAt: first.expiresAt + MARGIN_MS };
+            ? { phase: 'cold', turn: { turnJobId: turn.turnJobId }, unlaunched: true, collectAt: collectionTime(this.deps, 'unlaunched') }
+            : { phase: 'retired', firstId: first.submissionId, collectAt: collectionTime(this.deps, first) };
         }
         return null;
       }
@@ -750,7 +778,8 @@ export class EngineState {
       if ('turn' in slot) {
         if (slot.turn.turnJobId !== turn.turnJobId || first.expiresAt > this.deps.now() + ENGINE_GRANT_MAX_MS) return undefined;
         if (slot.phase === 'cold') {
-          record.slot = { phase: 'retired', firstId: first.submissionId, collectAt: Math.max(slot.collectAt, first.expiresAt + MARGIN_MS) };
+          record.slot = { phase: 'retired', firstId: first.submissionId,
+            collectAt: collectionTime(this.deps, { expiresAt: first.expiresAt, prior: Math.min(slot.collectAt, this.deps.until) }) };
           return null;
         }
         record.slot = this.closing(slot, first);
@@ -799,7 +828,7 @@ export class EngineState {
       const outcome = await store.change(record => {
         if (record.slot.phase === 'draining' && record.slot.epoch === epoch) {
           record.slot = { phase: 'cold', turn: { turnJobId: record.slot.turn.turnJobId },
-            collectAt: Math.max(record.slot.claim.expiresAt, this.deps.now() + RECOVERY_MS) };
+            collectAt: collectionTime(this.deps, 'cold') };
           return 'cold' as const;
         }
         if (record.slot.phase !== 'closing' || record.slot.epoch !== epoch) return false;

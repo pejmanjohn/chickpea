@@ -72,3 +72,23 @@ test('both intercepts reach the owning object and deny spoofed hosts, tenancy an
   assert.deepEqual(opened, [owner]);
   assert.equal(tokenReads, 0);
 });
+
+test('cold boot sets the claimed idle timeout', async t => {
+  const f = setup(t);
+  await f.started(jobFor(f.clock.now + 600_000));
+  assert.equal(f.container.calls.timeout, 660_000);
+});
+
+test('Worker reconstruction restores the claimed idle timeout', async t => {
+  const f = setup(t);
+  await f.started(jobFor(f.clock.now + 600_000));
+  f.container.calls.timeout = 0;
+  let restored: Promise<void> | undefined;
+  const ctx = {
+    id: 'test', container: f.container.api, storage: f.storage,
+    blockConcurrencyWhile(run: () => Promise<void>) { restored = run(); },
+  };
+  new NativeEngine(ctx as never, { CHICKPEA_NATIVE_ENGINES: '[]' } as never);
+  await restored;
+  assert.equal(f.container.calls.timeout, 660_000);
+});

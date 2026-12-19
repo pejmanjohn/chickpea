@@ -336,8 +336,9 @@ test('owner refuses far-future claims and a stale release cannot remove a succes
   const ref = engineSandboxId('one');
   const earlier = randomUUID();
   const later = randomUUID();
-  assert.deepEqual(await rpc.claim(ref, Date.now() + 660_001, 1, earlier), full);
-  assert.ok((await rpc.claim(ref, 76_000, 1, earlier)).ok);
+  assert.deepEqual(await rpc.claim(ref, Date.now() + 665_001, 1, earlier), full);
+  assert.ok((await rpc.claim(ref, Date.now() + 665_000, 1, earlier)).ok);
+  assert.equal(storage.alarm, Date.now() + 665_000);
   assert.ok((await rpc.claim(ref, 661_000, 1, later)).ok);
   await counter(storage).rpc.release(ref, earlier);
   assert.deepEqual(await rpc.claim(engineSandboxId('two'), 76_000, 1, randomUUID()), full);
@@ -374,7 +375,7 @@ test('a lost release cannot shorten delayed demand or lose the speculative launc
   a.clock.now = Date.now();
   await a.alarm();
   assert.equal(attempts, 2);
-  assert.ok(a.storage.alarm! > a.clock.now + 3_600_000);
+  assert.equal(a.storage.alarm, a.deps.until);
   const cold = await a.deps.store.read();
   assert.equal(cold.phase, 'cold');
   assert.deepEqual(cold.turn, { turnJobId: a.target.turnJobId });
