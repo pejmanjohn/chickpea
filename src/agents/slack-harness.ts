@@ -7,14 +7,16 @@ import { agentMemoryPromptBlock } from '../memory/runtime.ts';
 import { isCurrentRequestContinuationMarker, parseModelVisibleCurrentRequestEnvelope, type CurrentRequestEnvelope } from '../memory/tool-policy.ts';
 import type { AgentMemory } from '../memory/types.ts';
 import { MAX_PREVIOUS_ANSWER_LENGTH, MAX_RESTORED_CALLS, type RestoredFileCheck } from '../sandbox/native/daemon-protocol.ts';
-import { MAX_LINK_RESULT_LENGTH, readProgress, type LinkRequest } from '../sandbox/native/practice-worker.ts';
+import {
+  MAX_ENGINE_MESSAGES_BYTES, MAX_LINK_RESULT_LENGTH, readProgress, type EngineImage, type EngineLinkRequest, type LinkRequest,
+} from '../sandbox/native/practice-worker.ts';
 import type { AnswerReleaseSetting } from '../slack/answer-release-setting.ts';
 import { appliedMemoryReceipt } from '../slack/memory-update-terminal.ts';
 import { SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT, SLACK_STREAM_ANSWER_TOOL_NAME } from '../slack/presentation-intent.ts';
 import { answerBatchClock, FILE_REPAIR_TOOLS } from '../slack/presentation-tool-policy.ts';
 import { promptMemoryText } from '../slack/web-client-context.ts';
 
-type Command = LinkRequest['command'];
+type Command = EngineLinkRequest['command'];
 type StepCommand = Extract<Command, { kind: 'start' | 'result' | 'permit' | 'poll' }>;
 export type ToolBinding = { name: string; alias: string };
 type ToolCall = { name: string; callId: string; args: Record<string, unknown> };
@@ -29,6 +31,7 @@ const MAX_COMPLETED_CALL_BYTES = 1024 * 1024;
 type RelaunchReason = 'memory' | 'file_check' | 'tools' | 'result';
 
 export interface SlackHarnessLink {
+  readonly media?: boolean;
   maxResultLength?: number;
   retool?: true;
   firstPermit?: true;
@@ -67,7 +70,7 @@ interface Session {
   replacementMessage?: string;
   fileCheck?: string;
   nextSeq: number;
-  pending?: ToolCall & { seq: number; preamble?: string };
+  pending?: ToolCall & { seq: number; preamble?: string; picture?: EngineImage };
   answer: string | undefined;
   erased?: boolean;
 }
@@ -207,6 +210,7 @@ export function slackHarnessPrompt(messages: Message[], turnJobId: string) {
 /** Only Flue runs the Slack Agent's tools. A late Slack message supersedes the native draft. */
 export class SlackHarnessTurn {
   private session?: Session;
+  private pictureBytes = 0;
   private busy = false;
   private captured = false;
   private nextPrefix = 0;
@@ -277,6 +281,21 @@ export class SlackHarnessTurn {
     return { kind: 'start', turn: { ...prompt, reads: projected.reads, exactReadHistory: true } };
   }
 
+  /** Flue records just the receipt. Keep the image only until this call returns. */
+  attachPicture(callId: string, picture: EngineImage, receipt: string) {
+    const session = this.session;
+    const pending = session?.pending;
+    if (!session?.link.media || !pending || pending.callId !== callId) return 'unavailable';
+    // The CLI repeats previous results. Reserve 1 MiB for its prompt, tool
+    // definitions, assistant messages and framing beyond the completed calls.
+    const callBytes = Buffer.byteLength(JSON.stringify({ ...pending, output: JSON.stringify(receipt) }));
+    if (this.pictureBytes + picture.bytes.length + session.completedBytes + callBytes > MAX_ENGINE_MESSAGES_BYTES - 1024 * 1024) {
+      return 'full';
+    }
+    pending.picture = picture;
+    return 'attached';
+  }
+
   private async result(messages: Message[], index: number, signal: AbortSignal): Promise<StepCommand> {
     const result = messages[index];
     const reply = messages[index - 1];
@@ -333,6 +352,10 @@ export class SlackHarnessTurn {
         command.reads = bindings.reads;
         session.bindings = bindings;
       }
+    }
+    if (pending.picture && !command.error) {
+      command.images = [pending.picture];
+      this.pictureBytes += pending.picture.bytes.length;
     }
     return command;
   }
@@ -509,6 +532,7 @@ export class SlackHarnessTurn {
 
   async close() {
     if (!this.session) return;
+    delete this.session.pending;
     const { link, answer, erased } = this.session;
     if (erased) {
       delete this.session;

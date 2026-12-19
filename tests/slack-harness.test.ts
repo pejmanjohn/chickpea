@@ -36,7 +36,7 @@ function harness(
   authorize: ConstructorParameters<typeof SlackHarnessTurn>[0]['authorize'] = async () => true,
   stop = (): LinkProgress => ({ kind: 'stopped' }),
   tools: ConstructorParameters<typeof SlackHarnessTurn>[0]['tools'] = [{ name: tool.name, alias: 'lookup' }],
-  capabilities: Pick<SlackHarnessLink, 'maxResultLength' | 'retool' | 'firstPermit'> = {},
+  capabilities: Pick<SlackHarnessLink, 'media' | 'maxResultLength' | 'retool' | 'firstPermit'> = {},
   reserved?: RegExp,
   freshFileCheck = false,
   host = false,
@@ -51,7 +51,7 @@ function harness(
       reasons.push(reason);
       return {
         ...capabilities,
-        job: { hostId: 'host', harness: 'codex', instanceId: 'thread', submissionId: randomUUID(),
+        job: { hostId: 'host', harness: capabilities.media ? 'claude-code' : 'codex', instanceId: 'thread', submissionId: randomUUID(),
           generation: 1, fundingId: 'offline', model: 'fixture', expiresAt: expiresAt ?? Date.now() + 30_000 },
         restore(completed, check) { restores.push(completed); checks.push(check); },
         async exchange({ job, command }) {
@@ -1055,4 +1055,92 @@ test('a native preamble delays the next step until the writer can flush, even du
     await next;
     await turn.close();
   });
+});
+
+const fileRead = { ...read, name: 'read_slack_file', args: { file: 'file:1', view: true } };
+const pictureMessages: Message[] = [{ ...system, toolsAdded: [{ ...tool, name: fileRead.name }] }, question];
+const receipt = 'Picture 1 (PNG) is attached to this result.';
+const picture = { mediaType: 'image/png' as const, bytes: 'iVBORw0KGgo=' };
+function returned(id: string, text = receipt): Message[] {
+  return [
+    fauxAssistantMessage(fauxToolCall(fileRead.name, fileRead.args, { id }), { stopReason: 'toolUse' }),
+    { ...result, toolName: fileRead.name, toolCallId: id, content: [{ type: 'text', text }] },
+  ];
+}
+
+test('only the pending read gets a picture, once, and a replacement can read it again', () => withConversation(async () => {
+  const { turn, sent, restores } = harness([
+    { kind: 'model', seq: 1 }, fileRead,
+    { kind: 'model', seq: 3 }, { ...fileRead, seq: 4, callId: 'plain' },
+    { kind: 'model', seq: 5 }, { kind: 'answer', text: 'draft' },
+    { kind: 'model', seq: 1 }, { ...fileRead, callId: 'again' },
+    { kind: 'model', seq: 3 }, { kind: 'answer', text: 'done' },
+  ], undefined, undefined, 'mounted', { media: true });
+  await turn.step(pictureMessages, signal);
+  assert.equal(turn.attachPicture('other', picture, receipt), 'unavailable');
+  assert.equal(turn.attachPicture('call', picture, receipt), 'attached');
+  const first = [...pictureMessages, ...returned('call')];
+  await turn.step(first, signal);
+  assert.equal(turn.attachPicture('call', picture, receipt), 'unavailable');
+  const draft = [...first, ...returned('plain')];
+  await turn.step(draft, signal);
+  const resumed = [...draft, fauxAssistantMessage('draft'), fileCheck()];
+  await turn.step(resumed, signal);
+  assert.equal(restores[0]?.length, 2);
+  assert.ok(JSON.stringify(restores).includes(receipt));
+  assert.ok(!JSON.stringify([...restores, ...sent.filter(c => c.kind === 'start')]).includes(picture.bytes));
+  assert.equal(turn.attachPicture('again', picture, receipt), 'attached');
+  assert.deepEqual(await turn.step([...resumed, ...returned('again')], signal), { kind: 'answer', text: 'done' });
+  assert.deepEqual(sent.filter(c => c.kind === 'result').map(c => 'images' in c && c.images), [[picture], false, [picture]]);
+  await turn.close();
+}));
+
+test('Stop drops the buffered picture before cleanup, including a failed cleanup', async () => {
+  const { turn, sent } = harness([{ kind: 'model', seq: 1 }, fileRead], undefined, () => ({ kind: 'running' }),
+    'mounted', { media: true });
+  await turn.step(pictureMessages, signal);
+  assert.equal(turn.attachPicture('call', picture, receipt), 'attached');
+  await assert.rejects(turn.close(), /cleanup unconfirmed/);
+  assert.equal(turn.attachPicture('call', picture, receipt), 'unavailable');
+  assert.ok(!JSON.stringify(turn).includes(picture.bytes));
+  assert.deepEqual(sent.map(c => c.kind), ['start', 'permit', 'stop']);
+});
+
+test('an error drops the picture and a receipt alone cannot restore it', async () => {
+  const { turn, sent } = harness([
+    { kind: 'model', seq: 1 }, fileRead, { kind: 'model', seq: 3 }, { kind: 'answer', text: 'done' },
+  ], undefined, undefined, 'mounted', { media: true });
+  await turn.step(pictureMessages, signal);
+  assert.equal(turn.attachPicture('call', picture, receipt), 'attached');
+  const [request, response] = returned('call');
+  assert.ok(request && response?.role === 'toolResult');
+  await turn.step([...pictureMessages, request, { ...response, isError: true }], signal);
+  const command = sent.find(c => c.kind === 'result');
+  assert.ok(command?.error && !('images' in command));
+  await turn.close();
+});
+
+test('completed tool text counts alongside base64 when a last picture would otherwise fit', async () => {
+  const events: LinkProgress[] = [];
+  for (let i = 0; i < 8; i++) events.push(
+    { kind: 'model', seq: 2 * i + 1 }, { ...fileRead, seq: 2 * i + 2, callId: 'file_' + i },
+  );
+  events.push({ kind: 'model', seq: 17 }, { kind: 'answer', text: 'done' });
+  const { turn, sent } = harness(events, undefined, undefined, 'mounted', { media: true, maxResultLength: 128_000 });
+  const messages = [...pictureMessages];
+  const maximum = { ...picture, bytes: Buffer.alloc(1024 * 1024).toString('base64') };
+  await turn.step(messages, signal);
+  for (let i = 0; i < 8; i++) {
+    const id = 'file_' + i;
+    if (i < 4) assert.equal(turn.attachPicture(id, maximum, receipt), 'attached');
+    if (i === 7) {
+      const fifth = { ...picture, bytes: Buffer.alloc(600_000).toString('base64') };
+      assert.equal(turn.attachPicture(id, fifth, receipt), 'full');
+    }
+    messages.push(...returned(id, i < 4 ? receipt : i === 7 ? 'full' : 'x'.repeat(100_000)));
+    const step = await turn.step(messages, signal);
+    if (i === 7) assert.deepEqual(step, { kind: 'answer', text: 'done' });
+  }
+  assert.equal(sent.filter(c => 'images' in c).length, 4);
+  await turn.close();
 });

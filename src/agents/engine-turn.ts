@@ -87,6 +87,7 @@ export async function authorizeEngineStep(turn: EngineTurnContext, saved?: Agent
 }
 
 export interface EngineTurn {
+  attachPicture?: SlackHarnessTurn['attachPicture'];
   beginStep?(): void;
   stopped?(): boolean;
   readonly harness: Pick<SlackHarnessTurn, 'step'>;
@@ -175,6 +176,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
     },
   });
   return {
+    attachPicture: harness.attachPicture.bind(harness),
     harness: {
       async step(...args) {
         try {

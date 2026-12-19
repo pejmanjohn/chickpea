@@ -45,6 +45,11 @@ export function withEngineTurn<T>(turn: EngineTurn, operation: () => Promise<T>)
   return turns.run(turn, operation);
 }
 
+/** The pending call belongs to this Flue operation, including its nested tools. */
+export function currentPictureReceiver() {
+  return turns.getStore()?.attachPicture;
+}
+
 /** Registers the engine's provider with this model. Its limits come from the catalog, and it has no price. */
 export function registerNativeEngineModel(engine: NativeEngineId, modelId: string): void {
   const models = registered.get(engine) ?? new Map<string, Model<Api>>();
