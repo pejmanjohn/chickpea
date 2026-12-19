@@ -204,8 +204,8 @@ function addsLogged(t: TestContext): string[] {
   return lines;
 }
 
-const NEW_WRITE_SIGN_IN = 'Ask before calling reconnect_service. Have the person select Allow write access and sign in again. ' +
-  'Then read get_agent and use update_connection with addTools for only the agreed tools.';
+const NEW_WRITE_SIGN_IN = 'Ask before calling reconnect_service. If Allow write access is missing, ask an Owner or Admin to check write authorization. ' +
+  'Otherwise select it and sign in again. Then read get_agent and use update_connection with addTools for only the agreed tools.';
 /** Every Google Ads write, in catalog order. */
 const WRITES = MANAGED_CONNECTOR_CATALOG.connector('googleads')!.capabilities.filter(({ accessLane }) => accessLane === 'write');
 

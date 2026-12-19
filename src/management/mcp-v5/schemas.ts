@@ -904,7 +904,11 @@ export const getAgentOutput = z.strictObject({
       .describe('A catalog MCP service: its tools and their marks, as custom has them. update_connection marks them.'),
     resourcePicker: z.enum(['pages', 'files', 'resources']).optional()
       .describe('Use get_connection_access for this selection.'),
-    managedTools: z.strictObject({ version: zVersion, names: z.array(z.string()) }).optional()
+    managedTools: z.strictObject({
+      version: zVersion, names: z.array(z.string()),
+      writeAccess: z.enum(['available', 'requires_new_sign_in']).optional()
+        .describe('Whether the current sign-in covers write tools. Only selected names are enabled. A new sign-in requires permission to reconnect and an available write option.'),
+    }).optional()
       .describe('The tools selected for this Agent. To narrow access, send this version and all names to keep to update_connection in changes.managedTools.'),
     availableTools: z.array(z.strictObject({ name: z.string() })).optional()
       .describe('A ready service Chickpea signs in to: the tools its sign-in covers that this Agent lacks, optional ones included: reads, and writes when it was signed in to make changes. update_connection addTools adds one, once the person agrees.'),

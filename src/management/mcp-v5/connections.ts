@@ -25,7 +25,7 @@ import {
 } from './changes.ts';
 import { fail, versionToken } from './conventions.ts';
 import { updateManagedTools } from './managed-add-tools.ts';
-import { agentVersion, catalogConnection, connectionRows, forManagedAgent, isSetupStatus, requireAgent, type FiveZeroDeps } from './reads.ts';
+import { agentConnectionsOf, agentVersion, catalogConnection, connectionRows, forManagedAgent, isSetupStatus, requireAgent, type FiveZeroDeps } from './reads.ts';
 import type * as schemas from './schemas.ts';
 import type { ManagementKeyPart } from '../agent-connections.ts';
 import type { ConnectionInspection } from '../../connections/inspect.ts';
@@ -190,7 +190,9 @@ export async function connectService(
   // Without an owner, Chickpea's page asks: refuse only when each account the person may pick there is taken.
   const lanes: Array<'team' | 'member'> = input.owner ? [input.owner === 'team' ? 'team' : 'member']
     : snapshot.caller.role === 'member' ? ['member'] : ['team', 'member'];
-  const held = lanes.map((lane) => catalogConnection(agent, connector, lane));
+  const view = 'managedToolkit' in connector && agent.connections?.length
+    ? await agentConnectionsOf(deps, context, agent.id) ?? agent : agent;
+  const held = lanes.map((lane) => catalogConnection(view, connector, lane));
   const ownerKind = lanes.find((_, index) => !held[index]);
   if (!ownerKind) alreadyConnected(agent, held[0]!);
   const setup = await forManagedAgent(deps.service.prepareConnectorSetup(context, {
@@ -843,11 +845,11 @@ export async function reconnectService(
   if (lane && !catalogPreset) return laneLink();
   // A catalog sign-in: the same link the service's connector setup makes for it.
   const account = agent.connections?.find(({ id, providerId }) => id === row.connectionId || providerId === row.connectionId);
-  const connector = catalogPreset?.id ?? (account?.reconnect?.tool === 'prepare_connector_setup'
-    ? account.reconnect.connector
-    : CONNECTION_CATALOG_PRESETS.find((preset) => 'managedToolkit' in preset &&
-        (preset.managedToolkit === account?.providerId || preset.id === account?.providerId))?.id);
-  if (!account || !connector) cannotReconnect(deps, agent.id, row.name);
+  if (!account) cannotReconnect(deps, agent.id, row.name);
+  const toolkit = catalogPreset ? undefined : (await agentConnectionsOf(deps, context, agent.id))?.managedToolkits?.get(account.id);
+  const connector = catalogPreset?.id ?? CONNECTION_CATALOG_PRESETS.find((preset) =>
+    'managedToolkit' in preset && preset.managedToolkit === toolkit)?.id;
+  if (!connector) cannotReconnect(deps, agent.id, row.name);
   if (account.ownerKind === 'team' && snapshot.caller.role === 'member') teamConnectionRefused(`reconnect ${row.name}`);
   const setup = await forManagedAgent(deps.service.prepareConnectorSetup(context, {
     agentId: agent.id,

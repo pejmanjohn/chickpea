@@ -62,7 +62,9 @@ export interface FiveZeroDeps {
 type Out<T extends z.ZodType> = z.infer<T>;
 type SnapshotAgent = ManagementWorkspaceSnapshot['agents'][number];
 /** One Agent's connections, as the snapshot lists them. */
-type AgentConnectionView = Pick<SnapshotAgent, 'mcpServers' | 'apiConnections' | 'connectionStatus' | 'connections'>;
+type AgentConnectionView = Pick<SnapshotAgent, 'mcpServers' | 'apiConnections' | 'connectionStatus' | 'connections'> & {
+  managedToolkits?: ReadonlyMap<string, string>;
+};
 type AgentRow = Out<typeof schemas.listAgentsOutput>['agents'][number];
 
 const ROLE_LABEL = { owner: 'Owner', admin: 'Admin', member: 'Member' } as const;
@@ -500,8 +502,7 @@ export function catalogConnection(agent: AgentConnectionView, connector: Connect
   const lanePreset = new Map([...agent.apiConnections, ...agent.mcpServers].map(({ id, presetId }) => [id, presetId]));
   return connectionRows(agent).find((row) => row.kind === 'service' && row.owner === ownerKind &&
     (lanePreset.get(row.connectionId) === connector.id ||
-      agent.connections?.some(({ id, providerId }) => id === row.connectionId && toolkit !== undefined &&
-        (providerId === toolkit || providerId === connector.id))));
+      toolkit !== undefined && agent.managedToolkits?.get(row.connectionId) === toolkit));
 }
 
 export async function getAgent(
@@ -1204,7 +1205,12 @@ export async function agentConnectionsOf(
   const projected = projectAgentConnectionAccounts(
     managementActorPrincipal(actor), agentId, accounts, visibleConnectionAccountsOf(accounts, actor.membershipId), bindings,
   );
+  // One provider can serve several services (Gmail, Drive, Calendar).
+  const visible = new Set(projected.map(({ id }) => id));
+  const managedToolkits = new Map(accounts.flatMap(({ id, policy }) =>
+    visible.has(id) && policy.kind === 'managed' ? [[id, policy.toolkit] as const] : []));
   return {
+    ...(managedToolkits.size ? { managedToolkits } : {}),
     mcpServers: lanes.mcpServers.map(managementMcpConnection),
     apiConnections: lanes.apiConnections.map(managementApiConnection),
     connectionStatus: managementConnectionStatus(lanes),

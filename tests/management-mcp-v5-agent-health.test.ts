@@ -363,7 +363,7 @@ test('explain_agent says which missing service tools update_connection adds, and
     {
       tool: 'google_drive_create_text_file', why: 'not_chosen',
       detail: 'It changes things, and this connection was signed in to read only, so update_connection can\'t add it. ' +
-        'Ask before calling reconnect_service. Have the person select Allow write access, then use update_connection addTools.',
+        'Ask before calling reconnect_service. Team accounts require an Owner or Admin. Select Allow write access if offered, then use update_connection addTools after signing in.',
     },
   ], 'a read sign-in: the write needs a new sign-in');
 });

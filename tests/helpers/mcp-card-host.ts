@@ -65,7 +65,7 @@ export async function cardServer(
 }
 
 /** A client of one MCP handler: `send` returns a request's JSON-RPC response as the server wrote it. */
-async function connected(fetch: ReturnType<typeof workspaceManagementMcpFetch>, cards: boolean) {
+export async function connected(fetch: ReturnType<typeof workspaceManagementMcpFetch>, cards: boolean) {
   const headers = { accept: 'application/json, text/event-stream', 'content-type': 'application/json', 'mcp-protocol-version': '2025-11-25' };
   const session = cards
     ? (await fetch(jsonRequest(headers, {

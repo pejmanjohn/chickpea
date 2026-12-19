@@ -64,6 +64,12 @@ function selected({ account, binding }: ManagedConnection, id: string): boolean 
   return account.policy.allowedCapabilities.includes(id) && binding.allowedCapabilities.includes(id);
 }
 
+function writeAccessFor({ connector, covered }: ManagedConnection) {
+  const writes = connector.capabilities.filter(({ accessLane }) => accessLane === 'write');
+  if (!writes.length || !covered.size) return undefined;
+  return writes.some(({ id }) => covered.has(id)) ? 'available' as const : 'requires_new_sign_in' as const;
+}
+
 /**
  * get_agent's rows, each ready managed one with the tools it could add. The
  * snapshot keeps no toolkit or ceiling, so they are read only when the Agent
@@ -95,7 +101,9 @@ export async function withAvailableManagedTools(
     if (row.status !== 'ready') return listed;
     const tools = addable(connection).map(({ toolName }) => ({ name: toolName }));
     const names = connection.connector.capabilities.filter(({ id }) => selected(connection, id)).map(({ toolName }) => toolName);
-    return { ...listed, managedTools: { version: selectionVersion(connection), names }, ...(tools.length ? { availableTools: tools } : {}) };
+    const writeAccess = writeAccessFor(connection);
+    const managedTools = { version: selectionVersion(connection), names, ...(writeAccess ? { writeAccess } : {}) };
+    return { ...listed, managedTools, ...(tools.length ? { availableTools: tools } : {}) };
   });
 }
 
@@ -195,8 +203,8 @@ function refused(
   if (error instanceof ManagedCapabilityChoiceError && error.code === 'read_sign_in') {
     const writes = asked.filter(({ accessLane }) => accessLane === 'write').map(({ toolName }) => toolName);
     fail('invalid_input', `${writes.join(', ')} ${writes.length === 1 ? 'changes' : 'change'} things in ${connector.label}, and ${row.name} was signed in to read only, so nothing changed.`, {
-      nextStep: 'Ask before calling reconnect_service. Have the person select Allow write access and sign in again. ' +
-        'Then read get_agent and use update_connection with addTools for only the agreed tools.',
+      nextStep: 'Ask before calling reconnect_service. If Allow write access is missing, ask an Owner or Admin to check write authorization. ' +
+        'Otherwise select it and sign in again. Then read get_agent and use update_connection with addTools for only the agreed tools.',
     });
   }
   if (error instanceof ManagedCapabilityChoiceError) {
