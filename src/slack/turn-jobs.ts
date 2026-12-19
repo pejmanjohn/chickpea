@@ -541,6 +541,10 @@ export class TurnJobStoreLogic {
         `SELECT id, turn_json, assignment_json FROM turn_jobs WHERE thread_key IS NULL AND delivered = 0`,
       )) keyStopThreadRow(db, row);
     }
+    db.exec('CREATE INDEX IF NOT EXISTS turn_jobs_age_idx ON turn_jobs(enqueued_at)');
+    db.exec('CREATE INDEX IF NOT EXISTS turn_jobs_event_idx ON turn_jobs(evt_key)');
+    db.exec('CREATE INDEX IF NOT EXISTS turn_jobs_message_idx ON turn_jobs(msg_key)');
+    db.exec("CREATE INDEX IF NOT EXISTS turn_jobs_decision_idx ON turn_jobs('decision:' || msg_key)");
     db.exec('CREATE INDEX IF NOT EXISTS turn_jobs_thread_key_idx ON turn_jobs(thread_key)');
     db.exec(
       `CREATE INDEX IF NOT EXISTS turn_jobs_stop_notice_idx
@@ -582,9 +586,9 @@ export class TurnJobStoreLogic {
         staged_at INTEGER NOT NULL
       )`,
     );
-    // This ephemeral beta bridge mixed per-turn Slack coordinates with Flue
-    // identity. RuntimePlanV2 now carries immutable coordinates and the binding
-    // table is the sole long-lived incarnation pin.
+    db.exec('CREATE INDEX IF NOT EXISTS slack_bindings_age_idx ON slack_agent_bindings(updated_at)');
+    db.exec('CREATE INDEX IF NOT EXISTS slack_inputs_age_idx ON slack_turn_inputs(staged_at)');
+    // RuntimePlanV2 superseded this beta bridge. Only the binding pins an incarnation.
     db.exec('DROP TABLE IF EXISTS slack_agent_execution_contexts');
   }
 
@@ -3221,18 +3225,13 @@ export class TurnJobStoreLogic {
       now - SLACK_AGENT_BINDING_TTL_MS,
     );
     this.db.run('DELETE FROM slack_turn_inputs WHERE staged_at < ?', now - TURN_JOB_TTL_MS);
-    // Keep each actor/Agent's latest dispatched context per live binding. Other completed
-    // turns retain the ordinary redelivery TTL; expired bindings retain none.
-    // Build the retained-ID list once, independently of the terminal-row scan.
-    // An operator-cancelled turn (cancelPendingWork) is never delivered: it is
-    // terminal once settled, when nothing was dispatched or its submission
-    // settled. One dispatched and unsettled is kept, for a repeat cancellation
-    // to abort again. No cleanup sweep reads an undelivered row, so a cleanup
-    // it still owes holds it no longer than any other.
-    // A long guest run may settle before its hand-back is queued.
+    // Rank all dispatched context for keys with an old candidate. Keep the latest
+    // per actor and Agent even when a newer dispatch is inside the TTL.
+    // A cancelled job is terminal only if never dispatched or already settled.
+    // A guest can settle before its hand-back is queued.
     const paid = hasTurnPayers();
     const cutoff = now - TURN_JOB_TTL_MS;
-    const ages = paid ? [cutoff, cutoff] : [cutoff];
+    const ages = paid ? [cutoff, cutoff, cutoff] : [cutoff, cutoff];
     const expiredTerminalPredicate = `WHERE enqueued_at < ?
          AND (
            (delivered = 1 AND progress_json NOT LIKE '%"cleanup":"pending"%')
@@ -3259,17 +3258,23 @@ export class TurnJobStoreLogic {
              FROM slack_agent_bindings b JOIN turn_jobs prior
                ON json_extract(prior.runtime_plan_json, '$.conversation.continuityKey') = b.continuity_key
              WHERE prior.runtime_plan_json IS NOT NULL AND prior.dispatch_receipt_json IS NOT NULL
+               AND json_extract(prior.runtime_plan_json, '$.conversation.continuityKey') IN (
+                 SELECT json_extract(runtime_plan_json, '$.conversation.continuityKey')
+                 FROM turn_jobs INDEXED BY turn_jobs_age_idx WHERE enqueued_at < ?
+                   AND runtime_plan_json IS NOT NULL AND dispatch_receipt_json IS NOT NULL
+               )
            ) WHERE position = 1
          )`;
     // Isolated TurnJob stores may not have installed SettingsStore yet.
     const purgeTerminalRows = () => {
       if (this.db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'")) {
-        const receiptKeys = RUN_RECEIPT_KEY_PREFIXES
-          .map(() => `SELECT ? || id FROM turn_jobs ${expiredTerminalPredicate}`)
-          .join(' UNION ALL ');
+        // Expand each expired ID across the three prefixes after finding it once.
+        const prefixes = RUN_RECEIPT_KEY_PREFIXES.map(() => '(?)').join(',');
         this.db.run(
-          `DELETE FROM app_settings WHERE key IN (${receiptKeys})`,
-          ...RUN_RECEIPT_KEY_PREFIXES.flatMap((prefix) => [prefix, ...ages]),
+          `DELETE FROM app_settings WHERE key IN (
+             SELECT column1 || id FROM turn_jobs CROSS JOIN (VALUES ${prefixes}) ${expiredTerminalPredicate}
+           )`,
+          ...RUN_RECEIPT_KEY_PREFIXES, ...ages,
         );
       }
       this.db.run(`DELETE FROM turn_jobs ${expiredTerminalPredicate}`, ...ages);
@@ -3433,38 +3438,11 @@ export class TurnJobStoreLogic {
   }
 }
 
-/**
- * Deliver the stop notices due now (see TurnJobStoreLogic.listDueStopNotices),
- * side by side: a receiver answer of true acknowledges one; false or a
- * rejection leaves it owed with a backoff, the way an unconfirmed runner
- * hand-off is admitted again. Never throws for a single notice.
- */
-export async function deliverDueStopNotices(input: {
-  turnJobs: Pick<TurnJobStoreLogic, 'listDueStopNotices' | 'acknowledgeStopNotice' | 'deferStopNotice'>;
-  receiver(notice: TurnStopNotice): Promise<boolean>;
-  now?: () => number;
-  limit?: number;
-}): Promise<{ acknowledged: number; deferred: number }> {
+export async function deliverDueStopNotices(input: import('./deliver-stop-notices.ts').StopDelivery) {
   const now = input.now ?? Date.now;
   const notices = input.turnJobs.listDueStopNotices(now(), input.limit ?? STOP_NOTICE_BATCH);
-  const outcomes = await Promise.all(notices.map(async (notice) => {
-    let acknowledged = false;
-    try {
-      acknowledged = await input.receiver(notice);
-    } catch {
-      // The runner is unreachable or refused; the outbox retries.
-    }
-    if (acknowledged) input.turnJobs.acknowledgeStopNotice(notice.turnJobId);
-    else input.turnJobs.deferStopNotice(notice.turnJobId, now());
-    return acknowledged;
-  }));
-  const acknowledged = outcomes.filter(Boolean).length;
-  if (acknowledged < outcomes.length) {
-    console.warn('[chickpea] stop notice delivery will retry', {
-      deferred: outcomes.length - acknowledged,
-    });
-  }
-  return { acknowledged, deferred: outcomes.length - acknowledged };
+  if (!notices.length) return { acknowledged: 0, deferred: 0 };
+  return (await import('./deliver-stop-notices.ts')).deliver(input, notices, now);
 }
 
 const SLACK_REACTION_NAME = /^[a-z0-9_+-]{1,80}$/;

@@ -203,6 +203,7 @@ export class SnapshotStoreLogic {
     ] as const) {
       addColumnIfMissing(this.db, 'agent_snapshots', name, definition);
     }
+    this.db.exec('CREATE INDEX IF NOT EXISTS agent_snapshots_age_idx ON agent_snapshots(last_activity_at)');
     this.db.exec(
       'CREATE INDEX IF NOT EXISTS agent_snapshots_agent_live_idx ON agent_snapshots(agent_id, last_activity_at)',
     );

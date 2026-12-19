@@ -541,6 +541,9 @@ export class SlackStateLogic {
     );
     // A marker without its own TTL keeps the ordinary ACTIVE_WORK_TTL_MS.
     addColumnIfMissing(db, 'slack_active_work', 'ttl_ms', 'INTEGER');
+    db.exec('CREATE INDEX IF NOT EXISTS slack_claims_age_idx ON slack_claims(claimed_at)');
+    db.exec('CREATE INDEX IF NOT EXISTS slack_threads_age_idx ON slack_threads(started_at)');
+    db.exec(`CREATE INDEX IF NOT EXISTS slack_work_expiry_idx ON slack_active_work(updated_at + COALESCE(ttl_ms, ${ACTIVE_WORK_TTL_MS}))`);
   }
 
   claim(key: string): boolean {
@@ -907,10 +910,8 @@ export class SlackStateLogic {
   }
 
   private purgeExpired(): void {
-    // A nonterminal TurnJob (including delivered work with pending adapter
-    // cleanup) keeps all three admission claims alive. Expiring one would let
-    // a late Slack redelivery create a second TurnJob while the original still
-    // owns an unread Flue receipt or external cleanup.
+    // Keep all three claims while delivery or cleanup is owed. Unary + removes
+    // column affinity for the expression index. Both operands are already text.
     this.turnJobsAvailable ||= this.db.all('PRAGMA table_info(turn_jobs)').length > 0;
     if (this.turnJobsAvailable) {
       this.db.run(
@@ -921,7 +922,7 @@ export class SlackStateLogic {
              WHERE (
                turn_jobs.evt_key = slack_claims.key OR
                turn_jobs.msg_key = slack_claims.key OR
-               'decision:' || turn_jobs.msg_key = slack_claims.key
+               'decision:' || turn_jobs.msg_key = +slack_claims.key
              )
              AND (
                turn_jobs.delivered = 0 OR
@@ -938,8 +939,7 @@ export class SlackStateLogic {
     }
     this.db.run('DELETE FROM slack_threads WHERE started_at < ?', this.now() - THREAD_TTL_MS);
     this.db.run(
-      'DELETE FROM slack_active_work WHERE updated_at + COALESCE(ttl_ms, ?) < ?',
-      ACTIVE_WORK_TTL_MS,
+      `DELETE FROM slack_active_work WHERE updated_at + COALESCE(ttl_ms, ${ACTIVE_WORK_TTL_MS}) < ?`,
       this.now(),
     );
   }
