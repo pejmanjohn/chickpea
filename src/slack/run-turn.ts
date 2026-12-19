@@ -897,7 +897,8 @@ async function runTurnAttempt(
           // Set once the turn's memory is prepared, before any delivery.
           memoryItems: undefined,
         },
-        cancelled: () => options.observationSignal?.aborted === true || options.locallyStopped?.() === true,
+        cancelled: () => options.locallyStopped?.() === true,
+        ...(answerRelease ? { attemptSignal: options.observationSignal } : {}),
         onNativeStarted: () => onNativeStarted(),
         ...(options.onSlackWrite
           ? { onStreamStarted: () => options.onSlackWrite?.('stream') }

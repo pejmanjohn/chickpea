@@ -96,3 +96,14 @@ test('turn timings retain the first ack across retirement and contain no raw tex
   [2, 3, 4, 5, 6, 120, true]);
   assert.doesNotMatch(JSON.stringify(log), /private|1000\d/);
 });
+
+test('after first-word release even a late abort leaves the provider events intact', async () => {
+  const b = batch();
+  b.delta('First ');
+  await tick();
+  b.abort.abort();
+  b.delta('se');
+  b.delta('cond');
+  await b.finish(true);
+  assert.deepEqual(b.parts, ['First ', 'se', 'cond']);
+});

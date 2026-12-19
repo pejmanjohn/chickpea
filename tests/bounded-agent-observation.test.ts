@@ -430,14 +430,21 @@ test('a read that does not answer is joined by one through a fresh route, and th
   assert.equal(stuck.requests[0]?.signal.aborted, true, 'the stuck read is cancelled once another answers');
 });
 
-test('a slow read still wins after fresh reads joined it', async () => {
+test('a slow read still wins after fresh reads joined it', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const slow = heldRoute();
   const stuck = heldRoute();
-  setTimeout(() => slow.answer(0, settledPage()), 100);
   let stalls = 0;
-  const settlement = await observeAgentSettlementBounded(slow.route, {
+  const pending = observeAgentSettlementBounded(slow.route, {
     ...TARGET, onStalledRead: () => { stalls += 1; },
   }, { stalledReadMs: 40, sleep: async () => {}, reconnect: () => stuck.route });
+  for (let joined = 1; joined <= 2; joined++) {
+    t.mock.timers.tick(40);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(stuck.requests.length, joined);
+  }
+  slow.answer(0, settledPage());
+  const settlement = await pending;
   assert.equal(settlement.outcome, 'completed');
   assert.equal(stalls, 2);
   assert.deepEqual(stuck.requests.map((request) => request.signal.aborted), [true, true]);
@@ -549,3 +556,24 @@ for (const kind of ['count', 'time', 'eligible text', 'denial', 'abort'] as cons
     assert.equal(reads, 79);
   });
 }
+
+test('a cold host step spends no burst reads before text and a new step gets its own bounded window', async () => {
+  let now = 0;
+  let reads = 0;
+  const waits: number[] = [];
+  const { route } = fakeRoute([...Array.from({ length: 156 }, () => ({ upToDate: true })), { items: [settled()] }]);
+  await observeAgentSettlementBounded(async request => {
+    if (++reads === 2) now += 7000;
+    return route(request);
+  }, {
+    ...TARGET, awaitingAnswer: () => reads <= 2 ? false : reads <= 79 ? 1 : 2,
+  }, {
+    now: () => now,
+    sleep: async ms => { waits.push(ms); now += ms; },
+  });
+  assert.deepEqual(waits.slice(0, 2), [150, 750]);
+  for (const start of [2, 79]) {
+    assert.deepEqual(waits.slice(start, start + 75), Array(75).fill(40));
+    assert.deepEqual(waits.slice(start + 75, start + 77), [750, 750]);
+  }
+});

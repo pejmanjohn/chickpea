@@ -52,6 +52,7 @@ function harness(input: {
   onNativeStarted?: () => Promise<void>;
   onStreamStarted?: () => void;
   cancelled?: () => boolean;
+  attemptSignal?: AbortSignal;
   onAnswerTextStreamed?: () => void;
   onTaskCardStreamed?: () => void;
   readGate?: SlackReadGate;
@@ -219,6 +220,7 @@ function harness(input: {
     onFinalized: (record) => { finalizationRecords.push(structuredClone(record)); },
     ...(input.onNativeStarted ? { onNativeStarted: input.onNativeStarted } : {}),
     ...(input.onStreamStarted ? { onStreamStarted: input.onStreamStarted } : {}),
+    ...(input.attemptSignal ? { attemptSignal: input.attemptSignal } : {}),
     ...(input.cancelled ? { cancelled: input.cancelled } : {}),
     ...(input.onAnswerTextStreamed ? { onAnswerTextStreamed: input.onAnswerTextStreamed } : {}),
     ...(input.onTaskCardStreamed ? { onTaskCardStreamed: input.onTaskCardStreamed } : {}),
@@ -4024,3 +4026,25 @@ for (const [cut, boundary] of journal.entries()) {
     } finally { h.db.close(); }
   });
 }
+
+test('a host attempt lost during start leaves recovery in charge and accepts no text', async () => {
+  const abort = new AbortController();
+  const h = harness({ schemaVersion: 3, answerRelease: HOST_RELEASE, attemptSignal: abort.signal });
+  try {
+    const read = await hostReleaseRead(h);
+    const transition = h.presentationState.transitionRunPresentation;
+    h.presentationState.transitionRunPresentation = async input => {
+      const row = await transition(input);
+      if (input.mutation.kind === 'stream_start_intent') abort.abort();
+      return row;
+    };
+    read.step();
+    read.text(HOST_ANSWER);
+    const summary = await read.relay.closeAndDrain();
+    assert.equal(abort.signal.aborted, true);
+    assert.equal(h.store.get(h.runId)?.stream.state, 'starting');
+    assert.equal(h.calls.some(call => call.method === 'chat.startStream'), false);
+    assert.equal(summary.acceptedBytes, 0);
+    assert.equal(summary.acceptedChunks, 0);
+  } finally { h.db.close(); }
+});

@@ -316,13 +316,17 @@ test('the hold is the deployment\'s, not a constant', async () => {
 test('the host read hint follows only a matching step until release, blocking data or tool work', async () => {
   const run = response();
   assert.equal(run.relay.awaitingAnswer(), false);
-  run.step().text(prose(100));
-  assert.equal(run.relay.awaitingAnswer(), true);
+  run.step();
+  assert.equal(run.relay.awaitingAnswer(), false);
+  run.text(prose(100));
+  assert.equal(run.relay.awaitingAnswer(), 1);
   assert.deepEqual(run.effects, []);
   run.tool('web_search');
   assert.equal(run.relay.awaitingAnswer(), false);
   run.complete().step();
-  assert.equal(run.relay.awaitingAnswer(), true);
+  assert.equal(run.relay.awaitingAnswer(), false);
+  run.text(prose(50));
+  assert.equal(run.relay.awaitingAnswer(), 2);
   run.text(prose(500));
   assert.equal(run.relay.awaitingAnswer(), false);
   await run.close();

@@ -42,7 +42,7 @@ export interface BoundedObservationTarget {
   onEvent?: (chunk: ConversationStreamChunk) => void;
   signal?: AbortSignal;
   /** Scheduling only, scoped to this receipt's relay. */
-  awaitingAnswer?: () => boolean;
+  awaitingAnswer?: () => boolean | number;
   /**
    * True while the last delivered chunk says a long quiet wait is expected
    * (a coding worker step has started). Only consulted when `adaptive` is on.
@@ -200,7 +200,8 @@ async function observeSettlement(
   let lastChunkAt = now();
   let seeded = target.initialIdleCandidate === true;
   let caughtUpOnce = false;
-  let burstUntil: number | undefined;
+  let burstStep: number | boolean | undefined;
+  let burstUntil = 0;
   let burstReads = 0;
   const base = agentViewBase(target.agentName, target.instanceId);
   let offset = '-1';
@@ -237,9 +238,15 @@ async function observeSettlement(
       quietMs >= adaptive.idleAfterMs;
     interval = idle ? Math.min(adaptive.maxIntervalMs, interval * adaptive.factor)
       : quietMs < HOT_WINDOW_MS ? hotPollIntervalMs : pollIntervalMs;
-    // One bounded window for this receipt. Never schedule a second reader.
-    if (target.awaitingAnswer?.()) {
-      burstUntil ??= now() + 3000;
+    // A declaration has one window. Host steps have separate windows,
+    // even if a tool and the next step arrive on the same page.
+    const step = target.awaitingAnswer?.();
+    if (step) {
+      if (step !== burstStep) {
+        burstStep = step;
+        burstUntil = now() + 3000;
+        burstReads = 0;
+      }
       if (burstReads < 75 && now() + 40 <= burstUntil) {
         burstReads++;
         await sleep(Math.min(40, interval), target.signal);
@@ -320,7 +327,7 @@ export interface BoundedReplyReaderInput {
   receipt: FlueDispatchReceiptV1;
   onEvent: (chunk: ConversationStreamChunk) => void;
   signal?: AbortSignal;
-  awaitingAnswer?: () => boolean;
+  awaitingAnswer?: () => boolean | number;
   isIdleCandidate?: () => boolean;
   initialIdleCandidate?: boolean;
   onStalledRead?: () => void;

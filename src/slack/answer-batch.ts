@@ -5,9 +5,11 @@ import { forwardFirstWord } from './first-word.ts';
 import { canBatchAnswer } from './presentation-tool-policy.ts';
 
 export async function batchAnswer(
-  source: AssistantMessageEventStream, target: AssistantMessageEventStream, env?: PlatformEnv, signal?: AbortSignal,
+  source: AssistantMessageEventStream, target: AssistantMessageEventStream, fail: (error: unknown) => void,
+  env?: PlatformEnv, signal?: AbortSignal,
 ) {
-  if (canBatchAnswer(!!answerReleaseSetting(env))) return forwardFirstWord(source, target, signal);
-  for await (const event of source) target.push(event);
-  target.end(await source.result());
+  return forwardFirstWord(source, target, signal, () => {
+    const host = !!answerReleaseSetting(env);
+    return canBatchAnswer(host) && (host ? 'host' : 'declared');
+  }, fail);
 }

@@ -675,7 +675,10 @@ function runnerHarness(db: ReturnType<typeof openStateDb>, rows: ReturnType<type
   };
 }
 
-test('a runner runs its thread strictly in order and settles each job', async () => {
+test('a runner runs its thread strictly in order and settles each job', async t => {
+  // The store and runner share one clock. Keep both jobs within one
+  // budget here. The next case exercises actual yield and resume.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const db = openStateDb(':memory:');
   try {
     const rows = fakeRows(['j1', 'j2']);

@@ -48,7 +48,7 @@ import type {
   SlackProgressiveReadRelay,
 } from './progressive-relay.ts';
 import type { ProgressiveEligibilityDecision } from './progressive-eligibility.ts';
-import { DEFAULT_ANSWER_RELEASE_CHARS, type AnswerReleaseSetting } from './answer-release-setting.ts';
+import type { AnswerReleaseSetting } from './answer-release-setting.ts';
 import type { HostReleaseLate, HostReleaseRecord } from './host-release-relay.ts';
 import { SlackTransportError } from './transport/types.ts';
 import { slackClientMessageId } from './transport/message-id.ts';
@@ -64,11 +64,9 @@ import type { SlackStateStore } from './claim-store.ts';
 import {
   MAX_SLACK_CONTINUATION_PARTS,
   MAX_SLACK_CONTINUATION_RESPLITS,
-  HOST_RELEASE_INTENT_ID,
   presentationHasTerminalOutcome,
   presentationAllowsProgressive,
   presentationUsesNativeTasks,
-  progressiveStreamingModeForReason,
   slackPresentationFinalizationRecord,
   type SlackPresentationFinalizationRecord,
   type SlackAppendBooking,
@@ -178,6 +176,7 @@ interface AgentViewPresentationOptions {
    */
   onAnswerTextStreamed?: () => void;
   cancelled?: () => boolean;
+  attemptSignal?: AbortSignal;
   /**
    * Observability only: Slack acknowledged the terminal call that completes
    * the reply's text: the stream start carrying it, the stop adding its rest,
@@ -1104,53 +1103,21 @@ export class SlackAgentViewPresentation {
           presentation.progressiveIntent.status === 'denied')) {
       return undefined;
     }
-    const sink = {
+    const { receiptRelay } = await import('./progressive-relay.ts');
+    return receiptRelay({
       submissionId: input.receipt.submissionId,
-      prepareAppend: (control: ProgressiveAppendControl) => this.prepareProgressiveAppend(control),
-      append: (chunk: ProgressiveTextChunk, control: ProgressiveAppendControl) => this.appendProgressiveText(
-        input.instanceId,
-        input.receipt.submissionId,
-        chunk,
-        control,
-      ),
-      invalidate: (reason: ProgressiveRelayInvalidationReason, error?: unknown) => this.invalidate(reason, error),
+      prepareAppend: control => this.prepareProgressiveAppend(control),
+      append: (chunk, control) => this.appendProgressiveText(input.instanceId, input.receipt.submissionId, chunk, control),
+      invalidate: (reason, error) => this.invalidate(reason, error),
       streamedPrefixBound: () => this.streamCapBound,
-      // The bound above renders with this reply's live handles; what is
-      // compared against it must render the same way.
-      canonicalStreamText: (text: string) =>
-        streamableSlackMarkdownPrefix(text, this.options.liveAgentHandles) ||
-        canonicalSlackReplyText(text, 'markdown', this.options.liveAgentHandles),
-    };
-    const { ReceiptScopedTextRelay } = await import('./progressive-relay.ts');
-    if (presentation.schemaVersion === 1) return new ReceiptScopedTextRelay(sink);
-    const intent = presentation.progressiveIntent;
-    const modelIntent = {
-      initial: intent,
-      transition: (transition: ProgressiveIntentTransition) => this.recordProgressiveIntent(transition),
-    };
-    // The durable intent decides once anything was requested; the setting
-    // decides only while nothing was.
-    if (intent.status === 'requested'
-      ? intent.toolCallId === HOST_RELEASE_INTENT_ID
-      : intent.status === 'unresolved' && this.options.answerRelease) {
-      const { HostReleaseRelay } = await import('./host-release-relay.ts');
-      return new HostReleaseRelay({
-        ...sink,
-        modelIntent,
-        initial: intent,
-        holdChars: this.options.answerRelease?.holdChars ?? DEFAULT_ANSWER_RELEASE_CHARS,
-        retire: (late) => this.retireReleasedAnswer(late),
-        report: (report) => {
-          if (report.outcome === 'released') this.options.answerMarks?.holdReached();
-          this.observeHostRelease(report);
-        },
-      });
-    }
-    return new ReceiptScopedTextRelay({
-      ...sink,
-      mode: progressiveStreamingModeForReason(frozenEligibility.reason),
-      modelIntent,
-    });
+      retire: late => this.retireReleasedAnswer(late),
+      report: report => {
+        if (report.outcome === 'released') this.options.answerMarks?.holdReached();
+        this.observeHostRelease(report);
+      },
+      transition: transition => this.recordProgressiveIntent(transition),
+    }, presentation.schemaVersion === 1 ? undefined : presentation.progressiveIntent,
+    frozenEligibility.reason, this.options.answerRelease, this.options.liveAgentHandles);
   }
 
   async finalize(
@@ -1920,15 +1887,16 @@ export class SlackAgentViewPresentation {
     submissionId: string,
     chunk: ProgressiveTextChunk,
     control?: ProgressiveAppendControl,
-  ): Promise<void> {
-    const cancelled = () => this.options.cancelled?.() || control?.discarded?.();
-    if (cancelled()) return;
+  ): Promise<boolean> {
+    const stopped = () => this.options.cancelled?.() || control?.discarded?.();
+    const cancelled = () => stopped() || this.options.attemptSignal?.aborted;
+    if (cancelled()) return false;
     const slot = this.appendSlot;
     if (slot === 'yielded') this.appendSlot = undefined;
     this.rawText += chunk.delta;
     if (utf8Length(this.rawText) > MAX_PROGRESSIVE_BUFFER_BYTES) {
       this.degradedReason = 'unsafe_incomplete_block';
-      return;
+      return false;
     }
     let presentation = await this.requirePresentation();
     const streamable = streamedReplyPrefix(
@@ -1939,16 +1907,17 @@ export class SlackAgentViewPresentation {
     const safePrefix = streamable.text;
     if (streamable.capBound !== undefined) this.streamCapBound = streamable.capBound;
     const priorPosition = presentation.stream.flue?.lastAcceptedPosition;
-    if (priorPosition && comparePosition(chunk.position, priorPosition) <= 0) return;
-    if (!safePrefix || this.degradedReason || cancelled()) return;
+    if (priorPosition && comparePosition(chunk.position, priorPosition) <= 0) return false;
+    if (!safePrefix || this.degradedReason || cancelled()) return false;
 
     if (presentation.stream.state === 'absent') {
       presentation = await this.transition(presentation, { kind: 'stream_start_intent' });
       const startPayload = streamStartPayload(presentation, { markdownText: safePrefix });
       let started: Awaited<ReturnType<WebClient['chat']['startStream']>>;
       if (cancelled()) {
+        if (!stopped()) return false;
         await this.transition(presentation, { kind: 'mark_fallback', outcome: 'fallback' });
-        return;
+        return false;
       }
       try {
         this.options.answerMarks?.send();
@@ -1959,7 +1928,7 @@ export class SlackAgentViewPresentation {
         if (slackEffectOutcome(error) === 'failed') {
           await this.transition(presentation, { kind: 'mark_fallback', outcome: 'fallback' });
           this.degradedReason = 'unsafe_incomplete_block';
-          return;
+          return false;
         }
         await this.markUnknown(presentation, 'unknown_effect');
         throw error;
@@ -1973,12 +1942,12 @@ export class SlackAgentViewPresentation {
       this.observeAnswerTextStreamed();
       await this.recordAcknowledgedPrefix(presentation, chunk.position, safePrefix);
       this.nextAppendAt = this.now() + this.appendIntervalMs();
-      return;
+      return true;
     }
     if (presentation.stream.state !== 'streaming' || !presentation.stream.messageTs ||
         presentation.stream.flue?.instanceId !== instanceId ||
         presentation.stream.flue?.submissionId !== submissionId) {
-      return;
+      return false;
     }
     const acknowledged = prefixAtUtf8Length(
       safePrefix,
@@ -1991,25 +1960,25 @@ export class SlackAgentViewPresentation {
       // answer still starts with it, and corrects the message otherwise.
       console.warn('[chickpea] progressive Slack prefix diverged; the stream waits for the final');
       this.degradedReason = 'unsafe_incomplete_block';
-      return;
+      return false;
     }
     const delta = safePrefix.slice(acknowledged.length);
-    if (!delta) return;
-    if (slot === 'yielded') return;
+    if (!delta) return false;
+    if (slot === 'yielded') return false;
     const firstAnswerText = acknowledged.length === 0;
     if (slot === 'reserved') {
       this.appendSlot = undefined;
     } else {
       await this.waitForAppendPace(control);
-      if (!(await this.reserveAppendSlot(presentation.root.workspaceId, control))) return;
+      if (!(await this.reserveAppendSlot(presentation.root.workspaceId, control))) return false;
       // The wait may have outlived this writer's view of the row.
       presentation = await this.requirePresentation();
       if (presentation.stream.state !== 'streaming' ||
           presentation.stream.acknowledgedByteLength !== utf8Length(acknowledged)) {
-        return;
+        return false;
       }
     }
-    if (cancelled()) return;
+    if (cancelled()) return false;
     presentation = await this.transitionStream(presentation, {
       kind: 'append_intent',
       position: chunk.position,
@@ -2020,7 +1989,7 @@ export class SlackAgentViewPresentation {
     const pending = presentation.stream.pendingAppend!;
     if (cancelled()) {
       await this.transitionStream(presentation, { kind: 'append_rejected', cursor: pending.cursor });
-      return;
+      return false;
     }
     try {
       this.options.answerMarks?.send();
@@ -2050,7 +2019,7 @@ export class SlackAgentViewPresentation {
         } else {
           this.degradedReason = 'unsafe_incomplete_block';
         }
-        return;
+        return false;
       }
       await this.markUnknown(presentation, 'unknown_effect');
       throw error;
@@ -2062,6 +2031,7 @@ export class SlackAgentViewPresentation {
     });
     if (firstAnswerText) this.observeAnswerTextStreamed();
     this.nextAppendAt = this.now() + this.appendIntervalMs();
+    return true;
   }
 
   /**

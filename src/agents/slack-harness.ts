@@ -388,10 +388,11 @@ export class SlackHarnessTurn {
     const host = !session.fileCheck && this.submission.hostRelease?.() === true;
     // Declared delivery still requires Flue's exact acknowledgement.
     const declaration = session.completed.at(-1);
-    const stream = host || declaration?.name === SLACK_STREAM_ANSWER_TOOL_NAME && !declaration.error &&
-      declaration.output === JSON.stringify(SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT) ? onDelta : undefined;
-    if (stream && command.kind === 'start' && session.link.firstPermit) command.streamAnswer = true;
-    const batch = stream && await import('../slack/first-word.ts');
+    const answerOnly = declaration?.name === SLACK_STREAM_ANSWER_TOOL_NAME && !declaration.error &&
+      declaration.output === JSON.stringify(SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT);
+    const stream = host || answerOnly ? onDelta : undefined;
+    if (host && stream && command.kind === 'start' && session.link.firstPermit) command.streamAnswer = true;
+    const batch = stream && await import('../slack/first-word.ts').catch(() => undefined);
     let firstDeadline: number | undefined;
     const due = () => Math.max(this.nextPrefix, firstDeadline ?? 0);
     let permitted: number | undefined;
@@ -474,7 +475,7 @@ export class SlackHarnessTurn {
         session.answer = event.text;
         return event;
       }
-      if ((latest && !host) || (event.kind !== 'model' && event.kind !== 'read') || event.seq !== session.nextSeq++) {
+      if ((latest && (!host || answerOnly)) || (event.kind !== 'model' && event.kind !== 'read') || event.seq !== session.nextSeq++) {
         throw new Error('Slack worker ended or lost its place.');
       }
       if (event.kind === 'model') {

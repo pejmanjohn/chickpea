@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import timers from 'node:timers/promises';
 import { fauxAssistantMessage, fauxToolCall, type Message, type ToolResultMessage, type UserMessage } from '@earendil-works/pi-ai';
@@ -35,7 +36,7 @@ function harness(
   authorize: ConstructorParameters<typeof SlackHarnessTurn>[0]['authorize'] = async () => true,
   stop = (): LinkProgress => ({ kind: 'stopped' }),
   tools: ConstructorParameters<typeof SlackHarnessTurn>[0]['tools'] = [{ name: tool.name, alias: 'lookup' }],
-  capabilities: Pick<SlackHarnessLink, 'maxResultLength' | 'retool'> = {},
+  capabilities: Pick<SlackHarnessLink, 'maxResultLength' | 'retool' | 'firstPermit'> = {},
   reserved?: RegExp,
   freshFileCheck = false,
   host = false,
@@ -244,12 +245,12 @@ test('a Slack step can spend only one permit and the next step must earn a new o
   }
 });
 
-async function streamingTurn(events: Parameters<typeof harness>[0], authorize: Parameters<typeof harness>[1]) {
+async function streamingTurn(events: Parameters<typeof harness>[0], authorize: Parameters<typeof harness>[1], host = false) {
   const name = 'stream_answer';
   const messages = [{ ...system, toolsAdded: [{ ...tool, name }] }, question];
   const { turn } = harness([
     { kind: 'model', seq: 1 }, { ...read, name, args: {} }, { kind: 'model', seq: 3 }, ...events,
-  ], authorize, undefined, 'mounted');
+  ], authorize, undefined, 'mounted', {}, undefined, false, host);
   assert.equal((await turn.step(messages, signal)).kind, 'tool');
   const reply = fauxAssistantMessage(fauxToolCall(name, {}, { id: 'call' }), { stopReason: 'toolUse' });
   const history: Message[] = [...messages, reply, { ...result, toolName: name,
@@ -817,3 +818,97 @@ for (const mode of ['disabled', 'refused', 'stop', 'foreign', 'mismatch', 'dupli
     await turn.close();
   });
 }
+
+test('a declared host step refuses a tool after showing a checked prefix', async () => {
+  const run = await streamingTurn([
+    { kind: 'running', prefix: { seq: 3, text: 'Blue ' } },
+    { ...read, seq: 4, callId: 'other', name: 'stream_answer', args: {} },
+  ], undefined, true);
+  const parts: string[] = [];
+  await assert.rejects(run(delta => parts.push(delta)), /Slack worker ended or lost its place/);
+  assert.deepEqual(parts, ['Blue ']);
+});
+
+test('a host tool result must preserve the exact preamble shown before its call', async () => {
+  const { turn, sent } = harness([
+    { kind: 'model', seq: 1 }, { kind: 'running', prefix: { seq: 1, text: 'Checking ' } }, read,
+    { kind: 'model', seq: 3 }, { kind: 'answer', text: 'Done.' },
+  ], undefined, undefined, undefined, {}, undefined, false, true);
+  const parts: string[] = [];
+  const step = await turn.step([system, question], signal, delta => parts.push(delta));
+  assert.deepEqual(parts, ['Checking ']);
+  assert.ok(step.kind === 'tool' && step.preamble === parts[0]);
+  const reply = call();
+  reply.content.unshift({ type: 'text', text: 'Changed ' });
+  await assert.rejects(turn.step([system, question, reply, result], signal), /Missing or mismatched Slack tool result/);
+  assert.equal(sent.some(command => command.kind === 'result'), false);
+  reply.content[0] = { type: 'text', text: 'Checking ' };
+  assert.deepEqual(await turn.step([system, question, reply, result], signal), { kind: 'answer', text: 'Done.' });
+  await turn.close();
+});
+
+test('file repair disables host snapshots on both the inline start and the explicit permit', async () => {
+  const messages = [{ ...system, toolsAdded: [tool, { ...tool, name: 'glob' }] }, question];
+  const { turn, sent } = harness([
+    { kind: 'model', seq: 1 }, { ...read, name: tool.name },
+    { kind: 'model', seq: 3 }, { kind: 'answer', text: 'draft' },
+    { kind: 'model', seq: 1 }, { kind: 'answer', text: 'checked' },
+  ], undefined, undefined, 'mounted', { firstPermit: true }, undefined, false, true);
+  const append = () => assert.fail('no repair prefix');
+  await turn.step(messages, signal, append);
+  await turn.step([...messages, call(), result], signal, append);
+  await withConversation(async () => {
+    await turn.step([...messages, call(), result, fauxAssistantMessage('draft'), fileCheck()], signal, append);
+  });
+  assert.deepEqual(sent.flatMap(c => c.kind === 'start' || c.kind === 'permit' ? [c.streamAnswer] : []),
+    [true, true, true, undefined, undefined]);
+  await turn.close();
+});
+
+test('a declared prefix still gets checked and delivered if first-word loading fails', async () => {
+  const checks: string[] = [];
+  const parts: string[] = [];
+  const run = await streamingTurn([piece(1), { kind: 'answer', text: 'xyz' }], async (_, phase) => {
+    checks.push(phase);
+    return true;
+  });
+  let refused = false;
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier.endsWith('/first-word.ts')) {
+        refused = true;
+        throw new Error('helper unavailable');
+      }
+      return next(specifier, context);
+    },
+  });
+  try {
+    assert.deepEqual(await run(delta => parts.push(delta)), { kind: 'answer', text: 'xyz' });
+    assert.ok(refused);
+    assert.deepEqual(parts, ['x']);
+    assert.equal(checks.filter(phase => phase === 'prefix').length, 1);
+  } finally { hooks.deregister(); }
+});
+
+test('a restored declaration alone cannot enable an inline start without host release', async () => {
+  const name = 'stream_answer';
+  const messages = [{ ...system, toolsAdded: [{ ...tool, name }] }, question];
+  const { turn, sent } = harness([
+    { kind: 'model', seq: 1 }, { ...read, name, args: {} },
+    { kind: 'model', seq: 3 }, { kind: 'answer', text: 'draft' },
+    { kind: 'answer', text: 'checked' },
+  ], undefined, undefined, 'mounted', { firstPermit: true });
+  const reply = fauxAssistantMessage(fauxToolCall(name, {}, { id: 'call' }), { stopReason: 'toolUse' });
+  const history: Message[] = [...messages, reply, { ...result, toolName: name,
+    content: [{ type: 'text', text: JSON.stringify(SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT) }] }];
+  const append = () => assert.fail('no prefix expected');
+  await turn.step(messages, signal, append);
+  await turn.step(history, signal, append);
+  // Deliberately bypass the usual policy exclusion of file checks after a declaration.
+  await withConversation(async () => {
+    await turn.step([...history, fauxAssistantMessage('draft'), fileCheck()], signal, append);
+  });
+  assert.deepEqual(sent.flatMap(c => c.kind === 'start' || c.kind === 'permit' ? [c.streamAnswer] : []),
+    [undefined, undefined, true, undefined]);
+  await turn.close();
+});

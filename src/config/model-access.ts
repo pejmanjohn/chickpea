@@ -780,10 +780,11 @@ export function modelAccessRequest<TModel extends Model<Api>, TOptions extends S
       const clean = start(model);
       if (cell.purpose !== 'reply' || cell.engineModel) return clean;
       const target = createAssistantMessageEventStream();
+      const fail = (error: unknown) => failStream(target, model, error);
       void import('../slack/answer-batch.ts').then(
-        ({ batchAnswer }) => batchAnswer(clean, target, cell.env, options?.signal),
+        ({ batchAnswer }) => batchAnswer(clean, target, fail, cell.env, options?.signal),
         () => forwardStream(clean, target),
-      );
+      ).catch(fail);
       return target;
     });
   if (!bound) return { model, options, redact: (stream) => stream, send };
@@ -830,9 +831,7 @@ function sendRequest<TModel extends Model<Api>>(
       if (installationId) await requireInstallationAdmitted(installationId);
       source = start(platformGrant ? await platformFundedModel(cell, platformGrant, model, request) : model);
     } catch (error) {
-      const failed = errorMessageFor(model, error instanceof Error ? error.message : String(error));
-      target.push({ type: 'error', reason: 'error', error: failed });
-      target.end(failed);
+      failStream(target, model, error);
       return;
     }
     await forwardStream(source, target, undefined, settle);
@@ -1029,6 +1028,12 @@ function errorKind(error: unknown): string {
     if (typeof name === 'string') return name;
   }
   return typeof error;
+}
+
+function failStream(target: AssistantMessageEventStream, model: Model<Api>, error: unknown) {
+  const failed = errorMessageFor(model, error instanceof Error ? error.message : String(error));
+  try { target.push({ type: 'error', reason: 'error', error: failed }); }
+  finally { target.end(failed); }
 }
 
 function errorMessageFor(model: Model<Api>, errorMessage: string): AssistantMessage {

@@ -8,41 +8,94 @@ export function firstBatchReady(text: string): boolean {
     (/[ \r\n]/.test(text) && !!streamableSlackMarkdownPrefix(text));
 }
 
+type Delta = Extract<AssistantMessageEvent, { type: 'text_delta' }>;
+type BatchMode = 'host' | 'declared' | false;
+
 /** Only the first contiguous block. A timer flushes even if the provider goes quiet. */
 export async function forwardFirstWord(
   source: AssistantMessageEventStream,
   target: AssistantMessageEventStream,
   signal?: AbortSignal,
+  modeForStep: () => BatchMode = () => 'host',
+  fail: (error: unknown) => void = error => { throw error; },
 ) {
-  let held: Extract<AssistantMessageEvent, { type: 'text_delta' }> | undefined;
+  // Pi consumes the source queue. Keep original events until a successful
+  // flush so an early failure can resume without losing or joining deltas.
+  let held: Delta[] = [];
+  let text = '';
+  let mode: BatchMode | undefined;
+  let pushed = false;
+  let failed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let done = false;
-  function flush() {
-    clearTimeout(timer);
-    done = true;
-    if (held && !signal?.aborted) target.push(held);
-    held = undefined;
+
+  function push(event: AssistantMessageEvent) {
+    target.push(event);
+    pushed = true;
   }
+  function replay() {
+    for (const event of held) push(event);
+    held = [];
+  }
+  function recover(error: unknown, current?: AssistantMessageEvent) {
+    clearTimeout(timer);
+    mode = false;
+    if (!pushed) {
+      try {
+        const unbuffered = current && current !== held.at(-1);
+        replay();
+        if (current && unbuffered) push(current);
+        return;
+      } catch (retryError) { error = retryError; }
+    }
+    failed = true;
+    fail(error);
+  }
+  function flush(interrupted = false) {
+    clearTimeout(timer);
+    const last = held.at(-1);
+    if (last) {
+      if (!interrupted && !signal?.aborted) push({ ...last, delta: text });
+      // The default path keeps the provider's original interruption history.
+      // Never promote a held host fragment into a speculative answer.
+      else if (mode === 'declared') replay();
+    }
+    held = [];
+    text = '';
+    mode = false;
+  }
+  function timedFlush() {
+    try { flush(); } catch (error) { recover(error); }
+  }
+
   try {
     for await (const event of source) {
-      if (held && (event.type === 'error' || signal?.aborted)) {
-        clearTimeout(timer);
-        held = undefined;
-        done = true;
-      }
-      if (held && (event.type !== 'text_delta' || held.contentIndex !== event.contentIndex)) flush();
-      if (event.type === 'text_delta' && signal?.aborted) continue;
-      if (!done && event.type === 'text_delta' && (event.delta || held)) {
-        if (!held) timer = setTimeout(flush, FIRST_WORD_MS);
-        held = { ...event, delta: (held?.delta ?? '') + event.delta };
-        if (firstBatchReady(held.delta)) flush();
-      } else {
-        target.push(event);
+      if (failed) return;
+      try {
+        if (held.length && (event.type !== 'text_delta' || event.contentIndex !== held[0]!.contentIndex)) {
+          flush(event.type === 'error');
+        }
+        if (mode === false || event.type !== 'text_delta' || (!event.delta && !held.length)) {
+          push(event);
+          continue;
+        }
+        held.push(event);
+        mode ??= modeForStep();
+        if (!mode) replay();
+        else if (signal?.aborted) flush(true);
+        else {
+          if (!timer) timer = setTimeout(timedFlush, FIRST_WORD_MS);
+          text += event.delta;
+          if (firstBatchReady(text)) flush();
+        }
+      } catch (error) {
+        recover(error, event);
       }
     }
+    if (failed) return;
     const result = await source.result();
-    if (held && result.stopReason !== 'error' && result.stopReason !== 'aborted') flush();
-    target.end(result);
+    try { flush(result.stopReason === 'error' || result.stopReason === 'aborted'); }
+    catch (error) { recover(error); }
+    if (!failed) target.end(result);
   } finally {
     clearTimeout(timer);
   }

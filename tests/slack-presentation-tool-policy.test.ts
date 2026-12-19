@@ -588,3 +588,81 @@ test('ordinary model access batches only offered host or declared Slack reply st
     });
   }
 });
+
+for (const fault of ['pending', 'attempted', 'repairing', 'formatter'] as const) {
+  for (const started of [false, true]) {
+    test(`a throwing ${fault} ${started ? 'after' : 'before'} the first push settles the provider stream`,
+      { timeout: 3000 }, async t => {
+        const model = fauxProvider().getModel();
+        await withSubmission(async () => {
+          observeTurn([{ role: 'user', content: currentPrompt() }]);
+          await executeTool(SLACK_STREAM_ANSWER_TOOL_NAME, 'declare', async () => 'ok');
+          let failures = 0;
+          const fail = () => { failures++; throw new Error('batch fault'); };
+          const pass = () => false;
+          bindFileDeliveryCheck(fault === 'pending' ? fail : pass, fault === 'attempted' ? fail : pass,
+            fault === 'repairing' ? fail : pass);
+          if (fault === 'formatter') {
+            // Throw inside the formatter's first normalization, only for this fixture.
+            const replace = String.prototype.replace;
+            t.mock.method(String.prototype, 'replace', function (this: string, ...args: Parameters<typeof replace>) {
+              if (String(this) === 'Batchfixture ') fail();
+              return replace.apply(this, args);
+            });
+          }
+          await withDeploymentLane({}, 'first-word', 'reply', async () => {
+            const source = createAssistantMessageEventStream();
+            const stream = modelAccessRequest(model.provider, model, {}).send(() => source);
+            const partial = fauxAssistantMessage('Batchfixture tail');
+            const events = [
+              ...(started ? [{ type: 'start' as const, partial }] : []),
+              ...['Batch', 'fixture ', 'tail'].map(delta => ({ type: 'text_delta' as const, contentIndex: 0, delta, partial })),
+              { type: 'done' as const, reason: 'stop' as const, message: partial },
+            ];
+            for (const event of events) source.push(event);
+            source.end();
+            const seen = [];
+            for await (const event of stream) seen.push(event);
+            assert.equal(failures, 1);
+            const final = await stream.result();
+            if (started) {
+              assert.deepEqual(seen, [events[0], { type: 'error', reason: 'error', error: final }]);
+              assert.equal(final.stopReason, 'error');
+              assert.equal(final.errorMessage, 'batch fault');
+              assert.equal(final.model, model.id);
+            } else {
+              assert.deepEqual(seen, events);
+              assert.deepEqual(final, partial);
+            }
+          });
+        });
+      });
+  }
+}
+
+for (const reason of ['aborted', 'error'] as const) {
+  test('a declared step preserves the original held events when ' + reason, async () => {
+    const model = fauxProvider().getModel();
+    await withSubmission(async () => {
+      observeTurn([{ role: 'user', content: currentPrompt() }]);
+      await executeTool(SLACK_STREAM_ANSWER_TOOL_NAME, 'declare', async () => 'ok');
+      await withDeploymentLane({}, 'first-word', 'reply', async () => {
+        const source = createAssistantMessageEventStream();
+        const abort = new AbortController();
+        const stream = modelAccessRequest(model.provider, model, { signal: abort.signal }).send(() => source);
+        const partial = fauxAssistantMessage('fragment');
+        const events = ['frag', 'ment'].map(delta => ({ type: 'text_delta' as const, contentIndex: 0, delta, partial }));
+        for (const event of events) source.push(event);
+        await new Promise(resolve => setImmediate(resolve));
+        if (reason === 'aborted') abort.abort();
+        const terminal = { type: 'error' as const, reason, error: { ...partial, stopReason: reason } };
+        source.push(terminal);
+        source.end();
+        const seen = [];
+        for await (const event of stream) seen.push(event);
+        assert.deepEqual(seen, [...events, terminal]);
+        assert.deepEqual(await stream.result(), terminal.error);
+      });
+    });
+  });
+}

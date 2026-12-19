@@ -144,6 +144,7 @@ export class HostReleaseRelay implements SlackProgressiveReadRelay {
   private targetMessageId: string | undefined;
   private targetMessageCompleted = false;
   private released = false;
+  private stepNumber = 0;
   /** `requested`: durable (this read's release, or an earlier attempt's). */
   private intent: 'unresolved' | 'requested' | 'decided';
   private step: ReleaseStep & { toolCalled: boolean } | undefined;
@@ -210,6 +211,7 @@ export class HostReleaseRelay implements SlackProgressiveReadRelay {
           if (!continuation) this.late('step');
           return;
         }
+        this.stepNumber++;
         this.step = { text: '', toolCalled: false, nextCheckAt: 0 };
         return;
       }
@@ -281,8 +283,9 @@ export class HostReleaseRelay implements SlackProgressiveReadRelay {
     return this.effects.summary(this.targetMessageCompleted);
   }
 
-  awaitingAnswer(): boolean {
-    return this.accepting && !!this.step && !this.step.toolCalled && !this.released;
+  awaitingAnswer(): number | false {
+    return this.accepting && !this.targetMessageCompleted && !!this.step?.text &&
+      !this.step.toolCalled && !this.released && this.stepNumber;
   }
 
   streamedAnswer(): boolean {
