@@ -469,7 +469,7 @@ async function alarmHarness(initial: AlarmJob[], hooks: {
   const { AgentObservationYield, AgentPromptFailure } = await import('../src/slack/flue-dispatch.ts');
   const { alarmYieldIsFree } = await import('../src/slack/alarm-turn-drain.ts');
   const alarmMethods = [
-    'armAlarmNoLaterThan', 'setAlarmNoLaterThan', 'alarm', 'drainRelayAlarm', 'dispatchToRunners', 'admitToRunner', 'wakeAgentAtHandoff',
+    'armAlarmNoLaterThan', 'setAlarmNoLaterThan', 'alarm', 'drainRelayAlarm', 'dispatchToRunners', 'admitToRunner', 'showStatusAtHandoff', 'wakeAgentAtHandoff',
     'engineBackground', 'dispatchingWhile', 'deliverStopNotices', 'keepWarmTickAt', 'hold',
   ].map((name) => {
     const method = (stateClass as ts.ClassDeclaration).members.find((member) =>
@@ -808,10 +808,11 @@ test('by default the alarm hands new turns to their thread runners without runni
   await probe.alarm();
   assert.deepEqual(record.events.filter((event) => !event.startsWith('tick:')), [],
     'the alarm executes nothing it handed over');
-  assert.deepEqual(record.admissions.map(({ id, threadKey }) => [id, threadKey]),
-    [['a1', 'thread-a'], ['b1', 'thread-b'], ['a2', 'thread-a']],
-    "the oldest row of each thread first; a thread's next row on the next page");
-  assert.equal(JSON.stringify(record.admissions[0]!.payload),
+  // Independent threads can finish their opening writes in either order.
+  const rows = record.admissions.map(({ id, threadKey }) => [id, threadKey]);
+  assert.deepEqual(rows.slice(0, 2).sort(), [['a1', 'thread-a'], ['b1', 'thread-b']]);
+  assert.deepEqual(rows.slice(2), [['a2', 'thread-a']], 'the next page follows both first admissions');
+  assert.equal(JSON.stringify(record.admissions.find(row => row.id === 'a1')!.payload),
     JSON.stringify({ presentation: { runId: 'run-a1', projectionVersion: 3 } }),
     'the runner receives the presentation as the state store holds it');
   assert.deepEqual([...record.jobs.values()].map((job) => job.executor), ['runner', 'runner', 'runner']);
@@ -955,7 +956,7 @@ test('the default runner executor hands a message admitted mid-drain to its runn
 test('an OAuth continuation already handed to a thread runner is admitted there again', async (context) => {
   context.mock.method(Date, 'now', () => NOW);
   const resumeMethods = [
-    'resumeTurnAfterOAuth', 'admitToRunner', 'wakeAgentAtHandoff', 'armAlarmNoLaterThan', 'setAlarmNoLaterThan', 'admissionWakeAt', 'runnerMode',
+    'resumeTurnAfterOAuth', 'admitToRunner', 'showStatusAtHandoff', 'wakeAgentAtHandoff', 'armAlarmNoLaterThan', 'setAlarmNoLaterThan', 'admissionWakeAt', 'runnerMode',
   ].map((name) => {
     const method = stateClass.members.find((member) =>
       ts.isMethodDeclaration(member) && member.name.getText(source) === name);
@@ -990,7 +991,7 @@ test('an OAuth continuation already handed to a thread runner is admitted there 
   }) as new () => Probe & { stores: object; env: object };
   for (const executor of ['runner', 'alarm'] as const) {
     admissions.length = 0;
-    const probe = new ResumeProbe();
+    const probe = Object.assign(new ResumeProbe(), { firstHandoffs: new Set<string>() });
     const job = { id: 'oauthresume:c1', turn: {}, assignment: {} };
     const stores = {
       turnJobs: {
@@ -1027,7 +1028,7 @@ test('an OAuth continuation already handed to a thread runner is admitted there 
 
 function admissionHarness(runner: { refuse?: boolean } = {}) {
   const methods = [
-    'admitSlackTurn', 'afterSlackAdmission', 'admitToRunner', 'wakeAgentAtHandoff', 'armAlarmNoLaterThan', 'setAlarmNoLaterThan',
+    'admitSlackTurn', 'afterSlackAdmission', 'admitToRunner', 'showStatusAtHandoff', 'wakeAgentAtHandoff', 'armAlarmNoLaterThan', 'setAlarmNoLaterThan',
     'admissionWakeAt', 'runnerMode', 'keepWarmTickAt', 'hold',
   ].map((name) => {
     const method = (stateClass as ts.ClassDeclaration).members.find((member) =>

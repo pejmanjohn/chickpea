@@ -73,7 +73,7 @@ const StoreProbe = vm.runInNewContext(
     `${['RELAY_BATCH_WINDOW_MS', 'KEEP_WARM_WINDOW_MS', 'KEEP_WARM_TICK_MS', 'RECEIPT_OUTBOX_WRITERS', 'localSlackPresentationState', 'slackEventConversationKey']
       .map(moduleStatement).join('\n')}
 class StoreProbe { ${[
-      'admitSlackDelivery', 'admitDirectDelivery', 'admittingSlackState', 'afterSlackAdmission', 'admitToRunner', 'armReceiptDrainAfter',
+      'admitSlackDelivery', 'admitDirectDelivery', 'admittingSlackState', 'afterSlackAdmission', 'admitToRunner', 'showStatusAtHandoff', 'armReceiptDrainAfter',
       'wakeRunnerAtReceipt', 'sendRunnerWake', 'createAlarmIdentityResolver', 'wakeAgentAtHandoff',
       'armAlarmNoLaterThan', 'setAlarmNoLaterThan', 'admissionWakeAt', 'runnerMode', 'keepWarmTickAt', 'hold', 'offerCreatedStop',
     ].map(stateMethod).join('\n')} }\nStoreProbe`,

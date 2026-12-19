@@ -1,18 +1,19 @@
-// Simulate an older store handing an already shown status to the runner.
 import type { WebClient } from '@slack/web-api';
 
-import { activityStatus, type TypedActivityStatus } from '../../src/activity/status.ts';
+import { activityStatus, type TypedActivityStatus } from '../activity/status.ts';
+import type { AdmissionStatusMark } from './admission-mark.ts';
+import { handedOverTurnDispatches, type HandedOverTurn } from './admission-agent-wake.ts';
 import {
   SlackAgentViewPresentation,
   type SlackPresentationStatePort,
-} from '../../src/slack/agent-view-presentation.ts';
+} from './agent-view-presentation.ts';
 import {
-  transitionPresentationCopy,
+  presentationUnstarted,
   type SlackPresentationOwner,
   type SlackRunPresentation,
   type SlackRunPresentationV3,
-} from '../../src/slack/run-presentations.ts';
-import { WebClientPresenter } from '../../src/slack/web-client-presenter.ts';
+} from './run-presentations.ts';
+import { WebClientPresenter } from './web-client-presenter.ts';
 
 interface AdmittedSlackActivityInput {
   onSend?: () => void;
@@ -105,56 +106,39 @@ export async function presentAdmittedSlackActivity(
 }
 
 /**
- * How long a turn's hand-off waits for admission's status write
- * (showAdmissionStatus). A warm isolate's write takes 0.2-0.3 s; the first
- * Slack call from a cold one took 0.9-1.1 s on Chickpea Cloud, so the cap
- * covers it rather than hand the runner a status that lands a moment later
- * and is replaced by its native start.
+ * The presentation of a turn whose status admission may show before its
+ * hand-off: V3, nothing shown or intended for it yet, holding the admitted
+ * activity, of a turn that will dispatch (handedOverTurnDispatches). Not an
+ * Agent with its own Slack app, whose status is its own bot's.
  */
-const ADMISSION_STATUS_CAP_MS = 1_500;
+export function admissionStatusPresentation(
+  job: HandedOverTurn,
+  presentation: SlackRunPresentation | undefined,
+  botUserId: string | undefined,
+): SlackRunPresentationV3 | undefined {
+  if (presentation?.schemaVersion !== 3 || presentation.owner.kind === 'agent_app' ||
+      presentation.currentActivity?.operation.certainty !== 'pending' ||
+      !presentationUnstarted(presentation)) return undefined;
+  return handedOverTurnDispatches(job, botUserId) ? presentation : undefined;
+}
 
-import type { AdmissionStatusMark } from '../../src/slack/admission-mark.ts';
-
-/**
- * Show a turn's admitted activity before its hand-off, waiting at most
- * `capMs`. The write runs on a copy of the presentation, committed only when
- * Slack acknowledged the status within the cap. The hand-off then carries
- * either the status shown, which the runner keeps without an opening write
- * of its own, or the presentation as admission left it, which the runner
- * shows as before. After the cap the copy takes no transition, so a write
- * that lands later changes no record the runner's copy competes with.
- */
+// Select the surface in durable state before sending. Never race the write
+// against a timer: the runner must not replace or clear a still-pending send.
 export async function showAdmissionStatus(input: {
   presentation: SlackRunPresentationV3;
   agentId: string;
-  /** The state store's own: the thread's generation fence and the workspace's status budget. */
   state: SlackPresentationStatePort;
   client(): Promise<WebClient>;
-  /** Record the presentation with its status shown; false when the stored row moved meanwhile. */
-  commit(shown: SlackRunPresentation): boolean;
-  capMs?: number;
 }): Promise<AdmissionStatusMark> {
   const startedAt = Date.now();
   const { runId, root, owner, runFencingToken } = input.presentation;
-  let copy: SlackRunPresentation = input.presentation;
-  let open = true;
-  const state: SlackPresentationStatePort = {
-    ...input.state,
-    getRunPresentation: (id) => id === runId ? copy : input.state.getRunPresentation(id),
-    transitionRunPresentation: (transition) => {
-      if (!open || transition.runId !== runId) return { outcome: 'stale' };
-      const result = transitionPresentationCopy(copy, transition, Date.now());
-      if (result.outcome === 'applied') copy = result.presentation;
-      return result;
-    },
-  };
   const admitted = input.presentation.currentActivity!;
   const marks: Partial<AdmissionStatusMark> = {};
-  const write = input.client().then((client) => presentAdmittedSlackActivity({
+  const shown = await presentAdmittedSlackActivity({
     onSend: () => { marks.sentAt = Date.now(); },
     onAck: () => { marks.ackAt = Date.now(); },
-    client,
-    state,
+    client: await input.client(),
+    state: input.state,
     runId,
     runFencingToken,
     workspaceId: root.workspaceId,
@@ -164,18 +148,7 @@ export async function showAdmissionStatus(input: {
     owner,
     agentId: input.agentId,
     activity: activityStatus(admitted.kind, admitted.action, admitted.object, admitted.family, admitted.phase),
-  }));
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const shown = await Promise.race([
-    write.catch(() => false),
-    new Promise<false>((resolve) => {
-      timer = setTimeout(() => resolve(false), input.capMs ?? ADMISSION_STATUS_CAP_MS);
-    }),
-  ]);
-  clearTimeout(timer);
-  open = false;
+  }).catch(() => false);
   const at = Date.now();
-  return shown && input.commit(copy)
-    ? { ...marks, waitedMs: at - startedAt, shownAt: at }
-    : { ...marks, waitedMs: at - startedAt };
+  return { ...marks, waitedMs: at - startedAt, ...(shown ? { shownAt: at } : {}) };
 }

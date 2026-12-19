@@ -1,3 +1,4 @@
+import type { AdmissionStatusMark } from './slack/admission-mark.ts';
 import { replyFunding } from './config/agent-funding-read.ts';
 import type { AdmissionTimes } from './observability/handoff-timing.ts';
 import type { AgentEditor } from './config/store.ts';
@@ -2701,8 +2702,8 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
    * becomes a turn whose status write needs the installation's identity, so
    * start verifying it, held in this invocation (waitUntil) so the runtime
    * carries the auth.test to its end, and the admission status write finds
-   * it fresh for the runner instead of paying
-   * auth.test inside its cap. A delivery that wakes no runner (a join, an
+   * it fresh at admission instead of paying
+   * for another auth.test. A delivery that wakes no runner (a join, an
    * edit, a bot's post) verifies nothing. The Worker awaits none of it and
    * nothing here changes what it admits: a failure fails nothing, and the
    * identity is never logged.
@@ -3475,7 +3476,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     const stores = this.stores;
     const threadKey = slackAgentThreadKey(job.turn, job.assignment);
     const runner = threadRunnerStub(this.env as PlatformEnv, threadKey);
-    if (!stores || !runner) return false;
+    if (!stores || !runner || this.firstHandoffs.has(job.id)) return false;
     // No wake, status, or admission for a web turn below the level it needs.
     const support = webTurnSupport(job, Date.now());
     if (support === 'abandoned') {
@@ -3498,7 +3499,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     if (env?.CHICKPEA_NATIVE_ENGINES) {
       // Both assignment paths hold the row from before assignRunner. A
       // reconnect keeps its preflight failure on that snapshot until assignment.
-      const fresh = firstHandoff && !job.recoveryReason && !this.firstHandoffs.has(job.id);
+      const fresh = firstHandoff && !job.recoveryReason;
       this.engineBackground(prepareAtHandoff(env, job, fresh, web, agentWake?.instanceId, stores.turnJobs, stores.config));
     }
     const payload: ThreadRunnerJobPayload = {
@@ -3510,6 +3511,8 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     if (firstHandoff) this.firstHandoffs.add(job.id);
     try {
       if (firstHandoff && !web) {
+        const status = await this.showStatusAtHandoff(job, slackInstallation?.botUserId);
+        if (status) payload.admissionStatus = status;
         const binding = job.runId ? stores.presentations.get(job.runId)?.bindingId : undefined;
         if (times) times.reads = Date.now();
         const reads = await import('./slack/turn-plan-reads.ts')
@@ -3586,6 +3589,30 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       return { instanceId, sentAt };
     } catch {
       // The freeze wakes the object instead.
+      return undefined;
+    }
+  }
+
+  private async showStatusAtHandoff(
+    job: PendingTurnJob,
+    botUserId: string | undefined,
+  ): Promise<AdmissionStatusMark | undefined> {
+    try {
+      const stores = this.stores;
+      if (!stores || !job.runId) return undefined;
+      const { admissionStatusPresentation, showAdmissionStatus } = await import('./slack/admission-activity.ts');
+      const presentation = admissionStatusPresentation(job, stores.presentations.get(job.runId), botUserId);
+      if (!presentation || stores.turnJobs.queuedBehind(job.id)) return undefined;
+      const resolveInstallation = this.createAlarmIdentityResolver(stores);
+      return await showAdmissionStatus({
+        presentation,
+        agentId: job.assignment.agent.id,
+        state: localSlackPresentationState(stores, this.env as PlatformEnv),
+        client: async () => (await resolveInstallation(
+          effectiveTurnSlackInstallationId(job.turn), turnJobRunSpeaker(job), job.turn.channelId,
+        )).client,
+      });
+    } catch {
       return undefined;
     }
   }

@@ -167,6 +167,7 @@ export function receiptStore(config: ConfigStoreLogic, options: {
     objectInventory: options.inventory ?? { recordAgentInstance() {} },
   };
   const probe = Object.assign(new ReceiptProbe(), {
+    firstHandoffs: new Set<string>(),
     env,
     stores,
     call(fn: (value: typeof stores) => unknown) {

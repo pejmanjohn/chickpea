@@ -1026,8 +1026,8 @@ async function runTurnAttempt(
   const semanticStatusCarriesSession = () => semanticActivityEnabled &&
     presenter.preferredActivitySurface() === 'assistant_status' &&
     !presenter.activityReceipt().unavailable;
-  // The runner journals the admitted custom status directly. That status
-  // carries processing itself, so native processing is only a fallback.
+  // When admission left the opening unclaimed, the runner journals it.
+  // A custom status carries processing itself.
   const runnerOpening = options.turnLatency?.executor === 'runner' &&
     frozenPresentation?.schemaVersion === 3 && frozenPresentation.owner.kind !== 'agent_app' &&
     frozenPresentation.currentActivity?.operation.certainty === 'pending' &&
@@ -1198,6 +1198,12 @@ async function runTurnAttempt(
   const openingClaimed = options.turnLatency?.executor === 'runner' &&
     frozenPresentation?.schemaVersion === 3 && frozenPresentation.currentActivity !== undefined &&
     frozenPresentation.activityProjection.surface !== 'unselected';
+  // A restart can lose the in-memory hand-off mark before attempt one.
+  // The opening cannot be older than its presentation. Later attempts
+  // still refresh immediately when they have no mark.
+  const openingAt = options.turnLatency?.admissionStatusAt ??
+    (options.runAttempt === 1 && options.turnLatency?.executor === 'runner'
+      ? frozenPresentation?.createdAt : undefined);
   let admissionStatusAttempted = openingClaimed;
   /** Settles once the admitted activity's custom status landed or failed; none: settled. */
   let admittedStatusShown: Promise<unknown> = Promise.resolve();
@@ -1235,7 +1241,7 @@ async function runTurnAttempt(
             // One the state store showed at this attempt's hand-off is fresh
             // enough for the registry's ordinary refresh.
             ...(admittedVisibleStatus && !stoppedBeforeDispatch &&
-                !admissionStatusFresh(options.turnLatency?.admissionStatusAt)
+                !admissionStatusFresh(openingAt)
               ? { refreshInitialStatus: true }
               : {}),
           }

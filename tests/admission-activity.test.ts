@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import type { WebClient } from '@slack/web-api';
 
 import { activityStatus } from '../src/activity/status.ts';
-import { presentAdmittedSlackActivity } from './helpers/legacy-admission-status.ts';
+import { presentAdmittedSlackActivity } from '../src/slack/admission-activity.ts';
 import type { SlackPresentationStatePort } from '../src/slack/agent-view-presentation.ts';
 import { SlackRunPresentationStoreLogic } from '../src/slack/run-presentations.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';

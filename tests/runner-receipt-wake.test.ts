@@ -352,7 +352,7 @@ test("a hand-off carries admission's status mark to its turn's first attempt onl
   assert.deepEqual({ ...runner.takeHandoff('s1').latency }, {}, 'a later attempt carries none');
   assert.equal(JSON.stringify(storage.database.prepare('SELECT * FROM runner_jobs').all()).includes('admissionStatus'), false,
     'the mark is never stored');
-  // A write that missed the cap: its wait only.
+  // An unacknowledged write carries only its wait.
   await runner.admit({ id: 's2', threadKey, payload: { admissionStatus: { waitedMs: 600 } }, sentAt: 29_950 });
   assert.deepEqual({ ...runner.takeHandoff('s2').latency }, { handoffMs: 50, admissionStatusMs: 600 });
   for (const [name, admissionStatus] of [

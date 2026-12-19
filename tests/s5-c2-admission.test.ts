@@ -223,7 +223,7 @@ for (const engine of [false, true]) {
       h.turnJobs.enqueue(f.job);
     });
     assert.equal(await h.probe.dispatchToRunners(h.stores, true, false, alarmAt, stages), 1);
-    assert.deepEqual(h.events, ['wake', 'trigger', 'runner'], 'sync never holds dispatch');
+    assert.deepEqual(h.events, ['wake', 'trigger', 'status', 'runner'], 'sync never holds dispatch');
     sync.resolve();
     await Promise.all(h.tasks);
     await setImmediate();
@@ -270,7 +270,7 @@ for (const failure of [false, true]) {
       return gate.promise;
     };
     assert.ok((await h.admit()).ok);
-    assert.deepEqual(h.events, ['wake', 'trigger', 'runner']);
+    assert.deepEqual(h.events, ['wake', 'trigger', 'status', 'runner']);
     assert.ok((await h.admit()).ok);
     assert.equal(await h.restart().dispatchToRunners(h.stores, true), 0);
     gate.resolve({ ok: true });

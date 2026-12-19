@@ -15,9 +15,9 @@ export function admissionStatusFresh(shownAt: number | undefined): boolean {
 
 /** Admission's status write, as the hand-off carries it to the turn's first attempt for `turn_latency`. */
 export interface AdmissionStatusMark {
-  /** How long the hand-off waited for the write: at most the cap. */
   sentAt?: number;
   ackAt?: number;
+  /** How long the hand-off waited for the write. */
   waitedMs: number;
   /** When the state store recorded the status Slack acknowledged (its clock); absent when it did not show. */
   shownAt?: number;

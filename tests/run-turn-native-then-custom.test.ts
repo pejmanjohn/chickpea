@@ -11,7 +11,7 @@ import { agentRoutineDeletion } from '../src/routines/store.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
 import { activityStatus } from '../src/activity/status.ts';
 import { deriveRuntimePlanInstanceId } from '../src/agents/runtime-plan.ts';
-import { showAdmissionStatus } from './helpers/legacy-admission-status.ts';
+import { showAdmissionStatus } from '../src/slack/admission-activity.ts';
 import { SlackAgentViewPresentation } from '../src/slack/agent-view-presentation.ts';
 import type { FoldedMessage } from '../src/slack/follow-ups.ts';
 import type { SlackStopNoteFacts } from '../src/slack/web-client-presenter.ts';
@@ -593,7 +593,7 @@ test('KTD6: a run that ends while quiet stops its keepalive at the terminal', as
 });
 
 /**
- * Simulate an old store that showed status before the hand-off.
+ * Show status before the hand-off.
  */
 async function showAtAdmission(h: ReturnType<typeof harness>): Promise<number> {
   const presentation = h.store.get(h.runId) as SlackRunPresentationV3;
@@ -602,7 +602,6 @@ async function showAtAdmission(h: ReturnType<typeof harness>): Promise<number> {
     agentId: assignment.agentId,
     state: h.state,
     client: async () => h.client,
-    commit: (shown) => h.store.putSnapshot(shown),
   });
   assert.ok(mark.shownAt !== undefined, 'the status showed before the hand-off');
   return mark.shownAt;
@@ -627,7 +626,7 @@ function visibleEnd(h: ReturnType<typeof harness>) {
 // the status admission showed) or writes the opening status again, on its
 // start or as an immediate refresh, and one that leaves it showing.
 test('a status the state store showed before the hand-off is kept: no native start, no second write, then settled and cleared', async () => {
-  const run = async (ts: string, shownFirst: boolean, age = 0) => {
+  const run = async (ts: string, shownFirst: boolean, age = 0, restarted = false) => {
     const turn = surfaceTurn('dm', ts);
     const dmAssignment: ResolvedAssignment = { ...assignment, channelId: turn.channelId };
     const work = new SqliteWorkStore(':memory:');
@@ -651,10 +650,12 @@ test('a status the state store showed before the hand-off is kept: no native sta
         statusRegistry: new SlackStatusRegistry(),
         workStore: work,
         usageRecordingEnabled: false,
-        // The hand-off's mark, as the runner gives it to the first attempt.
+        runAttempt: 1,
+        // A restart loses the hand-off's timing mark but keeps the presentation.
         ...(shownAt === undefined
           ? {}
-          : { turnLatency: { lane: 'cloudflare' as const, executor: 'runner' as const, admissionStatusAt: shownAt } }),
+          : { turnLatency: { lane: 'cloudflare' as const, executor: 'runner' as const,
+              ...(restarted ? {} : { admissionStatusAt: shownAt }) } }),
         agentPrompt: async () => {
           // Long enough for a refresh made at the start to land.
           await new Promise((resolve) => setTimeout(resolve, 50));
@@ -673,6 +674,8 @@ test('a status the state store showed before the hand-off is kept: no native sta
   };
   const today = await run('1790000020.000100', false);
   const shown = await run('1790000021.000100', true);
+  const restarted = await run('1790000023.000100', true, 0, true);
+  assert.deepEqual(restarted.effects, shown.effects, 'a restart before attempt one keeps the fresh opening');
   // Reattach 100 s into the turn. A fresh 90 s timer alone would leave a
   // gap after 120 s. The same operation must refresh during the prompt.
   const stale = await run('1790000022.000100', true, 100_000);
@@ -683,54 +686,6 @@ test('a status the state store showed before the hand-off is kept: no native sta
     ...today.effects.slice(3), // then what today follows the runner's own opening write with
   ]);
   assert.deepEqual(shown.end, today.end, 'it ends as a turn the runner opened itself');
-});
-
-// Defects caught: a write that misses the cap yet reaches the record (the
-// runner would then skip its opening writes, or find the activity mid-write
-// and show nothing), and a late landing that moves the record afterwards.
-test('a status write that misses the cap leaves the record as admitted, and the runner opens the turn as today', async () => {
-  const turn = surfaceTurn('channel', '1790000023.000100');
-  const h = harness(turn);
-  let land!: () => void;
-  const landing = new Promise<void>((resolve) => { land = resolve; });
-  const late: string[] = [];
-  const slow = {
-    apiCall: async (_method: string, input: Record<string, unknown>) => {
-      late.push(`session:${String(input.status)}`);
-      return { ok: true };
-    },
-    assistant: { threads: { setStatus: async (input: Record<string, unknown>) => {
-      await landing;
-      late.push(`custom:${String(input.status)}`);
-      return { ok: true };
-    } } },
-  } as unknown as WebClient;
-  try {
-    const admitted = h.store.get(h.runId) as SlackRunPresentationV3;
-    const mark = await showAdmissionStatus({
-      presentation: admitted,
-      agentId: assignment.agentId,
-      state: h.state,
-      client: async () => slow,
-      commit: (shown) => h.store.putSnapshot(shown),
-      capMs: 20,
-    });
-    assert.equal(mark.shownAt, undefined);
-    assert.ok(mark.waitedMs >= 19, JSON.stringify(mark));
-    land();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.deepEqual(late, ['custom:Preparing your request…'], 'the write landed after the cap');
-    assert.deepEqual(h.store.get(h.runId), admitted, 'and moved no record');
-    await answer(turn, h);
-    assert.deepEqual(h.effects, [
-      'session:processing',
-      'session:active',
-      'custom:Preparing your request…',
-      'final',
-      'session:active',
-      'custom:clear',
-    ], 'the runner opens the turn as it does with no write before the hand-off');
-  } finally { h.db.close(); }
 });
 
 // Defect caught: a status admission showed carries the session, so native

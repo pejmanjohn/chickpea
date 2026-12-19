@@ -1,3 +1,5 @@
+import { activityStatus } from '../src/activity/status.ts';
+import * as activity from '../src/slack/admission-activity.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -70,7 +72,7 @@ const handoffProbe = (collaborators: Record<string, unknown> = {}) => vm.runInNe
   ts.transpileModule(
     `${['RELAY_BATCH_WINDOW_MS', 'KEEP_WARM_WINDOW_MS', 'KEEP_WARM_TICK_MS', 'localSlackPresentationState'].map(moduleStatement).join('\n')}
 class HandoffProbe { ${[
-      'admitSlackTurn', 'afterSlackAdmission', 'dispatchToRunners', 'admitToRunner', 'wakeAgentAtHandoff',
+      'admitSlackTurn', 'afterSlackAdmission', 'dispatchToRunners', 'admitToRunner', 'showStatusAtHandoff', 'wakeAgentAtHandoff',
       'armAlarmNoLaterThan', 'setAlarmNoLaterThan', 'admissionWakeAt', 'runnerMode', 'keepWarmTickAt', 'hold',
     ].map(stateMethod).join('\n')} }\nHandoffProbe`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
@@ -98,6 +100,7 @@ class HandoffProbe { ${[
     CHICKPEA_SLACK_AGENT_BINDING,
     localSlackPresentationStatePort,
     isWebConversationId,
+    require: (name: string) => name.endsWith('admission-activity.ts') ? activity : planReads,
     ...collaborators,
   },
 ) as HandoffProbeClass;
@@ -234,22 +237,42 @@ function withoutActivity(presentation: SlackRunPresentationV3): SlackRunPresenta
   return rest as SlackRunPresentation;
 }
 
-test('the first hand-off carries the untouched owner and pending intent even with Slack held', async () => {
+/** The phrase the runner writes for the admitted activity (run-turn's showAdmittedStatus). */
+function activityText(presentation: SlackRunPresentationV3): string {
+  const activity = presentation.currentActivity!;
+  return activityStatus(activity.kind, activity.action, activity.object, activity.family, activity.phase).text;
+}
+
+// Defects caught: no status before the hand-off (the writer never called, or
+// called after it), a hand-off that reads the presentation before the write
+// (the runner's copy then misses the status and writes it again), a write
+// that shows native processing instead (which hides custom text), a status
+// under another sender or avatar than the turn's owner, and a hand-off that
+// carries no mark of it for turn_latency.
+test("a turn that will dispatch shows its status as its Agent before its first hand-off, which carries it shown", async () => {
   await withLane(async (lane) => {
     withWorkspaceModel(lane);
     // The owner admission froze when the Agent's Slack presence and avatar are live.
     const support = { kind: 'selected_agent' as const, persona: {
       name: 'Support', avatarUrl: 'https://chickpea.example/assets/agents/agent_help/avatar/1', avatarRevision: 1,
     } };
-    for (const [event, entry, owner] of [
-      [AGENT_MENTION, 'admitSlackTurn', support],
-      [message({ channel: 'D1', ts: '6000.000100', text: 'hello' }), 'dispatchToRunners', undefined],
-    ] as const) {
+    const cases: Array<[
+      string, SlackEvent, 'admitSlackTurn' | 'dispatchToRunners',
+      SlackRunPresentationV3['owner'] | undefined, Record<string, unknown>,
+    ]> = [
+      // The selected Agent's name and avatar, from the owner record the runner reads too.
+      ['a user Agent mentioned in a Channel', AGENT_MENTION, 'admitSlackTurn', support,
+        { username: support.persona.name, icon_url: support.persona.avatarUrl }],
+      // Chickpea's own bot, with no persona override.
+      ['the built-in Agent in a DM', message({ channel: 'D1', ts: '6000.000100', text: 'hello' }), 'dispatchToRunners',
+        undefined, {}],
+    ];
+    for (const [name, event, entry, owner, persona] of cases) {
       const admitted = await admittedTurn(lane, event);
       const { job } = admitted;
       const presentation = owner ? { ...admitted.presentation, owner } : admitted.presentation;
       if (!owner) assert.equal(presentation.owner.kind, 'chickpea');
-      const h = handoffStore(lane.config, 'never');
+      const h = handoffStore(lane.config);
       try {
         h.presentations.putSnapshot(presentation);
         if (entry === 'admitSlackTurn') {
@@ -258,10 +281,25 @@ test('the first hand-off carries the untouched owner and pending intent even wit
           h.turnJobs.enqueue(job);
           assert.equal(await h.probe.dispatchToRunners(h.stores, true), 1);
         }
-        assert.deepEqual(h.sent, ['runner.admit']);
-        assert.deepEqual(h.payload().presentation, plain(presentation));
-        assert.equal(h.payload().admissionStatus, undefined);
-        assert.deepEqual(h.presentations.get(presentation.runId), presentation);
+        assert.deepEqual(h.sent, ['assistant.threads.setStatus', 'runner.admit'],
+          `${name}: the custom status first, with no native processing, then the hand-off`);
+        const text = activityText(presentation);
+        assert.deepEqual(plain(h.statuses[0]), {
+          channel_id: presentation.root.channelId,
+          thread_ts: presentation.root.threadTs,
+          status: text,
+          loading_messages: [text],
+          ...persona,
+        }, `${name}: as the turn's Agent`);
+        const handed = h.payload().presentation as SlackRunPresentationV3;
+        assert.deepEqual(handed.activityProjection, { surface: 'assistant_status', state: 'visible' },
+          `${name}: the runner's copy shows the status written`);
+        assert.equal(handed.currentActivity?.operation.certainty, 'acknowledged');
+        assert.equal(handed.currentActivity?.operation.operationId, presentation.currentActivity?.operation.operationId,
+          `${name}: admission's own operation, not a new activity`);
+        assert.deepEqual(handed, plain(h.presentations.get(presentation.runId)), `${name}: as this store recorded it`);
+        const mark = h.payload().admissionStatus;
+        assert.ok(mark?.shownAt !== undefined && mark.sentAt !== undefined && mark.ackAt !== undefined, `${name}: ${JSON.stringify(mark)}`);
       } finally { h.close(); }
     }
   });
@@ -302,7 +340,7 @@ test('a turn that will not dispatch, waits behind another, has its own Slack app
         return shown;
       } finally { h.close(); }
     };
-    assert.equal(await handOver(pending(job)), false, 'only the runner can show status');
+    assert.equal(await handOver(pending(job)), true, 'eligible turn');
     const stop = { schemaVersion: 1, role: 'stopped', source: 'typed', stopperUserId: 'U1', cutoffTs: '5000.000900', stoppedAt: 1 } as const;
     const reactOnly = { disposition: 'react_only', reason: 'pure_ack', reaction: 'seen', target: 'thread_root' } as const;
     const { model: _model, ...noModel } = job.assignment;
@@ -356,8 +394,8 @@ test("a web turn's hand-off below the level it needs wakes nothing, shows nothin
     const slack = await handOver('D1');
     try {
       assert.equal(slack.dispatched, 1);
-      assert.deepEqual(slack.h.sent, ['agent.wake', 'runner.admit'],
-        'a Slack turn wakes its Agent, and hands over without a status call');
+      assert.deepEqual(slack.h.sent, ['agent.wake', 'assistant.threads.setStatus', 'runner.admit'],
+        'a Slack turn wakes its Agent, shows its status and hands over');
     } finally { slack.h.close(); }
 
     // On this build, which runs web turns: the runner decides the chat rule before any Agent wakes or any status shows.
@@ -446,10 +484,12 @@ test('the hand-off takes the latest presentation after awaiting the bundle', asy
   await withLane(async lane => {
     withWorkspaceModel(lane);
     const { job, presentation } = await admittedTurn(lane, AGENT_MENTION);
-    const newer = { ...presentation, projectionVersion: presentation.projectionVersion + 1 };
+    let newer: SlackRunPresentation;
     const Probe = handoffProbe({
-      require: () => ({
+      require: (name: string) => name.endsWith('admission-activity.ts') ? activity : ({
         bundleTurnReads: async () => {
+          const current = h.presentations.get(presentation.runId)!;
+          newer = { ...current, projectionVersion: current.projectionVersion + 1 };
           h.presentations.putSnapshot(newer);
           return { version: 1, jobId: job.id, at: Date.now(), answers: [] };
         },
@@ -461,7 +501,39 @@ test('the hand-off takes the latest presentation after awaiting the bundle', asy
       h.turnJobs.enqueue(job);
       assert.ok(await h.probe.admitToRunner(pending(job), true));
       assert.ok(h.payload().reads);
-      assert.deepEqual(h.payload().presentation, plain(newer));
+      assert.deepEqual(h.payload().presentation, plain(newer!));
+    } finally { h.close(); }
+  });
+});
+
+// Defect caught: the alarm admitting a turn again while its first hand-off
+// waits for Slack. The runner would take the presentation from before the
+// status, start the turn, then take the later one over the copy it runs on.
+test('no re-admission overtakes a first hand-off that waits for its status', async () => {
+  await withLane(async (lane) => {
+    const { job, presentation } = await admittedTurn(lane, AGENT_MENTION);
+    let land!: () => void;
+    const landing = new Promise<void>((resolve) => { land = resolve; });
+    const started = Promise.withResolvers<void>();
+    const h = handoffStore(lane.config, { landing }, started.resolve);
+    try {
+      h.presentations.putSnapshot(presentation);
+      const first = h.probe.admitSlackTurn({ turnJob: job });
+      await started.promise;
+      const claimed = h.presentations.get(presentation.runId) as SlackRunPresentationV3;
+      assert.equal(claimed.activityProjection.surface, 'assistant_status');
+      assert.equal(claimed.currentActivity?.operation.certainty, 'pending');
+      assert.equal(activity.admissionStatusPresentation(pending(job), claimed, undefined), undefined);
+      assert.equal(await h.probe.admitToRunner(pending(job), true), false);
+      assert.deepEqual(h.sent, ['assistant.threads.setStatus'], 'the first hand-off waits for Slack');
+      assert.equal(await h.probe.dispatchToRunners(h.stores, false), 0, 'the alarm admits nothing again meanwhile');
+      land();
+      assert.equal((await first).ok, true);
+      assert.deepEqual(h.sent, ['assistant.threads.setStatus', 'runner.admit']);
+      assert.equal((h.payload().presentation as SlackRunPresentationV3).activityProjection.state, 'visible');
+      assert.equal(await h.probe.admitToRunner(pending(job)), true);
+      assert.deepEqual(h.payload(1).presentation, h.payload().presentation);
+      assert.equal(h.statuses.length, 1);
     } finally { h.close(); }
   });
 });

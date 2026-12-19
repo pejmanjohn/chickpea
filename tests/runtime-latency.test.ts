@@ -474,7 +474,7 @@ function handoffProbe(answer: Record<string, unknown>) {
     wakeAgentAtHandoff: () => undefined;
     admitToRunner(job: unknown): Promise<boolean>;
   };
-  const probe = new HandoffProbe();
+  const probe = Object.assign(new HandoffProbe(), { firstHandoffs: new Set<string>() });
   probe.env = {};
   // The Agent wake beside the hand-off is agent-wake-admission.test.ts's.
   probe.wakeAgentAtHandoff = () => undefined;
