@@ -677,7 +677,8 @@ async function resolveImageInputs(
 }
 
 /** Explicit upload recovery never resolves a provider or spends the image quota. */
-export function createRecoverImageTool(options: ImageArtifactToolOptions) {
+export function createRecoverImageTool(options: Pick<ImageArtifactToolOptions,
+  'outputStore' | 'inventory' | 'reuseImage' | 'createImageReader' | 'resolveTransport' | 'prepareOutput' | 'stageArtifact'>) {
   return defineTool({
     name: 'recover_image',
     description: 'Reattach an existing image without generating or paying for another image. For an image already visible in Slack, prefer its matching img:N handle: this shares the original Slack file exactly, without downloading and reuploading it for delivery. An optional filename is only the link label; the original download filename stays unchanged. Explain this distinction when a different filename was requested. Use a savedImage handle from generate_image for a failed upload; this retries an upload, whose downloaded bytes may be changed by Slack. Saved images expire after 24 hours and may be evicted earlier by the bounded cache; conversation images depend on Slack access. Never call generate_image just to retry delivery. Optional allowResize applies only to saved-image uploads and permits a smaller delivery when compression alone cannot fit; get this preference from the user request.',

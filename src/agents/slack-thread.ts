@@ -2214,28 +2214,10 @@ export function createRuntimePlanArtifactTools(
     getSettingsStore(await resolveAgentPlatformEnv()), destination,
   );
   const imageInventory = options.imageInventory ?? conversationThreadImageInventory(plan.conversation, options.threadImages);
-  const imageOptions = imageCapability?.filled && reserveImageCall ? {
-    acceptsImageInput: imageCapability.acceptsImageInput,
-    ...(imageCapability.maxOutputsPerCall === undefined ? {} : {
-      maxOutputsPerCall: imageCapability.maxOutputsPerCall,
-    }),
-    ...(imageCapability.supportsOutputControls === undefined ? {} : {
-      supportsOutputControls: imageCapability.supportsOutputControls,
-    }),
+  const engineSchedule = options.schedule && plan.runtimeModelRoute?.source === 'native_engine';
+  const recovery = {
     inventory: imageInventory,
-    reserveImageCall,
     resolveTransport: binding.resolveTransport,
-    resolveClient: options.resolveImageClient ?? (() => resolveRuntimePlanImageClient(plan, options.turn)),
-    // Runs inside the turn's agent operation, so the call carries its model access.
-    inspectOutput: async (input: ImageInspectionInput) => {
-      try {
-        const env = await resolveAgentPlatformEnv();
-        const model = await prepareRuntimePlanModel(plan, env, options.turn);
-        return await inspectImageOutput(model.model, input);
-      } catch {
-        return { status: 'unavailable' as const, observations: 'Visual inspection is unavailable with the configured chat model.' };
-      }
-    },
     outputStore: {
       save: async (bytes: Uint8Array, metadata: Record<string, unknown>) => (await resolveOutputStore()).save(bytes, metadata),
       read: async (id: string) => (await resolveOutputStore()).read(id),
@@ -2248,6 +2230,28 @@ export function createRuntimePlanArtifactTools(
     stageArtifact: binding.stageArtifact,
     reuseImage: async (input: { record: ThreadImageRecord; filename: string; byteLength: number }) =>
       reuseImageWithReceipt({ ...input, destination, accumulator, writeReceipts: writeArtifactReceipts }),
+  };
+  const imageOptions = !engineSchedule && imageCapability?.filled && reserveImageCall ? {
+    acceptsImageInput: imageCapability.acceptsImageInput,
+    ...(imageCapability.maxOutputsPerCall === undefined ? {} : {
+      maxOutputsPerCall: imageCapability.maxOutputsPerCall,
+    }),
+    ...(imageCapability.supportsOutputControls === undefined ? {} : {
+      supportsOutputControls: imageCapability.supportsOutputControls,
+    }),
+    ...recovery,
+    reserveImageCall,
+    resolveClient: options.resolveImageClient ?? (() => resolveRuntimePlanImageClient(plan, options.turn)),
+    // Runs inside the turn's agent operation, so the call carries its model access.
+    inspectOutput: async (input: ImageInspectionInput) => {
+      try {
+        const env = await resolveAgentPlatformEnv();
+        const model = await prepareRuntimePlanModel(plan, env, options.turn);
+        return await inspectImageOutput(model.model, input);
+      } catch {
+        return { status: 'unavailable' as const, observations: 'Visual inspection is unavailable with the configured chat model.' };
+      }
+    },
   } : undefined;
   // The render owns the response's browser session and supplies it only when
   // the browser is mounted, like the image quota above.
@@ -2338,9 +2342,9 @@ export function createRuntimePlanArtifactTools(
     ...(options.fileCompletion
       ? [options.fileCompletion.tool({ ...binding, sandboxKind: plan.sandbox.mode }, workspaceSource)]
       : []),
-    ...(!options.fileCompletion?.repairing && imageOptions
-      ? [createImageArtifactTool(imageOptions), createRecoverImageTool(imageOptions)] : []),
-    ...browserTools,
+    ...(!options.fileCompletion?.repairing && imageOptions ? [createImageArtifactTool(imageOptions)] : []),
+    ...(!options.fileCompletion?.repairing && (imageOptions || engineSchedule) ? [createRecoverImageTool(recovery)] : []),
+    ...browserTools.filter(tool => !engineSchedule || tool.name !== 'browser_look'),
     ...(uploadTool ? [uploadTool] : []),
   ];
 }
