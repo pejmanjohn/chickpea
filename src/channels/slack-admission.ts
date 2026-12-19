@@ -45,6 +45,7 @@ import { authorizeUiResponse } from '../slack/ui/authorize.ts';
 import { refreshLegacyAgentAvatar } from '../slack/agent-presence/avatar-assets.ts';
 import {
   NOT_ADMITTED,
+  SlackDurableEnqueueError,
   type SlackTurnAdmission,
   type SlackTurnAdmissionOutcome,
   askMessageKey,
@@ -242,6 +243,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
   const typedByPerson = !ui && !ask;
   let deterministicCommand = typedByPerson && (Boolean(parseMemoryCommand(turn.text)) ||
     (isRoutineSlackTurn(turn) && Boolean(parseRoutineCommand(turn.text, commandAddress))));
+  const payer = turnPayer(platformEnv, assignment);
   let admissionTruth: SlackAdmissionTruth = {
     eligible: false,
     reason: 'slack_truth_unavailable',
@@ -286,7 +288,8 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
           return member.outcome === 'provisioned' || member.outcome === 'active';
         },
       );
-    } catch {
+    } catch (error) {
+      if (payer && isRetryableDependencyFailure(error)) throw error;
       // Shadow truth is observational in U3. A transient resolver failure must
       // not change the established Slack execution path before authority cutover.
     }
@@ -302,7 +305,10 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
   }
 
   // Check the freshly resolved principal, never an identity copied by a host ask.
-  const payer = turnPayer(platformEnv, assignment);
+  if (payer && (admissionTruth.reason === 'slack_truth_unavailable' ||
+      (admissionTruth.eligible && !admittedActorMembershipId))) {
+    throw new SlackDurableEnqueueError('Engine requester could not be verified.');
+  }
   if (payer && (!admissionTruth.eligible || !permitsContributor(payer, assignment.agentId, {
     userId: turn.userId, actorMembershipId: admittedActorMembershipId,
   }))) {

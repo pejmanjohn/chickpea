@@ -1,4 +1,4 @@
-import { permitsContributor, turnPayer, type TurnPayer } from './turn-payer.ts';
+import { hasTurnPayers, jobPayer, permitsPlan, permitsContributor, turnPayer, type TurnPayer } from './turn-payer.ts';
 import { parseFrontDeskHandoff } from './front-desk-tool.ts';
 import { RUN_RECEIPT_KEY_PREFIXES } from './run-receipt-keys.ts';
 import { parseSlackMemoryUpdate } from './memory-update-terminal.ts';
@@ -584,13 +584,14 @@ export class TurnJobStoreLogic {
       if (this.db.get('SELECT 1 FROM turn_jobs WHERE id = ?', job.id)) return false;
       refuseWebCoordinates('The turn queue', ...jobCoordinates(job));
     }
-    this.purgeExpired();
+    if (!job.turn.agentAsk?.handedBack || !turnPayer(undefined, job.assignment)) this.purgeExpired();
     return this.insert(job);
   }
 
   /** Composite Slack admission already owns the StateDb transaction. */
   enqueueInTransaction(job: TurnJob): boolean {
-    this.purgeExpired('borrowed');
+    // Don't expire the answering guest between verification and insert.
+    if (!job.turn.agentAsk?.handedBack || !turnPayer(undefined, job.assignment)) this.purgeExpired('borrowed');
     return this.insert(job);
   }
 
@@ -643,8 +644,11 @@ export class TurnJobStoreLogic {
       thread, job.id, turn.agentAsk?.originMessageTs ?? turn.messageTs, turn.agentAsk?.originMessageTs ?? null,
       turn.frontDesk?.fromAgentId ?? null, turn.frontDesk?.fromAgentId ?? null,
     );
-    // A chain may outlive its root. No remaining bot report can replace it.
-    return origins.some(row => row.origin == null) && origins.every((row) => {
+    // A guest may answer after the root expires. Recheck its whole remaining chain.
+    const ask = turn.agentAsk;
+    const anchored = origins.some(row => row.origin == null) || (ask?.handedBack && origins.some(row =>
+      row.agent === ask.fromAgentId && storedTurn(row.turn_json).agentAsk?.threadOwnerAgentId === assignment.agentId));
+    return Boolean(anchored) && origins.every((row) => {
       if (typeof row.agent !== 'string') return false;
       const source = { ...payer, agentId: row.agent };
       return permitsContributor(source, row.agent, storedTurn(row.turn_json), turn.userId) &&
@@ -1179,7 +1183,7 @@ export class TurnJobStoreLogic {
   } {
     const head = this.db.get(
       `SELECT rowid AS row_order, id, turn_json, assignment_json, delivered, status, execution_authority,
-         dispatch_started_at, agent_instance_id, runtime_plan_json, stop_json, fold_json, thread_key, enqueued_at
+         dispatch_started_at, agent_instance_id, stop_json, fold_json, thread_key, enqueued_at
        FROM turn_jobs WHERE id = ?`,
       request.headId,
     );
@@ -1194,12 +1198,10 @@ export class TurnJobStoreLogic {
     } catch {
       return none;
     }
-    const plan = head.runtime_plan_json ? JSON.parse(String(head.runtime_plan_json)) as RuntimePlanV2 : undefined;
-    const native = plan?.runtimeModelRoute?.source === 'native_engine';
-    const payer = turnPayer(undefined, native ? plan : headAssignment);
-    if (native && (!payer || !permitsContributor(payer, plan.agentId, {
-      userId: headTurn.userId, actorMembershipId: plan.actorMembershipId,
-    }))) return none;
+    const plan = turnPayer(undefined, headAssignment.agentId)
+      ? this.getFrozenRuntimePlan(request.headId)?.runtimePlan : undefined;
+    const payer = jobPayer(undefined, headAssignment, plan);
+    if (!permitsPlan(payer, plan, headTurn)) return none;
     if (payer) {
       if (!permitsContributor(payer, headAssignment.agentId, headTurn)) return none;
       const foreign = this.foreignMembers(request.headId, payer, headTurn.userId);
@@ -2185,11 +2187,12 @@ export class TurnJobStoreLogic {
   private verifyEngineGroup(id: string, plan: RuntimePlanV2): void {
     if (plan.runtimeModelRoute?.source !== 'native_engine') return;
     const row = this.db.get('SELECT turn_json, assignment_json FROM turn_jobs WHERE id = ?', id);
-    const payer = turnPayer(undefined, plan);
+    const assignment = row && JSON.parse(String(row.assignment_json)) as ResolvedAssignment;
+    const payer = assignment && jobPayer(undefined, assignment, plan);
     const turn = row && storedTurn(row.turn_json);
     if (!row || !turn || !payer ||
-        !permitsContributor(payer, plan.agentId, { userId: turn.userId, actorMembershipId: plan.actorMembershipId }) ||
-        !this.permitsPaidJob({ id, turn, assignment: JSON.parse(String(row.assignment_json)) }, payer)) {
+        !permitsPlan(payer, plan, turn) ||
+        !this.permitsPaidJob({ id, turn, assignment }, payer)) {
       throw new Error('Unverified engine turn contributors.');
     }
   }
@@ -3146,12 +3149,25 @@ export class TurnJobStoreLogic {
     // settled. One dispatched and unsettled is kept, for a repeat cancellation
     // to abort again. No cleanup sweep reads an undelivered row, so a cleanup
     // it still owes holds it no longer than any other.
+    // A long guest run may settle before its hand-back is queued.
+    const paid = hasTurnPayers();
+    const cutoff = now - TURN_JOB_TTL_MS;
+    const ages = paid ? [cutoff, cutoff] : [cutoff];
     const expiredTerminalPredicate = `WHERE enqueued_at < ?
          AND (
            (delivered = 1 AND progress_json NOT LIKE '%"cleanup":"pending"%')
            OR (delivered = 0 AND status = 'recovery_required' AND recovery_reason = '${OPERATOR_CANCELLED}'
              AND (flue_settlement_json IS NOT NULL OR dispatch_receipt_json IS NULL))
          )
+         ${paid ? `AND (turn_json NOT LIKE '%"threadOwnerAgentId"%' OR
+           (COALESCE(json_extract(flue_settlement_json, '$.settledAt'), 0) < ? AND NOT EXISTS (
+           SELECT 1 FROM turn_jobs answer
+           WHERE answer.thread_key = turn_jobs.thread_key AND answer.delivered = 0
+             AND answer.status = 'pending'
+             AND json_extract(answer.turn_json, '$.agentAsk.handedBack') = 1
+             AND json_extract(answer.turn_json, '$.agentAsk.originMessageTs') =
+                 json_extract(turn_jobs.turn_json, '$.agentAsk.originMessageTs')
+         )))` : ''}
          AND id NOT IN (
            SELECT retained_id FROM (
              SELECT prior.id AS retained_id, ROW_NUMBER() OVER (
@@ -3173,10 +3189,10 @@ export class TurnJobStoreLogic {
           .join(' UNION ALL ');
         this.db.run(
           `DELETE FROM app_settings WHERE key IN (${receiptKeys})`,
-          ...RUN_RECEIPT_KEY_PREFIXES.flatMap((prefix) => [prefix, now - TURN_JOB_TTL_MS]),
+          ...RUN_RECEIPT_KEY_PREFIXES.flatMap((prefix) => [prefix, ...ages]),
         );
       }
-      this.db.run(`DELETE FROM turn_jobs ${expiredTerminalPredicate}`, now - TURN_JOB_TTL_MS);
+      this.db.run(`DELETE FROM turn_jobs ${expiredTerminalPredicate}`, ...ages);
     };
     if (transaction === 'borrowed') purgeTerminalRows();
     else this.db.transaction(purgeTerminalRows);
@@ -3215,9 +3231,9 @@ export class TurnJobStoreLogic {
 
   private safeStoredGroup(row: TurnJobRow, records: TurnJobRecords): boolean {
     const { turn, assignment, runtimePlan } = records;
-    const native = runtimePlan?.runtimeModelRoute?.source === 'native_engine';
-    const payer = turnPayer(undefined, native ? runtimePlan : assignment);
-    if (!payer) return !native;
+    const payer = jobPayer(undefined, assignment, runtimePlan);
+    if (!permitsPlan(payer, runtimePlan, turn)) return false;
+    if (!payer) return true;
     // A foreign head runs only the executor's silent terminalization.
     if (!permitsContributor(payer, assignment.agentId, turn)) return true;
     // A first claim may still split an unfrozen group. A cached response,

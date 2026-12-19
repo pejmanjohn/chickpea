@@ -6,8 +6,8 @@ import { after, before, test } from 'node:test';
 
 import type { WebClient } from '@slack/web-api';
 
-import { unusedEngineBinding } from './fixtures/engine-binding.ts';
-import { engineRuntimeModel, useOfflineEngineLaneForTests } from '../src/agents/engine-route.ts';
+import { unusedEngineBinding, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
+import { engineRuntimeModel } from '../src/agents/engine-route.ts';
 import { compileRuntimePlanV2, deriveRuntimePlanInstanceId } from '../src/agents/runtime-plan.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
@@ -543,6 +543,25 @@ test('a mixed claim from an older store never reaches an engine prompt or a read
     assert.deepEqual(prompts, []);
     assert.deepEqual(h.reads, []);
     assert.deepEqual(h.statuses, []);
+    assert.deepEqual(endings, ['no_op']);
+  } finally {
+    useOfflineEngineLaneForTests(undefined);
+    h.close();
+  }
+});
+
+test('a foreign frozen actor cannot even request a start claim', async () => {
+  const h = await harness(ownerTurn());
+  useOfflineEngineLaneForTests(engineLane);
+  try {
+    const decision = nativePlan();
+    const claims: TurnFoldRequest[] = [];
+    const endings: unknown[] = [];
+    assert.deepEqual(await promptOf(h, {
+      runtimePlanDecision: { ...decision, runtimePlan: { ...decision.runtimePlan, actorMembershipId: 'other' } },
+      claimFold: folding(claims), onDelivered: outcome => { endings.push(outcome); },
+    }, ownerTurn()), []);
+    assert.deepEqual(claims, []);
     assert.deepEqual(endings, ['no_op']);
   } finally {
     useOfflineEngineLaneForTests(undefined);

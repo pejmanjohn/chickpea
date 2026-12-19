@@ -2,6 +2,7 @@ import { agentAppAnswersIn, agentAppPostingBot, chickpeaBotIsMember } from '../s
 import { provisionSlackInteractionMember, slackInteractionMayUseGrantedChannel } from '../auth/slack-admission.ts';
 import { effectiveSlackConfigFromAssignment } from '../config/effective-config.ts';
 import { resolveModelCredentialAttribution } from '../config/model-credential-refs.ts';
+import { permitsContributor, turnPayer } from '../slack/turn-payer.ts';
 import { resolveModelPolicyForAssignment } from '../config/model-policy.ts';
 import { ModelResolutionError } from '../config/errors.ts';
 import type { AssignmentSurface } from '../config/resolver.ts';
@@ -307,6 +308,15 @@ export async function resolveAdmissionAssignment(input: {
         turn,
         surface,
         actor: agentRoutingActor.routing,
+        async mayTransfer(agent) {
+          if (!turnPayer(platformEnv, agent.id)) return true;
+          const candidate = await resolveModelPolicyForAssignment({
+            workspaceId: turn.workspaceId, channelId: turn.channelId, agent, agentId: agent.id,
+          }, store, stores.settings, process.env, installation, platformEnv);
+          return permitsContributor(turnPayer(platformEnv, candidate), agent.id, {
+            userId: turn.userId, actorMembershipId: agentRoutingActor?.principal?.membershipId,
+          });
+        },
         ...(execution?.agentApp ? { agentApp: execution.agentApp } : {}),
         config: store,
         installation,
@@ -340,7 +350,14 @@ export async function resolveAdmissionAssignment(input: {
           ? { chickpeaBotIsIn: () => chickpeaBotIsMember({ botUserId: installation.botUserId!, transport: execution.installationBot! }, turn.channelId) }
           : {}),
       });
-      if (routed.kind === 'ignore') return;
+      if (routed.kind === 'ignore') {
+        if (ask?.kind === 'takeover') ask.outcome = 'silent';
+        if (routed.coAddressed) {
+          turn.coAddressed = routed.coAddressed;
+          await input.admission.admitCoAddressedTurns();
+        }
+        return;
+      }
       if (routed.kind !== 'routed' && ui) return;
       // Only a Channel can have an Agent added to it.
       if (routed.kind === 'not_in_channel' && surface === 'channel') {

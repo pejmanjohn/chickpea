@@ -1,4 +1,5 @@
-import { DurableObject, type DurableObjectState } from 'cloudflare:workers';
+import { DurableObject, env, type DurableObjectState } from 'cloudflare:workers';
+import { bindTurnPayerEnv } from './turn-payer.ts';
 
 import { withAgentAppExecution } from './agent-apps/index.ts';
 import { activityStatus, isSafeTypedActivityStatus, type TypedActivityStatus } from '../activity/status.ts';
@@ -91,6 +92,9 @@ import { executeTurnJob, type TurnExecutionPorts } from './turn-executor.ts';
 import { admitSetupWake, processSlackAgentAsks, processSlackFrontDeskHandoff } from '../channels/slack.ts';
 import type { FlueObservationTarget, TurnStopNotice } from './turn-job-types.ts';
 import { MAX_TURN_DRAIN_BATCH } from './turn-jobs.ts';
+
+// Statically re-exported by the Worker, including in the state-store isolate.
+bindTurnPayerEnv(() => env as unknown as PlatformEnv);
 
 /**
  * The longest a receipt wake counts toward the next hand-off's

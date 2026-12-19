@@ -18,7 +18,7 @@ import { instrument, type FlueExecutionInterceptor } from '@flue/runtime';
 import { start } from '@flue/runtime/node';
 import { Hono } from 'hono';
 
-import { useOfflineEngineLaneForTests } from '../src/agents/engine-route.ts';
+import { useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
 import { modelAccessInterceptor } from '../src/agents/model-access-lookup.ts';
 import { createNativeEngineInterceptor } from '../src/agents/native-engine-provider.ts';
 import { ChickpeaSlack } from '../src/agents/slack-thread.ts';
@@ -743,6 +743,37 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.equal(pi.replies.length, 2, 'and the turn did not fall back to Pi');
         });
 
+        await t.test('a failed owner lookup spends nothing and the redelivered event gets one answer', async () => {
+          const ts = timestamp();
+          const event = {
+            type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel', user: OWNER, ts,
+            text: '<!subteam^SSPROUT|@sprout> When is order 43 due?',
+          };
+          const identity = lane.stores.identity;
+          const provision = identity.provisionSlackMember;
+          const launches = standIn.seen.launches.length;
+          const replies = () => lane.slack.finals().filter(entry => entry.threadTs === ts).map(entry => entry.text);
+          let attempts = 0;
+          identity.provisionSlackMember = async () => {
+            attempts++;
+            throw Object.assign(new Error('temporary lookup failure'), { retryable: true });
+          };
+          try {
+            await deliver(event);
+            assert.ok(attempts > 0);
+            assert.deepEqual(replies(), []);
+            assert.equal(standIn.seen.launches.length, launches);
+            assert.equal(lane.db.get('SELECT id FROM turn_jobs WHERE id = ?', 'msg:' + PUBLIC_CHANNEL + ':' + ts), undefined);
+          } finally {
+            identity.provisionSlackMember = provision;
+          }
+          orders.answers.push('due Thursday');
+          await deliver(event);
+          await deliver(event);
+          assert.deepEqual(replies(), ['Order 43: due Thursday']);
+          assert.equal(standIn.seen.launches.length, launches + 1);
+        });
+
         await t.test('an owner follows a silent teammate and the engine sees the teammate as history', async () => {
           const earlier = 'The shipping deadline is Friday.';
           const first = await say({ user: MEMBER, text: earlier });
@@ -775,6 +806,13 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                   thread_ts: root, text: 'Also check order 44 for me.',
                 };
                 await deliver(late);
+                for (const text of ['stop', 'status?']) {
+                  await deliver({ ...late, ts: timestamp(), text });
+                }
+                await deliver({
+                  type: 'reaction_added', user: MEMBER, reaction: 'eyes', event_ts: timestamp(),
+                  item: { type: 'message', channel: PUBLIC_CHANNEL, ts: root },
+                });
               };
             },
           });

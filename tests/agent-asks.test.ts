@@ -1413,3 +1413,59 @@ test('an ordinary guest cannot hand a reply back on a changed payer’s subscrip
     assert.deepEqual(posts, []);
   }, { engineFinance: true });
 });
+
+test('a denied engine mention leaves the ordinary thread owner in place', async () => {
+  await withGatewayLane(async ({ stores, gateway, jobs, posts, enqueueTurn }) => {
+    const env = { ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([
+      { agentId: 'agent_finance', engine: 'claude-code', ownerMembershipId: 'other' },
+    ]) };
+    const root = '9200.000100';
+    for (const [index, text] of [
+      '<!subteam^SSUPPORT|@support> check a refund',
+      '<!subteam^SFINANCE|@finance> instead',
+    ].entries()) {
+      await processGatewaySlackEnvelope({
+        workspaceId: 'T1', eventId: 'Ev92' + index, eventTime: 9200,
+        event: { type: 'message', channel: 'C1', channel_type: 'channel', user: 'U1',
+          ts: index ? '9200.000200' : root, ...(index ? { thread_ts: root } : {}), text },
+      }, env, gateway, { stores, enqueueTurn });
+    }
+    assert.equal((await stores.config.getAgentThreadRoute('T1', 'C1', root))?.agentId, 'agent_support');
+    assert.deepEqual(jobs.map(j => j.assignment.agentId), ['agent_support']);
+    assert.deepEqual(posts, []);
+  }, { engineFinance: true });
+});
+
+test('an ordinary Agent cannot pass a folded teammate to a paid guest through canonical admission', async () => {
+  const { bindTurnPayerEnv } = await import('../src/slack/turn-payer.ts');
+  await withGatewayLane(async ({ stores, gateway, jobs, posts, enqueueTurn }) => {
+    const ownerMembershipId = (await stores.config.getAgent('agent_finance')).creatorMembershipId!;
+    const env = { ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([
+      { agentId: 'agent_finance', engine: 'claude-code', ownerMembershipId },
+    ]) };
+    bindTurnPayerEnv(() => env);
+    try {
+      const state = stores.slackState;
+      await processGatewaySlackEnvelope({
+        workspaceId: 'T1', eventId: 'Ev9300', eventTime: 9300,
+        event: { type: 'message', channel: 'C1', channel_type: 'channel', user: 'U1',
+          ts: '9300.000100', text: '<!subteam^SSUPPORT|@support> check a refund' },
+      }, env, gateway, { stores, enqueueTurn });
+      const root = jobs[0]!;
+      await state.enqueueTurn!(root);
+      const id = 'msg:C1:9300.000200';
+      await state.enqueueTurn!({ ...root, id, msgKey: id, evtKey: 'evt:other',
+        turn: { ...root.turn, messageTs: '9300.000200', text: 'and mine', userId: 'U2', actorMembershipId: 'other' },
+      });
+      assert.equal((await state.foldTurn!({ phase: 'start', headId: root.id })).messages.length, 1);
+      await processSlackAgentAsks({
+        turn: root.turn, fromAgentId: 'agent_support', fromThreadOwner: true,
+        deliveries: [{ messageTs: '9300.000300', text: '@finance check the refunds' }],
+      }, env, { stores, gatewayClient: gateway, enqueueTurn });
+      assert.deepEqual(jobs.map(j => j.assignment.agentId), ['agent_support']);
+      assert.deepEqual(posts, []);
+    } finally {
+      bindTurnPayerEnv(() => undefined);
+    }
+  }, { engineFinance: true });
+});

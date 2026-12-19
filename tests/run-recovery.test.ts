@@ -2442,3 +2442,34 @@ test('a fresh state store finds an interrupted alarm dispatch to resume', () => 
     assert.equal(turns.hasInterruptedAlarmDispatch(), false);
   } finally { db.close(); }
 });
+
+test('the ledger settles a foreign requester before execution or retry', async () => {
+  const { unusedEngineBinding, useOfflineEngineLaneForTests } = await import('./fixtures/engine-binding.ts');
+  const db = openStateDb(':memory:');
+  try {
+    const work = new WorkStoreLogic(db, { now: () => NOW });
+    const turns = new TurnJobStoreLogic(db, () => NOW);
+    const admission = work.admitShadowRun(prepareSubmitRun(submission('foreign')));
+    const job = turnJob(admission.run.id, 'foreign');
+    job.assignment.model = 'anthropic/claude-sonnet-4-6';
+    job.turn.actorMembershipId = 'other';
+    turns.enqueue(job);
+    const claim = work.claimNextInteractiveRun({
+      ownerId: 'worker', authorityEpoch: 1, leaseDurationMs: 30_000, claimedAt: NOW,
+    })!;
+    useOfflineEngineLaneForTests({
+      ENGINE: unusedEngineBinding,
+      CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: job.assignment.agentId, engine: 'claude-code', ownerMembershipId: 'owner' }]),
+    });
+    const handler = createLedgerSlackRunHandler({
+      work: work as unknown as WorkStore, turns, client: {} as WebClient,
+      executeTurn: (async () => assert.fail('ran a foreign job')) as LedgerSlackTurnExecutor,
+    });
+    assert.deepEqual(await handler(claim), {
+      kind: 'settled', reasonCode: 'payer_refused', terminalDisposition: 'skipped',
+    });
+  } finally {
+    useOfflineEngineLaneForTests(undefined);
+    db.close();
+  }
+});

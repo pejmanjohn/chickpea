@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { turnPayer } from '../src/slack/turn-payer.ts';
 import { engineRouteFor, engineRuntimeModel } from '../src/agents/engine-route.ts';
 import { engineSandboxId, parseEngineRoutes, type EngineRoute } from '../src/sandbox/native/engine-config.ts';
 import { compileRuntimePlanV2, parseRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
@@ -77,9 +78,11 @@ test('the variable parses only as an array of exact routes, each Agent once', ()
 // installations, without the engine binding, for an Agent the variable
 // does not name, or for a model only Pi can run.
 test('a route needs every precondition; any one missing gives none', async () => {
+  assert.equal(turnPayer(laneEnv(), { agentId: AGENT, model: MODEL }), undefined);
   assert.equal(engineRouteFor(laneEnv(), AGENT, MODEL), undefined, 'not the Cloudflare target');
   await withCloudflareUserAgent(async () => {
     assert.deepEqual(engineRouteFor(laneEnv(), AGENT, MODEL), ROUTE);
+    assert.equal(turnPayer(laneEnv(), { agentId: AGENT, model: MODEL })?.ownerMembershipId, OWNER);
     const missing: Array<[string, PlatformEnv | undefined, string, string]> = [
       ['no env', undefined, AGENT, MODEL],
       ['no variable', laneEnv({ CHICKPEA_NATIVE_ENGINES: undefined }), AGENT, MODEL],
@@ -97,6 +100,7 @@ test('a route needs every precondition; any one missing gives none', async () =>
     ];
     for (const [label, env, agentId, model] of missing) {
       assert.equal(engineRouteFor(env, agentId, model), undefined, label);
+      assert.equal(turnPayer(env, { agentId, model }), undefined, label);
     }
   });
 });

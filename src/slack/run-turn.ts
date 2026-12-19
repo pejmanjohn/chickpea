@@ -1,4 +1,4 @@
-import { permitsContributor, permitsQueuedTurn, resolvedAssignmentModel, turnPayer } from './turn-payer.ts';
+import { permitsContributor, permitsQueuedTurn, resolvedAssignmentModel, jobPayer } from './turn-payer.ts';
 import { planAllowsConnectionFileUpload } from '../connections/file-upload-tool.ts';
 import { conversationThreadImageInventory } from './thread-images.ts';
 import { retainThreadFiles, threadFileManifest } from './thread-files.ts';
@@ -570,7 +570,7 @@ export async function runTurn(
     : undefined;
   // The store checked membership before composing edits. Also reject a
   // different Slack author returned by an older store before any judgment.
-  const payer = claim && turnPayer(platformEnv, plan?.runtimeModelRoute?.source === 'native_engine' ? plan : assignment);
+  const payer = claim && jobPayer(platformEnv, assignment, plan);
   if (payer && claim?.messages.some(message => !permitsContributor(payer, assignment.agentId, turn, message.userId))) {
     await options.onDelivered?.('no_op');
     return;

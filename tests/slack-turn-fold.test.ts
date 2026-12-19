@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { engineRuntimeModel, useOfflineEngineLaneForTests } from '../src/agents/engine-route.ts';
-import { unusedEngineBinding } from './fixtures/engine-binding.ts';
+import { engineRuntimeModel } from '../src/agents/engine-route.ts';
+import { unusedEngineBinding, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
 import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
 import type { EffectiveConnectionAccount } from '../src/connections/types.ts';

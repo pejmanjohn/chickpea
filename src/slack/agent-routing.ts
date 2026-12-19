@@ -52,7 +52,7 @@ interface AgentRouteAlternative {
 }
 
 export type AgentRoutingResult =
-  | { kind: 'ignore' }
+  | { kind: 'ignore'; coAddressed?: SlackCoAddressed }
   | {
       kind: 'denied';
       reason: AgentRoutingDenialReason;
@@ -86,6 +86,7 @@ export interface AgentRoutingActor {
 }
 
 interface ResolveAgentRouteInput {
+  mayTransfer?(agent: CustomAgentConfig): Promise<boolean>;
   turn: NormalizedSlackTurn;
   surface: AgentRouteSurface;
   actor: AgentRoutingActor;
@@ -317,6 +318,7 @@ export async function resolveAgentRoute(
       ...(input.authorizeUserAgent ? { authorizeUserAgent: input.authorizeUserAgent } : {}),
     });
     if (!target || access !== 'allowed') return denied('not_available', []);
+    if (!retried && input.mayTransfer && !await input.mayTransfer(target)) return { kind: 'ignore' };
     return withTeammates(await commitSelectedAgentRoute({
       turn,
       surface,
@@ -493,6 +495,11 @@ export async function resolveAgentRoute(
     return refusal(selected, access, available, source === 'agent_handle' || source === 'agent_app', groupDm);
   }
 
+  if (currentRoute && currentRoute.agentId !== selected.id && input.mayTransfer && !await input.mayTransfer(selected)) {
+    return severalAgents
+      ? { kind: 'ignore', coAddressed: { agents: addressed.map(addressedAgent), position: 0 } }
+      : { kind: 'ignore' };
+  }
   const routed = await withTeammates(await commitSelectedAgentRoute({
     turn,
     surface,

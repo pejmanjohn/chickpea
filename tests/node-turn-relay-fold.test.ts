@@ -404,3 +404,26 @@ test('on Node a late member whose removal fails at the reply is removed by the s
     assert.deepEqual(await h.state.listPendingSlackInteractionCleanups!(), []);
   } finally { h.close(); }
 });
+
+test('Node refuses a queued foreign row when its Agent switches to an owner subscription', async () => {
+  const { unusedEngineBinding, useOfflineEngineLaneForTests } = await import('./fixtures/engine-binding.ts');
+  const h = relayHarness();
+  const thread = slackThread('1800000800.000100');
+  const queued = thread.job('foreign', '100');
+  queued.assignment.model = 'anthropic/claude-sonnet-4-6';
+  queued.turn.actorMembershipId = 'other';
+  try {
+    await admit(h.state, thread, queued);
+    useOfflineEngineLaneForTests({
+      ENGINE: unusedEngineBinding,
+      CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: queued.assignment.agentId, engine: 'claude-code', ownerMembershipId: 'owner' }]),
+    });
+    await h.wake();
+    assert.deepEqual(h.runs, []);
+    assert.equal(await statusOf(h.state, queued.id), 'error');
+    assert.deepEqual(h.reactions, []);
+  } finally {
+    useOfflineEngineLaneForTests(undefined);
+    h.close();
+  }
+});

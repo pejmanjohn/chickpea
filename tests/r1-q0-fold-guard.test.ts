@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { engineRuntimeModel, useOfflineEngineLaneForTests } from '../src/agents/engine-route.ts';
+import { engineRuntimeModel } from '../src/agents/engine-route.ts';
 import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { decideEdit, editTurnJobId } from '../src/slack/edits.ts';
 import type { TurnJob } from '../src/slack/turn-job-types.ts';
 import { TurnJobStoreLogic } from '../src/slack/turn-jobs.ts';
 import { permitsQueuedTurn, turnPayer } from '../src/slack/turn-payer.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
-import { unusedEngineBinding } from './fixtures/engine-binding.ts';
+import { unusedEngineBinding, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
 
 const route = { agentId: 'paid', ownerMembershipId: 'owner', engine: 'claude-code' } as const;
 const lane = { CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]), ENGINE: unusedEngineBinding };
@@ -149,4 +149,98 @@ test('a foreign author editing their own stored row still cannot steer the engin
   assert.deepEqual(decideEdit(turns.editVersions('C1', ts(1)), edit), { kind: 'refuse', reason: 'not_author' });
   useOfflineEngineLaneForTests(undefined);
   assert.equal(decideEdit(turns.editVersions('C1', ts(1)), edit).kind, 'admit');
+});
+
+test('web commit rejects a foreign principal before it opens the conversation store', async (t) => {
+  useOfflineEngineLaneForTests(lane);
+  t.after(() => useOfflineEngineLaneForTests(undefined));
+  const { commitTurnAdmission } = await import('../src/channels/slack-admission-commit.ts');
+  const { assignment, turn, evtKey, msgKey } = job(1, 'other');
+  assignment.channelId = turn.channelId = 'Dweb_aaaaaaaaaaaaaaaa';
+  assignment.modelAttribution = { source: 'pinned', providerId: 'anthropic' };
+  const admission = {
+    turn, platformEnv: lane, stores: {},
+    installation: { get health() { return assert.fail('prepared a presentation for a foreign web turn'); } },
+  };
+  assert.deepEqual(await commitTurnAdmission({
+    admission, assignment, evtKey, msgKey, threadKey: 'thread', surface: 'direct',
+    admissionTruth: { eligible: true, reason: 'eligible', sourceVisibility: 'private', actorTrustTier: 'member' },
+  } as unknown as Parameters<typeof commitTurnAdmission>[0]), { kind: 'not_admitted' });
+});
+
+test('an edit verifies the original and the newest stored version separately', (t) => {
+  const head = job(1);
+  const { turns } = queue(t, head);
+  const base = turns.editVersions('C1', ts(1))[0]!;
+  const latest = { ...base, turn: { ...base.turn, edit: { previousText: 'old', editedTs: ts(2) } } };
+  const edit = { ...head.turn, editedTs: ts(3), eventId: 'E3', text: 'new' };
+  for (const index of [0, 1]) {
+    const versions = [base, latest].map((version, i) => i === index
+      ? { ...version, turn: { ...version.turn, actorMembershipId: 'other' } }
+      : version);
+    assert.deepEqual(decideEdit(versions, edit), { kind: 'refuse', reason: 'not_author' });
+  }
+  assert.equal(decideEdit([base, latest], edit).kind, 'admit');
+});
+
+test('a turn claim rechecks the frozen actor even when the message still belongs to the owner', (t) => {
+  const head = job(1);
+  const { db, turns } = queue(t, head);
+  const { instanceId } = turns.freezeRuntimePlan(head.id, plan(head));
+  turns.prepareFlueDispatch(head.id, 'request', { generation: head.id });
+  const claim = () => turns.fold({ phase: 'turn', headId: head.id, instanceId, received: 0, take: true });
+  assert.equal(claim().requesterText, head.turn.text);
+  db.run('UPDATE turn_jobs SET runtime_plan_json = ? WHERE id = ?',
+    JSON.stringify(plan(job(1, 'other'))), head.id);
+  assert.equal(claim().requesterText, '');
+});
+
+test('an orphan report cannot authorize an ask without its human root', (t) => {
+  const root = job(1), guest = job(2, 'owner', 'ordinary'), ask = job(3);
+  guest.turn.agentAsk = { fromAgentId: 'paid', fromAgentName: 'Agent', originMessageTs: ts(1) };
+  ask.turn.agentAsk = { fromAgentId: 'ordinary', fromAgentName: 'Other', originMessageTs: ts(1) };
+  const { db, turns } = queue(t, root, guest);
+  const payer = turnPayer(lane, ask.assignment)!;
+  assert.ok(turns.permitsPaidJob(ask, payer));
+  db.run('DELETE FROM turn_jobs WHERE id = ?', root.id);
+  assert.equal(turns.permitsPaidJob(ask, payer), false);
+});
+
+test('a guest finishing after the root expires can hand back only to the verified paying owner', (t) => {
+  const root = job(1), guest = job(2, 'owner', 'ordinary'), answer = job(3);
+  guest.turn.agentAsk = {
+    fromAgentId: 'paid', fromAgentName: 'Agent', originMessageTs: ts(1), threadOwnerAgentId: 'paid',
+  };
+  answer.turn.agentAsk = {
+    fromAgentId: 'ordinary', fromAgentName: 'Other', originMessageTs: ts(1), handedBack: true,
+  };
+  const { db, turns, start } = queue(t, root, guest);
+  turns.markDelivered(root.id);
+  db.run('UPDATE turn_jobs SET enqueued_at = ? WHERE id = ?', Date.now() - 3 * 3600000, root.id);
+  turns.enqueue(job(4, 'owner', 'ordinary'));
+  assert.equal(db.get('SELECT id FROM turn_jobs WHERE id = ?', root.id), undefined);
+  db.run('UPDATE turn_jobs SET enqueued_at = ? WHERE id = ?', Date.now() - 3 * 3600000, guest.id);
+  turns.freezeRuntimePlan(guest.id, compileRuntimePlanV2({
+    turn: guest.turn, assignment: guest.assignment, instructions: 'Help.', memoryEpoch: 1,
+  }));
+  turns.prepareFlueDispatch(guest.id, 'request', { generation: guest.id });
+  turns.recordFlueReceipt(guest.id, {
+    submissionId: 'sub_guest', acceptedAt: new Date().toISOString(), uid: 'inst_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+  });
+  turns.recordFlueSettlement(guest.id, {
+    outcome: 'completed', settledAt: Date.now(),
+    result: { text: 'Done.', requestedModel: null, returnedModel: null, reportedUsage: null, usageCompleteness: 'not_reported' },
+  });
+  turns.markDelivered(guest.id);
+  turns.enqueue(job(6, 'owner', 'ordinary')); // A purge between delivery and hand-back.
+
+  const payer = turnPayer(lane, answer.assignment)!;
+  assert.equal(turns.permitsPaidJob(answer, { ...payer, ownerMembershipId: 'other' }), false);
+  assert.ok(turns.permitsPaidJob(answer, payer));
+  turns.enqueue(answer);
+  db.run("UPDATE turn_jobs SET flue_settlement_json = json_set(flue_settlement_json, '$.settledAt', ?) WHERE id = ?",
+    Date.now() - 3 * 3600000, guest.id);
+  turns.enqueue(job(5, 'owner', 'ordinary')); // Another purge while the answer waits.
+  assert.equal(start(answer).requesterText, answer.turn.text);
+  turns.freezeRuntimePlan(answer.id, plan(answer));
 });
