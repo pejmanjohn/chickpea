@@ -28,7 +28,7 @@ A `failed` setup has a `reason`: what went wrong, and its `nextStep`, which you 
 
 Then wait as in step 3. With cards, a card whose link failed follows it no longer, and `update_connection` draws no card: call `reconnect_service` (`connect_service` for a catalog service never connected) with `continues: true`, and for an API the `checkPath`, for a new card.
 
-For an existing connection's files, pages or accounts, open the picker via `get_agent`'s `links.connections`. Name only real places on the setup page or in the service's docs or `reason`.
+Name only real places: the setup link, the Agent's Connections tab in Chickpea Admin (`links.connections` from `get_agent` for the file, page or account picker), and what the service's docs or the `reason` name.
 
 ## 5. Prove it works
 

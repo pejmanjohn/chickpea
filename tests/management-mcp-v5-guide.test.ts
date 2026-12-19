@@ -304,6 +304,13 @@ test('a card stops the job only when it waits for the person, a goal is consent,
   }
 });
 
+test('the check-in guide distinguishes a saved excerpt from an incomplete read', () => {
+  for (const reader of ['chat-app', 'any'] as const) {
+    const guide = playbookSection('check-in', reader).guide;
+    assert.match(guide, /`responseCut`.+`saved`.+sandbox.+`partial`.+unavailable/);
+  }
+});
+
 test('a connection is inspected, waited on without asking, tested, and handed off', () => {
   for (const reader of ['chat-app', 'any'] as const) {
     const connect = playbookSection('connect', reader).guide;
