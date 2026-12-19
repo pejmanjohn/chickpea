@@ -19,13 +19,13 @@ import { describeProviderKeySources, invalidateProviderKeyCache, PROVIDER_KEY_SE
 import type { ModelCredentialStore } from '../src/config/settings-store.ts';
 import type { AppStores, PlatformEnv } from '../src/config/state-backend.ts';
 import type { StateRpcResult, TagStateRpc } from '../src/config/state-rpc.ts';
-import { answerStateReads, STATE_READ_BATCH_MAX, TURN_READS_MAX_AGE_MS, TurnReads } from '../src/config/turn-read-batch.ts';
+import { answerStateReads, fundedTurnReads, STATE_READ_BATCH_MAX, TURN_READS_MAX_AGE_MS, TurnReads } from '../src/config/turn-read-batch.ts';
 import { endTurnReads, withTurnReads, type StateRead } from '../src/config/turn-reads.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
 import { prepareMemoryTurn } from '../src/memory/runtime.ts';
 import { freezeRuntimePlanForTurn } from '../src/slack/run-turn.ts';
 import type { PendingTurnJob } from '../src/slack/turn-jobs.ts';
-import { prefetchTurnReads, turnPlanReads } from '../src/slack/turn-plan-reads.ts';
+import { beginReadVersions, bundleTurnReads, prefetchTurnReads, turnPlanReads } from '../src/slack/turn-plan-reads.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
 import { useDeploymentKeyring } from './helpers/deployment-keyring.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
@@ -606,4 +606,82 @@ test("a turn's lease check reads the state store, not the batch", async () => {
     assert.equal(held, false, 'the revoked installation ends the lease');
     assert.ok(log.includes('configGetWorkspaceInstallation'), `the check read the installation: ${log.join(' ')}`);
   });
+});
+
+
+test('a runner validates every carried read against begin and refreshes only stale parts', async () => {
+  for (const change of ['none', 'agent', 'grant', 'fold', 'stop', 'retry', 'expired', 'oversize', 'missing'] as const) {
+    const job = {
+      id: 'turn_bundle', attempts: 0,
+      turn: { workspaceId: 'T1', channelId: 'C1', channelType: 'channel', threadTs: '1.0', messageTs: '1.0' },
+      assignment: { agentId: READY_AGENT, agent: { id: READY_AGENT } },
+    } as unknown as PendingTurnJob;
+    let revision = 1;
+    let allowed = true;
+    const calls: string[][] = [];
+    const store = {
+      async configReadTurnBatch(_id: string, reads: readonly StateRead[]) {
+        calls.push(reads.map(r => r.method));
+        return [okAnswer({ kind: 'ordinary' }), ...reads.map(({ method }) => {
+          if (method === 'configGetAgent') return okAnswer({ revision });
+          if (method === 'configListAgentChannelGrants') return okAnswer([{ allowed }]);
+          if (method === 'settingGetMany') return okAnswer(change === 'oversize' ? ['x'.repeat(140000)] : []);
+          return okAnswer(null);
+        })];
+      },
+    };
+    const env = { TAG_STATE: { getByName: () => store } } as unknown as PlatformEnv;
+    const bundle = await bundleTurnReads(store, env, job);
+    if (change === 'oversize') assert.equal(bundle, undefined);
+    if (change === 'agent') revision++;
+    if (change === 'grant') allowed = false;
+    if (change === 'missing') bundle!.answers[2] = null;
+    if (change === 'expired') bundle!.at -= TURN_READS_MAX_AGE_MS + 1;
+    const live = { ...job, attempts: change === 'retry' ? 1 : 0, ...(change === 'fold' ? { fold: { headId: 'other' } } : {}),
+      ...(change === 'stop' ? { stop: { requestedAt: 1 } } : {}) } as PendingTurnJob;
+    const current = await beginReadVersions(store, env, live);
+    calls.length = 0;
+    const reads = prefetchTurnReads(env, live, undefined, undefined, bundle, current)!;
+    const unexpected = async (): Promise<never> => { throw new Error('unbatched read'); };
+    assert.deepEqual(await reads.read('configGetAgent', [READY_AGENT], unexpected), okAnswer({ revision }));
+    assert.deepEqual(await reads.read('configListAgentChannelGrants', ['T1', 'C1'], unexpected), okAnswer([{ allowed }]));
+    if (change === 'none') assert.deepEqual(calls, []);
+    else if (change === 'agent' || change === 'missing') assert.deepEqual(calls, [['configGetAgent']]);
+    else if (change === 'grant') assert.deepEqual(calls, [['configListAgentChannelGrants']]);
+    else assert.deepEqual(calls, [turnPlanReads(job, env).map(read => read.method)], change);
+  }
+});
+
+test('an engine hand-off reuses funding and only the binding, refreshing a changed binding alone', async () => {
+  const job = {
+    id: 'turn_engine_bundle', attempts: 0,
+    turn: { workspaceId: 'T1', channelId: 'C1', threadTs: '1.0', messageTs: '1.0', actorMembershipId: 'member' },
+    assignment: { agentId: READY_AGENT, agent: { id: READY_AGENT } },
+  } as unknown as PendingTurnJob;
+  let revision = 1;
+  const calls: string[][] = [];
+  const store = {
+    async configReadTurnBatch(id: string, reads: readonly StateRead[]) {
+      calls.push(reads.map(read => read.method));
+      return fundedTurnReads({
+        configGetAgentFunding: async () => okAnswer({ kind: 'engine' }),
+        stateReadBatch: async (batch: readonly StateRead[]) => {
+          assert.deepEqual(batch.map(r => r.method), ['slackAgentBindingGet']);
+          return [okAnswer({ revision })];
+        },
+      } as unknown as TagStateRpc, id, reads);
+    },
+  };
+  const env = { TAG_STATE: { getByName: () => store } } as unknown as PlatformEnv;
+  const binding = turnPlanReads(job, env).find(r => r.method === 'slackAgentBindingGet')!;
+  const bundle = await bundleTurnReads(store, env, job);
+  for (revision of [1, 2]) {
+    const current = await beginReadVersions(store, env, job);
+    calls.length = 0;
+    const reads = prefetchTurnReads(env, job, undefined, undefined, bundle, current)!;
+    const unexpected = async (): Promise<never> => { throw new Error('unbatched read'); };
+    assert.deepEqual(await reads.read('configGetAgentFunding', [READY_AGENT], unexpected), okAnswer({ kind: 'engine' }));
+    assert.deepEqual(await reads.read(binding.method, binding.args, unexpected), okAnswer({ revision }));
+    assert.deepEqual(calls, revision === 1 ? [] : [['slackAgentBindingGet']]);
+  }
 });

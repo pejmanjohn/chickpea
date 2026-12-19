@@ -1879,6 +1879,14 @@ export class TurnJobStoreLogic {
     this.quarantineUnreadable(unreadable);
   }
 
+  /** A sibling may change the start fold. Leave that turn on live reads. */
+  hasFoldCandidate(id: string): boolean {
+    return !!this.db.get(
+      `SELECT 1 FROM turn_jobs WHERE thread_key = (SELECT thread_key FROM turn_jobs WHERE id = ?)
+       AND id != ? AND ${PENDING_ROW} LIMIT 1`, id, id,
+    );
+  }
+
   /**
    * Whether an undelivered turn of the same conversation was enqueued before
    * this one: one running or waiting ahead of it there. A row without a

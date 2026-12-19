@@ -2646,8 +2646,8 @@ export class CfTurnJobsForRunner implements RunnerTurnJobsPort {
   }
 
   /** The row plus what the turn reads before its first Slack status, in one call. */
-  begin(id: string) {
-    return this.op({ kind: 'begin', id, webConversationLevel: BUILD_WEB_CONVERSATION_LEVEL });
+  begin(id: string, checkReads = false) {
+    return this.op({ kind: 'begin', id, ...(checkReads ? { checkReads } : {}), webConversationLevel: BUILD_WEB_CONVERSATION_LEVEL });
   }
 
   /** The Worker version the state store serves; reads no storage. */

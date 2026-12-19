@@ -611,7 +611,7 @@ export async function runTurn(
       ...(answerRelease ? { answerMarks: answerRelease.marks } : {}),
       turnLatency: { ...options.turnLatency!, timeline },
       onSlackWrite: (surface) => tracker.markSlackWrite(surface),
-      onAnswerTextStreamed: () => tracker.markStreamedAnswerText(),
+      onAnswerTextStreamed: () => { timeline.mark('slackAck'); tracker.markStreamedAnswerText(); },
       onAnswerVisible: () => { timeline.mark('slackAck'); tracker.markAnswerVisible(); },
       onTaskCardStreamed: () => tracker.markTaskCardStreamed(),
       onHostRelease: (record) => tracker.markHostRelease(record),
@@ -1023,13 +1023,10 @@ async function runTurnAttempt(
   const semanticStatusCarriesSession = () => semanticActivityEnabled &&
     presenter.preferredActivitySurface() === 'assistant_status' &&
     !presenter.activityReceipt().unavailable;
-  /**
-   * The custom status the state store showed before the hand-off carries the
-   * session (admission-activity.ts): Slack's native processing never started
-   * for this Run, so showing it again starts it (`showNativeAgain`).
-   */
+  // The runner journals the admitted custom status directly. That status
+  // carries processing itself, so native processing is only a fallback.
   const runnerOpening = options.turnLatency?.executor === 'runner' &&
-    frozenPresentation?.schemaVersion === 3 && frozenPresentation.owner.kind !== 'agent_app' &&
+    frozenPresentation?.schemaVersion === 3 &&
     frozenPresentation.currentActivity?.operation.certainty === 'pending' &&
     frozenPresentation.activityProjection.surface === 'unselected' && semanticStatusCarriesSession();
   const admissionCarriesSession = (runnerOpening || admittedVisibleStatus !== undefined) &&
@@ -1113,9 +1110,7 @@ async function runTurnAttempt(
       if (activityWrite?.surface === 'assistant_status' && semanticStatusCarriesSession()) {
         await handOverToCustomStatus();
       }
-      timeline?.mark('openingStatusSent');
       const succeeded = await presenter.setStatus(update, activityWrite);
-      if (succeeded) timeline?.mark('openingStatusAck');
       if (succeeded) options.onSlackWrite?.('activity_status');
       try {
         const receipt = presenter.activityReceipt();
@@ -1468,6 +1463,7 @@ async function runTurnAttempt(
         }),
       });
   if (timeline && judgment) {
+    void judgment.managementLikely.then(() => timeline.mark('managementJudgment'), () => undefined);
     void judgment.basis.then(() => timeline.mark('judgmentBasis'), () => undefined);
     void judgment.settled.then(trace => { timeline.awaitedClassifier = trace.recordedBy === 'model'; });
   }

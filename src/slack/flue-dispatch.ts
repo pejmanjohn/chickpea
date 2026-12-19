@@ -602,6 +602,8 @@ export async function promptSlackThreadAgent(
           ...(input.onStalledRead ? { onStalledRead: input.onStalledRead } : {}),
         })
       : await handle.read(receipt as DispatchReceipt, { onEvent });
+    input.timeline?.mark('runnerResult');
+    input.timeline?.fromAgent(reply.metadata?.chickpeaTiming);
   } catch (error) {
     await milestones?.drain();
     if (signal?.aborted && isObservationAbort(error, signal)) {
@@ -661,8 +663,6 @@ export async function promptSlackThreadAgent(
       : Object.assign(new AgentPromptFailure(kind), { toolCallCount: toolCalls.count });
   }
 
-  input.timeline?.mark('runnerResult');
-  input.timeline?.fromAgent(reply.metadata?.chickpeaTiming);
   milestones?.replay(reply.data?.[WORKSPACE_MILESTONE_DATA_NAME]);
   await milestones?.drain();
 

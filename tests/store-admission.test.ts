@@ -1,9 +1,9 @@
+import type { DirectStore } from './helpers/direct-store-probe.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 
 import type { SlackDirectDelivery } from '../src/slack/claim-store.ts';
 import { RESIDENCY_HOLD_VARIABLE } from '../src/state/residency-hold.ts';
-import type { DirectStore } from './helpers/direct-store-probe.ts';
 import {
   DM,
   missingMethod,
@@ -226,34 +226,29 @@ test("a store replaced mid-call is followed by the Worker's chain, which finds w
   // waits for an unrelated wake: the Worker's chain finds the claims taken and
   // hands nothing over.
   await t.test('between the commit and the hand-off', async (t) => {
-    let releaseStatus!: () => void;
-    const statusShown = new Promise<void>((resolve) => { releaseStatus = resolve; });
-    let probe: DirectStore | undefined;
-    // The alarms armed when the first status write began.
-    let armedAtStatus: number[] | undefined;
+    let releaseRunner!: () => void;
+    const runnerReady = new Promise<void>((resolve) => { releaseRunner = resolve; });
+    // The alarms armed before the runner accepted the hand-off.
+    let armedAtHandoff: number[] | undefined;
     let admitting: Promise<unknown> | undefined;
     await withDirectWorker(t, async (worker) => {
-      probe = worker.store;
+      worker.store.beforeAdmit = async () => {
+        armedAtHandoff = [...worker.store.alarms];
+        await runnerReady;
+      };
       const before = Date.now();
       await deliver(worker, worker.event(DM));
       assert.deepEqual(turns(worker), ['msg:D1:6000.000100'], 'one turn, committed by the store');
       assert.equal(worker.store.handed.length, 0, 'the store stopped before its hand-off');
-      assert.ok(armedAtStatus?.some((at) => at >= before + 15_000 && at <= Date.now() + 20_000),
-        'the alarm was armed at the commit, a keep-warm tick away, before the status write began');
-      releaseStatus();
+      assert.ok(armedAtHandoff?.some((at) => at >= before + 15_000 && at <= Date.now() + 20_000),
+        'the alarm was armed at the commit, a keep-warm tick away, before the runner admitted the turn');
+      releaseRunner();
       await admitting;
     }, {
       env: STORE_PATH,
-      slack: async (method) => {
-        if (method === 'assistant.threads.setStatus' && !armedAtStatus) {
-          armedAtStatus = [...probe!.alarms];
-          await statusShown;
-        }
-        return undefined;
-      },
       admission: replacedMidCall(async (store, delivery) => {
         admitting = store.admitSlackDelivery(delivery);
-        await settled(() => armedAtStatus !== undefined);
+        await settled(() => armedAtHandoff !== undefined);
       }),
     });
   });
@@ -310,13 +305,14 @@ test("one thread's messages are admitted in the order they reached the store; an
   });
 });
 
-// Defect caught: a thread's order held through the first message's status
-// write and hand-off, so its reply waits on them.
-test("a reply is admitted while its thread's first message is still showing its status", async (t) => {
-  let releaseStatus!: () => void;
-  const statusShown = new Promise<void>((resolve) => { releaseStatus = resolve; });
-  let statusWrites = 0;
+test('a reply commits while the first hand-off is in flight', async (t) => {
+  const gate = Promise.withResolvers<void>();
+  let handingOff = false;
   await withDirectWorker(t, async (worker) => {
+    worker.store.beforeAdmit = async () => {
+      handingOff = true;
+      await gate.promise;
+    };
     const committed: string[] = [];
     const admitCanonical = worker.stores.slack.admitCanonical.bind(worker.stores.slack);
     worker.stores.slack.admitCanonical = (input, ...rest) => {
@@ -324,19 +320,15 @@ test("a reply is admitted while its thread's first message is still showing its 
       return admitCanonical(input, ...rest);
     };
     const first = deliver(worker, worker.event(DM));
-    await settled(() => statusWrites === 1);
+    await settled(() => handingOff);
     await deliver(worker, worker.event(REPLY));
-    assert.deepEqual(committed, ['msg:D1:6000.000100', 'msg:D1:6000.000200'], 'the reply committed during the status write');
-    assert.equal(worker.store.handed.length, 0, 'the first hand-off still waits for its status');
-    releaseStatus();
+    assert.deepEqual(committed, ['msg:D1:6000.000100', 'msg:D1:6000.000200'], 'the reply committed during the hand-off');
+    assert.equal(worker.store.handed.length, 0, 'the first hand-off is still pending');
+    gate.resolve();
     await first;
     assert.deepEqual(worker.store.handed.map(({ job }) => job.id), ['msg:D1:6000.000100']);
   }, {
     env: STORE_PATH,
-    slack: async (method) => {
-      if (method === 'assistant.threads.setStatus' && ++statusWrites === 1) await statusShown;
-      return undefined;
-    },
   });
 });
 

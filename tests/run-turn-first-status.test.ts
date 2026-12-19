@@ -766,14 +766,18 @@ test('a confident Clef react_only takes the classifier\'s reaction and target an
   classifierAnswer = JSON.stringify({ disposition: 'react_only', reason: 'pure_ack', reaction: 'seen', target: 'thread_root' });
   holdClassifierAnswer = async (timeline) => { timeline.push('classifier:answered'); };
   await withScriptedClassifier(async () => {
-    const usage: string[] = [];
+    const usage = new SqliteUsageStore(':memory:');
     const { timeline, recordedIntents, reactionsAdded } = await firstStatusTimeline('dm', null, {
       usageRecordingEnabled: true,
-      usageStore: { admitOperation: async () => { usage.push('admitted'); } } as unknown as SqliteUsageStore,
+      usageStore: usage,
       onTitle: () => currentTimeline.push('titleDone'),
     }, classifiedAssignment);
     assert.equal(timeline.includes('agentPrompt'), false, `no dispatch: ${timeline.join(' ')}`);
-    assert.deepEqual(usage, []);
+    const { items } = await usage.listOperations({
+      from: Date.now() - 365 * 86_400_000, to: Date.now() + 1, limit: 5, filters: { workKind: ['interactive_turn'] },
+    });
+    usage.close();
+    assert.deepEqual(items, []);
     assert.ok(timeline.includes('titleDone') && timeline.indexOf('titleDone') < timeline.indexOf('slack:reactions.add'), timeline.join(' '));
     assert.deepEqual(recordedIntents, [
       { disposition: 'react_only', reason: 'pure_ack', reaction: 'seen', target: 'thread_root' },
@@ -1313,9 +1317,9 @@ test('a live turn keeps the write steps its stream showed, beside its usage term
 test('runner dispatches during the single opening write and joins it before the reply and clear', async () => {
   holdCustomStatus = timeline => waitUntil(() => timeline.includes('agentPrompt'));
   try {
-    const { timeline } = await firstStatusTimeline('thread_follow_up', null, {
+    const { timeline } = await firstStatusTimeline('dm', null, {
       turnLatency: { lane: 'cloudflare', executor: 'runner', admittedAt: Date.now() },
-    });
+    }, dmAssignment);
     const sent = timeline.indexOf('slack:assistant.threads.setStatus');
     const ack = timeline.indexOf('acknowledged:assistant.threads.setStatus');
     const dispatch = timeline.indexOf('agentPrompt');
@@ -1335,7 +1339,7 @@ test('the title may still be in flight at dispatch but finishes before terminal 
     timeline.push('titleDone');
   };
   try {
-    const { timeline, presentation } = await firstStatusTimeline('thread_follow_up', null);
+    const { timeline, presentation } = await firstStatusTimeline('dm', null, {}, dmAssignment);
     const dispatch = timeline.indexOf('agentPrompt');
     const title = timeline.indexOf('titleDone');
     assert.ok(dispatch >= 0 && dispatch < title && title < timeline.indexOf('slack:chat.startStream'), timeline.join(' '));

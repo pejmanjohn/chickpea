@@ -76,7 +76,7 @@ test('a runner instance resumes a running job at once and runs admitted jobs onl
   assert.doesNotMatch(admit, /runSoon|runAlarm/);
   assert.match(admit, /this\.wakeDrain\?\.\(\);\s*const existing = await this\.ctx\.storage\.getAlarm\(\);\s*if \(existing === null \|\| existing > Date\.now\(\)\) await this\.ctx\.storage\.setAlarm\(Date\.now\(\)\);/);
   assert.equal(runner.match(/this\.runSoon\(\)/g)?.length, 1, 'only the alarm runs the loop');
-  assert.match(runner, /async alarm\(\): Promise<void> \{\s*this\.boot\.call\('alarm'\);\s*await this\.runSoon\(\);/);
+  assert.match(runner, /async alarm\(\): Promise<void> \{\s*this\.boot\.call\('alarm'\);\s*this\.alarmEntry = Date\.now\(\);\s*await this\.runSoon\(\);/);
 });
 
 test('every runner entry point reports its call to the activation marks before it touches the instance', () => {
@@ -225,7 +225,7 @@ test('the runner executes through the shared turn executor as the runner executo
   // The turn's latency context takes the hand-off delay of the job it runs,
   // and the turn the wake admission sent its Agent object; the turn runs
   // inside the reads its batch answers (turn-reads.ts).
-  assert.match(runner, /const handoff = this\.takeHandoff\(job\.id\);[\s\S]{0,400}?prefetchTurnReads\(env, job,[\s\S]{0,200}?return withTurnReads\(reads, \(\) => executeTurnJob\(job, ports, \{\s*latency: \{ lane: 'cloudflare', executor: 'runner', \.\.\.handoff\.latency \},\s*\.\.\.\(handoff\.agentWake \? \{ agentWake: handoff\.agentWake \} : \{\}\),/);
+  assert.match(runner, /const handoff = this\.takeHandoff\(job\.id\);[\s\S]{0,400}?prefetchTurnReads\(env, job,[\s\S]{0,300}?return withTurnReads\(reads, \(\) => executeTurnJob\(job, ports, \{\s*latency: \{ lane: 'cloudflare', executor: 'runner', \.\.\.handoff\.latency \},\s*\.\.\.\(handoff\.agentWake \? \{ agentWake: handoff\.agentWake \} : \{\}\),/);
   assert.match(runner, /observationRoute: \{ executor: 'runner'/);
   assert.match(runner, /statusRegistry: this\.registry/);
 });

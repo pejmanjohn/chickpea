@@ -3011,6 +3011,17 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       const person = this.call((stores) => stores.turnJobs.isPersonTurn(op.id));
       if (person.ok && person.value) this.hold().holdFrom(Date.now(), 'turn_end');
     }
+    if (op.kind === 'begin' && result.ok && op.checkReads) {
+      const start = result.value as RunnerTurnBegin;
+      const job = start.view.job;
+      if (job && start.view.executor === 'runner' && start.view.status === 'pending' && this.stores &&
+          !this.stores.turnJobs.hasFoldCandidate(job.id)) {
+        const binding = job.runId ? this.stores.presentations.get(job.runId)?.bindingId : undefined;
+        const versions = await import('./slack/turn-plan-reads.ts')
+          .then(m => m.beginReadVersions(this, this.env as PlatformEnv, job, binding)).catch(() => undefined);
+        if (versions) start.readVersions = versions;
+      }
+    }
     if (op.kind === 'begin' && result.ok && servingVersion !== undefined) {
       return { ok: true, value: { ...(result.value as RunnerTurnBegin), servingVersion } as ThreadRunnerTurnResult<K> };
     }
@@ -3465,6 +3476,11 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     };
     if (firstHandoff) this.firstHandoffs.add(job.id);
     try {
+      if (firstHandoff && !web) {
+        const reads = await import('./slack/turn-plan-reads.ts')
+          .then(m => m.bundleTurnReads(this, env, job, presentation?.bindingId)).catch(() => undefined);
+        if (reads) payload.reads = reads;
+      }
       const result = await runner.admit({
         id: job.id,
         threadKey,

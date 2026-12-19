@@ -52,6 +52,7 @@ export interface ThreadRunnerTurnOps {
    * one round trip.
    */
   begin: [{
+    checkReads?: boolean;
     id: string;
     /**
      * The runner's web conversation level (runnerBeginView). None reads as 0,
@@ -101,6 +102,7 @@ export interface ThreadRunnerTurnOps {
 }
 
 export interface RunnerTurnBegin {
+  readVersions?: string[];
   view: RunnerTurnJobView;
   /** The pending turn's workspace installation, when there is one. */
   installation?: WorkspaceInstallation;
@@ -147,6 +149,7 @@ export type ThreadRunnerTurnResult<K extends ThreadRunnerTurnKind> = ThreadRunne
 
 /** What the state store hands a thread runner with each turn it dispatches. */
 export interface ThreadRunnerJobPayload {
+  reads?: import('./turn-plan-reads.ts').TurnReadBundle;
   /**
    * The turn's presentation as the state store held it at hand-off. The
    * runner keeps the authoritative copy from then on.

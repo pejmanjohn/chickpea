@@ -108,7 +108,7 @@ export interface ThreadRunnerTurnRows {
    */
   servingVersion?(): Promise<string | undefined>;
   /** `view` plus what the turn reads before its first Slack status, in one round trip. */
-  begin(id: string): Promise<RunnerTurnBegin>;
+  begin(id: string, checkReads?: boolean): Promise<RunnerTurnBegin>;
   markDelivered(id: string): Promise<unknown>;
   markError(id: string): Promise<void>;
 }
@@ -118,6 +118,8 @@ export interface ThreadRunnerLoopDeps {
   engineBackground?(task: Promise<void>): void;
   jobs: ThreadRunnerJobStore;
   turns: ThreadRunnerTurnRows;
+  hasReadBundle?(id: string): boolean;
+  onBegin?(id: string, start: RunnerTurnBegin): void;
   /** `executeTurnJob` with this runner's ports. */
   execute(
     job: PendingTurnJob,
@@ -439,7 +441,10 @@ async function runOne(
   // turn starts while a stop's abort request is out: it would stop whatever
   // the thread's coordinator instance runs when it lands (see RunnerStops).
   const [start] = await Promise.all([
-    deps.turns.begin(local.id),
+    deps.turns.begin(local.id, deps.hasReadBundle?.(local.id)).then(value => {
+      deps.onBegin?.(local.id, value);
+      return value;
+    }),
     deps.armBackstop(now() + THREAD_RUNNER_BACKSTOP_MS),
     deps.stops?.abortsSettled(),
   ]);

@@ -314,7 +314,7 @@ import {
   AGENT_AUTHORING_SKILL_NAME,
   useAgentAuthoringSkill,
 } from '../management/agent-authoring/index.ts';
-import { markAgentTime, useChickpeaResponseMetadata } from '../usage/response-metadata.ts';
+import { useChickpeaResponseMetadata } from '../usage/response-metadata.ts';
 import {
   agentPathSpaces,
   createWebTools,
@@ -930,7 +930,6 @@ async function resolveWebSearchProvider(): Promise<WebSearchProvider | undefined
 /** Flue 2 hook-authored Slack agent. Every declaration comes from validated,
  * secret-free creation data; live credentials stay behind lazy resolvers. */
 export function ChickpeaSlack({ id }: AgentProps) {
-  markAgentTime('agentEntry');
   const initialData = useInitialData<RuntimePlanV2>();
   if (!initialData) throw new Error('ChickpeaSlack requires RuntimePlanV2 creation data.');
   const delivery = useDelivery();

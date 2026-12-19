@@ -26,10 +26,6 @@
       "to": "dab8c49b7c46",
       "reason": "allowDm only records where the Allow message was posted; no build, base or head, reads it. A press that sends the Owner's browser to Slack posts no message, so its record has none. Both builds read such a record the same way; safe from this release."
     },
-    "type ThreadRunnerTurnOps": {
-      "to": "17a33c89bd21",
-      "reason": "ThreadRunnerTurnOps is a type-level table of threadRunnerTurn's kinds; no object returns it. Two wire changes. The new kind webConversationLevel, which nothing sends in this release: a base store refuses it as an unknown operation (ok: false), which installationWebConversationLevel reads as level 0. And begin's optional webConversationLevel, which this build's runner sends: a base store ignores it and hands the turn over as before, and this build's store reads a base runner's missing level as 0. Safe from this release."
-    },
     "type UserGroupPresence": {
       "to": "a53c088fb1d3",
       "reason": "allowDm only records where the Allow message was posted; no build, base or head, reads it. A press that sends the Owner's browser to Slack posts no message, so its record has none. Both builds read such a record the same way; safe from this release."
@@ -4559,6 +4555,8 @@
     },
     "AdmissionStatusMark": {
       "object": {
+        "ackAt?": "number",
+        "sentAt?": "number",
         "shownAt?": "number",
         "waitedMs": "number"
       }
@@ -5948,6 +5946,23 @@
         "threadTs": "string",
         "workspaceId": "string"
       }
+    },
+    "Answer": {
+      "union": [
+        "null",
+        {
+          "object": {
+            "error": "#StateRpcError",
+            "ok": "false"
+          }
+        },
+        {
+          "object": {
+            "ok": "true",
+            "value": "unknown"
+          }
+        }
+      ]
     },
     "AnswerBoardTaskInput": {
       "object": {
@@ -20216,6 +20231,9 @@
             "number"
           ]
         },
+        "readVersions?": {
+          "array": "string"
+        },
         "servingVersion?": "string",
         "settings": {
           "object": {},
@@ -25327,7 +25345,8 @@
             "#SlackRunPresentationV2",
             "#SlackRunPresentationV3"
           ]
-        }
+        },
+        "reads?": "#TurnReadBundle"
       }
     },
     "ThreadRunnerStatus": {
@@ -25393,6 +25412,7 @@
           "tuple": [
             {
               "object": {
+                "checkReads?": "boolean",
                 "id": "string",
                 "webConversationLevel?": "number"
               }
@@ -25985,6 +26005,16 @@
         "number": "number",
         "repository": "string",
         "url": "string"
+      }
+    },
+    "TurnReadBundle": {
+      "object": {
+        "answers": {
+          "array": "#Answer"
+        },
+        "at": "number",
+        "jobId": "string",
+        "version": "1"
       }
     },
     "TurnReadReceipt": {

@@ -11,10 +11,26 @@ type Point = typeof required[number] | typeof agent[number] |
 /** Attempt-local wall clocks. Never copy arbitrary reply metadata to the sink. */
 export class TurnTimeline {
   private readonly points = new Map<Point, number>();
+  bundleHits = 0;
   directMessage = false;
   historyRead = false;
   namesCacheMiss = false;
   awaitedClassifier = false;
+
+  constructor(clocks?: {
+    sentAt: number;
+    enteredAt: number;
+    beganAt: number;
+    status?: import('../slack/admission-mark.ts').AdmissionStatusMark | undefined;
+  }, alarm?: number) {
+    if (alarm !== undefined) this.mark('runnerAlarm', alarm);
+    if (!clocks) return;
+    this.mark('handoffSent', clocks.sentAt);
+    this.mark('runnerAdmit', clocks.enteredAt);
+    this.mark('beginReturned', clocks.beganAt);
+    if (clocks.status?.sentAt !== undefined) this.mark('openingStatusSent', clocks.status.sentAt);
+    if (clocks.status?.ackAt !== undefined) this.mark('openingStatusAck', clocks.status.ackAt);
+  }
 
   mark(point: Point, at = Date.now()): void {
     if (!this.points.has(point) && Number.isFinite(at)) this.points.set(point, at);
@@ -36,6 +52,7 @@ export class TurnTimeline {
     return {
       ...offsets,
       lastRequiredInputMs: inputs.length ? Math.max(...inputs) - admission : undefined,
+      bundleHits: this.bundleHits,
       directMessage: this.directMessage,
       historyRead: this.historyRead,
       namesCacheMiss: this.namesCacheMiss,

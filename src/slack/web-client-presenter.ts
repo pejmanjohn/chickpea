@@ -424,6 +424,7 @@ export class WebClientPresenter {
     }
     const display = this.statusDisplay(update);
     try {
+      this.options.timeline?.mark('openingStatusSent');
       await this.client.assistant.threads.setStatus({
         channel_id: this.target.channelId,
         thread_ts: this.target.threadTs,
@@ -431,6 +432,7 @@ export class WebClientPresenter {
         loading_messages: display?.loadingMessages ?? slackLoadingMessages(update),
         ...this.persona(),
       });
+      this.options.timeline?.mark('openingStatusAck');
       this.statusWasSet = true;
       this.lastActivityReceiptCertainty = 'acknowledged';
       this.emitTransport('assistant_status', 'acknowledged', startedAt, update);

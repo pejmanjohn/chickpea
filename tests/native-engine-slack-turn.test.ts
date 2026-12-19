@@ -19,6 +19,8 @@ import { start } from '@flue/runtime/node';
 import { Hono } from 'hono';
 
 import { enroll, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
+import { opaqueTurnRef, ModelStepMarks } from '../src/observability/runtime-latency.ts';
+import { responseMetadataInterceptor, observeResponseMetadata } from '../src/usage/response-metadata.ts';
 import { modelAccessInterceptor } from '../src/agents/model-access-lookup.ts';
 import { createNativeEngineInterceptor } from '../src/agents/native-engine-provider.ts';
 import { ChickpeaSlack } from '../src/agents/slack-thread.ts';
@@ -309,11 +311,13 @@ function piStandIn() {
     return stream;
   };
   const requests: string[] = [];
-  const stream: StreamFunction = (sent, context) => {
+  const stream: StreamFunction = (sent, context, options) => {
     requests.push(currentModelRequestPurpose() ?? 'unknown');
     if (currentModelRequestPurpose() === 'intent') {
       return answer(sent, [{ type: 'text', text: JSON.stringify({ disposition: 'reply', reason: 'substantive_request' }) }]);
     }
+    // Exercise the provider fetch wrapper against the in-process HTTP stand-in.
+    void options?.fetch?.('http://127.0.0.1/offline-model');
     replies.push(context.messages);
     const next = script.shift();
     assert.ok(next, 'a scripted Pi reply remains for every Pi step');
@@ -408,13 +412,16 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (input, init) => {
     assert.equal(new URL(input instanceof Request ? input.url : String(input)).hostname, '127.0.0.1', 'the lane is offline');
+    if (String(input) === 'http://127.0.0.1/offline-model') return Promise.resolve(new Response('ok'));
     return originalFetch(input, init);
   };
+  const latencies: Record<string, unknown>[] = [];
   const info = console.info;
   const shadows: Array<{ reason: string; mismatch: string; turnRef: string; match: Record<string, boolean> }> = [];
   const traces: EngineTrace[] = [];
   console.info = (record, ...args) => {
-    if (record?.event === 'chickpea.native_engine.trace') traces.push(structuredClone(record));
+    if (record?.event === 'turn_latency') latencies.push(record);
+    else if (record?.event === 'chickpea.native_engine.trace') traces.push(structuredClone(record));
     else if (record?.event === 'chickpea.native_engine.submission_shadow') shadows.push(record);
     else info(record, ...args);
   };
@@ -471,12 +478,15 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
       });
       const runtime = await start({ agents: [ChickpeaSlack], providers: [] });
       const passThrough: FlueExecutionInterceptor = (_operation, _context, next) => next();
+      const steps = new ModelStepMarks();
       const instruments: Array<[FlueExecutionInterceptor, Parameters<typeof instrument>[0]['observe']?]> = [
+        [responseMetadataInterceptor, observeResponseMetadata],
         [memoryToolPolicyInterceptor, observeMemoryToolPolicy],
         [presentationToolPolicyInterceptor, observePresentationToolPolicy],
         [slackToolBoundaryFoldInterceptor, observeSlackAnswerStep],
         [passThrough, noteAgentAuthoringActivation],
         [workModelInvocationInterceptor], [modelAccessInterceptor, observeModelAccess], [engineInterceptor],
+        [(op, _ctx, next) => steps.intercept(op, next), event => steps.observe(event)],
       ];
       const disposers = instruments.map(([interceptor, observe = () => {}]) => instrument({ interceptor, observe, dispose() {} }));
       const runs = new Map<string, string>();
@@ -484,7 +494,15 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         resolveInstallation: (workspaceId) => resolveSlackInstallationExecutionContext(workspaceId),
         executeTurn(turn, assignment, _platform, options) {
           if (options?.turnId && options.runId) runs.set(options.turnId, options.runId);
-          return runTurn(turn, assignment, laneEnv, options);
+          // The fake workspace runs many turns in one second. Give each
+          // opening its own budget so the timing assertions exercise Slack.
+          return runTurn(turn, assignment, laneEnv, {
+            ...options,
+            ...(options?.presentationState ? { presentationState: {
+              ...options.presentationState,
+              reserveSlackActivityStatus: () => ({ outcome: 'reserved' as const, budgetVersion: 1 }),
+            } } : {}),
+          });
         },
       });
 
@@ -529,6 +547,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         for (const gate of gates) assert.equal(gate.count, 1, gate.phase);
         return {
           root, mark,
+          timing: latencies.filter(row => row.turnRef === opaqueTurnRef(turnJobId)),
           instance: lane.db.get('SELECT agent_instance_id AS instance FROM turn_jobs WHERE id = ?', turnJobId)?.instance,
           finals: lane.slack.finals().filter((entry) => entry.index >= mark).map((entry) => [entry.channel, entry.threadTs, entry.text]),
           footer: footerBlock?.elements?.[0]?.text,
@@ -625,6 +644,17 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         let mixedThread = '';
         let piInstance: unknown;
         const piRaw = 'pi-only-detail-7781';
+        function checkTiming(rows: Record<string, unknown>[], native: boolean) {
+          assert.equal(rows.length, 1);
+          const row = rows[0]!;
+          for (const field of ['memory', 'planFreeze', 'memoryLease', 'history', 'names', 'judgmentBasis',
+            'usageAdmission', 'presentationEligibility', 'titleDone', 'openingStatusSent', 'openingStatusAck',
+            'promptAssembled', 'stageStart', 'stageReturn', 'dispatchSend', 'agentEntry', 'runnerResult',
+            'presenterSend', 'slackAck', 'lastRequiredInput', ...(native ? [] : ['modelRequestSent', 'modelHeaders'])]) {
+            assert.equal(typeof row[field + 'Ms'], 'number', field + ': ' + JSON.stringify(row));
+          }
+          assert.doesNotMatch(JSON.stringify(row), /order 4|channelId|userId|promptText/i);
+        }
 
         await t.test('allow-listed without a funding row: the event takes the Pi path and the footer is unchanged', async () => {
           setVariable(true);
@@ -638,6 +668,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           const turn = await say({ user: OWNER, text: 'Is order 42 packed?' });
           reads.mock.restore();
           assert.equal(reads.mock.callCount(), 2, 'one admission and one relay read. Flue shares the live observation match');
+          checkTiming(turn.timing, false);
           mixedThread = turn.root;
           piInstance = turn.instance;
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'Order 42 is packed.']]);
@@ -677,6 +708,8 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         await t.test('one read tool call then an answer: one reply in the thread, the engine footer, one tool call, engine usage rows', async () => {
           orders.answers.push(firstRaw);
           const turn = await say({ user: OWNER, text: 'Where is order 43?' });
+          checkTiming(turn.timing, true);
+          assert.equal(turn.timing[0]?.turnRef, turn.traces[0]?.turnRef);
           nativeThread = turn.root;
           assert.deepEqual(turn.traces.map(t => t.process).sort(), ['companion', 'daemon', 'main']);
           assert.equal(new Set(turn.traces.map(t => t.turnRef)).size, 1);

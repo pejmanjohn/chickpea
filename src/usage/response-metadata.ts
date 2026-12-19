@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { CHICKPEA_SLACK_AGENT_NAME } from '../agents/names.ts';
 
 import {
   useResponseFinish,
@@ -36,11 +37,18 @@ interface ResponseMetadataState {
 
 const responseMetadataState = new AsyncLocalStorage<ResponseMetadataState>();
 
-export function markAgentTime(point: 'agentEntry' | 'modelRequestSent' | 'modelHeaders'): void {
-  const state = responseMetadataState.getStore();
-  if (!state) return;
-  if (point === 'agentEntry') state.timing ??= { agentEntry: Date.now() };
-  else if (state.timing) state.timing[point] ??= Date.now();
+// Bind the cell at request construction. Never attribute a retry's headers
+// to a failed first fetch, or a classifier or compaction to the reply.
+export function timeReplyFetch(base?: typeof fetch): typeof fetch | undefined {
+  const timing = responseMetadataState.getStore()?.timing;
+  if (!timing || timing.modelRequestSent !== undefined) return base;
+  return async (input, init) => {
+    if (timing.modelRequestSent !== undefined) return (base ?? globalThis.fetch)(input, init);
+    timing.modelRequestSent = Date.now();
+    const response = await (base ?? globalThis.fetch)(input, init);
+    timing.modelHeaders = Date.now();
+    return response;
+  };
 }
 
 /** Restore one metadata cell around the complete root-agent operation. */
@@ -49,7 +57,8 @@ export const responseMetadataInterceptor: FlueExecutionInterceptor = async (
   _context,
   next,
 ) => operation.type === 'agent'
-  ? responseMetadataState.run({}, next)
+  ? responseMetadataState.run(_context.agentName === CHICKPEA_SLACK_AGENT_NAME
+    ? { timing: { agentEntry: Date.now() } } : {}, next)
   : next();
 
 /**

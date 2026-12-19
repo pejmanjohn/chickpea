@@ -123,6 +123,7 @@ class StoreProbe { ${[
 ) as new () => object;
 
 export interface DirectStore {
+  beforeAdmit?: () => Promise<void>;
   admitSlackDelivery(delivery: SlackDirectDelivery): Promise<StateRpcResult<SlackDirectDeliveryResult>>;
   /** What each hand-off sent a runner, in order, with the runner's name. */
   handed: Array<{ name: string; job: ThreadRunnerJob }>;
@@ -153,6 +154,7 @@ export function directStore(stores: TagStateStores, env: PlatformEnv): DirectSto
     getByName: (name: string) => ({
       wake: async () => { wakes.push(name); },
       admit: async (job: ThreadRunnerJob) => {
+        await result.beforeAdmit?.();
         handed.push({ name, job: JSON.parse(JSON.stringify(job)) as ThreadRunnerJob });
         return { admitted: true };
       },
@@ -183,7 +185,7 @@ export function directStore(stores: TagStateStores, env: PlatformEnv): DirectSto
     },
     deliverStopNotices: async () => { stopOffers += 1; },
   }) as unknown as DirectStore;
-  return {
+  const result: DirectStore = {
     admitSlackDelivery: (delivery) => probe.admitSlackDelivery(delivery),
     handed,
     wakes,
@@ -192,4 +194,5 @@ export function directStore(stores: TagStateStores, env: PlatformEnv): DirectSto
     get stopOffers() { return stopOffers; },
     heldUntil: () => timers.pending(),
   };
+  return result;
 }

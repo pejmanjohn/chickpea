@@ -2024,6 +2024,7 @@ export class SlackAgentViewPresentation {
     }
     try {
       this.options.answerMarks?.send();
+      if (firstAnswerText) this.options.timeline?.mark('presenterSend');
       await this.options.client.chat.appendStream({
         channel: presentation.root.channelId,
         ts: presentation.stream.messageTs!,
@@ -2349,6 +2350,7 @@ export class SlackAgentViewPresentation {
     presentation = await this.transition(presentation, { kind: 'mark_finalizing' });
     try {
       if (terminalSuffixBytes) this.options.answerMarks?.send();
+      this.options.timeline?.mark('presenterSend');
       await this.options.client.chat.stopStream({
         channel: presentation.root.channelId,
         ts: presentation.stream.messageTs!,
