@@ -11,7 +11,7 @@ import {
 export const ENGINE_GRANT_MAX_MS = ENGINE_TURN_MAX_MS + 5_000;
 
 export function matchesRoute(turn: EngineTurnRef, job: EngineJob) {
-  return job.hostId === engineSandboxId(turn.agentId) && job.generation === 1 && job.harness === 'claude-code' &&
+  return job.hostId === engineSandboxId(turn.turnJobId) && job.generation === 1 && job.harness === 'claude-code' &&
     job.instanceId === turn.instanceId && job.fundingId === turn.ownerMembershipId &&
     /^[a-zA-Z0-9._-]+$/.test(turn.apiModel) && job.model === 'anthropic/' + turn.apiModel;
 }

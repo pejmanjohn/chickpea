@@ -61,6 +61,10 @@ test('a selector typo, name override, missing claim or non-standalone target can
 test('a local class, migration, export, container or swapped external binding cannot land on main', () => {
   for (const overrides of [
     { durable_objects: { bindings: [{ name: 'OTHER', class_name: 'NativeEngine' }] } },
+    { durable_objects: { bindings: [{ name: 'OTHER', class_name: 'EngineOwner' }] } },
+    { durable_objects: { bindings: [{ name: 'ENGINE_OWNER', class_name: 'Other' }] } },
+    { containers: [{ class_name: 'EngineOwner' }] }, { exports: { EngineOwner: {} } },
+    { migrations: [{ tag: 'v12', new_sqlite_classes: ['EngineOwner'] }] },
     { containers: [{ class_name: 'NativeEngine' }] }, { exports: { NativeEngine: {} } },
     { migrations: [{ tag: 'v12', new_sqlite_classes: ['NativeEngine'] }] },
     { durable_objects: { bindings: [binding] } },

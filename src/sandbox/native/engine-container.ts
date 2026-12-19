@@ -4,12 +4,13 @@ import * as v from 'valibot';
 import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
 import { EngineTiming, emitDaemonTiming, type TimingRefs } from './engine-timing.ts';
 import { readBoundedText } from '../../http/bounded-body.ts';
-import { daemonReply, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, type DaemonRequest } from './daemon-protocol.ts';
+import { daemonReply, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
 import {
   engineEgressCall, engineLinkCall, type EngineEgressCall, type EngineEgressResult, type EngineLinkCall,
-  type EngineLinkRefusal, type EngineLinkResult, type EngineTurnRef, type Live, type Slot, type Start,
+  type EngineLinkRefusal, type EngineLinkResult, type EngineTurnRef, type Live, type OwnerRpc, type Slot, type Start,
 } from './engine-contract.ts';
 import { authorizeEgress, ENGINE_GRANT_MAX_MS, launchGrant, matchesRoute, same, startMessage } from './engine-grant.ts';
+import { engineOwnerId } from './engine-config.ts';
 import { deadline, EngineStore } from './engine-store.ts';
 import { readProgress } from './practice-worker.ts';
 
@@ -27,6 +28,8 @@ export interface EngineContainer {
 }
 
 export interface EngineDeps {
+  owner(id: string): OwnerRpc;
+  cap(): number;
   container: EngineContainer;
   store: EngineStore;
   outbound(): Fetcher;
@@ -43,6 +46,9 @@ const refuse = (reason: EngineLinkRefusal): EngineLinkResult => ({ ok: false, re
 const deny = { allow: false } as const;
 const live = (slot: Slot): slot is Live => slot.phase === 'active' || slot.phase === 'starting';
 const RETRY_MS = 5_000;
+// Twelve retry intervals after spend authority ends. An abandoned owner
+// claim and a retired turn both have a bounded storage lifetime.
+const MARGIN_MS = 12 * RETRY_MS;
 
 class CompanionTiming extends EngineTiming {
   readonly refs: TimingRefs;
@@ -102,6 +108,10 @@ export class EngineState {
           Buffer.byteLength(JSON.stringify(call)) > 4 * 1024 * 1024) return refuse('unavailable');
       if (call.op === 'start' && (!allowed(call.turn) || !matchesRoute(call.turn, job))) return refuse('no_grant');
       const slot = await store.read();
+      if (slot.phase === 'retired') {
+        opening = undefined; // A replay must not emit a second trace for the completed turn.
+        return refuse('no_grant');
+      }
       if (slot.phase === 'closing' || (call.op === 'start' && live(slot) && now() < deadline(slot) &&
         (!same(slot.grant.turn, call.turn) || (!call.replaces && !same(slot.grant.job, job))))) return refuse('busy');
       return await this.serial(() => {
@@ -153,27 +163,52 @@ export class EngineState {
     if (!image || !/@sha256:[a-f0-9]{64}$/.test(image)) return refuse('unavailable');
     const key = randomBytes(32).toString('hex');
     const epoch = randomUUID();
-    const expiresAt = Math.min(call.request.job.expiresAt, until, now() + ENGINE_GRANT_MAX_MS);
+    const expiresAt = Math.min(call.request.job.expiresAt, until, now() + ENGINE_TURN_MAX_MS);
     const grant = launchGrant(call, key, expiresAt);
     if (typeof grant === 'string') return refuse(grant);
-    const slot: Live = { phase: 'starting', epoch, image, key, grant, readyBy: now() + 15_000 };
-    return timing.measure('boot', 'reserve', () => store.change(record => {
-      if (record.slot.phase !== 'idle') return refuse('busy');
-      if (record.slot.last === grant.first.submissionId || !this.valid(slot)) return refuse('no_grant');
-      record.slot = slot;
-      return slot;
-    }), value => 'ok' in value);
+    const owner = engineOwnerId(call.turn.ownerMembershipId);
+    const ref = grant.first.hostId;
+    const cap = this.deps.cap();
+    return timing.measure('boot', 'reserve', async () => {
+      // A disconnected stub is unusable. Retry on a fresh stub with the
+      // identical name and end, including after a lost committed reply.
+      const take = () => this.deps.owner(owner).claim(ref, expiresAt + MARGIN_MS, cap);
+      const held = await take().catch(take);
+      if (!held.ok) return held;
+      grant.expiresAt = Math.min(expiresAt, held.expiresAt - MARGIN_MS);
+      const slot: Live = {
+        phase: 'starting', epoch, image, key, grant, readyBy: now() + 15_000,
+        claim: { owner, ref, expiresAt: held.expiresAt },
+      };
+      const reserved = await store.change(record => {
+        if (record.slot.phase !== 'absent' || !this.valid(slot)) return refuse('no_grant');
+        record.slot = slot;
+        return slot;
+      });
+      // A cancellation may have beaten the claim reply. No boot was issued.
+      if ('ok' in reserved && !container.running && await container.inspect() === null) await this.returnClaim(slot.claim);
+      return reserved;
+    }, value => 'ok' in value);
+  }
+
+  private async returnClaim({ owner, ref }: Live['claim']) {
+    try {
+      await this.deps.owner(owner).release(ref);
+    } catch {
+      // Expiry in the owner is the backstop, including eviction here.
+      console.warn({ event: 'chickpea.native_engine.release_unconfirmed' });
+    }
   }
 
   private async command(call: Command, opening?: CompanionTiming): Promise<EngineLinkResult> {
     const { store, container, now } = this.deps;
     let slot = await store.read();
     if (slot.phase === 'closing') return refuse('busy');
+    if (slot.phase === 'retired') return refuse('no_grant');
     if (live(slot) && !this.valid(slot)) {
       const expired = same(slot.grant.job, call.request.job);
       if (!await this.close(slot.epoch)) return refuse('busy');
-      if (expired) return refuse('expired');
-      slot = await store.read();
+      return refuse(expired ? 'expired' : 'no_grant');
     }
     let fresh = false;
     if (!live(slot)) {
@@ -269,7 +304,7 @@ export class EngineState {
           ready('ok', probes);
           await timing.measure('boot', 'active_commit', () => store.change(record => {
             if (!live(record.slot) || record.slot.epoch !== epoch || !this.valid(record.slot)) throw new Error('Lost startup.');
-            record.slot = { phase: 'active', epoch, key, image, boot: reply.boot, grant: record.slot.grant };
+            record.slot = { phase: 'active', epoch, key, image, boot: reply.boot, grant: record.slot.grant, claim: record.slot.claim };
           }));
           this.verified = epoch;
           return;
@@ -302,18 +337,18 @@ export class EngineState {
     return v.parse(daemonReply, JSON.parse(body));
   }
 
-  private closing(slot: Exclude<Slot, { phase: 'idle' }>): Slot {
+  private closing(slot: Extract<Slot, { phase: 'starting' | 'active' | 'closing' }>): Slot {
     const retryAt = this.deps.now() + RETRY_MS;
     if (slot.phase === 'closing') return { ...slot, retryAt };
     const { submissionId, expiresAt } = slot.grant.first;
-    return { phase: 'closing', epoch: slot.epoch, retryAt, firstId: submissionId, firstExpiresAt: expiresAt };
+    return { phase: 'closing', epoch: slot.epoch, retryAt, firstId: submissionId, claim: slot.claim, collectAt: expiresAt + MARGIN_MS };
   }
 
   private revoke(epoch?: string) {
     const finish = this.trace?.timing.start('close', 'revoke');
     return this.deps.store.change(record => {
       const { slot } = record;
-      if (slot.phase === 'idle') return;
+      if (slot.phase === 'absent' || slot.phase === 'retired') return;
       if (epoch !== undefined && slot.epoch !== epoch) return;
       if (epoch === undefined && live(slot) && this.valid(slot)) return;
       record.slot = this.closing(slot);
@@ -331,16 +366,15 @@ export class EngineState {
     const finish = timing?.refs.launchRef === first.submissionId ? timing.start('close', 'revoke') : undefined;
     const epoch = await store.change(record => {
       const { slot } = record;
-      if (slot.phase === 'idle') {
+      if (slot.phase === 'absent') {
         const { allowed, now, until } = this.deps;
         if (!allowed(turn) || first.expiresAt > now() + ENGINE_GRANT_MAX_MS) return undefined;
-        if (slot.last === first.submissionId || now() >= Math.min(until, first.expiresAt)) return null;
-        // First launches use a fixed lifetime, so an older release cannot move the single fence backwards.
-        if (slot.firstExpiresAt !== undefined && first.expiresAt <= slot.firstExpiresAt) return undefined;
-        record.slot = { phase: 'idle', last: first.submissionId, firstExpiresAt: first.expiresAt };
+        if (now() < Math.min(until, first.expiresAt)) {
+          record.slot = { phase: 'retired', firstId: first.submissionId, collectAt: first.expiresAt + MARGIN_MS };
+        }
         return null;
       }
-      if (slot.phase === 'closing') return slot.firstId === first.submissionId ? null : undefined;
+      if (slot.phase === 'closing' || slot.phase === 'retired') return slot.firstId === first.submissionId ? null : undefined;
       if (!same(slot.grant.turn, turn) || !same(slot.grant.first, first) || !opened.includes(slot.grant.job.submissionId)) return undefined;
       record.slot = this.closing(slot);
       return slot.epoch;
@@ -364,20 +398,24 @@ export class EngineState {
   private async destroy(epoch: string) {
     const { store, container } = this.deps;
     const slot = await store.read();
-    if (slot.phase !== 'closing' || slot.epoch !== epoch) return slot.phase === 'idle';
+    if (slot.phase !== 'closing' || slot.epoch !== epoch) return slot.phase === 'retired';
     this.verified = undefined;
     const timing = this.trace?.epoch === epoch ? this.trace.timing : undefined;
     const finish = timing?.start('close', 'destroy');
+    if (this.deps.now() >= slot.claim.expiresAt) {
+      console.warn({ event: 'chickpea.native_engine.destroy_past_claim_expiry' });
+    }
     try {
       if (container.running || await container.inspect()) await container.destroy();
       if (container.running || await container.inspect() !== null) return false;
       const destroyed = await store.change(record => {
         if (record.slot.phase !== 'closing' || record.slot.epoch !== epoch) return false;
-        const { firstId, firstExpiresAt } = record.slot;
-        record.slot = { phase: 'idle', last: firstId, ...(firstExpiresAt !== undefined && { firstExpiresAt }) };
+        const { firstId, collectAt } = record.slot;
+        record.slot = { phase: 'retired', firstId, collectAt };
         return true;
       });
       finish?.(destroyed ? 'ok' : 'error');
+      if (destroyed) await this.returnClaim(slot.claim);
       return destroyed;
     } catch {
       return false;
@@ -389,7 +427,22 @@ export class EngineState {
   }
 
   async alarm() {
+    const { store, container, now } = this.deps;
+    if (await store.legacyCleanup(now() + RETRY_MS)) {
+      if (container.running || await container.inspect()) await container.destroy();
+      if (!container.running && await container.inspect() === null) await store.clear();
+      return;
+    }
+    const slot = await store.read();
+    if (slot.phase === 'absent') return;
+    if (slot.phase === 'retired') {
+      if (now() >= slot.collectAt) await store.clear();
+      else await store.rearm();
+      return;
+    }
+    if (slot.phase === 'closing' && now() < slot.retryAt) return store.rearm();
     const epoch = await this.revoke();
     if (epoch) await this.serial(() => this.destroy(epoch));
+    else await store.rearm();
   }
 }

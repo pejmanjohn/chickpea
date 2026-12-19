@@ -101,14 +101,13 @@ test('a route needs every precondition; any one missing gives none', async () =>
   });
 });
 
-// Defect caught: an engine Sandbox sharing a workspace Sandbox's id, or one
-// Agent's engine Sandbox serving another Agent.
-test('each Agent has its own engine Sandbox id, which no workspace id takes', () => {
-  const id = engineSandboxId(AGENT);
-  assert.equal(id, opaqueId('engine', AGENT));
-  assert.match(id, /^engine_[0-9a-f]{40}$/);
-  assert.equal(engineSandboxId(AGENT), id);
-  assert.notEqual(engineSandboxId('agent_other'), id);
+test('turn addresses are separate from old Agent names, other turns and installations', () => {
+  const id = engineSandboxId('job');
+  assert.notEqual(id, opaqueId('engine', 'job'));
+  assert.match(id, /^turn\/v2\/[0-9a-f]{64}$/);
+  assert.equal(engineSandboxId('job'), id);
+  assert.notEqual(engineSandboxId('other'), id);
+  assert.notEqual(engineSandboxId('job', 'standalone'), id);
 });
 
 function plan(model: string, runtime?: { runtimeModel: string; runtimeModelRoute?: unknown }): RuntimePlanV2 {

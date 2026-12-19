@@ -13,7 +13,7 @@ import { EngineTiming } from './engine-timing.ts';
 import { MAX_ENGINE_RESULT_LENGTH } from './practice-worker.ts';
 
 /**
- * The Agent object's side of a native engine's link. Each Agent has one
+ * The Agent object's side of a native engine's link. Each turn has one
  * engine object, and every command of a turn is one `engineLink` call on it.
  * A refusal fails the step that sent the command, so the turn ends in the
  * failure notice.
@@ -51,10 +51,10 @@ export interface EngineHost {
 
 export function engineHost(
   env: Record<string, unknown> | undefined,
-  agentId: string,
+  turnJobId: string,
   dependencies: { sandbox?: EngineSandbox } = {},
 ): EngineHost {
-  const id = engineSandboxId(agentId);
+  const id = engineSandboxId(turnJobId);
   const sandbox = dependencies.sandbox ?? reconnectingSandboxStub(() => {
     if (!nativeEnginesConfigured(env) || deploymentServesManyInstallations(env)) throw new EngineLinkRefused('unavailable');
     return env.ENGINE.get(env.ENGINE.idFromName(id));

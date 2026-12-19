@@ -8,7 +8,9 @@ export class EngineMemory implements EngineStorage {
   writes = 0;
   syncs = 0;
   private tail = Promise.resolve();
-  async get() { return structuredClone(this.value); }
+  legacy: unknown;
+  async get(key: string) { return structuredClone(key === 'chickpea.native-engine.v1' ? this.legacy : this.value); }
+  async deleteAll() { this.value = this.legacy = undefined; this.alarm = null; this.synced = false; }
   async sync() { this.synced = true; this.syncs++; }
   transaction<T>(callback: Parameters<EngineStorage['transaction']>[0]): Promise<T> {
     const result = this.tail.then(async () => {
@@ -16,10 +18,9 @@ export class EngineMemory implements EngineStorage {
       let { value, alarm } = this;
       let writes = 0;
       const result = await callback({
-        get: () => this.get(),
+        get: key => this.get(key),
         async put(_, next) { writes++; value = structuredClone(next); },
         async setAlarm(at) { writes++; alarm = at; },
-        async deleteAlarm() { writes++; alarm = null; },
       });
       if (writes) Object.assign(this, { value, alarm, writes: this.writes + writes, synced: false });
       return result as T;
@@ -28,3 +29,8 @@ export class EngineMemory implements EngineStorage {
     return result;
   }
 }
+
+export const availableOwner = {
+  async claim(_ref: string, expiresAt: number, _cap: number) { return { ok: true as const, expiresAt }; },
+  async release(_ref: string) {},
+};

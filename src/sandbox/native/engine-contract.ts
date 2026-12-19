@@ -75,7 +75,7 @@ const grant = v.strictObject({
 
 const epoch = v.pipe(v.string(), v.uuid());
 const live = { epoch, image: text, key: hex, grant };
-export const engineRecord = v.strictObject({
+export const legacyEngineRecord = v.strictObject({
   version: v.literal(1),
   slot: v.variant('phase', [
     v.strictObject({ phase: v.literal('idle'), last: v.exactOptional(job.entries.submissionId), firstExpiresAt: v.exactOptional(count) }),
@@ -84,6 +84,26 @@ export const engineRecord = v.strictObject({
     v.strictObject({ phase: v.literal('closing'), epoch, firstId: job.entries.submissionId, firstExpiresAt: v.exactOptional(count), retryAt: count }),
   ]),
 });
+
+// No row -> starting (owner claim held, boot alarm) -> active (turn alarm).
+// Either live phase -> closing (retry alarm) -> retired (collection alarm).
+// A release before start goes straight to retired. Collection clears the alarm.
+const claim = v.strictObject({ owner: hex, ref: text, expiresAt: count });
+export const engineRecord = v.strictObject({
+  version: v.literal(2),
+  slot: v.variant('phase', [
+    v.strictObject({ phase: v.literal('absent') }),
+    v.strictObject({ phase: v.literal('starting'), ...live, claim, readyBy: count }),
+    v.strictObject({ phase: v.literal('active'), ...live, claim, boot: epoch }),
+    v.strictObject({ phase: v.literal('closing'), epoch, firstId: job.entries.submissionId, claim, retryAt: count, collectAt: count }),
+    v.strictObject({ phase: v.literal('retired'), firstId: job.entries.submissionId, collectAt: count }),
+  ]),
+});
+
+export interface OwnerRpc {
+  claim(ref: string, expiresAt: number, cap: number): Promise<{ ok: true; expiresAt: number } | { ok: false; reason: 'capacity' }>;
+  release(ref: string): Promise<void>;
+}
 
 export type EngineTurnRef = v.InferOutput<typeof turnRef>;
 export type EngineReport = v.InferOutput<typeof report>;
@@ -95,7 +115,7 @@ export type EngineRecord = v.InferOutput<typeof engineRecord>;
 export type Slot = EngineRecord['slot'];
 export type Live = Extract<Slot, { phase: 'starting' | 'active' }>;
 export type Start = Extract<EngineLinkCall, { op: 'start' }>;
-export type EngineLinkRefusal = 'busy' | 'no_grant' | 'expired' | 'lost' | 'unavailable' | 'launch_limit';
+export type EngineLinkRefusal = 'capacity' | 'busy' | 'no_grant' | 'expired' | 'lost' | 'unavailable' | 'launch_limit';
 export type EngineLinkResult =
   | { ok: true; reply?: unknown; spent?: number; report?: EngineReport }
   | { ok: false; reason: EngineLinkRefusal };

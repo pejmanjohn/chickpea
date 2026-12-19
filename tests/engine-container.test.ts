@@ -29,10 +29,10 @@ test('a racing turn cannot enter during boot, and a completed release never reus
   assert.equal((await link(release(jobFor()))).ok, false);
   assert.equal(calls.killed, 0);
   assert.ok((await link(release(first.request.job))).ok);
-  await setImmediate(); // Let the fixture's background destroy finish before reuse.
+  await setImmediate(); // Let the fixture's background destroy finish before replay.
   assert.equal(calls.killed, 1);
-  assert.ok((await link(start())).ok);
-  assert.notEqual(calls.started[1]?.env.CHICKPEA_ENGINE_KEY, options.env.CHICKPEA_ENGINE_KEY);
+  assert.deepEqual(await link(start()), { ok: false, reason: 'no_grant' });
+  assert.equal(calls.started.length, 1);
   await link(release(first.request.job));
   assert.equal(calls.killed, 1);
 });
@@ -73,7 +73,7 @@ test('an older or unrouted idle release cannot displace a newer cancellation', a
   assert.deepEqual(await link(start(cancelled)), { ok: false, reason: 'no_grant' });
   assert.equal(container.calls.started.length, 1);
   const later = jobFor(clock.now + 120_000);
-  assert.ok((await link(release(later))).ok);
+  assert.equal((await link(release(later))).ok, false);
   assert.deepEqual(await link(start(later)), { ok: false, reason: 'no_grant' });
 });
 
@@ -107,7 +107,7 @@ test('the cutoff bounds the alarm, invalidates unspent permits and tolerates rel
   assert.deepEqual(await egress({ op: 'spend', placeholder, model: turn.apiModel }), { allow: false });
   await alarm();
   assert.equal(container.calls.killed, 1);
-  assert.equal(storage.alarm, null);
+  assert.equal(storage.alarm, job.expiresAt + 60_000);
   assert.ok((await link(release(job))).ok);
   assert.equal((await link(start())).ok, false);
   assert.equal(container.calls.started.length, 1);
@@ -128,7 +128,7 @@ test('unconfirmed destruction revokes authority and blocks reuse until cleanup c
   container.api.destroy = destroy;
   clock.now = storage.alarm;
   await alarm();
-  assert.ok((await link(start())).ok);
+  assert.deepEqual(await link(start()), { ok: false, reason: 'no_grant' });
 });
 
 test('a failed intercept, wrong label or unauthenticated daemon cannot receive a turn', async t => {

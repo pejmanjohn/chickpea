@@ -33,7 +33,7 @@ import { noteAgentAuthoringActivation } from '../src/management/workspace-change
 import { memoryToolPolicyInterceptor, observeMemoryToolPolicy } from '../src/memory/tool-policy.ts';
 import type { Fetcher } from '@cloudflare/workers-types';
 import { EngineTiming, type EngineTrace } from '../src/sandbox/native/engine-timing.ts';
-import { EngineMemory } from './fixtures/engine-storage.ts';
+import { EngineMemory, availableOwner } from './fixtures/engine-storage.ts';
 import { EngineStore } from '../src/sandbox/native/engine-store.ts';
 import { EngineState, type EngineContainer } from '../src/sandbox/native/engine-container.ts';
 import { engineSandboxId, nativeEnginesConfigured } from '../src/sandbox/native/engine-config.ts';
@@ -104,10 +104,9 @@ interface Launch {
   };
 }
 
-/** The Agent's engine object and its container. */
+/** One engine object and container per turn, sharing the fake model server. */
 async function engineSandboxStandIn(enabled: () => boolean) {
   const directory = mkdtempSync(join(tmpdir(), 'chickpea-engine-stand-in-'));
-  const storage = new EngineMemory();
   const seen = {
     link: [] as string[], launches: [] as Launch[], reports: [] as EngineReport[],
     /** Called once a poll has answered after the report of a request that never finished was stored. */
@@ -116,89 +115,116 @@ async function engineSandboxStandIn(enabled: () => boolean) {
     mode: 'answer',
     continueAnswer: undefined as Promise<void> | undefined,
   };
-  let daemon: { handle(input: DaemonInput): Promise<DaemonOutput> } | undefined;
+  function createInstance(ref: string) {
+    const storage = new EngineMemory();
+    let daemon: { handle(input: DaemonInput): Promise<DaemonOutput> } | undefined;
 
-  let labels: Record<string, string> = {};
-  const image = 'test@sha256:' + 'a'.repeat(64);
-  const container: EngineContainer = {
-    images: { engine: image },
-    get running() { return daemon !== undefined; },
-    async inspect() { return daemon ? { image, labels } : null; },
-    async interceptAllOutboundHttp() {},
-    async interceptOutboundHttps() {},
-    async setInactivityTimeout() {},
-    getTcpPort(port) {
-      return { async fetch(request) {
-        assert.equal(port, ENGINE_DAEMON_PORT);
-        if (!daemon) throw new TypeError('connection refused');
-        const output = await daemon.handle({
-          method: request.method, path: new URL(request.url).pathname,
-          key: request.headers.get(ENGINE_KEY_HEADER) ?? undefined, body: await request.text(),
-        });
-        return output.body === undefined
-          ? new Response(null, { status: output.status })
-          : Response.json(output.body, { status: output.status });
-      } };
-    },
-    start(options) {
-      labels = options.labels;
-      const timing = new EngineTiming();
-      daemon = { handle: engineDaemon({
-        timing,
-        boot: randomUUID(), key: options.env.CHICKPEA_ENGINE_KEY!,
-        execution(launch) {
-          const home = mkdtempSync(join(directory, 'launch-'));
-          const reportFile = join(home, 'report.json');
-          const binary = join(home, 'claude');
-          const { mode } = seen;
-          writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${FAKE_CLI}' '${mode}' '${reportFile}' '${READ}' "$@"\n`);
-          chmodSync(binary, 0o755);
-          seen.launches.push({
-            mode, placeholder: launch.placeholder,
-            report: () => JSON.parse(readFileSync(reportFile, 'utf8')),
+    let labels: Record<string, string> = {};
+    const image = 'test@sha256:' + 'a'.repeat(64);
+    const container: EngineContainer = {
+      images: { engine: image },
+      get running() { return daemon !== undefined; },
+      async inspect() { return daemon ? { image, labels } : null; },
+      async interceptAllOutboundHttp() {},
+      async interceptOutboundHttps() {},
+      async setInactivityTimeout() {},
+      getTcpPort(port) {
+        return { async fetch(request) {
+          assert.equal(port, ENGINE_DAEMON_PORT);
+          if (!daemon) throw new TypeError('connection refused');
+          const output = await daemon.handle({
+            method: request.method, path: new URL(request.url).pathname,
+            key: request.headers.get(ENGINE_KEY_HEADER) ?? undefined, body: await request.text(),
           });
-          return claudeCodeExecution({
-            timing, ...launch, ...fixtureLauncher, sweep: () => true, fixtureMessagesUrl, binary, home: join(home, 'home'), uid: process.getuid!(), gid: process.getgid!(),
-            caFile: '/etc/cloudflare/certs/cloudflare-containers-ca.crt',
-          });
-        },
-      }) };
-    },
-    async destroy() { daemon = undefined; },
-  };
-  const state = new EngineState({
-    allowed: enabled, store: new EngineStore(storage), container, now: Date.now,
-    until: Date.now() + 3_600_000, wait: async () => {}, outbound: () => ({} as Fetcher),
-  });
-
-  async function modelRequest(placeholder: string, model: string) {
-    const spent = await state.egress({ op: 'spend', placeholder, model });
-    if (!spent.allow) return;
-    const { seq } = spent;
-    const launch = seen.launches.at(-1)!;
-    launch.spent = grant()!.spent;
-    launch.grantLaunches = grant()!.launches;
-    const request = seen.reports.length + 1;
-    const cut = (launch.mode === 'stop-mid-read' || launch.mode === 'stop-stream') && seq > 1;
-    const report: EngineReport = {
-      seq, responseId: `msg_stand_in_${request}`, state: cut ? 'started' : 'final',
-      usage: { input: 1_000 + request, output: cut ? 0 : 20 + request, cacheRead: 300, cacheWrite: 40 },
+          return output.body === undefined
+            ? new Response(null, { status: output.status })
+            : Response.json(output.body, { status: output.status });
+        } };
+      },
+      start(options) {
+        labels = options.labels;
+        const timing = new EngineTiming();
+        daemon = { handle: engineDaemon({
+          timing,
+          boot: randomUUID(), key: options.env.CHICKPEA_ENGINE_KEY!,
+          execution(launch) {
+            const home = mkdtempSync(join(directory, 'launch-'));
+            const reportFile = join(home, 'report.json');
+            const binary = join(home, 'claude');
+            const { mode } = seen;
+            writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${FAKE_CLI}' '${mode}' '${reportFile}' '${READ}' "$@"\n`);
+            chmodSync(binary, 0o755);
+            seen.launches.push({
+              mode, placeholder: launch.placeholder,
+              report: () => JSON.parse(readFileSync(reportFile, 'utf8')),
+            });
+            return claudeCodeExecution({
+              timing, ...launch, ...fixtureLauncher, sweep: () => true, fixtureMessagesUrl, binary, home: join(home, 'home'), uid: process.getuid!(), gid: process.getgid!(),
+              caFile: '/etc/cloudflare/certs/cloudflare-containers-ca.crt',
+            });
+          },
+        }) };
+      },
+      async destroy() { daemon = undefined; },
     };
-    const recorded = await state.egress({ op: 'report', placeholder, report });
-    if (!recorded.allow || recorded.seq !== seq) return;
-    seen.reports.push(report);
-    return report;
+    const state = new EngineState({
+      owner: () => availableOwner, cap: () => 4,
+      allowed: target => enabled() && engineSandboxId(target.turnJobId) === ref, store: new EngineStore(storage), container, now: Date.now,
+      until: Date.now() + 3_600_000, wait: async () => {}, outbound: () => ({} as Fetcher),
+    });
+
+    async function modelRequest(placeholder: string, model: string) {
+      const spent = await state.egress({ op: 'spend', placeholder, model });
+      if (!spent.allow) return;
+      const { seq } = spent;
+      const launch = seen.launches.find(item => item.placeholder === placeholder)!;
+      launch.spent = grant()!.spent;
+      launch.grantLaunches = grant()!.launches;
+      const request = seen.reports.length + 1;
+      const cut = (launch.mode === 'stop-mid-read' || launch.mode === 'stop-stream') && seq > 1;
+      const report: EngineReport = {
+        seq, responseId: `msg_stand_in_${request}`, state: cut ? 'started' : 'final',
+        usage: { input: 1_000 + request, output: cut ? 0 : 20 + request, cacheRead: 300, cacheWrite: 40 },
+      };
+      const recorded = await state.egress({ op: 'report', placeholder, report });
+      if (!recorded.allow || recorded.seq !== seq) return;
+      seen.reports.push(report);
+      return report;
+    }
+
+    function grant() {
+      const slot = (storage.value as EngineRecord | undefined)?.slot;
+      return slot && 'grant' in slot ? slot.grant : undefined;
+    }
+
+    const sandbox: EngineSandbox = {
+      async engineLink(call: EngineLinkCall) {
+        const command = call.op === 'exchange' ? call.request.command : undefined;
+        if (command?.kind !== 'poll') seen.link.push(command?.kind ?? call.op);
+        if (command?.kind === 'result' && command.reads) {
+          seen.launches.at(-1)!.resultReads = command.reads.map(({ name }) => name);
+        }
+        if (seen.mode === 'late-spend' && command?.kind === 'result' && command.seq === 4) {
+          await modelRequest(seen.launches.at(-1)!.placeholder, MODEL_ID);
+        }
+        const result = await state.link(call);
+        if (call.op === 'start' && call.replaces && result.ok) {
+          const previous = seen.launches.at(-2)!;
+          seen.launches.at(-1)!.previousAllowed = (await state.egress({ op: 'check', placeholder: previous.placeholder })).allow;
+        }
+        if (command?.kind === 'poll' && result.ok && result.report?.state === 'started') seen.onWaiting?.();
+        return result;
+      },
+    };
+    return { sandbox, modelRequest, grant };
   }
 
-  function grant() {
-    const slot = (storage.value as EngineRecord | undefined)?.slot;
-    return slot && 'grant' in slot ? slot.grant : undefined;
-  }
-
+  const instances = new Map<string, ReturnType<typeof createInstance>>();
   const messages = createServer(async (req, res) => {
     if (req.method !== 'POST' || req.url !== '/v1/messages') return res.writeHead(404).end();
     const body = await json(req) as { placeholder: string; model: string };
-    const report = await modelRequest(body.placeholder, body.model);
+    const instance = [...instances.values()].find(item => item.grant()?.placeholder === body.placeholder);
+    const report = await instance?.modelRequest(body.placeholder, body.model);
     if (!report) return res.writeHead(403).end();
     if (seen.continueAnswer && report.seq > 1) {
       res.write(JSON.stringify(PARAGRAPH + '\n\n') + '\n');
@@ -214,29 +240,14 @@ async function engineSandboxStandIn(enabled: () => boolean) {
   assert.ok(address && typeof address === 'object');
   const fixtureMessagesUrl = `http://127.0.0.1:${address.port}`;
 
-  const sandbox: EngineSandbox = {
-    async engineLink(call: EngineLinkCall) {
-      const command = call.op === 'exchange' ? call.request.command : undefined;
-      if (command?.kind !== 'poll') seen.link.push(command?.kind ?? call.op);
-      if (command?.kind === 'result' && command.reads) {
-        seen.launches.at(-1)!.resultReads = command.reads.map(({ name }) => name);
-      }
-      if (seen.mode === 'late-spend' && command?.kind === 'result' && command.seq === 4) {
-        await modelRequest(seen.launches.at(-1)!.placeholder, MODEL_ID);
-      }
-      const result = await state.link(call);
-      if (call.op === 'start' && call.replaces && result.ok) {
-        const previous = seen.launches.at(-2)!;
-        seen.launches.at(-1)!.previousAllowed = (await state.egress({ op: 'check', placeholder: previous.placeholder })).allow;
-      }
-      if (command?.kind === 'poll' && result.ok && result.report?.state === 'started') seen.onWaiting?.();
-      return result;
-    },
-  };
   return {
-    sandbox, seen, state,
-    grant,
-    hosted: () => storage.value !== undefined,
+    seen,
+    forTurn(name: string) {
+      if (!instances.has(name)) instances.set(name, createInstance(name));
+      return instances.get(name)!.sandbox;
+    },
+    grant: () => [...instances.values()].map(item => item.grant()).find(Boolean),
+    hosted: () => instances.size > 0,
     close() {
       messages.close();
       rmSync(directory, { recursive: true, force: true });
@@ -418,8 +429,8 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             },
           }) },
           ENGINE: {
-            idFromName(name: string) { assert.equal(name, engineSandboxId(AGENT)); return name; },
-            get: () => standIn.sandbox,
+            idFromName(name: string) { assert.equal(name, engineSandboxId(stagedReads.at(-1)!)); return name; },
+            get: (name: string) => standIn.forTurn(name),
           },
           ...(present ? { CHICKPEA_NATIVE_ENGINES: engines } : {}),
         };

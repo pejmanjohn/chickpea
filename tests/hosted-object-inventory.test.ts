@@ -542,7 +542,10 @@ const ADDRESSING_SITES: Record<string, { covered: string; sites: readonly string
   },
   'sandbox/native/engine-worker.ts': {
     covered: "standalone engine: confirms the object's own name after the tenancy check",
-    sites: ['return env.ENGINE.idFromName(engineSandboxId(turn.agentId)).toString() === containerId;'],
+    sites: [
+      'owner: name => env.ENGINE_OWNER.getByName(name),',
+      'return env.ENGINE.idFromName(engineSandboxId(turn.turnJobId)).toString() === containerId;',
+    ],
   },
   'sandbox/native/engine-outbound.ts': {
     covered: "standalone engine only, addressed by the intercepted container ID",

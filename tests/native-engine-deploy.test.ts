@@ -28,7 +28,7 @@ const digest = 'sha256:' + '1'.repeat(64);
 const image = repository + '@' + digest;
 const shownImage = app + '@' + digest;
 const containers = (engine = image) => [{ name: app, class_name: 'NativeEngine', images: { engine } }];
-const runtime = { migration_tag: 'v1', compatibility_date: '2026-09-30',
+const runtime = { migration_tag: 'v2', compatibility_date: '2026-09-30',
   compatibility_flags: ['nodejs_compat', 'global_fetch_strictly_public'], usage_model: 'standard' };
 const placeholder = 'disabled-parked-native-engine';
 const token = 'fake-private-engine-credential';
@@ -64,6 +64,7 @@ function harness(t: TestContext) {
     bindingIdentities: { TAG_STATE: 'state' }, schemaGeneration: 'v12',
   };
   const state = {
+    migration: 'v2', missingTag: false, ownerClass: 'EngineOwner', ownerId: 'c'.repeat(32), ownerScript: name, omitOwner: false,
     expiresAt: now + 2 * 86_400_000, remaining: 86_400_000, moved: false, changedAfterUpload: false,
     sharedEnd: Infinity, buildMs: 0, lateUpload: false, ignoreSignal: false, lost: false, signalStep: 'deploy',
     onlyListed: false, dropped: false, lag: false, missing: false, signal: '', stderr: token, badImage: '', failPark: false, failSettings: false, failDelete: false, duplicate: false,
@@ -198,11 +199,12 @@ function harness(t: TestContext) {
           logpush: false, tail_consumers: [], streaming_tail_consumers: [], upload_source_maps: false,
           vars: { ...vars, CHICKPEA_ENGINE_UNTIL: String(Math.min(Number(env.CHICKPEA_ENGINE_UNTIL), state.expiresAt,
             state.sharedEnd, state.clock + 86_400_000)) },
-          durable_objects: { bindings: [{ name: 'ENGINE', class_name: 'NativeEngine' }] },
-          migrations: [{ tag: 'v1', new_sqlite_classes: ['NativeEngine'] }],
+          durable_objects: { bindings: [{ name: 'ENGINE', class_name: 'NativeEngine' }, { name: 'ENGINE_OWNER', class_name: 'EngineOwner' }] },
+          migrations: [{ tag: 'v1', new_sqlite_classes: ['NativeEngine'] }, { tag: 'v2', new_sqlite_classes: ['EngineOwner'] }],
           containers: [{ name: app, class_name: 'NativeEngine', scheduling_policy: 'durable_object',
             images: { engine: { image } }, observability: { logs: { enabled: false } } }],
         });
+        state.migration = 'v2';
         state.vars = config.vars;
         state.containers = containers(state.badImage || image);
         state.exists = state.app = true;
@@ -244,6 +246,7 @@ function harness(t: TestContext) {
         assert.ok(init.body instanceof FormData);
         assert.deepEqual(JSON.parse(String(init.body.get('settings'))), { bindings: [
           { type: 'durable_object_namespace', name: 'ENGINE', class_name: 'NativeEngine' },
+          ...(state.migration === 'v2' && !state.missingTag ? [{ type: 'durable_object_namespace', name: 'ENGINE_OWNER', class_name: 'EngineOwner' }] : []),
           { name: secret, type: 'secret_text', text: placeholder },
           ...Object.entries(inert).map(([name, text]) => ({ name, type: 'plain_text', text })),
         ] });
@@ -266,10 +269,13 @@ function harness(t: TestContext) {
         return ok({});
       }
       assert.equal(init.method, 'GET');
+      if (path === '/workers/services/' + name && state.missingTag) return Response.json({ success: false }, { status: 503 });
       if (path === '/workers/services/' + name) return state.exists
-        ? ok({ id: state.name, default_environment: { environment: 'production', script: { migration_tag: 'v1' } } })
+        ? ok({ id: state.name, default_environment: { environment: 'production', script: { migration_tag: state.migration } } })
         : Response.json({ success: false, errors: [{ code: 10090 }] }, { status: 404 });
       const companionBindings = [
+        ...(state.migration === 'v2' && !state.omitOwner ? [{ name: 'ENGINE_OWNER', type: 'durable_object_namespace',
+          class_name: state.ownerClass, namespace_id: state.ownerId, script_name: state.ownerScript }] : []),
         { name: 'ENGINE', type: 'durable_object_namespace', class_name: 'NativeEngine', namespace_id: id, script_name: name },
         { name: secret, type: 'secret_text', text: token },
         ...Object.entries(state.vars).map(([key, text]) => ({ type: 'plain_text', name: key, text })),
@@ -865,4 +871,31 @@ test('cleanup rejects an account without the registered main version before chan
     await assert.rejects(h.run(command), /version-main.*404/);
     assert.deepEqual(h.mutations, []);
   }
+});
+
+test('verify requires a separate local owner namespace and the appended migration', async t => {
+  for (const fault of [{ migration: 'v1' }, { omitOwner: true }, { ownerClass: 'NativeEngine' },
+    { ownerScript: 'other' }, { ownerId: id }, { ownerId: 'bad' }]) {
+    const h = harness(t);
+    Object.assign(h.state, fault);
+    await assert.rejects(h.run('verify'), /migration_tag|ENGINE_OWNER/);
+    assert.deepEqual(h.mutations, []);
+  }
+});
+
+test('a v1 companion can still park and upgrade to both v2 bindings', async t => {
+  const h = harness(t);
+  h.state.migration = 'v1';
+  await h.run('park');
+  await h.run('deploy');
+  assert.equal(h.state.migration, 'v2');
+  await h.run('verify');
+});
+
+test('an unavailable class version cannot block the inert bindings patch', async t => {
+  const h = harness(t);
+  h.state.missingTag = true;
+  await h.run('park');
+  assert.deepEqual(h.state.vars, inert);
+  assert.equal(h.state.uploadedValue, placeholder);
 });

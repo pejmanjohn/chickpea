@@ -102,7 +102,7 @@ export interface OpenEngineTurn {
 export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   const { plan, turnJobId, instanceId, submissionId } = input;
   const authority = input.authority ?? liveEngineAuthority(input.env);
-  const host = input.host ?? engineHost(input.env, plan.agentId);
+  const host = input.host ?? engineHost(input.env, turnJobId);
   const route = () => authority.route(plan.agentId, plan.model);
   const timing = new MainTiming();
   let launches = 0;

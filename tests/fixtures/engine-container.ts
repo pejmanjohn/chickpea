@@ -5,15 +5,15 @@ import type { Fetcher } from '@cloudflare/workers-types';
 import { engineSandboxId } from '../../src/sandbox/native/engine-config.ts';
 import { EngineState, type EngineContainer } from '../../src/sandbox/native/engine-container.ts';
 import { EngineStore } from '../../src/sandbox/native/engine-store.ts';
-import type { EngineEgressCall, EngineLinkCall, EngineLinkResult, EngineRecord } from '../../src/sandbox/native/engine-contract.ts';
-import { EngineMemory } from './engine-storage.ts';
+import type { EngineEgressCall, EngineLinkCall, EngineLinkResult, EngineRecord, OwnerRpc } from '../../src/sandbox/native/engine-contract.ts';
+import { EngineMemory, availableOwner } from './engine-storage.ts';
 import { engineDaemon, type DaemonInput, type DaemonOutput } from '../../src/sandbox/native/daemon.ts';
 import { ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, type EngineLaunch } from '../../src/sandbox/native/daemon-protocol.ts';
 import { readProgress } from '../../src/sandbox/native/practice-worker.ts';
 
 export function jobFor(expiresAt = Date.now() + 300_000) {
   return {
-    hostId: String(engineSandboxId(turn.agentId)), harness: 'claude-code', model: 'anthropic/claude-sonnet-4-6', fundingId: turn.ownerMembershipId,
+    hostId: String(engineSandboxId(turn.turnJobId)), harness: 'claude-code', model: 'anthropic/claude-sonnet-4-6', fundingId: turn.ownerMembershipId,
     instanceId: 'instance', submissionId: String(randomUUID()), generation: 1, expiresAt,
   };
 }
@@ -110,6 +110,7 @@ export function setup(t: TestContext) {
 
   const container = { api, calls, launches, state, stopSessions, rebootWithSameKey: () => boot(daemons.at(-1)!.key) };
   const deps = {
+    owner: (_id: string): OwnerRpc => availableOwner, cap: () => 4,
     store: new EngineStore(storage), container: api, outbound: () => ({} as Fetcher),
     allowed: () => true, until: clock.now + 3_600_000, now: () => clock.now, wait: async (ms: number) => { clock.now += ms; },
   };

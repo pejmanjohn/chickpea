@@ -4,6 +4,7 @@ import { test } from 'node:test';
 
 import type { EngineRpc } from '../src/sandbox/native/engine-contract.ts';
 import { jobFor, setup, startCommand, turn } from './fixtures/engine-container.ts';
+import { availableOwner } from './fixtures/engine-storage.ts';
 import { reachable } from './helpers/import-graph.ts';
 
 const hooks = registerHooks({
@@ -37,6 +38,7 @@ test('both intercepts reach the owning object and deny spoofed hosts, tenancy an
     CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
     CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: turn.agentId, ownerMembershipId: turn.ownerMembershipId, engine: 'claude-code' }]),
     get NATIVE_ENGINE_CLAUDE_TOKEN() { tokenReads++; return 'sk-ant-oat01-cpe-' + 'b'.repeat(32); },
+    ENGINE_OWNER: { getByName: () => availableOwner },
     ENGINE: {
       idFromName: () => objectId,
       idFromString: (id: string) => id,

@@ -353,7 +353,7 @@ test('close returns at the cleanup deadline when the Sandbox never answers the r
   /** A turn over the real host whose one launch is still to be released. */
   function launched(release: () => Promise<EngineLinkResult>) {
     const sandbox = { engineLink: async (call: EngineLinkCall): Promise<EngineLinkResult> => call.op === 'release' ? release() : { ok: true } };
-    const host = engineHost(undefined, AGENT, { sandbox });
+    const host = engineHost(undefined, TURN, { sandbox });
     const turn = open({ authority: authority().authority, host });
     host.open(ref);
     return turn;
@@ -513,7 +513,7 @@ async function answering(t: TestContext) {
     assert.deepEqual(await spend(), { allow: true, seq });
     assert.deepEqual(await egress({ op: 'report', placeholder: grant()!.placeholder, report: report(seq) }), { allow: true, seq });
   };
-  const host = engineHost(undefined, AGENT, { sandbox: { engineLink: link } });
+  const host = engineHost(undefined, TURN, { sandbox: { engineLink: link } });
   const turn = open({ authority: authority().authority, host });
   const messages = [system, request('Order?')];
   const tool = await turn.harness.step(messages, signal);
@@ -525,7 +525,7 @@ async function answering(t: TestContext) {
   return { ...fixture, engine, turn, answer, stop, tasks, traces, spend, last: report(3) };
 }
 
-test('Flue receives the answer and last usage while destroy is blocked, with the same Agent still fenced', { timeout: 3000 }, async t => {
+test('Flue receives the answer and last usage while destroy is blocked, with the same turn still fenced', { timeout: 3000 }, async t => {
   const { container, answer, turn, stop, tasks, traces, deps, storage, spend, link, last } = await answering(t);
   const blocked = Promise.withResolvers<void>();
   const destroying = Promise.withResolvers<void>();
@@ -543,7 +543,7 @@ test('Flue receives the answer and last usage while destroy is blocked, with the
   assert.equal(traces.filter(trace => trace.process === 'main').length, 1);
   assert.equal(container.api.running, true);
   assert.deepEqual(await spend(), { allow: false });
-  const next = engineHost(undefined, AGENT, { sandbox: { engineLink: link } });
+  const next = engineHost(undefined, TURN, { sandbox: { engineLink: link } });
   const other = open({ authority: authority().authority, host: next });
   await assert.rejects(other.harness.step([system, request('Next?')], signal), { reason: 'busy' });
   await other.close();
@@ -553,7 +553,7 @@ test('Flue receives the answer and last usage while destroy is blocked, with the
   assert.ok(end.endMs >= main.spans.find(span => span.phase === 'release')!.endMs);
   blocked.resolve();
   await Promise.all(tasks);
-  assert.equal((await deps.store.read()).phase, 'idle');
+  assert.equal((await deps.store.read()).phase, 'retired');
   assert.ok(traces.some(trace => trace.launchRef === main.launchRef && trace.process === 'companion' &&
     trace.spans.some(span => span.phase === 'destroy' && span.outcome === 'ok')));
 });
@@ -592,7 +592,10 @@ test('eviction after the answer leaves the alarm alone to retry until inspection
   container.api.inspect = inspect;
   clock.now = storage.alarm!;
   await alarm();
-  assert.equal((await deps.store.read()).phase, 'idle');
+  assert.equal((await deps.store.read()).phase, 'retired');
+  assert.ok(storage.alarm);
+  clock.now = storage.alarm;
+  await alarm();
   assert.equal(storage.alarm, null);
 });
 
@@ -627,7 +630,7 @@ for (const phase of ['erase', 'closing'] as const) {
     await Promise.all(tasks);
     assert.equal(container.calls.killed, 1);
     assert.deepEqual(await spend(), { allow: false });
-    assert.equal((await deps.store.read()).phase, 'idle');
+    assert.equal((await deps.store.read()).phase, 'retired');
   });
 }
 

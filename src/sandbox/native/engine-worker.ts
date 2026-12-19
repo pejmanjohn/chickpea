@@ -1,12 +1,16 @@
 import type { DurableObjectId, Fetcher } from '@cloudflare/workers-types';
 import { DurableObject, type DurableObjectState, WorkerEntrypoint } from 'cloudflare:workers';
-import { engineSandboxId, engineUntil, parseEngineRoutes } from './engine-config.ts';
+import { engineOwnerCap, engineSandboxId, engineUntil, parseEngineRoutes } from './engine-config.ts';
 import { EngineState, type EngineContainer } from './engine-container.ts';
-import type { EngineEgressCall, EngineLinkCall, EngineRpc } from './engine-contract.ts';
+import type { EngineEgressCall, EngineLinkCall, EngineRpc, OwnerRpc } from './engine-contract.ts';
 import { engineModelOutbound } from './engine-outbound.ts';
 import { EngineStore, type EngineStorage } from './engine-store.ts';
 
+export { EngineOwner } from './engine-owner.ts';
+
 interface CompanionEnv {
+  ENGINE_OWNER: { getByName(name: string): OwnerRpc };
+  CHICKPEA_ENGINE_OWNER_CAP?: string;
   ENGINE: {
     idFromName(name: string): DurableObjectId;
     idFromString(id: string): DurableObjectId;
@@ -33,6 +37,8 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
     const containerId = ctx.id.toString();
     const routes = parseEngineRoutes(env.CHICKPEA_NATIVE_ENGINES);
     this.#state = new EngineState({
+      owner: name => env.ENGINE_OWNER.getByName(name),
+      cap: () => engineOwnerCap(env.CHICKPEA_ENGINE_OWNER_CAP),
       store: new EngineStore(ctx.storage), container: ctx.container,
       outbound: () => ctx.exports.EngineOutbound({ props: { containerId } }),
       until: engineUntil(env.CHICKPEA_ENGINE_UNTIL), now: Date.now,
@@ -41,7 +47,7 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
       allowed(turn) {
         if (env.CHICKPEA_TENANCY !== 'standalone' || !routes.some(route =>
           route.agentId === turn.agentId && route.ownerMembershipId === turn.ownerMembershipId)) return false;
-        return env.ENGINE.idFromName(engineSandboxId(turn.agentId)).toString() === containerId;
+        return env.ENGINE.idFromName(engineSandboxId(turn.turnJobId)).toString() === containerId;
       },
     });
     if (ctx.container?.running) ctx.blockConcurrencyWhile(() => ctx.container.setInactivityTimeout(300_000));

@@ -71,8 +71,14 @@ function configFor(name, account_id, vars, image) {
     workers_dev: false, preview_urls: false, routes: [],
     observability: { enabled: false, logs: { enabled: false, invocation_logs: false }, traces: { enabled: false } },
     logpush: false, tail_consumers: [], streaming_tail_consumers: [], upload_source_maps: false,
-    vars, durable_objects: { bindings: [{ name: 'ENGINE', class_name: 'NativeEngine' }] },
-    migrations: [{ tag: 'v1', new_sqlite_classes: ['NativeEngine'] }],
+    vars, durable_objects: { bindings: [
+      { name: 'ENGINE', class_name: 'NativeEngine' },
+      { name: 'ENGINE_OWNER', class_name: 'EngineOwner' },
+    ] },
+    migrations: [
+      { tag: 'v1', new_sqlite_classes: ['NativeEngine'] },
+      { tag: 'v2', new_sqlite_classes: ['EngineOwner'] },
+    ],
     containers: [{ name: name + '-app', class_name: 'NativeEngine', scheduling_policy: 'durable_object',
       images: { engine: { image } }, observability: { logs: { enabled: false } } }],
   };
@@ -209,9 +215,15 @@ async function park(api, name) {
   const replacement = { type: 'secret_text', name: secret, text: parked };
   // Remove spending authority first, even if the settings endpoint rejects the binding update.
   await api(base + '/secrets', 'PUT', { body: JSON.stringify(replacement) });
+  // Keep the owner binding on v2. A failed version lookup must not
+  // prevent the original inert settings patch from being attempted.
+  const service = await api('/workers/services/' + name).catch(() => undefined);
+  const ownerBinding = service?.default_environment?.script?.migration_tag === 'v2'
+    ? [{ type: 'durable_object_namespace', name: 'ENGINE_OWNER', class_name: 'EngineOwner' }] : [];
   const body = new FormData();
   body.set('settings', JSON.stringify({ bindings: [
-    { type: 'durable_object_namespace', name: 'ENGINE', class_name: 'NativeEngine' }, replacement,
+    { type: 'durable_object_namespace', name: 'ENGINE', class_name: 'NativeEngine' },
+    ...ownerBinding, replacement,
     ...Object.entries(inert).map(([name, text]) => ({ type: 'plain_text', name, text })),
   ] }));
   try {
@@ -500,7 +512,7 @@ export async function nativeEngineCommand(args, {
     } else if (command === 'delete') {
       await deleteCompanion({ api, name, account, run, print, sleep: ms => sleep(ms, undefined, { signal: interruption }) });
     } else {
-      const before = await inspect(api, name, repository);
+      const before = await inspect(api, name, repository, undefined, { allowLegacy: true });
       requireState(!before.application || before.exists, 'Delete the orphan companion application before deploying.');
       const image = await buildImage(run, appName, repository, now);
       const end = holdUntil(lane);

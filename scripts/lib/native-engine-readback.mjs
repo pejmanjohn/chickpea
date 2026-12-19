@@ -161,7 +161,7 @@ async function checkExposure(api, name, environment) {
   if (settings.upload_source_maps !== undefined) expect('settings.upload_source_maps', settings.upload_source_maps, false);
 }
 
-export async function inspect(api, name, repository, expected) {
+export async function inspect(api, name, repository, expected, { allowLegacy = false } = {}) {
   const service = await api('/workers/services/' + name, 'GET', { missing: true });
   const app = await application(api, name);
   const report = { name, exists: Boolean(service), application: app && { name: app.name, scheduling_policy: app.scheduling_policy } };
@@ -176,12 +176,21 @@ export async function inspect(api, name, repository, expected) {
   expect('service.id', service.id, name);
   const environment = service.default_environment?.environment;
   matches('service.default_environment.environment', environment, /^[a-z0-9_-]+$/i);
-  expect('service.default_environment.script.migration_tag', service.default_environment.script?.migration_tag, 'v1');
+  const tag = service.default_environment.script?.migration_tag;
+  const legacy = allowLegacy && tag === 'v1';
+  if (!legacy) expect('service.default_environment.script.migration_tag', tag, 'v2');
   const { resources } = await currentVersion(api, name);
   const engine = binding(resources.bindings, 'ENGINE', 'durable_object_namespace');
   expect('ENGINE.class_name', engine.class_name, 'NativeEngine');
   expect('ENGINE.script_name', engine.script_name ?? name, name);
   matches('ENGINE.namespace_id', engine.namespace_id, /^[a-f0-9-]{32,36}$/i);
+  if (!legacy) {
+    const owner = binding(resources.bindings, 'ENGINE_OWNER', 'durable_object_namespace');
+    expect('ENGINE_OWNER.class_name', owner.class_name, 'EngineOwner');
+    expect('ENGINE_OWNER.script_name', owner.script_name ?? name, name);
+    matches('ENGINE_OWNER.namespace_id', owner.namespace_id, /^[a-f0-9-]{32,36}$/i);
+    requireState(owner.namespace_id !== engine.namespace_id, 'ENGINE_OWNER must have a separate namespace.');
+  }
   if (app) {
     expect('application.id', app.id, engine.namespace_id);
     expect('application.scheduling_policy', app.scheduling_policy, 'durable_object');
@@ -193,7 +202,7 @@ export async function inspect(api, name, repository, expected) {
     vars[key] = binding(resources.bindings, key, 'plain_text').text;
     if (expected) expect(key + '.text', vars[key], expected.vars[key]);
   }
-  expect('resources.bindings.length', resources.bindings.length, 5);
+  expect('resources.bindings.length', resources.bindings.length, legacy ? 5 : 6);
   expect('CHICKPEA_TENANCY.text', vars.CHICKPEA_TENANCY, 'standalone');
   const parked = vars.CHICKPEA_ENGINE_UNTIL === '0';
   if (parked) expect('CHICKPEA_NATIVE_ENGINES.text', vars.CHICKPEA_NATIVE_ENGINES, '[]');

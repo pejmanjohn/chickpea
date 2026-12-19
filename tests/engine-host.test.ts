@@ -28,7 +28,7 @@ function stand(answer: (call: EngineLinkCall) => EngineLinkResult | Promise<Engi
       return answer(call);
     },
   };
-  return { calls, host: engineHost(undefined, AGENT, { sandbox }) };
+  return { calls, host: engineHost(undefined, turn.turnJobId, { sandbox }) };
 }
 
 const ops = (calls: EngineLinkCall[]) => calls.map((call) => call.op === 'exchange' ? call.request.command.kind : call.op);
@@ -47,12 +47,12 @@ async function quiet<T>(run: () => Promise<T>): Promise<{ result: T; warned: unk
 // Defect caught: a job the daemon or the grant refuses (another harness, host
 // or model), one that spends another member's token, or a link that outlives
 // the grant the companion gives it.
-test('a link names the Agent\'s engine object, the owner whose token pays and the model the CLI must request', () => {
+test('a link names the turn\'s engine object, the owner whose token pays and the model the CLI must request', () => {
   const { host } = stand(() => ({ ok: true }));
   const before = Date.now();
   const { job } = host.open(turn);
   assert.deepEqual({ ...job, submissionId: 'x', expiresAt: 0 }, {
-    hostId: engineSandboxId(AGENT), harness: 'claude-code', model: 'anthropic/claude-sonnet-4-6',
+    hostId: engineSandboxId(turn.turnJobId), harness: 'claude-code', model: 'anthropic/claude-sonnet-4-6',
     fundingId: 'member_owner', instanceId: 'instance', submissionId: 'x', generation: 1, expiresAt: 0,
   });
   assert.match(job.submissionId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
@@ -78,19 +78,19 @@ test('opening a link does not wake the engine, and a disconnect replays the same
       },
     },
     get SANDBOX() { throw new Error('Unexpected workspace'); },
-  }, AGENT);
+  }, turn.turnJobId);
   const link = host.open(turn);
   assert.deepEqual(names, []);
   const request = { job: link.job, command: { kind: 'start' as const, turn: startTurn } };
   assert.equal(await link.exchange(request), 'started');
-  assert.deepEqual(names, [engineSandboxId(AGENT), engineSandboxId(AGENT)]);
+  assert.deepEqual(names, [engineSandboxId(turn.turnJobId), engineSandboxId(turn.turnJobId)]);
   assert.deepEqual(calls, Array(2).fill({ op: 'start', turn, request }));
 });
 
 // Defect caught: a refusal read as progress, or one the host retries or waits
 // out, which would hold the turn until its deadline instead of failing it.
 test('every refusal, and a companion that cannot be reached, fails the command that met it once', async () => {
-  const reasons: EngineLinkRefusal[] = ['busy', 'launch_limit', 'lost', 'expired', 'unavailable', 'no_grant'];
+  const reasons: EngineLinkRefusal[] = ['capacity', 'busy', 'launch_limit', 'lost', 'expired', 'unavailable', 'no_grant'];
   for (const reason of reasons) {
     const { host, calls } = stand(() => ({ ok: false, reason }));
     const link = host.open(turn);

@@ -1,25 +1,27 @@
 import { isDeepStrictEqual } from 'node:util';
 import * as v from 'valibot';
-import { engineRecord, type EngineRecord, type Slot } from './engine-contract.ts';
+import { engineRecord, legacyEngineRecord, type EngineRecord, type Slot } from './engine-contract.ts';
 
-const KEY = 'chickpea.native-engine.v1';
+const LEGACY = 'chickpea.native-engine.v1';
+const KEY = 'chickpea.native-engine.v2';
 
 interface Transaction {
   get(key: string): Promise<unknown>;
   put(key: string, value: unknown): Promise<void>;
   setAlarm(at: number): Promise<void>;
-  deleteAlarm(): Promise<void>;
 }
 
 export interface EngineStorage {
   get(key: string): Promise<unknown>;
   transaction<T>(callback: (tx: Transaction) => Promise<T>): Promise<T>;
+  deleteAll(): Promise<void>;
   sync(): Promise<void>;
 }
 
 export function deadline(slot: Slot): number {
   switch (slot.phase) {
-    case 'idle': return Infinity;
+    case 'absent': return Infinity;
+    case 'retired': return slot.collectAt;
     case 'starting': return Math.min(slot.readyBy, slot.grant.expiresAt);
     case 'active': return slot.grant.expiresAt;
     case 'closing': return slot.retryAt;
@@ -27,12 +29,37 @@ export function deadline(slot: Slot): number {
 }
 
 async function stored(storage: Pick<EngineStorage, 'get'>) {
-  const value = await storage.get(KEY);
-  return value === undefined ? { version: 1, slot: { phase: 'idle' } } : value;
+  const [value, legacy] = await Promise.all([storage.get(KEY), storage.get(LEGACY)]);
+  if (legacy !== undefined) throw new Error('Legacy engine is cleanup only.');
+  return value === undefined ? { version: 2, slot: { phase: 'absent' } } : value;
 }
 
 export class EngineStore {
   constructor(private readonly storage: EngineStorage) {}
+
+  // Old addresses receive only alarms. Never copy a v1 grant into a turn.
+  async legacyCleanup(retryAt: number) {
+    const legacy = await this.storage.get(LEGACY);
+    if (legacy === undefined) return false;
+    if (await this.storage.get(KEY) !== undefined) throw new Error('Conflicting engine records.');
+    v.parse(legacyEngineRecord, legacy);
+    await this.storage.transaction(tx => tx.setAlarm(retryAt));
+    await this.storage.sync();
+    return true;
+  }
+
+  async clear() {
+    // The companion compatibility date includes the alarm in deleteAll.
+    await this.storage.deleteAll();
+    await this.storage.sync();
+  }
+
+  async rearm() {
+    await this.storage.transaction(async tx => {
+      const { slot } = v.parse(engineRecord, await stored(tx));
+      if (slot.phase !== 'absent') await tx.setAlarm(deadline(slot));
+    });
+  }
 
   async read() {
     return v.parse(engineRecord, await stored(this.storage)).slot;
@@ -45,8 +72,7 @@ export class EngineStore {
       const result = decide(record);
       if (isDeepStrictEqual(before, record)) return { result, changed: false };
       await tx.put(KEY, record);
-      if (record.slot.phase === 'idle') await tx.deleteAlarm();
-      else await tx.setAlarm(deadline(record.slot));
+      await tx.setAlarm(deadline(record.slot));
       return { result, changed: true };
     });
     if (changed) await this.storage.sync();

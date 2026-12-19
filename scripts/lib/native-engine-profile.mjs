@@ -67,6 +67,7 @@ function overlay(config, selected, env, authority) {
 
 function checkMain(config, expected) {
   const bindings = (config.durable_objects?.bindings ?? []).filter(binding =>
+    binding.name === 'ENGINE_OWNER' || binding.class_name === 'EngineOwner' ||
     binding.name === 'ENGINE' || binding.class_name === 'NativeEngine' || binding.script_name?.endsWith('-native-engine'));
   const vars = config.vars ?? {};
   if (!isDeepStrictEqual(bindings, expected ? [expected.binding] : [])
@@ -74,6 +75,9 @@ function checkMain(config, expected) {
     || ['ENGINE', 'NATIVE_ENGINE_CLAUDE_TOKEN', 'CHICKPEA_ENGINE_UNTIL', 'CHICKPEA_ENGINE_ACTIVATION'].some(key => key in vars)
     || config.services?.some(service => service.binding === 'ENGINE' || service.service?.endsWith('-native-engine')
       || service.entrypoint === 'EngineOutbound')
+    || config.exports?.EngineOwner !== undefined
+    || JSON.stringify(config.migrations ?? []).includes('"EngineOwner"')
+    || config.containers?.some(container => container.class_name === 'EngineOwner')
     || config.exports?.NativeEngine !== undefined
     || JSON.stringify(config.migrations ?? []).includes('"NativeEngine"')
     || config.containers?.some(container => container.class_name === 'NativeEngine' || container.name?.endsWith('-native-engine-app'))) {
