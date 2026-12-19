@@ -18,8 +18,8 @@ const hooks = registerHooks({
 const { NativeEngine, EngineOutbound, default: worker } = await import('../src/sandbox/native/engine-worker.ts');
 hooks.deregister();
 
-test('the companion exposes only the two engine RPCs and alarm, no public service or Sandbox SDK', () => {
-  assert.deepEqual(Object.getOwnPropertyNames(NativeEngine.prototype).sort(), ['alarm', 'constructor', 'engineEgress', 'engineLink']);
+test('the companion exposes only the engine and spare RPCs and alarm, no public service or Sandbox SDK', () => {
+  assert.deepEqual(Object.getOwnPropertyNames(NativeEngine.prototype).sort(), ['alarm', 'constructor', 'engineEgress', 'engineLink', 'spare']);
   assert.equal(worker.fetch().status, 404);
   const graph = reachable(['src/sandbox/native/engine-worker.ts'], true);
   for (const dependency of ['@cloudflare/sandbox', 'src/work/admission.ts', 'node:sqlite', 'node:child_process']) {

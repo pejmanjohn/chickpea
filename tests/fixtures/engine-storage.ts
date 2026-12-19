@@ -2,6 +2,7 @@ import type { EngineStorage } from '../../src/sandbox/native/engine-store.ts';
 
 export class EngineMemory implements EngineStorage {
   value: unknown;
+  route: unknown;
   alarm: number | null = null;
   fire(run: () => Promise<void>) {
     this.alarm = null;
@@ -13,20 +14,24 @@ export class EngineMemory implements EngineStorage {
   syncs = 0;
   private tail = Promise.resolve();
   legacy: unknown;
-  async get(key: string) { return structuredClone(key === 'chickpea.native-engine.v1' ? this.legacy : this.value); }
-  async deleteAll() { this.value = this.legacy = undefined; this.alarm = null; this.synced = false; }
+  async get(key: string) { return structuredClone(key === 'chickpea.engine.route' ? this.route : key === 'chickpea.native-engine.v1' ? this.legacy : this.value); }
+  async deleteAll() { this.value = this.route = this.legacy = undefined; this.alarm = null; this.synced = false; }
   async sync() { this.synced = true; this.syncs++; }
   transaction<T>(callback: Parameters<EngineStorage['transaction']>[0]): Promise<T> {
     const result = this.tail.then(async () => {
       this.transactions++;
-      let { value, alarm } = this;
+      let { value, alarm, route } = this;
       let writes = 0;
       const result = await callback({
         get: key => this.get(key),
-        async put(_, next) { writes++; value = structuredClone(next); },
+        async put(key, next) {
+          writes++;
+          if (key === 'chickpea.engine.route') route = structuredClone(next);
+          else value = structuredClone(next);
+        },
         async setAlarm(at) { writes++; alarm = at; },
       });
-      if (writes) Object.assign(this, { value, alarm, writes: this.writes + writes, synced: false });
+      if (writes) Object.assign(this, { value, alarm, route, writes: this.writes + writes, synced: false });
       return result as T;
     });
     this.tail = result.then(() => {}, () => {});

@@ -353,7 +353,7 @@ export function usageScanner(
 interface OutboundEnv {
   ENGINE: {
     idFromString(id: string): { toString(): string };
-    get(id: { toString(): string }): { engineEgress(call: EngineEgressCall): Promise<EngineEgressResult> };
+    get(id: { toString(): string }): { engineEgress(call: EngineEgressCall, local?: boolean): Promise<EngineEgressResult> };
   };
   CHICKPEA_TENANCY: string;
   CHICKPEA_ENGINE_UNTIL: string;
@@ -515,7 +515,7 @@ async function answer(
   const stub = env.ENGINE.get(id);
   // Engine-specific placeholder prefixes also bind every RPC to the recorded engine.
   const arrival = await timing.measure('provider', 'grant_check',
-    () => stub.engineEgress({ op: 'check', placeholder }), result => !result.allow);
+    () => stub.engineEgress({ op: 'check', placeholder }, decision.local), result => !result.allow);
   if (!arrival.allow || (!arrival.seq && !decision.local)) return denied('denied_grant');
   if (decision.local) timing.refs = arrival.timing;
   const checked = await policy.validate(request, arrival, placeholder, timing, decision);

@@ -541,10 +541,20 @@ const ADDRESSING_SITES: Record<string, { covered: string; sites: readonly string
     sites: ['return env.ENGINE.get(env.ENGINE.idFromName(id));'],
   },
   'sandbox/native/engine-worker.ts': {
-    covered: "standalone engine: confirms the object's own name after the tenancy check",
+    covered: 'standalone engine, scoped to the turn or the paying owner and random slot',
     sites: [
+      'const here = (name: string) => env.ENGINE.idFromName(name).toString() === containerId;',
       'owner: name => env.ENGINE_OWNER.getByName(name),',
-      'return env.ENGINE.idFromName(engineSandboxId(turn.turnJobId)).toString() === containerId;',
+      'storage: ctx.storage, here, configured, eligible, engine: name => env.ENGINE.getByName(name),',
+      'owner: name => env.ENGINE_OWNER.getByName(name),',
+    ],
+  },
+  'sandbox/native/engine-owner.ts': {
+    covered: 'standalone engine, scoped to the turn or the paying owner and random slot',
+    sites: [
+      "this.ctx.waitUntil(this.env.ENGINE.getByName(target).spare({ op: 'vacant' }).then(async result => { if (result.ok) await this.release(ref, epoch);",
+      'const result = await this.env.ENGINE.getByName(slotName(ticket)).spare(action);',
+      "if (this.env.ENGINE_OWNER.idFromName(owner).toString() !== this.ctx.id.toString()) throw new Error('Wrong owner.');",
     ],
   },
   'sandbox/native/engine-outbound.ts': {

@@ -45,6 +45,7 @@ export interface EngineDeps {
   instance?: ReturnType<typeof engineInstance>;
   owner(id: string): OwnerRpc;
   cap(): number;
+  fullSeat?(epoch: string): boolean;
   container: EngineContainer;
   store: EngineStore;
   outbound(engine: EngineId): Fetcher;
@@ -83,6 +84,17 @@ function collectionTime(deps: EngineDeps, fence: 'unlaunched' | 'cold' | { expir
   }
 }
 
+export interface BlankBoot {
+  phase: 'blank';
+  signal?: AbortSignal;
+  engine: EngineId;
+  epoch: string;
+  key: string;
+  image: string;
+  placeholder: string;
+  readyBy: number;
+}
+
 type Delivery = { kind: 'claim'; body: string };
 
 async function within<T>(work: Promise<T>, ms: number) {
@@ -113,7 +125,7 @@ class CompanionTiming extends EngineTiming {
     this.firstRequest = this.start('provider', 'claim_to_first_request', start);
   }
 
-  constructor(turn: EngineTurnRef, first: string, origin?: ReturnType<typeof engineTimingOrigin>) {
+  constructor(turn: Pick<EngineTurnRef, 'turnJobId'>, first: string, origin?: ReturnType<typeof engineTimingOrigin>) {
     super(origin);
     this.refs = { turnRef: opaqueTurnRef(turn.turnJobId)!, launchRef: first };
   }
@@ -351,10 +363,40 @@ export class EngineState {
     }
   }
 
-  private async prove(slot: Live, boot: string, message: DaemonRequest, timing: CompanionTiming) {
+  private async bootFence(slot: Live | BlankBoot) {
+    if (slot.phase !== 'blank') return this.current(slot.epoch);
+    slot.signal?.throwIfAborted();
+    // Blank lifecycle operations run serially. They have no turn or grant.
+    if (this.deps.now() >= Math.min(slot.readyBy, this.deps.until)) throw new Error('Blank expired.');
+    return slot;
+  }
+
+  async warm(slot: BlankBoot) {
+    const timing = new CompanionTiming({ turnJobId: slot.epoch }, slot.epoch);
+    const finish = timing.start('boot', 'spare_refill');
+    const message = {
+      v: ENGINE_DAEMON_PROTOCOL, kind: 'prepare', engine: slot.engine,
+      launch: { placeholder: slot.placeholder, maxModelRequests: MAX_TURN_MODEL_REQUESTS },
+    } as const;
+    try {
+      const boot = await this.boot(slot, message, timing);
+      const proof = await this.prove(slot, boot, message, timing);
+      finish();
+      return proof;
+    } finally {
+      finish('error');
+      timing.end();
+    }
+  }
+
+  attachBlank(epoch: string, turn: EngineTurnRef) {
+    this.instance = { epoch, timing: new CompanionTiming(turn, randomUUID()) };
+  }
+
+  private async prove(slot: Live | BlankBoot, boot: string, message: DaemonRequest, timing: CompanionTiming) {
     const end = this.deps.now() + PROOF_MS;
     const reply = await timing.measure('link', message.kind === 'restore' ? 'daemon_restore' : 'daemon_prepare',
-      () => this.observe(slot, boot, message, end), result => !result?.ok);
+      () => this.observe(slot, boot, message, end, slot.phase === 'blank' ? slot.signal : undefined), result => !result?.ok);
     if (!reply?.ok || reply.boot !== boot) throw new Error('Unverified process.');
     const { nonce } = v.parse(verifiedProcess, reply.reply);
     timing.start('boot', 'parked_verified')();
@@ -427,6 +469,12 @@ export class EngineState {
   }
 
   private async promote(slot: Live, grant: EngineGrant, timing: CompanionTiming) {
+    // A bound blank already owns the full seat and inactivity interval.
+    if (this.deps.fullSeat?.(slot.epoch)) {
+      grant.expiresAt = Math.min(grant.expiresAt, slot.claim.expiresAt - MARGIN_MS);
+      if (grant.expiresAt <= this.deps.now()) throw new Error('Expired seat.');
+      return;
+    }
     const claim = { ...slot.claim, expiresAt: grant.expiresAt + MARGIN_MS };
     const [held] = await together(
       timing.measure('boot', 'owner_promotion', () => this.take(claim, slot.epoch, deadline(slot), slot.phase), result => !result.ok),
@@ -708,17 +756,17 @@ export class EngineState {
     const slot = await this.deps.store.read().catch(() => undefined);
     // Legacy slots are cleanup-only and must still be able to run their alarm.
     if (!slot) return;
-    await this.deps.container.setInactivityTimeout('grant' in slot ? ENGINE_TURN_MAX_MS + MARGIN_MS : 30_000);
+    await this.deps.container.setInactivityTimeout('grant' in slot || ('epoch' in slot && this.deps.fullSeat?.(slot.epoch)) ? ENGINE_TURN_MAX_MS + MARGIN_MS : 30_000);
   }
 
-  private async boot(slot: Live, initial: Extract<DaemonRequest, { kind: 'prepare' }> | undefined, timing: CompanionTiming) {
+  private async boot(slot: Live | BlankBoot, initial: Extract<DaemonRequest, { kind: 'prepare' }> | undefined, timing: CompanionTiming) {
     const { container, outbound } = this.deps;
     const { epoch, image, key } = slot;
     if (image !== container.images.engine) throw new Error('Image changed.');
     if (initial && (container.running || await container.inspect())) throw new Error('Unclaimed instance.');
     if (!initial && !container.running) throw new Error('Lost instance.');
-    await this.current(epoch);
-    const handler = outbound(selected('turn' in slot ? slot.turn : slot.grant.turn));
+    await this.bootFence(slot);
+    const handler = outbound(slot.phase === 'blank' ? slot.engine : selected('turn' in slot ? slot.turn : slot.grant.turn));
     // The entrypoint may spawn immediately. Both routes must be installed
     // before start, with general Internet access still disabled.
     // Both registrations always target this object's handler. A late
@@ -727,8 +775,9 @@ export class EngineState {
       timing.measure('boot', 'intercept_http', () => container.interceptAllOutboundHttp(handler)),
       timing.measure('boot', 'intercept_https', () => container.interceptOutboundHttps('*', handler)),
     ), 5_000);
-    await this.current(epoch);
+    await this.bootFence(slot);
     if (initial) {
+      if (slot.phase === 'blank') slot.signal?.throwIfAborted();
       const instance = this.deps.instance ?? 'standard-1';
       timing.sync('boot', 'container_start', () => container.start({
         image, instance, enableInternet: false,
@@ -738,13 +787,13 @@ export class EngineState {
     if (!container.running) throw new Error('Lost instance.');
     const [, boot] = await together(
       timing.measure('boot', 'inactivity_timeout', () =>
-        container.setInactivityTimeout('grant' in slot ? ENGINE_TURN_MAX_MS + MARGIN_MS : 30_000)),
+        container.setInactivityTimeout(slot.phase === 'blank' || 'grant' in slot ? ENGINE_TURN_MAX_MS + MARGIN_MS : 30_000)),
       this.readiness(slot, timing),
     );
     return boot;
   }
 
-  private async readiness(slot: Live, timing: CompanionTiming) {
+  private async readiness(slot: Live | BlankBoot, timing: CompanionTiming) {
     const { container, now, wait } = this.deps;
     const { epoch, image, key } = slot;
     const end = Math.min(this.deps.until, now() + BOOT_MS);
@@ -754,13 +803,13 @@ export class EngineState {
     let retries = 0;
     while (now() < end && container.running) {
       const attempted = now();
-      await this.current(epoch);
+      await this.bootFence(slot);
       const info = await container.inspect();
       if (!info || info.labels.epoch !== epoch || (info.image && info.image !== image)) break;
       if (info.image) {
-        await this.current(epoch);
+        await this.bootFence(slot);
         probes++;
-        const reply = await this.post(key, {}, Math.min(end, now() + 1_000));
+        const reply = await this.post(key, {}, Math.min(end, now() + 1_000), slot.phase === 'blank' ? slot.signal : undefined);
         if (reply) {
           if (reply.ok || reply.error !== 'invalid' || !v.is(v.pipe(v.string(), v.uuid()), reply.boot) ||
               (slot.phase === 'active' && slot.boot !== reply.boot)) break;
@@ -780,15 +829,15 @@ export class EngineState {
     throw new Error('Engine not ready.');
   }
 
-  private async observe(slot: Live, boot: string, message: DaemonRequest | Delivery, end: number, signal?: AbortSignal) {
+  private async observe(slot: Live | BlankBoot, boot: string, message: DaemonRequest | Delivery, end: number, signal?: AbortSignal) {
     for (;;) {
       // command() just read and checked the active session, with no
       // intervening await. Pending receipts still need a fresh fence.
       const current = slot.phase === 'active' && (message.kind === 'command' || message.kind === 'claim')
-        ? slot : await this.current(slot.epoch);
+        ? slot : await this.bootFence(slot);
       // Do not bake the speculative deadline into a request already in
       // flight when demand joins. Recheck the durable fence on every receipt.
-      const limit = current.phase === 'preparing' ? end : deadline(current);
+      const limit = current.phase === 'blank' ? current.readyBy : current.phase === 'preparing' ? end : deadline(current);
       const reply = await this.post(slot.key, message, Math.min(end, limit, this.deps.until), signal);
       if (!reply?.ok || reply.boot !== boot || !v.is(pendingOperation, reply.reply)) return reply;
       message = { v: ENGINE_DAEMON_PROTOCOL, kind: 'observe', nonce: reply.reply.nonce };

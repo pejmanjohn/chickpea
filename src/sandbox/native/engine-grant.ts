@@ -23,7 +23,7 @@ export function same<T extends EngineJob | EngineTurnRef>(left: T, right: T) {
   return (Object.keys(left) as (keyof T)[]).every(key => key === 'engine' || left[key] === right[key]);
 }
 
-export function placeholder(turn: EngineTurnRef) {
+export function placeholder(turn: Pick<EngineTurnRef, 'engine'>) {
   return specs[selected(turn)].prefix + randomBytes(16).toString('hex');
 }
 

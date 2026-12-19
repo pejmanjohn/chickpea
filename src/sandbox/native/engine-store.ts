@@ -3,7 +3,7 @@ import * as v from 'valibot';
 import { engineRecord, legacyEngineRecord, type EngineRecord, type Slot } from './engine-contract.ts';
 
 const LEGACY = 'chickpea.native-engine.v1';
-const KEY = 'chickpea.native-engine.v2';
+export const KEY = 'chickpea.native-engine.v2';
 
 interface Transaction {
   get(key: string): Promise<unknown>;
