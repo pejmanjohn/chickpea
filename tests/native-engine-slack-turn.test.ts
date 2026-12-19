@@ -136,6 +136,7 @@ async function engineSandboxStandIn(enabled: () => boolean) {
     /** The next launch's fake CLI mode. */
     mode: 'answer',
     continueAnswer: undefined as Promise<void> | undefined,
+    continueTool: undefined as Promise<void> | undefined,
   };
   function createInstance(ref: string) {
     const storage = new EngineMemory();
@@ -298,7 +299,8 @@ async function engineSandboxStandIn(enabled: () => boolean) {
       res.write(JSON.stringify(PARAGRAPH + '\n\n') + '\n');
       await seen.continueAnswer;
       if (res.destroyed) return;
-      res.write(JSON.stringify(ENDING) + '\n');
+      res.write(JSON.stringify(ENDING + (seen.continueTool ? '\n' : '')) + '\n');
+      if (seen.continueTool) await seen.continueTool;
     }
     res.end();
   });
@@ -575,6 +577,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
       const disposers = instruments.map(([interceptor, observe = () => {}]) => instrument({ interceptor, observe, dispose() {} }));
       let mixed: 'old-reader' | 'old-writer' | undefined;
       let checkpoints = 0;
+      let toolObserved: (() => void) | undefined;
       const runs = new Map<string, string>();
       setNodeTurnRelayWakeDefaults({
         resolveInstallation: (workspaceId) => resolveSlackInstallationExecutionContext(workspaceId),
@@ -609,6 +612,15 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           }
           return runTurn(turn, assignment, laneEnv, {
             ...options,
+            ...(toolObserved ? {
+              agentPrompt: input => promptSlackThreadAgent({
+                ...input,
+                onConversationChunk(chunk, submissionId) {
+                  input.onConversationChunk?.(chunk, submissionId);
+                  if (chunk.type === 'tool-input') toolObserved?.();
+                },
+              }),
+            } : {}),
             ...(seen.early ? {
               locallyStopped: () => state.turnJobs.runnerView(options!.turnId!).job?.stop?.role === 'stopped',
               ...(seen.early === 'baseline' ? {} : { engineRunnerAttempt: seen.early === 'retry' ? 2 : 1 }),
@@ -1326,6 +1338,33 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           await t.test('host permits the first paragraph before CLI completion: ' + mode, async () => {
             laneEnv!.CHICKPEA_SLACK_ANSWER_RELEASE = 'host';
             if (mode === 'host-tool') orders.answers.push('delivered');
+            const fetch = globalThis.fetch;
+            const append = Promise.withResolvers<void>();
+            const tool = Promise.withResolvers<void>();
+            let held = false;
+            let watchdog: ReturnType<typeof setTimeout> | undefined;
+            if (mode === 'host-tool') {
+              watchdog = setTimeout(() => {
+                append.resolve();
+                tool.resolve();
+              }, 10_000);
+              standIn.seen.continueTool = append.promise;
+              let waitingForAck = false;
+              toolObserved = () => {
+                held = waitingForAck;
+                tool.resolve();
+              };
+              globalThis.fetch = async (input, init) => {
+                const response = await fetch(input, init);
+                if (response.url.endsWith('/chat.appendStream')) {
+                  waitingForAck = true;
+                  append.resolve();
+                  await tool.promise;
+                  waitingForAck = false;
+                }
+                return response;
+              };
+            }
             try {
               const turn = await streamedTurn(mode);
               assert.ok(turn.traces.some(t => t.spans.some(s => s.phase === 'authorize_prefix')));
@@ -1337,10 +1376,21 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
               if (mode === 'host-tool') {
                 const start = wire.find(w => w.method === 'chat.startStream')!;
                 assert.deepEqual(wire.filter(w => w.method === 'chat.delete' && w.ok).map(w => w.body.ts), [start.responseTs]);
+                assert.equal(held, true, 'the tool reached the relay before the append response');
+                assert.deepEqual(wire.filter(w => w.ok && w.method.startsWith('chat.')).map(w => w.method),
+                  ['chat.startStream', 'chat.appendStream', 'chat.stopStream', 'chat.delete', 'chat.postMessage']);
+                assert.equal(JSON.stringify(wire).includes('_Corrected_'), false);
                 assert.equal(turn.reads.length, 1);
                 assert.deepEqual(turn.finals.at(-1), [PUBLIC_CHANNEL, turn.root, 'The parcel was delivered.']);
               } else assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, PARAGRAPH + '\n\n' + ENDING]]);
+              assert.equal(turn.timing[0]?.shownAnswerRetired, mode === 'host-tool');
             } finally {
+              clearTimeout(watchdog);
+              globalThis.fetch = fetch;
+              toolObserved = undefined;
+              standIn.seen.continueTool = undefined;
+              append.resolve();
+              tool.resolve();
               delete laneEnv!.CHICKPEA_SLACK_ANSWER_RELEASE;
             }
           });

@@ -25,6 +25,8 @@ import {
   isEmptyFileDeliveryResult,
   ProgressiveEffects,
   validPosition,
+  type ProgressiveAppendControl,
+  type ProgressiveTextChunk,
   type ProgressiveRelayInvalidationReason,
   type ProgressiveRelaySummary,
   type ProgressiveTextSink,
@@ -104,7 +106,16 @@ function blockDenial(block: HostReleaseBlock): SlackProgressiveIntentDenialReaso
   return 'structured_output';
 }
 
+/** Shared only by reads of the same presentation in this attempt. */
+export interface HostAppendState {
+  maxWaitMs: number;
+  active?: { bound(): void; settled: Promise<void> };
+  retiring?: boolean;
+  failed?: boolean;
+}
+
 export interface HostReleaseSink extends ProgressiveTextSink {
+  appends?: HostAppendState;
   modelIntent: NonNullable<ProgressiveTextSink['modelIntent']>;
   /**
    * Released text was not the final answer: take it out of Slack (or leave
@@ -169,7 +180,16 @@ export class HostReleaseRelay implements SlackProgressiveReadRelay {
     } else {
       throw new Error('Only an unresolved or host-requested intent opens a host release.');
     }
-    this.effects = new ProgressiveEffects(options, () => { this.accepting = false; });
+    this.effects = new ProgressiveEffects({
+      ...options,
+      append: (chunk, control) => this.append(chunk, control),
+      retire: async late => {
+        // This queue drains its own writes. A replay can see another reader's
+        // intent before its Slack response and journal receipt have landed.
+        await options.appends?.active?.settled;
+        await options.retire(late);
+      },
+    }, () => { this.accepting = false; });
   }
 
   readonly onEvent = (chunk: ConversationStreamChunk): void => {
@@ -334,7 +354,52 @@ export class HostReleaseRelay implements SlackProgressiveReadRelay {
     this.report({ outcome: 'blocked', block });
   }
 
+  private async append(chunk: ProgressiveTextChunk, control: ProgressiveAppendControl) {
+    const state = this.options.appends;
+    if (!state) return this.options.append(chunk, control);
+    const settled = Promise.withResolvers<void>();
+    const timeout = Promise.withResolvers<false>();
+    const expiry = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const active = {
+      settled: settled.promise,
+      bound() {
+        // Bound the Slack response and its journal receipt together. An
+        // expired intent belongs to finalization on the same coordinate.
+        timer ??= setTimeout(() => {
+          expiry.abort();
+          timeout.resolve(false);
+        }, state.maxWaitMs);
+      },
+    };
+    let accepted = false;
+    try {
+      const write = this.options.append(chunk, {
+        ...control,
+        discarded: () => !!state.retiring || !!control.discarded?.(),
+        sending() {
+          state.active = active;
+          return expiry.signal;
+        },
+      });
+      const result = await Promise.race([write, timeout.promise]);
+      accepted = result !== false;
+      return result;
+    } finally {
+      clearTimeout(timer);
+      if (state.active === active) {
+        state.failed = !!state.retiring && !accepted;
+        delete state.active;
+      }
+      settled.resolve();
+    }
+  }
+
   private late(late: HostReleaseLate): void {
+    if (this.options.appends) {
+      this.options.appends.retiring = true;
+      this.options.appends.active?.bound();
+    }
     this.accepting = false;
     this.released = false;
     this.effects.retire(late);

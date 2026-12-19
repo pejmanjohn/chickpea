@@ -20,6 +20,7 @@ import { WebClientPresenter } from '../src/slack/web-client-presenter.ts';
 import { slackClientMessageId } from '../src/slack/transport/message-id.ts';
 import type { SlackArtifactReceipt } from '../src/slack/artifact-receipts.ts';
 import type { SlackReadGate } from '../src/slack/read-budget.ts';
+import { AnswerMarks } from '../src/slack/answer-marks.ts';
 import type { HostReleaseRecord } from '../src/slack/host-release-relay.ts';
 
 const HARNESS_START_MS = 1_785_700_100_000;
@@ -208,7 +209,9 @@ function harness(input: {
     }),
     ...(input.sharedSlackReads ? { sharedSlackReads: input.sharedSlackReads } : {}),
   };
+  const marks = new AnswerMarks(input.answerRelease?.holdChars, () => clock);
   const presentation = new SlackAgentViewPresentation({
+    ...(input.answerRelease ? { answerMarks: marks } : {}),
     client,
     state,
     runId,
@@ -237,6 +240,7 @@ function harness(input: {
     finalizationRecords,
     presentation,
     presentationState: state,
+    marks: () => marks.fields(at => at),
     advanceClock(milliseconds: number) { clock += milliseconds; },
     setThreadReplies(messages: Array<Record<string, unknown>>, complete = true) {
       threadReplies = structuredClone(messages);
@@ -3757,6 +3761,8 @@ test('a host-released answer streams while the model writes and closes as the re
     assert.deepEqual((stops[0]!.input.blocks as Array<{ type: string }>).map(({ type }) => type), ['context']);
     await h.presentation.markCanonicalFinalized();
     assert.equal(h.finalizationRecords[0]?.policyOutcome, 'host_released_progressive');
+    assert.ok(h.marks().admissionToAnswerAckMs);
+    assert.equal(h.marks().shownAnswerRetired, false);
     assert.deepEqual(records, [{ outcome: 'released' }]);
   } finally {
     h.db.close();
@@ -3807,6 +3813,186 @@ for (const [kind, channelId] of [['DM', 'D_HOST_RELEASE'], ['Channel thread', 'C
     }
   });
 }
+
+for (const scenario of [
+  'ack', 'reattach', 'refused', 'unknown', 'timeout', 'journal timeout', 'Stop', 'attempt loss', 'plan',
+] as const) {
+  test(`a late tool during a host append: ${scenario}`, { timeout: 5_000 }, async t => {
+    const response = Promise.withResolvers<void>();
+    const journal = Promise.withResolvers<void>();
+    const timed = scenario === 'timeout' || scenario === 'journal timeout';
+    const records: HostReleaseRecord[] = [];
+    const abort = new AbortController();
+    let stopped = false;
+    let card = false;
+    const h = harness({
+      schemaVersion: 3, answerRelease: HOST_RELEASE, cancelled: () => stopped, attemptSignal: abort.signal,
+      ...(scenario === 'plan' ? { tasks: ['Read the rota', 'Check the handover'] } : {}),
+      onTaskCardStreamed: () => { card = true; },
+      onHostRelease: record => records.push(record),
+    });
+    if (scenario === 'journal timeout') {
+      const apply = h.presentationState.transitionRunPresentation;
+      h.presentationState.transitionRunPresentation = async input => {
+        if (input.mutation.kind === 'append_acknowledged' && input.mutation.cursor === 2) await journal.promise;
+        return apply(input);
+      };
+    }
+    const append = h.client.chat.appendStream;
+    h.client.chat.appendStream = async input => {
+      const result = await append(input);
+      await response.promise;
+      return result;
+    };
+    try {
+      const reader = await hostReleaseRead(h);
+      const prefix = HOST_ANSWER.slice(0, 480);
+      reader.step();
+      reader.text(prefix);
+      await until(() => !!h.store.get(h.runId)?.stream.acknowledgedByteLength, 'start accepted');
+      reader.text(HOST_ANSWER.slice(480));
+      await until(() => h.calls.some(call => call.method === 'chat.appendStream'), 'append sent');
+      const { messageTs, pendingAppend } = h.store.get(h.runId)!.stream;
+      assert.ok(messageTs && pendingAppend);
+      const late = scenario === 'reattach' ? await hostReleaseRead(h) : reader;
+      if (late !== reader) {
+        // A replay has its own effect queue but sees the first reader's pending cursor.
+        late.step();
+        late.text(HOST_ANSWER);
+      }
+      if (timed) t.mock.timers.enable({ apis: ['setTimeout'] });
+      late.tool('web_search');
+      const drain = late.relay.closeAndDrain();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(h.calls.map(c => c.method), ['chat.startStream', 'chat.appendStream']);
+      if (scenario === 'Stop') stopped = true;
+      if (scenario === 'attempt loss') abort.abort();
+      if (timed) {
+        if (scenario === 'journal timeout') response.resolve();
+        t.mock.timers.tick(19_999);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.ok(h.store.get(h.runId)?.stream.pendingAppend);
+        assert.equal(records.at(-1)?.outcome, 'released');
+        t.mock.timers.tick(1);
+      } else if (scenario === 'refused') response.reject(Object.assign(new Error(), { code: ErrorCode.PlatformError }));
+      else if (scenario === 'unknown') response.reject(new Error('connection lost'));
+      else response.resolve();
+      await drain;
+      if (late !== reader) await reader.relay.suspendAndDrain();
+      // Only the unjournaled but acknowledged suffix differs in this case.
+      const final = (scenario === 'journal timeout' ? prefix : '') + 'The handover is at noon.';
+      const methods = () => h.calls.slice(2).map(c => c.method);
+      if (scenario === 'attempt loss') {
+        assert.deepEqual(methods(), []);
+        assert.equal(h.store.get(h.runId)?.stream.state, 'streaming');
+        assert.equal(h.marks().shownAnswerRetired, false);
+        return;
+      }
+      if (scenario === 'Stop') {
+        await h.presentation.finalize('Stopped.', 'markdown', 'complete', observer([]), undefined, [], { stopped: true });
+        assert.deepEqual(methods(), ['chat.stopStream']);
+        assert.match(markdownSent(h), /Stopped\.$/);
+        const row = h.store.get(h.runId);
+        assert.ok(row?.schemaVersion === 3 && row.terminalDelivery.state === 'intended');
+        assert.equal(row.terminalDelivery.reason, 'stopped');
+        assert.equal(h.marks().shownAnswerRetired, false);
+      } else {
+        const presenter = freshFinalPresenter(h);
+        await presenter.deliverFinal(final, 'markdown');
+        await presenter.deliverFinal(final, 'markdown');
+        const fresh = scenario === 'ack' || scenario === 'reattach';
+        assert.deepEqual(methods(), fresh ? ['chat.stopStream', 'chat.delete', 'chat.postMessage']
+          : ['chat.stopStream', 'chat.update']);
+        assert.equal(h.calls[2]!.input.ts, messageTs);
+        assert.equal(h.calls[3]!.input.ts, messageTs);
+        assert.ok(JSON.stringify(h.calls.at(-1)!.input).includes(final));
+        assert.equal(JSON.stringify(h.calls).includes('_Corrected_'), scenario === 'plan' || scenario === 'refused');
+        if (scenario === 'plan') {
+          assert.equal(card, false);
+          assert.equal(records.at(-1)?.outcome, 'corrected');
+        }
+        assert.equal(h.marks().shownAnswerRetired, true);
+      }
+      assert.equal(h.calls.flatMap(c => (c.input.blocks ?? []) as { type: string }[])
+        .filter(b => b.type === 'context').length, 1);
+      assert.equal(h.store.get(h.runId)?.stream.pendingAppend, undefined);
+      if (timed) {
+        response.resolve();
+        journal.resolve();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(methods(), ['chat.stopStream', 'chat.update']);
+        assert.equal(h.store.get(h.runId)?.stream.state, 'artifact_delivered');
+      }
+    } finally {
+      response.resolve();
+      journal.resolve();
+      h.db.close();
+    }
+  });
+}
+
+test('a failed correction does not count as a retirement until Slack accepts the update', async () => {
+  const controls: NonNullable<Parameters<typeof harness>[0]> = {
+    schemaVersion: 3, answerRelease: HOST_RELEASE, tasks: ['Check the rota', 'Report back'],
+    updateError: new Error('lost update'),
+  };
+  const h = harness(controls);
+  try {
+    const read = await hostReleaseRead(h);
+    read.step();
+    read.text(HOST_ANSWER);
+    await until(() => !!h.store.get(h.runId)?.stream.acknowledgedByteLength, 'start accepted');
+    read.tool('web_search');
+    await read.relay.closeAndDrain();
+    const finish = () => h.presentation.finalize('New answer.', 'markdown', 'complete', observer([]));
+    await assert.rejects(finish(), /lost update/);
+    assert.equal(h.marks().shownAnswerRetired, false);
+    controls.updateError = undefined;
+    await finish();
+    assert.equal(h.marks().shownAnswerRetired, true);
+    assert.equal(h.calls.filter(c => c.method === 'chat.postMessage').length, 0);
+  } finally { h.db.close(); }
+});
+
+for (const changed of [false, true]) {
+  test('an orphaned append recovers on its coordinate, acknowledged prefix changed: ' + changed, async () => {
+    const h = harness({ schemaVersion: 3, answerRelease: HOST_RELEASE });
+    try {
+      const read = await hostReleaseRead(h);
+      read.step();
+      read.text(HOST_ANSWER);
+      await read.relay.suspendAndDrain();
+      const { messageTs, acknowledgedByteLength: from } = h.store.get(h.runId)!.stream;
+      assert.ok(messageTs && from > 0);
+      applyPresentationMutation(h, { kind: 'append_intent', position: { batch: 500, index: 0 },
+        from, to: from + 1, hash: 'a'.repeat(64) });
+      const marks = new AnswerMarks();
+      const resumed = new SlackAgentViewPresentation({
+        state: h.presentationState, runId: h.runId, runFencingToken: 0, client: h.client, answerMarks: marks,
+        now: () => HARNESS_START_MS, footer: { agentName: 'Chickpea', agentId: 'agent_default' },
+      });
+      await resumed.finalize(changed ? 'Different answer.' : HOST_ANSWER, 'markdown', 'complete', observer([]));
+      assert.deepEqual(h.calls.slice(-2).map(c => [c.method, c.input.ts]),
+        [['chat.stopStream', messageTs], ['chat.update', messageTs]]);
+      assert.equal(marks.fields(at => at).shownAnswerRetired, changed);
+    } finally { h.db.close(); }
+  });
+}
+
+test('a tool in the release batch drops unshown text without counting a retirement', async () => {
+  const h = harness({ schemaVersion: 3, answerRelease: HOST_RELEASE });
+  try {
+    const read = await hostReleaseRead(h);
+    read.step();
+    read.text(HOST_ANSWER);
+    read.tool('web_search');
+    await read.relay.closeAndDrain();
+    assert.equal(h.marks().admissionToAnswerAckMs, undefined);
+    assert.deepEqual(h.calls, []);
+    await freshFinalPresenter(h).deliverFinal('Finished.', 'markdown');
+    assert.equal(h.marks().shownAnswerRetired, false);
+  } finally { h.db.close(); }
+});
 
 // Defect caught: a retirement Slack refused logged as a deletion, with a
 // visible time that ends while Slack still shows the text.
@@ -3871,6 +4057,7 @@ test('a tool call after host-released text on a task-card stream keeps the card 
     assert.equal(h.calls.some((call) => call.method === 'chat.delete'), false);
     assert.ok(JSON.stringify(h.calls).includes('_Corrected_'), 'today\'s correction path');
     assert.deepEqual(records, [{ outcome: 'released' }, { outcome: 'corrected', late: 'tool' }]);
+    assert.equal(h.marks().shownAnswerRetired, true);
   } finally {
     h.db.close();
   }

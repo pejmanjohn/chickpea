@@ -49,7 +49,7 @@ import type {
 } from './progressive-relay.ts';
 import type { ProgressiveEligibilityDecision } from './progressive-eligibility.ts';
 import type { AnswerReleaseSetting } from './answer-release-setting.ts';
-import type { HostReleaseLate, HostReleaseRecord } from './host-release-relay.ts';
+import type { HostAppendState, HostReleaseLate, HostReleaseRecord } from './host-release-relay.ts';
 import { SlackTransportError } from './transport/types.ts';
 import { slackClientMessageId } from './transport/message-id.ts';
 import { isGatewaySlackWebClient, setAgentSessionStatus } from './gateway/web-client.ts';
@@ -307,6 +307,7 @@ export interface SentTitle {
  */
 export class SlackAgentViewPresentation {
   private rawText = '';
+  private readonly hostAppends: HostAppendState = { maxWaitMs: MAX_APPEND_DEFERRAL_MS };
   /** When Slack first acknowledged this attempt's streamed answer text. */
   private answerShownAt: number | undefined;
   /**
@@ -1110,6 +1111,7 @@ export class SlackAgentViewPresentation {
       append: (chunk, control) => this.appendProgressiveText(input.instanceId, input.receipt.submissionId, chunk, control),
       invalidate: (reason, error) => this.invalidate(reason, error),
       streamedPrefixBound: () => this.streamCapBound,
+      appends: this.hostAppends,
       retire: late => this.retireReleasedAnswer(late),
       report: report => {
         if (report.outcome === 'released') this.options.answerMarks?.holdReached();
@@ -1311,7 +1313,7 @@ export class SlackAgentViewPresentation {
         this.options.answerMarks?.send();
         this.options.timeline?.mark('presenterSend');
         started = await this.options.client.chat.startStream(startPayload);
-        this.options.answerMarks?.ack();
+        this.options.answerMarks?.ack(first);
       } catch (error) {
         const outcome = slackEffectOutcome(error);
         if (outcome === 'failed') {
@@ -1748,45 +1750,34 @@ export class SlackAgentViewPresentation {
         throw error;
       }
     }
-    this.options.answerMarks?.retire();
+    this.options.answerMarks?.retire(presentation);
     // A crash before this receipt repeats only stop/delete at this coordinate.
     // It cannot repeat completion because terminal intent has not begun.
     return this.transitionStream(presentation, { kind: 'file_share_stream_retired', messageTs });
   }
 
-  /**
-   * Host-released text that a tool call, another step or a blocking data
-   * part followed was not the final answer. Delete it at once, as a file
-   * reply retires its stream, so the final posts fresh with no correction
-   * marker. A stream that carries the native task card would lose the card,
-   * so it stays on its prefix and the final corrects it. A retirement that
-   * fails leaves the terminal to finish it (a recorded coordinate) or to
-   * correct the stream.
-   */
+  /** A native plan must keep its message, even before its first task row appears. */
   private async retireReleasedAnswer(late: HostReleaseLate): Promise<void> {
     let presentation = await this.requirePresentation();
+    if (this.options.cancelled?.() || this.options.attemptSignal?.aborted ||
+        presentation.runFencingToken !== this.options.runFencingToken) return;
     const shownAt = this.answerShownAt;
-    if (presentation.stream.state !== 'streaming' || !presentation.stream.messageTs) {
-      // The text never reached Slack, or the stream already closed.
-      this.observeHostRelease({ outcome: 'retired', late });
-      return;
-    }
-    if ((presentation.plan && presentationUsesNativeTasks(presentation)) || presentation.stream.pendingAppend) {
+    const correct = () => {
       this.degradedReason = 'unsafe_incomplete_block';
       this.observeHostRelease({ outcome: 'corrected', late });
-      return;
+    };
+    if (presentation.stream.state !== 'streaming' || !presentation.stream.messageTs) {
+      return this.observeHostRelease({ outcome: 'retired', late });
     }
+    if ((presentation.plan && presentationUsesNativeTasks(presentation)) || presentation.stream.pendingAppend ||
+        this.hostAppends.failed) return correct();
     let deleted = true;
     try {
       await this.retireInterimStream(presentation);
     } catch (error) {
       console.warn(`[chickpea] released answer retirement failed ${safeSlackErrorCode(error)}`);
       presentation = await this.requirePresentation();
-      if (!presentation.stream.priorStreamMessageTs) {
-        this.degradedReason = 'unsafe_incomplete_block';
-        this.observeHostRelease({ outcome: 'corrected', late });
-        return;
-      }
+      if (!presentation.stream.priorStreamMessageTs) return correct();
       // Slack still shows the text until the terminal deletes it: no visible time to report.
       deleted = false;
     }
@@ -1923,7 +1914,7 @@ export class SlackAgentViewPresentation {
         this.options.answerMarks?.send();
         this.options.timeline?.mark('presenterSend');
         started = await this.options.client.chat.startStream(startPayload);
-        this.options.answerMarks?.ack();
+        this.options.answerMarks?.ack(safePrefix);
       } catch (error) {
         if (slackEffectOutcome(error) === 'failed') {
           await this.transition(presentation, { kind: 'mark_fallback', outcome: 'fallback' });
@@ -1991,6 +1982,7 @@ export class SlackAgentViewPresentation {
       await this.transitionStream(presentation, { kind: 'append_rejected', cursor: pending.cursor });
       return false;
     }
+    const expiry = control?.sending?.();
     try {
       this.options.answerMarks?.send();
       if (firstAnswerText) this.options.timeline?.mark('presenterSend');
@@ -1999,8 +1991,10 @@ export class SlackAgentViewPresentation {
         ts: presentation.stream.messageTs!,
         chunks: [{ type: 'markdown_text', text: delta }],
       });
-      this.options.answerMarks?.ack();
+      if (expiry?.aborted) return false;
+      this.options.answerMarks?.ack(safePrefix, pending.hash);
     } catch (error) {
+      if (expiry?.aborted) return false;
       const outcome = slackEffectOutcome(error);
       if (outcome === 'failed') {
         presentation = await this.transitionStream(presentation, {
@@ -2417,6 +2411,7 @@ export class SlackAgentViewPresentation {
       }
       try {
         await this.options.client.chat.update(update);
+        this.options.answerMarks?.replaced(presentation, first);
       } catch (error) {
         const rejectedContent = definiteContentRejection(error);
         if (!streamNoLongerOpen(error) && !rejectedContent) throw error;
@@ -2434,6 +2429,7 @@ export class SlackAgentViewPresentation {
             // A sealed stream can still render as an empty shell. Remove it
             // when Slack lets us; a refusal never holds back the fresh final.
             await this.options.client.chat.delete({ channel: update.channel, ts: messageTs });
+            this.options.answerMarks?.retire(presentation);
           } catch (deleteError) {
             console.warn(
               `[chickpea] Slack Agent View lost stream cleanup ${slackEffectOutcome(deleteError)}: ` +
@@ -2552,6 +2548,7 @@ export class SlackAgentViewPresentation {
       });
       try {
         await this.options.client.chat.update(update);
+        this.options.answerMarks?.retire(presentation);
       } catch (error) {
         if (!definiteContentRejection(error)) throw error;
         // Slack refused this content at the coordinate for good
@@ -2564,6 +2561,7 @@ export class SlackAgentViewPresentation {
         );
         try {
           await this.options.client.chat.delete({ channel: update.channel, ts: messageTs });
+          this.options.answerMarks?.retire(presentation);
         } catch (deleteError) {
           console.warn(
             `[chickpea] Slack Agent View divergent stream cleanup ${slackEffectOutcome(deleteError)}: ` +
