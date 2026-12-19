@@ -22,7 +22,7 @@ test('a racing turn cannot enter during boot, and a completed release never reus
   const options = calls.started[0]!;
   assert.equal(options.enableInternet, false);
   assert.equal(options.instance, 'standard-1');
-  assert.deepEqual(Object.keys(options.env), ['CHICKPEA_ENGINE_KEY']);
+  assert.deepEqual(Object.keys(options.env), ['CHICKPEA_ENGINE_KEY', 'CHICKPEA_ENGINE_PREPARE']);
   assert.equal(calls.timeout, 660_000);
   assert.equal(calls.http.length, 1);
   assert.equal(calls.https[0], calls.http[0]);
@@ -140,8 +140,11 @@ test('a failed intercept, wrong label or unauthenticated daemon cannot receive a
     if (fault === 'key') container.api.getTcpPort = () => ({ fetch: async () => new Response(null, { status: 401 }) });
     if (fault === 'timeout') container.api.getTcpPort = () => ({ fetch: fail });
     assert.equal((await link(start())).ok, false);
-    assert.equal(container.launches.length, 0);
-    assert.equal(container.calls.killed, 1);
+    const started = fault === 'http' || fault === 'https' ? 0 : 1;
+    assert.equal(container.launches.length, started);
+    assert.equal(container.calls.started.length, started);
+    assert.deepEqual(container.inputs, []);
+    assert.equal(container.calls.killed, started);
   }
 });
 
@@ -186,4 +189,78 @@ test('a refused start flushes once without touching the container', async t => {
   assert.equal(record.process, 'companion');
   assert.equal(record.launchRef, call.request.job.submissionId);
   assert.equal(record.spans[0].outcome, 'refused');
+});
+
+test('both intercepts precede launch, and proof and readiness overlap the idle timeout', async t => {
+  const f = setup(t);
+  const { api, state, calls, launches } = f.container;
+  const http = Promise.withResolvers<void>();
+  const https = Promise.withResolvers<void>();
+  const idle = Promise.withResolvers<void>();
+  const events: string[] = [];
+  api.interceptAllOutboundHttp = async () => { events.push('http'); await http.promise; };
+  api.interceptOutboundHttps = async () => { events.push('https'); await https.promise; };
+  api.setInactivityTimeout = async () => { events.push('timeout'); await idle.promise; };
+  state.verify = async () => { events.push('proof'); };
+  state.beforeFetch = async body => { if (body === '{}') events.push('probe'); };
+  const task = f.link({ op: 'prepare', turn, readyBy: f.clock.now + 15_000, engine: 'claude-code' });
+  await setImmediate();
+  assert.deepEqual(events.sort(), ['http', 'https']);
+  http.resolve();
+  await setImmediate();
+  assert.equal(calls.started.length, 0);
+  https.resolve();
+  await setImmediate();
+  assert.ok(events.includes('timeout') && events.includes('probe') && events.includes('proof'));
+  assert.equal(launches.length, 1);
+  assert.deepEqual(JSON.parse(calls.started[0]!.env.CHICKPEA_ENGINE_PREPARE), {
+    v: 4, kind: 'prepare', engine: 'claude-code', launch: { placeholder: launches[0]!.placeholder, maxModelRequests: 32 },
+  });
+  assert.equal(calls.posted.some(msg => msg.kind === 'prepare'), false);
+  idle.resolve();
+  assert.ok((await task).ok);
+  assert.equal(launches.length, 1);
+});
+
+test('owner and idle promotions overlap and both must finish before credit or input', async t => {
+  const f = setup(t);
+  assert.ok((await f.link({ op: 'prepare', turn, readyBy: f.clock.now + 15_000, engine: 'claude-code' })).ok);
+  const held = Promise.withResolvers<void>();
+  const idle = Promise.withResolvers<void>();
+  const events: string[] = [];
+  const owner = f.deps.owner('');
+  f.deps.owner = () => ({ ...owner, async claim(...args) {
+    events.push('owner');
+    await held.promise;
+    return owner.claim(...args);
+  } });
+  f.container.api.setInactivityTimeout = async () => { events.push('idle'); await idle.promise; };
+  const claiming = f.link(start());
+  await setImmediate();
+  assert.deepEqual(events.sort(), ['idle', 'owner']);
+  held.resolve();
+  await setImmediate();
+  assert.equal(f.grant(), undefined);
+  assert.deepEqual(f.container.inputs, []);
+  idle.resolve();
+  assert.ok((await claiming).ok);
+  assert.equal(f.grant()?.permittedSeq, 1);
+  assert.equal(f.container.inputs.length, 1);
+});
+
+test('readiness charges probe time against the retry interval', async t => {
+  const f = setup(t);
+  const waits: number[] = [];
+  const wait = f.deps.wait;
+  f.deps.wait = async ms => { waits.push(ms); await wait(ms); };
+  let probes = 0;
+  f.container.state.beforeFetch = async body => {
+    if (body !== '{}' || ++probes > 2) return;
+    f.clock.now += probes === 1 ? 70 : 150;
+    throw new Error('not listening');
+  };
+  assert.ok((await f.link({ op: 'prepare', turn, engine: 'claude-code', readyBy: f.clock.now + 15_000 })).ok);
+  assert.deepEqual(waits, [30]);
+  assert.equal(probes, 3);
+  assert.equal(f.container.launches.length, 1);
 });

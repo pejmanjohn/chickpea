@@ -119,9 +119,9 @@ test('a turn asks for a permit before user input and before each tool result, an
     assert.ok(report.argv.includes('--max-turns=4'));
     assert.ok(!report.argv.includes('--bare') && !report.argv.includes('--system-prompt'));
     assert.deepEqual(report.mcp.map(({ method, status }) => `${method} ${status}`), [
-      'server/discover 200', 'initialize 200', 'notifications/initialized 202', 'tools/list 200', 'tools/call 200',
+      'server/discover 200', 'initialize 200', 'notifications/initialized 202', 'tools/list 200', 'tools/list 200', 'tools/call 200',
     ]);
-    assert.equal(report.get, 405);
+    assert.equal(report.get, 200);
 
     assert.deepEqual(await send({ kind: 'erase' }), { kind: 'erased' });
     assert.ok(!existsSync(fake.launch.home), 'erase removes the home directory');
@@ -308,7 +308,7 @@ test('a failed tool reaches the CLI with its error flag and text after a permit'
   try {
     const result = await execution.execute(turn, async () => ++permits).catch(() => undefined);
     assert.deepEqual(fake.report()!.calls, [{
-      jsonrpc: '2.0', id: 4, result: { isError: true, content: [{ type: 'text', text: 'Access refused' }] },
+      jsonrpc: '2.0', id: 5, result: { isError: true, content: [{ type: 'text', text: 'Access refused' }] },
     }]);
     assert.equal(permits, 2);
     assert.equal(result, 'Order 43: Access refused');

@@ -33,12 +33,12 @@ function jobFor() {
 }
 type Job = ReturnType<typeof jobFor>;
 
-function setup() {
+function setup(preparation?: string) {
   const launches: EngineLaunch[] = [];
   const lists: string[][] = [];
   const counts = { stop: 0, erase: 0 };
   const handle = engineDaemon({
-    boot: 'boot-1', key,
+    boot: 'boot-1', key, ...(preparation ? { preparation } : {}),
     async execution(input): Promise<WorkerExecution> {
       launches.push(input);
       return {
@@ -311,4 +311,20 @@ test('a stopped answer stays stopped on subsequent observation', async () => {
   assert.equal((await progress(job, poll, 2000)).kind, 'answer');
   assert.equal((await progress(job, { kind: 'stop' })).kind, 'stopped');
   assert.equal((await progress(job, poll)).kind, 'stopped');
+});
+
+test('boot prepares once before any command and only a matching keyed prepare collects the proof', async () => {
+  const message = { v: 4, kind: 'prepare', engine: 'claude-code', launch };
+  assert.throws(() => setup(JSON.stringify({ ...message, turn })));
+  const { launches, post } = setup(JSON.stringify(message));
+  await Promise.resolve();
+  assert.deepEqual(launches, [launch]);
+  assert.equal((await post(message, 'wrong')).status, 401);
+  for (const changed of [{ maxModelRequests: 3 }, { placeholder: launch.placeholder.replace('0f', '1a') }]) {
+    assert.equal((await post({ ...message, launch: { ...launch, ...changed } })).body?.ok, false);
+  }
+  const { body } = await post(message);
+  assert.ok(body?.ok && 'reply' in body);
+  assert.equal((body.reply as { kind: string }).kind, 'verified');
+  assert.deepEqual(launches, [launch]);
 });

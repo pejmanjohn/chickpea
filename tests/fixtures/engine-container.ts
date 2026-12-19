@@ -7,7 +7,7 @@ import { EngineState, type EngineContainer } from '../../src/sandbox/native/engi
 import { EngineStore } from '../../src/sandbox/native/engine-store.ts';
 import type { EngineEgressCall, EngineLinkCall, EngineLinkResult, EngineRecord, OwnerRpc } from '../../src/sandbox/native/engine-contract.ts';
 import { EngineMemory, availableOwner } from './engine-storage.ts';
-import { engineDaemon, type DaemonInput, type DaemonOutput } from '../../src/sandbox/native/daemon.ts';
+import { engineDaemon, type DaemonOptions, type DaemonInput, type DaemonOutput } from '../../src/sandbox/native/daemon.ts';
 import { ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, type EngineLaunch } from '../../src/sandbox/native/daemon-protocol.ts';
 import { readProgress } from '../../src/sandbox/native/practice-worker.ts';
 
@@ -28,7 +28,7 @@ export const startCommand = {
   turn: { instructions: 'Read only.', message: 'Order?', reads: [{ name: 'lookup', description: 'Lookup', inputSchema: {} }] },
 };
 
-export function setup(t: TestContext) {
+export function setup(t: TestContext, execution?: DaemonOptions['execution']) {
   const storage = new EngineMemory();
   const clock = { now: Date.now() };
   const calls = {
@@ -41,13 +41,14 @@ export function setup(t: TestContext) {
   const inputs: string[] = [];
   const state = { holdTools: false, initialize: async () => {}, verify: async () => {}, running: false, reachable: true, beforeFetch: undefined as ((body: string) => Promise<void>) | undefined };
 
-  function boot(key: string) {
+  function boot(key: string, preparation?: string) {
     const name = randomUUID();
     daemons.push({ key, handle: engineDaemon({
-      boot: name, key,
-      async execution(launch) {
+      boot: name, key, ...(preparation ? { preparation } : {}),
+      async execution(launch, entry) {
         launches.push(launch);
         await state.verify();
+        if (execution) return execution(launch, entry);
         return {
           async execute(running, permit) {
             await state.initialize();
@@ -73,7 +74,7 @@ export function setup(t: TestContext) {
     start(options) {
       assert.ok(storage.synced && storage.alarm);
       calls.started.push(options);
-      boot(options.env.CHICKPEA_ENGINE_KEY);
+      boot(options.env.CHICKPEA_ENGINE_KEY, options.env.CHICKPEA_ENGINE_PREPARE);
     },
     async inspect() {
       const last = calls.started.at(-1);

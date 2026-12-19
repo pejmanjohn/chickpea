@@ -10,7 +10,7 @@ import { checkImage, cleanupArgs, consumeKey, CONTAINER_CA, ENGINE_UID, SETPRIV,
 import type { PracticeJob } from '../../state/native-practice-port.ts';
 import { claudeCodeDriver, claudeCodeExecution, type ClaudeCodeLaunch } from './claude-code.ts';
 import {
-  daemonRequest, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS,
+  bootPreparation, daemonRequest, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS,
   type DaemonError, type DaemonHealth, type DaemonReply, type DaemonRequest, type EngineLaunch,
 } from './daemon-protocol.ts';
 import { engineEntry, type EngineEntry } from './engine-registry.ts';
@@ -23,6 +23,7 @@ const HOLD_INTERVAL_MS = 10;
 
 export interface DaemonOptions {
   boot: string;
+  preparation?: string;
   key: string;
   timing?: EngineTiming;
   /** Resolves only after process proof for a fresh launch. Restore proves inside execute. */
@@ -192,6 +193,14 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
     }
   }
 
+  // Boot consumes one empty launch. Only the exact keyed prepare can
+  // collect its proof, including a failure. Never retry an ambiguous spawn.
+  const initial = options.preparation === undefined ? undefined :
+    v.parse(bootPreparation, JSON.parse(options.preparation));
+  let preparing = initial && (options.timing
+    ? options.timing.measure('cli', 'boot_prepare', () => dispatch(initial), result => !result.body?.ok)
+    : dispatch(initial));
+
   async function link(body: string): Promise<DaemonOutput> {
     let message: DaemonRequest;
     try {
@@ -203,7 +212,16 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
     if (message.kind === 'prepare' || message.kind === 'restore' || (message.kind === 'command' &&
         (message.request.command.kind === 'stop' || message.request.command.kind === 'erase'))) {
       if (pending) return refuse('busy');
-      pending = { nonce: randomUUID(), work: dispatch(message) };
+      if (initial && preparing) {
+        if (message.kind !== 'prepare' || initial.engine !== message.engine ||
+            initial.launch.placeholder !== message.launch.placeholder ||
+            initial.launch.maxModelRequests !== message.launch.maxModelRequests) return refuse('foreign');
+        pending = { nonce: randomUUID(), work: preparing };
+        preparing = undefined;
+      } else {
+        if (message.kind === 'prepare' && message.launch.placeholder === initial?.launch.placeholder) return refuse('foreign');
+        pending = { nonce: randomUUID(), work: dispatch(message) };
+      }
       return observe(pending);
     }
     return dispatch(message);
@@ -374,12 +392,14 @@ function engineProcesses() {
 async function main() {
   endQuietlyOnFatalError();
   const key = consumeKey(process.env);
+  const preparation = process.env.CHICKPEA_ENGINE_PREPARE;
+  delete process.env.CHICKPEA_ENGINE_PREPARE;
   checkImage();
   const timing = new EngineTiming(true);
   const listening = timing.start('boot', 'listening', 0);
   await timing.measure('boot', 'ca_trust', trustContainerCA);
   serveEngineDaemon(engineDaemon({
-    boot: randomUUID(), key, timing,
+    boot: randomUUID(), key, timing, ...(preparation === undefined ? {} : { preparation }),
     execution: claudeCodeLaunches(ENGINE_HOMES_DIR, {
       timing, uid: ENGINE_UID, gid: ENGINE_UID, caFile: CONTAINER_CA,
       sweep() {

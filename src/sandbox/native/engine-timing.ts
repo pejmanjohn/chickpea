@@ -5,6 +5,7 @@ const daemonPhases = [
   'listening', 'ca_trust', 'home_ready', 'bridge_listening', 'permit_wait', 'prompt_written',
   'spawn', 'privilege_check', 'stdin_sent', 'mcp_initialize', 'mcp_tools_list',
   'first_stdout', 'first_answer', 'exit', 'close', 'prepared', 'claimed', 'bridge_attached', 'input_released',
+  'boot_prepare', 'empty_bridge', 'catalog_refresh', 'catalog_status', 'catalog_fallback',
 ] as const;
 const phases = [
   ...daemonPhases,
@@ -17,7 +18,7 @@ const phases = [
   'body_read', 'grant_check', 'grant_spend', 'upstream_headers', 'first_sse', 'last_byte', 'usage_report',
   'prepare', 'claim', 'prepare_requested', 'parked_verified', 'claim_received', 'claim_to_first_request',
   'claim_parked', 'claim_booting', 'claim_none',
-  'daemon_prepare', 'daemon_claim', 'daemon_restore',
+  'prepare_to_parked', 'owner_promotion', 'idle_promotion', 'readiness_retry', 'daemon_prepare', 'daemon_claim', 'daemon_restore',
 ] as const;
 const outcomes = ['ok', 'refused', 'error'] as const;
 type Outcome = typeof outcomes[number];

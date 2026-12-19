@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { Fetcher } from '@cloudflare/workers-types';
 import * as v from 'valibot';
 import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
+import { engineTimingOrigin } from './engine-clock.ts';
 import { EngineTiming, emitDaemonTiming, type TimingRefs } from './engine-timing.ts';
 import { readBoundedText } from '../../http/bounded-body.ts';
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
@@ -12,15 +13,15 @@ import {
   type Claim, type Prepare, type Spare, type EngineGrant, MAX_TURN_MODEL_REQUESTS,
 } from './engine-contract.ts';
 import { authorizeEgress, ENGINE_GRANT_MAX_MS, launchGrant, matchesRoute, same, prepareMessage } from './engine-grant.ts';
-import { engineOwnerId, engineSandboxId } from './engine-config.ts';
+import { type engineInstance, engineOwnerId, engineSandboxId } from './engine-config.ts';
 import { deadline, EngineStore } from './engine-store.ts';
 import { readProgress } from './practice-worker.ts';
 
 export interface EngineContainer {
   readonly running: boolean;
   readonly images: Readonly<Record<string, string>>;
-  start(options: { image: string; instance: 'standard-1'; enableInternet: false;
-    env: { CHICKPEA_ENGINE_KEY: string }; labels: { epoch: string } }): void;
+  start(options: { image: string; instance: ReturnType<typeof engineInstance>; enableInternet: false;
+    env: { CHICKPEA_ENGINE_KEY: string; CHICKPEA_ENGINE_PREPARE: string }; labels: { epoch: string } }): void;
   inspect(): Promise<{ image: string; labels: Record<string, string> } | null>;
   interceptAllOutboundHttp(handler: Fetcher): Promise<void>;
   interceptOutboundHttps(host: '*', handler: Fetcher): Promise<void>;
@@ -30,6 +31,7 @@ export interface EngineContainer {
 }
 
 export interface EngineDeps {
+  instance?: ReturnType<typeof engineInstance>;
   owner(id: string): OwnerRpc;
   cap(): number;
   container: EngineContainer;
@@ -74,6 +76,15 @@ async function within<T>(work: Promise<T>, ms: number) {
   finally { clearTimeout(timer); }
 }
 
+// Join even the failing path before releasing the serialized lifecycle
+// queue. A late platform mutation must not run against the next instance.
+async function together<A, B>(first: Promise<A>, second: Promise<B>): Promise<[A, B]> {
+  const [a, b] = await Promise.allSettled([first, second]);
+  if (a.status === 'rejected') throw a.reason;
+  if (b.status === 'rejected') throw b.reason;
+  return [a.value, b.value];
+}
+
 class CompanionTiming extends EngineTiming {
   readonly refs: TimingRefs;
   daemon?: number[];
@@ -86,8 +97,8 @@ class CompanionTiming extends EngineTiming {
     this.firstRequest = this.start('provider', 'claim_to_first_request', start);
   }
 
-  constructor(turn: EngineTurnRef, first: string) {
-    super();
+  constructor(turn: EngineTurnRef, first: string, origin?: ReturnType<typeof engineTimingOrigin>) {
+    super(origin);
     this.refs = { turnRef: opaqueTurnRef(turn.turnJobId)!, launchRef: first };
   }
 
@@ -136,7 +147,8 @@ export class EngineState {
     let opening: CompanionTiming | undefined;
     let admitted: ReturnType<EngineTiming['start']> | undefined;
     try {
-      const at = Date.now();
+      const origin = engineTimingOrigin();
+      const at = origin.anchorMs;
       const call = v.parse(engineLinkCall, raw);
       if (call.op === 'release') return await this.release(call);
       const { store, now, until, allowed } = this.deps;
@@ -144,7 +156,7 @@ export class EngineState {
       if (call.op === 'prepare') {
         if (!allowed(call.turn) || call.readyBy <= now() || now() >= until) return refuse('no_grant');
         call.readyBy = Math.min(call.readyBy, now() + 15_000);
-        return await this.serial(() => this.prepare(call));
+        return await this.serial(() => this.prepare(call, origin));
       }
       const { job } = call.request;
       if (call.op === 'claim' && !call.replaces && this.instance?.timing.refs.launchRef !== job.submissionId) {
@@ -331,7 +343,7 @@ export class EngineState {
     return { boot, nonce };
   }
 
-  private async prepare(call: Prepare): Promise<EngineLinkResult> {
+  private async prepare(call: Prepare, origin: ReturnType<typeof engineTimingOrigin>): Promise<EngineLinkResult> {
     const { store } = this.deps;
     const before = await store.read();
     if (before.phase !== 'absent') {
@@ -339,19 +351,22 @@ export class EngineState {
         same(before.turn, call.turn)
         ? { ok: true } : refuse('busy');
     }
-    const timing = new CompanionTiming(call.turn, randomUUID());
+    const timing = new CompanionTiming(call.turn, randomUUID(), origin);
     timing.start('boot', 'prepare_requested')();
+    const parked = timing.start('boot', 'prepare_to_parked', 0);
     const slot = await this.reserve(call, timing, 'absent');
-    if ('ok' in slot) { timing.end(); return slot; }
+    if ('ok' in slot) { parked('refused'); timing.end(); return slot; }
     if (slot.phase !== 'preparing') throw new Error('Unexpected reservation.');
     const { epoch } = slot;
     this.instance = { timing, epoch };
     try {
-      const boot = await this.boot(slot, true, timing);
-      const proof = await this.prove(slot, boot, {
+      const message = {
         v: ENGINE_DAEMON_PROTOCOL, kind: 'prepare', engine: call.engine,
         launch: { placeholder: slot.placeholder, maxModelRequests: MAX_TURN_MODEL_REQUESTS },
-      }, timing);
+      } as const;
+      const boot = await this.boot(slot, message, timing);
+      const proof = await this.prove(slot, boot, message, timing);
+      parked();
       const joined = await store.change(record => {
         const current = record.slot;
         if (!live(current) || current.epoch !== epoch || !this.valid(current)) throw new Error('Preparation ended.');
@@ -363,6 +378,7 @@ export class EngineState {
       if (joined) this.joined = { epoch, ...proof };
       return { ok: true };
     } catch {
+      parked('error');
       // No input has been delivered. A joined demand may still use its
       // cold launch after confirmed destruction. Never undo a Stop fence.
       await store.change(record => {
@@ -410,6 +426,7 @@ export class EngineState {
       grant = slot.grant;
     } else {
       let boot: string;
+      let preparation: DaemonRequest;
       if (slot.phase === 'active') {
         const next = launchGrant(call, slot.key, slot.grant.expiresAt, slot.grant);
         if (typeof next === 'string') return refuse(next);
@@ -419,6 +436,7 @@ export class EngineState {
         }
         grant = next;
         boot = slot.boot;
+        preparation = prepareMessage(call, grant);
         const binding = this.binding(slot, grant);
         await store.change(record => {
           if (record.slot.phase !== 'active' || record.slot.epoch !== epoch ||
@@ -429,20 +447,24 @@ export class EngineState {
       } else {
         if (!fresh || slot.phase !== 'binding') throw new Error('Lost boot.');
         grant = slot.grant;
-        boot = await this.boot(slot, true, timing);
+        preparation = prepareMessage(call, grant);
+        if (preparation.kind !== 'prepare') throw new Error('Unexpected initial restore.');
+        boot = await this.boot(slot, preparation, timing);
       }
       timing.start('boot', 'prepare_requested')();
-      proof = await this.prove(slot, boot, prepareMessage(call, grant), timing);
+      proof = await this.prove(slot, boot, preparation, timing);
     }
     if (!same(grant.job, job)) throw new Error('Lost claim.');
     timing.received(grant.first.submissionId, at);
     if (slot.phase === 'parked' || joined) {
       const claim = { ...slot.claim, expiresAt: grant.expiresAt + MARGIN_MS };
-      const held = await this.take(claim, epoch, deadline(slot), slot.phase);
+      const [held] = await together(
+        timing.measure('boot', 'owner_promotion', () => this.take(claim, epoch, deadline(slot), slot.phase), result => !result.ok),
+        timing.measure('boot', 'idle_promotion', () => this.deps.container.setInactivityTimeout(ENGINE_TURN_MAX_MS + MARGIN_MS)),
+      );
       if (!held.ok || held.expiresAt < claim.expiresAt) throw new Error('Owner reservation lost.');
       slot.claim.expiresAt = held.expiresAt;
     }
-    if (slot.phase === 'parked' || joined) await this.deps.container.setInactivityTimeout(ENGINE_TURN_MAX_MS + MARGIN_MS);
     const message: Delivery = { v: ENGINE_DAEMON_PROTOCOL, kind: 'claim', nonce: proof.nonce, firstPermit: 1,
       ...(!call.restore?.length ? { request: call.request } : {}) };
     if (slot.phase !== 'parked') {
@@ -532,7 +554,7 @@ export class EngineState {
       if (slot.phase === 'active' && this.verified !== epoch) {
         // The durable commit can precede delivery of claim. A matching
         // daemon boot alone does not prove that it consumed this launch.
-        await this.boot(slot, false, timing);
+        await this.boot(slot, undefined, timing);
         const attached = await this.post(slot.key, {
           v: ENGINE_DAEMON_PROTOCOL, kind: 'command', holdMs: 0,
           request: { job: slot.grant.job, command: { kind: 'attach' } },
@@ -644,29 +666,46 @@ export class EngineState {
     await this.deps.container.setInactivityTimeout('grant' in slot ? ENGINE_TURN_MAX_MS + MARGIN_MS : 30_000);
   }
 
-  private async boot(slot: Live, fresh: boolean, timing: CompanionTiming) {
-    const { container, outbound, now, wait } = this.deps;
+  private async boot(slot: Live, initial: Extract<DaemonRequest, { kind: 'prepare' }> | undefined, timing: CompanionTiming) {
+    const { container, outbound } = this.deps;
     const { epoch, image, key } = slot;
     if (image !== container.images.engine) throw new Error('Image changed.');
-    if (fresh) {
-      if (container.running || await container.inspect()) throw new Error('Unclaimed instance.');
-      await this.current(epoch);
+    if (initial && (container.running || await container.inspect())) throw new Error('Unclaimed instance.');
+    if (!initial && !container.running) throw new Error('Lost instance.');
+    await this.current(epoch);
+    const handler = outbound();
+    // The entrypoint may spawn immediately. Both routes must be installed
+    // before start, with general Internet access still disabled.
+    await together(
+      timing.measure('boot', 'intercept_http', () => container.interceptAllOutboundHttp(handler)),
+      timing.measure('boot', 'intercept_https', () => container.interceptOutboundHttps('*', handler)),
+    );
+    await this.current(epoch);
+    if (initial) {
       timing.sync('boot', 'container_start', () => container.start({
-        image, instance: 'standard-1', enableInternet: false, env: { CHICKPEA_ENGINE_KEY: key }, labels: { epoch },
+        image, instance: this.deps.instance ?? 'standard-1', enableInternet: false,
+        env: { CHICKPEA_ENGINE_KEY: key, CHICKPEA_ENGINE_PREPARE: JSON.stringify(initial) }, labels: { epoch },
       }));
     }
     if (!container.running) throw new Error('Lost instance.');
-    await timing.measure('boot', 'inactivity_timeout', () =>
-      container.setInactivityTimeout('grant' in slot ? ENGINE_TURN_MAX_MS + MARGIN_MS : 30_000));
-    const handler = outbound();
-    await this.current(epoch);
-    await timing.measure('boot', 'intercept_http', () => container.interceptAllOutboundHttp(handler));
-    await this.current(epoch);
-    await timing.measure('boot', 'intercept_https', () => container.interceptOutboundHttps('*', handler));
+    const [, boot] = await together(
+      timing.measure('boot', 'inactivity_timeout', () =>
+        container.setInactivityTimeout('grant' in slot ? ENGINE_TURN_MAX_MS + MARGIN_MS : 30_000)),
+      this.readiness(slot, timing),
+    );
+    return boot;
+  }
+
+  private async readiness(slot: Live, timing: CompanionTiming) {
+    const { container, now, wait } = this.deps;
+    const { epoch, image, key } = slot;
     const end = Math.min(this.deps.until, now() + BOOT_MS);
     const ready = timing.start('boot', 'readiness');
     let probes = 0;
+    let retry: ReturnType<EngineTiming['start']> | undefined;
+    let retries = 0;
     while (now() < end && container.running) {
+      const attempted = now();
       await this.current(epoch);
       const info = await container.inspect();
       if (!info || info.labels.epoch !== epoch || (info.image && info.image !== image)) break;
@@ -677,19 +716,28 @@ export class EngineState {
         if (reply) {
           if (reply.ok || reply.error !== 'invalid' || !v.is(v.pipe(v.string(), v.uuid()), reply.boot) ||
               (slot.phase === 'active' && slot.boot !== reply.boot)) break;
+          retry?.('ok', retries);
           ready('ok', probes);
           return reply.boot;
         }
       }
-      await wait(100);
+      retry ??= timing.start('boot', 'readiness_retry');
+      retries++;
+      // A slow probe already paid the retry interval.
+      const pause = Math.min(end, attempted + 100) - now();
+      if (pause > 0) await wait(pause);
     }
+    retry?.('error', retries);
     ready('error', probes);
     throw new Error('Engine not ready.');
   }
 
   private async observe(slot: Live, boot: string, message: DaemonRequest, end: number, signal?: AbortSignal) {
     for (;;) {
-      const current = await this.current(slot.epoch);
+      // command() just read and checked the active session, with no
+      // intervening await. Pending receipts still need a fresh fence.
+      const current = slot.phase === 'active' && (message.kind === 'command' || message.kind === 'claim')
+        ? slot : await this.current(slot.epoch);
       // Do not bake the speculative deadline into a request already in
       // flight when demand joins. Recheck the durable fence on every receipt.
       const limit = current.phase === 'preparing' ? end : deadline(current);

@@ -45,8 +45,10 @@ export async function startMcpBridge(
 ) {
   const path = '/' + randomUUID();
   let listed: string | undefined;
-  function catalog() {
-    return reads.map(({ name, description, inputSchema }) => ({
+  let stream: ServerResponse | undefined;
+  let relisted: (() => void) | undefined;
+  function catalog(tools = reads) {
+    return tools.map(({ name, description, inputSchema }) => ({
       name, description, inputSchema, _meta: { 'anthropic/maxResultSizeChars': MAX_ENGINE_RESULT_LENGTH },
     }));
   }
@@ -104,7 +106,18 @@ export async function startMcpBridge(
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
     if (req.url !== path) return void res.writeHead(404).end();
+    if (req.method === 'GET' && req.headers.accept?.includes('text/event-stream')) {
+      stream?.end();
+      stream = res;
+      res.once('close', () => { if (stream === res) stream = undefined; });
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+      return res.flushHeaders();
+    }
     if (req.method !== 'POST') return void res.writeHead(405).end();
+    // A slow POST begun while parked must not inherit a later claim.
+    const callable = canCall();
+    const available = reads;
+    const confirm = relisted;
     const started = timing?.now();
     const rpc = record(JSON.parse(await readBody(req))) as Rpc | undefined;
     if (!rpc || typeof rpc.method !== 'string') return void res.writeHead(400).end();
@@ -123,12 +136,17 @@ export async function startMcpBridge(
       } });
     }
     if (rpc.method === 'tools/list') {
-      const tools = catalog();
-      listed = JSON.stringify(tools);
+      const tools = catalog(available);
+      const served = JSON.stringify(tools);
+      res.once('finish', () => {
+        if (available !== reads || confirm !== relisted) return;
+        listed = served;
+        confirm?.();
+      });
       if (onListed) res.once('finish', onListed);
       return json(res, { ...reply, result: { tools } });
     }
-    if (rpc.method === 'tools/call') return call(res, rpc.id, params);
+    if (rpc.method === 'tools/call') return call(res, rpc.id, callable ? params : undefined);
     json(res, { ...reply, error: { code: -32601, message: 'Method not found' } });
   }
 
@@ -144,6 +162,22 @@ export async function startMcpBridge(
   let closing: Promise<void> | undefined;
   return {
     url: `http://127.0.0.1:${port}${path}`,
+    // A parked list, even another empty one, cannot confirm this claim.
+    async mount(next: PrivateTurn['reads'], ms: number) {
+      reads = next;
+      listed = undefined;
+      if (!stream || stream.destroyed) return false;
+      const receipt = Promise.withResolvers<boolean>();
+      relisted = () => receipt.resolve(true);
+      const timeout = setTimeout(() => receipt.resolve(false), ms);
+      try {
+        stream.write(event({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' }));
+        return await receipt.promise;
+      } finally {
+        clearTimeout(timeout);
+        relisted = undefined;
+      }
+    },
     matches(names: string[]) {
       const remaining = new Set(names);
       return names.length === reads.length && reads.every(({ name }) => remaining.delete(name)) &&

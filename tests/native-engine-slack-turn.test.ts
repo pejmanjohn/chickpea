@@ -146,7 +146,7 @@ async function engineSandboxStandIn(enabled: () => boolean) {
         const timing = new EngineTiming();
         daemon = { handle: engineDaemon({
           timing,
-          boot: randomUUID(), key: options.env.CHICKPEA_ENGINE_KEY!,
+          boot: randomUUID(), preparation: options.env.CHICKPEA_ENGINE_PREPARE, key: options.env.CHICKPEA_ENGINE_KEY!,
           execution(launch, entry) {
             const home = mkdtempSync(join(directory, 'launch-'));
             const reportFile = join(home, 'report.json');
@@ -664,7 +664,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             companion: ['reserve', 'container_start', 'inactivity_timeout', 'intercept_http', 'intercept_https',
               'readiness', 'active_commit', 'daemon_prepare', 'daemon_claim', 'claim_received', 'prepare_requested', 'parked_verified', 'claim_to_first_request', 'daemon_poll', 'daemon_permit', 'daemon_result',
               'daemon_erase', 'spend_commit', 'revoke', 'destroy'],
-            daemon: ['home_ready', 'bridge_listening', 'permit_wait', 'prompt_written', 'spawn', 'privilege_check',
+            daemon: ['boot_prepare', 'empty_bridge', 'catalog_refresh', 'catalog_status', 'home_ready', 'bridge_listening', 'permit_wait', 'prompt_written', 'spawn', 'privilege_check',
               'stdin_sent', 'input_released', 'mcp_initialize', 'mcp_tools_list', 'first_stdout', 'first_answer', 'exit', 'close'],
             outbound: [],
           };

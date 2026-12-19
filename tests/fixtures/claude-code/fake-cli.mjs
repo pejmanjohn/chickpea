@@ -21,7 +21,7 @@ const flags = new Map(argv.map(arg => {
 for (const required of ['--no-session-persistence', '--strict-mcp-config', '--verbose', '--include-partial-messages']) {
   if (!flags.has(required)) process.exit(2);
 }
-if (flags.get('--tools') !== '' || flags.has('--resume') !== flags.has('--await-initialize')) process.exit(2);
+if (flags.get('--tools') !== '' || (flags.has('--resume') && !flags.has('--await-initialize'))) process.exit(2);
 report.allowed = [flags.get('--allowedTools')];
 report.control = [];
 let url;
@@ -60,12 +60,27 @@ const session = 'fake-session';
 const delta = (text, parent = null) => print({ type: 'stream_event', parent_tool_use_id: parent, session_id: session,
   event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } });
 
+async function watch(response, source) {
+  for await (const line of createInterface({ input: Readable.fromWeb(response.body) })) {
+    if (!line.startsWith('data: ') || source !== url || mode === 'no-refresh') continue;
+    if (JSON.parse(line.slice(6)).method !== 'notifications/tools/list_changed') continue;
+    const { result } = await rpc('tools/list');
+    if (source !== url) return;
+    tools = result.tools;
+    report.listed = tools.map(({ name }) => name);
+    report.notifications = (report.notifications ?? 0) + 1;
+    save();
+  }
+}
+
 async function attach(servers) {
   url = servers.chickpea.url;
   await rpc('server/discover', { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } });
   await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'claude-code', version: '2.1.345' } });
   await rpc('notifications/initialized', undefined, true);
-  report.get = (await fetch(url, { headers: { accept: 'text/event-stream' } })).status;
+  const stream = await fetch(url, { headers: { accept: 'text/event-stream' } });
+  report.get = stream.status;
+  if (stream.ok) void watch(stream, url).catch(() => {});
   tools = (await rpc('tools/list')).result.tools;
   report.listed = tools.map(({ name }) => name);
   save();
@@ -102,7 +117,15 @@ for await (const line of lines) {
         report.resume = { path, mode: statSync(path).mode & 0o777, lines: readFileSync(path, 'utf8').trimEnd().split('\n').map(JSON.parse) };
         report.systemPrompt = request.systemPrompt.join('\n');
         await attach(request.mcpServers);
-      } else if (!flags.has('--await-claim') || request.mcpServers || request.systemPrompt.join('')) process.exit(2);
+      } else {
+        if (!flags.has('--await-claim') || request.systemPrompt.join('')) process.exit(2);
+        if (request.mcpServers && mode !== 'hang-mcp_set_servers') {
+          await attach(request.mcpServers);
+          report.parked = report.listed;
+          if (mode === 'early-call') report.early = await rpc('tools/call', { name: 'lookup' });
+          save();
+        }
+      }
       response = { ...init, mcp_servers_applied: !!request.mcpServers };
       break;
     case 'claim_session':
@@ -133,7 +156,7 @@ for await (const line of lines) {
       if (mode === 'exit-status') process.exit(1);
       const pending = flags.has('--resume') && report.control.filter(x => x === 'mcp_status').length === 1;
       response = { mcpServers: [{ name: 'chickpea', status: pending ? 'pending' : 'connected', config: { type: 'http', url },
-        tools: mode === 'wrong-tools' ? [{ name: 'foreign' }] : tools.map(({ name }) => ({ name })) }] };
+        tools: mode === 'stale-tools' ? [] : mode === 'wrong-tools' ? [{ name: 'foreign' }] : tools.map(({ name }) => ({ name })) }] };
       break;
     case 'interrupt':
       save();

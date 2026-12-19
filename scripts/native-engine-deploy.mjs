@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, stripVTControlCharacters } from 'node:util';
 
 import { acquireTargetLock, releaseOwnedTargetLock, targetLockPath } from '../qa/live/safety/lock.ts';
-import { engineUntil } from '../src/sandbox/native/engine-config.ts';
+import { engineInstance, engineUntil } from '../src/sandbox/native/engine-config.ts';
 import { stageEngineImage } from './lib/engine-daemon-bundle.mjs';
 import { assertEnvironmentReleaseAllowed, beginEnvironmentDeployment, completeEnvironmentDeployment,
   preflightEnvironmentMutation, readEnvironmentDeployReceipt, recheckEnvironmentMutationAuthority } from './lib/environment-preflight.mjs';
@@ -37,6 +37,7 @@ then delete from this branch. Only then switch to a named branch at origin/main,
 Token custody and resource or secret deletion require the maintainer's grant.`;
 
 function activeVars(env, now, expiresAt, sharedEnd = Infinity) {
+  engineInstance(env.CHICKPEA_ENGINE_INSTANCE);
   const requested = engineUntil(env.CHICKPEA_ENGINE_UNTIL);
   requireState(requested > 0, 'Set CHICKPEA_ENGINE_UNTIL to a future epoch in milliseconds.');
   const claimEnd = Math.min(Date.parse(expiresAt), sharedEnd);
@@ -64,13 +65,14 @@ function planSecret(file) {
   return value;
 }
 
-function configFor(name, account_id, vars, image) {
+function configFor(name, account_id, vars, image, instance) {
   return {
     name, account_id, main: join(root, 'src/sandbox/native/engine-worker.ts'),
     compatibility_date: '2026-09-30', compatibility_flags: ['nodejs_compat', 'global_fetch_strictly_public'],
     workers_dev: false, preview_urls: false, routes: [],
     observability: { enabled: false, logs: { enabled: false, invocation_logs: false }, traces: { enabled: false } },
     logpush: false, tail_consumers: [], streaming_tail_consumers: [], upload_source_maps: false,
+    ...(instance === undefined ? {} : { define: { CHICKPEA_ENGINE_INSTANCE: JSON.stringify(instance) } }),
     vars, durable_objects: { bindings: [
       { name: 'ENGINE', class_name: 'NativeEngine' },
       { name: 'ENGINE_OWNER', class_name: 'EngineOwner' },
@@ -523,7 +525,7 @@ export async function nativeEngineCommand(args, {
       status.CHICKPEA_ENGINE_UNTIL = vars.CHICKPEA_ENGINE_UNTIL;
       writePrivateJson(statusPath, status);
       print({ expiry });
-      writePrivateJson(configPath, configFor(name, account, vars, image));
+      writePrivateJson(configPath, configFor(name, account, vars, image, env.CHICKPEA_ENGINE_INSTANCE));
       let report;
       try {
         await uploadSecret(directory, token, run, signals);

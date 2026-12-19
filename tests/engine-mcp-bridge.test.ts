@@ -35,7 +35,9 @@ test('the bridge answers the CLI handshake and runs one read, asking for a permi
     const init = await (await rpc(bridge.url, 'initialize', { protocolVersion: '2025-11-25', capabilities: {} })).json();
     assert.deepEqual(init.result, { protocolVersion: '2025-11-25', capabilities: { tools: { listChanged: true } }, serverInfo: { name: 'chickpea', version: '1.0' } });
     assert.equal((await rpc(bridge.url, 'notifications/initialized', undefined, null)).status, 202);
-    assert.equal((await fetch(bridge.url, { headers: { accept: 'text/event-stream' } })).status, 405);
+    const stream = await fetch(bridge.url, { headers: { accept: 'text/event-stream' } });
+    assert.equal(stream.status, 200);
+    await stream.body!.cancel();
     assert.equal((await rpc(url.origin + '/mcp', 'tools/list')).status, 404, 'only the random path answers');
 
     const list = await (await rpc(bridge.url, 'tools/list', {}, 2)).json();

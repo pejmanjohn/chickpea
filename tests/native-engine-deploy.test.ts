@@ -197,6 +197,9 @@ function harness(t: TestContext) {
           workers_dev: false, preview_urls: false, routes: [],
           observability: { enabled: false, logs: { enabled: false, invocation_logs: false }, traces: { enabled: false } },
           logpush: false, tail_consumers: [], streaming_tail_consumers: [], upload_source_maps: false,
+          ...(env.CHICKPEA_ENGINE_INSTANCE === undefined ? {} : {
+            define: { CHICKPEA_ENGINE_INSTANCE: JSON.stringify(env.CHICKPEA_ENGINE_INSTANCE) },
+          }),
           vars: { ...vars, CHICKPEA_ENGINE_UNTIL: String(Math.min(Number(env.CHICKPEA_ENGINE_UNTIL), state.expiresAt,
             state.sharedEnd, state.clock + 86_400_000)) },
           durable_objects: { bindings: [{ name: 'ENGINE', class_name: 'NativeEngine' }, { name: 'ENGINE_OWNER', class_name: 'EngineOwner' }] },
@@ -898,4 +901,14 @@ test('an unavailable class version preserves the owner binding in the inert patc
   await h.run('park');
   assert.deepEqual(h.state.vars, inert);
   assert.equal(h.state.uploadedValue, placeholder);
+});
+
+test('the optional instance is a validated companion definition and leaves the runtime binding inventory intact', async t => {
+  const h = harness(t);
+  h.env.CHICKPEA_ENGINE_INSTANCE = 'standard-3';
+  await assert.rejects(h.run('plan'), /Invalid engine instance/);
+  assert.deepEqual(h.calls, []);
+  h.env.CHICKPEA_ENGINE_INSTANCE = 'custom-4-2';
+  await h.run('deploy');
+  assert.deepEqual(h.state.vars, vars);
 });

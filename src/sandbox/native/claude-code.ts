@@ -24,6 +24,7 @@ export interface ClaudeCodeLaunch extends DriverLaunch {
 // deadline end it.
 const STARTUP_MS = 10_000;
 const CONTROL_MS = 5_000;
+const REFRESH_MS = 150;
 type SdkStage = 'startup' | 'claim' | 'initialize' | 'attach' | 'status' | 'result' | 'drain';
 
 export class ClaudeSdkError extends Error {
@@ -88,6 +89,7 @@ function processFor(launch: DriverLaunch) {
   let spare: SpareProcess | undefined;
   let active: Query | undefined;
   let bridge: Awaited<ReturnType<typeof startMcpBridge>> | undefined;
+  let beforeResult: (() => Promise<void>) | undefined;
   let running = false;
   let released = false;
   let stopping: Promise<boolean> | undefined;
@@ -124,7 +126,7 @@ function processFor(launch: DriverLaunch) {
           ...(restore ? ['--model=' + restore.model, '--resume=' + restore.path] : []),
           '--allowedTools=mcp__chickpea', '--tools=', '--strict-mcp-config',
           ...(restore ? ['--permission-mode=dontAsk'] : []), '--include-partial-messages',
-          ...(restore ? ['--await-initialize'] : []), '--no-session-persistence', ...(restore ? [] : ['--await-claim']),
+          '--await-initialize', '--no-session-persistence', ...(restore ? [] : ['--await-claim']),
         ];
         if (child || stopping || command !== launch.binary || JSON.stringify(args) !== JSON.stringify(expected)) {
           throw new Error('Unexpected SDK launch.');
@@ -261,6 +263,38 @@ function processFor(launch: DriverLaunch) {
     }
   }
 
+  async function listen(reads: DriverTurn['reads']) {
+    bridge = await timing.measure('cli', 'bridge_listening', () =>
+      startMcpBridge(reads, () => beforeResult!(), timing, () => released && !stopping));
+    return { chickpea: { type: 'http' as const, url: bridge.url } };
+  }
+
+  async function catalog(query: Query, deadline: number, refreshing: boolean) {
+    for (;;) {
+      live();
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) {
+        if (refreshing) return undefined;
+        throw new ClaudeSdkError('status', 'timeout');
+      }
+      const status = await sdkWait('status', query.mcpServerStatus(), remaining).catch(error => {
+        if (refreshing && error instanceof ClaudeSdkError && error.code === 'timeout') return undefined;
+        throw error;
+      });
+      if (!status) return undefined;
+      const [server, ...extra] = status;
+      if (extra.length || server?.name !== 'chickpea' || server.config?.type !== 'http' ||
+          server.config.url !== bridge?.url) throw new Error('Unexpected MCP server.');
+      const names = (server.tools ?? []).map(tool => tool.name);
+      if (server.status === 'connected' && bridge?.matches(names)) return names;
+      // Only the previous empty list is a possible transient result.
+      if (server.status !== 'pending' && !(refreshing && server.status === 'connected' && !names.length)) {
+        throw new Error('Unexpected MCP catalog.');
+      }
+      await wait(refreshing ? 5 : 20);
+    }
+  }
+
   async function run(turn: DriverTurn, restore?: readonly RestoredCall[], fileCheck?: RestoredFileCheck) {
     const abort = () => { void stop().catch(() => {}); };
     turn.signal.addEventListener('abort', abort, { once: true });
@@ -271,11 +305,8 @@ function processFor(launch: DriverLaunch) {
       turn.signal.throwIfAborted();
       live();
     };
-    async function listen() {
-      bridge = await timing.measure('cli', 'bridge_listening', () =>
-        startMcpBridge(restore?.length ? [] : turn.reads, permit, timing, () => released && !stopping));
-      return { chickpea: { type: 'http' as const, url: bridge.url } };
-    }
+    beforeResult = permit;
+    let names: string[] | undefined;
     let completed = false;
     try {
       const model = modelName(turn.model);
@@ -292,7 +323,7 @@ function processFor(launch: DriverLaunch) {
         restoreDir = dir;
         const path = join(dir, sessionId + '.jsonl');
         const gate = new PassThrough();
-        const mcpServers = await listen();
+        const mcpServers = await listen([]);
         turn.signal.throwIfAborted();
         active = query({ prompt: input(), options: {
           ...options({ path, model, gate }), model, permissionMode: 'dontAsk', resume: path, systemPrompt: system, mcpServers,
@@ -322,36 +353,32 @@ function processFor(launch: DriverLaunch) {
         } }));
         ({ sessionId } = await timing.measure('cli', 'claimed', () => sdkWait('claim', parked.claimed)));
         live();
-        const servers = await listen();
-        live();
-        const change = await sdkWait('attach', active.setMcpServers(servers));
-        if (Object.keys(change.errors).length || change.added.length !== 1 || change.added[0] !== 'chickpea' || change.removed.length) {
-          throw new Error('MCP attachment failed.');
+        const query = active;
+        const deadline = performance.now() + REFRESH_MS;
+        if (await timing.measure('cli', 'catalog_refresh', () => bridge!.mount(turn.reads, REFRESH_MS), ok => !ok)) {
+          names = await timing.measure('cli', 'catalog_status', () => catalog(query, deadline, true), result => !result);
+        }
+        if (!names) {
+          // Isolate late list responses on the old URL. Only discovery on
+          // the new endpoint can prove a successful replacement.
+          await timing.measure('cli', 'catalog_fallback', async () => {
+            await bridge!.close();
+            live();
+            const servers = await listen(turn.reads);
+            live();
+            const change = await sdkWait('attach', query.setMcpServers(servers));
+            if (Object.keys(change.errors).length || change.added.length !== 1 || change.added[0] !== 'chickpea' ||
+                change.removed.some(name => name !== 'chickpea')) throw new Error('MCP attachment failed.');
+          });
         }
       }
-      // An initialize acknowledgment can precede the first tools/list on restore.
-      const deadline = performance.now() + CONTROL_MS;
-      for (;;) {
-        live();
-        const remaining = deadline - performance.now();
-        if (remaining <= 0) throw new ClaudeSdkError('status', 'timeout');
-        const [server, ...extra] = await sdkWait('status', active.mcpServerStatus(), remaining);
-        if (extra.length || server?.name !== 'chickpea' || server.config?.type !== 'http' ||
-            server.config.url !== bridge?.url) throw new Error('Unexpected MCP server.');
-        if (server.status === 'pending') {
-          await wait(20);
-          continue;
-        }
-        const names = (server.tools ?? []).map(tool => tool.name);
-        if (server.status !== 'connected' || !bridge?.matches(names)) {
-          throw new Error('Unexpected MCP catalog.');
-        }
-        timing.start('cli', 'bridge_attached')();
-        if (!restore?.length) await permit();
-        await verify();
-        if (!bridge.matches(names)) throw new Error('MCP catalog changed before input.');
-        break;
-      }
+      const session = active;
+      names ??= await timing.measure('cli', 'catalog_status', () => catalog(session, performance.now() + CONTROL_MS, false));
+      if (!names || !bridge) throw new Error('Missing MCP catalog.');
+      timing.start('cli', 'bridge_attached')();
+      if (!restore?.length) await permit();
+      await verify();
+      if (!bridge.matches(names)) throw new Error('MCP catalog changed before input.');
       turn.signal.throwIfAborted();
       const content = restore?.length ? fileCheck?.continuation ?? CONTINUATION : turn.message;
       released = true;
@@ -361,6 +388,9 @@ function processFor(launch: DriverLaunch) {
       timing.start('cli', 'input_released')();
       const answer = await sdkWait('result', readResult(active, turn), null);
       endInput.resolve();
+      // No more calls are legal. Release the idle SSE connection before
+      // waiting for exit, including clients that drain HTTP before EOF.
+      await bridge.close();
       await sdkWait('drain', drain(active));
       if (stopping || child?.exitCode !== 0) throw new Error('Claude Code turn did not complete.');
       completed = true;
@@ -418,7 +448,9 @@ function processFor(launch: DriverLaunch) {
     setup();
     signal?.addEventListener('abort', abort, { once: true });
     try {
-      spare = await prewarm({ options: options(), initializeTimeoutMs: STARTUP_MS }).catch(error => {
+      const mcpServers = await timing.measure('cli', 'empty_bridge', () => listen([]));
+      signal?.throwIfAborted();
+      spare = await prewarm({ options: { ...options(), mcpServers }, initializeTimeoutMs: STARTUP_MS }).catch(error => {
         if (error instanceof Error && error.message.startsWith('Subprocess initialization did not complete within')) {
           throw new ClaudeSdkError('startup', 'timeout');
         }
@@ -432,6 +464,8 @@ function processFor(launch: DriverLaunch) {
       live();
     } catch (error) {
       await stop().catch(() => {});
+      // Abort can win while listen() is assigning the parked bridge.
+      await bridge?.close();
       throw error;
     } finally {
       signal?.removeEventListener('abort', abort);

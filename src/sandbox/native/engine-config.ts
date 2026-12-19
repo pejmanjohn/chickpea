@@ -1,3 +1,4 @@
+import type { ContainerStartupOptions } from '@cloudflare/workers-types';
 import { createHash } from 'node:crypto';
 
 export { nativeEnginesConfigured, parseEngineRoutes, type EngineRoute, type NativeEngineId } from './engine-routes.ts';
@@ -29,4 +30,17 @@ export function engineUntil(value: unknown): number {
   if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) return 0;
   const ms = Number(value);
   return Number.isSafeInteger(ms) ? ms : 0;
+}
+
+export function engineInstance(raw: unknown = 'standard-1') {
+  switch (raw) {
+    case 'standard-1':
+    case 'standard-2':
+    case 'standard-4':
+      return raw;
+    case 'custom-4-2':
+      return { vcpu: 4, memoryMib: 2048, diskMb: 4000 } as const satisfies ContainerStartupOptions['instance'];
+    default:
+      throw new Error('Invalid engine instance.');
+  }
 }

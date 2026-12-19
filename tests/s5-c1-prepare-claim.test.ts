@@ -89,6 +89,12 @@ for (const warm of [false, true]) {
     await setImmediate();
     const trace = traces.find(item => item.process === 'companion')!;
     assert.equal(trace.launchRef, link.job.submissionId);
+    if (warm) {
+      const prepared = trace.spans.find(span => span.phase === 'prepare_to_parked')!;
+      assert.equal(prepared.startMs, 0);
+      assert.ok(prepared.endMs >= trace.spans.find(span => span.phase === 'parked_verified')!.endMs);
+      for (const phase of ['owner_promotion', 'idle_promotion']) assert.ok(trace.spans.some(span => span.phase === phase));
+    }
     for (const name of ['prepare_requested', 'parked_verified', 'claim_received', 'claim_to_first_request']) {
       assert.ok(trace.spans.some(span => span.phase === name), name);
     }
@@ -273,10 +279,11 @@ test('evicted pending states cannot replay input, and an unclaimed orphan must d
   }
 });
 
-test('an early POST reaches neither the credential nor upstream during cold verification', async t => {
+for (const warm of [false, true]) test('no early POST reaches the credential or upstream during ' +
+    (warm ? 'boot and parking' : 'cold verification'), async t => {
   const f = fixture(t);
   const pause = f.pauseProof();
-  const pending = f.claim();
+  const pending = warm ? f.prepare() : f.claim();
   await pause.entered;
   const placeholder = f.container.launches[0]!.placeholder;
   const request = JSON.parse(readFileSync(new URL('./fixtures/claude-code/h0-messages-request.json', import.meta.url), 'utf8'));
@@ -294,6 +301,11 @@ test('an early POST reaches neither the credential nor upstream during cold veri
   assert.equal(reads + forwards, 0);
   pause.resume();
   assert.ok((await pending).ok);
+  if (warm) {
+    assert.equal((await post()).status, 520);
+    assert.equal(reads + forwards, 0);
+    assert.ok((await f.claim()).ok);
+  }
   assert.equal((await post()).status, 200);
   assert.equal(reads, 1);
   assert.equal(forwards, 1);
@@ -335,8 +347,12 @@ test('Stop interrupts the binding before a queued exchange can release any input
   const f = fixture(t);
   const pause = f.pauseProof();
   const job = jobFor();
+  const collecting = Promise.withResolvers<void>();
+  f.container.state.beforeFetch = async body => {
+    if (JSON.parse(body).kind === 'prepare') collecting.resolve();
+  };
   const claim = f.claim(job);
-  await pause.entered;
+  await Promise.all([pause.entered, collecting.promise]);
   const stopped = f.link({ op: 'exchange', request: { job, command: { kind: 'stop' } } });
   await setImmediate();
   assert.equal(await f.phase(), 'closing');

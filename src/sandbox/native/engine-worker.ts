@@ -1,6 +1,6 @@
 import type { DurableObjectId, Fetcher } from '@cloudflare/workers-types';
 import { DurableObject, type DurableObjectState, WorkerEntrypoint } from 'cloudflare:workers';
-import { engineOwnerCap, engineSandboxId, engineUntil, parseEngineRoutes } from './engine-config.ts';
+import { engineInstance, engineOwnerCap, engineSandboxId, engineUntil, parseEngineRoutes } from './engine-config.ts';
 import { EngineState, type EngineContainer } from './engine-container.ts';
 import type { EngineEgressCall, EngineLinkCall, EngineRpc, OwnerRpc } from './engine-contract.ts';
 import { engineModelOutbound } from './engine-outbound.ts';
@@ -8,7 +8,11 @@ import { EngineStore, type EngineStorage } from './engine-store.ts';
 
 export { EngineOwner } from './engine-owner.ts';
 
+// A build definition keeps the lane's runtime binding inventory unchanged.
+declare const CHICKPEA_ENGINE_INSTANCE: string | undefined;
+
 interface CompanionEnv {
+  CHICKPEA_ENGINE_INSTANCE?: string;
   ENGINE_OWNER: { getByName(name: string): OwnerRpc };
   CHICKPEA_ENGINE_OWNER_CAP?: string;
   ENGINE: {
@@ -37,6 +41,8 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
     const containerId = ctx.id.toString();
     const routes = parseEngineRoutes(env.CHICKPEA_NATIVE_ENGINES);
     this.#state = new EngineState({
+      instance: engineInstance(env.CHICKPEA_ENGINE_INSTANCE ??
+        (typeof CHICKPEA_ENGINE_INSTANCE === 'undefined' ? undefined : CHICKPEA_ENGINE_INSTANCE)),
       owner: name => env.ENGINE_OWNER.getByName(name),
       cap: () => engineOwnerCap(env.CHICKPEA_ENGINE_OWNER_CAP),
       store: new EngineStore(ctx.storage), container: ctx.container,

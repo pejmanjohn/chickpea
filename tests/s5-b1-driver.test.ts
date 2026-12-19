@@ -170,7 +170,7 @@ test('stop on a text delta still has an open SDK interrupt channel', async () =>
   await run.erase();
 });
 
-test('a refused model at claim cannot reach the bridge or submit the user prompt', async () => {
+test('a refused model at claim sees only the empty bridge and cannot submit the user prompt', async () => {
   using fake = fixture('refused');
   const parked = await claude.driver.prepare(fake.launch);
   const run = parked.claim(turn);
@@ -182,7 +182,7 @@ test('a refused model at claim cannot reach the bridge or submit the user prompt
     return true;
   });
   assert.equal(fake.report().stdin, undefined);
-  assert.deepEqual(fake.report().mcp, []);
+  assert.deepEqual(fake.report().listed, []);
   await run.erase();
 });
 
@@ -272,7 +272,8 @@ for (const [stage, mode] of [
     const report = fake.report();
     assert.throws(() => process.kill(report.pid, 0), { code: 'ESRCH' });
     assert.equal(report.stdin, undefined);
-    if (stage === 'startup' || stage === 'claim') assert.deepEqual(report.mcp, []);
+    if (stage === 'startup') assert.deepEqual(report.mcp, []);
+    if (stage === 'claim') assert.deepEqual(report.listed, []);
     assert.equal(existsSync(fake.launch.home + '-restore'), false);
     await execution.erase();
   });
@@ -307,4 +308,52 @@ test('abort just after proof cannot return a parked handle', async t => {
   await assert.rejects(claude.driver.prepare({ ...fake.launch, timing, signal: controller.signal }), { name: 'AbortError' });
   assert.equal(existsSync(fake.launch.home), false);
   assert.throws(() => process.kill(fake.report().pid, 0), { code: 'ESRCH' });
+});
+
+test('empty discovery denies an early call and refreshes without a second attachment', async () => {
+  using fake = fixture('early-call');
+  const parked = await claude.driver.prepare(fake.launch);
+  const report = fake.report();
+  assert.deepEqual(report.parked, []);
+  assert.equal(report.early.result.isError, true);
+  assert.equal(report.stdin, undefined);
+  const run = parked.claim(turn);
+  assert.equal(await run.result, 'Order 43: sent');
+  assert.equal(fake.report().notifications, 1);
+  assert.deepEqual(fake.report().listed, ['lookup']);
+  assert.ok(!fake.report().control.includes('mcp_set_servers'));
+  await run.erase();
+});
+
+for (const mode of ['no-refresh', 'stale-tools']) {
+  test(mode + ' requires independent attachment and exact confirmation before input', async () => {
+    using fake = fixture(mode);
+    const parked = await claude.driver.prepare(fake.launch);
+    let permits = 0;
+    const run = parked.claim({ ...turn, requestPermit: async () => ++permits });
+    if (mode === 'stale-tools') {
+      await assert.rejects(run.result, /catalog/);
+      assert.equal(permits, 0);
+      assert.equal(fake.report().stdin, undefined);
+    } else {
+      assert.equal(await run.result, 'Order 43: sent');
+      assert.equal(fake.report().stdin, turn.message);
+    }
+    assert.ok(fake.report().control.includes('mcp_set_servers'));
+    assert.equal(fake.report().mcp.filter((item: { method: string }) => item.method === 'initialize').length, 2);
+    await run.erase();
+  });
+}
+
+test('a schema changed after refresh cannot pass the final check even with matching names', async () => {
+  using fake = fixture();
+  const parked = await claude.driver.prepare(fake.launch);
+  const inputSchema = { type: 'object' };
+  const run = parked.claim({ ...turn, reads: [{ ...turn.reads[0]!, inputSchema }], async requestPermit() {
+    inputSchema.type = 'string';
+    return 1;
+  } });
+  await assert.rejects(run.result, /catalog changed/);
+  assert.equal(fake.report().stdin, undefined);
+  await run.erase();
 });

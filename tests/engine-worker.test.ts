@@ -92,3 +92,26 @@ test('Worker reconstruction restores the claimed idle timeout', async t => {
   await restored;
   assert.equal(f.container.calls.timeout, 660_000);
 });
+
+test('the engine validates its instance before reserving and starts the selected shape', async t => {
+  for (const shape of [undefined, 'standard-1', 'standard-2', 'standard-4', 'custom-4-2', '', 'lite', 'constructor']) {
+    const { container, storage } = setup(t);
+    const ctx = { id: 'instance', container: container.api, storage, exports: { EngineOutbound: () => ({}) } };
+    const env = {
+      CHICKPEA_ENGINE_INSTANCE: shape, CHICKPEA_TENANCY: 'standalone',
+      CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
+      CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: turn.agentId, ownerMembershipId: turn.ownerMembershipId, engine: 'claude-code' }]),
+      ENGINE_OWNER: { getByName: () => availableOwner }, ENGINE: { idFromName: () => ctx.id },
+    };
+    const create = () => new NativeEngine(ctx as never, env as never);
+    if (shape !== undefined && ['', 'lite', 'constructor'].includes(shape)) {
+      assert.throws(create, /Invalid engine instance/);
+      assert.equal(container.calls.started.length, 0);
+      continue;
+    }
+    const engine = create();
+    assert.ok((await engine.engineLink({ op: 'prepare', turn, readyBy: Date.now() + 15_000, engine: 'claude-code' })).ok);
+    assert.deepEqual(container.calls.started[0]?.instance,
+      shape === 'custom-4-2' ? { vcpu: 4, memoryMib: 2048, diskMb: 4000 } : shape ?? 'standard-1');
+  }
+});
