@@ -16,7 +16,7 @@ export const SETTINGS_WRITERS: Readonly<Record<string, readonly string[]>> = {
   'src/admin/environment-onboarding.ts': ['onboarding.journey.v2'],
   'src/admin/routes.ts': [
     'environment-seed.connection.', 'github.', 'model.catalog.', 'sandbox.allowedHosts', 'sandbox.enabled',
-    'sandbox.installRequested', 'sandbox.monthlySessionCap', 'slack.publicUrl', 'slack.teamName',
+    'sandbox.installRequested', 'sandbox.monthlySessionCap', 'slack.publicUrl',
   ],
   'src/agents/turn-envelope.ts': [],
   'src/auth/deployment-recovery.ts': ['deployment.recovery.v1'],
@@ -81,6 +81,7 @@ export const SETTINGS_WRITERS: Readonly<Record<string, readonly string[]>> = {
   'src/slack/requested-conversations/receipts.ts': [],
   'src/slack/thread-runner.ts': [],
   'src/slack/user-group-authority.ts': ['slack_user_group_token_dead_revisions'],
+  'src/slack/workspace-name.ts': ['slack.teamName'],
   'src/state/conversation-purge.ts': ['browseraction_index', 'connection-oauth-resume-pending'],
   'src/state/tag-state-stores.ts': ['onboarding.journey.v2'],
   'src/telemetry/adoption.ts': ['telemetry.active_day.v1'],
