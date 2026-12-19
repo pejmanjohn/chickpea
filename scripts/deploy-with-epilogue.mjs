@@ -34,7 +34,7 @@ import { assertEngineInputs, validateNativeEngineOverlay } from './lib/native-en
 import { exportsNativeEngine, hasScheduledComposition } from './worker-artifact.mjs';
 import { builtWorkerConfigPath } from './lib/built-worker-config.mjs';
 import { mergeDeploymentSecrets, OPERATOR_SECRETS_ENV, readOperatorSecretsFile } from './lib/deploy-operator-secrets.mjs';
-import { isQaLane } from './lib/qa-lanes.mjs';
+import { isCobaltGrid, isQaLane } from './lib/qa-lanes.mjs';
 import { describeLaneSecrets, ensureLaneSeedToken, LANE_SEED_TOKEN_BINDING, resolveLaneSecrets } from './lib/lane-secrets.mjs';
 import { wranglerInspector, deploymentFingerprint } from './lib/inspect-deployment.mjs';
 import { AUTH_SCHEMA_QUERY, expectedAuthSchema, normalizeAuthSchemaRows } from './lib/auth-schema.mjs';
@@ -422,17 +422,19 @@ if (selectedEnvironmentTarget) {
     // exporting CHICKPEA_DEPLOY_AUTH_DB_ID and CHICKPEA_DEPLOY_SCHEMA_GENERATION
     // by hand; explicit values still win and are still checked below.
     const metadata = initialEnvironmentPreflight.deploymentMetadata;
-    if (selectedEnvironmentTarget === 'violet') {
-      const registration = initialEnvironmentPreflight.registration;
+    const registration = initialEnvironmentPreflight.registration;
+    if (selectedEnvironmentTarget === 'violet' || isCobaltGrid(selectedEnvironmentTarget, registration)) {
       for (const [key, value] of Object.entries({
         CHICKPEA_DEPLOY_WORKER_NAME: registration.workerName,
         CHICKPEA_DEPLOY_AUTH_DB_NAME: registration.authDatabaseName,
       })) {
         if (process.env[key]?.trim() && process.env[key].trim() !== value) {
-          throw new Error(`${key} does not match the claimed Violet installation.`);
+          throw new Error(`${key} does not match the claimed ${selectedEnvironmentTarget} installation.`);
         }
         process.env[key] = value;
       }
+    } else if (process.env.CHICKPEA_DEPLOY_WORKER_NAME?.trim() || process.env.CHICKPEA_DEPLOY_AUTH_DB_NAME?.trim()) {
+      throw new Error('The claimed lane does not accept resource name overrides.');
     }
     const resolved = [];
     if (!process.env.CHICKPEA_DEPLOY_AUTH_DB_ID?.trim() && metadata?.authDatabaseId) {

@@ -765,6 +765,8 @@ function runAdminPageHarness(
   bodyRegion: FakeRegion;
   providerActionMenus: FakeDetailsElement[];
   focusedAction(): string | null;
+  /** The provider Continue button the key input handler last looked up. */
+  onboardingProviderContinue(): { disabled: boolean } | null;
   locationPath(): string;
   popstate(path: string): void;
   beforeunload(): { prevented: boolean; returnValue: unknown };
@@ -917,6 +919,7 @@ function runAdminPageHarness(
     set textContent(text: string) { announcements.push(text); },
   };
   let focusedAction: string | null = null;
+  let onboardingProviderContinue: { disabled: boolean } | null = null;
   let activeElement: {
     id?: string;
     selectionStart?: number;
@@ -1559,6 +1562,14 @@ function runAdminPageHarness(
       const onboardingSlackAction = selector.match(/^\[data-action="(slack-permissions-(?:open|check))"\]$/)?.[1];
       if (onboardingSlackAction && appHtml.includes(`data-action="${onboardingSlackAction}"`)) {
         return focusElement(onboardingSlackAction);
+      }
+      const pickedProvider = selector.match(/^\[data-action="onboarding-provider-select"\]\[data-provider="([a-z]+)"\]$/)?.[1];
+      if (pickedProvider && appHtml.includes(`data-provider="${pickedProvider}" aria-pressed="true"`)) {
+        return focusElement(`onboarding-provider-select:${pickedProvider}`);
+      }
+      if (selector === '[data-action="onboarding-provider-continue"]' && appHtml.includes('data-action="onboarding-provider-continue"')) {
+        onboardingProviderContinue = { disabled: appHtml.includes('data-action="onboarding-provider-continue" disabled') };
+        return onboardingProviderContinue;
       }
       if (selector === '[data-action="mobile-agents-close"]' && appHtml.includes('data-action="mobile-agents-close"')) {
         return focusElement('mobile-agents-close');
@@ -3371,6 +3382,7 @@ function runAdminPageHarness(
     bodyRegion,
     providerActionMenus,
     focusedAction: () => focusedAction,
+    onboardingProviderContinue: () => onboardingProviderContinue,
     locationPath: () => location.pathname,
     popstate(path: string) {
       applyHistoryPath(path);
@@ -15914,6 +15926,15 @@ test('onboarding never paints normal Admin navigation before its first routed re
   );
 });
 
+// Each provider's card on the Choose provider step, keyed by provider, from
+// its opening tag to the next card or the end of the list.
+function onboardingProviderCards(html: string): Map<string, string> {
+  const list = html.slice(html.indexOf('<div class="onboarding-provider-list"'), html.indexOf('<div class="onboarding-actions"'));
+  return new Map(list.split('<div class="onboarding-provider-card').slice(1).map((card) => [card.match(/data-provider="([^"]+)"/)![1]!, card]));
+}
+
+const PROVIDER_NEEDS_KEY = '<span class="onboarding-provider-status"><svg class="ic" [^>]*><path [^>]*\\/><\\/svg>Needs API key<\\/span>';
+
 test('onboarding skips channel publication, validates a provider, requires a model, and opens a Chickpea DM', async () => {
   const harness = runAdminPageHarness({
     initialPath: '/admin/onboarding',
@@ -15953,22 +15974,54 @@ test('onboarding skips channel publication, validates a provider, requires a mod
     harness.app.innerHTML,
     /data-provider="openai"[\s\S]*data-provider="anthropic"[\s\S]*data-provider="google"[\s\S]*data-provider="openrouter"[\s\S]*data-provider="cloudflare"/,
   );
-  assert.match(harness.app.innerHTML, /<span>Workers AI<\/span><span class="onboarding-provider-tab-status">Ready, no key<\/span>/);
-  assert.match(harness.app.innerHTML, /<span>OpenAI<\/span><span class="onboarding-provider-tab-sub">Needs API key or subscription<\/span>/);
-  assert.doesNotMatch(harness.app.innerHTML, /aria-pressed="true"|Use Cloudflare Workers AI instead/);
-  assert.match(harness.app.innerHTML, /Choose the provider you want Chickpea to use\. Each option shows the setup it needs\./);
-  assert.match(harness.app.innerHTML, /data-action="onboarding-provider-continue" disabled>Validate and Continue<\/button>/);
+  assert.match(
+    harness.app.innerHTML,
+    /data-provider="openrouter"[\s\S]*<\/div><p class="onboarding-provider-divider">Or try without a key<\/p><div class="onboarding-provider-card"><button type="button" class="onboarding-provider-row" data-action="onboarding-provider-select" data-provider="cloudflare" aria-pressed="false">/,
+  );
+  assert.match(harness.app.innerHTML, /<span class="onboarding-provider-name">Cloudflare Workers AI<\/span><span class="onboarding-provider-summary">Included with this deployment\. Good for a first try; replies are simpler\.<\/span><\/span><span class="onboarding-provider-status is-ready">Ready<\/span><\/button><\/div><\/div>/);
+  assert.match(harness.app.innerHTML, new RegExp('<span class="onboarding-provider-name">OpenAI</span><span class="onboarding-provider-summary">GPT models with an API key or a ChatGPT subscription</span></span>' + PROVIDER_NEEDS_KEY));
+  assert.match(harness.app.innerHTML, new RegExp('<span class="onboarding-provider-name">Anthropic</span><span class="onboarding-provider-summary">Claude models through the Anthropic API</span></span>' + PROVIDER_NEEDS_KEY));
+  assert.match(harness.app.innerHTML, /<p class="onboarding-lede">Chickpea uses this provider’s models to reply\. You can change it later\.<\/p>/);
+  assert.doesNotMatch(harness.app.innerHTML, /aria-pressed="true"|onboarding-provider-card selected|onboarding-provider-setup|Use Cloudflare Workers AI instead/);
+  assert.doesNotMatch(harness.app.innerHTML, /Choose the provider you want Chickpea to use|is ready to use/);
+  assert.match(harness.app.innerHTML, /data-action="onboarding-provider-continue" disabled>Continue<\/button>/);
   assert.equal((harness.app.innerHTML.match(/class="onboarding-provider-logo"/g) ?? []).length, 5);
+
+  // A ready provider opens nothing and names itself on the button.
+  harness.listeners.click?.({
+    target: actionTarget({ 'data-action': 'onboarding-provider-select', 'data-provider': 'cloudflare' }),
+  });
+  assert.match(harness.app.innerHTML, /data-action="onboarding-provider-continue">Continue with Workers AI<\/button>/);
+  assert.doesNotMatch(harness.app.innerHTML, /onboarding-provider-setup|id="onboarding-provider-key"/);
 
   harness.listeners.click?.({
     target: actionTarget({ 'data-action': 'onboarding-provider-select', 'data-provider': 'anthropic' }),
   });
-  harness.listeners.input?.({
-    target: inputTarget({ 'data-action': 'onboarding-provider-key', 'data-provider': 'anthropic' }, 'sk-ant-onboarding'),
+  assert.equal(harness.focusedAction(), 'onboarding-provider-select:anthropic', 'keyboard focus stays on the chosen row');
+  const cards = onboardingProviderCards(harness.app.innerHTML);
+  assert.deepEqual([...cards.keys()], ['openai', 'anthropic', 'google', 'openrouter', 'cloudflare']);
+  assert.deepEqual([...cards].filter(([, card]) => card.includes('onboarding-provider-setup')).map(([id]) => id), ['anthropic'], 'only the chosen row opens its setup');
+  assert.match(cards.get('anthropic')!, /^ selected"><button [^>]*aria-pressed="true">[\s\S]*?<\/button><div class="onboarding-provider-setup"><label class="field" for="onboarding-provider-key"><span class="field-label">Anthropic API key<\/span><input [^>]*id="onboarding-provider-key"[^>]*data-provider="anthropic"/);
+  assert.match(cards.get('anthropic')!, /Stored encrypted and never shown again\.<\/span><a href="https:\/\/platform\.claude\.com\/settings\/keys" target="_blank" rel="noopener noreferrer">Get a key <span aria-hidden="true">&#8599;<\/span><\/a>/);
+  assert.equal((harness.app.innerHTML.match(/id="onboarding-provider-key"/g) ?? []).length, 1);
+  assert.match(harness.app.innerHTML, /data-action="onboarding-provider-continue" disabled>Validate key and continue<\/button>/);
+  const typeKey = (value: string) => harness.listeners.input?.({
+    target: inputTarget({ 'data-action': 'onboarding-provider-key', 'data-provider': 'anthropic' }, value),
   });
+  typeKey('sk-ant-onboarding');
+  assert.equal(harness.onboardingProviderContinue()?.disabled, false, 'typing a key turns Continue on');
+  typeKey('   ');
+  assert.equal(harness.onboardingProviderContinue()?.disabled, true, 'a blank key turns it off again');
+  typeKey('sk-ant-onboarding');
+  harness.listeners.click?.({
+    target: actionTarget({ 'data-action': 'onboarding-provider-select', 'data-provider': 'anthropic' }),
+  });
+  assert.match(harness.app.innerHTML, /id="onboarding-provider-key"[^>]* value="sk-ant-onboarding"/, 'choosing the chosen row again keeps the typed key');
+  assert.match(harness.app.innerHTML, /data-action="onboarding-provider-continue">Validate key and continue<\/button>/);
   harness.listeners.click?.({
     target: actionTarget({ 'data-action': 'onboarding-provider-continue' }),
   });
+  assert.match(harness.app.innerHTML, /data-action="onboarding-provider-continue" disabled>Validating&hellip;<\/button>/);
   await flushAsync();
 
   assert.deepEqual(harness.providerKeyPosts.at(-1), { id: 'anthropic', key: 'sk-ant-onboarding' });
@@ -16095,7 +16148,10 @@ test('Node onboarding sends OpenAI subscription setup through Settings and accep
     /href="\/admin\/settings\/providers\?return=onboarding">Connect ChatGPT subscription<\/a>/,
   );
   assert.match(missing.app.innerHTML, /OpenAI API key/);
-  assert.match(missing.app.innerHTML, /Platform API key or ChatGPT subscription/);
+  assert.match(missing.app.innerHTML, /GPT models with an API key or a ChatGPT subscription/);
+  const missingOpenAi = onboardingProviderCards(missing.app.innerHTML).get('openai')!;
+  assert.ok(missingOpenAi.indexOf('id="onboarding-provider-key"') < missingOpenAi.indexOf('Have a ChatGPT subscription?'), 'the subscription option sits under the key field');
+  assert.match(missingOpenAi, /<a class="btn btn-soft" href="\/admin\/settings\/providers\?return=onboarding">Connect ChatGPT subscription<\/a><\/div><\/div><\/div>$/);
 
   const connected = runAdminPageHarness({
     initialPath: '/admin/onboarding',
@@ -16111,12 +16167,14 @@ test('Node onboarding sends OpenAI subscription setup through Settings and accep
   connected.listeners.click?.({
     target: actionTarget({ 'data-action': 'onboarding-provider-select', 'data-provider': 'openai' }),
   });
-  assert.match(connected.app.innerHTML, /OpenAI is ready to use/);
-  assert.doesNotMatch(connected.app.innerHTML, /id="onboarding-provider-key"/);
+  assert.match(connected.app.innerHTML, /<span class="onboarding-provider-name">OpenAI<\/span><span class="onboarding-provider-summary">GPT models through the OpenAI API<\/span><\/span><span class="onboarding-provider-status is-ready">Ready<\/span>/);
+  assert.doesNotMatch(connected.app.innerHTML, /id="onboarding-provider-key"|onboarding-provider-setup|ChatGPT subscription/);
+  assert.match(connected.app.innerHTML, /data-action="onboarding-provider-continue">Continue with OpenAI<\/button>/);
 
   connected.listeners.click?.({
     target: actionTarget({ 'data-action': 'onboarding-provider-continue' }),
   });
+  assert.match(connected.app.innerHTML, /data-action="onboarding-provider-continue" disabled>Continuing&hellip;<\/button>/);
   await flushAsync();
   assert.equal(connected.onboardingProviderPosts.at(-1)?.providerId, 'openai');
   assert.match(connected.app.innerHTML, /<option value="openai\/gpt-5\.6-sol">gpt-5\.6-sol<\/option>/);
@@ -16132,7 +16190,7 @@ test('Node onboarding sends OpenAI subscription setup through Settings and accep
   assert.match(connected.app.innerHTML, /Connect your coding agent/);
 });
 
-test('subscription onboarding offers ChatGPT before API keys on Cloudflare', async () => {
+test('subscription onboarding on Cloudflare offers ChatGPT under the API key field', async () => {
   const settings = runAdminPageHarness({
     initialPath: '/admin/settings/providers',
     initialSearch: '?return=onboarding',
@@ -16161,9 +16219,12 @@ test('subscription onboarding offers ChatGPT before API keys on Cloudflare', asy
   cloudflare.listeners.click?.({
     target: actionTarget({ 'data-action': 'onboarding-provider-select', 'data-provider': 'openai' }),
   });
-  assert.match(cloudflare.app.innerHTML, /return=onboarding">Connect ChatGPT/);
-  assert.match(cloudflare.app.innerHTML, /OpenAI API key/);
-  assert.ok(cloudflare.app.innerHTML.indexOf('Continue with ChatGPT') < cloudflare.app.innerHTML.indexOf('id="onboarding-provider-key"'));
+  const openai = onboardingProviderCards(cloudflare.app.innerHTML).get('openai')!;
+  assert.match(openai, /OpenAI API key/);
+  assert.match(openai, /Connect your plan with a local coding agent, then return here to choose a model\./);
+  const keyField = openai.indexOf('id="onboarding-provider-key"');
+  const chatGpt = openai.indexOf('return=onboarding">Connect ChatGPT</a>');
+  assert.ok(keyField >= 0 && chatGpt > keyField, 'the ChatGPT option follows the key field in the OpenAI row');
 });
 
 test('onboarding refreshes the image catalog and server-selected image default after adding an OpenAI key', async () => {
@@ -23020,10 +23081,13 @@ test('the onboarding page paints its real step first, and a provider step waits 
   });
   const first = choosing.renderHistory[0]!;
   assert.ok(first.includes('<div class="onboarding-stage" aria-live="polite"><section class="onboarding-panel" aria-busy="true"></section></div>'), 'an empty panel until the providers load');
-  assert.doesNotMatch(first, /Loading setup|onboarding-provider-tab/);
+  assert.doesNotMatch(first, /Loading setup|onboarding-provider-select/);
   await flushAsync();
   assert.match(choosing.app.innerHTML, /<p class="onboarding-eyebrow">Step 2 of 5<\/p><h1 class="onboarding-title">Choose your model provider<\/h1>/);
-  assert.match(choosing.app.innerHTML, /<span>Anthropic<\/span><span class="onboarding-provider-tab-status">Ready<\/span>/);
+  assert.match(choosing.app.innerHTML, /<span class="onboarding-provider-name">Anthropic<\/span><span class="onboarding-provider-summary">Claude models through the Anthropic API<\/span><\/span><span class="onboarding-provider-status is-ready">Ready<\/span>/);
+  choosing.listeners.click?.({ target: actionTarget({ 'data-action': 'onboarding-provider-select', 'data-provider': 'anthropic' }) });
+  assert.match(choosing.app.innerHTML, /data-action="onboarding-provider-continue">Continue with Anthropic<\/button>/);
+  assert.doesNotMatch(choosing.app.innerHTML, /onboarding-provider-setup/, 'a ready provider opens no setup');
 
   const unread = runAdminPageHarness({ ...hostedOnboardingProviders, initialPath: '/admin/onboarding', onboarding: onboardingAt('try'), onboardingUnread: true });
   assert.match(unread.renderHistory[0]!, /Loading setup&hellip;/, 'a page without the journey says it is loading it');
@@ -23097,19 +23161,20 @@ test('hosted onboarding opens at Choose provider with Slack done, offering API k
   assert.match(html, /<p class="onboarding-eyebrow">Step 2 of 5<\/p><h1 class="onboarding-title">Choose your model provider<\/h1>/);
   assert.deepEqual([...html.matchAll(/data-action="onboarding-provider-select" data-provider="([^"]+)"/g)].map((match) => match[1]),
     ['openai', 'anthropic', 'google', 'openrouter']);
-  assert.match(html, /<span>OpenAI<\/span><span class="onboarding-provider-tab-sub">Needs API key<\/span>/);
-  assert.match(html, /<span>Google Gemini<\/span><span class="onboarding-provider-tab-sub">Needs API key<\/span>/);
-  assert.doesNotMatch(html, /Workers AI|subscription/);
+  assert.match(html, new RegExp('<span class="onboarding-provider-name">OpenAI</span><span class="onboarding-provider-summary">GPT models through the OpenAI API</span></span>' + PROVIDER_NEEDS_KEY));
+  assert.match(html, new RegExp('<span class="onboarding-provider-name">Google Gemini</span><span class="onboarding-provider-summary">Gemini models through the Gemini API</span></span>' + PROVIDER_NEEDS_KEY));
+  assert.doesNotMatch(html, /Workers AI|subscription|Or try without a key/);
 
   harness.listeners.click?.({ target: actionTarget({ 'data-action': 'onboarding-provider-select', 'data-provider': 'google' }) });
   const google = harness.app.innerHTML;
   assert.match(google, /<span class="field-label">Gemini API key<\/span>/);
   assert.match(google, /placeholder="AQ\.Ab\.\.\."/);
   assert.match(google, /<p class="hint">Use a key from a Google Cloud project with billing turned on\. Google may use prompts sent with free-tier keys to improve its products\. We also recommend turning off request logging for the project in Google AI Studio\.<\/p>/);
+  assert.match(google, /<a href="https:\/\/aistudio\.google\.com\/apikey" target="_blank" rel="noopener noreferrer">Get a key in AI Studio <span aria-hidden="true">&#8599;<\/span><\/a>/);
 
   harness.listeners.click?.({ target: actionTarget({ 'data-action': 'onboarding-provider-select', 'data-provider': 'openai' }) });
   const openai = harness.app.innerHTML;
-  assert.match(openai, /<p class="hint">Use OpenAI models with a Platform API key\.<\/p>/);
+  assert.match(openai, /<a href="https:\/\/platform\.openai\.com\/api-keys" target="_blank" rel="noopener noreferrer">Get a key <span aria-hidden="true">&#8599;<\/span><\/a>/);
   assert.match(openai, /id="onboarding-provider-key"/);
   assert.doesNotMatch(openai, /ChatGPT|subscription|settings\/providers\?return=onboarding/);
 });

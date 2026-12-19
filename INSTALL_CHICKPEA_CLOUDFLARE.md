@@ -405,7 +405,7 @@ configured OpenAI API key; do not request one unless the user wants images.
 For API-key entry, bring the existing Chickpea setup tab to the foreground.
 Identify its browser/profile, page title, and public URL without a setup
 capability. Focus the key field and ask the user to enter the key there and tell
-you when ready. Keep that tab open. Then click **Validate and Continue**
+you when ready. Keep that tab open. Then click **Validate key and continue**
 yourself and read the validation result without reading back the key. If the user has already
 advanced, inspect the current step and resume there. Continue through model
 selection and the Slack reply check below after the handoff.

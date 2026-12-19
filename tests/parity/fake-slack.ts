@@ -285,8 +285,9 @@ export class FakeSlackBackend {
     date_update: number;
   }> = [];
   private oauth: FakeSlackOAuthConfig | undefined;
-  private repliesPages: RepliesPage[];
+  private repliesPages: RepliesPage[] = [];
   private readonly historyMessages: unknown[];
+  private readonly cursorToIndex = new Map<string, number>();
 
   private tsCounter = 0;
   private stopStreamCalls = 0;
@@ -316,7 +317,7 @@ export class FakeSlackBackend {
       image512Url: slack.identity?.image512Url ?? 'https://avatars.slack-edge.com/fake/flue_512.png',
       image72Url: slack.identity?.image72Url ?? 'https://avatars.slack-edge.com/fake/flue_72.png',
     };
-    this.repliesPages = slack.repliesPages ?? DEFAULT_REPLIES_PAGES;
+    this.useRepliesPages(slack.repliesPages ?? DEFAULT_REPLIES_PAGES);
     this.historyMessages = slack.historyMessages ?? DEFAULT_HISTORY_MESSAGES;
     this.channels = slack.channels ?? [];
     this.conversationsListPageSize = slack.conversationsListPageSize ?? 100;
@@ -334,6 +335,16 @@ export class FakeSlackBackend {
     this.providerDelayMs = config.provider?.delayMs ?? 0;
     this.providerDelaySpreadMs = config.provider?.delaySpreadMs ?? 0;
     this.clef = { delayMs: config.clef?.delayMs ?? 0, answer: config.clef?.answer ?? 'uncertain' };
+  }
+
+  private useRepliesPages(pages: RepliesPage[]): void {
+    this.repliesPages = pages;
+    this.cursorToIndex.clear();
+    pages.forEach((page, index) => {
+      if (page.next_cursor) {
+        this.cursorToIndex.set(page.next_cursor, index + 1);
+      }
+    });
   }
 
   /** fetch-compatible function that routes into the shared core. */
@@ -560,9 +571,6 @@ export class FakeSlackBackend {
       if (config.slack.failConversationReads !== undefined) {
         this.failConversationReads = config.slack.failConversationReads;
       }
-      if (config.slack.repliesPages !== undefined) {
-        this.repliesPages = config.slack.repliesPages;
-      }
       if (config.slack.failFinalDeliveryOnce !== undefined) {
         this.failFinalDeliveryOnce = config.slack.failFinalDeliveryOnce;
       }
@@ -571,6 +579,9 @@ export class FakeSlackBackend {
       }
       if (config.slack.channels !== undefined) {
         this.channels = config.slack.channels;
+      }
+      if (config.slack.repliesPages !== undefined) {
+        this.useRepliesPages(config.slack.repliesPages);
       }
       if (config.slack.conversationsListPageSize !== undefined) {
         this.conversationsListPageSize = config.slack.conversationsListPageSize;
@@ -1240,7 +1251,7 @@ export class FakeSlackBackend {
 
   private repliesResponse(body: Record<string, unknown>): Record<string, unknown> {
     const cursor = body.cursor ? String(body.cursor) : undefined;
-    const index = cursor ? this.repliesPages.findIndex((page) => page.next_cursor === cursor) + 1 : 0;
+    const index = cursor ? (this.cursorToIndex.get(cursor) ?? 0) : 0;
     const page = this.repliesPages[index] ?? { messages: [] };
     return {
       ok: true,

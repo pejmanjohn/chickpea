@@ -20,6 +20,7 @@ import {
 } from '../slack/claim-store.ts';
 import type { TurnMidRunReceipt, TurnSteeringInterception } from '../slack/turn-job-types.ts';
 import { addSlackReceiptReaction, removeSlackReaction } from '../slack/web-client-presenter.ts';
+import { ownBotClient } from '../slack/agent-apps/index.ts';
 import { AGENT_ASK_TURN_LIMIT } from '../slack/agent-asks.ts';
 import { selectSlackExecutionAuthority } from '../work/authority.ts';
 import { opaqueId } from '../work/admission.ts';
@@ -130,6 +131,12 @@ export async function commitTurnAdmission(input: {
   let canonicalRunId: string | undefined;
   let canonicalTurnJob: TurnJob | undefined;
   let midRunReceipt: TurnMidRunReceipt | undefined;
+  // Slack removes only the caller's own reaction, and the run removes the 👀 with its speaker's token.
+  const midRunReceiptClient = async () => {
+    const { speaker } = input;
+    if (speaker.kind !== 'own_bot' || execution?.botUserId === speaker.botUserId) return slackClient;
+    return ownBotClient(platformEnv, turn.workspaceId, assignment.agent.id, speaker);
+  };
   // Canonical Work admission stores a concrete configured model. A missing
   // model is an operator configuration error, but it must still follow the
   // established legacy turn path so Slack receives one sanitized failure
@@ -499,7 +506,7 @@ export async function commitTurnAdmission(input: {
     }
     if (ask?.kind === 'ask') ask.onQueued?.();
     if (midRunReceipt && slackClient) {
-      await addMidRunReaction({ client: slackClient, state, jobId: job.id, receipt: midRunReceipt });
+      await addMidRunReaction({ client: midRunReceiptClient, state, jobId: job.id, receipt: midRunReceipt });
     }
     if (recordHumanMessage) {
       await recordAcceptedMessage(stores.config, turn, assignment, input.admission.files);
@@ -541,7 +548,7 @@ export async function commitTurnAdmission(input: {
   }
   if (ask?.kind === 'ask') ask.onQueued?.();
   if (midRunReceipt && slackClient) {
-    await addMidRunReaction({ client: slackClient, state, jobId: msgKey, receipt: midRunReceipt });
+    await addMidRunReaction({ client: midRunReceiptClient, state, jobId: msgKey, receipt: midRunReceipt });
   }
   if (recordHumanMessage) {
     await recordAcceptedMessage(stores.config, turn, assignment, input.admission.files);
@@ -585,19 +592,23 @@ function logTurnAlreadyAdmitted(agentId: string, execution: SlackEventExecution 
  * Add the mid-run 👀 whose receipt admission recorded with the message's
  * TurnJob (R12, KTD9). The receipt already says Chickpea's own, so the queued
  * turn reuses it and its finish, or a stop that drops it, removes it. When
- * Slack does not create the reaction here (Chickpea's is already there, or
- * Slack refuses it), the receipt is corrected so nothing ever removes a 👀
- * Chickpea did not add. Best effort: the admitted turn never depends on it.
+ * Slack does not create the reaction here (Chickpea's is already there,
+ * Slack refuses it, or the bot that answers the run cannot be reached), the
+ * receipt is corrected so nothing ever removes a 👀 Chickpea did not add. Best effort: the admitted turn never depends on it.
  */
-async function addMidRunReaction(input: MidRunReaction): Promise<void> {
+async function addMidRunReaction(
+  input: Omit<MidRunReaction, 'client'> & { client(): Promise<MidRunReaction['client'] | undefined> },
+): Promise<void> {
+  let client: MidRunReaction['client'] | undefined;
   let added: { name: string; created: boolean } | undefined;
   try {
-    added = await addSlackReceiptReaction(input.client, 'seen_mid_run', input.receipt);
+    client = await input.client();
+    if (client) added = await addSlackReceiptReaction(client, 'seen_mid_run', input.receipt);
   } catch {
     console.warn('[chickpea] mid-run reaction failed');
   }
-  if (added?.created) {
-    await removeLateMidRunReaction(input, added.name);
+  if (client && added?.created) {
+    await removeLateMidRunReaction({ ...input, client }, added.name);
     return;
   }
   try {

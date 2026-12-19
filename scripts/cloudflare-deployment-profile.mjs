@@ -12,6 +12,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { applyNativeEngineOverlay } from './lib/native-engine-profile.mjs';
 import { QA_TARGETS } from '../src/config/qa-targets.ts';
+import { isCobaltGrid } from './lib/qa-lanes.mjs';
 import { SECRET_EGRESS_BINDING, SECRET_EGRESS_SCRIPT_SUFFIX } from '../src/secret-egress/contract.ts';
 
 export const CORE_DEPLOYMENT_PROFILE = 'core';
@@ -139,7 +140,7 @@ function combinedSchemaGeneration(d1Generation, durableObjectGeneration) {
 
 function targetDefinition(target, coordinates) {
   const definition = TARGET_DEFINITIONS[target];
-  if (target !== 'violet' || !coordinates) return definition;
+  if (!coordinates || (target !== 'violet' && !isCobaltGrid(target, coordinates))) return definition;
   const { workerName, authDatabaseName } = coordinates;
   if (!/^[a-z0-9][a-z0-9_-]{0,62}$/u.test(workerName ?? '')
     || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/u.test(authDatabaseName ?? '')) {
@@ -217,15 +218,24 @@ export function validateCloudflareDeploymentTargetIdentity(
   return selected;
 }
 
+function configuredTarget(target, env) {
+  const workerName = trimmed(env.CHICKPEA_DEPLOY_WORKER_NAME);
+  const authDatabaseName = trimmed(env.CHICKPEA_DEPLOY_AUTH_DB_NAME);
+  if (!workerName && !authDatabaseName) return targetDefinition(target);
+  const coordinates = { workerName, authDatabaseName };
+  if (target !== 'violet' && !isCobaltGrid(target, coordinates)) {
+    throw new Error('Only Violet or the registered Cobalt Grid pair supports alternate resource names.');
+  }
+  if (target === 'cobalt' && !trimmed(env[TARGET_AUTH_DB_ID_VAR])) {
+    throw new Error('The Cobalt Grid deployment requires its immutable AUTH_DB identity.');
+  }
+  return targetDefinition(target, coordinates);
+}
+
 function prepareCloudflareDeploymentTarget(config, env, options) {
   const target = resolveCloudflareDeploymentTarget(env[TARGET_VAR]);
   if (!target) return undefined;
-  const workerName = trimmed(env.CHICKPEA_DEPLOY_WORKER_NAME);
-  const authDatabaseName = trimmed(env.CHICKPEA_DEPLOY_AUTH_DB_NAME);
-  if ((workerName || authDatabaseName) && target !== 'violet') {
-    throw new Error('Only an adopted Violet installation supports registered resource names.');
-  }
-  const definition = targetDefinition(target, workerName || authDatabaseName ? { workerName, authDatabaseName } : undefined);
+  const definition = configuredTarget(target, env);
   const authDatabase = onlyAuthDatabase(config, target);
   const configuredDatabaseId = trimmed(authDatabase.database_id);
   const immutableDatabaseId = trimmed(env[TARGET_AUTH_DB_ID_VAR]);
@@ -276,10 +286,7 @@ export function readCloudflareDeploymentTargetTuple(config, env = process.env) {
     return undefined;
   }
   const authDatabase = onlyAuthDatabase(config, requestedTarget);
-  const definition = targetDefinition(requestedTarget, requestedTarget === 'violet' ? {
-    workerName: trimmed(env.CHICKPEA_DEPLOY_WORKER_NAME) ?? TARGET_DEFINITIONS.violet.workerName,
-    authDatabaseName: trimmed(env.CHICKPEA_DEPLOY_AUTH_DB_NAME) ?? TARGET_DEFINITIONS.violet.authDatabaseName,
-  } : undefined);
+  const definition = configuredTarget(requestedTarget, env);
   const immutableDatabaseId = trimmed(env[TARGET_AUTH_DB_ID_VAR]);
   const databaseId = trimmed(authDatabase.database_id);
   const d1Generation = trimmed(config.vars?.[AUTH_DB_SCHEMA_GENERATION_VAR]);

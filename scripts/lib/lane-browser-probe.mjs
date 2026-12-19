@@ -87,6 +87,11 @@ export async function probePage({
  */
 export function slackSession(page, workspaceId) {
   const client = page.url.match(/^https:\/\/app\.slack\.com\/client\/([A-Z0-9]+)/u);
+  // Grid redirects clients to an organization address. The address cannot
+  // identify the workspace. Only auth.test for the requested team can.
+  if (client && /^E[A-Z0-9]+$/u.test(client[1])) {
+    return Array.isArray(page.extra) && page.extra.includes(workspaceId) ? 'verify_workspace' : 'unknown';
+  }
   if (client && client[1] !== workspaceId) return 'other_workspace';
   if (client && Array.isArray(page.extra) && page.extra.includes(workspaceId)) return 'signed_in';
   // On the client's own address the phrase can be a message, so only the token speaks there.
@@ -167,7 +172,7 @@ export async function slackAuthTest({
     while (Date.now() < deadline) {
       try { page = await tab.evaluate(pageSlackState); } catch { page = { url: '', text: '', extra: [] }; }
       const session = slackSession(page, teamId);
-      if (session === 'signed_in') {
+      if (session === 'signed_in' || session === 'verify_workspace') {
         // A redirect to sign in can land during the call; the next read then sees that page.
         try { return slackAuthState(await tab.evaluate(pageSlackAuthTest, [teamId]), teamId); } catch { /* read again */ }
       } else if (session !== 'unknown') {
