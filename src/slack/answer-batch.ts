@@ -1,0 +1,13 @@
+import type { AssistantMessageEventStream } from '@earendil-works/pi-ai';
+import type { PlatformEnv } from '../config/state-backend.ts';
+import { answerReleaseSetting } from './answer-release-setting.ts';
+import { forwardFirstWord } from './first-word.ts';
+import { canBatchAnswer } from './presentation-tool-policy.ts';
+
+export async function batchAnswer(
+  source: AssistantMessageEventStream, target: AssistantMessageEventStream, env?: PlatformEnv, signal?: AbortSignal,
+) {
+  if (canBatchAnswer(!!answerReleaseSetting(env))) return forwardFirstWord(source, target, signal);
+  for await (const event of source) target.push(event);
+  target.end(await source.result());
+}

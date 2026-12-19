@@ -312,3 +312,21 @@ test('the hold is the deployment\'s, not a constant', async () => {
   const low = await response({ holdChars: 100 }).step().text(prose(150)).complete().close();
   assert.deepEqual(low.effects.slice(0, 3), [...RELEASED, 'append']);
 });
+
+test('the host read hint follows only a matching step until release, blocking data or tool work', async () => {
+  const run = response();
+  assert.equal(run.relay.awaitingAnswer(), false);
+  run.step().text(prose(100));
+  assert.equal(run.relay.awaitingAnswer(), true);
+  assert.deepEqual(run.effects, []);
+  run.tool('web_search');
+  assert.equal(run.relay.awaitingAnswer(), false);
+  run.complete().step();
+  assert.equal(run.relay.awaitingAnswer(), true);
+  run.text(prose(500));
+  assert.equal(run.relay.awaitingAnswer(), false);
+  await run.close();
+  const blocked = response().step().data('unknown');
+  assert.equal(blocked.relay.awaitingAnswer(), false);
+  await blocked.close();
+});

@@ -40,13 +40,12 @@ import type {
   DeliverableArtifactReceipt,
   SlackArtifactReceipt,
 } from './artifact-receipts.ts';
-import {
-  ReceiptScopedTextRelay,
-  type ProgressiveAppendControl,
-  type ProgressiveIntentTransition,
-  type ProgressiveRelayInvalidationReason,
-  type ProgressiveTextChunk,
-  type SlackProgressiveReadRelay,
+import type {
+  ProgressiveAppendControl,
+  ProgressiveIntentTransition,
+  ProgressiveRelayInvalidationReason,
+  ProgressiveTextChunk,
+  SlackProgressiveReadRelay,
 } from './progressive-relay.ts';
 import type { ProgressiveEligibilityDecision } from './progressive-eligibility.ts';
 import { DEFAULT_ANSWER_RELEASE_CHARS, type AnswerReleaseSetting } from './answer-release-setting.ts';
@@ -178,12 +177,14 @@ interface AgentViewPresentationOptions {
    * text, as a stream start or as the first text on a task-card stream.
    */
   onAnswerTextStreamed?: () => void;
+  cancelled?: () => boolean;
   /**
    * Observability only: Slack acknowledged the terminal call that completes
    * the reply's text: the stream start carrying it, the stop adding its rest,
    * or the update that replaces it.
    */
   onAnswerVisible?: () => void;
+  answerMarks?: import('./answer-marks.ts').AnswerMarks;
   /**
    * Observability only: Slack acknowledged native task card rows on this
    * run's stream before its terminal, as the card's stream start or as rows a
@@ -1116,6 +1117,7 @@ export class SlackAgentViewPresentation {
         streamableSlackMarkdownPrefix(text, this.options.liveAgentHandles) ||
         canonicalSlackReplyText(text, 'markdown', this.options.liveAgentHandles),
     };
+    const { ReceiptScopedTextRelay } = await import('./progressive-relay.ts');
     if (presentation.schemaVersion === 1) return new ReceiptScopedTextRelay(sink);
     const intent = presentation.progressiveIntent;
     const modelIntent = {
@@ -1134,7 +1136,10 @@ export class SlackAgentViewPresentation {
         initial: intent,
         holdChars: this.options.answerRelease?.holdChars ?? DEFAULT_ANSWER_RELEASE_CHARS,
         retire: (late) => this.retireReleasedAnswer(late),
-        report: (report) => this.observeHostRelease(report),
+        report: (report) => {
+          if (report.outcome === 'released') this.options.answerMarks?.holdReached();
+          this.observeHostRelease(report);
+        },
       });
     }
     return new ReceiptScopedTextRelay({
@@ -1332,7 +1337,9 @@ export class SlackAgentViewPresentation {
       });
       let started: Awaited<ReturnType<WebClient['chat']['startStream']>>;
       try {
+        this.options.answerMarks?.send();
         started = await this.options.client.chat.startStream(startPayload);
+        this.options.answerMarks?.ack();
       } catch (error) {
         const outcome = slackEffectOutcome(error);
         if (outcome === 'failed') {
@@ -1769,6 +1776,7 @@ export class SlackAgentViewPresentation {
         throw error;
       }
     }
+    this.options.answerMarks?.retire();
     // A crash before this receipt repeats only stop/delete at this coordinate.
     // It cannot repeat completion because terminal intent has not begun.
     return this.transitionStream(presentation, { kind: 'file_share_stream_retired', messageTs });
@@ -1908,6 +1916,8 @@ export class SlackAgentViewPresentation {
     chunk: ProgressiveTextChunk,
     control?: ProgressiveAppendControl,
   ): Promise<void> {
+    const cancelled = () => this.options.cancelled?.() || control?.discarded?.();
+    if (cancelled()) return;
     const slot = this.appendSlot;
     if (slot === 'yielded') this.appendSlot = undefined;
     this.rawText += chunk.delta;
@@ -1925,14 +1935,20 @@ export class SlackAgentViewPresentation {
     if (streamable.capBound !== undefined) this.streamCapBound = streamable.capBound;
     const priorPosition = presentation.stream.flue?.lastAcceptedPosition;
     if (priorPosition && comparePosition(chunk.position, priorPosition) <= 0) return;
-    if (!safePrefix || this.degradedReason) return;
+    if (!safePrefix || this.degradedReason || cancelled()) return;
 
     if (presentation.stream.state === 'absent') {
       presentation = await this.transition(presentation, { kind: 'stream_start_intent' });
       const startPayload = streamStartPayload(presentation, { markdownText: safePrefix });
       let started: Awaited<ReturnType<WebClient['chat']['startStream']>>;
+      if (cancelled()) {
+        await this.transition(presentation, { kind: 'mark_fallback', outcome: 'fallback' });
+        return;
+      }
       try {
+        this.options.answerMarks?.send();
         started = await this.options.client.chat.startStream(startPayload);
+        this.options.answerMarks?.ack();
       } catch (error) {
         if (slackEffectOutcome(error) === 'failed') {
           await this.transition(presentation, { kind: 'mark_fallback', outcome: 'fallback' });
@@ -1987,6 +2003,7 @@ export class SlackAgentViewPresentation {
         return;
       }
     }
+    if (cancelled()) return;
     presentation = await this.transitionStream(presentation, {
       kind: 'append_intent',
       position: chunk.position,
@@ -1995,12 +2012,18 @@ export class SlackAgentViewPresentation {
       hash: hash(safePrefix),
     });
     const pending = presentation.stream.pendingAppend!;
+    if (cancelled()) {
+      await this.transitionStream(presentation, { kind: 'append_rejected', cursor: pending.cursor });
+      return;
+    }
     try {
+      this.options.answerMarks?.send();
       await this.options.client.chat.appendStream({
         channel: presentation.root.channelId,
         ts: presentation.stream.messageTs!,
         chunks: [{ type: 'markdown_text', text: delta }],
       });
+      this.options.answerMarks?.ack();
     } catch (error) {
       const outcome = slackEffectOutcome(error);
       if (outcome === 'failed') {
@@ -2319,12 +2342,14 @@ export class SlackAgentViewPresentation {
     }
     presentation = await this.transition(presentation, { kind: 'mark_finalizing' });
     try {
+      if (terminalSuffixBytes) this.options.answerMarks?.send();
       await this.options.client.chat.stopStream({
         channel: presentation.root.channelId,
         ts: presentation.stream.messageTs!,
         ...(chunks.length > 0 ? { chunks } : {}),
         ...(blocks.length > 0 ? { blocks } : {}),
       });
+      if (terminalSuffixBytes) this.options.answerMarks?.ack();
       this.observeAnswerVisible();
     } catch (error) {
       console.warn(

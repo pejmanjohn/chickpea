@@ -595,6 +595,7 @@ export async function promptSlackThreadAgent(
           receipt,
           onEvent,
           ...(signal ? { signal } : {}),
+          ...(progressiveRelay ? { awaitingAnswer: () => progressiveRelay?.awaitingAnswer?.() === true } : {}),
           ...(milestones ? { isIdleCandidate: milestones.isIdleCandidate } : {}),
           ...(input.codingTaskStarted ? { initialIdleCandidate: true } : {}),
           ...(input.onStalledRead ? { onStalledRead: input.onStalledRead } : {}),

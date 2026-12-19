@@ -856,7 +856,7 @@ test('outbound timing follows the original stream through both usage reports and
   }
   assert.equal(records.length, 2);
   assert.deepEqual(records[0]!.spans.map(s => s.phase), [
-    'grant_check', 'body_read', 'grant_spend', 'upstream_headers', 'first_sse', 'usage_report', 'usage_report', 'last_byte',
+    'grant_check', 'body_read', 'grant_spend', 'upstream_headers', 'first_sse', 'usage_report', 'first_answer_delta', 'usage_report', 'last_byte',
   ]);
   assert.deepEqual(records[1]!.spans.map(s => s.phase), ['grant_check']);
   for (const record of records) {

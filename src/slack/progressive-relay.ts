@@ -48,6 +48,7 @@ export interface ProgressiveRelaySummary {
  */
 export interface ProgressiveAppendControl {
   closing(): boolean;
+  discarded?(): boolean;
   closed: Promise<void>;
 }
 
@@ -72,6 +73,7 @@ export interface ProgressiveTextSink {
 }
 
 export interface SlackProgressiveReadRelay {
+  awaitingAnswer?(): boolean;
   onEvent(chunk: ConversationStreamChunk): void;
   closeAndDrain(): Promise<ProgressiveRelaySummary>;
   invalidateAndDrain(
@@ -118,9 +120,11 @@ type RelayOperation =
 export class ProgressiveEffects {
   private readonly queue: RelayOperation[] = [];
   private closing = false;
+  private retired = false;
   private readonly closed = Promise.withResolvers<void>();
   private readonly appendControl: ProgressiveAppendControl = {
     closing: () => this.closing,
+    discarded: () => this.retired || this.invalidated,
     closed: this.closed.promise,
   };
   private pumpPromise: Promise<void> | undefined;
@@ -161,6 +165,7 @@ export class ProgressiveEffects {
    * what did. An append already under way finishes first.
    */
   retire(late: HostReleaseLate): void {
+    this.retired = true;
     for (let index = this.queue.length - 1; index >= 0; index -= 1) {
       const operation = this.queue[index]!;
       if (operation.kind !== 'append') continue;
@@ -252,6 +257,7 @@ export class ProgressiveEffects {
         // Wait for the Slack pace first, then take every chunk that arrived
         // meanwhile: a slower cadence carries more text per append.
         if (this.sink.prepareAppend) await this.sink.prepareAppend(this.appendControl);
+        if (this.retired) continue;
         while (this.queue[0]?.kind === 'append') {
           const next = this.queue.shift() as Extract<RelayOperation, { kind: 'append' }>;
           operation.chunk = {
@@ -614,6 +620,11 @@ export class ReceiptScopedTextRelay implements SlackProgressiveReadRelay {
     this.effects.intent({ kind: 'denied', reason: denial });
     this.accepting = false;
     if (hardInvalidate) this.effects.invalidate(invalidation);
+  }
+
+  awaitingAnswer(): boolean {
+    return this.accepting && this.usesModelIntent && this.intentStatus === 'requested' &&
+      !this.awaitingReplayedDeclaration && !this.effects.hasText();
   }
 
   streamedAnswer(): boolean {

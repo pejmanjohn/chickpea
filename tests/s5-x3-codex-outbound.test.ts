@@ -77,7 +77,7 @@ const completed = (counts: object, text = '') => JSON.stringify({
   type: 'response.completed', response: { id: 'resp_1', status: 'completed', usage: counts, text },
 });
 const final = { state: 'final', responseId: 'resp_1', usage: { input: 10, output: 3, cacheRead: 2, cacheWrite: 0 } };
-async function scan(data: string, width = 7) {
+async function scan(data: string, width = 7, onText?: () => void) {
   const reports: CodexUsage[] = [];
   const bytes = new TextEncoder().encode(data);
   const stream = new ReadableStream<Uint8Array>({
@@ -86,7 +86,7 @@ async function scan(data: string, width = 7) {
       controller.close();
     },
   });
-  const passed = stream.pipeThrough(codexUsageScanner(async report => { reports.push(report); }));
+  const passed = stream.pipeThrough(codexUsageScanner(async report => { reports.push(report); }, undefined, onText));
   assert.equal(await new Response(passed).text(), data);
   return reports;
 }
@@ -120,4 +120,16 @@ test('creation, partial usage, failure and interruption settle once under the or
   for (const tail of ['', '{"type":"response.failed"}', completed(usage).replace('resp_1', 'resp_2')]) {
     assert.deepEqual(await scan(created + 'data: ' + tail + '\n\n'), [start, { state: 'unknown' }]);
   }
+});
+
+test('only the first nonempty provider answer delta marks time, with split SSE and unchanged usage', async () => {
+  let marks = 0;
+  const event = (type: string, delta: string) => 'data: ' + JSON.stringify({ type, delta }) + '\n\n';
+  const before = event('response.reasoning_text.delta', 'private') + event('response.output_text.delta', '');
+  const after = event('response.output_text.delta', '界') + event('response.output_text.delta', 'next');
+  const end = 'data: ' + completed(usage) + '\n\n';
+  assert.deepEqual(await scan(before + end, 1, () => marks++), [final]);
+  assert.equal(marks, 0);
+  assert.deepEqual(await scan(before + after + end, 1, () => marks++), [final]);
+  assert.equal(marks, 1);
 });

@@ -192,9 +192,11 @@ const completion = v.object({
   }),
 });
 
-function usage(data: string): CodexUsage | undefined {
+function usage(data: string, onText?: () => void): CodexUsage | undefined {
   let event: unknown;
   try { event = JSON.parse(data); } catch { return; }
+  if (onText && event && typeof event === 'object' && 'type' in event && event.type === 'response.output_text.delta' &&
+      'delta' in event && typeof event.delta === 'string' && event.delta) onText();
   const kind = v.safeParse(v.object({ type: v.string() }), event);
   if (!kind.success) return;
   if (kind.output.type === 'response.created') {
@@ -215,7 +217,13 @@ function usage(data: string): CodexUsage | undefined {
 
 /** Hold the completing chunk until accounting settles. Bound the entire SSE
  * event, including multiline data, independently of transport chunk sizes. */
-export function codexUsageScanner(report: (value: CodexUsage) => Promise<void>, onByte?: () => void): TransformStream<Uint8Array, Uint8Array> {
+export function codexUsageScanner(
+  report: (value: CodexUsage) => Promise<void>, onByte?: () => void, onText?: () => void,
+): TransformStream<Uint8Array, Uint8Array> {
+  function firstText() {
+    onText?.();
+    onText = undefined;
+  }
   let reported = false;
   let started: string | undefined;
   let skipping = false;
@@ -247,7 +255,7 @@ export function codexUsageScanner(report: (value: CodexUsage) => Promise<void>, 
           from = i + 1;
           if (!line && !piece) {
             if (!skipping && data) {
-              const result = usage(data);
+              const result = usage(data, onText && firstText);
               if (result) await finish(result);
             }
             skipping = false;

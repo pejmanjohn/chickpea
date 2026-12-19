@@ -13,6 +13,8 @@ import { engineHost, MainTiming, type EngineHost } from '../sandbox/native/engin
 import { engineRouteFor, engineRouteRefusal } from './engine-route.ts';
 import type { RuntimePlanV2 } from './runtime-plan.ts';
 import { FILE_DELIVERY_PENDING_TOOLS } from '../slack/file-delivery-completion.ts';
+import { answerReleaseSetting } from '../slack/answer-release-setting.ts';
+import { canBatchAnswer } from '../slack/presentation-tool-policy.ts';
 import { SlackHarnessTurn } from './slack-harness.ts';
 import { readStagedSlackTurnInput, type SlackTurnInput } from './turn-input.ts';
 
@@ -130,6 +132,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
     // A legacy or size-limited stage has no prediction. Still count its first start.
     shadow: input.shadow ?? null,
     tools: 'mounted',
+    hostRelease: () => !!answerReleaseSetting(input.env) && canBatchAnswer(true),
     reserved: spec.reserved,
     cleanup: {
       // Keep the erased grant for one authorized file repair until operation exit.

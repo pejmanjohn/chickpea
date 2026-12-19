@@ -509,3 +509,43 @@ test('the one-pass settlement read joins a stalled read through a new stub', asy
   assert.equal(settledNow, true);
   assert.equal(agentObject.stubs(), 2);
 });
+
+for (const kind of ['count', 'time', 'eligible text', 'denial', 'abort'] as const) {
+  test('one ordered burst ends on ' + kind, async () => {
+    let now = 0;
+    let reads = 0;
+    let active = false;
+    const abort = new AbortController();
+    const waits: number[] = [];
+    const { route } = fakeRoute([...Array.from({ length: 78 }, () => ({ upToDate: true })), { items: [settled()] }]);
+    const run = observeAgentSettlementBounded(async request => {
+      assert.equal(active, false);
+      active = true;
+      reads++;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      if (kind === 'time' && reads === 3) now += 3000;
+      active = false;
+      return route(request);
+    }, {
+      ...TARGET, signal: abort.signal,
+      awaitingAnswer: () => reads > 1 && (!(kind === 'eligible text' || kind === 'denial') || reads < 4),
+    }, {
+      now: () => now,
+      sleep: async ms => {
+        waits.push(ms);
+        if (kind !== 'count') now += ms;
+        if (kind === 'abort' && ms === 40) abort.abort();
+      },
+    });
+    if (kind === 'abort') {
+      await assert.rejects(run, { name: 'AbortError' });
+      assert.equal(reads, 2);
+      return;
+    }
+    await run;
+    assert.equal(waits[0], 150);
+    assert.equal(waits.filter(ms => ms === 40).length, kind === 'count' ? 75 : kind === 'time' ? 1 : 2);
+    assert.ok(waits.at(-1)! >= 150);
+    assert.equal(reads, 79);
+  });
+}

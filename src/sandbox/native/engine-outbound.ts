@@ -299,6 +299,7 @@ function join(a: Uint8Array, b: Uint8Array): Uint8Array {
 export function usageScanner(
   onReport: (report: UsageReport) => Promise<void>,
   onByte?: () => void,
+  onText?: () => void,
 ): TransformStream<Uint8Array, Uint8Array> {
   const decoder = new TextDecoder();
   // Copied, because a chunk already passed on may be detached.
@@ -308,7 +309,8 @@ export function usageScanner(
 
   async function readLine(bytes: Uint8Array) {
     const line = decoder.decode(bytes);
-    if (!line.startsWith('data:') || !/"message_(?:start|delta)"/.test(line)) return;
+    if (!line.startsWith('data:') ||
+      (!/"message_(?:start|delta)"/.test(line) && !(onText && line.includes('"content_block_delta"')))) return;
     let event: unknown;
     try {
       event = JSON.parse(line.slice('data:'.length));
@@ -316,6 +318,11 @@ export function usageScanner(
       return;
     }
     if (!isRecord(event)) return;
+    if (onText && event.type === 'content_block_delta' && isRecord(event.delta) &&
+        event.delta.type === 'text_delta' && typeof event.delta.text === 'string' && event.delta.text) {
+      onText();
+      onText = undefined;
+    }
     if (event.type === 'message_start' && isRecord(event.message) && typeof event.message.id === 'string') {
       message = {
         responseId: event.message.id.slice(0, 128),
@@ -480,13 +487,13 @@ const policies: Record<typeof specs[EngineId]['policy'], Policy> = {
         return deps.fetch(decision.rebuild(credential));
       } };
     },
-    scan(report, onByte) {
+    scan(report, onByte, onText) {
       let responseId = '';
       return codexUsageScanner(async value => {
         if (value.state !== 'unknown') responseId = value.responseId;
         await report(value.state === 'final' ? value : { state: value.state, responseId,
           usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
-      }, onByte);
+      }, onByte, onText);
     },
   },
 };
@@ -566,12 +573,13 @@ async function answer(
 
   // Timestamp bytes as they enter the existing scanner, before any usage RPC.
   const first = timing.start('provider', 'first_sse', headersAt);
+  const text = timing.start('provider', 'first_answer_delta', headersAt);
   const last = timing.start('provider', 'last_byte', headersAt);
   let lastAt: number | undefined;
   const scanner = policy.scan(storeReport, () => {
     lastAt = timing.now();
     first('ok', undefined, lastAt);
-  });
+  }, () => text('ok', undefined, lastAt));
   const passed = new Headers();
   if (!policy.anthropicHeaders) passed.set('content-type', 'text/event-stream');
   else for (const name of RESPONSE_HEADERS) {

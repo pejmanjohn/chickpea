@@ -267,6 +267,7 @@ export interface SlackPresenterOptions {
   onPublicDelivery?: (input: SlackPublicDelivery) => void | Promise<void>;
   /** Observability only: Slack acknowledged the final's text. */
   onAnswerVisible?: () => void;
+  answerMarks?: import('./answer-marks.ts').AnswerMarks;
   /** Rehydrates the one V3 activity artifact after an isolate restart. */
   activityProjection?: SlackPresentationActivityProjection;
   /** A native write had an ambiguous receipt and therefore still needs clear. */
@@ -932,7 +933,9 @@ export class WebClientPresenter {
       });
       let started: Awaited<ReturnType<WebClient['chat']['startStream']>>;
       try {
+        this.options.answerMarks?.send();
         started = await this.client.chat.startStream(startPayload);
+        this.options.answerMarks?.ack();
       } catch (error) {
         const outcome = this.deliveryOutcome(error);
         await this.observeAfterDelivery({
@@ -996,7 +999,9 @@ export class WebClientPresenter {
       renderedPayload: JSON.stringify({ method: 'slack_chat_post_message', payload: postPayload }),
     });
     try {
+      this.options.answerMarks?.send();
       const posted = await this.client.chat.postMessage(postPayload);
+      this.options.answerMarks?.ack();
       this.observeAnswerVisible();
       if (forcePostFallback) {
         // Persist the exact replacement coordinate before the Work delivery

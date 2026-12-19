@@ -51,6 +51,7 @@ function harness(input: {
   sessionError?: unknown;
   onNativeStarted?: () => Promise<void>;
   onStreamStarted?: () => void;
+  cancelled?: () => boolean;
   onAnswerTextStreamed?: () => void;
   onTaskCardStreamed?: () => void;
   readGate?: SlackReadGate;
@@ -218,6 +219,7 @@ function harness(input: {
     onFinalized: (record) => { finalizationRecords.push(structuredClone(record)); },
     ...(input.onNativeStarted ? { onNativeStarted: input.onNativeStarted } : {}),
     ...(input.onStreamStarted ? { onStreamStarted: input.onStreamStarted } : {}),
+    ...(input.cancelled ? { cancelled: input.cancelled } : {}),
     ...(input.onAnswerTextStreamed ? { onAnswerTextStreamed: input.onAnswerTextStreamed } : {}),
     ...(input.onTaskCardStreamed ? { onTaskCardStreamed: input.onTaskCardStreamed } : {}),
     ...(input.readGate ? { readGate: input.readGate } : {}),
@@ -3042,6 +3044,7 @@ test('a turn failure after final-answer text corrects the streamed message in pl
     await events.beforeDeclaration();
     await events.declaration();
     events.text('A partial final answer', 10);
+    await until(() => !!h.store.get(h.runId)?.stream.acknowledgedByteLength, 'the partial actually reached Slack');
     await relay.invalidateAndDrain('run_failed');
 
     await h.presentation.finalize(
@@ -3949,3 +3952,75 @@ test('the durable intent, not the setting, decides which relay a resumed read ge
     resumed.db.close();
   }
 });
+
+for (const boundary of ['stream_start_intent', 'append_intent']) {
+  test('Stop after the ' + boundary + ' write prevents any further Slack bytes', async () => {
+    let stopped = false;
+    const h = harness({ schemaVersion: 3, answerRelease: HOST_RELEASE, cancelled: () => stopped });
+    try {
+      const read = await hostReleaseRead(h);
+      const transition = h.presentationState.transitionRunPresentation;
+      h.presentationState.transitionRunPresentation = async input => {
+        const row = await transition(input);
+        if (input.mutation.kind === boundary && (boundary === 'stream_start_intent' ||
+            (input.mutation.kind === 'append_intent' && input.mutation.from > 0))) stopped = true;
+        return row;
+      };
+      read.step();
+      read.text(HOST_ANSWER.slice(0, 500));
+      if (boundary === 'append_intent') {
+        await until(() => !!h.store.get(h.runId)?.stream.acknowledgedByteLength, 'first ack');
+        read.text(HOST_ANSWER.slice(500));
+        await until(() => stopped, 'append intent');
+      }
+      await read.relay.closeAndDrain();
+      assert.ok(stopped);
+      assert.equal(h.calls.filter(call => call.method === 'chat.startStream').length, boundary === 'append_intent' ? 1 : 0);
+      assert.equal(h.calls.filter(call => call.method === 'chat.appendStream').length, 0);
+      assert.equal(h.store.get(h.runId)?.stream.pendingAppend, undefined);
+    } finally { h.db.close(); }
+  });
+}
+
+const journal = ['progressive_intent_candidate', 'progressive_intent_requested', 'stream_start_intent',
+  'chat.startStream', 'stream_started', 'append_intent', 'append_acknowledged', 'append_intent', 'chat.appendStream', 'append_acknowledged'];
+for (const [cut, boundary] of journal.entries()) {
+  test('a lost response at journal boundary ' + cut + ' (' + boundary + ') cannot send ahead or replay', async () => {
+    const h = harness({ schemaVersion: 3, answerRelease: HOST_RELEASE });
+    try {
+      const read = await hostReleaseRead(h);
+      const seen: string[] = [];
+      const hit = (name: string) => {
+        if (!journal.includes(name)) return;
+        seen.push(name);
+        if (seen.length === cut + 1) throw new Error('lost response');
+      };
+      const transition = h.presentationState.transitionRunPresentation;
+      h.presentationState.transitionRunPresentation = async input => {
+        const row = await transition(input);
+        hit(input.mutation.kind);
+        return row;
+      };
+      for (const method of ['startStream', 'appendStream'] as const) {
+        const chat = h.client.chat as unknown as Record<string, (input: unknown) => Promise<unknown>>;
+        const call = chat[method]!;
+        chat[method] = async input => {
+          const result = await call(input);
+          hit('chat.' + method);
+          return result;
+        };
+      }
+      read.step();
+      read.text(HOST_ANSWER.slice(0, 500));
+      if (cut > 6) {
+        await until(() => seen.length >= 7, 'start acknowledged');
+        read.text(HOST_ANSWER.slice(500));
+        await until(() => seen.length >= cut + 1, 'append reached');
+      }
+      await read.relay.closeAndDrain();
+      assert.deepEqual(seen, journal.slice(0, cut + 1));
+      assert.equal(h.calls.filter(c => c.method === 'chat.startStream').length, cut < 3 ? 0 : 1);
+      assert.equal(h.calls.filter(c => c.method === 'chat.appendStream').length, cut < 8 ? 0 : 1);
+    } finally { h.db.close(); }
+  });
+}

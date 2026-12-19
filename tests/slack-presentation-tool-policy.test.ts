@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai';
+import { modelAccessRequest, withDeploymentLane } from '../src/config/model-access.ts';
 
 import type {
   FlueEventContext,
@@ -12,7 +14,7 @@ import type {
 import { CHICKPEA_SLACK_AGENT_NAME, CHICKPEA_TEST_TURN_AGENT_NAME } from '../src/agents/names.ts';
 import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import {
-  bindFileDeliveryCheck,
+  bindFileDeliveryCheck, canBatchAnswer,
   observePresentationToolPolicy,
   presentationToolPolicyInterceptor,
   SlackAnswerOnlyToolDeniedError,
@@ -546,6 +548,43 @@ test('a held browser step that staged its screenshot keeps the reply terminal', 
         SlackAnswerOnlyToolDeniedError,
       );
       assert.equal(executed, false);
+    });
+  }
+});
+
+test('batching requires a frozen offer and either host mode or a successful declaration', async () => {
+  assert.equal(canBatchAnswer(true), false);
+  await withSubmission(async () => {
+    observeTurn([{ role: 'user', content: currentPrompt(false) }]);
+    assert.equal(canBatchAnswer(true), false);
+    observeTurn([{ role: 'user', content: currentPrompt() }]);
+    assert.equal(canBatchAnswer(true), true);
+    assert.equal(canBatchAnswer(false), false);
+    await executeTool(SLACK_STREAM_ANSWER_TOOL_NAME, 'stream', async () => 'noted');
+    assert.equal(canBatchAnswer(false), true);
+    bindFileDeliveryCheck(() => true);
+    assert.equal(canBatchAnswer(true), false);
+  });
+});
+
+test('ordinary model access batches only offered host or declared Slack reply steps', async () => {
+  const model = fauxProvider().getModel();
+  for (const mode of ['host', 'declared', 'disabled', 'unoffered']) {
+    await withSubmission(async () => {
+      observeTurn([{ role: 'user', content: currentPrompt(mode !== 'unoffered') }]);
+      if (mode === 'declared') await executeTool(SLACK_STREAM_ANSWER_TOOL_NAME, 'declare', async () => 'ok');
+      const env = mode === 'host' || mode === 'unoffered' ? { CHICKPEA_SLACK_ANSWER_RELEASE: 'host' } : {};
+      await withDeploymentLane(env, 'first-word', 'reply', async () => {
+        const source = createAssistantMessageEventStream();
+        const stream = modelAccessRequest(model.provider, model, {}).send(() => source);
+        const partial = fauxAssistantMessage('Morning light.');
+        for (const delta of ['Mor', 'ning ', 'light.']) source.push({ type: 'text_delta', contentIndex: 0, partial, delta });
+        source.push({ type: 'done', reason: 'stop', message: partial });
+        source.end();
+        const parts: string[] = [];
+        for await (const event of stream) if (event.type === 'text_delta') parts.push(event.delta);
+        assert.deepEqual(parts, mode === 'host' || mode === 'declared' ? ['Morning ', 'light.'] : ['Mor', 'ning ', 'light.'], mode);
+      });
     });
   }
 });

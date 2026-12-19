@@ -236,6 +236,15 @@ async function respond() {
     print({ type: 'result', subtype: 'success', is_error: false, result: text, session_id: session });
   }
 
+  if (mode === 'host' || mode === 'host-tool') {
+    const early = await modelRequest(true);
+    if (mode === 'host-tool') {
+      await singleCall(use(requested, { order: '43' }));
+      await modelRequest();
+      answer('The parcel was delivered.');
+    } else answer(early);
+    return;
+  }
   await modelRequest();
   if (mode === 'file-check') {
     if (report.stdin.includes('<slack_file_delivery_check ')) {

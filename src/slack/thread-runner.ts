@@ -607,6 +607,7 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
           // A stopped turn's note reports its coding workers' confirmation.
           codingStopReport: () => this.stops().codingReport(job.id),
           // R22: a stop this runner took, else one its notice has not brought yet.
+          locallyStopped: () => jobs.stopMarker(job.id)?.notice?.record.role === 'stopped',
           stopRecorded: () => runnerStopRecorded(jobs, rows, job.id),
         }));
       },

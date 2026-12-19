@@ -159,6 +159,7 @@ async function harness(turn: NormalizedSlackTurn, memoryBody: string, fixture?: 
       replies: async () => ({ ok: true, messages: [] }),
       history: async () => ({ ok: true, messages: [] }),
     },
+    reactions: { add: record('reactions.add'), remove: record('reactions.remove') },
     chat: {
       startStream: record('chat.startStream', { ts: streamTs }),
       appendStream: record('chat.appendStream'),
@@ -576,3 +577,35 @@ test("a turn whose reply stream opens as the task card says so on its answer_rel
     assert.equal(logs[0]?.taskCardStream, true);
   } finally { h.close(); }
 });
+
+for (const disposition of ['reply', 'react_only'] as const) {
+  test('no answer dispatch or Slack text before the recorded ' + disposition + ' judgment', async () => {
+    const turn = dmTurn(disposition === 'reply' ? '1790200029.000100' : '1790200030.000100');
+    delete turn.interactionIntent;
+    turn.text = disposition === 'reply' ? 'yes' : 'thanks!';
+    const h = await harness(turn, '');
+    const recording = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let dispatched = false;
+    try {
+      const running = h.run(async input => {
+        dispatched = true;
+        await streamAnswer(h, input, ANSWER);
+        return answerResult(ANSWER);
+      }, { onInteractionIntent: async intent => {
+        assert.equal(intent.disposition, disposition);
+        recording.resolve();
+        await release.promise;
+      } });
+      await Promise.race([running, recording.promise]);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(dispatched, false);
+      assert.deepEqual(h.slack.filter(call => call.method.startsWith('chat.')), []);
+      release.resolve();
+      await running;
+      assert.equal(dispatched, disposition === 'reply');
+      if (disposition === 'reply') assert.ok(streamedText(h).startsWith('Your stand-up'));
+      else assert.deepEqual(h.slack.filter(call => call.method.startsWith('chat.')), []);
+    } finally { release.resolve(); h.close(); }
+  });
+}

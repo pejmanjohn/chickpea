@@ -20,7 +20,7 @@ type ToolCall = { name: string; callId: string; args: Record<string, unknown> };
 export type CompletedSlackTool = ToolCall & { output: string; error?: true };
 export type SlackHarnessStep =
   | { kind: 'answer'; text: string }
-  | ({ kind: 'tool'; afterTool?: true } & ToolCall);
+  | ({ kind: 'tool'; afterTool?: true; preamble?: string } & ToolCall);
 
 const PREFIX_WINDOW_MS = 250;
 const MAX_COMPLETED_CALL_BYTES = 1024 * 1024;
@@ -40,6 +40,7 @@ type Authorization = 'start' | 'permit' | 'result' | 'answer' | 'read' | 'prefix
 
 export interface SlackSubmission {
   shadow?: unknown;
+  hostRelease?(): boolean;
   turnJobId: string;
   tools: 'mounted' | readonly ToolBinding[];
   reserved?: RegExp;
@@ -64,7 +65,7 @@ interface Session {
   replacementMessage?: string;
   fileCheck?: string;
   nextSeq: number;
-  pending?: ToolCall & { seq: number };
+  pending?: ToolCall & { seq: number; preamble?: string };
   answer: string | undefined;
   erased?: boolean;
 }
@@ -265,9 +266,12 @@ export class SlackHarnessTurn {
   private async result(messages: Message[], index: number, signal: AbortSignal): Promise<StepCommand> {
     const result = messages[index];
     const reply = messages[index - 1];
-    const call = reply?.role === 'assistant' && reply.content.length === 1 ? reply.content[0] : undefined;
     const session = this.session;
     const pending = session?.pending;
+    const parts = reply?.role === 'assistant' ? reply.content : [];
+    const call = pending?.preamble
+      ? parts.length === 2 && parts[0]?.type === 'text' && parts[0].text === pending.preamble ? parts[1] : undefined
+      : parts.length === 1 ? parts[0] : undefined;
     if (!session || !pending || result?.role !== 'toolResult' ||
         result.toolName !== pending.name || result.toolCallId !== pending.callId ||
         call?.type !== 'toolCall' || call.id !== pending.callId || call.name !== pending.name ||
@@ -370,15 +374,20 @@ export class SlackHarnessTurn {
     const session = this.session;
     if (!session) throw new Error('Missing Slack worker.');
     const afterTool = command.kind === 'result';
-    // Only Flue's successful declaration can open the next answer to progressive delivery.
+    const host = !session.fileCheck && this.submission.hostRelease?.() === true;
+    // Declared delivery still requires Flue's exact acknowledgement.
     const declaration = session.completed.at(-1);
-    const stream = declaration?.name === SLACK_STREAM_ANSWER_TOOL_NAME && !declaration.error &&
+    const stream = host || declaration?.name === SLACK_STREAM_ANSWER_TOOL_NAME && !declaration.error &&
       declaration.output === JSON.stringify(SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT) ? onDelta : undefined;
+    if (stream && command.kind === 'start' && session.link.firstPermit) command.streamAnswer = true;
+    const batch = stream && await import('../slack/first-word.ts');
+    let firstDeadline: number | undefined;
+    const due = () => Math.max(this.nextPrefix, firstDeadline ?? 0);
     let permitted: number | undefined;
     let sent = '';
     let latest = '';
     const flush = async () => {
-      if (!stream || latest === sent || Date.now() < this.nextPrefix) return;
+      if (!stream || latest === sent || Date.now() < due()) return;
       this.nextPrefix = Date.now() + PREFIX_WINDOW_MS;
       await this.authorize(session, signal, 'prefix');
       stream(latest.slice(sent.length));
@@ -403,7 +412,7 @@ export class SlackHarnessTurn {
       // held poll must not delay a pending batch past its next check.
       while (latest !== sent) {
         const window = Promise.withResolvers<void>();
-        const timer = setTimeout(window.resolve, Math.max(0, this.nextPrefix - Date.now()));
+        const timer = setTimeout(window.resolve, Math.max(0, due() - Date.now()));
         try {
           if (await Promise.race([response, window.promise])) break;
         } finally { clearTimeout(timer); }
@@ -421,10 +430,14 @@ export class SlackHarnessTurn {
           const { seq, text } = event.prefix;
           if (!stream || seq !== permitted || !text.startsWith(latest)) throw new Error('Unexpected Slack answer prefix.');
           if (text.length > latest.length) delay = 0;
+          if (!sent && batch) {
+            firstDeadline ??= Date.now() + batch.FIRST_WORD_MS;
+            if (batch.firstBatchReady(text)) firstDeadline = 0;
+          }
           latest = text;
           await flush();
         }
-        if (latest !== sent) delay = Math.min(delay, this.nextPrefix - Date.now());
+        if (latest !== sent) delay = Math.min(delay, due() - Date.now());
         if (delay > 0) await timers.setTimeout(delay, undefined, { signal });
         command = { kind: 'poll' };
         continue;
@@ -450,7 +463,7 @@ export class SlackHarnessTurn {
         session.answer = event.text;
         return event;
       }
-      if (latest || (event.kind !== 'model' && event.kind !== 'read') || event.seq !== session.nextSeq++) {
+      if ((latest && !host) || (event.kind !== 'model' && event.kind !== 'read') || event.seq !== session.nextSeq++) {
         throw new Error('Slack worker ended or lost its place.');
       }
       if (event.kind === 'model') {
@@ -466,8 +479,9 @@ export class SlackHarnessTurn {
       if (!permitted || !name || this.calls.has(callId)) throw new Error('Unexpected Slack tool.');
       await this.authorize(session, signal, 'read');
       this.calls.add(callId);
-      session.pending = { seq, name, callId, args: structuredClone(args) };
-      return { kind: 'tool', name, callId, args, ...(afterTool ? { afterTool: true } : {}) };
+      const preamble = sent ? { preamble: sent } : {};
+      session.pending = { seq, name, callId, args: structuredClone(args), ...preamble };
+      return { kind: 'tool', name, callId, args, ...preamble, ...(afterTool ? { afterTool: true } : {}) };
     }
   }
 

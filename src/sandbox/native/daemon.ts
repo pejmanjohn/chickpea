@@ -98,7 +98,16 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
       async execute(turn, permit) {
         const ended = () => { ready.resolve(false); gate.resolve(); };
         turn.signal.addEventListener('abort', ended, { once: true });
-        try { return await execution.execute(turn, permit); }
+        const first = options.timing?.start('cli', 'first_answer_delta');
+        try {
+          return await execution.execute({
+            ...turn,
+            onAnswerDelta(delta) {
+              if (delta) first?.();
+              turn.onAnswerDelta?.(delta);
+            },
+          }, permit);
+        }
         finally { turn.signal.removeEventListener('abort', ended); ended(); }
       },
     }, {

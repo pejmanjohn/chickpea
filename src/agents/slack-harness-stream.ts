@@ -47,12 +47,15 @@ export function slackHarnessStream(model: ModelIdentity, signal: AbortSignal, ru
       }
       const delta = JSON.stringify(step.args);
       const parsed = parseToolCallArguments(delta);
-      if (text || parsed.argumentsError || !isDeepStrictEqual(parsed.arguments, step.args)) throw new Error('Invalid Slack tool call.');
+      if ((step.preamble ?? '') !== text || parsed.argumentsError || !isDeepStrictEqual(parsed.arguments, step.args)) throw new Error('Invalid Slack tool call.');
       const toolCall: ToolCall = { type: 'toolCall', id: step.callId, name: step.name, arguments: parsed.arguments };
-      const call = { ...base, content: [toolCall] };
-      stream.push({ type: 'toolcall_start', contentIndex: 0, partial: { ...base, content: [{ ...toolCall, arguments: {} }] } });
-      stream.push({ type: 'toolcall_delta', contentIndex: 0, delta, partial: call });
-      stream.push({ type: 'toolcall_end', contentIndex: 0, toolCall, partial: call });
+      if (text) stream.push({ type: 'text_end', contentIndex: 0, content: text, partial: partial() });
+      const before = text ? partial().content : [];
+      const contentIndex = before.length;
+      const call = { ...base, content: [...before, toolCall] };
+      stream.push({ type: 'toolcall_start', contentIndex, partial: { ...base, content: [...before, { ...toolCall, arguments: {} }] } });
+      stream.push({ type: 'toolcall_delta', contentIndex, delta, partial: call });
+      stream.push({ type: 'toolcall_end', contentIndex, toolCall, partial: call });
       stream.push({ type: 'done', reason: 'toolUse', message: { ...call, ...report, stopReason: 'toolUse' } });
     } catch {
       const reason = signal.aborted ? 'aborted' : 'error';

@@ -241,7 +241,7 @@ async function engineSandboxStandIn(enabled: () => boolean) {
     const instance = [...instances.values()].find(item => item.grant()?.placeholder === body.placeholder);
     const report = await instance?.modelRequest(body.placeholder, body.model);
     if (!report) return res.writeHead(403).end();
-    if (seen.continueAnswer && report.seq > 1) {
+    if (seen.continueAnswer && (seen.mode.startsWith('host') ? report.seq === 1 : report.seq > 1)) {
       res.write(JSON.stringify(PARAGRAPH + '\n\n') + '\n');
       await seen.continueAnswer;
       if (res.destroyed) return;
@@ -558,7 +558,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         };
       }
 
-      async function streamedTurn(mode: 'stream' | 'stop-stream') {
+      async function streamedTurn(mode: 'stream' | 'stop-stream' | 'host' | 'host-tool') {
         const mark = lane.slack.wireLog.length;
         const visible = Promise.withResolvers<void>();
         const deadline = Promise.withResolvers<never>();
@@ -1001,6 +1001,30 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, PARAGRAPH + '\n\n' + ENDING]]);
           assert.deepEqual(turn.replyRows, turn.reports.map(usageOf));
         });
+
+        for (const mode of ['host', 'host-tool'] as const) {
+          await t.test('host permits the first paragraph before CLI completion: ' + mode, async () => {
+            laneEnv!.CHICKPEA_SLACK_ANSWER_RELEASE = 'host';
+            if (mode === 'host-tool') orders.answers.push('delivered');
+            try {
+              const turn = await streamedTurn(mode);
+              assert.ok(turn.traces.some(t => t.spans.some(s => s.phase === 'authorize_prefix')));
+              assert.deepEqual(turn.replyRows, turn.reports.map(usageOf));
+              assert.equal(turn.traces.flatMap(t => t.spans).filter(s => s.phase === 'first_answer_delta').length, 1);
+              assert.equal(turn.footer, ENGINE_FOOTER);
+              const wire = lane.wire(turn.mark);
+              assert.equal(wire.filter(w => JSON.stringify(w.body.blocks)?.includes(ENGINE_FOOTER)).length, 1);
+              if (mode === 'host-tool') {
+                const start = wire.find(w => w.method === 'chat.startStream')!;
+                assert.deepEqual(wire.filter(w => w.method === 'chat.delete' && w.ok).map(w => w.body.ts), [start.responseTs]);
+                assert.equal(turn.reads.length, 1);
+                assert.deepEqual(turn.finals.at(-1), [PUBLIC_CHANNEL, turn.root, 'The parcel was delivered.']);
+              } else assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, PARAGRAPH + '\n\n' + ENDING]]);
+            } finally {
+              delete laneEnv!.CHICKPEA_SLACK_ANSWER_RELEASE;
+            }
+          });
+        }
 
         await t.test('Stop seals the streamed paragraph, ends the engine and lets the next turn start in the thread', async () => {
           const turn = await streamedTurn('stop-stream');

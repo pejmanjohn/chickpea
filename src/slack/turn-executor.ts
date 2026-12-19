@@ -240,6 +240,8 @@ export interface TurnExecutionOptions {
    * privately (R22). A stop on the row as read needs no check.
    */
   stopRecorded?: () => boolean | Promise<boolean>;
+  /** Synchronous Stop check at the progressive Slack write boundary. */
+  locallyStopped?: () => boolean;
   /** A level only a test names. */
   webConversationLevel?: number;
 }
@@ -668,6 +670,7 @@ export async function executeTurnJob(
         }
       },
       ...(replayText === undefined ? {} : { replayText }),
+      locallyStopped: () => job.stop?.role === 'stopped' || options.locallyStopped?.() === true,
       stopEnding: stoppedEnding,
       ...(job.previousStop ? { previousStop: job.previousStop } : {}),
       beforeDelivery: persistSandboxProgress,

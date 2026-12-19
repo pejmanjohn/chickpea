@@ -1,3 +1,4 @@
+import { AnswerMarks } from './answer-marks.ts';
 import type { ConversationStreamChunk } from '@flue/runtime';
 
 import { SLACK_AGENT_CREATION_TERMINAL_DATA_NAME } from './agent-creation-terminal.ts';
@@ -143,6 +144,8 @@ const EXACT_CHECK_CHARS = 4_096;
  * only what it saw.
  */
 export class AnswerReleaseShadow {
+  readonly marks: AnswerMarks;
+  #safeWord = false;
   readonly #holdChars: number;
   #submissionId: string | undefined;
   #messageId: string | undefined;
@@ -159,8 +162,9 @@ export class AnswerReleaseShadow {
   #keySetupParts = 0;
 
   /** `holdChars`: the hold the live release uses, so both read a reply alike. */
-  constructor(private readonly now: () => number = Date.now, holdChars = RELEASE_AFTER_CHARS) {
-    this.#holdChars = holdChars;
+  constructor(private readonly now: () => number = Date.now, holdChars?: number) {
+    this.marks = new AnswerMarks(holdChars, now);
+    this.#holdChars = holdChars ?? RELEASE_AFTER_CHARS;
   }
 
   /**
@@ -230,9 +234,16 @@ export class AnswerReleaseShadow {
     if (chunk.type === 'message-delta') {
       if (chunk.kind !== 'text' || chunk.delta.length === 0) return;
       step.firstTextAt ??= this.now();
+      this.marks.firstDelta();
       if (step.text.length >= MAX_STEP_TEXT_CHARS) return;
       step.text += chunk.delta;
-      if (releaseCheckDue(step, chunk.delta, this.#holdChars)) this.#tryRelease(step);
+      const due = releaseCheckDue(step, chunk.delta, this.#holdChars);
+      if (!this.#safeWord && !step.toolCalled && (step.text.length <= EXACT_CHECK_CHARS || due) &&
+        SETTLING_DELTA.test(chunk.delta) && streamableSlackMarkdownPrefix(step.text)) {
+        this.marks.firstWord();
+        this.#safeWord = true;
+      }
+      if (due) this.#tryRelease(step);
       return;
     }
     if (chunk.type === 'tool-input') {

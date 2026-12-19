@@ -281,6 +281,10 @@ export class HostReleaseRelay implements SlackProgressiveReadRelay {
     return this.effects.summary(this.targetMessageCompleted);
   }
 
+  awaitingAnswer(): boolean {
+    return this.accepting && !!this.step && !this.step.toolCalled && !this.released;
+  }
+
   streamedAnswer(): boolean {
     return this.effects.hasText();
   }

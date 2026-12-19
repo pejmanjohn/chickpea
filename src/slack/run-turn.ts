@@ -343,6 +343,8 @@ export interface RunTurnOptions {
    * work, acknowledgment, and workspace turn for the reattaching attempt.
    */
   observationSignal?: AbortSignal;
+  /** Synchronous Stop check at the progressive Slack write boundary. */
+  locallyStopped?: () => boolean;
   /** The durable receipt exists and this attempt is now only observing. */
   onObservationStarted?: () => void;
   /** Explicit lease fence for a ledger-authoritative attempt. */
@@ -455,6 +457,7 @@ export interface RunTurnOptions {
   onAnswerTextStreamed?: () => void;
   /** Set by `runTurn` itself when `turnLatency` is present: Slack acknowledged the final's text. */
   onAnswerVisible?: () => void;
+  answerMarks?: import('./answer-marks.ts').AnswerMarks;
   /** Set by `runTurn` itself when `turnLatency` is present: Slack acknowledged native task card rows on the reply's stream. */
   onTaskCardStreamed?: () => void;
   /** Set by `runTurn` itself when `turnLatency` is present: what the host answer release did. */
@@ -598,11 +601,13 @@ export async function runTurn(
   const holdChars = answerReleaseSetting(platformEnv)?.holdChars;
   const answerRelease = await import('./answer-release.ts')
     .then(({ AnswerReleaseShadow }) => new AnswerReleaseShadow(Date.now, holdChars), () => undefined);
+  if (answerRelease) tracker.answerMarks = answerRelease.marks;
   const { onDelivered, onDeferredTerminal } = options;
   let stopped = false;
   try {
     await tracker.observeStateRpcs(() => runTurnAttempt(head, assignment, platformEnv, {
       ...options,
+      ...(answerRelease ? { answerMarks: answerRelease.marks } : {}),
       onSlackWrite: (surface) => tracker.markSlackWrite(surface),
       onAnswerTextStreamed: () => tracker.markStreamedAnswerText(),
       onAnswerVisible: () => tracker.markAnswerVisible(),
@@ -889,6 +894,7 @@ async function runTurnAttempt(
           // Set once the turn's memory is prepared, before any delivery.
           memoryItems: undefined,
         },
+        cancelled: () => options.observationSignal?.aborted === true || options.locallyStopped?.() === true,
         onNativeStarted: () => onNativeStarted(),
         ...(options.onSlackWrite
           ? { onStreamStarted: () => options.onSlackWrite?.('stream') }
@@ -896,6 +902,7 @@ async function runTurnAttempt(
         ...(options.onAnswerTextStreamed
           ? { onAnswerTextStreamed: options.onAnswerTextStreamed }
           : {}),
+        ...(options.answerMarks ? { answerMarks: options.answerMarks } : {}),
         ...(options.onAnswerVisible ? { onAnswerVisible: options.onAnswerVisible } : {}),
         ...(options.onTaskCardStreamed
           ? { onTaskCardStreamed: options.onTaskCardStreamed }
@@ -981,6 +988,7 @@ async function runTurnAttempt(
           },
         }
       : {}),
+    ...(options.answerMarks ? { answerMarks: options.answerMarks } : {}),
     ...(options.onAnswerVisible ? { onAnswerVisible: options.onAnswerVisible } : {}),
   });
   const statusGeneration = options.turnId ?? `msg:${turn.channelId}:${turn.messageTs}`;

@@ -494,6 +494,7 @@ export interface TurnWork {
 }
 
 export class TurnLatencyTracker {
+  answerMarks?: import('../slack/answer-marks.ts').AnswerMarks;
   private readonly startedAt: number;
   private modelStartAt: number | undefined;
   private work: TurnWork | undefined;
@@ -658,6 +659,7 @@ export class TurnLatencyTracker {
       : Math.min(releasedAnswerAt, answerTextAt ?? releasedAnswerAt);
     const model = modelToken(this.ids.model);
     emitRuntimeLatency('turn_latency', {
+      ...this.answerMarks?.fields(since),
       turnRef: opaqueTurnRef(this.ids.turnJobId),
       runRef: opaqueRunRef(this.ids.runId),
       lane: this.context.lane,

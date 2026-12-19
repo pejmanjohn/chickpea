@@ -774,7 +774,16 @@ export function modelAccessRequest<TModel extends Model<Api>, TOptions extends S
     ? readClearing(onProviderStreamEvent ?? options?.onProviderStreamEvent, probe)
     : onProviderStreamEvent;
   const send = (start: (model: TModel) => AssistantMessageEventStream) =>
-    sendRequest(cell, sent, request, platformGrant, reader, payloadHook, probe, start);
+    sendRequest(cell, sent, request, platformGrant, reader, payloadHook, probe, model => {
+      const clean = start(model);
+      if (cell.purpose !== 'reply' || cell.engineModel) return clean;
+      const target = createAssistantMessageEventStream();
+      void import('../slack/answer-batch.ts').then(
+        ({ batchAnswer }) => batchAnswer(clean, target, cell.env, options?.signal),
+        () => forwardStream(clean, target),
+      );
+      return target;
+    });
   if (!bound) return { model, options, redact: (stream) => stream, send };
   const { access } = bound;
   return {

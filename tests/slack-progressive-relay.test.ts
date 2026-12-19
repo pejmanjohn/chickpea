@@ -188,8 +188,11 @@ test('receipt-scoped relay serializes only exact assistant text and drains befor
 test('model-selected relay persists successful intent before exact post-declaration text', async () => {
   const h = modelRelay();
   h.emit(streamInput());
+  assert.equal(h.relay.awaitingAnswer(), false);
   h.emit(streamOutput());
+  assert.equal(h.relay.awaitingAnswer(), true);
   h.emit(answerDelta('Hello', { batch: 4, index: 0 }));
+  assert.equal(h.relay.awaitingAnswer(), false);
   h.emit(answerDelta(' world', { batch: 5, index: 0 }));
 
   const summary = await h.relay.closeAndDrain();

@@ -21,7 +21,7 @@ const projection = v.strictObject({
   exactReadHistory: v.exactOptional(v.literal(true)), reads,
 });
 const command = v.variant('kind', [
-  v.strictObject({ kind: v.literal('start'), turn: projection }),
+  v.strictObject({ kind: v.literal('start'), turn: projection, streamAnswer: v.exactOptional(v.literal(true)) }),
   v.strictObject({ kind: v.literal('attach') }),
   v.strictObject({ kind: v.literal('poll') }),
   v.strictObject({ kind: v.literal('permit'), seq: positive, streamAnswer: v.exactOptional(v.literal(true)) }),
@@ -124,7 +124,7 @@ export class PracticeWorker {
     if (first && command.kind === 'start' && job.generation === 1 && Date.now() < job.expiresAt) {
       this.state = { kind: 'running' };
       this.timer = setTimeout(() => void this.finish(), Math.min(this.limits.maxLaunchMs ?? 90_000, job.expiresAt - Date.now()));
-      void this.run(command.turn, job.model);
+      void this.run(command.turn, job.model, command.streamAnswer);
     }
     if (command.kind === 'attach') return { job, progress: { kind: 'attached' } };
     if (this.state.kind === 'running' && Date.now() >= job.expiresAt) void this.finish();
@@ -172,7 +172,7 @@ export class PracticeWorker {
     }));
   }
 
-  private async run(turn: v.InferOutput<typeof projection>, model: string) {
+  private async run(turn: v.InferOutput<typeof projection>, model: string, streamAnswer?: true) {
     let answer: string | undefined;
     try {
       answer = await this.execution.execute({
@@ -185,7 +185,10 @@ export class PracticeWorker {
         reads: this.bind(turn.reads),
       }, async () => {
         const seq = ++this.sequence;
-        if (seq === 1 && this.limits.firstPermit) await this.limits.firstPermit();
+        if (seq === 1 && this.limits.firstPermit) {
+          await this.limits.firstPermit();
+          if (streamAnswer) this.prefix = { seq, text: '' };
+        }
         else await this.ask({ kind: 'model', seq });
         this.lifetime.signal.throwIfAborted();
         return seq;

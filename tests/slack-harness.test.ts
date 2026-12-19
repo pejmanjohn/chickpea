@@ -38,13 +38,14 @@ function harness(
   capabilities: Pick<SlackHarnessLink, 'maxResultLength' | 'retool'> = {},
   reserved?: RegExp,
   freshFileCheck = false,
+  host = false,
 ) {
   const sent: LinkRequest['command'][] = [];
   const reasons: (string | undefined)[] = [];
   const restores: (readonly CompletedSlackTool[])[] = [];
   const checks: (RestoredFileCheck | undefined)[] = [];
   const turn = new SlackHarnessTurn({
-    turnJobId, tools, authorize, freshFileCheck, ...(reserved ? { reserved } : {}),
+    turnJobId, tools, authorize, freshFileCheck, hostRelease: () => host, ...(reserved ? { reserved } : {}),
     open(expiresAt, reason) {
       reasons.push(reason);
       return {
@@ -271,8 +272,8 @@ test('a hundred pieces per second need four prefix checks and a separate immedia
     return true;
   });
   assert.deepEqual(await run(delta => released.push([Date.now(), delta.length])), answer);
-  assert.deepEqual(checks, [1010, 1260, 1510, 1760, 2000]);
-  assert.deepEqual(released, [[1010, 1], [1260, 25], [1510, 25], [1760, 25]]);
+  assert.deepEqual(checks, [1090, 1340, 1590, 1840, 2000]);
+  assert.deepEqual(released, [[1090, 9], [1340, 25], [1590, 25], [1840, 25]]);
 });
 
 test('revocation during a held poll suppresses the pending prefix at the next window', { timeout: 2000 }, async t => {
@@ -280,16 +281,18 @@ test('revocation during a held poll suppresses the pending prefix at the next wi
   const pending = Promise.withResolvers<LinkProgress>();
   const checks: number[] = [];
   const parts: string[] = [];
-  const run = await streamingTurn([piece(1), piece(2), pending.promise], async (_, phase) => {
+  const polling = Promise.withResolvers<void>();
+  const run = await streamingTurn([piece(1), () => { polling.resolve(); return piece(2); }, pending.promise], async (_, phase) => {
     if (phase === 'prefix') checks.push(Date.now());
-    return Date.now() < 1100;
+    return Date.now() < 1080;
   });
   const result = assert.rejects(run(delta => parts.push(delta)), /access ended/);
+  await polling.promise;
   await new Promise<void>(resolve => setImmediate(resolve));
-  t.mock.timers.tick(250);
+  t.mock.timers.tick(80);
   await result;
-  assert.deepEqual(checks, [1000, 1250]);
-  assert.deepEqual(parts, ['x']);
+  assert.deepEqual(checks, [1080]);
+  assert.deepEqual(parts, []);
   pending.resolve(piece(3));
 });
 
@@ -305,7 +308,7 @@ test('Stop during a batch authorization suppresses all held text', async t => {
     return true;
   });
   await assert.rejects(run(delta => parts.push(delta), abort.signal), { name: 'AbortError' });
-  assert.deepEqual(parts, ['x']);
+  assert.deepEqual(parts, []);
 });
 
 test('only an acknowledged declaration releases new text from its own authorized permit', async (t) => {
@@ -318,16 +321,16 @@ test('only an acknowledged declaration releases new text from its own authorized
   const prefix = (text: string, seq = 3): LinkProgress => ({ kind: 'running', prefix: { seq, text } });
   const full = { kind: 'answer', text: 'Blue and green.' } as const;
   const cases: Record<string, LinkProgress[]> = {
-    repeated: [{ kind: 'running' }, prefix('Blue'), prefix('Blue'), prefix('Blue and'), full],
+    repeated: [{ kind: 'running' }, prefix('Blue '), prefix('Blue '), prefix('Blue and'), full],
     beforeText: [{ ...read, seq: 4, callId: 'other', name }],
-    failed: [prefix('Blue'), full],
-    changed: [prefix('Blue'), prefix('Red'), full],
-    foreign: [prefix('Blue', 1), full],
-    mismatch: [prefix('Blue'), { kind: 'answer', text: 'Red' }],
-    retry: [prefix('Blue'), { kind: 'model', seq: 4 }],
-    tool: [prefix('Blue'), { ...read, seq: 4, callId: 'other', name }],
-    refused: [prefix('Blue'), full],
-    revoked: [prefix('Blue'), prefix('Blue and'), full],
+    failed: [prefix('Blue '), full],
+    changed: [prefix('Blue '), prefix('Red'), full],
+    foreign: [prefix('Blue ', 1), full],
+    mismatch: [prefix('Blue '), { kind: 'answer', text: 'Red' }],
+    retry: [prefix('Blue '), { kind: 'model', seq: 4 }],
+    tool: [prefix('Blue '), { ...read, seq: 4, callId: 'other', name }],
+    refused: [prefix('Blue '), full],
+    revoked: [prefix('Blue '), prefix('Blue and'), full],
   };
   for (const [scenario, events] of Object.entries(cases)) {
     waits.length = 0;
@@ -346,8 +349,8 @@ test('only an acknowledged declaration releases new text from its own authorized
     } else if (scenario === 'beforeText') {
       assert.deepEqual(await outcome, { kind: 'tool', name, callId: 'other', args: read.args, afterTool: true });
     } else await assert.rejects(outcome, /Unexpected Slack answer|lost its place|access ended/, scenario);
-    assert.deepEqual(parts, scenario === 'repeated' ? ['Blue'] :
-      scenario === 'foreign' || refused || scenario === 'beforeText' ? [] : ['Blue'], scenario);
+    assert.deepEqual(parts, scenario === 'repeated' ? ['Blue '] :
+      scenario === 'foreign' || refused || scenario === 'beforeText' ? [] : ['Blue '], scenario);
     assert.deepEqual(sent.filter(({ kind }) => kind === 'permit'), [
       { kind: 'permit', seq: 1 }, { kind: 'permit', seq: 3, ...(refused ? {} : { streamAnswer: true }) },
     ]);
@@ -770,3 +773,47 @@ test('a link with a result limit gets the full page or a size error without a re
     await turn.close();
   }
 });
+
+test('host spends its first check on a whole word, before answer authorization, without a declaration', async () => {
+  const word = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<boolean>();
+  const parts: string[] = [];
+  const checks: string[] = [];
+  const { turn, sent } = harness([
+    { kind: 'model', seq: 1 },
+    ...['B', 'Blu', 'Blue '].map(text => ({ kind: 'running' as const, prefix: { seq: 1, text } })),
+    { kind: 'answer', text: 'Blue sky.' },
+  ], async (_, phase) => {
+    checks.push(phase);
+    if (phase === 'answer') { word.resolve(); return finish.promise; }
+    return true;
+  }, undefined, undefined, {}, undefined, false, true);
+  const step = turn.step([system, question], signal, delta => parts.push(delta));
+  await Promise.race([word.promise, step]);
+  assert.deepEqual(parts, ['Blue ']);
+  assert.equal(checks.filter(phase => phase === 'prefix').length, 1);
+  assert.deepEqual(sent[1], { kind: 'permit', seq: 1, streamAnswer: true });
+  finish.resolve(true);
+  assert.deepEqual(await step, { kind: 'answer', text: 'Blue sky.' });
+  await turn.close();
+});
+
+for (const mode of ['disabled', 'refused', 'stop', 'foreign', 'mismatch', 'duplicate permit'] as const) {
+  test('host prefix cannot release new bytes after ' + mode, async () => {
+    const parts: string[] = [];
+    const abort = new AbortController();
+    const { turn } = harness([
+      { kind: 'model', seq: 1 },
+      { kind: 'running', prefix: { seq: mode === 'foreign' ? 2 : 1, text: 'Blue ' } },
+      ...(mode === 'duplicate permit' ? [{ kind: 'model' as const, seq: 2 }] : []),
+      { kind: 'answer', text: 'Red sky.' },
+    ], async (_, phase) => {
+      if (phase !== 'prefix') return true;
+      if (mode === 'stop') abort.abort();
+      return mode !== 'refused';
+    }, undefined, undefined, {}, undefined, false, mode !== 'disabled');
+    await assert.rejects(turn.step([system, question], abort.signal, delta => parts.push(delta)));
+    assert.deepEqual(parts, mode === 'mismatch' || mode === 'duplicate permit' ? ['Blue '] : []);
+    await turn.close();
+  });
+}

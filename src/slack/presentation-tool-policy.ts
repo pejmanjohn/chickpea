@@ -506,3 +506,11 @@ function userMessageTexts(message: Extract<LlmMessage, { role: 'user' }>): strin
   return typeof message.content === 'string' ? [message.content]
     : message.content.flatMap((content) => content.type === 'text' ? [content.text] : []);
 }
+
+/** A scheduling hint only. The receipt relay still decides what may reach Slack. */
+export function canBatchAnswer(host: boolean): boolean {
+  const state = submissionPolicy.getStore();
+  return !!state && (host || state.answerOnly) && currentRequestOffersProgressiveStreaming(state.envelope) &&
+    !state.presented && !state.questionAsked && !state.fileDeliveryPending?.() &&
+    !state.fileDeliveryRepairing?.() && !declarationRefused(state);
+}
