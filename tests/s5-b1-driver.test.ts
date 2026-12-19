@@ -249,7 +249,7 @@ test('child exit during status does not wait for the catalog deadline', async ()
 
 for (const [stage, mode] of [
   ['startup', 'hang-initialize'], ['claim', 'hang-claim'], ['attach', 'hang-mcp_set_servers'],
-  ['status', 'hang-mcp_status'], ['result', 'hang-result'], ['initialize', 'hang-initialize'],
+  ['status', 'hang-mcp_status'], ['initialize', 'hang-initialize'],
 ] as const) {
   test('a silent CLI times out at ' + stage + ' and is dead before rejection', async t => {
     using fake = fixture(mode);
@@ -271,12 +271,29 @@ for (const [stage, mode] of [
     });
     const report = fake.report();
     assert.throws(() => process.kill(report.pid, 0), { code: 'ESRCH' });
-    if (stage !== 'result') assert.equal(report.stdin, undefined);
+    assert.equal(report.stdin, undefined);
     if (stage === 'startup' || stage === 'claim') assert.deepEqual(report.mcp, []);
     assert.equal(existsSync(fake.launch.home + '-restore'), false);
     await execution.erase();
   });
 }
+
+test('a turn outlasts every driver deadline while its result is pending and ends on Stop', async t => {
+  using fake = fixture('hang-result');
+  const schedule = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (fn: () => void, ms: number, ...args: unknown[]) =>
+    schedule(fn, ms >= 4500 && ms <= 60000 ? 500 : ms, ...args));
+  const execution = claudeCodeExecution({ ...fake.launch });
+  const outcome = execution.execute(turn, turn.requestPermit).then(() => 'answered', () => 'ended');
+  // Four times the shortened deadline: a tool the host runs can take minutes.
+  const waited = new Promise<string>(resolve => { schedule(() => resolve('running'), 2000); });
+  assert.equal(await Promise.race([outcome, waited]), 'running');
+  assert.doesNotThrow(() => process.kill(fake.report().pid, 0));
+  await execution.stop();
+  assert.equal(await outcome, 'ended');
+  assert.throws(() => process.kill(fake.report().pid, 0), { code: 'ESRCH' });
+  await execution.erase();
+});
 
 test('abort just after proof cannot return a parked handle', async t => {
   using fake = fixture();

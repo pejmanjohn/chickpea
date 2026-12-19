@@ -18,12 +18,12 @@ export interface ClaudeCodeLaunch extends DriverLaunch {
   fileCheck?: RestoredFileCheck;
 }
 
-// Startup precedes the separate 15s park. Control exchanges are local, while
-// the first result can include inference and tool calls. Neither partial output
-// nor a pending catalog resets its deadline.
+// Startup precedes the separate 15s park. Control exchanges are local and get
+// short deadlines. The result spans the whole turn, including every tool the
+// host runs, so it has no deadline here: process exit, Stop and the turn's own
+// deadline end it.
 const STARTUP_MS = 10_000;
 const CONTROL_MS = 5_000;
-const RESULT_MS = 60_000;
 type SdkStage = 'startup' | 'claim' | 'initialize' | 'attach' | 'status' | 'result' | 'drain';
 
 export class ClaudeSdkError extends Error {
@@ -177,9 +177,9 @@ function processFor(launch: DriverLaunch) {
     return Promise.race([operation, exited.promise.then(() => { throw new Error('Claude Code stopped.'); })]);
   }
 
-  async function sdkWait<T>(stage: SdkStage, operation: Promise<T>, ms = CONTROL_MS) {
+  async function sdkWait<T>(stage: SdkStage, operation: Promise<T>, ms: number | null = CONTROL_MS) {
     const timeout = Promise.withResolvers<never>();
-    const timer = setTimeout(() => timeout.reject(new ClaudeSdkError(stage, 'timeout')), ms);
+    const timer = ms === null ? undefined : setTimeout(() => timeout.reject(new ClaudeSdkError(stage, 'timeout')), ms);
     try {
       const waits = [operation, timeout.promise];
       // After the result we expect exit, but still require SDK EOF and closed pipes.
@@ -359,7 +359,7 @@ function processFor(launch: DriverLaunch) {
         type: 'user', session_id: sessionId, parent_tool_use_id: null, message: { role: 'user', content },
       }));
       timing.start('cli', 'input_released')();
-      const answer = await sdkWait('result', readResult(active, turn), RESULT_MS);
+      const answer = await sdkWait('result', readResult(active, turn), null);
       endInput.resolve();
       await sdkWait('drain', drain(active));
       if (stopping || child?.exitCode !== 0) throw new Error('Claude Code turn did not complete.');
