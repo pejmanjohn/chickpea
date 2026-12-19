@@ -9,6 +9,12 @@ import { join } from 'node:path';
 import { json } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
+import { fauxAssistantMessage, fauxToolCall, type Message } from '@earendil-works/pi-ai';
+import { SlackHarnessTurn } from '../src/agents/slack-harness.ts';
+import { commandDigests } from '../src/agents/submission-digest.ts';
+import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
+import { ENGINE_TURN_MAX_MS } from '../src/sandbox/native/daemon-protocol.ts';
+import { engineHost } from '../src/sandbox/native/engine-host.ts';
 import { readProgress } from '../src/sandbox/native/practice-worker.ts';
 import { prepareExecution } from '../src/sandbox/native/daemon.ts';
 import { engineOwnerId, engineSandboxId } from '../src/sandbox/native/engine-config.ts';
@@ -32,7 +38,7 @@ const { EngineOwner, EngineOutbound, NativeEngine } = await import('../src/sandb
 type Exchange = Extract<EngineLinkCall, { op: 'exchange' }>['request']['command'];
 const payer = engineOwnerId(turn.ownerMembershipId);
 const id = (name: string) => createHash('sha256').update(name).digest('hex');
-function lane(t: TestContext, execution?: Parameters<typeof setup>[1]) {
+function lane(t: TestContext, execution?: Parameters<typeof setup>[1], executionRef?: string) {
   const logs = t.mock.method(console, 'info', () => {});
   const storage = new EngineMemory();
   const tasks: Promise<unknown>[] = [];
@@ -65,8 +71,9 @@ function lane(t: TestContext, execution?: Parameters<typeof setup>[1]) {
     const key = id(name);
     if (!engines.has(key)) {
       if (!fixtures.has(name)) {
-        fixtures.set(name, setup(t, name.startsWith('spare/') ? execution : undefined));
-        if (name.startsWith('spare/')) execution = undefined;
+        const target = executionRef ? name === executionRef : name.startsWith('spare/');
+        fixtures.set(name, setup(t, target ? execution : undefined));
+        if (target) execution = undefined;
       }
       const f = fixtures.get(name)!;
       const context = {
@@ -1301,16 +1308,27 @@ test('pending routing bounds owner outage retries and stops polling a removed Ag
   assert.equal(pop.mock.callCount(), 2);
 });
 
-test('a relay reset polls before redelivery of an already accepted private tool result', async t => {
-  const { l, job, f } = await parked(t);
-  assert.ok((await job.start()).ok && (await job.claim()).ok);
-  const result = () => l.engine(job.ref).engineLink({ op: 'exchange', request: { job: job.first,
-    command: { kind: 'result', seq: 2, output: 'one-private-output' } } });
-  assert.ok((await result()).ok);
-  l.restart(job.ref);
-  assert.ok((await result()).ok);
-  assert.equal(f.container.calls.posted.filter(m => JSON.stringify(m).includes('one-private-output')).length, 1);
-});
+for (const early of [false, true]) {
+  test('a relay reset polls before redelivery of an accepted tool result, early start ' + early, async t => {
+    const { l, job, f } = await parked(t);
+    assert.ok((await job.start()).ok);
+    const rpc = (call: EngineLinkCall) => l.engine(job.ref).engineLink(call);
+    const reader = early ? { consumer: crypto.randomUUID() } : {};
+    assert.ok((await rpc({ op: 'claim', turn: job.prepare.turn, request: { job: job.first, command: startCommand },
+      ...(early ? { ...reader, attachBy: Date.now() + 10_000 } : {}) })).ok);
+    const result = (identity: { consumer?: string }) => rpc({ op: 'exchange', ...identity, request: { job: job.first,
+      command: { kind: 'result', seq: 2, output: 'one-private-output' } } });
+    assert.ok((await result(reader)).ok);
+    l.restart(job.ref);
+    if (early) {
+      for (const foreign of [{}, { consumer: crypto.randomUUID() }]) {
+        assert.deepEqual(await result(foreign), { ok: false, reason: 'no_grant' });
+      }
+    }
+    assert.ok((await result(reader)).ok);
+    assert.equal(f.container.calls.posted.filter(m => JSON.stringify(m).includes('one-private-output')).length, 1);
+  });
+}
 
 test('reconstruction during blank teardown does not refresh the inactivity timer', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
@@ -1402,12 +1420,12 @@ test('the owner probe recovers a revoked seat even if destroy never answers the 
 
 // Real daemon, driver, SDK and discard timer. Only the child executable and
 // Linux identity check are fixtures. Container destruction ends the child.
-function timedDriver(t: TestContext) {
+function timedDriver(t: TestContext, mode: 'plain-text' | 'tool' | 'two-calls' = 'plain-text') {
   const dir = mkdtempSync(join(tmpdir(), 'engine-park-'));
   const binary = join(dir, 'claude');
   const fake = join(import.meta.dirname, 'fixtures/claude-code/fake-cli.mjs');
   const report = join(dir, 'report');
-  writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${fake}' plain-text '${report}' "$@"\n`, { mode: 0o755 });
+  writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${fake}' '${mode}' '${report}' "$@"\n`, { mode: 0o755 });
   const processes: Awaited<ReturnType<typeof prepareExecution>>[] = [];
   const verified: number[] = [];
   const execution: NonNullable<Parameters<typeof setup>[1]> = async (launch, entry) => {
@@ -1435,6 +1453,139 @@ function timedDriver(t: TestContext) {
       assert.ok(processes[0]!.disposed!());
     },
   };
+}
+
+// The Slack integration stand-in addresses EngineState directly. Exercise the
+// turn relay and the bound spare here. Both can be evicted while Flue owns
+// the tool because no link request is outstanding during that wait.
+for (const { label, seconds, large, ordinaryStart, idle, stop, keepRelay } of [
+  { label: 'early start', seconds: [35] },
+  { label: 'early start', seconds: [75] },
+  { label: 'early start, only the spare reconstructed', seconds: [75], keepRelay: true },
+  { label: 'a second tool', seconds: [75, 1] },
+  { label: 'two long tools', seconds: [35, 75] },
+  { label: 'large result near expiry', seconds: [599], large: true },
+  { label: 'without early start', seconds: [75], ordinaryStart: true },
+  { label: 'after the spare expires', seconds: [75], idle: true },
+  { label: 'Stop during the tool', seconds: [75], stop: true },
+]) {
+  test(`engine recovery during a tool lasting ${seconds.join(' then ')} seconds, ${label}`, async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+    const driver = timedDriver(t, seconds.length === 2 ? 'two-calls' : 'tool');
+    const l = lane(t, driver.execution, idle ? engineSandboxId('slow') : undefined);
+    await l.owner.pop(payer, engineSandboxId('seed'), 'claude-code', Date.now() + 15_000);
+    await l.settle();
+    if (idle) {
+      const blank = l.fixtures.get(l.spare())!;
+      t.mock.timers.tick(QUIET);
+      await l.owner.alarm();
+      await l.settle();
+      assert.equal(blank.container.calls.killed, 1);
+    }
+    const { ref, prepare, start, first } = l.job('slow');
+    const name = idle ? ref : l.spare();
+    assert.ok((await start()).ok);
+    await l.settle();
+    const f = l.fixtures.get(name)!;
+    const rpc = (call: EngineLinkCall) => l.engine(ref).engineLink(call);
+    const { turnJobId } = prepare.turn;
+    const host = engineHost(undefined, turnJobId, { sandbox: { engineLink: rpc } });
+
+    const envelope = serializeCurrentRequestEnvelope('Lookup', false, 'U1', '123.000001', { schemaVersion: 2 });
+    const message = `<slack_message type="slack.message" turnJobId="${turnJobId}" slackUserId="U1" messageTs="123.000001">\nLookup\n${envelope}\n</slack_message>`;
+    const command = { ...startCommand, turn: { ...startCommand.turn, message, exactReadHistory: true as const } };
+    const messages: Message[] = [
+      { role: 'system', timestamp: 0, content: command.turn.instructions,
+        toolsAdded: command.turn.reads.map(({ name, description, inputSchema }) => ({ name, description, parameters: inputSchema })) },
+      { role: 'user', timestamp: 0, content: message },
+    ];
+    // Mirror the runner's claim and its first spend before the host attaches.
+    first.expiresAt = Date.now() + ENGINE_TURN_MAX_MS;
+    const early = idle || ordinaryStart ? undefined : {
+      executionId: first.submissionId, permit: 1 as const, expiresAt: first.expiresAt,
+      attachBy: Date.now() + 10_000, lastInputAt: Date.now(), digests: commandDigests(first, command),
+    };
+    const release = { op: 'release' as const, turn: prepare.turn, first, opened: [first.submissionId] };
+    const placeholder = f.container.launches[0]!.placeholder;
+    const spend = () => l.engine(name).engineEgress({ op: 'spend', placeholder, model: turn.apiModel });
+    if (early) {
+      assert.ok((await rpc({ op: 'claim', turn: prepare.turn, request: { job: first, command }, attachBy: early.attachBy })).ok);
+      assert.ok((await spend()).allow);
+      assert.ok((await l.engine(name).engineEgress({ op: 'report', placeholder, report: {
+        seq: 1, state: 'final', responseId: 'first', usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+      } })).allow);
+    }
+
+    let results = 0;
+    const harness = new SlackHarnessTurn({
+      turnJobId, tools: 'mounted', open: () => host.open(prepare.turn, undefined, undefined, early),
+      async authorize(_, phase) {
+        if (phase === 'result') results++;
+        if (phase === 'answer') assert.equal((await spend()).allow, false, 'answer already fenced spend');
+        return true;
+      },
+      cleanup: { terminal: () => true, release: () => host.release() },
+    });
+    const signal = new AbortController().signal;
+    const output = large ? 'x'.repeat(50_000) : 'ready';
+    for (const [index, duration] of seconds.entries()) {
+      const step = await harness.step(messages, signal);
+      assert.equal(step.kind, 'tool');
+      assert.equal(host.takeReport()?.seq, early && index === 0 ? 1 : undefined);
+      const { session, consumer } = f.grant()!;
+      assert.equal(session, 'open');
+      assert.equal((await spend()).allow, false, 'no unused credit during a tool');
+      const end = Date.now() + duration * 1000;
+      const tool = new Promise<string>(resolve => setTimeout(() => resolve(output), duration * 1000));
+      if (early && index === 0) {
+        t.mock.timers.tick(15_000);
+        assert.ok((await rpc({ ...release, unattachedOnly: true })).ok);
+      }
+      if (duration > 1) {
+        if (!keepRelay) l.restart(ref);
+        if (name !== ref) l.restart(name);
+      }
+      if (stop) {
+        t.mock.timers.tick(20_000);
+        assert.ok(consumer);
+        assert.ok((await rpc({ ...release, stop: true })).ok);
+        await l.settle();
+        assert.equal(f.container.calls.killed, 1);
+        assert.equal(f.grant(), undefined);
+        assert.equal((await spend()).allow, false);
+        t.mock.timers.tick(end - Date.now());
+        const late = await rpc({ op: 'exchange', consumer, request: { job: first,
+          command: { kind: 'result', seq: 2, output: await tool } } });
+        assert.equal(late.ok, false);
+        break;
+      }
+      t.mock.timers.tick(end - Date.now());
+      const args = { order: String(43 + index) };
+      assert.deepEqual(step.args, args);
+      messages.push(fauxAssistantMessage(fauxToolCall(step.name, args, { id: step.callId }), { stopReason: 'toolUse' }),
+        { role: 'toolResult', toolName: step.name, toolCallId: step.callId, timestamp: Date.now(),
+          isError: false, content: [{ type: 'text', text: await tool }] });
+    }
+    if (!stop) {
+      const answer = await harness.step(messages, signal);
+      assert.equal(answer.kind, 'answer');
+      assert.ok(answer.text.endsWith(output));
+      assert.equal(results, seconds.length);
+      assert.deepEqual(driver.report().calls.map((c: { result: { content: { text: string }[] } }) => c.result.content[0]!.text),
+        seconds.map(() => output));
+    }
+    await harness.close();
+    assert.ok(await host.release());
+    await l.settle();
+    const commands = f.container.calls.posted.map(m => (m.request as { command: Exchange } | undefined)?.command.kind);
+    assert.equal(f.container.calls.posted.filter(m => m.kind === 'claim').length, 1);
+    assert.equal(commands.filter(k => k === 'result').length, stop ? 0 : seconds.length);
+    assert.equal(commands.filter(k => k === 'stop').length, stop ? 1 : 0);
+    assert.equal(commands.filter(k => k === 'erase').length, 1);
+    assert.equal(f.container.calls.killed, 1);
+    assert.equal(f.grant(), undefined);
+    assert.equal((await spend()).allow, false);
+  });
 }
 
 for (const age of [1, 16, 60, 290, 301, 'before bind', 'before claim', 'during claim'] as const) {

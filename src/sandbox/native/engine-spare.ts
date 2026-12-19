@@ -201,7 +201,8 @@ export class SpareRouter {
       if (action.retry && call.op === 'exchange' && call.request.command.kind === 'result') {
         // Ask the exact daemon before redelivering private tool output.
         const { job, command } = call.request;
-        const status = await this.state.link({ op: 'exchange', request: { job, command: { kind: 'poll' } } });
+        // The poll belongs to the same attached consumer as the result.
+        const status = await this.state.link({ ...call, request: { job, command: { kind: 'poll' } } });
         if (!status.ok) return status;
         const progress = readProgress(job, status.reply);
         if (progress.kind !== 'read' || progress.seq !== command.seq) return status;
