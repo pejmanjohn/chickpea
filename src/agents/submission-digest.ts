@@ -26,7 +26,7 @@ export function submissionDigests({ instructions, tools, user, signals }: Submis
   };
 }
 
-type Digests = ReturnType<typeof submissionDigests>;
+export type Digests = ReturnType<typeof submissionDigests>;
 
 export function compareSubmission(early: Digests, actual: Digests) {
   const match = {
@@ -63,6 +63,14 @@ export function parseSubmissionShadow(value: unknown): SubmissionShadow {
   return v.parse(shadow, value);
 }
 
+export function commandDigests(job: LinkRequest['job'], command: Extract<LinkRequest['command'], { kind: 'start' }>) {
+  const { instructions, message, reads, effort } = command.turn;
+  return submissionDigests({
+    instructions, tools: reads, user: message,
+    signals: { harness: job.harness, model: job.model, effort: effort ?? null },
+  });
+}
+
 // Treat the staged extension as untrusted. Never echo an unvalidated value, including errors.
 export function recordSubmission(turnJobId: string, staged: unknown, job: LinkRequest['job'],
   command: Extract<LinkRequest['command'], { kind: 'start' }>) {
@@ -71,11 +79,7 @@ export function recordSubmission(turnJobId: string, staged: unknown, job: LinkRe
   let record;
   try {
     const { lastInputAt, renderMs, reason, digests } = parseSubmissionShadow(staged);
-    const { instructions, message, reads, effort } = command.turn;
-    const actual = submissionDigests({
-      instructions, tools: reads, user: message,
-      signals: { harness: job.harness, model: job.model, effort: effort ?? null },
-    });
+    const actual = commandDigests(job, command);
     record = {
       ...base, lastInputAt, renderMs, reason, static: reason === 'static',
       ...(digests ? compareSubmission(digests, actual) : { mismatch: 'unavailable' }),

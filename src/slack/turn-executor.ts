@@ -359,6 +359,7 @@ export async function executeTurnJob(
   // This attempt saw the Agent delegate a coding task.
   let codingTaskSeen = false;
   const flueDispatch = {
+    ...(job.earlyEngine ? { earlyEngine: true } : {}),
     ...(job.dispatchEnvelope ? { dispatchEnvelope: job.dispatchEnvelope } : {}),
     ...(job.dispatchReceipt ? { dispatchReceipt: job.dispatchReceipt } : {}),
     ...(job.flueSettlement ? { flueSettlement: job.flueSettlement } : {}),
@@ -574,6 +575,7 @@ export async function executeTurnJob(
     if (!claimsFollowUps) await attemptRecorded;
     await ports.runTurn(job.turn, job.assignment, ports.env, {
       turnFunding,
+      ...(options.observationRoute?.executor === 'runner' ? { engineRunnerAttempt: attempt } : {}),
       client,
       installationContext,
       turnId: job.id,

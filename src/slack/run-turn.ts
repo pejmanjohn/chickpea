@@ -336,6 +336,8 @@ export interface RunTurnOptions {
   runId?: string;
   /** Durable relay attempt used as the canonical RunExecution fence. */
   runAttempt?: number;
+  engineRunnerAttempt?: number;
+  registerEngineStop?: import('../agents/early-submission.ts').FirstStartFacts['register'];
   /**
    * Ends observation of an already-dispatched reply without settling it. The
    * turn then rejects with AgentObservationYield, leaving its receipt, active
@@ -2504,6 +2506,15 @@ async function runTurnAttempt(
           agentResult = await (options.agentPrompt ?? promptSlackThreadAgent)({
             message: executionPrompt,
             state: options.flueDispatch!,
+            ...(engineRoute?.source === 'native_engine' ? { firstStart: {
+              ...(options.registerEngineStop ? { register: options.registerEngineStop } : {}),
+              runner: options.engineRunnerAttempt !== undefined, attempt: options.engineRunnerAttempt ?? 0,
+              person: personTypedText && !isWebConversationId(turn.channelId) && !turn.reaction && !turn.approvedBrowserActionId,
+              command: deterministicCommand, recovery: !!options.runtimePlanDecision || options.replayText !== undefined,
+              creator: payer?.choice?.ownerMembershipId === turn.actorMembershipId &&
+                assignment.agent.creatorMembershipId === turn.actorMembershipId,
+              stopped: () => options.locallyStopped?.() === true || options.observationSignal?.aborted === true,
+            } } : {}),
             turnId: statusGeneration,
             conversationKey: agentConversationKey,
             requestedModel: resolvedModel ?? null,
@@ -2654,9 +2665,9 @@ async function runTurnAttempt(
           safeFailureCode: agentFailureSafeCode(err),
         });
         await usageRecorder?.recordFailure();
-        // A suspended or ended installation gets no new Slack output: its
-        // refused attempt ends without any reply, only its activity cleared.
-        if (await installationRefusesWork(platformEnv)) {
+        // An early failure may have spent its one request without a verified
+        // consumer. Like a suspended installation, clear activity silently.
+        if (options.flueDispatch?.earlyEngine || await installationRefusesWork(platformEnv)) {
           await statusTurn.prepareFinal();
           // A partial answer already streamed stays as shown, ended rather than left streaming.
           await agentViewPresentation?.sealStreamWithoutReply().catch(() => {

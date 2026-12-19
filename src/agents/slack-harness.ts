@@ -31,6 +31,7 @@ export interface SlackHarnessLink {
   maxResultLength?: number;
   retool?: true;
   firstPermit?: true;
+  attaching?: true;
   job: LinkRequest['job'];
   restore?(completed: readonly CompletedSlackTool[], fileCheck?: RestoredFileCheck): void;
   exchange(request: LinkRequest, terminal?: boolean): Promise<unknown>;
@@ -408,7 +409,7 @@ export class SlackHarnessTurn {
     for (;;) {
       if (command.kind !== 'poll' && command.kind !== 'start') await this.authorize(session, signal, command.kind);
       else this.check(session, signal);
-      if (command.kind === 'start' && session.link.firstPermit) {
+      if (command.kind === 'start' && session.link.firstPermit && !session.link.attaching) {
         await this.authorize(session, signal, 'permit');
       }
       const response = send(session.link, command, signal);

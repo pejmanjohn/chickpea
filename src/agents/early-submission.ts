@@ -259,3 +259,26 @@ export function renderSubmission(input: RenderInputs): Submission {
     signals: { harness: route.engine, model: plan.model, effort: null },
   };
 }
+
+export interface FirstStartFacts {
+  runner: boolean;
+  attempt: number;
+  person: boolean;
+  command: boolean;
+  recovery: boolean;
+  creator: boolean;
+  register?(id: string, cancel: () => Promise<void>): void;
+  stopped(): boolean;
+}
+
+/** Every exclusion precedes the readiness probe. Only the exact E2 blank can return a hit. */
+export async function chooseFirstStart(facts: FirstStartFacts | undefined, plan: RuntimePlanV2,
+  reason: ShadowReason, standalone: boolean, fresh: boolean, parked: () => Promise<boolean>) {
+  if (!facts?.runner || !standalone) return 'deployment';
+  if (!fresh || facts.recovery || facts.attempt !== 1) return 'recovery';
+  if (!facts.person || facts.command || plan.conversation.surface === 'test') return 'surface';
+  if (!facts.creator || !plan.actorMembershipId) return 'owner';
+  if (reason !== 'static') return reason;
+  if (facts.stopped()) return 'stopped';
+  return await parked() ? 'eligible' : 'miss';
+}

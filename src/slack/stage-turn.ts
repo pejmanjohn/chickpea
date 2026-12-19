@@ -28,7 +28,7 @@ export async function stageTurnInputForDispatch(
   observation: FlueTurnObservationV1,
   turnEnvelope: TurnEnvelopeV1 | undefined,
   lastInputAt: number,
-  replay: boolean,
+  fresh = false,
 ): Promise<void> {
   const turnInput = createSlackTurnInput({
     turnJobId: envelope.idempotencyKey,
@@ -41,6 +41,7 @@ export async function stageTurnInputForDispatch(
     webConversationLevel: input.webConversationLevel,
   });
   if (runtimePlan.runtimeModelRoute?.source === 'native_engine' && envelope.schemaVersion === 2) {
+    let body: import('../agents/submission-digest.ts').Submission | undefined;
     try {
       const { shadowSubmission } = await import('../agents/submission-shadow.ts');
       // The runner and the Agent may be different isolates. Load only shipped
@@ -48,10 +49,12 @@ export async function stageTurnInputForDispatch(
       if (runtimePlan.managedConnections?.length) {
         await preloadManagedConnectionDetails(runtimePlan.managedConnections).catch(() => undefined);
       }
-      turnInput.shadow = shadowSubmission(runtimePlan, envelope, { ...turnInput, replay }, lastInputAt);
+      turnInput.shadow = shadowSubmission(runtimePlan, envelope, { ...turnInput, replay: !fresh }, lastInputAt, undefined, value => { body = value; });
     } catch {
       turnInput.shadow = { reason: 'load_failed', lastInputAt, renderMs: Date.now() - lastInputAt };
     }
+    const { startBeforeStage } = await import('./early-engine.ts');
+    await startBeforeStage(input, turnInput, runtimePlan, body, fresh);
   }
   const now = input.now ?? Date.now;
   const startedAt = now();
@@ -70,6 +73,7 @@ export async function stageTurnInputForDispatch(
     if (!isCloudflareTarget()) await preloadManagedConnectionDetails(runtimePlan.managedConnections);
   } catch (error) {
     // Nothing was admitted: the turn retries like any failed dispatch.
+    if (turnInput.early) throw new AgentPromptFailure('agent');
     const Failure = isWebConversationId(runtimePlan.conversation.channelId) ? WebTurnUnstaged : AgentPromptFailure;
     throw new Failure('agent', 503, false, true, error);
   }

@@ -38,6 +38,10 @@ export async function releaseStoredAdmission(
   env: PlatformEnv, jobs: Pick<TurnJobStoreLogic, 'runnerView'>, id: string, stop: boolean,
 ) {
   const job = jobs.runnerView(id).job;
+  if (stop && job?.earlyEngine && job.runtimePlan) {
+    const { releaseEarly } = await import('./early-engine.ts');
+    return releaseEarly(env, job.runtimePlan, job.earlyEngine);
+  }
   if (job) await releaseAdmission(env, job, stop);
 }
 

@@ -253,3 +253,22 @@ test('old staged dynamic reasons remain readable', () => {
     assert.equal(parseSubmissionShadow({ reason, lastInputAt: 0, renderMs: 0 }).reason, reason);
   }
 });
+
+test('only the first static, standalone Slack message of the creator probes for a verified spare', async () => {
+  const { chooseFirstStart } = await import('../src/agents/early-submission.ts');
+  const facts = { runner: true, person: true, attempt: 1, command: false, recovery: false, creator: true, stopped: () => false };
+  const plan = { actorMembershipId: 'owner', conversation: { surface: 'channel_thread' } } as ReturnType<typeof compileRuntimePlanV2>;
+  const skip = () => assert.fail('ineligible turn probed a spare');
+  for (const [override, reason] of [
+    [{ runner: false }, 'deployment'], [{ attempt: 2 }, 'recovery'], [{ recovery: true }, 'recovery'],
+    [{ command: true }, 'surface'], [{ person: false }, 'surface'], [{ creator: false }, 'owner'],
+    [{ stopped: () => true }, 'stopped'],
+  ] as const) {
+    assert.equal(await chooseFirstStart({ ...facts, ...override }, plan, 'static', true, true, skip), reason);
+  }
+  assert.equal(await chooseFirstStart(facts, plan, 'static', false, true, skip), 'deployment');
+  assert.equal(await chooseFirstStart(facts, plan, 'static', true, false, skip), 'recovery');
+  assert.equal(await chooseFirstStart(facts, plan, 'remote_mcp', true, true, skip), 'remote_mcp');
+  assert.equal(await chooseFirstStart(facts, plan, 'static', true, true, async () => false), 'miss');
+  assert.equal(await chooseFirstStart(facts, plan, 'static', true, true, async () => true), 'eligible');
+});

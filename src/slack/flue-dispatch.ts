@@ -243,6 +243,7 @@ export function agentFailureText(error: unknown, generic = AGENT_FAILURE_TEXT): 
 }
 
 export interface SlackFlueDispatchState {
+  earlyEngine?: boolean;
   dispatchEnvelope?: FlueDispatchEnvelopeV1;
   dispatchReceipt?: FlueDispatchReceiptV1;
   flueSettlement?: FlueSettlementCheckpointV1;
@@ -276,6 +277,8 @@ export interface SlackFlueDispatchState {
 }
 
 export interface PromptSlackAgentInput {
+  firstStart?: import('../agents/early-submission.ts').FirstStartFacts;
+  pendingStart?: { cancel(): Promise<void>; finish(): void };
   message: string;
   state: SlackFlueDispatchState;
   turnId: string;
@@ -424,6 +427,18 @@ export async function abortSlackThreadAgent(
 export async function promptSlackThreadAgent(
   input: PromptSlackAgentInput,
 ): Promise<AgentDispatchResult> {
+  try {
+    return await dispatchAndObserve(input);
+  } catch (error) {
+    // A receipt owns the running operation from here on, even across an observation yield.
+    if (!input.state.dispatchReceipt) await input.pendingStart?.cancel();
+    throw error;
+  } finally {
+    input.pendingStart?.finish();
+  }
+}
+
+async function dispatchAndObserve(input: PromptSlackAgentInput): Promise<AgentDispatchResult> {
   const now = input.now ?? Date.now;
   if (input.state.flueSettlement) {
     await input.beforeResult?.();
@@ -450,7 +465,10 @@ export async function promptSlackThreadAgent(
     (isCloudflareTarget() ? createCloudflareBoundedAgentReplyReader(input.env) : undefined);
   let turnEnvelope: TurnEnvelopeV1 | undefined;
   let envelope = input.state.dispatchEnvelope;
-  const replay = !!envelope;
+  const fresh = !envelope;
+  if (input.state.earlyEngine && !input.state.dispatchReceipt) {
+    throw new AgentPromptFailure('agent');
+  }
   if (!envelope) {
     turnEnvelope = await buildTurnEnvelopeSafely(input.buildTurnEnvelope);
     envelope = await input.state.prepare(
@@ -467,7 +485,7 @@ export async function promptSlackThreadAgent(
   if (!input.state.dispatchReceipt && input.runtimePlan) {
     const lastInputAt = Date.now();
     const { stageTurnInputForDispatch } = await import('./stage-turn.ts');
-    await stageTurnInputForDispatch(input, envelope, input.runtimePlan, observation, turnEnvelope, lastInputAt, replay);
+    await stageTurnInputForDispatch(input, envelope, input.runtimePlan, observation, turnEnvelope, lastInputAt, fresh);
   }
   const agent = input.handle ? undefined : await slackThreadAgent();
   let handle = input.handle ?? slackThreadAgentHandle(agent!, envelope);
@@ -491,6 +509,7 @@ export async function promptSlackThreadAgent(
       });
     } catch (error) {
       if (error instanceof WebTurnUnstaged) throw error;
+      if (input.state.earlyEngine) throw new AgentPromptFailure('agent');
       if (error instanceof AgentInstanceExistsError && error.uid) {
         try {
           envelope = await input.state.reconcileExistingInstance(error.uid);
@@ -528,7 +547,14 @@ export async function promptSlackThreadAgent(
         throw new AgentPromptFailure('agent', 503, false, true, error);
       }
     }
-    receipt = await input.state.recordReceipt(boundedReceipt(admitted));
+    const checkpoint = boundedReceipt(admitted);
+    try {
+      receipt = await input.state.recordReceipt(checkpoint);
+    } catch (error) {
+      if (!input.state.earlyEngine) throw error;
+      // The keyed receipt is immutable. Recover only this checkpoint, never dispatch again.
+      receipt = await input.state.recordReceipt(checkpoint);
+    }
     input.state.dispatchReceipt = receipt;
   }
 

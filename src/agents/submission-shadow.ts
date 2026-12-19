@@ -11,6 +11,7 @@ export function shadowSubmission(
   staged: Pick<SlackTurnInputV1, 'memoryBlock' | 'turnEnvelope'> & { replay?: boolean },
   lastInputAt: number,
   render = renderSubmission,
+  capture?: (body: import('./submission-digest.ts').Submission) => void,
 ): SubmissionShadow {
   const started = Date.now();
   try {
@@ -25,7 +26,9 @@ export function shadowSubmission(
     };
     const input = { ...facts, tools: mountedDeclarations(facts) };
     const reason = classifySubmission(input);
-    const digests = submissionDigests(render(input));
+    const body = render(input);
+    const digests = submissionDigests(body);
+    if (reason === 'static') capture?.(body);
     return { lastInputAt, renderMs: Date.now() - started, reason, digests };
   } catch {
     return { lastInputAt, renderMs: Date.now() - started, reason: 'render_failed' };

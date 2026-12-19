@@ -157,7 +157,7 @@ test('missing jobs, failed calls, invalid envelopes, malformed decisions and tim
   assert.equal(requests.length, 11);
 });
 
-for (const change of ['stop', 'edit', 'funding', 'api', 'retry'] as const) {
+for (const change of ['before', 'stop', 'edit', 'funding', 'api', 'retry', 'arrival', 'correction', 'teammate'] as const) {
   test('early authority binds the exact first dispatch and rechecks ' + change, async t => {
     const { env, runtimePlan, ports, context, stores, queued, agent, account, actorMembershipId } = await fixture(t, true);
     const { turnJobs, config } = stores;
@@ -179,6 +179,15 @@ for (const change of ['stop', 'edit', 'funding', 'api', 'retry'] as const) {
     turnJobs.confirmRunner(turnJobId);
     turnJobs.recordAttempt(turnJobId, 1);
     assert.equal(authorizeEngineStart(stores, env, { ...input, submissionId: 'other' }), null);
+    if (change === 'before') {
+      assert.equal(turnJobs.steer({
+        kind: 'stop', threadKey: turnStopThreadKey(queued.turn, queued.assignment), source: 'typed',
+        stopperUserId: queued.turn.userId!, cutoffTs: '1800000000.000002',
+      }).outcome, 'stopped');
+      assert.equal(start(), null);
+      assert.equal(turnJobs.runnerView(turnJobId).job?.earlyEngine, undefined);
+      return;
+    }
     assert.deepEqual(start(), early);
     assert.deepEqual(start(), early, 'lost authority response');
     assert.equal(authorizeEngineStart(stores, env, { ...input, early: { ...early, executionId: crypto.randomUUID() } }), null);
@@ -202,6 +211,24 @@ for (const change of ['stop', 'edit', 'funding', 'api', 'retry'] as const) {
         break;
       }
       case 'retry': turnJobs.recordAttempt(turnJobId, 2); break;
+      case 'arrival': case 'correction': case 'teammate': {
+        const { editTurnJobId } = await import('../src/slack/edits.ts');
+        const { channelId, messageTs } = queued.turn;
+        const later = '1800000000.000002';
+        const id = change === 'correction' ? editTurnJobId(channelId, messageTs, later) : 'msg:' + channelId + ':' + later;
+        turnJobs.enqueue({ ...queued, id, evtKey: 'evt:late', msgKey: id, turn: {
+          ...queued.turn, text: 'Additional request', eventId: 'E_LATE',
+          ...(change === 'correction' ? { edit: { previousText: queued.turn.text, editedTs: later } } :
+            { messageTs: later, source: 'implicit_thread_reply' as const }),
+          ...(change === 'teammate' ? { actorMembershipId: 'other', userId: 'U_OTHER' } : {}),
+        } });
+        const claim = turnJobs.fold({ phase: 'turn', headId: turnJobId, instanceId, received: 0, take: true });
+        if (change === 'correction') assert.equal(claim.messages[0]?.edit?.previousText, queued.turn.text);
+        assert.deepEqual(claim.messages.map(m => m.turnJobId), change === 'teammate' ? [] : [id]);
+        assert.equal(attach(), 'allowed');
+        assert.deepEqual(turnJobs.runnerView(turnJobId).job?.earlyEngine?.early, early);
+        return;
+      }
     }
     if (change !== 'retry') assert.notEqual(attach(), 'allowed');
     assert.equal(start(), null);

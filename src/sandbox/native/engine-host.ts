@@ -1,3 +1,5 @@
+import type { EarlyReference } from '../../agents/turn-input.ts';
+import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
 import { randomUUID } from 'node:crypto';
 
 import { connectEngine } from './engine-connection.ts';
@@ -47,7 +49,7 @@ interface PredictedRelease {
 
 export interface EngineHost {
   prepare(turn: EngineTurnRef, readyBy?: number): Promise<EngineLinkResult>;
-  open(turn: EngineTurnRef, expiresAt?: number, timing?: MainTiming): SlackHarnessLink;
+  open(turn: EngineTurnRef, expiresAt?: number, timing?: MainTiming, early?: EarlyReference): SlackHarnessLink;
   /** The usage report of the model request the current step permitted, once. Ends the step. */
   takeReport(): EngineReport | undefined;
   /** False if the companion did not confirm revocation in time. */
@@ -63,6 +65,7 @@ export function engineHost(
   const connect = () => connectEngine(env, id);
   const sandbox = dependencies.sandbox ?? reconnectingSandboxStub(connect);
   const opened: string[] = [];
+  let consumer: string | undefined;
   let owner: { turn: EngineTurnRef; first: EngineJob } | undefined;
   let prediction: { turn: EngineTurnRef; first: EngineJob } | undefined;
   let releasing: Promise<boolean> | undefined;
@@ -99,7 +102,7 @@ export function engineHost(
     const timer = setTimeout(late.resolve, RELEASE_DEADLINE_MS);
     try {
       const result = await Promise.race([link({
-        op: 'release', ...target, ...(predicted?.unclaimedOnly ? { unclaimedOnly: true } : {}),
+        op: 'release', ...target, ...(consumer ? { consumer } : {}), ...(predicted?.unclaimedOnly ? { unclaimedOnly: true } : {}),
         opened: !predicted && opened.length ? [...opened] : [target.first.submissionId],
       }), late.promise]);
       return result?.ok ?? false;
@@ -121,17 +124,22 @@ export function engineHost(
       prediction ??= { turn, first: jobFor(turn) };
       return link({ op: 'prepare', engine: selected(turn), turn, readyBy });
     },
-    open(turn, expiresAt, trace) {
+    open(turn, expiresAt, trace, early) {
       timing ??= trace;
       if (releasing) throw new EngineLinkRefused('no_grant');
-      const job = jobFor(turn, expiresAt);
+      const job = jobFor(turn, early?.expiresAt ?? expiresAt);
+      if (early) {
+        if (owner) throw new EngineLinkRefused('no_grant');
+        job.submissionId = early.executionId as typeof job.submissionId;
+        consumer = randomUUID();
+      }
       if (!owner && timing) timing.launchRef = job.submissionId;
       owner ??= { turn, first: job };
       const replaces = opened.at(-1);
       let history: { restore: CompletedSlackTool[]; restoredFileCheck?: RestoredFileCheck } = { restore: [] };
       opened.push(job.submissionId);
       return {
-        job, firstPermit: true, ...(specs[selected(turn)].fixedTools ? {} : { retool: true as const }), maxResultLength: MAX_ENGINE_RESULT_LENGTH,
+        job, firstPermit: true, ...(early ? { attaching: true as const } : {}), ...(specs[selected(turn)].fixedTools ? {} : { retool: true as const }), maxResultLength: MAX_ENGINE_RESULT_LENGTH,
         restore(completed, restoredFileCheck) {
           history = { restore: [...completed], ...(restoredFileCheck ? { restoredFileCheck } : {}) };
         },
@@ -141,14 +149,25 @@ export function engineHost(
           if (command.kind === 'start') {
             permit = 1;
             report = undefined;
-            result = await link({ op: 'claim', turn, request: { job: request.job, command }, ...(replaces ? { replaces, ...history } : {}) });
+            if (early && consumer) {
+              const { commandDigests, compareSubmission } = await import('../../agents/submission-digest.ts');
+              const attachRequestedAt = Date.now();
+              const mismatch = compareSubmission(early.digests, commandDigests(job, command)).mismatch;
+              result = mismatch === 'none'
+                ? await link({ op: 'claim', turn, request: { job, command }, attachBy: early.attachBy, consumer })
+                : { ok: false, reason: 'no_grant' };
+              console.info({ event: 'chickpea.native_engine.early_attach', turnRef: opaqueTurnRef(turnJobId),
+                attachRequestedAt, ...(result.ok ? { attachAcceptedAt: Date.now() } : {}), mismatch });
+            } else {
+              result = await link({ op: 'claim', turn, request: { job: request.job, command }, ...(replaces ? { replaces, ...history } : {}) });
+            }
           } else {
             if (command.kind === 'permit') {
               permit = command.seq;
               report = undefined;
             }
             const release = terminal && command.kind === 'erase' && owner ? { ...owner, opened: [...opened] } : undefined;
-            result = await link({ op: 'exchange', request: { job: request.job, command }, ...(release ? { release } : {}) });
+            result = await link({ op: 'exchange', ...(early && consumer ? { consumer } : {}), request: { job: request.job, command }, ...(release ? { release } : {}) });
             if (release && result.ok && result.released === true) releasing ??= Promise.resolve(true);
           }
           if (!result.ok) {

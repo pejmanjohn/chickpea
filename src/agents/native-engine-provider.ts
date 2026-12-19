@@ -146,6 +146,7 @@ export function createNativeEngineInterceptor(given: Partial<EngineInterceptorDe
     registerNativeEngineModel(route.engine, plan.runtimeModel.slice(route.engine.length + 1));
     const turn = open({
       env: platformEnv as PlatformEnv, plan, turnJobId, instanceId, submissionId,
+      ...(input?.early ? { early: input.early } : {}),
       ...(input?.shadow ? { shadow: input.shadow } : {}),
     });
     try {

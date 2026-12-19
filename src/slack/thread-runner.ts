@@ -319,6 +319,10 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
       console.warn('[chickpea] thread runner could not take a stop yet');
       return { acknowledged: false };
     }
+    if (taken.acknowledged && this.store().stopMarker(notice.turnJobId)?.notice?.record.role === 'stopped') {
+      const cancel = this.pendingStarts.get(notice.turnJobId);
+      if (cancel) (this.ctx as DurableObjectState & { waitUntil(task: Promise<void>): void }).waitUntil(cancel());
+    }
     if (taken.wake) {
       this.wakeDrain?.();
       const existing = await this.ctx.storage.getAlarm();
@@ -326,6 +330,8 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
     }
     return { acknowledged: taken.acknowledged };
   }
+
+  private readonly pendingStarts = new Map<string, () => Promise<void>>();
 
   async status(): Promise<ThreadRunnerStatus> {
     this.boot.call('status');
@@ -590,7 +596,16 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
       dispatchAgentAsks: (request) => processSlackAgentAsks(request, env),
       dispatchFrontDeskHandoff: (request) => processSlackFrontDeskHandoff(request, env),
       admitSetupWake: (request) => admitSetupWake(request, env),
-      runTurn: (turn, assignment, env, options) => runTurn(turn, assignment, env, { ...options, engineBackground }),
+      runTurn: async (turn, assignment, env, options) => {
+        let pending: string | undefined;
+        try {
+          return await runTurn(turn, assignment, env, { ...options, engineBackground,
+            registerEngineStop: (id, cancel) => { pending = id; this.pendingStarts.set(id, cancel); },
+          });
+        } finally {
+          if (pending) this.pendingStarts.delete(pending);
+        }
+      },
       startJudgment: startEarlyJudgment,
     };
     const result = await runThreadRunnerAlarm({

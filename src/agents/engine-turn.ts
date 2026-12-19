@@ -59,6 +59,7 @@ export async function engineStepRefusal(turn: EngineTurnContext, saved?: AgentMe
   // The requester is the route's owner from here on, so the plan names one.
   if (refused || !plan.actorMembershipId) return refused ?? 'not_owner';
   const request = engineAuthorityRequest(turn, plan, plan.actorMembershipId, saved);
+  if (staged.early) request.early = staged.early;
   turn.onStateRead?.();
   // The harness also bounds authorization by the remaining launch lifetime.
   const timeout = Promise.withResolvers<'turn_ended'>();
@@ -99,6 +100,7 @@ export interface OpenEngineTurn {
   turnJobId: string;
   instanceId: string;
   submissionId: string;
+  early?: SlackTurnInput['early'];
   shadow?: unknown;
   host?: EngineHost;
   authority?: EngineAuthority;
@@ -130,7 +132,8 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   const harness = new SlackHarnessTurn({
     turnJobId,
     // A legacy or size-limited stage has no prediction. Still count its first start.
-    shadow: input.shadow ?? null,
+    shadow: input.early ? { renderMs: 0, ...(input.shadow && typeof input.shadow === 'object' ? input.shadow : {}),
+      ...input.early, reason: 'static' } : input.shadow ?? null,
     tools: 'mounted',
     hostRelease: () => !!answerReleaseSetting(input.env) && canBatchAnswer(true),
     reserved: spec.reserved,
@@ -164,7 +167,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
         throw new Error('The engine launch was refused.');
       }
       launches++;
-      return host.open(reference(current.ownerMembershipId), expiresAt, timing);
+      return host.open(reference(current.ownerMembershipId), expiresAt, timing, launches === 1 ? input.early : undefined);
     },
   });
   return {
