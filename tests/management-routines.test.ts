@@ -1140,3 +1140,19 @@ test('a DM proposal names the destination or refuses before approval', async () 
     }
   }
 });
+
+test('a schedule save carries the creator choice and suspends it for another editor', async t => {
+  const { enroll } = await import('./fixtures/engine-binding.ts');
+  for (const creator of [true, false]) {
+    const f = await saveSurfaceFixture(() => NOW);
+    t.after(() => f.close());
+    if (!creator) await f.config.updateAgent(SURFACE_AGENT, { creatorMembershipId: 'another_creator' }, undefined, 'system');
+    await enroll(f.config, SURFACE_AGENT);
+    const result = await f.service.applyWorkspaceChanges({
+      context: { ...f.actor, origin: { kind: 'admin', sessionId: 'editor' } },
+      idempotencyKey: 'subscription-schedule', operations: [f.operation('Post the summary.')],
+    });
+    assert.equal(result.status, 'completed');
+    assert.equal((await f.config.getAgentFunding(SURFACE_AGENT)).kind, creator ? 'engine' : 'unavailable');
+  }
+});

@@ -107,6 +107,12 @@ test('the collector hands over handle-bearing replies once, after delivery, and 
     teammates: [{ name: 'Finance', handle: 'finance', userGroupId: 'SFINANCE' }],
   } as ResolvedAssignment;
   const requests: SlackAgentAskRequest[] = [];
+  const reserved = createAgentAskCollector({
+    turn: turn({}), assignment, reserved: true, dispatch: async request => { requests.push(request); },
+  });
+  reserved.note({ messageTs: '100.3', text: '@finance what is Q3?' });
+  await reserved.flush();
+  assert.equal(requests.length, 0, 'a subscription reply cannot initiate a workspace-funded turn');
   const collector = createAgentAskCollector({
     turn: turn({ requesterTimezone: 'America/New_York' }),
     assignment,

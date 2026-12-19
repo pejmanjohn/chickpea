@@ -56,8 +56,13 @@ export function turnPayer(env: PlatformEnv | undefined, agentId: string, funding
 }
 
 export function storedPayer(db: StateDb, { agentId }: ResolvedAssignment) {
+  const funding = queueFunding(db, agentId);
+  return funding && turnPayer(undefined, agentId, funding);
+}
+
+export function queueFunding(db: StateDb, agentId: string) {
   try {
-    return turnPayer(undefined, agentId, replyFunding({ db }, agentId));
+    return replyFunding({ db }, agentId);
   } catch (error) {
     // An isolated Node queue can precede installation of the config schema.
     if (!bindings?.() && error instanceof Error && 'code' in error && error.code === 'ERR_SQLITE_ERROR' &&

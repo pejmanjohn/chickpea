@@ -569,7 +569,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
         const funding = await stores.config.getAgentFunding(assignment.agentId);
         payer = turnPayer(platformEnv, assignment.agentId, funding);
         assignment = funding.kind === 'engine' ? fundedAssignment(assignment, funding.modelPin)
-          : localOnly || funding.kind === 'unavailable' ? assignment : await withAdmittedModelCredential(liveChannelConfig
+          : payer ? assignment : await withAdmittedModelCredential(liveChannelConfig
           ? await resolveEffectiveSlackConfig(turn.workspaceId, turn.channelId, {
               agents: stores.config,
               grants: stores.config,

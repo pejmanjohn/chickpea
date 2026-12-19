@@ -1,12 +1,8 @@
 import { createHash } from 'node:crypto';
 import { validAgentCredentialIncarnation } from './connection-credential-binding.ts';
 import { UnknownAgentError } from './errors.ts';
-import { knownEngine, validPin, replyFunding, decodeFunding, type Store, type Choice, type AgentFunding } from './agent-funding-read.ts';
+import { knownEngine, validPin, decodeFunding, type Store, type Choice, type AgentFunding } from './agent-funding-read.ts';
 export type { AgentFunding, FundingEngine } from './agent-funding-read.ts';
-
-export function fundingFor(store: Store, id: string, creator?: string) {
-  return creator === undefined ? replyFunding(store, id) : readAgentFunding(store, id, creator);
-}
 
 export function readAgentFunding({ db }: Store, agentId: string, creator?: string): AgentFunding {
   const row = db.get(

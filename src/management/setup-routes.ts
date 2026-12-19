@@ -1,3 +1,4 @@
+import { callbackEdits } from '../config/agent-edit.ts';
 import { agentEditor } from '../config/store.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
@@ -24,6 +25,7 @@ import { actualBodyLimit } from '../security/request-body-limit.ts';
 // Setup origins never come from a forwarded header.
 import { strictRequestOrigin as requestOrigin } from '../http/request-origin.ts';
 import {
+  UnknownAgentError,
   AgentConnectionCredentialConflictError,
   AgentRevisionConflictError,
   ConnectionAccountRevisionConflictError,
@@ -310,6 +312,7 @@ export function createManagementSetupRoutes(
   options: ManagementSetupRoutesOptions = {},
 ): Hono {
   const app = new Hono();
+  app.use('*', (c, next) => setupEdits.run(c, next));
   const now = options.now ?? Date.now;
 
   // Setup links return through the one callback Admin uses. This router is
@@ -544,7 +547,7 @@ export function createManagementSetupRoutes(
     const principal = await authenticateSetupPrincipal(c, options);
     if (!principal) return authenticationRequired(c);
     const setup = await requireBrowserSetup(
-      c, dependencies.management, setupId, principal, now(),
+      c, dependencies, setupId, principal, now(),
     );
     if (!setup) return genericDenied(c);
     const fields = await readFormFields(c);
@@ -586,7 +589,7 @@ export function createManagementSetupRoutes(
     const principal = await authenticateSetupPrincipal(c, options);
     if (!principal) return authenticationRequired(c);
     const setup = await requireBrowserSetup(
-      c, dependencies.management, setupId, principal, now(),
+      c, dependencies, setupId, principal, now(),
     );
     if (!setup || setup.action !== 'catalog_connection' || setup.status !== 'authorizing') {
       return genericDenied(c);
@@ -670,7 +673,7 @@ export function createManagementSetupRoutes(
     const principal = await authenticateSetupPrincipal(c, options);
     if (!principal) return authenticationRequired(c);
     const setup = await requireBrowserSetup(
-      c, dependencies.management, setupId, principal, now(),
+      c, dependencies, setupId, principal, now(),
     );
     if (!setup) return genericDenied(c);
     const fields = await readFormFields(c);
@@ -960,7 +963,7 @@ export function createManagementSetupRoutes(
     const principal = await authenticateSetupPrincipal(c, options);
     if (!principal) return authenticationRequired(c);
     const setup = await requireBrowserSetup(
-      c, dependencies.management, setupId, principal, now(),
+      c, dependencies, setupId, principal, now(),
     );
     if (!setup || setup.action !== 'managed_connection') return genericDenied(c);
     const workspaceId = await setupWorkspaceId(setup, dependencies.identity);
@@ -1095,7 +1098,7 @@ export function createManagementSetupRoutes(
     const principal = await authenticateSetupPrincipal(c, options);
     if (!principal) return authenticationRequired(c);
     const setup = await requireBrowserSetup(
-      c, dependencies.management, setupId, principal, now(),
+      c, dependencies, setupId, principal, now(),
     );
     if (!setup) return genericDenied(c);
     // Cancel on an app's link ends it, so the app reads it as cancelled; Start over keeps it.
@@ -1136,7 +1139,7 @@ export function createManagementSetupRoutes(
     const setupId = setupIdFromContext(c);
     const principal = await authenticateSetupPrincipal(c, options);
     const setup = setupId && principal
-      ? await requireBrowserSetup(c, dependencies.management, setupId, principal, now())
+      ? await requireBrowserSetup(c, dependencies, setupId, principal, now())
       : undefined;
     const state = c.req.query('state') ?? '';
     const code = c.req.query('code') ?? '';
@@ -1217,7 +1220,7 @@ export function createManagementSetupRoutes(
     const setupId = setupIdFromContext(c);
     const principal = await authenticateSetupPrincipal(c, options);
     const setup = setupId && principal
-      ? await requireBrowserSetup(c, dependencies.management, setupId, principal, now())
+      ? await requireBrowserSetup(c, dependencies, setupId, principal, now())
       : undefined;
     const code = c.req.query('code') ?? '';
     const state = c.req.query('state') ?? '';
@@ -1265,7 +1268,7 @@ export function createManagementSetupRoutes(
     const setupId = setupIdFromContext(c);
     const principal = await authenticateSetupPrincipal(c, options);
     const setup = setupId && principal
-      ? await requireBrowserSetup(c, dependencies.management, setupId, principal, now())
+      ? await requireBrowserSetup(c, dependencies, setupId, principal, now())
       : undefined;
     if (!setup || !principal || setup.action !== 'repository_access') return genericDenied(c);
     try {
@@ -1387,7 +1390,7 @@ async function completeManagementMcpOAuthCallback(
   const dependencies = setupDependencies(c, options);
   const principal = await authenticateSetupPrincipal(c, options);
   const setup = principal
-    ? await requireBrowserSetup(c, dependencies.management, setupId, principal, at)
+    ? await requireBrowserSetup(c, dependencies, setupId, principal, at)
     : undefined;
   const state = c.req.query('state') ?? '';
   const code = c.req.query('code') ?? '';
@@ -3562,7 +3565,30 @@ async function findConnectionAccount(
   return undefined;
 }
 
+const setupEdits = callbackEdits<Context>();
+
 async function requireBrowserSetup(
+  c: Context,
+  dependencies: SetupDependencies,
+  setupId: string,
+  principal: AuthPrincipal,
+  at: number,
+): Promise<ManagementSetupRecord | undefined> {
+  const setup = await browserSetup(c, dependencies.management, setupId, principal, at);
+  if (setup?.target.agentId && setup.status !== 'completed') {
+    try {
+      const agent = await dependencies.config.getAgent(setup.target.agentId);
+      requireAgentEdit(principal, agent);
+      await setupEdits.begin(c, dependencies.config, agent.id, principal.membershipId);
+    } catch (error) {
+      if (error instanceof AuthorizationError || error instanceof UnknownAgentError) return undefined;
+      throw error;
+    }
+  }
+  return setup;
+}
+
+async function browserSetup(
   c: Context,
   management: ManagementStore,
   setupId: string,
@@ -4419,7 +4445,7 @@ async function completeAuthorizationCodeCallback(
   const setupId = live.pending.setupOperationId;
   const principal = await authenticateSetupPrincipal(c, options);
   const setup = principal && setupId !== undefined && SETUP_ID_PATTERN.test(setupId)
-    ? await requireBrowserSetup(c, dependencies.management, setupId, principal, at)
+    ? await requireBrowserSetup(c, dependencies, setupId, principal, at)
     : undefined;
   if (!setup || !principal || setup.action !== 'api_oauth_custom' || setup.target.connectionId !== live.accountId) {
     return genericDenied(c);

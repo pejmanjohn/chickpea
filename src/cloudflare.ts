@@ -1,3 +1,4 @@
+import { replyFunding } from './config/agent-funding-read.ts';
 import type { AgentEditor } from './config/store.ts';
 import type { AgentFunding, AgentFundingChange, AgentFundingResult } from './config/agent-funding.ts';
 import { GatewayInboxConflictError } from './slack/gateway/inbox.ts';
@@ -1349,8 +1350,13 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   }
 
   async configGetAgentFunding(id: string, creator?: string): Promise<StateRpcResult<AgentFunding>> {
-    const { fundingFor } = await import('./config/agent-funding.ts');
-    return this.call(stores => fundingFor(stores.config, id, creator));
+    if (creator === undefined) return this.call(stores => replyFunding(stores.config, id));
+    const { readAgentFunding } = await import('./config/agent-funding.ts');
+    return this.call(stores => readAgentFunding(stores.config, id, creator));
+  }
+
+  async configSuspendAgentFunding(id: string, membershipId: string): Promise<StateRpcResult<void>> {
+    return this.call(stores => stores.config.suspendAgentFunding(id, membershipId));
   }
 
   async configChangeAgentFunding(change: AgentFundingChange): Promise<StateRpcResult<AgentFundingResult>> {
@@ -1395,8 +1401,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   }
 
   async configMarkApiCredentialReady(target: ApiCredentialTarget, editor?: AgentEditor): Promise<StateRpcResult<boolean>> {
-    if (!editor) throw new Error('Agent editor required.');
-    return this.call((stores) => stores.config.markApiCredentialReady(target, editor));
+    return this.call((stores) => stores.config.markApiCredentialReady(target, editor ?? 'unverified'));
   }
 
   async configDeleteAgent(

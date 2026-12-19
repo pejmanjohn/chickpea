@@ -267,3 +267,18 @@ test('a guest finishing after the root expires can hand back only to the verifie
   assert.equal(start(answer).requesterText, answer.turn.text);
   turns.freezeRuntimePlan(answer.id, plan(answer));
 });
+
+test('a queue before config installation omits funding only without a deployment binding', t => {
+  const db = openStateDb(':memory:');
+  t.after(() => { useOfflineEngineLaneForTests(undefined); db.close(); });
+  const turns = new TurnJobStoreLogic(db);
+  const head = job(1, 'owner', 'ordinary');
+  turns.enqueue(head);
+  const { instanceId } = turns.freezeRuntimePlan(head.id, compileRuntimePlanV2({
+    turn: head.turn, assignment: head.assignment, instructions: 'Help.', memoryEpoch: 1,
+  }));
+  turns.prepareFlueDispatch(head.id, 'request', { generation: head.id });
+  assert.equal(turns.matchFlueObservation(instanceId, undefined, true)?.turnJobId, head.id);
+  useOfflineEngineLaneForTests(lane);
+  assert.throws(() => turns.matchFlueObservation(instanceId, undefined, true), /no such table: config_agent_funding/);
+});

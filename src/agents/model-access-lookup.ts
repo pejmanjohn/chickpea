@@ -153,7 +153,7 @@ export async function lookupAttemptModelAccess(
   }
   if (context.agentName === CHICKPEA_SLACK_AGENT_NAME || context.agentName === CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME) {
     const funding = matchedFunding ?? await getConfigStore(env).getAgentFunding(plan.agentId);
-    if (forbidsOrdinaryCredentials(funding, 'reply') || plan.runtimeModelRoute?.source === 'native_engine') {
+    if (forbidsOrdinaryCredentials({ funding }, 'reply') || plan.runtimeModelRoute?.source === 'native_engine') {
       if (context.agentName !== CHICKPEA_SLACK_AGENT_NAME) {
         throw new ModelAccessError('scope_missing', 'Scheduled runs cannot use subscription funding.');
       }

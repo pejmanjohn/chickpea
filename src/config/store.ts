@@ -467,6 +467,7 @@ export interface ApiCredentialTarget {
  */
 export interface ConfigStore {
   getAgentFunding(id: string, creator?: string): Promise<AgentFunding>;
+  suspendAgentFunding(id: string, membershipId: string): Promise<void>;
   changeAgentFunding(change: AgentFundingChange): Promise<AgentFundingResult>;
   /** Internal inventory. User-facing callers must use listUserAgents. */
   listAgents(): Promise<CustomAgentConfig[]>;
@@ -726,6 +727,14 @@ export function carryFunding(db: StateDb, id: string, revision: number, editor: 
 }
 
 export class ConfigStoreLogic {
+  // Related tables and secrets have their own CAS. Leave the Agent revision
+  // intact, and put only a current choice one revision behind, atomically.
+  suspendAgentFunding(id: string, membershipId: string): void {
+    this.db.run(`UPDATE config_agent_funding SET agent_revision = agent_revision - 1
+      WHERE agent_id = ? AND owner_membership_id <> ? AND agent_revision =
+        (SELECT revision FROM config_agents WHERE id = ?)`, id, membershipId, id);
+  }
+
   async getAgentFunding(id: string, creator?: string) {
     return creator === undefined ? replyFunding(this, id)
       : (await import('./agent-funding.ts')).readAgentFunding(this, id, creator);
@@ -2297,6 +2306,10 @@ export class ConfigStoreLogic {
           lifecycle: change.lifecycle ?? member.lifecycle,
         };
         validateConnectionAccountInput(next);
+        if (change.editor !== 'system') {
+          const binding = this.getAgentConnectionBindingForAccount(member.id);
+          if (binding) this.suspendAgentFunding(binding.agentId, change.editor?.membershipId ?? '');
+        }
         this.writeConnectionAccount(next, member.revision);
       }
       if (change.join) {
@@ -2870,7 +2883,8 @@ export class ConfigStoreLogic {
     return this.updateConnectionStatus(agent, false, JSON.stringify(apiConnections), 'system');
   }
 
-  markApiCredentialReady(target: ApiCredentialTarget, editor: AgentEditor): boolean {
+  markApiCredentialReady(target: ApiCredentialTarget, editor: AgentEditor = 'unverified'): boolean {
+    if (editor === 'unverified') this.suspendAgentFunding(target.agentId, '');
     const agent = this.getAgent(target.agentId);
     const index = agent.apiConnections.findIndex(
       (connection) =>

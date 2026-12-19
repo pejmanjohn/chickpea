@@ -124,7 +124,7 @@ function frozenRefusal(payer: TurnPayer | undefined, plan: RuntimePlanV2): Refus
   const refusal = engineRouteRefusal(payer.route, plan);
   if (refusal) return refusal;
   const { modelPin, agentRevision } = payer.choice;
-  if (plan.modelCredential || plan.runtimeModel !== engineRuntimeModel(payer.route, modelPin).runtimeModel ||
+  if (plan.imageCapability?.filled || plan.modelCredential || plan.runtimeModel !== engineRuntimeModel(payer.route, modelPin).runtimeModel ||
       plan.model !== modelPin || plan.configurationRevision?.agent !== agentRevision) return 'route_changed';
 }
 

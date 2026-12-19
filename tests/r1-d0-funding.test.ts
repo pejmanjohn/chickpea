@@ -86,8 +86,8 @@ for (const path of ['definition', 'model roles', 'archive', 'restore'] as const)
       }
       const funding = await config.getAgentFunding(AGENT);
       assert.equal(funding.kind, member === ADMIN ? 'unavailable' : 'engine');
-      assert.equal(forbidsOrdinaryCredentials(funding, 'reply'), true);
-      assert.equal(forbidsOrdinaryCredentials(funding, 'intent'), true);
+      assert.equal(forbidsOrdinaryCredentials({ funding }, 'reply'), true);
+      assert.equal(forbidsOrdinaryCredentials({ funding }, 'intent'), true);
       if (member === ADMIN) {
         await config.updateAgent(AGENT, {}, undefined, agentEditor(agent, CREATOR));
         await config.updateAgent(AGENT, {}, undefined, 'system');
@@ -142,4 +142,46 @@ test('only a missing reply method on a pre-funding store means ordinary', async 
   await assert.rejects(broken.getAgentFunding(AGENT), /offline/);
   const bad = new CfConfigStore({ async configGetAgentFunding() { throw new Error('db.get is not a function'); } } as never);
   await assert.rejects(bad.getAgentFunding(AGENT), /db.get/);
+});
+
+test('external edits suspend before the effect and after concurrent confirmation even on failure', async t => {
+  const { withAgentEdit } = await import('../src/config/agent-edit.ts');
+  const { config, db } = recipeKit();
+  t.after(() => db.close());
+  await config.createAgent(recipeAgent());
+  await enroll(config, AGENT);
+  await withAgentEdit(config, CREATOR, [AGENT], async () => {});
+  assert.equal((await config.getAgentFunding(AGENT)).kind, 'engine');
+  const revision = (await config.getAgent(AGENT)).revision;
+  await assert.rejects(withAgentEdit(config, ADMIN, [AGENT], async () => {
+    assert.equal((await config.getAgentFunding(AGENT)).kind, 'unavailable');
+    assert.equal((await config.getAgent(AGENT)).revision, revision, 'keep the definition CAS intact');
+    await enroll(config, AGENT);
+    assert.equal((await config.getAgentFunding(AGENT)).kind, 'engine');
+    throw new Error('cleanup failed');
+  }), /cleanup failed/);
+  await config.updateAgent(AGENT, {}, undefined, 'system');
+  assert.equal((await config.getAgentFunding(AGENT)).kind, 'unavailable');
+});
+
+test('a payer remains reserved even with a future kind field, including for images', () => {
+  const payer = { agentId: AGENT, ownerMembershipId: CREATOR, kind: 'ordinary' };
+  assert.equal(forbidsOrdinaryCredentials({ payer }, 'intent'), true);
+  assert.equal(forbidsOrdinaryCredentials({ payer }, 'image'), true);
+});
+
+test('a legacy credential save without an editor suspends on initial save and rotation', async t => {
+  const { config, configLogic, db } = recipeKit();
+  t.after(() => db.close());
+  const agent = await config.createAgent(recipeAgent({ apiConnections: [{
+    id: 'billing', displayName: 'Billing', allowedHosts: ['billing.example.test'],
+    pathPrefixes: ['/'], headerName: 'Authorization', headerValuePrefix: 'Bearer ',
+    allowedMethods: ['GET'], enabled: true, authMode: 'credential', lifecycleStatus: 'pending', statusText: '',
+  }] }));
+  const target = { agentId: AGENT, connectionId: 'billing', credentialRef: agent.apiConnections[0]!.credentialRef! };
+  for (const pending of [true, false]) {
+    await enroll(config, AGENT);
+    assert.equal(configLogic.markApiCredentialReady(target), pending);
+    assert.equal((await config.getAgentFunding(AGENT)).kind, 'unavailable');
+  }
 });

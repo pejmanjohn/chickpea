@@ -21,7 +21,7 @@ export function admissionJudges(payer: TurnPayer | undefined): {
   classify: typeof classifySlackInteraction;
   approve: typeof classifySlackManagementApproval;
 } {
-  if (!forbidsOrdinaryCredentials(payer, 'intent')) {
+  if (!forbidsOrdinaryCredentials({ payer }, 'intent')) {
     return { localOnly: false, classify: classifySlackInteraction, approve: classifySlackManagementApproval };
   }
   return {
@@ -35,5 +35,5 @@ export function admissionJudges(payer: TurnPayer | undefined): {
 }
 
 export async function mayJudgeReplacement(config: Pick<ConfigStore, 'getAgentFunding'>, agentId: string) {
-  return !forbidsOrdinaryCredentials(await config.getAgentFunding(agentId), 'intent');
+  return !forbidsOrdinaryCredentials({ funding: await config.getAgentFunding(agentId) }, 'intent');
 }

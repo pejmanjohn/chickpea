@@ -82,7 +82,7 @@ async function fixture(t: TestContext, early = false) {
 }
 
 for (const [change, expected] of [
-  ['remove owner', 'member_inactive'], ['edit agent', 'agent_changed'], ['revoke connection', 'connection_changed'],
+  ['related edit', 'agent_changed'], ['remove owner', 'member_inactive'], ['edit agent', 'agent_changed'], ['revoke connection', 'connection_changed'],
   ['suspend access', 'member_inactive'], ['remove Slack binding', 'member_inactive'],
   ['stop', 'turn_ended'], ['deliver', 'turn_ended'], ['replace memory', 'memory_changed'],
 ] as const) {
@@ -96,6 +96,10 @@ for (const [change, expected] of [
     assert.equal(await engineStepRefusal(context), undefined);
     await Promise.resolve();
     switch (change) {
+      case 'related edit':
+        config.suspendAgentFunding(agent.id, 'other_editor');
+        assert.equal(config.getAgent(agent.id).revision, agent.revision);
+        break;
       case 'remove owner':
         db.run("UPDATE identity_memberships SET status = 'removed' WHERE membership_id = ?", actorMembershipId);
         break;

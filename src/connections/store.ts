@@ -924,6 +924,7 @@ export class ConnectionAccountService {
     let joined: ConnectionAccount[];
     try {
       joined = await this.dependencies.config.applySignInGroup({
+        editor: 'system', // Same policy. Only the new binding changes.
         adapterId: policy.adapterId,
         accountRef: policy.accountRef,
         members: group.map((member) => ({ connectionAccountId: member.id, expectedRevision: member.revision })),
@@ -993,6 +994,7 @@ export class ConnectionAccountService {
     let folded: ConnectionAccount[];
     try {
       folded = await this.dependencies.config.applySignInGroup({
+        editor: { membershipId: input.account.createdByMembershipId },
         adapterId: previous.adapterId,
         accountRef: previous.accountRef,
         members: input.group.map(({ id, revision }) => ({ connectionAccountId: id, expectedRevision: revision })),
@@ -1437,6 +1439,7 @@ export class ConnectionAccountService {
     let rotated: ConnectionAccount[];
     try {
       rotated = await this.dependencies.config.applySignInGroup({
+        editor: { membershipId: input.principal.membershipId },
         adapterId: previous.adapterId,
         accountRef: previous.accountRef,
         members: group.map(({ id, revision }) => ({
@@ -2663,6 +2666,7 @@ export async function reconcileManagedProviderAccounts(
       let updated: ConnectionAccount[];
       try {
         updated = await config.applySignInGroup({
+          editor: 'system',
           adapterId: policy.adapterId,
           accountRef: policy.accountRef,
           members: members.map(({ id, revision }) => ({ connectionAccountId: id, expectedRevision: revision })),

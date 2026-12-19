@@ -1449,7 +1449,7 @@ async function runTurnAttempt(
   const judgment = deterministicCommand || turn.interactionIntent || stoppedBeforeDispatch
     ? undefined
     : judgeGuaranteedInteraction(guaranteedInteractionContext(turn, assignment, requestText), {
-        localOnly: forbidsOrdinaryCredentials(payer, 'intent', options.runtimePlanDecision?.runtimePlan.runtimeModelRoute?.source),
+        localOnly: forbidsOrdinaryCredentials({ payer }, 'intent', options.runtimePlanDecision?.runtimePlan.runtimeModelRoute?.source),
         env: platformEnv,
         ...(settingsStore ? { settings: settingsStore } : {}),
         ...(options.turnId ? { turnJobId: options.turnId } : {}),
@@ -3443,7 +3443,7 @@ export async function freezeRuntimePlanForTurn(input: {
     turn: input.turn,
     // The constant guidance opens the agent's system prompt in code
     // (shared-prefix.ts); the plan carries only what names this Agent.
-    instructions: slackTenantInstructions(input.assignment),
+    instructions: slackTenantInstructions(engine ? { ...input.assignment, teammates: [] } : input.assignment),
     memoryEpoch: await input.memoryEpoch,
     request: selectConnectionsForRequest({
       connections: parts.connections,

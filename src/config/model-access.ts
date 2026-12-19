@@ -285,12 +285,12 @@ export function providerPrefix(model: string): string {
 /** A blocked choice still reserves its turn. A running engine keeps the
  * reservation if the creator clears funding during a tool call. */
 export function forbidsOrdinaryCredentials(
-  funding: import('./agent-funding.ts').AgentFunding | import('../slack/turn-payer.ts').TurnPayer | undefined,
+  reservation: { funding: import('./agent-funding.ts').AgentFunding } |
+    { payer: import('../slack/turn-payer.ts').TurnPayer | undefined },
   purpose: ModelRequestPurpose,
   frozenSource?: string,
 ) {
-  if (purpose === 'image') return false;
-  return Boolean((funding && (!('kind' in funding) || funding.kind !== 'ordinary')) ||
+  return Boolean(('payer' in reservation ? reservation.payer : reservation.funding.kind !== 'ordinary') ||
     frozenSource === 'native_engine' || (purpose === 'intent' && cells.getStore()?.engineModel));
 }
 
@@ -731,7 +731,7 @@ export function modelAccessRequest<TModel extends Model<Api>, TOptions extends S
 ): ModelAccessRequest<TModel, TOptions> {
   const cell = cells.getStore();
   if (!cell) throw new ModelAccessError('scope_missing', `No model access is in scope for provider ${registeredId}.`);
-  if (cell.engineModel && cell.purpose === 'reply' &&
+  if (cell.engineModel &&
       (cell.engineModel !== `${registeredId}/${model.id}` || registeredId !== model.provider)) {
     throw new ModelAccessError('provider_mismatch', 'The native engine does not answer this request.');
   }

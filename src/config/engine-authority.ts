@@ -7,6 +7,7 @@ import { sha256HexNode } from '../security/digest.ts';
 import { isWebConversationId } from '../slack/web-conversation-id.ts';
 import { readAgentFunding } from './agent-funding.ts';
 import type { PlatformEnv } from './state-backend.ts';
+import { replyFunding } from './agent-funding-read.ts';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 
 import { compileApiConnections, compileManagedConnections, compileMcpConnections, type RuntimePlanV2 } from '../agents/runtime-plan.ts';
@@ -115,6 +116,8 @@ export function checkEngineAuthority(stores: TagStateStores, request: EngineAuth
 function checkLiveEngineAuthority(stores: TagStateStores, request: EngineAuthorityRequest): EngineAuthorityDecision {
   const { config, identity, memory } = stores;
   const { workspaceId, actorMembershipId, agentId, turnJobId: liveTurnJobId } = request;
+  // A related write can suspend funding without changing the definition.
+  if (replyFunding(config, agentId).kind === 'unavailable') return 'agent_changed';
   const membership = activeConnectionMembership(workspaceId, identity.getOrganization(),
     identity.getMembership(actorMembershipId), identity.getMembershipAccessOverlay(actorMembershipId));
   const user = membership && identity.getUser(membership.userId);

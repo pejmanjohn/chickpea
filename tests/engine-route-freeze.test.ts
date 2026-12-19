@@ -159,3 +159,29 @@ test('an engine route freezes the engine model, resolves no provider key and mou
     assert.deepEqual(piFrozen.request, await requestAtBase(lane, pi, ENGINE_LANE));
   });
 });
+
+test('a funded plan omits the workspace image role and teammate asks available on the ordinary control', async () => {
+  await withRunPlanLane(async lane => {
+    const env = ENGINE_LANE;
+    const engine = SLACK_FIXTURES.find(({ agentId }) => agentId === UNREADY_AGENT)!;
+    const pi = SLACK_FIXTURES.find(({ agentId }) => agentId === READY_AGENT)!;
+    await enroll(lane.stores.config, UNREADY_AGENT);
+    const { PROVIDER_KEY_SETTING_KEYS } = await import('../src/config/provider-keys.ts');
+    await lane.stores.settings.setSetting(PROVIDER_KEY_SETTING_KEYS.openai, 'sk-offline-image-decoy');
+    await lane.stores.config.putWorkspaceModelRole({
+      workspaceId: lane.turn(engine).workspaceId, role: 'image', modelId: 'openai/gpt-image-2.5-flare',
+    }, 0);
+    const named = {
+      ...lane,
+      assignment: async (...args: Parameters<RunPlanLane['assignment']>) => ({
+        ...await lane.assignment(...args), teammates: [{ name: 'Finance', handle: 'finance', userGroupId: 'SFINANCE' }],
+      }),
+    };
+    const ordinary = await withCloudflareUserAgent(() => freeze(named, pi, env));
+    assert.equal(ordinary.plan?.imageCapability?.filled, true);
+    assert.match(ordinary.plan!.instructions, /@finance/);
+    const reserved = await withCloudflareUserAgent(() => freeze(named, engine, env));
+    assert.deepEqual(reserved.plan?.imageCapability, { role: 'image', filled: false, acceptsImageInput: false });
+    assert.doesNotMatch(reserved.plan!.instructions, /@finance/);
+  });
+});

@@ -2748,13 +2748,16 @@ test('Agent PATCH preserves MCP credential policy across header casing changes',
       'still-bound-after-rename',
     );
 
+    await fixture.store.updateAgent(created.id, { creatorMembershipId: 'another_creator' }, undefined, 'system');
+    const { enroll } = await import('./fixtures/engine-binding.ts');
+    await enroll(fixture.store, created.id);
     const currentRef = boundMcpCredentialRef(created.id, stored);
     const secretResponse = await fixture.app.request(
       `http://localhost/admin/api/agents/${created.id}/mcp/secrets/${stored.id}`,
       {
         method: 'PUT', headers: auth(),
         body: JSON.stringify({
-          expectedRevision: updated.revision,
+          expectedRevision: (await fixture.store.getAgent(created.id)).revision,
           expectedCredentialBinding: currentRef.credentialBinding,
           headerNames: ['x-api-key'],
           headers: { 'x-api-key': 'newer-same-ref-value' },
@@ -2769,6 +2772,17 @@ test('Agent PATCH preserves MCP credential policy across header casing changes',
       'newer-same-ref-value',
       'a stale case-only removal cannot delete the current same-ref write',
     );
+    assert.equal((await fixture.store.getAgentFunding(created.id)).kind, 'unavailable');
+    await enroll(fixture.store, created.id);
+    const removed = await fixture.app.request(
+      `http://localhost/admin/api/agents/${created.id}/mcp/secrets/${stored.id}`, {
+        method: 'DELETE', headers: auth(), body: JSON.stringify({
+          expectedRevision: (await fixture.store.getAgent(created.id)).revision,
+          expectedCredentialBinding: currentRef.credentialBinding, headerNames: ['x-api-key'],
+        }),
+      });
+    assert.equal(removed.status, 200, await removed.clone().text());
+    assert.equal((await fixture.store.getAgentFunding(created.id)).kind, 'unavailable');
   } finally {
     fixture.store.close();
     fixture.settings.close();
@@ -3252,6 +3266,17 @@ test('an admin pasting or rotating a key suspends the creator subscription', asy
       assert.equal(saved.status, 200, await saved.clone().text());
       assert.equal((await fixture.store.getAgentFunding(id)).kind, 'unavailable');
     }
+    await (await import('./fixtures/engine-binding.ts')).enroll(fixture.store, id);
+    const [connection] = (await servedAgent(fixture.app, id)).apiConnections;
+    const removed = await fixture.app.request(
+      `http://localhost/admin/api/agents/${id}/api-connections/secrets/${connection!.id}`, {
+        method: 'DELETE', headers: auth(), body: JSON.stringify({
+          expectedRevision: (await fixture.store.getAgent(id)).revision,
+          expectedCredentialBinding: connection!.credentialBinding,
+        }),
+      });
+    assert.equal(removed.status, 200, await removed.clone().text());
+    assert.equal((await fixture.store.getAgentFunding(id)).kind, 'unavailable');
   } finally {
     fixture.store.close();
     fixture.settings.close();
@@ -3416,13 +3441,15 @@ test('an API OAuth callback in flight cannot republish into a reset credential g
       }],
       repositories: [],
     });
+    await fixture.store.updateAgent(created.id, { creatorMembershipId: 'another_creator' }, undefined, 'system');
+    await (await import('./fixtures/engine-binding.ts')).enroll(fixture.store, created.id);
     const oldRef = boundApiCredentialRef(created.id, created.apiConnections[0]!);
     const client = await fixture.app.request(
       `http://localhost/admin/api/agents/${created.id}/api-connections/oauth/google-workspace/client`,
       {
         method: 'PUT', headers: auth(),
         body: JSON.stringify({
-          expectedRevision: created.revision,
+          expectedRevision: (await fixture.store.getAgent(created.id)).revision,
           expectedCredentialBinding: oldRef.credentialBinding,
           provider: 'google',
           clientId: 'google-client-id',
@@ -3431,6 +3458,7 @@ test('an API OAuth callback in flight cannot republish into a reset credential g
       },
     );
     assert.equal(client.status, 200, await client.clone().text());
+    assert.equal((await fixture.store.getAgentFunding(created.id)).kind, 'unavailable');
     const started = await fixture.app.request(
       `http://localhost/admin/api/agents/${created.id}/api-connections/oauth/google-workspace/start`,
       { method: 'POST', headers: auth(), body: '{}' },
@@ -6166,6 +6194,8 @@ test('Agent-owned API OAuth accounts return to the initiating Agent and become r
     assert.equal(created.status, 201, await created.clone().text());
     accountId = ((await created.json()) as Record<string, any>).account.id;
 
+    await fixture.store.updateAgent('agent_support', { creatorMembershipId: 'another_creator' }, undefined, 'system');
+    await (await import('./fixtures/engine-binding.ts')).enroll(fixture.store, 'agent_support');
     const client = await fixture.app.request(
       `http://localhost/admin/api/agents/agent_support/connections/${accountId}/oauth/api/client`,
       {
@@ -6176,6 +6206,7 @@ test('Agent-owned API OAuth accounts return to the initiating Agent and become r
       },
     );
     assert.equal(client.status, 200, await client.clone().text());
+    assert.equal((await fixture.store.getAgentFunding('agent_support')).kind, 'unavailable');
     const started = await fixture.app.request(
       `http://localhost/admin/api/agents/agent_support/connections/${accountId}/oauth/api/start`,
       { method: 'POST', headers: auth(), body: '{}' },
@@ -8523,6 +8554,9 @@ test(`custom MCP ${recoverFromToken ? 'token recovery' : 'OAuth creation'} requi
       workspaceId: 'T_TEST', teamId: 'T_TEST', transportMode: 'direct',
       defaultAgentId: 'agent_support',
     });
+    await fixture.store.updateAgent('agent_support', { creatorMembershipId: 'another_creator' }, undefined, 'system');
+    const { enroll } = await import('./fixtures/engine-binding.ts');
+    await enroll(fixture.store, 'agent_support');
     const created = await fixture.app.request(
       'http://localhost/admin/api/agents/agent_support/connections',
       {
@@ -8541,16 +8575,19 @@ test(`custom MCP ${recoverFromToken ? 'token recovery' : 'OAuth creation'} requi
         }),
       },
     );
+    assert.equal((await fixture.store.getAgentFunding('agent_support')).kind, 'unavailable');
     assert.equal(created.status, 201, await created.clone().text());
     const createdBody = await created.json() as Record<string, any>;
     accountId = createdBody.account.id;
     assert.equal(createdBody.account.lifecycle, recoverFromToken ? 'ready' : 'needs_attention');
     if (recoverFromToken) {
+    await enroll(fixture.store, 'agent_support');
     const converted = await fixture.app.request(
       `http://localhost/admin/api/agents/agent_support/connections/${accountId}/mcp/authentication`,
       { method: 'PUT', headers: auth(), body: JSON.stringify({ expectedRevision: createdBody.account.revision, authMode: 'oauth' }) },
     );
     assert.equal(converted.status, 200, await converted.clone().text());
+    assert.equal((await fixture.store.getAgentFunding('agent_support')).kind, 'unavailable');
     const conversion = await converted.json() as Record<string, any>;
     assert.equal(conversion.account.id, accountId);
     assert.equal(conversion.account.ownerKind, 'team');
@@ -8656,11 +8693,13 @@ test(`custom MCP ${recoverFromToken ? 'token recovery' : 'OAuth creation'} requi
 
     const oauthKeys = mcpOAuthSettingKeys(connectionAccountOAuthRef(accountId));
     await Promise.all(oauthKeys.map((key, index) => fixture.settings.setSetting(key, `secret-${index}`)));
+    await enroll(fixture.store, 'agent_support');
     const revoked = await fixture.app.request(
       `http://localhost/admin/api/connections/${accountId}/revoke`,
       { method: 'POST', headers: auth(), body: '{}' },
     );
     assert.equal(revoked.status, 200, await revoked.clone().text());
+    assert.equal((await fixture.store.getAgentFunding('agent_support')).kind, 'unavailable');
     assert.deepEqual(await fixture.settings.getSettings(oauthKeys), oauthKeys.map(() => undefined));
     assert.equal(
       (await fixture.store.listConnectionAccounts('T_TEST')).find((candidate) => candidate.id === accountId)?.lifecycle,
@@ -8739,11 +8778,14 @@ for (const policy of [keyedApiPolicy, keyedMcpPolicy]) {
         'a stale revision writes no secret');
       assert.equal((await storedAccount(fixture, pending.id)).lifecycle, 'pending');
 
+      await fixture.store.updateAgent('agent_support', { creatorMembershipId: 'another_creator' }, undefined, 'system');
+      await (await import('./fixtures/engine-binding.ts')).enroll(fixture.store, 'agent_support');
       // An API key is checked at the connection's first prefix; an MCP key lists the server's tools.
       const keyed = await withConnectionNetwork(() => Response.json({ invoices: [] }), async () =>
         putAccountKey(fixture.app, pending.id, pending.revision, '  sk-live  '));
       const text = await keyed.text();
       assert.equal(keyed.status, 200, text);
+      assert.equal((await fixture.store.getAgentFunding('agent_support')).kind, 'unavailable');
       assert.equal(text.includes('sk-live'), false, 'the key is never echoed');
       assert.equal(text.includes(pending.secretRefId), false);
       const { account } = JSON.parse(text) as { account: Record<string, unknown> };

@@ -59,7 +59,7 @@ import { AGENT_FAILURE_TEXT } from '../src/slack/web-client-presenter.ts';
 import { workModelInvocationInterceptor } from '../src/work/model-invocation.ts';
 import { installStubMcpServer } from './helpers/stub-mcp-server.ts';
 import { MCP_ACCOUNT, MCP_TOOLS, MCP_URL } from './helpers/test-run-lane.ts';
-import { AGENT, MEMBER, OWNER, PUBLIC_CHANNEL, TEAM, withLane, type Lane } from './helpers/web-chat-lane.ts';
+import { AGENT, BOT, MEMBER, OWNER, PUBLIC_CHANNEL, TEAM, withLane, type Lane } from './helpers/web-chat-lane.ts';
 
 /**
  * One offline Slack lane on the Node target, with the Flue runtime and the
@@ -665,7 +665,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
 
       /** One Slack message to the Agent and everything its turn left behind. */
       async function say(input: {
-        user: string; text: string; thread?: string; mode?: string; during?: (root: string) => Promise<void>;
+        user: string; text: string; thread?: string; reactionTo?: string; mode?: string; during?: (root: string) => Promise<void>;
       }) {
         standIn.seen.mode = input.mode ?? 'answer';
         const ts = timestamp();
@@ -681,7 +681,10 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         const traceMark = traces.length;
         const shadowMark = shadows.length;
         const entryMark = stateEntries;
-        const responding = deliver({
+        const responding = deliver(input.reactionTo ? {
+          type: 'reaction_added', user: input.user, reaction: '+1', item_user: BOT, event_ts: ts,
+          item: { type: 'message', channel: PUBLIC_CHANNEL, ts: input.reactionTo },
+        } : {
           type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel', user: input.user, ts,
           text: input.thread ? input.text : `<!subteam^SSPROUT|@sprout> ${input.text}`,
           ...(input.thread ? { thread_ts: input.thread } : {}),
@@ -853,6 +856,13 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.ok(JSON.stringify(pi.replies[1]).includes(piRaw), 'which the Pi turn itself did read');
         });
 
+        const { PROVIDER_KEY_SETTING_KEYS } = await import('../src/config/provider-keys.ts');
+        await lane.stores.settings.setSetting(PROVIDER_KEY_SETTING_KEYS.openai, 'sk-offline-image-decoy');
+        await lane.stores.config.putWorkspaceModelRole({
+          workspaceId: TEAM, role: 'image', modelId: 'openai/gpt-image-2.5-flare',
+        }, 0);
+        const { ConfigStoreLogic } = await import('../src/config/store.ts');
+        const roles = t.mock.method(ConfigStoreLogic.prototype, 'getAgentModelRole');
         let nativeThread = '';
         const firstRaw = 'ships Tuesday from dock 7';
 
@@ -862,6 +872,10 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           checkTiming(turn.timing, true);
           assert.equal(turn.timing[0]?.turnRef, turn.traces[0]?.turnRef);
           nativeThread = turn.root;
+          roles.mock.restore();
+          assert.equal(roles.mock.calls.some(call => call.arguments[1] === 'image'), false,
+            'the subscription freeze never tries to fill the configured image role');
+          assert.deepEqual([resolutions, pi.requests], [0, []]);
           assert.deepEqual(turn.traces.map(t => t.process).sort(), ['companion', 'daemon', 'main']);
           assert.equal(new Set(turn.traces.map(t => t.turnRef)).size, 1);
           assert.equal(new Set(turn.traces.map(t => t.launchRef)).size, 1);
@@ -1289,6 +1303,47 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.equal(pi.replies.length, ordinary);
         });
         await enroll(lane.stores.config, AGENT, AGENT_MODEL);
+
+        await t.test('a creator reaction candidate goes through admission without a paid judgment', async () => {
+          setVariable(true);
+          pi.requests.length = resolutions = 0;
+          const root = timestamp(), reply = timestamp();
+          await lane.stores.config.putAgentThreadRoute({
+            workspaceId: TEAM, channelId: PUBLIC_CHANNEL, threadTs: root, agentId: AGENT, agentGeneration: 1,
+          });
+          lane.slack.configure({ slack: { repliesPages: [{ messages: [
+            { type: 'message', ts: root, thread_ts: root, user: OWNER, text: 'When is it due?' },
+            { type: 'message', ts: reply, thread_ts: root, user: BOT, bot_id: 'BSPROUT', text: 'Due Tuesday.' },
+          ] }] } });
+          try {
+            const candidate = await say({ user: OWNER, text: '', reactionTo: reply });
+            assert.ok(lane.sentToSlack(candidate.mark).includes('reactions.get'));
+            assert.ok(lane.sentToSlack(candidate.mark).includes('conversations.replies'), 'the classifier hydrated context');
+            assert.deepEqual([candidate.finals, candidate.launches, resolutions, pi.requests], [[], [], 0, []]);
+          } finally {
+            lane.slack.configure({ slack: { repliesPages: [] } });
+          }
+        });
+
+        await t.test('a creator saying yes please to a waiting proposal reaches the local approval judge', async t => {
+          setVariable(true);
+          const { ManagementStoreLogic } = await import('../src/management/store.ts');
+          const { TurnJobStoreLogic } = await import('../src/slack/turn-jobs.ts');
+          const first = await say({ user: OWNER, text: 'Review this change.', mode: 'plain-text' });
+          const latest = t.mock.method(TurnJobStoreLogic.prototype, 'latestAgentTurnMessageTs');
+          const operations = [{ kind: 'archive_agent' }];
+          let summaries = 0;
+          t.mock.method(ManagementStoreLogic.prototype, 'getActiveChangeSetProposal', () => ({
+            status: 'pending', proposedMessageTs: first.root, proposalId: 'changeset_fixture',
+            get operations() { summaries++; return operations; },
+          }) as never);
+          pi.requests.length = resolutions = 0;
+          const reply = await say({ user: OWNER, thread: first.root, text: 'yes please', mode: 'plain-text' });
+          assert.ok(latest.mock.calls.some(call => call.result === first.root));
+          assert.ok(summaries > 0, 'admission built the approval summary');
+          assert.deepEqual([resolutions, pi.requests], [0, []]);
+          assert.equal(reply.launches.length, 1);
+        });
 
         await t.test('open and blocked subscriptions judge candidates, approvals and replacements without the decoy', async () => {
           const { admissionJudges, mayJudgeReplacement } = await import('../src/slack/turn-funding.ts');

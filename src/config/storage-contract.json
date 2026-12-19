@@ -14,7 +14,7 @@
     "config_agent_channel_grants": 1,
     "config_agent_connection_bindings": 2,
     "config_agent_deletion_receipts": 1,
-    "config_agent_funding": 3,
+    "config_agent_funding": 4,
     "config_agent_model_roles": 1,
     "config_agent_recipe_creates": 1,
     "config_agent_schedule_references": 1,

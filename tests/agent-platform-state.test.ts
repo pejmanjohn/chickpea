@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 
+import { enroll } from './fixtures/engine-binding.ts';
 import { CfConfigStore } from '../src/config/cf-state-proxies.ts';
 import {
   ConnectionAccountAlreadyBoundError,
@@ -781,8 +782,14 @@ test('one member of a sign-in group changes its own fields but never the fields 
 });
 
 test('a sign-in group change applies to every member or to none', async () => {
-  const store = await platformStoreWithAgents('agent_support', 'agent_sales');
+  const store = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
   try {
+    for (const id of ['agent_support', 'agent_sales']) {
+      await store.createAgent({ ...agent(id, id), creatorMembershipId: 'creator_' + id });
+    }
+    await store.ensureWorkspaceInstallation({
+      workspaceId: 'T_PLATFORM', transportMode: 'direct', defaultAgentId: 'agent_support',
+    });
     const { account: support } = await store.createAgentOwnedConnection(
       teamManagedConnection('connection_notion_support', 'agent_support', 'notion', 'ca_notion'),
     );
@@ -791,7 +798,9 @@ test('a sign-in group change applies to every member or to none', async () => {
       members: groupMembers([support]), shared: sharedPolicy(support),
       join: teamManagedConnection('connection_notion_sales', 'agent_sales', 'notion', 'ca_notion'),
     });
+    for (const id of ['agent_support', 'agent_sales']) await enroll(store, id);
     const rotation = (members: ReturnType<typeof groupMembers>) => store.applySignInGroup({
+      editor: { membershipId: 'creator_agent_sales' },
       adapterId: 'composio', accountRef: 'ca_notion', members,
       shared: { ...sharedPolicy(support), accountRef: 'ca_notion_rotated' },
       lifecycle: 'ready',
@@ -810,7 +819,10 @@ test('a sign-in group change applies to every member or to none', async () => {
     );
     assert.deepEqual(await store.listConnectionAccounts('T_PLATFORM'), before);
 
+    assert.equal((await store.getAgentFunding('agent_support')).kind, 'engine');
     const rotated = await rotation(groupMembers(group));
+    assert.equal((await store.getAgentFunding('agent_support')).kind, 'unavailable');
+    assert.equal((await store.getAgentFunding('agent_sales')).kind, 'engine');
     assert.deepEqual(
       rotated.map((account) => account.policy.kind === 'managed' && account.policy.accountRef),
       ['ca_notion_rotated', 'ca_notion_rotated'],

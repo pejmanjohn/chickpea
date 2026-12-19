@@ -488,6 +488,7 @@ export interface WorkspaceManagementServiceInput {
     | 'listUserAgents'
     | 'getAgent'
     | 'getAgentFunding'
+    | 'suspendAgentFunding'
     | 'createAgent'
     | 'updateAgent'
     | 'deleteAgent'
@@ -2732,7 +2733,7 @@ export class WorkspaceManagementService {
     if (!workspaceId) throw new ManagementError('invalid_request', 'The connection was not found.');
     let check: SavedConnectionKeyCheck;
     try {
-      check = await this.stores.saveConnectionKey({
+      check = await this.agentWrite(actor, input, () => this.stores.saveConnectionKey!({
         agentId: agent.id,
         connectionId: account.id,
         actor: { workspaceId, actorMembershipId: actor.membershipId },
@@ -2741,7 +2742,7 @@ export class WorkspaceManagementService {
         ...(input.authShape ? { authShape: input.authShape } : {}),
         expectedRevision: account.revision,
         surface: actor.origin.kind,
-      });
+      }));
     } catch (error) {
       if (!(error instanceof ConnectionKeyRefusedError)) throw error;
       if (key === undefined) throw new ManagementError(error.code, savedKeyStillUnused(error.check));
@@ -2872,10 +2873,10 @@ export class WorkspaceManagementService {
       import('../config/api-oauth.ts'),
     ]);
     try {
-      await saveRegisteredMcpOAuthClientId(connectionAccountOAuthRef(account.id), {
+      await this.agentWrite(actor, input, () => saveRegisteredMcpOAuthClientId(connectionAccountOAuthRef(account.id), {
         ...(input.clientId !== undefined ? { clientId: input.clientId } : {}),
         ...(input.issuer ? { issuer: input.issuer } : {}),
-      }, this.stores.settings);
+      }, this.stores.settings!));
     } catch (error) {
       if (error instanceof McpOAuthError) throw new ManagementError('invalid_request', 'That OAuth client ID is not one Chickpea can send.');
       throw error;
@@ -2904,7 +2905,8 @@ export class WorkspaceManagementService {
     }
     if (!this.stores.settings) throw new ManagementError('invalid_request', 'Saving an OAuth app is unavailable.');
     const { saveCustomApiOAuthClientId } = await import('../config/api-oauth-custom.ts');
-    if (!await saveCustomApiOAuthClientId(this.stores.settings, account.id, account.policy.oauthServer, input.clientId)) {
+    const server = account.policy.oauthServer;
+    if (!await this.agentWrite(actor, input, () => saveCustomApiOAuthClientId(this.stores.settings!, account.id, server, input.clientId))) {
       throw new ManagementError('invalid_request', 'That OAuth client ID is not one Chickpea can send.');
     }
   }
@@ -8078,7 +8080,27 @@ export class WorkspaceManagementService {
     return channel?.label ?? grants.find(({ channelLabel }) => channelLabel)?.channelLabel;
   }
 
+  private async agentWrite<T>(
+    actor: LiveManagementActor, operation: ManagementOperation | { agentId: string }, write: () => Promise<T>,
+  ): Promise<T> {
+    const ids = ['agentId' in operation ? operation.agentId : undefined];
+    if ('routineId' in operation && operation.routineId) {
+      ids.push((await this.stores.config.getAgentScheduleReference(operation.routineId))?.agentId);
+    }
+    const { withAgentEdit } = await import('../config/agent-edit.ts');
+    return withAgentEdit(this.stores.config, actor.membershipId, ids, write);
+  }
+
   private async executeImmediate(
+    actor: LiveManagementActor,
+    mutationId: string,
+    operation: ManagementOperation,
+    prepared: ManagementPreparedItem,
+  ): Promise<ImmediateMutation> {
+    return this.agentWrite(actor, operation, () => this.applyImmediate(actor, mutationId, operation, prepared));
+  }
+
+  private async applyImmediate(
     actor: LiveManagementActor,
     mutationId: string,
     operation: ManagementOperation,
@@ -8546,6 +8568,16 @@ export class WorkspaceManagementService {
     prepared?: ManagementPreparedItem,
     basis: 'confirmation' | 'direct' = 'confirmation',
   ): Promise<ImmediateMutation> {
+    return this.agentWrite(actor, operation, () => this.applyConfirmed(actor, operation, proposalId, prepared, basis));
+  }
+
+  private async applyConfirmed(
+    actor: LiveManagementActor,
+    operation: ManagementOperation,
+    proposalId: string,
+    prepared: ManagementPreparedItem | undefined,
+    basis: 'confirmation' | 'direct',
+  ): Promise<ImmediateMutation> {
     if (prepared) {
       await this.assertPreparedAgentExists(prepared, operation.kind === 'delete_agent');
     }
@@ -8818,7 +8850,7 @@ export class WorkspaceManagementService {
     const immediatePrepared = prepared?.agentCredentialIncarnation
       ? { ...freshPrepared, agentCredentialIncarnation: prepared.agentCredentialIncarnation }
       : freshPrepared;
-    return this.executeImmediate(actor, proposalId, operation, immediatePrepared);
+    return this.applyImmediate(actor, proposalId, operation, immediatePrepared);
   }
 
   private async targetRevisions(operation: ManagementOperation): Promise<Record<string, number>> {

@@ -917,6 +917,7 @@ async function scheduledRunSettlement(
     chat: {
       postMessage: async (message: { text?: string; blocks?: Array<Record<string, unknown>> }) => {
         events.push('slack-post');
+        if (suffix === 'subscription_refused') assert.equal((message as { channel?: string }).channel, 'C_TEST');
         messages.push({ text: message.text ?? '', blocks: message.blocks ?? [] });
         if (input.rejection === 'unknown') throw new Error('socket hang up');
         if (input.rejection) throw { data: { ok: false, error: input.rejection } };
@@ -1067,6 +1068,19 @@ test('a scheduled run that ran out of usage, before or after a tool call, is not
     assert.deepEqual(creditBacks, []);
     assert.equal(JSON.stringify(messages).includes(CREDITED_BACK), false);
   }
+});
+
+test('a standalone subscription refusal posts one generic failure in the schedule destination', async t => {
+  const { ModelAccessError } = await import('../src/config/model-access.ts');
+  const { run, messages } = await scheduledRunSettlement(t, 'subscription_refused', {
+    port: false, env: {}, handle: () => fakeHandle({
+      readError: new ModelAccessError('scope_missing', 'Scheduled runs cannot use subscription funding.'),
+    }),
+  });
+  assert.deepEqual([run?.status, run?.failureClass], ['failed', 'tool_failed']);
+  assert.equal(messages.length, 1);
+  assert.match(JSON.stringify(messages), /The routine could not complete safely/);
+  assert.doesNotMatch(JSON.stringify(messages), /subscription funding/);
 });
 
 test('a scheduled run gets the out-of-usage notice only for a hosted installation\'s credits refusal', async (t) => {

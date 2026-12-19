@@ -1,4 +1,4 @@
-import { replyFunding } from '../config/agent-funding-read.ts';
+import { queueFunding } from './turn-payer.ts';
 import { hasTurnPayers, storedPayer, permitsPlan, permitsContributor, type TurnPayer } from './turn-payer.ts';
 import { parseFrontDeskHandoff } from './front-desk-tool.ts';
 import { RUN_RECEIPT_KEY_PREFIXES } from './run-receipt-keys.ts';
@@ -2722,8 +2722,9 @@ export class TurnJobStoreLogic {
     if (!row.observation_json) return undefined;
     const observation = parseFlueObservation(JSON.parse(String(row.observation_json)));
     const agentId = row.agent;
+    const value = typeof agentId === 'string' ? queueFunding(this.db, agentId) : undefined;
     return {
-      ...(typeof agentId === 'string' ? { agentFunding: { agentId, value: replyFunding({ db: this.db }, agentId) } } : {}),
+      ...(typeof agentId === 'string' && value ? { agentFunding: { agentId, value } } : {}),
       ...observation,
       turnJobId: String(row.id),
       instanceId,

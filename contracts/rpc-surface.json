@@ -2573,6 +2573,24 @@
             ]
           }
         },
+        "configSuspendAgentFunding": {
+          "params": [
+            {
+              "name": "id",
+              "type": "string"
+            },
+            {
+              "name": "membershipId",
+              "type": "string"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "void"
+            ]
+          }
+        },
         "configUpdateAgent": {
           "params": [
             {
@@ -21199,6 +21217,16 @@
       "object": {
         "accountRef": "string",
         "adapterId": "string",
+        "editor?": {
+          "union": [
+            "\"system\"",
+            {
+              "object": {
+                "membershipId": "string"
+              }
+            }
+          ]
+        },
         "join?": "#AgentOwnedConnectionInput",
         "lifecycle?": {
           "union": [

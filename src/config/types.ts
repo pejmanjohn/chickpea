@@ -1143,6 +1143,8 @@ export interface AgentOwnedConnection {
  * `adapterId` and `accountRef`, each at its current revision.
  */
 export interface SignInGroupChange {
+  /** A rotation replaces the credential for every sibling, even on another Agent. */
+  editor?: 'system' | { membershipId: string };
   adapterId: string;
   accountRef: string;
   members: ReadonlyArray<{

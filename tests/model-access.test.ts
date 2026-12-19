@@ -755,6 +755,11 @@ test('a creator edit carries funding but the Flue lookup refuses the previous en
     });
     const lookup = () => work(AGENT_OPERATION, context, () => lookupAttemptModelAccess(context, async () => env));
     assert.ok('engineModel' in await lookup());
+    const { engineAccess } = await import('../src/agents/engine-route.ts');
+    const current = await config.getAgentFunding(agentId);
+    assert.throws(() => engineAccess(env, {
+      ...plan, imageCapability: { role: 'image', filled: true, acceptsImageInput: true },
+    }, current, turnJobId), { reason: 'route_changed' });
     await config.updateAgent(agentId, {}, revision, { kind: 'creator', membershipId: ownerMembershipId });
     assert.equal((await config.getAgentFunding(agentId)).kind, 'engine');
     await assert.rejects(lookup(), { reason: 'route_changed' });
@@ -1016,4 +1021,44 @@ test('a provider error that echoes the injected key never records it', async (t)
   assert.equal(sent[0]?.apiKey, KEY_A1, 'the request itself carried the key');
   assert.equal(result.errorMessage, '401 invalid x-api-key: [redacted]');
   assert.equal(events.some((event) => event.includes(KEY_A1)), false);
+});
+
+test('only the pinned engine model can serve any purpose, including attachment analysis', async () => {
+  const { modelAccessRequest, withModelRequestPurpose, currentModelRequestPurpose } =
+    await import('../src/config/model-access.ts');
+  const { createSlackAttachmentAnalysis } = await import('../src/slack/attachment-context.ts');
+  const { MODEL_REQUEST_PURPOSES } = await import('../src/usage/model-requests.ts');
+  const engineModel = 'claude-code/probe-model';
+  const interceptor = createModelAccessInterceptor({
+    lookup: async () => ({ env: undefined, engineModel, agentId: 'sprout' }),
+    installationGrants: async () => assert.fail('no grant on an engine turn'),
+  });
+  await interceptor(AGENT_OPERATION, attemptContext('engine'), async () => {
+    const model = { provider: 'claude-code', id: 'probe-model' } as Model<'anthropic-messages'>;
+    for (const purpose of MODEL_REQUEST_PURPOSES) {
+      await withModelRequestPurpose(purpose, async () => {
+        for (const provider of ['cloudflare-workers-ai', 'anthropic']) {
+          assert.throws(() => modelAccessRequest(provider, { ...model, provider }, undefined),
+            { code: 'provider_mismatch' });
+        }
+        assert.throws(() => modelAccessRequest(model.provider, { ...model, id: 'other' }, undefined),
+          { code: 'provider_mismatch' });
+      });
+    }
+    const result = await createSlackAttachmentAnalysis({
+      intake: { kind: 'ready', request: 'Read this.', count: 1, fileIds: ['F1'] },
+      model: engineModel, gateway: {} as never,
+      normalize: async () => ({
+        attachments: [{ kind: 'text', ordinal: 1, fileId: 'F1', filename: 'order.txt', text: 'order',
+          label: 'Attachment 1', representation: 'text_original', contentType: 'text/plain' }],
+        failures: [], totalBytes: 5, totalCharacters: 5,
+      }),
+      async prompt(_, options) {
+        assert.deepEqual([currentModelRequestPurpose(), options.model, options.tools], ['attachment', engineModel, []]);
+        modelAccessRequest(model.provider, model, undefined);
+        return { text: 'One order.' };
+      },
+    });
+    assert.equal(result.successCount, 1);
+  });
 });
