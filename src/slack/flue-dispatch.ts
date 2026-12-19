@@ -658,7 +658,7 @@ async function dispatchAndObserve(input: PromptSlackAgentInput): Promise<AgentDi
       throw new AgentReplyReadInterrupted(error);
     }
     const kind = classifyFlueRunFailure(error);
-    if (error.outcome !== 'aborted' && !input.firstStart?.stopped()) {
+    if (!await import('./prompt-failure.ts').then(m => m.stoppedJob(input.turnId, input.env)).catch(() => false)) {
       logDispatchFailure('settlement_failed', receipt.submissionId, undefined, error);
     }
     let checkpoint: FlueSettlementCheckpointV1;

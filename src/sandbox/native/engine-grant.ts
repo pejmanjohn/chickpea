@@ -49,7 +49,7 @@ export function launchGrant(
       (previous.session === 'open' || (call.consumer && !previous.consumer && previous.session === 'stopping')) ? previous : 'no_grant';
     if (previous.job.submissionId !== replaces || job.expiresAt !== previous.job.expiresAt) return 'busy';
     if (previous.launches >= MAX_TURN_LAUNCHES) return 'launch_limit';
-    if (previous.session !== 'erased' || job.submissionId === previous.first.submissionId) return 'no_grant';
+    if (previous.cancelAt || previous.session !== 'erased' || job.submissionId === previous.first.submissionId) return 'no_grant';
   } else if (replaces) return 'no_grant';
   return {
     ...(call.attachBy ? { attachBy: call.attachBy, ...(call.consumer ? { consumer: call.consumer } : {}) } : {}),

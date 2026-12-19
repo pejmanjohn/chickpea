@@ -45,10 +45,20 @@ export async function releaseEarly(env: PromptSlackAgentInput['env'], plan: Runt
   const stop = mode === 'stop';
   const { turn, hostId, job } = identity(plan, turnJobId, instanceId, submissionId);
   try {
-    const release = async () => connectEngine(env, hostId).engineLink({ op: 'release', turn, first: job(early),
-      opened: [early.executionId], ...(stop ? { stop: true } : {}), ...(mode === 'unattached' ? { unattachedOnly: true } : {}) });
-    const result = await within(release().catch(release), 6000);
-    if (result?.ok && result.spent) {
+    const release = async (fence: boolean) => connectEngine(env, hostId).engineLink({ op: 'release', turn, first: job(early),
+      opened: [early.executionId], ...(fence ? { stop: true } : {}), ...(mode === 'unattached' ? { unattachedOnly: true } : {}) });
+    // A previous companion rejects the extra field. Its exact release
+    // still revokes the grant. Flue's separate abort remains in force.
+    const result = await within((async () => {
+      const first = await release(stop).catch(() => release(stop)).catch(() => undefined);
+      if (stop && !first?.ok) return release(false);
+      return first;
+    })(), 6000).catch(() => undefined);
+    if (!result?.ok) {
+      console.warn({ event: 'chickpea.native_engine.release_unconfirmed' });
+      return;
+    }
+    if (result.spent) {
       const { recordOrphanRequest } = await import('../config/model-access.ts');
       const { usageInstallationId } = await import('../usage/model-requests.ts');
       const report = stop && result.report?.state !== 'unknown' ? result.report : undefined;

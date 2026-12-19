@@ -184,8 +184,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
         } catch (error) {
           // A Stop can reach the companion before either the abort or
           // the next authority check reaches Flue.
-          if (args[1].aborted) onStop();
-          if (!stopped && error instanceof EngineLinkRefused) {
+          if (!stopped && (args[1].aborted || error instanceof EngineLinkRefused)) {
             const finish = timing.start('link', 'authorize_interruption');
             let count = 0;
             await engineStepRefusal({ turnJobId, instanceId, submissionId, authority, onStop,

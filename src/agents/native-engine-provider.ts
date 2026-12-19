@@ -6,7 +6,7 @@ import {
 } from '@earendil-works/pi-ai';
 import type { FlueExecutionInterceptor } from '@flue/runtime';
 
-import { noteStoppedPrompt } from '../slack/agent-failure-diagnostics.ts';
+import { noteStoppedPrompt } from '../observability/prompt.ts';
 import { currentModelRequestPurpose } from '../config/model-access.ts';
 import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
 import { specs } from '../sandbox/native/engine-spec.ts';
@@ -110,7 +110,7 @@ const engineStep: StreamFunction = (model, context, options) => {
     try {
       return await turn.harness.step(context.messages, signal, append);
     } finally {
-      if (signal.aborted || turn.stopped?.()) {
+      if (turn.stopped?.()) {
         noteStoppedPrompt();
         // Flue settles as aborted only when its own runner abort arrives.
         // State can see Stop first. Give the outbox one bounded abort window.

@@ -543,7 +543,7 @@ export class UsageStoreLogic {
       billingRunId,
     );
     // Started reports give a lower bound. Missing counts stay unknown.
-    if (typeof run?.engine === 'string') this.db.run(`UPDATE usage_measurements SET
+    if (Number(run?.measurements) === 1 && typeof run?.engine === 'string') this.db.run(`UPDATE usage_measurements SET
       (input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,total_tokens,usage_completeness)
         = (i,o,r,w,i+o+r+w,'partial') FROM
       (SELECT SUM(input_tokens) i,SUM(output_tokens) o,SUM(cache_read_tokens) r,SUM(cache_write_tokens) w
@@ -1994,7 +1994,8 @@ function sameAdmission(operation: UsageOperation, input: AdmitUsageOperationInpu
 }
 
 function sameTerminal(measurement: UsageMeasurement, input: RecordUsageTerminalInput): boolean {
-  // Replaying the original stopped terminal must preserve derived counts.
+  // Only our UPDATE can produce partial + stream_interrupted. Validation
+  // requires usage_partial for every caller-supplied partial measurement.
   if (measurement.operationStatus === 'interrupted' && measurement.usageCompleteness === 'partial' &&
       measurement.usageUnknownReason === 'stream_interrupted' && input.usageCompleteness === 'not_reported' &&
       ['claude-code', 'codex'].includes(measurement.providerRoute ?? '')) {

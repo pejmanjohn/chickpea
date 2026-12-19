@@ -413,3 +413,92 @@ for (const lost of ['stop', 'erase']) {
     assert.equal((await f.progress(job, { kind: 'erase' })).kind, 'erased');
   });
 }
+
+test('the alarm destroys and retires a fenced grant when even the retry cannot confirm Stop', async t => {
+  const f = setup(t);
+  const { job } = await f.started();
+  let attempts = 0;
+  f.container.state.beforeFetch = async body => {
+    if (JSON.parse(body).request?.command.kind === 'stop') {
+      attempts++;
+      throw new Error('daemon unreachable');
+    }
+  };
+  assert.deepEqual(await f.link({ ...release(job), stop: true }), { ok: false, reason: 'lost' });
+  assert.equal(f.container.calls.killed, 0);
+  f.clock.now = f.storage.alarm!;
+  await f.alarm();
+  assert.equal(attempts, 2);
+  assert.equal(f.container.calls.killed, 1);
+  assert.equal((await f.deps.store.read()).phase, 'retired');
+});
+
+test('only an exact first-job Stop covers a relaunched turn', async t => {
+  const f = setup(t);
+  const { job } = await f.started();
+  await f.replaced(job);
+  assert.equal((await f.link(release(job))).ok, false);
+  assert.equal((await f.link({ ...release({ ...job, expiresAt: job.expiresAt - 1 }), stop: true })).ok, false);
+  assert.ok((await f.link({ ...release(job), stop: true })).ok);
+  await setImmediate();
+  assert.equal(f.container.calls.killed, 1);
+});
+
+test('an erased predecessor with a pending Stop cannot be replaced', async t => {
+  const f = setup(t);
+  const { job } = await f.started();
+  await f.progress(job, { kind: 'stop' });
+  await f.progress(job, { kind: 'erase' });
+  await f.deps.store.change(({ slot }) => {
+    assert.equal(slot.phase, 'active');
+    slot.grant.cancelAt = f.clock.now + 5000;
+  });
+  assert.equal((await f.link({ ...start(jobFor(job.expiresAt)), replaces: job.submissionId })).ok, false);
+  assert.equal(f.container.launches.length, 1);
+});
+
+test('early release retries the previous companion shape after a strict refusal', async t => {
+  const { releaseEarly } = await import('../src/slack/early-engine.ts');
+  const f = setup(t);
+  const { job } = await f.started();
+  const calls: boolean[] = [];
+  const env = { CHICKPEA_NATIVE_ENGINES: '[]', ENGINE: { idFromName: String, get: () => ({
+    engineLink(call: Parameters<typeof f.link>[0]) {
+      calls.push('stop' in call);
+      // The previous strict release schema had no stop key.
+      if ('stop' in call) return { ok: false, reason: 'unavailable' };
+      return f.link(call);
+    },
+  }) } };
+  await releaseEarly(env as unknown as Parameters<typeof releaseEarly>[0], {
+    model: job.model, agentId: turn.agentId, actorMembershipId: turn.ownerMembershipId,
+    runtimeModelRoute: { source: 'native_engine', engine: job.harness },
+  } as Parameters<typeof releaseEarly>[1], {
+    ...turn, submissionId: turn.flueSubmissionId, early: { executionId: job.submissionId, expiresAt: job.expiresAt },
+  } as unknown as Parameters<typeof releaseEarly>[2], 'stop');
+  await setImmediate();
+  assert.deepEqual(calls, [true, false]);
+  assert.equal(f.container.calls.killed, 1);
+  assert.equal(f.grant(), undefined);
+});
+
+test('a daemon still stopping is polled to confirmation before release returns', async t => {
+  const f = setup(t);
+  const { job } = await f.started();
+  const port = f.container.api.getTcpPort(4319);
+  let stops = 0;
+  f.container.api.getTcpPort = () => ({
+    async fetch(req) {
+      const kind = JSON.parse(await req.clone().text()).request?.command?.kind;
+      const response = await port.fetch(req);
+      if (kind !== 'stop' || ++stops !== 1) return response;
+      const body = await response.json() as { reply: { progress: { kind: string } } };
+      body.reply.progress.kind = 'stopping';
+      return Response.json(body);
+    },
+  });
+  assert.ok((await f.link({ ...release(job), stop: true })).ok);
+  assert.equal(stops, 2);
+  await setImmediate();
+  assert.equal(f.container.calls.killed, 1);
+});

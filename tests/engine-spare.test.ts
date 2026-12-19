@@ -1598,3 +1598,38 @@ for (const phase of ['poll', 'result', 'before attach', 'erase', 'consumer stop'
     assert.equal((await rpc.engineLink({ ...claim, consumer })).ok, false);
   });
 }
+
+for (const attached of [false, true]) {
+  test('a durable Stop fence denies ' + (attached ? 'poll and result' : 'late attach') + ' before cleanup', async t => {
+    const { l, f, job } = await parked(t);
+    const rpc = l.engine(job.ref);
+    assert.ok((await job.start()).ok);
+    const claim = { op: 'claim' as const, turn: job.prepare.turn, request: { job: job.first, command: startCommand },
+      attachBy: Date.now() + 10_000 };
+    const consumer = crypto.randomUUID();
+    assert.ok((await rpc.engineLink(claim)).ok);
+    if (attached) assert.ok((await rpc.engineLink({ ...claim, consumer })).ok);
+    const release = { op: 'release' as const, turn: claim.turn, first: job.first, opened: [job.first.submissionId], stop: true as const };
+    f.container.state.beforeFetch = async () => { throw new Error('lost stop'); };
+    assert.equal((await rpc.engineLink(release)).ok, false);
+    assert.ok(f.grant()?.cancelAt);
+    f.container.state.beforeFetch = undefined;
+    const before = f.container.calls.fetched;
+    if (attached) {
+      for (const command of [{ kind: 'poll' }, { kind: 'result', seq: 2, output: 'ok' }] as const) {
+        assert.deepEqual(await rpc.engineLink({ op: 'exchange', consumer, request: { job: job.first, command } }),
+          { ok: false, reason: 'no_grant' });
+      }
+    } else assert.deepEqual(await rpc.engineLink({ ...claim, consumer }), { ok: false, reason: 'no_grant' });
+    assert.equal(f.container.calls.fetched, before);
+    assert.ok((await rpc.engineLink(release)).ok);
+    await l.settle();
+    if (attached) for (const kind of ['stop', 'erase'] as const) {
+      const replay = (reader: string, first = job.first) =>
+        rpc.engineLink({ op: 'exchange', consumer: reader, request: { job: first, command: { kind } } });
+      assert.ok((await replay(consumer)).ok);
+      assert.equal((await replay(crypto.randomUUID())).ok, false);
+      assert.equal((await replay(consumer, { ...job.first, expiresAt: job.first.expiresAt - 1 })).ok, false);
+    }
+  });
+}

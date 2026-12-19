@@ -1,3 +1,4 @@
+import { classifyPromptFailure } from './prompt.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 
@@ -1396,11 +1397,11 @@ export class ModelStepMarks {
       this.open.delete(turnId);
       const { usage, output, finishReason } = event.response;
       const { request } = event;
-      emitRuntimeLatency('model_step', {
+      const write = (stopped: boolean) => emitRuntimeLatency('model_step', {
         turnRef: opaqueTurnRef(readTurnJobId(turnJobIdOf)),
         modelToken: modelToken(request && `${request.providerId}/${request.requestedModel}`),
         purpose: event.purpose,
-        outcome: event.isError && finishReason !== 'aborted' ? 'error' : finishReason,
+        outcome: stopped ? 'aborted' : event.isError ? 'error' : finishReason,
         durationMs: event.durationMs,
         firstTokenMs: open?.firstTokenAt === undefined ? undefined : open.firstTokenAt - open.startedAt,
         firstTextMs: open?.firstTextAt === undefined ? undefined : open.firstTextAt - open.startedAt,
@@ -1419,6 +1420,8 @@ export class ModelStepMarks {
         clearedToolUses: open?.cleared?.toolUses,
         clearedInputTokens: open?.cleared?.inputTokens,
       }, this.sink);
+      if (event.isError) classifyPromptFailure(write);
+      else write(false);
     } catch {
       // Observability is best effort and never changes the model request.
     }

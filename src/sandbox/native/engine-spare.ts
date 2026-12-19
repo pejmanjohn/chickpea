@@ -349,8 +349,9 @@ export class SpareRouter {
     return true;
   }
 
-  alarm() {
-    return this.serial(async () => {
+  async alarm() {
+    let cancelling = false;
+    await this.serial(async () => {
       const route = await this.read();
       const { now, until, store } = this.deps;
       if (route?.kind === 'blank') {
@@ -409,8 +410,18 @@ export class SpareRouter {
         this.route = undefined;
         return;
       }
+      // A bound route is immutable through cancellation. Let forwarded
+      // cleanup reach the engine queue while the alarm waits for the daemon.
+      if (route?.kind === 'bound') {
+        const slot = await store.read();
+        if (slot.phase === 'active' && slot.grant.cancelAt) {
+          cancelling = true;
+          return;
+        }
+      }
       await this.state.alarm();
       if (route?.kind === 'bound' && (await store.read()).phase === 'absent') this.route = undefined;
     });
+    if (cancelling) await this.state.alarm();
   }
 }

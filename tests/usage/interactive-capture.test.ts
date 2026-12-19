@@ -1081,6 +1081,9 @@ test('an interrupted native turn counts only its own observed reply tokens, incl
   const store = new SqliteUsageStore(':memory:');
   try {
     const runId = 'sub_native';
+    const terminal = store.recordTerminal.bind(store);
+    let original: RecordUsageTerminalInput;
+    store.recordTerminal = input => terminal(original = input);
     const recorder = () => new InteractiveUsageRecorder({
       turn, assignment, requestedModel: assignment.model!, operationId: 'msg_native', executionId: 'exec_native',
       store, now: () => 4_000_000, engine: 'claude-code', billingRunId: () => runId,
@@ -1094,10 +1097,31 @@ test('an interrupted native turn counts only its own observed reply tokens, incl
     const request = { ...modelRequest('late', runId, null), provider: 'claude-code', outcome: 'stopped' as const };
     await store.recordModelRequest(request);
     await store.recordModelRequest(request);
-    await recorder().recordStopped();
+    await terminal(original!);
     assert.equal((await measurement()).totalTokens, 1500);
     assert.equal((await measurement()).usageCompleteness, 'partial');
     assert.equal((await measurement()).estimateAmountMicros, null);
+  } finally {
+    store.close();
+  }
+});
+
+test('two interrupted engine measurements cannot each take the same late request', async () => {
+  const store = new SqliteUsageStore(':memory:');
+  try {
+    const runId = 'sub_shared';
+    for (const id of ['one', 'two']) {
+      const recorder = new InteractiveUsageRecorder({
+        turn, assignment, requestedModel: assignment.model!, operationId: 'msg_' + id, executionId: 'exec_' + id,
+        store, now: () => 4_000_000, engine: 'claude-code', billingRunId: () => runId,
+      });
+      await recorder.admit();
+      await recorder.recordStopped();
+    }
+    await store.recordModelRequest({ ...modelRequest('late', runId, null), provider: 'claude-code', outcome: 'stopped' });
+    for (const id of ['one', 'two']) {
+      assert.equal((await store.getOperation('msg_' + id))!.measurements[0]!.totalTokens, null);
+    }
   } finally {
     store.close();
   }

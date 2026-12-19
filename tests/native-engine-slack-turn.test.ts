@@ -333,8 +333,9 @@ function piStandIn() {
     contextWindow: 200_000, maxTokens: 8_192,
   } as Model<'anthropic-messages'>;
   const script: PiReply[] = [];
+  const pending: { abort?: () => Promise<void> } = {};
   const replies: Message[][] = [];
-  const answer = (sent: Model<string>, content: AssistantMessage['content']): AssistantMessageEventStream => {
+  const answer = (sent: Model<string>, content: AssistantMessage['content'], signal?: AbortSignal): AssistantMessageEventStream => {
     const stream = createAssistantMessageEventStream();
     const final: AssistantMessage = {
       role: 'assistant', content, api: sent.api, provider: sent.provider, model: sent.id, timestamp: Date.now(),
@@ -345,6 +346,14 @@ function piStandIn() {
     queueMicrotask(() => {
       const partial: AssistantMessage = { ...final, content: [] };
       stream.push({ type: 'start', partial: { ...partial } });
+      if (pending.abort && signal) {
+        signal.addEventListener('abort', () => {
+          stream.push({ type: 'error', reason: 'aborted', error: { ...partial, stopReason: 'aborted', errorMessage: 'Aborted.' } });
+          stream.end();
+        }, { once: true });
+        setTimeout(pending.abort, 10);
+        return;
+      }
       content.forEach((block, contentIndex) => {
         partial.content = [...partial.content, block];
         if (block.type === 'text') {
@@ -369,6 +378,7 @@ function piStandIn() {
     }
     // Exercise the provider fetch wrapper against the in-process HTTP stand-in.
     void options?.fetch?.('http://127.0.0.1/offline-model');
+    if (pending.abort) return answer(sent, [], options?.signal);
     replies.push(context.messages);
     const next = script.shift();
     assert.ok(next, 'a scripted Pi reply remains for every Pi step');
@@ -378,7 +388,7 @@ function piStandIn() {
     id: 'anthropic', auth: { apiKey: { name: 'stand-in', resolve: async () => ({ auth: {} }) } },
     models: [model], api: { stream, streamSimple: stream },
   }));
-  return { script, replies, requests };
+  return { script, replies, requests, pending };
 }
 
 const ingress = new Hono().route('/channels/slack', channel.route());
@@ -548,7 +558,10 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
       });
       const runtime = await start({ agents: [ChickpeaSlack], providers: [] });
       const passThrough: FlueExecutionInterceptor = (_operation, _context, next) => next();
-      const steps = new ModelStepMarks();
+      const outcomes: unknown[] = [];
+      const steps = new ModelStepMarks(Date.now, { info(record) {
+        if (record.event === 'model_step') outcomes.push(record.outcome);
+      } });
       const instruments: Array<[FlueExecutionInterceptor, Parameters<typeof instrument>[0]['observe']?]> = [
         [agentFailureDiagnosticsInterceptor, observeAgentResultDiagnostics],
         [responseMetadataInterceptor, observeResponseMetadata],
@@ -893,6 +906,55 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.equal(checkpoints, 2);
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'Ready.']]);
         });
+
+        // The no-Stop cases pin the pre-fence failure sequence, including
+        // both Flue prompt interceptors and the runner's own failure.
+        async function abortDuringModel(engine: boolean, stop: boolean) {
+          const errors: string[] = [];
+          const saved = console.error;
+          console.error = (line, facts) => { errors.push(facts?.stage ?? line); };
+          const start = outcomes.length;
+          const finish = Promise.withResolvers<void>();
+          const seen = standIn.seen;
+          if (engine) {
+            seen.continueAnswer = finish.promise;
+            laneEnv!.CHICKPEA_SLACK_ANSWER_RELEASE = 'host';
+          }
+          try {
+            const result = await say({ user: OWNER, text: 'Where is order 43?', mode: engine ? 'host' : 'answer',
+              async during(root) {
+                const abort = async () => {
+                  if (stop) assert.equal(state.turnJobs.steer({
+                    kind: 'stop', threadKey: `${TEAM}:${PUBLIC_CHANNEL}:${root}`, source: 'typed',
+                    stopperUserId: OWNER, cutoffTs: timestamp(),
+                  }).outcome, 'stopped');
+                  await abortSlackThreadAgent(state.turnJobs.runnerView(`msg:${PUBLIC_CHANNEL}:${root}`).job!.dispatchEnvelope!);
+                };
+                if (!engine) pi.pending.abort = abort;
+                else seen.interrupt = async point => {
+                  if (point !== 'poll') return;
+                  seen.interrupt = undefined;
+                  await abort();
+                };
+              },
+            });
+            assert.deepEqual({ errors, outcome: outcomes.slice(start), status: result.turnRow.status },
+              stop ? { errors: [], outcome: ['aborted'], status: 'interrupted' } : {
+                errors: ['[chickpea] agent model turn failed:', '[chickpea] agent execution failed:',
+                  '[chickpea] agent execution failed:', 'settlement_failed', '[chickpea] agent run failed:'],
+                outcome: ['error'], status: 'failed',
+              });
+          } finally {
+            console.error = saved;
+            delete pi.pending.abort;
+            finish.resolve();
+            seen.continueAnswer = seen.interrupt = undefined;
+            delete laneEnv!.CHICKPEA_SLACK_ANSWER_RELEASE;
+          }
+        }
+
+        await t.test('Pi abort without a Stop preserves failure diagnostics', () => abortDuringModel(false, false));
+        await t.test('Pi abort with a recorded Stop is quiet', () => abortDuringModel(false, true));
 
         await t.test('a thread whose first turn ran on Pi: the native turn works and receives no Pi tool result', async () => {
           pi.requests.length = resolutions = 0;
@@ -1562,6 +1624,8 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             seen.worker = false;
           }
         });
+
+        await t.test('engine abort without a Stop preserves failure diagnostics', () => abortDuringModel(true, false));
 
         for (const phase of ['poll', 'prefix', 'result', 'before attach', 'after answer']) {
           await t.test('early Stop during ' + phase + ' seals once and accounts for the request', async () => {
