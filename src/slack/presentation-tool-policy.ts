@@ -326,6 +326,11 @@ function artifactDeliveryAttempted(state: PresentationToolPolicyState): boolean 
   return state.artifactDeliveryAttempted || state.fileDeliveryAttempted?.() === true;
 }
 
+export function checkRoutineFiles() {
+  const active = submissionPolicy.getStore();
+  if (active) assertFileDeliveryChecked(active);
+}
+
 function assertFileDeliveryChecked(state: PresentationToolPolicyState): void {
   if (state.fileDeliveryPending?.()) {
     throw new Error('Finish file delivery with complete_file_delivery before declaring the final presentation.');

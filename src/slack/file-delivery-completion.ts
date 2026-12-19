@@ -270,6 +270,21 @@ export function createFileDeliveryCompletion(update: StateSetter<FileDeliverySta
 
 export type FileDeliveryCompletion = ReturnType<typeof createFileDeliveryCompletion>;
 
+export function fileCheckSignal(
+  plan: RuntimePlanV2, delivery: { type: string; attributes?: Record<string, string> }, envelope: string,
+) {
+  const { requesterText: _requesterText, ...attributes } = delivery.attributes ?? {};
+  return { kind: 'signal', type: FILE_DELIVERY_SIGNAL_TYPE, tagName: FILE_DELIVERY_SIGNAL_TAG,
+    attributes: { ...attributes, workspaceId: plan.conversation.workspaceId,
+      channelId: plan.conversation.channelId, boundThreadTs: plan.conversation.threadTs,
+      originalType: delivery.attributes?.originalType ?? delivery.type },
+    body: [
+      'The response has unchecked sandbox file work. Call complete_file_delivery with all existing final files the user should receive. Use files=[] if every remaining file is scratch or the user requested text only. This continuation can only read and export existing files: do not recreate files, generate images or charts, run shell commands, rerun the task, or retry failed/uncertain uploads. Already prepared files will be retained. The user never sees what you wrote before this check: only your reply after it reaches them. After the check, write your complete answer in full, with every detail and link, not a pointer to an earlier answer, and do not mention this check. Do not merely repeat a sandbox path. If this is a scheduled occurrence, resubmit the complete corrected message with submit_routine_result after the check.',
+      envelope,
+    ].join('\n\n'),
+  } as const;
+}
+
 /** The supported would-stop hook continues the same response and retains its sandbox and receipts. */
 export function useFileDeliveryCompletion(plan: RuntimePlanV2, discard: (fileIds: string[]) => void, enabled = true): FileDeliveryCompletion {
   const [renderState, update] = usePersistentState<FileDeliveryState>(FILE_DELIVERY_DATA_NAME, initialState());
@@ -287,16 +302,7 @@ export function useFileDeliveryCompletion(plan: RuntimePlanV2, discard: (fileIds
     const envelope = currentRequestEnvelopeText(delivery.body);
     if (unresolved && !state.repairRequested && envelope && delivery.kind === 'signal') {
       update((previous) => ({ ...previous, repairRequested: true }));
-      const { requesterText: _requesterText, ...attributes } = delivery.attributes ?? {};
-      append({ kind: 'signal', type: FILE_DELIVERY_SIGNAL_TYPE, tagName: FILE_DELIVERY_SIGNAL_TAG,
-        attributes: { ...attributes, workspaceId: plan.conversation.workspaceId,
-          channelId: plan.conversation.channelId, boundThreadTs: plan.conversation.threadTs,
-          originalType: delivery.attributes?.originalType ?? delivery.type },
-        body: [
-          'The response has unchecked sandbox file work. Call complete_file_delivery with all existing final files the user should receive. Use files=[] if every remaining file is scratch or the user requested text only. This continuation can only read and export existing files: do not recreate files, generate images or charts, run shell commands, rerun the task, or retry failed/uncertain uploads. Already prepared files will be retained. The user never sees what you wrote before this check: only your reply after it reaches them. After the check, write your complete answer in full, with every detail and link, not a pointer to an earlier answer, and do not mention this check. Do not merely repeat a sandbox path. If this is a scheduled occurrence, resubmit the complete corrected message with submit_routine_result after the check.',
-          envelope,
-        ].join('\n\n'),
-      });
+      append(fileCheckSignal(plan, delivery, envelope));
       return;
     }
     // Never publish an earlier revision if unchecked work may have changed it.

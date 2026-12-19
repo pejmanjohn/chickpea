@@ -32,7 +32,7 @@ export const ROUTINE_UNREAD_SOURCE_INSTRUCTION =
   'When the saved task names a source, such as a Slack List, channel, canvas, document or connected service, and you could not read it or did not read it, report that source as unknown and say why. Never report an unread source as empty, as having nothing due, or as having nothing to report. ' +
   'If other sources still gave verified findings that are useful on their own, deliver them with outcome="succeeded" and completeness="partial": say which source was unavailable and how the gap affects what the reader can decide, and leave out any recommendation that depends on the missing evidence.';
 
-export function useRoutineResult(): void {
+export function useRoutineResult(finish?: (result: RoutineModelResult, callId: string) => Promise<void>): void {
   useInstruction(ROUTINE_UNREAD_SOURCE_INSTRUCTION);
   useInstruction(
     'Finish by calling submit_routine_result. If an internal file-delivery check continues this response, check the files and submit the complete corrected result again. Only the latest submitted result is delivered. Ordinary assistant text and JSON are not a result.',
@@ -45,7 +45,8 @@ export function useRoutineResult(): void {
     description: 'Submit the one final result for this routine occurrence. message is its post. Only when the instructions ask for separate posts, each entry of moreMessages is one more post, in order.',
     input: RoutineModelResultSchema,
     output: v.string(),
-    run: ({ data: result }) => {
+    run: async ({ data: result, toolCallId }) => {
+      if (finish) await finish(result, toolCallId);
       writeResultData(result);
       return { output: 'Routine result submitted.', terminate: true };
     },

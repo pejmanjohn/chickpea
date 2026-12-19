@@ -256,7 +256,7 @@ async function respond() {
   if (mode === 'script') {
     const script = JSON.parse(readFileSync(reportFile + '.script', 'utf8'));
     for (const [index, { name, args }] of script.calls.entries()) {
-      await singleCall(use(name, args, 'toolu_edit_' + index));
+      await singleCall(use(name, args, 'toolu_edit_' + (report.resume ? 'resume_' : '') + index));
       await modelRequest();
     }
     answer(script.reply);

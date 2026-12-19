@@ -52,6 +52,7 @@ export interface SlackHarnessLink {
 type Authorization = 'start' | 'permit' | 'result' | 'answer' | 'read' | 'prefix' | 'refresh';
 
 export interface SlackSubmission {
+  prompt?(messages: Message[]): ReturnType<typeof slackHarnessPrompt>;
   shadow?: unknown;
   hostRelease?(): AnswerReleaseSetting | false;
   turnJobId: string;
@@ -241,7 +242,7 @@ export class SlackHarnessTurn {
   }
 
   private async start(messages: Message[], signal: AbortSignal): Promise<StepCommand> {
-    const prompt = slackHarnessPrompt(messages, this.submission.turnJobId);
+    const prompt = (this.submission.prompt ?? slackHarnessPrompt)(messages, this.submission.turnJobId);
     // Flue appends this environment line from its own clock. Pin only that line
     // on the first native submission to the instant staged with the delivery.
     const staged = this.submission.shadow;
@@ -328,7 +329,7 @@ export class SlackHarnessTurn {
       throw new Error('Missing or mismatched Slack tool result.');
     }
     const lastUser = messages.findLastIndex((item, i) => i < index && item.role === 'user' && !isCurrentRequestContinuationMarker(item));
-    const prompt = slackHarnessPrompt(messages.slice(0, lastUser + 1), this.submission.turnJobId);
+    const prompt = (this.submission.prompt ?? slackHarnessPrompt)(messages.slice(0, lastUser + 1), this.submission.turnJobId);
     if (prompt.message !== session.prompt || prompt.fileCheck !== session.fileCheck) {
       throw new Error('Slack request changed during a tool call.');
     }
@@ -548,6 +549,19 @@ export class SlackHarnessTurn {
       session.pending = { seq, name, callId, args: structuredClone(args), ...preamble };
       return { kind: 'tool', name, callId, args, ...preamble, ...(afterTool ? { afterTool: true } : {}) };
     }
+  }
+
+  /** A terminating tool has no subsequent model step to match its result. */
+  async finishRoutine(args: unknown, callId: string, close: () => Promise<void>) {
+    const session = this.session;
+    const pending = session?.pending;
+    await close();
+    if (!session || pending?.name !== 'submit_routine_result' || pending.callId !== callId ||
+        !isDeepStrictEqual(pending.args, args)) throw new Error('Unexpected routine result.');
+    const expires = session.link.job.expiresAt;
+    if (Date.now() >= expires || !await bounded(
+      this.submission.authorize(session.saved, 'answer', session.editOperationIds), expires,
+    ) || Date.now() >= expires) throw new Error('Routine access ended.');
   }
 
   get hasAnswer() { return this.session?.answer !== undefined; }
