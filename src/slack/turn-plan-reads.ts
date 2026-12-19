@@ -67,7 +67,6 @@ export function turnPlanReads(
   if (turn.actorMembershipId) {
     const continuityKey = opaqueId('agent', slackAgentContinuityKey(turn, assignment));
     reads.push(
-      { method: 'slackAgentBindingGet', args: [continuityKey] },
       { method: 'configListConnectionAccounts', args: [turn.workspaceId] },
       { method: 'configListAgentConnectionBindings', args: [agentId] },
       {

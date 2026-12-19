@@ -1,6 +1,15 @@
-import type { ConversationStreamChunk } from '@flue/runtime';
+import type { AgentReply, ConversationStreamChunk } from '@flue/runtime';
 import type { TurnWork } from '../observability/runtime-latency.ts';
 import { SLACK_STREAM_ANSWER_TOOL_NAME } from './presentation-intent.ts';
+
+// Only completed replies can attest to the next render's persisted tool state.
+export function settledToolState(metadata: AgentReply['metadata']) {
+  return {
+    ...(typeof metadata?.fileRepairRequested === 'boolean' ? { fileRepairRequested: metadata.fileRepairRequested } : {}),
+    ...(typeof metadata?.workspaceChangeToolsKept === 'boolean'
+      ? { workspaceChangeToolsKept: metadata.workspaceChangeToolsKept } : {}),
+  };
+}
 
 type ConversationMessage = Extract<ConversationStreamChunk, { type: 'message-appended' }>['message'];
 

@@ -42,7 +42,10 @@ export function compareSubmission(early: Digests, actual: Digests) {
   return { match, mismatch };
 }
 
+// Personal connection, thread files, board, browser and API connection
+// remain readable from older staged shadows.
 const reason = v.picklist([
+  'unbound_instance', 'file_repair', 'unverified_version',
   'static', 'remote_mcp', 'managed_connector', 'personal_connection', 'attachment', 'thread_files',
   'thread_memory', 'thread_change_tools', 'board', 'browser', 'api_connection', 'unsupported_delivery',
   'render_failed', 'load_failed',
@@ -71,7 +74,7 @@ export function recordSubmission(turnJobId: string, staged: unknown, job: LinkRe
     const { instructions, message, reads, effort } = command.turn;
     const actual = submissionDigests({
       instructions, tools: reads, user: message,
-      signals: { harness: job.harness, model: job.model, effort: effort ?? (job.harness === 'codex' ? 'low' : null) },
+      signals: { harness: job.harness, model: job.model, effort: effort ?? null },
     });
     record = {
       ...base, lastInputAt, renderMs, reason, static: reason === 'static',

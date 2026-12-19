@@ -1,7 +1,7 @@
 import {
   createBashTool, createEditTool, createGlobTool, createGrepTool, createReadTool,
   createWriteTool, defineTool, useAgentFinish, useDataWriter, useDelivery,
-  usePersistentState, useResponseStart,
+  usePersistentState, useResponseFinish, useResponseStart,
   type Sandbox, type SandboxFactory, type StateSetter,
 } from '@flue/runtime';
 import * as v from 'valibot';
@@ -278,6 +278,8 @@ export function useFileDeliveryCompletion(plan: RuntimePlanV2, discard: (fileIds
   const completion = createFileDeliveryCompletion(update, discard, renderState.repairRequested);
   bindFileDeliveryCheck(completion.unresolved, () => completion.state().stagingAttempted, () => completion.state().repairRequested);
   useResponseStart(() => { update(initialState()); });
+  // The next response renders before its start hook clears this state.
+  useResponseFinish(() => ({ fileRepairRequested: renderState.repairRequested }));
   useAgentFinish(({ append }) => {
     const state = completion.state();
     if (!enabled) return;

@@ -6,7 +6,6 @@ import {
   CfConfigStore,
   CfMemoryStateStore,
   CfSettingsStore,
-  CfSlackStateStore,
   CfTurnJobsForRunner,
   CfWorkStore,
 } from '../src/config/cf-state-proxies.ts';
@@ -447,13 +446,10 @@ test("a hosted turn reads its model credentials in the batch, once, BYOK or plat
     const providerKeySettings = new Set<string>(Object.values(PROVIDER_KEY_SETTING_KEYS));
     const keysJob = { id: 'turn_keys', turn: lane.turn(fixture), assignment: await lane.assignment(READY_AGENT, fixture.place) } as unknown as PendingTurnJob;
     const allReads = (plannedEnv: PlatformEnv | undefined) => turnPlanReads(keysJob, plannedEnv);
-    const bindingRead = allReads(env).find(read => read.method === 'slackAgentBindingGet')!;
-    const key = String(bindingRead.args[0]);
-    const binding = { continuityKey: key, instanceId: 'thread', uid: 'incarnation', updatedAt: 1, workspaceChangeToolsKept: false };
-    const [answer] = await answerStateReads([bindingRead], { slackAgentBindingGet: async () => okAnswer(binding) });
-    const reads = new TurnReads(Promise.resolve<Answered>([[bindingRead, answer!]]));
-    const proxy = new CfSlackStateStore({} as TagStateRpc);
-    await withTurnReads(reads, async () => assert.deepEqual(await proxy.getAgentBinding(key), binding));
+    assert.ok(!allReads(env).some(read => read.method === 'slackAgentBindingGet'));
+    assert.deepEqual(await answerStateReads([{ method: 'slackAgentBindingGet', args: ['key'] }], {
+      slackAgentBindingGet: async () => assert.fail('the mirror must not be prefetched'),
+    }), [null]);
     const namedKeySettings = (reads: ReturnType<typeof allReads>) => reads
       .filter((read) => read.method === 'settingGet' || read.method === 'settingGetMany')
       .flatMap((read) => (read.method === 'settingGet' ? [read.args[0]] : read.args[0]) as string[])

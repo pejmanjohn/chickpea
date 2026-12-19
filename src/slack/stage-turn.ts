@@ -28,6 +28,7 @@ export async function stageTurnInputForDispatch(
   observation: FlueTurnObservationV1,
   turnEnvelope: TurnEnvelopeV1 | undefined,
   lastInputAt: number,
+  replay: boolean,
 ): Promise<void> {
   const turnInput = createSlackTurnInput({
     turnJobId: envelope.idempotencyKey,
@@ -47,7 +48,7 @@ export async function stageTurnInputForDispatch(
       if (runtimePlan.managedConnections?.length) {
         await preloadManagedConnectionDetails(runtimePlan.managedConnections).catch(() => undefined);
       }
-      turnInput.shadow = shadowSubmission(runtimePlan, envelope, turnInput, lastInputAt);
+      turnInput.shadow = shadowSubmission(runtimePlan, envelope, { ...turnInput, replay }, lastInputAt);
     } catch {
       turnInput.shadow = { reason: 'load_failed', lastInputAt, renderMs: Date.now() - lastInputAt };
     }

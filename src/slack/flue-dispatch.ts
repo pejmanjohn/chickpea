@@ -450,6 +450,7 @@ export async function promptSlackThreadAgent(
     (isCloudflareTarget() ? createCloudflareBoundedAgentReplyReader(input.env) : undefined);
   let turnEnvelope: TurnEnvelopeV1 | undefined;
   let envelope = input.state.dispatchEnvelope;
+  const replay = !!envelope;
   if (!envelope) {
     turnEnvelope = await buildTurnEnvelopeSafely(input.buildTurnEnvelope);
     envelope = await input.state.prepare(
@@ -466,7 +467,7 @@ export async function promptSlackThreadAgent(
   if (!input.state.dispatchReceipt && input.runtimePlan) {
     const lastInputAt = Date.now();
     const { stageTurnInputForDispatch } = await import('./stage-turn.ts');
-    await stageTurnInputForDispatch(input, envelope, input.runtimePlan, observation, turnEnvelope, lastInputAt);
+    await stageTurnInputForDispatch(input, envelope, input.runtimePlan, observation, turnEnvelope, lastInputAt, replay);
   }
   const agent = input.handle ? undefined : await slackThreadAgent();
   let handle = input.handle ?? slackThreadAgentHandle(agent!, envelope);
@@ -569,7 +570,7 @@ export async function promptSlackThreadAgent(
         (record) => onWorkspaceMilestone(record, milestoneTarget),
       )
     : undefined;
-  const { SubmissionToolCalls } = await import('./submission-tool-calls.ts');
+  const { SubmissionToolCalls, settledToolState } = await import('./submission-tool-calls.ts');
   const toolCalls = new SubmissionToolCalls(receipt.submissionId);
   const { submissionId } = receipt;
   let reply: AgentReply;
@@ -704,8 +705,7 @@ export async function promptSlackThreadAgent(
       outcome: 'completed',
       settledAt: now(),
       result: settled,
-      ...(typeof reply.metadata?.workspaceChangeToolsKept === 'boolean'
-        ? { workspaceChangeToolsKept: reply.metadata.workspaceChangeToolsKept } : {}),
+      ...settledToolState(reply.metadata),
     });
   } catch (settlementError) {
     await settlementNotSaved(settlementError);

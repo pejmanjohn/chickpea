@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
+import catalog from '../src/agents/shared-prefix-tools.json' with { type: 'json' };
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai';
@@ -8,9 +10,9 @@ import { createSlackTurnInput, rememberInProcessTurnInput, useAgentObjectStorage
 import { compileRuntimePlanV2, deriveRuntimePlanInstanceId, type CompileRuntimePlanV2Input } from '../src/agents/runtime-plan.ts';
 import { ChickpeaSlack } from '../src/agents/slack-thread.ts';
 import { SlackHarnessTurn } from '../src/agents/slack-harness.ts';
-import { renderSubmission } from '../src/agents/early-submission.ts';
+import { renderSubmission, submissionUploadMode } from '../src/agents/early-submission.ts';
 import { shadowSubmission } from '../src/agents/submission-shadow.ts';
-import { compareSubmission, submissionDigests, type Submission } from '../src/agents/submission-digest.ts';
+import { parseSubmissionShadow, compareSubmission, submissionDigests, type Submission } from '../src/agents/submission-digest.ts';
 import { currentMessageOnlyContext } from '../src/slack/thread-context.ts';
 import { assembleSlackPrompt } from '../src/slack/web-client-context.ts';
 import type { FlueDispatchEnvelopeV1 } from '../src/slack/turn-job-types.ts';
@@ -97,7 +99,7 @@ test('first native submission against independent Flue messages and the harness 
           const envelope: Envelope = {
             schemaVersion: 2, agentName: 'chickpea-slack-v2', instanceId: withMemory || mixed ? deriveRuntimePlanInstanceId(plan) : 'shadow-' + name,
             uid: mixed ? mixedUid : name === 'held-memory' ? memoryUid : null,
-            ...(mixedUid && mixed ? { workspaceChangeToolsKept: false } : {}),
+            ...(mixedUid && mixed ? { workspaceChangeToolsKept: false, fileRepairRequested: false } : {}),
             idempotencyKey: name, message: {
               kind: 'signal', type: 'slack.message', tagName: 'slack_message', body,
               attributes: {
@@ -114,10 +116,33 @@ test('first native submission against independent Flue messages and the harness 
           const now = Date.now() - (name === 'midnight' ? 86_400_000 : 0);
           const shadow = shadowSubmission(plan, envelope, memory, now,
             name === 'failure' ? () => { throw new Error('private failure'); } : undefined);
-          assert.equal(shadow.reason, name === 'failure' ? 'render_failed' : name === 'held-memory' ? 'thread_memory' : 'static');
+          assert.equal(shadow.reason, name === 'failure' ? 'render_failed' : name === 'held-memory' ? 'thread_memory'
+            : envelope.uid ? 'static' : 'unbound_instance');
+          if (name === 'mixed-held') {
+            const anchor = catalog.tools.find(t => t.name === 'reply_in_thread') ??
+              catalog.segments.interactive.find(t => t.name === 'reply_in_thread');
+            assert.ok(anchor);
+            const original = anchor.name;
+            try {
+              anchor.name = 'missing';
+              assert.equal(shadowSubmission(plan, envelope, memory, now).reason, 'render_failed');
+            } finally { anchor.name = original; }
+          }
           if (name === 'new') {
+            const held = { ...envelope, uid: 'held', workspaceChangeToolsKept: false, fileRepairRequested: false };
+            assert.equal(shadowSubmission(plan, held, {}, now).reason, 'static');
+            assert.equal(shadowSubmission(plan, held, { replay: true }, now).reason, 'unsupported_delivery');
+            assert.equal(submissionUploadMode(), 'file');
+            await withCloudflareUserAgent(async () => {
+              assert.equal(submissionUploadMode(), 'stream');
+              assert.equal(shadowSubmission(plan, held, {}, now).reason, 'unverified_version');
+            });
+            for (const repair of [{}, { fileRepairRequested: true }]) {
+              assert.equal(shadowSubmission(plan, { ...envelope, uid: 'held', workspaceChangeToolsKept: true,
+                ...repair }, {}, now).reason, 'file_repair');
+            }
             const reason = (overrides: Partial<CompileRuntimePlanV2Input>) =>
-              shadowSubmission(compileRuntimePlanV2({ ...input, ...overrides }), envelope, {}, now).reason;
+              shadowSubmission(compileRuntimePlanV2({ ...input, ...overrides }), held, {}, now).reason;
             const codex = compileRuntimePlanV2({
               ...input, assignment: { ...input.assignment, model: 'openai/gpt-5.5' },
               runtimeModel: 'codex/gpt-5.5', runtimeModelRoute: { source: 'native_engine', engine: 'codex' },
@@ -130,7 +155,7 @@ test('first native submission against independent Flue messages and the harness 
             });
             assert.deepEqual(projected.tools.map(t => t.name),
               ['cp_0_exec_command', 'cp_1_shell_command', 'cp_2_mcp__foo', 'cp_3_message_user', 'cp_4_cp_read', 'read']);
-            assert.equal(projected.signals.effort, 'low');
+            assert.equal(projected.signals.effort, null);
             const personal = parts.connections.find(({ account }) => account.policy.kind === 'api')!;
             assert.equal(reason({ effectiveConnections: [{ ...personal, scope: 'personal' }] }), 'static');
             assert.equal(reason({ connectionAuthorizations: parts.connectionAuthorizations! }), 'static');
@@ -138,7 +163,7 @@ test('first native submission against independent Flue messages and the harness 
               effectiveConnections: parts.connections.filter(({ account }) => account.policy.kind === 'managed'),
             }), 'managed_connector');
             assert.equal(shadowSubmission(plan, { ...envelope, uid: 'held' }, {}, now).reason, 'thread_change_tools');
-            assert.equal(shadowSubmission(plan, { ...envelope, message: {
+            assert.equal(shadowSubmission(plan, { ...held, message: {
               ...envelope.message, attributes: { ...envelope.message.attributes, threadFileIds: 'F000001' },
             } }, {}, now).reason, 'static');
             assert.equal(shadowSubmission(plan, { ...envelope, message: {
@@ -177,6 +202,7 @@ test('first native submission against independent Flue messages and the harness 
           if (name === 'memory') memoryUid = receipt.uid;
           if (mixed) mixedUid = receipt.uid;
           const reply = await handle.read(receipt);
+          assert.equal(reply.metadata?.fileRepairRequested, false);
           if (mixed || name === 'management') assert.equal(reply.metadata?.workspaceChangeToolsKept, false);
           await harness.close();
           assert.equal(records.length, before + 1);
@@ -212,4 +238,10 @@ test('one change at a time is attributed to the changed part', () => {
   assert.equal(diff({ instructions: 'One\nThree' }), 'instructions');
   assert.equal(diff({ user: 'bye' }), 'user');
   assert.equal(diff({ signals: { ...start.signals, effort: 'high' } }), 'signals');
+});
+
+test('old staged dynamic reasons remain readable', () => {
+  for (const reason of ['personal_connection', 'thread_files', 'board', 'browser', 'api_connection']) {
+    assert.equal(parseSubmissionShadow({ reason, lastInputAt: 0, renderMs: 0 }).reason, reason);
+  }
 });

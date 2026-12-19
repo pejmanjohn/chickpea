@@ -879,6 +879,11 @@ export function packageMetadataFindings(root) {
   const packageJson = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   const cliPackage = JSON.parse(readFileSync(join(root, 'packages/cli/package.json'), 'utf8'));
   const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
+  // The native renderer and Flue must project identical tool schemas.
+  const converter = 'node_modules/@valibot/to-json-schema';
+  if (!lock.packages[converter] || Object.keys(lock.packages).some(key => key.endsWith('/' + converter))) {
+    findings.push('Flue and the native renderer require one root copy of @valibot/to-json-schema');
+  }
   if (readFileSync(join(root, '.nvmrc'), 'utf8').trim() !== NODE_BASELINE
     || [packageJson, cliPackage, lock.packages[''], lock.packages['packages/cli']].some((pkg) => pkg?.engines?.node !== NODE_ENGINE)) {
     findings.push('Node baseline and root/CLI engine ranges must match the verifying runtime policy');

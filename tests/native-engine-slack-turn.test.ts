@@ -546,7 +546,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         assert.equal(stateEntries - entryMark, gates.length, 'one state entry per authorization');
         for (const gate of gates) assert.equal(gate.count, 1, gate.phase);
         return {
-          root, mark,
+          root, mark, turnJobId,
           timing: latencies.filter(row => row.turnRef === opaqueTurnRef(turnJobId)),
           instance: lane.db.get('SELECT agent_instance_id AS instance FROM turn_jobs WHERE id = ?', turnJobId)?.instance,
           finals: lane.slack.finals().filter((entry) => entry.index >= mark).map((entry) => [entry.channel, entry.threadTs, entry.text]),
@@ -1193,13 +1193,25 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             const first = await say({ user: OWNER, text: 'When does the warehouse open?' });
             const second = await say({ user: OWNER, text: 'And tomorrow?', thread: first.root });
             for (const turn of [first, second]) {
-              assert.equal(turn.shadows[0]?.reason, 'static');
+              assert.equal(turn.shadows[0]?.reason, turn === first ? 'unbound_instance' : 'static');
               assert.equal(turn.shadows[0]?.mismatch, 'none');
             }
           } finally {
             setVariable(true);
             await enroll(lane.stores.config, AGENT, AGENT_MODEL);
           }
+        });
+
+        await t.test('a file check leaves the next first render in export-only repair', async () => {
+          const first = await say({ user: OWNER, text: 'Run printf finished.', mode: 'file-check' });
+          assert.equal(first.launches.length, 2);
+          assert.equal(lane.db.get(`SELECT json_type(flue_settlement_json, '$.fileRepairRequested') AS repair
+            FROM turn_jobs WHERE agent_instance_id = ?`, String(first.instance))?.repair, 'true');
+          const next = await say({ user: OWNER, text: 'And Friday?', thread: first.root, mode: 'plain-text' });
+          assert.equal(next.instance, first.instance);
+          assert.match(next.launches[0]!.report().systemPrompt, /export-only file delivery repair/);
+          assert.equal(next.shadows[0]?.mismatch, 'instructions');
+          assert.equal(next.shadows[0]?.reason, 'file_repair');
         });
 
         await t.test('a prior failed stream leaves a held thread dynamic', async () => {
@@ -1221,15 +1233,36 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             assert.equal(turn.shadows.length, 1);
             assert.equal(turn.shadows[0]?.mismatch, 'none');
           }
-          assert.equal(first.shadows[0]?.reason, 'static');
+          assert.equal(first.shadows[0]?.reason, 'unbound_instance');
           assert.equal(second.shadows[0]?.reason, 'static');
+        });
+
+        await t.test('a late false receipt cannot hide real Flue activation from the next render', async () => {
+          const seed = await say({ user: OWNER, text: 'Open today?', mode: 'plain-text' });
+          const older = await say({ user: OWNER, text: 'And tomorrow?', thread: seed.root, mode: 'plain-text' });
+          const jobs = state.turnJobs;
+          const receipt = jobs.getFlueReceipt(older.turnJobId)!;
+          const settled = jobs.getFlueSettlement(older.turnJobId)!;
+          assert.equal(settled.outcome, 'completed');
+          assert.equal(settled.workspaceChangeToolsKept, false);
+          // Lose the local checkpoints while keeping the real Flue conversation.
+          lane.db.run('UPDATE turn_jobs SET dispatch_receipt_json = NULL, flue_settlement_json = NULL WHERE id = ?', older.turnJobId);
+          const newer = await say({ user: OWNER, text: 'Inspect your settings.', thread: seed.root, mode: 'activate' });
+          jobs.recordFlueReceipt(older.turnJobId, receipt);
+          jobs.recordFlueSettlement(older.turnJobId, settled);
+          assert.equal(lane.db.get('SELECT mirror_job_id FROM slack_agent_bindings WHERE instance_id = ?',
+            String(seed.instance))?.mirror_job_id, newer.turnJobId);
+          const next = await say({ user: OWNER, text: 'And Friday?', thread: seed.root, mode: 'plain-text' });
+          assert.ok(next.launches[0]!.report().listed.includes('propose_workspace_changes'));
+          assert.equal(next.shadows[0]?.reason, 'static');
+          assert.equal(next.shadows[0]?.mismatch, 'none');
         });
 
         await t.test('the runner shadow matches the native start with memory and detects held change tools', async () => {
           const fresh = await say({ user: OWNER, text: 'What are the warehouse hours?', mode: 'activate' });
           assert.equal(fresh.shadows.length, 1);
           const [shadow] = fresh.shadows;
-          assert.equal(shadow!.reason, 'static');
+          assert.equal(shadow!.reason, 'unbound_instance');
           assert.deepEqual(shadow!.match, { instructions: true, tools: true, user: true, signals: true });
           assert.equal(shadow!.mismatch, 'none');
           assert.ok(fresh.launches[0]!.report().stdin.includes('The warehouse opens at nine.'));
@@ -1241,6 +1274,15 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.equal(held.shadows.length, 1);
           assert.equal(held.shadows[0]?.reason, 'static');
           assert.equal(held.shadows[0]?.mismatch, 'none');
+          // Simulate binding expiry while the deterministic Flue instance survives.
+          assert.ok(typeof fresh.instance === 'string');
+          lane.db.run('UPDATE slack_agent_bindings SET updated_at = 0 WHERE instance_id = ?', fresh.instance);
+          const recovered = await say({ user: OWNER, text: 'And Saturday?', thread: fresh.root, mode: 'plain-text' });
+          assert.equal(recovered.instance, fresh.instance);
+          assert.equal(recovered.shadows[0]?.reason, 'unbound_instance');
+          assert.equal(recovered.shadows[0]?.mismatch, 'tool_roster');
+          assert.ok(recovered.launches[0]!.report().listed.includes('propose_workspace_changes'));
+          assert.ok(lane.db.get('SELECT uid FROM slack_agent_bindings WHERE instance_id = ?', fresh.instance)?.uid);
         });
 
         await t.test('a creator mentioning a blocked Agent in another Agent’s thread gets one failure', async () => {

@@ -23,7 +23,7 @@ function fixture(mode = 'answer') {
   const events: string[] = [];
   let permits = 0;
   const turn: CodexTurn = {
-    model: 'openai/gpt-5.5', effort: 'low', instructions: 'private', message: 'input', signal: new AbortController().signal,
+    model: 'openai/gpt-5.5', effort: undefined, instructions: 'private', message: 'input', signal: new AbortController().signal,
     requestPermit: async () => { events.push('permit'); return ++permits; },
     onAnswerDelta: delta => events.push(delta),
     reads: [{ ...echo, async call(args, callId) {

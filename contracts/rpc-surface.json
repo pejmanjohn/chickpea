@@ -415,6 +415,7 @@
                       "\"attachment\"",
                       "\"board\"",
                       "\"browser\"",
+                      "\"file_repair\"",
                       "\"load_failed\"",
                       "\"managed_connector\"",
                       "\"personal_connection\"",
@@ -424,7 +425,9 @@
                       "\"thread_change_tools\"",
                       "\"thread_files\"",
                       "\"thread_memory\"",
-                      "\"unsupported_delivery\""
+                      "\"unbound_instance\"",
+                      "\"unsupported_delivery\"",
+                      "\"unverified_version\""
                     ]
                   },
                   "renderMs": "number"
@@ -9344,6 +9347,7 @@
     "FlueDispatchEnvelopeV2": {
       "object": {
         "agentName": "\"chickpea-slack-v2\"",
+        "fileRepairRequested?": "boolean",
         "idempotencyKey": "string",
         "initialData?": "#AdmittedRuntimePlanData",
         "instanceId": "string",
@@ -9491,6 +9495,7 @@
         },
         {
           "object": {
+            "fileRepairRequested?": "boolean",
             "outcome": "\"completed\"",
             "result": {
               "object": {
@@ -15547,6 +15552,7 @@
             },
             {
               "object": {
+                "fileRepairRequested?": "boolean",
                 "outcome": "\"completed\"",
                 "result": {
                   "object": {
@@ -21234,6 +21240,7 @@
     "SlackAgentBinding": {
       "object": {
         "continuityKey": "string",
+        "fileRepairRequested?": "boolean",
         "instanceId": "string",
         "uid": "string",
         "updatedAt": "number",
@@ -24188,6 +24195,7 @@
                 "\"attachment\"",
                 "\"board\"",
                 "\"browser\"",
+                "\"file_repair\"",
                 "\"load_failed\"",
                 "\"managed_connector\"",
                 "\"personal_connection\"",
@@ -24197,7 +24205,9 @@
                 "\"thread_change_tools\"",
                 "\"thread_files\"",
                 "\"thread_memory\"",
-                "\"unsupported_delivery\""
+                "\"unbound_instance\"",
+                "\"unsupported_delivery\"",
+                "\"unverified_version\""
               ]
             },
             "renderMs": "number"

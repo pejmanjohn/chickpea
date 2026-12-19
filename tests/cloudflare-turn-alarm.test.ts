@@ -1957,17 +1957,13 @@ test('the actual turn batch reads no credential or key setting before ordinary f
   }
 });
 
-test('engine funding returns only the binding in its original batch position', async () => {
+test('engine funding skips even a legacy request for a binding', async () => {
   const probe = new ProbeClass();
   const funding = { ok: true, value: { kind: 'engine' } } as const;
   const binding = { method: 'slackAgentBindingGet', args: ['key'] };
-  const answer = { ok: true, value: { instanceId: 'thread', uid: 'incarnation', workspaceChangeToolsKept: true } } as const;
   probe.configGetAgentFunding = async () => funding;
-  probe.stateReadBatch = async batch => {
-    assert.deepEqual([...batch], [binding]);
-    return [answer];
-  };
+  probe.stateReadBatch = async () => assert.fail('unexpected admission read');
   assert.deepEqual([...await probe.configReadTurnBatch('agent', [
     { method: 'settingGetMany', args: [['anthropic']] }, binding, { method: 'modelCredentialRead', args: ['anthropic'] },
-  ])], [funding, null, answer]);
+  ])], [funding]);
 });

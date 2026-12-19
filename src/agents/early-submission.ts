@@ -1,11 +1,13 @@
 import { toJsonSchema } from '@valibot/to-json-schema';
 import type { GenericSchema } from 'valibot';
+import { isCloudflareTarget } from '../config/runtime-target.ts';
 import { createBrowserTools } from '../browser/tools.ts';
 import { requireConnectorDetails } from '../connections/catalog/index.ts';
 import { createAttachFileToConnectionTool, ATTACH_FILE_TO_CONNECTION_TOOL_NAME } from '../connections/file-upload-tool.ts';
 import { createManagedConnectionTools, MANAGED_CONNECTION_RESULT_INSTRUCTION, managedResourceHandleInstruction } from '../connections/managed-tools.ts';
 import { connectionChoiceInstructions, personalAuthorizationInstruction, personalAuthorizationTool } from '../connections/slack-authorization.ts';
 import { specs } from '../sandbox/native/engine-spec.ts';
+import { isWebConversationId } from '../slack/web-conversation-id.ts';
 import { messagePrincipal } from '../slack/run-principal.ts';
 import { createReadSlackFileTool } from '../slack/slack-file-tool.ts';
 import { fileHandleIds } from '../slack/thread-files.ts';
@@ -41,6 +43,8 @@ export interface RenderFacts {
   delivery: Delivery;
   memoryBlock: string | undefined;
   continuing: boolean;
+  replay?: boolean;
+  fileRepairRequested?: boolean | undefined;
   kept?: boolean | undefined;
   board: boolean;
   date: string;
@@ -65,10 +69,20 @@ export function classifySubmission(input: RenderInputs): ShadowReason {
   if (plan.mcpConnections.length) return 'remote_mcp';
   if (plan.managedConnections?.length && !managedDetails(plan)) return 'managed_connector';
   const signal = management(input);
-  if (!signal || !plan.actorMembershipId) return 'unsupported_delivery';
-  if (continuing && extraMemory(input)) return 'thread_memory';
+  // Reattachment reuses an older freeze. It cannot prove current Flue state.
+  if (input.replay || !signal || !plan.actorMembershipId || isWebConversationId(plan.conversation.channelId)) return 'unsupported_delivery';
+  // Create-only may reconcile to an existing Flue object after a lost
+  // receipt or binding expiry. A missing uid proves nothing about its state.
+  if (!continuing) return 'unbound_instance';
+  if (extraMemory(input)) return 'thread_memory';
+  if (input.fileRepairRequested) return 'file_repair';
   // Flue remembers activate_skill across turns, even when this delivery lacks the hint.
-  if (continuing && kept === undefined && !signal.workspaceChangeTools) return 'thread_change_tools';
+  if (kept === undefined && !signal.workspaceChangeTools) return 'thread_change_tools';
+  if (input.fileRepairRequested === undefined) return 'file_repair';
+  // A deploy can move the Agent to a different bundle between preparation
+  // and mount. Only in-process dispatch pins the same code and catalog.
+  if (isCloudflareTarget()) return 'unverified_version';
+  if (plan.codingWorkspace) return 'unsupported_delivery';
   return 'static';
 }
 
@@ -85,6 +99,10 @@ function managedDetails(plan: RuntimePlanV2) {
   } catch {
     // The agent may load its own toolkit later. Never fetch it to make a prediction.
   }
+}
+
+export function submissionUploadMode() {
+  return isCloudflareTarget() ? 'stream' : 'file';
 }
 
 function declaration({ name, description, input }: { name: string; description: string; input: GenericSchema | undefined }) {
@@ -140,7 +158,9 @@ export function mountedDeclarations(input: RenderFacts): Submission['tools'] {
   if (signal) {
     const principal = messagePrincipal(signal);
     if (boardTasksMount(plan, principal, input.board)) {
-      base.splice(base.findIndex(t => t.name === 'reply_in_thread'), 0, ...boardTools(plan, principal, unavailable).map(declaration));
+      const anchor = base.findIndex(t => t.name === 'reply_in_thread');
+      if (anchor < 0) throw new Error('Missing board insertion point');
+      base.splice(anchor, 0, ...boardTools(plan, principal, unavailable).map(declaration));
     }
   }
   const tenant = [];
@@ -159,7 +179,7 @@ export function mountedDeclarations(input: RenderFacts): Submission['tools'] {
     session: createRuntimePlanBrowserSession(plan), stageArtifact: unavailable, transportMaxBytes: unavailable,
   }).map(declaration));
   if (runtimePlanAllowsConnectionFileUpload(plan)) suffix.push(declaration(createAttachFileToConnectionTool({
-    resolveFetch: unavailable, resolveFile: unavailable, streamMode: 'stream',
+    resolveFetch: unavailable, resolveFile: unavailable, streamMode: submissionUploadMode(),
   })));
   if (signal && plan.actorMembershipId && plan.connectionAuthorizations?.length) suffix.push(declaration(personalAuthorizationTool));
   if (signal?.threadFileIds?.length) suffix.push(declaration(createReadSlackFileTool({
@@ -236,7 +256,7 @@ export function renderSubmission(input: RenderInputs): Submission {
     instructions, user: userSignal(delivery),
     tools: tools.map((tool, index) => /^[A-Za-z0-9_-]{1,64}$/.test(tool.name) && !specs[route.engine].reserved.test(tool.name)
       ? tool : { ...tool, name: ('cp_' + index + '_' + tool.name.replace(/[^A-Za-z0-9_-]/g, '_')).slice(0, 64) }),
-    // The Codex driver supplies low when the harness omits the override.
-    signals: { harness: route.engine, model: plan.model, effort: route.engine === 'codex' ? 'low' : null },
+    // Compare the start command. The driver default belongs to the wire test.
+    signals: { harness: route.engine, model: plan.model, effort: null },
   };
 }

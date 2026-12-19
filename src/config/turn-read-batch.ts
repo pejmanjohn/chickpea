@@ -24,7 +24,6 @@ export const STATE_READ_BATCH_MAX = 64;
 
 /** `kinds` limits a multi-kind method to its read kinds. */
 const BATCH_READS: Record<string, { kinds?: ReadonlySet<string> }> = {
-  slackAgentBindingGet: {},
   settingGet: {},
   settingGetMany: {},
   modelCredentialRead: {},
@@ -70,7 +69,7 @@ function storeOf(method: string): Store | undefined {
   if (method.startsWith('config')) return 'config';
   if (method === 'memoryExecute') return 'memory';
   if (method === 'workExecute') return 'work';
-  if (method === 'slackAgentBindingGet' || method === 'threadRunnerTurn') return 'turn';
+  if (method === 'threadRunnerTurn') return 'turn';
   return undefined;
 }
 
@@ -208,9 +207,7 @@ export class TurnReads implements TurnReadScope {
 export async function fundedTurnReads(store: Pick<import('./state-rpc.ts').TagStateRpc, 'configGetAgentFunding' | 'stateReadBatch'>,
   id: string, reads: readonly StateRead[]) {
   const funding = await store.configGetAgentFunding(id);
-  if (funding.ok && funding.value.kind === 'engine') {
-    const i = reads.slice(0, STATE_READ_BATCH_MAX).findIndex(r => r.method === 'slackAgentBindingGet');
-    if (i >= 0) return [funding, ...reads.slice(0, i).map(() => null), ...await store.stateReadBatch([reads[i]!])];
-  }
+  // Only ordinary funding returns batch answers. Engine turns read the
+  // binding inside dispatch preparation, never from admission's cache.
   return funding.ok && funding.value.kind === 'ordinary' ? [funding, ...await store.stateReadBatch(reads)] : [funding];
 }

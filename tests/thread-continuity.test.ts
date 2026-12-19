@@ -643,7 +643,8 @@ test('the change-tool mirror follows the pinned receipt across a settlement cras
     // A previous installation holds a binding but has no mirror column.
     db.exec('CREATE TABLE slack_agent_bindings (continuity_key TEXT PRIMARY KEY, instance_id TEXT NOT NULL, uid TEXT NOT NULL, updated_at INTEGER NOT NULL)');
     db.run('INSERT INTO slack_agent_bindings VALUES (?, ?, ?, ?)', continuityKey, deriveRuntimePlanInstanceId(plan()), uid, Date.now());
-    let jobs = new TurnJobStoreLogic(db);
+    let clock = Date.now();
+    let jobs = new TurnJobStoreLogic(db, () => ++clock);
     const dispatch = (id: string, expected?: boolean) => {
       jobs.enqueue({ id, evtKey: 'evt_' + id, msgKey: 'msg_' + id, turn: turn(), assignment: assignment() });
       jobs.freezeRuntimePlan(id, plan());
@@ -669,7 +670,7 @@ test('the change-tool mirror follows the pinned receipt across a settlement cras
     dispatch('activate', false);
     const activated = { ...completed, workspaceChangeToolsKept: true };
     jobs.recordFlueSettlement('activate', activated);
-    jobs = new TurnJobStoreLogic(db);
+    jobs = new TurnJobStoreLogic(db, () => ++clock);
     assert.equal(jobs.getAgentBinding(continuityKey)?.workspaceChangeToolsKept, true);
     jobs.recordFlueSettlement('activate', activated);
     jobs.markDelivered('activate');
@@ -682,4 +683,95 @@ test('the change-tool mirror follows the pinned receipt across a settlement cras
   } finally {
     db.close();
   }
+});
+
+test('late receipts, retries, edits, handoffs and rotation cannot restore an older false mirror', async t => {
+  const { openStateDb } = await import('../src/state/node-state-db.ts');
+  const { TurnJobStoreLogic, turnStopThreadKey } = await import('../src/slack/turn-jobs.ts');
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  let clock = Date.now();
+  const jobs = new TurnJobStoreLogic(db, () => ++clock);
+  const uid = 'inst_01ARZ3NDEKTSV4RRFFQ69G5FAV';
+  const rotatedUid = 'inst_01ARZ3NDEKTSV4RRFFQ69G5FAW';
+  const key = plan().conversation.continuityKey;
+  const pointer = () => db.get('SELECT mirror_job_id FROM slack_agent_bindings WHERE continuity_key = ?', key)?.mirror_job_id;
+  const prepare = (id: string, candidate = plan(), owner = assignment()) => {
+    jobs.enqueue({ id, evtKey: 'evt_' + id, msgKey: 'msg_' + id, turn: turn(), assignment: owner });
+    jobs.freezeRuntimePlan(id, candidate);
+    const envelope = jobs.prepareFlueDispatch(id, 'Question', { generation: id });
+    assert.equal(envelope.schemaVersion, 2);
+    return envelope;
+  };
+  const receipt = (id: string, incarnation = uid) => jobs.recordFlueReceipt(id, {
+    uid: incarnation, submissionId: id, acceptedAt: new Date(0).toISOString(),
+  });
+  const settle = (id: string, kept: boolean, repair = false) => jobs.recordFlueSettlement(id, {
+    outcome: 'completed', settledAt: clock, workspaceChangeToolsKept: kept, fileRepairRequested: repair,
+    result: { text: 'Answer', requestedModel: null, returnedModel: null, reportedUsage: null, usageCompleteness: 'not_reported' },
+  });
+  const bits = (binding: { workspaceChangeToolsKept?: boolean; fileRepairRequested?: boolean } | undefined) =>
+    [binding?.workspaceChangeToolsKept, binding?.fileRepairRequested];
+  assert.equal(prepare('seed').uid, null);
+  receipt('seed');
+  settle('seed', false);
+  jobs.markDelivered('seed');
+  const older = prepare('older');
+  assert.deepEqual(bits(older), [false, false]);
+  assert.deepEqual(bits(prepare('newer')), [undefined, undefined]);
+  receipt('newer');
+  settle('newer', true, true);
+  assert.deepEqual(jobs.prepareFlueDispatch('older', 'Question', { generation: 'retry' }), older);
+  receipt('older');
+  settle('older', false);
+  assert.equal(pointer(), 'newer');
+  assert.deepEqual(bits(jobs.getAgentBinding(key)), [true, true]);
+  // An older writer can leave a stale pointer. Reject even a valid receipt.
+  db.run("UPDATE slack_agent_bindings SET mirror_job_id = 'older'");
+  assert.deepEqual(bits(jobs.getAgentBinding(key)), [undefined, undefined]);
+  db.run("UPDATE slack_agent_bindings SET mirror_job_id = 'newer'");
+  jobs.markDelivered('older');
+  jobs.markDelivered('newer');
+  const edited = assignment({ agent: { ...AGENT, revision: 2, instructions: 'Updated' } });
+  assert.deepEqual(bits(prepare('edited', plan({ assignment: edited, instructions: 'Updated' }), edited)), [true, true]);
+  receipt('edited');
+  settle('edited', true);
+  jobs.markDelivered('edited');
+  const guest = assignment({ threadGuest: true, agentId: 'guest', agent: { ...AGENT, id: 'guest' } });
+  const other = prepare('guest', plan({ assignment: guest }), guest);
+  assert.equal(other.uid, null);
+  assert.deepEqual(bits(other), [undefined, undefined]);
+  receipt('guest', rotatedUid);
+  settle('guest', false);
+  jobs.markDelivered('guest');
+  assert.deepEqual(bits(jobs.getAgentBinding(key)), [true, false]);
+  for (const outcome of ['failed', 'aborted'] as const) {
+    prepare(outcome);
+    receipt(outcome);
+    jobs.recordFlueSettlement(outcome, { outcome, failureKind: 'agent', settledAt: clock });
+    assert.deepEqual(bits(jobs.getAgentBinding(key)), [undefined, undefined]);
+    jobs.markDelivered(outcome);
+  }
+  prepare('stopped');
+  receipt('stopped');
+  jobs.steer({ kind: 'stop', threadKey: turnStopThreadKey(turn(), assignment()), source: 'typed',
+    stopperUserId: 'U_ALICE', cutoffTs: '1788000000.000300' });
+  settle('stopped', false);
+  assert.deepEqual(bits(jobs.getAgentBinding(key)), [undefined, undefined]);
+  jobs.finishStop('stopped', 'released');
+  jobs.markDelivered('stopped');
+  const rotated = prepare('rotated', compileRuntimePlanV2({
+    turn: turn(), assignment: assignment(), instructions: AGENT.instructions, memoryEpoch: 1, continuityPolicy: 'rotated',
+  }));
+  assert.equal(rotated.uid, null);
+  assert.deepEqual(bits(rotated), [undefined, undefined]);
+  receipt('rotated', rotatedUid);
+  settle('rotated', false);
+  assert.equal(pointer(), 'rotated');
+  const returning = prepare('returning');
+  assert.equal(returning.uid, null);
+  assert.deepEqual(bits(returning), [undefined, undefined]);
+  const reconciled = jobs.reconcileFlueExistingInstance('returning', uid);
+  assert.equal(reconciled.schemaVersion, 2);
+  assert.deepEqual(bits(reconciled), [undefined, undefined]);
 });

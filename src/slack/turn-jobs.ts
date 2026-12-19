@@ -2424,6 +2424,7 @@ export class TurnJobStoreLogic {
         agentName: 'chickpea-slack-v2',
         instanceId: decision.instanceId,
         uid: continuing?.uid ?? null,
+        ...(continuing?.fileRepairRequested === undefined ? {} : { fileRepairRequested: continuing.fileRepairRequested }),
         ...(continuing?.workspaceChangeToolsKept === undefined ? {}
           : { workspaceChangeToolsKept: continuing.workspaceChangeToolsKept }),
         message: {
@@ -2491,9 +2492,10 @@ export class TurnJobStoreLogic {
     });
   }
 
-  private pointMirror(binding: SlackAgentBinding, id: string) {
+  private pointMirror(binding: SlackAgentBinding, id: string, receipt = false) {
     this.db.run(`UPDATE slack_agent_bindings SET mirror_job_id = ?
-      WHERE continuity_key = ? AND instance_id = ? AND uid = ?`,
+      WHERE continuity_key = ? AND instance_id = ? AND uid = ?
+        ${receipt ? 'AND mirror_job_id IS NULL' : ''}`,
     id, binding.continuityKey, binding.instanceId, binding.uid);
   }
 
@@ -2775,14 +2777,19 @@ export class TurnJobStoreLogic {
 
   private readAgentBinding(continuityKey: string): SlackAgentBinding | undefined {
     const row = this.db.get(
-      `SELECT b.*, json_type(j.flue_settlement_json, '$.workspaceChangeToolsKept') AS kept
+      `SELECT b.*, json_type(j.flue_settlement_json, '$.fileRepairRequested') AS repair,
+         json_type(j.flue_settlement_json, '$.workspaceChangeToolsKept') AS kept
        FROM slack_agent_bindings b LEFT JOIN turn_jobs j ON j.id = b.mirror_job_id
          AND j.agent_instance_id = b.instance_id AND json_extract(j.dispatch_receipt_json, '$.uid') = b.uid
+         AND j.stop_json IS NULL AND json_extract(j.flue_settlement_json, '$.outcome') = 'completed'
+         AND NOT EXISTS (SELECT 1 FROM turn_jobs newer WHERE newer.agent_instance_id = b.instance_id
+           AND newer.id != j.id AND newer.dispatch_started_at >= j.dispatch_started_at)
        WHERE b.continuity_key = ?`,
       continuityKey,
     );
     return row
       ? {
+          ...(row.repair === 'true' || row.repair === 'false' ? { fileRepairRequested: row.repair === 'true' } : {}),
           ...(row.kept === 'true' || row.kept === 'false' ? { workspaceChangeToolsKept: row.kept === 'true' } : {}),
           continuityKey: String(row.continuity_key),
           instanceId: String(row.instance_id),
@@ -2810,7 +2817,8 @@ export class TurnJobStoreLogic {
       },
       envelope.previousBinding,
     );
-    this.pointMirror(binding, envelope.idempotencyKey);
+    // Only seed an empty pointer. Recovery can receipt a much older job.
+    this.pointMirror(binding, envelope.idempotencyKey, true);
   }
 
   /**
@@ -3723,6 +3731,7 @@ function parseFlueDispatchEnvelope(value: unknown): FlueDispatchEnvelopeV1 {
     'initialData',
     'idempotencyKey',
     'previousBinding',
+    'fileRepairRequested',
     'workspaceChangeToolsKept',
   ]);
   if ((record.schemaVersion !== 1 && record.schemaVersion !== 2) ||
@@ -3773,6 +3782,7 @@ function parseFlueDispatchEnvelope(value: unknown): FlueDispatchEnvelopeV1 {
     agentName: 'chickpea-slack-v2',
     instanceId,
     uid,
+    ...(typeof record.fileRepairRequested === 'boolean' ? { fileRepairRequested: record.fileRepairRequested } : {}),
     ...(typeof record.workspaceChangeToolsKept === 'boolean' ? { workspaceChangeToolsKept: record.workspaceChangeToolsKept } : {}),
     message,
     ...(admittedData ? { initialData: admittedData } : {}),
@@ -3994,6 +4004,7 @@ function parseFlueSettlement(value: unknown): FlueSettlementCheckpointV1 {
     'failureKind',
     'dailyLimit',
     'toolCallCount',
+    'fileRepairRequested',
     'workspaceChangeToolsKept',
     // Read compatibility for the bounded diagnostic briefly written by the
     // disposable authoring investigation. New checkpoints never write it.
@@ -4032,6 +4043,7 @@ function parseFlueSettlement(value: unknown): FlueSettlementCheckpointV1 {
   return {
     outcome: 'completed',
     settledAt,
+    ...(typeof record.fileRepairRequested === 'boolean' ? { fileRepairRequested: record.fileRepairRequested } : {}),
     ...(typeof record.workspaceChangeToolsKept === 'boolean' ? { workspaceChangeToolsKept: record.workspaceChangeToolsKept } : {}),
     result: parseSettledResult(record.result),
   };

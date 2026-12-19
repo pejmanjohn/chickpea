@@ -7,7 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 // @ts-expect-error Executable helpers are JavaScript, shared with the verifiers.
-import { archiveFindings, docsIgnoreFindings, docsReferenceFindings, extractArchive, inspectSource, leakScanFindings, publicSourceManifestFindings, readContents, readIndexManifest, readTrackedManifest, repositoryMcpConfigFindings, sandboxDockerfileFindings } from '../scripts/lib/source-export-policy.mjs';
+import { packageMetadataFindings, archiveFindings, docsIgnoreFindings, docsReferenceFindings, extractArchive, inspectSource, leakScanFindings, publicSourceManifestFindings, readContents, readIndexManifest, readTrackedManifest, repositoryMcpConfigFindings, sandboxDockerfileFindings } from '../scripts/lib/source-export-policy.mjs';
 
 const REPOSITORY_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -282,4 +282,21 @@ test('the hygiene run holds migrations to additive changes against the commit th
   git(root, 'commit', '-q', '-am', 'later');
   assert.deepEqual(additive({}), ['migrations/better-auth/0002_next.sql:1: alter table "user" drop column "email" drops.'],
     'a branch adds to where it leaves origin/main');
+});
+
+test('package hygiene rejects a nested Flue schema converter', t => {
+  const root = mkdtempSync(join(tmpdir(), 'converter-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'packages/cli'), { recursive: true });
+  for (const path of ['.nvmrc', 'packages/cli/package.json', 'package.json', 'LICENSE', 'NOTICE']) {
+    writeFileSync(join(root, path), readFileSync(join(REPOSITORY_ROOT, path)));
+  }
+  const lock = JSON.parse(readFileSync(join(REPOSITORY_ROOT, 'package-lock.json'), 'utf8'));
+  const check = () => {
+    writeFileSync(join(root, 'package-lock.json'), JSON.stringify(lock));
+    return packageMetadataFindings(root);
+  };
+  assert.deepEqual(check(), []);
+  lock.packages['node_modules/@flue/runtime/node_modules/@valibot/to-json-schema'] = { version: '2.0.0' };
+  assert.match(check().join(), /one root copy/);
 });

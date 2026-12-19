@@ -8,7 +8,7 @@ import type { FlueDispatchEnvelopeV1 } from '../slack/turn-job-types.ts';
 export function shadowSubmission(
   plan: RuntimePlanV2,
   envelope: Extract<FlueDispatchEnvelopeV1, { schemaVersion: 2 }>,
-  staged: Pick<SlackTurnInputV1, 'memoryBlock' | 'turnEnvelope'>,
+  staged: Pick<SlackTurnInputV1, 'memoryBlock' | 'turnEnvelope'> & { replay?: boolean },
   lastInputAt: number,
   render = renderSubmission,
 ): SubmissionShadow {
@@ -16,6 +16,7 @@ export function shadowSubmission(
   try {
     const facts: RenderFacts = {
       plan, delivery: envelope.message, agent: staged.turnEnvelope?.agent, memoryBlock: staged.memoryBlock,
+      replay: staged.replay === true, fileRepairRequested: envelope.fileRepairRequested,
       kept: envelope.workspaceChangeToolsKept, continuing: !!envelope.uid, board: boardTasksEnabled(undefined),
       date: new Date(lastInputAt).toLocaleDateString('en-US', {
         weekday: 'short', year: 'numeric', month: 'short', day: 'numeric',

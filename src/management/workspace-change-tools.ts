@@ -61,7 +61,9 @@ export function noteAgentAuthoringActivation(event: {
  */
 export function useWorkspaceChangeToolsMounted(instanceId: string, signaled = false): boolean {
   const [kept, keep] = usePersistentState<boolean>(WORKSPACE_CHANGE_TOOLS_STATE_NAME, false);
-  // Response metadata settles after the final finish cycle. A hint alone never commits.
+  // Metadata depends on Flue re-rendering at would-stop, including after
+  // the last activation. Keep at least one finish hook on every render
+  // (currently file delivery). A hint alone never commits.
   let committed = kept;
   useResponseFinish(() => ({ workspaceChangeToolsKept: committed }));
   if (kept) return true;
