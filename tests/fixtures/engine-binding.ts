@@ -29,3 +29,16 @@ export async function enroll(config: import('../../src/config/store.ts').ConfigS
   }).finally(restore);
   if (saved.outcome !== 'written') throw new Error(saved.reason);
 }
+
+export const hostedPin = 'anthropic/claude-zeta-9';
+
+export async function installHostedPin(settings: import('../../src/config/settings-store.ts').SettingsStore) {
+  const { acceptModelCatalogCandidate } = await import('../../src/model-catalog/store.ts');
+  const at = Date.now();
+  await acceptModelCatalogCandidate(settings, {
+    bytes: new TextEncoder().encode(JSON.stringify({
+      schemaVersion: 1, revision: 30, generatedAt: '2026-11-06T00:00:00Z',
+      entries: [{ canonical: hostedPin, lanes: { apiKey: 'anthropic-messages-sonnet-tier@1' } }],
+    })), checkedAt: at, nextRefreshAt: at + 60_000,
+  });
+}

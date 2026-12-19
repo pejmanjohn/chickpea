@@ -196,7 +196,7 @@ function checkLiveEngineAuthority(stores: TagStateStores, { request, plan, edite
   const { config, identity, memory } = stores;
   const { workspaceId, actorMembershipId, agentId, turnJobId: liveTurnJobId } = request;
   // A related write can suspend funding without changing the definition.
-  const funding = replyFunding(config, agentId);
+  const funding = plan ? config.turnFunding(agentId) : replyFunding(config, agentId);
   if (funding.kind !== 'engine' || funding.ownerMembershipId !== actorMembershipId) return 'agent_changed';
   const membership = activeConnectionMembership(workspaceId, identity.getOrganization(),
     identity.getMembership(actorMembershipId), identity.getMembershipAccessOverlay(actorMembershipId));
@@ -256,6 +256,7 @@ function live(stores: TagStateStores, env: PlatformEnv | undefined, input: Engin
   const funding = readAgentFunding(stores.config, plan.agentId, plan.actorMembershipId, editedRevision ? original?.agent : undefined);
   if (funding.kind !== 'engine' || funding.ownerMembershipId !== plan.actorMembershipId ||
       stores.config.getAgent(plan.agentId).credentialIncarnation !== job.assignment.agent.credentialIncarnation) return;
+  stores.config.loadEngineCatalog(plan.agentId);
   try { engineAccess(env, planAtRevision(plan, editedRevision), funding, turnJobId); }
   catch (error) {
     if (error instanceof EngineReplyRefused) return;

@@ -81,6 +81,7 @@ import {
 import {
   getConfigStore,
   getRoutineStore,
+  getSettingsStore,
   getSlackStateStore,
   isCloudflareTarget,
   type PlatformEnv,
@@ -162,6 +163,10 @@ export async function lookupAttemptModelAccess(
       }
       assertRuntimePlanInstallation(plan, instanceId);
       assertInstallationOwnership(plan.installation, env);
+      // A matched job supplies funding without the config proxy's catalog read.
+      if (matchedFunding?.kind === 'engine') {
+        await (await import('../slack/turn-payer.ts')).loadEngineCatalog(plan.agentId, getSettingsStore(env));
+      }
       const access = (await import('./engine-route.ts')).engineAccess(env, plan, funding, submissionId ?? instanceId);
       return earlyRequestId ? { ...access, earlyRequestId } : access;
     }

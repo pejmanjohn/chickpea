@@ -288,3 +288,35 @@ test('ordinary edits, resumes and Run now stay within their statement budgets an
   const rows = all.mock.calls.filter(call => /FROM routines\b/.test(call.arguments[0])).map(call => call.result?.length);
   assert.deepEqual({ save, pause, resume, manual, rows }, { save: 14, pause: 13, resume: 16, manual: 19, rows: [1] });
 });
+
+test('cold state and Worker preflight see a hosted withdrawal and a switch back to bundled mode', async t => {
+  const { CfConfigStore } = await import('../src/config/cf-state-proxies.ts');
+  const { SettingsStoreLogic } = await import('../src/config/settings-store.ts');
+  const { promisify } = await import('../src/state/async-facade.ts');
+  const { acceptModelCatalogCandidate, MODEL_CATALOG_SETTING_KEYS } = await import('../src/model-catalog/store.ts');
+  const { activateBundledModelCatalog, resetModelCatalogActivationForTests } = await import('../src/model-catalog/catalog.ts');
+  const { scheduleRefusal } = await import('../src/routines/schedule-availability.ts');
+  const f = await setup(t);
+  t.after(resetModelCatalogActivationForTests);
+  t.after(routeForEnrollment(AGENT, CREATOR, 'codex'));
+  const settings = promisify(new SettingsStoreLogic(f.db), { close() {} });
+  await enroll(f.config, AGENT, 'openai/gpt-5.5', 'codex');
+  const proxy = new CfConfigStore({
+    configGetAgentFunding: async () => ({ ok: true, value: await f.config.getAgentFunding(AGENT) }),
+    settingGetMany: async (keys: string[]) => ({ ok: true, value: (await settings.getSettings(keys)).map(v => v ?? null) }),
+  } as unknown as TagStateRpc);
+  await acceptModelCatalogCandidate(settings, {
+    bytes: new TextEncoder().encode(JSON.stringify({
+      schemaVersion: 1, revision: 30, generatedAt: '2026-11-06T00:00:00Z',
+      entries: [{ canonical: 'openai/gpt-test', lanes: { subscription: 'openai-codex-responses-standard@1' } }],
+    })), checkedAt: START, nextRefreshAt: START + HOUR,
+  });
+  activateBundledModelCatalog();
+  const refusal = await scheduleRefusal(proxy, { agentId: AGENT, actorMembershipId: CREATOR });
+  activateBundledModelCatalog();
+  const held = await f.routines.claimDueSchedules(f.due);
+  assert.deepEqual([refusal, held.runs.length], ['The schedule Agent is not available to this member.', 0]);
+  await settings.setSetting(MODEL_CATALOG_SETTING_KEYS.mode, 'bundled');
+  assert.equal((await f.routines.claimDueSchedules(f.due)).runs.length, 1);
+  assert.equal(await scheduleRefusal(proxy, { agentId: AGENT, actorMembershipId: CREATOR }), undefined);
+});

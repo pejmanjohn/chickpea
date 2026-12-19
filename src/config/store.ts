@@ -1,4 +1,5 @@
-import { scheduleRoute } from '../slack/turn-payer.ts';
+import { activateStoredModelCatalog, catalogSettings } from '../model-catalog/refresh.ts';
+import { deploymentRoute, scheduleRoute } from '../slack/turn-payer.ts';
 import { suspendFunding } from './agent-funding-read.ts';
 import { replyFunding } from './agent-funding-read.ts';
 import type { AgentFunding, AgentFundingChange, AgentFundingResult } from './agent-funding.ts';
@@ -741,8 +742,20 @@ export const SCHEDULE_AGENT_NOT_AVAILABLE = 'The schedule Agent is not available
 export class UnboundScheduleError extends Error {}
 
 export class ConfigStoreLogic {
+  turnFunding(id: string) {
+    const funding = replyFunding(this, id);
+    if (funding.kind === 'engine') this.loadEngineCatalog(id);
+    return funding;
+  }
+
+  loadEngineCatalog(id: string) {
+    if (!deploymentRoute(undefined, id)) return;
+    const installed = !schemaInstallRequired(this.db) || tableExists(this.db, 'app_settings');
+    activateStoredModelCatalog(installed ? new SettingsStoreLogic(this.sharedTransactionDb()).getSettings(catalogSettings) : []);
+  }
+
   scheduleRoute(agentId: string, runsAs: string) {
-    return scheduleRoute(agentId, runsAs, replyFunding(this, agentId));
+    return scheduleRoute(agentId, runsAs, this.turnFunding(agentId));
   }
 
   // Related tables and secrets have their own CAS. Leave the Agent revision
@@ -758,7 +771,7 @@ export class ConfigStoreLogic {
   }
 
   async getAgentFunding(id: string, creator?: string) {
-    return creator === undefined ? replyFunding(this, id)
+    return creator === undefined ? this.turnFunding(id)
       : (await import('./agent-funding.ts')).readAgentFunding(this, id, creator);
   }
 

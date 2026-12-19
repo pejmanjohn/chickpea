@@ -42,6 +42,12 @@ export function deploymentRoute(env: PlatformEnv | undefined, agentId: string) {
   return cached.routes.find(candidate => candidate.agentId === agentId);
 }
 
+export async function loadEngineCatalog(id: string, settings: import('../config/settings-store.ts').SettingsStore) {
+  if (!deploymentRoute(undefined, id)) return;
+  const { activateStoredModelCatalog, catalogSettings } = await import('../model-catalog/refresh.ts');
+  activateStoredModelCatalog(await settings.getSettings(catalogSettings));
+}
+
 /** Even a blocked subscription reserves the failure reply for its creator. */
 export function turnPayer(env: PlatformEnv | undefined, agentId: string, funding: AgentFunding): TurnPayer | undefined {
   if (funding.kind === 'ordinary') return;

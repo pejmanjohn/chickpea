@@ -1608,7 +1608,7 @@ export class CfConfigStore implements ConfigStore {
   }
 
   async getAgentFunding(id: string, creator?: string): Promise<AgentFunding> {
-    return readVia(this.stub, 'configGetAgentFunding', creator === undefined ? [id] : [id, creator],
+    const funding = await readVia(this.stub, 'configGetAgentFunding', creator === undefined ? [id] : [id, creator],
       stub => creator !== undefined ? stub.configGetAgentFunding(id, creator) : withStoreFallback<StateRpcResult<AgentFunding>>(
         'configGetAgentFunding', () => stub.configGetAgentFunding(id), async (reason, error) => {
           if (reason !== 'method_missing' || !(error instanceof TypeError) ||
@@ -1617,6 +1617,10 @@ export class CfConfigStore implements ConfigStore {
           const { deploymentRoute } = await import('../slack/turn-payer.ts');
           return { ok: true, value: { kind: deploymentRoute(undefined, id) ? 'unavailable' : 'ordinary', comparison: '' } };
         }));
+    if (creator === undefined && funding.kind === 'engine') {
+      await (await import('../slack/turn-payer.ts')).loadEngineCatalog(id, new CfSettingsStore(this.stub));
+    }
+    return funding;
   }
 
   async suspendAgentFunding(id: string, membershipId: string): Promise<void> {

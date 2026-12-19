@@ -9,6 +9,8 @@ import {
   MODEL_CATALOG_MAX_BYTES,
 } from './schema.ts';
 import {
+  MODEL_CATALOG_SETTING_KEYS,
+  parseStoredLkg,
   acceptModelCatalogCandidate,
   acquireModelCatalogRefreshLease,
   readModelCatalogLkg,
@@ -62,7 +64,23 @@ export async function loadModelCatalog(
   env?: PlatformEnv,
 ): Promise<ModelCatalogLoadResult> {
   const [mode, lkg] = await Promise.all([readModelCatalogMode(settings), safeReadLkg(settings)]);
-  if (mode === 'bundled' || !lkg) {
+  return activatePersistedCatalog(mode === 'bundled' ? undefined : lkg, env);
+}
+
+export const catalogSettings = [MODEL_CATALOG_SETTING_KEYS.mode, MODEL_CATALOG_SETTING_KEYS.lkg] as const;
+
+/** Standalone engine routes read the same pair in a Worker or a synchronous state transaction. */
+export function activateStoredModelCatalog([source, raw]: readonly (string | undefined)[]): ModelCatalogLoadResult {
+  let stored: ModelCatalogLkg | undefined;
+  if (source !== 'bundled' && raw !== undefined) {
+    try { stored = parseStoredLkg(raw); }
+    catch { /* Same bundled fallback as safeReadLkg. */ }
+  }
+  return activatePersistedCatalog(stored);
+}
+
+function activatePersistedCatalog(lkg: ModelCatalogLkg | undefined, env?: PlatformEnv): ModelCatalogLoadResult {
+  if (!lkg) {
     const snapshot = activateBundledModelCatalog(env);
     return { status: 'bundled', revision: snapshot.revision };
   }

@@ -6,6 +6,9 @@ import { init, instrument, useTool, type AgentInstanceHandle, type FlueExecution
 import { start, sqlite } from '@flue/runtime/node';
 import * as v from 'valibot';
 import { ChickpeaRoutineExecution } from '../src/agents/routine-execution.ts';
+import { engineRunPlanOptions } from '../src/agents/engine-route.ts';
+import { activateBundledModelCatalog, resetModelCatalogActivationForTests, resolveActiveCatalogRoute } from '../src/model-catalog/catalog.ts';
+import { loadModelCatalog } from '../src/model-catalog/refresh.ts';
 import { lookupAttemptModelAccess } from '../src/agents/model-access-lookup.ts';
 import { createNativeEngineInterceptor } from '../src/agents/native-engine-provider.ts';
 import { checkEngineAuthority, type OccurrenceAuthority } from '../src/config/engine-authority.ts';
@@ -23,7 +26,7 @@ import { engineReportReply } from '../src/routines/engine-report.ts';
 import { executionReply } from '../src/routines/engine-execution.ts';
 import type { RoutineRpcRequest } from '../src/routines/types.ts';
 import type { EngineLinkCall } from '../src/sandbox/native/engine-contract.ts';
-import { enroll, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
+import { enroll, hostedPin, installHostedPin, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
 import { engineSandboxStandIn } from './helpers/engine-sandbox.ts';
 import { AGENT, OWNER, OWNER_DM, PUBLIC_CHANNEL, TEAM, withLane } from './helpers/web-chat-lane.ts';
 
@@ -32,7 +35,7 @@ const inspect = { name: 'inspect_memory', args: { agentId: AGENT } };
 const cases = [
   'archived ordinary', 'archived engine', 'needs attention',
   'archived DM ordinary', 'archived DM engine', 'archived once ordinary', 'archived once engine',
-  'channel', 'direct Codex', 'once', 'manual', 'recurring', 'no op', 'plain text', 'memory save', 'own edit', 'unrelated edit',
+  'hosted pin', 'channel', 'direct Codex', 'once', 'manual', 'recurring', 'no op', 'plain text', 'memory save', 'own edit', 'unrelated edit',
   'Pause during tool', 'stop', 'erase', 'release', 'missing receipt', 'receipt race', 'lost dispatch',
   'lost delivery', 'old Agent', 'old state', 'plan refusal', 'request 33', '600 seconds',
   'changed task', 'changed plan', 'changed principal', 'file correction', 'guard and ordinary',
@@ -44,7 +47,8 @@ for (const scenario of cases) {
   test('scheduled engine - ' + scenario, async t => withLane(async lane => {
     const direct = scenario === 'direct Codex' || scenario.startsWith('archived DM');
     const engine = direct ? 'codex' : 'claude-code';
-    const model = direct ? 'openai/gpt-5.5' : 'anthropic/claude-sonnet-5-5';
+    const hosted = scenario === 'hosted pin';
+    const model = hosted ? hostedPin : direct ? 'openai/gpt-5.5' : 'anthropic/claude-sonnet-5-5';
     const { config, routines: store, usage } = lane.stores;
     const state = buildTagStateStores(lane.db, {}, { gatewayLeaseOwner: 'offline' });
     const payer = lane.owner.membership.id;
@@ -117,6 +121,7 @@ for (const scenario of cases) {
       TAG_STATE: { getByName: () => ({
         async routinesExecute(request: RoutineRpcRequest) {
           events.push(request.kind);
+          if (hosted && request.kind === 'engine_prepare') activateBundledModelCatalog();
           if (scenario === 'suspended at prepare' && request.kind === 'engine_prepare') {
             state.config.suspendAgentFunding(AGENT, 'other_member');
           }
@@ -128,6 +133,7 @@ for (const scenario of cases) {
         },
         async engineAuthority(request: OccurrenceAuthority) {
           checks.push(structuredClone(request));
+          if (hosted) activateBundledModelCatalog();
           return { ok: true, value: { kind: 'occurrence', v: 1, decision: checkEngineAuthority(state, request, env) } };
         },
       }) },
@@ -168,7 +174,19 @@ for (const scenario of cases) {
         for (const stop of release) await stop();
       }
     }
+    if (hosted) {
+      t.after(resetModelCatalogActivationForTests);
+      activateBundledModelCatalog();
+      assert.equal(resolveActiveCatalogRoute(model, 'anthropic_api_key'), undefined);
+      await installHostedPin(lane.stores.settings);
+    }
     if (!scenario.startsWith('archived') || !scenario.endsWith('ordinary')) await enroll(config, AGENT, model, engine);
+    if (hosted) {
+      await loadModelCatalog(lane.stores.settings, env);
+      const chat = engineRunPlanOptions(env, AGENT, await config.getAgentFunding(AGENT), payer);
+      assert.equal(chat.resolvedModel?.runtimeModel, 'claude-code/claude-zeta-9');
+      activateBundledModelCatalog();
+    }
     if (scenario.startsWith('archived') || scenario === 'needs attention') {
       t.after(() => useOfflineEngineLaneForTests(undefined));
       const editor = { kind: 'creator' as const, membershipId: payer };
@@ -284,6 +302,7 @@ for (const scenario of cases) {
       id: 'fixture',
       async dispatch(req) {
         events.push('dispatch');
+        if (hosted) activateBundledModelCatalog();
         handle = init(Agent, { id: run().flueAgentEnvelope!.instanceId });
         const copy = structuredClone(req) as typeof req & {
           message: { body: string; attributes: Record<string, string>; tagName?: string };
@@ -427,6 +446,10 @@ for (const scenario of cases) {
       const detail = (await usage.getOperation(occurrenceId))!;
       assert.equal(detail.measurements.length, 1);
       assert.equal(detail.measurements[0]!.providerRoute, engine);
+      if (hosted) {
+        assert.ok(checks.length > 0);
+        assert.equal((run().flueAgentEnvelope?.initialData as { runtimePlan: { model: string } }).runtimePlan.model, model);
+      }
       assert.equal(detail.operation.credentialRefId, null);
       assert.equal(detail.operation.requesterMembershipId, payer);
       assert.equal(await execute(), 'superseded');

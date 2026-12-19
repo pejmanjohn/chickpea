@@ -20,7 +20,7 @@ import { instrument, type FlueExecutionInterceptor } from '@flue/runtime';
 import { sqlite, start } from '@flue/runtime/node';
 import { Hono } from 'hono';
 
-import { enroll, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
+import { enroll, hostedPin, installHostedPin, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
 import { opaqueTurnRef, ModelStepMarks } from '../src/observability/runtime-latency.ts';
 import { responseMetadataInterceptor, observeResponseMetadata } from '../src/usage/response-metadata.ts';
 import { modelAccessInterceptor } from '../src/agents/model-access-lookup.ts';
@@ -2173,6 +2173,28 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           } finally {
             seen.interrupt = undefined;
             await config.updateAgent(AGENT, { instructions: before.instructions }, undefined, owner);
+            await enroll(config, AGENT, AGENT_MODEL);
+          }
+        });
+
+        await t.test('the hosted-only pin that answers the creator also permits a cold schedule', async () => {
+          const { settings, config } = lane.stores;
+          const { MODEL_CATALOG_SETTING_KEYS } = await import('../src/model-catalog/store.ts');
+          const { activateBundledModelCatalog } = await import('../src/model-catalog/catalog.ts');
+          await installHostedPin(settings);
+          try {
+            await enroll(config, AGENT, hostedPin);
+            activateBundledModelCatalog();
+            standIn.seen.script = { calls: [], reply: 'The total is 42.' };
+            const turn = await say({ user: OWNER, text: 'What is six times seven?', mode: 'script' });
+            assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'The total is 42.']], JSON.stringify(turn.engineEvents));
+            assert.equal(turn.turnRow.credential, null);
+            assert.equal(turn.replyRows[0]?.model, 'claude-zeta-9');
+            activateBundledModelCatalog();
+            assert.equal(state.config.scheduleRoute(AGENT, lane.owner.membership.id), 'engine');
+          } finally {
+            await settings.deleteSetting(MODEL_CATALOG_SETTING_KEYS.lkg);
+            activateBundledModelCatalog();
             await enroll(config, AGENT, AGENT_MODEL);
           }
         });
