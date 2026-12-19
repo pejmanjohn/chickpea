@@ -37,6 +37,8 @@ interface LegacyFlueDispatchEnvelopeV1 extends FlueDispatchEnvelopeBase {
 /** Current Flue 2 admission input with requester facts bound to the signal. */
 interface FlueDispatchEnvelopeV2 extends FlueDispatchEnvelopeBase {
   schemaVersion: 2;
+  /** Only the winning prepare returns this proof. Never persisted or replayed. */
+  freshInstance?: true;
   fileRepairRequested?: boolean;
   workspaceChangeToolsKept?: boolean;
   message: {

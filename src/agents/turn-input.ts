@@ -1,3 +1,4 @@
+import { cloudflareWorkerVersionId } from '../config/cloudflare-version.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
 import { loadConnectorDetails, preloadManagedConnectionDetails } from '../connections/catalog/index.ts';
 import { sha256Hex } from '../security/digest.ts';
@@ -392,7 +393,7 @@ export const slackThreadCloudflareExtension = {
        * connector details its render reads. `sentAt` is the runner's clock
        * before it addressed this object, for `agent_boot`.
        */
-      async chickpeaStageTurnInput(json: string, sentAt?: unknown, shadow?: SlackTurnInputV1['shadow']): Promise<void> {
+      async chickpeaStageTurnInput(json: string, sentAt?: unknown, shadow?: SlackTurnInputV1['shadow']): Promise<string | void> {
         if (typeof json !== 'string') throw new Error('Slack turn input must be serialized.');
         if (shadow) {
           try {
@@ -408,6 +409,7 @@ export const slackThreadCloudflareExtension = {
           turnJobId: input.turnJobId,
         });
         await preloadManagedConnectionDetails(input.runtimePlan.managedConnections);
+        return cloudflareWorkerVersionId(this.env);
       }
 
       /**
@@ -441,7 +443,7 @@ interface AgentObjectNamespace {
   idFromName(name: string): unknown;
   get(id: unknown): {
     chickpeaWake(sentAt: number, turnJobId?: string): Promise<void>;
-    chickpeaStageTurnInput(json: string, sentAt: number, shadow?: SlackTurnInputV1['shadow']): Promise<void>;
+    chickpeaStageTurnInput(json: string, sentAt: number, shadow?: SlackTurnInputV1['shadow']): Promise<string | void>;
   };
 }
 
@@ -479,14 +481,14 @@ export async function stageSlackTurnInputOnAgentObject(
   env: Record<string, unknown> | undefined,
   bindingName: string,
   input: SlackTurnInputV1,
-): Promise<void> {
+): Promise<string | void> {
   const binding = agentObjectNamespace(env, bindingName);
   // A held Agent on the previous build ignores the extra argument. Its strict JSON reader
   // would refuse the turn if we sent the prediction inside the original payload.
   const { shadow, ...original } = input;
   const json = serializeSlackTurnInput(original);
   const stub = binding.get(binding.idFromName(input.instanceId));
-  await stub.chickpeaStageTurnInput(json, Date.now(), shadow);
+  return stub.chickpeaStageTurnInput(json, Date.now(), shadow);
 }
 
 type CloudflareContextReader = () => { storage: { sql: TurnInputSql }; env?: unknown };

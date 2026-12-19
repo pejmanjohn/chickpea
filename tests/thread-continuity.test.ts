@@ -33,6 +33,7 @@ import {
   wakeSlackAgentObject,
   writeStagedTurnInput,
 } from '../src/agents/turn-input.ts';
+import { cloudflareWorkerVersionId } from '../src/config/cloudflare-version.ts';
 import { opaqueTurnRef } from '../src/observability/runtime-latency.ts';
 import { requireConnectorDetails } from '../src/connections/catalog/index.ts';
 import type { EffectiveConnectionAccount } from '../src/connections/types.ts';
@@ -374,21 +375,27 @@ test('the Cloudflare extension is branded as Flue expects and stages into the ob
   assert.equal((slackThreadCloudflareExtension as Record<symbol, unknown>)[FLUE_CLOUDFLARE_EXTENSION_BRAND], true);
 
   const sql = sqlStorage();
-  class Base { ctx = { storage: { sql } }; }
+  class Base {
+    ctx = { storage: { sql } };
+    constructor(_ctx: unknown, readonlyEnv: unknown) { this.env = readonlyEnv; }
+    env: unknown;
+  }
   const Extended = slackThreadCloudflareExtension.base(Base as never) as unknown as new (
     ctx: { id: { name?: string } },
     env: unknown,
   ) => {
-    chickpeaStageTurnInput(json: string, sentAt?: number, shadow?: typeof prediction): Promise<void>;
+    chickpeaStageTurnInput(json: string, sentAt?: number, shadow?: typeof prediction): Promise<string | void>;
   };
   const prediction = { reason: 'render_failed' as const, lastInputAt: 10, renderMs: 1 };
   const current = plan();
   const instanceId = deriveRuntimePlanInstanceId(current);
   const input = createSlackTurnInput({ turnJobId: 'turn_do', instanceId, runtimePlan: current });
   const sentAt = Date.now() - 1_000;
-  const object = new Extended({ id: { name: instanceId } }, {});
-  await object.chickpeaStageTurnInput(serializeSlackTurnInput(input), sentAt, prediction);
-  await object.chickpeaStageTurnInput(serializeSlackTurnInput(input), sentAt);
+  const objectEnv = { CF_VERSION_METADATA: { id: '11111111-1111-4111-8111-111111111111' } };
+  const object = new Extended({ id: { name: instanceId } }, objectEnv);
+  const version = cloudflareWorkerVersionId(objectEnv);
+  assert.equal(await object.chickpeaStageTurnInput(serializeSlackTurnInput(input), sentAt, prediction), version);
+  assert.equal(await object.chickpeaStageTurnInput(serializeSlackTurnInput(input), sentAt), version);
   assert.equal(parseSlackTurnInput(readStagedTurnInputJson(sql, 'turn_do')).instanceId, instanceId);
   assert.deepEqual(parseSlackTurnInput(readStagedTurnInputJson(sql, 'turn_do')).shadow, prediction,
     'the first stage retains its private prediction across a retry without one');
@@ -409,7 +416,14 @@ test('the Cloudflare extension is branded as Flue expects and stages into the ob
       },
     }),
   };
-  await stageSlackTurnInputOnAgentObject({ FLUE_AGENT: binding }, 'FLUE_AGENT', { ...input, shadow: prediction });
+  const runner = { CF_VERSION_METADATA: { id: '22222222-2222-4222-8222-222222222222' } };
+  assert.notEqual(version, cloudflareWorkerVersionId(runner));
+  const stage = (target: unknown) => stageSlackTurnInputOnAgentObject({
+    ...runner, FLUE_AGENT: { idFromName: binding.idFromName, get: () => target },
+  }, 'FLUE_AGENT', { ...input, shadow: prediction });
+  assert.equal(await stage(object), version, 'only the object supplies the stage identity');
+  assert.equal(await stage(new Extended({ id: { name: instanceId } }, {})), undefined);
+  assert.equal(await stage(binding.get('legacy')), undefined, 'old objects return nothing');
   assert.deepEqual(calls, ['stage:turn_do:number'], 'the object is addressed by name; staging is the one call');
   await assert.rejects(stageSlackTurnInputOnAgentObject({}, 'FLUE_AGENT', input), /unavailable/);
 });
@@ -764,14 +778,64 @@ test('late receipts, retries, edits, handoffs and rotation cannot restore an old
     turn: turn(), assignment: assignment(), instructions: AGENT.instructions, memoryEpoch: 1, continuityPolicy: 'rotated',
   }));
   assert.equal(rotated.uid, null);
+  assert.equal(rotated.freshInstance, undefined);
   assert.deepEqual(bits(rotated), [undefined, undefined]);
   receipt('rotated', rotatedUid);
   settle('rotated', false);
   assert.equal(pointer(), 'rotated');
   const returning = prepare('returning');
   assert.equal(returning.uid, null);
+  assert.equal(returning.freshInstance, undefined);
   assert.deepEqual(bits(returning), [undefined, undefined]);
   const reconciled = jobs.reconcileFlueExistingInstance('returning', uid);
   assert.equal(reconciled.schemaVersion, 2);
   assert.deepEqual(bits(reconciled), [undefined, undefined]);
+});
+
+test('only the winning first dispatch of a recent Slack root proves a fresh instance', async t => {
+  const { openStateDb } = await import('../src/state/node-state-db.ts');
+  const { TurnJobStoreLogic, TURN_JOB_TTL_MS } = await import('../src/slack/turn-jobs.ts');
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  const now = 1_788_000_060_000;
+  const jobs = new TurnJobStoreLogic(db, () => now);
+  const root = (channelId: string, overrides: Partial<NormalizedSlackTurn> = {}) =>
+    turn({ channelId, threadTs: '1788000000.000200', contextMode: 'channel_history', ...overrides });
+  const enqueue = (id: string, message: NormalizedSlackTurn, owner = assignment({ channelId: message.channelId })) => {
+    jobs.enqueue({ id, evtKey: 'evt_' + id, msgKey: 'msg_' + id, turn: message, assignment: owner });
+    return (policy?: string) => {
+      jobs.freezeRuntimePlan(id, compileRuntimePlanV2({
+        turn: message, assignment: owner, instructions: AGENT.instructions, memoryEpoch: 1,
+        ...(policy ? { continuityPolicy: policy } : {}),
+      }));
+      const envelope = jobs.prepareFlueDispatch(id, 'Question', { generation: id });
+      assert.equal(envelope.schemaVersion, 2);
+      return envelope;
+    };
+  };
+  const first = enqueue('root', root('C_ROOT'));
+  assert.equal(first().freshInstance, true);
+  assert.equal(first().freshInstance, undefined, 'a retry never reuses creation proof');
+  const reconciled = jobs.reconcileFlueExistingInstance('root', 'inst_01ARZ3NDEKTSV4RRFFQ69G5FAV');
+  assert.equal(reconciled.schemaVersion, 2);
+  assert.equal(reconciled.freshInstance, undefined);
+  const dm = root('D_ROOT', { source: 'dm_message', sessionThreadTs: 'dm', contextMode: 'dm_history' });
+  assert.equal(enqueue('dm', dm)().freshInstance, true);
+  const { runtimeContract: _, ...legacy } = assignment({ channelId: 'D_LEGACY' });
+  assert.equal(enqueue('legacy', { ...dm, channelId: 'D_LEGACY' }, legacy)().freshInstance, undefined);
+  const old = ((now - TURN_JOB_TTL_MS) / 1000).toFixed(6);
+  assert.equal(enqueue('old', root('C_OLD', { threadTs: old, messageTs: old }))().freshInstance, undefined);
+  assert.equal(enqueue('reply', turn())().freshInstance, undefined);
+  assert.equal(enqueue('edit', root('C_EDIT', {
+    edit: { editedTs: '1788000010.000200', previousText: 'Before.' },
+  }))().freshInstance, undefined);
+  assert.equal(enqueue('other_policy', root('C_POLICY'))('other').freshInstance, undefined);
+  const failed = root('C_FAILED');
+  enqueue('failed', failed)(); // Sent, then lost the receipt before settlement.
+  const after = enqueue('after', failed)();
+  assert.equal(after.uid, null);
+  assert.equal(after.freshInstance, undefined);
+  const prior = root('C_PRIOR');
+  enqueue('prior', prior); // Even an earlier job that has no plan yet defeats the proof.
+  assert.equal(enqueue('second', prior)().freshInstance, undefined);
 });

@@ -634,8 +634,11 @@ test('every Durable Object addressing site in Core is covered by the inventory o
  */
 const FLUE_INSTANCE_NAMING_SITES: Record<string, { covered: string; sites: readonly string[] }> = {
   'slack/turn-jobs.ts': {
-    covered: 'recorded in the transaction that freezes the plan',
-    sites: ['freezeRuntimePlan: deriveRuntimePlanInstanceId(plan)'],
+    covered: 'recorded at plan freeze. Dispatch only compares the admitted address with that recorded instance.',
+    sites: [
+      'freezeRuntimePlan: deriveRuntimePlanInstanceId(plan)',
+      'prepareFlueDispatch: deriveSlackTurnInstanceId(turn, owner, plan.installation)',
+    ],
   },
   'slack/run-turn.ts': {
     covered: 'standalone only: a hosted turn without the recording store is refused before this',

@@ -10,6 +10,7 @@ import type {
 } from '../config/state-rpc.ts';
 import {
   deriveRuntimePlanInstanceId,
+  deriveSlackTurnInstanceId,
   isRuntimePlanInstanceId,
   parseRuntimePlanV2,
   runtimePlanInstanceIdMatches,
@@ -2378,7 +2379,9 @@ export class TurnJobStoreLogic {
       // A stopped row, or one a stop holds, never dispatches: Flue's abort()
       // does not cover a dispatch that arrives after it (KTD2).
       // A follow-up another run took is answered by that run, never by its own.
-      const records = this.db.get('SELECT stop_json, fold_json, thread_key FROM turn_jobs WHERE id = ?', id);
+      const records = this.db.get(
+        'SELECT stop_json, fold_json, thread_key, turn_json FROM turn_jobs WHERE id = ?', id,
+      );
       const stop = this.effectiveStop(parseTurnStopRecord(records?.stop_json));
       if (stop?.role === 'stopped' || stop?.role === 'held') throw new TurnJobStopRefusal();
       if (holdsFold(this.effectiveFold(parseTurnFoldRecord(records?.fold_json)))) {
@@ -2391,9 +2394,8 @@ export class TurnJobStoreLogic {
       this.verifyEngineGroup(id, decision.runtimePlan);
       const binding = this.readAgentBinding(decision.runtimePlan.conversation.continuityKey);
       const continuing = binding?.instanceId === decision.instanceId ? binding : undefined;
-      const row = this.db.get('SELECT turn_json FROM turn_jobs WHERE id = ?', id);
-      if (!row?.turn_json) throw new Error('TurnJob is unavailable for Flue dispatch.');
-      const turn = storedTurn(row.turn_json);
+      if (!records?.turn_json) throw new Error('TurnJob is unavailable for Flue dispatch.');
+      const turn = storedTurn(records.turn_json);
       const signalThreadTs = decision.runtimePlan.conversation.threadTs;
       const signalThreadMatchesTurn = signalThreadTs === turn.threadTs ||
         signalThreadTs === turn.sessionThreadTs;
@@ -2488,6 +2490,27 @@ export class TurnJobStoreLogic {
       }
       // Invalidate the previous answer before dispatch, including a lost receipt.
       if (continuing) this.pointMirror(continuing, id);
+      // Only an original Slack root inside job retention can rule out a
+      // purged predecessor. The winning create alone gets this transient fact.
+      if (!binding && records.thread_key && signalThreadTs === turn.threadTs && turn.threadTs === turn.messageTs &&
+          validSlackTs(turn.messageTs) && !turn.edit && !turn.agentAsk && !turn.frontDesk && !turn.setupWake && !turn.uiResponse &&
+          ['app_mention', 'agent_mention', 'dm_message'].includes(turn.source)) {
+        const root = slackTimestampUnits(turn.messageTs);
+        const plan = decision.runtimePlan;
+        if (root && root <= BigInt(startedAt) * 1000n && root > BigInt(startedAt - TURN_JOB_TTL_MS) * 1000n) {
+          const first = this.db.get(`SELECT j.assignment_json FROM turn_jobs j WHERE j.id = ?
+            AND NOT EXISTS (SELECT 1 FROM turn_jobs p WHERE p.agent_instance_id = j.agent_instance_id
+              AND p.id != j.id AND p.dispatch_started_at IS NOT NULL)
+            AND NOT EXISTS (SELECT 1 FROM turn_jobs p WHERE p.thread_key = j.thread_key
+              AND p.rowid < j.rowid AND json_extract(p.assignment_json, '$.agentId') = ?)`, id, plan.agentId);
+          const owner = first && JSON.parse(String(first.assignment_json)) as ResolvedAssignment;
+          if (owner?.runtimeContract === 'chickpea-v1' && owner.agentId === plan.agentId && owner.agent.id === plan.agentId &&
+              records.thread_key === turnStopThreadKey(turn, owner) &&
+              deriveSlackTurnInstanceId(turn, owner, plan.installation) === decision.instanceId) {
+            return { ...envelope, freshInstance: true };
+          }
+        }
+      }
       return envelope;
     });
   }

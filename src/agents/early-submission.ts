@@ -43,6 +43,7 @@ export interface RenderFacts {
   delivery: Delivery;
   memoryBlock: string | undefined;
   continuing: boolean;
+  freshInstance?: boolean;
   replay?: boolean;
   fileRepairRequested?: boolean | undefined;
   kept?: boolean | undefined;
@@ -71,19 +72,17 @@ export function classifySubmission(input: RenderInputs): ShadowReason {
   const signal = management(input);
   // Reattachment reuses an older freeze. It cannot prove current Flue state.
   if (input.replay || !signal || !plan.actorMembershipId || isWebConversationId(plan.conversation.channelId)) return 'unsupported_delivery';
-  // Create-only may reconcile to an existing Flue object after a lost
-  // receipt or binding expiry. A missing uid proves nothing about its state.
-  if (!continuing) return 'unbound_instance';
-  if (extraMemory(input)) return 'thread_memory';
-  if (input.fileRepairRequested) return 'file_repair';
-  // Flue remembers activate_skill across turns, even when this delivery lacks the hint.
-  if (kept === undefined && !signal.workspaceChangeTools) return 'thread_change_tools';
-  if (input.fileRepairRequested === undefined) return 'file_repair';
-  // A deploy can move the Agent to a different bundle between preparation
-  // and mount. Only in-process dispatch pins the same code and catalog.
-  if (isCloudflareTarget()) return 'unverified_version';
   if (plan.codingWorkspace) return 'unsupported_delivery';
-  return 'static';
+  if (!continuing) {
+    if (!input.freshInstance) return 'unbound_instance';
+  } else {
+    if (extraMemory(input)) return 'thread_memory';
+    if (input.fileRepairRequested) return 'file_repair';
+    if (kept === undefined && !signal.workspaceChangeTools) return 'thread_change_tools';
+    if (input.fileRepairRequested === undefined) return 'file_repair';
+  }
+  // A remote mount still needs an affirmative version match at stage.
+  return isCloudflareTarget() ? 'static_if_same_build' : 'static';
 }
 
 function streaming(delivery: Delivery) {

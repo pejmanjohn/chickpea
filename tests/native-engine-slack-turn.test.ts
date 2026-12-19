@@ -1193,7 +1193,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             const first = await say({ user: OWNER, text: 'When does the warehouse open?' });
             const second = await say({ user: OWNER, text: 'And tomorrow?', thread: first.root });
             for (const turn of [first, second]) {
-              assert.equal(turn.shadows[0]?.reason, turn === first ? 'unbound_instance' : 'static');
+              assert.equal(turn.shadows[0]?.reason, 'static');
               assert.equal(turn.shadows[0]?.mismatch, 'none');
             }
           } finally {
@@ -1233,7 +1233,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             assert.equal(turn.shadows.length, 1);
             assert.equal(turn.shadows[0]?.mismatch, 'none');
           }
-          assert.equal(first.shadows[0]?.reason, 'unbound_instance');
+          assert.equal(first.shadows[0]?.reason, 'static');
           assert.equal(second.shadows[0]?.reason, 'static');
         });
 
@@ -1262,7 +1262,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           const fresh = await say({ user: OWNER, text: 'What are the warehouse hours?', mode: 'activate' });
           assert.equal(fresh.shadows.length, 1);
           const [shadow] = fresh.shadows;
-          assert.equal(shadow!.reason, 'unbound_instance');
+          assert.equal(shadow!.reason, 'static');
           assert.deepEqual(shadow!.match, { instructions: true, tools: true, user: true, signals: true });
           assert.equal(shadow!.mismatch, 'none');
           assert.ok(fresh.launches[0]!.report().stdin.includes('The warehouse opens at nine.'));

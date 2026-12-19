@@ -117,7 +117,7 @@ test('first native submission against independent Flue messages and the harness 
           const shadow = shadowSubmission(plan, envelope, memory, now,
             name === 'failure' ? () => { throw new Error('private failure'); } : undefined);
           assert.equal(shadow.reason, name === 'failure' ? 'render_failed' : name === 'held-memory' ? 'thread_memory'
-            : envelope.uid ? 'static' : 'unbound_instance');
+            : name === 'coding' ? 'unsupported_delivery' : envelope.uid ? 'static' : 'unbound_instance');
           if (name === 'mixed-held') {
             const anchor = catalog.tools.find(t => t.name === 'reply_in_thread') ??
               catalog.segments.interactive.find(t => t.name === 'reply_in_thread');
@@ -135,7 +135,15 @@ test('first native submission against independent Flue messages and the harness 
             assert.equal(submissionUploadMode(), 'file');
             await withCloudflareUserAgent(async () => {
               assert.equal(submissionUploadMode(), 'stream');
-              assert.equal(shadowSubmission(plan, held, {}, now).reason, 'unverified_version');
+              const fresh = { ...envelope, initialData: plan, freshInstance: true as const };
+              assert.equal(shadowSubmission(plan, held, {}, now).reason, 'static_if_same_build');
+              assert.equal(shadowSubmission(plan, fresh, {}, now).reason, 'static_if_same_build');
+              assert.equal(shadowSubmission(plan, envelope, {}, now).reason, 'unbound_instance');
+              assert.equal(shadowSubmission(plan, { ...held, fileRepairRequested: true }, {}, now).reason, 'file_repair');
+              assert.equal(shadowSubmission(plan, fresh, { replay: true }, now).reason, 'unsupported_delivery');
+              assert.equal(shadowSubmission(plan, { ...fresh, previousBinding: {
+                instanceId: 'other', uid: 'old',
+              } }, {}, now).reason, 'unbound_instance');
             });
             for (const repair of [{}, { fileRepairRequested: true }]) {
               assert.equal(shadowSubmission(plan, { ...envelope, uid: 'held', workspaceChangeToolsKept: true,
@@ -241,7 +249,7 @@ test('one change at a time is attributed to the changed part', () => {
 });
 
 test('old staged dynamic reasons remain readable', () => {
-  for (const reason of ['personal_connection', 'thread_files', 'board', 'browser', 'api_connection']) {
+  for (const reason of ['personal_connection', 'thread_files', 'board', 'browser', 'api_connection', 'unverified_version', 'static_if_same_build']) {
     assert.equal(parseSubmissionShadow({ reason, lastInputAt: 0, renderMs: 0 }).reason, reason);
   }
 });

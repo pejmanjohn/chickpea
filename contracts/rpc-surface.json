@@ -422,6 +422,7 @@
                       "\"remote_mcp\"",
                       "\"render_failed\"",
                       "\"static\"",
+                      "\"static_if_same_build\"",
                       "\"thread_change_tools\"",
                       "\"thread_files\"",
                       "\"thread_memory\"",
@@ -435,7 +436,12 @@
               }
             }
           ],
-          "returns": "void"
+          "returns": {
+            "union": [
+              "string",
+              "void"
+            ]
+          }
         },
         "chickpeaWake": {
           "params": [
@@ -9348,6 +9354,7 @@
       "object": {
         "agentName": "\"chickpea-slack-v2\"",
         "fileRepairRequested?": "boolean",
+        "freshInstance?": "true",
         "idempotencyKey": "string",
         "initialData?": "#AdmittedRuntimePlanData",
         "instanceId": "string",
@@ -24202,6 +24209,7 @@
                 "\"remote_mcp\"",
                 "\"render_failed\"",
                 "\"static\"",
+                "\"static_if_same_build\"",
                 "\"thread_change_tools\"",
                 "\"thread_files\"",
                 "\"thread_memory\"",
