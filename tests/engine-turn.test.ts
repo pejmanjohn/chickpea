@@ -395,7 +395,7 @@ function finish(messages: Message[], name: string, id: string, args: Record<stri
     { role: 'toolResult', toolName: name, toolCallId: id, content: [{ type: 'text', text }], isError: false, timestamp: 0 });
 }
 
-test('a memory replacement preserves earlier calls and the turn refuses a fourth launch', async () => {
+test('a memory replacement preserves earlier calls through a fourth launch', async () => {
   const inspect = 'inspect_memory';
   const save = 'update_agent_memory';
   const before = { agentId: AGENT, revision: 3, body: 'Blue calendar.' };
@@ -411,16 +411,11 @@ test('a memory replacement preserves earlier calls and the turn refuses a fourth
   const output = (result: unknown) => JSON.stringify(JSON.stringify({ ok: true, result }));
   for (let i = 1; i <= 4; i++) {
     events.push({ kind: 'read', seq: 2, name: inspect, args: readArgs, callId: 'read' + i });
-    if (i === 4) {
-      const { warned } = await warnings(() => assert.rejects(turn.harness.step(messages, signal), /launch was refused/));
-      assert.deepEqual(warned, [[{ event: 'chickpea.native_engine.launch_refused', refusal: 'relaunch' }]]);
-      break;
-    }
     assert.equal((await turn.harness.step(messages, signal)).kind, 'tool');
     assert.equal(seen.opened.length, i);
     if (i > 1) {
       const calls = restores.at(-1)!;
-      assert.deepEqual(calls.map(({ callId }) => callId), i === 2 ? ['read1', 'save1'] : ['read1', 'save1', 'read2', 'save2']);
+      assert.deepEqual(calls.map(({ callId }) => callId), Array.from({ length: i - 1 }, (_, j) => ['read' + (j + 1), 'save' + (j + 1)]).flat());
       for (const call of calls.slice(0, -1)) {
         assert.deepEqual(call.args, {});
         assert.match(call.output, /must not be repeated/);
@@ -437,9 +432,9 @@ test('a memory replacement preserves earlier calls and the turn refuses a fourth
         changed: [{ kind: 'memory', id: AGENT, revision: 4 }] }],
     }));
   }
-  assert.equal(seen.opened.length, 3);
-  assert.deepEqual(seen.sent, Array(3).fill(['start', 'result', 'permit', 'stop', 'erase']).flat());
+  assert.equal(seen.opened.length, 4);
   await turn.close();
+  assert.deepEqual(seen.sent, Array(4).fill(['start', 'result', 'permit', 'stop', 'erase']).flat());
 });
 
 test('the file check starts after erase with the mounted tools and the completed write', async () => {

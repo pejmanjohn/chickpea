@@ -318,14 +318,15 @@ test('a verified container cannot spend against a different recorded epoch', asy
   assert.equal(a.grant()!.spent, 0);
 });
 
-test('clock tolerance does not extend the ten-minute grant or its owner claim', async t => {
+test('clock tolerance does not extend the turn grant or its owner claim', async t => {
   const { instance, owner } = lane(t);
   const a = instance('deadline');
-  a.job.expiresAt = a.clock.now + 605_000;
+  a.deps.until = a.clock.now + 12_000_000;
+  a.job.expiresAt = a.clock.now + 9_605_000;
   assert.ok((await a.start()).ok);
-  assert.equal(a.grant()!.expiresAt, a.clock.now + 600_000);
-  assert.equal(owner(engineOwnerId(turn.ownerMembershipId)).storage.alarm, a.clock.now + 660_000);
-  a.clock.now += 600_000;
+  assert.equal(a.grant()!.expiresAt, a.clock.now + 9_600_000);
+  assert.equal(owner(engineOwnerId(turn.ownerMembershipId)).storage.alarm, a.clock.now + 9_660_000);
+  a.clock.now += 9_600_000;
   await a.alarm();
   assert.equal(a.container.calls.killed, 1);
 });
@@ -336,9 +337,9 @@ test('owner refuses far-future claims and a stale release cannot remove a succes
   const ref = engineSandboxId('one');
   const earlier = randomUUID();
   const later = randomUUID();
-  assert.deepEqual(await rpc.claim(ref, Date.now() + 665_001, 1, earlier), full);
-  assert.ok((await rpc.claim(ref, Date.now() + 665_000, 1, earlier)).ok);
-  assert.equal(storage.alarm, Date.now() + 665_000);
+  assert.deepEqual(await rpc.claim(ref, Date.now() + 9_665_001, 1, earlier), full);
+  assert.ok((await rpc.claim(ref, Date.now() + 9_665_000, 1, earlier)).ok);
+  assert.equal(storage.alarm, Date.now() + 9_665_000);
   assert.ok((await rpc.claim(ref, 661_000, 1, later)).ok);
   await counter(storage).rpc.release(ref, earlier);
   assert.deepEqual(await rpc.claim(engineSandboxId('two'), 76_000, 1, randomUUID()), full);

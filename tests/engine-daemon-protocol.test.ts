@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import * as v from 'valibot';
 
 import { linkRequest, MAX_ENGINE_MEDIA_LINK_BYTES } from '../src/sandbox/native/practice-worker.ts';
-import { daemonHealth, daemonReply, daemonRequest, MAX_HOLD_MS } from '../src/sandbox/native/daemon-protocol.ts';
+import { daemonHealth, daemonReply, daemonRequest, ENGINE_DAEMON_PROTOCOL, MAX_HOLD_MS } from '../src/sandbox/native/daemon-protocol.ts';
 
 const job = {
   hostId: 'engine_a', harness: 'claude-code', model: 'anthropic/claude-sonnet-4-6', fundingId: 'owner',
@@ -12,11 +12,24 @@ const job = {
 };
 const startCommand = { kind: 'start', turn: { instructions: 'Read only.', message: 'Order?', reads: [] } };
 const launch = { placeholder: 'sk-ant-oat01-cpe-' + 'a1'.repeat(16), maxModelRequests: 4 };
-const prepare = { v: 5, kind: 'prepare', engine: 'claude-code', launch };
-const start = { v: 5, kind: 'claim', nonce: randomUUID(), firstPermit: 1, request: { job, command: startCommand } };
-const poll = { v: 5, kind: 'command', holdMs: 2000, request: { job, command: { kind: 'poll' } } };
+const prepare = { v: ENGINE_DAEMON_PROTOCOL, kind: 'prepare', engine: 'claude-code', launch };
+const start = { v: ENGINE_DAEMON_PROTOCOL, kind: 'claim', nonce: randomUUID(), firstPermit: 1, request: { job, command: startCommand } };
+const poll = { v: ENGINE_DAEMON_PROTOCOL, kind: 'command', holdMs: 2000, request: { job, command: { kind: 'poll' } } };
 
 const accepts = (schema: v.GenericSchema, value: unknown) => v.safeParse(schema, value).success;
+
+test('mixed daemon versions cannot prepare, claim or accept replies in either direction', () => {
+  const old = v.object({ v: v.literal(5) });
+  for (const message of [prepare, start, poll]) {
+    assert.equal(accepts(old, message), false);
+    assert.equal(accepts(daemonRequest, { ...message, v: 5 }), false);
+  }
+  const reply = { v: ENGINE_DAEMON_PROTOCOL, boot: 'b', ok: true, reply: {} };
+  assert.equal(accepts(old, reply), false);
+  assert.equal(accepts(daemonReply, { ...reply, v: 5 }), false);
+  assert.ok(accepts(daemonRequest, { ...prepare, launch: { ...launch, maxModelRequests: 65_536 } }));
+  assert.equal(accepts(daemonRequest, { ...prepare, launch: { ...launch, maxModelRequests: 65_537 } }), false);
+});
 
 test('only a claim carries both the first permit and start projection', () => {
   assert.ok(accepts(daemonRequest, prepare));
@@ -48,16 +61,16 @@ test('a daemon request outside the protocol is refused', () => {
 });
 
 test('a daemon reply is either a reply or one named error, always with the boot id', () => {
-  assert.ok(accepts(daemonReply, { v: 5, boot: 'b', ok: true, reply: { anything: 1 } }));
-  for (const error of ['busy', 'foreign', 'invalid', 'internal']) assert.ok(accepts(daemonReply, { v: 5, boot: 'b', ok: false, error }));
-  assert.equal(accepts(daemonReply, { v: 5, boot: 'b', ok: false, error: 'lost' }), false);
-  assert.equal(accepts(daemonReply, { v: 5, ok: true, reply: {} }), false);
-  assert.equal(accepts(daemonReply, { v: 5, boot: 'b', ok: true, reply: {}, error: 'busy' }), false);
-  assert.ok(accepts(daemonHealth, { ok: true, boot: 'b', protocol: 5 }));
+  assert.ok(accepts(daemonReply, { v: ENGINE_DAEMON_PROTOCOL, boot: 'b', ok: true, reply: { anything: 1 } }));
+  for (const error of ['busy', 'foreign', 'invalid', 'internal']) assert.ok(accepts(daemonReply, { v: ENGINE_DAEMON_PROTOCOL, boot: 'b', ok: false, error }));
+  assert.equal(accepts(daemonReply, { v: ENGINE_DAEMON_PROTOCOL, boot: 'b', ok: false, error: 'lost' }), false);
+  assert.equal(accepts(daemonReply, { v: ENGINE_DAEMON_PROTOCOL, ok: true, reply: {} }), false);
+  assert.equal(accepts(daemonReply, { v: ENGINE_DAEMON_PROTOCOL, boot: 'b', ok: true, reply: {}, error: 'busy' }), false);
+  assert.ok(accepts(daemonHealth, { ok: true, boot: 'b', protocol: 6 }));
   assert.equal(accepts(daemonHealth, { ok: true, boot: 'b', protocol: 2 }), false);
 });
 
-test('only a protocol 5 restore carries up to 64 completed calls', () => {
+test('only a protocol 6 restore carries up to 64 completed calls', () => {
   const call = { name: 'save', callId: 'toolu_save', args: { note: 'order' }, output: 'refused', error: true };
   const withCalls = (restore: unknown[]) => ({ ...prepare, kind: 'restore', request: start.request, launch: { ...launch, restore } });
   assert.ok(accepts(daemonRequest, withCalls(Array(64).fill(call))));
@@ -91,7 +104,8 @@ test('prepare and restore bind a known engine to its own placeholder format', ()
   }
 });
 
-test('protocol five rejects four at health, readiness and every command', () => {
+test('protocol six rejects four and five at health, readiness and every command', () => {
+  assert.equal(accepts(daemonHealth, { ok: true, boot: 'b', protocol: 5 }), false);
   assert.equal(accepts(daemonHealth, { ok: true, boot: 'b', protocol: 4 }), false);
   assert.equal(accepts(daemonReply, { v: 4, boot: 'b', ok: false, error: 'invalid' }), false);
   for (const request of [prepare, start, poll]) assert.equal(accepts(daemonRequest, { ...request, v: 4 }), false);

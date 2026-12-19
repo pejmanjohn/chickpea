@@ -15,7 +15,7 @@ function fixture(t: TestContext, engine: 'claude-code' | 'codex' = 'claude-code'
   const target = { occurrenceId: occurrenceId(turn.turnJobId), instanceId: turn.instanceId, submissionId: turn.flueSubmissionId,
     agentId: turn.agentId, runsAsMembershipId: turn.ownerMembershipId, engine,
     model: engine === 'codex' ? 'openai/gpt-5.5' : 'anthropic/claude-sonnet-4-6',
-    firstJobId: randomUUID(), expiresAt: clock.now + 600_000 };
+    firstJobId: randomUUID(), expiresAt: clock.now + 900_000 };
   const host = hosts.occurrenceHost(undefined, target, { sandbox });
   const timing = new hosts.MainTiming();
   const start = async () => {
@@ -34,7 +34,7 @@ test('Slack cannot address a scheduled engine, including with the encoded refere
 
 for (const engine of ['claude-code', 'codex'] as const) {
   test(engine + ' cold occurrence keeps one owner seat, first job, expiry and budget through replacements', async t => {
-    const { container, deps, clock, target, calls, egress, start, grant, link, sandbox } = fixture(t, engine);
+    const { container, deps, clock, target, calls, egress, start, grant, sandbox } = fixture(t, engine);
     container.state.holdTools = true;
     const owner = t.mock.method(deps, 'owner');
     let session = await start();
@@ -54,7 +54,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
     await observer.exchange({ job: observer.job, command: startCommand });
     assert.equal(container.launches.length, 1);
     const model = claim.turn.apiModel;
-    for (const count of [16, 16, 0]) {
+    for (const count of [16, 16, 1, 0]) {
       const placeholder = container.launches.at(-1)!.placeholder;
       for (let i = 0; i < count; i++) {
         const seq = 2 * i + 1;
@@ -65,17 +65,18 @@ for (const engine of ['claude-code', 'codex'] as const) {
       }
       if (!count) break;
       for (const kind of ['stop', 'erase'] as const) await session.exchange({ job: session.job, command: { kind } });
-      clock.now += 10_000;
+      clock.now += 210_000;
       session = await start();
       assert.equal(session.job.expiresAt, first.expiresAt);
       assert.equal(session.job.hostId, first.hostId);
     }
     const placeholder = container.launches.at(-1)!.placeholder;
-    assert.equal(grant()?.spent, 32);
-    assert.equal((await egress({ op: 'spend', placeholder, model })).allow, false, '33rd request');
-    assert.deepEqual(await link({ ...claim, request: { command: startCommand, job: { ...first, submissionId: randomUUID() } },
-      replaces: session.job.submissionId }), { ok: false, reason: 'launch_limit' });
-    assert.equal(grant()?.launches, 3);
+    assert.equal(grant()?.spent, 33);
+    assert.equal((await egress({ op: 'spend', placeholder, model })).allow, true);
+    assert.equal(grant()?.launches, 4);
+    grant()!.spent = 65_536;
+    await session.exchange({ job: session.job, command: { kind: 'permit', seq: 3 } });
+    assert.equal((await egress({ op: 'spend', placeholder, model })).allow, false);
     assert.ok(!calls.some(call => call.op === 'prepare'));
     clock.now = first.expiresAt;
     assert.equal((await egress({ op: 'check', placeholder })).allow, false);

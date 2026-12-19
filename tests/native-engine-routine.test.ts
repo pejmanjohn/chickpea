@@ -38,7 +38,7 @@ const cases = [
   'archived DM ordinary', 'archived DM engine', 'archived once ordinary', 'archived once engine',
   'hosted pin', 'channel', 'direct Codex', 'Codex look', 'once', 'manual', 'recurring', 'no op', 'plain text', 'memory save', 'own edit', 'unrelated edit',
   'Pause during tool', 'stop', 'erase', 'release', 'missing receipt', 'receipt race', 'lost dispatch',
-  'lost delivery', 'old Agent', 'old state', 'plan refusal', 'request 33', '600 seconds',
+  'lost delivery', 'old Agent', 'old state', 'plan refusal', 'long Claude', 'long Codex', 'deadline',
   'changed task', 'changed plan', 'changed principal', 'file correction', 'guard and ordinary',
   'memory replacement', 'file continuation', 'Disable during tool', 'old lookup', 'malformed signal', 'duplicate observer',
   'no op erase', 'edited during close', 'missing funding', 'old claimer', 'old executor', 'suspended at prepare',
@@ -46,7 +46,7 @@ const cases = [
 
 for (const scenario of cases) {
   test('scheduled engine - ' + scenario, async t => withLane(async lane => {
-    const direct = scenario === 'direct Codex' || scenario.startsWith('archived DM');
+    const direct = scenario === 'direct Codex' || scenario === 'long Codex' || scenario.startsWith('archived DM');
     const looking = scenario === 'guard and ordinary' || scenario === 'Codex look';
     const engine = direct || scenario === 'Codex look' ? 'codex' : 'claude-code';
     const hosted = scenario === 'hosted pin';
@@ -105,9 +105,10 @@ for (const scenario of cases) {
           events.push(kind);
           if (call.op === 'claim') {
             assert.equal(call.attachBy, undefined);
-            assert.equal(call.request.job.expiresAt, state.routines.getRun(occurrenceId)!.startedAt! + 600_000);
+            assert.equal(call.request.job.expiresAt, state.routines.getRun(occurrenceId)!.deadlineAt);
           }
-          if (scenario === '600 seconds' && kind === 'permit') seen.elapsed = 600_000;
+          if (scenario === 'deadline' && kind === 'permit') seen.elapsed = 1_000_000;
+          if (scenario.startsWith('long ') && kind === 'result') seen.elapsed = 720_000;
           const result = await sandbox.forTurn(name).engineLink(call);
           if (call.op === 'claim' && !call.replaces && (scenario === 'file continuation' || scenario === 'memory replacement')) {
             seen.script = { calls: [...scenario === 'file continuation' ? [{ name: 'complete_file_delivery', args: { files: [] } }] : [], submit], reply: '' };
@@ -291,7 +292,7 @@ for (const scenario of cases) {
     seen.limit = scenario === 'plan refusal';
     const before = scenario === 'own edit' ? [{ name: 'apply_workspace_changes', args: {} }]
       : looking ? [look]
-      : scenario === 'request 33' ? Array.from({ length: 32 }, () => inspect)
+      : scenario.startsWith('long ') ? Array.from({ length: 34 }, () => inspect)
       : scenario === 'memory replacement' ? [inspect, { name: 'update_agent_memory', args: { expectedRevision: 1, body: '42' } }]
       : scenario === 'memory save' ? [inspect, { name: 'update_agent_memory', args: { expectedRevision: 0, body: '42' } }]
       : scenario === 'file correction' || scenario === 'file continuation' ? [{ name: 'write', args: { path: 'scratch.txt', content: 'scratch' } }]
@@ -374,7 +375,7 @@ for (const scenario of cases) {
         assert.equal(run().status, 'failed');
         return;
       }
-      if (scenario === '600 seconds') {
+      if (scenario === 'deadline') {
         assert.ok(events.includes('permit'));
         assert.equal(seen.spends, 0);
         assert.equal(run().status, 'failed');
@@ -388,8 +389,8 @@ for (const scenario of cases) {
         assert.equal(posts().length, 0);
         return;
       }
-      if (scenario === 'request 33' || scenario === 'unrelated edit' || scenario === 'plain text' || scenario === 'edited during close') {
-        assert.equal(seen.spends, scenario === 'request 33' ? 32 : 1);
+      if (scenario === 'unrelated edit' || scenario === 'plain text' || scenario === 'edited during close') {
+        assert.equal(seen.spends, 1);
         assert.equal(run().status, 'failed');
         assert.doesNotMatch(JSON.stringify(posts()), /Never deliver|total is 42/);
         return;

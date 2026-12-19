@@ -4,8 +4,9 @@ import { engineId, engineIds, validPlaceholder } from './engine-spec.ts';
 import { engineLinkRequest, linkRequest } from './practice-worker.ts';
 
 export const ENGINE_DAEMON_PORT = 4319;
-export const ENGINE_DAEMON_PROTOCOL = 5;
-export const ENGINE_TURN_MAX_MS = 600_000;
+export const ENGINE_DAEMON_PROTOCOL = 6;
+export { ENGINE_TURN_MAX_MS } from './engine-clock.ts';
+export const MAX_TURN_MODEL_REQUESTS = 65_536;
 export const ENGINE_KEY_HEADER = 'x-chickpea-engine-key';
 export const ENGINE_IMAGE_BYTES_HEADER = 'x-chickpea-image-bytes';
 export const CODEX_IMAGE_BYTES_HEADER = 'x-chickpea-codex-image-bytes';
@@ -32,7 +33,7 @@ export type RestoredFileCheck = v.InferOutput<typeof restoredFileCheck>;
 
 const launch = v.strictObject({
   placeholder: enginePlaceholder,
-  maxModelRequests: v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(32)),
+  maxModelRequests: v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(MAX_TURN_MODEL_REQUESTS)),
 });
 const restoration = v.strictObject({
   ...launch.entries, restore: v.pipe(restoredCalls, v.minLength(1)),

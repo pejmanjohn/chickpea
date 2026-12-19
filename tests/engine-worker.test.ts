@@ -76,7 +76,7 @@ test('both intercepts reach the owning object and deny spoofed hosts, tenancy an
 test('cold boot sets the claimed idle timeout', async t => {
   const f = setup(t);
   await f.started(jobFor(f.clock.now + 600_000));
-  assert.equal(f.container.calls.timeout, 660_000);
+  assert.equal(f.container.calls.timeout, 9_660_000);
 });
 
 test('Worker reconstruction restores the claimed idle timeout', async t => {
@@ -90,7 +90,7 @@ test('Worker reconstruction restores the claimed idle timeout', async t => {
   };
   new NativeEngine(ctx as never, { CHICKPEA_NATIVE_ENGINES: '[]' } as never);
   await restored;
-  assert.equal(f.container.calls.timeout, 660_000);
+  assert.equal(f.container.calls.timeout, 9_660_000);
 });
 
 test('the engine validates its instance before reserving and starts the selected shape', async t => {

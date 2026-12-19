@@ -24,7 +24,7 @@ test('a racing turn cannot enter during boot, and a completed release never reus
   assert.equal(options.enableInternet, false);
   assert.equal(options.instance, 'standard-1');
   assert.deepEqual(Object.keys(options.env), ['CHICKPEA_ENGINE_KEY', 'CHICKPEA_ENGINE_PREPARE']);
-  assert.equal(calls.timeout, 660_000);
+  assert.equal(calls.timeout, 9_660_000);
   assert.equal(calls.http.length, 1);
   assert.equal(calls.https[0], calls.http[0]);
   assert.equal((await link(release(jobFor()))).ok, false);
@@ -151,12 +151,14 @@ test('a failed intercept, wrong label or unauthenticated daemon cannot receive a
 
 test('wrong route, generation, owner or job lifetime never starts an instance', async t => {
   const { link, deps, container, clock } = setup(t);
-  for (const change of [{ hostId: 'other' }, { generation: 2 }, { fundingId: 'wrong' }, { expiresAt: clock.now + 605001 }]) {
+  for (const change of [{ hostId: 'other' }, { generation: 2 }, { fundingId: 'wrong' }, { expiresAt: clock.now + 9_605_001 }]) {
     assert.equal((await link(start({ ...jobFor(), ...change }))).ok, false);
   }
   deps.allowed = () => false;
   assert.equal((await link(start())).ok, false);
   assert.equal(container.calls.started.length, 0);
+  deps.allowed = () => true;
+  assert.ok((await link(start(jobFor(clock.now + 9_605_000)))).ok);
 });
 
 test('a predecessor release cannot close a replacement and a turn release revokes before destroy', async t => {
@@ -215,7 +217,7 @@ test('both intercepts precede launch, and proof and readiness overlap the idle t
   assert.ok(events.includes('timeout') && events.includes('probe') && events.includes('proof'));
   assert.equal(launches.length, 1);
   assert.deepEqual(JSON.parse(calls.started[0]!.env.CHICKPEA_ENGINE_PREPARE), {
-    v: 5, kind: 'prepare', engine: 'claude-code', launch: { placeholder: launches[0]!.placeholder, maxModelRequests: 32 },
+    v: 6, kind: 'prepare', engine: 'claude-code', launch: { placeholder: launches[0]!.placeholder, maxModelRequests: 65_536 },
   });
   assert.equal(calls.posted.some(msg => msg.kind === 'prepare'), false);
   idle.resolve();

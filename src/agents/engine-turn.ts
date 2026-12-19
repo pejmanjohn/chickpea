@@ -7,7 +7,7 @@ import type { PlatformEnv } from '../config/state-backend.ts';
 import { tagStateStub } from '../config/state-rpc.ts';
 import type { AgentMemory } from '../memory/types.ts';
 import type { EngineRoute } from '../sandbox/native/engine-config.ts';
-import type { EngineReport } from '../sandbox/native/engine-contract.ts';
+import { MAX_TURN_LAUNCHES, type EngineReport } from '../sandbox/native/engine-contract.ts';
 import { opaqueTurnRef } from '../observability/runtime-latency.ts';
 import { engineHost, EngineLinkRefused, MainTiming, type EngineHost } from '../sandbox/native/engine-host.ts';
 import { engineRouteFor, engineRouteRefusal } from './engine-route.ts';
@@ -169,7 +169,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
     open(expiresAt, reason) {
       const current = route();
       // A message folded into the turn could come from another requester.
-      const denied = launches >= 3 || (launches > 0 && reason !== 'memory' && reason !== 'file_check' && !(reason === 'tools' && spec.fixedTools));
+      const denied = launches >= MAX_TURN_LAUNCHES || (launches > 0 && reason !== 'memory' && reason !== 'file_check' && !(reason === 'tools' && spec.fixedTools));
       const refusal = denied ? 'relaunch' : engineRouteRefusal(current, plan);
       if (refusal || !current) {
         console.warn({ event: 'chickpea.native_engine.launch_refused', refusal });

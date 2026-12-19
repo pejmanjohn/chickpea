@@ -1,11 +1,12 @@
 import { engineId } from './engine-spec.ts';
 import * as v from 'valibot';
-import { enginePlaceholder, restoredCalls, restoredFileCheck } from './daemon-protocol.ts';
+import { MAX_TURN_MODEL_REQUESTS, enginePlaceholder, restoredCalls, restoredFileCheck } from './daemon-protocol.ts';
 import type { TimingRefs } from './engine-timing.ts';
 import { engineLinkRequest, linkRequest } from './practice-worker.ts';
 
-export const MAX_TURN_MODEL_REQUESTS = 32;
-export const MAX_TURN_LAUNCHES = 3;
+export { MAX_TURN_MODEL_REQUESTS };
+// One replacement per paid step, plus a discarded speculative launch.
+export const MAX_TURN_LAUNCHES = MAX_TURN_MODEL_REQUESTS + 1;
 const text = v.pipe(v.string(), v.nonEmpty());
 const count = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 const job = linkRequest.entries.job;

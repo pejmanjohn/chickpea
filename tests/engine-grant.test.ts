@@ -124,7 +124,7 @@ test('a replacement launch takes over its turn\'s grant with a new placeholder, 
   assert.equal(grant()?.expiresAt, first.job.expiresAt);
   assert.equal(grant()?.spentSeq, 0);
   assert.deepEqual(container.launches.map(({ restore }) => restore), [undefined, undefined]);
-  assert.deepEqual(container.launches.map(({ maxModelRequests }) => maxModelRequests), [32, 31], 'a launch may ask for what the turn has left');
+  assert.deepEqual(container.launches.map(({ maxModelRequests }) => maxModelRequests), [65_536, 65_535], 'a launch may ask for what the turn has left');
 
   assert.deepEqual(await egress({ op: 'check', placeholder: first.placeholder }), { allow: false }, 'the replaced CLI\'s bearer matches nothing');
   assert.deepEqual(await link({ op: 'exchange', request: { job: first.job, command: { kind: 'permit', seq: 9 } } }), { ok: false, reason: 'no_grant' });
@@ -167,22 +167,25 @@ test('a start that is not its turn\'s own replacement is refused and leaves the 
   assert.equal(grant(), undefined);
 });
 
-test('a turn launches at most three times', async (t) => {
+test('a fourth launch works and the cumulative launch ceiling still binds', async (t) => {
   const { link, egress, started, replaced, grant, container } = setup(t);
   const first = await started();
   const second = await replaced(first.job);
   const third = await replaced(second.job);
   assert.equal(grant()?.launches, 3);
+  const fourthLaunch = await replaced(third.job);
+  assert.equal(grant()?.launches, 4);
+  grant()!.launches = 65_537;
   const before = structuredClone(grant());
 
-  const fourth = { job: jobFor(third.job.expiresAt), command: startCommand };
-  assert.deepEqual(await link({ op: 'claim', turn, request: fourth, replaces: third.job.submissionId }), { ok: false, reason: 'launch_limit' });
+  const fifth = { job: jobFor(fourthLaunch.job.expiresAt), command: startCommand };
+  assert.deepEqual(await link({ op: 'claim', turn, request: fifth, replaces: fourthLaunch.job.submissionId }), { ok: false, reason: 'launch_limit' });
   assert.deepEqual(grant(), before);
-  assert.equal(container.launches.length, 3);
-  assert.deepEqual(await egress({ op: 'check', placeholder: third.placeholder }), { allow: true, seq: 1 }, 'the third launch keeps its grant');
+  assert.equal(container.launches.length, 4);
+  assert.deepEqual(await egress({ op: 'check', placeholder: fourthLaunch.placeholder }), { allow: true, seq: 1 }, 'the fourth launch keeps its grant');
 });
 
-test('a turn spends at most 32 model requests over all its launches', async (t) => {
+test('a turn spends at most 65,536 model requests over all its launches', async (t) => {
   const { egress, progress, started, replaced, grant, container } = setup(t);
   container.state.holdTools = true;
   async function requests(job: Job, placeholder: string, count: number) {
@@ -194,18 +197,20 @@ test('a turn spends at most 32 model requests over all its launches', async (t) 
   const first = await started();
   await requests(first.job, first.placeholder, 20);
   const second = await replaced(first.job);
+  assert.equal(grant()?.spent, 20);
+  grant()!.spent = 65_536 - 12;
   await requests(second.job, second.placeholder, 12);
-  assert.equal(grant()?.spent, 32);
+  assert.equal(grant()?.spent, 65_536);
 
   await progress(second.job, { kind: 'permit', seq: 25 });
-  assert.deepEqual(await egress({ op: 'spend', placeholder: second.placeholder, model: turn.apiModel }), { allow: false }, 'the 33rd request');
+  assert.deepEqual(await egress({ op: 'spend', placeholder: second.placeholder, model: turn.apiModel }), { allow: false }, 'the first excess request');
   assert.deepEqual(await egress({ op: 'check', placeholder: second.placeholder }), { allow: true, seq: 25 });
 
   const third = await replaced(second.job);
   assert.equal(container.launches.at(-1)!.maxModelRequests, 1, 'the daemon takes no launch of zero requests');
   assert.deepEqual(await egress({ op: 'spend', placeholder: third.placeholder, model: turn.apiModel }), { allow: false },
     'another launch does not reopen the count');
-  assert.equal(grant()?.spent, 32);
+  assert.equal(grant()?.spent, 65_536);
 });
 
 test('a replacement forwards its completed calls and previous answer without persisting them on the grant', async (t) => {

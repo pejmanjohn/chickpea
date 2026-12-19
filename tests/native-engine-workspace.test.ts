@@ -17,7 +17,6 @@ import { configureModelAccessResolver, configureModelRequestRecorder, createMode
 import { SANDBOX_SETTING_KEYS } from '../src/config/sandbox-settings.ts';
 import { bindCurrentRequestConversation, memoryToolPolicyInterceptor, observeMemoryToolPolicy, serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { engineSandboxId } from '../src/sandbox/native/engine-config.ts';
-import { MAX_TURN_LAUNCHES, MAX_TURN_MODEL_REQUESTS } from '../src/sandbox/native/engine-contract.ts';
 import { engineHost } from '../src/sandbox/native/engine-host.ts';
 import { createWorkspaceRoster, EMPTY_WORKSPACE_ROSTER } from '../src/sandbox/workspace-limits.ts';
 import { currentWorkspaceRegistry, runWithWorkspaceRegistry } from '../src/sandbox/workspace-registry.ts';
@@ -56,7 +55,8 @@ for (const engine of ['claude-code', 'codex'] as const) {
     let revoked = false;
     let refreshed = false;
     const workspace = codingSandbox(cmd => {
-      if (cmd === 'expire') seen.elapsed = 3_600_000;
+      if (cmd === 'expire') seen.elapsed = 10_000_000;
+      if (cmd === 'build') seen.elapsed = 720_000;
       if (cmd === 'revoke') revoked = true;
       if (cmd === 'refresh') {
         refreshed = true;
@@ -272,16 +272,18 @@ for (const engine of ['claude-code', 'codex'] as const) {
             revoked = false;
             seen.elapsed = 0;
           }
-          const last = await run(Array.from({ length: MAX_TURN_MODEL_REQUESTS - 1 }, () => read));
-          assert.equal(last.outputs.length, MAX_TURN_MODEL_REQUESTS - 1);
-          assert.equal(seen.launches.at(-1)?.spent, MAX_TURN_MODEL_REQUESTS);
+          const last = await run([command('build'), ...Array.from({ length: 34 }, () => read)]);
+          assert.equal(last.outputs.length, 35);
+          assert.equal(seen.launches.at(-1)?.spent, 36);
+          assert.equal(seen.elapsed, 720_000);
+          seen.elapsed = 0;
           const launch = seen.launches.length;
           seen.repair = [stage, complete];
           const repair = await run(engine === 'codex' ? [command('refresh')] : [scratch]);
           assert.deepEqual(repair.tools, [...(engine === 'codex' ? ['workspace_exec'] : []),
             'bash', 'post_artifact', 'complete_file_delivery']);
           const launches = seen.launches.slice(launch);
-          assert.equal(launches.length, engine === 'codex' ? MAX_TURN_LAUNCHES : 2);
+          assert.equal(launches.length, engine === 'codex' ? 3 : 2);
           if (engine === 'codex') {
             assert.ok(seen.catalogs.at(-2)?.includes('fixture_lookup'));
             assert.equal(workspace.commands.filter(c => c === 'refresh').length, 1);

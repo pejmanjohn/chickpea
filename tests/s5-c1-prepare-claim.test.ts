@@ -100,7 +100,7 @@ for (const warm of [false, true]) {
     }
   });
 
-  test(path + ' launch limits survive two replacements and 32 spends', async t => {
+  test(path + ' keeps credit after two replacements and 32 spends', async t => {
     const f = fixture(t);
     if (warm) assert.ok((await f.prepare()).ok);
     f.container.state.holdTools = true;
@@ -111,14 +111,12 @@ for (const warm of [false, true]) {
     const third = await f.replaced(second.job);
     for (let i = 0; i < 31; i++) {
       if (i) await f.progress(third.job, { kind: 'permit', seq: 2 * i + 1 });
-      assert.equal((await f.spend()).allow, i < 30);
+      assert.equal((await f.spend()).allow, true);
     }
-    assert.equal(f.grant()?.spent, 32);
-    await f.progress(third.job, { kind: 'stop' });
-    await f.progress(third.job, { kind: 'erase' });
-    assert.deepEqual(await f.link({ op: 'claim', turn, replaces: third.job.submissionId,
-      request: { job: jobFor(first.job.expiresAt), command: startCommand } }), { ok: false, reason: 'launch_limit' });
-    assert.equal(f.container.launches.length, 3);
+    assert.equal(f.grant()?.spent, 33);
+    await f.replaced(third.job);
+    assert.equal(f.grant()?.spent, 33);
+    assert.equal(f.container.launches.length, 4);
   });
 }
 
@@ -392,8 +390,8 @@ test('a failed destroy blocks the cold fallback even when the container claims i
   const second = await f.started();
   const third = await f.replaced(second.job);
   assert.equal(f.grant()?.launches, 3);
-  assert.deepEqual(await f.link({ op: 'claim', turn, replaces: third.job.submissionId,
-    request: { job: jobFor(third.job.expiresAt), command: startCommand } }), { ok: false, reason: 'launch_limit' });
+  await f.replaced(third.job);
+  assert.equal(f.grant()?.launches, 4);
 });
 
 test('a slow SDK claim returns acceptance before initialization and releases input exactly once', { timeout: 3000 }, async t => {

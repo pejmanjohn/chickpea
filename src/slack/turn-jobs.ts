@@ -1,3 +1,4 @@
+import { ENGINE_TURN_MAX_MS } from '../sandbox/native/engine-clock.ts';
 import { queueFunding } from './turn-payer.ts';
 import { hasTurnPayers, storedPayer, permitsPlan, permitsContributor, type TurnPayer } from './turn-payer.ts';
 import { parseFrontDeskHandoff } from './front-desk-tool.ts';
@@ -409,7 +410,7 @@ interface StopThreadRow {
 
 export function engineBounds(dispatchStartedAt: number) {
   // One state clock lets the runner stage in parallel with authorization.
-  return { attachBy: dispatchStartedAt + 10_000, expiresAt: dispatchStartedAt + 600_000 };
+  return { attachBy: dispatchStartedAt + 10_000, expiresAt: dispatchStartedAt + ENGINE_TURN_MAX_MS };
 }
 
 export class TurnJobStoreLogic {

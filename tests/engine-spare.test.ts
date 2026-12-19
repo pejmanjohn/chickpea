@@ -56,7 +56,7 @@ function lane(t: TestContext, execution?: Parameters<typeof setup>[1], execution
   const fixtures = new Map<string, ReturnType<typeof setup>>();
   const engines = new Map<string, InstanceType<typeof NativeEngine>>();
   const env = {
-    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 12_000_000),
+    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 200_000_000),
     CHICKPEA_NATIVE_ENGINES: JSON.stringify([
       { agentId: turn.agentId, ownerMembershipId: turn.ownerMembershipId, engine: 'claude-code' },
       { agentId: 'agent_b', ownerMembershipId: turn.ownerMembershipId, engine: 'codex' },
@@ -206,6 +206,7 @@ test('seeded races, parked claims, active commands, crash, discard and expiry pr
     const pool = l.pool();
     assert.ok((held?.size ?? 0) + (pool?.slots.length ?? 0) <= 4);
     for (const [ref, bound] of pool?.bindings ?? []) {
+      assert.equal(bound.expiresAt, bound.readyBy + 9_660_000);
       const name = slotName(bound.ticket);
       assert.equal(seen.get(ref) ?? name, name);
       assert.equal(reverse.get(name) ?? ref, ref);
@@ -225,7 +226,7 @@ test('seeded races, parked claims, active commands, crash, discard and expiry pr
           assert.equal(name, stuck);
           const route = f.storage.route as { kind: string; droppingAt: number };
           assert.equal(route.kind, 'blank');
-          assert.ok(Date.now() - route.droppingAt >= 660_000);
+          assert.ok(Date.now() - route.droppingAt >= 9_660_000);
           forgotten++;
         }
         const placeholder = f.container.launches[0]!.placeholder;
@@ -301,7 +302,7 @@ test('seeded races, parked claims, active commands, crash, discard and expiry pr
       }
     }
     if (round % 7 === 0) {
-      await advance(680_000);
+      await advance(9_680_000);
       assert.equal(l.pool()?.bindings.size ?? 0, 0);
       assert.equal(l.pool()?.slots.length ?? 0, 0);
       counts.expire++;
@@ -309,7 +310,7 @@ test('seeded races, parked claims, active commands, crash, discard and expiry pr
   }
   assert.ok(counts.parked >= 20 && counts.active >= 40);
   for (const count of Object.values(counts)) assert.ok(count >= 5);
-  await advance(680_000);
+  await advance(9_680_000);
   await l.owner.pop(payer, engineSandboxId('stuck-' + random(100)), 'claude-code', Date.now() + 15_000);
   await check();
   stuck = l.spare();
@@ -318,7 +319,7 @@ test('seeded races, parked claims, active commands, crash, discard and expiry pr
   f.container.api.destroy = async () => {};
   await l.owner.inspectSlot(l.pool().slots[0]!.ticket, true);
   await check();
-  await advance(660_000);
+  await advance(9_660_000);
   assert.ok(f.container.api.running && !l.pool());
   f.container.api.destroy = destroy;
   await advance(60_000);
@@ -695,6 +696,7 @@ async function parked(t: TestContext) {
   await l.owner.pop(payer, engineSandboxId('seed'), 'claude-code', Date.now() + 15_000);
   await l.settle();
   const name = l.spare();
+  assert.equal(l.fixtures.get(name)!.container.calls.timeout, 9_660_000);
   return { l, name, s: l.engine(name), f: l.fixtures.get(name)!, ticket: l.pool().slots[0]!.ticket, job: l.job('hit') };
 }
 
@@ -854,7 +856,7 @@ test('wrong address cannot pop or claim, and pop replies must match the predicti
   assert.equal((await rpc.engineLink({ op: 'claim', turn: job.prepare.turn,
     request: { job: job.first, command: startCommand } })).ok, false);
   const readyBy = job.prepare.readyBy;
-  pop.mock.mockImplementation(async () => ({ ticket, ref: engineSandboxId('wrong'), readyBy, expiresAt: readyBy + 660_000 }));
+  pop.mock.mockImplementation(async () => ({ ticket, ref: engineSandboxId('wrong'), readyBy, expiresAt: readyBy + 9_660_000 }));
   assert.equal((await job.start()).ok, false);
   assert.equal((l.fixtures.get(job.ref)!.storage.route as { kind: string }).kind, 'pending');
 });
@@ -879,7 +881,7 @@ test('an expired occupied seat waits for physical absence, including after a col
   assert.ok((await job.claim()).ok);
   await l.settle();
   assert.equal(f.container.calls.started.length, 2);
-  t.mock.timers.tick(700_000);
+  t.mock.timers.tick(9_700_000);
   await l.owner.alarm();
   await l.settle();
   assert.ok((l.storage.value as { held: Map<string, unknown> })?.held?.has(job.ref));
@@ -937,7 +939,7 @@ test('stuck blank backs off, loses its seat at the inactivity bound and never be
   await l.settle();
   assert.equal(l.storage.alarm, Date.now() + 60_000);
   assert.equal(f.storage.alarm, Date.now() + 60_000);
-  t.mock.timers.tick(600_000);
+  t.mock.timers.tick(9_600_000);
   await l.owner.alarm();
   await l.settle();
   assert.equal(l.storage.value, undefined);
@@ -1075,7 +1077,7 @@ test('a never-forwarded hit cannot strand a seat or attach after failed destruct
   const binding = (await l.owner.pop(payer, job.ref, 'claude-code', job.prepare.readyBy))!;
   await l.settle();
   f.container.api.destroy = async () => {};
-  t.mock.timers.tick(675_000);
+  t.mock.timers.tick(9_675_000);
   await s.alarm();
   await l.settle();
   assert.equal(l.storage.value, undefined);
@@ -1141,7 +1143,7 @@ test('a late cold reservation keeps its real address after the original pool bin
   assert.ok((await l.engine(job.ref).engineLink({ op: 'release', unclaimedOnly: true, turn: job.prepare.turn,
     first: job.first, opened: [job.first.submissionId] })).ok);
   await l.settle();
-  t.mock.timers.tick(700_000);
+  t.mock.timers.tick(9_700_000);
   await l.owner.alarm();
   await l.settle();
   assert.equal(l.storage.value, undefined);
@@ -1232,7 +1234,7 @@ test('a stuck drop cannot hide a disposable blank from the third real turn', asy
   assert.equal([...l.fixtures.values()].filter(x => x.container.api.running).length, 4);
 });
 
-test('a revoked turn returns its seat after 660 seconds and still retries destruction without authority', async t => {
+test('a revoked turn returns its seat after the inactivity timeout and still retries destruction without authority', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const warn = t.mock.method(console, 'warn', () => {});
   const { l, f, job, name } = await parked(t);
@@ -1243,7 +1245,7 @@ test('a revoked turn returns its seat after 660 seconds and still retries destru
   await job.release();
   await l.settle();
   const held = () => (l.storage.value as { held?: Map<string, unknown> } | undefined)?.held?.has(job.ref) ?? false;
-  t.mock.timers.tick(600_000);
+  t.mock.timers.tick(9_600_000);
   await l.engine(name).alarm();
   await l.settle();
   assert.ok(held());
@@ -1275,7 +1277,7 @@ test('expired first bind is denied even while the owner still confirms the exact
   const { l, s, f, ticket, job } = await parked(t);
   const binding = (await l.owner.pop(payer, job.ref, 'claude-code', job.prepare.readyBy))!;
   await l.settle();
-  t.mock.timers.tick(675_000);
+  t.mock.timers.tick(9_675_000);
   assert.deepEqual(await l.owner.inspectSlot(ticket), binding);
   assert.equal((await s.spare({ op: 'forward', binding, prepare: job.prepare, call: job.prepare })).ok, false);
   assert.equal(f.storage.value, undefined);
@@ -1312,7 +1314,7 @@ test('recovered pop checks engine, payer and seat expiry before returning a stor
   assert.equal(await pop(), null);
   l.pool().bindings.set(job.ref, structuredClone(binding));
   assert.deepEqual(await pop(), binding);
-  t.mock.timers.tick(675_000);
+  t.mock.timers.tick(9_675_000);
   assert.equal(await pop(), null);
   await l.settle();
 });
@@ -1330,8 +1332,8 @@ test('pending routing bounds owner outage retries and stops polling a removed Ag
   l.env.CHICKPEA_NATIVE_ENGINES = '[]';
   l.restart(job.ref);
   await l.engine(job.ref).alarm();
-  assert.equal(storage.alarm, job.prepare.readyBy + 660_000);
-  t.mock.timers.tick(600_000);
+  assert.equal(storage.alarm, job.prepare.readyBy + 9_660_000);
+  t.mock.timers.tick(9_600_000);
   await l.engine(job.ref).alarm();
   assert.equal(storage.route, undefined);
   assert.equal(storage.alarm, null);
@@ -1435,7 +1437,7 @@ test('the owner probe recovers a revoked seat even if destroy never answers the 
   assert.ok((await job.release()).ok);
   await entered.promise;
   try {
-    t.mock.timers.tick(675_000);
+    t.mock.timers.tick(9_675_000);
     await l.owner.alarm();
     await Promise.race([returned.promise, wait(1000, undefined, { ref: false }).then(() => assert.fail('no expired release'))]);
     assert.ok(f.container.api.running);
@@ -1494,7 +1496,7 @@ for (const { label, seconds, large, ordinaryStart, idle, stop, keepRelay } of [
   { label: 'early start, only the spare reconstructed', seconds: [75], keepRelay: true },
   { label: 'a second tool', seconds: [75, 1] },
   { label: 'two long tools', seconds: [35, 75] },
-  { label: 'large result near expiry', seconds: [599], large: true },
+  { label: 'large result near expiry', seconds: [9_599], large: true },
   { label: 'without early start', seconds: [75], ordinaryStart: true },
   { label: 'after the spare expires', seconds: [75], idle: true },
   { label: 'Stop during the tool', seconds: [75], stop: true },

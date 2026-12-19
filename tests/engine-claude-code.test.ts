@@ -115,7 +115,7 @@ test('a turn asks for a permit before user input and before each tool result, an
     assert.equal(report.env.HOME, fake.launch.home);
     assert.equal(report.env.CLAUDE_CODE_MAX_RETRIES, '0');
     assert.equal(report.env.NODE_EXTRA_CA_CERTS, fake.launch.caFile);
-    assert.equal(report.env.MCP_TOOL_TIMEOUT, '600000');
+    assert.equal(report.env.MCP_TOOL_TIMEOUT, '9600000');
     assert.equal(report.systemPrompt, instructions + '\n\nA tool these instructions call X is named mcp__chickpea__X, and you use a tool only by calling it.');
     assert.ok(!report.argv.some(arg => arg.startsWith('--resume')));
     assert.equal(report.stdin, message);

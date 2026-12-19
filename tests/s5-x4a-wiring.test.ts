@@ -155,7 +155,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
     const first = job();
     let previous = first;
     const restore = [{ name: 'echo', args: {}, output: 'restored', callId: 'completed' }];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       const current = i ? job(first.expiresAt) : first;
       if (i) {
         await f.progress(previous, { kind: 'stop' });
@@ -166,16 +166,33 @@ for (const engine of ['claude-code', 'codex'] as const) {
       assert.ok(result.ok);
       if (i) assert.deepEqual(f.container.launches.at(-1)?.restore, restore);
       const placeholder = f.grant()!.placeholder;
-      for (let n = 0; n < (i === 2 ? 31 : 1); n++) {
+      for (let n = 0; n < (i === 3 ? 31 : 1); n++) {
         const seq = 2 * n + 1;
         if (n) await f.progress(current, { kind: 'permit', seq });
-        assert.equal((await f.egress({ op: 'spend', placeholder, seq, model: ref.apiModel })).allow, n < 30);
+        assert.equal((await f.egress({ op: 'spend', placeholder, seq, model: ref.apiModel })).allow, true);
       }
       previous = current;
     }
-    assert.equal(f.grant()?.spent, 32);
-    assert.deepEqual(await f.link({ op: 'claim', turn: ref, replaces: previous.submissionId,
-      request: { job: job(first.expiresAt), command } }), { ok: false, reason: 'launch_limit' });
+    assert.equal(f.grant()?.spent, 34);
+    assert.equal(f.grant()?.launches, 4);
+    f.grant()!.spent = 65_535;
+    const send = engineOutbound({ now: Date.now, async fetch() {
+      forwarded++;
+      assert.equal(f.grant()?.spent, 65_536);
+      return new Response('', { status: 400 });
+    } });
+    let forwarded = 0;
+    for (const seq of [63, 65]) {
+      await f.progress(previous, { kind: 'permit', seq });
+      await send((isCodex ? responses : anthropic)(f.grant()!.placeholder), {
+        ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: f.egress }) },
+        CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+        NATIVE_ENGINE_CODEX_AUTH: JSON.stringify({ accessToken: 'fixture-token', accountId: 'fixture-account' }),
+        NATIVE_ENGINE_CLAUDE_TOKEN: 'fixture-token',
+      }, { containerId: owner, engine });
+      assert.equal(forwarded, 1);
+    }
+    assert.equal(f.grant()?.spent, 65_536);
     f.clock.now = f.storage.alarm!;
     await f.alarm();
     assert.equal(f.container.state.running, false);

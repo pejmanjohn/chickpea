@@ -199,7 +199,7 @@ for (const change of ['before', 'clock', 'payer-version', 'mixed-build', 'stop',
     const { submissionDigests } = await import('../src/agents/submission-digest.ts');
     const now = turnJobs.runnerView(queued.id).job!.dispatchStartedAt!;
     const early = {
-      executionId: crypto.randomUUID(), lastInputAt: now, attachBy: now + 10000, expiresAt: now + 600000,
+      executionId: crypto.randomUUID(), lastInputAt: now, attachBy: now + 10000, expiresAt: now + 9_600_000,
       permit: 1 as const, digests: submissionDigests({ instructions: 'test', user: 'hi', tools: [],
         signals: { harness: 'claude-code', model: runtimePlan.model, effort: null } }),
     };
@@ -258,7 +258,7 @@ for (const change of ['before', 'clock', 'payer-version', 'mixed-build', 'stop',
           jobs.recordAttempt(turnJobId, 1);
           assert.ok(shifted.envelope.schemaVersion === 2 && shifted.envelope.engineBounds);
           const candidate = { ...early, lastInputAt: stateTime + skew, ...shifted.envelope.engineBounds };
-          assert.equal(candidate.expiresAt, stateTime + 600_000);
+          assert.equal(candidate.expiresAt, stateTime + 9_600_000);
           assert.equal(candidate.attachBy, stateTime + 10_000);
           const instanceId = shifted.context.instanceId;
           assert.deepEqual(authorizeEngineStart(shifted.stores, shifted.env, {
