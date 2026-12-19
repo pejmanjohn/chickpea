@@ -1,0 +1,80 @@
+import * as v from 'valibot';
+import { opaqueTurnRef } from '../observability/runtime-latency.ts';
+import { sha256HexNode } from '../security/digest.ts';
+import type { LinkRequest } from '../sandbox/native/practice-worker.ts';
+
+export interface Submission {
+  instructions: string;
+  tools: readonly { name: string; description: string; inputSchema: Record<string, unknown> }[];
+  user: string;
+  signals: { harness: string; model: string; effort: string | null };
+}
+
+// JSON object key order is immaterial. Array order (including tool order) is part of the contract.
+export function canonicalSubmissionPart(value: unknown): string {
+  return JSON.stringify(value, (_, item) => item && typeof item === 'object' && !Array.isArray(item)
+    ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]))
+    : item);
+}
+
+export function submissionDigests({ instructions, tools, user, signals }: Submission) {
+  const hash = (part: unknown) => sha256HexNode(canonicalSubmissionPart(part));
+  return {
+    instructions: hash(instructions), tools: hash(tools), user: hash(user), signals: hash(signals),
+    roster: hash(tools.map(tool => tool.name).sort()),
+    order: hash(tools.map(tool => tool.name)), schemas: hash(tools.map(tool => tool.inputSchema)),
+  };
+}
+
+type Digests = ReturnType<typeof submissionDigests>;
+
+export function compareSubmission(early: Digests, actual: Digests) {
+  const match = {
+    instructions: early.instructions === actual.instructions, tools: early.tools === actual.tools,
+    user: early.user === actual.user, signals: early.signals === actual.signals,
+  };
+  const mismatch = !match.instructions ? 'instructions'
+    : early.roster !== actual.roster ? 'tool_roster'
+    : early.order !== actual.order ? 'tool_order'
+    : early.schemas !== actual.schemas ? 'tool_schema'
+    : !match.tools ? 'tool_description'
+    : !match.user ? 'user' : !match.signals ? 'signals' : 'none';
+  return { match, mismatch };
+}
+
+const reason = v.picklist([
+  'static', 'remote_mcp', 'managed_connector', 'personal_connection', 'attachment', 'thread_files',
+  'thread_memory', 'thread_change_tools', 'board', 'browser', 'api_connection', 'unsupported_delivery',
+  'render_failed', 'load_failed',
+]);
+export type ShadowReason = v.InferOutput<typeof reason>;
+const hex = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
+const duration = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
+const shadow = v.object({
+  reason, lastInputAt: duration, renderMs: duration,
+  digests: v.optional(v.object({ instructions: hex, tools: hex, user: hex, signals: hex, roster: hex, order: hex, schemas: hex })),
+});
+export type SubmissionShadow = v.InferOutput<typeof shadow>;
+
+// Treat the staged extension as untrusted. Never echo an unvalidated value, including errors.
+export function recordSubmission(turnJobId: string, staged: unknown, job: LinkRequest['job'],
+  command: Extract<LinkRequest['command'], { kind: 'start' }>) {
+  const base = { event: 'chickpea.native_engine.submission_shadow', turnRef: opaqueTurnRef(turnJobId) };
+  if (staged === null) return console.info({ ...base, mismatch: 'missing_shadow' });
+  let record;
+  try {
+    const { lastInputAt, renderMs, reason, digests } = v.parse(shadow, staged);
+    const { instructions, message, reads, effort } = command.turn;
+    const actual = submissionDigests({
+      instructions, tools: reads, user: message,
+      signals: { harness: job.harness, model: job.model, effort: effort ?? null },
+    });
+    record = {
+      ...base, lastInputAt, renderMs, reason, static: reason === 'static',
+      ...(digests ? compareSubmission(digests, actual) : { mismatch: 'unavailable' }),
+    };
+  } catch {
+    record = { ...base, mismatch: 'capture_failed' };
+  }
+  console.info(record);
+}

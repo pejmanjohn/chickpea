@@ -404,9 +404,11 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
     return originalFetch(input, init);
   };
   const info = console.info;
+  const shadows: Array<{ reason: string; mismatch: string; turnRef: string; match: Record<string, boolean> }> = [];
   const traces: EngineTrace[] = [];
   console.info = (record, ...args) => {
     if (record?.event === 'chickpea.native_engine.trace') traces.push(structuredClone(record));
+    else if (record?.event === 'chickpea.native_engine.submission_shadow') shadows.push(record);
     else info(record, ...args);
   };
   const warn = console.warn;
@@ -504,6 +506,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         const read = stagedReads.length;
         const events = engineEvents.length;
         const traceMark = traces.length;
+        const shadowMark = shadows.length;
         const entryMark = stateEntries;
         const responding = deliver({
           type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel', user: input.user, ts,
@@ -547,7 +550,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           reports: standIn.seen.reports.slice(reports),
           stagedReads: stagedReads.slice(read),
           engineEvents: engineEvents.slice(events),
-          traces: traces.slice(traceMark),
+          traces: traces.slice(traceMark), shadows: shadows.slice(shadowMark),
         };
       }
 
@@ -935,6 +938,9 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           const body = 'The warehouse opens at nine.';
           await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: previous, expectedRevision: 0 });
           const turn = await say({ user: OWNER, text: `Replace the warehouse hours in memory. Remember: ${body}`, mode: 'memory' });
+          assert.equal(turn.shadows.length, 1);
+          assert.equal(turn.shadows[0]?.reason, 'remote_mcp');
+          assert.equal(turn.shadows[0]?.turnRef, turn.traces.find(trace => trace.turnRef)?.turnRef);
           assert.equal(turn.launches.length, 2, 'the save replaced the launch');
           assert.equal(turn.traces.flatMap(t => t.spans).filter(s => s.phase === 'authorize_refresh').length, 2);
           const [first, second] = turn.launches;
@@ -1045,6 +1051,35 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             [['completed', turn.reports[0]!.responseId], ['error', null]]);
           assert.equal(standIn.grant(), undefined);
           assert.ok(!existsSync(join(turn.launches[0]!.report().env.HOME!)), 'the launch home is erased');
+        });
+
+        await t.test('a held native thread repeats memory in its second prompt despite Flue holding it', async () => {
+          const first = await say({ user: OWNER, text: 'When does the warehouse open?', mode: 'stream' });
+          const second = await say({ user: OWNER, text: 'Does that include Friday?', thread: first.root, mode: 'stream' });
+          assert.equal(first.instance, second.instance);
+          for (const turn of [first, second]) {
+            const report = turn.launches[0]!.report();
+            assert.ok(report.stdin.includes('The warehouse opens at nine.'));
+            assert.ok(!report.systemPrompt.includes('The warehouse opens at nine.'));
+            assert.equal(turn.shadows.length, 1);
+            assert.equal(turn.shadows[0]?.mismatch, 'none');
+          }
+          assert.equal(first.shadows[0]?.reason, 'static');
+          assert.equal(second.shadows[0]?.reason, 'thread_change_tools');
+        });
+
+        await t.test('the runner shadow matches the native start with memory and detects held change tools', async () => {
+          const fresh = await say({ user: OWNER, text: 'What are the warehouse hours?', mode: 'activate' });
+          assert.equal(fresh.shadows.length, 1);
+          const [shadow] = fresh.shadows;
+          assert.equal(shadow!.reason, 'static');
+          assert.deepEqual(shadow!.match, { instructions: true, tools: true, user: true, signals: true });
+          assert.equal(shadow!.mismatch, 'none');
+          assert.ok(fresh.launches[0]!.report().stdin.includes('The warehouse opens at nine.'));
+          const held = await say({ user: OWNER, text: 'And tomorrow?', thread: fresh.root, mode: 'stream' });
+          assert.equal(held.shadows.length, 1);
+          assert.equal(held.shadows[0]?.reason, 'thread_change_tools');
+          assert.equal(held.shadows[0]?.mismatch, 'tool_roster');
         });
 
         for (const [condition, reason] of [

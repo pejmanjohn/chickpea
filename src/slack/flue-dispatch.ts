@@ -33,24 +33,15 @@ import {
 import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import type { ThreadImageRecord } from './thread-images.ts';
 import type { TurnEnvelopeV1 } from '../agents/turn-envelope.ts';
-import {
-  createSlackTurnInput,
-  rememberInProcessTurnInput,
-  serializeSlackTurnInput,
-  slackTurnSubmissionId,
-  stageSlackTurnInputOnAgentObject,
-  type SlackTurnInputV1,
-} from '../agents/turn-input.ts';
+import type { SlackTurnInputV1 } from '../agents/turn-input.ts';
 import {
   BoundedObservationAbortedError,
-  CHICKPEA_SLACK_AGENT_BINDING,
   createCloudflareBoundedAgentReplyReader,
   type BoundedReplyReader,
 } from './bounded-agent-observation.ts';
 import { type DailyLimitAdmission, type OutOfUsage } from '../config/platform-funding.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
-import { preloadManagedConnectionDetails } from '../connections/catalog/index.ts';
 import {
   CODING_WORKSPACE_USE_DATA_NAME,
   codingWorkspaceOpenedFromReplyData,
@@ -285,7 +276,7 @@ export interface SlackFlueDispatchState {
   stageTurnInput?(json: string): void | Promise<void>;
 }
 
-interface PromptSlackAgentInput {
+export interface PromptSlackAgentInput {
   message: string;
   state: SlackFlueDispatchState;
   turnId: string;
@@ -387,52 +378,6 @@ interface PromptSlackAgentInput {
   observeReply?: BoundedReplyReader;
 }
 
-/**
- * Stage this turn's plan, memory, observation, and envelope beside its thread
- * instance, before the dispatch that renders them. Repeating it for a retried
- * dispatch is harmless: the first staged input for a turn wins, and its plan
- * is frozen. The envelope is the one this attempt froze; a retry that holds
- * its dispatch envelope froze none, and the agent fetches it then.
- */
-async function stageTurnInputForDispatch(
-  input: PromptSlackAgentInput,
-  envelope: FlueDispatchEnvelopeV1,
-  runtimePlan: RuntimePlanV2,
-  observation: FlueTurnObservationV1,
-  turnEnvelope: TurnEnvelopeV1 | undefined,
-): Promise<void> {
-  const turnInput = createSlackTurnInput({
-    turnJobId: envelope.idempotencyKey,
-    instanceId: envelope.instanceId,
-    runtimePlan,
-    memoryBlock: input.memoryBlock,
-    submissionId: await slackTurnSubmissionId(envelope.instanceId, envelope.idempotencyKey),
-    observation,
-    turnEnvelope,
-    webConversationLevel: input.webConversationLevel,
-  });
-  const now = input.now ?? Date.now;
-  const startedAt = now();
-  try {
-    if (input.stageTurnInput) {
-      await input.stageTurnInput(turnInput);
-    } else if (isCloudflareTarget()) {
-      // The agent object loads the connector details its render reads.
-      await stageSlackTurnInputOnAgentObject(input.env, CHICKPEA_SLACK_AGENT_BINDING, turnInput);
-    } else {
-      rememberInProcessTurnInput(turnInput);
-      await input.state.stageTurnInput?.(serializeSlackTurnInput(turnInput));
-    }
-    // Node renders in this process.
-    if (!isCloudflareTarget()) await preloadManagedConnectionDetails(runtimePlan.managedConnections);
-  } catch (error) {
-    // Nothing was admitted: the turn retries like any failed dispatch.
-    const Failure = isWebConversationId(runtimePlan.conversation.channelId) ? WebTurnUnstaged : AgentPromptFailure;
-    throw new Failure('agent', 503, false, true, error);
-  }
-  input.onAgentStaged?.(now() - startedAt);
-}
-
 /** A Slack thread's coordinator instance, as a persisted dispatch envelope names it. */
 export interface SlackThreadAgentTarget {
   instanceId: string;
@@ -519,7 +464,9 @@ export async function promptSlackThreadAgent(
   }
   input.state.dispatchEnvelope = envelope;
   if (!input.state.dispatchReceipt && input.runtimePlan) {
-    await stageTurnInputForDispatch(input, envelope, input.runtimePlan, observation, turnEnvelope);
+    const lastInputAt = Date.now();
+    const { stageTurnInputForDispatch } = await import('./stage-turn.ts');
+    await stageTurnInputForDispatch(input, envelope, input.runtimePlan, observation, turnEnvelope, lastInputAt);
   }
   const agent = input.handle ? undefined : await slackThreadAgent();
   let handle = input.handle ?? slackThreadAgentHandle(agent!, envelope);

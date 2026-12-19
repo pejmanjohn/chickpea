@@ -96,6 +96,7 @@ export interface OpenEngineTurn {
   turnJobId: string;
   instanceId: string;
   submissionId: string;
+  shadow?: unknown;
   host?: EngineHost;
   authority?: EngineAuthority;
 }
@@ -123,6 +124,8 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   };
   const harness = new SlackHarnessTurn({
     turnJobId,
+    // A legacy or size-limited stage has no prediction. Still count its first start.
+    shadow: input.shadow ?? null,
     tools: 'mounted',
     reserved: /^cp_/,
     cleanup: {

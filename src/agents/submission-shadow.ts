@@ -1,0 +1,31 @@
+import { boardTasksEnabled } from './board-tool-mount.ts';
+import { classifySubmission, mountedDeclarations, renderSubmission, type RenderFacts } from './early-submission.ts';
+import type { RuntimePlanV2 } from './runtime-plan.ts';
+import { submissionDigests, type SubmissionShadow } from './submission-digest.ts';
+import type { SlackTurnInputV1 } from './turn-input.ts';
+import type { FlueDispatchEnvelopeV1 } from '../slack/turn-job-types.ts';
+
+export function shadowSubmission(
+  plan: RuntimePlanV2,
+  envelope: Extract<FlueDispatchEnvelopeV1, { schemaVersion: 2 }>,
+  staged: Pick<SlackTurnInputV1, 'memoryBlock' | 'turnEnvelope'>,
+  lastInputAt: number,
+  render = renderSubmission,
+): SubmissionShadow {
+  const started = Date.now();
+  try {
+    const facts: RenderFacts = {
+      plan, delivery: envelope.message, agent: staged.turnEnvelope?.agent, memoryBlock: staged.memoryBlock,
+      continuing: !!envelope.uid, board: boardTasksEnabled(undefined),
+      date: new Date(lastInputAt).toLocaleDateString('en-US', {
+        weekday: 'short', year: 'numeric', month: 'short', day: 'numeric',
+      }),
+    };
+    const input = { ...facts, tools: mountedDeclarations(facts) };
+    const reason = classifySubmission(input);
+    const digests = submissionDigests(render(input));
+    return { lastInputAt, renderMs: Date.now() - started, reason, digests };
+  } catch {
+    return { lastInputAt, renderMs: Date.now() - started, reason: 'render_failed' };
+  }
+}

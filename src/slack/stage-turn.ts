@@ -1,0 +1,70 @@
+import {
+  createSlackTurnInput,
+  rememberInProcessTurnInput,
+  serializeSlackTurnInput,
+  slackTurnSubmissionId,
+  stageSlackTurnInputOnAgentObject,
+} from '../agents/turn-input.ts';
+import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
+import type { TurnEnvelopeV1 } from '../agents/turn-envelope.ts';
+import type { FlueDispatchEnvelopeV1, FlueTurnObservationV1 } from './turn-job-types.ts';
+import { CHICKPEA_SLACK_AGENT_BINDING } from './bounded-agent-observation.ts';
+import { isCloudflareTarget } from '../config/runtime-target.ts';
+import { preloadManagedConnectionDetails } from '../connections/catalog/index.ts';
+import { isWebConversationId } from './web-conversation-id.ts';
+import { AgentPromptFailure, WebTurnUnstaged, type PromptSlackAgentInput } from './flue-dispatch.ts';
+
+/**
+ * Stage this turn's plan, memory, observation, and envelope beside its thread
+ * instance, before the dispatch that renders them. Repeating it for a retried
+ * dispatch is harmless: the first staged input for a turn wins, and its plan
+ * is frozen. The envelope is the one this attempt froze; a retry that holds
+ * its dispatch envelope froze none, and the agent fetches it then.
+ */
+export async function stageTurnInputForDispatch(
+  input: PromptSlackAgentInput,
+  envelope: FlueDispatchEnvelopeV1,
+  runtimePlan: RuntimePlanV2,
+  observation: FlueTurnObservationV1,
+  turnEnvelope: TurnEnvelopeV1 | undefined,
+  lastInputAt: number,
+): Promise<void> {
+  const turnInput = createSlackTurnInput({
+    turnJobId: envelope.idempotencyKey,
+    instanceId: envelope.instanceId,
+    runtimePlan,
+    memoryBlock: input.memoryBlock,
+    submissionId: await slackTurnSubmissionId(envelope.instanceId, envelope.idempotencyKey),
+    observation,
+    turnEnvelope,
+    webConversationLevel: input.webConversationLevel,
+  });
+  if (runtimePlan.runtimeModelRoute?.source === 'native_engine' && envelope.schemaVersion === 2) {
+    try {
+      const { shadowSubmission } = await import('../agents/submission-shadow.ts');
+      turnInput.shadow = shadowSubmission(runtimePlan, envelope, turnInput, lastInputAt);
+    } catch {
+      turnInput.shadow = { reason: 'load_failed', lastInputAt, renderMs: Date.now() - lastInputAt };
+    }
+  }
+  const now = input.now ?? Date.now;
+  const startedAt = now();
+  try {
+    if (input.stageTurnInput) {
+      await input.stageTurnInput(turnInput);
+    } else if (isCloudflareTarget()) {
+      // The agent object loads the connector details its render reads.
+      await stageSlackTurnInputOnAgentObject(input.env, CHICKPEA_SLACK_AGENT_BINDING, turnInput);
+    } else {
+      rememberInProcessTurnInput(turnInput);
+      await input.state.stageTurnInput?.(serializeSlackTurnInput(turnInput));
+    }
+    // Node renders in this process.
+    if (!isCloudflareTarget()) await preloadManagedConnectionDetails(runtimePlan.managedConnections);
+  } catch (error) {
+    // Nothing was admitted: the turn retries like any failed dispatch.
+    const Failure = isWebConversationId(runtimePlan.conversation.channelId) ? WebTurnUnstaged : AgentPromptFailure;
+    throw new Failure('agent', 503, false, true, error);
+  }
+  input.onAgentStaged?.(now() - startedAt);
+}

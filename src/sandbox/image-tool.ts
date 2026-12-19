@@ -271,7 +271,7 @@ const IMAGE_EDIT_INPUT = v.object({
 
 type ImageToolData = v.InferOutput<typeof IMAGE_EDIT_INPUT>;
 
-function imageToolDescription(acceptsImageInput: boolean, maxOutputsPerCall: number, supportsOutputControls: boolean): string {
+export function imageToolDescription(acceptsImageInput: boolean, maxOutputsPerCall: number, supportsOutputControls: boolean): string {
   return [
     'Generate an image and attach it to your final reply in the bound Slack destination.',
     supportsOutputControls

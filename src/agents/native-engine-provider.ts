@@ -134,12 +134,16 @@ export function createNativeEngineInterceptor(given: Partial<EngineInterceptorDe
     const { instanceId, submissionId } = context;
     if (!observed?.target || !instanceId || !submissionId) return next();
     const { turnJobId } = observed.target;
-    const plan = staged(turnJobId)?.runtimePlan;
+    const input = staged(turnJobId);
+    const plan = input?.runtimePlan;
     const route = plan?.runtimeModelRoute;
     if (!plan?.runtimeModel || route?.source !== 'native_engine') return next();
     // The render resolves the model at once, so its provider exists before the render does.
     registerNativeEngineModel(route.engine, plan.runtimeModel.slice(route.engine.length + 1));
-    const turn = open({ env: platformEnv as PlatformEnv, plan, turnJobId, instanceId, submissionId });
+    const turn = open({
+      env: platformEnv as PlatformEnv, plan, turnJobId, instanceId, submissionId,
+      ...(input?.shadow ? { shadow: input.shadow } : {}),
+    });
     try {
       return await withEngineTurn(turn, next);
     } finally {

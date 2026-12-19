@@ -39,6 +39,7 @@ export interface SlackHarnessLink {
 type Authorization = 'start' | 'permit' | 'result' | 'answer' | 'read' | 'prefix' | 'refresh';
 
 export interface SlackSubmission {
+  shadow?: unknown;
   turnJobId: string;
   tools: 'mounted' | readonly ToolBinding[];
   reserved?: RegExp;
@@ -204,6 +205,7 @@ export function slackHarnessPrompt(messages: Message[], turnJobId: string) {
 export class SlackHarnessTurn {
   private session?: Session;
   private busy = false;
+  private captured = false;
   private nextPrefix = 0;
   private readonly calls = new Set<string>();
 
@@ -389,6 +391,14 @@ export class SlackHarnessTurn {
         await this.authorize(session, signal, 'permit');
       }
       const response = send(session.link, command, signal);
+      if (command.kind === 'start' && !this.captured && this.submission.shadow !== undefined) {
+        this.captured = true;
+        const { turnJobId, shadow } = this.submission;
+        const start = command;
+        void import('./submission-digest.ts')
+          .then(({ recordSubmission }) => recordSubmission(turnJobId, shadow, session.link.job, start))
+          .catch(() => {});
+      }
       // Keep polling for a larger cumulative prefix or the final answer. A
       // held poll must not delay a pending batch past its next check.
       while (latest !== sent) {

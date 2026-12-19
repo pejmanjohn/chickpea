@@ -70,6 +70,8 @@ export interface SlackTurnInputV1 {
   submissionId?: string;
   observation?: FlueTurnObservationV1;
   turnEnvelope?: TurnEnvelopeV1;
+  /** Optional private prediction. Never part of the Flue signal or its idempotency key. */
+  shadow?: import('./submission-digest.ts').SubmissionShadow;
 }
 
 export interface SlackTurnInput {
@@ -80,6 +82,8 @@ export interface SlackTurnInput {
   submissionId?: string;
   observation?: FlueTurnObservationV1;
   turnEnvelope?: TurnEnvelopeV1;
+  /** Validated at the independent capture. A malformed prediction cannot reject a turn. */
+  shadow?: unknown;
 }
 
 export function createSlackTurnInput(input: {
@@ -124,6 +128,10 @@ export function slackTurnSubmissionId(instanceId: string, turnJobId: string): Pr
 export function serializeSlackTurnInput(input: SlackTurnInputV1): string {
   const json = JSON.stringify(input);
   if (new TextEncoder().encode(json).byteLength > MAX_TURN_INPUT_BYTES) {
+    if (input.shadow !== undefined) {
+      const { shadow: _, ...original } = input;
+      return serializeSlackTurnInput(original);
+    }
     throw new Error('Slack turn input is too large to stage.');
   }
   return json;
@@ -137,7 +145,7 @@ export function parseSlackTurnInput(value: unknown, webConversationLevel?: numbe
   }
   const record = exactRecord(parsed, 'Slack turn input', [
     'schemaVersion', 'turnJobId', 'instanceId', 'runtimePlan', 'memoryBlock',
-    'submissionId', 'observation', 'turnEnvelope',
+    'submissionId', 'observation', 'turnEnvelope', 'shadow',
   ]);
   if (record.schemaVersion !== SLACK_TURN_INPUT_SCHEMA_VERSION &&
       record.schemaVersion !== WEB_TURN_INPUT_SCHEMA_VERSION) {
@@ -175,6 +183,7 @@ export function parseSlackTurnInput(value: unknown, webConversationLevel?: numbe
     turnJobId,
     instanceId: record.instanceId,
     runtimePlan,
+    ...(record.shadow === undefined ? {} : { shadow: record.shadow }),
     ...(memoryBlock ? { memoryBlock } : {}),
     ...(submissionId ? { submissionId } : {}),
     ...(observation ? { observation } : {}),
