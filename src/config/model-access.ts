@@ -146,6 +146,7 @@ interface BoundAccess {
  * its installation, whose admission each request the proxy sends asks again.
  */
 interface ModelAccessCell {
+  readonly earlyRequest?: { id?: string };
   readonly engineModel?: string | undefined;
   readonly instanceId: string | undefined;
   readonly hosted: boolean;
@@ -295,7 +296,7 @@ export function forbidsOrdinaryCredentials(
 
 /** What the trusted host knows about one attempt before its first model call. */
 export type AttemptModelAccess = { readonly runId?: string; readonly runKind?: RunKind } & (
-  | { readonly env: PlatformEnv | undefined; readonly engineModel: string; readonly agentId: string }
+  | { readonly env: PlatformEnv | undefined; readonly engineModel: string; readonly earlyRequestId?: string; readonly agentId: string }
   /** The grant persisted with the attempt's run. */
   | { readonly env: PlatformEnv | undefined; readonly grant: ModelAccessGrant; readonly agentId?: string }
   /** The run's model brings its own deployment credential (standalone lanes only). */
@@ -350,6 +351,7 @@ export function createModelAccessInterceptor(
     const cell = await resolveCell(
       grants, attempt.env, hosted, context.instanceId, runId, attempt.agentId ?? null, 'reply', attempt.runKind,
       'engineModel' in attempt ? attempt.engineModel : undefined,
+      'earlyRequestId' in attempt ? attempt.earlyRequestId : undefined,
     );
     const chatFee = cell.fees?.postChatFee();
     try {
@@ -520,6 +522,7 @@ async function resolveCell(
   purpose: ModelRequestPurpose,
   runKind?: RunKind,
   engineModel?: string,
+  earlyRequestId?: string,
 ): Promise<ModelAccessCell> {
   const bound = new Map<ModelAccessProviderId, BoundAccess>();
   for (const grant of grants) {
@@ -537,6 +540,7 @@ async function resolveCell(
     ? new RunFees(runKind, { installationId, runId, agentId })
     : undefined;
   return Object.freeze({
+    ...(earlyRequestId ? { earlyRequest: { id: earlyRequestId } } : {}),
     engineModel, instanceId, hosted, installationId, bound, env, attribution, purpose, compactionTurns: new Set<string>(), fees,
     records: new Set<Promise<void>>(), runAdmission: { by: 'none' as ModelAccessCell['runAdmission']['by'] },
   });
@@ -740,12 +744,16 @@ export function modelAccessRequest<TModel extends Model<Api>, TOptions extends S
       `No model access is in scope for provider ${providerId}.`,
     );
   }
+  // The first native request and orphan cleanup share the usage store's
+  // idempotency key. Later permits and compactions have independent rows.
+  const early = cell.purpose === 'reply' && cell.engineModel ? cell.earlyRequest : undefined;
   const request: SentRequest = {
-    requestId: crypto.randomUUID(),
+    requestId: early?.id ?? crypto.randomUUID(),
     route: registeredId,
     model: model.id,
     fundingSource: bound?.grant.fundingSource ?? 'customer',
   };
+  if (early) delete early.id;
   const sent = bound?.access.baseUrl ? { ...model, baseUrl: bound.access.baseUrl } : model;
   const platformGrant = bound?.grant.fundingSource === 'platform' ? bound.grant : undefined;
   const listPriced = platformGrant && listPricedProvider(platformGrant.providerId);
@@ -1010,6 +1018,10 @@ function settleRecord(
   });
   void Promise.all([recording, charging]).then(() => clearTimeout(timer));
   return { charged: Promise.race([charging, budget]), recorded: Promise.race([recording, budget]) };
+}
+
+export function recordOrphanRequest(env: PlatformEnv | undefined, record: ModelRequestRecord) {
+  return settleRecord(env, { ...record, route: record.provider }, undefined, null, () => record).recorded;
 }
 
 function logSettleFailure(step: 'record' | 'charge', request: SentRequest, error: unknown): void {

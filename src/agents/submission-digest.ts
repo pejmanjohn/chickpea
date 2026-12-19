@@ -7,7 +7,7 @@ export interface Submission {
   instructions: string;
   tools: readonly { name: string; description: string; inputSchema: Record<string, unknown> }[];
   user: string;
-  signals: { harness: string; model: string; effort: string | null };
+  signals: { harness: string; model: string; effort: string | null; streamAnswer?: true };
 }
 
 // JSON object key order is immaterial. Array order (including tool order) is part of the contract.
@@ -67,7 +67,7 @@ export function commandDigests(job: LinkRequest['job'], command: Extract<LinkReq
   const { instructions, message, reads, effort } = command.turn;
   return submissionDigests({
     instructions, tools: reads, user: message,
-    signals: { harness: job.harness, model: job.model, effort: effort ?? null },
+    signals: { harness: job.harness, model: job.model, effort: effort ?? null, ...(command.streamAnswer ? { streamAnswer: true } : {}) },
   });
 }
 

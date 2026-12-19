@@ -497,3 +497,70 @@ for (const stop of ['authorized', 'started', 'attached'] as const) {
     assert.equal(fixture.container.calls.killed, 1);
   });
 }
+
+test('a lost verified spare cannot turn an early claim into a cold launch', async t => {
+  const l = lane(t);
+  await l.job('seed').start();
+  await l.settle();
+  const spare = l.spare();
+  const b = l.job('lost');
+  await b.start();
+  const link = l.engine(b.ref);
+  assert.deepEqual(await link.engineLink({ ...b.prepare, probe: true }), { ok: true, found: 'parked' });
+  l.restart(spare);
+  const f = l.fixtures.get(spare)!;
+  for (const consumer of [undefined, crypto.randomUUID()]) {
+    const result = await link.engineLink({ op: 'claim', turn: b.prepare.turn, attachBy: Date.now() + 10_000,
+      request: { job: b.first, command: startCommand }, ...(consumer ? { consumer } : {}) });
+    assert.equal(result.ok, false);
+  }
+  assert.equal(f.container.calls.posted.filter(c => c.kind === 'claim').length, 0);
+  assert.equal(f.container.launches.length, 1);
+  await b.release();
+  await l.settle();
+});
+
+test('early progress and permits require an attached consumer and the engine caps the bound', async t => {
+  const l = lane(t);
+  await l.job('seed').start();
+  await l.settle();
+  const b = l.job('unattached');
+  await b.start();
+  const link = l.engine(b.ref);
+  const claim = { op: 'claim' as const, turn: b.prepare.turn, request: { job: b.first, command: startCommand } };
+  assert.equal((await link.engineLink({ ...claim, attachBy: Date.now() + 30_000 })).ok, false);
+  assert.ok((await link.engineLink({ ...claim, attachBy: Date.now() + 10_000 })).ok);
+  for (const command of [{ kind: 'poll' }, { kind: 'permit', seq: 2 }] as const) {
+    assert.deepEqual(await link.engineLink({ op: 'exchange', request: { job: b.first, command } }),
+      { ok: false, reason: 'no_grant' });
+  }
+  await b.release();
+  await l.settle();
+});
+
+test('a fast stopping grant keeps the attach deadline even after its first reader arrives', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const l = lane(t);
+  await l.job('seed').start();
+  await l.settle();
+  const spare = l.spare();
+  const b = l.job('fast');
+  await b.start();
+  const link = l.engine(b.ref);
+  const claim = { op: 'claim' as const, turn: b.prepare.turn, attachBy: Date.now() + 1000,
+    request: { job: b.first, command: startCommand } };
+  assert.ok((await link.engineLink(claim)).ok);
+  assert.ok((await link.engineLink({ op: 'exchange', request: { job: b.first, command: { kind: 'stop' } } })).ok);
+  assert.ok((await link.engineLink({ ...claim, consumer: crypto.randomUUID() })).ok);
+  t.mock.timers.tick(1000);
+  await l.engine(spare).alarm();
+  await l.settle();
+  assert.equal(l.fixtures.get(spare)!.container.calls.killed, 1);
+});
+
+test('the host stream flag changes the compared signal digest', async () => {
+  const { commandDigests, compareSubmission } = await import('../src/agents/submission-digest.ts');
+  const job = jobFor();
+  assert.equal(compareSubmission(commandDigests(job, startCommand),
+    commandDigests(job, { ...startCommand, streamAnswer: true })).mismatch, 'signals');
+});

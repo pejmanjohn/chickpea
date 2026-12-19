@@ -244,6 +244,10 @@ async function engineSandboxStandIn(enabled: () => boolean) {
           await modelRequest(seen.launches.at(-1)!.placeholder, MODEL_ID);
         }
         const result = await state.link(call);
+        if (call.op === 'release' && result.ok && seen.lose === 'dispatch') {
+          seen.lose = 'released';
+          throw new Error('lost release reply');
+        }
         if (result.ok && (result.released || call.op === 'release' && !call.unclaimedOnly)) seen.released++;
         if (call.op === 'claim' && call.attachBy && result.ok) {
           if (call.consumer) seen.consumers.add(call.consumer);
@@ -486,6 +490,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           TAG_STATE: { getByName: () => ({
             async engineStart(request: EngineStart) {
               standIn.seen.starts++;
+              if (standIn.seen.lose === 'refused') return { ok: true, value: null };
               const value = authorizeEngineStart(state, laneEnv, structuredClone(request));
               if (standIn.seen.lose === 'authority') {
                 standIn.seen.lose = '';
@@ -493,6 +498,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
               }
               return { ok: true, value };
             },
+            ...(standIn.seen.lose === 'missing-method' ? { engineStart: undefined } : {}),
             async engineAuthority(request: EngineAuthorityRequest) {
               stateEntries++;
               return { ok: true, value: checkEngineAuthority(state, structuredClone(request), laneEnv) };
@@ -551,9 +557,11 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                 // Use the Worker classifier and eligibility gate between the real
                 // dispatch transaction and stage. Flue itself runs in Node.
                 const prepare = input.state.prepare.bind(input.state);
+                if (seen.lose === 'armed') input.state.earlyEngine = true;
                 let restore = () => {};
                 if (seen.worker) input.state.prepare = async (...args) => {
                   const envelope = await prepare(...args);
+                  if (seen.lose === 'old-state' && envelope.schemaVersion === 2) delete envelope.engineBounds;
                   const target = t.mock.getter(Object.getPrototypeOf(navigator), 'userAgent', () => 'Cloudflare-Workers');
                   restore = () => target.mock.restore();
                   return envelope;
@@ -564,6 +572,12 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                       if (seen.early === 'runner' || seen.early === 'held') {
                         while (!seen.requested && performance.now() - seen.stage < 3000) await new Promise(resolve => setTimeout(resolve, 2));
                         assert.ok(seen.requested, 'the first request arrived while dispatch was blocked');
+                      }
+                      if (seen.lose === 'dispatch') throw new Error('dispatch unavailable');
+                      if (seen.lose === 'lost-spare') {
+                        const { releaseStoredAdmission } = await import('../src/slack/engine-admission.ts');
+                        await releaseStoredAdmission(laneEnv!, state.turnJobs, options!.turnId!, true);
+                        seen.events.push(standIn.grant() ? 'still active' : 'released');
                       }
                       return true;
                     },
@@ -714,7 +728,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         };
       }
 
-      async function streamedTurn(mode: 'stream' | 'stop-stream' | 'host' | 'host-tool') {
+      async function streamedTurn(mode: 'stream' | 'stop-stream' | 'host' | 'host-tool' | 'host-activate', thread?: string) {
         const mark = lane.slack.wireLog.length;
         const visible = Promise.withResolvers<void>();
         const deadline = Promise.withResolvers<never>();
@@ -735,7 +749,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         };
         let waitingFor = 'Slack did not receive the first paragraph while the CLI waited.';
         const timer = setTimeout(() => deadline.reject(new Error(waitingFor)), 10_000);
-        const turn = say({ user: OWNER, text: 'How do I find a missing parcel?', mode });
+        const turn = say({ user: OWNER, text: 'How do I find a missing parcel?', mode, ...(thread ? { thread } : {}) });
         try {
           await Promise.race([
             visible.promise, deadline.promise, turn.then(() => assert.fail('the turn ended before Slack received the paragraph')),
@@ -1401,6 +1415,80 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           });
         }
 
+        await t.test('early host release checks fresh and held prefixes and retires a prefix before a tool', async () => {
+          const seen = standIn.seen;
+          laneEnv!.CHICKPEA_SLACK_ANSWER_RELEASE = 'host';
+          seen.worker = true;
+          let thread: string | undefined;
+          try {
+            for (const mode of ['host', 'host-activate'] as const) {
+              seen.early = thread ? 'held' : 'runner';
+              seen.requested = seen.starts = seen.spends = seen.released = 0;
+              seen.consumers.clear();
+              const turn = await streamedTurn(mode, thread);
+              thread = turn.root;
+              assert.equal(seen.consumers.size, 1);
+              assert.equal(turn.shadows[0]?.mismatch, 'none');
+              assert.ok(turn.traces.some(t => t.spans.some(s => s.phase === 'authorize_prefix')));
+              assert.deepEqual([seen.spends, seen.released], [mode === 'host' ? 1 : 2, 1]);
+              if (mode === 'host') {
+                assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, PARAGRAPH + '\n\n' + ENDING]]);
+              } else {
+                const wire = lane.wire(turn.mark);
+                const start = wire.find(w => w.method === 'chat.startStream')!;
+                assert.deepEqual(wire.filter(w => w.method === 'chat.delete' && w.ok).map(w => w.body.ts), [start.responseTs]);
+                assert.equal(turn.launches[0]!.report().calls.length, 1);
+                assert.deepEqual(turn.finals.at(-1), [PUBLIC_CHANNEL, turn.root, 'The parcel was delivered.']);
+              }
+            }
+          } finally {
+            delete laneEnv!.CHICKPEA_SLACK_ANSWER_RELEASE;
+            seen.early = '';
+            seen.worker = false;
+          }
+        });
+
+        for (const fault of ['refused', 'dispatch', 'lost-spare', 'vendor-error', 'armed', 'old-state', 'missing-method']) {
+          await t.test('early failure or fallback — ' + fault, async () => {
+            const seen = standIn.seen;
+            seen.early = fault === 'old-state' || fault === 'missing-method' ? 'flue' : 'runner';
+            seen.worker = true;
+            seen.lose = fault;
+            seen.events.length = 0;
+            seen.requested = seen.starts = seen.spends = seen.released = 0;
+            seen.consumers.clear();
+            try {
+              const turn = await say({ user: OWNER, text: 'When will the warehouse open?',
+                mode: fault === 'vendor-error' ? fault : 'plain-text' });
+              if (fault === 'old-state' || fault === 'missing-method') {
+                assert.deepEqual(seen.events, ['stage', 'dispatch', 'request']);
+                assert.equal(seen.starts, 0);
+                assert.equal(turn.link.includes('prepare'), fault === 'missing-method');
+                assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'OK']]);
+                return;
+              }
+              if (fault === 'armed') assert.deepEqual(seen.events, []);
+              if (fault === 'refused') {
+                assert.equal(seen.starts, 1);
+                assert.ok(!turn.link.includes('claim'));
+              }
+              if (fault === 'lost-spare') assert.ok(seen.events.includes('released'));
+              assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);
+              assert.equal(turn.footer, ENGINE_FOOTER);
+              assert.equal(seen.consumers.size, Number(fault === 'vendor-error'));
+              assert.equal(seen.spends, fault === 'armed' || fault === 'refused' ? 0 : fault === 'vendor-error' ? 2 : 1);
+              if (fault === 'dispatch' || fault === 'lost-spare') {
+                assert.deepEqual(turn.replyRows.map(r => [r.provider, r.model, r.outcome]), [['claude-code', MODEL_ID, 'error']]);
+              }
+              assert.equal(standIn.grant(), undefined);
+              assert.equal(resolutions, 0);
+            } finally {
+              seen.early = seen.lose = '';
+              seen.worker = false;
+            }
+          });
+        }
+
         for (const fault of ['authority', 'start', 'receipt', 'attach', 'stage',
           'instructions', 'tools', 'roster', 'schemas', 'order', 'user', 'signals'] as const) {
           await t.test('early turn with a lost reply or divergent render — ' + fault, async () => {
@@ -1416,7 +1504,9 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
               const turn = await say({ user: OWNER, text: 'When will the warehouse open?', mode: 'plain-text' });
               assert.deepEqual([seen.spends, seen.released], [fault === 'stage' ? 0 : 1, 1]);
               const refused = !!seen.drift || fault === 'stage';
-              assert.equal(turn.finals.length, refused ? 0 : 1);
+              assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, refused ? AGENT_FAILURE_TEXT : 'OK']]);
+              if (refused) assert.equal(turn.footer, ENGINE_FOOTER);
+              if (seen.drift) assert.deepEqual(turn.replyRows.map(r => [r.provider, r.outcome]), [['claude-code', 'error']]);
               assert.equal(turn.reports.length, fault === 'stage' ? 0 : 1);
               assert.equal(turn.launches.length, 1);
               assert.equal(turn.reads.length, 0);

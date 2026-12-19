@@ -61,7 +61,7 @@ async function fixture(t: TestContext, early = false) {
   assert.equal(early ? runtimePlan.apiConnections.length : runtimePlan.mcpConnections.length, 1);
   turnJobs.enqueue(queued);
   const { instanceId } = turnJobs.freezeRuntimePlan(queued.id, runtimePlan);
-  turnJobs.prepareFlueDispatch(queued.id, 'Fixture', { generation: queued.id });
+  const envelope = turnJobs.prepareFlueDispatch(queued.id, 'Fixture', { generation: queued.id });
   const ids = { instanceId, submissionId: 'submission', turnJobId: queued.id };
   const requests: EngineAuthorityRequest[] = [];
   const reply = {
@@ -78,7 +78,7 @@ async function fixture(t: TestContext, early = false) {
   authority.route = () => route;
   authority.staged = () => ({ ...ids, runtimePlan });
   const context = { ...ids, authority };
-  return { env, runtimePlan, ports, context, requests, reply, db, stores, queued, agent, account, actorMembershipId };
+  return { envelope, env, runtimePlan, ports, context, requests, reply, db, stores, queued, agent, account, actorMembershipId };
 }
 
 for (const [change, expected] of [
@@ -157,7 +157,7 @@ test('missing jobs, failed calls, invalid envelopes, malformed decisions and tim
   assert.equal(requests.length, 11);
 });
 
-for (const change of ['before', 'mixed-build', 'stop', 'edit', 'funding', 'api', 'retry', 'arrival', 'correction', 'teammate'] as const) {
+for (const change of ['before', 'clock', 'payer-version', 'mixed-build', 'stop', 'edit', 'funding', 'api', 'retry', 'arrival', 'correction', 'teammate'] as const) {
   test('early authority binds the exact first dispatch and rechecks ' + change, async t => {
     const { env, runtimePlan, ports, context, stores, queued, agent, account, actorMembershipId } = await fixture(t, true);
     const { turnJobs, config } = stores;
@@ -165,7 +165,7 @@ for (const change of ['before', 'mixed-build', 'stop', 'edit', 'funding', 'api',
     const { engineAuthorityRequest } = await import('../src/config/engine-authority.ts');
     const { slackTurnSubmissionId } = await import('../src/agents/turn-input.ts');
     const { submissionDigests } = await import('../src/agents/submission-digest.ts');
-    const now = Date.now();
+    const now = turnJobs.runnerView(queued.id).job!.dispatchStartedAt!;
     const early = {
       executionId: crypto.randomUUID(), lastInputAt: now, attachBy: now + 10000, expiresAt: now + 600000,
       permit: 1 as const, digests: submissionDigests({ instructions: 'test', user: 'hi', tools: [],
@@ -210,6 +210,28 @@ for (const change of ['before', 'mixed-build', 'stop', 'edit', 'funding', 'api',
           expectedRevision: agent.revision, expectedComparison: old.comparison, choice: { kind: 'ordinary' } })).outcome, 'written');
         break;
       }
+      case 'clock': {
+        for (const skew of [-400, 400]) {
+          const shifted = await fixture(t, true);
+          const jobs = shifted.stores.turnJobs;
+          const stateTime = jobs.runnerView(turnJobId).job!.dispatchStartedAt!;
+          jobs.assignRunner(turnJobId);
+          jobs.confirmRunner(turnJobId);
+          jobs.recordAttempt(turnJobId, 1);
+          assert.ok(shifted.envelope.schemaVersion === 2 && shifted.envelope.engineBounds);
+          const candidate = { ...early, lastInputAt: stateTime + skew, ...shifted.envelope.engineBounds };
+          assert.equal(candidate.expiresAt, stateTime + 600_000);
+          assert.equal(candidate.attachBy, stateTime + 10_000);
+          const instanceId = shifted.context.instanceId;
+          assert.deepEqual(authorizeEngineStart(shifted.stores, shifted.env, {
+            instanceId, submissionId: await slackTurnSubmissionId(instanceId, turnJobId), turnJobId, early: candidate,
+          }), candidate);
+        }
+        return;
+      }
+      case 'payer-version':
+        stores.config.db.run("UPDATE config_agent_funding SET updated_at = updated_at + 1 WHERE agent_id = ?", agent.id);
+        break;
       case 'mixed-build': {
         const retire = () => authorizeEngineStart(stores, env, { ...input, ordinary: true });
         assert.deepEqual(retire(), early);

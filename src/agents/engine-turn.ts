@@ -13,8 +13,7 @@ import { engineHost, MainTiming, type EngineHost } from '../sandbox/native/engin
 import { engineRouteFor, engineRouteRefusal } from './engine-route.ts';
 import type { RuntimePlanV2 } from './runtime-plan.ts';
 import { FILE_DELIVERY_PENDING_TOOLS } from '../slack/file-delivery-completion.ts';
-import { answerReleaseSetting } from '../slack/answer-release-setting.ts';
-import { canBatchAnswer } from '../slack/presentation-tool-policy.ts';
+import { hostAnswerRelease } from '../slack/presentation-tool-policy.ts';
 import { SlackHarnessTurn } from './slack-harness.ts';
 import { readStagedSlackTurnInput, type SlackTurnInput } from './turn-input.ts';
 
@@ -135,7 +134,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
     shadow: input.early ? { renderMs: 0, reason: 'static', ...(input.shadow && typeof input.shadow === 'object' ? input.shadow : {}),
       ...input.early } : input.shadow ?? null,
     tools: 'mounted',
-    hostRelease: () => !!answerReleaseSetting(input.env) && canBatchAnswer(true),
+    hostRelease: () => hostAnswerRelease(input.env),
     reserved: spec.reserved,
     cleanup: {
       // Keep the erased grant for one authorized file repair until operation exit.

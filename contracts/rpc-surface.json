@@ -9407,6 +9407,12 @@
     "FlueDispatchEnvelopeV2": {
       "object": {
         "agentName": "\"chickpea-slack-v2\"",
+        "engineBounds?": {
+          "object": {
+            "attachBy": "number",
+            "expiresAt": "number"
+          }
+        },
         "fileRepairRequested?": "boolean",
         "freshInstance?": "true",
         "idempotencyKey": "string",

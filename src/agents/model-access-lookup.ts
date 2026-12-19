@@ -106,6 +106,7 @@ export async function lookupAttemptModelAccess(
 ): Promise<AttemptModelAccess> {
   const env = await agentEnv();
   const { instanceId, submissionId } = context;
+  let earlyRequestId: string | undefined;
   let matchedFunding: import('../config/agent-funding.ts').AgentFunding | undefined;
   let plan: RuntimePlanV2 | undefined;
   switch (context.agentName) {
@@ -114,6 +115,7 @@ export async function lookupAttemptModelAccess(
         const match = await slackTurnPlan(instanceId, submissionId, env);
         plan = match?.plan;
         matchedFunding = match?.funding;
+        earlyRequestId = match?.earlyRequestId;
       }
       break;
     case CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME:
@@ -157,7 +159,8 @@ export async function lookupAttemptModelAccess(
       }
       assertRuntimePlanInstallation(plan, instanceId);
       assertInstallationOwnership(plan.installation, env);
-      return (await import('./engine-route.ts')).engineAccess(env, plan, funding, submissionId ?? instanceId);
+      const access = (await import('./engine-route.ts')).engineAccess(env, plan, funding, submissionId ?? instanceId);
+      return earlyRequestId ? { ...access, earlyRequestId } : access;
     }
   }
   return {
@@ -269,7 +272,7 @@ async function slackTurnPlan(
   if (!live || live.turnJobId !== target.turnJobId) return;
   const funding = live.agentFunding?.agentId === plan.agentId
     ? live.agentFunding.value : undefined;
-  return { plan, funding };
+  return { plan, funding, earlyRequestId: staged.early?.executionId };
 }
 
 async function testRunPlan(

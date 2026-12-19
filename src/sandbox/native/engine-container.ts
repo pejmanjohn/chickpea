@@ -20,6 +20,9 @@ import { deadline, EngineStore } from './engine-store.ts';
 import { readProgress } from './practice-worker.ts';
 
 function stopGrant(grant: EngineGrant) {
+  // A consumer attached while open already met the bound. A fast result
+  // stopping before attach keeps its deadline even if a reader arrives.
+  if (grant.consumer) delete grant.attachBy;
   grant.session = 'stopping';
   if (grant.catalog && grant.report?.state === 'started') grant.report.state = 'unknown';
 }
@@ -183,7 +186,7 @@ export class EngineState {
       const { store, now, until, allowed } = this.deps;
       if (Buffer.byteLength(JSON.stringify(call)) > 4 * 1024 * 1024) return refuse('unavailable');
       if (call.op === 'prepare') {
-        if (call.engine !== selected(call.turn) || !allowed(call.turn) || call.readyBy <= now() || now() >= until) return refuse('no_grant');
+        if (call.engine !== selected(call.turn) || !allowed(call.turn) || (!call.probe && call.readyBy <= now()) || now() >= until) return refuse('no_grant');
         if (call.probe) {
           const slot = await store.read();
           return this.readyBlank(slot, call.turn) ? { ok: true, found: 'parked' } : refuse('no_grant');
@@ -201,7 +204,7 @@ export class EngineState {
       if (call.op === 'claim' && (!allowed(call.turn) || !matchesRoute(call.turn, job))) return refuse('no_grant');
       if (call.op === 'claim') {
         if (call.consumer && !call.attachBy || call.attachBy !== undefined &&
-            (call.replaces || call.attachBy <= now() || call.attachBy > job.expiresAt)) return refuse('no_grant');
+            (call.replaces || call.attachBy <= now() || call.attachBy > now() + 15_000 || call.attachBy > job.expiresAt)) return refuse('no_grant');
         demand = call.turn;
         this.demands.add(demand);
       }
@@ -911,6 +914,7 @@ export class EngineState {
     }
     const { submissionId, expiresAt } = slot.grant.first;
     return { phase: 'closing', epoch: slot.epoch, retryAt, firstId: submissionId, claim: slot.claim,
+      ...(slot.grant.attachBy && !slot.grant.consumer ? { spent: slot.grant.spent } : {}),
       collectAt: collectionTime(this.deps, { expiresAt }) };
   }
 
@@ -934,7 +938,11 @@ export class EngineState {
     if (!matchesRoute(turn, first) || opened[0] !== first.submissionId) return refuse('no_grant');
     const timing = this.instance?.timing;
     const finish = timing?.refs.launchRef === first.submissionId ? timing.start('close', 'revoke') : undefined;
+    // Only orphaned requests lack a Flue recorder. Preserve the count through
+    // destruction so a lost release reply can be retried by the same job.
+    let spent: number | undefined;
     const epoch = await store.change(record => {
+      spent = undefined;
       const { slot } = record;
       if (slot.phase === 'absent') {
         const { allowed, now, until } = this.deps;
@@ -954,7 +962,11 @@ export class EngineState {
         record.slot = this.closing(slot);
         return slot.epoch;
       }
-      if (slot.phase === 'closing' || slot.phase === 'retired') return slot.firstId === first.submissionId ? null : undefined;
+      if (slot.phase === 'closing' || slot.phase === 'retired') {
+        if (slot.firstId !== first.submissionId) return undefined;
+        spent = slot.spent;
+        return null;
+      }
       if ('turn' in slot) {
         if (slot.turn.turnJobId !== turn.turnJobId || first.expiresAt > this.deps.now() + ENGINE_GRANT_MAX_MS) return undefined;
         if (slot.phase === 'cold') {
@@ -968,6 +980,7 @@ export class EngineState {
       if (unattachedOnly && slot.grant.consumer) return null;
       if (consumer && slot.grant.consumer && slot.grant.consumer !== consumer) return undefined;
       if (!ownsGrant({ turn, first, opened }, slot.grant)) return undefined;
+      if (slot.grant.attachBy && !slot.grant.consumer) spent = slot.grant.spent;
       record.slot = this.closing(slot);
       return slot.epoch;
     });
@@ -976,7 +989,7 @@ export class EngineState {
     // EngineStore synced the closing fence and retry alarm together. Losing
     // this first attempt to eviction is safe. Only destroy can free the slot.
     if (epoch !== null) this.scheduleDestroy(epoch);
-    return { ok: true };
+    return spent === undefined ? { ok: true } : { ok: true, spent };
   }
 
   private scheduleDestroy(epoch: string) {
@@ -1016,8 +1029,8 @@ export class EngineState {
           return 'cold' as const;
         }
         if (record.slot.phase !== 'closing' || record.slot.epoch !== epoch) return false;
-        const { firstId, collectAt } = record.slot;
-        record.slot = { phase: 'retired', firstId, collectAt };
+        const { firstId, collectAt, spent } = record.slot;
+        record.slot = { phase: 'retired', firstId, collectAt, ...(spent === undefined ? {} : { spent }) };
         return true;
       });
       destroyed = !!outcome;

@@ -1,3 +1,4 @@
+import { answerReleaseSetting } from './answer-release-setting.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import type {
@@ -17,6 +18,7 @@ import {
   currentRequestOffersProgressiveStreaming,
   currentRequestProgressiveStreamingMode,
   isCurrentRequestContinuationMarker,
+  parseCurrentRequestEnvelope,
   parseModelVisibleCurrentRequestEnvelope,
   type CurrentRequestEnvelope,
 } from '../memory/tool-policy.ts';
@@ -508,8 +510,19 @@ function userMessageTexts(message: Extract<LlmMessage, { role: 'user' }>): strin
 }
 
 /** A scheduling hint only. The receipt relay still decides what may reach Slack. */
+export function hostAnswerRelease(env: Parameters<typeof answerReleaseSetting>[0], message?: string): boolean {
+  if (!answerReleaseSetting(env)) return false;
+  // Before dispatch there is no tool history. Flue supplies the live policy at attach.
+  if (message === undefined) return canBatchAnswer(true);
+  const envelope = parseCurrentRequestEnvelope(message);
+  return !!envelope && batchAllowed(true, { envelope, answerOnly: false, artifactDeliveryAttempted: false, inFlightTools: 0 });
+}
+
 export function canBatchAnswer(host: boolean): boolean {
-  const state = submissionPolicy.getStore();
+  return batchAllowed(host, submissionPolicy.getStore());
+}
+
+function batchAllowed(host: boolean, state: PresentationToolPolicyState | undefined): boolean {
   return !!state && (host || state.answerOnly) && currentRequestOffersProgressiveStreaming(state.envelope) &&
     !state.presented && !state.questionAsked && !state.fileDeliveryPending?.() &&
     !state.fileDeliveryRepairing?.() && !declarationRefused(state);

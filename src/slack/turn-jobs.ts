@@ -407,6 +407,11 @@ interface StopThreadRow {
   order: number;
 }
 
+export function engineBounds(dispatchStartedAt: number) {
+  // One state clock lets the runner stage in parallel with authorization.
+  return { attachBy: dispatchStartedAt + 10_000, expiresAt: dispatchStartedAt + 600_000 };
+}
+
 export class TurnJobStoreLogic {
   /** Receipt times of deliveries being turned into jobs, by event ID, with when each was noted. */
   private readonly receiptTimes = new Map<string, { receivedAt: number; notedAt: number }>();
@@ -2492,6 +2497,9 @@ export class TurnJobStoreLogic {
         const winner = this.getDispatchEnvelope(id);
         if (winner) return winner;
         throw new Error('TurnJob is unavailable for Flue dispatch.');
+      }
+      if (decision.runtimePlan.runtimeModelRoute?.source === 'native_engine') {
+        envelope.engineBounds = engineBounds(startedAt);
       }
       // Invalidate the previous answer before dispatch, including a lost receipt.
       if (continuing) this.pointMirror(continuing, id);

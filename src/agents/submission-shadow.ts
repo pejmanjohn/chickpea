@@ -1,3 +1,4 @@
+import { hostAnswerRelease } from '../slack/presentation-tool-policy.ts';
 import { boardTasksEnabled } from './board-tool-mount.ts';
 import { classifySubmission, mountedDeclarations, renderSubmission, type RenderFacts } from './early-submission.ts';
 import type { RuntimePlanV2 } from './runtime-plan.ts';
@@ -12,6 +13,7 @@ export function shadowSubmission(
   lastInputAt: number,
   render = renderSubmission,
   capture?: (body: import('./submission-digest.ts').Submission) => void,
+  env?: import('../config/state-backend.ts').PlatformEnv,
 ): SubmissionShadow {
   const started = Date.now();
   try {
@@ -27,6 +29,7 @@ export function shadowSubmission(
     const input = { ...facts, tools: mountedDeclarations(facts) };
     const reason = classifySubmission(input);
     const body = render(input);
+    if (hostAnswerRelease(env, envelope.message.body)) body.signals.streamAnswer = true;
     const digests = submissionDigests(body);
     if (reason === 'static' || reason === 'static_if_same_build') capture?.(body);
     return { lastInputAt, renderMs: Date.now() - started, reason, digests };

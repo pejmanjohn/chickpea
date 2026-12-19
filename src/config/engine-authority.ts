@@ -1,3 +1,4 @@
+import { engineBounds } from '../slack/turn-jobs.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { engineAccess, EngineReplyRefused } from '../agents/engine-route.ts';
 import { CHICKPEA_SLACK_AGENT_NAME } from '../agents/names.ts';
@@ -178,6 +179,8 @@ function live(stores: TagStateStores, env: PlatformEnv | undefined, input: Engin
   return { job, plan, funding: funding.comparison, actor: plan.actorMembershipId };
 }
 
+// This record binds identity, not time. The engine fences late attaches.
+// Later live gates must continue to work beyond the first attach deadline.
 /** Revalidate the stored payer and the entire selected catalog at attach and every later gate. */
 function matchesEarlyStart(stores: TagStateStores, env: PlatformEnv | undefined, request: EngineAuthorityRequest,
   view: import('../slack/turn-jobs.ts').RunnerTurnJobView) {
@@ -205,17 +208,18 @@ export function authorizeEngineStart(stores: TagStateStores, env: PlatformEnv | 
         JSON.stringify({ ...prior, ordinary: true }), input.turnJobId);
       return early;
     }
-    if (early.attachBy <= now || early.attachBy > now + 15_000 || early.expiresAt > now + 600_000) return null;
     const current = live(stores, env, input);
     if (!current || current.job.attempts !== 1 || current.job.dispatchReceipt || current.plan.mcpConnections.length) return null;
+    const bounds = engineBounds(current.job.dispatchStartedAt!);
+    if (bounds.attachBy <= now || early.attachBy !== bounds.attachBy || early.expiresAt !== bounds.expiresAt) return null;
     const request = engineAuthorityRequest(input, current.plan, current.actor);
     if (checkLiveEngineAuthority(stores, request) !== 'allowed') return null;
     const { turnJobId, instanceId, submissionId } = input;
-    const record: StoredStart = { turnJobId, instanceId, submissionId, early, funding: current.funding };
+    const record: StoredStart = { turnJobId, instanceId, submissionId, early: { ...early, ...bounds }, funding: current.funding };
     const prior = current.job.earlyEngine;
     if (prior) return isDeepStrictEqual(prior, record) ? prior.early : null;
     const update = db.run('UPDATE turn_jobs SET early_engine_json = ? WHERE id = ? AND early_engine_json IS NULL',
       JSON.stringify(record), turnJobId);
-    return update.changes === 1 ? early : null;
+    return update.changes === 1 ? record.early : null;
   });
 }

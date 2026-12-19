@@ -2665,9 +2665,7 @@ async function runTurnAttempt(
           safeFailureCode: agentFailureSafeCode(err),
         });
         await usageRecorder?.recordFailure();
-        // An early failure may have spent its one request without a verified
-        // consumer. Like a suspended installation, clear activity silently.
-        if (options.flueDispatch?.earlyEngine || await installationRefusesWork(platformEnv)) {
+        if (await installationRefusesWork(platformEnv)) {
           await statusTurn.prepareFinal();
           // A partial answer already streamed stays as shown, ended rather than left streaming.
           await agentViewPresentation?.sealStreamWithoutReply().catch(() => {

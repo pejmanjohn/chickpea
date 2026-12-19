@@ -39,6 +39,8 @@ interface FlueDispatchEnvelopeV2 extends FlueDispatchEnvelopeBase {
   schemaVersion: 2;
   /** Only the winning prepare returns this proof. Never persisted or replayed. */
   freshInstance?: true;
+  /** State clock and capability, only on the winning native prepare. */
+  engineBounds?: { attachBy: number; expiresAt: number };
   fileRepairRequested?: boolean;
   workspaceChangeToolsKept?: boolean;
   message: {

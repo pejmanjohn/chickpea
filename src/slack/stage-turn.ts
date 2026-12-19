@@ -72,12 +72,12 @@ export async function stageTurnInputForDispatch(
       if (runtimePlan.managedConnections?.length) {
         await preloadManagedConnectionDetails(runtimePlan.managedConnections).catch(() => undefined);
       }
-      turnInput.shadow = shadowSubmission(runtimePlan, envelope, { ...turnInput, replay: !fresh }, lastInputAt, undefined, value => { body = value; });
+      turnInput.shadow = shadowSubmission(runtimePlan, envelope, { ...turnInput, replay: !fresh }, lastInputAt, undefined, value => { body = value; }, input.env);
     } catch {
       turnInput.shadow = { reason: 'load_failed', lastInputAt, renderMs: Date.now() - lastInputAt };
     }
     const { stageAndStart } = await import('./early-engine.ts');
-    return stageAndStart(input, turnInput, runtimePlan, body, fresh, stage);
+    return stageAndStart(input, turnInput, runtimePlan, body, fresh, stage, envelope.engineBounds);
   }
   await stage();
 }

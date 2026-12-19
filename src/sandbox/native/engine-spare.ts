@@ -120,7 +120,8 @@ export class SpareRouter {
 
   async link(raw: EngineLinkCall): Promise<EngineLinkResult> {
     const call = v.parse(engineLinkCall, raw);
-    // A read must never select a route, pop a spare or start a cold prepare.
+    // A probe cannot select a route, pop a spare or start a cold prepare.
+    // Forwarding can complete a previously committed binding at the spare.
     const route = call.op === 'prepare' && call.probe ? await this.read() : await this.serial(() => this.choose(call));
     if (route?.kind === 'local') return this.state.link(call);
     if (route?.kind !== 'remote') return denied;

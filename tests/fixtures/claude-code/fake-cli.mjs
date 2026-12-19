@@ -236,17 +236,21 @@ async function respond() {
     print({ type: 'result', subtype: 'success', is_error: false, result: text, session_id: session });
   }
 
-  if (mode === 'host' || mode === 'host-tool') {
+  if (mode === 'host' || mode === 'host-tool' || mode === 'host-activate') {
     const early = await modelRequest(true);
-    if (mode === 'host-tool') {
-      await singleCall(use(requested, { order: '43' }));
+    if (mode !== 'host') {
+      await singleCall(mode === 'host-activate' ? use('activate_skill', { name: 'agent-authoring' }) : use(requested, { order: '43' }));
       await modelRequest();
       answer('The parcel was delivered.');
     } else answer(early);
     return;
   }
   await modelRequest();
-  if (mode === 'plain-text') {
+  if (mode === 'vendor-error') {
+    await singleCall(use('activate_skill', { name: 'agent-authoring' }));
+    await modelRequest();
+    print({ type: 'result', subtype: 'success', is_error: true, result: 'API Error: 401', session_id: session });
+  } else if (mode === 'plain-text') {
     answer('OK');
   } else if (mode === 'file-check') {
     if (report.stdin.includes('<slack_file_delivery_check ')) {

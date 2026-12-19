@@ -7,19 +7,16 @@ import { serializeSlackTurnInput, type EarlyReference, type SlackTurnInputV1 } f
 import { cloudflareWorkerVersionId } from '../config/cloudflare-version.ts';
 import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
 import { tagStateStub } from '../config/state-rpc.ts';
-import { currentRequestOffersProgressiveStreaming, parseCurrentRequestEnvelope } from '../memory/tool-policy.ts';
 import { opaqueTurnRef } from '../observability/runtime-latency.ts';
-import { ENGINE_TURN_MAX_MS } from '../sandbox/native/daemon-protocol.ts';
 import { engineSandboxId } from '../sandbox/native/engine-config.ts';
 import { connectEngine } from '../sandbox/native/engine-connection.ts';
 import type { EngineJob, EngineTurnRef } from '../sandbox/native/engine-contract.ts';
 import { legacyEngine, specs } from '../sandbox/native/engine-spec.ts';
-import { answerReleaseSetting } from './answer-release-setting.ts';
 import type { PromptSlackAgentInput } from './flue-dispatch.ts';
 
-// A parked process already passed proof. Allow the full eight-second claim RPC
-// plus two seconds for staging and the first render. The durable alarm survives eviction.
-const ATTACH_MS = 10_000;
+// The engine enforces the state deadline. Allow its existing five-second
+// skew margin before an independent runner clock attempts cleanup.
+const CLOCK_MARGIN_MS = 5_000;
 
 async function within<T>(promise: Promise<T>, ms: number) {
   const expired = Promise.withResolvers<undefined>();
@@ -47,13 +44,28 @@ export async function releaseEarly(env: PromptSlackAgentInput['env'], plan: Runt
   { turnJobId, instanceId, submissionId, early }: import('../config/engine-authority.ts').EngineStart, unattachedOnly = false) {
   const { turn, hostId, job } = identity(plan, turnJobId, instanceId, submissionId);
   try {
-    await within(connectEngine(env, hostId).engineLink({ op: 'release', turn, first: job(early),
-      opened: [early.executionId], ...(unattachedOnly ? { unattachedOnly: true } : {}) }), 6000);
+    const release = async () => connectEngine(env, hostId).engineLink({ op: 'release', turn, first: job(early),
+      opened: [early.executionId], ...(unattachedOnly ? { unattachedOnly: true } : {}) });
+    const result = await within(release().catch(release), 6000);
+    if (result?.ok && result.spent) {
+      const { recordOrphanRequest } = await import('../config/model-access.ts');
+      const { usageInstallationId } = await import('../usage/model-requests.ts');
+      await recordOrphanRequest(env, {
+        requestId: early.executionId, attemptId: early.executionId, runId: submissionId, agentId: plan.agentId,
+        installationId: usageInstallationId(env), provider: job(early).harness, model: turn.apiModel,
+        purpose: 'reply', fundingSource: 'customer', outcome: 'error', finishedAt: Date.now(),
+        inputTokens: 0, outputTokens: { total: 0, reasoning: null }, cacheReadTokens: 0,
+        cacheWriteTokens: { total: 0, oneHour: null }, priceUnknownReason: 'price_unknown',
+        priceVersionId: null, listPriceUsdMicros: null, providerCostUsdMicros: null,
+        providerResponseId: null, providerServiceTier: null, providerInferenceGeo: null,
+      });
+    }
   } catch { /* The engine's deadline and alarm own the durable backstop. */ }
 }
 
 export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackTurnInputV1,
-  plan: RuntimePlanV2, body: Submission | undefined, fresh: boolean, stage: (build?: string) => Promise<string | void>) {
+  plan: RuntimePlanV2, body: Submission | undefined, fresh: boolean, stage: (build?: string) => Promise<string | void>,
+  bounds?: Pick<EarlyReference, 'attachBy' | 'expiresAt'>) {
   const { turnJobId, instanceId, submissionId, shadow } = staged;
   if (!shadow || !submissionId || !plan.actorMembershipId) { await stage(); return; }
   const { env, firstStart, state } = input;
@@ -74,15 +86,17 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
     const call = async () => tagStateStub(env).engineStart(request);
     const result = await within(call().catch(call), 5000).catch(() => undefined);
     if (!ordinary) authorityEndAt = Date.now();
-    return result?.ok && isDeepStrictEqual(result.value, early);
+    if (!result?.ok || !isDeepStrictEqual(result.value, early)) return false;
+    if (!ordinary) Object.assign(early, result.value);
+    return true;
   };
   const candidate = async () => {
     if (!body || !shadow.digests || !firstStart) return;
     await input.executionPrepared;
     if (firstStart.stopped()) throw new Error('Turn stopped before start.');
-    const now = Date.now();
+    if (!bounds || typeof tagStateStub(env).engineStart !== 'function') return;
     const early: EarlyReference = { executionId: randomUUID(), permit: 1, lastInputAt: shadow.lastInputAt,
-      attachBy: now + ATTACH_MS, expiresAt: now + ENGINE_TURN_MAX_MS, digests: shadow.digests };
+      ...bounds, digests: shadow.digests };
     try { serializeSlackTurnInput({ ...staged, early }); }
     catch { return; }
     state.earlyEngine = true;
@@ -100,15 +114,17 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
     }
     return proof;
   };
+  // An older state has no transient bounds, even when its RPC proxy
+  // synthesizes callable properties for methods that do not exist.
   const reason = await chooseFirstStart(firstStart, plan, shadow.reason,
-    !!env && !deploymentServesManyInstallations(env), fresh, probe, build, candidate);
+    !!env && !deploymentServesManyInstallations(env), fresh, probe, bounds ? build : undefined, candidate);
   const early = staged.early;
   if (!early || !input.pendingStart || !body) {
     console.info({ ...mark, reason });
     await stage();
     return;
   }
-  if (reason !== 'eligible' || Date.now() >= early.attachBy) {
+  if (reason !== 'eligible' || Date.now() >= early.attachBy + CLOCK_MARGIN_MS) {
     // A mixed deployment staged the ordinary payload. Retire the reservation
     // before ordinary authorization. No start or dispatch has been sent yet.
     if (reason === 'eligible' || !await authorize(early, true)) throw new Error('Early engine proof expired.');
@@ -119,9 +135,9 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
     return;
   }
   const timer = setTimeout(() => void releaseEarly(env, plan, { turnJobId, instanceId, submissionId, early }, true),
-    Math.max(0, early.attachBy - Date.now()));
+    Math.max(0, early.attachBy + CLOCK_MARGIN_MS - Date.now()));
   input.pendingStart.finish = () => clearTimeout(timer);
-  const stream = !!answerReleaseSetting(env) && currentRequestOffersProgressiveStreaming(parseCurrentRequestEnvelope(input.message));
+  const stream = body.signals.streamAnswer;
   const command = { kind: 'start' as const, ...(stream ? { streamAnswer: true as const } : {}),
     turn: { instructions: body.instructions, message: body.user, reads: [...body.tools], exactReadHistory: true as const } };
   console.info({ ...mark, reason, authorityStartAt, authorityEndAt, startSentAt: Date.now() });

@@ -80,8 +80,8 @@ export function parseEarlyReference(value: unknown): EarlyReference {
   const digests = exactRecord(record.digests, 'submission digests', keys);
   if (typeof record.executionId !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(record.executionId) ||
       record.permit !== 1 || ![record.expiresAt, record.attachBy, record.lastInputAt].every(Number.isSafeInteger) ||
-      Number(record.lastInputAt) <= 0 || Number(record.lastInputAt) >= Number(record.attachBy) ||
-      Number(record.attachBy) >= Number(record.expiresAt) ||
+      Number(record.lastInputAt) <= 0 || Number(record.lastInputAt) >= 8.64e15 ||
+      Number(record.attachBy) <= 0 || Number(record.attachBy) >= Number(record.expiresAt) ||
       keys.some(k => typeof digests[k] !== 'string' || !/^[a-f0-9]{64}$/.test(digests[k]))) {
     throw new Error('Invalid early engine reference.');
   }
@@ -433,10 +433,11 @@ export const slackThreadCloudflareExtension = {
       async chickpeaStageTurnInput(json: string, sentAt?: unknown, shadow?: SlackTurnInputV1['shadow'],
         candidate?: StageCandidate): Promise<string | void> {
         if (typeof json !== 'string') throw new Error('Slack turn input must be serialized.');
+        const build = cloudflareWorkerVersionId(this.env);
         // Old objects ignore the fourth argument. Only a matching reader may
         // insert the required reference into its strict, first-write payload.
         if (candidate?.build) {
-          if (cloudflareWorkerVersionId(this.env) === candidate.build) {
+          if (build === candidate.build) {
             json = serializeSlackTurnInput({ ...JSON.parse(json), early: parseEarlyReference(candidate.early) });
           }
         }
@@ -454,7 +455,7 @@ export const slackThreadCloudflareExtension = {
           turnJobId: input.turnJobId,
         });
         await preloadManagedConnectionDetails(input.runtimePlan.managedConnections);
-        return cloudflareWorkerVersionId(this.env);
+        return build;
       }
 
       /**

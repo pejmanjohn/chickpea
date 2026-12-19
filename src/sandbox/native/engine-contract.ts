@@ -124,8 +124,8 @@ export const engineRecord = v.strictObject({
     v.strictObject({ phase: v.literal('starting'), ...live, claim, readyBy: count }),
     v.strictObject({ phase: v.literal('binding'), ...live, claim, readyBy: count }),
     v.strictObject({ phase: v.literal('active'), ...live, claim, boot: epoch }),
-    v.strictObject({ phase: v.literal('closing'), epoch, firstId: job.entries.submissionId, claim, retryAt: count, collectAt: count }),
-    v.strictObject({ phase: v.literal('retired'), firstId: job.entries.submissionId, collectAt: count }),
+    v.strictObject({ phase: v.literal('closing'), epoch, firstId: job.entries.submissionId, claim, retryAt: count, collectAt: count, spent: v.exactOptional(count) }),
+    v.strictObject({ phase: v.literal('retired'), firstId: job.entries.submissionId, collectAt: count, spent: v.exactOptional(count) }),
   ]),
 });
 
