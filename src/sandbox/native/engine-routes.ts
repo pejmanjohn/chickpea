@@ -4,7 +4,12 @@ import type { EngineSandbox } from './engine-host.ts';
 // Used inside synchronous queue and funding transactions.
 export const pins = {
   'claude-code': { pattern: /^anthropic\/claude-[a-z0-9]+(?:[.-][a-z0-9]+)*$/, lane: 'anthropic_api_key' },
-  codex: { pattern: /^openai\/gpt-5\.5$/, lane: 'openai_subscription' },
+  // Picker-visible slugs in Codex 0.179.0. The installation catalog still
+  // decides which subscription models may run. Keep 5.5 for frozen plans.
+  codex: {
+    pattern: /^openai\/gpt-(?:5\.5|5\.6-(?:sol|terra|luna)|6-(?:astra|sol|luna)|6\.1-(?:terra|sol)|6\.2-(?:sol|astra)|6\.3-astra)$/,
+    lane: 'openai_subscription',
+  },
 } as const;
 export type NativeEngineId = keyof typeof pins;
 export const engines = Object.keys(pins) as NativeEngineId[];

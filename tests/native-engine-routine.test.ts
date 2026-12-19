@@ -48,7 +48,7 @@ for (const scenario of cases) {
     const direct = scenario === 'direct Codex' || scenario.startsWith('archived DM');
     const engine = direct ? 'codex' : 'claude-code';
     const hosted = scenario === 'hosted pin';
-    const model = hosted ? hostedPin : direct ? 'openai/gpt-5.5' : 'anthropic/claude-sonnet-5-5';
+    const model = hosted ? hostedPin : direct ? 'openai/gpt-6.1-terra' : 'anthropic/claude-sonnet-5-5';
     const { config, routines: store, usage } = lane.stores;
     const state = buildTagStateStores(lane.db, {}, { gatewayLeaseOwner: 'offline' });
     const payer = lane.owner.membership.id;

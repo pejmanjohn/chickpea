@@ -300,7 +300,7 @@ test('cold state and Worker preflight see a hosted withdrawal and a switch back 
   t.after(resetModelCatalogActivationForTests);
   t.after(routeForEnrollment(AGENT, CREATOR, 'codex'));
   const settings = promisify(new SettingsStoreLogic(f.db), { close() {} });
-  await enroll(f.config, AGENT, 'openai/gpt-5.5', 'codex');
+  await enroll(f.config, AGENT, 'openai/gpt-6.1-terra', 'codex');
   const proxy = new CfConfigStore({
     configGetAgentFunding: async () => ({ ok: true, value: await f.config.getAgentFunding(AGENT) }),
     settingGetMany: async (keys: string[]) => ({ ok: true, value: (await settings.getSettings(keys)).map(v => v ?? null) }),

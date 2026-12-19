@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { activateModelCatalog, resetModelCatalogActivationForTests } from '../src/model-catalog/catalog.ts';
 import { turnPayer } from '../src/slack/turn-payer.ts';
 import { engineRouteFor, engineRuntimeModel } from '../src/agents/engine-route.ts';
 import { engineSandboxId, parseEngineRoutes, type EngineRoute } from '../src/sandbox/native/engine-config.ts';
@@ -147,11 +148,11 @@ test('a native plan round-trips byte for byte', () => {
 
 // Defect caught: a plan that names the engine route but runs another model,
 // another engine, or carries fields this release does not know.
-test('Codex freezes only the approved subscription model and keeps the creator and deployment checks', async () => {
+test('Codex freezes the selected subscription model and keeps the creator and deployment checks', async () => {
   const route = { ...ROUTE, engine: 'codex' as const };
-  const choice = { ...funding, engine: route.engine, modelPin: 'openai/gpt-5.5' };
+  const choice = { ...funding, engine: route.engine, modelPin: 'openai/gpt-6.1-terra' };
   const runtime = engineRuntimeModel(route, choice.modelPin);
-  assert.equal(runtime.runtimeModel, 'codex/gpt-5.5');
+  assert.equal(runtime.runtimeModel, 'codex/gpt-6.1-terra');
   const frozen = plan(choice.modelPin, runtime);
   assert.equal(JSON.stringify(parseRuntimePlanV2(JSON.parse(JSON.stringify(frozen)))), JSON.stringify(frozen));
   for (const other of ['openai/gpt-5.4', MODEL]) {
@@ -159,10 +160,31 @@ test('Codex freezes only the approved subscription model and keeps the creator a
   }
   await withCloudflareUserAgent(async () => {
     const env = laneEnv({ CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]) });
-    assert.deepEqual(turnPayer(env, AGENT, choice)?.route, route);
+    for (const slug of ['gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna',
+      'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna']) {
+      const modelPin = 'openai/' + slug;
+      assert.deepEqual(turnPayer(env, AGENT, { ...choice, modelPin })?.route, route);
+      assert.equal(plan(modelPin, engineRuntimeModel(route, modelPin)).runtimeModel, 'codex/' + slug);
+    }
     assert.equal(turnPayer(env, AGENT, { ...choice, ownerMembershipId: 'different' })?.reason, 'allow_list');
     assert.equal(turnPayer({ ...env, CHICKPEA_TENANCY: 'installation' }, AGENT, choice)?.reason, 'deployment');
     assert.equal(turnPayer(env, AGENT, { ...choice, modelPin: 'openai/gpt-5.4' })?.reason, 'model');
+  });
+});
+
+test('Codex accepts newer CLI models only where the installation catalog offers them', async t => {
+  t.after(resetModelCatalogActivationForTests);
+  const route = { ...ROUTE, engine: 'codex' as const };
+  const env = laneEnv({ CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]) });
+  const models = ['openai/gpt-6.3-astra', 'openai/gpt-6.2-sol', 'openai/gpt-6.2-astra'] as const;
+  activateModelCatalog({ sha256: 'a'.repeat(64), document: {
+    schemaVersion: 1, revision: 1, generatedAt: '2026-11-06T00:00:00Z',
+    entries: models.map(canonical => ({ canonical, lanes: { subscription: 'openai-codex-responses-standard@1' } })),
+  } });
+  await withCloudflareUserAgent(async () => {
+    const payer = (modelPin: string) => turnPayer(env, AGENT, { ...funding, engine: route.engine, modelPin });
+    for (const model of models) assert.deepEqual(payer(model)?.route, route);
+    assert.equal(payer('openai/gpt-6.1-terra')?.reason, 'model');
   });
 });
 

@@ -1282,7 +1282,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
 
         resolutions = 0;
         const ordinary = pi.replies.length;
-        await enroll(lane.stores.config, AGENT, 'openai/gpt-5.5', 'codex');
+        await enroll(lane.stores.config, AGENT, 'openai/gpt-6.1-terra', 'codex');
         laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', 'codex');
         for (const mode of ['answer', 'tool']) {
           await t.test('Codex subscription ' + mode, async () => {
@@ -1301,7 +1301,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             assert.deepEqual(turn.reads, mode === 'tool' ? [MCP_TOOLS.read] : []);
             if (mode === 'tool') assert.match(JSON.stringify(frames), /parcel-in-transit/);
             assert.equal(turn.replyRows.length, mode === 'tool' ? 2 : 1);
-            for (const row of turn.replyRows) assert.deepEqual([row.provider, row.model], ['codex', 'gpt-5.5']);
+            for (const row of turn.replyRows) assert.deepEqual([row.provider, row.model], ['codex', 'gpt-6.1-terra']);
             assert.equal(turn.turnRow.credential, null);
             assert.match(turn.footer!, /via Codex/);
             assert.equal(resolutions, 0);
@@ -1555,7 +1555,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         for (const engine of ['claude-code', 'codex'] as const) {
           await t.test(engine + ' starts fresh and held turns before dispatch only with matching builds and a bound spare', async () => {
             if (engine === 'codex') {
-              await enroll(lane.stores.config, AGENT, 'openai/gpt-5.5', 'codex');
+              await enroll(lane.stores.config, AGENT, 'openai/gpt-6.1-terra', 'codex');
               laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', 'codex');
             }
             const seen = standIn.seen;
@@ -1872,7 +1872,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         });
 
         await t.test('Codex first and continuing starts match without remote MCP', async () => {
-          await enroll(lane.stores.config, AGENT, 'openai/gpt-5.5', 'codex');
+          await enroll(lane.stores.config, AGENT, 'openai/gpt-6.1-terra', 'codex');
           laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', 'codex');
           try {
             const first = await say({ user: OWNER, text: 'When does the warehouse open?' });

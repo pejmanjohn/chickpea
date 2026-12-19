@@ -29,8 +29,10 @@ export function knownEngine(value: unknown): value is FundingEngine {
   return typeof value === 'string' && Object.hasOwn(pins, value);
 }
 
+const oldCodexPin = 'openai/gpt-5.5';
+
 export function validPin(engine: FundingEngine, value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 128 && pins[engine].pattern.test(value);
+  return typeof value === 'string' && value.length <= 128 && value !== oldCodexPin && pins[engine].pattern.test(value);
 }
 
 function positive(value: unknown): value is number {
@@ -50,9 +52,12 @@ export function replyFunding({ db }: Store, agentId: string): AgentFunding {
 
 export function decodeFunding(row: Record<string, unknown>, comparison: string): AgentFunding {
   if (row.agent_id === null) return { kind: 'ordinary', comparison };
+  // Replace only the fixed prototype pin. Terra ranks first in
+  // the bundled Codex catalog among models listed for Free, Go, Plus and Pro.
+  const modelPin = row.engine_id === 'codex' && row.model_pin === oldCodexPin ? 'openai/gpt-6.1-terra' : row.model_pin;
   if (typeof row.credential_incarnation !== 'string' || !validAgentCredentialIncarnation(row.credential_incarnation) ||
       row.funding_incarnation !== row.credential_incarnation ||
-      row.agent_kind !== 'user' || !knownEngine(row.engine_id) || !validPin(row.engine_id, row.model_pin) ||
+      row.agent_kind !== 'user' || !knownEngine(row.engine_id) || !validPin(row.engine_id, modelPin) ||
       typeof row.owner_membership_id !== 'string' || !row.owner_membership_id.trim() ||
       row.owner_membership_id !== row.creator_membership_id ||
       !positive(row.agent_revision) || !positive(row.revision) || row.agent_revision !== row.revision ||
@@ -60,7 +65,7 @@ export function decodeFunding(row: Record<string, unknown>, comparison: string):
     return { kind: 'unavailable', comparison, ...(!comparison ? { creator: String(row.creator_membership_id ?? '') } : {}) };
   }
   return {
-    kind: 'engine', comparison, engine: row.engine_id, modelPin: row.model_pin,
+    kind: 'engine', comparison, engine: row.engine_id, modelPin,
     ownerMembershipId: row.owner_membership_id, agentRevision: row.agent_revision,
     createdAt: row.created_at, updatedAt: row.updated_at,
   };

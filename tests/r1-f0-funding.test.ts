@@ -62,6 +62,21 @@ test('the prior release upgrades before access and all existing Agents start ord
   assert.ok(contract.tables.config_agents > 4);
 });
 
+test('a stored experimental Codex pin reads as Terra without rewriting the row or reviving stale funding', async () => {
+  const store = setup();
+  const saved = fund(store);
+  store.db.run("UPDATE config_agent_funding SET engine_id = 'codex', model_pin = 'openai/gpt-5.5' WHERE agent_id = ?", AGENT);
+  const previous = readAgentFunding(store, AGENT);
+  assert.equal(previous.kind, 'engine');
+  assert.equal(previous.modelPin, 'openai/gpt-6.1-terra');
+  assert.notEqual(saved.comparison, previous.comparison);
+  assert.deepEqual(await store.getAgentFunding(AGENT), { ...previous, comparison: '' });
+  assert.equal(store.db.get('SELECT model_pin FROM config_agent_funding WHERE agent_id = ?', AGENT)?.model_pin, 'openai/gpt-5.5');
+  store.db.run('UPDATE config_agent_funding SET agent_revision = agent_revision - 1 WHERE agent_id = ?', AGENT);
+  assert.equal(readAgentFunding(store, AGENT).kind, 'unavailable');
+  assert.equal((await store.getAgentFunding(AGENT)).kind, 'unavailable');
+});
+
 test('the pin, payer, revision and times survive restart and repinning keeps creation time', () => {
   const store = setup();
   const saved = fund(store);
