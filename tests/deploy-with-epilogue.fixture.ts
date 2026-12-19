@@ -44,6 +44,7 @@ export function createHarness() {
   copyFileSync(path.join(PROJECT_ROOT, 'src/state/residency-hold.ts'), path.join(root, 'src/state/residency-hold.ts'));
   mkdirSync(path.join(root, 'src/sandbox/native'), { recursive: true });
   copyFileSync(path.join(PROJECT_ROOT, 'src/sandbox/native/engine-config.ts'), path.join(root, 'src/sandbox/native/engine-config.ts'));
+  copyFileSync(path.join(PROJECT_ROOT, 'src/sandbox/native/engine-routes.ts'), path.join(root, 'src/sandbox/native/engine-routes.ts'));
   mkdirSync(releaseDir, { recursive: true });
   mkdirSync(authMigrationsDir, { recursive: true });
   mkdirSync(wranglerDir, { recursive: true });

@@ -19,11 +19,6 @@ import type { SlackPublicContextEntryInput } from '../config/types.ts';
 import type { IdentityStore } from '../identity/types.ts';
 import { tagStateStub, type StateRpcResult } from '../config/state-rpc.ts';
 import { withTurnReads } from '../config/turn-reads.ts';
-import {
-  cloudflareCodingWorkerStopClient,
-  stopCodingTasks,
-  threadCodingTaskStopPorts,
-} from '../sandbox/coding-task-stop.ts';
 import { sandboxTurnReaders } from '../sandbox/sandbox-object.ts';
 import { sandboxThreadKey } from '../sandbox/thread-key.ts';
 import { DoSqlStateDb } from '../state/do-state-db.ts';
@@ -211,13 +206,17 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
       abortHost: (target) => abortSlackThreadAgent(target),
       ...(env.SANDBOX ?? env.Sandbox
         ? {
-            stopCodingTasks: (notice: TurnStopNotice) => stopCodingTasks(threadCodingTaskStopPorts({
-              sandboxes: sandboxTurnReaders(env),
-              // The stopped run's Sandbox: a guest's own, else the thread's.
-              turnSandboxKey: notice.guestSandboxKey ?? sandboxThreadKey(notice.runnerKey),
-              hostTurnId: notice.turnJobId,
-              workers: cloudflareCodingWorkerStopClient(env),
-            })),
+            stopCodingTasks: async (notice: TurnStopNotice) => {
+              const { cloudflareCodingWorkerStopClient, stopCodingTasks, threadCodingTaskStopPorts } =
+                await import('../sandbox/coding-task-stop.ts');
+              return stopCodingTasks(threadCodingTaskStopPorts({
+                sandboxes: sandboxTurnReaders(env),
+                // The stopped run's Sandbox: a guest's own, else the thread's.
+                turnSandboxKey: notice.guestSandboxKey ?? sandboxThreadKey(notice.runnerKey),
+                hostTurnId: notice.turnJobId,
+                workers: cloudflareCodingWorkerStopClient(env),
+              }));
+            },
           }
         : {}),
     });

@@ -1,6 +1,6 @@
 import type { FlueExecutionInterceptor } from '@flue/runtime';
 
-import { nativeEnginesConfigured } from '../sandbox/native/engine-config.ts';
+import { nativeEnginesConfigured } from '../sandbox/native/engine-routes.ts';
 import { agentObjectEnv } from './turn-input.ts';
 
 /**

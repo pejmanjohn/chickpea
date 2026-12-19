@@ -16,7 +16,7 @@ export interface CodingWorkerReply {
   returnedModel?: ChickpeaResponseMetadata['returnedModel'];
 }
 
-export class CodingWorkerFailedError extends Error {}
+export { CodingWorkerFailedError } from './coding-worker-error.ts';
 
 /** One worker instance, as the tool drives it. */
 export interface CodingWorkerHandle {

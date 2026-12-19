@@ -11,7 +11,7 @@ import { isStateStoreDisconnect } from '../config/cf-state-proxies.ts';
 import { reportInteractiveDelivery } from '../config/hosted-activity.ts';
 import { installationScopeOf } from '../config/installation-scope.ts';
 import { endTurnReads } from '../config/turn-reads.ts';
-import { readSandboxTurnProgress, type CodingTaskStopReport } from '../sandbox/coding-task-stop.ts';
+import type { CodingTaskStopReport } from '../sandbox/coding-task-stop.ts';
 import { slackTurnSandboxKey } from '../sandbox/thread-key.ts';
 import type { ProductTelemetryCapture } from '../telemetry/client.ts';
 import { givenUpRecoveryText } from '../usage/run-settlement.ts';
@@ -516,6 +516,7 @@ export async function executeTurnJob(
     const readStoppedSandbox = async (): Promise<TurnProgress | undefined> => {
       if (!frozenPlan?.codingWorkspace) return undefined;
       const sandboxKey = slackTurnSandboxKey({ ...job, runtimePlan: frozenPlan });
+      const { readSandboxTurnProgress } = await import('../sandbox/coding-task-stop.ts');
       return readSandboxTurnProgress(ports.sandboxes(sandboxKey), job.id);
     };
     // The stopped ending (KTD3). The state store drops (and counts) the rows

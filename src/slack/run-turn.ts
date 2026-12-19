@@ -80,7 +80,7 @@ import { replyFooterModelLabel } from './message-format.ts';
 import { createMidRunReplyHandler } from './midrun-reply.ts';
 import { isSandboxDisconnect } from '../sandbox/reconnect.ts';
 import { releaseAdmission } from './engine-admission.ts';
-import { nativeEnginesConfigured } from '../sandbox/native/engine-config.ts';
+import { nativeEnginesConfigured } from '../sandbox/native/engine-routes.ts';
 import { isStateStoreDisconnect } from '../config/cf-state-proxies.ts';
 import {
   agentFailureText,

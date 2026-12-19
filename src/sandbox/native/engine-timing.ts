@@ -1,3 +1,5 @@
+import { clock, type engineTimingOrigin } from './engine-clock.ts';
+
 /** Private timing only. No free-form labels or attributes. */
 const daemonPhases = [
   'listening', 'ca_trust', 'home_ready', 'bridge_listening', 'permit_wait', 'prompt_written',
@@ -38,7 +40,6 @@ export interface EngineTrace extends TimingRefs {
 }
 
 const LIMIT = 64;
-const clock = () => globalThis.performance?.now() ?? Date.now();
 const round = (ms: number) => Math.round(ms * 1000) / 1000;
 
 export class EngineTiming {
@@ -48,8 +49,11 @@ export class EngineTiming {
   private dropped = 0;
   private flushed = false;
 
-  constructor(processEntry = false) {
-    if (processEntry) {
+  constructor(start: boolean | ReturnType<typeof engineTimingOrigin> = false) {
+    if (typeof start === 'object') {
+      this.origin = start.origin;
+      this.anchorMs = start.anchorMs;
+    } else if (start) {
       this.origin = 0;
       this.anchorMs = performance.timeOrigin;
     }

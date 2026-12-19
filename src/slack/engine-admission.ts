@@ -3,8 +3,8 @@ import { deriveSlackTurnInstanceId } from '../agents/runtime-plan.ts';
 import { slackTurnSubmissionId } from '../agents/turn-input.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import { opaqueTurnRef } from '../observability/runtime-latency.ts';
-import { EngineTiming } from '../sandbox/native/engine-timing.ts';
-import { nativeEnginesConfigured, parseEngineRoutes, type EngineRoute } from '../sandbox/native/engine-config.ts';
+import { engineTimingOrigin } from '../sandbox/native/engine-clock.ts';
+import { nativeEnginesConfigured, parseEngineRoutes, type EngineRoute } from '../sandbox/native/engine-routes.ts';
 import type { EngineTurnRef } from '../sandbox/native/engine-contract.ts';
 import type { TurnFoldClaim } from './turn-job-types.ts';
 import type { PendingTurnJob, TurnJobStoreLogic } from './turn-jobs.ts';
@@ -60,14 +60,17 @@ export async function prepareAtHandoff(
 ): Promise<void> {
   if (!nativeEnginesConfigured(env) || !firstHandoff || web || !instanceId) return;
   const cutoff = Date.now() + 15_000;
-  const timing = new EngineTiming();
-  const finish = timing.start('link', 'prepare');
+  const origin = engineTimingOrigin();
   const { agent, agentId } = job.assignment;
   const model = effectiveModel(job);
   // Do not add even a synchronous queue read for ordinary Agents.
   if (!parseEngineRoutes(env.CHICKPEA_NATIVE_ENGINES).some(route => route.agentId === agentId)) return;
   const queuedBehind = jobs.queuedBehind(job.id);
-  const { engineRouteFor } = await import('../agents/engine-route.ts');
+  const [{ engineRouteFor }, { EngineTiming }] = await Promise.all([
+    import('../agents/engine-route.ts'), import('../sandbox/native/engine-timing.ts'),
+  ]);
+  const timing = new EngineTiming(origin);
+  const finish = timing.start('link', 'prepare', 0);
   const route = model && agentId === agent.id ? engineRouteFor(env, agentId, model) : undefined;
   const predicted = engineAdmission({
     firstHandoff, web, pending: job.executor === undefined && !job.handoff && job.attempts === 0,

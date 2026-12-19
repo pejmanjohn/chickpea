@@ -19,12 +19,8 @@ import {
   type WorkspaceMilestoneOutcome,
   type WorkspaceMilestoneRecord,
 } from '../slack/coding-worker-run.ts';
-import {
-  CodingWorkerFailedError,
-  type CodingWorkerClient,
-  type CodingWorkerReceipt,
-  type CodingWorkerReply,
-} from './coding-worker-client.ts';
+import type { CodingWorkerClient, CodingWorkerReceipt, CodingWorkerReply } from './coding-worker-client.ts';
+import { CodingWorkerFailedError } from './coding-worker-error.ts';
 import { workspaceTaskDispatchKey, type CodingTaskRecordV1 } from './coding-task-record.ts';
 import { nativeDriver, nativeInstanceId, type NativeWorkerRouting } from './coding-worker-route.ts';
 import type { CodingWorkerBinding } from './coding-worker-binding.ts';

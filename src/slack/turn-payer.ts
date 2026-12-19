@@ -1,4 +1,4 @@
-import { nativeEnginesConfigured, parseEngineRoutes } from '../sandbox/native/engine-config.ts';
+import { nativeEnginesConfigured, parseEngineRoutes } from '../sandbox/native/engine-routes.ts';
 import { resolveAgentModel } from '../config/model-policy.ts';
 import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
