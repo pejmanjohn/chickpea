@@ -34,12 +34,59 @@ test('the checked body survives the swap and untrusted headers do not', async ()
   });
 });
 
+test('forwards only the Codex thread session and pinned response exclusions', async () => {
+  const session = body.prompt_cache_key;
+  const allowed = {
+    'session-id': session,
+    'x-codex-exclude': 'tools,usage.attribution',
+    'x-codex-exclude-stream-fields': 'delta.sequence_number,reasoning.added.encrypted_content',
+  };
+  const checked = await decide({}, {
+    ...allowed, 'thread-id': session, 'x-client-request-id': session, 'x-codex-beta-features': 'remote_compaction_v2',
+    'x-codex-installation-id': meta.installation_id, 'x-codex-window-id': meta.window_id, version: '0.179.0',
+    'x-codex-turn-metadata': JSON.stringify(meta), 'x-codex-routing-hint': 'model=' + model,
+  });
+  assert.equal(checked.kind, 'responses');
+  const request = checked.rebuild({ accessToken: 'new-token', accountId: 'new-account' });
+  assert.deepEqual(Object.fromEntries(request.headers), {
+    authorization: 'Bearer new-token', 'chatgpt-account-id': 'new-account', accept: 'text/event-stream',
+    'content-type': 'application/json', originator: 'chickpea', 'user-agent': headers['user-agent'], ...allowed,
+  });
+});
+
+test('drops malformed or unrelated Codex headers without rejecting the request', async () => {
+  const session = body.prompt_cache_key;
+  for (const value of ['', placeholder, 'synthetic-account', session + 'a', session.slice(1),
+    session.replace('7111', '7222'), session + ', ' + session]) {
+    const checked = await decide({}, {
+      'session-id': value, 'x-codex-exclude': 'tools,usage', 'x-codex-exclude-stream-fields': 'delta.sequence_number,private',
+    });
+    assert.equal(checked.kind, 'responses');
+    const request = checked.rebuild({ accessToken: 'new-token', accountId: 'new-account' });
+    for (const name of ['session-id', 'x-codex-exclude', 'x-codex-exclude-stream-fields']) {
+      assert.equal(request.headers.has(name), false, name);
+    }
+  }
+});
+
+test('matching metadata alone cannot opt a non-Codex UUID into cache affinity', async () => {
+  const session = body.prompt_cache_key;
+  for (const value of [session.toUpperCase(), session.replace('7111', '4111'), session.replace('b111', '7111')]) {
+    const patch = JSON.parse(JSON.stringify(body).replaceAll(session, value));
+    const checked = await decide(patch, { 'session-id': value, 'x-codex-exclude': 'tools,usage.attribution' });
+    assert.equal(checked.kind, 'responses');
+    const request = checked.rebuild({ accessToken: 'new-token', accountId: 'new-account' });
+    assert.equal(request.headers.has('session-id'), false);
+    assert.equal(request.headers.get('x-codex-exclude'), 'tools,usage.attribution');
+  }
+});
+
 test('wrong target, launch, identity, compression, upgrade or ambient credential is refused', async () => {
   for (const url of [endpoint + '?x', endpoint + '/', endpoint.replace('https:', 'http:'), endpoint.replace('.com', '.com:8443'),
     endpoint.replace('chatgpt', 'other'), 'https://auth.openai.com/oauth/token']) assert.equal((await decide({}, {}, url)).kind, 'deny');
   for (const key of ['cookie', 'proxy-authorization', 'x-api-key', 'connection', 'upgrade', 'sec-websocket-key',
     'content-encoding', 'authorization', 'chatgpt-account-id', 'user-agent', 'originator', 'content-type', 'accept']) {
-    assert.equal((await decide({}, { [key]: 'upgrade' })).kind, 'deny', key);
+    assert.equal((await decide({}, { 'session-id': body.prompt_cache_key, [key]: 'upgrade' })).kind, 'deny', key);
   }
 });
 

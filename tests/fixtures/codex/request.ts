@@ -1,6 +1,6 @@
 const base = 'https://chatgpt.com/backend-api/';
 const endpoint = base + 'codex/responses';
-const session = '11111111-1111-4111-b111-111111111111';
+const session = '11111111-1111-7111-b111-111111111111';
 const turn = '22222222-2222-4222-b222-222222222222';
 const install = '33333333-3333-4333-a333-333333333333';
 const placeholder = 'cpe-codex-' + 'a'.repeat(32);

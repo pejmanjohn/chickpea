@@ -21,6 +21,11 @@ export function codexEndpoint({ method, url }: Request) {
 }
 const LIMIT = 2 * 1024 * 1024;
 const refused = ['cookie', 'proxy-authorization', 'x-api-key', 'api-key', 'upgrade', 'sec-websocket-key', 'content-encoding'];
+// Codex 0.179.0 negotiates these exact response omissions (core/src/client.rs).
+const exclusions = {
+  'x-codex-exclude': 'tools,usage.attribution',
+  'x-codex-exclude-stream-fields': 'delta.sequence_number,reasoning.added.encrypted_content',
+};
 const uuid = v.pipe(v.string(), v.uuid());
 const identifier = v.pipe(v.string(), v.regex(/^[\w-]{1,256}$/));
 const count = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
@@ -201,6 +206,15 @@ export async function decideCodexEgress(request: Request, binding: CodexBinding)
     if (!validMetadata(client_metadata, prompt_cache_key, binding)) return { kind: 'deny', reason: 'metadata' };
     const body = JSON.stringify(parsed);
     if (body.includes(placeholder)) return { kind: 'deny', reason: 'placeholder' };
+    const optional: Record<string, string> = {};
+    // ChatGPT uses session-id for cache affinity. This driver starts a fresh UUIDv7 thread.
+    if (headers.get('session-id') === prompt_cache_key &&
+        /^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(prompt_cache_key)) {
+      optional['session-id'] = prompt_cache_key;
+    }
+    for (const [key, value] of Object.entries(exclusions)) {
+      if (headers.get(key) === value) optional[key] = value;
+    }
     return {
       kind: 'responses', placeholder, model,
       rebuild({ accessToken, accountId }) {
@@ -208,7 +222,7 @@ export async function decideCodexEgress(request: Request, binding: CodexBinding)
         return new Request(RESPONSES, {
           method: 'POST', redirect: 'manual', signal, body,
           headers: {
-            accept: 'text/event-stream', 'content-type': 'application/json', originator: 'chickpea', 'user-agent': agent,
+            ...optional, accept: 'text/event-stream', 'content-type': 'application/json', originator: 'chickpea', 'user-agent': agent,
             authorization: 'Bearer ' + accessToken, 'chatgpt-account-id': accountId,
           },
         });
