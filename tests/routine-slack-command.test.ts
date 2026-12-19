@@ -1,3 +1,6 @@
+import { scheduleKit } from './helpers/funded-schedule.ts';
+import { AGENT } from './helpers/agent-recipe-setup.ts';
+import { enroll } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -300,3 +303,22 @@ test('a direct schedule retry activates the saved pending routine without report
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+for (const kind of ['run', 'control'] as const) {
+  test('the shared command refuses a funded ' + kind + ' before authority resolution or a write', async t => {
+    const f = await scheduleKit();
+    t.after(() => f.db.close());
+    const routine = await f.add();
+    await enroll(f.config, AGENT);
+    const command = { kind, actionKey: 'refused', itemId: 'item', actorUserId: 'user_test', routineId: routine.id,
+      action: 'resume' as const, actorMembershipId: f.actor.actorId, expectedVersion: routine.version };
+    const reached: string[] = [];
+    const unexpected = async (): Promise<never> => { reached.push(kind); throw new Error('unexpected'); };
+    t.mock.method(f.routines, 'control', unexpected);
+    await assert.rejects(executeSlackScheduleCommand(command, {
+      routines: f.routines, config: f.config, identity: f.dependencies.identity, env: undefined,
+      schedulingAvailable: true, resolveAuthority: unexpected,
+    }), /The schedule Agent is not available to this member/);
+    assert.deepEqual(reached, []);
+  });
+}

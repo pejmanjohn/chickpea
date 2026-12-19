@@ -78,6 +78,10 @@ export async function invokeSlackScheduleAction(input: {
   const operation = validateStandaloneScheduleOperation(input.signal, input.operation);
   const bound = await bindScheduleOperationToRequester(input.signal, input.context.membershipId, operation, input.dependencies.routines);
   const [validated] = validateManagementOperations([bound]) as [SlackScheduleManagementOperation];
+  if (validated.kind !== 'control_routine' || validated.action === 'resume') {
+    const message = await input.dependencies.service.scheduleRefusal(validated);
+    if (message) return { outcome: 'failed', code: 'forbidden', message };
+  }
   const digest = managementOperationDigest([validated]);
   const actionId = scheduleActionId(input.signal.turnJobId, digest);
   const publicIdempotencyKey = `schedule-action:${actionId}`;

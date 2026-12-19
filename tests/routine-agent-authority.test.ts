@@ -955,3 +955,19 @@ test('restore cannot reactivate a funded reference and clearing still requires r
   assert.equal((await f.resume(held.version)).state, 'active');
   assert.equal((await f.config.getAgentScheduleReference(routine.id))?.state, 'active');
 });
+
+test('connection repair leaves a funded schedule inactive until ordinary funding and resume', async t => {
+  const f = await scheduleKit();
+  t.after(() => f.db.close());
+  const routine = await f.add();
+  const original = (await f.config.getAgentScheduleReference(routine.id))!;
+  const paused = await f.config.putAgentScheduleReference({
+    ...original, state: 'needs_attention', connectionPauseAccountIds: ['account_waiting'],
+  }, original.revision, 'system');
+  await enroll(f.config, AGENT);
+  const repaired = await f.config.putAgentScheduleReference(original, paused.revision, 'system');
+  assert.equal(repaired.state, 'paused');
+  await f.clear();
+  assert.equal((await f.routines.getRoutine(routine.id))?.state, 'paused');
+  assert.equal((await f.resume(routine.version)).state, 'active');
+});

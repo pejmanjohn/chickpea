@@ -7102,6 +7102,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   app.route('/admin/api', createConnectedAppsAdminApi(managementService));
   app.route('/admin/api', createRoutineAdminApi({
     store: routines,
+    config: store,
     usage,
     work,
     contentAccess: routineContentAccess,
@@ -10699,6 +10700,9 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       if (routine.deletedAt !== null || reference.state === 'archived') {
         return c.json({ error: 'not_found' }, 404);
       }
+      if (action === 'resume' && (await config.getAgentFunding(reference.agentId)).kind !== 'ordinary') {
+        return c.json({ error: 'routine_action_unavailable' }, 403);
+      }
       const expectedVersion = parsed.output.expectedVersion;
       if (expectedVersion === routine.version) {
         const allowed = agentScheduleActions(true, reference.state, routine.state);
@@ -10707,9 +10711,6 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         }
       }
       if (action === 'resume') {
-        if ((await config.getAgentFunding(reference.agentId)).kind !== 'ordinary') {
-          return c.json({ error: 'routine_action_unavailable' }, 409);
-        }
         requireRoutineScheduling(
           options.routineCapability?.(c) ??
             resolveRoutineCapability({

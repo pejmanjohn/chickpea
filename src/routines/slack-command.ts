@@ -119,6 +119,7 @@ export class SlackScheduleCommandError extends Error {
 }
 
 interface SlackScheduleCommandDependencies {
+  availabilityChecked?: boolean;
   routines: RoutineStore;
   config: ConfigStore;
   identity: IdentityStore;
@@ -149,6 +150,10 @@ export async function executeSlackScheduleCommand(
   });
 
   try {
+    if (!dependencies.availabilityChecked && (command.kind !== 'control' || command.action === 'resume')) {
+      const refusal = await (await import('./schedule-availability.ts')).scheduleRefusal(dependencies.config, command);
+      if (refusal) throw new RoutineStateError('routine_action_unavailable', refusal);
+    }
     if (command.kind === 'save' && command.routineId &&
         (!Number.isSafeInteger(command.expectedVersion) || command.expectedVersion! < 1)) {
       throw new RoutineStateError('routine_version_required',

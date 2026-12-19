@@ -315,6 +315,10 @@ async function executeRoutineCommand(
     const icon = command.action === 'pause' ? '⏸️' : command.action === 'resume' ? '▶️' : '⏹️';
     return `${icon} **Routine ${verb}**\n**Name:** ${updated.name}\n**ID:** \`${updated.id}\``;
   }
+  if (command.kind === 'run' || command.kind === 'clone') {
+    const refusal = await (await import('./schedule-availability.ts')).scheduleRefusal(config, { routineId: routine.id });
+    if (refusal) return refusal;
+  }
   if (command.kind === 'run') {
     const authority = await resolveAuthority(routine, env);
     if (assignment && !isChickpeaAssignment(assignment) &&
@@ -332,6 +336,7 @@ async function executeRoutineCommand(
       env,
       schedulingAvailable: capability.available,
       now,
+      availabilityChecked: true,
       resolveAuthority: async () => authority,
     });
     return `▶️ **Routine queued**\n**Name:** ${routine.name}`;
@@ -364,6 +369,10 @@ async function executeRoutineCommand(
         'routine_access_denied',
         'The schedule was not created because its Agent or Runs as member was unavailable.',
       );
+    }
+    if (sourceReference.agentId !== owningAssignment.agentId) {
+      const refusal = await (await import('./schedule-availability.ts')).scheduleRefusal(config, owningAssignment);
+      if (refusal) return refusal;
     }
     // Refuse before writing: the binding after the save repeats these checks.
     const cloneId = createRoutineId();

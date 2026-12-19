@@ -59,7 +59,7 @@ export interface AgentPendingSetupActor {
 export interface AgentPendingSetupDependencies {
   config: Pick<
     ConfigStore,
-    | 'getAgent' | 'getAgentPendingSetup' | 'updateAgentPendingSetup' | 'getChannel'
+    | 'getAgent' | 'getAgentFunding' | 'getAgentPendingSetup' | 'updateAgentPendingSetup' | 'getChannel'
     | 'listAgentChannelGrants' | 'listConnectionAccounts' | 'listAgentConnectionBindings'
   >;
   routines: Pick<RoutineStore, 'saveRecipeRoutineInactive' | 'activateRecipeRoutine' | 'releaseRecipeRoutines'>;
@@ -204,6 +204,7 @@ async function startRefusal(
 ): Promise<AgentPendingSetupRefusal | undefined> {
   if (!isCreatorWhoMayEdit(member, agent)) return 'forbidden';
   if (!agent.enabled || agent.lifecycle === 'archived') return 'agent_unavailable';
+  if ((await deps.config.getAgentFunding(agent.id)).kind !== 'ordinary') return 'scheduling_unavailable';
   if (!channelId || (await deps.config.getChannel(workspaceId, channelId))?.lifecycle === 'archived') return 'channel_unavailable';
   if (!await agentAnswersIn(deps, agent, workspaceId, channelId)) return 'agent_not_in_channel';
   const view = await deps.channelView({

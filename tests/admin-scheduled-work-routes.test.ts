@@ -1400,7 +1400,32 @@ test('Agent Admin refuses resume on a funded Agent before changing the schedule'
     method: 'POST', headers: testAdminHeaders(TOKEN, { 'content-type': 'application/json', 'idempotency-key': 'resume-test' }),
     body: JSON.stringify({ action: 'resume', expectedVersion: paused.version }),
   });
-  assert.equal(response.status, 409, await response.clone().text());
+  assert.equal(response.status, 403, await response.clone().text());
   assert.deepEqual(await response.json(), { error: 'routine_action_unavailable' });
   assert.equal((await f.routines.getRoutine(routine.id))?.state, 'paused');
+});
+
+test('the audit route refuses funded resume before asking the routine store to write', async t => {
+  const f = await scheduleKit();
+  t.after(() => f.db.close());
+  const routine = await f.add();
+  await enroll(f.config, AGENT);
+  let writes = 0;
+  const app = createAdminRoutes({
+    store: f.config, work: promisify(new WorkStoreLogic(f.db), { close() {} }), ...testAdminAuthority(TOKEN),
+    routines: new Proxy(f.routines, { get(target, key) {
+      if (key === 'control') return async () => { writes++; throw new Error('unexpected control'); };
+      return Reflect.get(target, key);
+    } }),
+    routineCapability: () => ({ target: 'node', available: true, enabled: true, reason: 'enabled' }),
+  });
+  const response = await app.request(`http://localhost/admin/api/audit/scheduled_work/routines/${routine.id}/control`, {
+    method: 'POST', headers: testAdminHeaders(TOKEN, { 'content-type': 'application/json', 'idempotency-key': 'audit-resume' }),
+    body: JSON.stringify({ action: 'resume', expectedVersion: routine.version }),
+  });
+  assert.equal(writes, 0);
+  assert.equal(response.status, 403);
+  assert.deepEqual(await response.json(), {
+    error: 'routine_action_unavailable', message: 'The schedule Agent is not available to this member.',
+  });
 });

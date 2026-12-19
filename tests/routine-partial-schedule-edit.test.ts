@@ -114,7 +114,7 @@ test(`partial schedule edit preserves canonical timing: ${edit}`, async () => {
           ...(edit === 'echo' ? { timezone: save.timezone } : {}) },
         dependencies: { ...dependencies, management: { reserveRequest: async (request: any) => {
           captured = request.operations[0]; throw sentinel;
-        } } as any, service: {} as any }
+        } } as any, service: { scheduleRefusal: async () => undefined } as any }
       });
     } catch (error) { if (error !== sentinel) throw error; }
     };

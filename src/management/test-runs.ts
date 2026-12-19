@@ -8,6 +8,7 @@
 import { createHash } from 'node:crypto';
 
 import { addColumnIfMissing } from '../state/schema-links.ts';
+import { SCHEDULE_AGENT_NOT_AVAILABLE } from '../config/store.ts';
 import type { StateDb } from '../state/state-db.ts';
 import type { UsageStoreLogic } from '../usage/store.ts';
 import type { UiSurfaceRecord } from '../slack/ui/surface.ts';
@@ -206,10 +207,16 @@ export class TestRunStoreLogic {
     private readonly usage: Pick<UsageStoreLogic, 'admitOperation' | 'recordTerminal'>,
   ) {}
 
+  private previewBlocked(agentId: string, practiceId: string | null): boolean {
+    return !!practiceId?.startsWith(PREVIEW_PRACTICE_ID_PREFIX) &&
+      !!this.db.get('SELECT 1 FROM config_agent_funding WHERE agent_id = ?', agentId);
+  }
+
   /** The caller's run under a key, while it can be read, only for the same ask: a key for another ask names none. */
   replay(query: Caller & PracticeAsk & { idempotencyKey: string }, at: number): TestRunRow | undefined {
     const row = this.row('actor_membership_id = ? AND idempotency_key = ?', query.actorMembershipId, query.idempotencyKey);
-    return row && row.organizationId === query.organizationId && sameAsk(row, query) && readable(row, at) ? row : undefined;
+    return row && row.organizationId === query.organizationId && sameAsk(row, query) && readable(row, at) &&
+      !this.previewBlocked(row.agentId, row.practiceId) ? row : undefined;
   }
 
   /**
@@ -226,6 +233,9 @@ export class TestRunStoreLogic {
     beforeAdmit?: (captured: readonly UiSurfaceRecord[]) => undefined,
   ): TestRunAdmission {
     return this.db.transaction((): TestRunAdmission => {
+      if (this.previewBlocked(request.agentId, request.practiceId ?? request.newPracticeId)) {
+        throw new Error(SCHEDULE_AGENT_NOT_AVAILABLE);
+      }
       let { idempotencyKey } = request;
       if (this.row('actor_membership_id = ? AND idempotency_key = ?', request.actorMembershipId, idempotencyKey)) {
         const replayed = this.replay(request, at);
@@ -459,7 +469,8 @@ export class TestRunStoreLogic {
       else if (row.submissionId !== submissionId) return undefined;
       const bound = this.require(row.testRunId);
       return {
-        ...((bound.status === 'admitted' || bound.status === 'running') && bound.planJson !== null
+        ...((bound.status === 'admitted' || bound.status === 'running') && bound.planJson !== null &&
+          !this.previewBlocked(bound.agentId, bound.practiceId)
           ? { runtimePlan: JSON.parse(bound.planJson) as unknown }
           : {}),
         ...(reopened ? { reopened: true as const } : {}),

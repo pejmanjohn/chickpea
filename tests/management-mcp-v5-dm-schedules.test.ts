@@ -1,3 +1,4 @@
+import { enroll } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import * as v from 'valibot';
@@ -535,4 +536,17 @@ test('on Chickpea Cloud, an installation with no bot token refuses a DM schedule
   assert.deepEqual(await f.routines.listRoutines(teamId), []);
   assert.ok(warnings.some((line) => line.startsWith('[chickpea:management] schedule DM did not open') &&
     line.includes('"reasonCode":"credentials_missing"')), warnings.join('\n'));
+});
+
+test('a funded DM save and its retry open no DM, start no thread and write nothing', async t => {
+  const { f, slack, member } = await harness(t, 'dm-refusal');
+  await enroll(f.config, DM_SCHEDULE.agentId);
+  for (let retry = 0; retry < 2; retry++) {
+    const result = await member('save_schedule', { ...DM_SCHEDULE, idempotencyKey: 'dm-refusal' });
+    assert.equal(errorOf(result, 'not_allowed').message, 'The schedule Agent is not available to this member.');
+  }
+  assert.deepEqual(slack.calls, { opened: [], started: [], withdrawn: [] });
+  assert.deepEqual(await f.config.listAgentScheduleReferences(DM_SCHEDULE.agentId), []);
+  assert.deepEqual(await f.routines.listRoutines(f.workspaceId, 'D_' + f.member.user.slackUserId), []);
+  assert.equal((await f.config.getAgentFunding(DM_SCHEDULE.agentId)).kind, 'engine');
 });

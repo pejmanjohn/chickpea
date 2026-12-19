@@ -20,6 +20,7 @@
  * serves the same rows.
  */
 import { withoutPendingSchedules, type AgentPendingSetupSchedule } from '../config/agent-pending-setup.ts';
+import { UnboundScheduleError } from '../config/store.ts';
 import { readActivation, writeActivationStep } from '../config/agent-recipe-store.ts';
 import { hashRoutineValue, isOpaqueRoutineId, recipeRoutineActivationDigest, recipeRoutineId } from './ids.ts';
 import type {
@@ -80,6 +81,7 @@ function orRefused<T>(step: () => T): T | { outcome: 'refused'; reason: string }
   try {
     return step();
   } catch (error) {
+    if (error instanceof UnboundScheduleError) return { outcome: 'refused', reason: 'scheduling_unavailable' };
     if (error instanceof RoutineStateError) return { outcome: 'refused', reason: error.code };
     throw error;
   }
@@ -179,6 +181,7 @@ export function saveRecipeRoutineInactive(store: RecipeRoutineStore, input: Save
   return orRefused(() => store.db.transaction((): RecipeRoutineSave => {
     const start = fenced(store, input);
     if (!start) return { outcome: 'fenced' };
+    if (store.config.schedulesBlocked(input.agentId)) refuse('scheduling_unavailable');
     // One schedule in one start is one routine at most, however often this runs.
     const present = store.getRoutine(start.routineId);
     if (present) return { outcome: 'present', routine: present };
@@ -245,6 +248,20 @@ export function activateRecipeRoutine(store: RecipeRoutineStore, input: RecipeRo
     store.assertCapacity(
       routine.workspaceId, channelId, 'schedule', projection.projectedDailyStarts, projection.reservations, routine.id,
     );
+    // The reference is published with the routine, with the accounts the start froze: none is resolved again.
+    store.config.putAgentScheduleReferenceInTransaction({
+      scheduleId: routine.id,
+      agentId: input.agentId,
+      workspaceId: routine.workspaceId,
+      channelId,
+      destinationKind: 'channel',
+      createdByMembershipId: actorMembershipId,
+      runsAsMembershipId: actorMembershipId,
+      authorityReceiptId: `schedule_authority_${hashRoutineValue(`${routine.id}\0${actorMembershipId}`).slice(0, 32)}`,
+      requiredConnectionAccountIds: frozen,
+      boundRoutineVersion: routine.version,
+      state: 'active',
+    }, 0, { kind: 'member', membershipId: actorMembershipId });
     // The task leaves the creator's record for the routine here, and nowhere earlier.
     const written = store.db.run(
       `UPDATE routines SET name = ?, description = ?, task_text = ?, schedule_input = ?, schedule_json = ?,
@@ -260,20 +277,6 @@ export function activateRecipeRoutine(store: RecipeRoutineStore, input: RecipeRo
     store.db.run('DELETE FROM routine_pending_authority WHERE routine_id = ?', routine.id);
     store.ensureRoutineWorkBinding(routine.id, routine.workspaceId, channelId, 'unknown', at);
     store.insertRevision(routine.id, routine.version, definition, routine.creatorUserId, 'operator', null, at, 'admin');
-    // The reference is published with the routine, with the accounts the start froze: none is resolved again.
-    store.config.putAgentScheduleReferenceInTransaction({
-      scheduleId: routine.id,
-      agentId: input.agentId,
-      workspaceId: routine.workspaceId,
-      channelId,
-      destinationKind: 'channel',
-      createdByMembershipId: actorMembershipId,
-      runsAsMembershipId: actorMembershipId,
-      authorityReceiptId: `schedule_authority_${hashRoutineValue(`${routine.id}\0${actorMembershipId}`).slice(0, 32)}`,
-      requiredConnectionAccountIds: frozen,
-      boundRoutineVersion: routine.version,
-      state: 'active',
-    }, 0, { kind: 'member', membershipId: actorMembershipId });
     const active = store.getRoutine(routine.id)!;
     store.appendRoutineAudit(
       `routine:recipe-saved:${routine.id}`, 'routine.created', active,

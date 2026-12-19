@@ -384,6 +384,7 @@ import {
   type UndoWorkspaceChangeInput,
   isRoutineOperation,
 } from './types.ts';
+import { SCHEDULE_AGENT_NOT_AVAILABLE } from '../config/store.ts';
 import { ADMIN_PATH, adminSettingsLinks, adminTeamLinks } from './admin-links.ts';
 import { isWebConversationId } from '../slack/web-conversation-id.ts';
 import { webProposalConversation } from '../slack/web-conversation-support.ts';
@@ -409,7 +410,6 @@ const META_ADS_CATALOG_SETUP_MESSAGE =
   'Add Meta Ads from the Agent’s Connections tab so you can select ad accounts and tools.';
 const TEAM_CONNECTION_ADMIN_ONLY = 'Only a Chickpea Admin can change or remove a team connection.';
 const WEBSITE_LOGIN_SETUP = 'An Owner or Admin adds website logins in Admin: open the Agent, choose Websites, and save the sign-in there. Workspace management can list them, and an Owner or Admin can remove one, but it cannot add one.';
-const SCHEDULE_AGENT_NOT_AVAILABLE = 'The schedule Agent is not available to this member.';
 const PRIVATE_CHANNEL_NOT_JOINED = 'The routine is in a private Channel this member is not in.';
 const DM_ROUTINE_RUNS_AS_OWNER = 'A DM routine always runs as the person whose DM it is, so it cannot be taken over.';
 const MCP_DM_ROUTINE_KEEPS_AGENT = "A DM routine keeps its Agent over MCP. To change the Agent, ask Chickpea in that DM.";
@@ -3332,7 +3332,7 @@ export class WorkspaceManagementService {
           outputPolicy: routine.outputPolicy,
           nextRunAt,
           nextRunTime: routineNextRunTime(nextRunAt, routine.timezone),
-          pausedReason: routine.pausedReason,
+          pausedReason: routine.pausedReason === 'schedule_unavailable' ? null : routine.pausedReason,
           disabledReason: routine.disabledReason,
           contentAccess: access,
           owningAgentId: reference.agentId,
@@ -6798,6 +6798,10 @@ export class WorkspaceManagementService {
     }
   }
 
+  async scheduleRefusal(operation: { agentId?: string; routineId?: string }) {
+    return (await import('../routines/schedule-availability.ts')).scheduleRefusal(this.stores.config, operation);
+  }
+
   /** Authorize one routine change, as Admin would; returns the routine's conversation. */
   private async requireRoutineMutation(
     actor: LiveManagementActor,
@@ -6821,6 +6825,11 @@ export class WorkspaceManagementService {
       )
     ))) {
       throw new ManagementError('invalid_request', 'The routine was not found.');
+    }
+    if (operation.kind === 'save_routine' || operation.kind === 'run_routine' ||
+        (operation.kind === 'control_routine' && operation.action === 'resume')) {
+      const refusal = await this.scheduleRefusal(operation);
+      if (refusal) throw new ManagementError('forbidden', refusal);
     }
     const channelId = await this.routineMutationChannelId(actor, operation, existingRoutine);
     const directRequest = operation.kind === 'save_routine' &&
@@ -7394,6 +7403,7 @@ export class WorkspaceManagementService {
       if (initiatorDm) thread = await this.startInitiatorScheduleThread(actor, mutationId, initiatorDm, channelId);
       const command = this.scheduleCommand(actor, mutationId, operation, channelId, thread?.threadTs);
       const result = await executeSlackScheduleCommand(command, {
+        availabilityChecked: true,
         routines: this.stores.routines!,
         config: this.stores.config as ConfigStore,
         identity: this.stores.identity as IdentityStore,

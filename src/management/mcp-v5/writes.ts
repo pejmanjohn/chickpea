@@ -726,6 +726,8 @@ export async function saveSchedule(
       const existing = input.scheduleId === undefined
         ? undefined
         : await readSchedule(deps, context, input.scheduleId, input.version);
+      const refusal = await deps.service.scheduleRefusal({ agentId: input.agentId, ...(existing ? { routineId: existing.schedule.id } : {}) });
+      if (refusal) fail('not_allowed', refusal);
       if (existing && existing.schedule.taskText !== input.task && input.requiredConnections === undefined) {
         fail('invalid_input', connectionsNeeded);
       }
@@ -793,7 +795,14 @@ async function scheduleChange(
   const result = await applyChange(deps, context, {
     tool,
     args: input,
-    operations: async () => [operation(await readSchedule(deps, context, input.scheduleId, input.version))],
+    operations: async () => {
+      const found = await readSchedule(deps, context, input.scheduleId, input.version);
+      if (tool === 'resume_schedule' || tool === 'run_schedule_now') {
+        const refusal = await deps.service.scheduleRefusal({ agentId: found.schedule.owningAgentId });
+        if (refusal) fail('not_allowed', refusal);
+      }
+      return [operation(found)];
+    },
   });
   return changeResult(deps, context, result, { summary });
 }

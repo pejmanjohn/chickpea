@@ -732,6 +732,10 @@ export function carryFunding(db: StateDb, id: string, revision: number, editor: 
   }
 }
 
+export const SCHEDULE_AGENT_NOT_AVAILABLE = 'The schedule Agent is not available to this member.';
+
+export class UnboundScheduleError extends Error {}
+
 export function holdSchedule(db: StateDb, id: string, at: number): void {
   db.run(`UPDATE routine_runs SET status = 'cancelled', finished_at = ?,
           admission_owner = NULL, admission_lease_until = NULL
@@ -2549,7 +2553,20 @@ export class ConfigStoreLogic {
     expectedRevision: number | undefined,
     editor: AgentEditor,
   ): AgentScheduleReference {
-    return this.db.transaction(() => this.putAgentScheduleReferenceInTransaction(input, expectedRevision, editor));
+    const result = this.db.transaction(() => {
+      try {
+        return this.putAgentScheduleReferenceInTransaction(input, expectedRevision, editor);
+      } catch (error) {
+        if (!(error instanceof UnboundScheduleError)) throw error;
+        // Older Channel writers save before binding. Commit the hold even if the caller never compensates.
+        if (this.db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'routines'")) {
+          holdSchedule(this.db, input.scheduleId, Date.now());
+        }
+        return error;
+      }
+    });
+    if (result instanceof UnboundScheduleError) throw result;
+    return result;
   }
 
   putAgentScheduleReferenceInTransaction(
@@ -2570,6 +2587,18 @@ export class ConfigStoreLogic {
       this.requireMutableUserAgent(this.getAgent(input.agentId));
     } else {
       this.requireActiveUserAgent(input.agentId);
+    }
+    if (this.schedulesBlocked(input.agentId)) {
+      if (!current) throw new UnboundScheduleError(SCHEDULE_AGENT_NOT_AVAILABLE);
+      if (current.agent_id !== input.agentId || input.boundRoutineVersion !== (current.bound_routine_version ?? undefined)) {
+        throw new Error(SCHEDULE_AGENT_NOT_AVAILABLE);
+      }
+      if (input.state === 'active') {
+        if (editor !== 'system' || current.connection_pause_account_ids_json === '[]') {
+          throw new Error(SCHEDULE_AGENT_NOT_AVAILABLE);
+        }
+        input = { ...input, state: 'paused' };
+      }
     }
     if (current && current.agent_id !== input.agentId) this.edited(String(current.agent_id), editor);
     this.edited(input.agentId, editor);

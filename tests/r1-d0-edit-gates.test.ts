@@ -1,3 +1,4 @@
+import { clearFunding } from './helpers/funded-schedule.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -48,10 +49,15 @@ for (const editor of editors) {
     await check('account', () => config.putConnectionAccount({ ...account, label: 'New name' }, account.revision, editor));
     const changed = await check('binding', () => config.putAgentConnectionBinding({ ...binding, enabled: false }, editor));
     await check('conditional binding', () => config.putAgentConnectionBindingIfUnchanged(changed, binding, editor));
-    const schedule = await check('schedule', () => config.putAgentScheduleReference({
+    await enroll(config, AGENT);
+    const proposed = {
       ...scope, scheduleId: 'routine_orders', runsAsMembershipId: CREATOR, authorityReceiptId: 'schedule_authority_orders',
-      requiredConnectionAccountIds: [], state: 'active',
-    }, 0, editor));
+      requiredConnectionAccountIds: [], state: 'active' as const,
+    };
+    await assert.rejects(config.putAgentScheduleReference(proposed, 0, editor), /not available/);
+    assert.equal((await config.getAgentFunding(AGENT)).kind, 'engine');
+    await clearFunding(config, AGENT);
+    const schedule = await config.putAgentScheduleReference(proposed, 0, editor);
     await check('retire schedule', () => config.retireAgentScheduleReference(schedule.scheduleId, editor));
     const memory = new MemoryStoreLogic(db);
     await check('memory', async () => memory.putAgentMemory({ agentId: AGENT, body: 'Remember orders.', expectedRevision: 0 }, editor));
@@ -110,7 +116,7 @@ for (const editor of editors) {
   });
 }
 
-test('moving a schedule checks both Agents against the same actual editor', async t => {
+test('refusing a move to a funded Agent suspends neither choice', async t => {
   const { config, db } = recipeKit();
   t.after(() => db.close());
   await config.createAgent(recipeAgent());
@@ -123,9 +129,11 @@ test('moving a schedule checks both Agents against the same actual editor', asyn
   }, 0, 'system');
   await enroll(config, AGENT);
   await enroll(config, other.id);
-  await config.putAgentScheduleReference({ ...original, agentId: other.id, authorityReceiptId: 'schedule_authority_new' },
+  const move = () => config.putAgentScheduleReference({ ...original, agentId: other.id, authorityReceiptId: 'schedule_authority_new' },
     original.revision, { kind: 'member', membershipId: ADMIN });
-  for (const id of [AGENT, other.id]) assert.equal((await config.getAgentFunding(id)).kind, 'unavailable');
+  await assert.rejects(move(), /not available/);
+  for (const id of [AGENT, other.id]) assert.equal((await config.getAgentFunding(id)).kind, 'engine');
+  assert.deepEqual(await config.getAgentScheduleReference(original.scheduleId), original);
 });
 
 test('a stale write rolls back suspension and a failed suspension rolls back the write', async t => {

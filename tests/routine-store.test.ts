@@ -533,13 +533,18 @@ test('direct routines require the exact Agent reference and respect the editor o
     const verify = async () => assert.equal((await config.getAgentFunding(owner)).kind,
       editor !== 'system' && editor.kind === 'member' ? 'unavailable' : 'engine');
     await enroll(config, owner);
+    await assert.rejects(store.activateDirectRoutine({
+      routineId: pending.id, expectedVersion: pending.version, expectedReferenceRevision: reference.revision,
+      destinationBindingDigest: digest,
+    }, editor), /not available/);
+    assert.equal((await config.getAgentFunding(owner)).kind, 'engine');
+    await clearFunding(config, owner);
     const active = await store.activateDirectRoutine({
       routineId: pending.id,
       expectedVersion: pending.version,
       expectedReferenceRevision: reference.revision,
       destinationBindingDigest: digest,
     }, editor);
-    await verify();
 
     assert.equal(active.state, 'active');
     assert.equal(active.nextRunAt, NEXT_RUN);
@@ -563,9 +568,11 @@ test('direct routines require the exact Agent reference and respect the editor o
       authorityReceiptId: 'receipt_edit_funding', requiredConnectionAccountIds: [], state: 'active',
     }, 0, 'system');
     await enroll(config, owner);
-    const saved = await store.save({ ...actor, draft, idempotencyKey: 'routine:funding:save' }, editor);
-    await verify();
+    const save = () => store.save({ ...actor, draft, idempotencyKey: 'routine:funding:save' }, editor);
+    await assert.rejects(save(), /not available/);
+    assert.equal((await config.getAgentFunding(owner)).kind, 'engine');
     await clearFunding(config, owner);
+    const saved = await save();
     await enroll(config, owner);
     const paused = (await store.getRoutine(saved.id))!;
     assert.equal(paused.state, 'paused');
@@ -2023,4 +2030,42 @@ test('the released schedule reader keeps an unknown pause through a takeover and
   assert.equal(repairs.has(String(row.paused_reason)), false);
   assert.deepEqual(f.db.all(`SELECT * FROM routines WHERE state = 'active' AND deleted_at IS NULL
     AND next_run_at <= ? ORDER BY next_run_at, id LIMIT 25`, routine.nextRunAt!), []);
+});
+
+test('a legacy Channel save followed by a refused bind leaves no live work, even without compensation', async t => {
+  const f = await scheduleKit();
+  t.after(() => f.db.close());
+  await enroll(f.config, AGENT);
+  const draft = createDraft('routine_old_writer');
+  const saved = f.routineLogic.execute({ kind: 'save', input: {
+    ...f.actor, draft, idempotencyKey: 'routine:old:save',
+  } });
+  assert.equal(saved.kind, 'routine');
+  const bind = () => f.config.putAgentScheduleReference({
+    scheduleId: draft.routineId, agentId: AGENT, workspaceId: f.actor.workspaceId, channelId: f.actor.channelId,
+    createdByMembershipId: 'other', runsAsMembershipId: 'other', authorityReceiptId: 'receipt_old',
+    requiredConnectionAccountIds: [], state: 'active',
+  }, 0, 'unverified');
+  for (let retry = 0; retry < 2; retry++) await assert.rejects(bind, /not available/);
+  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
+  assert.equal(await f.config.getAgentScheduleReference(draft.routineId), undefined);
+  assert.equal((await f.routines.getRoutine(draft.routineId))?.state, 'paused');
+  await assert.rejects(f.routines.control({
+    ...f.actor, routineId: draft.routineId, action: 'resume', expectedVersion: 1, idempotencyKey: 'legacy:resume',
+  }, 'unverified'), /not available/);
+  assert.deepEqual((await f.routines.claimDueSchedules({ now: NEXT_RUN, owner: 'test', limit: 1 })).runs, []);
+});
+
+test('an old editor cannot change a held task or suspend the payer before the bind', async t => {
+  const f = await scheduleKit();
+  t.after(() => f.db.close());
+  const routine = await f.add();
+  await enroll(f.config, AGENT);
+  const before = (await f.routines.getRoutine(routine.id))!;
+  await assert.rejects(f.routines.save({
+    ...f.actor, draft: { ...createDraft(routine.id), action: 'edit', expectedVersion: before.version },
+    idempotencyKey: 'routine:old:edit',
+  }, 'unverified'), /not available/);
+  assert.deepEqual(await f.routines.getRoutine(routine.id), before);
+  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
 });

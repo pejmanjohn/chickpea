@@ -1,3 +1,6 @@
+import { scheduleKit } from './helpers/funded-schedule.ts';
+import { AGENT } from './helpers/agent-recipe-setup.ts';
+import { enroll } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -673,3 +676,27 @@ test('a saved request reads a user-group mention as the group\'s name', async ()
     store.close();
   }
 });
+
+for (const action of ['clone', 'run', 'resume']) {
+  test('a shared ' + action + ' refusal names no member or payment source', async t => {
+    const f = await scheduleKit();
+    t.after(() => f.db.close());
+    const routine = await f.add();
+    const agent = await f.config.getAgent(AGENT);
+    await enroll(f.config, AGENT);
+    const control = t.mock.method(f.routines, 'control');
+    const text = await handleRoutineSlackRequest({
+      ...turn(`!routines ${action} ${routine.id}`), workspaceId: routine.workspaceId, channelId: routine.channelId,
+      actorMembershipId: f.actor.actorId,
+    }, f.routines, {
+      config: f.config, identity: f.dependencies.identity,
+      assignment: { ...assignment, agentId: AGENT, agent, workspaceId: routine.workspaceId, channelId: routine.channelId },
+      checkAuthority: async () => { throw new Error('unexpected clone'); },
+      resolveAuthority: async () => { throw new Error('unexpected resolution'); },
+    });
+    assert.equal(control.mock.callCount(), 0);
+    assert.equal(text, 'The schedule Agent is not available to this member.');
+    assert.equal(f.allRoutines().length, 1);
+    assert.deepEqual(await f.routines.listRuns(), []);
+  });
+}

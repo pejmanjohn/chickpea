@@ -1,3 +1,4 @@
+import { enroll } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 
@@ -1248,4 +1249,24 @@ test('a skill edit changes one passage in place, keeps the skill on or off and w
   assert.equal(structured(await call('undo_change', { undoToken: changelog.undoToken, idempotencyKey: 'undo-changelog' })).status, 'done');
   assert.deepEqual((await f.config.getAgent('agent_research')).skills.slice(1), skills.slice(1));
   assertNoInternalIds(JSON.stringify({ edited, same, changelog, tips, several }), f);
+});
+
+test('MCP cannot promise a save, edit, resume or run on a funded Agent', async t => {
+  const { f, call, teamId } = await harness(t, 'blocked-schedules');
+  const agentId = 'agent_research';
+  await createFixtureAgent(f, agentId);
+  await grantChannel(f, teamId, agentId, 'C_ROUTINE');
+  const save = { agentId, channelId: 'C_ROUTINE', name: 'Morning digest', task: 'Summarize new papers.',
+    when: { cron: '0 9 * * 1-5' }, timezone: 'UTC', post: 'always', requiredConnections: [] };
+  structured(await call('save_schedule', { ...save, idempotencyKey: 'before' }));
+  await enroll(f.config, agentId);
+  const [{ scheduleId, version }] = structured(await call('list_schedules', { agentId })).schedules;
+  for (const [name, args] of [
+    ['save_schedule', save], ['save_schedule', { ...save, scheduleId, version }],
+    ['resume_schedule', { scheduleId, version }], ['run_schedule_now', { scheduleId }],
+  ] as const) {
+    const result = await call(name, { ...args, idempotencyKey: name + ('scheduleId' in args ? '_existing' : '_new') });
+    assert.equal(errorOf(result, 'not_allowed').message, 'The schedule Agent is not available to this member.');
+  }
+  assert.equal((await f.config.listAgentScheduleReferences(agentId)).length, 1);
 });

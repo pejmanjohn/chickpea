@@ -73,6 +73,7 @@ test('an edit that changes the task without its connection choice is refused bef
       channelId: 'C_TIP', routineId: current.id, ...fields } as never,
     context: { origin: { kind: 'slack', ...signal } } as never,
     dependencies: {
+      service: { scheduleRefusal: async () => undefined },
       routines: { getRoutine: async () => current,
         listRevisions: async () => [{ version: 1, definition: { ...current, taskText: 'Post one tip.' } }] },
       management: { reserveRequest: async () => { reserved++; throw reached; } },

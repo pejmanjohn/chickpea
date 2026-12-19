@@ -1,3 +1,5 @@
+import { startAgentPendingSetup } from '../src/management/agent-pending-setup.ts';
+import { enroll } from './fixtures/engine-binding.ts';
 /**
  * The config store's side of Agent recipes (docs/design/agent-recipes.md):
  * the pending setup column, which only its own methods touch, and Create's
@@ -447,4 +449,31 @@ test('a start that names another Channel than the record, or a schedule the reco
   }
   assert.equal((await kit.config.getAgent(AGENT)).revision, 1);
   assert.equal((await kit.config.updateAgentPendingSetup(AGENT, waitingSetup({ activation }), 1, 'system')).outcome, 'written');
+});
+
+test('a funded recipe cannot start or reserve any schedule, even for its creator', async t => {
+  const kit = recipeKit();
+  t.after(() => kit.db.close());
+  await kit.create();
+  await kit.join();
+  await enroll(kit.config, AGENT);
+  const before = kit.stored();
+  await assert.rejects(startAgentPendingSetup(kit.dependencies, AGENT, { membershipId: CREATOR }), /scheduling_unavailable/);
+  assert.equal(kit.stored(), before);
+  assert.deepEqual(kit.allRoutines(), []);
+  assert.deepEqual(kit.references(), []);
+});
+
+test('an older recipe writer cannot record a funded start and suspend its creator', async t => {
+  const kit = recipeKit();
+  t.after(() => kit.db.close());
+  await kit.create();
+  await enroll(kit.config, AGENT);
+  const start = waitingSetup({ activation: {
+    id: 'activation_old', channelId: CHANNEL, actorMembershipId: CREATOR,
+    schedules: [{ key: 'changes', scheduleId: kit.startRoutineId('activation_old', 'changes'), requiredConnectionAccountIds: [] }],
+  } });
+  assert.deepEqual(await kit.config.updateAgentPendingSetup(AGENT, start, 2, 'unverified'),
+    { outcome: 'refused', reason: 'agent_unavailable', agentRevision: 2 });
+  assert.equal((await kit.config.getAgentFunding(AGENT)).kind, 'engine');
 });

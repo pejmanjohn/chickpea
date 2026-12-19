@@ -38,6 +38,7 @@ import {
 
 interface RoutineAdminApiOptions {
   store: (c: Context) => RoutineStore;
+  config?: (c: Context) => import('../config/store.ts').ConfigStore;
   id?: () => string;
   capability?: (c: Context) => RoutineCapability;
   usage?: (c: Context) => UsageStore;
@@ -227,6 +228,11 @@ export function createRoutineAdminApi(options: RoutineAdminApiOptions): Hono {
         });
       }
       if (parsed.output.action === 'resume') {
+        if (options.config) {
+          const { scheduleRefusal } = await import('../routines/schedule-availability.ts');
+          const message = await scheduleRefusal(options.config(c), { routineId });
+          if (message) return c.json({ error: 'routine_action_unavailable', message }, 403);
+        }
         requireRoutineScheduling(capabilityFor(c, options));
       }
       const updated = await service.control({
@@ -324,7 +330,7 @@ function readableRoutineDetail(
     authorityMode: routine.authorityMode,
     projectedDailyStarts: routine.projectedDailyStarts,
     pausedAt: routine.pausedAt,
-    pausedReason: routine.pausedReason,
+    pausedReason: routine.pausedReason === 'schedule_unavailable' ? null : routine.pausedReason,
     disabledAt: routine.disabledAt,
     disabledReason: routine.disabledReason,
     deletedAt: routine.deletedAt,
@@ -342,7 +348,7 @@ function redactedRoutineDetail(
     authorityMode: routine.authorityMode,
     projectedDailyStarts: routine.projectedDailyStarts,
     pausedAt: routine.pausedAt,
-    pausedReason: routine.pausedReason,
+    pausedReason: routine.pausedReason === 'schedule_unavailable' ? null : routine.pausedReason,
     disabledAt: routine.disabledAt,
     disabledReason: routine.disabledReason,
     deletedAt: routine.deletedAt,
