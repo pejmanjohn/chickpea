@@ -28,7 +28,8 @@ const SURFACES = [
   { name: 'MCP OAuth', paths: MCP_OAUTH_PATHS, routes: () => createMcpOAuthRuntimeRoutes(), catchAll: 0 },
   // Admin's tenancy guard, Server-Timing and recovery gate.
   { name: 'Admin', paths: ADMIN_ROUTE_PATHS, routes: () => createAdminRoutes(), catchAll: 3 },
-  { name: 'setup', paths: ADMIN_ROUTE_PATHS, routes: () => createManagementSetupRoutes(), catchAll: 0 },
+  // Setup carries the authenticated editor through the request.
+  { name: 'setup', paths: ADMIN_ROUTE_PATHS, routes: () => createManagementSetupRoutes(), catchAll: 1 },
   { name: 'connect', paths: ADMIN_ROUTE_PATHS, routes: () => createConnectRoutes(), catchAll: 0 },
 ];
 
