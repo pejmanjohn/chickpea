@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { DurableObject, type DurableObjectState } from 'cloudflare:workers';
 import * as v from 'valibot';
 import { engineOwnerCap, engineUntil } from './engine-config.ts';
@@ -5,14 +6,15 @@ import type { OwnerRpc } from './engine-contract.ts';
 import { engineId } from './engine-spec.ts';
 import type { EngineStorage } from './engine-store.ts';
 import {
-  drop, FULL, payer, poolSchema, pop, RETRY, slotName, supply, ticket, turnName as name,
+  drop, FULL, payer, poolSchema, pop, RETRY, SLOW, slotName, supply, ticket, turnName as name,
   type Pool, type PoolAction, type PoolEngine, type PoolOwner, type Ticket,
 } from './engine-pool.ts';
 
 const KEY = 'claims';
 const expiry = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
 const token = v.pipe(v.string(), v.uuid());
-const claims = v.map(name, v.union([expiry, v.strictObject({ epoch: token, expiresAt: expiry })]));
+const spareAddress = v.pipe(v.string(), v.regex(/^spare\/v2\/[0-9a-f]{64}\/[0-9a-f-]{36}$/));
+const claims = v.map(name, v.union([expiry, v.strictObject({ epoch: token, expiresAt: expiry, spare: v.exactOptional(spareAddress) })]));
 const stored = v.strictObject({ held: claims, pool: poolSchema });
 type State = { held: v.InferOutput<typeof claims>; pool?: Pool };
 const end = (entry: number | { expiresAt: number }) => typeof entry === 'number' ? entry : entry.expiresAt;
@@ -33,7 +35,7 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
   }
 
   // Only local storage inside the gate. Effects follow sync, including retries.
-  async #change<T>(update: (state: State, now: number) => T, fill = true) {
+  async #change<T>(update: (state: State, now: number) => T, fill = true, alarm = false) {
     const { result, actions, expired } = await this.ctx.blockConcurrencyWhile(async () => {
       const storage = this.#storage;
       const value = await storage.get(KEY);
@@ -41,7 +43,7 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
         value instanceof Map ? { held: v.parse(claims, value) } : v.parse(stored, value);
       const { held } = state;
       const now = Date.now();
-      const expired: { ref: string; epoch: string; target: string }[] = [];
+      const expired: { ref: string; epoch: string; target: string; alternate?: string }[] = [];
       for (const [ref, entry] of held) {
         if (end(entry) > now) continue;
         // Expiry ends authority, but cannot prove physical absence. Keep
@@ -49,8 +51,12 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
         if (typeof entry === 'number' || !this.env?.ENGINE) held.delete(ref);
         else {
           const bound = state.pool?.bindings.get(ref);
-          expired.push({ ref, epoch: entry.epoch, target: bound ? slotName(bound.ticket) : ref });
-          entry.expiresAt = now + RETRY;
+          // A new epoch can be a cold replacement in S or a local
+          // launch from a legacy pending decision. Require both vacant.
+          const target = entry.spare ?? (bound?.ticket.id === entry.epoch ? slotName(bound.ticket) : ref);
+          expired.push({ ref, epoch: entry.epoch, target,
+            ...(bound && target === ref ? { alternate: slotName(bound.ticket) } : {}) });
+          entry.expiresAt = now + SLOW;
         }
       }
       if (state.pool) {
@@ -74,17 +80,22 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
           if (pool.retry > now || !fill) deadlines.push(Math.max(pool.retry, now + RETRY));
         } else if (!pool.slots.length && !pool.bindings.size) delete state.pool;
       }
-      if (!held.size && !state.pool) await storage.deleteAll();
+      const next = state.pool ? state : held.size ? held : undefined;
+      // A consumed alarm needs rearming even on a read-only pass.
+      if (!alarm && isDeepStrictEqual(value, next)) return { result, actions, expired };
+      if (!next) await storage.deleteAll();
       else await storage.transaction(async tx => {
-        await tx.put(KEY, state.pool ? state : held);
+        await tx.put(KEY, next);
         await tx.setAlarm(Math.min(...deadlines));
       });
       await storage.sync();
       return { result, actions, expired };
     });
-    for (const { ref, epoch, target } of expired) {
-      this.ctx.waitUntil(this.env.ENGINE.getByName(target).spare({ op: 'vacant' }).then(async result => {
-        if (result.ok) await this.release(ref, epoch);
+    for (const { ref, epoch, target, alternate } of expired) {
+      const targets = alternate ? [target, alternate] : [target];
+      const checks = targets.map(name => this.env.ENGINE.getByName(name).spare({ op: 'vacant' }));
+      this.ctx.waitUntil(Promise.all(checks).then(async results => {
+        if (results.every(result => result.ok)) await this.release(ref, epoch);
       }));
     }
     for (const action of actions) this.ctx.waitUntil(this.#run(action).catch(() => {
@@ -107,6 +118,7 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
           slot.checkAt = now + 30_000;
         } else {
           slot.phase = 'dropping';
+          slot.droppingAt = now;
           slot.checkAt = now;
           if (op === 'fill') pool.retry = now + RETRY;
         }
@@ -115,20 +127,25 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
     return result.ok;
   }
 
+  #checkOwner(owner: string) {
+    if (this.env.ENGINE_OWNER.idFromName(owner).toString() !== this.ctx.id.toString()) throw new Error('Wrong owner.');
+  }
+
   pop(owner: string, ref: string, engine: Ticket['engine'], readyBy: number) {
     v.parse(payer, owner);
     v.parse(name, ref);
     v.parse(engineId, engine);
     v.parse(expiry, readyBy);
-    if (this.env.ENGINE_OWNER.idFromName(owner).toString() !== this.ctx.id.toString()) throw new Error('Wrong owner.');
+    this.#checkOwner(owner);
     return this.#change((state, now) => {
+      // Recover an acknowledged or lost pop even after the prediction
+      // deadline. The slot alone decides whether the launch is still usable.
+      const existing = state.pool?.bindings.get(ref);
+      if (existing) return existing.expiresAt > now && existing.ticket.owner === owner && existing.ticket.engine === engine ? existing : null;
       if (readyBy <= now || readyBy > now + 20_000 || now >= engineUntil(this.env.CHICKPEA_ENGINE_UNTIL)) return null;
       const pool = state.pool ??= { owner, engine, quiet: 0, burst: 0, retry: 0, slots: [], bindings: new Map(), misses: new Map() };
       if (pool.owner !== owner) throw new Error('Owner mismatch.');
-      if (state.held.has(ref)) {
-        const prior = pool.bindings.get(ref);
-        return prior?.ticket.engine === engine ? prior : null;
-      }
+      if (state.held.has(ref)) return null;
       const bound = pop(pool, ref, engine, readyBy, now);
       if (bound) state.held.set(ref, { epoch: bound.ticket.id, expiresAt: bound.expiresAt });
       return bound;
@@ -137,14 +154,17 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
 
   inspectSlot(raw: Ticket, abandon = false) {
     const { owner, id, engine } = v.parse(ticket, raw);
-    return this.#change(({ pool, held }) => {
+    return this.#change(({ pool, held }, now) => {
       if (pool?.owner !== owner) return null;
       const slot = pool.slots.find(s => s.ticket.id === id && s.ticket.engine === engine);
       if (slot && slot.phase !== 'dropping') {
         if (!abandon) return slot.phase;
         // Fence a failed local proof before the slot destroys its process.
         slot.phase = 'dropping';
+        slot.droppingAt = now;
         slot.checkAt = 0;
+        // A lost proof is not grounds for a tight speculative restart loop.
+        pool.retry = Math.max(pool.retry, now + SLOW);
       }
       for (const bound of pool.bindings.values()) {
         const claim = held.get(bound.ref);
@@ -154,10 +174,14 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
     });
   }
 
-  async claim(ref: string, expiresAt: number, cap: number, epoch: string): ReturnType<OwnerRpc['claim']> {
+  async claim(ref: string, expiresAt: number, cap: number, epoch: string, spare?: string): ReturnType<OwnerRpc['claim']> {
     v.parse(token, epoch);
     v.parse(name, ref);
     v.parse(expiry, expiresAt);
+    if (spare !== undefined) {
+      const owner = v.parse(spareAddress, spare).split('/')[2]!;
+      this.#checkOwner(owner);
+    }
     v.parse(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(32)), cap);
     const full = { ok: false, reason: 'capacity' } as const;
     for (;;) {
@@ -165,11 +189,12 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
         const prior = held.get(ref);
         if (expiresAt <= now || expiresAt > now + FULL + 5_000) return full;
         if (prior === undefined && held.size + (pool?.slots.length ?? 0) >= cap) {
-          const victim = pool?.slots.find(s => s.phase !== 'dropping') ?? pool?.slots[0];
-          return victim ? drop(victim, now) : full;
+          const victim = pool?.slots.find(s => s.phase === 'dropping') ?? pool?.slots[0];
+          if (!victim || (victim.droppingAt !== undefined && now - victim.droppingAt >= SLOW)) return full;
+          return drop(victim, now);
         }
         const until = typeof prior === 'object' && prior.epoch === epoch ? Math.max(prior.expiresAt, expiresAt) : expiresAt;
-        held.set(ref, { epoch, expiresAt: until });
+        held.set(ref, { epoch, expiresAt: until, ...(spare ? { spare } : {}) });
         return { ok: true, expiresAt: until } as const;
       });
       if ('ok' in result) return result;
@@ -186,5 +211,5 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
     });
   }
 
-  alarm() { return this.#change(() => {}); }
+  alarm() { return this.#change(() => {}, true, true); }
 }

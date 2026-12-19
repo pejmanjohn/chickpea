@@ -109,13 +109,16 @@ export const legacyEngineRecord = v.strictObject({
 // preserves the single speculative launch charge through confirmed teardown.
 const claim = v.strictObject({ owner: hex, ref: text, expiresAt: count });
 const spare = { epoch, image: text, key: hex, claim, turn: turnRef, placeholder: enginePlaceholder, readyBy: count };
+// A lost terminal erase reply is recoverable after destruction. No input,
+// daemon key, job contents or spend authority survive in the receipt.
+const erased = v.exactOptional(v.strictObject({ digest: hex, spent: count, report: v.exactOptional(report) }));
 export const engineRecord = v.strictObject({
   version: v.literal(2),
   slot: v.variant('phase', [
     v.strictObject({ phase: v.literal('absent') }),
     v.strictObject({ phase: v.literal('preparing'), ...spare }),
     v.strictObject({ phase: v.literal('parked'), ...spare, boot: epoch, nonce: epoch }),
-    v.strictObject({ phase: v.literal('draining'), epoch, claim, turn: turnRef, retryAt: count }),
+    v.strictObject({ phase: v.literal('draining'), epoch, claim, turn: turnRef, retryAt: count, retrySince: v.exactOptional(count) }),
     // New launch fences need only the job id. Read the original full reference too.
     v.strictObject({ phase: v.literal('cold'), turn: v.union([v.strictObject({ turnJobId: text }), turnRef]), collectAt: count,
       // Cancellation arrived before reservation. Fence a late prepare without charging a launch.
@@ -124,13 +127,13 @@ export const engineRecord = v.strictObject({
     v.strictObject({ phase: v.literal('starting'), ...live, claim, readyBy: count }),
     v.strictObject({ phase: v.literal('binding'), ...live, claim, readyBy: count }),
     v.strictObject({ phase: v.literal('active'), ...live, claim, boot: epoch }),
-    v.strictObject({ phase: v.literal('closing'), epoch, firstId: job.entries.submissionId, claim, retryAt: count, collectAt: count, spent: v.exactOptional(count) }),
-    v.strictObject({ phase: v.literal('retired'), firstId: job.entries.submissionId, collectAt: count, spent: v.exactOptional(count) }),
+    v.strictObject({ phase: v.literal('closing'), epoch, erased, firstId: job.entries.submissionId, claim, retryAt: count, retrySince: v.exactOptional(count), collectAt: count, spent: v.exactOptional(count) }),
+    v.strictObject({ phase: v.literal('retired'), erased, firstId: job.entries.submissionId, collectAt: count, spent: v.exactOptional(count) }),
   ]),
 });
 
 export interface OwnerRpc {
-  claim(ref: string, expiresAt: number, cap: number, epoch: string): Promise<{ ok: true; expiresAt: number } | { ok: false; reason: 'capacity' }>;
+  claim(ref: string, expiresAt: number, cap: number, epoch: string, spare?: string): Promise<{ ok: true; expiresAt: number } | { ok: false; reason: 'capacity' }>;
   release(ref: string, epoch: string): Promise<void>;
 }
 

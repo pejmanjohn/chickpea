@@ -11,7 +11,7 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { prepareExecution } from '../src/sandbox/native/daemon.ts';
 import { engineOwnerId, engineSandboxId } from '../src/sandbox/native/engine-config.ts';
-import { type EngineRecord, type Prepare } from '../src/sandbox/native/engine-contract.ts';
+import { type EngineLinkCall, type EngineRecord, type Prepare } from '../src/sandbox/native/engine-contract.ts';
 import { QUIET, slotName, type Pool } from '../src/sandbox/native/engine-pool.ts';
 import { fixtureLauncher } from './fixtures/claude-code/launcher.ts';
 import { setup, jobFor, startCommand, turn } from './fixtures/engine-container.ts';
@@ -27,6 +27,7 @@ const hooks = registerHooks({
 });
 const { EngineOwner, EngineOutbound, NativeEngine } = await import('../src/sandbox/native/engine-worker.ts').finally(() => hooks.deregister());
 
+type Exchange = Extract<EngineLinkCall, { op: 'exchange' }>['request']['command'];
 const payer = engineOwnerId(turn.ownerMembershipId);
 const id = (name: string) => createHash('sha256').update(name).digest('hex');
 function lane(t: TestContext, execution?: Parameters<typeof setup>[1]) {
@@ -47,7 +48,7 @@ function lane(t: TestContext, execution?: Parameters<typeof setup>[1]) {
   const fixtures = new Map<string, ReturnType<typeof setup>>();
   const engines = new Map<string, InstanceType<typeof NativeEngine>>();
   const env = {
-    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 3_600_000),
+    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 12_000_000),
     CHICKPEA_NATIVE_ENGINES: JSON.stringify([
       { agentId: turn.agentId, ownerMembershipId: turn.ownerMembershipId, engine: 'claude-code' },
       { agentId: 'agent_b', ownerMembershipId: turn.ownerMembershipId, engine: 'codex' },
@@ -181,51 +182,117 @@ test('a fourth real turn preempts a blank only after confirmed destruction', asy
   assert.deepEqual(await l.job('fifth').claim(), { ok: false, reason: 'capacity' });
 });
 
-test('seeded pop, replay, eviction, loss, expiry, demand and release retain unique seats', async t => {
+test('seeded races, parked claims, active commands, crash, discard and expiry preserve unique live seats', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const l = lane(t);
   const seen = new Map<string, string>();
   const reverse = new Map<string, string>();
   let seed = 0x5eed02;
   const random = (n: number) => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 8) % n;
-  const jobs = Array.from({ length: 45 }, (_, i) => l.job(String(i)));
-  for (let step = 0; step < 320; step++) {
-    const job = jobs[random(jobs.length)]!;
-    if (!l.fixtures.has(job.ref)) job.prepare.readyBy = Date.now() + 15_000;
-    switch (random(7)) {
-      case 0: case 1: await job.start(); break;
-      case 2: await job.release(); break;
-      case 3: {
-        const slot = l.pool()?.slots[0];
-        if (slot && step % 2) l.restart(slotName(slot.ticket));
-        l.restart(job.ref);
-        break;
-      }
-      case 4: await job.claim(); break;
-      case 5: t.mock.timers.tick(1000); break;
-      case 6: await l.owner.alarm(); break;
-    }
+  const counts = { parked: 0, active: 0, stop: 0, permit: 0, crash: 0, discard: 0, release: 0, expire: 0, race: 0 };
+  async function check() {
     await l.settle();
+    const held = l.storage.value instanceof Map ? l.storage.value : (l.storage.value as { held: Map<string, unknown> } | undefined)?.held;
+    const pool = l.pool();
+    assert.ok((held?.size ?? 0) + (pool?.slots.length ?? 0) <= 4);
+    for (const [ref, bound] of pool?.bindings ?? []) {
+      const name = slotName(bound.ticket);
+      assert.equal(seen.get(ref) ?? name, name);
+      assert.equal(reverse.get(name) ?? ref, ref);
+      seen.set(ref, name);
+      reverse.set(name, ref);
+    }
+    const running = new Set<string>();
+    let total = 0;
     for (const [name, f] of l.fixtures) {
-      if (f.storage.alarm && f.storage.alarm <= Date.now()) await l.engine(name).alarm();
-      if (name.startsWith('spare/') && !f.storage.value && f.container.api.running) {
+      if (!f.container.api.running) continue;
+      total++;
+      assert.ok(f.storage.alarm, 'running without an alarm');
+      const slot = (f.storage.value as EngineRecord | undefined)?.slot;
+      if (!slot) {
+        assert.ok(pool?.slots.some(s => slotName(s.ticket) === name));
         const placeholder = f.container.launches[0]!.placeholder;
         assert.equal((await l.engine(name).engineEgress({ op: 'spend', placeholder, seq: 1, model: turn.apiModel })).allow, false);
+        assert.deepEqual(f.container.inputs, []);
+        continue;
+      }
+      assert.ok('claim' in slot);
+      const ref = slot.claim.ref;
+      assert.equal(seen.get(ref) ?? ref, name);
+      assert.ok(held?.has(ref));
+      assert.ok(!running.has(ref), 'two containers for one turn');
+      running.add(ref);
+      if (slot.phase === 'active') assert.equal(slot.grant.job.hostId, ref);
+    }
+    assert.ok(total <= 4);
+  }
+  async function advance(ms: number) {
+    t.mock.timers.tick(ms);
+    for (const [name, f] of l.fixtures) {
+      if (f.storage.alarm && f.storage.alarm <= Date.now()) await f.storage.fire(() => l.engine(name).alarm());
+    }
+    await l.owner.alarm();
+    await check();
+  }
+  for (let round = 0; round < 48; round++) {
+    const jobs = Array.from({ length: 1 + random(3) }, (_, i) => l.job(round + '-' + i));
+    if (jobs.length > 1) counts.race++;
+    await Promise.all(jobs.map(job => job.start()));
+    await check();
+    for (const job of jobs) {
+      if (random(6) === 0) {
+        await l.engine(job.ref).engineLink({ op: 'release', unclaimedOnly: true, turn: job.prepare.turn,
+          first: job.first, opened: [job.first.submissionId] });
+        counts.discard++;
+        await check();
+        continue;
+      }
+      if (random(3) === 0) {
+        l.restart(job.ref);
+        counts.crash++;
+      }
+      const result = await job.claim();
+      await check();
+      if (result.ok) {
+        if (result.found === 'parked' && seen.has(job.ref)) counts.parked++;
+        const rpc = l.engine(job.ref);
+        const exchange = (command: Exchange) => rpc.engineLink({ op: 'exchange', request: { job: job.first, command } });
+        if (result.found === 'none') assert.ok((await exchange({ kind: 'permit', seq: 1 })).ok);
+        const address = seen.get(job.ref) ?? job.ref;
+        const f = l.fixtures.get(address)!;
+        assert.equal((f.storage.value as EngineRecord).slot.phase, 'active');
+        counts.active++;
+        if (random(4) === 0) {
+          l.restart(address);
+          counts.crash++;
+          await l.settle();
+        }
+        if (random(2)) {
+          assert.ok((await exchange({ kind: 'result', seq: 2, output: 'ok' })).ok);
+          assert.ok((await exchange({ kind: 'permit', seq: 3 })).ok);
+          counts.permit++;
+        } else {
+          assert.ok((await exchange({ kind: 'stop' })).ok);
+          counts.stop++;
+        }
+        await check();
+      }
+      if (round % 7 || random(2)) {
+        await job.release();
+        counts.release++;
+        await check();
       }
     }
-    await l.settle();
-    assert.ok([...l.fixtures.values()].filter(f => f.container.api.running).length <= 4);
-    const held = l.storage.value as { held?: Map<string, unknown> } | undefined;
-    assert.ok((held?.held?.size ?? 0) + (l.pool()?.slots.length ?? 0) <= 4);
-    for (const [ref, bound] of l.pool()?.bindings ?? []) {
-      const slot = bound.ticket.id;
-      assert.equal(seen.get(ref) ?? slot, slot);
-      assert.equal(reverse.get(slot) ?? ref, ref);
-      seen.set(ref, slot);
-      reverse.set(slot, ref);
-    }
+    if (round % 7 === 0) {
+      await advance(680_000);
+      assert.equal(l.pool()?.bindings.size ?? 0, 0);
+      assert.equal(l.pool()?.slots.length ?? 0, 0);
+      counts.expire++;
+    } else await advance(random(60_001));
   }
-  assert.ok(seen.size > 0);
+  assert.ok(counts.parked >= 20 && counts.active >= 40);
+  for (const count of Object.values(counts)) assert.ok(count >= 5);
+  t.diagnostic(JSON.stringify(counts));
 });
 
 test('SDK loopback proof sends its first request after the parked blank is bound and permit one is synced', async t => {
@@ -328,7 +395,8 @@ test('alarms remove orphan containers and replace missing or evicted blanks with
   await l.engine(replacement).alarm();
   await l.settle();
   assert.equal(l.fixtures.get(replacement)!.container.api.running, false);
-  t.mock.timers.tick(30_000);
+  assert.equal(l.pool().slots.length, 0);
+  t.mock.timers.tick(60_000);
   await l.owner.alarm();
   await l.settle();
   const orphan = l.spare();
@@ -563,4 +631,394 @@ test('the host stream flag changes the compared signal digest', async () => {
   const job = jobFor();
   assert.equal(compareSubmission(commandDigests(job, startCommand),
     commandDigests(job, { ...startCommand, streamAnswer: true })).mismatch, 'signals');
+});
+
+async function parked(t: TestContext) {
+  const l = lane(t);
+  await l.owner.pop(payer, engineSandboxId('seed'), 'claude-code', Date.now() + 15_000);
+  await l.settle();
+  const name = l.spare();
+  return { l, name, s: l.engine(name), f: l.fixtures.get(name)!, ticket: l.pool().slots[0]!.ticket, job: l.job('hit') };
+}
+
+for (const lost of ['request', 'reply']) {
+  test('forward retries each dropped ' + lost + ' once on the same binding without repeating private delivery', async t => {
+    const { l, name, s, f, job } = await parked(t);
+    const pop = t.mock.method(l.owner, 'pop');
+    const send = s.spare.bind(s);
+    const attempts: string[] = [];
+    t.mock.method(s, 'spare', async (action: Parameters<typeof send>[0]) => {
+      if (action.op !== 'forward') return send(action);
+      const kind = action.call.op === 'exchange' ? action.call.request.command.kind : action.call.op;
+      attempts.push(kind);
+      assert.equal(slotName(action.binding.ticket), name);
+      if (action.retry) return send(action);
+      if (lost === 'reply') assert.ok((await send(action)).ok);
+      throw Object.assign(new Error('reset'), { retryable: true });
+    });
+    assert.ok((await job.start()).ok);
+    assert.ok((await job.claim()).ok);
+    for (const command of [{ kind: 'attach' }, { kind: 'poll' }, { kind: 'result', seq: 2, output: 'synthetic' },
+      { kind: 'permit', seq: 3 }, { kind: 'stop' }, { kind: 'erase' }] as const) {
+      const release = command.kind === 'erase' ? { turn: job.prepare.turn, first: job.first, opened: [job.first.submissionId] } : undefined;
+      const result = await l.engine(job.ref).engineLink({ op: 'exchange', request: { job: job.first, command }, ...(release ? { release } : {}) });
+      assert.ok(result.ok, JSON.stringify({ command, result }));
+      if (release) assert.ok(result.released);
+    }
+    assert.ok((await job.release()).ok);
+    await l.settle();
+    assert.deepEqual(attempts, ['prepare', 'claim', 'attach', 'poll', 'result', 'permit', 'stop', 'erase', 'release'].flatMap(k => [k, k]));
+    assert.equal(pop.mock.callCount(), 1);
+    assert.equal(f.container.calls.started.length, 1);
+    assert.equal(f.container.calls.posted.filter(m => m.kind === 'claim').length, 1);
+    assert.equal(f.container.calls.posted.filter(m => JSON.stringify(m).includes('synthetic')).length, 1);
+    assert.deepEqual(f.container.inputs, [startCommand.turn.message]);
+  });
+}
+
+test('a second disconnect and overload are final, a replaced active object reattaches on a fresh stub', async t => {
+  const { l, name, s, f, job } = await parked(t);
+  assert.ok((await job.start()).ok && (await job.claim()).ok);
+  const poll = () => l.engine(job.ref).engineLink({ op: 'exchange', request: { job: job.first, command: { kind: 'poll' } } });
+  let overloaded = true;
+  const calls = t.mock.method(s, 'spare', async () => {
+    throw Object.assign(new Error('network connection lost'), { overloaded });
+  });
+  assert.equal((await poll()).ok, false);
+  assert.equal(calls.mock.callCount(), 1);
+  overloaded = false;
+  assert.equal((await poll()).ok, false);
+  assert.equal(calls.mock.callCount(), 3);
+  calls.mock.mockImplementation(async () => {
+    l.restart(name);
+    throw new Error('Durable Object reset');
+  });
+  assert.ok((await poll()).ok);
+  assert.equal(calls.mock.callCount(), 4);
+  assert.equal(f.container.calls.started.length, 1);
+  assert.deepEqual(f.container.inputs, [startCommand.turn.message]);
+});
+
+test('bound turn scope rejects another job, payer or engine even for unclaimed discard', async t => {
+  const { l, s, f, job, ticket } = await parked(t);
+  const binding = (await l.owner.pop(payer, job.ref, 'claude-code', job.prepare.readyBy))!;
+  const forward = (prepare: Prepare, call: EngineLinkCall) => s.spare({ op: 'forward', binding, prepare, call });
+  for (const wrong of [{ agentId: 'unconfigured' }, { ownerMembershipId: 'other' }, { turnJobId: 'other' }]) {
+    const prepare = { ...job.prepare, turn: { ...job.prepare.turn, ...wrong } };
+    assert.equal((await forward(prepare, job.prepare)).ok, false);
+    assert.equal(f.storage.value, undefined);
+  }
+  assert.ok((await forward(job.prepare, job.prepare)).ok);
+  const other = l.job('other');
+  assert.deepEqual(await forward(job.prepare, { op: 'claim', turn: other.prepare.turn,
+    request: { job: other.first, command: startCommand } }), { ok: false, reason: 'no_grant' });
+  const wrong = { ...job.prepare.turn, ownerMembershipId: 'other' };
+  assert.equal((await forward(job.prepare, { op: 'release', turn: wrong, first: { ...job.first, fundingId: 'other' },
+    opened: [job.first.submissionId], unclaimedOnly: true })).ok, false);
+  assert.equal((await s.spare({ op: 'drop', ticket })).ok, false);
+  assert.equal((f.storage.value as EngineRecord).slot.phase, 'parked');
+  assert.ok((await job.claim()).ok);
+});
+
+test('wrong address cannot pop or claim, and pop replies must match the prediction', async t => {
+  const { l, ticket, job } = await parked(t);
+  const rpc = l.engine(engineSandboxId('wrong'));
+  const pop = t.mock.method(l.owner, 'pop');
+  assert.equal((await rpc.engineLink(job.prepare)).ok, false);
+  assert.equal(pop.mock.callCount(), 0);
+  assert.equal((await rpc.engineLink({ op: 'claim', turn: job.prepare.turn,
+    request: { job: job.first, command: startCommand } })).ok, false);
+  const readyBy = job.prepare.readyBy;
+  pop.mock.mockImplementation(async () => ({ ticket, ref: engineSandboxId('wrong'), readyBy, expiresAt: readyBy + 660_000 }));
+  assert.equal((await job.start()).ok, false);
+  assert.equal((l.fixtures.get(job.ref)!.storage.route as { kind: string }).kind, 'pending');
+});
+
+test('owner inspection is read only, a live blank refuses drop and local checks require its bearer', async t => {
+  const { l, s, f, ticket } = await parked(t);
+  const before = l.storage.syncs;
+  assert.equal(await l.owner.inspectSlot(ticket), 'parked');
+  assert.equal(l.storage.syncs, before);
+  assert.equal((await s.spare({ op: 'drop', ticket })).ok, false);
+  assert.ok(f.container.api.running);
+  const placeholder = f.container.launches[0]!.placeholder;
+  const wrong = placeholder.slice(0, -1) + (placeholder.endsWith('0') ? '1' : '0');
+  assert.deepEqual(await s.engineEgress({ op: 'check', placeholder: wrong }, true), { allow: false });
+});
+
+test('an expired occupied seat waits for physical absence, including after a cold replacement at S', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { l, job, name, f } = await parked(t);
+  assert.ok((await job.start()).ok);
+  l.restart(name);
+  assert.ok((await job.claim()).ok);
+  await l.settle();
+  assert.equal(f.container.calls.started.length, 2);
+  t.mock.timers.tick(700_000);
+  await l.owner.alarm();
+  await l.settle();
+  assert.ok((l.storage.value as { held: Map<string, unknown> })?.held?.has(job.ref));
+  assert.equal(l.storage.alarm, Date.now() + 60_000);
+  f.container.state.running = false;
+  t.mock.timers.tick(60_000);
+  await l.owner.alarm();
+  await l.settle();
+  assert.equal(l.storage.value, undefined);
+});
+
+test('lost pop or forward and expired blank still use one address for a late cold claim', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  for (const fault of ['pop', 'forward']) {
+    const { l, job, name, s, f } = await parked(t);
+    if (fault === 'pop') {
+      const pop = l.owner.pop.bind(l.owner);
+      t.mock.method(l.owner, 'pop', async (...args: Parameters<typeof pop>) => { await pop(...args); throw new Error('lost'); });
+    } else t.mock.method(s, 'spare', async () => { throw new Error('lost'); });
+    assert.equal((await job.start()).ok, false);
+    l.restart(job.ref);
+    l.restart(name);
+    t.mock.timers.tick(31_000);
+    await l.engine(name).alarm();
+    assert.equal(f.container.api.running, false);
+    await l.engine(job.ref).alarm();
+    assert.ok((await job.claim()).ok);
+    assert.equal(f.grant()?.launches, 2);
+    assert.equal(l.fixtures.get(job.ref)!.container.calls.started.length, 0);
+    await job.release();
+    await l.settle();
+  }
+});
+
+test('stuck blank backs off, loses its seat at the inactivity bound and never becomes routable', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const warn = t.mock.method(console, 'warn', () => {});
+  const { l, s, f, ticket, job } = await parked(t);
+  f.container.api.destroy = async () => { throw new Error('synthetic'); };
+  t.mock.timers.tick(QUIET);
+  await l.owner.alarm();
+  await l.settle();
+  t.mock.timers.tick(60_000);
+  await l.owner.alarm();
+  await l.settle();
+  assert.equal(l.storage.alarm, Date.now() + 60_000);
+  assert.equal(f.storage.alarm, Date.now() + 60_000);
+  t.mock.timers.tick(600_000);
+  await l.owner.alarm();
+  await l.settle();
+  assert.equal(l.storage.value, undefined);
+  assert.ok(f.container.api.running);
+  assert.equal((await s.spare({ op: 'fill', ticket })).ok, false);
+  assert.equal((await s.spare({ op: 'probe', ticket })).ok, false);
+  assert.equal((await s.engineLink(job.prepare)).ok, false);
+  assert.deepEqual(warn.mock.calls.map(c => c.arguments[0].reason), ['destroy_unconfirmed', 'destroy_unconfirmed', 'blank_seat_expired']);
+});
+
+test('a pending pop times out and Stop can then resolve the same decision', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const l = lane(t);
+  const entered = Promise.withResolvers<void>();
+  t.mock.method(l.owner, 'pop', async () => {
+    entered.resolve();
+    return new Promise<null>(() => {});
+  }, { times: 1 });
+  const job = l.job('slow');
+  const start = job.start();
+  await entered.promise;
+  const stop = job.release();
+  t.mock.timers.tick(3000);
+  assert.deepEqual(await start, { ok: false, reason: 'unavailable' });
+  assert.ok((await stop).ok);
+  assert.equal((l.fixtures.get(job.ref)!.storage.value as EngineRecord).slot.phase, 'retired');
+  await l.settle();
+});
+
+test('a late fill cannot start after a drop races its first durable write', async t => {
+  const l = lane(t);
+  const entered = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  const inspect = l.owner.inspectSlot.bind(l.owner);
+  t.mock.method(l.owner, 'inspectSlot', async (...args: Parameters<typeof inspect>) => {
+    const result = await inspect(...args);
+    if (result === 'filling') { entered.resolve(); await gate.promise; }
+    return result;
+  });
+  await l.owner.pop(payer, engineSandboxId('seed'), 'claude-code', Date.now() + 15_000);
+  await entered.promise;
+  const name = l.spare();
+  const ticket = l.pool().slots[0]!.ticket;
+  await l.owner.inspectSlot(ticket, true);
+  await wait(0);
+  gate.resolve();
+  await l.settle();
+  assert.equal(l.fixtures.get(name)!.container.calls.started.length, 0);
+});
+
+test('a demand retry reuses the dropping victim and leaves the other blank parked', async t => {
+  const l = lane(t);
+  const gate = Promise.withResolvers<void>();
+  const inspect = l.owner.inspectSlot.bind(l.owner);
+  t.mock.method(l.owner, 'inspectSlot', async (...args: Parameters<typeof inspect>) => {
+    await gate.promise;
+    return inspect(...args);
+  });
+  for (const key of ['one', 'two']) await l.owner.pop(payer, engineSandboxId(key), 'claude-code', Date.now() + 15_000);
+  gate.resolve();
+  await l.settle();
+  for (const key of ['third', 'fourth']) assert.ok((await l.job(key).claim()).ok);
+  const blank = l.fixtures.get(l.spare())!;
+  const other = l.pool().slots[1]!.ticket;
+  const blocked = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  const destroy = blank.container.api.destroy;
+  blank.container.api.destroy = async () => { entered.resolve(); await blocked.promise; await destroy(); };
+  const job = l.job('demand');
+  const epoch = crypto.randomUUID();
+  const take = () => l.owner.claim(job.ref, job.first.expiresAt, 4, epoch);
+  const first = take();
+  await Promise.race([entered.promise, first.then(() => assert.fail('demand bypassed the required drop'))]);
+  const retry = take();
+  await wait(0);
+  try {
+    assert.equal(await l.owner.inspectSlot(other), 'parked');
+  } finally {
+    blocked.resolve();
+    await Promise.all([first, retry]);
+    await l.settle();
+  }
+  assert.equal(l.fixtures.get(slotName(other))!.container.calls.killed, 0);
+});
+
+test('a refused local prediction collects at readyBy and a miss records both routing fences', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const l = lane(t);
+  const job = l.job('refused');
+  t.mock.method(l.owner, 'claim', async () => ({ ok: false as const, reason: 'capacity' as const }));
+  const start = performance.now();
+  assert.deepEqual(await job.start(), { ok: false, reason: 'capacity' });
+  const storage = l.fixtures.get(job.ref)!.storage;
+  t.diagnostic(JSON.stringify({ missMs: performance.now() - start, turnSyncs: storage.syncs }));
+  assert.equal(storage.syncs, 2);
+  assert.equal(storage.alarm, job.prepare.readyBy);
+  t.mock.timers.tick(15_000);
+  await l.engine(job.ref).alarm();
+  assert.equal(storage.route, undefined);
+  await l.settle();
+});
+
+test('eviction reports one parked lifetime and suppresses speculative refill for a minute', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { l, name } = await parked(t);
+  l.restart(name);
+  t.mock.timers.tick(30_000);
+  await l.owner.alarm();
+  await l.settle();
+  assert.deepEqual(l.logs.mock.calls.map(c => c.arguments[0]).filter(e => e.reason === 'evicted'), [
+    { event: 'chickpea.native_engine.spare_park', engine: 'claude-code', reason: 'evicted', parkedMs: 30_000 },
+  ]);
+  assert.equal(l.pool().slots.length, 0);
+  t.mock.timers.tick(59_999);
+  await l.owner.alarm();
+  await l.settle();
+  assert.equal(l.pool().slots.length, 0);
+  t.mock.timers.tick(1);
+  await l.owner.alarm();
+  await l.settle();
+  assert.notEqual(l.spare(), name);
+});
+
+test('a never-forwarded hit cannot strand a seat or attach after failed destruction past its deadline', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.mock.method(console, 'warn', () => {});
+  const { l, job, s, f } = await parked(t);
+  const binding = (await l.owner.pop(payer, job.ref, 'claude-code', job.prepare.readyBy))!;
+  await l.settle();
+  f.container.api.destroy = async () => {};
+  t.mock.timers.tick(675_000);
+  await s.alarm();
+  await l.settle();
+  assert.equal(l.storage.value, undefined);
+  assert.ok(f.container.api.running);
+  assert.equal((await s.spare({ op: 'forward', binding, prepare: job.prepare, call: job.prepare })).ok, false);
+  assert.equal(f.storage.value, undefined);
+});
+
+test('an occupied turn retries teardown at one minute after the first minute', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { l, s, f, job } = await parked(t);
+  assert.ok((await job.start()).ok && (await job.claim()).ok);
+  f.container.api.destroy = async () => {};
+  await job.release();
+  await l.settle();
+  assert.equal(f.storage.alarm, Date.now() + 5000);
+  t.mock.timers.tick(60_000);
+  await s.alarm();
+  assert.equal(f.storage.alarm, Date.now() + 60_000);
+  assert.ok((l.storage.value as { held: Map<string, unknown> }).held.has(job.ref));
+});
+
+test('a terminal hit collects its relay at seat expiry while a discard preserves cold routing', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { l, job } = await parked(t);
+  assert.ok((await job.start()).ok);
+  await l.engine(job.ref).engineLink({ op: 'release', unclaimedOnly: true, turn: job.prepare.turn,
+    first: job.first, opened: [job.first.submissionId] });
+  await l.settle();
+  const storage = l.fixtures.get(job.ref)!.storage;
+  const expiry = l.pool().bindings.get(job.ref)!.expiresAt;
+  assert.ok(storage.alarm! > expiry);
+  assert.ok((await job.release()).ok);
+  assert.equal(storage.alarm, expiry);
+  t.mock.timers.tick(expiry - Date.now());
+  await l.engine(job.ref).alarm();
+  assert.equal(storage.route, undefined);
+});
+
+test('a stale hit drains at admission without a second speculative launch or lost launch charge', async t => {
+  const { l, job, name, f } = await parked(t);
+  l.restart(name);
+  assert.equal((await job.start()).ok, false);
+  await l.settle();
+  assert.equal(f.container.calls.killed, 1);
+  assert.equal(f.container.calls.started.length, 1);
+  assert.equal((f.storage.value as EngineRecord).slot.phase, 'cold');
+  assert.ok((await job.claim()).ok);
+  assert.equal(f.grant()?.launches, 2);
+  assert.equal(f.container.calls.started.length, 2);
+});
+
+test('a late cold reservation keeps its real address after the original pool binding is collected', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { l, job, f } = await parked(t);
+  assert.ok((await job.start()).ok);
+  assert.ok((await l.engine(job.ref).engineLink({ op: 'release', unclaimedOnly: true, turn: job.prepare.turn,
+    first: job.first, opened: [job.first.submissionId] })).ok);
+  await l.settle();
+  t.mock.timers.tick(700_000);
+  await l.owner.alarm();
+  await l.settle();
+  assert.equal(l.storage.value, undefined);
+  const late = l.job('hit');
+  assert.ok((await late.claim()).ok);
+  t.mock.timers.tick(370_000);
+  await l.owner.alarm();
+  await l.settle();
+  assert.ok(f.container.api.running);
+  assert.ok(((await l.storage.get('claims')) as Map<string, unknown>).has(job.ref));
+});
+
+test('terminal erase replay after eviction requires the exact proof and never restarts a container', async t => {
+  const { l, name, f, job } = await parked(t);
+  assert.ok((await job.start()).ok && (await job.claim()).ok);
+  const rpc = l.engine(job.ref);
+  assert.ok((await rpc.engineLink({ op: 'exchange', request: { job: job.first, command: { kind: 'stop' } } })).ok);
+  const erase = (opened: string[]) => rpc.engineLink({ op: 'exchange', request: { job: job.first, command: { kind: 'erase' } },
+    release: { turn: job.prepare.turn, first: job.first, opened } });
+  const result = await erase([job.first.submissionId]);
+  assert.ok(result.ok && result.released);
+  await l.settle();
+  l.restart(name);
+  assert.equal((await erase([crypto.randomUUID()])).ok, false);
+  assert.deepEqual(await erase([job.first.submissionId]), result);
+  assert.equal(f.container.calls.started.length, 1);
+  assert.equal(f.container.api.running, false);
 });

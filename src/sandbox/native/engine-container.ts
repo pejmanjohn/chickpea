@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Fetcher } from '@cloudflare/workers-types';
 import * as v from 'valibot';
 import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
@@ -48,6 +48,7 @@ export interface EngineDeps {
   instance?: ReturnType<typeof engineInstance>;
   owner(id: string): OwnerRpc;
   cap(): number;
+  spareAddress?(): string | undefined;
   fullSeat?(epoch: string): boolean;
   container: EngineContainer;
   store: EngineStore;
@@ -58,6 +59,8 @@ export interface EngineDeps {
   wait(ms: number): Promise<void>;
   defer?(task: () => Promise<void>): void;
 }
+
+const eraseDigest = (call: EngineLinkCall) => createHash('sha256').update(JSON.stringify(call)).digest('hex');
 
 type Release = Extract<EngineLinkCall, { op: 'release' }>;
 function ownsGrant({ turn, first, opened }: Omit<Release, 'op'>, grant: EngineGrant) {
@@ -100,7 +103,7 @@ export interface BlankBoot {
 
 type Delivery = { kind: 'claim'; body: string };
 
-async function within<T>(work: Promise<T>, ms: number) {
+export async function within<T>(work: Promise<T>, ms: number) {
   const timeout = Promise.withResolvers<never>();
   const timer = setTimeout(() => timeout.reject(new Error('Engine operation timed out.')), Math.max(0, ms));
   try { return await Promise.race([work, timeout.promise]); }
@@ -209,6 +212,11 @@ export class EngineState {
         this.demands.add(demand);
       }
       const slot = await store.read();
+      if ((slot.phase === 'closing' || slot.phase === 'retired') && slot.erased &&
+          call.op === 'exchange' && call.release && slot.erased.digest === eraseDigest(call)) {
+        const { spent, report } = slot.erased;
+        return { ok: true, released: true, spent, ...(report ? { report } : {}), reply: { job, progress: { kind: 'erased' } } };
+      }
       if (slot.phase === 'retired') {
         opening = undefined; // A replay must not emit a second trace for the completed turn.
         return refuse('no_grant');
@@ -358,7 +366,7 @@ export class EngineState {
 
   private async take({ owner, ref, expiresAt }: Live['claim'], epoch: string, end: number, phase: Slot['phase']) {
     const { now, store, cap } = this.deps;
-    const take = () => within(this.deps.owner(owner).claim(ref, expiresAt, cap(), epoch), Math.min(3000, end - now()));
+    const take = () => within(this.deps.owner(owner).claim(ref, expiresAt, cap(), epoch, this.deps.spareAddress?.()), Math.min(3000, end - now()));
     try { return await take(); }
     catch (error) {
       const slot = await store.read();
@@ -426,6 +434,11 @@ export class EngineState {
     const { store } = this.deps;
     const before = await store.read();
     if (before.phase !== 'absent') {
+      // A stale pool hit already consumed the speculative launch. Begin
+      // cleanup at admission so demand need not wait for the alarm.
+      if (before.phase === 'draining' && this.deps.fullSeat?.(before.epoch) && same(before.turn, call.turn)) {
+        this.scheduleDestroy(before.epoch);
+      }
       return before.phase === 'parked' && this.instance?.epoch === before.epoch && this.valid(before) &&
         same(before.turn, call.turn)
         ? { ok: true } : refuse('busy');
@@ -740,6 +753,10 @@ export class EngineState {
               throw new Error('Lost session.');
             }
             record.slot = this.closing(current);
+            if (record.slot.phase === 'closing') {
+              const { spent, report } = current.grant;
+              record.slot.erased = { digest: eraseDigest(call), spent, ...(report ? { report } : {}) };
+            }
             return current.grant;
           }));
           this.scheduleDestroy(epoch);
@@ -904,16 +921,18 @@ export class EngineState {
   }
 
   private closing(slot: Extract<Slot, { epoch: string }>, stop?: Release['first']): Slot {
-    const retryAt = this.deps.now() + RETRY_MS;
-    if (slot.phase === 'closing') return { ...slot, retryAt };
+    const now = this.deps.now();
+    const retrySince = ('retrySince' in slot && slot.retrySince) || now;
+    const retryAt = now + (now - retrySince >= MARGIN_MS ? MARGIN_MS : RETRY_MS);
+    if (slot.phase === 'closing') return { ...slot, retryAt, retrySince };
     if ('turn' in slot) {
       const { epoch, claim, turn } = slot;
-      return stop ? { phase: 'closing', epoch, claim, firstId: stop.submissionId, retryAt,
+      return stop ? { phase: 'closing', epoch, claim, firstId: stop.submissionId, retryAt, retrySince,
         collectAt: collectionTime(this.deps, { expiresAt: stop.expiresAt, prior: claim.expiresAt }) }
-        : { phase: 'draining', epoch, claim, turn, retryAt };
+        : { phase: 'draining', epoch, claim, turn, retryAt, retrySince };
     }
     const { submissionId, expiresAt } = slot.grant.first;
-    return { phase: 'closing', epoch: slot.epoch, retryAt, firstId: submissionId, claim: slot.claim,
+    return { phase: 'closing', epoch: slot.epoch, retryAt, retrySince, firstId: submissionId, claim: slot.claim,
       ...(slot.grant.attachBy && !slot.grant.consumer ? { spent: slot.grant.spent } : {}),
       collectAt: collectionTime(this.deps, { expiresAt }) };
   }
@@ -1029,8 +1048,8 @@ export class EngineState {
           return 'cold' as const;
         }
         if (record.slot.phase !== 'closing' || record.slot.epoch !== epoch) return false;
-        const { firstId, collectAt, spent } = record.slot;
-        record.slot = { phase: 'retired', firstId, collectAt, ...(spent === undefined ? {} : { spent }) };
+        const { firstId, collectAt, erased, spent } = record.slot;
+        record.slot = { phase: 'retired', firstId, collectAt, ...(erased ? { erased } : {}), ...(spent === undefined ? {} : { spent }) };
         return true;
       });
       destroyed = !!outcome;

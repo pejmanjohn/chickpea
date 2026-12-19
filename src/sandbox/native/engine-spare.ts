@@ -3,31 +3,34 @@ import { isDeepStrictEqual } from 'node:util';
 import * as v from 'valibot';
 import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
+import { isSandboxDisconnect } from '../reconnect.ts';
 import { enginePlaceholder } from './daemon-protocol.ts';
 import { engineOwnerId, engineSandboxId } from './engine-config.ts';
-import type { BlankBoot, EngineDeps, EngineState } from './engine-container.ts';
+import { within, type BlankBoot, type EngineDeps, type EngineState } from './engine-container.ts';
 import {
   engineLinkCall, engineRecord, type EngineEgressCall, type EngineLinkCall, type EngineLinkResult, type EngineTurnRef, type Prepare,
 } from './engine-contract.ts';
 import { placeholder } from './engine-grant.ts';
-import { binding, FULL, QUIET, RETRY, slotName, ticket, type Forward, type PoolAction, type PoolEngine, type PoolOwner, type Ticket, type Vacancy } from './engine-pool.ts';
+import { binding, FULL, QUIET, RETRY, retryDelay, slotName, ticket, type Forward, type PoolAction, type PoolEngine, type PoolOwner, type Ticket, type Vacancy } from './engine-pool.ts';
+import { readProgress } from './practice-worker.ts';
 import { engineId, selected } from './engine-spec.ts';
 import { KEY, type EngineStorage } from './engine-store.ts';
 import { EngineTiming } from './engine-timing.ts';
 
 const ROUTE = 'chickpea.engine.route';
 const uuid = v.pipe(v.string(), v.uuid());
-const prepare = engineLinkCall.options[0];
+const prepareSchema = engineLinkCall.options[0];
 const routeSchema = v.variant('kind', [
-  v.strictObject({ kind: v.literal('pending'), prepare }),
-  v.strictObject({ kind: v.literal('remote'), prepare, bound: binding }),
-  v.strictObject({ kind: v.literal('local') }),
+  v.strictObject({ kind: v.literal('pending'), prepare: prepareSchema }),
+  v.strictObject({ kind: v.literal('remote'), prepare: prepareSchema, bound: binding, retireAt: v.exactOptional(v.number()) }),
+  v.strictObject({ kind: v.literal('local'), readyBy: v.exactOptional(v.number()) }),
   v.strictObject({
     kind: v.literal('blank'), ticket,
     boot: v.strictObject({
       phase: v.literal('blank'), engine: engineId, epoch: uuid, image: v.string(), key: v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/)),
       placeholder: enginePlaceholder, readyBy: v.pipe(v.number(), v.safeInteger()),
     }),
+    parkedAt: v.exactOptional(v.number()), droppingAt: v.exactOptional(v.number()),
     proof: v.exactOptional(v.strictObject({ boot: uuid, nonce: uuid })),
   }),
   v.strictObject({ kind: v.literal('bound'), bound: binding }),
@@ -46,7 +49,7 @@ const denied = { ok: false, reason: 'no_grant' } as const;
 const ok = { ok: true } as const;
 
 // Only the initial routing decision and blank operations serialize here.
-// Never hold this queue across turn I/O. Stop must bypass a held poll.
+// The initial pop is bounded. Stop bypasses a held poll and all turn commands.
 export class SpareRouter {
   private tail = Promise.resolve();
   private route: Route | undefined;
@@ -83,6 +86,8 @@ export class SpareRouter {
     return this.state.restoreInactivity();
   }
 
+  spareAddress() { return this.route?.kind === 'bound' ? slotName(this.route.bound.ticket) : undefined; }
+
   fullSeat(epoch: string) { return this.route?.kind === 'bound' && this.route.bound.ticket.id === epoch; }
 
   allows(turn: EngineTurnRef) {
@@ -109,9 +114,13 @@ export class SpareRouter {
     const timing = new EngineTiming();
     const finish = timing.start('boot', 'spare_bind');
     const owner = engineOwnerId(turn.ownerMembershipId);
-    const bound = await this.io.owner(owner).pop(owner, ref, engine, prepare.readyBy);
-    const next: Route = bound ? { kind: 'remote', prepare, bound } : { kind: 'local' };
-    await this.save(next, Math.max(until, bound?.expiresAt ?? 0));
+    const reply = await within(this.io.owner(owner).pop(owner, ref, engine, prepare.readyBy), 3000);
+    const bound = reply === null ? null : v.parse(binding, reply);
+    if (bound && (bound.ref !== ref || bound.ticket.owner !== owner || bound.ticket.engine !== engine ||
+        bound.readyBy !== prepare.readyBy || bound.expiresAt !== bound.readyBy + FULL)) return;
+    const next: Route = bound ? { kind: 'remote', prepare, bound } : { kind: 'local', readyBy: prepare.readyBy };
+    // A cold fallback may start long after readyBy and outlive the first seat.
+    await this.save(next, bound ? Math.max(until, bound.expiresAt) : prepare.readyBy);
     finish(bound ? 'ok' : 'refused');
     timing.start('boot', bound ? 'spare_hit' : 'spare_miss')();
     timing.flush('companion', { turnRef: opaqueTurnRef(turn.turnJobId)!, launchRef: randomUUID() });
@@ -126,7 +135,27 @@ export class SpareRouter {
     if (route?.kind === 'local') return this.state.link(call);
     if (route?.kind !== 'remote') return denied;
     const { bound, prepare } = route;
-    return this.io.engine(slotName(bound.ticket)).spare({ op: 'forward', binding: bound, prepare, call });
+    const forward = (retry = false) => this.io.engine(slotName(bound.ticket)).spare({
+      op: 'forward', binding: bound, prepare, call, ...(retry ? { retry: true } : {}),
+    });
+    let result: EngineLinkResult;
+    try { result = await forward(); }
+    catch (error) {
+      // Retry this hop once from the stable turn object. Never repeat pop
+      // or mint a different binding. Refusals and overload are final.
+      if (!isSandboxDisconnect(error)) throw error;
+      result = await forward(true);
+    }
+    // Until a terminal acknowledgement a cold launch can outlive the
+    // original seat. Discard alone never closes that possibility.
+    const terminal = call.op === 'release' && !call.unclaimedOnly ? call.first :
+      call.op === 'exchange' && result.ok && result.released ? call.release?.first : undefined;
+    if (terminal && result.ok) await this.serial(async () => {
+      if (this.route !== route || route.retireAt !== undefined) return;
+      const retireAt = Math.max(bound.expiresAt, terminal.expiresAt + 60_000);
+      await this.save({ ...route, retireAt }, retireAt);
+    });
+    return result;
   }
 
   // A blank accepts no ordinary check, spend or report. The intercept can
@@ -148,20 +177,33 @@ export class SpareRouter {
       if (!await this.serial(() => this.attach(action))) return denied;
       const call = v.parse(engineLinkCall, action.call);
       if ('turn' in call && !this.allows(call.turn)) return denied;
+      if (action.retry && call.op === 'exchange' && call.request.command.kind === 'result') {
+        // Ask the exact daemon before redelivering private tool output.
+        const { job, command } = call.request;
+        const status = await this.state.link({ op: 'exchange', request: { job, command: { kind: 'poll' } } });
+        if (!status.ok) return status;
+        const progress = readProgress(job, status.reply);
+        if (progress.kind !== 'read' || progress.seq !== command.seq) return status;
+      }
       return this.state.link(call);
     }
     if (action.op === 'drop') {
       if (await this.io.owner(slot.owner).inspectSlot(slot)) return denied;
       // A demand can interrupt a slow readiness probe or privilege proof.
       // This random slot is never refilled under the same name.
-      if (this.route?.kind === 'blank' && isDeepStrictEqual(this.route.ticket, slot)) this.cancel.abort();
+      // Also fence the gap between the filling check and the first save.
+      if (!this.route || (this.route.kind === 'blank' && isDeepStrictEqual(this.route.ticket, slot))) this.cancel.abort();
     }
     return this.serial(async () => {
       const route = await this.read();
       if (route && (route.kind !== 'blank' || !isDeepStrictEqual(route.ticket, slot))) return denied;
       if (action.op === 'drop') return await this.destroy() ? ok : denied;
       if (!this.io.configured(slot)) return denied;
-      if (route) return this.ready(route) ? ok : denied;
+      if (route) {
+        if (this.ready(route)) return ok;
+        if (route.proof && !this.verified) await this.io.owner(slot.owner).inspectSlot(slot, true);
+        return denied;
+      }
       if (action.op !== 'fill' || await this.io.owner(slot.owner).inspectSlot(slot) !== 'filling') return denied;
       const { container, now, until } = this.deps;
       const image = container.images.engine;
@@ -179,7 +221,7 @@ export class SpareRouter {
         signal.addEventListener('abort', () => cancelled.reject(signal.reason), { once: true });
         const proof = await Promise.race([this.state.warm({ ...boot, signal }), cancelled.promise]);
         const readyBy = Math.min(until, now() + QUIET);
-        await this.save({ ...blank, boot: { ...boot, readyBy }, proof }, Math.min(readyBy, now() + 30_000));
+        await this.save({ ...blank, boot: { ...boot, readyBy }, proof, parkedAt: now() }, Math.min(readyBy, now() + 30_000));
         this.verified = slot.id;
         return ok;
       } catch {
@@ -190,7 +232,7 @@ export class SpareRouter {
   }
 
   private ready(route: Blank) {
-    return !!route.proof && this.verified === route.ticket.id && this.deps.container.running &&
+    return route.droppingAt === undefined && !!route.proof && this.verified === route.ticket.id && this.deps.container.running &&
       this.deps.now() < Math.min(route.boot.readyBy, this.deps.until);
   }
 
@@ -198,13 +240,26 @@ export class SpareRouter {
     const bound = v.parse(binding, action.binding);
     const { ticket, ref, readyBy, expiresAt } = bound;
     const route = await this.read();
-    if (route?.kind === 'bound') return isDeepStrictEqual(route.bound, bound);
+    if (route?.kind === 'bound') {
+      if (!isDeepStrictEqual(route.bound, bound)) return false;
+      // An expired, never-forwarded blank was destroyed and its seat
+      // returned. A late command still belongs at this address.
+      if ((await this.deps.store.read()).phase === 'absent') {
+        const { turn } = v.parse(prepareSchema, action.prepare);
+        if (!this.allows(turn) || !this.io.eligible(turn)) return false;
+        await this.deps.store.change(record => {
+          record.slot = { phase: 'cold', turn: { turnJobId: turn.turnJobId }, collectAt: this.deps.until };
+        });
+      }
+      return true;
+    }
     const prepare = v.parse(engineLinkCall, action.prepare);
     if (prepare.op !== 'prepare' || prepare.engine !== ticket.engine || selected(prepare.turn) !== ticket.engine ||
         engineOwnerId(prepare.turn.ownerMembershipId) !== ticket.owner || engineSandboxId(prepare.turn.turnJobId) !== ref ||
         !this.io.eligible(prepare.turn) || route?.kind !== 'blank' || !isDeepStrictEqual(ticket, route.ticket)) return false;
     const actual = await this.io.owner(ticket.owner).inspectSlot(ticket);
     if (!isDeepStrictEqual(bound, actual)) return false;
+    if (this.deps.now() >= expiresAt) return false;
     const { turn } = prepare;
     const { epoch, key, image, placeholder } = route.boot;
     const claim = { owner: ticket.owner, ref, expiresAt };
@@ -220,18 +275,40 @@ export class SpareRouter {
     });
     await this.io.storage.sync();
     this.route = next;
+    this.parkedMetric(route, parked);
     if (parked) this.state.attachBlank(epoch, turn);
     return true;
   }
 
-  private async destroy() {
-    const { store, container, now } = this.deps;
-    await this.io.storage.transaction(tx => tx.setAlarm(now() + RETRY));
-    await this.io.storage.sync();
-    if (container.running || await container.inspect()) await container.destroy();
-    if (container.running || await container.inspect() !== null) return false;
-    await store.clear();
-    this.route = undefined;
+  private parkedMetric(route: Blank, adopted: boolean) {
+    if (!route.proof || route.droppingAt !== undefined) return;
+    console.info({ event: 'chickpea.native_engine.spare_park', engine: route.ticket.engine,
+      reason: adopted ? 'adopted' : !this.verified ? 'evicted' : 'discarded',
+      parkedMs: route.parkedAt === undefined ? null : Math.max(0, this.deps.now() - route.parkedAt) });
+  }
+
+  private async destroy(bound?: Forward['binding']) {
+    const { store, container, now, until } = this.deps;
+    const route = await this.read();
+    if (route?.kind === 'blank') {
+      const droppingAt = route.droppingAt ?? now();
+      await this.save({ ...route, droppingAt }, now() + retryDelay(droppingAt, now()));
+      this.parkedMetric(route, false);
+    }
+    try {
+      if (container.running || await container.inspect()) await container.destroy();
+      if (container.running || await container.inspect() !== null) throw new Error('Still present.');
+    } catch {
+      console.warn({ event: 'chickpea.native_engine.spare_cleanup', reason: 'destroy_unconfirmed' });
+      return false;
+    }
+    if (bound) {
+      await this.save({ kind: 'bound', bound }, until);
+      await this.deps.owner(bound.ticket.owner).release(bound.ref, bound.ticket.id);
+    } else {
+      await store.clear();
+      this.route = undefined;
+    }
     return true;
   }
 
@@ -240,7 +317,7 @@ export class SpareRouter {
       const route = await this.read();
       const { now, until, store } = this.deps;
       if (route?.kind === 'blank') {
-        await this.save(route, now() + RETRY);
+        await this.save(route, now() + retryDelay(route.droppingAt ?? now(), now()));
         const owner = this.io.owner(route.ticket.owner);
         const healthy = this.ready(route) && this.io.configured(route.ticket);
         const status = await owner.inspectSlot(route.ticket, !healthy);
@@ -251,15 +328,31 @@ export class SpareRouter {
           await this.save({ ...route, boot: { ...route.boot, readyBy } }, Math.min(readyBy, now() + 30_000));
           return;
         }
-        if (await this.destroy() && status && typeof status === 'object') {
-          await this.deps.owner(route.ticket.owner).release(status.ref, route.ticket.id);
+        const bound = status && typeof status === 'object' ? status : undefined;
+        if (!await this.destroy(bound) && bound && now() >= bound.expiresAt) {
+          // Never forwarded. The full seat has expired and attach now
+          // refuses it, even if release loses its acknowledgement.
+          console.warn({ event: 'chickpea.native_engine.spare_cleanup', reason: 'blank_seat_expired' });
+          await this.deps.owner(bound.ticket.owner).release(bound.ref, bound.ticket.id);
         }
+        return;
+      }
+      if (route?.kind === 'pending' && now() >= route.prepare.readyBy) {
+        // Resolve a lost reply before permitting a local reservation.
+        await this.save(route, now() + RETRY);
+        await this.choose(route.prepare);
+        return;
+      }
+      if (route?.kind === 'bound' && (await store.read()).phase === 'absent') {
+        if (now() < until) return this.save(route, until);
+        await store.clear();
+        this.route = undefined;
         return;
       }
       if (route?.kind === 'remote' || route?.kind === 'pending' ||
           (route?.kind === 'local' && (await store.read()).phase === 'absent')) {
-        const expiry = route.kind === 'remote' ? Math.max(until, route.bound.expiresAt) :
-          route.kind === 'pending' ? route.prepare.readyBy : until;
+        const expiry = route.kind === 'remote' ? route.retireAt ?? Math.max(until, route.bound.expiresAt) :
+          route.kind === 'pending' ? route.prepare.readyBy : route.readyBy ?? until;
         if (now() < expiry) return this.save(route, expiry);
         await store.clear();
         this.route = undefined;

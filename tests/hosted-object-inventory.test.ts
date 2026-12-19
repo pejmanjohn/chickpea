@@ -552,7 +552,7 @@ const ADDRESSING_SITES: Record<string, { covered: string; sites: readonly string
   'sandbox/native/engine-owner.ts': {
     covered: 'standalone engine, scoped to the turn or the paying owner and random slot',
     sites: [
-      "this.ctx.waitUntil(this.env.ENGINE.getByName(target).spare({ op: 'vacant' }).then(async result => { if (result.ok) await this.release(ref, epoch);",
+      "const checks = targets.map(name => this.env.ENGINE.getByName(name).spare({ op: 'vacant' }));",
       'const result = await this.env.ENGINE.getByName(slotName(ticket)).spare(action);',
       "if (this.env.ENGINE_OWNER.idFromName(owner).toString() !== this.ctx.id.toString()) throw new Error('Wrong owner.');",
     ],

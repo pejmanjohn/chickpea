@@ -207,7 +207,7 @@ for (const change of ['before', 'clock', 'payer-version', 'mixed-build', 'stop',
         }).outcome, 'stopped');
         break;
       case 'edit': config.updateAgent(agent.id, { instructions: 'Edited' }, agent.revision, 'system'); break;
-      case 'api': config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision); break;
+      case 'api': config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision, 'system'); break;
       case 'funding': {
         const old = await ports.config.getAgentFunding(agent.id, actorMembershipId);
         assert.equal((await ports.config.changeAgentFunding({ agentId: agent.id, actorMembershipId,

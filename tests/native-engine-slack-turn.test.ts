@@ -1424,13 +1424,13 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
                 const account = async () => (await config.listConnectionAccounts(TEAM)).find(a => a.id === MCP_ACCOUNT)!;
                 if (order === 'dynamic') {
                   const revoked = await account();
-                  await config.putConnectionAccount({ ...revoked, lifecycle: 'ready' }, revoked.revision);
+                  await config.putConnectionAccount({ ...revoked, lifecycle: 'ready' }, revoked.revision, 'system');
                 }
                 const turn = await say({ user: OWNER, text: followUp ? 'And Thursday?' : 'When do you open?',
                   ...(followUp ? { thread: thread! } : {}), mode: engine === 'codex' ? 'answer' : 'plain-text' });
                 if (order === 'dynamic') {
                   const active = await account();
-                  await config.putConnectionAccount({ ...active, lifecycle: 'revoked' }, active.revision);
+                  await config.putConnectionAccount({ ...active, lifecycle: 'revoked' }, active.revision, 'system');
                 }
                 if (order === 'runner') {
                   assert.equal(typeof turn.instance, 'string');

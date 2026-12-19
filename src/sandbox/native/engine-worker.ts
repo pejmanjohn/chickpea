@@ -70,6 +70,7 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
       defer: task => ctx.waitUntil(task()),
       wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
       allowed: turn => eligible(turn) && (here(engineSandboxId(turn.turnJobId)) || !!this.#router?.allows(turn)),
+      spareAddress: () => this.#router?.spareAddress(),
       fullSeat: epoch => !!this.#router?.fullSeat(epoch),
     };
     this.#state = new EngineState(deps);
