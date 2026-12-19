@@ -138,7 +138,16 @@ export type ManagementAgentPatch = Omit<ConfigAgentPatch, 'mcpServers' | 'apiCon
   apiConnections?: ManagementApiConnection[];
 };
 
+export type AdministrationChange =
+  | { kind: 'sandbox'; action: 'request_install' | 'cancel_install' | 'enable' | 'disable' }
+  | { kind: 'sandbox_limits'; allowedHosts: Array<typeof import('../config/sandbox-settings.ts').SANDBOX_PACKAGE_REGISTRY_HOSTS[number]>; monthlySessionCap: number }
+  | { kind: 'slack_mode'; mode: 'own_app' | 'shared' }
+  | { kind: 'agent_setup'; agentId: string; action: import('./agent-pending-setup.ts').AgentPendingSetupChange | { kind: 'start' | 'cancel' | 'recover' } }
+  | { kind: 'onboarding'; action: 'skip' | 'resume' | 'complete' }
+  | { kind: 'disconnect_unused'; connectionId: string };
+
 export type ManagementOperation =
+  | (ManagementOperationBase & { kind: 'admin_change'; change: AdministrationChange; version: string })
   | (ManagementOperationBase & {
       kind: 'create_agent';
       clientRef?: string;
@@ -416,7 +425,7 @@ export interface ChickpeaManagementHandoff {
 export interface ManagementObjectRef {
   kind:
     | 'agent' | 'channel' | 'channel_grant' | 'connection' | 'membership' | 'provider' | 'memory' | 'routine'
-    | 'workspace_model';
+    | 'workspace_model' | 'settings';
   id: string;
   revision?: number;
 }
@@ -532,6 +541,7 @@ export interface ManagementResultLinks {
 export interface ManagementItemOutcome {
   itemId: string;
   operationKind: ManagementOperation['kind'];
+  adminSummary?: string;
   disposition: ManagementDisposition;
   changed?: ManagementObjectRef[];
   links?: ManagementResultLinks;
@@ -1035,6 +1045,8 @@ export interface ManagementApplyResult {
   receiptMetadata?: {
     skillImport?: SkillImportReceiptMetadata;
     skillAction?: SkillActionReceiptMetadata;
+    modelPreferences?: 'openrouter' | 'workers-ai';
+    slackRetryFailed?: boolean;
   };
 }
 
@@ -1147,6 +1159,7 @@ export interface ManagementWorkspaceSnapshot {
     enabled: boolean;
     lifecycle?: AgentCreateInput['lifecycle'];
     creatorMembershipId?: string;
+    dmAccess?: CustomAgentConfig['unplacedDmAccess'];
     editPolicy?: AgentCreateInput['editPolicy'];
     configurationGeneration?: number;
     slackPresence?: {
@@ -1697,6 +1710,7 @@ export interface ManagementAgentLabel {
  * identifiers and internal state never reach a person.
  */
 export type ManagementChangeStatement =
+  | { kind: 'admin_change'; question: string; consequence: string; confirm: string }
   | { kind: 'archive_agent'; agent: ManagementAgentLabel; channelCount: number }
   | { kind: 'restore_agent' | 'delete_agent'; agent: ManagementAgentLabel }
   | { kind: 'disconnect_connection'; agent: ManagementAgentLabel; connection: string }

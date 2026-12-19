@@ -523,6 +523,11 @@ export interface TagStateRpc {
   configCreateAgentOwnedConnection(
     input: AgentOwnedConnectionInput,
   ): Promise<StateRpcResult<AgentOwnedConnection>>;
+  configBeginUnusedDisconnect(id: string, revision: number): Promise<StateRpcResult<ConnectionAccount | null>>;
+  configFinishUnusedDisconnect(id: string, revision: number, lifecycle: ConnectionAccount['lifecycle']): Promise<StateRpcResult<ConnectionAccount>>;
+  configSaveManagedSelection(
+    account: ConnectionAccount, expected: AgentConnectionBinding, next: AgentConnectionBindingInput,
+  ): Promise<StateRpcResult<AgentOwnedConnection | null>>;
   configApplySignInGroup(
     change: SignInGroupChange,
   ): Promise<StateRpcResult<ConnectionAccount[]>>;
@@ -542,6 +547,7 @@ export interface TagStateRpc {
   configPutAgentConnectionBindingIfUnchanged(
     expected: AgentConnectionBinding,
     next: AgentConnectionBindingInput,
+    expectedAccountRevision?: number,
   ): Promise<StateRpcResult<AgentConnectionBinding | null>>;
   configListAgentScheduleReferences(
     agentId: string,

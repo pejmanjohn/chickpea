@@ -133,7 +133,7 @@ export async function previewSchedule(
     snapshot,
     place: routine.destination.kind === 'channel' ? { kind: 'channel' as const, channelId: routine.channelId } : { kind: 'dm' as const },
   };
-  const [model] = await modelChecks(deps, placed, await resolveAgentModel(placed));
+  const [model] = await modelChecks(placed, await resolveAgentModel(placed));
   if (model?.status === 'failing') {
     fail('model_unavailable', `${agent.name} can't run right now. ${model.plain ?? model.detail}`, model.fix ? { fix: model.fix } : {});
   }

@@ -24,9 +24,17 @@ const CATALOG_SETUPS: ReadonlySet<ManagementSetupPublicStatus['action']> = new S
 /** get_setup_status's chosen, for a done link: what its page and Chickpea recorded beside what the link asked for. */
 export function doneSetupChoices(link: ManagementSetupPublicStatus, done: DoneSetupConnection): Chosen | undefined {
   const { target, receipt } = link;
-  // A new connection's page asks whatever the call named; a reconnect's page locks its account's owner and access.
+  // A reconnect locks the owner. Managed connections can request write access in place.
   const asked = CATALOG_SETUPS.has(link.action) && !target.replacement;
   const connected = receipt && 'kind' in receipt && receipt.kind === 'connector_connected' ? receipt : undefined;
+  if (link.action === 'managed_connection' && target.replacement && connected) {
+    return {
+      access: connected.accessLane,
+      nextStep: connected.accessLane === 'write'
+        ? 'The sign-in allows writes. The Agent kept its tools. Check get_agent and add only the agreed tools with update_connection.'
+        : 'The sign-in is read-only. The Agent kept its tools.',
+    };
+  }
   const { server } = done;
   const accounts = server && isMetaAdsMcpConnection(server) ? approvedMetaAdsAccountIds(server).accountIds : [];
   return setupChoices({

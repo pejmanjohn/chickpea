@@ -158,7 +158,7 @@ export async function changeResult(
   const version = versioned ? changedVersion(context, applied, versioned) : undefined;
   return {
     status: 'done',
-    summary: typeof options.summary === 'function' ? options.summary(agent?.name ?? 'the Agent')
+    summary: applied.length === 1 && applied[0]!.adminSummary ? applied[0]!.adminSummary : typeof options.summary === 'function' ? options.summary(agent?.name ?? 'the Agent')
       : options.summary ?? doneSummary(applied.at(-1)?.operationKind, agent?.name),
     // Whatever changed, an Agent that is off answers no one, so trying it waits until it is on.
     ...(agent?.status === 'off' ? { nextStep: offNextStep(agent.name) } : {}),
@@ -251,7 +251,9 @@ function failedOutcome(outcome: ManagementItemOutcome): never {
       : outcome.instruction ?? 'That change did not apply.';
   // A removal Composio could not finish is cut off already; resending replays it, so a retry needs a new key.
   const nextStep = outcome.code === 'removal_incomplete'
-    ? 'Call remove_connection again with a new idempotencyKey, then confirm_change. Resending this call replays this result.'
+    ? outcome.operationKind === 'admin_change'
+      ? 'Read list_workspace_connections. If still unused, call remove_unused_connection with the fresh unusedVersion as version and a new idempotencyKey, then confirm_change.'
+      : 'Call remove_connection again with a new idempotencyKey, then confirm_change. Resending this call replays this result.'
     : outcome.code === 'agent_off' ? AGENT_OFF_NEXT_STEP
       : outcome.code === 'slack_refused' ? SLACK_REFUSED_NEXT_STEP
         : retired ? STALE_NEXT_STEP : NEXT_STEPS[code];
@@ -387,6 +389,8 @@ function confirmedWords(statement: ManagementChangeStatement): string | undefine
       return DONE_SUMMARIES.archive_agent!(statement.agent.name);
     case 'delete_agent':
       return `Deleted ${statement.agent.name}.`;
+    case 'admin_change':
+      return 'Applied the confirmed change. Read the settings again to verify the current state.';
     case 'disconnect_connection':
       return `Disconnected ${statement.connection} from ${statement.agent.name}.`;
     case 'remove_website_login':

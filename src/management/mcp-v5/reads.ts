@@ -1,7 +1,10 @@
 import type { z } from 'zod';
 
+import { canManageWebsiteLogin } from '../../auth/permissions.ts';
 import { AGENT_ID_PATTERN, CHICKPEA_AGENT_ID } from '../../config/agent-id.ts';
 import { isMcpToolReviewRequired } from '../../config/mcp-access.ts';
+import { hostedBrowserConfigured, hostedBrowserPolicy } from '../../config/hosted-browser.ts';
+import { deploymentTenancy } from '../../config/installation-scope.ts';
 import { addToolsNote } from '../tools-not-found.ts';
 import { mcpToolDeclaredRead } from '../../config/mcp-tool-policy.ts';
 import { resolveConnectorCatalogPreset } from '../../config/presets.ts';
@@ -89,7 +92,8 @@ export async function getWorkspace(deps: FiveZeroDeps): Promise<Out<typeof schem
   const adminUrl = origin ? `${origin}${ADMIN_PATH}` : undefined;
   const name = snapshot.caller.displayName?.trim();
   const settings = snapshot.caller.role === 'member' ? [] : adminOnlySettingsSections(deps.env).map((section) => ({
-    what: ADMIN_SETTINGS_SECTIONS[section],
+    what: section === 'providers' ? 'Model provider sign-in and private setup'
+      : section === 'connectors' ? 'Connector credentials and unused account removal' : ADMIN_SETTINGS_SECTIONS[section],
     ...withUrl(adminSettingsLinks(deps.baseUrl, section, deps.env)?.admin),
   }));
   return {
@@ -509,6 +513,8 @@ export async function getAgent(
   const handle = agentHandle(agent);
   const presence = agent.slackPresence;
   const links = agentLinks(deps.baseUrl, agent.id, await deps.service.slackAppLink(context));
+  const websitesOffered = deploymentTenancy(deps.env) !== 'installation' || (hostedBrowserConfigured() && hostedBrowserPolicy().enabled);
+  const channels = snapshot.channels.filter(({ grants }) => grants.some((grant) => grant.agentId === agent.id && grant.status === 'active'));
   const output: Out<typeof schemas.getAgentOutput> = {
     agentId: agent.id,
     name: agent.name,
@@ -519,6 +525,7 @@ export async function getAgent(
     version: agentVersion(snapshot, agent),
     instructions: agent.instructions,
     whoCanEdit: agent.editPolicy ?? 'creator_and_admins',
+    ...(agent.dmAccess ? { dmAccess: agent.dmAccess } : {}),
     model: {
       model: agent.effectiveModels.model,
       source: agent.effectiveModels.modelSource,
@@ -544,14 +551,24 @@ export async function getAgent(
       deps, context, agent,
       await (await import('./check.ts')).withConnectionHealth(deps, context, agent, await withKeyHeaders(deps, context, agent, connectionRows(agent))),
     ),
-    websiteLogins: (agent.websiteLogins ?? []).map(({ loginId, host }) => ({ loginId, site: host })),
+    websiteLogins: (agent.websiteLogins ?? []).map(({ loginId, host, level, enabled }) => ({ loginId, site: host, level, enabled })),
     repositories: agent.repositories.map((grant) => ({
       repository: grant.allRepos ? `${grant.accountLogin}/*` : grant.fullName,
     })),
-    channels: snapshot.channels
-      .filter(({ grants }) => grants.some((grant) => grant.agentId === agent.id && grant.status === 'active'))
-      .map(({ channelId, label }) => ({ channelId, ...(label ? { name: label } : {}) })),
-    ...(links ? { links } : {}),
+    channels: channels.map(({ channelId, label }) => ({ channelId, ...(label ? { name: label } : {}) })),
+    ...(links ? { links: {
+      ...links,
+      picture: `${links.admin}#agent-avatar`,
+      connections: `${links.admin}?tab=connections`,
+      repositories: `${links.admin}?tab=repositories`,
+      ...(agent.dmAccess ? {
+        dmAccess: `${links.admin}#p-unplaced-dm-access`,
+      } : {}),
+      ...(websitesOffered ? { websites: `${links.admin}?tab=websites` } : {}),
+      ...(websitesOffered && canManageWebsiteLogin(snapshot.caller) ? {
+        addWebsiteLogin: `${links.admin}?tab=websites&setup=website-login`,
+      } : {}),
+    } } : {}),
   };
   return input.includeSkillText || input.skill !== undefined || input.offset !== undefined
     ? withSkillText(output, agent.skills, input)

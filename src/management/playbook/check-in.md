@@ -4,6 +4,10 @@ Give the person a short report on their Agents: what needs attention, how the te
 
 <!-- include: rules -->
 
+For workspace reports, Owners and Admins can check `get_workspace_usage` and `list_scheduled_activity`. Report costs as estimates and name any limits on the results.
+
+Use `get_installation` for Slack, GitHub, browser and sandbox readiness. Only on request, explain the effects and confirm `change_sandbox_settings` or the Owner’s `set_slack_app_mode`. Verify the result. Keep tokens and sign-ins on the authenticated page.
+
 ## 1. Health
 
 **One Agent** ("check on Ops", "how is Ops doing", "is Ops healthy", a health check of one): find its `agentId` with `list_agents`, then call `check_agent` with it. Don't stop at `list_agents` or `get_agent`: `check_agent` checks every part (connections, model, Slack presence, Channels, schedules, repositories, website logins) and returns each problem with a `fix`. It tests each custom connection once and changes nothing. Report it in text: when every check passes, say so in a line or two that name what was checked, then go on to use.
@@ -23,6 +27,8 @@ For the Agent the person asked about, or the ones they care about most, call `li
 - **The person shares a Slack link** ("did my click work?", "what happened with this card?"): call `get_agent_run` with it as `slackUrl`. It finds the run that posted or answered that message, a scheduled post included. `startedBy` says how the run began: a message, a schedule, or a press on a card or button and by whom.
 - **What that run showed in Slack:** `components` lists the cards and buttons it posted, each with its state, who pressed it and when, the `runId` of the run that press started, and the Agent's outcome on the card with whether Slack showed it. Follow a press's `runId` for what the Agent did about it. Cards and buttons are kept about 37 days; after that `components` reads `not_kept`. A schedule's runs in `list_schedule_runs` carry an `agentRunId` that opens the same way.
 
+- If a step has `responseCut`, tell the person the Agent saw an excerpt. With `saved`, the full result was available in its sandbox during the run. That alone does not show it read the rest. With `partial`, the rest was unavailable. Suggest a narrower request if the answer depends on the missing data.
+
 ## 3. Turn real asks into tests
 
 A real ask the Agent got wrong makes the best test question. For each one:
@@ -35,7 +41,9 @@ A real ask the Agent got wrong makes the best test question. For each one:
 
 Lead with what needs attention, one line each: the check's `name`, its `plain` words (or its `detail` when it has none), and its fix. A fix is either a link to give the person, or a tool and arguments. A sign-in changes nothing until the person finishes it, so call `reconnect_service` with its fix's arguments, one sign-in at a time: the person signs in from its card or its link. Never call any other fix's tool until the person says yes. If it names a tool you don't have here, give the person the Agent's `links.admin` from `get_agent` instead. For a setup link, see `get_guide` topic `connect`.
 
-Then the use, in two or three lines: runs in the window, how many people asked, and what the failures had in common.
+For a tool or model choice, read `get_agent` first. Use `update_connection` only for the tools the person approves. Choose a ready model from `list_models` and use `update_agent`. For a missing repository installation, use `set_agent_repositories` with the latest version and the complete approved list. Give the person its GitHub setup link. Retry a pending Channel with `add_agent_to_channel` after fixing Slack access.
+
+Then summarize usage, how many people asked and what failures had in common.
 
 Then one line for everything that's fine, such as "4 other Agents and 3 schedules look healthy." Don't list healthy items one by one unless the person asks. When the person asks which Agents need attention, give a short list: one line for each Agent that needs something.
 

@@ -596,11 +596,11 @@ test('every refusal reads plainly on the card, with its own next step and no cod
   await untestable.card.press('try_once');
   const { admitted } = untestable.runs.starts[0]!.run;
   assert.equal(admitted.partial, true, 'the run left Docs MCP out');
-  assert.deepEqual(admitted.fixes, [{ label: 'Choose its tools in Admin', url: 'https://chickpea.example.test/admin/agents/agent_invoice_chaser' }]);
+  assert.deepEqual(admitted.fixes, [{ label: 'Review available tools', tool: 'get_agent', arguments: { agentId: 'agent_invoice_chaser' } }]);
   assert.equal(JSON.stringify(untestable.card.shown).includes(RAW), false, 'no raw result');
   assert.equal(JSON.stringify(untestable.card.shown).includes('stripe_search'), false, 'no step');
   assert.deepEqual(shown(untestable.card).slice(2), [{ kind: 'note', text: 'It read Stripe and Notion.' }, LEFT_OUT]);
-  assert.deepEqual(untestable.card.labels(), ['Open in Slack (primary)', 'Change something (secondary)']);
+  assert.deepEqual(untestable.card.labels(), ['Open in Slack (primary)', 'Review available tools (secondary)']);
   assertNoIds(untestable.card.shown, ['connection_docs']);
   assert.equal(untestable.runs.starts.length, 1);
 
@@ -745,7 +745,7 @@ test('a model that cannot run is refused in the card\'s own words, never with an
   const { error } = card.held[0]!.result.structuredContent as { error: { code: string } };
   assert.equal(error.code, 'model_unavailable');
   await card.answer();
-  assert.deepEqual(card.shown.blocks, [{ kind: 'text', text: 'Invoice Chaser can\'t run right now. No model is ready for it. Choose one in Admin.' }]);
+  assert.deepEqual(card.shown.blocks, [{ kind: 'text', text: 'Invoice Chaser can\'t run right now. No model is ready for it. Choose a model that can run.' }]);
   const drawn = JSON.stringify({ ...card.shown, avatarUrl: undefined });
   assert.doesNotMatch(drawn, /agent_invoice_chaser|SLACK_TAG_MODEL|\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b|\/admin/, drawn);
   plainly(card.shown, ['agent_invoice_chaser']);

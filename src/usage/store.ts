@@ -171,6 +171,7 @@ interface ConnectorUsageRow {
   provider_tool: string | null;
   provider_version: string | null;
   effect_class: ConnectorUsageRecord['effectClass'];
+  check_only: number | null;
   outcome: ConnectorUsageRecord['outcome'];
   retry_classification: ConnectorUsageRecord['retryClassification'];
   started_at: number;
@@ -411,13 +412,13 @@ export class UsageStoreLogic {
         `INSERT INTO usage_connector_attempts (
           attempt_id, workspace_id, profile_id, connection_account_id,
           operation_id, run_id, run_execution_id, adapter_id, toolkit,
-          capability, provider_tool, provider_version, effect_class, outcome,
+          capability, provider_tool, provider_version, effect_class, check_only, outcome,
           retry_classification, started_at, finished_at, latency_ms,
           remote_call_count, provider_tool_call_count, result_bytes, http_status,
           rate_limit_remaining, retry_after_ms, provider_log_id,
           price_version_id, estimated_cost_micros, estimate_currency, recorded_at
         ) VALUES (
-          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
         )`,
         input.attemptId,
         input.workspaceId,
@@ -432,6 +433,7 @@ export class UsageStoreLogic {
         input.providerTool,
         input.providerVersion,
         input.effectClass,
+        input.checkOnly ? 1 : null,
         input.outcome,
         input.retryClassification,
         input.startedAt,
@@ -1506,6 +1508,7 @@ export class UsageStoreLogic {
         provider_tool TEXT,
         provider_version TEXT,
         effect_class TEXT NOT NULL,
+        check_only INTEGER,
         outcome TEXT NOT NULL,
         retry_classification TEXT NOT NULL,
         started_at INTEGER NOT NULL,
@@ -1661,6 +1664,7 @@ export class UsageStoreLogic {
       addColumnIfMissing(this.db, 'usage_daily_rollups', name, definition);
     }
     addColumnIfMissing(this.db, 'usage_connector_attempts', 'result_bytes', 'INTEGER');
+    addColumnIfMissing(this.db, 'usage_connector_attempts', 'check_only', 'INTEGER');
     addColumnIfMissing(this.db, 'usage_model_requests', 'provider_cost_usd_micros', 'INTEGER');
     addColumnIfMissing(this.db, 'usage_model_requests', 'provider_response_id', 'TEXT');
     addColumnIfMissing(this.db, 'usage_model_requests', 'provider_service_tier', 'TEXT');
@@ -1912,6 +1916,7 @@ function mapConnectorUsage(row: ConnectorUsageRow): ConnectorUsageRecord {
     providerTool: row.provider_tool,
     providerVersion: row.provider_version,
     effectClass: row.effect_class,
+    ...(row.check_only === 1 ? { checkOnly: true as const } : {}),
     outcome: row.outcome,
     retryClassification: row.retry_classification,
     startedAt: Number(row.started_at),
@@ -2078,6 +2083,7 @@ function sameConnectorUsage(
     record.providerTool === input.providerTool &&
     record.providerVersion === input.providerVersion &&
     record.effectClass === input.effectClass &&
+    record.checkOnly === input.checkOnly &&
     record.outcome === input.outcome &&
     record.retryClassification === input.retryClassification &&
     record.startedAt === input.startedAt &&

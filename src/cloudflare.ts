@@ -1694,6 +1694,20 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return this.call((stores) => stores.config.createAgentOwnedConnection(input));
   }
 
+  async configBeginUnusedDisconnect(id: string, revision: number): Promise<StateRpcResult<ConnectionAccount | null>> {
+    return this.call((stores) => stores.config.beginUnusedDisconnect(id, revision) ?? null);
+  }
+
+  async configFinishUnusedDisconnect(id: string, revision: number, lifecycle: ConnectionAccount['lifecycle']): Promise<StateRpcResult<ConnectionAccount>> {
+    return this.call((stores) => stores.config.finishUnusedDisconnect(id, revision, lifecycle));
+  }
+
+  async configSaveManagedSelection(
+    account: ConnectionAccount, expected: AgentConnectionBinding, next: AgentConnectionBindingInput,
+  ): Promise<StateRpcResult<AgentOwnedConnection | null>> {
+    return this.call((stores) => stores.config.saveManagedSelection(account, expected, next) ?? null);
+  }
+
   async configApplySignInGroup(
     change: SignInGroupChange,
   ): Promise<StateRpcResult<ConnectionAccount[]>> {
@@ -1730,8 +1744,9 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   async configPutAgentConnectionBindingIfUnchanged(
     expected: AgentConnectionBinding,
     next: AgentConnectionBindingInput,
+    expectedAccountRevision?: number,
   ): Promise<StateRpcResult<AgentConnectionBinding | null>> {
-    return this.call((stores) => stores.config.putAgentConnectionBindingIfUnchanged(expected, next) ?? null);
+    return this.call((stores) => stores.config.putAgentConnectionBindingIfUnchanged(expected, next, expectedAccountRevision) ?? null);
   }
 
   async configListAgentScheduleReferences(

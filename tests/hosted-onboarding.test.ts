@@ -280,6 +280,25 @@ test('a fresh install names its workspace on the first onboarding read, asking S
   assert.equal(await signup.settings.getSetting(SLACK_SETTING_KEYS.teamName), WORKSPACE_NAME);
 });
 
+test('a renamed Slack workspace replaces the cached sign-in label only for the installed team', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const signup = await signUp(t);
+  await signup.claim();
+  await signup.settings.setSetting(SLACK_SETTING_KEYS.teamName, 'Old workspace');
+  const admin = signup.admin(await signup.ownerPrincipal());
+  const read = async () => ((await json(admin('/admin/api/onboarding'))).workspace as { name: string }).name;
+  assert.equal(await read(), WORKSPACE_NAME);
+  assert.equal(await signup.settings.getSetting(SLACK_SETTING_KEYS.teamName), WORKSPACE_NAME);
+  assert.equal(await read(), WORKSPACE_NAME);
+  assert.equal(signup.slack.calls.length, 1);
+  signup.slack.teamId = 'TANOTHER';
+  signup.slack.teamName = 'Wrong workspace';
+  t.mock.timers.tick(3_600_000);
+  assert.equal(await read(), WORKSPACE_NAME);
+  assert.equal(signup.slack.calls.length, 2);
+  assert.equal(await signup.settings.getSetting(SLACK_SETTING_KEYS.teamName), WORKSPACE_NAME);
+});
+
 test('when Slack cannot name the workspace, onboarding still reads, unnamed, and asks again a minute later, not on every read', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const signup = await signUp(t);

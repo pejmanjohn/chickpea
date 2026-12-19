@@ -167,7 +167,7 @@ export async function startManagedAuthorizationFlow(
         : liveCapabilities;
     const provider = providers.get('composio');
     const accessLane = replacement && replacementPolicy
-      ? await service.signInAccessLane(replacement)
+      ? await service.signInAccessLane(replacement, input.access)
       : managedAccessLane(connector, capabilities);
     if (!provider?.authorize || managedProviderAvailability(provider, {
       toolkit: connector.toolkit,

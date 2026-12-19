@@ -28,6 +28,7 @@ import {
   type ManagedConnectionArtifact,
 } from './artifacts.ts';
 import type { ManagedConnectionDeclaration } from './types.ts';
+import { largeCatalogRead } from './request-tool.ts';
 import {
   invokeManagedConnectionCapability,
   resolveDefaultManagedConnectionProviderRegistry,
@@ -295,11 +296,13 @@ function createCapabilityTool(
     name: definition.toolName,
     description: definition.description,
     input: definition.input,
-    async run({ data, signal }) {
+    harness: true,
+    async run({ data, signal, harness, toolCallId }) {
       if (!isRecord(data)) {
         throw new Error('Managed connection tool input is invalid');
       }
-      return { output: await execute(connection, capability, data, context, signal) };
+      return { output: await execute(connection, capability, data, context, signal,
+        (bytes, limit) => largeCatalogRead(bytes, limit, () => harness.sandbox, toolCallId)) };
     },
   });
 }
@@ -323,6 +326,7 @@ async function execute(
   arguments_: Record<string, unknown>,
   context: ManagedToolContext,
   signal: AbortSignal | undefined,
+  largeRead?: (bytes: Uint8Array, limit: number) => Promise<string>,
 ): Promise<string> {
   const { env, providers } = await context.resolveRuntime();
   const config = context.stores?.config ?? getConfigStore(env);
@@ -350,6 +354,7 @@ async function execute(
     capability,
     arguments: arguments_,
     mode: context.mode,
+    ...(largeRead ? { largeRead } : {}),
     usage,
     ...(usageCorrelation
       ? { correlation: usageCorrelation }

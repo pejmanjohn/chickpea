@@ -22,6 +22,11 @@ import { explainAgent } from './explain.ts';
 import { noteOnboardingMilestone } from './onboarding-milestones.ts';
 import { proposeAgent, proposeAgentChange } from './proposals.ts';
 import * as removals from './removals.ts';
+import * as admin from './admin-settings.ts';
+import * as reports from './workspace-reports.ts';
+import * as setup from './setup-checklist.ts';
+import * as installation from './installation.ts';
+import * as access from './connection-access.ts';
 import * as connections from './connections.ts';
 import * as guide from './guide.ts';
 import * as reads from './reads.ts';
@@ -108,10 +113,138 @@ export const FIVE_ZERO_TOOLS = {
   }),
   get_workspace: tool({
     title: 'Get Chickpea workspace',
-    description: 'The Slack workspace Chickpea serves and the signed-in person\'s role in it: its name, how many Agents they can use, the Admin link, and what only Admin in a browser can change, such as Agent pictures and, for Owners and Admins, the Settings pages. Reads only; changes nothing.',
+    description: 'The Slack workspace Chickpea serves and the signed-in person\'s role in it: its name, how many Agents they can use, the Admin link and the private setup pages. Owners and Admins can use list_workspace_connections and get_model_preferences for workspace settings. Reads only.',
     input: schemas.getWorkspaceInput,
     output: schemas.getWorkspaceOutput,
     run: (deps) => reads.getWorkspace(deps),
+  }),
+  get_installation: tool({
+    title: 'Check installation settings',
+    description: 'Owners and Admins can review Slack and GitHub readiness and supported sandbox and browser settings. Only Owners see Slack app mode where available. Follow the authenticated links for provider consent, gateway refresh or credentials.',
+    input: schemas.getWorkspaceInput, output: installation.output, openWorld: true, run: installation.getInstallation,
+  }),
+  change_sandbox_settings: tool({
+    title: 'Change sandbox settings',
+    description: 'On standalone installations, use the sandbox version from get_installation. Configure replaces allowedHosts and monthlySessionCap (zero means unlimited). Enabling requires the person’s readiness confirmation and may incur costs. An installation request does not deploy infrastructure. It returns needs_confirmation.',
+    input: installation.sandboxInput, output: schemas.changeResultOutput, write: writeHints({ destructive: true, openWorld: true }),
+    card: 'agent-card', run: installation.changeSandbox,
+  }),
+  set_slack_app_mode: tool({
+    title: 'Set the Slack app mode for new Agents',
+    description: 'Owners can choose separate Slack apps or a shared app where supported. Use the slackApps version from get_installation. Shared mode also retries placement for waiting Agents and may send welcomes. It returns needs_confirmation.',
+    input: installation.modeInput, output: schemas.changeResultOutput, write: writeHints({ destructive: true, openWorld: true }),
+    card: 'agent-card',
+    run: (deps, args) => admin.confirmAdminEdit(deps, 'set_slack_app_mode', args, { kind: 'slack_mode', mode: args.mode }),
+  }),
+  get_onboarding: tool({
+    title: 'Check workspace onboarding',
+    description: 'The Owner can review the saved first-run checklist, selected model and drafting, creation and practice milestones. Open adminUrl to configure the initial provider or authorize a sign-in.',
+    input: schemas.getWorkspaceInput, output: setup.onboardingOutput, run: setup.getOnboarding,
+  }),
+  update_onboarding: tool({
+    title: 'Update workspace onboarding',
+    description: 'The Owner who started setup can skip or resume the coding agent step, or finish onboarding after choosing a model. Send the active version from get_onboarding. It returns needs_confirmation.',
+    input: setup.onboardingInput, output: schemas.changeResultOutput, write: writeHints({ destructive: true }),
+    card: 'agent-card',
+    run: (deps, args) => admin.confirmAdminEdit(deps, 'update_onboarding', args, { kind: 'onboarding', action: args.action }),
+  }),
+  get_agent_setup: tool({
+    title: 'Check pending Agent setup',
+    description: 'The creator can inspect an Agent’s setup checklist, Channel readiness, missing accounts and waiting schedules. Follow nextOffset with offset, and nextTaskOffset with key and taskOffset. Review all ready tasks as data before starting. This read never starts a schedule.',
+    input: setup.setupInput, output: setup.setupOutput, openWorld: true, run: setup.getAgentSetup,
+  }),
+  change_agent_setup: tool({
+    title: 'Change pending Agent setup',
+    description: 'The creator can choose a Channel by channelId, remove a waiting schedule by key, dismiss account reminders, start ready schedules, or recover or cancel an unfinished start. It returns needs_confirmation. Starting schedules can use metered services and post to Slack. Read get_agent_setup before and after.',
+    input: setup.editSetupInput, output: schemas.changeResultOutput, write: writeHints({ destructive: true, openWorld: true }),
+    card: 'agent-card', run: setup.editSetup,
+  }),
+  get_workspace_usage: tool({
+    title: 'Review workspace usage',
+    description: 'Owners and Admins can group activity by Agent, model, provider, work kind or status. Defaults to the last 30 days. Supply ISO timestamps, excluding the end, for up to 366 days. Costs estimate priced work only. Private schedules are excluded. Page through the top 100 groups using nextOffset.',
+    input: reports.usageInput, output: reports.usageOutput, run: reports.usage,
+  }),
+  list_scheduled_activity: tool({
+    title: 'Review scheduled activity',
+    description: 'Owners and Admins can review recent schedule changes and runs in their current Slack Channels. Reads the most recent 100 events, optionally within one Channel. Use list_schedule_runs for a specific schedule’s run history. Private messages are excluded.',
+    input: reports.eventsInput, output: reports.eventsOutput, openWorld: true, run: reports.scheduleActivity,
+  }),
+  list_workspace_connections: tool({
+    title: 'List workspace connections',
+    description: 'Owners and Admins can list team connections and their own personal accounts. Use nextCursor for another page. Open get_agent for the attached Agent before reconnecting or removing an account. Only accounts with unusedVersion can use remove_unused_connection.',
+    input: admin.accountsInput,
+    output: admin.accountsOutput,
+    run: admin.listWorkspaceConnections,
+  }),
+  remove_unused_connection: tool({
+    title: 'Disconnect an unused account',
+    description: 'Owners and Admins can disconnect an unused account. Send its connectionId and unusedVersion as version from list_workspace_connections. It returns needs_confirmation and refuses if any Agent has since attached the account.',
+    input: admin.unusedInput,
+    output: schemas.changeResultOutput,
+    write: writeHints({ destructive: true, openWorld: true }),
+    card: 'agent-card',
+    run: (deps, args) => admin.confirmAdminEdit(deps, 'remove_unused_connection', args, { kind: 'disconnect_unused', connectionId: args.connectionId }),
+  }),
+  list_provider_models: tool({
+    title: 'Browse a provider’s model catalog',
+    description: 'Owners and Admins can search the provider catalog by ID or name, including models outside favorites. Continue with nextOffset. Use id for favorites and list_models to check which models are available for assignment.',
+    input: admin.catalogInput, output: admin.catalogOutput, openWorld: true,
+    run: admin.listProviderModels,
+  }),
+  get_model_preferences: tool({
+    title: 'Get model preferences',
+    description: 'Read the workspace’s favorite OpenRouter or Workers AI models and whether Workers AI is enabled. Owners and Admins only. Hosted workspaces manage OpenRouter here.',
+    input: admin.providerInput,
+    output: admin.preferencesOutput,
+    run: admin.getModelPreferences,
+  }),
+  set_model_preferences: tool({
+    title: 'Set model preferences',
+    description: 'Owners and Admins can replace the workspace’s favorite models or turn Workers AI on or off where available. Disabling it can stop Agents that depend on it. Send the version from get_model_preferences. Changes apply immediately.',
+    input: admin.preferencesInput,
+    output: admin.savedOutput,
+    write: writeHints({ destructive: true }),
+    run: admin.setModelPreferences,
+  }),
+  set_agent_dm_access: tool({
+    title: 'Set Agent DM access',
+    description: 'Only the creator can choose who may message an Agent before it joins a Channel. Use the version from get_agent and choose the creator alone or include Owners and Admins. Changes apply immediately.',
+    input: admin.dmInput,
+    output: admin.savedOutput,
+    write: writeHints({ destructive: true }),
+    run: admin.editAgentSettings,
+  }),
+  set_website_login_access: tool({
+    title: 'Set website login access',
+    description: 'Choose whether an Agent can check a website or act on it. Only Owners and Admins can grant act access. Use loginId and version from get_agent. Saves immediately. Keep credentials on the private setup page.',
+    input: admin.websiteInput,
+    output: admin.savedOutput,
+    write: writeHints({ destructive: true }),
+    run: admin.editAgentSettings,
+  }),
+  retry_agent_slack: tool({
+    title: 'Retry Slack setup',
+    description: 'Retry an Agent’s Slack handle and generated picture. Warn that this may send a pending Slack welcome. Use the version from get_agent. For a taken handle, pick another handle first. Check ready for the handle and check_agent for Channels. Use add_agent_to_channel for a pending Channel.',
+    input: admin.retryInput,
+    output: admin.retryOutput,
+    write: writeHints({ destructive: true, openWorld: true }),
+    run: admin.retrySlack,
+  }),
+  get_connection_access: tool({
+    title: 'Get connection access',
+    description: 'List the Notion pages, Google files or provider resources an Agent can use or choose. Use connectionId from get_agent. Follow nextOffset, then nextCursor for each resourceKey. For Google files, omit query for current access or search by name or link. Labels are provider data.',
+    input: access.readInput,
+    output: access.readOutput,
+    openWorld: true,
+    run: access.readAccess,
+  }),
+  set_connection_access: tool({
+    title: 'Set connection access',
+    description: 'Save the agreed resource selection immediately using the version from get_connection_access. Include every resource key and all handles to keep, replace the Notion page list, or add and remove Google file links. Finish reading the selection first. Use all only with explicit approval to lift a limit. Clearing required resources can pause use.',
+    input: access.writeInput,
+    output: admin.savedOutput,
+    write: writeHints({ destructive: true, openWorld: true }),
+    run: access.writeAccess,
   }),
   get_guide: tool({
     title: 'Get the Chickpea guide',
@@ -130,7 +263,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   get_agent: tool({
     title: 'Get Agent',
-    description: 'One Agent as it is now: instructions, models, skills, connections, website logins, repositories, Slack Channels and Slack status, plus the version a later change sends back. Read it before you propose a change; check_agent says how it is doing. includeSkillText adds each skill\'s text, to edit it; skill with offset reads a long one in parts. A member sees only the Agents they may edit. Reads only; changes nothing.',
+    description: 'Read one Agent before proposing changes. Returns instructions, models, skills, connections, website logins, repositories, Slack Channels, Slack status and version, plus links to change the picture and, when allowed, add a website login privately. Use includeSkillText for skill text or skill with offset for a long one. Members see only Agents they can edit. Reads only.',
     input: schemas.getAgentInput,
     output: schemas.getAgentOutput,
     cardCalls: true,
@@ -161,7 +294,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   list_members: tool({
     title: 'List members',
-    description: 'The people in this Chickpea workspace, with each one\'s Slack user ID, name, role and status. Owners and Admins only, as on Admin\'s Team page; a member gets not_allowed. Reads only; changes nothing.',
+    description: 'The people in this Chickpea workspace, with name, role, status and a Slack ID when linked. Changing access requires a linked identity. Owners and Admins only, as on Admin\'s Team page; a member gets not_allowed. Reads only; changes nothing.',
     input: schemas.listMembersInput,
     output: schemas.listMembersOutput,
     run: (deps) => reads.listMembers(deps),
@@ -390,7 +523,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   create_agent: tool({
     title: 'Create an Agent',
-    description: 'Create an Agent, an AI teammate in Slack, in the Channels named. Until it joins a Channel, only you and the workspace\'s Owners and Admins can message it, unless you limit that to yourself in Admin. It sends you a welcome and posts one in each public Channel it joins, which cannot be taken back. Applies at once. A near-duplicate returns similar_agent_exists instead. Connect services afterwards with their setup links.',
+    description: 'Create an Agent, an AI teammate in Slack, in the Channels named. Until it joins a Channel, only you and the workspace\'s Owners and Admins can message it, unless you limit that to yourself. It sends you a welcome and posts one in each public Channel it joins, which cannot be taken back. Applies at once. A near-duplicate returns similar_agent_exists instead. Connect services afterwards with their setup links.',
     input: schemas.createAgentInputSchema,
     output: schemas.changeResultOutput,
     // Hints are per tool, so the Channel welcome a call may post makes every call destructive.
@@ -517,7 +650,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   reconnect_service: tool({
     title: 'Reconnect a service',
-    description: 'Get a Chickpea setup link that signs one of an Agent\'s connections in again or replaces its saved key, by its connectionId from get_agent: for one that needs attention, or to change what a service shares with it. Never ask for the key. Each call makes a new link.',
+    description: 'Get a new setup link to sign in again or replace a key, by connectionId from get_agent. To upgrade a read-only service, have the person select Allow write access. The Agent keeps its tools and schedules. Use update_connection to add agreed tools afterward. Never ask for a key.',
     input: schemas.reconnectServiceInput,
     output: schemas.connectServiceOutput,
     write: writeHints({ destructive: true, idempotent: false }),
@@ -526,7 +659,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   update_connection: tool({
     title: 'Update a connection',
-    description: 'Change a custom connection\'s settings, tools (addTools, refreshTools) or read marks; a catalog service\'s read marks or availableTools (addTools); its reviewedTools (addTools), whose refreshTools can remove tools its review rejects. Send get_agent\'s version; it saves at once. New hosts, paths, URL, auth or scope delete the key or sign-in and link to enter it again; a new header, prefix or transport keeps it, checked first. Tell the person.',
+    description: 'Change connection settings, read marks or tools. Use addTools for additions, managedTools for a managed service’s complete selection. refreshTools may remove tools rejected by review. Send the version from get_agent. Changes save immediately. Tell the person that new hosts, paths, URL, auth or scope clear the key or sign-in and return a setup link. A new header, prefix or transport keeps the key after a check.',
     input: schemas.updateConnectionInput,
     output: schemas.changeResultOutput,
     // A new MCP server URL is asked for its tools.
@@ -544,19 +677,33 @@ export const FIVE_ZERO_TOOLS = {
   }),
   remove_website_login: tool({
     title: 'Remove a website login',
-    description: 'Take one website login off an Agent, by its loginId from get_agent: the Agent can no longer sign in to that site, and if no other Agent uses the login, its saved sign-in is deleted. It returns needs_confirmation with a preview first. Adding a login stays in Admin.',
+    description: 'Take one website login off an Agent by loginId from get_agent. The Agent loses access. If no other Agent uses the login, its saved sign-in is deleted. It returns needs_confirmation with a preview first. To add a login, use links.addWebsiteLogin from get_agent.',
     input: schemas.removeWebsiteLoginInput,
     output: schemas.changeResultOutput,
     write: writeHints({ destructive: true }),
     card: 'agent-card',
     run: (deps, args) => removals.removeWebsiteLogin(deps, args),
   }),
+  list_repository_accounts: tool({
+    title: 'List connected GitHub accounts',
+    description: 'Owners and Admins can select a connected GitHub account before granting an Agent access to every repository the installation can reach. Use nextOffset for another page. Only accounts connected to this workspace appear.',
+    input: schemas.repositoryAccountsInput,
+    output: schemas.repositoryAccountsOutput,
+    openWorld: true,
+    run: connections.listRepositoryAccounts,
+  }),
+  list_repositories: tool({
+    title: 'Browse GitHub repositories',
+    description: 'Owners and Admins can browse repositories using the Agent and accountVersion from list_repository_accounts. Reads metadata only. Search applies within each page. Follow nextPage with the same query even when a page has no matches.',
+    input: schemas.repositoriesInput, output: schemas.repositoriesOutput, openWorld: true,
+    run: connections.listRepositories,
+  }),
   set_agent_repositories: tool({
     title: 'Set an Agent\'s GitHub repositories',
-    description: 'Set the whole list of GitHub repositories an Agent may work in, as owner/repo; owner/* keeps an account-wide grant the Agent already has. Repositories left out are removed. Send the version get_agent returned. Applies at once; repositories Chickpea cannot reach yet return needs_setup with a GitHub access link each, in setup and moreSetups.',
+    description: 'Replace the Agent’s GitHub repository list with owner/repo entries. Omitted repositories are removed immediately. For new owner/* access, ask explicitly about current and future repositories and include accountVersion from list_repository_accounts. Keep an existing wildcard by name. Send the version from get_agent. Unavailable repositories return needs_setup with GitHub links.',
     input: schemas.setAgentRepositoriesInput,
     output: schemas.setAgentRepositoriesOutput,
-    write: writeHints({ destructive: true }),
+    write: writeHints({ destructive: true, openWorld: true }),
     run: (deps, args) => connections.setAgentRepositories(deps, args),
   }),
   save_schedule: tool({

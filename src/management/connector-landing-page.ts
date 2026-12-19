@@ -15,13 +15,11 @@ import type { ManagementSetupRecord } from './types.ts';
 export interface ConnectorLandingPageInput {
   setup: ManagementSetupRecord;
   agent: CustomAgentConfig;
+  workspaceName?: string | undefined;
   avatarUrl?: string;
   failureMessage?: string;
   writeAvailable?: boolean;
-  /**
-   * A reconnect link re-authorizes one account, which keeps its owner and
-   * access, so the page shows both as that account has them, locked.
-   */
+  /** Reconnect keeps this owner and the Agent's current tools. */
   locked?: {
     ownerKind: 'member' | 'team';
     access?: 'read' | 'write' | 'reporting' | 'editing';
@@ -92,7 +90,7 @@ export function renderManagedConnectionSetupPage(input: ConnectorLandingPageInpu
       <main class="flow-shell setup-shell" aria-labelledby="flow-title">
         ${brandHeader()}
         <section class="flow-content">
-          ${agentIdentity(agent, input.avatarUrl)}
+          ${agentIdentity(agent, input.avatarUrl, input.workspaceName)}
           <h1 id="flow-title">${escapeHtml(heading)}</h1>
           <p class="setup-lead">${escapeHtml(lead)}</p>
           <section class="setup-card">
@@ -108,6 +106,9 @@ export function renderManagedConnectionSetupPage(input: ConnectorLandingPageInpu
                 <input type="hidden" name="access" value="${accessLane}">
                 <p>Review the permissions requested on the provider&#39;s sign-in screen. They may include permission to change data.</p>
                 <p id="access-help">Agent tools: ${escapeHtml(accessSummary)}${accessLane === 'read' ? ' This does not limit permissions granted during sign-in.' : ''}</p>
+                ${input.locked?.access === 'read' && input.writeAvailable
+                  ? '<label class="tool-option"><input type="checkbox" name="upgradeToWrite" value="1"><span class="tool-option-copy"><strong>Allow write access</strong><span>Sign in with permission to make changes. Choose individual write tools afterward. Current tools and schedules stay in place.</span></span></label>'
+                  : ''}
               </section>
               <p class="security-copy" data-sign-in-only>Sign-in opens in a secure ${escapeHtml(connector)} tab. Chickpea keeps a reference to the connected account and this Agent&rsquo;s access level &mdash; never your password or refresh tokens.</p>
               <p class="flow-notice" id="sign-in-notice" role="status"${notice ? '' : ' hidden'}>${escapeHtml(notice?.message ?? '')}</p>
@@ -238,7 +239,7 @@ export function renderCatalogConnectionSetupPage(input: ConnectorLandingPageInpu
       <main class="flow-shell setup-shell" aria-labelledby="flow-title">
         ${brandHeader()}
         <section class="flow-content">
-          ${agentIdentity(agent, input.avatarUrl)}
+          ${agentIdentity(agent, input.avatarUrl, input.workspaceName)}
           <h1 id="flow-title">Connect ${escapeHtml(connector)} to ${escapeHtml(agent.name)}</h1>
           <p class="setup-lead">${escapeHtml(preset.description)} <br>Nothing is attached until you continue.</p>
           <section class="setup-card">
@@ -579,8 +580,9 @@ function brandHeader(): string {
   return `<header class="brand-header">${CHICKPEA_WORDMARK_HTML}</header>`;
 }
 
-function agentIdentity(agent: CustomAgentConfig, avatarUrl?: string): string {
-  return `<div class="agent-identity">${agentAvatar(agent, avatarUrl)}<strong>${escapeHtml(agent.name)}</strong></div>`;
+function agentIdentity(agent: CustomAgentConfig, avatarUrl?: string, workspaceName?: string): string {
+  const label = workspaceName ? `${agent.name} in ${workspaceName}` : agent.name;
+  return `<div class="agent-identity">${agentAvatar(agent, avatarUrl)}<strong>${escapeHtml(label)}</strong></div>`;
 }
 
 function agentAvatar(agent: CustomAgentConfig, avatarUrl?: string): string {

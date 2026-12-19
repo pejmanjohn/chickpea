@@ -52,7 +52,7 @@ import { ManagementError } from '../types.ts';
 import { readAgentInCallerDm, resolveAgentModel, type AgentAdmissionReading } from './agent-run.ts';
 import { PRACTICE_RUN_MAX_WAIT_SECONDS } from './schemas.ts';
 import { removedTool } from './removed-v4.ts';
-import { admissionChecks, agentAdminFix, modelChecks } from './check.ts';
+import { admissionChecks, agentAdminFix, chooseToolsFix, modelChecks } from './check.ts';
 import { fail, fiveZeroCode, guideFirst, McpToolFailure, versionToken, type McpErrorFix } from './conventions.ts';
 import { agentConnectionsOf, when, type FiveZeroDeps } from './reads.ts';
 import type * as schemas from './schemas.ts';
@@ -248,7 +248,7 @@ async function ask(
   if (replayed) return done(await settle(store, { ...who, runToken: replayed.runToken }, replayed, timing, until));
   const member = await requireSlackDm(deps, reading);
   const resolved = await resolveAgentModel(reading);
-  const [model] = await modelChecks(deps, reading, resolved);
+  const [model] = await modelChecks(reading, resolved);
   if (model?.status === 'failing') {
     fail('model_unavailable', `${agent.name} can't run right now. ${model.plain ?? model.detail}`, model.fix ? { fix: model.fix } : {});
   }
@@ -629,11 +629,8 @@ export function practiceChecked(plan: RuntimePlanV2): Array<{ service: string; t
  * connection's tools are marked as reads with update_connection, by whoever
  * may change that connection, as in Admin. One whose allowed tools all say
  * they change things, or that allows none, has none update_connection would
- * mark: a custom one's tools are chosen in Admin first, and a catalog one
- * gets no fix, since Admin chooses no catalog service's tools. A managed
- * service's tools, and a reviewed connector's (Bugsnag or Meta Ads, added by
- * URL too), are marked by its catalog or its review, never by
- * update_connection, so their fix opens the Agent's page in Admin.
+ * mark. Inspect available tools before proposing additions. A catalog or
+ * reviewed service defines the marks itself.
  */
 async function practiceFix(
   deps: FiveZeroDeps,
@@ -644,7 +641,7 @@ async function practiceFix(
     if (!canManageOwnedResource(reading.actor, account)) return undefined;
     // update_connection marks only allowed tools whose server doesn't say they change things, and get_agent names none to allow.
     if (policy.allowedTools.every((tool) => mcpServerSaysWrites(policy, tool))) {
-      return policy.presetId ? undefined : agentAdminFix(deps, reading, 'Choose its tools in Admin');
+      return policy.presetId ? undefined : chooseToolsFix(reading.agent.id);
     }
     // The connectionId get_agent shows for it: its provider ID, or its own when two share one.
     const agentId = reading.agent.id;
@@ -652,8 +649,8 @@ async function practiceFix(
     const connectionId = lanes.find((id) => id === account.id) ?? lanes.find((id) => id === account.providerId) ?? account.id;
     return { label: markReadsLabel(practiceName(account.label)), tool: 'update_connection', arguments: { agentId, connectionId } };
   }
-  return policy.kind === 'managed' || isMcpToolReviewRequired(policy)
-    ? agentAdminFix(deps, reading, 'Open the Agent in Admin')
+  return (policy.kind === 'managed' || isMcpToolReviewRequired(policy)) && canManageOwnedResource(reading.actor, account)
+    ? chooseToolsFix(reading.agent.id)
     : undefined;
 }
 
@@ -890,6 +887,7 @@ function inputLabel(service: string | undefined, tool: string): string {
 }
 
 function sourceOf(service: string | undefined, tool: string): string {
+  if (!service && tool === 'bash') return "the Agent's sandbox";
   return service ?? (tool === WEB_SEARCH_TOOL_NAME || tool === READ_WEB_PAGE_TOOL_NAME ? WEB : 'a connected service');
 }
 

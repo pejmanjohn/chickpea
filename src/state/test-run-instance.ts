@@ -112,7 +112,17 @@ export async function readSettledAgentSubmissionBounded(
   const settled = await readAgentSubmissionBounded(env, target, { history: true });
   if (!settled?.history) return settled;
   const { history, ...settlement } = settled;
-  return { ...settlement, completed: { reply: replyFromSnapshot(history, target.submissionId), history } };
+  const id = target.submissionId;
+  const answeredBy = history.settlements.find(entry => entry.submissionId === id)?.answeredBySubmissionId;
+  const messages = history.messages.flatMap(message => {
+    if (message.role !== 'assistant' || (message.submissionId !== id && (!answeredBy || message.submissionId !== answeredBy))) return [];
+    const lastTool = message.parts.findLastIndex(part => part.type === 'dynamic-tool');
+    // Flue folds progress and the final answer into one message. Keep data from all steps.
+    const parts = message.parts.filter((part, i) => part.type !== 'text' || i > lastTool);
+    return [{ ...message, parts }];
+  });
+  const reply = replyFromSnapshot({ ...history, messages }, id);
+  return { ...settlement, completed: { reply, history } };
 }
 
 /**
@@ -133,10 +143,10 @@ export async function testRunSettlement(
   const reply = settled.completed?.reply;
   const text = reply ? withSlackDateFallbacks(reply.text).trim() : '';
   const routineResult = submittedRoutineResult(reply?.data[ROUTINE_RESULT_DATA_NAME]);
-  if (settled.outcome === 'completed' && (text || routineResult)) {
+  if (settled.outcome === 'completed' && reply) {
     const metadata = parseChickpeaResponseMetadata(reply?.metadata?.[CHICKPEA_RESPONSE_METADATA_KEY]);
-    const { components, captured } = await repliedComponents(reply?.data ?? {}, plan, `practice:${instanceId}`, now, carried, routineResult);
-    return {
+    const { components, captured, hasNewPost } = await repliedComponents(reply.data, plan, `practice:${instanceId}`, now, carried, routineResult);
+    if (text || routineResult || hasNewPost) return {
       kind: 'answered',
       ...practiceReply(text),
       ...plan ? practiceSteps(plan, submissionToolCalls(settled.completed!.history, submissionId)) : { read: [], skills: [], steps: [] },
@@ -216,7 +226,7 @@ async function repliedComponents(
   now: number,
   admitted: readonly UiSurfaceRecord[],
   routineResult?: TestRunResult['routineResult'],
-): Promise<{ components: NonNullable<TestRunResult['components']>; captured: UiSurfaceRecord[] }> {
+): Promise<{ components: NonNullable<TestRunResult['components']>; captured: UiSurfaceRecord[]; hasNewPost: boolean }> {
   // The conversation's earlier components, as this turn left them (an outcome written to its data), else as admitted; then this answer's own.
   const written = data[SLACK_CAPTURED_SURFACES_DATA_NAME];
   const carried = written === undefined ? admitted : parseCapturedSurfaces(written);
@@ -263,7 +273,8 @@ async function repliedComponents(
   });
   const captured = [...carried, ...onPosts.flatMap(({ surfaces }) => surfaces)];
   const later = new Map(onPosts.flatMap(({ post, surfaces }) => post > 1 ? surfaces.map(({ id }) => [id, post] as const) : []));
-  return { components: await capturedComponents({ surfaces: captured, tables, posts: later, now }), captured };
+  const hasNewPost = tables.length > 0 || onPosts.some(({ surfaces }) => surfaces.length > 0);
+  return { components: await capturedComponents({ surfaces: captured, tables, posts: later, now }), captured, hasNewPost };
 }
 
 /** The one valid result submitted, as a scheduled run requires it (routines/execution.ts); none otherwise. */
