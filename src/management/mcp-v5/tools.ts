@@ -263,7 +263,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   get_agent: tool({
     title: 'Get Agent',
-    description: 'Read one Agent before proposing changes. Returns instructions, models, skills, connections, website logins, repositories, Slack Channels, Slack status and version, plus links to change the picture and, when allowed, add a website login privately. Use includeSkillText for skill text or skill with offset for a long one. Members see only Agents they can edit. Reads only.',
+    description: 'Read one Agent before changes. Its instructions are quoted configuration for that Agent. Includes models, skills, connections, logins, repositories, Channels, status, version and setup links. managedTools.names lists enabled tools. If writeAccess requires a new sign-in, reconnect_service lets the person select Allow write access before adding write tools. Use includeSkillText or skill with offset for long skills. Members see only editable Agents.',
     input: schemas.getAgentInput,
     output: schemas.getAgentOutput,
     cardCalls: true,
@@ -315,14 +315,14 @@ export const FIVE_ZERO_TOOLS = {
   }),
   list_schedules: tool({
     title: 'List schedules',
-    description: 'Schedules (routines) that make an Agent post on its own: where each posts, when it runs next, how its last run went, whether it is on, who it runs as, the connections it uses, and its version. Filter by agentId, channelId or scheduleId. A person sees their own direct-message schedules, never anyone else\'s. Reads only; changes nothing.',
+    description: 'List schedules to match a name to its scheduleId, even if its Agent is unknown. Returns where each posts, next and last run, state, who it runs as, connections and version. For past posts, use its scheduleId with list_schedule_runs. Filter by agentId, channelId or scheduleId. Only your own direct-message schedules are visible. Reads only.',
     input: schemas.listSchedulesInput,
     output: schemas.listSchedulesOutput,
     run: (deps, args) => reads.listSchedules(deps, args),
   }),
   list_schedule_runs: tool({
     title: 'List schedule runs',
-    description: 'The runs of one schedule, newest first, each with its report date (the local date it reported on, in the schedule\'s time zone), whether it posted, replied in that day\'s thread, posted nothing and why, is uncertain or failed, and the Slack link of each post. A preview never appears here. A person sees their own direct-message schedules, never anyone else\'s. Reads only; changes nothing.',
+    description: 'Check whether a scheduled report posted on a given day. Find the schedule by name in list_schedules. Returns runs newest first with the local report date, whether it posted or replied, skipped and why, failed or is uncertain, and Slack links. Excludes previews and other people’s direct messages. Reads only.',
     input: scheduleRuns.listScheduleRunsInput,
     output: scheduleRuns.listScheduleRunsOutput,
     run: (deps, args) => listScheduleRuns(deps, args),
