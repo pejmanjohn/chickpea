@@ -2286,6 +2286,17 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.equal((await currentAgent()).instructions, instructions);
         });
 
+        await parity('a description edit that also reconciles Slack presence', async engine => {
+          const agent = await currentAgent();
+          const result = await scripted(engine, 'Change your description to Parcel desk.',
+            [authoring, apply(agent.revision, { description: 'Parcel desk' })], 'Updated the description.');
+          assert.equal(cards(result.mark), 0);
+          assert.match(result.outputs[1]!, /applied/);
+          const updated = await currentAgent();
+          assert.equal(updated.description, 'Parcel desk');
+          assert.ok(updated.revision > agent.revision + 1);
+        });
+
         await parity('review and addressed approval', async engine => {
           const agent = await currentAgent();
           const result = await scripted(engine, 'Propose a Parcel desk description and a preference for metric units.',

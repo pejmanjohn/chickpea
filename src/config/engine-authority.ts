@@ -109,7 +109,9 @@ function revisionAfterEdits(stores: TagStateStores, request: EngineAuthorityRequ
       if (!op || (op.kind !== 'update_agent' && op.kind !== 'set_agent_image_model') ||
           op.agentId !== request.agentId || op.expectedRevision !== revision) continue;
       const changed = outcome.changed?.find(ref => ref.kind === 'agent' && ref.id === request.agentId);
-      if (changed?.revision === revision + 1) revision = changed.revision;
+      // A single presentation edit also reconciles Slack presence. Its
+      // receipt names the final revision after those system writes.
+      if (changed?.revision && changed.revision > revision) revision = changed.revision;
     }
   }
   return revision === request.agentRevision ? undefined : revision;
