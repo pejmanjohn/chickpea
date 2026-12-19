@@ -1208,6 +1208,10 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   private buildStores(db: DoSqlStateDb): TagStateStores {
     const stores = buildTagStateStores(db, this.env as PlatformEnv, {
       gatewayLeaseOwner: this.instanceId,
+      afterEngineStop: () => {
+        const env = this.env as PlatformEnv;
+        if (env.ENGINE) this.engineBackground(import('./routines/engine-stop.ts').then(m => m.drainEngineStops(stores.routines, env)));
+      },
       // A board write through this store's own ports went through: a failed arm leaves it for the next write or alarm.
       afterBoardWrite: () => stores.board().then((board) => this.armBoardDrain(board)).catch((error: unknown) => {
         console.warn('[chickpea] Work Board alarm was not armed', error instanceof Error ? error.name : typeof error);
@@ -2315,6 +2319,15 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     if (request.kind === 'engine_execution') {
       const { executionReply } = await import('./routines/engine-execution.ts');
       return this.call(stores => executionReply(stores.routines, request));
+    }
+    const env = this.env as PlatformEnv;
+    if (request.kind === 'drain_engine_stops') {
+      const local = this.call(stores => stores.routines);
+      if (!local.ok) return local;
+      if (request.v !== 1 || !env.ENGINE) throw new Error('Unsupported engine Stop drain.');
+      const { drainEngineStops } = await import('./routines/engine-stop.ts');
+      await drainEngineStops(local.value, env);
+      return { ok: true, value: { kind: 'engine_stops', v: 1 } };
     }
     return this.call((stores) => stores.routines.execute(request));
   }

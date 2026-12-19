@@ -34,7 +34,7 @@ for (const [change, decision] of [
 }
 
 test('only the winning attempt and persisted submission have authority until first settlement', async t => {
-  const { stores, env, subject, slack, attach, settle } = await fixture(t, false);
+  const { db, stores, env, subject, slack, attach, settle, control } = await fixture(t, false);
   const check = () => checkEngineAuthority(stores, subject, env);
   assert.equal(check(), 'turn_ended');
   attach();
@@ -45,9 +45,19 @@ test('only the winning attempt and persisted submission have authority until fir
   }
   assert.notEqual(checkEngineAuthority(stores, { ...slack, kind: 'unknown' } as never, env), 'allowed');
   assert.notEqual(checkEngineAuthority(stores, subject, { ...env, CHICKPEA_NATIVE_ENGINES: '[]' }), 'allowed');
+  const receipt = (id: string) => db.run(
+    "UPDATE routine_run_admissions SET flue_agent_receipt_json = json_set(flue_agent_receipt_json, '$.submissionId', ?)", id);
+  receipt('other');
+  assert.equal(check(), 'turn_ended');
+  receipt(subject.submissionId);
+  assert.equal(check(), 'allowed');
   assert.equal(settle().status, 'running');
   assert.equal(check(), 'turn_ended');
   assert.equal(checkEngineAuthority(stores, slack, env), 'allowed');
+  control('pause');
+  assert.equal(stores.routines.claimDelivery({
+    occurrenceId: subject.occurrenceId, at: START, leaseUntil: START + 10,
+  }), 'superseded');
 });
 
 test('only an exact versioned execution reply permits an occurrence authority call, never a Slack allow', async t => {

@@ -38,7 +38,7 @@ export class EngineLinkRefused extends Error {
 }
 
 export class MainTiming extends EngineTiming {
-  launchRef = randomUUID();
+  launchRef: string = randomUUID();
   firstLink?: ReturnType<EngineTiming['start']>;
   answer?: ReturnType<EngineTiming['start']>;
 }
@@ -187,7 +187,7 @@ function createHost(
         permit = 1;
         consumer = randomUUID();
       }
-      if (!owner && timing) timing.launchRef = job.submissionId;
+      if (!owner && timing && !firstJobId) timing.launchRef = job.submissionId;
       owner ??= { turn, first: job };
       const replaces = opened.at(-1);
       let history: { restore: CompletedSlackTool[]; restoredFileCheck?: RestoredFileCheck } = { restore: [] };

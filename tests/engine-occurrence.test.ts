@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 import { engineSandboxId, engineOwnerId, occurrenceId } from '../src/sandbox/native/engine-config.ts';
 import type { EngineLinkCall } from '../src/sandbox/native/engine-contract.ts';
+import { placeholder as freshPlaceholder } from '../src/sandbox/native/engine-grant.ts';
 import * as hosts from '../src/sandbox/native/engine-host.ts';
 import { setup, startCommand, turn } from './fixtures/engine-container.ts';
 
@@ -16,8 +17,10 @@ function fixture(t: TestContext, engine: 'claude-code' | 'codex' = 'claude-code'
     model: engine === 'codex' ? 'openai/gpt-5.5' : 'anthropic/claude-sonnet-4-6',
     firstJobId: randomUUID(), expiresAt: clock.now + 600_000 };
   const host = hosts.occurrenceHost(undefined, target, { sandbox });
+  const timing = new hosts.MainTiming();
   const start = async () => {
-    const session = host.open();
+    const session = host.open(timing);
+    assert.notEqual(timing.launchRef, target.firstJobId);
     await session.exchange({ job: session.job, command: startCommand });
     await session.exchange({ job: session.job, command: { kind: 'permit', seq: 1 } });
     return session;
@@ -80,7 +83,8 @@ for (const engine of ['claude-code', 'codex'] as const) {
 }
 
 test('a scheduled claim cannot prepare, attach early or exceed a full owner pool', async t => {
-  const { host, deps, link, clock, container } = fixture(t);
+  const { host, deps, link, clock, container, target } = fixture(t);
+  const logs = t.mock.method(console, 'info', () => {});
   const turn = host.turn;
   assert.equal((await link({ op: 'prepare', turn, engine: 'claude-code', readyBy: clock.now + 1000 })).ok, false);
   const request = { job: host.open().job, command: startCommand };
@@ -91,6 +95,8 @@ test('a scheduled claim cannot prepare, attach early or exceed a full owner pool
   });
   assert.deepEqual(await link({ op: 'claim', turn, request }), { ok: false, reason: 'capacity' });
   assert.equal(container.calls.started.length, 0);
+  assert.ok(logs.mock.callCount() > 0);
+  assert.ok(!JSON.stringify(logs.mock.calls.map(call => call.arguments)).includes(target.firstJobId));
 });
 
 test('Stop by first job revokes a replacement while its tool is pending, even after a host restart', async t => {
@@ -117,6 +123,7 @@ test('a scheduled Stop before cold claim fences the delayed first job', async t 
 test('eviction between cold claim and permit loses the projection and leaves nothing spendable', async t => {
   const { host, container, restart, egress } = fixture(t);
   const session = host.open();
+  assert.equal((await egress({ op: 'spend', placeholder: freshPlaceholder(host.turn), model: turn.apiModel })).allow, false);
   await session.exchange({ job: session.job, command: startCommand });
   const placeholder = container.launches[0]!.placeholder;
   const spend = () => egress({ op: 'spend', model: turn.apiModel, placeholder });

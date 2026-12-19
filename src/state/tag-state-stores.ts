@@ -90,7 +90,7 @@ export interface TagStateStores {
 export function buildTagStateStores(
   db: StateDb,
   env: PlatformEnv,
-  options: { gatewayLeaseOwner: string; afterBoardWrite?: () => Promise<void> },
+  options: { gatewayLeaseOwner: string; afterBoardWrite?: () => Promise<void>; afterEngineStop?: () => void },
 ): TagStateStores {
   const installationBinding = new InstallationBindingLogic(db, env);
   const objectInventory = new InstallationObjectInventoryLogic(db, env);
@@ -126,7 +126,7 @@ export function buildTagStateStores(
     presentations: new SlackRunPresentationStoreLogic(db),
     uiSurfaces: new UiSurfaceStoreLogic(db),
     memory: new MemoryStoreLogic(db),
-    routines: new RoutineStoreLogic(db, Date.now, objectInventory),
+    routines: new RoutineStoreLogic(db, Date.now, objectInventory, options.afterEngineStop),
     usage: new UsageStoreLogic(db),
     management: new ManagementStoreLogic(db),
     board: boardLoader(db),

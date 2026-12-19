@@ -19320,6 +19320,12 @@
         },
         {
           "object": {
+            "kind": "\"drain_engine_stops\"",
+            "v": "1"
+          }
+        },
+        {
+          "object": {
             "kind": "\"get_confirmation\"",
             "tokenHash": "string"
           }
@@ -19545,6 +19551,12 @@
                 "\"superseded\""
               ]
             }
+          }
+        },
+        {
+          "object": {
+            "kind": "\"engine_stops\"",
+            "v": "1"
           }
         },
         {

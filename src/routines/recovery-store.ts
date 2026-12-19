@@ -95,12 +95,11 @@ export function claimRunningObservation(store: RecoveryStore, input: ClaimRoutin
     if (run.observationOwner && run.observationOwner !== input.owner && (run.observationLeaseUntil ?? 0) > input.at) {
       return 'held';
     }
-    store.db.run(
+    return store.db.run(
       `UPDATE routine_runs SET observation_owner = ?, observation_lease_until = ?
-       WHERE id = ? AND status = 'running'`,
+       WHERE id = ? AND status = 'running' AND json_extract(engine_run_json, '$.stopPending') IS NULL`,
       input.owner, input.leaseUntil, run.id,
-    );
-    return 'claimed';
+    ).changes ? 'claimed' : 'superseded';
   });
 }
 
@@ -138,7 +137,9 @@ export function claimNoticeDelivery(store: RecoveryStore, input: ClaimRoutineNot
     }
     store.db.run(
       `UPDATE routine_runs SET notice_delivery_status = 'leased', notice_delivery_lease_until = ?, notice_kind = ?
-       WHERE id = ? AND notice_delivery_status = 'none'`,
+       WHERE id = ? AND notice_delivery_status = 'none'
+         AND json_extract(engine_run_json, '$.stopPending') IS NULL
+         AND (engine_run_json IS NULL OR status != 'skipped')`,
       input.leaseUntil, input.kind, run.id,
     );
     return store.getRun(run.id)?.noticeDeliveryStatus === 'leased' ? 'claimed' : 'superseded';
@@ -334,7 +335,8 @@ export function listRecoveryEvents(store: RecoveryStore, input: ListRoutineRecov
 export function settleExpiredRuns(store: BackstopStore, at: number): number {
   if (!Number.isSafeInteger(at)) throw invalid('routine_maintenance_invalid', 'Routine maintenance time is invalid.');
   const candidates = store.db.all(
-    `SELECT id FROM routine_runs WHERE status = 'running' AND deadline_at + ? < ? ORDER BY deadline_at, id LIMIT 100`,
+    `SELECT id FROM routine_runs WHERE status = 'running' AND deadline_at + ? < ?
+       AND json_extract(engine_run_json, '$.stopPending') IS NULL ORDER BY deadline_at, id LIMIT 100`,
     ROUTINE_LIMITS.deliveryLeaseMs, at,
   );
   let settled = 0;
@@ -390,7 +392,7 @@ function settleExpiredRun(store: BackstopStore, occurrenceId: string, at: number
  * Slack write its ledgers hold as unconfirmed, or a write tool its plan
  * mounted outside them. A connector capability counts as a write here.
  */
-function unsettledWritesUncertain(store: BackstopStore, run: RoutineRun): boolean {
+export function unsettledWritesUncertain(store: BackstopStore, run: RoutineRun): boolean {
   const plan = (run.flueAgentEnvelope?.initialData as { runtimePlan?: unknown } | undefined)?.runtimePlan;
   if (planWritesOutsideLedgers(plan, () => true)) return true;
   if (!store.db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'")) return false;

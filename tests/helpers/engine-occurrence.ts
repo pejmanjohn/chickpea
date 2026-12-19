@@ -25,7 +25,8 @@ export async function fixture(t: TestContext, receipt = true) {
   t.after(() => db.close());
   const routine = await kit.add();
   const run = await kit.manual();
-  const stores = buildTagStateStores(db, {}, { gatewayLeaseOwner: 'fixture' });
+  const afterEngineStop = t.mock.fn(() => state().stopPending);
+  const stores = buildTagStateStores(db, {}, { gatewayLeaseOwner: 'fixture', afterEngineStop });
   const ports = localGatewayAppStores(stores);
   const { routines, turnJobs, config } = stores;
   const job = turnJob(run.id);
@@ -90,5 +91,5 @@ export async function fixture(t: TestContext, receipt = true) {
   const control = (action: 'pause' | 'disable' | 'resume', expectedVersion = 1) => routines.execute({
     kind: 'control', input: { ...actor, action, expectedVersion, routineId: routine.id, idempotencyKey: 'old:' + action },
   });
-  return { ...kit, stores, env, subject, slack, prepare, attach, settle, control, marker, state, payer, account, agent, plan };
+  return { ...kit, stores, env, afterEngineStop, subject, slack, prepare, attach, settle, control, marker, state, payer, account, agent, plan };
 }

@@ -146,19 +146,23 @@ async function together<A, B>(first: Promise<A>, second: Promise<B>): Promise<[A
 
 class CompanionTiming extends EngineTiming {
   readonly refs: TimingRefs;
+  private readonly occurrence: boolean;
   daemon?: number[];
   firstRequest?: ReturnType<EngineTiming['start']>;
 
   received(id: string, at: number) {
-    this.refs.launchRef = id;
+    if (!this.occurrence) this.refs.launchRef = id;
+    this.first = id;
     const start = Math.max(0, this.now() - (Date.now() - at));
     this.start('link', 'claim_received', start)('ok', undefined, start);
     this.firstRequest = this.start('provider', 'claim_to_first_request', start);
   }
 
-  constructor(turn: Pick<EngineTurnRef, 'turnJobId'>, first: string, origin?: ReturnType<typeof engineTimingOrigin>) {
+  constructor(turn: Pick<EngineTurnRef, 'turnJobId'>, public first: string, origin?: ReturnType<typeof engineTimingOrigin>) {
     super(origin);
-    this.refs = { turnRef: opaqueTurnRef(turn.turnJobId)!, launchRef: first };
+    // The first job of an occurrence is durable Stop state. Keep it out of traces.
+    this.occurrence = isOccurrenceRef(turn.turnJobId);
+    this.refs = { turnRef: opaqueTurnRef(turn.turnJobId)!, launchRef: this.occurrence ? randomUUID() : first };
   }
 
   end() {
@@ -226,7 +230,7 @@ export class EngineState {
         return await this.serial(() => this.prepare(call, origin));
       }
       const { job } = call.request;
-      if (call.op === 'claim' && !call.replaces && this.instance?.timing.refs.launchRef !== job.submissionId) {
+      if (call.op === 'claim' && !call.replaces && this.instance?.timing.first !== job.submissionId) {
         opening = new CompanionTiming(call.turn, job.submissionId);
         admitted = opening.start('link', 'admission');
       }
@@ -1085,7 +1089,7 @@ export class EngineState {
     const { store } = this.deps;
     if (!matchesRoute(turn, first) || opened[0] !== first.submissionId) return refuse('no_grant');
     const timing = this.instance?.timing;
-    const start = timing?.refs.launchRef === first.submissionId ? timing.now() : undefined;
+    const start = timing?.first === first.submissionId ? timing.now() : undefined;
     // Only orphaned requests lack a Flue recorder. Preserve the count through
     // destruction so a lost release reply can be retried by the same job.
     let spent: number | undefined;
