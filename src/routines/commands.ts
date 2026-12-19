@@ -315,13 +315,11 @@ async function executeRoutineCommand(
     const icon = command.action === 'pause' ? '⏸️' : command.action === 'resume' ? '▶️' : '⏹️';
     return `${icon} **Routine ${verb}**\n**Name:** ${updated.name}\n**ID:** \`${updated.id}\``;
   }
-  if (command.kind === 'run' || command.kind === 'clone') {
+  if (command.kind === 'run') {
     const refusal = await (await import('./schedule-availability.ts')).scheduleRefusal(config, {
       routineId: routine.id, actorMembershipId: turn.actorMembershipId, kind: command.kind,
     });
     if (refusal) return refusal;
-  }
-  if (command.kind === 'run') {
     const authority = await resolveAuthority(routine, env);
     if (assignment && !isChickpeaAssignment(assignment) &&
         authority.reference.agentId !== assignment.agentId) return notFoundText();
@@ -346,6 +344,13 @@ async function executeRoutineCommand(
     return `▶️ **Routine queued**\n**Name:** ${routine.name}`;
   }
   if (command.kind === 'clone') {
+    const sourceReference = await config.getAgentScheduleReference(routine.id);
+    if (!sourceReference) throw new RoutineStateError('routine_access_denied', 'The source schedule account requirements are unavailable.');
+    const agentId = routine.destination.kind === 'channel' && assignment ? assignment.agentId : sourceReference.agentId;
+    const refusal = await (await import('./schedule-availability.ts')).scheduleRefusal(config, {
+      agentId, actorMembershipId: turn.actorMembershipId,
+    });
+    if (refusal) return refusal;
     requireRoutineScheduling(capability);
     if (routine.triggerKind === 'once') {
       throw new RoutineStateError(
@@ -353,8 +358,6 @@ async function executeRoutineCommand(
         'Create a new one-time job with a future time instead of cloning this one.',
       );
     }
-    const sourceReference = await config.getAgentScheduleReference(routine.id);
-    if (!sourceReference) throw new RoutineStateError('routine_access_denied', 'The source schedule account requirements are unavailable.');
     const projection = normalizeRoutineSchedule(routine.scheduleInput, routine.timezone, now());
     const owningAssignment = routine.destination.kind === 'direct_thread'
       ? (await resolveAuthority(routine, env)).assignment
@@ -374,7 +377,7 @@ async function executeRoutineCommand(
         'The schedule was not created because its Agent or Runs as member was unavailable.',
       );
     }
-    if (sourceReference.agentId !== owningAssignment.agentId) {
+    if (agentId !== owningAssignment.agentId) {
       const refusal = await (await import('./schedule-availability.ts')).scheduleRefusal(config, {
         agentId: owningAssignment.agentId, actorMembershipId,
       });

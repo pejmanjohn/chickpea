@@ -1,5 +1,5 @@
 import { scheduleKit } from './helpers/funded-schedule.ts';
-import { AGENT } from './helpers/agent-recipe-setup.ts';
+import { ADMIN, AGENT, CREATOR } from './helpers/agent-recipe-setup.ts';
 import { enroll } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -701,14 +701,16 @@ for (const action of ['clone', 'run', 'resume']) {
   });
 }
 
-test('exact commands clone and run a Channel schedule as its paying creator', async t => {
+for (const runsAs of [CREATOR, ADMIN]) test(runsAs === CREATOR
+  ? 'exact commands clone and run a Channel schedule as its paying creator'
+  : 'a creator can clone a held teammate schedule and only the copy runs', async t => {
   const { routeForEnrollment } = await import('./fixtures/engine-binding.ts');
   const f = await scheduleKit();
   t.after(() => f.db.close());
   t.after(routeForEnrollment(AGENT, f.actor.actorId));
   t.mock.method(Date, 'now', () => NOW);
   await f.join();
-  const { id, workspaceId, channelId } = await f.add();
+  const { id, workspaceId, channelId } = await f.add('routine_source', runsAs);
   await enroll(f.config, AGENT);
   const agent = await f.config.getAgent(AGENT);
   const command = (action: string) => handleRoutineSlackRequestImpl({
@@ -725,6 +727,16 @@ test('exact commands clone and run a Channel schedule as its paying creator', as
   const copy = (await f.routines.listRoutines()).find(routine => routine.id !== id);
   assert.ok(copy, cloned ?? 'Missing clone reply');
   assert.equal((await f.config.getAgentScheduleReference(copy.id))?.runsAsMembershipId, f.actor.actorId);
+  if (runsAs === ADMIN) {
+    const { runs } = await f.routines.claimDueSchedules({ now: copy.nextRunAt!, limit: 2, owner: 'timer' });
+    assert.deepEqual(runs.map(r => r.routineId), [copy.id]);
+    assert.equal(runs[0]!.status, 'queued');
+    const marker = f.db.get('SELECT engine_run_json FROM routine_runs WHERE id = ?', runs[0]!.id);
+    assert.equal(JSON.parse(String(marker?.engine_run_json)).runsAsMembershipId, CREATOR);
+    assert.equal((await f.routines.getRoutine(id))?.pausedReason, 'schedule_unavailable');
+    assert.equal((await f.config.getAgentScheduleReference(id))?.runsAsMembershipId, ADMIN);
+    return;
+  }
   const manual = await command('run');
   assert.equal((await f.routines.listRuns({ routineId: id })).length, 1, manual ?? 'Missing run reply');
   assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');

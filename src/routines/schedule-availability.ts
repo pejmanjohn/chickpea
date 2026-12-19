@@ -14,7 +14,7 @@ export async function scheduleRefusal(
   if (bound) {
     const route = scheduleRoute(bound.agentId, bound.runsAsMembershipId, await config.getAgentFunding(bound.agentId));
     if (route === 'unavailable' || (route === 'engine' &&
-        (kind === 'run' || kind === 'run_routine' || kind === 'clone') &&
+        (kind === 'run' || kind === 'run_routine') &&
         actorMembershipId !== bound.runsAsMembershipId)) return SCHEDULE_AGENT_NOT_AVAILABLE;
   }
   // A preview has no scheduled principal. It still needs ordinary funding.
