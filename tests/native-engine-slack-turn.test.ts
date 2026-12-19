@@ -368,7 +368,7 @@ function piStandIn() {
     contextWindow: 200_000, maxTokens: 8_192,
   } as Model<'anthropic-messages'>;
   const script: PiReply[] = [];
-  const pending: { abort?: () => Promise<void> } = {};
+  const pending: { abort?: () => Promise<void>; react?: boolean } = {};
   const replies: Message[][] = [];
   const answer = (sent: Model<string>, content: AssistantMessage['content'], signal?: AbortSignal): AssistantMessageEventStream => {
     const stream = createAssistantMessageEventStream();
@@ -410,6 +410,12 @@ function piStandIn() {
     requests.push(currentModelRequestPurpose() ?? 'unknown');
     if (currentModelRequestPurpose() === 'attachment') return answer(sent, [{ type: 'text', text: 'A label skill.' }]);
     if (currentModelRequestPurpose() === 'intent') {
+      if (JSON.stringify(context.messages).includes('Judge only whether the person')) {
+        return answer(sent, [{ type: 'text', text: JSON.stringify({ approval: 'other' }) }]);
+      }
+      if (pending.react) return answer(sent, [{ type: 'text', text: JSON.stringify({
+        disposition: 'react_only', reason: 'pure_ack', reaction: 'agreement', target: 'trigger',
+      }) }]);
       return answer(sent, [{ type: 'text', text: JSON.stringify({ disposition: 'reply', reason: 'substantive_request' }) }]);
     }
     // Exercise the provider fetch wrapper against the in-process HTTP stand-in.
@@ -2181,7 +2187,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
 
         // Run the same tool script on both providers. Only the live revision and
         // idempotency keys vary. The Slack delivery and every write are real.
-        async function scripted(engine: boolean, text: string, calls: ScriptCall[], reply: string, upload = false) {
+        async function scripted(engine: boolean, text: string, calls: ScriptCall[], reply: string, upload = false, thread?: string) {
           resolutions = pi.requests.length = 0;
           const before = pi.replies.length;
           if (engine) standIn.seen.script = { calls, reply };
@@ -2191,7 +2197,11 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             }
             pi.script.push(() => [{ type: 'text', text: reply }]);
           }
-          const turn = await say({ user: OWNER, text, mode: 'script', ...(upload ? { files: [skillFile] } : {}) });
+          const turn = await say({
+            user: OWNER, text, mode: 'script',
+            ...(upload ? { files: [skillFile] } : {}),
+            ...(thread ? { thread } : {}),
+          });
           if (engine) {
             assert.deepEqual([resolutions, pi.requests], [0, []]);
             assert.equal(turn.turnRow.credential, null);
@@ -2309,6 +2319,21 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.equal((await currentAgent()).description, 'Parcel desk');
           assert.equal((await currentAgent()).instructions, instructions);
           if (engine) assert.deepEqual([resolutions, pi.requests], [0, []]);
+        });
+
+        await parity('a tentative reply to a pending change', async engine => {
+          const agent = await currentAgent();
+          const result = await scripted(engine, 'Change the description and the unit preference together.',
+            [authoring, apply(agent.revision, { instructions, description: 'Parcel desk' })], 'Please review both changes.');
+          assert.equal(cards(result.mark), 1);
+          pi.pending.react = true;
+          try {
+            const reply = await scripted(engine, 'Seems plausible.', [], 'The changes are still pending.', false, result.root);
+            assert.equal(cards(reply.mark), 0);
+            assert.equal((await currentAgent()).revision, agent.revision);
+          } finally {
+            delete pi.pending.react;
+          }
         });
 
         await t.test('another member editing during a successful write ends the subscription turn', async () => {

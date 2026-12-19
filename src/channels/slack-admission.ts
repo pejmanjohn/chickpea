@@ -457,6 +457,9 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
           }).catch(() => {
             console.warn('[chickpea] approval judgment usage was not recorded');
           });
+          // Only a direct reply to the latest proposal reaches this judge.
+          // An unclear answer grants nothing, but it still deserves a reply.
+          if (judgment.approval === 'other') turn.interactionIntent = { disposition: 'reply', reason: 'substantive_request' };
           return judgment.approval;
         },
       }).catch((err: unknown) => {
@@ -509,7 +512,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
           ? assignment.instructions
           : assignment.agent.instructions,
     });
-    if (immediateIntent) turn.interactionIntent = immediateIntent;
+    if (immediateIntent) turn.interactionIntent ??= immediateIntent;
   }
 
   // Inbound reactions are candidates, not durable work.
