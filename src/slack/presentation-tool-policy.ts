@@ -516,8 +516,8 @@ function userMessageTexts(message: Extract<LlmMessage, { role: 'user' }>): strin
 export const answerBatchClock = () => submissionPolicy.getStore()?.batch;
 
 /** A scheduling hint only. The receipt relay still decides what may reach Slack. */
-export function hostAnswerRelease(env: Parameters<typeof answerReleaseSetting>[0], message?: string) {
-  const setting = answerReleaseSetting(env);
+export function hostAnswerRelease(env: Parameters<typeof answerReleaseSetting>[0], message?: string, channelId?: string) {
+  const setting = answerReleaseSetting(env, channelId);
   if (!setting) return false;
   // Before dispatch there is no tool history. Flue supplies the live policy at attach.
   if (message === undefined) return canBatchAnswer(true) && setting;

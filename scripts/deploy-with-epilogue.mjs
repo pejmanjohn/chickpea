@@ -188,7 +188,7 @@ try {
     || deployArgs.includes('--dry-run') || process.env.CI || process.env.WORKERS_CI)) {
     throw new Error('Native engines require a claimed standalone QA deployment.');
   }
-  let hostRelease = false;
+  let releaseMode;
   let releaseChars = false;
   // Consume the lane's --var here so Wrangler cannot override the reviewed overlay after the build.
   for (let i = 0; i < deployArgs.length; i++) {
@@ -208,10 +208,12 @@ try {
         throw new Error('Engine bindings cannot be supplied as Worker variables.');
       }
       if (engineEnabled && value?.startsWith('CHICKPEA_SLACK_ANSWER_RELEASE:')) {
-        if (value !== 'CHICKPEA_SLACK_ANSWER_RELEASE:host') {
-          throw new Error('CHICKPEA_SLACK_ANSWER_RELEASE must be host.');
+        const mode = value.slice('CHICKPEA_SLACK_ANSWER_RELEASE:'.length);
+        if (mode !== 'host' && mode !== 'declared') {
+          throw new Error('CHICKPEA_SLACK_ANSWER_RELEASE must be host or declared.');
         }
-        hostRelease = true;
+        if (releaseMode && releaseMode !== mode) throw new Error('Conflicting CHICKPEA_SLACK_ANSWER_RELEASE values.');
+        releaseMode = mode;
         if (arg === '--var') i++;
         continue;
       }
@@ -229,8 +231,8 @@ try {
       throw new Error('Only the route list and --profile are supported for native engine deployments.');
     }
   }
-  if (releaseChars && !hostRelease) {
-    throw new Error('CHICKPEA_SLACK_ANSWER_RELEASE_CHARS requires CHICKPEA_SLACK_ANSWER_RELEASE:host.');
+  if (releaseChars && releaseMode === 'declared') {
+    throw new Error('CHICKPEA_SLACK_ANSWER_RELEASE_CHARS cannot be used with CHICKPEA_SLACK_ANSWER_RELEASE:declared.');
   }
   if (installationLane) {
     if (!explicitProductionTarget || requestedDeploymentTarget) throw new Error('A borrowed installation uses the ordinary explicitly selected Worker in its isolated installation checkout.');

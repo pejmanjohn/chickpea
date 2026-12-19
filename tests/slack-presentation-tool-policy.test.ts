@@ -573,7 +573,7 @@ test('ordinary model access batches only offered host or declared Slack reply st
     await withSubmission(async () => {
       observeTurn([{ role: 'user', content: currentPrompt(mode !== 'unoffered') }]);
       if (mode === 'declared') await executeTool(SLACK_STREAM_ANSWER_TOOL_NAME, 'declare', async () => 'ok');
-      const env = mode === 'host' || mode === 'unoffered' ? { CHICKPEA_SLACK_ANSWER_RELEASE: 'host' } : {};
+      const env = { CHICKPEA_SLACK_ANSWER_RELEASE: mode === 'host' || mode === 'unoffered' ? 'host' : 'declared' };
       await withDeploymentLane(env, 'first-word', 'reply', async () => {
         const source = createAssistantMessageEventStream();
         const stream = modelAccessRequest(model.provider, model, {}).send(() => source);
@@ -646,7 +646,7 @@ for (const reason of ['aborted', 'error'] as const) {
     await withSubmission(async () => {
       observeTurn([{ role: 'user', content: currentPrompt() }]);
       await executeTool(SLACK_STREAM_ANSWER_TOOL_NAME, 'declare', async () => 'ok');
-      await withDeploymentLane({}, 'first-word', 'reply', async () => {
+      await withDeploymentLane({ CHICKPEA_SLACK_ANSWER_RELEASE: 'declared' }, 'first-word', 'reply', async () => {
         const source = createAssistantMessageEventStream();
         const abort = new AbortController();
         const stream = modelAccessRequest(model.provider, model, { signal: abort.signal }).send(() => source);

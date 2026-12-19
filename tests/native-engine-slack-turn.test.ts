@@ -1425,7 +1425,9 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'I can propose workspace changes.']]);
         });
 
-        await t.test('a declared answer reaches Slack while the CLI is still writing it', async () => {
+        await t.test('a declared answer reaches Slack while the CLI is still writing it', async t => {
+          laneEnv!.CHICKPEA_SLACK_ANSWER_RELEASE = 'declared';
+          t.after(() => { delete laneEnv!.CHICKPEA_SLACK_ANSWER_RELEASE; });
           const turn = await streamedTurn('stream');
           assert.ok(turn.traces.some(t => t.spans.some(s => s.phase === 'authorize_prefix')));
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, PARAGRAPH + '\n\n' + ENDING]]);

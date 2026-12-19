@@ -168,6 +168,9 @@ test('bound main deploy forwards only validated Slack answer release settings al
     ['--var=' + chars + '100', '--var=' + host],
     ['--var', host, '--var', chars + '4000'],
     ['--var', host],
+    ['--var', 'CHICKPEA_SLACK_ANSWER_RELEASE:declared'],
+    ['--var', chars + '400'],
+    ['--var=' + chars + '120'],
   ]) {
     const result = runHarness(harness, [...args, ...flags], env);
     assert.equal(result.status, 0, result.stderr);
@@ -187,13 +190,17 @@ test('bound main deploy refuses invalid Slack settings, other vars and engine se
     assert.notEqual(result.status, 0);
     assert.equal(result.stderr.trim(), message);
   }
-  for (const value of ['', 'HOST', 'host:fake-secret']) {
-    refused(['--var', 'CHICKPEA_SLACK_ANSWER_RELEASE:' + value], 'CHICKPEA_SLACK_ANSWER_RELEASE must be host.');
+  for (const value of ['', 'HOST', 'host:fake-secret', 'declared:fake-secret']) {
+    refused(['--var', 'CHICKPEA_SLACK_ANSWER_RELEASE:' + value], 'CHICKPEA_SLACK_ANSWER_RELEASE must be host or declared.');
   }
   for (const value of ['', '99', '4001', '100.5', '1e3', '400:fake-secret']) {
     refused(['--var', host, '--var=' + chars + value], 'CHICKPEA_SLACK_ANSWER_RELEASE_CHARS must be an integer from 100 to 4000.');
   }
-  refused(['--var', chars + '400'], 'CHICKPEA_SLACK_ANSWER_RELEASE_CHARS requires CHICKPEA_SLACK_ANSWER_RELEASE:host.');
+  const declared = 'CHICKPEA_SLACK_ANSWER_RELEASE:declared';
+  for (const flags of [['--var', chars + '400', '--var', declared], ['--var=' + declared, '--var=' + chars + '120']]) {
+    refused(flags, 'CHICKPEA_SLACK_ANSWER_RELEASE_CHARS cannot be used with CHICKPEA_SLACK_ANSWER_RELEASE:declared.');
+  }
+  refused(['--var', declared, '--var', host], 'Conflicting CHICKPEA_SLACK_ANSWER_RELEASE values.');
   refused(['--var', host, '--var', 'CHICKPEA_SLACK_ANSWER_RELEASE_OTHER:host'],
     'Only the route list and --profile are supported for native engine deployments.');
   for (const name of ['NATIVE_ENGINE_CLAUDE_TOKEN', 'NATIVE_ENGINE_CODEX_AUTH']) {

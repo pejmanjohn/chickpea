@@ -88,7 +88,7 @@ test('the release rule counts settled characters, not raw ones', () => {
   assert.ok(point !== undefined && point >= RELEASE_AFTER_CHARS, `released at ${point}`);
   assert.equal(point, streamableSlackMarkdownPrefix(long).length);
   // Open markup holds the rest of its line: raw length past the hold is not enough.
-  const held = `${prose(120).join('')}\nSee \`the ${prose(500).join('')}`;
+  const held = `${prose(RELEASE_AFTER_CHARS - 20).join('')}\nSee \`the ${prose(500).join('')}`;
   assert.equal(answerReleasePoint(held), undefined, 'an unclosed code span holds its line');
 });
 
@@ -112,7 +112,7 @@ test('a long final answer is released once it holds the settled threshold', () =
 // Defect caught: a hold of 0, or one counted in raw characters, would
 // release a short answer.
 test('a short answer is never released', () => {
-  const answer = prose(260);
+  const answer = prose(RELEASE_AFTER_CHARS - 10);
   const record = response().step().text(answer).complete().record();
   assert.equal(record.outcome, 'below_hold');
   assert.equal(record.releasedAt, undefined);
@@ -124,10 +124,10 @@ test('a short answer is never released', () => {
 // Defect caught: narration before a tool counted as a release, or its
 // length lost from the per-call counts.
 test('a short preamble before a tool call is counted and never released', () => {
-  const preamble = prose(150);
+  const preamble = prose(110);
   const record = response()
     .step().text(preamble).tool('web_search').complete()
-    .step().text(prose(250)).complete()
+    .step().text(prose(RELEASE_AFTER_CHARS - 10)).complete()
     .record();
   assert.equal(record.outcome, 'below_hold');
   assert.equal(record.toolSteps, 1);
@@ -220,7 +220,7 @@ test('each blocking condition blocks before a release and retires after one', ()
 // Defect caught: the release counted on raw text, so a line held at a
 // credential marker would be released before redaction could settle it.
 test('a credential marker holds the settled prefix until its line ends', () => {
-  const opening = prose(150);
+  const opening = prose(RELEASE_AFTER_CHARS - 20);
   const heldLine = ['\nSet', ' ADMIN_TOKEN', ...prose(500)];
   const run = response().step().text(opening).text(heldLine);
   const raw = [...opening, ...heldLine].join('');
@@ -252,8 +252,8 @@ test('the shadow reads only its submission, once, and stops at a reset after the
   shadow.onEvent(chunk({ type: 'message-delta', messageId: 'other', kind: 'text', delta: prose(900).join('') }, 2), SUBMISSION);
   assert.equal(shadow.record(), undefined, 'another submission is not this response');
   shadow.onEvent(chunk({ type: 'message-started', messageId: MESSAGE, submissionId: SUBMISSION }, 3), SUBMISSION);
-  shadow.onEvent(chunk({ type: 'message-delta', messageId: MESSAGE, kind: 'text', delta: prose(200).join('') }, 4), SUBMISSION);
-  shadow.onEvent(chunk({ type: 'message-delta', messageId: MESSAGE, kind: 'text', delta: prose(200).join('') }, 4), SUBMISSION);
+  shadow.onEvent(chunk({ type: 'message-delta', messageId: MESSAGE, kind: 'text', delta: prose(RELEASE_AFTER_CHARS - 20).join('') }, 4), SUBMISSION);
+  shadow.onEvent(chunk({ type: 'message-delta', messageId: MESSAGE, kind: 'text', delta: prose(RELEASE_AFTER_CHARS - 20).join('') }, 4), SUBMISSION);
   shadow.onEvent(chunk({ type: 'message-completed', messageId: MESSAGE }, 5), SUBMISSION);
   assert.equal(shadow.record()?.outcome, 'below_hold', 'a replayed chunk is read once');
   shadow.onEvent(reset(6), SUBMISSION);

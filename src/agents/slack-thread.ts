@@ -1421,7 +1421,7 @@ export function useRuntimePlanAgent(
     blocked: () => plan.runtimeModelRoute?.source === 'native_engine' ||
       fileCompletion.unresolved() || fileCompletion.state().repairRequested,
     fold: async (request) => getSlackStateStore(await resolveAgentPlatformEnv()).foldTurn?.(request),
-    answerRelease: async () => answerReleaseSetting(await resolveAgentPlatformEnv()),
+    answerRelease: async () => answerReleaseSetting(await resolveAgentPlatformEnv(), plan.conversation.channelId),
   });
   const reserveImageCall = useImageCallBudget();
   const writeWorkspaceUse = useDataWriter(CODING_WORKSPACE_USE_DATA_NAME, {

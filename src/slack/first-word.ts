@@ -77,7 +77,7 @@ export async function forwardFirstWord(
     const last = held.at(-1);
     if (last) {
       if (!interrupted && !signal?.aborted) push({ ...last, delta: text });
-      // The default path keeps the provider's original interruption history.
+      // The declared path keeps the provider's original interruption history.
       // Never promote a held host fragment into a speculative answer.
       else if (mode === 'declared') replay();
     }

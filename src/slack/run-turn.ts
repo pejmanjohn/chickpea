@@ -597,7 +597,7 @@ export async function runTurn(
   tracker.markFolded(followUps.length);
   // Loaded at a turn's first use, so the shadow stays out of what a Worker
   // loads at startup. A turn whose load fails runs without one.
-  const holdChars = answerReleaseSetting(platformEnv)?.holdChars;
+  const holdChars = answerReleaseSetting(platformEnv, turn.channelId)?.holdChars;
   const answerRelease = await import('./answer-release.ts')
     .then(({ AnswerReleaseShadow }) => new AnswerReleaseShadow(Date.now, holdChars), () => undefined);
   if (answerRelease) tracker.answerMarks = answerRelease.marks;
@@ -875,7 +875,7 @@ async function runTurnAttempt(
   let onNativeStarted = async (): Promise<void> => {};
   // A reply mentions its teammates live; each mention asks that Agent.
   const liveAgentHandles = agentTeammateHandles(assignment);
-  const answerRelease = answerReleaseSetting(platformEnv);
+  const answerRelease = answerReleaseSetting(platformEnv, turn.channelId);
   const agentViewPresentation = options.presentationState && options.runId
     ? new SlackAgentViewPresentation({
         client,

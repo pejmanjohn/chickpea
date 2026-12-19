@@ -118,7 +118,7 @@ export interface HostReleaseSink extends ProgressiveTextSink {
  * The host's answer release for one Flue receipt: a model step's text
  * streams once it holds `holdChars` settled characters and no tool call has
  * appeared in it. It replaces the model's `stream_answer` declaration as the
- * trigger while CHICKPEA_SLACK_ANSWER_RELEASE is `host`.
+ * trigger when CHICKPEA_SLACK_ANSWER_RELEASE is unset on Slack or set to `host`.
  *
  * - Holding: each model step's text is held. A tool call drops it (narration
  *   before a tool), and a step that ends short of the hold shows nothing

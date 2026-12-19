@@ -114,8 +114,10 @@ test('first native submission against independent Flue messages and the harness 
             turnJobId: name, instanceId: envelope.instanceId, runtimePlan: plan, ...memory,
           }));
           const now = Date.now() - (name === 'midnight' ? 86_400_000 : 0);
+          // This harness supplies no prefix callback, so its start never requests snapshots.
           const shadow = shadowSubmission(plan, envelope, memory, now,
-            name === 'failure' ? () => { throw new Error('private failure'); } : undefined);
+            name === 'failure' ? () => { throw new Error('private failure'); } : undefined,
+            undefined, { CHICKPEA_SLACK_ANSWER_RELEASE: 'declared' });
           assert.equal(shadow.reason, name === 'failure' ? 'render_failed' : name === 'held-memory' ? 'thread_memory'
             : name === 'coding' ? 'unsupported_delivery' : envelope.uid ? 'static' : 'unbound_instance');
           if (name === 'mixed-held') {

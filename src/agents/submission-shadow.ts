@@ -29,7 +29,7 @@ export function shadowSubmission(
     const input = { ...facts, tools: mountedDeclarations(facts) };
     const reason = classifySubmission(input);
     const body = render(input);
-    if (hostAnswerRelease(env, envelope.message.body)) body.signals.streamAnswer = true;
+    if (hostAnswerRelease(env, envelope.message.body, plan.conversation.channelId)) body.signals.streamAnswer = true;
     const digests = submissionDigests(body);
     if (reason === 'static' || reason === 'static_if_same_build') capture?.(body);
     return { lastInputAt, renderMs: Date.now() - started, reason, digests };

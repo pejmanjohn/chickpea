@@ -205,9 +205,49 @@ test('a recent reasoning end defers a ready batch but cannot defer the cap, bloc
   }
 });
 
+test('unset and explicit host release batch the same first 120 settled Slack characters', async () => {
+  for (const env of [{}, { CHICKPEA_SLACK_ANSWER_RELEASE: 'host' }] as Record<string, string>[]) {
+    await reply(async b => {
+      const opening = 'word '.repeat(23) + 'ready';
+      b.delta(opening);
+      await setImmediate();
+      assert.deepEqual(b.events, [], 'the last word has not settled');
+      const last = b.delta(' ');
+      await setImmediate();
+      assert.deepEqual(b.events, [{ ...last, delta: opening + last.delta }]);
+      await b.finish();
+    }, { env });
+  }
+});
+
+test('declared preserves the original events until a declaration, then batches just the first word', async () => {
+  for (const declared of [false, true]) {
+    await reply(async b => {
+      if (declared) {
+        await presentationToolPolicyInterceptor(
+          { type: 'tool', toolName: 'stream_answer', toolCallId: 'declare' }, context, async () => 'noted',
+        );
+      }
+      const first = b.delta('Fi');
+      const second = b.delta('rst ');
+      const tail = [b.delta('word '), b.delta('later'), b.end()];
+      const { message } = await b.finish();
+      const prefix = declared ? [{ ...second, delta: 'First ' }] : [first, second];
+      assert.deepEqual(b.events, [...prefix, ...tail, { type: 'done', reason: 'stop', message }]);
+    }, { env: { CHICKPEA_SLACK_ANSWER_RELEASE: 'declared' } });
+  }
+});
+
+test('web chat retains the original undeclared event stream with the Slack default', () =>
+  reply(async b => {
+    const events = [b.delta('Fi'), b.delta('rst '), b.delta('later'), b.end()];
+    const { message } = await b.finish();
+    assert.deepEqual(b.events, [...events, { type: 'done', reason: 'stop', message }]);
+  }, { channelId: 'Dweb_aaaaaaaaaaaaaaaa', env: {} }));
+
 test('web, practice, disabled and unoffered steps retain their own event boundaries', async () => {
   for (const options of [{ channelId: 'Dweb_aaaaaaaaaaaaaaaa' }, { agentName: CHICKPEA_TEST_TURN_AGENT_NAME },
-    { agentName: CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME }, { env: {} }, { offered: false }]) {
+    { agentName: CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME }, { env: { CHICKPEA_SLACK_ANSWER_RELEASE: 'declared' } }, { offered: false }]) {
     await reply(async b => {
       const one = b.delta('Fi');
       const two = b.delta('rst ');

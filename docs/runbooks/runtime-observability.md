@@ -648,9 +648,12 @@ channel IDs, settings keys or values, or error text. Emission never throws.
   response again from the start, so its times are replay times: prefer
   `attempt` 1. Join it to `Slack presentation finalized` by `runRef` for the
   offer and policy outcome.
-- With `CHICKPEA_SLACK_ANSWER_RELEASE=host` the host releases by the same rule,
-  with the deployment's hold, and `answer_release` says what Slack saw in
-  `hostRelease`: `released` (the answer streamed), `retired` (a tool call,
+- By default, eligible Slack turns use host release with a hold of 120 settled
+  characters. Explicit `CHICKPEA_SLACK_ANSWER_RELEASE=host` works the same way.
+  `CHICKPEA_SLACK_ANSWER_RELEASE_CHARS` overrides the hold. In `declared` mode
+  the shadow still runs, but early text requires a successful `stream_answer`.
+  For host release, `answer_release.hostRelease` records the delivery outcome.
+  It can be `released` (the answer streamed), `retired` (a tool call,
   another step, a reset or a blocking data part followed, and the host deleted
   the stream or it never reached Slack), `corrected` (one followed on a stream
   that carries the task card, which the final corrects instead), `below_hold`,

@@ -31,7 +31,7 @@ async function measure(
   t: TestContext, route: 'ordinary' | 'engine', prior: 'none' | 'tool' | 'narrated' | 'reasoning',
   holdChars: number, reasoningDelay = 0,
 ) {
-  const env = { CHICKPEA_SLACK_ANSWER_RELEASE: 'host', CHICKPEA_SLACK_ANSWER_RELEASE_CHARS: String(holdChars) };
+  const env = holdChars === 120 ? {} : { CHICKPEA_SLACK_ANSWER_RELEASE_CHARS: String(holdChars) };
   const faux = fauxProvider({ models: [{ id: 'pace' }] });
   const model = faux.getModel();
   const source = createAssistantMessageEventStream();
