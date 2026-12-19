@@ -1,0 +1,211 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { Worker } from 'node:worker_threads';
+import { readAgentFunding, writeAgentFunding, type AgentFundingChange } from '../src/config/agent-funding.ts';
+import { UnknownAgentError } from '../src/config/errors.ts';
+import { SettingsStoreLogic } from '../src/config/settings-store.ts';
+import contract from '../src/config/storage-contract.json' with { type: 'json' };
+import { ConfigStoreLogic } from '../src/config/store.ts';
+import { exportWorkspaceRecipe, previewWorkspaceRecipe } from '../src/management/recipes.ts';
+import { agentRoutineDeletion } from '../src/routines/store.ts';
+import { openStateDb } from '../src/state/node-state-db.ts';
+import type { StateDb } from '../src/state/state-db.ts';
+import { ADMIN, AGENT, BYSTANDER, CREATOR, WORKSPACE, digestOf, recipeAgent, waitingSetup } from './helpers/agent-recipe-setup.ts';
+import { PREVIOUS_RELEASE_FIXTURE, restoreStorage, snapshotStorage } from './helpers/config-storage.ts';
+
+const engine = { kind: 'engine', engine: 'claude-code', modelPin: 'anthropic/claude-sonnet-4-5' } as const;
+const ordinary = { kind: 'ordinary' } as const;
+
+function install(db: StateDb = openStateDb(':memory:')) {
+  new SettingsStoreLogic(db);
+  return new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
+}
+
+function setup(db = openStateDb(':memory:')) {
+  const store = install(db);
+  store.createAgent(recipeAgent());
+  return store;
+}
+
+function edit(store: ConfigStoreLogic, choice: AgentFundingChange['choice'] = engine): AgentFundingChange {
+  return {
+    agentId: AGENT, actorMembershipId: CREATOR, choice,
+    expectedRevision: store.getAgent(AGENT).revision,
+    expectedComparison: readAgentFunding(store, AGENT).comparison,
+  };
+}
+
+function fund(store: ConfigStoreLogic) {
+  const result = writeAgentFunding(store, edit(store));
+  assert.equal(result.outcome, 'written');
+  assert.equal(result.funding.kind, 'engine');
+  return result.funding;
+}
+
+test('the prior release upgrades before access and all existing Agents start ordinary', () => {
+  const db = openStateDb(':memory:');
+  restoreStorage(db, JSON.parse(readFileSync(PREVIOUS_RELEASE_FIXTURE, 'utf8')));
+  assert.equal(db.get("SELECT 1 FROM sqlite_master WHERE name = 'config_agent_funding'"), undefined);
+  const store = install(db);
+  const agents = store.listAgents();
+  assert.ok(agents.length > 1);
+  for (const agent of agents) assert.equal(readAgentFunding(store, agent.id).kind, 'ordinary');
+  assert.equal(contract.tables.config_agent_funding, 1);
+  assert.ok(contract.tables.config_agents > 4);
+});
+
+test('the pin, payer, revision and times survive restart and repinning keeps creation time', () => {
+  const store = setup();
+  const saved = fund(store);
+  assert.deepEqual(saved, {
+    ...engine, ownerMembershipId: CREATOR, agentRevision: 2, comparison: saved.comparison,
+    createdAt: saved.createdAt, updatedAt: saved.createdAt,
+  });
+  assert.ok(saved.createdAt > 0);
+  assert.deepEqual(readAgentFunding(install(store.db), AGENT), saved);
+  const repin = writeAgentFunding(store, edit(store, { ...engine, modelPin: 'anthropic/claude-opus-4-6' }));
+  assert.equal(repin.outcome, 'written');
+  assert.equal(repin.funding.kind, 'engine');
+  assert.equal(repin.funding.createdAt, saved.createdAt);
+  assert.equal(repin.funding.agentRevision, 3);
+  assert.equal(repin.funding.modelPin, 'anthropic/claude-opus-4-6');
+});
+
+test('a present but unusable choice never reads ordinary, and even its removal compares the exact row', () => {
+  const store = setup();
+  fund(store);
+  for (const [column, value] of [
+    ['model_pin', 'anthropic/'], ['model_pin', 'openai/gpt-5'], ['model_pin', 'anthropic/claude-4 bad'],
+    ['engine_id', 'future'], ['owner_membership_id', ADMIN], ['agent_revision', 999], ['updated_at', -1],
+  ] as const) {
+    const prior = edit(store, ordinary);
+    store.db.run(`UPDATE config_agent_funding SET ${column} = ? WHERE agent_id = ?`, value, AGENT);
+    assert.equal(readAgentFunding(store, AGENT).kind, 'unavailable');
+    assert.deepEqual(writeAgentFunding(store, prior), { outcome: 'refused', reason: 'conflict' });
+    assert.equal(writeAgentFunding(store, edit(store, ordinary)).outcome, 'written');
+    fund(store);
+  }
+});
+
+test('only the creator can choose, repin or remove, with both comparisons current', () => {
+  const store = setup();
+  const first = edit(store);
+  const forbidden = (change: AgentFundingChange) => {
+    for (const actorMembershipId of [ADMIN, BYSTANDER, '']) {
+      assert.deepEqual(writeAgentFunding(store, { ...change, actorMembershipId }), { outcome: 'refused', reason: 'forbidden' });
+    }
+  };
+  forbidden(first);
+  for (const modelPin of ['', 'claude', 'anthropic/claude-4/extra', 'anthropic/claude-4\n']) {
+    assert.deepEqual(writeAgentFunding(store, edit(store, { ...engine, modelPin })), { outcome: 'refused', reason: 'invalid' });
+  }
+  const saved = fund(store);
+  const remove = edit(store, ordinary);
+  forbidden(remove);
+  forbidden(edit(store));
+  for (const stale of [{ ...remove, expectedComparison: first.expectedComparison }, { ...remove, expectedRevision: 1 }]) {
+    assert.deepEqual(writeAgentFunding(store, stale), { outcome: 'refused', reason: 'conflict' });
+  }
+  assert.deepEqual(readAgentFunding(store, AGENT), saved);
+  assert.equal(writeAgentFunding(store, remove).outcome, 'written');
+  assert.equal(readAgentFunding(store, AGENT).kind, 'ordinary');
+  assert.deepEqual(writeAgentFunding(store, first), { outcome: 'refused', reason: 'conflict' });
+});
+
+test('two SQLite writers starting from the same choice have one winner', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'funding-'));
+  const path = join(dir, 'state.sqlite');
+  const db = openStateDb(path);
+  t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
+  const store = setup(db);
+  const workers = [engine.modelPin, 'anthropic/claude-opus-4-6'].map((modelPin) => new Worker(`
+    require('tsx/cjs');
+    const { parentPort, workerData } = require('node:worker_threads');
+    const { writeAgentFunding } = require('./src/config/agent-funding.ts');
+    const db = require('./src/state/node-state-db.ts').openStateDb(workerData.path);
+    parentPort.once('message', () => {
+      const result = writeAgentFunding({ db }, workerData.change);
+      db.close();
+      parentPort.postMessage(result.outcome);
+    });
+    parentPort.postMessage('ready');
+  `, { eval: true, execArgv: [], workerData: { path, change: edit(store, { ...engine, modelPin }) } }));
+  t.after(async () => { await Promise.all(workers.map((worker) => worker.terminate())); });
+  await Promise.all(workers.map((worker) => once(worker, 'message')));
+  const outcomes = workers.map((worker) => once(worker, 'message').then(([outcome]) => outcome));
+  for (const worker of workers) worker.postMessage('go');
+  assert.deepEqual((await Promise.all(outcomes)).sort(), ['refused', 'written']);
+  assert.equal(store.getAgent(AGENT).revision, 2);
+  assert.equal(readAgentFunding(store, AGENT).kind, 'engine');
+});
+
+test('portable export omits funding and recipe clone creates a new ordinary Agent', async () => {
+  const store = setup();
+  const saved = fund(store);
+  const source = { listUserAgents: async () => store.listUserAgents() };
+  const recipe = await exportWorkspaceRecipe(source, { agentIds: [AGENT] });
+  assert.doesNotMatch(JSON.stringify(recipe), /funding|claude-code|membership_recipe_creator|claude-sonnet/);
+  const preview = await previewWorkspaceRecipe(source, async () => undefined, { recipe, agentStrategy: 'clone' });
+  const creation = preview.operations.find((op) => op.kind === 'create_agent');
+  assert.ok(creation && creation.agent.id);
+  const clone = store.createAgent(recipeAgent({
+    ...creation.agent, mcpServers: [], apiConnections: [], creatorMembershipId: ADMIN,
+  }));
+  assert.equal(readAgentFunding(store, clone.id).kind, 'ordinary');
+  const update = await previewWorkspaceRecipe(source, async () => undefined, { recipe, agentStrategy: 'update' });
+  const operation = update.operations.find((op) => op.kind === 'update_agent');
+  assert.ok(operation && operation.agentId === AGENT);
+  store.updateAgent(AGENT, { instructions: operation.patch.instructions! }, operation.expectedRevision);
+  assert.deepEqual(readAgentFunding(store, AGENT), saved);
+});
+
+test('a second Agent created from a recipe starts ordinary even with the same creator', async () => {
+  const store = setup();
+  const saved = fund(store);
+  const id = 'agent_recipe_copy';
+  const created = await store.createAgentFromRecipe({
+    workspaceId: WORKSPACE, membershipId: CREATOR, requestId: 'request_copy',
+    payloadDigest: digestOf('copy'), expiresAt: Date.now() + 60_000,
+    agent: recipeAgent({ id }), pendingSetup: waitingSetup(),
+  });
+  assert.equal(created.outcome, 'created');
+  assert.equal(readAgentFunding(store, id).kind, 'ordinary');
+  assert.deepEqual(readAgentFunding(store, AGENT), saved);
+});
+
+test('archive and database restore retain the original choice only for its creator', () => {
+  const store = setup();
+  const saved = fund(store);
+  store.archiveAgent(AGENT);
+  const snapshot = snapshotStorage(store.db, contract);
+  for (const creator of [CREATOR, ADMIN, null]) {
+    const db = openStateDb(':memory:');
+    restoreStorage(db, snapshot);
+    db.run('UPDATE config_agents SET creator_membership_id = ? WHERE id = ?', creator, AGENT);
+    const restored = install(db);
+    restored.restoreAgent(AGENT);
+    const choice = readAgentFunding(restored, AGENT);
+    if (creator === CREATOR) assert.deepEqual(choice, saved);
+    else assert.equal(choice.kind, 'unavailable');
+  }
+});
+
+test('both deletes cascade and a recreated Agent rejects edits from its predecessor', () => {
+  for (const withMemory of [false, true]) {
+    const store = setup();
+    const stale = edit(store);
+    fund(store);
+    const agent = store.getAgent(AGENT);
+    if (withMemory) store.deleteAgentWithMemory(AGENT, 'delete-one', agent.revision, agent.credentialIncarnation!);
+    else store.deleteAgent(AGENT);
+    assert.equal(store.db.get('SELECT * FROM config_agent_funding'), undefined);
+    assert.throws(() => readAgentFunding(store, AGENT), UnknownAgentError);
+    store.createAgent(recipeAgent());
+    assert.equal(readAgentFunding(store, AGENT).kind, 'ordinary');
+    assert.deepEqual(writeAgentFunding(store, stale), { outcome: 'refused', reason: 'conflict' });
+  }
+});

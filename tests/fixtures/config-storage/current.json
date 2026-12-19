@@ -1,5 +1,5 @@
 {
-  "scenario": "09fddef39e5293617f0a4c922d210fae750701c9ab339f347dde0ccbf8553387",
+  "scenario": "0a6468cad0204a96d07d8e159026a9b7edf42581ffdb846665432086eb474be6",
   "contract": {
     "schemaVersion": 12,
     "schemaMarker": "agent-first-v1",
@@ -16,11 +16,12 @@
       "config_agent_channel_grants": 1,
       "config_agent_connection_bindings": 2,
       "config_agent_deletion_receipts": 1,
+      "config_agent_funding": 1,
       "config_agent_model_roles": 1,
       "config_agent_recipe_creates": 1,
       "config_agent_schedule_references": 1,
       "config_agent_thread_routes": 1,
-      "config_agents": 4,
+      "config_agents": 5,
       "config_channels": 1,
       "config_chickpea_cutovers": 1,
       "config_connection_accounts": 1,
@@ -220,7 +221,7 @@
           "[\"\\\"agent_scenario_researcher\\\"\"]": {
             "id": "\"agent_scenario_researcher\"",
             "agent_kind": "\"user\"",
-            "revision": "3",
+            "revision": "4",
             "credential_incarnation": "\"agent_<generated>\"",
             "name": "\"Scenario Researcher\"",
             "description": "\"Collects synthetic research notes.\"",
@@ -1190,6 +1191,32 @@
             "role": "\"coding\"",
             "model_id": "\"openai/gpt-5.5-codex\"",
             "revision": "1",
+            "created_at": "1792083600000",
+            "updated_at": "1792083600000"
+          }
+        }
+      },
+      "config_agent_funding": {
+        "columns": {
+          "agent_id": "TEXT|1|null|1",
+          "engine_id": "TEXT|1|null|0",
+          "model_pin": "TEXT|1|null|0",
+          "owner_membership_id": "TEXT|1|null|0",
+          "agent_revision": "INTEGER|1|null|0",
+          "created_at": "INTEGER|1|null|0",
+          "updated_at": "INTEGER|1|null|0"
+        },
+        "indexes": {
+          "sqlite_autoindex_config_agent_funding_1": "1|pk|0|agent_id"
+        },
+        "sql": "CREATE TABLE config_agent_funding ( agent_id TEXT NOT NULL PRIMARY KEY REFERENCES config_agents(id) ON DELETE CASCADE, engine_id TEXT NOT NULL, model_pin TEXT NOT NULL, owner_membership_id TEXT NOT NULL, agent_revision INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL )",
+        "rows": {
+          "[\"\\\"agent_scenario_researcher\\\"\"]": {
+            "agent_id": "\"agent_scenario_researcher\"",
+            "engine_id": "\"claude-code\"",
+            "model_pin": "\"anthropic/claude-sonnet-4-5\"",
+            "owner_membership_id": "\"membership_scenario_owner\"",
+            "agent_revision": "4",
             "created_at": "1792083600000",
             "updated_at": "1792083600000"
           }

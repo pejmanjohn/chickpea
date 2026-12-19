@@ -3789,6 +3789,19 @@ export class ConfigStoreLogic {
     );
     this.installChickpeaRoutingExtensions();
     this.installModelRoleExtensions();
+    // A portable Agent definition carries no authority to spend. Only the
+    // original Agent keeps its choice through archive and restore.
+    this.db.exec(
+      `CREATE TABLE IF NOT EXISTS config_agent_funding (
+        agent_id TEXT NOT NULL PRIMARY KEY REFERENCES config_agents(id) ON DELETE CASCADE,
+        engine_id TEXT NOT NULL,
+        model_pin TEXT NOT NULL,
+        owner_membership_id TEXT NOT NULL,
+        agent_revision INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+    );
     // Create's replay record for a recipe (agent-recipe-store.ts). It names an
     // Agent and no recipe, and outlives the Agent's deletion and archive.
     this.db.exec(
