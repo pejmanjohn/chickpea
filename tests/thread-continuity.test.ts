@@ -632,3 +632,54 @@ test('a turn frozen before thread continuity still dispatches to its plan-addres
     db.close();
   }
 });
+
+test('the change-tool mirror follows the pinned receipt across a settlement crash and never falls back', async () => {
+  const { openStateDb } = await import('../src/state/node-state-db.ts');
+  const { TurnJobStoreLogic } = await import('../src/slack/turn-jobs.ts');
+  const db = openStateDb(':memory:');
+  try {
+    const uid = 'inst_01ARZ3NDEKTSV4RRFFQ69G5FAV';
+    const { continuityKey } = plan().conversation;
+    // A previous installation holds a binding but has no mirror column.
+    db.exec('CREATE TABLE slack_agent_bindings (continuity_key TEXT PRIMARY KEY, instance_id TEXT NOT NULL, uid TEXT NOT NULL, updated_at INTEGER NOT NULL)');
+    db.run('INSERT INTO slack_agent_bindings VALUES (?, ?, ?, ?)', continuityKey, deriveRuntimePlanInstanceId(plan()), uid, Date.now());
+    let jobs = new TurnJobStoreLogic(db);
+    const dispatch = (id: string, expected?: boolean) => {
+      jobs.enqueue({ id, evtKey: 'evt_' + id, msgKey: 'msg_' + id, turn: turn(), assignment: assignment() });
+      jobs.freezeRuntimePlan(id, plan());
+      const envelope = jobs.prepareFlueDispatch(id, 'Question', { generation: id });
+      assert.equal(envelope.schemaVersion, 2);
+      assert.equal(envelope.uid, uid);
+      assert.equal(envelope.workspaceChangeToolsKept, expected);
+      assert.deepEqual(jobs.getDispatchEnvelope(id), envelope);
+      assert.equal(jobs.getAgentBinding(continuityKey)?.workspaceChangeToolsKept, undefined);
+      jobs.recordFlueReceipt(id, { uid, submissionId: id, acceptedAt: new Date(0).toISOString() });
+    };
+    const completed = {
+      outcome: 'completed', settledAt: 1,
+      result: { text: 'Answer', requestedModel: null, returnedModel: null, reportedUsage: null, usageCompleteness: 'not_reported' },
+    } as const;
+    dispatch('legacy');
+    jobs.recordFlueSettlement('legacy', completed);
+    assert.deepEqual(jobs.getFlueSettlement('legacy'), completed);
+    jobs.markDelivered('legacy');
+    dispatch('plain');
+    jobs.recordFlueSettlement('plain', { ...completed, workspaceChangeToolsKept: false });
+    jobs.markDelivered('plain');
+    dispatch('activate', false);
+    const activated = { ...completed, workspaceChangeToolsKept: true };
+    jobs.recordFlueSettlement('activate', activated);
+    jobs = new TurnJobStoreLogic(db);
+    assert.equal(jobs.getAgentBinding(continuityKey)?.workspaceChangeToolsKept, true);
+    jobs.recordFlueSettlement('activate', activated);
+    jobs.markDelivered('activate');
+    dispatch('interrupted', true);
+    jobs.recordFlueSettlement('interrupted', { outcome: 'aborted', failureKind: 'agent', settledAt: 2 });
+    jobs.markDelivered('interrupted');
+    dispatch('unknown');
+    db.run('UPDATE slack_agent_bindings SET uid = ?, mirror_job_id = ?', 'inst_01ARZ3NDEKTSV4RRFFQ69G5FAW', 'activate');
+    assert.equal(jobs.getAgentBinding(continuityKey)?.workspaceChangeToolsKept, undefined);
+  } finally {
+    db.close();
+  }
+});

@@ -1520,11 +1520,7 @@ export function useRuntimePlanAgent(
   // which may not use connections, goes without.
   if (runtimePlanAllowsConnectionRequests(plan) && !fileCompletion.repairing) {
     tenantTools.push(createRuntimePlanConnectionRequestTool(plan));
-    useInstruction([
-      'API connections are declared for this turn. Call them with the connection_request tool, within the listed hosts, path prefixes, and methods, and report the service\'s answer including error messages. Credentials are added automatically; never supply, retrieve, or print authentication headers or credential values. The shell cannot reach these services.',
-      'These declarations describe the frozen permission ceiling, not a guarantee of availability. The runtime rechecks current account authority on every request; if access is denied or unavailable, report that result without bypassing it or claiming success.',
-      JSON.stringify(plan.apiConnections.map(({ id, displayName, allowedHosts, pathPrefixes, allowedMethods }) => ({ id, displayName, allowedHosts, pathPrefixes, allowedMethods }))),
-    ].join('\n'));
+    useInstruction(apiConnectionInstruction(plan));
   }
   const browserSession = browserMounted ? useBrowserSession(id, () => createRuntimePlanBrowserSession(plan)) : undefined;
   // The delivery's verified Slack signal, parsed once for the two uses below.
@@ -2488,6 +2484,14 @@ async function resolveRuntimePlanUploadFetch(plan: RuntimePlanV2): Promise<Conne
     filter: (connector) => allowsConnectionFileUpload(connector.allowedMethods),
   });
   return access.fetchAll();
+}
+
+export function apiConnectionInstruction(plan: RuntimePlanV2) {
+  return [
+    'API connections are declared for this turn. Call them with the connection_request tool, within the listed hosts, path prefixes, and methods, and report the service\'s answer including error messages. Credentials are added automatically; never supply, retrieve, or print authentication headers or credential values. The shell cannot reach these services.',
+    'These declarations describe the frozen permission ceiling, not a guarantee of availability. The runtime rechecks current account authority on every request; if access is denied or unavailable, report that result without bypassing it or claiming success.',
+    JSON.stringify(plan.apiConnections.map(({ id, displayName, allowedHosts, pathPrefixes, allowedMethods }) => ({ id, displayName, allowedHosts, pathPrefixes, allowedMethods }))),
+  ].join('\n');
 }
 
 /** connection_request for a runtime plan, resolving the plan's connections per call. */

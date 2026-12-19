@@ -37,6 +37,7 @@ interface LegacyFlueDispatchEnvelopeV1 extends FlueDispatchEnvelopeBase {
 /** Current Flue 2 admission input with requester facts bound to the signal. */
 interface FlueDispatchEnvelopeV2 extends FlueDispatchEnvelopeBase {
   schemaVersion: 2;
+  workspaceChangeToolsKept?: boolean;
   message: {
     kind: 'signal';
     type: 'slack.message';
@@ -102,6 +103,7 @@ export interface FlueDispatchReceiptV1 {
 export type FlueSettlementCheckpointV1 =
   | {
       outcome: 'completed';
+      workspaceChangeToolsKept?: boolean;
       settledAt: number;
       result: {
         text: string;
@@ -456,6 +458,7 @@ export interface TurnMidRunReceipt {
 
 /** The only long-lived app-owned binding to a Flue conversation incarnation. */
 export interface SlackAgentBinding {
+  workspaceChangeToolsKept?: boolean;
   continuityKey: string;
   instanceId: string;
   uid: string;

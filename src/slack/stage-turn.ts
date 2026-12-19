@@ -42,6 +42,11 @@ export async function stageTurnInputForDispatch(
   if (runtimePlan.runtimeModelRoute?.source === 'native_engine' && envelope.schemaVersion === 2) {
     try {
       const { shadowSubmission } = await import('../agents/submission-shadow.ts');
+      // The runner and the Agent may be different isolates. Load only shipped
+      // schemas here. An unavailable detail still gives a dynamic verdict.
+      if (runtimePlan.managedConnections?.length) {
+        await preloadManagedConnectionDetails(runtimePlan.managedConnections).catch(() => undefined);
+      }
       turnInput.shadow = shadowSubmission(runtimePlan, envelope, turnInput, lastInputAt);
     } catch {
       turnInput.shadow = { reason: 'load_failed', lastInputAt, renderMs: Date.now() - lastInputAt };

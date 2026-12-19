@@ -71,7 +71,7 @@ export function recordSubmission(turnJobId: string, staged: unknown, job: LinkRe
     const { instructions, message, reads, effort } = command.turn;
     const actual = submissionDigests({
       instructions, tools: reads, user: message,
-      signals: { harness: job.harness, model: job.model, effort: effort ?? null },
+      signals: { harness: job.harness, model: job.model, effort: effort ?? (job.harness === 'codex' ? 'low' : null) },
     });
     record = {
       ...base, lastInputAt, renderMs, reason, static: reason === 'static',

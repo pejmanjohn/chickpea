@@ -2333,8 +2333,8 @@ export class CfSlackStateStore implements SlackStateStore {
   }
 
   async getAgentBinding(continuityKey: string) {
-    return orUndefined(await rpcVia(this.stub,
-      'slackAgentBindingGet',
+    return orUndefined(await readVia(this.stub,
+      'slackAgentBindingGet', [continuityKey],
       (stub) => stub.slackAgentBindingGet(continuityKey),
     ));
   }

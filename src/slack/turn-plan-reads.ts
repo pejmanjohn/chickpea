@@ -62,14 +62,16 @@ export function turnPlanReads(
     reads.push({ method: 'configListAgentChannelGrants', args: [turn.workspaceId, turn.channelId] });
   }
   if (turn.actorMembershipId) {
+    const continuityKey = opaqueId('agent', slackAgentContinuityKey(turn, assignment));
     reads.push(
+      { method: 'slackAgentBindingGet', args: [continuityKey] },
       { method: 'configListConnectionAccounts', args: [turn.workspaceId] },
       { method: 'configListAgentConnectionBindings', args: [agentId] },
       {
         method: 'threadRunnerTurn',
         args: [{
           kind: 'getBoundRuntimePlan',
-          continuityKey: opaqueId('agent', slackAgentContinuityKey(turn, assignment)),
+          continuityKey,
           beforeMessageTs: turnRequestTs(turn),
           actorMembershipId: turn.actorMembershipId,
           agentId,

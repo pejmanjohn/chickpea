@@ -226,6 +226,17 @@ export class SlackHarnessTurn {
 
   private async start(messages: Message[], signal: AbortSignal): Promise<StepCommand> {
     const prompt = slackHarnessPrompt(messages, this.submission.turnJobId);
+    // Flue appends this environment line from its own clock. Pin only that line
+    // on the first native submission to the instant staged with the delivery.
+    const staged = this.submission.shadow;
+    if (!this.session && staged && typeof staged === 'object' && 'lastInputAt' in staged &&
+        typeof staged.lastInputAt === 'number' && Number.isSafeInteger(staged.lastInputAt) &&
+        staged.lastInputAt > 0 && staged.lastInputAt < 8.64e15) {
+      const date = new Date(staged.lastInputAt).toLocaleDateString('en-US', {
+        weekday: 'short', year: 'numeric', month: 'short', day: 'numeric',
+      });
+      prompt.instructions = prompt.instructions.replace(/\nDate: [^\n]+(?=\nWorking directory: \/home\/user$)/, '\nDate: ' + date);
+    }
     if (prompt.fileCheck) {
       const session = this.session;
       if (this.submission.tools !== 'mounted' || !session?.answer || session.fileCheck ||

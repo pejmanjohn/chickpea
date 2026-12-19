@@ -16,7 +16,7 @@ export function shadowSubmission(
   try {
     const facts: RenderFacts = {
       plan, delivery: envelope.message, agent: staged.turnEnvelope?.agent, memoryBlock: staged.memoryBlock,
-      continuing: !!envelope.uid, board: boardTasksEnabled(undefined),
+      kept: envelope.workspaceChangeToolsKept, continuing: !!envelope.uid, board: boardTasksEnabled(undefined),
       date: new Date(lastInputAt).toLocaleDateString('en-US', {
         weekday: 'short', year: 'numeric', month: 'short', day: 'numeric',
       }),

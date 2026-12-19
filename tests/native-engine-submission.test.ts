@@ -8,12 +8,15 @@ import { createSlackTurnInput, rememberInProcessTurnInput, useAgentObjectStorage
 import { compileRuntimePlanV2, deriveRuntimePlanInstanceId, type CompileRuntimePlanV2Input } from '../src/agents/runtime-plan.ts';
 import { ChickpeaSlack } from '../src/agents/slack-thread.ts';
 import { SlackHarnessTurn } from '../src/agents/slack-harness.ts';
+import { renderSubmission } from '../src/agents/early-submission.ts';
 import { shadowSubmission } from '../src/agents/submission-shadow.ts';
 import { compareSubmission, submissionDigests, type Submission } from '../src/agents/submission-digest.ts';
 import { currentMessageOnlyContext } from '../src/slack/thread-context.ts';
 import { assembleSlackPrompt } from '../src/slack/web-client-context.ts';
 import type { FlueDispatchEnvelopeV1 } from '../src/slack/turn-job-types.ts';
 import { unusedEngineBinding, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
+import { preloadManagedConnectionDetails } from '../src/connections/catalog/index.ts';
+import { withEnv } from './helpers/env.ts';
 import { AGENT, withTestRunLane } from './helpers/test-run-lane.ts';
 
 const model = 'claude-sonnet-5-5';
@@ -48,11 +51,17 @@ test('first native submission against independent Flue messages and the harness 
         ENGINE: unusedEngineBinding,
       });
       const parts = await lane.parts();
+      const api = parts.connections.find(({ account }) => account.policy.kind === 'api')!;
+      const managed = parts.connections.filter(({ account }) => account.policy.kind === 'managed');
+      let mixedUid: string | null = null;
       let memoryUid: string | null = null;
-      for (const name of ['new', 'fold', 'edit', 'memory', 'held-memory', 'management', 'coding', 'image', 'image-limited', 'failure']) {
-        await t.test(name, async () => {
+      for (const name of ['new', 'fold', 'edit', 'memory', 'held-memory', 'management', 'coding', 'image', 'image-limited', 'mixed', 'mixed-held', 'midnight', 'failure']) {
+        const mixed = name.startsWith('mixed');
+        await t.test(name, () => withEnv({ CHICKPEA_BOARD_ENABLED: mixed ? '1' : '0' }, async () => {
+          if (mixed) await preloadManagedConnectionDetails([{ toolkit: 'gmail' }]);
           const turn = {
             ...lane.turn, text: 'Check <42> & "43".',
+            ...(mixed ? { channelId: 'C0TESTRUN', channelType: 'channel' as const, source: 'app_mention' as const } : {}),
             ...(name === 'edit' ? { edit: { editedTs: '1793440001.000100', previousText: 'Check 41.' } } : {}),
           };
           const { workspaceId, channelId, threadTs, eventId, messageTs, userId } = turn;
@@ -63,6 +72,11 @@ test('first native submission against independent Flue messages and the harness 
             },
             instructions: 'Answer in Slack.', memoryEpoch: withMemory ? 3 : 1,
             runtimeModel: 'claude-code/' + model, runtimeModelRoute: { source: 'native_engine', engine: 'claude-code' },
+            ...(mixed ? {
+              effectiveConnections: [{ ...api, scope: 'personal' as const }, ...managed],
+              connectionAuthorizations: parts.connectionAuthorizations!, personalReconnects: parts.personalReconnects!,
+              browserCapability: parts.browserCapability!, websiteLogins: parts.websiteLogins!,
+            } : {}),
             codingWorkspace: name === 'coding', webSearch: name === 'new',
             ...(name === 'image-limited' ? { imageCapability: {
               role: 'image', filled: true, acceptsImageInput: false, maxOutputsPerCall: 1, supportsOutputControls: false,
@@ -81,37 +95,52 @@ test('first native submission against independent Flue messages and the harness 
           if (name === 'fold') assert.ok(body.includes('Include shipping.'));
           if (name === 'edit') assert.ok(body.includes('Check 41.'));
           const envelope: Envelope = {
-            schemaVersion: 2, agentName: 'chickpea-slack-v2', instanceId: withMemory ? deriveRuntimePlanInstanceId(plan) : 'shadow-' + name,
-            uid: name === 'held-memory' ? memoryUid : null,
+            schemaVersion: 2, agentName: 'chickpea-slack-v2', instanceId: withMemory || mixed ? deriveRuntimePlanInstanceId(plan) : 'shadow-' + name,
+            uid: mixed ? mixedUid : name === 'held-memory' ? memoryUid : null,
+            ...(mixedUid && mixed ? { workspaceChangeToolsKept: false } : {}),
             idempotencyKey: name, message: {
               kind: 'signal', type: 'slack.message', tagName: 'slack_message', body,
               attributes: {
                 workspaceId, channelId, threadTs: threadTs!, slackUserId: userId, eventId, messageTs,
-                turnJobId: name, requesterText: turn.text, conversationKind: 'im',
+                turnJobId: name, requesterText: turn.text, conversationKind: mixed ? 'channel' : 'im',
+                ...(mixed ? { threadFileIds: 'F000001' } : {}),
                 ...(name === 'management' ? { workspaceChangeTools: 'mounted' } : {}),
               },
             },
           };
-          if (withMemory) rememberInProcessTurnInput(createSlackTurnInput({
+          if (withMemory || mixed) rememberInProcessTurnInput(createSlackTurnInput({
             turnJobId: name, instanceId: envelope.instanceId, runtimePlan: plan, ...memory,
           }));
-          const now = Date.now();
+          const now = Date.now() - (name === 'midnight' ? 86_400_000 : 0);
           const shadow = shadowSubmission(plan, envelope, memory, now,
             name === 'failure' ? () => { throw new Error('private failure'); } : undefined);
           assert.equal(shadow.reason, name === 'failure' ? 'render_failed' : name === 'held-memory' ? 'thread_memory' : 'static');
           if (name === 'new') {
             const reason = (overrides: Partial<CompileRuntimePlanV2Input>) =>
               shadowSubmission(compileRuntimePlanV2({ ...input, ...overrides }), envelope, {}, now).reason;
+            const codex = compileRuntimePlanV2({
+              ...input, assignment: { ...input.assignment, model: 'openai/gpt-5.5' },
+              runtimeModel: 'codex/gpt-5.5', runtimeModelRoute: { source: 'native_engine', engine: 'codex' },
+            });
+            const projected = renderSubmission({
+              plan: codex, delivery: envelope.message, continuing: false, board: false, date: 'today', agent: undefined,
+              memoryBlock: undefined,
+              tools: ['exec_command', 'shell_command', 'mcp__foo', 'message_user', 'cp_read', 'read']
+                .map(name => ({ name, description: name, inputSchema: {} })),
+            });
+            assert.deepEqual(projected.tools.map(t => t.name),
+              ['cp_0_exec_command', 'cp_1_shell_command', 'cp_2_mcp__foo', 'cp_3_message_user', 'cp_4_cp_read', 'read']);
+            assert.equal(projected.signals.effort, 'low');
             const personal = parts.connections.find(({ account }) => account.policy.kind === 'api')!;
-            assert.equal(reason({ effectiveConnections: [{ ...personal, scope: 'personal' }] }), 'personal_connection');
-            assert.equal(reason({ connectionAuthorizations: parts.connectionAuthorizations! }), 'personal_connection');
+            assert.equal(reason({ effectiveConnections: [{ ...personal, scope: 'personal' }] }), 'static');
+            assert.equal(reason({ connectionAuthorizations: parts.connectionAuthorizations! }), 'static');
             assert.equal(reason({
               effectiveConnections: parts.connections.filter(({ account }) => account.policy.kind === 'managed'),
             }), 'managed_connector');
             assert.equal(shadowSubmission(plan, { ...envelope, uid: 'held' }, {}, now).reason, 'thread_change_tools');
             assert.equal(shadowSubmission(plan, { ...envelope, message: {
               ...envelope.message, attributes: { ...envelope.message.attributes, threadFileIds: 'F000001' },
-            } }, {}, now).reason, 'thread_files');
+            } }, {}, now).reason, 'static');
             assert.equal(shadowSubmission(plan, { ...envelope, message: {
               ...envelope.message, attributes: { ...envelope.message.attributes, attachmentFileIds: 'F000001' },
             } }, {}, now).reason, 'attachment');
@@ -122,8 +151,14 @@ test('first native submission against independent Flue messages and the harness 
             open: () => ({
               firstPermit: true,
               job: { hostId: 'offline', harness: 'claude-code', instanceId: envelope.instanceId, submissionId: randomUUID(),
-                generation: 1, fundingId: 'offline', model: canonical, expiresAt: now + 30_000 },
+                generation: 1, fundingId: 'offline', model: canonical, expiresAt: Date.now() + 30_000 },
               async exchange({ job, command }) {
+                if (mixed && command.kind === 'start') {
+                  const names = command.turn.reads.map(tool => tool.name);
+                  for (const expected of ['create_board_task', 'list_board_tasks', 'read_slack_file', 'connection_request',
+                    'authorize_personal_connection', 'browser_open', 'attach_file_to_connection']) assert.ok(names.includes(expected), expected);
+                  assert.ok(names.some(n => n.includes('gmail')));
+                }
                 return { job, progress: command.kind === 'start' ? { kind: 'answer', text: 'Done.' } : { kind: 'erased' } };
               },
             }),
@@ -140,7 +175,9 @@ test('first native submission against independent Flue messages and the harness 
             message: envelope.message, ...(envelope.uid ? {} : { initialData: plan }), idempotencyKey: name,
           } as Parameters<typeof handle.dispatch>[0]);
           if (name === 'memory') memoryUid = receipt.uid;
-          await handle.read(receipt);
+          if (mixed) mixedUid = receipt.uid;
+          const reply = await handle.read(receipt);
+          if (mixed || name === 'management') assert.equal(reply.metadata?.workspaceChangeToolsKept, false);
           await harness.close();
           assert.equal(records.length, before + 1);
           const record = records[before]!;
@@ -153,7 +190,7 @@ test('first native submission against independent Flue messages and the harness 
           assert.equal(record.mismatch, name === 'failure' ? 'unavailable' : 'none');
           if (name !== 'failure') assert.deepEqual(record.match, { instructions: true, tools: true, user: true, signals: true });
           assert.doesNotMatch(JSON.stringify(record), /private failure|Check|Orders|T0TESTRUN|D0TESTRUN|U0TESTRUN/);
-        });
+        }));
       }
     });
   } finally {

@@ -246,7 +246,9 @@ async function respond() {
     return;
   }
   await modelRequest();
-  if (mode === 'file-check') {
+  if (mode === 'plain-text') {
+    answer('OK');
+  } else if (mode === 'file-check') {
     if (report.stdin.includes('<slack_file_delivery_check ')) {
       if (report.listed.includes('bash')) {
         await singleCall(use('bash', { command: 'printf repeated' }, 'toolu_repeat'));

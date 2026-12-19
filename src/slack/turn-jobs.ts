@@ -558,6 +558,9 @@ export class TurnJobStoreLogic {
         updated_at INTEGER NOT NULL
       )`,
     );
+    if (!db.all('PRAGMA table_info(slack_agent_bindings)').some(c => c.name === 'mirror_job_id')) {
+      db.exec('ALTER TABLE slack_agent_bindings ADD COLUMN mirror_job_id TEXT');
+    }
     // Node only in practice: the host stages each turn's input here too, so
     // an agent render after a process restart can still read it (see
     // src/agents/turn-input.ts). Cloudflare stages in the agent object.
@@ -2413,6 +2416,8 @@ export class TurnJobStoreLogic {
         agentName: 'chickpea-slack-v2',
         instanceId: decision.instanceId,
         uid: continuing?.uid ?? null,
+        ...(continuing?.workspaceChangeToolsKept === undefined ? {}
+          : { workspaceChangeToolsKept: continuing.workspaceChangeToolsKept }),
         message: {
           kind: 'signal',
           type: 'slack.message',
@@ -2472,8 +2477,16 @@ export class TurnJobStoreLogic {
         if (winner) return winner;
         throw new Error('TurnJob is unavailable for Flue dispatch.');
       }
+      // Invalidate the previous answer before dispatch, including a lost receipt.
+      if (continuing) this.pointMirror(continuing, id);
       return envelope;
     });
+  }
+
+  private pointMirror(binding: SlackAgentBinding, id: string) {
+    this.db.run(`UPDATE slack_agent_bindings SET mirror_job_id = ?
+      WHERE continuity_key = ? AND instance_id = ? AND uid = ?`,
+    id, binding.continuityKey, binding.instanceId, binding.uid);
   }
 
   /** The settings envelope frozen with this turn's dispatch, if one was. */
@@ -2735,7 +2748,7 @@ export class TurnJobStoreLogic {
       }
       this.db.run(
         `UPDATE slack_agent_bindings
-         SET instance_id = ?, uid = ?, updated_at = ?
+         SET instance_id = ?, uid = ?, updated_at = ?, mirror_job_id = NULL
          WHERE continuity_key = ?`,
         input.instanceId,
         input.uid,
@@ -2754,12 +2767,15 @@ export class TurnJobStoreLogic {
 
   private readAgentBinding(continuityKey: string): SlackAgentBinding | undefined {
     const row = this.db.get(
-      `SELECT continuity_key, instance_id, uid, updated_at
-       FROM slack_agent_bindings WHERE continuity_key = ?`,
+      `SELECT b.*, json_type(j.flue_settlement_json, '$.workspaceChangeToolsKept') AS kept
+       FROM slack_agent_bindings b LEFT JOIN turn_jobs j ON j.id = b.mirror_job_id
+         AND j.agent_instance_id = b.instance_id AND json_extract(j.dispatch_receipt_json, '$.uid') = b.uid
+       WHERE b.continuity_key = ?`,
       continuityKey,
     );
     return row
       ? {
+          ...(row.kept === 'true' || row.kept === 'false' ? { workspaceChangeToolsKept: row.kept === 'true' } : {}),
           continuityKey: String(row.continuity_key),
           instanceId: String(row.instance_id),
           uid: String(row.uid),
@@ -2777,7 +2793,7 @@ export class TurnJobStoreLogic {
     }
     const plan = envelope.initialData ?? this.getFrozenRuntimePlan(envelope.idempotencyKey)?.runtimePlan;
     if (!plan) throw new Error('RuntimePlanV2 is unavailable for Flue binding.');
-    this.pinAgentBinding(
+    const binding = this.pinAgentBinding(
       {
         continuityKey: plan.conversation.continuityKey,
         instanceId: envelope.instanceId,
@@ -2786,6 +2802,7 @@ export class TurnJobStoreLogic {
       },
       envelope.previousBinding,
     );
+    this.pointMirror(binding, envelope.idempotencyKey);
   }
 
   /**
@@ -3698,6 +3715,7 @@ function parseFlueDispatchEnvelope(value: unknown): FlueDispatchEnvelopeV1 {
     'initialData',
     'idempotencyKey',
     'previousBinding',
+    'workspaceChangeToolsKept',
   ]);
   if ((record.schemaVersion !== 1 && record.schemaVersion !== 2) ||
       record.agentName !== 'chickpea-slack-v2') {
@@ -3747,6 +3765,7 @@ function parseFlueDispatchEnvelope(value: unknown): FlueDispatchEnvelopeV1 {
     agentName: 'chickpea-slack-v2',
     instanceId,
     uid,
+    ...(typeof record.workspaceChangeToolsKept === 'boolean' ? { workspaceChangeToolsKept: record.workspaceChangeToolsKept } : {}),
     message,
     ...(admittedData ? { initialData: admittedData } : {}),
     idempotencyKey,
@@ -3967,6 +3986,7 @@ function parseFlueSettlement(value: unknown): FlueSettlementCheckpointV1 {
     'failureKind',
     'dailyLimit',
     'toolCallCount',
+    'workspaceChangeToolsKept',
     // Read compatibility for the bounded diagnostic briefly written by the
     // disposable authoring investigation. New checkpoints never write it.
     'debugDiagnostic',
@@ -4004,6 +4024,7 @@ function parseFlueSettlement(value: unknown): FlueSettlementCheckpointV1 {
   return {
     outcome: 'completed',
     settledAt,
+    ...(typeof record.workspaceChangeToolsKept === 'boolean' ? { workspaceChangeToolsKept: record.workspaceChangeToolsKept } : {}),
     result: parseSettledResult(record.result),
   };
 }

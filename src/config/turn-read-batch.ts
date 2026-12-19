@@ -24,6 +24,7 @@ export const STATE_READ_BATCH_MAX = 64;
 
 /** `kinds` limits a multi-kind method to its read kinds. */
 const BATCH_READS: Record<string, { kinds?: ReadonlySet<string> }> = {
+  slackAgentBindingGet: {},
   settingGet: {},
   settingGetMany: {},
   modelCredentialRead: {},
@@ -69,7 +70,7 @@ function storeOf(method: string): Store | undefined {
   if (method.startsWith('config')) return 'config';
   if (method === 'memoryExecute') return 'memory';
   if (method === 'workExecute') return 'work';
-  if (method === 'threadRunnerTurn') return 'turn';
+  if (method === 'slackAgentBindingGet' || method === 'threadRunnerTurn') return 'turn';
   return undefined;
 }
 
@@ -78,6 +79,7 @@ function storeOf(method: string): Store | undefined {
  * turn row's operations only the plan's freeze does (the bound plan).
  */
 function writtenStore(method: string, op: string | undefined): Store | undefined {
+  if (/^slack(?:AgentBindingPin|Flue(?:DispatchPrepare|ReceiptRecord|SettlementRecord))$/.test(method)) return 'turn';
   const store = storeOf(method);
   if (store === 'turn') return op === 'freezeRuntimePlan' ? store : undefined;
   if (store === 'memory' || store === 'work') return op !== undefined && /^(?:get|list|find|count|has|latest|next)_/.test(op) ? undefined : store;
@@ -206,5 +208,9 @@ export class TurnReads implements TurnReadScope {
 export async function fundedTurnReads(store: Pick<import('./state-rpc.ts').TagStateRpc, 'configGetAgentFunding' | 'stateReadBatch'>,
   id: string, reads: readonly StateRead[]) {
   const funding = await store.configGetAgentFunding(id);
+  if (funding.ok && funding.value.kind === 'engine') {
+    const i = reads.slice(0, STATE_READ_BATCH_MAX).findIndex(r => r.method === 'slackAgentBindingGet');
+    if (i >= 0) return [funding, ...reads.slice(0, i).map(() => null), ...await store.stateReadBatch([reads[i]!])];
+  }
   return funding.ok && funding.value.kind === 'ordinary' ? [funding, ...await store.stateReadBatch(reads)] : [funding];
 }

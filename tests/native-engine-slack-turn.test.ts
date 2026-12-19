@@ -94,7 +94,7 @@ interface Launch {
   grantLaunches?: number;
   previousAllowed?: boolean;
   resultReads?: string[];
-  frames(): { method: string; params: { baseInstructions: string; developerInstructions: string; input: { text: string }[] } }[];
+  frames(): { method: string; params: { effort?: string; baseInstructions: string; developerInstructions: string; input: { text: string }[] } }[];
   report(): {
     pid: number;
     argv: string[];
@@ -1065,7 +1065,6 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'Item 4999']]);
         });
 
-        decoy = true;
         resolutions = 0;
         const ordinary = pi.replies.length;
         await enroll(lane.stores.config, AGENT, 'openai/gpt-5.5', 'codex');
@@ -1081,6 +1080,8 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             const thread = frames.find(frame => frame.method === 'thread/start')!.params;
             assert.ok(thread.baseInstructions.length > 0);
             assert.equal(thread.developerInstructions, '');
+            assert.equal(frames.find(frame => frame.method === 'turn/start')!.params.effort, 'low');
+            assert.equal(turn.shadows[0]?.match.signals, true);
             assert.ok(frames.find(frame => frame.method === 'turn/start')!.params.input[0]!.text.includes(text));
             assert.deepEqual(turn.reads, mode === 'tool' ? [MCP_TOOLS.read] : []);
             if (mode === 'tool') assert.match(JSON.stringify(frames), /parcel-in-transit/);
@@ -1152,11 +1153,35 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.ok(!existsSync(join(turn.launches[0]!.report().env.HOME!)), 'the launch home is erased');
         });
 
-        await t.test('a held native thread repeats memory in its second prompt despite Flue holding it', async () => {
+        await t.test('Codex first and continuing starts match without remote MCP', async () => {
+          await enroll(lane.stores.config, AGENT, 'openai/gpt-5.5', 'codex');
+          laneEnv!.CHICKPEA_NATIVE_ENGINES = engines.replace('claude-code', 'codex');
+          try {
+            const first = await say({ user: OWNER, text: 'When does the warehouse open?' });
+            const second = await say({ user: OWNER, text: 'And tomorrow?', thread: first.root });
+            for (const turn of [first, second]) {
+              assert.equal(turn.shadows[0]?.reason, 'static');
+              assert.equal(turn.shadows[0]?.mismatch, 'none');
+            }
+          } finally {
+            setVariable(true);
+            await enroll(lane.stores.config, AGENT, AGENT_MODEL);
+          }
+        });
+
+        await t.test('a prior failed stream leaves a held thread dynamic', async () => {
           const first = await say({ user: OWNER, text: 'When does the warehouse open?', mode: 'stream' });
-          const second = await say({ user: OWNER, text: 'Does that include Friday?', thread: first.root, mode: 'stream' });
+          assert.deepEqual(first.finals, [[PUBLIC_CHANNEL, first.root, AGENT_FAILURE_TEXT]]);
+          const next = await say({ user: OWNER, text: 'And Friday?', thread: first.root, mode: 'plain-text' });
+          assert.equal(next.shadows[0]?.reason, 'thread_change_tools');
+        });
+
+        await t.test('a held native thread repeats memory in its second prompt despite Flue holding it', async () => {
+          const first = await say({ user: OWNER, text: 'When does the warehouse open?', mode: 'plain-text' });
+          const second = await say({ user: OWNER, text: 'Does that include Friday?', thread: first.root, mode: 'plain-text' });
           assert.equal(first.instance, second.instance);
           for (const turn of [first, second]) {
+            assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'OK']]);
             const report = turn.launches[0]!.report();
             assert.ok(report.stdin.includes('The warehouse opens at nine.'));
             assert.ok(!report.systemPrompt.includes('The warehouse opens at nine.'));
@@ -1164,7 +1189,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
             assert.equal(turn.shadows[0]?.mismatch, 'none');
           }
           assert.equal(first.shadows[0]?.reason, 'static');
-          assert.equal(second.shadows[0]?.reason, 'thread_change_tools');
+          assert.equal(second.shadows[0]?.reason, 'static');
         });
 
         await t.test('the runner shadow matches the native start with memory and detects held change tools', async () => {
@@ -1175,10 +1200,14 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.deepEqual(shadow!.match, { instructions: true, tools: true, user: true, signals: true });
           assert.equal(shadow!.mismatch, 'none');
           assert.ok(fresh.launches[0]!.report().stdin.includes('The warehouse opens at nine.'));
-          const held = await say({ user: OWNER, text: 'And tomorrow?', thread: fresh.root, mode: 'stream' });
+          const held = await say({ user: OWNER, text: 'And tomorrow?', thread: fresh.root, mode: 'plain-text' });
+          assert.deepEqual(held.finals, [[PUBLIC_CHANNEL, held.root, 'OK']]);
+          for (const name of ['propose_workspace_changes', 'apply_workspace_changes', 'undo_workspace_change', 'get_operation']) {
+            assert.ok(held.launches[0]!.report().listed.includes(name));
+          }
           assert.equal(held.shadows.length, 1);
-          assert.equal(held.shadows[0]?.reason, 'thread_change_tools');
-          assert.equal(held.shadows[0]?.mismatch, 'tool_roster');
+          assert.equal(held.shadows[0]?.reason, 'static');
+          assert.equal(held.shadows[0]?.mismatch, 'none');
         });
 
         await t.test('a creator mentioning a blocked Agent in another Agent’s thread gets one failure', async () => {

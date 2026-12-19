@@ -9387,7 +9387,8 @@
             "null",
             "string"
           ]
-        }
+        },
+        "workspaceChangeToolsKept?": "boolean"
       }
     },
     "FlueDispatchReceiptV1": {
@@ -9764,7 +9765,8 @@
                 }
               }
             },
-            "settledAt": "number"
+            "settledAt": "number",
+            "workspaceChangeToolsKept?": "boolean"
           }
         }
       ]
@@ -15819,7 +15821,8 @@
                     }
                   }
                 },
-                "settledAt": "number"
+                "settledAt": "number",
+                "workspaceChangeToolsKept?": "boolean"
               }
             }
           ]
@@ -21215,7 +21218,8 @@
         "continuityKey": "string",
         "instanceId": "string",
         "uid": "string",
-        "updatedAt": "number"
+        "updatedAt": "number",
+        "workspaceChangeToolsKept?": "boolean"
       }
     },
     "SlackAgentBindingExpectation": {
