@@ -2797,6 +2797,25 @@
             ]
           }
         },
+        "engineStart": {
+          "params": [
+            {
+              "name": "request",
+              "type": "#EngineStart"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              {
+                "union": [
+                  "#EarlyReference",
+                  "null"
+                ]
+              }
+            ]
+          }
+        },
         "enqueueTurn": {
           "params": [
             {
@@ -9118,6 +9137,26 @@
         }
       ]
     },
+    "EarlyReference": {
+      "object": {
+        "attachBy": "number",
+        "digests": {
+          "object": {
+            "instructions": "string",
+            "order": "string",
+            "roster": "string",
+            "schemas": "string",
+            "signals": "string",
+            "tools": "string",
+            "user": "string"
+          }
+        },
+        "executionId": "string",
+        "expiresAt": "number",
+        "lastInputAt": "number",
+        "permit": "1"
+      }
+    },
     "EffectiveConfigRevision": {
       "object": {
         "canonicalJson": "string",
@@ -9185,6 +9224,7 @@
             "undefined"
           ]
         },
+        "early?": "#EarlyReference",
         "instanceId": "string",
         "memoryEpoch": "number",
         "saved?": {
@@ -9204,6 +9244,14 @@
         "submissionId": "string",
         "turnJobId": "string",
         "workspaceId": "string"
+      }
+    },
+    "EngineStart": {
+      "object": {
+        "early": "#EarlyReference",
+        "instanceId": "string",
+        "submissionId": "string",
+        "turnJobId": "string"
       }
     },
     "EnsureAuthControlInput": {
@@ -15502,6 +15550,7 @@
         },
         "dispatchReceipt?": "#FlueDispatchReceiptV1",
         "dispatchStartedAt?": "number",
+        "earlyEngine?": "#StoredStart",
         "enqueuedAt?": "number",
         "evtKey": "string",
         "executionAuthority": "#RunExecutionAuthority",
@@ -24172,6 +24221,7 @@
     },
     "SlackTurnInputV1": {
       "object": {
+        "early?": "#EarlyReference",
         "instanceId": "string",
         "memoryBlock?": "string",
         "observation?": "#FlueTurnObservationV1",
@@ -24880,6 +24930,15 @@
         },
         "requestId": "string",
         "runId": "string"
+      }
+    },
+    "StoredStart": {
+      "object": {
+        "early": "#EarlyReference",
+        "funding": "string",
+        "instanceId": "string",
+        "submissionId": "string",
+        "turnJobId": "string"
       }
     },
     "TestRunQuery": {

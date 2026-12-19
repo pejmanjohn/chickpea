@@ -60,7 +60,31 @@ const MAX_TURN_INPUT_BYTES = 1_500_000;
 export const MAX_STAGED_TURN_INPUTS = 64;
 const MAX_TURN_JOB_ID_CHARS = 200;
 
+export interface EarlyReference {
+  executionId: string;
+  permit: 1;
+  expiresAt: number;
+  attachBy: number;
+  lastInputAt: number;
+  digests: ReturnType<typeof import('./submission-digest.ts').submissionDigests>;
+}
+
+export function parseEarlyReference(value: unknown): EarlyReference {
+  const record = exactRecord(value, 'engine start', ['executionId', 'permit', 'expiresAt', 'attachBy', 'lastInputAt', 'digests']);
+  const keys = ['instructions', 'tools', 'user', 'signals', 'roster', 'order', 'schemas'];
+  const digests = exactRecord(record.digests, 'submission digests', keys);
+  if (typeof record.executionId !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(record.executionId) ||
+      record.permit !== 1 || ![record.expiresAt, record.attachBy, record.lastInputAt].every(Number.isSafeInteger) ||
+      Number(record.lastInputAt) <= 0 || Number(record.lastInputAt) >= Number(record.attachBy) ||
+      Number(record.attachBy) >= Number(record.expiresAt) ||
+      keys.some(k => typeof digests[k] !== 'string' || !/^[a-f0-9]{64}$/.test(digests[k]))) {
+    throw new Error('Invalid early engine reference.');
+  }
+  return value as EarlyReference;
+}
+
 export interface SlackTurnInputV1 {
+  early?: EarlyReference;
   schemaVersion: typeof SLACK_TURN_INPUT_SCHEMA_VERSION | typeof WEB_TURN_INPUT_SCHEMA_VERSION;
   turnJobId: string;
   instanceId: string;
@@ -76,6 +100,7 @@ export interface SlackTurnInputV1 {
 }
 
 export interface SlackTurnInput {
+  early?: EarlyReference;
   turnJobId: string;
   instanceId: string;
   runtimePlan: RuntimePlanV2;
@@ -146,7 +171,7 @@ export function parseSlackTurnInput(value: unknown, webConversationLevel?: numbe
   }
   const record = exactRecord(parsed, 'Slack turn input', [
     'schemaVersion', 'turnJobId', 'instanceId', 'runtimePlan', 'memoryBlock',
-    'submissionId', 'observation', 'turnEnvelope', 'shadow',
+    'submissionId', 'observation', 'turnEnvelope', 'shadow', 'early',
   ]);
   if (record.schemaVersion !== SLACK_TURN_INPUT_SCHEMA_VERSION &&
       record.schemaVersion !== WEB_TURN_INPUT_SCHEMA_VERSION) {
@@ -184,6 +209,7 @@ export function parseSlackTurnInput(value: unknown, webConversationLevel?: numbe
     turnJobId,
     instanceId: record.instanceId,
     runtimePlan,
+    ...(record.early === undefined ? {} : { early: parseEarlyReference(record.early) }),
     ...(record.shadow === undefined ? {} : { shadow: record.shadow }),
     ...(memoryBlock ? { memoryBlock } : {}),
     ...(submissionId ? { submissionId } : {}),
@@ -307,6 +333,12 @@ export function writeStagedTurnInput(
      ON CONFLICT(turn_job_id) DO NOTHING`,
     input.turnJobId, json, now,
   );
+  if (input.early) {
+    const held = readStagedTurnInputJson(sql, input.turnJobId);
+    if (!held || JSON.stringify(parseSlackTurnInput(held).early) !== JSON.stringify(input.early)) {
+      throw new Error('Conflicting early engine stage.');
+    }
+  }
   if (input.submissionId) {
     sql.exec(
       `INSERT INTO ${TURN_INPUT_SUBMISSION_TABLE} (submission_id, turn_job_id) VALUES (?, ?)

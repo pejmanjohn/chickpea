@@ -1,9 +1,17 @@
+import { isDeepStrictEqual } from 'node:util';
+import { engineAccess, EngineReplyRefused } from '../agents/engine-route.ts';
+import { CHICKPEA_SLACK_AGENT_NAME } from '../agents/names.ts';
+import { parseEarlyReference, type EarlyReference } from '../agents/turn-input.ts';
+import { sha256HexNode } from '../security/digest.ts';
+import { isWebConversationId } from '../slack/web-conversation-id.ts';
+import { readAgentFunding } from './agent-funding.ts';
+import type { PlatformEnv } from './state-backend.ts';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 
-import { compileMcpConnections, type RuntimePlanV2 } from '../agents/runtime-plan.ts';
+import { compileApiConnections, compileManagedConnections, compileMcpConnections, type RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import {
   activeConnectionMembership, connectionActorMatches, projectEffectiveConnectionAccounts,
-  projectEffectiveMcpConnections,
+  projectEffectiveApiConnections, projectEffectiveManagedConnections, projectEffectiveMcpConnections,
 } from '../connections/runtime.ts';
 import type { AgentMemory } from '../memory/types.ts';
 import type { TagStateStores } from '../state/tag-state-stores.ts';
@@ -19,6 +27,7 @@ export interface EngineAuthorityRequest {
   actorMembershipId: string;
   selected: { id: string; digest: string }[];
   memoryEpoch: number;
+  early?: import('../agents/turn-input.ts').EarlyReference;
   saved?: { nonce: string; digest: string };
 }
 
@@ -84,15 +93,27 @@ export function decideEngineAuthority(request: EngineAuthorityRequest, snapshot:
 }
 
 /** All reads run in one synchronous turn of the state owner, without a public port or self-RPC. */
-export function checkEngineAuthority(stores: TagStateStores, request: EngineAuthorityRequest): EngineAuthorityDecision {
-  const { turnJobs, config, identity, memory } = stores;
-  const { instanceId, submissionId, turnJobId, workspaceId, actorMembershipId, agentId } = request;
+export function checkEngineAuthority(stores: TagStateStores, request: EngineAuthorityRequest,
+  env?: PlatformEnv,
+): EngineAuthorityDecision {
+  const { turnJobs } = stores;
+  const { instanceId, submissionId, turnJobId } = request;
   const liveTurnJobId = turnJobs.matchFlueObservation(instanceId, submissionId)?.turnJobId;
   if (!liveTurnJobId || liveTurnJobId !== turnJobId) return 'turn_ended';
   // A recorded stop can precede delivery, while the observation still matches.
-  const { job } = turnJobs.runnerView(turnJobId);
+  const view = turnJobs.runnerView(turnJobId);
+  const { job } = view;
   if (!job || job.stop?.role === 'stopped') return 'turn_ended';
 
+  if (job.earlyEngine || request.early) {
+    if (!job.earlyEngine || !request.early || !matchesEarlyStart(stores, env, request, view)) return 'route_changed';
+  }
+  return checkLiveEngineAuthority(stores, request);
+}
+
+function checkLiveEngineAuthority(stores: TagStateStores, request: EngineAuthorityRequest): EngineAuthorityDecision {
+  const { config, identity, memory } = stores;
+  const { workspaceId, actorMembershipId, agentId, turnJobId: liveTurnJobId } = request;
   const membership = activeConnectionMembership(workspaceId, identity.getOrganization(),
     identity.getMembership(actorMembershipId), identity.getMembershipAccessOverlay(actorMembershipId));
   const user = membership && identity.getUser(membership.userId);
@@ -105,5 +126,83 @@ export function checkEngineAuthority(stores: TagStateStores, request: EngineAuth
   return decideEngineAuthority(request, {
     liveTurnJobId, agent: config.getAgent(agentId), memory: memory.getAgentMemory(agentId),
     activeMember, connections: projectEffectiveMcpConnections(accounts),
+  });
+}
+
+export interface EngineStart {
+  turnJobId: string;
+  instanceId: string;
+  submissionId: string;
+  early: EarlyReference;
+}
+
+export interface StoredStart extends EngineStart {
+  funding: string;
+}
+
+/** Exact dispatch only. The sole receiptless observation fallback is not authority for a start. */
+function live(stores: TagStateStores, env: PlatformEnv | undefined, input: EngineStart,
+  view = stores.turnJobs.runnerView(input.turnJobId)) {
+  const { turnJobId, instanceId, submissionId } = input;
+  const { job, executor, status } = view;
+  const plan = job?.runtimePlan;
+  if (status !== 'pending' || executor !== 'runner' || !job || job.stop?.role === 'stopped' ||
+      job.stop?.role === 'held' || job.recoveryReason || job.flueSettlement || !job.dispatchStartedAt ||
+      !plan?.actorMembershipId || plan.runtimeModelRoute?.source !== 'native_engine' ||
+      plan.conversation.surface === 'test' || isWebConversationId(job.turn.channelId) ||
+      job.turn.actorMembershipId !== plan.actorMembershipId || job.assignment.agentId !== plan.agentId ||
+      job.agentInstanceId !== instanceId || job.dispatchEnvelope?.instanceId !== instanceId ||
+      job.dispatchEnvelope.idempotencyKey !== turnJobId || !stores.turnJobs.isPersonTurn(turnJobId) ||
+      job.turn.managementApprovalProposalId || job.turn.uiResponse || job.turn.interactionIntent?.disposition === 'react_only' ||
+      job.dispatchReceipt && job.dispatchReceipt.submissionId !== submissionId) return;
+  const digest = sha256HexNode(`flue-submission-key\n${CHICKPEA_SLACK_AGENT_NAME}\n${instanceId}\n${turnJobId}`);
+  if (submissionId !== 'sub_ik_' + digest.slice(0, 32)) return;
+  const funding = readAgentFunding(stores.config, plan.agentId, plan.actorMembershipId);
+  if (funding.kind !== 'engine' || funding.ownerMembershipId !== plan.actorMembershipId ||
+      stores.config.getAgent(plan.agentId).credentialIncarnation !== job.assignment.agent.credentialIncarnation) return;
+  try { engineAccess(env, plan, funding, turnJobId); }
+  catch (error) {
+    if (error instanceof EngineReplyRefused) return;
+    throw error;
+  }
+  const selected = new Set(plan.connectionAccountIds);
+  const accounts = projectEffectiveConnectionAccounts(
+    stores.config.listConnectionAccounts(plan.conversation.workspaceId),
+    stores.config.listAgentConnectionBindings(plan.agentId), plan.actorMembershipId,
+  ).filter(item => selected.has(item.account.id));
+  if (accounts.length !== selected.size ||
+      !isDeepStrictEqual(compileApiConnections(projectEffectiveApiConnections(accounts)), plan.apiConnections) ||
+      !isDeepStrictEqual(compileManagedConnections(projectEffectiveManagedConnections(accounts)), plan.managedConnections ?? [])) return;
+  return { job, plan, funding: funding.comparison, actor: plan.actorMembershipId };
+}
+
+/** Revalidate the stored payer and the entire selected catalog at attach and every later gate. */
+function matchesEarlyStart(stores: TagStateStores, env: PlatformEnv | undefined, request: EngineAuthorityRequest,
+  view: import('../slack/turn-jobs.ts').RunnerTurnJobView) {
+  const record = view.job?.earlyEngine;
+  if (!record || !isDeepStrictEqual(record.early, request.early) || request.instanceId !== record.instanceId ||
+      request.submissionId !== record.submissionId) return false;
+  const current = live(stores, env, record, view);
+  return !!current && current.funding === record.funding && current.plan.agentId === request.agentId &&
+    current.actor === request.actorMembershipId && current.plan.conversation.workspaceId === request.workspaceId;
+}
+
+export function authorizeEngineStart(stores: TagStateStores, env: PlatformEnv | undefined, input: EngineStart): EarlyReference | null {
+  const { db } = stores.config;
+  return db.transaction(() => {
+    const early = parseEarlyReference(input.early);
+    const now = Date.now();
+    if (early.attachBy <= now || early.attachBy > now + 15_000 || early.expiresAt > now + 600_000) return null;
+    const current = live(stores, env, input);
+    if (!current || current.job.attempts !== 1 || current.job.dispatchReceipt || current.plan.mcpConnections.length) return null;
+    const request = engineAuthorityRequest(input, current.plan, current.actor);
+    if (checkLiveEngineAuthority(stores, request) !== 'allowed') return null;
+    const { turnJobId, instanceId, submissionId } = input;
+    const record: StoredStart = { turnJobId, instanceId, submissionId, early, funding: current.funding };
+    const prior = current.job.earlyEngine;
+    if (prior) return isDeepStrictEqual(prior, record) ? prior.early : null;
+    const update = db.run('UPDATE turn_jobs SET early_engine_json = ? WHERE id = ? AND early_engine_json IS NULL',
+      JSON.stringify(record), turnJobId);
+    return update.changes === 1 ? early : null;
   });
 }

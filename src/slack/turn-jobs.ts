@@ -240,6 +240,7 @@ export interface PendingTurnJob {
   executionAuthority: RunExecutionAuthority;
   /** Deliveries already attempted (0 before the alarm has ever run it). */
   attempts: number;
+  earlyEngine?: import('../config/engine-authority.ts').StoredStart;
   progress: TurnProgress;
   runtimePlan?: RuntimePlanV2;
   agentInstanceId?: string;
@@ -347,6 +348,7 @@ interface TurnJobRow {
   run_id?: string | null;
   execution_authority: RunExecutionAuthority;
   attempts: number;
+  early_engine_json?: string | null;
   progress_json: string;
   runtime_plan_json?: string | null;
   agent_instance_id?: string | null;
@@ -366,7 +368,7 @@ interface TurnJobRow {
 
 const TURN_JOB_SELECT_COLUMNS = `id, evt_key, msg_key, turn_json, assignment_json, run_id,
   execution_authority, attempts, progress_json, runtime_plan_json,
-  agent_instance_id, dispatch_envelope_json,
+  agent_instance_id, dispatch_envelope_json, early_engine_json,
   dispatch_receipt_json, flue_settlement_json, dispatch_started_at,
   submission_id, observation_json, recovery_reason, enqueued_at, received_at, executor,
   stop_json, fold_json`;
@@ -469,6 +471,9 @@ export class TurnJobStoreLogic {
     }
     if (!columns.some((column) => column.name === 'agent_instance_id')) {
       db.exec('ALTER TABLE turn_jobs ADD COLUMN agent_instance_id TEXT');
+    }
+    if (!columns.some(column => column.name === 'early_engine_json')) {
+      db.exec('ALTER TABLE turn_jobs ADD COLUMN early_engine_json TEXT');
     }
     if (!columns.some((column) => column.name === 'dispatch_envelope_json')) {
       db.exec('ALTER TABLE turn_jobs ADD COLUMN dispatch_envelope_json TEXT');
@@ -3363,6 +3368,7 @@ export class TurnJobStoreLogic {
       ...(row.run_id ? { runId: row.run_id } : {}),
       executionAuthority: row.execution_authority,
       attempts: Number(row.attempts),
+      ...(row.early_engine_json ? { earlyEngine: JSON.parse(row.early_engine_json) } : {}),
       progress: parseTurnProgress(row.progress_json),
       ...(runtimePlan ? { runtimePlan } : {}),
       ...(row.agent_instance_id ? { agentInstanceId: row.agent_instance_id } : {}),

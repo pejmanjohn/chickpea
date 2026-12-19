@@ -13,7 +13,7 @@ import { unusedEngineBinding, useOfflineEngineLaneForTests } from './fixtures/en
 import { turnJob } from './fixtures/state-db/maintenance.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, early = false) {
   const db = openStateDb(':memory:');
   t.after(() => db.close());
   const stores = buildTagStateStores(db, {}, { gatewayLeaseOwner: 'fixture' });
@@ -38,7 +38,10 @@ async function fixture(t: TestContext) {
   const account = config.putConnectionAccount({
     id: 'connection_orders', providerId: 'orders-mcp', label: 'Orders', workspaceId,
     ownerKind: 'team', createdByMembershipId: actorMembershipId, secretRefId: 'secret_orders', lifecycle: 'ready',
-    policy: {
+    policy: early ? {
+      kind: 'api', allowedHosts: ['api.example.test'], pathPrefixes: ['/'],
+      headerName: 'Authorization', allowedMethods: ['GET'], authMode: 'credential',
+    } : {
       kind: 'mcp', url: 'https://203.0.114.10/mcp', transport: 'streamable-http', authMode: 'none',
       headerNames: [], discoveredTools: [{ name: 'lookup' }], allowedTools: ['lookup'],
       toolPolicies: { lookup: { effect: 'read' } },
@@ -48,13 +51,14 @@ async function fixture(t: TestContext) {
     agentId, connectionAccountId: account.id, providerId: account.providerId, allowedCapabilities: [], enabled: true,
   });
   const route = { agentId, ownerMembershipId: actorMembershipId, engine: 'claude-code' as const };
-  useOfflineEngineLaneForTests({ CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]), ENGINE: unusedEngineBinding });
+  const env = { CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]), ENGINE: unusedEngineBinding };
+  useOfflineEngineLaneForTests(env);
   t.after(() => useOfflineEngineLaneForTests(undefined));
   const runtimePlan = compileRuntimePlanV2({
     turn, assignment, instructions: agent.instructions, memoryEpoch: 1, ...engineRuntimeModel(route, model),
     effectiveConnections: await resolveEffectiveConnectionAccounts({ config: ports.config, workspaceId, actorMembershipId, agentId }),
   });
-  assert.equal(runtimePlan.mcpConnections.length, 1);
+  assert.equal(early ? runtimePlan.apiConnections.length : runtimePlan.mcpConnections.length, 1);
   turnJobs.enqueue(queued);
   const { instanceId } = turnJobs.freezeRuntimePlan(queued.id, runtimePlan);
   turnJobs.prepareFlueDispatch(queued.id, 'Fixture', { generation: queued.id });
@@ -74,7 +78,7 @@ async function fixture(t: TestContext) {
   authority.route = () => route;
   authority.staged = () => ({ ...ids, runtimePlan });
   const context = { ...ids, authority };
-  return { context, requests, reply, db, stores, queued, agent, account, actorMembershipId };
+  return { env, runtimePlan, ports, context, requests, reply, db, stores, queued, agent, account, actorMembershipId };
 }
 
 for (const [change, expected] of [
@@ -152,3 +156,54 @@ test('missing jobs, failed calls, invalid envelopes, malformed decisions and tim
   late.resolve({ ok: true, value: 'allowed' });
   assert.equal(requests.length, 11);
 });
+
+for (const change of ['stop', 'edit', 'funding', 'api', 'retry'] as const) {
+  test('early authority binds the exact first dispatch and rechecks ' + change, async t => {
+    const { env, runtimePlan, ports, context, stores, queued, agent, account, actorMembershipId } = await fixture(t, true);
+    const { turnJobs, config } = stores;
+    const { authorizeEngineStart } = await import('../src/config/engine-authority.ts');
+    const { engineAuthorityRequest } = await import('../src/config/engine-authority.ts');
+    const { slackTurnSubmissionId } = await import('../src/agents/turn-input.ts');
+    const { submissionDigests } = await import('../src/agents/submission-digest.ts');
+    const now = Date.now();
+    const early = {
+      executionId: crypto.randomUUID(), lastInputAt: now, attachBy: now + 10000, expiresAt: now + 600000,
+      permit: 1 as const, digests: submissionDigests({ instructions: 'test', user: 'hi', tools: [],
+        signals: { harness: 'claude-code', model: runtimePlan.model, effort: null } }),
+    };
+    const { instanceId, turnJobId } = context;
+    const input = { instanceId, turnJobId, submissionId: await slackTurnSubmissionId(instanceId, turnJobId), early };
+    const start = () => authorizeEngineStart(stores, env, input);
+    assert.equal(start(), null);
+    assert.ok(turnJobs.assignRunner(turnJobId));
+    turnJobs.confirmRunner(turnJobId);
+    turnJobs.recordAttempt(turnJobId, 1);
+    assert.equal(authorizeEngineStart(stores, env, { ...input, submissionId: 'other' }), null);
+    assert.deepEqual(start(), early);
+    assert.deepEqual(start(), early, 'lost authority response');
+    assert.equal(authorizeEngineStart(stores, env, { ...input, early: { ...early, executionId: crypto.randomUUID() } }), null);
+    const request = engineAuthorityRequest(input, runtimePlan, actorMembershipId);
+    assert.equal(checkEngineAuthority(stores, request, env), 'route_changed', 'ordinary start is fenced');
+    const attach = () => checkEngineAuthority(stores, { ...request, early }, env);
+    assert.equal(attach(), 'allowed');
+    switch (change) {
+      case 'stop':
+        assert.equal(turnJobs.steer({
+          kind: 'stop', threadKey: turnStopThreadKey(queued.turn, queued.assignment), source: 'typed',
+          stopperUserId: queued.turn.userId!, cutoffTs: '1800000000.000002',
+        }).outcome, 'stopped');
+        break;
+      case 'edit': config.updateAgent(agent.id, { instructions: 'Edited' }, agent.revision, 'system'); break;
+      case 'api': config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision); break;
+      case 'funding': {
+        const old = await ports.config.getAgentFunding(agent.id, actorMembershipId);
+        assert.equal((await ports.config.changeAgentFunding({ agentId: agent.id, actorMembershipId,
+          expectedRevision: agent.revision, expectedComparison: old.comparison, choice: { kind: 'ordinary' } })).outcome, 'written');
+        break;
+      }
+      case 'retry': turnJobs.recordAttempt(turnJobId, 2); break;
+    }
+    if (change !== 'retry') assert.notEqual(attach(), 'allowed');
+    assert.equal(start(), null);
+  });
+}
