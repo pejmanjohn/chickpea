@@ -47,6 +47,7 @@ export const SETTINGS_WRITERS: Readonly<Record<string, readonly string[]>> = {
   'src/config/onboarding-state.ts': ['onboarding.journey.v2'],
   'src/config/openai-auth.ts': ['provider.'],
   'src/config/provider-models.ts': ['provider.'],
+  'src/config/provider-preferences.ts': ['provider.'],
   'src/config/setting-string-set.ts': [],
   'src/config/settings-store.ts': ['provider.'],
   'src/config/store.ts': ['slack.gateway.'],
