@@ -179,27 +179,34 @@ async function forwardGithub(
     headers.set('Authorization', githubAuthorizationHeader(request.url, credential));
     const again = !retry && decision.effect === 'read' && retryableFetch(request) ? request.clone() : undefined;
     const response = await fetch(new Request(request, { headers, redirect: 'manual' }));
-    if (context.installationId) {
+    if (context.installationId || (again && response.status === 429)) {
       const seconds = await githubSecondaryLimitSeconds({
         status: response.status,
         retryAfter: response.headers.get('retry-after'),
         body: () => githubAnswerText(response),
         now: Date.now(),
       });
-      if (seconds !== undefined) {
+      if (context.installationId && seconds !== undefined) {
         await latchGithubRequests({ store: settings, installationId: context.installationId, seconds, now: Date.now() });
       }
-    }
-    if (again && response.status === 429 && !again.signal.aborted) {
-      const wait = await githubSecondaryLimitSeconds({
-        status: 429, retryAfter: response.headers.get('retry-after'), body: async () => '', now: Date.now(),
-      }) ?? GITHUB_SECONDARY_LIMIT_MIN_SECONDS;
-      const reset = Number(response.headers.get('x-ratelimit-reset'));
-      if (wait <= GITHUB_SECONDARY_LIMIT_MIN_SECONDS && reset * 1000 <= Date.now() + wait * 1000) {
-        void response.body?.cancel().catch(() => {});
-        await new Promise((resolve) => setTimeout(resolve, wait * 1000));
-        if (again.signal.aborted) return denySandboxOutbound();
-        return forwardGithub(again, rawEnv, ctx, { turnId: capturedTurnId, installationId: context.installationId });
+      if (response.status === 429 && (again || retry)) {
+        const wait = seconds ?? GITHUB_SECONDARY_LIMIT_MIN_SECONDS;
+        const reset = Number(response.headers.get('x-ratelimit-reset'));
+        const canWait = wait <= GITHUB_SECONDARY_LIMIT_MIN_SECONDS && reset * 1000 <= Date.now() + wait * 1000;
+        console.info({
+          event: 'chickpea.sandbox.git_fetch_throttled',
+          phase: request.method === 'GET' ? 'discovery' : 'fetch',
+          retry: retry ? 'exhausted' : canWait ? 'waiting' : 'long_hold',
+          retryAfter: response.headers.has('retry-after'),
+          quotaExhausted: response.headers.get('x-ratelimit-remaining') === '0',
+          githubRequestIdPresent: response.headers.has('x-github-request-id'),
+        });
+        if (again && canWait && !again.signal.aborted) {
+          void response.body?.cancel().catch(() => {});
+          await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+          if (again.signal.aborted) return denySandboxOutbound();
+          return forwardGithub(again, rawEnv, ctx, { turnId: capturedTurnId, installationId: context.installationId });
+        }
       }
     }
     if (again?.body) void again.body.cancel().catch(() => {});

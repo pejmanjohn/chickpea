@@ -472,6 +472,27 @@ test('a throttled Git fetch waits and retries once, without retrying a push or i
   assert.deepEqual(waits, [60_000, 60_000]);
 });
 
+test('a persistent throttle gets only one retry and a changed turn never replays the fetch', async (t) => {
+  const deployment = await hosted(t);
+  const env = deployment.egressEnv(INSTALLATION_A, 'app_read');
+  const sent = github(t, () => new Response('slow down', { status: 429 }));
+  const ctx = { containerId: 'do_a' };
+  const timer = globalThis.setTimeout;
+  const scope = await env.SANDBOX.get().egressContext();
+  let waits = 0;
+  t.mock.method(globalThis, 'setTimeout', (fn: () => void, ms: number) => {
+    if (ms !== 60_000) return timer(fn, ms);
+    if (++waits === 2) scope.turnId = 'turn_2';
+    return timer(fn, 0);
+  });
+  const fetchRefs = () => githubSandboxOutbound(new Request('https://github.com/acme-a/app.git/info/refs?service=git-upload-pack'), env, ctx);
+  assert.equal((await fetchRefs()).status, 429);
+  assert.equal(sent.length, 2);
+  assert.equal((await fetchRefs()).status, SANDBOX_BLOCKED_STATUS);
+  assert.equal(sent.length, 3);
+  assert.equal(waits, 2);
+});
+
 test('practice container egress forwards only reads, with a read-only token, and spends no write budget', async (t) => {
   const deployment = await hosted(t);
   const sent = github(t);
