@@ -52,8 +52,6 @@ export interface ProgressiveRelaySummary {
 export interface ProgressiveAppendControl {
   closing(): boolean;
   discarded?(): boolean;
-  /** A late host release may hand an unanswered append to terminal recovery. */
-  sending?(): AbortSignal;
   closed: Promise<void>;
 }
 

@@ -49,7 +49,7 @@ import type {
 } from './progressive-relay.ts';
 import type { ProgressiveEligibilityDecision } from './progressive-eligibility.ts';
 import type { AnswerReleaseSetting } from './answer-release-setting.ts';
-import type { HostAppendState, HostReleaseLate, HostReleaseRecord } from './host-release-relay.ts';
+import type { HostReleaseLate, HostReleaseRecord } from './host-release-relay.ts';
 import { SlackTransportError } from './transport/types.ts';
 import { slackClientMessageId } from './transport/message-id.ts';
 import { isGatewaySlackWebClient, setAgentSessionStatus } from './gateway/web-client.ts';
@@ -307,7 +307,6 @@ export interface SentTitle {
  */
 export class SlackAgentViewPresentation {
   private rawText = '';
-  private readonly hostAppends: HostAppendState = { maxWaitMs: MAX_APPEND_DEFERRAL_MS };
   /** When Slack first acknowledged this attempt's streamed answer text. */
   private answerShownAt: number | undefined;
   /**
@@ -1111,7 +1110,6 @@ export class SlackAgentViewPresentation {
       append: (chunk, control) => this.appendProgressiveText(input.instanceId, input.receipt.submissionId, chunk, control),
       invalidate: (reason, error) => this.invalidate(reason, error),
       streamedPrefixBound: () => this.streamCapBound,
-      appends: this.hostAppends,
       retire: late => this.retireReleasedAnswer(late),
       report: report => {
         if (report.outcome === 'released') this.options.answerMarks?.holdReached();
@@ -1756,28 +1754,42 @@ export class SlackAgentViewPresentation {
     return this.transitionStream(presentation, { kind: 'file_share_stream_retired', messageTs });
   }
 
-  /** A native plan must keep its message, even before its first task row appears. */
+  /**
+   * Host-released text that a tool call, another step or a blocking data
+   * part followed was not the final answer. Delete it at once, as a file
+   * reply retires its stream, so the final posts fresh with no correction
+   * marker. A stream that carries the native task card would lose the card,
+   * so it stays on its prefix and the final corrects it. A retirement that
+   * fails leaves the terminal to finish it (a recorded coordinate) or to
+   * correct the stream. A native plan keeps its message even before its
+   * first task row appears.
+   */
   private async retireReleasedAnswer(late: HostReleaseLate): Promise<void> {
     let presentation = await this.requirePresentation();
     if (this.options.cancelled?.() || this.options.attemptSignal?.aborted ||
         presentation.runFencingToken !== this.options.runFencingToken) return;
     const shownAt = this.answerShownAt;
-    const correct = () => {
+    if (presentation.stream.state !== 'streaming' || !presentation.stream.messageTs) {
+      // The text never reached Slack, or the stream already closed.
+      this.observeHostRelease({ outcome: 'retired', late });
+      return;
+    }
+    if ((presentation.plan && presentationUsesNativeTasks(presentation)) || presentation.stream.pendingAppend) {
       this.degradedReason = 'unsafe_incomplete_block';
       this.observeHostRelease({ outcome: 'corrected', late });
-    };
-    if (presentation.stream.state !== 'streaming' || !presentation.stream.messageTs) {
-      return this.observeHostRelease({ outcome: 'retired', late });
+      return;
     }
-    if ((presentation.plan && presentationUsesNativeTasks(presentation)) || presentation.stream.pendingAppend ||
-        this.hostAppends.failed) return correct();
     let deleted = true;
     try {
       await this.retireInterimStream(presentation);
     } catch (error) {
       console.warn(`[chickpea] released answer retirement failed ${safeSlackErrorCode(error)}`);
       presentation = await this.requirePresentation();
-      if (!presentation.stream.priorStreamMessageTs) return correct();
+      if (!presentation.stream.priorStreamMessageTs) {
+        this.degradedReason = 'unsafe_incomplete_block';
+        this.observeHostRelease({ outcome: 'corrected', late });
+        return;
+      }
       // Slack still shows the text until the terminal deletes it: no visible time to report.
       deleted = false;
     }
@@ -1982,7 +1994,6 @@ export class SlackAgentViewPresentation {
       await this.transitionStream(presentation, { kind: 'append_rejected', cursor: pending.cursor });
       return false;
     }
-    const expiry = control?.sending?.();
     try {
       this.options.answerMarks?.send();
       if (firstAnswerText) this.options.timeline?.mark('presenterSend');
@@ -1991,10 +2002,8 @@ export class SlackAgentViewPresentation {
         ts: presentation.stream.messageTs!,
         chunks: [{ type: 'markdown_text', text: delta }],
       });
-      if (expiry?.aborted) return false;
       this.options.answerMarks?.ack(safePrefix, pending.hash);
     } catch (error) {
-      if (expiry?.aborted) return false;
       const outcome = slackEffectOutcome(error);
       if (outcome === 'failed') {
         presentation = await this.transitionStream(presentation, {
@@ -2415,11 +2424,8 @@ export class SlackAgentViewPresentation {
       } catch (error) {
         const rejectedContent = definiteContentRejection(error);
         if (!streamNoLongerOpen(error) && !rejectedContent) throw error;
-        // Slack refuses the saved coordinate outright (no message, a sealed
-        // or conflicting stream, an uneditable message) or refuses this
-        // content there for good (`msg_too_long`): a retry would fail the
-        // same way until the run is abandoned with no visible answer. Post
-        // the terminal once, fresh.
+        // Slack permanently refused this coordinate or content. Retrying
+        // the update would leave the run without a visible answer.
         console.warn(
           '[chickpea] Slack Agent View stream is unrecoverable; posting the final fresh: ' +
           safeSlackErrorCode(error),
@@ -2551,10 +2557,8 @@ export class SlackAgentViewPresentation {
         this.options.answerMarks?.retire(presentation);
       } catch (error) {
         if (!definiteContentRejection(error)) throw error;
-        // Slack refused this content at the coordinate for good
-        // (`msg_too_long`, malformed blocks): the stopped stream still shows
-        // the divergent prefix and a retry would fail the same way. Remove
-        // it when Slack lets us and post the terminal once, fresh.
+        // The stopped stream still shows the divergent prefix. Remove it
+        // when possible before posting the final fresh.
         console.warn(
           '[chickpea] Slack Agent View stream correction was rejected; posting the final fresh: ' +
           safeSlackErrorCode(error),

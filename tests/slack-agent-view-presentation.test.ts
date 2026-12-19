@@ -3814,30 +3814,19 @@ for (const [kind, channelId] of [['DM', 'D_HOST_RELEASE'], ['Channel thread', 'C
   });
 }
 
-for (const scenario of [
-  'ack', 'reattach', 'refused', 'unknown', 'timeout', 'journal timeout', 'Stop', 'attempt loss', 'plan',
-] as const) {
-  test(`a late tool during a host append: ${scenario}`, { timeout: 5_000 }, async t => {
+for (const scenario of ['ack', 'Stop', 'attempt loss', 'pending plan', 'unknown', 'unsaved ack'] as const) {
+  test(`a late tool during a host append: ${scenario}`, async () => {
     const response = Promise.withResolvers<void>();
-    const journal = Promise.withResolvers<void>();
-    const timed = scenario === 'timeout' || scenario === 'journal timeout';
     const records: HostReleaseRecord[] = [];
     const abort = new AbortController();
     let stopped = false;
     let card = false;
     const h = harness({
       schemaVersion: 3, answerRelease: HOST_RELEASE, cancelled: () => stopped, attemptSignal: abort.signal,
-      ...(scenario === 'plan' ? { tasks: ['Read the rota', 'Check the handover'] } : {}),
+      ...(scenario === 'pending plan' ? { tasks: ['Read the rota', 'Check the handover'] } : {}),
       onTaskCardStreamed: () => { card = true; },
       onHostRelease: record => records.push(record),
     });
-    if (scenario === 'journal timeout') {
-      const apply = h.presentationState.transitionRunPresentation;
-      h.presentationState.transitionRunPresentation = async input => {
-        if (input.mutation.kind === 'append_acknowledged' && input.mutation.cursor === 2) await journal.promise;
-        return apply(input);
-      };
-    }
     const append = h.client.chat.appendStream;
     h.client.chat.appendStream = async input => {
       const result = await append(input);
@@ -3846,49 +3835,38 @@ for (const scenario of [
     };
     try {
       const reader = await hostReleaseRead(h);
-      const prefix = HOST_ANSWER.slice(0, 480);
       reader.step();
-      reader.text(prefix);
+      reader.text(HOST_ANSWER.slice(0, 480));
       await until(() => !!h.store.get(h.runId)?.stream.acknowledgedByteLength, 'start accepted');
       reader.text(HOST_ANSWER.slice(480));
       await until(() => h.calls.some(call => call.method === 'chat.appendStream'), 'append sent');
       const { messageTs, pendingAppend } = h.store.get(h.runId)!.stream;
       assert.ok(messageTs && pendingAppend);
-      const late = scenario === 'reattach' ? await hostReleaseRead(h) : reader;
-      if (late !== reader) {
-        // A replay has its own effect queue but sees the first reader's pending cursor.
-        late.step();
-        late.text(HOST_ANSWER);
-      }
-      if (timed) t.mock.timers.enable({ apis: ['setTimeout'] });
-      late.tool('web_search');
-      const drain = late.relay.closeAndDrain();
+      reader.tool('web_search');
+      const drain = reader.relay.closeAndDrain();
       await new Promise(resolve => setImmediate(resolve));
       assert.deepEqual(h.calls.map(c => c.method), ['chat.startStream', 'chat.appendStream']);
       if (scenario === 'Stop') stopped = true;
       if (scenario === 'attempt loss') abort.abort();
-      if (timed) {
-        if (scenario === 'journal timeout') response.resolve();
-        t.mock.timers.tick(19_999);
-        await new Promise(resolve => setImmediate(resolve));
-        assert.ok(h.store.get(h.runId)?.stream.pendingAppend);
-        assert.equal(records.at(-1)?.outcome, 'released');
-        t.mock.timers.tick(1);
-      } else if (scenario === 'refused') response.reject(Object.assign(new Error(), { code: ErrorCode.PlatformError }));
-      else if (scenario === 'unknown') response.reject(new Error('connection lost'));
+      if (scenario === 'unsaved ack') {
+        const transition = h.presentationState.transitionRunPresentation;
+        h.presentationState.transitionRunPresentation = async input => {
+          if (input.mutation.kind === 'append_acknowledged') throw new Error('journal unavailable');
+          return transition(input);
+        };
+      }
+      if (scenario === 'unknown') response.reject(new Error('connection lost'));
       else response.resolve();
       await drain;
-      if (late !== reader) await reader.relay.suspendAndDrain();
-      // Only the unjournaled but acknowledged suffix differs in this case.
-      const final = (scenario === 'journal timeout' ? prefix : '') + 'The handover is at noon.';
+
       const methods = () => h.calls.slice(2).map(c => c.method);
-      if (scenario === 'attempt loss') {
-        assert.deepEqual(methods(), []);
-        assert.equal(h.store.get(h.runId)?.stream.state, 'streaming');
+      if (scenario === 'attempt loss' || scenario === 'Stop') {
+        assert.deepEqual(methods(), [], 'retirement must leave the stream open');
+        const stream = h.store.get(h.runId)!.stream;
+        assert.equal(stream.state, 'streaming');
+        assert.equal(stream.acknowledgedByteLength, pendingAppend.to);
         assert.equal(h.marks().shownAnswerRetired, false);
-        return;
-      }
-      if (scenario === 'Stop') {
+        if (scenario === 'attempt loss') return;
         await h.presentation.finalize('Stopped.', 'markdown', 'complete', observer([]), undefined, [], { stopped: true });
         assert.deepEqual(methods(), ['chat.stopStream']);
         assert.match(markdownSent(h), /Stopped\.$/);
@@ -3898,16 +3876,19 @@ for (const scenario of [
         assert.equal(h.marks().shownAnswerRetired, false);
       } else {
         const presenter = freshFinalPresenter(h);
+        // Change only the suffix Slack acknowledged but the journal missed.
+        const final = scenario === 'unsaved ack'
+          ? HOST_ANSWER.slice(0, pendingAppend.from) + 'Changed.'
+          : 'The handover is at noon.';
         await presenter.deliverFinal(final, 'markdown');
         await presenter.deliverFinal(final, 'markdown');
-        const fresh = scenario === 'ack' || scenario === 'reattach';
-        assert.deepEqual(methods(), fresh ? ['chat.stopStream', 'chat.delete', 'chat.postMessage']
+        assert.deepEqual(methods(), scenario === 'ack' ? ['chat.stopStream', 'chat.delete', 'chat.postMessage']
           : ['chat.stopStream', 'chat.update']);
         assert.equal(h.calls[2]!.input.ts, messageTs);
         assert.equal(h.calls[3]!.input.ts, messageTs);
         assert.ok(JSON.stringify(h.calls.at(-1)!.input).includes(final));
-        assert.equal(JSON.stringify(h.calls).includes('_Corrected_'), scenario === 'plan' || scenario === 'refused');
-        if (scenario === 'plan') {
+        assert.equal(JSON.stringify(h.calls).includes('_Corrected_'), scenario === 'pending plan');
+        if (scenario === 'pending plan') {
           assert.equal(card, false);
           assert.equal(records.at(-1)?.outcome, 'corrected');
         }
@@ -3916,16 +3897,8 @@ for (const scenario of [
       assert.equal(h.calls.flatMap(c => (c.input.blocks ?? []) as { type: string }[])
         .filter(b => b.type === 'context').length, 1);
       assert.equal(h.store.get(h.runId)?.stream.pendingAppend, undefined);
-      if (timed) {
-        response.resolve();
-        journal.resolve();
-        await new Promise(resolve => setImmediate(resolve));
-        assert.deepEqual(methods(), ['chat.stopStream', 'chat.update']);
-        assert.equal(h.store.get(h.runId)?.stream.state, 'artifact_delivered');
-      }
     } finally {
       response.resolve();
-      journal.resolve();
       h.db.close();
     }
   });
