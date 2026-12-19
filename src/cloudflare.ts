@@ -865,10 +865,7 @@ const RELAY_BATCH_WINDOW_MS = 250;
  * memory: a store that left it made the next message pay 1.5-2.4 s at ingress
  * for its first state read (production, 2026-11-10). Where the deployment
  * sets a residency hold (ResidencyHold), the store holds itself for its
- * window (hold()), which may outlast this one. A store that restarted inside
- * it holds itself again at its first call or alarm (call(), drainRelayAlarm),
- * which the scheduled tick's maintenance call makes within a minute.
- * Constants, not settings; Node has no alarms.
+ * window (hold()), renewed on a cold call or alarm. Node has no alarms.
  */
 const KEEP_WARM_WINDOW_MS = 10 * 60_000;
 const KEEP_WARM_TICK_MS = 20_000;
@@ -3038,6 +3035,10 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       const person = this.call((stores) => stores.turnJobs.isPersonTurn(op.id));
       if (person.ok && person.value) this.hold().holdFrom(Date.now(), 'turn_end');
     }
+    if (result.ok && (op.kind === 'markDelivered' || op.kind === 'markError') && this.stores) {
+      const db = this.stores.config.db;
+      this.engineBackground(import('./slack/recent-runners.ts').then(m => m.settled(db, this.env as PlatformEnv, op.id)));
+    }
     if (op.kind === 'begin' && result.ok && op.checkReads) {
       const start = result.value as RunnerTurnBegin;
       const job = start.view.job;
@@ -3263,6 +3264,9 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
         : undefined;
       const outboxRetry = earliestDefined(stores.management.nextOutboxDueAt(), boardDueAt);
       const keepWarmAt = this.keepWarmTickAt();
+      if (runnerMode && keepWarmAt !== undefined) {
+        this.engineBackground(import('./slack/recent-runners.ts').then(m => m.pingRecent(stores.config.db, this.env as PlatformEnv)));
+      }
       // An instance that does not answer costs a step its bounds; turns keep being handed over meanwhile.
       if (testRunPass) await whileDispatching(() => testRunPass);
       const nextWake = earliestDefined(

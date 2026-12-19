@@ -423,3 +423,20 @@ test('admit seeds the sender even without a read bundle and stores no name', asy
   assert.doesNotMatch(String(db.get('SELECT job_json FROM runner_jobs')?.job_json), /Dana/);
   clearSlackContextNameCache();
 });
+
+test('a cold settled runner activates and wakes without changing storage, schema or alarm', async () => {
+  const storage = new FakeObjectStorage();
+  const jobs = new ThreadRunnerJobStore(new DoSqlStateDb(storage.asDurableObjectStorage()));
+  jobs.admit({ id: 'done', threadKey: 'T1:C1:5000.000100:owner-i1', payload: {} }, 1);
+  jobs.settleTerminal('done', 'done', 2);
+  jobs.terminalSynced('done');
+  const snapshot = () => [
+    storage.database.prepare('SELECT total_changes()').get(),
+    storage.database.prepare('PRAGMA schema_version').get(), storage.alarm, storage.kv.size,
+  ];
+  const before = snapshot();
+  const { runner, settled } = runnerOver(storage, { now: 60_002 }, []);
+  await settled();
+  await runner.wake(60_002);
+  assert.deepEqual(snapshot(), before);
+});
