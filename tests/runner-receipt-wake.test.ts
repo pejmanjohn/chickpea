@@ -278,6 +278,10 @@ test('a wake activates a fresh runner without storing anything, and the hand-off
 
   clock.now = 10_900;
   await runner.admit({ id: 'msg:C1:5000.000100', threadKey: 'T1:C1:5000.000100:owner-i1', payload: {}, sentAt: 9_700 });
+  assert.equal((await runner.admit({ id: 'msg:C1:5000.000100', threadKey: 'T1:C1:5000.000100:owner-i1', payload: {}, sentAt: 10_800 })).admitted, false);
+  const restarted = runnerOver(storage, clock, []);
+  await restarted.settled();
+  assert.equal((await restarted.runner.admit({ id: 'msg:C1:5000.000100', threadKey: 'T1:C1:5000.000100:owner-i1', payload: {}, sentAt: 10_800 })).admitted, false);
   assert.equal(records.length, 1, 'the hand-off found the woken activation');
   assert.deepEqual({ ...runner.takeHandoff('msg:C1:5000.000100').latency }, { handoffMs: 1_200, runnerWakeLeadMs: 300 });
   await runner.admit({ id: 'msg:C1:5000.000200', threadKey: 'T1:C1:5000.000100:owner-i1', payload: {}, sentAt: 10_800 });

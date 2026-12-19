@@ -508,7 +508,7 @@ export class SlackAgentViewPresentation {
         presentation.currentActivity?.operation.operationId !== operationId ||
         (presentation.currentActivity.operation.certainty !== 'pending' &&
           presentation.currentActivity.operation.certainty !== 'unknown')) return;
-    presentation = await this.transition(presentation, {
+    presentation = await this.transitionStream(presentation, {
       kind: 'record_activity_receipt',
       operationId,
       certainty,
@@ -967,7 +967,7 @@ export class SlackAgentViewPresentation {
     let presentation = await this.requirePresentation();
     presentation = await this.advanceFenceIfRequired(presentation);
     if (presentation.progressiveEligibility.status === 'pending') {
-      presentation = await this.transition(presentation, {
+      presentation = await this.transitionStream(presentation, {
         kind: 'freeze_progressive_eligibility',
         // A V1 row has no model intent, so it cannot hold text until a
         // final-answer declaration. It keeps the effect-capable denial.

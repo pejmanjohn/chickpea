@@ -75,7 +75,7 @@ const StoreProbe = vm.runInNewContext(
       .map(moduleStatement).join('\n')}
 class StoreProbe { ${[
       'admitSlackDelivery', 'admitDirectDelivery', 'admittingSlackState', 'afterSlackAdmission', 'admitToRunner', 'armReceiptDrainAfter',
-      'wakeRunnerAtReceipt', 'sendRunnerWake', 'createAlarmIdentityResolver', 'wakeAgentAtHandoff', 'showStatusAtHandoff',
+      'wakeRunnerAtReceipt', 'sendRunnerWake', 'createAlarmIdentityResolver', 'wakeAgentAtHandoff',
       'armAlarmNoLaterThan', 'setAlarmNoLaterThan', 'admissionWakeAt', 'runnerMode', 'keepWarmTickAt', 'hold', 'offerCreatedStop',
     ].map(stateMethod).join('\n')} }\nStoreProbe`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } },

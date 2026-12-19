@@ -1028,7 +1028,11 @@ async function runTurnAttempt(
    * session (admission-activity.ts): Slack's native processing never started
    * for this Run, so showing it again starts it (`showNativeAgain`).
    */
-  const admissionCarriesSession = admittedVisibleStatus !== undefined &&
+  const runnerOpening = options.turnLatency?.executor === 'runner' &&
+    frozenPresentation?.schemaVersion === 3 && frozenPresentation.owner.kind !== 'agent_app' &&
+    frozenPresentation.currentActivity?.operation.certainty === 'pending' &&
+    frozenPresentation.activityProjection.surface === 'unselected' && semanticStatusCarriesSession();
+  const admissionCarriesSession = (runnerOpening || admittedVisibleStatus !== undefined) &&
     frozenPresentation?.schemaVersion === 3 && frozenPresentation.agentSession.operation === undefined;
   /** Native processing shows and has not yet been handed to the custom status. */
   let nativeHeld = false;
@@ -1192,7 +1196,11 @@ async function runTurnAttempt(
     },
   };
   const statusRegistry = options.statusRegistry ?? defaultSlackStatusRegistry;
-  let admissionStatusAttempted = false;
+  // A selected surface journals the first attempt, even across a lost receipt.
+  const openingClaimed = options.turnLatency?.executor === 'runner' &&
+    frozenPresentation?.schemaVersion === 3 && frozenPresentation.currentActivity !== undefined &&
+    frozenPresentation.activityProjection.surface !== 'unselected';
+  let admissionStatusAttempted = openingClaimed;
   /** Settles once the admitted activity's custom status landed or failed; none: settled. */
   let admittedStatusShown: Promise<unknown> = Promise.resolve();
   /**
@@ -1229,6 +1237,7 @@ async function runTurnAttempt(
             // One the state store showed at this attempt's hand-off is fresh
             // enough for the registry's ordinary refresh.
             ...(admittedVisibleStatus && !stoppedBeforeDispatch &&
+                options.turnLatency?.executor !== 'runner' &&
                 !admissionStatusFresh(options.turnLatency?.admissionStatusAt)
               ? { refreshInitialStatus: true }
               : {}),
@@ -1244,7 +1253,7 @@ async function runTurnAttempt(
     // Native processing shows from the start (sent now, or by an earlier
     // attempt): keep it alive until a custom status takes over.
     if (nativeHeld) registered.holdNative(false);
-    if (frozenPresentation?.schemaVersion === 3 &&
+    if (!openingClaimed && frozenPresentation?.schemaVersion === 3 &&
         frozenPresentation.currentActivity?.operation.certainty === 'pending') {
       admissionStatusAttempted = true;
       const admitted = frozenPresentation.currentActivity;
@@ -1290,7 +1299,7 @@ async function runTurnAttempt(
     if (stoppedBeforeDispatch) {
       earlyStatusWork = registerStatusTurn(earlyStatusInstanceId);
     } else {
-      await startNativeIndicator();
+      if (!runnerOpening && !openingClaimed) await startNativeIndicator();
       earlyStatusWork = showAdmittedStatus(earlyStatusInstanceId);
     }
   }
@@ -1596,11 +1605,14 @@ async function runTurnAttempt(
   const readingFollowUps = followUps.length > 0 && !options.flueDispatch?.dispatchReceipt;
   // The turn's opening status writes, in order: the admitted activity, then
   // the follow-ups it reads. The lease check, the context read and the
-  // judgment do not wait for them; every visible write after those does.
+  // judgment overlap them. The registry serializes status updates and the clear.
   const openingStatusShown = readingFollowUps
     ? admittedStatusShown.then(() =>
         statusTurn.setStatus(foldActivityStatus(followUps, 'start')).catch(() => false))
     : admittedStatusShown;
+  let openingDone = false;
+  void openingStatusShown.then(() => { openingDone = true; });
+  let titleSet: Promise<void> | undefined;
   // Once per turn; a failed hint never holds back the task's progress.
   let codingTaskSignalled = false;
   const signalCodingTaskStarted = async () => {
@@ -2016,7 +2028,9 @@ async function runTurnAttempt(
     timeline?.mark('judgmentBasis');
     const leaseHeld = await leaseCheck;
     timeline?.mark('memoryLease');
-    await openingStatusShown;
+    const overlapOpening = runnerOpening && dispatchExpected && options.replayText === undefined &&
+      intent?.disposition !== 'react_only' && (!preparedMemory?.ownerBound || leaseHeld);
+    if (!overlapOpening) await openingStatusShown;
     if (preparedMemory?.ownerBound && !leaseHeld) {
       // Fail closed, never silently: the durable relay only retires a turn job
       // once delivery is tombstoned, so an early `return` here left the job
@@ -2044,9 +2058,8 @@ async function runTurnAttempt(
       await finishDelivery('failed');
       return;
     }
-    const sentTitle = await titleSent;
-    const titleSet = personTypedText
-      ? agentViewPresentation?.setTitle(turn.text, sentTitle).catch(() => {
+    titleSet = personTypedText
+      ? Promise.resolve(titleSent).then(sent => agentViewPresentation?.setTitle(turn.text, sent)).catch(() => {
           console.warn('[chickpea] Slack Agent View title could not be recorded');
         })
       : undefined;
@@ -2203,7 +2216,7 @@ async function runTurnAttempt(
     }
     if (usageRecordingEnabled && options.replayText === undefined) await openUsageRecorder();
     timeline?.mark('usageAdmission');
-    await titleSet;
+    if (!overlapOpening || openingDone) await titleSet;
     const working = intent?.disposition === 'work';
     // Empty for a `work` basis Clef decided: its labels can only come late.
     const workChecklist = intent?.disposition === 'work' && intent.checklist.length > 0 ? intent.checklist : undefined;
@@ -2568,6 +2581,8 @@ async function runTurnAttempt(
           });
         } finally {
           await streamAgeChecks?.stop();
+          await openingStatusShown;
+          await titleSet;
           await executionPrepared?.catch(() => undefined);
         }
         text = sandboxUnavailableFallback
@@ -2981,6 +2996,7 @@ async function runTurnAttempt(
   } finally {
     // An attempt that ended before its opening status writes landed leaves none in flight.
     await openingStatusShown;
+    await titleSet;
     await usageRecording;
     await publicDeliveries;
     // A yielded turn is still running: it ends nothing a reattaching attempt

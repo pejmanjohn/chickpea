@@ -284,9 +284,6 @@ import {
 import { receiptRunnerWake, type ReceiptRunnerWake, type ReceiptWakeDelivery } from './slack/receipt-runner-wake.ts';
 import { discardFolded, prepareAtHandoff, releaseAdmission, releaseStoredAdmission } from './slack/engine-admission.ts';
 import { admissionAgentInstance, type AdmissionAgentFacts, type AdmissionAgentWake } from './slack/admission-agent-wake.ts';
-import type {
-  AdmissionStatusMark,
-} from './slack/admission-activity.ts';
 import { CHICKPEA_SLACK_AGENT_BINDING } from './slack/bounded-agent-observation.ts';
 import { wakeSlackAgentObject } from './agents/turn-input.ts';
 import { localSlackPresentationStatePort } from './slack/presentation-state-port.ts';
@@ -954,11 +951,6 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   private conversationHold: ResidencyHold | undefined;
   /** When this instance last ran the management retention sweep (drainRelayAlarm). */
   private lastRetentionSweepAt: number | undefined;
-  /**
-   * Turns whose first hand-off waits here for its status (showStatusAtHandoff).
-   * No re-admission overtakes one: it would hand the runner the presentation
-   * from before the status, then the first hand-off a later one.
-   */
   private readonly firstHandoffs = new Set<string>();
   /** Direct deliveries this instance admits, one conversation at a time (admitSlackDelivery). */
   private readonly directAdmissions = new ConversationOrder();
@@ -2687,7 +2679,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
    * becomes a turn whose status write needs the installation's identity, so
    * start verifying it, held in this invocation (waitUntil) so the runtime
    * carries the auth.test to its end, and the admission status write finds
-   * it fresh in this isolate (showStatusAtHandoff) instead of paying
+   * it fresh for the runner instead of paying
    * auth.test inside its cap. A delivery that wakes no runner (a join, an
    * edit, a bot's post) verifies nothing. The Worker awaits none of it and
    * nothing here changes what it admits: a failure fails nothing, and the
@@ -3434,8 +3426,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
    * Admit one runner-owned turn to its thread's SlackThreadRunner, with the
    * presentation as this store holds it, and confirm the hand-off. Idempotent:
    * a runner keeps a job it already holds. False leaves the row a hand-off for
-   * the next alarm to admit again. A turn's first hand-off may show its status
-   * first (showStatusAtHandoff); a hand-off made again never does.
+   * the next alarm to admit again.
    */
   private async admitToRunner(job: PendingTurnJob, firstHandoff = false): Promise<boolean> {
     const stores = this.stores;
@@ -3466,23 +3457,13 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       const fresh = firstHandoff && !job.recoveryReason && !this.firstHandoffs.has(job.id);
       this.engineBackground(prepareAtHandoff(env, job, fresh, web, agentWake?.instanceId, stores.turnJobs, stores.config));
     }
-    let admissionStatus: AdmissionStatusMark | undefined;
-    if (firstHandoff && !web) {
-      this.firstHandoffs.add(job.id);
-      try {
-        admissionStatus = await this.showStatusAtHandoff(job, slackInstallation?.botUserId);
-      } finally {
-        this.firstHandoffs.delete(job.id);
-      }
-    }
-    // Read after the status: the runner's copy is the only one from here on.
     const presentation = job.runId ? stores.presentations.get(job.runId) : undefined;
     const payload: ThreadRunnerJobPayload = {
       ...(presentation ? { presentation } : {}),
       ...(gatewayIdentity ? { gatewayIdentity } : {}),
       ...(agentWake ? { agentWake } : {}),
-      ...(admissionStatus ? { admissionStatus } : {}),
     };
+    if (firstHandoff) this.firstHandoffs.add(job.id);
     try {
       const result = await runner.admit({
         id: job.id,
@@ -3496,6 +3477,8 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       if (env?.ENGINE) this.engineBackground(releaseAdmission(env, job));
       console.warn('[chickpea] Thread runner admission failed; the hand-off is retried');
       return false;
+    } finally {
+      if (firstHandoff) this.firstHandoffs.delete(job.id);
     }
     stores.turnJobs.confirmRunner(job.id);
     return true;
@@ -3527,43 +3510,6 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       return { instanceId, sentAt };
     } catch {
       // The freeze wakes the object instead.
-      return undefined;
-    }
-  }
-
-  /**
-   * Show a turn's opening status as its Agent before its first hand-off,
-   * instead of at the runner's start: only on a turn that will dispatch, has
-   * nothing ahead of it in its conversation (a turn waiting behind another
-   * must not replace that turn's status), and is not an Agent with its own
-   * Slack app (admissionStatusPresentation). The hand-off waits at most
-   * ADMISSION_STATUS_CAP_MS. The row records the status only if Slack
-   * acknowledged it in time and nothing else moved the row meanwhile; the
-   * runner otherwise shows it as before. Never fails the hand-off.
-   */
-  private async showStatusAtHandoff(
-    job: PendingTurnJob,
-    botUserId: string | undefined,
-  ): Promise<AdmissionStatusMark | undefined> {
-    try {
-      const stores = this.stores;
-      if (!stores || !job.runId) return undefined;
-      const { admissionStatusPresentation, showAdmissionStatus } = await import('./slack/admission-activity.ts');
-      const presentation = admissionStatusPresentation(job, stores.presentations.get(job.runId), botUserId);
-      if (!presentation || stores.turnJobs.queuedBehind(job.id)) return undefined;
-      const resolveInstallation = this.createAlarmIdentityResolver(stores);
-      return await showAdmissionStatus({
-        presentation,
-        agentId: job.assignment.agent.id,
-        state: localSlackPresentationState(stores, this.env as PlatformEnv),
-        client: async () => (await resolveInstallation(
-          effectiveTurnSlackInstallationId(job.turn), turnJobRunSpeaker(job), job.turn.channelId,
-        )).client,
-        commit: (shown) =>
-          stores.presentations.get(shown.runId)?.projectionVersion === presentation.projectionVersion &&
-          stores.presentations.putSnapshot(shown),
-      });
-    } catch {
       return undefined;
     }
   }

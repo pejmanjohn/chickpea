@@ -190,7 +190,7 @@ test('an allow-listed Agent without stored funding never prepares', async t => {
 });
 
 for (const failure of [false, true]) {
-  test('status, runner and acknowledgment do not wait for a ' + (failure ? 'disconnected' : 'pending') + ' prepare', { timeout: 3000 }, async t => {
+  test('runner and acknowledgment do not wait for a ' + (failure ? 'disconnected' : 'pending') + ' prepare', { timeout: 3000 }, async t => {
     const f = fixture(t);
     const h = handoff(t, f);
     const gate = Promise.withResolvers<EngineLinkResult>();
@@ -200,7 +200,7 @@ for (const failure of [false, true]) {
       return gate.promise;
     };
     assert.ok((await h.admit()).ok);
-    assert.deepEqual(h.events, ['wake', 'trigger', 'status', 'runner']);
+    assert.deepEqual(h.events, ['wake', 'trigger', 'runner']);
     assert.ok((await h.admit()).ok);
     assert.equal(await h.restart().dispatchToRunners(h.stores, true), 0);
     gate.resolve({ ok: true });

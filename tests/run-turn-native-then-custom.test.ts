@@ -316,7 +316,12 @@ test('a retry whose custom status is known visible keeps it, with no handover', 
     assert.ok(write);
     await view.recordActivityReceipt(write.operationId, 'acknowledged');
     h.effects.length = 0;
-    await answer(turn, h);
+    await runTurn(turn, assignment, undefined, {
+      client: h.client, runId: h.runId, turnId: 'turn_' + h.runId,
+      presentationState: h.state, replayText: 'Release notes summarized.',
+      turnLatency: { lane: 'cloudflare', executor: 'runner' }, usageRecordingEnabled: false,
+    });
+    assert.equal(h.effects.includes('custom:Preparing your request…'), false, 'a new runner never replays the opening');
     assert.equal(h.effects.includes('session:processing'), false, 'no native write');
     assert.deepEqual(h.effects.slice(-2), ['session:active', 'custom:clear'], 'settled, then cleared');
     assert.equal(h.effects.filter((effect) => effect === 'session:active').length, 1,

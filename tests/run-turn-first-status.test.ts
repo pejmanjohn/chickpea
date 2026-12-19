@@ -1302,3 +1302,21 @@ test('a live turn keeps the write steps its stream showed, beside its usage term
     usage.close();
   }
 });
+
+test('runner dispatches during the single opening write and joins it before the reply and clear', async () => {
+  holdCustomStatus = timeline => waitUntil(() => timeline.includes('agentPrompt'));
+  try {
+    const { timeline } = await firstStatusTimeline('thread_follow_up', null, {
+      turnLatency: { lane: 'cloudflare', executor: 'runner', admittedAt: Date.now() },
+    });
+    const sent = timeline.indexOf('slack:assistant.threads.setStatus');
+    const ack = timeline.indexOf('acknowledged:assistant.threads.setStatus');
+    const dispatch = timeline.indexOf('agentPrompt');
+    const reply = timeline.findIndex(item => item.startsWith('slack:chat.'));
+    assert.ok(sent >= 0 && dispatch >= 0 && dispatch < ack && ack < reply, timeline.join(' '));
+    assert.equal(timeline.filter(item => item === 'slack:assistant.threads.setStatus').length, 2, timeline.join(' '));
+    assert.ok(timeline.lastIndexOf('slack:assistant.threads.setStatus') > ack);
+  } finally {
+    holdCustomStatus = undefined;
+  }
+});
