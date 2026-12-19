@@ -550,3 +550,22 @@ test('a funded DM save and its retry open no DM, start no thread and write nothi
   assert.deepEqual(await f.routines.listRoutines(f.workspaceId, 'D_' + f.member.user.slackUserId), []);
   assert.equal((await f.config.getAgentFunding(DM_SCHEDULE.agentId)).kind, 'engine');
 });
+
+test('a funded DM creator can save, run once per nonce, pause and resume without revealing the schedule', async t => {
+  const { f, member, owner, slack } = await harness(t, 'engine-dm');
+  const { routeForEnrollment } = await import('./fixtures/engine-binding.ts');
+  t.after(routeForEnrollment(DM_SCHEDULE.agentId, f.member.membership.id));
+  await enroll(f.config, DM_SCHEDULE.agentId);
+  assert.equal(structured(await member('save_schedule', { ...DM_SCHEDULE, idempotencyKey: 'save' })).status, 'done');
+  const [{ scheduleId, version }] = structured(await member('list_schedules')).schedules;
+  const paused = structured(await member('pause_schedule', { scheduleId, version, idempotencyKey: 'pause' }));
+  const resumed = structured(await member('resume_schedule', { scheduleId, version: paused.version, idempotencyKey: 'resume' }));
+  assert.equal(resumed.status, 'done');
+  for (let index = 0; index < 2; index++) {
+    assert.equal(structured(await member('run_schedule_now', { scheduleId, idempotencyKey: 'run' })).status, 'done');
+  }
+  assert.equal(slack.calls.started.length, 1);
+  assert.deepEqual(structured(await owner('list_schedules')).schedules, []);
+  assert.equal((await f.routines.listRuns()).length, 1);
+  assert.equal((await f.config.getAgentFunding(DM_SCHEDULE.agentId)).kind, 'engine');
+});

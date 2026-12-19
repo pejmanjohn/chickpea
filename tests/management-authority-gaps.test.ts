@@ -548,3 +548,82 @@ test('a skill key the model reuses in a later turn applies again instead of repl
       skipped: 0,
     }),
   }));
+
+test('a subscription Channel schedule admits its creator and gives another member the same refusal with or without edit rights', async t =>
+  withFixture('run-creator', async f => {
+    const { enroll, routeForEnrollment } = await import('./fixtures/engine-binding.ts');
+    const agent = await createAgent(f, f.owner, 'agent_channel');
+    await grant(f, agent.id, 'G_ROOM');
+    t.after(routeForEnrollment(agent.id, f.owner.membership.id));
+    await enroll(f.config, agent.id);
+    const save = channelRoutine(f, agent.id, 'G_ROOM');
+    const creator = mcp(f.owner);
+    const result = await apply(f, creator, 'save', [save]);
+    assert.equal(disposition(result), 'applied', JSON.stringify(result));
+    const [routine] = await f.routines.listRoutines();
+    assert.ok(routine);
+    const run = { itemId: 'run', kind: 'run_routine' as const, workspaceId: f.workspaceId, channelId: 'G_ROOM', routineId: routine.id };
+    for (const role of ['member', 'admin'] as const) {
+      if (role === 'admin') await f.identity.updateMembershipAuthority({
+        membershipId: f.member.membership.id, role, actorMembershipId: f.owner.membership.id,
+        correlationId: 'promote', authenticationSurface: 'better_auth', reasonCode: 'authority_gaps_test',
+      });
+      const denied = await apply(f, mcp(f.member), role, [run]);
+      assert.equal(denied.outcomes[0]?.instruction, 'The schedule Agent is not available to this member.', JSON.stringify(denied));
+    }
+    assert.deepEqual(await f.routines.listRuns(), []);
+    const edit = await apply(f, creator, 'edit', [{ ...save, routineId: routine.id, expectedVersion: routine.version, name: 'New pulse' }]);
+    assert.equal(disposition(edit), 'applied', JSON.stringify(edit));
+    const queued = await apply(f, creator, 'run', [run]);
+    assert.equal(disposition(queued), 'applied', JSON.stringify(queued));
+    assert.equal((await f.routines.listRuns()).length, 1);
+  }, { slackFacts: ROOMS }));
+
+test('a delayed Slack Run now keeps the original version and retry identity after a pause', async t =>
+  withFixture('run-delayed', async f => {
+    const { enroll, routeForEnrollment } = await import('./fixtures/engine-binding.ts');
+    const { invokeSlackScheduleAction, retryDueSlackScheduleActions } = await import('../src/management/slack-schedule-actions.ts');
+    const { slackManagementOrigin } = await import('../src/management/service.ts');
+    const agent = await createAgent(f, f.owner, 'agent_delayed');
+    await grant(f, agent.id, 'G_ROOM');
+    t.after(routeForEnrollment(agent.id, f.owner.membership.id));
+    await enroll(f.config, agent.id);
+    await apply(f, mcp(f.owner), 'save', [channelRoutine(f, agent.id, 'G_ROOM')]);
+    const [routine] = await f.routines.listRoutines();
+    assert.ok(routine);
+    const signal = {
+      agentId: agent.id, workspaceId: f.workspaceId, channelId: 'G_ROOM', conversationKind: 'channel' as const,
+      slackUserId: f.owner.user.slackUserId, eventId: 'Ev_RUN', turnJobId: 'turn_RUN',
+      messageTs: '1800000000.000100', threadTs: '1800000000.000100', requesterText: 'Run that schedule now.',
+    };
+    let now = 1_800_000_000_000;
+    const context = { ...mcp(f.owner), actingAgentId: agent.id, origin: slackManagementOrigin(signal) };
+    const dependencies = { management: f.management, routines: f.routines, service: f.service, now: () => now };
+    const invoke = (turnJobId = signal.turnJobId) => invokeSlackScheduleAction({
+      signal: { ...signal, turnJobId }, context, dependencies, operation: { kind: 'run_routine', itemId: 'run', routineId: routine.id,
+        workspaceId: f.workspaceId, channelId: 'G_ROOM' },
+    });
+    const failure = t.mock.method(f.service, 'applyWorkspaceChanges', async () => { throw new Error('temporary'); });
+    const pending = await invoke();
+    failure.mock.restore();
+    assert.equal(pending.outcome, 'pending', JSON.stringify(pending));
+    await f.routines.control({ routineId: routine.id, expectedVersion: routine.version,
+      actorClass: 'member', actorId: f.owner.user.id, action: 'pause', idempotencyKey: 'pause:test' }, 'system');
+    now += 600_000;
+    const retry = await retryDueSlackScheduleActions({ dependencies, resolveContext: async () => context });
+    assert.equal(retry.attempted, 1);
+    assert.equal((await invoke()).outcome, 'failed');
+    assert.deepEqual(await f.routines.listRuns(), []);
+    // An older reservation has no version, even if the exact same actor retries on the new build.
+    const reserve = f.management.reserveRequest.bind(f.management);
+    const legacy = t.mock.method(f.management, 'reserveRequest', (input: Parameters<typeof reserve>[0]) => {
+      const op = input.operations[0];
+      if (op?.kind === 'run_routine') delete op.runNow;
+      return reserve(input);
+    }, { times: 1 });
+    assert.equal((await invoke('turn_OLD')).outcome, 'failed');
+    legacy.mock.restore();
+    assert.deepEqual(await f.routines.listRuns(), []);
+    assert.equal((await invoke('turn_NEW')).outcome, 'applied');
+    assert.equal((await f.routines.listRuns()).length, 1);
+  }, { slackFacts: ROOMS }));

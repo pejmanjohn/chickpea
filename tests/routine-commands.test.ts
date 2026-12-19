@@ -700,3 +700,32 @@ for (const action of ['clone', 'run', 'resume']) {
     assert.deepEqual(await f.routines.listRuns(), []);
   });
 }
+
+test('exact commands clone and run a Channel schedule as its paying creator', async t => {
+  const { routeForEnrollment } = await import('./fixtures/engine-binding.ts');
+  const f = await scheduleKit();
+  t.after(() => f.db.close());
+  t.after(routeForEnrollment(AGENT, f.actor.actorId));
+  t.mock.method(Date, 'now', () => NOW);
+  await f.join();
+  const { id, workspaceId, channelId } = await f.add();
+  await enroll(f.config, AGENT);
+  const agent = await f.config.getAgent(AGENT);
+  const command = (action: string) => handleRoutineSlackRequestImpl({
+    ...turn('!routines ' + action + ' ' + id), workspaceId, channelId, userId: 'U0CREATOR',
+    actorMembershipId: f.actor.actorId,
+  }, undefined, {
+    store: f.routines, config: f.config, identity: f.dependencies.identity, capability: enabled,
+    assignment: { ...assignment, agent, agentId: AGENT, workspaceId, channelId },
+    now: () => NOW, canManageChannel: async () => true,
+    installationContext: { client: { conversations: { info: async () => ({ ok: true,
+      channel: { id: channelId, team_id: workspaceId, is_member: true } }) } } } as never,
+  });
+  const cloned = await command('clone');
+  const copy = (await f.routines.listRoutines()).find(routine => routine.id !== id);
+  assert.ok(copy, cloned ?? 'Missing clone reply');
+  assert.equal((await f.config.getAgentScheduleReference(copy.id))?.runsAsMembershipId, f.actor.actorId);
+  const manual = await command('run');
+  assert.equal((await f.routines.listRuns({ routineId: id })).length, 1, manual ?? 'Missing run reply');
+  assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
+});
