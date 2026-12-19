@@ -85,9 +85,11 @@ export async function forwardFirstWord(
     text = '';
     mode = false;
   }
-  function schedule() {
+  // The first call reuses the instant that set the limit: a second clock read
+  // can land a millisecond later and shorten the whole wait by one.
+  function schedule(now = Date.now()) {
     const next = firstBatchDeadline(text, hold, limit, clock?.lastEnd);
-    const delay = next - Date.now();
+    const delay = next - now;
     if (delay <= 0) return flush();
     if (next === deadline) return;
     clearTimeout(timer);
@@ -123,12 +125,14 @@ export async function forwardFirstWord(
         if (!mode) replay();
         else if (signal?.aborted) flush(true);
         else {
+          let now: number | undefined;
           if (!timer) {
             if (clock && !toolCalled && typeof mode === 'object') hold = firstBatchHold(mode);
-            limit = Date.now() + firstBatchWait(hold);
+            now = Date.now();
+            limit = now + firstBatchWait(hold);
           }
           text += event.delta;
-          schedule();
+          schedule(now);
         }
       } catch (error) {
         recover(error, event);
