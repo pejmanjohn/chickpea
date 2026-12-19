@@ -16,7 +16,7 @@
       "config_agent_channel_grants": 1,
       "config_agent_connection_bindings": 2,
       "config_agent_deletion_receipts": 1,
-      "config_agent_funding": 1,
+      "config_agent_funding": 2,
       "config_agent_model_roles": 1,
       "config_agent_recipe_creates": 1,
       "config_agent_schedule_references": 1,
@@ -1199,6 +1199,7 @@
       "config_agent_funding": {
         "columns": {
           "agent_id": "TEXT|1|null|1",
+          "credential_incarnation": "TEXT|1|null|0",
           "engine_id": "TEXT|1|null|0",
           "model_pin": "TEXT|1|null|0",
           "owner_membership_id": "TEXT|1|null|0",
@@ -1209,10 +1210,11 @@
         "indexes": {
           "sqlite_autoindex_config_agent_funding_1": "1|pk|0|agent_id"
         },
-        "sql": "CREATE TABLE config_agent_funding ( agent_id TEXT NOT NULL PRIMARY KEY REFERENCES config_agents(id) ON DELETE CASCADE, engine_id TEXT NOT NULL, model_pin TEXT NOT NULL, owner_membership_id TEXT NOT NULL, agent_revision INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL )",
+        "sql": "CREATE TABLE config_agent_funding ( agent_id TEXT NOT NULL PRIMARY KEY REFERENCES config_agents(id) ON DELETE CASCADE, credential_incarnation TEXT NOT NULL, engine_id TEXT NOT NULL, model_pin TEXT NOT NULL, owner_membership_id TEXT NOT NULL, agent_revision INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL )",
         "rows": {
           "[\"\\\"agent_scenario_researcher\\\"\"]": {
             "agent_id": "\"agent_scenario_researcher\"",
+            "credential_incarnation": "\"agent_<generated>\"",
             "engine_id": "\"claude-code\"",
             "model_pin": "\"anthropic/claude-sonnet-4-5\"",
             "owner_membership_id": "\"membership_scenario_owner\"",

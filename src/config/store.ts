@@ -3794,6 +3794,7 @@ export class ConfigStoreLogic {
     this.db.exec(
       `CREATE TABLE IF NOT EXISTS config_agent_funding (
         agent_id TEXT NOT NULL PRIMARY KEY REFERENCES config_agents(id) ON DELETE CASCADE,
+        credential_incarnation TEXT NOT NULL,
         engine_id TEXT NOT NULL,
         model_pin TEXT NOT NULL,
         owner_membership_id TEXT NOT NULL,

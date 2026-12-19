@@ -54,7 +54,7 @@ test('the prior release upgrades before access and all existing Agents start ord
   const agents = store.listAgents();
   assert.ok(agents.length > 1);
   for (const agent of agents) assert.equal(readAgentFunding(store, agent.id).kind, 'ordinary');
-  assert.equal(contract.tables.config_agent_funding, 1);
+  assert.ok(contract.tables.config_agent_funding >= 2);
   assert.ok(contract.tables.config_agents > 4);
 });
 
@@ -80,6 +80,7 @@ test('a present but unusable choice never reads ordinary, and even its removal c
   fund(store);
   for (const [column, value] of [
     ['model_pin', 'anthropic/'], ['model_pin', 'openai/gpt-5'], ['model_pin', 'anthropic/claude-4 bad'],
+    ['credential_incarnation', 'agent_00000000000000000000000000000000'], ['created_at', Number.MAX_SAFE_INTEGER],
     ['engine_id', 'future'], ['owner_membership_id', ADMIN], ['agent_revision', 999], ['updated_at', -1],
   ] as const) {
     const prior = edit(store, ordinary);
@@ -89,6 +90,16 @@ test('a present but unusable choice never reads ordinary, and even its removal c
     assert.equal(writeAgentFunding(store, edit(store, ordinary)).outcome, 'written');
     fund(store);
   }
+});
+
+test('removing an absent choice preserves the revision after checking authority and both comparisons', () => {
+  const store = setup();
+  const remove = edit(store, ordinary);
+  const funding = readAgentFunding(store, AGENT);
+  assert.deepEqual(writeAgentFunding(store, { ...remove, actorMembershipId: ADMIN }), { outcome: 'refused', reason: 'forbidden' });
+  assert.deepEqual(writeAgentFunding(store, { ...remove, expectedComparison: '' }), { outcome: 'refused', reason: 'conflict' });
+  assert.deepEqual(writeAgentFunding(store, remove), { outcome: 'written', revision: remove.expectedRevision, funding });
+  assert.equal(store.getAgent(AGENT).revision, remove.expectedRevision);
 });
 
 test('only the creator can choose, repin or remove, with both comparisons current', () => {
@@ -143,7 +154,7 @@ test('two SQLite writers starting from the same choice have one winner', async (
   assert.equal(readAgentFunding(store, AGENT).kind, 'engine');
 });
 
-test('portable export omits funding and recipe clone creates a new ordinary Agent', async () => {
+test('portable export omits funding and creating from the clone preview starts ordinary', async () => {
   const store = setup();
   const saved = fund(store);
   const source = { listUserAgents: async () => store.listUserAgents() };
@@ -192,6 +203,25 @@ test('archive and database restore retain the original choice only for its creat
     if (creator === CREATOR) assert.deepEqual(choice, saved);
     else assert.equal(choice.kind, 'unavailable');
   }
+});
+
+test('a surviving funding row cannot pay for a recreated Agent with the same id, creator and revision', () => {
+  const store = setup();
+  const saved = fund(store);
+  const { db } = store;
+  db.exec('CREATE TEMP TABLE surviving_choice AS SELECT * FROM config_agent_funding');
+  store.deleteAgent(AGENT);
+  const replacement = store.createAgent(recipeAgent());
+  const edited = store.updateAgent(AGENT, { instructions: 'New instructions' }, replacement.revision);
+  assert.equal(edited.revision, saved.agentRevision);
+  assert.equal(edited.creatorMembershipId, saved.ownerMembershipId);
+  db.exec('INSERT INTO config_agent_funding SELECT * FROM surviving_choice');
+  assert.equal(readAgentFunding(store, AGENT).kind, 'unavailable');
+  // A fresh creator decision must replace the old incarnation on conflict.
+  const fresh = fund(store);
+  assert.deepEqual(readAgentFunding(store, AGENT), fresh);
+  assert.equal(db.get('SELECT credential_incarnation FROM config_agent_funding')?.credential_incarnation,
+    replacement.credentialIncarnation);
 });
 
 test('both deletes cascade and a recreated Agent rejects edits from its predecessor', () => {
