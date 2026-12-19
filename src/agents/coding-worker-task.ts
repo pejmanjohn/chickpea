@@ -76,8 +76,11 @@ export function createRuntimePlanCodingTools(input: RuntimePlanWorkspaceTaskTool
   roster: WorkspaceRoster;
   taskRunning: (workspaceId: string) => boolean;
 }) {
-  const workspaceTools = createWorkspaceTools({ resolve: input.resolve, roster: input.roster, taskRunning: input.taskRunning });
-  if (!runtimePlanCodingTasks(input.plan)) return workspaceTools;
+  const tasks = runtimePlanCodingTasks(input.plan);
+  const workspaceTools = createWorkspaceTools({
+    resolve: input.resolve, roster: input.roster, taskRunning: input.taskRunning, directOnly: !tasks,
+  });
+  if (!tasks) return workspaceTools;
   const options = runtimePlanWorkspaceTaskOptions(input);
   return [
     ...workspaceTools,

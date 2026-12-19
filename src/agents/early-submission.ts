@@ -25,7 +25,8 @@ import { SLACK_PRESENTATION_GUIDE } from '../slack/ui/presentation-tools.ts';
 import { buildArtifactToolsInstruction, THREAD_IMAGE_LISTING_LOCATION, POST_ARTIFACT_WORKSPACE_INSTRUCTION } from '../sandbox/artifact-tool.ts';
 import { imageToolDescription, MAX_IMAGE_TOOL_OUTPUTS } from '../sandbox/image-tool.ts';
 import { CODING_WORKSPACE_INSTRUCTION } from '../sandbox/workspace-skill.ts';
-import { WORKSPACE_TASK_INSTRUCTION } from './coding-worker-task.ts';
+import { createWorkspaceTools } from '../sandbox/workspace-tools.ts';
+import { runtimePlanCodingTasks, WORKSPACE_TASK_INSTRUCTION } from './coding-worker-task.ts';
 import { slackAgentKind, slackSystemBase } from './shared-prefix-layout.ts';
 import { slackRunListToolNames } from './slack-run-capabilities.ts';
 import {
@@ -189,7 +190,9 @@ export function mountedDeclarations(input: RenderFacts): Submission['tools'] {
   })));
   return [
     ...base, ...tenant,
-    ...(plan.codingWorkspace ? segments.coding.map(pinned) : []),
+    ...(!plan.codingWorkspace ? [] : runtimePlanCodingTasks(plan)
+      ? segments.coding.map(pinned)
+      : createWorkspaceTools({ resolve: unavailable, directOnly: true }).map(declaration)),
     ...(plan.imageCapability?.filled ? segments.image.map(pinned) : []),
     ...suffix,
     ...(plan.frontDesk ? segments.front_desk.map(pinned) : []),
@@ -238,7 +241,7 @@ export function renderSubmission(input: RenderInputs): Submission {
     plan.managedConnections?.length && MANAGED_CONNECTION_RESULT_INSTRUCTION,
     details && plan.managedConnections && managedResourceHandleInstruction(plan.managedConnections, details),
     runtimePlanAllowsConnectionRequests(plan) && apiConnectionInstruction(plan),
-    plan.codingWorkspace && WORKSPACE_TASK_INSTRUCTION,
+    plan.codingWorkspace && runtimePlanCodingTasks(plan) && WORKSPACE_TASK_INSTRUCTION,
     buildArtifactToolsInstruction({
       imageTool: plan.imageCapability?.filled === true, canEdit: plan.imageCapability?.acceptsImageInput === true, webChat: false,
     }),

@@ -1343,13 +1343,15 @@ function runtimePlanRepositoryOwner(repository: RuntimePlanRepositoryV2): string
  * sandbox-derived workspace skill last so no stored Agent skill can hide it.
  */
 export function runtimePlanSkills(
-  plan: Pick<RuntimePlanV2, 'apiConnections' | 'mcpConnections' | 'repositories' | 'skills' | 'codingWorkspace' | 'browserCapability' | 'websiteLogins'> &
+  plan: Pick<RuntimePlanV2, 'apiConnections' | 'mcpConnections' | 'repositories' | 'skills' | 'codingWorkspace' | 'runtimeModelRoute' | 'browserCapability' | 'websiteLogins'> &
     Partial<Pick<RuntimePlanV2, 'agentId' | 'frontDesk'>>,
   options: { browser?: boolean } = {},
 ): ReturnType<typeof resolveProfileSkills> {
   const agentSkills = plan.skills.map((entry) => ({ ...entry, enabled: true }));
   // The Agent reaches its coding workspace through tools.
-  const workspaceSkill = plan.codingWorkspace ? codingWorkspaceSkill() : undefined;
+  const workspaceSkill = plan.codingWorkspace
+    ? codingWorkspaceSkill(plan.runtimeModelRoute?.source === 'native_engine' ? 'direct' : 'delegate')
+    : undefined;
   // The browser skill rides with its tools, so it mounts only when the render
   // mounted them; like the workspace skill it comes last so a stored Agent
   // skill cannot hide it.

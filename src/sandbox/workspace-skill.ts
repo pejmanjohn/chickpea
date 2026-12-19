@@ -24,7 +24,7 @@ export const CODING_WORKSPACE_INSTRUCTION =
   'If a workspace tool reports the workspace unavailable or its session limit reached, say so and use the Repositories API skill if it covers the request; ' +
   'do not retry the same call in the same reply.';
 
-const CODING_WORKSPACE_TOOLS_INSTRUCTIONS = [
+const workspaceInstructions = (direct: boolean) => [
   '# Coding workspace',
   '',
   'Choose the lightest repository path that can prove the result:',
@@ -40,12 +40,19 @@ const CODING_WORKSPACE_TOOLS_INSTRUCTIONS = [
   '',
   '## Several workspaces',
   '',
-  'Every workspace tool takes an optional `workspace` name (default `main`). Use one workspace per repository when a request spans two, for example `api` and `web`; a name keeps its own files, checkpoint, and coding worker across requests in this thread. At most two workspaces can be open in this thread and each is its own container start, so prefer one workspace unless the work truly needs two. `workspace_list` shows every workspace, whether it is open, running, or checkpointed, and whether a task is running in it. If opening another is refused with `workspace_limit`, close one you no longer need with `workspace_close`. Only one `workspace_task` runs in a workspace at a time; a second is refused as `busy`, but tasks in two different workspaces can run in parallel.',
+  'Every workspace tool takes an optional `workspace` name (default `main`). Use one workspace per repository when a request spans two, for example `api` and `web`; a name keeps its own ' +
+    (direct ? 'files and checkpoint' : 'files, checkpoint, and coding worker') +
+    ' across requests in this thread. At most two workspaces can be open in this thread and each is its own container start, so prefer one workspace unless the work truly needs two. `workspace_list` shows every workspace, whether it is open, running, or checkpointed' +
+    (direct ? '' : ', and whether a task is running in it') +
+    '. If opening another is refused with `workspace_limit`, close one you no longer need with `workspace_close`.' +
+    (direct ? '' : ' Only one `workspace_task` runs in a workspace at a time; a second is refused as `busy`, but tasks in two different workspaces can run in parallel.'),
   '',
-  '## Delegate multi-step work',
-  '',
-  `${WORKSPACE_DELEGATION_GUIDANCE} The worker runs the loop below with its own shell and file tools; tell it to push early. A follow-up task in the same thread continues the same worker, so "now fix the failing test" can be brief.`,
-  '',
+  ...(direct ? [] : [
+    '## Delegate multi-step work',
+    '',
+    `${WORKSPACE_DELEGATION_GUIDANCE} The worker runs the loop below with its own shell and file tools; tell it to push early. A follow-up task in the same thread continues the same worker, so "now fix the failing test" can be brief.`,
+    '',
+  ]),
   '## Workspace loop',
   '',
   '1. Call `workspace_open`, then run `ls /workspace` with `workspace_exec`. If the repository you need is already checked out, reuse it: run `git status` and `git fetch` in it before relying on it. Otherwise clone one of the granted repositories with a plain HTTPS URL, for example `git clone https://github.com/{owner}/{repo}.git`. Never add a credential to the URL. GitHub authentication is injected automatically at the workspace egress boundary.',
@@ -83,11 +90,11 @@ const CODING_WORKSPACE_TOOLS_INSTRUCTIONS = [
 ].join('\n');
 
 /** The workspace skill: the Agent reaches its coding workspace through tools. */
-export function codingWorkspaceSkill(): SkillConfig {
+export function codingWorkspaceSkill(mode: 'direct' | 'delegate' = 'delegate'): SkillConfig {
   return {
     name: 'workspace',
     description: 'Clone, run, build, test, and verify repository changes in this thread\'s coding workspace through the workspace tools.',
-    instructions: CODING_WORKSPACE_TOOLS_INSTRUCTIONS,
+    instructions: workspaceInstructions(mode === 'direct'),
     enabled: true,
   };
 }

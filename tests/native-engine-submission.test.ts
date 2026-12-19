@@ -8,7 +8,9 @@ import { init, type AgentProps } from '@flue/runtime';
 import { start } from '@flue/runtime/node';
 import { createSlackTurnInput, rememberInProcessTurnInput, useAgentObjectStorageForTests } from '../src/agents/turn-input.ts';
 import { compileRuntimePlanV2, deriveRuntimePlanInstanceId, type CompileRuntimePlanV2Input } from '../src/agents/runtime-plan.ts';
-import { ChickpeaSlack } from '../src/agents/slack-thread.ts';
+import { WORKSPACE_DIRECT_TOOL_NAMES } from '../src/sandbox/workspace-tools.ts';
+import { codingWorkspaceSkill } from '../src/sandbox/workspace-skill.ts';
+import { ChickpeaSlack, runtimePlanSkills } from '../src/agents/slack-thread.ts';
 import { SlackHarnessTurn } from '../src/agents/slack-harness.ts';
 import { renderSubmission, submissionUploadMode } from '../src/agents/early-submission.ts';
 import { shadowSubmission } from '../src/agents/submission-shadow.ts';
@@ -120,6 +122,14 @@ test('first native submission against independent Flue messages and the harness 
             undefined, { CHICKPEA_SLACK_ANSWER_RELEASE: 'declared' });
           assert.equal(shadow.reason, name === 'failure' ? 'render_failed' : name === 'held-memory' ? 'thread_memory'
             : name === 'coding' ? 'unsupported_delivery' : envelope.uid ? 'static' : 'unbound_instance');
+          if (name === 'coding') {
+            const fresh = { ...envelope, initialData: plan, freshInstance: true as const };
+            assert.equal(shadowSubmission(plan, fresh, {}, now).reason, 'unsupported_delivery');
+            const skill = runtimePlanSkills(plan).find(s => s.name === 'workspace');
+            assert.ok(skill && 'instructions' in skill);
+            assert.equal(skill.instructions, codingWorkspaceSkill('direct').instructions);
+            assert.doesNotMatch(skill.instructions, /workspace_task|coding worker/);
+          }
           if (name === 'mixed-held') {
             const anchor = catalog.tools.find(t => t.name === 'reply_in_thread') ??
               catalog.segments.interactive.find(t => t.name === 'reply_in_thread');
@@ -199,6 +209,12 @@ test('first native submission against independent Flue messages and the harness 
                   assert.ok(read);
                   assert.match(read.description, /savedImage/);
                   assert.match(JSON.stringify(read.inputSchema), /saved:/);
+                }
+                if (name === 'coding' && command.kind === 'start') {
+                  const workspace = command.turn.reads.filter(t => t.name.startsWith('workspace_'));
+                  assert.deepEqual(workspace.map(t => t.name), WORKSPACE_DIRECT_TOOL_NAMES);
+                  assert.doesNotMatch(JSON.stringify(command.turn), /workspace_task|coding worker/);
+                  assert.match(JSON.stringify(command.turn), /To attach a file from a coding workspace/);
                 }
                 if (mixed && command.kind === 'start') {
                   const names = command.turn.reads.map(tool => tool.name);
