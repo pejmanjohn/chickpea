@@ -1,6 +1,6 @@
 import { scheduleKit } from './helpers/funded-schedule.ts';
 import { ADMIN, AGENT, CREATOR } from './helpers/agent-recipe-setup.ts';
-import { enroll } from './fixtures/engine-binding.ts';
+import { enroll, routeForEnrollment } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -704,7 +704,6 @@ for (const action of ['clone', 'run', 'resume']) {
 for (const runsAs of [CREATOR, ADMIN]) test(runsAs === CREATOR
   ? 'exact commands clone and run a Channel schedule as its paying creator'
   : 'a creator can clone a held teammate schedule and only the copy runs', async t => {
-  const { routeForEnrollment } = await import('./fixtures/engine-binding.ts');
   const f = await scheduleKit();
   t.after(() => f.db.close());
   t.after(routeForEnrollment(AGENT, f.actor.actorId));
@@ -740,4 +739,27 @@ for (const runsAs of [CREATOR, ADMIN]) test(runsAs === CREATOR
   const manual = await command('run');
   assert.equal((await f.routines.listRuns({ routineId: id })).length, 1, manual ?? 'Missing run reply');
   assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'engine');
+});
+
+test('a nonpayer run or clone stops before resolving authority or saving an orphan', async t => {
+  const f = await scheduleKit();
+  t.after(() => f.db.close());
+  t.after(routeForEnrollment(AGENT, CREATOR));
+  await f.join();
+  const { id, workspaceId, channelId } = await f.add();
+  await enroll(f.config, AGENT);
+  const agent = await f.config.getAgent(AGENT);
+  const unexpected = t.mock.fn(async () => { throw new Error('unexpected authority lookup'); });
+  for (const action of ['run', 'clone']) {
+    const reply = await handleRoutineSlackRequestImpl({
+      ...turn('!routines ' + action + ' ' + id), workspaceId, channelId, userId: 'U0ADMIN', actorMembershipId: ADMIN,
+    }, undefined, {
+      store: f.routines, config: f.config, identity: f.dependencies.identity, capability: enabled,
+      assignment: { ...assignment, agent, agentId: AGENT, workspaceId, channelId },
+      now: () => NOW, canManageChannel: async () => true, resolveAuthority: unexpected, checkAuthority: unexpected,
+    });
+    assert.equal(reply, 'The schedule Agent is not available to this member.');
+    assert.equal(unexpected.mock.callCount(), 0);
+    assert.equal(f.allRoutines().length, 1);
+  }
 });

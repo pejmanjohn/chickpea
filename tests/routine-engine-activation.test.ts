@@ -124,6 +124,7 @@ test('an Admin assigning the creator cannot spend on their behalf or mask the re
   assert.equal((await f.routines.getRoutine(f.routine.id))!.state, 'active');
   await reassignRoutineAgentAuthority({ scheduleId: f.routine.id, actorMembershipId: ADMIN,
     runsAsMembershipId: CREATOR, config: f.config, identity: f.dependencies.identity });
+  assert.equal((await f.config.getAgentScheduleReference(f.routine.id))?.state, 'paused');
   assert.equal((await f.config.getAgentFunding(AGENT)).kind, 'unavailable');
   assert.deepEqual((await f.routines.claimDueSchedules(f.due)).runs, []);
 });

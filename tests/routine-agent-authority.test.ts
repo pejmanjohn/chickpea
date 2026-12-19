@@ -1,6 +1,6 @@
 import { scheduleKit } from './helpers/funded-schedule.ts';
 import { AGENT, ADMIN, CREATOR } from './helpers/agent-recipe-setup.ts';
-import { enroll } from './fixtures/engine-binding.ts';
+import { enroll, routeForEnrollment } from './fixtures/engine-binding.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
@@ -928,6 +928,7 @@ for (const legacy of [false, true]) {
 }
 
 test('assigning Runs as to the payer records the acting Admin and cannot reactivate a held schedule', async t => {
+  t.after(routeForEnrollment(AGENT, CREATOR));
   const f = await scheduleKit();
   t.after(() => f.db.close());
   const routine = await f.add('routine_hold', ADMIN);

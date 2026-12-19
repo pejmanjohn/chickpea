@@ -37,7 +37,7 @@ const cases = [
   'lost delivery', 'old Agent', 'old state', 'plan refusal', 'request 33', '600 seconds',
   'changed task', 'changed plan', 'changed principal', 'file correction', 'guard and ordinary',
   'memory replacement', 'file continuation', 'Disable during tool', 'old lookup', 'malformed signal', 'duplicate observer',
-  'no op erase', 'edited during close', 'missing funding', 'old claimer', 'old executor',
+  'no op erase', 'edited during close', 'missing funding', 'old claimer', 'old executor', 'suspended at prepare',
 ] as const;
 
 for (const scenario of cases) {
@@ -117,6 +117,9 @@ for (const scenario of cases) {
       TAG_STATE: { getByName: () => ({
         async routinesExecute(request: RoutineRpcRequest) {
           events.push(request.kind);
+          if (scenario === 'suspended at prepare' && request.kind === 'engine_prepare') {
+            state.config.suspendAgentFunding(AGENT, 'other_member');
+          }
           if (scenario === 'old state') return { ok: true, value: undefined };
           if (request.kind === 'engine_execution') return { ok: true, value: executionReply(state.routines, scenario === 'old lookup'
             ? { kind: request.kind, v: 1, instanceId: request.instanceId, submissionId: request.submissionId } : request) };
@@ -333,7 +336,7 @@ for (const scenario of cases) {
         assert.ok(!events.includes('dispatch'));
         return;
       }
-      if (scenario === 'old Agent' || scenario === 'old state') {
+      if (scenario === 'old Agent' || scenario === 'old state' || scenario === 'suspended at prepare') {
         assert.ok(events.includes(scenario === 'old Agent' ? 'capability' : 'engine_prepare'));
         assert.ok(!events.includes('dispatch'));
         assert.equal(seen.spends, 0);

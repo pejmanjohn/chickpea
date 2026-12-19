@@ -572,6 +572,13 @@ test('a subscription Channel schedule admits its creator and gives another membe
       assert.equal(denied.outcomes[0]?.instruction, 'The schedule Agent is not available to this member.', JSON.stringify(denied));
     }
     assert.deepEqual(await f.routines.listRuns(), []);
+    const mark = f.management.markRequestApplying.bind(f.management);
+    const mismatch = t.mock.method(f.management, 'markRequestApplying', async (...args: Parameters<typeof mark>) =>
+      ({ ...await mark(...args), actorMembershipId: f.member.membership.id }));
+    const wrongActor = await apply(f, creator, 'stored-member', [run]);
+    mismatch.mock.restore();
+    assert.equal(wrongActor.outcomes[0]?.instruction, 'The schedule Agent is not available to this member.');
+    assert.deepEqual(await f.routines.listRuns(), []);
     const edit = await apply(f, creator, 'edit', [{ ...save, routineId: routine.id, expectedVersion: routine.version, name: 'New pulse' }]);
     assert.equal(disposition(edit), 'applied', JSON.stringify(edit));
     const queued = await apply(f, creator, 'run', [run]);
