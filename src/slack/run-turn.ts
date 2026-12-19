@@ -72,11 +72,7 @@ import {
 import { parseMemoryCommand } from '../memory/commands.ts';
 import { handleMemoryCommand, prepareMemoryTurn } from '../memory/runtime.ts';
 import { promptMemory } from '../memory/thread-memory.ts';
-import {
-  handleRoutineSlackRequest,
-  routineResponseVisibility,
-  shouldHandleRoutineCommandTurn,
-} from '../routines/commands.ts';
+import { shouldHandleRoutineCommandTurn } from '../routines/command-routing.ts';
 import { replyFooterModelLabel } from './message-format.ts';
 import { createMidRunReplyHandler } from './midrun-reply.ts';
 import { isSandboxDisconnect } from '../sandbox/reconnect.ts';
@@ -823,6 +819,7 @@ async function runTurnAttempt(
   // silently, so its reply never streams before it is known.
   const handedBack = isHandedBackTurn(turn, assignment);
   if (typedByPerson && shouldHandleRoutineCommandTurn(turn, commandAddress)) {
+    const { handleRoutineSlackRequest, routineResponseVisibility } = await import('../routines/commands.ts');
     const routineText = await handleRoutineSlackRequest(turn, platformEnv, {
       ...(installationContext ? { installationContext } : {}),
       assignment,

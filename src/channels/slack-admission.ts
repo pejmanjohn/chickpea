@@ -17,7 +17,7 @@ import {
   slackSteeringCommand,
 } from '../slack/interaction-intent.ts';
 import { parseMemoryCommand } from '../memory/commands.ts';
-import { parseRoutineCommand } from '../routines/commands.ts';
+import { parseRoutineCommand } from '../routines/command-routing.ts';
 import { isRoutineSlackTurn } from '../routines/slack-context.ts';
 import {
   type SlackAdmissionTruth,
