@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider, type StreamFunction } from '@earendil-works/pi-ai';
-import { init, useModel, useTool, type ConversationStreamChunk, type FlueEventContext, type FlueObservation } from '@flue/runtime';
+import { createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider, fauxThinking, type StreamFunction } from '@earendil-works/pi-ai';
+import { init, instrument, useModel, useTool, type ConversationStreamChunk } from '@flue/runtime';
 import { agentStreamPath, handleAgentConversationRead, type ConversationStreamStore } from '@flue/runtime/internal';
 import { sqlite, start } from '@flue/runtime/node';
 import { CHICKPEA_SLACK_AGENT_NAME as agentName } from '../src/agents/names.ts';
@@ -14,7 +14,6 @@ import type { LinkProgress } from '../src/sandbox/native/practice-worker.ts';
 import { batchAnswer } from '../src/slack/answer-batch.ts';
 import { HostReleaseRelay } from '../src/slack/host-release-relay.ts';
 import { hostAnswerRelease, observePresentationToolPolicy, presentationToolPolicyInterceptor } from '../src/slack/presentation-tool-policy.ts';
-import { withBatchTurn } from './helpers/slack-batch.ts';
 
 function Probe() {
   useModel('faux/pace');
@@ -28,7 +27,10 @@ const envelope = serializeCurrentRequestEnvelope('Explain.', false, 'U1', '123.0
   { schemaVersion: 2, progressiveStreamingOffered: true });
 const content = '<slack_message type="slack.message" turnJobId="job" slackUserId="U1" messageTs="123.000001">\nExplain.\n' + envelope + '\n</slack_message>';
 
-async function measure(t: TestContext, route: 'ordinary' | 'engine', prior: 'none' | 'tool' | 'narrated', holdChars: number) {
+async function measure(
+  t: TestContext, route: 'ordinary' | 'engine', prior: 'none' | 'tool' | 'narrated' | 'reasoning',
+  holdChars: number, reasoningDelay = 0,
+) {
   const env = { CHICKPEA_SLACK_ANSWER_RELEASE: 'host', CHICKPEA_SLACK_ANSWER_RELEASE_CHARS: String(holdChars) };
   const faux = fauxProvider({ models: [{ id: 'pace' }] });
   const model = faux.getModel();
@@ -51,7 +53,11 @@ async function measure(t: TestContext, route: 'ordinary' | 'engine', prior: 'non
       },
     }),
   });
-  let tool = prior !== 'none';
+  const thinking = prior === 'reasoning' ? [fauxThinking('Planning.')] : [];
+  const contentIndex = thinking.length;
+  const partialText = (text: string) => fauxAssistantMessage([...thinking, { type: 'text', text }]);
+  const hasTool = prior === 'tool' || prior === 'narrated';
+  let tool = hasTool;
   const signal = new AbortController().signal;
   const stream: StreamFunction = () => {
     if (tool) {
@@ -70,7 +76,13 @@ async function measure(t: TestContext, route: 'ordinary' | 'engine', prior: 'non
     const target = createAssistantMessageEventStream();
     void batchAnswer(source, target, error => { throw error; }, env, signal);
     source.push({ type: 'start', partial: fauxAssistantMessage('') });
-    source.push({ type: 'text_start', contentIndex: 0, partial: fauxAssistantMessage('') });
+    if (thinking.length) {
+      const partial = fauxAssistantMessage(thinking);
+      source.push({ type: 'thinking_start', contentIndex: 0, partial });
+      source.push({ type: 'thinking_delta', contentIndex: 0, delta: 'Planning.', partial });
+      source.push({ type: 'thinking_end', contentIndex: 0, content: 'Planning.', partial });
+    }
+    source.push({ type: 'text_start', contentIndex, partial: partialText('') });
     ready.resolve();
     return target;
   };
@@ -81,12 +93,25 @@ async function measure(t: TestContext, route: 'ordinary' | 'engine', prior: 'non
       return typeof value === 'function' ? value.bind(target) : value;
     },
   });
+  t.after(instrument({
+    interceptor: presentationToolPolicyInterceptor,
+    observe: observePresentationToolPolicy,
+    dispose() {},
+  }));
   const db = sqlite();
   let store!: ConversationStreamStore;
+  const resume = Promise.withResolvers<void>();
   const flue = await start({ agents: [{ agent: Probe, name: agentName }], providers: [provider], db: {
     ...db, async connect() {
       const stores = await db.connect();
       store = stores.conversationStreamStore;
+      if (reasoningDelay) {
+        const append = store.append.bind(store);
+        store.append = async input => {
+          if (input.records.some(r => r.type === 'assistant_reasoning_started')) await resume.promise;
+          return append(input);
+        };
+      }
       return stores;
     },
   } });
@@ -96,20 +121,18 @@ async function measure(t: TestContext, route: 'ordinary' | 'engine', prior: 'non
   const operation = { type: 'agent', operationKind: 'prompt', operationId: 'fixture' } as const;
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   try {
-    const receipt = await memoryToolPolicyInterceptor(operation, context, () =>
-      presentationToolPolicyInterceptor(operation, context, async () => {
-        bindCurrentRequestConversation({ workspaceId: 'T1', channelId: 'C1', threadTs: '123.000001' });
-        observePresentationToolPolicy({
-          type: 'turn_request', purpose: 'agent', request: { input: { messages: [{ role: 'user', content: envelope }] } },
-        } as unknown as FlueObservation, context as unknown as FlueEventContext);
-        return handle.dispatch('Explain.');
-      }));
+    const receipt = await memoryToolPolicyInterceptor(operation, context, async () => {
+      bindCurrentRequestConversation({ workspaceId: 'T1', channelId: 'C1', threadTs: '123.000001' });
+      return handle.dispatch(envelope);
+    });
     await ready.promise;
     let offset = '-1';
     let first: number | undefined;
     let released: number | undefined;
     let elapsed = 0;
     let tools = 0;
+    let reasoning = '';
+    let narration = '';
     const initial = { status: 'unresolved' } as const;
     const relay = new HostReleaseRelay({
       submissionId: receipt.submissionId, holdChars, initial,
@@ -125,26 +148,34 @@ async function measure(t: TestContext, route: 'ordinary' | 'engine', prior: 'non
       offset = response.headers.get('Stream-Next-Offset')!;
       for (const chunk of (await response.json() as ConversationStreamChunk[]).slice(1)) {
         if (chunk.type === 'tool-output') tools++;
-        if (chunk.type === 'message-delta' && chunk.kind === 'text' && elapsed) first ??= elapsed;
+        if (chunk.type === 'message-delta') {
+          if (chunk.kind === 'reasoning') reasoning += chunk.delta;
+          else if (!elapsed) narration += chunk.delta;
+          else first ??= elapsed;
+        }
         relay.onEvent(chunk);
       }
     }
     await read();
-    assert.equal(tools, prior === 'none' ? 0 : 1);
+    assert.equal(tools, hasTool ? 1 : 0);
+    assert.equal(reasoning, prior === 'reasoning' && !reasoningDelay ? 'Planning.' : '');
+    assert.equal(narration, prior === 'narrated' ? 'Checking. ' : '');
     let text = '';
     for (elapsed = 10; elapsed <= 2600 && released === undefined; elapsed += 10) {
       t.mock.timers.tick(10);
-      if (elapsed % 20 === 0) {
+      if (elapsed === reasoningDelay) resume.resolve();
+      if (elapsed % 20 === 0 && (!reasoningDelay || elapsed <= 360)) {
         text += word;
         if (route === 'engine') poll.resolve({ kind: 'running', prefix: { seq: 1, text } });
-        else source.push({ type: 'text_delta', contentIndex: 0, delta: word, partial: fauxAssistantMessage(text) });
+        else source.push({ type: 'text_delta', contentIndex, delta: word, partial: partialText(text) });
       }
       await read();
     }
+    if (reasoningDelay) assert.equal(reasoning, 'Planning.');
     if (route === 'engine') poll.resolve({ kind: 'answer', text });
     else {
-      const partial = fauxAssistantMessage(text);
-      source.push({ type: 'text_end', contentIndex: 0, content: text, partial });
+      const partial = partialText(text);
+      source.push({ type: 'text_end', contentIndex, content: text, partial });
       source.push({ type: 'done', reason: 'stop', message: partial });
       source.end();
     }
@@ -153,23 +184,31 @@ async function measure(t: TestContext, route: 'ordinary' | 'engine', prior: 'non
     assert.equal((await handle.read(receipt)).text, (prior === 'narrated' ? 'Checking. \n\n' : '') + text);
     await relay.closeAndDrain();
     if (route === 'engine') await harness.close();
-    t.diagnostic(JSON.stringify({ route, prior, holdChars, first, released }));
+    t.diagnostic(JSON.stringify({ route, prior, holdChars, reasoningDelay, first, released }));
     return { first, released };
   } finally {
+    resume.resolve();
     t.mock.timers.reset();
     await flue.stop();
   }
 }
 
 for (const route of ['ordinary', 'engine'] as const) {
-  for (const prior of ['none', 'tool', 'narrated'] as const) {
+  for (const prior of ['none', 'tool', 'narrated', 'reasoning'] as const) {
+    if (route === 'engine' && prior === 'reasoning') continue;
     for (const hold of [120, 400]) {
       test(`Flue updates at 350 units/s: ${route}, prior ${prior}, hold ${hold}`, { timeout: 5000 }, async t => {
-        const result = await withBatchTurn(() => measure(t, route, prior, hold));
+        const result = await measure(t, route, prior, hold);
         const crossing = 20 * Math.ceil(hold / word.length);
-        const expected = prior === 'narrated' && crossing < 1000 ? crossing + 1000 : crossing;
+        const recent = prior === 'narrated' || prior === 'reasoning';
+        const expected = recent ? Math.max(1000, crossing) : crossing;
         assert.deepEqual(result, { first: expected, released: expected });
       });
     }
   }
 }
+
+test('when Flue processes reasoning late, a quiet answer waits from the observed commit', { timeout: 5000 }, async t => {
+  const result = await measure(t, 'ordinary', 'reasoning', 120, 500);
+  assert.deepEqual(result, { first: 1500, released: 1500 });
+});

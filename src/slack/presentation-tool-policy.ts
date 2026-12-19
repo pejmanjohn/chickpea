@@ -10,6 +10,7 @@ import type {
 
 import {
   CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME,
+  CHICKPEA_SLACK_AGENT_NAME,
   CHICKPEA_TEST_TURN_AGENT_NAME,
   MANAGED_SUBMISSION_AGENT_NAMES,
 } from '../agents/names.ts';
@@ -38,6 +39,7 @@ import { DISPLAY_TOOL_KINDS, type RecordedDisplayComponent } from './ui/display-
 import { SURFACE_TOOL_KINDS, type ScheduledSurfacePart } from './ui/interactive-tools.ts';
 
 interface PresentationToolPolicyState {
+  batch?: { lastEnd?: number };
   envelope?: CurrentRequestEnvelope;
   /** A scheduled run: its reply ends with submit_routine_result, not with text. */
   routine?: true;
@@ -208,7 +210,7 @@ export class SlackPresentationToolUnavailableError extends Error {
   }
 }
 
-/** Submission-scoped execution authority for the declaration-only response path. */
+/** Per-submission presentation policy. */
 export const presentationToolPolicyInterceptor: FlueExecutionInterceptor = async (
   operation,
   context,
@@ -224,6 +226,7 @@ export const presentationToolPolicyInterceptor: FlueExecutionInterceptor = async
       answerOnly: false,
       artifactDeliveryAttempted: false,
       inFlightTools: 0,
+      ...(context.agentName === CHICKPEA_SLACK_AGENT_NAME ? { batch: {} } : {}),
       ...(context.agentName === CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME ? { routine: true as const } : {}),
     }, next);
   }
@@ -334,16 +337,17 @@ export function observePresentationToolPolicy(
   observation: FlueObservation,
   context: FlueEventContext,
 ): void {
-  if (
-    observation.type !== 'turn_request' ||
-    observation.purpose !== 'agent' ||
-    !MANAGED_SUBMISSION_AGENT_NAMES.some((name) => name === context.agentName)
-  ) return;
   const active = submissionPolicy.getStore();
   if (!active) return;
+  // Flue publishes deltas only after their writer flush.
+  if (active.batch && (observation.type === 'text_delta' || observation.type === 'thinking_delta')) {
+    active.batch.lastEnd = Date.now();
+  }
+  if (observation.type !== 'turn_request' || observation.purpose !== 'agent' ||
+    !MANAGED_SUBMISSION_AGENT_NAMES.some(name => name === context.agentName)) return;
 
   const current = currentResponsePolicy(observation.request.input.messages);
-  // A test run's ask carries no host envelope, whatever its text says; its components are rebuilt as a reply's are.
+  // Test runs have no host envelope.
   if (current.envelope && context.agentName !== CHICKPEA_TEST_TURN_AGENT_NAME) active.envelope = current.envelope;
   else delete active.envelope;
   if (current.successfulDeclaration) active.answerOnly = true;
@@ -362,12 +366,7 @@ export function observePresentationToolPolicy(
   active.tables = current.tables;
 }
 
-/**
- * The display components this reply already recorded, rebuilt from its
- * durable transcript at every model request. Flue renders the agent, and so
- * its display tools, again before every model turn (and after a restart);
- * each fresh closure merges these instead of starting from an empty list.
- */
+/** Flue re-renders display tools each turn. Restore the reply's accepted components. */
 export function replyDisplayHistory(): readonly RecordedDisplayComponent[] {
   return submissionPolicy.getStore()?.displayComponents ?? [];
 }
@@ -509,12 +508,13 @@ function userMessageTexts(message: Extract<LlmMessage, { role: 'user' }>): strin
     : message.content.flatMap((content) => content.type === 'text' ? [content.text] : []);
 }
 
-/** A scheduling hint only. The receipt relay still decides what may reach Slack. */
+export const answerBatchClock = () => submissionPolicy.getStore()?.batch;
+
+/** The relay still decides what reaches Slack. */
 export function hostAnswerRelease(env: Parameters<typeof answerReleaseSetting>[0], message?: string) {
   const setting = answerReleaseSetting(env);
   if (!setting) return false;
   if (message === undefined) return canBatchAnswer(true) && setting;
-  // Before dispatch there is no tool history.
   const envelope = parseCurrentRequestEnvelope(message);
   return !!envelope && batchAllowed(true, { envelope, answerOnly: false, artifactDeliveryAttempted: false, inFlightTools: 0 }) && setting;
 }

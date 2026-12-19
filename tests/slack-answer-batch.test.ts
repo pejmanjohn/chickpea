@@ -9,8 +9,6 @@ import { bindCurrentRequestConversation, memoryToolPolicyInterceptor, serializeC
 import { answerReleasePoint } from '../src/slack/answer-release.ts';
 import { streamableSlackMarkdownPrefix } from '../src/slack/message-format.ts';
 import { observePresentationToolPolicy, presentationToolPolicyInterceptor } from '../src/slack/presentation-tool-policy.ts';
-import type { RunnerTurnJobView } from '../src/slack/turn-jobs.ts';
-import { activeBatchJob, withBatchTurn } from './helpers/slack-batch.ts';
 
 const operation = { type: 'agent', operationId: 'batch', operationKind: 'prompt' } as const;
 const context = { agentName: CHICKPEA_SLACK_AGENT_NAME, instanceId: 'instance_batch', submissionId: 'submission_batch' };
@@ -54,12 +52,11 @@ function copy() {
 }
 
 function reply(run: (batch: ReturnType<typeof copy>) => Promise<void>, options: {
-  read?: (id: string) => Promise<RunnerTurnJobView>;
   channelId?: string; agentName?: string; env?: Record<string, string>; offered?: boolean;
 } = {}) {
   const scope = { ...context, agentName: options.agentName ?? context.agentName };
   const env = options.env ?? host;
-  return withBatchTurn(() => memoryToolPolicyInterceptor(operation, scope, () => presentationToolPolicyInterceptor(operation, scope, async () => {
+  return memoryToolPolicyInterceptor(operation, scope, () => presentationToolPolicyInterceptor(operation, scope, async () => {
     bindCurrentRequestConversation({ workspaceId: 'T1', channelId: options.channelId ?? 'C1', threadTs: '123.000001' });
     const content = serializeCurrentRequestEnvelope('Explain.', false, 'U1', '123.000001',
       { schemaVersion: 2, progressiveStreamingOffered: options.offered ?? true });
@@ -67,7 +64,7 @@ function reply(run: (batch: ReturnType<typeof copy>) => Promise<void>, options: 
       type: 'turn_request', purpose: 'agent', request: { input: { messages: [{ role: 'user', content }] } },
     } as unknown as FlueObservation, scope as unknown as FlueEventContext);
     await withDeploymentLane(env, 'batch', 'reply', () => run(copy()));
-  })), options.read, scope.agentName);
+  }));
 }
 
 test('a bound Slack step uses the settled, redacted length but keeps the raw bytes, latest partial and usage', () =>
@@ -170,85 +167,41 @@ test('abort and provider error discard a held host word and keep interrupted usa
       b.delta('second ');
       await setImmediate();
       if (reason === 'aborted') b.abort.abort();
-      const { result } = await b.finish(reason);
+      const { result, message } = await b.finish(reason);
+      assert.equal(result, message);
       assert.deepEqual(b.events, [{ type: 'error', reason, error: result }]);
     });
   }
 });
 
-test('a recorded Stop wins before the Flue abort arrives, even with a complete provider result', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const read = Promise.withResolvers<RunnerTurnJobView>();
-  const check = t.mock.fn(async (id: string) => {
-    assert.equal(id, 'job');
-    return read.promise;
-  });
-  await reply(async b => {
-    b.delta('First ');
-    await setImmediate();
-    assert.equal(check.mock.callCount(), 0);
-    b.delta('word '.repeat(30));
-    await setImmediate();
-    assert.equal(check.mock.callCount(), 1);
-    assert.deepEqual(b.events, []);
-    b.delta('queued');
-    b.end();
-    read.resolve({ status: 'pending', job: { stop: { role: 'stopped' } } } as RunnerTurnJobView);
-    const finished = b.finish();
-    await setImmediate();
-    t.mock.timers.tick(4999);
-    await setImmediate();
-    assert.deepEqual(b.events, []);
-    t.mock.timers.tick(1);
-    const { result } = await finished;
-    assert.deepEqual(b.events, [{ type: 'error', reason: 'aborted', error: result }]);
-    assert.equal(result.stopReason, 'aborted');
-    assert.deepEqual(result.content, []);
-  }, { read: check });
-});
-
-test('a recorded Stop hands settlement to Flue immediately when its abort arrives', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  await reply(async b => {
-    b.delta('short ');
-    b.end();
-    const finished = b.finish();
-    await setImmediate();
-    assert.deepEqual(b.events, []);
-    b.abort.abort();
-    const { result } = await finished;
-    assert.deepEqual(b.events, [{ type: 'error', reason: 'aborted', error: result }]);
-    assert.equal(result.stopReason, 'aborted');
-    assert.deepEqual(result.content, []);
-  }, { read: async () => ({ status: 'pending', job: { stop: { role: 'stopped' } } } as RunnerTurnJobView) });
-});
-
-test('events queued behind a timed Stop check cannot overtake it or leak after abort or timeout', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  for (const outcome of ['allowed', 'aborted', 'timeout']) {
-    const read = Promise.withResolvers<RunnerTurnJobView>();
-    const check = t.mock.fn(() => read.promise);
+test('a recent reasoning end defers a ready batch but cannot defer the cap, block end or interruption', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
+  for (const action of ['wait', 'cap', 'end', 'aborted', 'error'] as const) {
     await reply(async b => {
-      const first = b.delta('First ');
+      const thought = { type: 'thinking_end', contentIndex: 1, content: 'Plan.', partial: fauxAssistantMessage('') } as const;
+      b.source.push(thought);
       await setImmediate();
-      t.mock.timers.tick(1500);
-      const tail = [b.delta('queued'), b.end()];
+      t.mock.timers.tick(300);
+      const ready = b.delta('word '.repeat(25));
       await setImmediate();
-      assert.equal(check.mock.callCount(), 1);
-      assert.deepEqual(b.events, []);
-      if (outcome === 'aborted') b.abort.abort();
-      if (outcome === 'timeout') t.mock.timers.tick(2000);
-      else read.resolve(activeBatchJob);
-      const { result, message } = await b.finish();
-      if (outcome === 'allowed') {
-        assert.deepEqual(b.events, [first, ...tail, { type: 'done', reason: 'stop', message }]);
-      } else {
-        const reason = outcome === 'timeout' ? 'error' : 'aborted';
-        assert.deepEqual(b.events, [{ type: 'error', reason, error: result }]);
-        assert.equal(result.stopReason, reason);
-        assert.deepEqual(result.content, []);
+      t.mock.timers.tick(699);
+      const tail = b.delta(action === 'cap' ? 'x'.repeat(4096 - ready.delta.length) : 'later ');
+      await setImmediate();
+      const joined = { ...tail, delta: ready.delta + tail.delta };
+      assert.deepEqual(b.events, action === 'cap' ? [thought, joined] : [thought]);
+      if (action === 'aborted' || action === 'error') {
+        if (action === 'aborted') b.abort.abort();
+        const { message } = await b.finish(action);
+        t.mock.timers.tick(1);
+        assert.deepEqual(b.events, [thought, { type: 'error', reason: action, error: message }]);
+        return;
       }
-    }, { read: check });
+      const end = action === 'end' ? [b.end()] : [];
+      if (action === 'wait') t.mock.timers.tick(1);
+      await setImmediate();
+      assert.deepEqual(b.events, [thought, joined, ...end]);
+      await b.finish();
+    });
   }
 });
 

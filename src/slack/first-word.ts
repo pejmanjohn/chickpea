@@ -2,6 +2,7 @@ import type { AssistantMessageEvent, AssistantMessageEventStream } from '@earend
 import { boundCurrentRequestConversation } from '../memory/tool-policy.ts';
 import { answerReleasePoint, releaseCheckDue } from './answer-release.ts';
 import type { AnswerReleaseSetting } from './answer-release-setting.ts';
+import { answerBatchClock } from './presentation-tool-policy.ts';
 import { isWebConversationId } from './web-conversation-id.ts';
 import { streamableSlackMarkdownPrefix } from './message-format.ts';
 
@@ -15,15 +16,17 @@ export function firstBatchWait(hold: number | undefined): number {
   return hold === undefined ? 80 : 1500;
 }
 
-export function firstBatchReady(text: string, hold?: number): boolean {
-  if (text.length >= 4096 || new TextEncoder().encode(text).length >= 4096) return true;
-  if (hold === undefined) return /[ \r\n]/.test(text) && !!streamableSlackMarkdownPrefix(text);
+// Enqueuing even a little early arms a full second from that enqueue.
+export function firstBatchDeadline(text: string, hold: number | undefined, limit: number, lastEnd?: number) {
+  if (text.length >= 4096 || new TextEncoder().encode(text).length >= 4096) return 0;
+  if (hold === undefined) return /[ \r\n]/.test(text) && streamableSlackMarkdownPrefix(text) ? 0 : limit;
   // The relay will see this entire batch as its first delta.
-  return releaseCheckDue({ text, nextCheckAt: 0 }, text, hold) && answerReleasePoint(text, hold) !== undefined;
+  if (!releaseCheckDue({ text, nextCheckAt: 0 }, text, hold) || answerReleasePoint(text, hold) === undefined) return limit;
+  return lastEnd === undefined ? 0 : Math.min(limit, lastEnd + 1000);
 }
 
 type Delta = Extract<AssistantMessageEvent, { type: 'text_delta' }>;
-type BatchMode = 'host' | 'declared' | false | (AnswerReleaseSetting & { stopped(): Promise<boolean> });
+type BatchMode = 'host' | 'declared' | false | AnswerReleaseSetting;
 
 /** Only the first contiguous block. A timer flushes even if the provider goes quiet. */
 export async function forwardFirstWord(
@@ -35,13 +38,14 @@ export async function forwardFirstWord(
 ) {
   // Pi consumes the source queue. Keep original events until a successful
   // flush so an early failure can resume without losing or joining deltas.
+  const clock = answerBatchClock();
   let held: Delta[] = [];
   let text = '';
   let mode: BatchMode | undefined;
   let hold: number | undefined;
   let toolCalled = false;
-  let blocked: 'aborted' | 'error' | undefined;
-  let pending: Promise<void> | undefined;
+  let limit = 0;
+  let deadline: number | undefined;
   let pushed = false;
   let failed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -68,18 +72,11 @@ export async function forwardFirstWord(
     failed = true;
     fail(error);
   }
-  async function flush(interrupted = false) {
+  function flush(interrupted = false) {
     clearTimeout(timer);
     const last = held.at(-1);
     if (last) {
-      if (hold !== undefined && typeof mode === 'object') {
-        if (!interrupted && !signal?.aborted) {
-          try { if (await mode.stopped()) blocked = 'aborted'; }
-          catch { blocked = 'error'; }
-        }
-        if (signal?.aborted) blocked = 'aborted';
-      }
-      if (!blocked && !interrupted && !signal?.aborted) push({ ...last, delta: text });
+      if (!interrupted && !signal?.aborted) push({ ...last, delta: text });
       // The default path keeps the provider's original interruption history.
       // Never promote a held host fragment into a speculative answer.
       else if (mode === 'declared') replay();
@@ -88,55 +85,60 @@ export async function forwardFirstWord(
     text = '';
     mode = false;
   }
+  function schedule() {
+    const next = firstBatchDeadline(text, hold, limit, clock?.lastEnd);
+    const delay = next - Date.now();
+    if (delay <= 0) return flush();
+    if (next === deadline) return;
+    clearTimeout(timer);
+    deadline = next;
+    timer = setTimeout(timedFlush, delay);
+  }
   function timedFlush() {
-    pending = flush().catch(error => recover(error));
+    // A queued reasoning block may have committed after we set the timer.
+    try {
+      if (deadline === limit) flush();
+      else {
+        deadline = undefined;
+        schedule();
+      }
+    } catch (error) { recover(error); }
   }
 
   try {
     for await (const event of source) {
-      if (pending) {
-        await pending;
-        pending = undefined;
-      }
       if (failed) return;
-      if (blocked) continue;
       try {
         if (event.type === 'toolcall_start' || event.type === 'toolcall_delta' || event.type === 'toolcall_end') toolCalled = true;
         if (held.length && (event.type !== 'text_delta' || event.contentIndex !== held[0]!.contentIndex)) {
-          await flush(event.type === 'error');
-          if (blocked) continue;
+          flush(event.type === 'error');
         }
         if (mode === false || event.type !== 'text_delta' || (!event.delta && !held.length)) {
           push(event);
+          if (clock && (event.type === 'thinking_end' || event.type === 'text_end') && event.content) clock.lastEnd = Date.now();
           continue;
         }
         held.push(event);
-        if (mode === undefined) {
-          mode = modeForStep();
-          if (!toolCalled && typeof mode === 'object') hold = firstBatchHold(mode);
-        }
+        mode ??= modeForStep();
         if (!mode) replay();
-        else if (signal?.aborted) await flush(true);
+        else if (signal?.aborted) flush(true);
         else {
-          if (!timer) timer = setTimeout(timedFlush, firstBatchWait(hold));
+          if (!timer) {
+            if (clock && !toolCalled && typeof mode === 'object') hold = firstBatchHold(mode);
+            limit = Date.now() + firstBatchWait(hold);
+          }
           text += event.delta;
-          if (firstBatchReady(text, hold)) await flush();
+          schedule();
         }
       } catch (error) {
         recover(error, event);
       }
     }
-    if (pending) await pending;
     if (failed) return;
     const result = await source.result();
-    try { await flush(result.stopReason === 'error' || result.stopReason === 'aborted'); }
+    try { flush(result.stopReason === 'error' || result.stopReason === 'aborted'); }
     catch (error) { recover(error); }
-    if (blocked) {
-      // Even a provider that beats the abort still owes its terminal usage.
-      const error = { ...result, content: [], stopReason: blocked };
-      target.push({ type: 'error', reason: blocked, error });
-      target.end(error);
-    } else if (!failed) target.end(result);
+    if (!failed) target.end(result);
   } finally {
     clearTimeout(timer);
   }

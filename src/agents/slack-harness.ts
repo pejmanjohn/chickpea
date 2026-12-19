@@ -11,7 +11,7 @@ import { MAX_LINK_RESULT_LENGTH, readProgress, type LinkRequest } from '../sandb
 import type { AnswerReleaseSetting } from '../slack/answer-release-setting.ts';
 import { appliedMemoryReceipt } from '../slack/memory-update-terminal.ts';
 import { SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT, SLACK_STREAM_ANSWER_TOOL_NAME } from '../slack/presentation-intent.ts';
-import { FILE_REPAIR_TOOLS } from '../slack/presentation-tool-policy.ts';
+import { answerBatchClock, FILE_REPAIR_TOOLS } from '../slack/presentation-tool-policy.ts';
 import { promptMemoryText } from '../slack/web-client-context.ts';
 
 type Command = LinkRequest['command'];
@@ -210,6 +210,7 @@ export class SlackHarnessTurn {
   private busy = false;
   private captured = false;
   private nextPrefix = 0;
+  private lastTextEnd?: number;
   private readonly calls = new Set<string>();
 
   constructor(private readonly submission: SlackSubmission) {}
@@ -374,7 +375,9 @@ export class SlackHarnessTurn {
     if (this.busy) throw new Error('Slack worker already has a step in progress.');
     this.busy = true;
     try {
-      return await this.advance(messages, signal, onDelta);
+      const step = await this.advance(messages, signal, onDelta);
+      if (step.kind === 'answer' ? step.text : step.preamble) this.lastTextEnd = Date.now();
+      return step;
     } finally {
       this.busy = false;
     }
@@ -396,6 +399,8 @@ export class SlackHarnessTurn {
     if (host && stream && command.kind === 'start' && session.link.firstPermit) command.streamAnswer = true;
     const batch = stream && await import('../slack/first-word.ts').catch(() => undefined);
     const hold = batch?.firstBatchHold(host);
+    const lastEnd = Math.max(this.lastTextEnd ?? -Infinity, answerBatchClock()?.lastEnd ?? -Infinity);
+    let firstLimit: number | undefined;
     let firstDeadline: number | undefined;
     const due = () => Math.max(this.nextPrefix, firstDeadline ?? 0);
     let permitted: number | undefined;
@@ -446,8 +451,8 @@ export class SlackHarnessTurn {
           if (!stream || seq !== permitted || !text.startsWith(latest)) throw new Error('Unexpected Slack answer prefix.');
           if (text.length > latest.length) delay = 0;
           if (!sent && batch) {
-            firstDeadline ??= Date.now() + batch.firstBatchWait(hold);
-            if (batch.firstBatchReady(text, hold)) firstDeadline = 0;
+            firstLimit ??= Date.now() + batch.firstBatchWait(hold);
+            firstDeadline = batch.firstBatchDeadline(text, hold, firstLimit, lastEnd);
           }
           latest = text;
           await flush();

@@ -1017,3 +1017,42 @@ test('a pending engine poll still checks a stalled host batch at its deadline', 
     await turn.close();
   });
 });
+
+test('a native preamble delays the next step until the writer can flush, even during a held poll', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
+  await withConversation(async () => {
+    const poll = Promise.withResolvers<LinkProgress>();
+    const polling = Promise.withResolvers<void>();
+    const checks: number[] = [];
+    const emitted: string[] = [];
+    const { turn } = harness([
+      { kind: 'model', seq: 1 }, hostPrefix(paragraph), read,
+      { kind: 'model', seq: 3 }, () => {
+        polling.resolve();
+        return { kind: 'running', prefix: { seq: 3, text: paragraph } };
+      }, poll.promise,
+    ], async (_, phase) => {
+      if (phase === 'prefix') checks.push(Date.now());
+      return true;
+    }, undefined, undefined, {}, undefined, false, true);
+    const first = await turn.step([system, question], signal, delta => emitted.push(delta));
+    assert.ok(first.kind === 'tool' && first.preamble === paragraph);
+    const reply = call();
+    reply.content.unshift({ type: 'text', text: first.preamble });
+    t.mock.timers.tick(300);
+    const next = turn.step([system, question, reply, result], signal, delta => emitted.push(delta));
+    await polling.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(699);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(checks, [1000]);
+    assert.deepEqual(emitted, [paragraph]);
+    t.mock.timers.tick(1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(checks, [1000, 2000]);
+    assert.deepEqual(emitted, [paragraph, paragraph]);
+    poll.resolve({ kind: 'answer', text: paragraph });
+    await next;
+    await turn.close();
+  });
+});
