@@ -5,7 +5,7 @@ import { setImmediate } from 'node:timers/promises';
 import vm from 'node:vm';
 import ts from 'typescript';
 
-import { engineRuntimeModel, useOfflineEngineLaneForTests } from '../src/agents/engine-route.ts';
+import { engineRuntimeModel } from '../src/agents/engine-route.ts';
 import { openEngineTurn } from '../src/agents/engine-turn.ts';
 import { compileRuntimePlanV2, deriveSlackTurnInstanceId } from '../src/agents/runtime-plan.ts';
 import { slackTurnSubmissionId } from '../src/agents/turn-input.ts';
@@ -24,6 +24,7 @@ import { runThreadRunnerAlarm } from '../src/slack/thread-runner-loop.ts';
 import { TurnJobStoreLogic, type PendingTurnJob } from '../src/slack/turn-jobs.ts';
 import { isWebConversationId } from '../src/slack/web-conversation-id.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
+import { useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
 import { setup, startCommand, turn } from './fixtures/engine-container.ts';
 import { turnJob } from './fixtures/state-db/maintenance.ts';
 

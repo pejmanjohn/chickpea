@@ -638,6 +638,10 @@ const FLUE_INSTANCE_NAMING_SITES: Record<string, { covered: string; sites: reado
     covered: 'recorded in the inventory on the next line, before the wake addresses it',
     sites: ['admissionAgentInstance: deriveSlackTurnInstanceId(job.turn, job.assignment, facts.installation)'],
   },
+  'slack/engine-admission.ts': {
+    covered: 'matches a standalone admission for release; addresses only the engine by turn job ID, never Flue',
+    sites: ['releaseAdmission: deriveSlackTurnInstanceId(job.turn, job.assignment, undefined)'],
+  },
   'agents/model-access-lookup.ts': {
     covered: "compares a test run's recorded plan with the attempt's own instance; names nothing",
     sites: ['testRunPlan: deriveRuntimePlanInstanceId(plan)'],

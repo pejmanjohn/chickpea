@@ -9,6 +9,7 @@ import { resolveEffectiveConnectionAccounts } from '../src/connections/runtime.t
 import { turnStopThreadKey } from '../src/slack/turn-jobs.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { buildTagStateStores, localGatewayAppStores } from '../src/state/tag-state-stores.ts';
+import { unusedEngineBinding, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
 import { turnJob } from './fixtures/state-db/maintenance.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
 
@@ -45,6 +46,8 @@ async function fixture(t: TestContext) {
     agentId, connectionAccountId: account.id, providerId: account.providerId, allowedCapabilities: [], enabled: true,
   });
   const route = { agentId, ownerMembershipId: actorMembershipId, engine: 'claude-code' as const };
+  useOfflineEngineLaneForTests({ CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]), ENGINE: unusedEngineBinding });
+  t.after(() => useOfflineEngineLaneForTests(undefined));
   const runtimePlan = compileRuntimePlanV2({
     turn, assignment, instructions: agent.instructions, memoryEpoch: 1, ...engineRuntimeModel(route, model),
     effectiveConnections: await resolveEffectiveConnectionAccounts({ config: ports.config, workspaceId, actorMembershipId, agentId }),
