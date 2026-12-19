@@ -25,7 +25,10 @@ const report = v.strictObject({
 
 export const engineLinkCall = v.variant('op', [
   v.strictObject({
-    op: v.literal('start'), turn: turnRef,
+    op: v.literal('prepare'), turn: turnRef, engine: v.literal('claude-code'), readyBy: count,
+  }),
+  v.strictObject({
+    op: v.literal('claim'), turn: turnRef,
     request: v.pipe(linkRequest, v.rawTransform(({ dataset, addIssue, NEVER }) => {
       const { job, command } = dataset.value;
       if (command.kind === 'start') return { job, command };
@@ -52,7 +55,7 @@ export const engineLinkCall = v.variant('op', [
 
 export const engineEgressCall = v.variant('op', [
   v.strictObject({ op: v.literal('check'), placeholder: enginePlaceholder }),
-  v.strictObject({ op: v.literal('spend'), placeholder: enginePlaceholder, model: v.string() }),
+  v.strictObject({ op: v.literal('spend'), placeholder: enginePlaceholder, model: v.string(), seq: v.exactOptional(count) }),
   v.strictObject({ op: v.literal('report'), placeholder: enginePlaceholder, report }),
 ]);
 
@@ -85,15 +88,21 @@ export const legacyEngineRecord = v.strictObject({
   ]),
 });
 
-// No row -> starting (owner claim held, boot alarm) -> active (turn alarm).
-// Either live phase -> closing (retry alarm) -> retired (collection alarm).
-// A release before start goes straight to retired. Collection clears the alarm.
+// Empty launches never carry a grant. Only active can spend. Draining
+// preserves the single speculative launch charge through confirmed teardown.
 const claim = v.strictObject({ owner: hex, ref: text, expiresAt: count });
+const spare = { epoch, image: text, key: hex, claim, turn: turnRef, placeholder: enginePlaceholder, readyBy: count };
 export const engineRecord = v.strictObject({
   version: v.literal(2),
   slot: v.variant('phase', [
     v.strictObject({ phase: v.literal('absent') }),
+    v.strictObject({ phase: v.literal('preparing'), ...spare }),
+    v.strictObject({ phase: v.literal('parked'), ...spare, boot: epoch, nonce: epoch }),
+    v.strictObject({ phase: v.literal('draining'), epoch, claim, turn: turnRef, retryAt: count }),
+    v.strictObject({ phase: v.literal('cold'), turn: turnRef, collectAt: count }),
+    // Old starting records can only time out and close.
     v.strictObject({ phase: v.literal('starting'), ...live, claim, readyBy: count }),
+    v.strictObject({ phase: v.literal('binding'), ...live, claim, readyBy: count }),
     v.strictObject({ phase: v.literal('active'), ...live, claim, boot: epoch }),
     v.strictObject({ phase: v.literal('closing'), epoch, firstId: job.entries.submissionId, claim, retryAt: count, collectAt: count }),
     v.strictObject({ phase: v.literal('retired'), firstId: job.entries.submissionId, collectAt: count }),
@@ -113,8 +122,10 @@ export type EngineGrant = v.InferOutput<typeof grant>;
 export type EngineJob = EngineGrant['job'];
 export type EngineRecord = v.InferOutput<typeof engineRecord>;
 export type Slot = EngineRecord['slot'];
-export type Live = Extract<Slot, { phase: 'starting' | 'active' }>;
-export type Start = Extract<EngineLinkCall, { op: 'start' }>;
+export type Live = Extract<Slot, { key: string }>;
+export type Spare = Extract<Live, { turn: EngineTurnRef }>;
+export type Prepare = Extract<EngineLinkCall, { op: 'prepare' }>;
+export type Claim = Extract<EngineLinkCall, { op: 'claim' }>;
 export type EngineLinkRefusal = 'capacity' | 'busy' | 'no_grant' | 'expired' | 'lost' | 'unavailable' | 'launch_limit';
 export type EngineLinkResult =
   | { ok: true; reply?: unknown; spent?: number; report?: EngineReport }

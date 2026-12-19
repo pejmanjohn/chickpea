@@ -472,7 +472,7 @@ test('park replaces the secret without rebuilding and the parked runtime refuses
   const { NativeEngine } = await import('../src/sandbox/native/engine-worker.ts').finally(() => hooks.deregister());
   const { container, storage } = setup(t);
   const engine = new NativeEngine({ id, container: container.api, storage } as never, h.state.vars as never);
-  const result = await engine.engineLink({ op: 'start', turn, request: { job: jobFor(), command: startCommand } });
+  const result = await engine.engineLink({ op: 'claim', turn, request: { job: jobFor(), command: startCommand } });
   assert.deepEqual(result, { ok: false, reason: 'expired' });
   assert.equal(container.calls.started.length, 0);
 });

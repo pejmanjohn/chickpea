@@ -438,12 +438,16 @@ async function answer(
 
   const headers = forwardedHeaders(request.headers);
   if (typeof headers === 'string') return refused(headers);
+  // Fence the arrival, too. A slow upload must not inherit a later permit.
+  const arrival = await timing.measure('provider', 'grant_check',
+    () => stub.engineEgress({ op: 'check', placeholder }), result => !result.allow);
+  if (!arrival.allow || !arrival.seq) return denied('denied_grant');
   const bytes = await timing.measure('provider', 'body_read', () => readCapped(request.body), value => !value);
   if (!bytes) return refused('body_size');
   const checked = checkedMessagesBody(bytes);
   if (typeof checked === 'string') return refused(checked);
   const spend = await timing.measure('provider', 'grant_spend',
-    () => stub.engineEgress({ op: 'spend', placeholder, model: checked.model }), result => !result.allow);
+    () => stub.engineEgress({ op: 'spend', placeholder, model: checked.model, seq: arrival.seq }), result => !result.allow);
   if (spend.allow) timing.refs = spend.timing;
   if (!spend.allow) return denied('denied_grant');
 

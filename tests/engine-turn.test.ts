@@ -244,6 +244,7 @@ function fakeHost(progress: LinkProgress[], stop: () => LinkProgress = () => ({ 
   const starts: Extract<LinkRequest['command'], { kind: 'start' }>[] = [];
   const restores: (readonly CompletedSlackTool[])[] = [];
   const host: EngineHost = {
+    async prepare() { throw new Error(); },
     open(turn, expiresAt) {
       seen.opened.push(turn);
       const job = {
@@ -251,7 +252,7 @@ function fakeHost(progress: LinkProgress[], stop: () => LinkProgress = () => ({ 
         instanceId: turn.instanceId, submissionId: randomUUID(), generation: 1, expiresAt: expiresAt ?? Date.now() + 30_000,
       };
       return {
-        job,
+        job, firstPermit: true,
         restore(completed) { restores.push(completed); },
         async exchange({ command }) {
           if (command.kind === 'start') starts.push(command);
@@ -299,9 +300,9 @@ test('a turn whose requester is not the owner wakes no container and launches no
 
 test('the owner\'s turn waits for the first authorized step, offers the mounted tools and refuses a mid-turn message', async () => {
   const { host, seen, starts } = fakeHost([
-    { kind: 'running' }, { kind: 'model', seq: 1 }, { kind: 'running' },
+    { kind: 'running' }, { kind: 'running' },
     { kind: 'read', seq: 2, name: READ, args: { order: '43' }, callId: 'toolu_1' },
-    { kind: 'model', seq: 1 }, { kind: 'answer', text: 'Unwanted launch.' },
+    { kind: 'answer', text: 'Unwanted launch.' },
   ]);
   const turn = open({ authority: authority().authority, host });
   assert.deepEqual(seen.opened, [], 'before any step');
@@ -313,7 +314,7 @@ test('the owner\'s turn waits for the first authorized step, offers the mounted 
     turnJobId: TURN, instanceId: INSTANCE, flueSubmissionId: SUBMISSION, agentId: AGENT,
     ownerMembershipId: OWNER, apiModel: 'claude-sonnet-4-6',
   }]);
-  assert.deepEqual(seen.sent, ['start', 'poll', 'permit', 'poll']);
+  assert.deepEqual(seen.sent, ['start', 'poll', 'poll']);
 
   // A message folded into the turn asks the harness for a fresh launch.
   const { warned } = await warnings(() =>
@@ -328,7 +329,7 @@ test('the owner\'s turn waits for the first authorized step, offers the mounted 
 // end, where it would replace an answer Flue already holds with a failure, or
 // leaving the grant open.
 test('closing a turn whose engine does not confirm its stop still ends the grant and never throws', async () => {
-  const { host, seen } = fakeHost([{ kind: 'model', seq: 1 }, { kind: 'running' }], () => { throw new Error('The link is lost.'); });
+  const { host, seen } = fakeHost([{ kind: 'running' }], () => { throw new Error('The link is lost.'); });
   const turn = open({ authority: authority().authority, host });
   const stopped = new AbortController();
   const step = turn.harness.step([system, request('Where is order 43?')], stopped.signal);
@@ -408,7 +409,7 @@ test('a memory replacement preserves earlier calls and the turn refuses a fourth
   const turn = open({ authority: authority({ memory: async () => current }).authority, host });
   const output = (result: unknown) => JSON.stringify(JSON.stringify({ ok: true, result }));
   for (let i = 1; i <= 4; i++) {
-    events.push({ kind: 'model', seq: 1 }, { kind: 'read', seq: 2, name: inspect, args: readArgs, callId: 'read' + i });
+    events.push({ kind: 'read', seq: 2, name: inspect, args: readArgs, callId: 'read' + i });
     if (i === 4) {
       const { warned } = await warnings(() => assert.rejects(turn.harness.step(messages, signal), /launch was refused/));
       assert.deepEqual(warned, [[{ event: 'chickpea.native_engine.launch_refused', refusal: 'relaunch' }]]);
@@ -436,15 +437,15 @@ test('a memory replacement preserves earlier calls and the turn refuses a fourth
     }));
   }
   assert.equal(seen.opened.length, 3);
-  assert.deepEqual(seen.sent, Array(3).fill(['start', 'permit', 'result', 'permit', 'stop', 'erase']).flat());
+  assert.deepEqual(seen.sent, Array(3).fill(['start', 'result', 'permit', 'stop', 'erase']).flat());
   await turn.close();
 });
 
 test('the file check starts after erase with the mounted tools and the completed write', async () => {
   const { host, seen, starts, restores } = fakeHost([
-    { kind: 'model', seq: 1 }, { kind: 'read', seq: 2, name: 'write', args: {}, callId: 'file' },
+    { kind: 'read', seq: 2, name: 'write', args: {}, callId: 'file' },
     { kind: 'model', seq: 3 }, { kind: 'answer', text: 'Draft' },
-    { kind: 'model', seq: 1 }, { kind: 'answer', text: 'Checked' },
+    { kind: 'answer', text: 'Checked' },
   ]);
   const turn = open({ authority: authority().authority, host });
   const messages = [mounted('write', 'glob', READ), request('Send it.')];
@@ -467,7 +468,7 @@ test('the file check starts after erase with the mounted tools and the completed
   );
   assert.equal(seen.released, 1, 'the checked answer already closed the reservation');
   await turn.close();
-  assert.deepEqual(seen.sent, ['start', 'permit', 'result', 'permit', 'erase', 'start', 'permit', 'erase']);
+  assert.deepEqual(seen.sent, ['start', 'result', 'permit', 'erase', 'start', 'erase']);
   assert.deepEqual(starts[1]!.turn.reads.map(({ name }) => name), ['write', 'glob', READ]);
   assert.equal(starts[1]!.turn.message, starts[0]!.turn.message);
   assert.deepEqual(restores, [[{ name: 'write', callId: 'file', args: {}, output: 'Written.' }]]);
@@ -476,8 +477,8 @@ test('the file check starts after erase with the mounted tools and the completed
 test('a tool change or a large result cannot replace the engine when the link lacks support', async () => {
   for (const change of ['tools', 'result']) {
     const { host, seen } = fakeHost([
-      { kind: 'model', seq: 1 }, { kind: 'read', seq: 2, name: READ, args: {}, callId: 'call' },
-      { kind: 'model', seq: 1 }, { kind: 'answer', text: 'Unwanted launch.' },
+      { kind: 'read', seq: 2, name: READ, args: {}, callId: 'call' },
+      { kind: 'answer', text: 'Unwanted launch.' },
     ]);
     const turn = open({ authority: authority().authority, host });
     const messages: Message[] = [system, request('Lookup')];
@@ -507,7 +508,8 @@ async function answering(t: TestContext) {
   });
   const spend = () => egress({ op: 'spend', placeholder: container.launches[0]!.placeholder, model: MODEL.slice('anthropic/'.length) });
   container.state.beforeFetch = async body => {
-    const command = JSON.parse(body).request?.command;
+    const wire = JSON.parse(body);
+    const command = wire.kind === 'claim' ? { kind: 'permit', seq: wire.firstPermit } : wire.request?.command;
     if (command?.kind !== 'permit') return;
     const { seq } = command;
     assert.deepEqual(await spend(), { allow: true, seq });
@@ -637,7 +639,7 @@ for (const phase of ['erase', 'closing'] as const) {
 test('failed revocation withholds a final answer or fails operation close for an unrepaired draft', async () => {
   for (const name of ['lookup', 'write']) {
     const { host, seen } = fakeHost([
-      { kind: 'model', seq: 1 }, { kind: 'read', seq: 2, name, args: {}, callId: 'call' },
+      { kind: 'read', seq: 2, name, args: {}, callId: 'call' },
       { kind: 'model', seq: 3 }, { kind: 'answer', text: 'Draft' },
     ]);
     host.release = async () => false;
@@ -653,6 +655,18 @@ test('failed revocation withholds a final answer or fails operation close for an
       await assert.rejects(result, /revocation unconfirmed/);
       await turn.close();
     }
-    assert.deepEqual(seen.sent, ['start', 'permit', 'result', 'permit', 'erase']);
+    assert.deepEqual(seen.sent, ['start', 'result', 'permit', 'erase']);
   }
+});
+
+test('loss of authority between start and the first permit sends no claim or private projection', async () => {
+  const { host, seen } = fakeHost([]);
+  const live = authority().authority;
+  let checks = 0;
+  live.check = async () => ++checks === 1 ? 'allowed' : 'turn_ended';
+  const turn = open({ host, authority: live });
+  await assert.rejects(turn.harness.step([system, request('Order?')], signal), /access ended/);
+  assert.equal(checks, 2);
+  assert.deepEqual(seen.sent, []);
+  await turn.close();
 });

@@ -11,11 +11,15 @@ import { validateArtifactPresentation } from './artifact-staging.ts';
 import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import { assertArtifactDeliveryAllowed, currentRequestEnvelopeText } from '../memory/tool-policy.ts';
 import {
-  ArtifactSizeError, MAX_ARTIFACT_BYTES, readSandboxArtifact, sandboxArtifactPath, workspaceArtifactPath,
+  ArtifactSizeError, MAX_ARTIFACT_BYTES, POST_ARTIFACT_TOOL_NAME, readSandboxArtifact, sandboxArtifactPath, workspaceArtifactPath,
   type ArtifactDestinationBinding, type ArtifactToolResult, type WorkspaceArtifactSource,
 } from '../sandbox/artifact-tool.ts';
 
 export const COMPLETE_FILE_DELIVERY_TOOL = 'complete_file_delivery';
+const fileWrites: ReadonlySet<string> = new Set(['write', 'edit', 'bash']);
+export const FILE_DELIVERY_PENDING_TOOLS: ReadonlySet<string> = new Set([
+  ...fileWrites, POST_ARTIFACT_TOOL_NAME, COMPLETE_FILE_DELIVERY_TOOL,
+]);
 export const FILE_DELIVERY_DATA_NAME = 'fileDeliveryCompletion';
 export const FILE_DELIVERY_SIGNAL_TYPE = 'slack.file_delivery_check';
 export const FILE_DELIVERY_SIGNAL_TAG = 'slack_file_delivery_check';
@@ -84,7 +88,7 @@ export function createFileDeliveryCompletion(update: StateSetter<FileDeliverySta
       tools(env, options) {
         const tools = sandbox.tools?.(env, options) ?? [createReadTool(env), createWriteTool(env),
           createEditTool(env), createBashTool(env), createGrepTool(env), createGlobTool(env)];
-        return tools.map((tool) => !['write', 'edit', 'bash'].includes(tool.name) ? tool : {
+        return tools.map((tool) => !fileWrites.has(tool.name) ? tool : {
           ...tool,
           async execute(...args: Parameters<typeof tool.execute>) {
             if (state().repairRequested) {

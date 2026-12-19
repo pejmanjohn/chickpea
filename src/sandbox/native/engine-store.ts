@@ -21,10 +21,11 @@ export interface EngineStorage {
 export function deadline(slot: Slot): number {
   switch (slot.phase) {
     case 'absent': return Infinity;
-    case 'retired': return slot.collectAt;
-    case 'starting': return Math.min(slot.readyBy, slot.grant.expiresAt);
+    case 'preparing': case 'parked': return slot.readyBy;
+    case 'cold': case 'retired': return slot.collectAt;
+    case 'binding': case 'starting': return Math.min(slot.readyBy, slot.grant.expiresAt);
     case 'active': return slot.grant.expiresAt;
-    case 'closing': return slot.retryAt;
+    case 'draining': case 'closing': return slot.retryAt;
   }
 }
 

@@ -54,7 +54,7 @@ test('both intercepts reach the owning object and deny spoofed hosts, tenancy an
   };
   const rpc: EngineRpc = new NativeEngine(ctx as never, env as never);
   const job = jobFor();
-  const call = { op: 'start' as const, turn, request: { job, command: startCommand } };
+  const call = { op: 'claim' as const, turn, request: { job, command: startCommand } };
   env.CHICKPEA_TENANCY = 'installation';
   assert.equal((await rpc.engineLink(call)).ok, false);
   env.CHICKPEA_TENANCY = 'standalone';

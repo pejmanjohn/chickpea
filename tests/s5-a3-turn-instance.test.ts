@@ -45,7 +45,7 @@ function lane(t: TestContext, cap = 2) {
     const job = { ...jobFor(), hostId: ref, instanceId: target.instanceId, fundingId: ownerMembershipId };
     fixture.deps.owner = name => owner(name).rpc;
     fixture.deps.cap = () => cap;
-    const start = () => fixture.link({ op: 'start', turn: target, request: { job, command: startCommand } });
+    const start = () => fixture.link({ op: 'claim', turn: target, request: { job, command: startCommand } });
     const release = () => fixture.link({ op: 'release', first: job, turn: target, opened: [job.submissionId] });
     return { ...fixture, target, ref, job, start, release };
   }
@@ -97,7 +97,6 @@ test('same Agent runs two independent threads, limits the payer across Agents an
   assert.ok((await a.start()).ok);
   assert.equal(a.container.launches.length, 1);
   for (const [item, other, input] of [[a, b, 1], [b, a, 2]] as const) {
-    await item.progress(item.job, { kind: 'permit', seq: 1 });
     const spend = { op: 'spend' as const, model: turn.apiModel, placeholder: item.grant()!.placeholder };
     assert.deepEqual(await other.egress(spend), { allow: false });
     assert.deepEqual(await item.egress(spend), { allow: true, seq: 1 });
@@ -179,6 +178,7 @@ test('fresh main hosts recompute a stable turn address across retries, relaunch 
         assert.equal(name, engineSandboxId(turn.turnJobId));
         return { async engineLink(call: EngineLinkCall) {
           calls.push(call.op === 'exchange' ? call.request.command.kind : call.op);
+          assert.ok(call.op !== 'prepare');
           assert.equal((call.op === 'release' ? call.first : call.request.job).hostId, name);
           return { ok: true, spent: 0 };
         } };
@@ -196,21 +196,21 @@ test('fresh main hosts recompute a stable turn address across retries, relaunch 
   const replacement = fresh.open(turn);
   await replacement.exchange({ job: replacement.job, command: startCommand });
   await fresh.release();
-  assert.deepEqual(calls, ['start', 'permit', 'result', 'poll', 'erase', 'stop', 'start', 'release']);
+  assert.deepEqual(calls, ['claim', 'permit', 'result', 'poll', 'erase', 'stop', 'claim', 'release']);
   assert.ok(names.length >= 7);
   assert.deepEqual([...new Set(names)], [engineSandboxId(turn.turnJobId)]);
   assert.notEqual(engineOwnerId('payer', 'x'), engineOwnerId('payer', 'y'));
 });
 
 test('alarm alone closes abandoned starting, active and closing slots and collects the fence', async t => {
-  for (const phase of ['starting', 'active', 'closing']) {
+  for (const phase of ['binding', 'active', 'closing']) {
     const a = lane(t).instance(phase);
     let starting: unknown;
     const start = a.container.api.start;
     a.container.api.start = options => { starting = structuredClone(a.storage.value); start(options); };
     assert.ok((await a.start()).ok);
     const placeholder = a.grant()!.placeholder;
-    if (phase === 'starting') a.storage.value = starting;
+    if (phase === 'binding') a.storage.value = starting;
     if (phase === 'closing') {
       a.container.api.destroy = async () => {};
       await a.release();
@@ -221,7 +221,7 @@ test('alarm alone closes abandoned starting, active and closing slots and collec
     assert.equal(slot.phase, phase);
     a.restart();
     assert.deepEqual(await a.egress({ op: 'check', placeholder }), { allow: false });
-    a.clock.now = slot.phase === 'starting' ? slot.readyBy : a.storage.alarm!;
+    a.clock.now = slot.phase === 'binding' ? slot.readyBy : a.storage.alarm!;
     await a.alarm();
     assert.equal(a.container.api.running, false);
     assert.deepEqual(await a.deps.store.read(), {
@@ -309,7 +309,6 @@ test('release while the owner reply is pending wins before boot and gives back t
 test('a verified container cannot spend against a different recorded epoch', async t => {
   const a = lane(t).instance('epoch');
   assert.ok((await a.start()).ok);
-  await a.progress(a.job, { kind: 'permit', seq: 1 });
   const slot = (a.storage.value as EngineRecord).slot;
   assert.equal(slot.phase, 'active');
   slot.epoch = randomUUID();

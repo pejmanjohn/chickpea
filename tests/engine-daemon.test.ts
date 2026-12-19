@@ -39,7 +39,7 @@ function setup() {
   const counts = { stop: 0, erase: 0 };
   const handle = engineDaemon({
     boot: 'boot-1', key,
-    execution(input): WorkerExecution {
+    async execution(input): Promise<WorkerExecution> {
       launches.push(input);
       return {
         async execute(running, permit) {
@@ -58,10 +58,20 @@ function setup() {
   async function post(body: unknown, presented: string | undefined = key) {
     return handle({ method: 'POST', path: '/link', key: presented, body: JSON.stringify(body) });
   }
+  let lastNonce: string | undefined;
+  let lastJob: string | undefined;
   async function send(job: Job, command: Record<string, unknown>, holdMs = 0) {
+    if (command.kind === 'start' && lastJob !== job.submissionId) {
+      const { body } = await post({ v: 4, kind: 'prepare', engine: job.harness, launch });
+      assert.ok(body && 'boot' in body);
+      if (!body.ok) return body as { ok: boolean; boot: string; reply?: unknown; error?: string };
+      assert.ok('reply' in body);
+      lastNonce = (body.reply as { nonce: string }).nonce;
+      lastJob = job.submissionId;
+    }
     const message = command.kind === 'start'
-      ? { v: ENGINE_DAEMON_PROTOCOL, kind: 'start', launch, request: { job, command } }
-      : { v: ENGINE_DAEMON_PROTOCOL, kind: 'command', holdMs, request: { job, command } };
+      ? { v: 4, kind: 'claim', firstPermit: 1, nonce: lastNonce, request: { job, command } }
+      : { v: 4, kind: 'command', holdMs, request: { job, command } };
     const output = await post(message);
     assert.equal(output.status, 200);
     return output.body as { ok: boolean; boot: string; reply?: unknown; error?: string };
@@ -80,8 +90,8 @@ const poll = { kind: 'poll' };
 test('health names the boot and protocol, and the link refuses a missing or wrong key before any launch', async () => {
   const { handle, post, launches } = setup();
   assert.deepEqual(await handle({ method: 'GET', path: '/health', key: undefined, body: '' }),
-    { status: 200, body: { ok: true, boot: 'boot-1', protocol: 3 } });
-  const message = { v: ENGINE_DAEMON_PROTOCOL, kind: 'start', launch, request: { job: jobFor(), command: start } };
+    { status: 200, body: { ok: true, boot: 'boot-1', protocol: 4 } });
+  const message = { v: ENGINE_DAEMON_PROTOCOL, kind: 'prepare', engine: 'claude-code', launch };
   const missing = await handle({ method: 'POST', path: '/link', key: undefined, body: JSON.stringify(message) });
   const refused: DaemonOutput[] = [missing, await post(message, key + 'x'), await post(message, '')];
   assert.deepEqual(refused.map(({ status, body }) => [status, body]), [[401, undefined], [401, undefined], [401, undefined]]);
@@ -91,11 +101,11 @@ test('health names the boot and protocol, and the link refuses a missing or wron
 });
 
 test('one turn runs start, held poll, read, result and answer through the daemon, then erases', async () => {
-  const { progress, launches, counts } = setup();
+  const { progress, send, launches, counts } = setup();
   const job = jobFor();
-  assert.deepEqual(await progress(job, start), { kind: 'model', seq: 1 });
+  assert.deepEqual(await progress(job, start), { kind: 'running' });
   assert.deepEqual(launches, [launch]);
-  assert.deepEqual(await progress(job, { kind: 'permit', seq: 1 }), { kind: 'running' });
+  assert.equal((await send(job, { kind: 'permit', seq: 1 })).error, 'invalid');
 
   let began = Date.now();
   assert.deepEqual(await progress(job, poll, 2000), { kind: 'read', seq: 2, name: 'lookup', args: { order: '43' }, callId: 'toolu_1' });
@@ -123,19 +133,19 @@ test('a second submission is busy while the first runs, foreign to its commands,
   const { send, progress, launches, counts } = setup();
   const first = jobFor();
   const second = jobFor();
-  assert.deepEqual(await progress(first, start), { kind: 'model', seq: 1 });
+  assert.deepEqual(await progress(first, start), { kind: 'running' });
 
   const busy = await send(second, start);
   assert.deepEqual(busy, { v: ENGINE_DAEMON_PROTOCOL, boot: 'boot-1', ok: false, error: 'busy' });
   assert.deepEqual(await send(second, poll), { v: ENGINE_DAEMON_PROTOCOL, boot: 'boot-1', ok: false, error: 'foreign' });
   assert.equal(launches.length, 1);
-  assert.deepEqual(await progress(first, poll), { kind: 'model', seq: 1 });
+  assert.deepEqual(await progress(first, poll), { kind: 'running' });
 
-  assert.deepEqual(await progress(first, start), { kind: 'model', seq: 1 }, 'a repeated start for the same submission is a replay');
+  assert.equal((await send(first, start)).error, 'foreign', 'a consumed nonce cannot release input twice');
   assert.equal(launches.length, 1);
 
   assert.deepEqual(await progress(first, { kind: 'stop' }), { kind: 'stopped' });
-  assert.deepEqual(await progress(second, start), { kind: 'model', seq: 1 });
+  assert.deepEqual(await progress(second, start), { kind: 'running' });
   assert.equal(launches.length, 2);
   assert.deepEqual(counts, { stop: 1, erase: 1 }, 'the stopped session was erased before the new one launched');
   assert.deepEqual(await send(first, poll), { v: ENGINE_DAEMON_PROTOCOL, boot: 'boot-1', ok: false, error: 'foreign' });
@@ -145,7 +155,6 @@ test('stop during a read ends the turn and erase follows', async () => {
   const { progress, counts } = setup();
   const job = jobFor();
   await progress(job, start);
-  await progress(job, { kind: 'permit', seq: 1 });
   assert.equal((await progress(job, poll, 2000)).kind, 'read');
   assert.deepEqual(await progress(job, { kind: 'stop' }), { kind: 'stopped' });
   assert.deepEqual(await progress(job, { kind: 'erase' }), { kind: 'erased' });
@@ -171,7 +180,7 @@ test('a start with restored calls is busy during a launch and reaches the execut
   const restore = [{ name: 'save', callId: 'toolu_save', args: { note: 'order' }, output: 'refused', error: true }];
   const fileCheck = { previousAnswer: 'Unable to save.', continuation: 'Finish file delivery.' };
   const replacement = () => post({
-    v: ENGINE_DAEMON_PROTOCOL, kind: 'start', launch: { ...launch, restore, fileCheck }, request: { job: second, command: start },
+    v: ENGINE_DAEMON_PROTOCOL, kind: 'restore', engine: 'claude-code', launch: { ...launch, restore, fileCheck }, request: { job: second, command: start },
   });
   await progress(first, start);
   assert.deepEqual((await replacement()).body, { v: ENGINE_DAEMON_PROTOCOL, boot: 'boot-1', ok: false, error: 'busy' });
@@ -181,7 +190,11 @@ test('a start with restored calls is busy during a launch and reaches the execut
   assert.deepEqual(await progress(first, { kind: 'erase' }), { kind: 'erased' });
   const { body } = await replacement();
   assert.ok(body?.ok && 'reply' in body, JSON.stringify(body));
-  assert.deepEqual(readProgress(second, body.reply), { kind: 'model', seq: 1 });
+  const { nonce, kind } = body.reply as { nonce: string; kind: string };
+  assert.equal(kind, 'verified');
+  const claimed = await post({ v: 4, kind: 'claim', nonce, firstPermit: 1 });
+  assert.ok(claimed.body?.ok && 'reply' in claimed.body);
+  assert.deepEqual(readProgress(second, claimed.body.reply), { kind: 'running' });
   assert.deepEqual(launches, [launch, { ...launch, restore, fileCheck }]);
   await progress(second, { kind: 'stop' });
 });
@@ -197,7 +210,6 @@ test('a result of 128,000 units reaches the execution with its new tools, one mo
   const { progress, send, lists } = setup();
   const job = jobFor();
   await progress(job, start);
-  await progress(job, { kind: 'permit', seq: 1 });
   assert.equal((await progress(job, poll, 2000)).kind, 'read');
   const output = 'x'.repeat(128_000);
   const result = { kind: 'result', seq: 2, output, reads: [{ name: 'save', description: 'Save', inputSchema: {} }] };
@@ -216,7 +228,7 @@ test('the daemon stops a launch at ten minutes even if its job lasts longer', as
   const job = { ...jobFor(), expiresAt: Date.now() + 700_000 };
   await progress(job, start);
   t.mock.timers.tick(599_999);
-  assert.equal((await progress(job, poll)).kind, 'model');
+  assert.equal((await progress(job, poll)).kind, 'running');
   t.mock.timers.tick(1);
   assert.equal((await progress(job, poll)).kind, 'stopped');
 });
@@ -260,11 +272,15 @@ test('a near-limit terminal reply keeps the answer and returns the timing snapsh
   const text = '界'.repeat(174_550);
   const handle = engineDaemon({
     boot: 'boot-1', key, timing,
-    execution: () => ({ async execute() { return text; }, async stop() { return true; }, async erase() {} }),
+    execution: async () => ({ async execute(_turn, permit) { await permit(); return text; }, async stop() { return true; }, async erase() {} }),
   });
+  const prepared = await handle({ method: 'POST', path: '/link', key,
+    body: JSON.stringify({ v: 4, kind: 'prepare', engine: 'claude-code', launch }) });
+  assert.ok(prepared.body?.ok && 'reply' in prepared.body);
+  const { nonce } = prepared.body.reply as { nonce: string };
   const send = async (command: typeof start | typeof poll) => {
     const body = JSON.stringify({ v: ENGINE_DAEMON_PROTOCOL, request: { job, command },
-      ...(command.kind === 'start' ? { kind: 'start', launch } : { kind: 'command', holdMs: 0 }) });
+      ...(command.kind === 'start' ? { kind: 'claim', nonce, firstPermit: 1 } : { kind: 'command', holdMs: 0 }) });
     const { body: reply } = await handle({ method: 'POST', path: '/link', key, body });
     assert.ok(reply?.ok && 'reply' in reply);
     assert.ok(Buffer.byteLength(JSON.stringify(reply)) <= 512 * 1024);

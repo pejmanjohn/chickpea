@@ -38,17 +38,20 @@ export function setup(t: TestContext) {
   const launches: EngineLaunch[] = [];
   const daemons: Array<{ key: string; handle(input: DaemonInput): Promise<DaemonOutput> }> = [];
   const jobs = new Map<string, Job>();
-  const state = { running: false, reachable: true, beforeFetch: undefined as ((body: string) => Promise<void>) | undefined };
+  const inputs: string[] = [];
+  const state = { verify: async () => {}, running: false, reachable: true, beforeFetch: undefined as ((body: string) => Promise<void>) | undefined };
 
   function boot(key: string) {
     const name = randomUUID();
     daemons.push({ key, handle: engineDaemon({
       boot: name, key,
-      execution(launch) {
+      async execution(launch) {
         launches.push(launch);
+        await state.verify();
         return {
           async execute(running, permit) {
             await permit();
+            inputs.push(running.message);
             const output = await running.reads[0]!.call({ order: '43' }, 'toolu_1');
             await permit();
             return 'Order 43: ' + output;
@@ -108,7 +111,7 @@ export function setup(t: TestContext) {
   }
 
 
-  const container = { api, calls, launches, state, stopSessions, rebootWithSameKey: () => boot(daemons.at(-1)!.key) };
+  const container = { api, calls, launches, inputs, state, stopSessions, rebootWithSameKey: () => boot(daemons.at(-1)!.key) };
   const deps = {
     owner: (_id: string): OwnerRpc => availableOwner, cap: () => 4,
     store: new EngineStore(storage), container: api, outbound: () => ({} as Fetcher),
@@ -126,7 +129,7 @@ export function setup(t: TestContext) {
     return readProgress(job, (result as Extract<EngineLinkResult, { ok: true }>).reply);
   }
   async function started(job = jobFor()) {
-    const result = await link({ op: 'start', turn, request: { job, command: startCommand } });
+    const result = await link({ op: 'claim', turn, request: { job, command: startCommand } });
     assert.equal(result.ok, true, JSON.stringify(result));
     return { job, placeholder: container.launches.at(-1)!.placeholder };
   }
@@ -134,7 +137,7 @@ export function setup(t: TestContext) {
   async function replaced(previous: Job, job = jobFor(previous.expiresAt)) {
     await progress(previous, { kind: 'stop' });
     await progress(previous, { kind: 'erase' });
-    const result = await link({ op: 'start', turn, request: { job, command: startCommand }, replaces: previous.submissionId });
+    const result = await link({ op: 'claim', turn, request: { job, command: startCommand }, replaces: previous.submissionId });
     assert.equal(result.ok, true, JSON.stringify(result));
     return { job, placeholder: container.launches.at(-1)!.placeholder, result };
   }

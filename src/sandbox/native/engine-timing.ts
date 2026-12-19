@@ -13,6 +13,8 @@ const phases = [
   'readiness', 'active_commit', 'daemon_start', 'daemon_attach', 'daemon_poll', 'daemon_permit',
   'daemon_result', 'daemon_stop', 'daemon_erase', 'spend_commit', 'revoke', 'destroy',
   'body_read', 'grant_check', 'grant_spend', 'upstream_headers', 'first_sse', 'last_byte', 'usage_report',
+  'prepare', 'claim', 'prepare_requested', 'parked_verified', 'claim_received', 'claim_to_first_request',
+  'daemon_prepare', 'daemon_claim', 'daemon_restore',
 ] as const;
 const outcomes = ['ok', 'refused', 'error'] as const;
 type Outcome = typeof outcomes[number];

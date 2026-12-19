@@ -5,7 +5,7 @@ import { engineSandboxId } from './engine-config.ts';
 import {
   MAX_TURN_LAUNCHES, MAX_TURN_MODEL_REQUESTS,
   type EngineEgressCall, type EngineEgressResult, type EngineGrant, type EngineJob, type EngineLinkRefusal,
-  type EngineTurnRef, type Start,
+  type EngineTurnRef, type Claim,
 } from './engine-contract.ts';
 
 export const ENGINE_GRANT_MAX_MS = ENGINE_TURN_MAX_MS + 5_000;
@@ -20,7 +20,7 @@ export function same<T extends EngineJob | EngineTurnRef>(left: T, right: T) {
   return (Object.keys(left) as (keyof T)[]).every(key => left[key] === right[key]);
 }
 
-function launchDigest(key: string, call: Start) {
+function launchDigest(key: string, call: Claim) {
   const encoded = JSON.stringify(call, (_, value: unknown) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
     return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
@@ -29,7 +29,7 @@ function launchDigest(key: string, call: Start) {
 }
 
 export function launchGrant(
-  call: Start, key: string, expiresAt: number, previous?: EngineGrant,
+  call: Claim, key: string, expiresAt: number, previous?: EngineGrant,
 ): EngineGrant | EngineLinkRefusal {
   const { turn, request: { job }, replaces, restore, restoredFileCheck } = call;
   if (!matchesRoute(turn, job) || (restoredFileCheck && !restore?.length) || (!replaces && restore)) return 'no_grant';
@@ -48,12 +48,14 @@ export function launchGrant(
   };
 }
 
-export function startMessage(call: Start, grant: EngineGrant): DaemonRequest {
+export function prepareMessage(call: Claim, grant: EngineGrant): DaemonRequest {
+  const launch = { placeholder: grant.placeholder, maxModelRequests: Math.max(1, MAX_TURN_MODEL_REQUESTS - grant.spent) };
+  const engine = grant.job.harness;
+  if (!call.restore?.length) return { v: ENGINE_DAEMON_PROTOCOL, kind: 'prepare', engine, launch };
   return {
-    v: ENGINE_DAEMON_PROTOCOL, kind: 'start', request: call.request,
+    v: ENGINE_DAEMON_PROTOCOL, kind: 'restore', engine, request: call.request,
     launch: {
-      placeholder: grant.placeholder, maxModelRequests: Math.max(1, MAX_TURN_MODEL_REQUESTS - grant.spent),
-      ...(call.replaces ? { restore: call.restore ?? [] } : {}),
+      ...launch, restore: call.restore,
       ...(call.restoredFileCheck ? { fileCheck: call.restoredFileCheck } : {}),
     },
   };
@@ -72,6 +74,7 @@ export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall): Eng
     return { allow: true, seq: report.seq };
   }
   if (call.op === 'spend') {
+    if (call.seq !== undefined && call.seq !== grant.permittedSeq) return deny;
     if (call.model !== grant.turn.apiModel || grant.permittedSeq <= grant.spentSeq || grant.spent >= MAX_TURN_MODEL_REQUESTS) return deny;
     grant.spentSeq = grant.permittedSeq;
     grant.spent++;

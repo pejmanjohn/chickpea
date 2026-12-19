@@ -255,7 +255,8 @@ test('the captured request goes upstream rebuilt: a constant URL, the CLI\'s own
   assert.equal(text, STREAM);
   assert.deepEqual(opened, [OWNER], 'the container\'s own Sandbox, by the ID the platform set');
   assert.deepEqual(calls, [
-    { op: 'spend', placeholder: PLACEHOLDER, model: 'claude-sonnet-4-6' },
+    { op: 'check', placeholder: PLACEHOLDER },
+    { op: 'spend', placeholder: PLACEHOLDER, model: 'claude-sonnet-4-6', seq: SEQ },
     { op: 'report', placeholder: PLACEHOLDER, report: { ...STARTED, seq: SEQ } },
     { op: 'report', placeholder: PLACEHOLDER, report: { ...FINAL, seq: SEQ } },
   ]);
@@ -361,7 +362,7 @@ test('the body sent is the parsed body serialized again, so a repeated key canno
     body: '{"model":"claude-opus-4-7","model":"claude-sonnet-4-6", "max_tokens":100,\n"stream":true,"messages":[],"\\u006dodel":"claude-sonnet-4-6"}',
   }));
   assert.equal(forwarded[0]!.body, '{"model":"claude-sonnet-4-6","max_tokens":100,"stream":true,"messages":[]}');
-  assert.deepEqual(calls[0], { op: 'spend', placeholder: PLACEHOLDER, model: 'claude-sonnet-4-6' });
+  assert.deepEqual(calls[1], { op: 'spend', placeholder: PLACEHOLDER, model: 'claude-sonnet-4-6', seq: SEQ });
 
   await denied(h0Request({
     body: '{"model":"claude-sonnet-4-6","model":"claude-opus-4-7","max_tokens":100,"stream":true,"messages":[]}',
@@ -462,7 +463,7 @@ test('a body the checks do not cover is refused before a permit is spent or anyt
     await denied(h0Request({ body }), label);
     assert.deepEqual(output.lines.slice(index).map((line) => JSON.parse(line)), [refusalLine(reason)], label);
   }
-  assert.deepEqual(calls, []);
+  assert.deepEqual(calls, refused.map(() => ({ op: 'check', placeholder: PLACEHOLDER })));
   assert.deepEqual(forwarded, []);
   assert.equal(tokenReads(), 0);
   assert.deepEqual([...new Set(refused.map(([, reason]) => reason))].sort(),
@@ -539,7 +540,7 @@ test('the scope of every cache_control is deleted, as the flag that allows it is
 test('without a permit, or with a placeholder that is not the grant\'s, the request gets the denial and nothing goes upstream', async (t) => {
   const none = setup(t, { permits: 0 });
   await none.denied(h0Request());
-  assert.deepEqual(none.calls, [{ op: 'spend', placeholder: PLACEHOLDER, model: 'claude-sonnet-4-6' }]);
+  assert.deepEqual(none.calls, [{ op: 'check', placeholder: PLACEHOLDER }, { op: 'spend', placeholder: PLACEHOLDER, model: 'claude-sonnet-4-6', seq: SEQ }]);
   assert.deepEqual(none.forwarded, []);
   assert.equal(none.tokenReads(), 0);
   assert.equal(none.output.requests()[0]!.decision, 'denied_grant');
@@ -568,7 +569,7 @@ test('an upstream refusal reaches the CLI as its status and a fixed body, and a 
     component: 'engine_egress', event: 'request', decision: 'upstream_refused', method: 'POST', path: '/v1/messages',
     status: 401, seq: SEQ, requestId: 'req_err', ms: 5, errorType: 'authentication_error',
   });
-  assert.deepEqual(unauthorized.calls.map(({ op }) => op), ['spend'], 'the permit is spent, so a retry is denied');
+  assert.deepEqual(unauthorized.calls.map(({ op }) => op), ['check', 'spend'], 'the permit is spent, so a retry is denied');
 
   for (const [status, passed, headers] of [
     [429, 429, { 'content-type': 'application/json', 'retry-after': '30' }],
@@ -684,7 +685,7 @@ test('a usage report that cannot be stored cuts the stream before the CLI sees t
   const response = await handler(h0Request(), env, { containerId: OWNER });
   assert.equal(response.status, 200);
   await assert.rejects(response.text(), /usage was stored/);
-  assert.deepEqual(calls.map(({ op }) => op), ['spend', 'report']);
+  assert.deepEqual(calls.map(({ op }) => op), ['check', 'spend', 'report']);
 });
 
 test('hostile props and expired companions cannot address an engine or read the token', async t => {
@@ -811,8 +812,8 @@ test('the scanner never reads a line longer than any usage event, split or whole
 });
 
 test('a denied Messages request writes nothing and the token getter observes a committed, synced spend', async t => {
-  const { started, progress, egress, storage, grant } = setupContainer(t);
-  const { job, placeholder } = await started();
+  const { started, egress, storage, grant } = setupContainer(t);
+  const { placeholder } = await started();
   const reads: unknown[] = [];
   const env = {
     CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000), CHICKPEA_TENANCY: 'standalone',
@@ -823,12 +824,11 @@ test('a denied Messages request writes nothing and the token getter observes a c
     },
   };
   const handler = engineOutbound({ now: Date.now, fetch: async () => new Response(null) });
-  const send = () => handler(h0Request({ headers: h0Headers({ authorization: 'Bearer ' + placeholder }) }), env, { containerId: OWNER });
+  const send = (bearer = placeholder) => handler(h0Request({ headers: h0Headers({ authorization: 'Bearer ' + bearer }) }), env, { containerId: OWNER });
   const before = [storage.writes, storage.syncs];
-  assert.equal((await send()).status, SANDBOX_BLOCKED_STATUS);
+  assert.equal((await send(PLACEHOLDER)).status, SANDBOX_BLOCKED_STATUS);
   assert.deepEqual([storage.writes, storage.syncs], before);
   assert.deepEqual(reads, []);
-  await progress(job, { kind: 'permit', seq: 1 });
   const sync = storage.sync.bind(storage);
   storage.sync = async () => {
     await new Promise<void>(resolve => setImmediate(resolve));
@@ -856,7 +856,7 @@ test('outbound timing follows the original stream through both usage reports and
   }
   assert.equal(records.length, 2);
   assert.deepEqual(records[0]!.spans.map(s => s.phase), [
-    'body_read', 'grant_spend', 'upstream_headers', 'first_sse', 'usage_report', 'usage_report', 'last_byte',
+    'grant_check', 'body_read', 'grant_spend', 'upstream_headers', 'first_sse', 'usage_report', 'usage_report', 'last_byte',
   ]);
   assert.deepEqual(records[1]!.spans.map(s => s.phase), ['grant_check']);
   for (const record of records) {

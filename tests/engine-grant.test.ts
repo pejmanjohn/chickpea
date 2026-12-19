@@ -12,7 +12,7 @@ test('a caller expiry shorter than the clamp is kept', async (t) => {
   const { egress, started, clock } = setup(t);
   const { placeholder } = await started(jobFor(clock.now + 10_000));
   clock.now += 9_999;
-  assert.deepEqual(await egress({ op: 'check', placeholder }), { allow: true, seq: 0 });
+  assert.deepEqual(await egress({ op: 'check', placeholder }), { allow: true, seq: 1 });
   clock.now += 1;
   assert.deepEqual(await egress({ op: 'check', placeholder }), { allow: false });
 });
@@ -20,13 +20,13 @@ test('a caller expiry shorter than the clamp is kept', async (t) => {
 test('a repeated start keeps the grant, its counts and its placeholder', async (t) => {
   const { link, egress, started, container } = setup(t);
   const { job, placeholder } = await started();
-  assert.equal((await link({ op: 'exchange', request: { job, command: { kind: 'permit', seq: 1 } } })).ok, true);
+  assert.equal((await link({ op: 'exchange', request: { job, command: { kind: 'permit', seq: 1 } } })).ok, false);
   assert.deepEqual(await egress({ op: 'spend', placeholder, model: turn.apiModel }), { allow: true, seq: 1 });
 
-  const repeated = await link({ op: 'start', turn, request: { job, command: startCommand } });
+  const repeated = await link({ op: 'claim', turn, request: { job, command: startCommand } });
   assert.equal(repeated.ok, true, JSON.stringify(repeated));
-  const starts = container.calls.posted.filter(({ kind }) => kind === 'start') as Array<{ launch: EngineLaunch }>;
-  assert.deepEqual(starts.map(({ launch }) => launch.placeholder), [placeholder, placeholder], 'the daemon is sent the stored placeholder again');
+  const starts = container.calls.posted.filter(({ kind }) => kind === 'prepare') as Array<{ launch: EngineLaunch }>;
+  assert.deepEqual(starts.map(({ launch }) => launch.placeholder), [placeholder], 'no second preparation or projection on retry');
   assert.equal(container.launches.length, 1);
   assert.deepEqual(await egress({ op: 'check', placeholder }), { allow: true, seq: 1 }, 'the running CLI keeps a bearer that matches');
   assert.deepEqual(await egress({ op: 'spend', placeholder, model: turn.apiModel }), { allow: false }, 'the repeat did not reset the spend count');
@@ -38,10 +38,8 @@ test('a spend needs an unspent permit, the grant model and the placeholder, and 
   const spend = (overrides: { placeholder?: string; model?: string } = {}) =>
     egress({ op: 'spend', placeholder, model: turn.apiModel, ...overrides });
 
-  assert.deepEqual(await spend(), { allow: false }, 'no permit yet');
-  await progress(job, { kind: 'permit', seq: 1 });
-  assert.deepEqual(await progress(job, { kind: 'permit', seq: 1 }),
-    { kind: 'read', seq: 2, name: 'lookup', args: { order: '43' }, callId: 'toolu_1' }, 'a replayed permit still reaches the daemon');
+  assert.deepEqual(await progress(job, { kind: 'poll' }),
+    { kind: 'read', seq: 2, name: 'lookup', args: { order: '43' }, callId: 'toolu_1' }, 'claim already supplied permit one');
 
   assert.deepEqual(await spend({ model: 'claude-opus-4-7' }), { allow: false });
   assert.deepEqual(await spend({ model: 'anthropic/claude-sonnet-4-6' }), { allow: false });
@@ -60,7 +58,6 @@ test('a spend needs an unspent permit, the grant model and the placeholder, and 
 test('an unused permit cannot be spent after the final answer reaches the coordinator', async t => {
   const { started, progress, egress } = setup(t);
   const { job, placeholder } = await started();
-  await progress(job, { kind: 'permit', seq: 1 });
   await progress(job, { kind: 'result', seq: 2, output: 'shipped' });
   await progress(job, { kind: 'permit', seq: 3 });
   assert.deepEqual(await progress(job, { kind: 'poll' }), { kind: 'answer', text: 'Order 43: shipped' });
@@ -68,7 +65,7 @@ test('an unused permit cannot be spent after the final answer reaches the coordi
 });
 
 test('a usage report is stored for a spent permit and returned with the next exchange', async (t) => {
-  const { link, egress, progress, started } = setup(t);
+  const { link, egress, started } = setup(t);
   const { job, placeholder } = await started();
   const report = (state: EngineReport['state'], overrides: Partial<EngineReport> = {}): EngineReport =>
     ({ seq: 1, responseId: 'msg_1', state, usage: { ...usage, output: state === 'final' ? 6 : 1 }, ...overrides });
@@ -80,7 +77,6 @@ test('a usage report is stored for a spent permit and returned with the next exc
     return result.report;
   };
 
-  await progress(job, { kind: 'permit', seq: 1 });
   assert.deepEqual(await egress({ op: 'report', placeholder, report: report('started') }), { allow: false }, 'nothing was spent yet');
   assert.deepEqual(await egress({ op: 'spend', placeholder, model: turn.apiModel }), { allow: true, seq: 1 });
   assert.equal(await attached(), undefined);
@@ -99,14 +95,11 @@ test('a spend needs a permit newer than the last spend, so permits that were not
   const { job, placeholder } = await started();
   const spend = () => egress({ op: 'spend', placeholder, model: turn.apiModel });
 
-  await progress(job, { kind: 'permit', seq: 1 });
   await progress(job, { kind: 'permit', seq: 3 });
-  await progress(job, { kind: 'permit', seq: 1 });
   assert.deepEqual(await spend(), { allow: true, seq: 3 }, 'a replayed older permit did not displace the newer one');
   assert.deepEqual(await spend(), { allow: false }, 'two permits with no request between them allow one request');
 
   await progress(job, { kind: 'permit', seq: 3 });
-  await progress(job, { kind: 'permit', seq: 1 });
   assert.deepEqual(await spend(), { allow: false }, 'a replayed permit does not reopen the latch');
 
   await progress(job, { kind: 'permit', seq: 5 });
@@ -114,9 +107,8 @@ test('a spend needs a permit newer than the last spend, so permits that were not
 });
 
 test('a replacement launch takes over its turn\'s grant with a new placeholder, the first expiry and the turn\'s counts', async (t) => {
-  const { link, egress, progress, started, replaced, grant, container, clock } = setup(t);
+  const { link, egress, started, replaced, grant, container, clock } = setup(t);
   const first = await started();
-  await progress(first.job, { kind: 'permit', seq: 1 });
   assert.deepEqual(await egress({ op: 'spend', placeholder: first.placeholder, model: turn.apiModel }), { allow: true, seq: 1 });
   const report: EngineReport = { seq: 1, responseId: 'msg_1', state: 'final', usage };
   assert.deepEqual(await egress({ op: 'report', placeholder: first.placeholder, report }), { allow: true, seq: 1 });
@@ -128,16 +120,15 @@ test('a replacement launch takes over its turn\'s grant with a new placeholder, 
   assert.notEqual(second.placeholder, first.placeholder);
   assert.equal(grant()?.expiresAt, first.job.expiresAt);
   assert.equal(grant()?.spentSeq, 0);
-  assert.deepEqual(container.launches.map(({ restore }) => restore), [undefined, []]);
+  assert.deepEqual(container.launches.map(({ restore }) => restore), [undefined, undefined]);
   assert.deepEqual(container.launches.map(({ maxModelRequests }) => maxModelRequests), [32, 31], 'a launch may ask for what the turn has left');
 
   assert.deepEqual(await egress({ op: 'check', placeholder: first.placeholder }), { allow: false }, 'the replaced CLI\'s bearer matches nothing');
   assert.deepEqual(await link({ op: 'exchange', request: { job: first.job, command: { kind: 'permit', seq: 9 } } }), { ok: false, reason: 'no_grant' });
-  assert.deepEqual(await egress({ op: 'check', placeholder: second.placeholder }), { allow: true, seq: 0 }, 'permit numbers start again');
-  await progress(second.job, { kind: 'permit', seq: 1 });
+  assert.deepEqual(await egress({ op: 'check', placeholder: second.placeholder }), { allow: true, seq: 1 }, 'permit numbers start again');
   assert.deepEqual(await egress({ op: 'report', placeholder: second.placeholder, report }), { allow: false }, 'this launch has spent nothing yet');
 
-  const repeated = await link({ op: 'start', turn, request: { job: second.job, command: startCommand }, replaces: first.job.submissionId });
+  const repeated = await link({ op: 'claim', turn, request: { job: second.job, command: startCommand }, replaces: first.job.submissionId });
   assert.equal(repeated.ok, true, JSON.stringify(repeated));
   assert.deepEqual(await egress({ op: 'check', placeholder: second.placeholder }), { allow: true, seq: 1 }, 'a repeated replacement start keeps its grant');
   assert.equal(grant()?.launches, 2);
@@ -155,20 +146,20 @@ test('a start that is not its turn\'s own replacement is refused and leaves the 
   const request = (expiresAt = first.job.expiresAt) => ({ job: jobFor(expiresAt), command: startCommand });
   const replaces = first.job.submissionId;
   const refused: Array<[string, EngineLinkCall, EngineLinkRefusal]> = [
-    ['no replaces', { op: 'start', turn, request: request() }, 'busy'],
-    ['a wrong replaces', { op: 'start', turn, request: request(), replaces: randomUUID() }, 'busy'],
-    ['another turn', { op: 'start', turn: { ...turn, flueSubmissionId: 'flue_2' }, request: request(), replaces }, 'busy'],
-    ['a later expiry', { op: 'start', turn, request: request(first.job.expiresAt + 1), replaces }, 'busy'],
+    ['no replaces', { op: 'claim', turn, request: request() }, 'busy'],
+    ['a wrong replaces', { op: 'claim', turn, request: request(), replaces: randomUUID() }, 'busy'],
+    ['another turn', { op: 'claim', turn: { ...turn, flueSubmissionId: 'flue_2' }, request: request(), replaces }, 'busy'],
+    ['a later expiry', { op: 'claim', turn, request: request(first.job.expiresAt + 1), replaces }, 'busy'],
   ];
   for (const [name, call, reason] of refused) {
     assert.deepEqual(await link(call), { ok: false, reason }, name);
     assert.deepEqual(grant(), before, name);
   }
   assert.equal(container.launches.length, 1, 'no refused start reached the daemon');
-  assert.deepEqual(await egress({ op: 'check', placeholder: first.placeholder }), { allow: true, seq: 0 });
+  assert.deepEqual(await egress({ op: 'check', placeholder: first.placeholder }), { allow: true, seq: 1 });
 
   clock.now += ENGINE_GRANT_MAX_MS;
-  assert.deepEqual(await link({ op: 'start', turn, request: request(), replaces }), { ok: false, reason: 'expired' });
+  assert.deepEqual(await link({ op: 'claim', turn, request: request(), replaces }), { ok: false, reason: 'expired' });
   await link({ op: 'release', turn, first: first.job, opened: [replaces] });
   assert.equal(grant(), undefined);
 });
@@ -182,10 +173,10 @@ test('a turn launches at most three times', async (t) => {
   const before = structuredClone(grant());
 
   const fourth = { job: jobFor(third.job.expiresAt), command: startCommand };
-  assert.deepEqual(await link({ op: 'start', turn, request: fourth, replaces: third.job.submissionId }), { ok: false, reason: 'launch_limit' });
+  assert.deepEqual(await link({ op: 'claim', turn, request: fourth, replaces: third.job.submissionId }), { ok: false, reason: 'launch_limit' });
   assert.deepEqual(grant(), before);
   assert.equal(container.launches.length, 3);
-  assert.deepEqual(await egress({ op: 'check', placeholder: third.placeholder }), { allow: true, seq: 0 }, 'the third launch keeps its grant');
+  assert.deepEqual(await egress({ op: 'check', placeholder: third.placeholder }), { allow: true, seq: 1 }, 'the third launch keeps its grant');
 });
 
 test('a turn spends at most 32 model requests over all its launches', async (t) => {
@@ -193,7 +184,7 @@ test('a turn spends at most 32 model requests over all its launches', async (t) 
   // Odd numbers, as a launch's permits are. An even one would answer the fixture's pending read.
   async function requests(job: Job, placeholder: string, count: number) {
     for (let seq = 1; seq < 2 * count; seq += 2) {
-      await progress(job, { kind: 'permit', seq });
+      if (seq > 1) await progress(job, { kind: 'permit', seq });
       assert.deepEqual(await egress({ op: 'spend', placeholder, model: turn.apiModel }), { allow: true, seq });
     }
   }
@@ -209,7 +200,6 @@ test('a turn spends at most 32 model requests over all its launches', async (t) 
 
   const third = await replaced(second.job);
   assert.equal(container.launches.at(-1)!.maxModelRequests, 1, 'the daemon takes no launch of zero requests');
-  await progress(third.job, { kind: 'permit', seq: 1 });
   assert.deepEqual(await egress({ op: 'spend', placeholder: third.placeholder, model: turn.apiModel }), { allow: false },
     'another launch does not reopen the count');
   assert.equal(grant()?.spent, 32);
@@ -223,7 +213,7 @@ test('a replacement forwards its completed calls and previous answer without per
   const restore = [{ name: 'update_agent_memory', callId: 'toolu_1', args: { body: 'Note' }, output: '{"ok":true}' }];
   const request = { job: jobFor(first.job.expiresAt), command: startCommand };
   const restoredFileCheck = { previousAnswer: 'I saved the note.', continuation: 'Check files.' };
-  assert.equal((await link({ op: 'start', turn, request, replaces: first.job.submissionId, restore, restoredFileCheck })).ok, true);
+  assert.equal((await link({ op: 'claim', turn, request, replaces: first.job.submissionId, restore, restoredFileCheck })).ok, true);
   assert.deepEqual(container.launches.map((launch) => launch.restore), [undefined, restore]);
   assert.deepEqual(container.launches.map((launch) => launch.fileCheck), [undefined, restoredFileCheck]);
   assert.doesNotMatch(JSON.stringify(grant()), /saved the note|Check files|toolu_1/);
@@ -233,13 +223,13 @@ test('a changed retry cannot replace the prompt and a late report cannot overwri
   const { started, link, progress, egress, storage } = setup(t);
   const { job, placeholder } = await started();
   const command = { ...startCommand, turn: { ...startCommand.turn, message: 'Conflicting' } };
-  assert.equal((await link({ op: 'start', turn, request: { job, command } })).ok, false);
+  assert.equal((await link({ op: 'claim', turn, request: { job, command } })).ok, false);
   assert.doesNotMatch(JSON.stringify(storage.value), /Order\?|Conflicting/);
   const report = (seq: number, state: EngineReport['state']) => egress({
     op: 'report', placeholder, report: { responseId: 'msg', seq, state, usage },
   });
   for (const seq of [1, 3]) {
-    await progress(job, { kind: 'permit', seq });
+    if (seq > 1) await progress(job, { kind: 'permit', seq });
     await egress({ op: 'spend', placeholder, model: turn.apiModel });
     assert.ok((await report(seq, 'final')).allow);
     assert.ok(!(await report(seq, 'started')).allow);

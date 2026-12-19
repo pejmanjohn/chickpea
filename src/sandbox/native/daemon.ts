@@ -6,17 +6,18 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as v from 'valibot';
 
-import { checkImage, CLAUDE_BINARY, cleanupArgs, consumeKey, CONTAINER_CA, ENGINE_UID, SETPRIV, trustContainerCA } from './engine-bootstrap.ts';
+import { checkImage, cleanupArgs, consumeKey, CONTAINER_CA, ENGINE_UID, SETPRIV, trustContainerCA } from './engine-bootstrap.ts';
 import type { PracticeJob } from '../../state/native-practice-port.ts';
-import { claudeCodeExecution, type ClaudeCodeLaunch } from './claude-code.ts';
+import { claudeCodeDriver, claudeCodeExecution, type ClaudeCodeLaunch } from './claude-code.ts';
 import {
   daemonRequest, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS,
   type DaemonError, type DaemonHealth, type DaemonReply, type DaemonRequest, type EngineLaunch,
 } from './daemon-protocol.ts';
+import { engineEntry, type EngineEntry } from './engine-registry.ts';
+import type { EngineRun } from './engine-driver.ts';
 import { EngineTiming } from './engine-timing.ts';
 import { MAX_ENGINE_RESULT_LENGTH, PracticeWorker, type LinkRequest, type WorkerExecution } from './practice-worker.ts';
 
-const HARNESS = 'claude-code';
 const MAX_BODY = 4 * 1024 * 1024;
 const HOLD_INTERVAL_MS = 10;
 
@@ -24,7 +25,8 @@ export interface DaemonOptions {
   boot: string;
   key: string;
   timing?: EngineTiming;
-  execution(launch: EngineLaunch): WorkerExecution;
+  /** Resolves only after process proof for a fresh launch. Restore proves inside execute. */
+  execution(launch: EngineLaunch, entry: EngineEntry): Promise<WorkerExecution>;
 }
 
 export interface DaemonInput {
@@ -51,6 +53,11 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
   const key = digest(options.key);
   let session: Session | undefined;
   let starting = Promise.resolve();
+  type Park = { nonce: string; engine: string } & (
+    | { kind: 'fresh'; execution: WorkerExecution }
+    | { kind: 'restore'; current: Session; release(): void }
+  );
+  let parked: Park | undefined;
 
   function ok(reply: Reply): DaemonOutput {
     const body = { v: ENGINE_DAEMON_PROTOCOL, boot, ok: true, reply } as const;
@@ -78,17 +85,73 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
     return erase.progress.kind === 'erased';
   }
 
-  async function start(launch: EngineLaunch, request: LinkRequest): Promise<DaemonOutput> {
+  // A fresh process has already been proved. Wait for the SDK to reach
+  // its input gate so the host does not poll through claim initialization.
+  // A restore reaches this same callback after proof and waits for claim.
+  async function begin(request: LinkRequest, execution: WorkerExecution, restore: boolean) {
     const { job } = request;
-    if (job.harness !== HARNESS) return refuse('invalid');
-    if (session?.job.submissionId === job.submissionId) return ok(await receive(session, request));
-    if (session && !await release(session, launch.restore !== undefined).catch(() => false)) return refuse('busy');
     const { hostId, harness, model, fundingId } = job;
-    const worker = new PracticeWorker({ hostId, harness, model, fundingId }, options.execution(launch), {
+    const ready = Promise.withResolvers<boolean>();
+    const gate = Promise.withResolvers<void>();
+    const worker = new PracticeWorker({ hostId, harness, model, fundingId }, {
+      ...execution,
+      async execute(turn, permit) {
+        const ended = () => { ready.resolve(false); gate.resolve(); };
+        turn.signal.addEventListener('abort', ended, { once: true });
+        try { return await execution.execute(turn, permit); }
+        finally { turn.signal.removeEventListener('abort', ended); ended(); }
+      },
+    }, {
       maxResultLength: MAX_ENGINE_RESULT_LENGTH, maxLaunchMs: ENGINE_TURN_MAX_MS,
+      async firstPermit() {
+        ready.resolve(true);
+        if (restore) await gate.promise;
+      },
     });
-    session = { job, worker };
-    return ok(await receive(session, request));
+    const current: Session = { job, worker };
+    const reply = await receive(current, request);
+    if (reply.progress.kind !== 'running' || !await ready.promise) throw new Error('Launch refused.');
+    current.last = JSON.stringify(reply.progress);
+    return { current, release: gate.resolve, reply };
+  }
+
+  async function prepare(message: Extract<DaemonRequest, { kind: 'prepare' | 'restore' }>): Promise<DaemonOutput> {
+    const { engine, launch } = message;
+    let entry: EngineEntry;
+    try { entry = engineEntry(engine); } catch { return refuse('invalid'); }
+    if (message.kind === 'restore' && (message.request.job.harness !== engine ||
+      message.request.job.generation !== 1 || Date.now() >= message.request.job.expiresAt)) return refuse('invalid');
+    if (parked || (session && !await release(session, message.kind === 'restore').catch(() => false))) return refuse('busy');
+    session = undefined;
+    const nonce = randomUUID();
+    const execution = await options.execution(launch, entry);
+    if (message.kind === 'prepare') {
+      parked = { kind: 'fresh', engine, nonce, execution };
+    } else {
+      // The restore adapter requests its first permit after /proc proof and
+      // before writing history or opening the SDK initialization gate.
+      const { current, release } = await begin(message.request, execution, true);
+      parked = { kind: 'restore', engine, nonce, current, release };
+    }
+    return { status: 200, body: { v: ENGINE_DAEMON_PROTOCOL, boot, ok: true, reply: { kind: 'verified', nonce } } };
+  }
+
+  async function claim({ request, nonce }: Extract<DaemonRequest, { kind: 'claim' }>): Promise<DaemonOutput> {
+    const spare = parked;
+    if (!spare || spare.nonce !== nonce) return refuse('foreign');
+    if (spare.kind === 'restore') {
+      if (request || Date.now() >= spare.current.job.expiresAt) return refuse('invalid');
+      parked = undefined;
+      session = spare.current;
+      spare.release();
+      return ok({ job: session.job, progress: { kind: 'running' } });
+    }
+    if (!request || request.job.harness !== spare.engine || request.job.generation !== 1 ||
+        Date.now() >= request.job.expiresAt) return refuse('invalid');
+    parked = undefined;
+    const { current, reply } = await begin(request, spare.execution, false);
+    session = current;
+    return ok(reply);
   }
 
   async function command(holdMs: number, request: LinkRequest): Promise<DaemonOutput> {
@@ -119,7 +182,7 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
     starting = turn.promise;
     await previous;
     try {
-      return await start(message.launch, message.request);
+      return await (message.kind === 'claim' ? claim(message) : prepare(message));
     } catch {
       return refuse('internal');
     } finally {
@@ -181,17 +244,43 @@ export const ENGINE_HOMES_DIR = '/tmp/chickpea-engine';
  */
 export function claudeCodeLaunches(
   homes: string,
-  options: Omit<ClaudeCodeLaunch, 'home' | keyof EngineLaunch>,
-): (launch: EngineLaunch) => WorkerExecution {
+  options: Omit<ClaudeCodeLaunch, 'home' | 'binary' | keyof EngineLaunch> & { binary?: string },
+): DaemonOptions['execution'] {
   const clear = () => {
     rmSync(homes, { recursive: true, force: true });
     // The CLI's user passes through to its own home and lists nothing.
     mkdirSync(homes, { recursive: true, mode: 0o711 });
   };
   clear();
-  return (launch) => {
+  return (launch, entry) => {
     clear();
-    return claudeCodeExecution({ ...options, ...launch, home: join(homes, randomUUID()) });
+    return prepareExecution({ binary: entry.binary, ...options, ...launch, home: join(homes, randomUUID()) }, entry);
+  };
+}
+
+export async function prepareExecution(launch: ClaudeCodeLaunch, entry: EngineEntry): Promise<WorkerExecution> {
+  if (launch.restore?.length) {
+    if (entry.driver !== claudeCodeDriver) throw new Error('Restore unsupported.');
+    return claudeCodeExecution(launch);
+  }
+  const prepared = await entry.driver.prepare(launch);
+  if (prepared.state !== 'parked') throw new Error('Lost prepared process.');
+  let run: EngineRun | undefined;
+  return {
+    execute(turn, requestPermit) {
+      run = prepared.claim({ ...turn, requestPermit });
+      return run.result;
+    },
+    async stop() {
+      if (run) return run.stop();
+      await prepared.dispose();
+      return true;
+    },
+    async erase() { await (run ? run.erase() : prepared.dispose()); },
+    retool(reads) {
+      if (!run) throw new Error('No claimed process.');
+      run.retool(reads);
+    },
   };
 }
 
@@ -257,7 +346,7 @@ async function main() {
   serveEngineDaemon(engineDaemon({
     boot: randomUUID(), key, timing,
     execution: claudeCodeLaunches(ENGINE_HOMES_DIR, {
-      timing, binary: CLAUDE_BINARY, uid: ENGINE_UID, gid: ENGINE_UID, caFile: CONTAINER_CA,
+      timing, uid: ENGINE_UID, gid: ENGINE_UID, caFile: CONTAINER_CA,
       sweep() {
         checkImage();
         return sweepEngineUser(process.platform, process.getuid?.(), ENGINE_UID, engineProcesses, (pids) => {

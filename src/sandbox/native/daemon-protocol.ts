@@ -3,7 +3,7 @@ import * as v from 'valibot';
 import { linkRequest } from './practice-worker.ts';
 
 export const ENGINE_DAEMON_PORT = 4319;
-export const ENGINE_DAEMON_PROTOCOL = 3;
+export const ENGINE_DAEMON_PROTOCOL = 4;
 export const ENGINE_TURN_MAX_MS = 600_000;
 export const ENGINE_KEY_HEADER = 'x-chickpea-engine-key';
 export const MAX_HOLD_MS = 10_000;
@@ -27,23 +27,31 @@ export const restoredFileCheck = v.strictObject({
 });
 export type RestoredFileCheck = v.InferOutput<typeof restoredFileCheck>;
 
-const launch = v.pipe(v.strictObject({
+const launch = v.strictObject({
   placeholder: enginePlaceholder,
-  /** Present on a replacement, including an empty list when there is no history to resume. */
-  restore: v.exactOptional(restoredCalls),
+  maxModelRequests: v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(32)),
+});
+const restoration = v.strictObject({
+  ...launch.entries, restore: v.pipe(restoredCalls, v.minLength(1)),
   fileCheck: v.exactOptional(restoredFileCheck),
-  maxModelRequests: v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(64)),
-}), v.check(({ fileCheck, restore }) => !fileCheck || !!restore?.length));
-
+});
+const projection = v.pipe(linkRequest, v.check(({ command }) => command.kind === 'start'));
+const nonce = v.pipe(v.string(), v.uuid());
+export const verifiedProcess = v.strictObject({ kind: v.literal('verified'), nonce });
 export const daemonRequest = v.variant('kind', [
+  v.strictObject({ v: version, kind: v.literal('prepare'), engine: text, launch }),
+  // Only B1's gated cold restore needs the projection before verification.
+  v.strictObject({ v: version, kind: v.literal('restore'), engine: text, launch: restoration, request: projection }),
   v.strictObject({
-    v: version, kind: v.literal('start'), launch,
-    request: v.pipe(linkRequest, v.check(({ command }) => command.kind === 'start')),
+    v: version, kind: v.literal('claim'), nonce, firstPermit: v.literal(1),
+    // Absent only for a restore whose projection is already held by the daemon.
+    request: v.exactOptional(projection),
   }),
   v.strictObject({
     v: version, kind: v.literal('command'),
     holdMs: v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(MAX_HOLD_MS)),
-    request: v.pipe(linkRequest, v.check(({ command }) => command.kind !== 'start')),
+    request: v.pipe(linkRequest, v.check(({ command }) => command.kind !== 'start' &&
+      !((command.kind === 'permit' || command.kind === 'result') && command.seq === 1))),
   }),
 ]);
 
@@ -62,4 +70,4 @@ export type DaemonRequest = v.InferOutput<typeof daemonRequest>;
 export type DaemonReply = v.InferOutput<typeof daemonReply>;
 export type DaemonError = (typeof DAEMON_ERRORS)[number];
 export type DaemonHealth = v.InferOutput<typeof daemonHealth>;
-export type EngineLaunch = v.InferOutput<typeof launch>;
+export type EngineLaunch = v.InferOutput<typeof launch> & { restore?: RestoredCall[]; fileCheck?: RestoredFileCheck };

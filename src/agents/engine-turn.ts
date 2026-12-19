@@ -11,6 +11,7 @@ import { opaqueTurnRef } from '../observability/runtime-latency.ts';
 import { engineHost, MainTiming, type EngineHost } from '../sandbox/native/engine-host.ts';
 import { engineRouteFor, engineRouteRefusal } from './engine-route.ts';
 import type { RuntimePlanV2 } from './runtime-plan.ts';
+import { FILE_DELIVERY_PENDING_TOOLS } from '../slack/file-delivery-completion.ts';
 import { SlackHarnessTurn } from './slack-harness.ts';
 import { readStagedSlackTurnInput, type SlackTurnInput } from './turn-input.ts';
 
@@ -115,8 +116,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
     async afterErase(completed, fileCheck) {
       // These tools can leave pending work in file-delivery-completion.
       // Keep the erased grant for one authorized repair until operation exit.
-      if (!fileCheck && completed.some(({ name }) =>
-        ['write', 'edit', 'bash', 'post_artifact', 'complete_file_delivery'].includes(name))) return;
+      if (!fileCheck && completed.some(({ name }) => FILE_DELIVERY_PENDING_TOOLS.has(name))) return;
       if (!await release()) throw new Error('Engine revocation unconfirmed.');
     },
     async authorize(saved, phase) {

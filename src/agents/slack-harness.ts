@@ -29,6 +29,7 @@ type RelaunchReason = 'memory' | 'file_check' | 'tools' | 'result';
 export interface SlackHarnessLink {
   maxResultLength?: number;
   retool?: true;
+  firstPermit?: true;
   job: LinkRequest['job'];
   restore?(completed: readonly CompletedSlackTool[], fileCheck?: RestoredFileCheck): void;
   exchange(request: LinkRequest): Promise<unknown>;
@@ -361,6 +362,10 @@ export class SlackHarnessTurn {
     for (;;) {
       if (command.kind !== 'poll') await this.authorize(session, signal, command.kind);
       else this.check(session, signal);
+      if (command.kind === 'start' && session.link.firstPermit) {
+        await this.authorize(session, signal, 'permit');
+        permitted = session.nextSeq++;
+      }
       const event = await send(session.link, command, signal);
       this.check(session, signal);
       if (event.kind === 'running' || event.kind === 'stopping') {

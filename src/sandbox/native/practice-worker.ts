@@ -104,7 +104,7 @@ export class PracticeWorker {
   constructor(
     private readonly route: PracticeRoute,
     private readonly execution: WorkerExecution,
-    private readonly limits: { maxResultLength?: number; maxLaunchMs?: number } = {},
+    private readonly limits: { maxResultLength?: number; maxLaunchMs?: number; firstPermit?(): Promise<void> } = {},
   ) {}
 
   async receive(raw: unknown) {
@@ -182,7 +182,8 @@ export class PracticeWorker {
         reads: this.bind(turn.reads),
       }, async () => {
         const seq = ++this.sequence;
-        await this.ask({ kind: 'model', seq });
+        if (seq === 1 && this.limits.firstPermit) await this.limits.firstPermit();
+        else await this.ask({ kind: 'model', seq });
         this.lifetime.signal.throwIfAborted();
         return seq;
       });

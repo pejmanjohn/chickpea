@@ -37,8 +37,7 @@ import { EngineMemory, availableOwner } from './fixtures/engine-storage.ts';
 import { EngineStore } from '../src/sandbox/native/engine-store.ts';
 import { EngineState, type EngineContainer } from '../src/sandbox/native/engine-container.ts';
 import { engineSandboxId, nativeEnginesConfigured } from '../src/sandbox/native/engine-config.ts';
-import { claudeCodeExecution } from '../src/sandbox/native/claude-code.ts';
-import { engineDaemon, type DaemonInput, type DaemonOutput } from '../src/sandbox/native/daemon.ts';
+import { prepareExecution, engineDaemon, type DaemonInput, type DaemonOutput } from '../src/sandbox/native/daemon.ts';
 import { ENGINE_DAEMON_PORT, ENGINE_KEY_HEADER } from '../src/sandbox/native/daemon-protocol.ts';
 import type { EngineLinkCall, EngineRecord, EngineReport } from '../src/sandbox/native/engine-contract.ts';
 import type { EngineSandbox } from '../src/sandbox/native/engine-host.ts';
@@ -59,7 +58,7 @@ import { AGENT, MEMBER, OWNER, PUBLIC_CHANNEL, TEAM, withLane, type Lane } from 
  * the events route, and the reply is read from the fake Slack backend.
  *
  * The engine object is a stand-in made of the real parts: EngineState
- * holds the grant, engineDaemon is the daemon, and claudeCodeExecution drives
+ * holds the grant, engineDaemon is the daemon, and prepareExecution drives
  * the fake CLI as its binary. The loopback Messages server spends and
  * reports through the state's `egress` for each actual request.
  *
@@ -108,6 +107,7 @@ interface Launch {
 async function engineSandboxStandIn(enabled: () => boolean) {
   const directory = mkdtempSync(join(tmpdir(), 'chickpea-engine-stand-in-'));
   const seen = {
+    parkNext: false, callsBeforeSpend: [] as string[],
     link: [] as string[], launches: [] as Launch[], reports: [] as EngineReport[],
     /** Called once a poll has answered after the report of a request that never finished was stored. */
     onWaiting: undefined as (() => void) | undefined,
@@ -147,7 +147,7 @@ async function engineSandboxStandIn(enabled: () => boolean) {
         daemon = { handle: engineDaemon({
           timing,
           boot: randomUUID(), key: options.env.CHICKPEA_ENGINE_KEY!,
-          execution(launch) {
+          execution(launch, entry) {
             const home = mkdtempSync(join(directory, 'launch-'));
             const reportFile = join(home, 'report.json');
             const binary = join(home, 'claude');
@@ -158,10 +158,10 @@ async function engineSandboxStandIn(enabled: () => boolean) {
               mode, placeholder: launch.placeholder,
               report: () => JSON.parse(readFileSync(reportFile, 'utf8')),
             });
-            return claudeCodeExecution({
+            return prepareExecution({
               timing, ...launch, ...fixtureLauncher, sweep: () => true, fixtureMessagesUrl, binary, home: join(home, 'home'), uid: process.getuid!(), gid: process.getgid!(),
               caFile: '/etc/cloudflare/certs/cloudflare-containers-ca.crt',
-            });
+            }, entry);
           },
         }) };
       },
@@ -200,6 +200,15 @@ async function engineSandboxStandIn(enabled: () => boolean) {
     const sandbox: EngineSandbox = {
       async engineLink(call: EngineLinkCall) {
         const command = call.op === 'exchange' ? call.request.command : undefined;
+        if (seen.parkNext && call.op === 'claim') {
+          seen.parkNext = false;
+          const parked = await state.link({ op: 'prepare', turn: call.turn, engine: 'claude-code', readyBy: Date.now() + 15_000 });
+          assert.ok(parked.ok);
+          assert.equal(grant(), undefined);
+          assert.equal(seen.launches.at(-1)!.report().stdin, undefined);
+          seen.callsBeforeSpend = [];
+        }
+        if (!grant()?.spent) seen.callsBeforeSpend.push(command?.kind ?? call.op);
         if (command?.kind !== 'poll') seen.link.push(command?.kind ?? call.op);
         if (command?.kind === 'result' && command.reads) {
           seen.launches.at(-1)!.resultReads = command.reads.map(({ name }) => name);
@@ -208,7 +217,7 @@ async function engineSandboxStandIn(enabled: () => boolean) {
           await modelRequest(seen.launches.at(-1)!.placeholder, MODEL_ID);
         }
         const result = await state.link(call);
-        if (call.op === 'start' && call.replaces && result.ok) {
+        if (call.op === 'claim' && call.replaces && result.ok) {
           const previous = seen.launches.at(-2)!;
           seen.launches.at(-1)!.previousAllowed = (await state.egress({ op: 'check', placeholder: previous.placeholder })).allow;
         }
@@ -651,12 +660,12 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.equal(new Set(turn.traces.map(t => t.launchRef)).size, 1);
           const expected = {
             main: ['step_to_link', 'authorize_start', 'authorize_permit', 'authorize_result', 'authorize_read',
-              'authorize_answer', 'start', 'permit', 'result', 'poll', 'erase', 'release', 'answer_to_flue'],
+              'authorize_answer', 'claim', 'permit', 'result', 'poll', 'erase', 'release', 'answer_to_flue'],
             companion: ['reserve', 'container_start', 'inactivity_timeout', 'intercept_http', 'intercept_https',
-              'readiness', 'active_commit', 'daemon_start', 'daemon_poll', 'daemon_permit', 'daemon_result',
+              'readiness', 'active_commit', 'daemon_prepare', 'daemon_claim', 'claim_received', 'prepare_requested', 'parked_verified', 'claim_to_first_request', 'daemon_poll', 'daemon_permit', 'daemon_result',
               'daemon_erase', 'spend_commit', 'revoke', 'destroy'],
             daemon: ['home_ready', 'bridge_listening', 'permit_wait', 'prompt_written', 'spawn', 'privilege_check',
-              'stdin_sent', 'mcp_initialize', 'mcp_tools_list', 'first_stdout', 'first_answer', 'exit', 'close'],
+              'stdin_sent', 'input_released', 'mcp_initialize', 'mcp_tools_list', 'first_stdout', 'first_answer', 'exit', 'close'],
             outbound: [],
           };
           for (const trace of turn.traces) {
@@ -675,7 +684,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, `Order 43: ${firstRaw}`]]);
           assert.equal(turn.footer, ENGINE_FOOTER);
           assert.deepEqual(turn.reads, [MCP_TOOLS.read], 'one tool call reached the connection, through Flue');
-          assert.deepEqual(turn.link, ['start', 'permit', 'result', 'permit', 'erase', 'release']);
+          assert.deepEqual(turn.link, ['claim', 'result', 'permit', 'erase', 'release']);
           assert.equal(turn.reports.length, 2);
           assert.deepEqual(turn.replyRows, turn.reports.map(usageOf), 'one row per model request, as the Worker counted it');
           assert.deepEqual(turn.turnRow, { status: 'completed', ...ENGINE_TURN });
@@ -707,9 +716,12 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
         });
 
         await t.test('a second native turn in the thread: the prompt holds the earlier bounded thread and no earlier tool result', async () => {
+          standIn.seen.parkNext = true;
           orders.answers.push('signed for by R. Okafor');
-          const turn = await say({ user: OWNER, text: 'Who signed for it?', thread: nativeThread });
+          const turn = await say({ user: OWNER, text: 'Who signed for it?', mode: 'observe', thread: nativeThread });
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, nativeThread, 'Order 43: signed for by R. Okafor']]);
+          assert.deepEqual(standIn.seen.callsBeforeSpend, ['claim']);
+          assert.equal(turn.launches.length, 1);
           const { stdin } = turn.launches[0]!.report();
           for (const earlier of ['Where is order 43?', `Order 43: ${firstRaw}`, 'Who signed for it?']) {
             assert.ok(stdin.includes(earlier), `the engine's prompt holds "${earlier}"`);
@@ -760,7 +772,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           const finals = lane.slack.finals().filter((entry) => entry.index >= turn.mark).map((entry) => [entry.threadTs, entry.text]);
           assert.deepEqual(finals, [[turn.root, 'Order 43: out for delivery'], [turn.root, AGENT_FAILURE_TEXT]],
             'the owner is answered, and the teammate\'s message gets its own, refused turn');
-          assert.deepEqual(standIn.seen.link.slice(-6), ['start', 'permit', 'result', 'permit', 'erase', 'release']);
+          assert.deepEqual(standIn.seen.link.slice(-5), ['claim', 'result', 'permit', 'erase', 'release']);
           assert.equal(turn.launches.length, 1);
           assert.equal(standIn.seen.launches.at(-1), turn.launches[0], 'no engine started for the teammate');
           assert.ok(!turn.launches[0]!.report().stdin.includes('Also check order 44'), 'whose words never reached the owner\'s engine');
@@ -787,7 +799,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.deepEqual(turn.traces.map(t => t.process).sort(), ['companion', 'daemon', 'main']);
           assert.ok(turn.traces.some(t => t.spans.some(s => s.phase === 'daemon_stop')));
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, `Stopped by <@${OWNER}>.`]]);
-          assert.deepEqual(turn.link, ['start', 'permit', 'result', 'permit', 'stop', 'erase', 'release']);
+          assert.deepEqual(turn.link, ['claim', 'result', 'permit', 'stop', 'erase', 'release']);
           assert.deepEqual(turn.replyRows, turn.reports.map(usageOf), 'the request cut by the stop is recorded as stopped');
           assert.deepEqual(turn.turnRow, { status: 'interrupted', ...ENGINE_TURN });
           assert.deepEqual(turn.reports.map(({ state }) => state), ['final', 'started']);
@@ -803,7 +815,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           orders.answers.push(new Error('Order 43 is unavailable.'), 'ships Friday');
           const turn = await say({ user: OWNER, text: 'Check orders 43 and 44.', mode: 'two-calls' });
           assert.deepEqual(turn.reads, [MCP_TOOLS.read, MCP_TOOLS.read]);
-          assert.deepEqual(turn.link, ['start', 'permit', 'result', 'permit', 'result', 'permit', 'erase', 'release']);
+          assert.deepEqual(turn.link, ['claim', 'result', 'permit', 'result', 'permit', 'erase', 'release']);
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'Order 44: ships Friday']]);
           const [launch] = turn.launches;
           assert.deepEqual(launch!.report().calls.map(({ result }) => result), [
@@ -957,7 +969,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           };
           const turn = await say({ user: OWNER, text: 'Recheck order 43.' });
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);
-          assert.deepEqual(turn.link, ['start', 'permit', 'stop', 'erase', 'release'],
+          assert.deepEqual(turn.link, ['claim', 'stop', 'erase', 'release'],
             'the tool result never reached the engine and no second request was permitted');
           assert.equal(turn.reports.length, 1);
           assert.deepEqual(turn.engineEvents, [{ event: 'chickpea.native_engine.step_refused', refusal: 'connection_changed' }]);

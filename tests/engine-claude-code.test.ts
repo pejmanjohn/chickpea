@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import type { PrivateTurn } from '../src/agents/native-practice.ts';
 import { claudeCodeExecution, type ClaudeCodeLaunch } from '../src/sandbox/native/claude-code.ts';
+import { engineEntry } from '../src/sandbox/native/engine-registry.ts';
 import { claudeCodeLaunches, ENGINE_HOMES_DIR } from '../src/sandbox/native/daemon.ts';
 import { PracticeWorker, ToolFailure, readProgress, type LinkProgress } from '../src/sandbox/native/practice-worker.ts';
 import { WORKSPACE_DIR } from '../src/sandbox/workspace-lifecycle.ts';
@@ -218,8 +219,8 @@ test('each launch gets a new home that holds its HOME, TMPDIR, config and workin
   assert.deepEqual(readdirSync(homes), [], 'the daemon starts with no home');
 
   mkdirSync(join(homes, 'left-by-a-launch-never-erased'));
-  const execution = launches({ placeholder, maxModelRequests: 4 });
-  assert.deepEqual(readdirSync(homes), [], 'a launch starts with no other home');
+  const execution = await launches({ placeholder, maxModelRequests: 4 }, engineEntry('claude-code'));
+  assert.equal(readdirSync(homes).length, 1, 'only the prepared home exists');
 
   const turn: PrivateTurn = {
     model: 'anthropic/claude-sonnet-4-6', effort: undefined, instructions, message, signal: new AbortController().signal,
@@ -236,7 +237,9 @@ test('each launch gets a new home that holds its HOME, TMPDIR, config and workin
   assert.equal(report.cwd, realpathSync(home));
   assert.equal(await execution.stop(), true);
 
-  launches({ placeholder, maxModelRequests: 4 });
+  const next = await launches({ placeholder, maxModelRequests: 4 }, engineEntry('claude-code'));
+  assert.ok(!readdirSync(homes).includes(home.split('/').at(-1)!));
+  await next.stop();
   assert.deepEqual(readdirSync(homes), [], 'the next launch removes a home whose erase never came');
 });
 

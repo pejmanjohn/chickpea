@@ -84,7 +84,7 @@ test('opening a link does not wake the engine, and a disconnect replays the same
   const request = { job: link.job, command: { kind: 'start' as const, turn: startTurn } };
   assert.equal(await link.exchange(request), 'started');
   assert.deepEqual(names, [engineSandboxId(turn.turnJobId), engineSandboxId(turn.turnJobId)]);
-  assert.deepEqual(calls, Array(2).fill({ op: 'start', turn, request }));
+  assert.deepEqual(calls, Array(2).fill({ op: 'claim', turn, request }));
 });
 
 // Defect caught: a refusal read as progress, or one the host retries or waits
@@ -134,7 +134,6 @@ test('a step takes the report of the request it permitted, as last stored, and o
   const send = (command: LinkRequest['command']) => link.exchange({ job: link.job, command });
 
   await send({ kind: 'start', turn: startTurn });
-  await send({ kind: 'permit', seq: 1 });
   attached = report(1, 'started');
   await send({ kind: 'poll' });
   attached = report(1);
@@ -215,11 +214,11 @@ test('a replacement start names the previous link and restores only its own call
   await second.exchange({ job: second.job, command });
   const third = host.open(turn, second.job.expiresAt);
   await third.exchange({ job: third.job, command });
-  const replacement = { op: 'start', turn, request: { job: second.job, command }, replaces: first.job.submissionId, restore, restoredFileCheck };
+  const replacement = { op: 'claim', turn, request: { job: second.job, command }, replaces: first.job.submissionId, restore, restoredFileCheck };
   assert.deepEqual(calls, [
-    { op: 'start', turn, request: { job: first.job, command } },
+    { op: 'claim', turn, request: { job: first.job, command } },
     replacement, replacement,
-    { op: 'start', turn, request: { job: third.job, command }, replaces: second.job.submissionId, restore: [] },
+    { op: 'claim', turn, request: { job: third.job, command }, replaces: second.job.submissionId, restore: [] },
   ]);
 });
 

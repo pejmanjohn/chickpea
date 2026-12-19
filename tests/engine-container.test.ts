@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { setup, jobFor, turn, startCommand, type Job } from './fixtures/engine-container.ts';
 
-const start = (job = jobFor()) => ({ op: 'start' as const, turn, request: { job, command: startCommand } });
+const start = (job = jobFor()) => ({ op: 'claim' as const, turn, request: { job, command: startCommand } });
 const release = (first: Job) => ({ op: 'release' as const, first, turn, opened: [first.submissionId] });
 
 test('a racing turn cannot enter during boot, and a completed release never reuses the container or key', async t => {
@@ -96,10 +96,9 @@ test('oversized streamed daemon replies are cancelled before the body is consume
 });
 
 test('the cutoff bounds the alarm, invalidates unspent permits and tolerates release after expiry', async t => {
-  const { deps, clock, storage, started, progress, link, alarm, container, egress } = setup(t);
+  const { deps, clock, storage, started, link, alarm, container, egress } = setup(t);
   deps.until = clock.now + 1000;
   const { job, placeholder } = await started();
-  await progress(job, { kind: 'permit', seq: 1 });
   assert.equal(storage.alarm, deps.until);
   await alarm();
   assert.equal(container.calls.killed, 0);

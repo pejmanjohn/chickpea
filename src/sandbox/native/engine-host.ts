@@ -42,6 +42,7 @@ export class MainTiming extends EngineTiming {
 }
 
 export interface EngineHost {
+  prepare(turn: EngineTurnRef): Promise<EngineLinkResult>;
   open(turn: EngineTurnRef, expiresAt?: number, timing?: MainTiming): SlackHarnessLink;
   /** The usage report of the model request the current step permitted, once. Ends the step. */
   takeReport(): EngineReport | undefined;
@@ -61,6 +62,7 @@ export function engineHost(
   });
   const opened: string[] = [];
   let owner: { turn: EngineTurnRef; first: EngineJob } | undefined;
+  let prediction: { turn: EngineTurnRef; first: EngineJob } | undefined;
   let releasing: Promise<boolean> | undefined;
   let timing: MainTiming | undefined;
   let spent = 0;
@@ -70,7 +72,7 @@ export function engineHost(
 
   async function link(call: EngineLinkCall): Promise<EngineLinkResult> {
     timing?.firstLink?.();
-    const phase = call.op === 'release' ? 'release' : call.request.command.kind;
+    const phase = call.op === 'exchange' ? call.request.command.kind : call.op;
     const finish = timing?.start('link', phase);
     try {
       const result = await sandbox.engineLink(call);
@@ -83,33 +85,42 @@ export function engineHost(
   }
 
   async function release() {
-    if (!owner) return true;
+    const target = owner ?? prediction;
+    if (!target) return true;
     const late = Promise.withResolvers<undefined>();
     const timer = setTimeout(late.resolve, RELEASE_DEADLINE_MS);
     try {
-      const result = await Promise.race([link({ op: 'release', ...owner, opened: [...opened] }), late.promise]);
+      const result = await Promise.race([link({ op: 'release', ...target, opened: opened.length ? [...opened] : [target.first.submissionId] }), late.promise]);
       return result?.ok ?? false;
     } finally {
       clearTimeout(timer);
     }
   }
 
+  function jobFor(turn: EngineTurnRef, expiresAt = Date.now() + ENGINE_TURN_MAX_MS) {
+    return {
+      hostId: id, harness: HARNESS, model: `anthropic/${turn.apiModel}`, fundingId: turn.ownerMembershipId,
+      instanceId: turn.instanceId, submissionId: randomUUID(), generation: 1, expiresAt,
+    };
+  }
+
   return {
+    async prepare(turn) {
+      if (releasing || owner) return { ok: false, reason: 'no_grant' };
+      prediction ??= { turn, first: jobFor(turn) };
+      return link({ op: 'prepare', engine: HARNESS, turn, readyBy: Date.now() + 15_000 });
+    },
     open(turn, expiresAt, trace) {
       timing ??= trace;
       if (releasing) throw new EngineLinkRefused('no_grant');
-      const job = {
-        hostId: id, harness: HARNESS, model: `anthropic/${turn.apiModel}`, fundingId: turn.ownerMembershipId,
-        instanceId: turn.instanceId, submissionId: randomUUID(), generation: 1,
-        expiresAt: expiresAt ?? Date.now() + ENGINE_TURN_MAX_MS,
-      };
+      const job = jobFor(turn, expiresAt);
       if (!owner && timing) timing.launchRef = job.submissionId;
       owner ??= { turn, first: job };
       const replaces = opened.at(-1);
       let history: { restore: CompletedSlackTool[]; restoredFileCheck?: RestoredFileCheck } = { restore: [] };
       opened.push(job.submissionId);
       return {
-        job, retool: true, maxResultLength: MAX_ENGINE_RESULT_LENGTH,
+        job, firstPermit: true, retool: true, maxResultLength: MAX_ENGINE_RESULT_LENGTH,
         restore(completed, restoredFileCheck) {
           history = { restore: [...completed], ...(restoredFileCheck ? { restoredFileCheck } : {}) };
         },
@@ -117,7 +128,9 @@ export function engineHost(
           const { command } = request;
           let result: EngineLinkResult;
           if (command.kind === 'start') {
-            result = await link({ op: 'start', turn, request: { job: request.job, command }, ...(replaces ? { replaces, ...history } : {}) });
+            permit = 1;
+            report = undefined;
+            result = await link({ op: 'claim', turn, request: { job: request.job, command }, ...(replaces ? { replaces, ...history } : {}) });
           } else {
             if (command.kind === 'permit') {
               permit = command.seq;
