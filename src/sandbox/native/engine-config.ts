@@ -7,13 +7,33 @@ export type EngineSandboxId = string & { readonly __engineSandbox: unique symbol
 
 // Each standalone namespace belongs to one installation. Keep its scope
 // explicit and separate from any future multi-installation routing scheme.
-function address(kind: 'turn' | 'owner', id: string, installation?: string) {
+function address(kind: 'turn' | 'owner' | 'occurrence', id: string, installation?: string) {
   return createHash('sha256').update(JSON.stringify([kind, 2, installation === undefined
     ? ['standalone'] : ['installation', installation], id])).digest('hex');
 }
 
+const OCCURRENCE_PREFIX = 'occurrence/v1/';
+
+export function isOccurrenceRef(id: string) {
+  return id.startsWith(OCCURRENCE_PREFIX);
+}
+
+export type OccurrenceId = string & { readonly __occurrence: unique symbol };
+
+export function occurrenceId(id: string): OccurrenceId {
+  if (!/^[A-Za-z0-9_-]{1,200}$/.test(id)) throw new Error('Invalid occurrence id.');
+  return id as OccurrenceId;
+}
+
+export function occurrenceRef(id: OccurrenceId) {
+  return OCCURRENCE_PREFIX + id;
+}
+
 export function engineSandboxId(turnJobId: string, installation?: string): EngineSandboxId {
-  return ('turn/v2/' + address('turn', turnJobId, installation)) as EngineSandboxId;
+  const digest = isOccurrenceRef(turnJobId)
+    ? address('occurrence', turnJobId.slice(OCCURRENCE_PREFIX.length), installation)
+    : address('turn', turnJobId, installation);
+  return ('turn/v2/' + digest) as EngineSandboxId;
 }
 
 export function engineOwnerId(membershipId: string, installation?: string) {

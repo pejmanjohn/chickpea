@@ -5,7 +5,7 @@ import { is } from 'valibot';
 
 import { connectEngine } from './engine-connection.ts';
 import { selected, specs } from './engine-spec.ts';
-import { engineSandboxId } from './engine-config.ts';
+import { engineSandboxId, isOccurrenceRef, occurrenceRef, type OccurrenceId } from './engine-config.ts';
 import type { CompletedSlackTool, SlackHarnessLink } from '../../agents/slack-harness.ts';
 import { reconnectingSandboxStub } from '../reconnect.ts';
 import { ENGINE_TURN_MAX_MS, type RestoredFileCheck } from './daemon-protocol.ts';
@@ -67,6 +67,50 @@ export function engineHost(
   turnJobId: string,
   dependencies: { sandbox?: EngineSandbox } = {},
 ): EngineHost {
+  if (isOccurrenceRef(turnJobId)) throw new EngineLinkRefused('no_grant');
+  return createHost(env, turnJobId, dependencies);
+}
+
+export interface OccurrenceTarget {
+  occurrenceId: OccurrenceId;
+  instanceId: string;
+  submissionId: string;
+  agentId: string;
+  runsAsMembershipId: string;
+  engine: NonNullable<EngineTurnRef['engine']>;
+  model: string;
+  firstJobId: string;
+  expiresAt: number;
+}
+
+/** Reconstruct the same cold claim or Stop from the winning dispatch. */
+export function occurrenceHost(
+  env: Record<string, unknown> | undefined,
+  target: OccurrenceTarget,
+  dependencies: { sandbox?: EngineSandbox } = {},
+) {
+  const { engine, instanceId, agentId, firstJobId, expiresAt } = target;
+  const turn: EngineTurnRef = {
+    turnJobId: occurrenceRef(target.occurrenceId), instanceId, agentId, engine,
+    ownerMembershipId: target.runsAsMembershipId, flueSubmissionId: target.submissionId,
+    apiModel: target.model.slice(specs[engine].provider.length),
+  };
+  const host = createHost(env, turn.turnJobId, dependencies, firstJobId);
+  return {
+    turn,
+    open: (timing?: MainTiming) => host.open(turn, expiresAt, timing),
+    stop: () => host.stop(turn, expiresAt),
+    takeReport: host.takeReport,
+    release: () => host.release(),
+  };
+}
+
+function createHost(
+  env: Record<string, unknown> | undefined,
+  turnJobId: string,
+  dependencies: { sandbox?: EngineSandbox },
+  firstJobId?: string,
+): EngineHost & { stop(turn: EngineTurnRef, expiresAt: number): Promise<boolean> } {
   const id = engineSandboxId(turnJobId);
   const connect = () => connectEngine(env, id);
   const sandbox = dependencies.sandbox ?? reconnectingSandboxStub(connect);
@@ -101,39 +145,41 @@ export function engineHost(
     }
   }
 
-  async function release(predicted?: PredictedRelease) {
-    const target = predicted ? { turn: predicted.turn, first: jobFor(predicted.turn) } : owner ?? prediction;
+  async function release(predicted?: PredictedRelease, stop?: { turn: EngineTurnRef; first: EngineJob }) {
+    const target = stop ?? (predicted ? { turn: predicted.turn, first: jobFor(predicted.turn) } : owner ?? prediction);
     if (!target) return true;
     const late = Promise.withResolvers<undefined>();
     const timer = setTimeout(late.resolve, RELEASE_DEADLINE_MS);
     try {
       const result = await Promise.race([link({
-        op: 'release', ...target, ...(consumer ? { consumer } : {}), ...(predicted?.unclaimedOnly ? { unclaimedOnly: true } : {}),
-        opened: !predicted && opened.length ? [...opened] : [target.first.submissionId],
+        op: 'release', ...target, ...(stop ? { stop: true } : {}),
+        ...(consumer ? { consumer } : {}), ...(predicted?.unclaimedOnly ? { unclaimedOnly: true } : {}),
+        opened: !stop && !predicted && opened.length ? [...opened] : [target.first.submissionId],
       }), late.promise]);
-      return result?.ok ?? false;
+      return result?.ok === true;
     } finally {
       clearTimeout(timer);
     }
   }
 
-  function jobFor(turn: EngineTurnRef, expiresAt = Date.now() + ENGINE_TURN_MAX_MS) {
+  function jobFor(turn: EngineTurnRef, expiresAt = Date.now() + ENGINE_TURN_MAX_MS, submissionId: string = randomUUID()) {
     return {
       hostId: id, harness: selected(turn), model: specs[selected(turn)].provider + turn.apiModel, fundingId: turn.ownerMembershipId,
-      instanceId: turn.instanceId, submissionId: randomUUID(), generation: 1, expiresAt,
+      instanceId: turn.instanceId, submissionId, generation: 1, expiresAt,
     };
   }
 
   return {
+    stop: (turn, expiresAt) => release(undefined, { turn, first: jobFor(turn, expiresAt, firstJobId) }),
     async prepare(turn, readyBy = Date.now() + 15_000) {
-      if (releasing || owner) return { ok: false, reason: 'no_grant' };
+      if (releasing || owner || turn.turnJobId !== turnJobId) return { ok: false, reason: 'no_grant' };
       prediction ??= { turn, first: jobFor(turn) };
       return link({ op: 'prepare', engine: selected(turn), turn, readyBy });
     },
     open(turn, expiresAt, trace, early) {
       timing ??= trace;
-      if (releasing) throw new EngineLinkRefused('no_grant');
-      const job = jobFor(turn, early?.expiresAt ?? expiresAt);
+      if (releasing || turn.turnJobId !== turnJobId) throw new EngineLinkRefused('no_grant');
+      const job = jobFor(turn, early?.expiresAt ?? expiresAt, owner ? undefined : firstJobId);
       if (early) {
         if (owner) throw new EngineLinkRefused('no_grant');
         job.submissionId = early.executionId as typeof job.submissionId;

@@ -11,7 +11,7 @@ import type { engineTimingOrigin } from './engine-clock.ts';
 import { nativeEnginesConfigured, type EngineRoute } from './engine-routes.ts';
 import type { EngineTurnRef } from './engine-contract.ts';
 import { engineIds, legacyEngine, selected, specs } from './engine-spec.ts';
-import { engineSandboxId } from './engine-config.ts';
+import { engineSandboxId, isOccurrenceRef } from './engine-config.ts';
 import { connectEngine } from './engine-connection.ts';
 import { EngineTiming } from './engine-timing.ts';
 
@@ -50,7 +50,7 @@ export function engineAdmission(f: EngineAdmissionFacts): EngineTurnRef | Skip {
   const { provider, pattern } = specs[route.engine];
   if (!model || !pattern.test(model)) return 'model';
   if (!f.actor || f.actor !== f.creator || f.actor !== route.ownerMembershipId) return 'owner';
-  if (!turnJobId || !instanceId || !flueSubmissionId) return 'reference';
+  if (!turnJobId || isOccurrenceRef(turnJobId) || !instanceId || !flueSubmissionId) return 'reference';
   return { turnJobId, instanceId, flueSubmissionId, agentId, ownerMembershipId: f.actor,
     ...(route.engine === legacyEngine ? {} : { engine: route.engine }), apiModel: model.slice(provider.length) };
 }

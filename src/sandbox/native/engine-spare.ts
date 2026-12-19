@@ -5,7 +5,7 @@ import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
 import { isSandboxDisconnect } from '../reconnect.ts';
 import { enginePlaceholder } from './daemon-protocol.ts';
-import { engineOwnerId, engineSandboxId } from './engine-config.ts';
+import { engineOwnerId, engineSandboxId, isOccurrenceRef } from './engine-config.ts';
 import { within, type BlankBoot, type EngineDeps, type EngineState } from './engine-container.ts';
 import {
   engineLinkCall, engineRecord, type EngineEgressCall, type EngineLinkCall, type EngineLinkResult, type EngineTurnRef, type Prepare,
@@ -138,6 +138,7 @@ export class SpareRouter {
 
   async link(raw: EngineLinkCall): Promise<EngineLinkResult> {
     const call = v.parse(engineLinkCall, raw);
+    if (call.op === 'prepare' && isOccurrenceRef(call.turn.turnJobId)) return denied;
     // A probe cannot select a route, pop a spare or start a cold prepare.
     // Forwarding can complete a previously committed binding at the spare.
     const route = call.op === 'prepare' && call.probe ? await this.read() : await this.serial(() => this.choose(call));
@@ -295,7 +296,7 @@ export class SpareRouter {
       return true;
     }
     const prepare = v.parse(engineLinkCall, action.prepare);
-    if (prepare.op !== 'prepare' || prepare.engine !== ticket.engine || selected(prepare.turn) !== ticket.engine ||
+    if (prepare.op !== 'prepare' || isOccurrenceRef(prepare.turn.turnJobId) || prepare.engine !== ticket.engine || selected(prepare.turn) !== ticket.engine ||
         engineOwnerId(prepare.turn.ownerMembershipId) !== ticket.owner || engineSandboxId(prepare.turn.turnJobId) !== ref ||
         !this.io.eligible(prepare.turn) || route?.kind !== 'blank' || !isDeepStrictEqual(ticket, route.ticket)) return false;
     const actual = await this.io.owner(ticket.owner).inspectSlot(ticket);

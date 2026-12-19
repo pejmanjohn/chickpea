@@ -15,7 +15,7 @@ import {
 import { selected, validPlaceholder } from './engine-spec.ts';
 import type { EngineId } from './engine-driver.ts';
 import { placeholder, authorizeEgress, ENGINE_GRANT_MAX_MS, launchGrant, matchesRoute, same, prepareMessage } from './engine-grant.ts';
-import { type engineInstance, engineOwnerId, engineSandboxId } from './engine-config.ts';
+import { type engineInstance, engineOwnerId, engineSandboxId, isOccurrenceRef } from './engine-config.ts';
 import { deadline, EngineStore } from './engine-store.ts';
 import { MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_LINK_BYTES, MAX_ENGINE_MEDIA_LINK_BYTES, readProgress } from './practice-worker.ts';
 
@@ -215,7 +215,8 @@ export class EngineState {
       const visual = call.op === 'exchange' && call.request.command.kind === 'result' && call.request.command.images;
       if (Buffer.byteLength(JSON.stringify(call)) > (visual ? MAX_ENGINE_MEDIA_LINK_BYTES : MAX_ENGINE_LINK_BYTES)) return refuse('unavailable');
       if (call.op === 'prepare') {
-        if (call.engine !== selected(call.turn) || !allowed(call.turn) || (!call.probe && call.readyBy <= now()) || now() >= until) return refuse('no_grant');
+        if (isOccurrenceRef(call.turn.turnJobId) || call.engine !== selected(call.turn) || !allowed(call.turn) ||
+            (!call.probe && call.readyBy <= now()) || now() >= until) return refuse('no_grant');
         if (call.probe) {
           const slot = await store.read();
           return slot.phase === 'parked' && this.readyBlank(slot, call.turn) &&
@@ -240,6 +241,7 @@ export class EngineState {
       if (job.generation !== 1 || job.expiresAt > now() + ENGINE_GRANT_MAX_MS) return refuse('unavailable');
       if (call.op === 'claim' && (!allowed(call.turn) || !matchesRoute(call.turn, job))) return refuse('no_grant');
       if (call.op === 'claim') {
+        if (isOccurrenceRef(call.turn.turnJobId) && call.attachBy !== undefined) return refuse('no_grant');
         if (call.consumer && !call.attachBy || call.attachBy !== undefined &&
             (call.replaces || call.attachBy <= now() || call.attachBy > now() + 15_000 || call.attachBy > job.expiresAt)) return refuse('no_grant');
         demand = call.turn;

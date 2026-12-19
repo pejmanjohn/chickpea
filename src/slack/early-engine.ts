@@ -8,7 +8,7 @@ import { cloudflareWorkerVersionId } from '../config/cloudflare-version.ts';
 import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
 import { tagStateStub } from '../config/state-rpc.ts';
 import { opaqueTurnRef } from '../observability/runtime-latency.ts';
-import { engineSandboxId } from '../sandbox/native/engine-config.ts';
+import { engineSandboxId, isOccurrenceRef } from '../sandbox/native/engine-config.ts';
 import { connectEngine } from '../sandbox/native/engine-connection.ts';
 import type { EngineJob, EngineTurnRef } from '../sandbox/native/engine-contract.ts';
 import { legacyEngine, specs } from '../sandbox/native/engine-spec.ts';
@@ -26,7 +26,7 @@ async function within<T>(promise: Promise<T>, ms: number) {
 }
 
 function identity(plan: RuntimePlanV2, turnJobId: string, instanceId: string, flueSubmissionId: string) {
-  if (plan.runtimeModelRoute?.source !== 'native_engine' || !plan.actorMembershipId) throw new Error('Missing engine route.');
+  if (isOccurrenceRef(turnJobId) || plan.runtimeModelRoute?.source !== 'native_engine' || !plan.actorMembershipId) throw new Error('Missing engine route.');
   const { engine } = plan.runtimeModelRoute;
   const turn: EngineTurnRef = {
     turnJobId, instanceId, flueSubmissionId, agentId: plan.agentId, ownerMembershipId: plan.actorMembershipId,
