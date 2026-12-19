@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
 // @ts-expect-error Executable helpers are JavaScript, shared with the verifiers.
-import { engineDaemonFindings, stageEngineImage } from '../scripts/lib/engine-daemon-bundle.mjs';
+import { bundleEngineDaemon, engineDaemonFindings, stageEngineImage } from '../scripts/lib/engine-daemon-bundle.mjs';
 // @ts-expect-error Executable helpers are JavaScript, shared with the verifiers.
 import { sandboxDockerfileFindings } from '../scripts/lib/source-export-policy.mjs';
 
@@ -40,4 +41,19 @@ test('a staging write failure cleans up the incomplete private context', () => {
   }), /EEXIST/);
   assert.ok(context);
   assert.equal(existsSync(context), false);
+});
+
+test('the daemon build refuses a different SDK CLI version or x64 checksum', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'chickpea-engine-test-'));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const sdk = 'node_modules/@anthropic-ai/claude-agent-sdk';
+  mkdirSync(join(dir, sdk), { recursive: true });
+  const pkg = JSON.parse(readFileSync(join(root, sdk, 'package.json'), 'utf8'));
+  const manifest = JSON.parse(readFileSync(join(root, sdk, 'manifest.json'), 'utf8'));
+  for (const wrongVersion of [true, false]) {
+    writeFileSync(join(dir, sdk, 'package.json'), JSON.stringify({ ...pkg, claudeCodeVersion: wrongVersion ? '0' : pkg.claudeCodeVersion }));
+    if (!wrongVersion) manifest.platforms['linux-x64'].checksum = '0';
+    writeFileSync(join(dir, sdk, 'manifest.json'), JSON.stringify(manifest));
+    assert.throws(() => bundleEngineDaemon(root, dir), /SDK and pinned image CLI disagree/);
+  }
 });

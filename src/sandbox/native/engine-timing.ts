@@ -2,7 +2,7 @@
 const daemonPhases = [
   'listening', 'ca_trust', 'home_ready', 'bridge_listening', 'permit_wait', 'prompt_written',
   'spawn', 'privilege_check', 'stdin_sent', 'mcp_initialize', 'mcp_tools_list',
-  'first_stdout', 'first_answer', 'exit', 'close',
+  'first_stdout', 'first_answer', 'exit', 'close', 'prepared', 'claimed', 'bridge_attached', 'input_released',
 ] as const;
 const phases = [
   ...daemonPhases,

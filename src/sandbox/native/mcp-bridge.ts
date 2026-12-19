@@ -41,8 +41,15 @@ export async function startMcpBridge(
   reads: PrivateTurn['reads'],
   beforeResult: () => Promise<void>,
   timing?: EngineTiming,
+  canCall: () => boolean = () => true,
 ) {
   const path = '/' + randomUUID();
+  let listed: string | undefined;
+  function catalog() {
+    return reads.map(({ name, description, inputSchema }) => ({
+      name, description, inputSchema, _meta: { 'anthropic/maxResultSizeChars': MAX_ENGINE_RESULT_LENGTH },
+    }));
+  }
   let calling = false;
   let changed = false;
   let onListed: (() => void) | undefined;
@@ -69,7 +76,7 @@ export async function startMcpBridge(
   async function call(res: ServerResponse, id: unknown, params: Record<string, unknown> | undefined) {
     const reply = { jsonrpc: '2.0', id };
     const read = reads.find(({ name }) => name === params?.name);
-    if (!read) return json(res, { ...reply, result: toolResult('This tool is unavailable.', true) });
+    if (!canCall() || !read) return json(res, { ...reply, result: toolResult('This tool is unavailable.', true) });
     const args = record(params?.arguments ?? {});
     if (!args) return json(res, { ...reply, error: { code: -32602, message: 'Invalid arguments' } });
     if (calling) return json(res, { ...reply, result: toolResult('Only one tool call can run at a time. Call tools one by one.', true) });
@@ -116,9 +123,8 @@ export async function startMcpBridge(
       } });
     }
     if (rpc.method === 'tools/list') {
-      const tools = reads.map(({ name, description, inputSchema }) => ({
-        name, description, inputSchema, _meta: { 'anthropic/maxResultSizeChars': MAX_ENGINE_RESULT_LENGTH },
-      }));
+      const tools = catalog();
+      listed = JSON.stringify(tools);
       if (onListed) res.once('finish', onListed);
       return json(res, { ...reply, result: { tools } });
     }
@@ -138,6 +144,11 @@ export async function startMcpBridge(
   let closing: Promise<void> | undefined;
   return {
     url: `http://127.0.0.1:${port}${path}`,
+    matches(names: string[]) {
+      const remaining = new Set(names);
+      return names.length === reads.length && reads.every(({ name }) => remaining.delete(name)) &&
+        listed === JSON.stringify(catalog());
+    },
     retool(next: PrivateTurn['reads']) {
       reads = next;
       changed = true;

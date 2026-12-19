@@ -27,7 +27,7 @@ const ENV_KEYS = [
 const WRAPPER_KEYS = new Set(['PWD', 'SHLVL', '__CF_USER_TEXT_ENCODING']);
 
 type Report = {
-  argv: string[]; env: Record<string, string>; cwd: string; systemPrompt: string; allowed: string[]; stdin: string;
+  argv: string[]; model: string; env: Record<string, string>; cwd: string; systemPrompt: string; allowed: string[]; stdin: string;
   mcp: { method: string; status: number; body?: { error?: unknown } }[]; get: number;
   resume?: { path: string; mode: number; lines: { sessionId: string; uuid: string; parentUuid: string | null; type: string;
     message: { role: string }; cwd: string; isSidechain: boolean }[] };
@@ -84,14 +84,14 @@ const alive = (pid: number) => {
   }
 };
 
-test('a turn asks for a permit before the spawn and before each tool result, and answers from the result line', async () => {
+test('a turn asks for a permit before user input and before each tool result, and answers from the result line', async () => {
   using fake = fakeLaunch('answer');
   process.env.CHICKPEA_ENGINE_KEY = 'daemon-only';
   const { send, until, start } = coordinator(fake.launch);
   try {
     assert.deepEqual(await start(), { kind: 'model', seq: 1 });
     await new Promise((resolve) => setTimeout(resolve, 100));
-    assert.equal(fake.report(), undefined, 'nothing is spawned before the first permit');
+    assert.equal(fake.report()!.stdin, undefined, 'no input before the first permit');
 
     await send({ kind: 'permit', seq: 1 });
     assert.deepEqual(await until('read'), { kind: 'read', seq: 2, name: 'read_1_lookup', args: { order: '43' }, callId: 'toolu_fake_1' });
@@ -111,12 +111,11 @@ test('a turn asks for a permit before the spawn and before each tool result, and
     assert.equal(report.env.NODE_EXTRA_CA_CERTS, fake.launch.caFile);
     assert.equal(report.env.MCP_TOOL_TIMEOUT, '600000');
     assert.equal(report.systemPrompt, instructions + '\n\nA tool these instructions call X is named mcp__chickpea__X, and you use a tool only by calling it.');
-    assert.ok(!report.argv.includes('--resume'));
+    assert.ok(!report.argv.some(arg => arg.startsWith('--resume')));
     assert.equal(report.stdin, message);
     assert.deepEqual(report.allowed, ['mcp__chickpea']);
-    const flag = (name: string) => report.argv[report.argv.indexOf(name) + 1];
-    assert.equal(flag('--model'), 'claude-sonnet-4-6');
-    assert.equal(flag('--max-turns'), '4');
+    assert.equal(report.model, 'claude-sonnet-4-6');
+    assert.ok(report.argv.includes('--max-turns=4'));
     assert.ok(!report.argv.includes('--bare') && !report.argv.includes('--system-prompt'));
     assert.deepEqual(report.mcp.map(({ method, status }) => `${method} ${status}`), [
       'server/discover 200', 'initialize 200', 'notifications/initialized 202', 'tools/list 200', 'tools/call 200',
@@ -333,12 +332,12 @@ test('resume preserves the original message, tool calls and results and deletes 
   assert.equal(await execution.execute(turn, async () => 1), 'Order 43: sent');
   const report = fake.report()!;
   const { path, mode, lines } = report.resume!;
-  assert.equal(report.argv[report.argv.indexOf('--resume') + 1], path);
+  assert.ok(report.argv.includes('--resume=' + path));
   assert.equal(report.stdin, 'Continue the same Slack request using the completed tool results above.');
   assert.equal(mode, 0o600);
   assert.equal(new Set(lines.map(({ uuid }) => uuid)).size, 5);
   for (const [index, line] of lines.entries()) {
-    assert.equal(path, join(fake.launch.home, line.sessionId + '.jsonl'));
+    assert.equal(path, join(fake.launch.home + '-restore', line.sessionId + '.jsonl'));
     assert.match(line.sessionId, /^[0-9a-f-]{36}$/);
     assert.equal(line.cwd, fake.launch.home);
     assert.equal(line.isSidechain, false);
@@ -368,7 +367,7 @@ test('a file check ends the private session with the previous assistant answer a
   }, async () => 1);
   const report = fake.report()!;
   const { path, mode, lines } = report.resume!;
-  assert.equal(report.argv[report.argv.indexOf('--resume') + 1], path);
+  assert.ok(report.argv.includes('--resume=' + path));
   assert.equal(mode, 0o600);
   assert.equal(lines.length, 6);
   assert.equal(lines[5]!.parentUuid, lines[4]!.uuid);
@@ -420,23 +419,29 @@ test('surviving engine processes prevent both spawn and confirmation of erase', 
   await assert.rejects(execution.erase(), /survived/);
 });
 
-test('a CLI reading both files during a slow privilege check can resume before stdin is released', async () => {
+test('a slow privilege check holds the restore transcript and prompt until verification', async () => {
   using fake = fakeLaunch('startup');
+  let verified = false;
   const execution = claudeCodeExecution({ ...fake.launch, restore, async verify() {
+    if (verified) return;
     const deadline = Date.now() + 5_000;
     while (!fake.report() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
     const startup = fake.report();
-    assert.ok(startup, 'CLI could not read its startup files while awaiting verification');
-    assert.ok(startup.systemPrompt.startsWith(instructions));
-    assert.equal(startup.resume?.lines.length, 5);
+    assert.ok(startup);
+    assert.equal(startup.systemPrompt, undefined);
+    assert.equal(startup.resume, undefined);
     assert.equal(startup.stdin, undefined);
+    assert.deepEqual(readdirSync(fake.launch.home + '-restore'), []);
+    verified = true;
   } });
   const answer = await execution.execute({
     model: 'anthropic/claude-sonnet-4-6', effort: undefined, instructions, message, signal: new AbortController().signal,
     reads: reads.map(read => ({ ...read, call: async () => 'sent' })),
   }, async () => 1);
   assert.equal(answer, 'Order 43: sent');
-  assert.ok(fake.report()?.stdin);
+  assert.ok(verified && fake.report()?.stdin);
+  assert.ok(fake.report()!.systemPrompt.startsWith(instructions));
+  assert.equal(fake.report()!.resume?.lines.length, 5);
 });
 
 test('a failed privilege proof withholds stdin and removes the resume file', async () => {
@@ -448,6 +453,7 @@ test('a failed privilege proof withholds stdin and removes the resume file', asy
     model: 'anthropic/claude-sonnet-4-6', effort: undefined, instructions, message, reads: [], signal: new AbortController().signal,
   }, async () => 1), /Unverified/);
   assert.ok(!readdirSync(fake.launch.home).some(name => name.endsWith('.jsonl')));
+  assert.ok(!existsSync(fake.launch.home + '-restore'));
   assert.equal(fake.report(), undefined);
   await execution.erase();
 });

@@ -824,7 +824,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.match(output, /finished/);
           const { argv, resume, stdin, listed } = second!;
           assert.ok(resume, 'the file check must resume the shell call, its result and the first answer');
-          assert.equal(argv[argv.indexOf('--resume') + 1], resume.path);
+          assert.ok(argv.includes('--resume=' + resume.path));
           assert.deepEqual(resume.lines.map(({ message }) => message), [
             { role: 'user', content: first!.stdin },
             { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_fake_1', name: 'mcp__chickpea__bash',
@@ -855,7 +855,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.equal(second!.previousAllowed, false, 'the first placeholder is denied while the second grant is live');
           const { argv, resume } = second!.report();
           assert.ok(resume, 'the replacement CLI got a session file');
-          assert.equal(argv[argv.indexOf('--resume') + 1], resume.path);
+          assert.ok(argv.includes('--resume=' + resume.path));
           assert.ok(!JSON.stringify(resume.lines).includes(previous), 'the removed note never reaches the replacement');
           const [prompt, ...history] = resume.lines.map(({ message }) => message);
           assert.deepEqual(prompt, { role: 'user', content: original.replace(previous, body) }, 'the new note replaced the old one');

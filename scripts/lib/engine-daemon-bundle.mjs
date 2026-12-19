@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { createRequire } from 'node:module';
+import { createRequire, isBuiltin } from 'node:module';
 import { join } from 'node:path';
 
 const require = createRequire(import.meta.url);
@@ -10,12 +10,27 @@ export const ENGINE_DAEMON_SOURCE = 'src/sandbox/native/daemon.ts';
 export function bundleEngineDaemon(sourceRoot, packageRoot = sourceRoot) {
   // Loaded on use: the hygiene check must run in a checkout whose dependencies are not installed yet.
   const { buildSync } = require('esbuild');
+  const sdk = '@anthropic-ai/claude-agent-sdk';
+  const directory = join(packageRoot, 'node_modules', sdk);
+  const read = path => JSON.parse(readFileSync(path, 'utf8'));
+  const pkg = read(join(directory, 'package.json'));
+  const manifest = read(join(directory, 'manifest.json'));
+  const recipe = readFileSync(join(sourceRoot, 'engine-image/Dockerfile'), 'utf8');
+  const version = recipe.match(/claude-code-linux-x64-([\d.]+)\.tgz /)?.[1];
+  const checksum = recipe.match(/"([a-f0-9]{64})  \/opt\/chickpea\/engine\/claude\/claude"/)?.[1];
+  if (!version || !checksum || pkg.version !== read(join(sourceRoot, 'package.json')).devDependencies[sdk] ||
+      pkg.claudeCodeVersion !== version || manifest.version !== version || manifest.platforms['linux-x64'].checksum !== checksum) {
+    throw new Error('Claude Agent SDK and pinned image CLI disagree.');
+  }
   const result = buildSync({
     entryPoints: [join(sourceRoot, ENGINE_DAEMON_SOURCE)],
     absWorkingDir: sourceRoot, nodePaths: [join(packageRoot, 'node_modules')],
+    alias: { [sdk]: join(directory, 'sdk.mjs') }, metafile: true,
     bundle: true, platform: 'node', format: 'esm', target: 'node24',
     minify: true, legalComments: 'none', charset: 'utf8', write: false, logLevel: 'silent',
   });
+  if (result.outputFiles.length !== 1 || Object.values(result.metafile.outputs).some(output =>
+    output.imports.some(item => !isBuiltin(item.path)))) throw new Error('Engine daemon must be self-contained.');
   return Buffer.from(result.outputFiles[0].contents);
 }
 

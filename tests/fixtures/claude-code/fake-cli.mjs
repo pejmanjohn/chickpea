@@ -1,4 +1,4 @@
-// Stand-in for the pinned Claude Code CLI 2.1.345 in --print stream-json mode.
+// Stand-in for the pinned Claude Code CLI 2.1.345 in SDK stream-json mode.
 // argv: <mode> <report file> [tool name] <CLI arguments...>. The report records what the CLI received.
 import { spawn } from 'node:child_process';
 import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
@@ -14,38 +14,19 @@ const save = () => {
 };
 const print = (line) => process.stdout.write(JSON.stringify(line) + '\n');
 
-const flags = new Map();
-const allowed = [];
-for (let i = 0; i < argv.length; i++) {
-  const flag = argv[i];
-  if (['--no-session-persistence', '--strict-mcp-config', '--verbose', '--include-partial-messages', '--print'].includes(flag)) {
-    flags.set(flag, true);
-  } else if (flag === '--allowedTools') {
-    allowed.push(argv[++i]);
-  } else if (['--resume', '--mcp-config', '--permission-mode', '--tools', '--model', '--output-format', '--max-turns', '--system-prompt-file'].includes(flag)) {
-    flags.set(flag, argv[++i]);
-  } else {
-    process.stderr.write('error: unknown option ' + flag + '\n');
-    process.exit(2);
-  }
-}
-for (const required of ['--no-session-persistence', '--strict-mcp-config', '--verbose', '--print', '--mcp-config', '--model', '--system-prompt-file']) {
+const flags = new Map(argv.map(arg => {
+  const split = arg.indexOf('=');
+  return split < 0 ? [arg, true] : [arg.slice(0, split), arg.slice(split + 1)];
+}));
+for (const required of ['--no-session-persistence', '--strict-mcp-config', '--verbose', '--include-partial-messages']) {
   if (!flags.has(required)) process.exit(2);
 }
-if (flags.get('--output-format') !== 'stream-json' || flags.get('--permission-mode') !== 'dontAsk' || flags.get('--tools') !== '') process.exit(2);
-report.systemPrompt = readFileSync(flags.get('--system-prompt-file'), 'utf8');
-report.allowed = allowed;
-if (flags.has('--resume')) {
-  const path = flags.get('--resume');
-  report.resume = { path, mode: statSync(path).mode & 0o777, lines: readFileSync(path, 'utf8').trimEnd().split('\n').map(JSON.parse) };
-}
-if (mode === 'startup') save();
-report.stdin = readFileSync(0, 'utf8');
-save();
-// A CLI can quote its input in a warning. The driver must not pass that on.
-process.stderr.write('warning: prompt was ' + report.stdin + '\n');
-
-const url = JSON.parse(flags.get('--mcp-config')).mcpServers.chickpea.url;
+if (flags.get('--tools') !== '' || flags.has('--resume') !== flags.has('--await-initialize')) process.exit(2);
+report.allowed = [flags.get('--allowedTools')];
+report.control = [];
+let url;
+let tools;
+if (mode === 'startup' || mode === 'observe') save();
 let rpcId = 0;
 async function rpc(method, params, notify = false) {
   const body = { jsonrpc: '2.0', method, ...(params ? { params } : {}), ...(notify ? {} : { id: ++rpcId }) };
@@ -79,130 +60,206 @@ const session = 'fake-session';
 const delta = (text, parent = null) => print({ type: 'stream_event', parent_tool_use_id: parent, session_id: session,
   event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } });
 
-await rpc('server/discover', { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } });
-await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'claude-code', version: '2.1.345' } });
-await rpc('notifications/initialized', undefined, true);
-report.get = (await fetch(url, { headers: { accept: 'text/event-stream' } })).status;
-const { result: { tools } } = await rpc('tools/list');
-report.listed = tools.map(({ name }) => name);
-save();
-print({ type: 'system', subtype: 'init', session_id: session, tools: tools.map(({ name }) => 'mcp__chickpea__' + name) });
-print({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed' }, session_id: session });
-process.stdout.write('not json at all\n');
-
-if (mode === 'exit-nonzero') {
-  delta('partial');
-  process.exit(1);
-}
-if (mode === 'is-error') {
-  print({ type: 'result', subtype: 'success', is_error: true, result: 'API Error: 401', session_id: session });
-  process.exit(0);
+async function attach(servers) {
+  url = servers.chickpea.url;
+  await rpc('server/discover', { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } });
+  await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'claude-code', version: '2.1.345' } });
+  await rpc('notifications/initialized', undefined, true);
+  report.get = (await fetch(url, { headers: { accept: 'text/event-stream' } })).status;
+  tools = (await rpc('tools/list')).result.tools;
+  report.listed = tools.map(({ name }) => name);
+  save();
 }
 
-async function modelRequest(stream = false) {
-  if (!process.env.ANTHROPIC_BASE_URL) return;
-  const response = await fetch(process.env.ANTHROPIC_BASE_URL + '/v1/messages', {
-    method: 'POST', body: JSON.stringify({ placeholder: process.env.CLAUDE_CODE_OAUTH_TOKEN, model: flags.get('--model') }),
-  });
-  if (!response.ok) process.exit(2);
-  if (!stream) return response.text();
-  let text = '';
-  for await (const line of createInterface({ input: Readable.fromWeb(response.body) })) {
-    const part = JSON.parse(line);
-    delta(part);
-    text += part;
+const init = { commands: [], models: [], agents: [], claude_code_version: '2.1.345', session_state: 'idle' };
+let agents;
+const lines = createInterface({ input: process.stdin });
+for await (const line of lines) {
+  const { type, request_id, request, message } = JSON.parse(line);
+  if (type === 'user') {
+    report.stdin = message.content;
+    save();
+    // A CLI can quote its input in a warning. The driver must not pass that on.
+    process.stderr.write('warning: prompt was ' + report.stdin + '\n');
+    void respond().catch(() => process.exit(2));
+    continue;
   }
-  return text;
+  if (type !== 'control_request') process.exit(2);
+  report.control.push(request.subtype);
+  if (['observe', 'wrong-tools', 'hang-claim', 'refused'].includes(mode)) save();
+  let response = {};
+  switch (request.subtype) {
+    case 'initialize':
+      if (flags.has('--resume')) {
+        const path = flags.get('--resume');
+        report.resume = { path, mode: statSync(path).mode & 0o777, lines: readFileSync(path, 'utf8').trimEnd().split('\n').map(JSON.parse) };
+        report.systemPrompt = request.systemPrompt.join('\n');
+        await attach(request.mcpServers);
+      } else if (!flags.has('--await-claim') || request.mcpServers || request.systemPrompt.join('')) process.exit(2);
+      response = { ...init, mcp_servers_applied: !!request.mcpServers };
+      break;
+    case 'claim_session':
+      if (request.permission_mode !== 'dontAsk') process.exit(2);
+      process.chdir(request.cwd);
+      report.cwd = process.cwd();
+      agents = request.agents;
+      if (mode === 'hang-claim') continue;
+      response = { status: 'ok', cwd: request.cwd, session_id: session, parked_ms: 1, sdk_mcp_settled: true, initialize: init };
+      break;
+    case 'set_model':
+      if (mode === 'refused') {
+        print({ type: 'control_response', response: { subtype: 'error', request_id, error: 'unsupported model' } });
+        continue;
+      }
+      flags.set('--model', request.model);
+      report.model = request.model;
+      response = { model: request.model };
+      break;
+    case 'apply_flag_settings':
+      report.systemPrompt = agents[request.settings.agent].prompt;
+      break;
+    case 'mcp_set_servers':
+      await attach(request.servers);
+      response = { added: ['chickpea'], removed: [], errors: {} };
+      break;
+    case 'mcp_status':
+      const pending = flags.has('--resume') && report.control.filter(x => x === 'mcp_status').length === 1;
+      response = { mcpServers: [{ name: 'chickpea', status: pending ? 'pending' : 'connected', config: { type: 'http', url },
+        tools: mode === 'wrong-tools' ? [{ name: 'foreign' }] : tools.map(({ name }) => ({ name })) }] };
+      break;
+    case 'interrupt':
+      save();
+      if (mode === 'stop-mid-read') continue;
+      response = { still_queued: [] };
+      break;
+    default: process.exit(2);
+  }
+  print({ type: 'control_response', response: { subtype: 'success', request_id, response } });
 }
 
-function use(name, input, id = 'toolu_fake_1') {
-  return { type: 'tool_use', id, name: 'mcp__chickpea__' + name, input };
-}
+async function respond() {
+  print({ type: 'system', subtype: 'init', session_id: session, tools: tools.map(({ name }) => 'mcp__chickpea__' + name) });
+  print({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed' }, session_id: session });
+  process.stdout.write('not json at all\n');
 
-async function call({ id, name, input }) {
-  const reply = await rpc('tools/call', {
-    name: name.slice('mcp__chickpea__'.length), arguments: input, _meta: { 'claudecode/toolUseId': id },
-  });
-  report.calls.push(reply);
-  save();
-  print({ type: 'user', message: { content: [{
-    type: 'tool_result', tool_use_id: id, ...(reply.result.isError ? { is_error: true } : {}), content: reply.result.content,
-  }] } });
-  return reply.result.content[0].text;
-}
+  if (mode === 'interrupt') {
+    delta('waiting');
+    return;
+  }
+  if (mode === 'exit-nonzero') {
+    delta('partial');
+    process.exit(1);
+  }
+  if (mode === 'is-error') {
+    print({ type: 'result', subtype: 'success', is_error: true, result: 'API Error: 401', session_id: session });
+    process.exit(0);
+  }
 
-async function singleCall(request) {
-  print({ type: 'assistant', message: { content: [request] } });
-  return call(request);
-}
-
-function startHelper() {
-  const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
-  helper.unref();
-  process.on('exit', () => helper.kill());
-  report.helper = helper.pid;
-  save();
-}
-
-function answer(text) {
-  print({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
-  print({ type: 'result', subtype: 'success', is_error: false, result: text, session_id: session });
-}
-
-await modelRequest();
-if (mode === 'file-check') {
-  if (report.stdin.includes('<slack_file_delivery_check ')) {
-    if (report.listed.includes('bash')) {
-      await singleCall(use('bash', { command: 'printf repeated' }, 'toolu_repeat'));
-      await modelRequest();
+  async function modelRequest(stream = false) {
+    if (!process.env.ANTHROPIC_BASE_URL) return;
+    const response = await fetch(process.env.ANTHROPIC_BASE_URL + '/v1/messages', {
+      method: 'POST', body: JSON.stringify({ placeholder: process.env.CLAUDE_CODE_OAUTH_TOKEN, model: flags.get('--model') }),
+    });
+    if (!response.ok) process.exit(2);
+    if (!stream) return response.text();
+    let text = '';
+    for await (const line of createInterface({ input: Readable.fromWeb(response.body) })) {
+      const part = JSON.parse(line);
+      delta(part);
+      text += part;
     }
-    await singleCall(use('complete_file_delivery', { files: [] }, 'toolu_finish'));
-    await modelRequest();
-    answer('The shell printed finished.');
-  } else {
-    await singleCall(use('bash', { command: 'printf finished' }));
-    await modelRequest();
-    answer('It printed finished.');
+    return text;
   }
-} else if (mode === 'memory') {
-  if (report.resume) {
-    delta('I saved the new hours.');
-    answer('I saved the new hours.');
-  } else {
-    const inspect = use('inspect_memory', { agentId: 'agent_sprout' });
-    const { result: { revision } } = JSON.parse(JSON.parse(await singleCall(inspect)));
-    await modelRequest();
-    const save = use('update_agent_memory', { expectedRevision: revision, body: 'The warehouse opens at nine.' }, 'toolu_save');
-    await singleCall(save);
+
+  function use(name, input, id = 'toolu_fake_1') {
+    return { type: 'tool_use', id, name: 'mcp__chickpea__' + name, input };
   }
-} else if (mode === 'stream' || mode === 'stop-stream') {
-  if (mode === 'stop-stream') startHelper();
-  await singleCall(use('stream_answer', {}));
-  answer(await modelRequest(true));
-} else if (mode === 'large-result') {
-  const page = await singleCall(use(requested, { order: '43' }));
+
+  async function call({ id, name, input }) {
+    const reply = await rpc('tools/call', {
+      name: name.slice('mcp__chickpea__'.length), arguments: input, _meta: { 'claudecode/toolUseId': id },
+    });
+    report.calls.push(reply);
+    save();
+    print({ type: 'user', message: { content: [{
+      type: 'tool_result', tool_use_id: id, ...(reply.result.isError ? { is_error: true } : {}), content: reply.result.content,
+    }] } });
+    return reply.result.content[0].text;
+  }
+
+  async function singleCall(request) {
+    print({ type: 'assistant', message: { content: [request] } });
+    return call(request);
+  }
+
+  function startHelper() {
+    const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    helper.unref();
+    process.on('exit', () => helper.kill());
+    report.helper = helper.pid;
+    save();
+  }
+
+  function answer(text) {
+    print({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+    print({ type: 'result', subtype: 'success', is_error: false, result: text, session_id: session });
+  }
+
   await modelRequest();
-  answer(page.trimEnd().split('\n').at(-1));
-} else if (mode === 'activate') {
-  await singleCall(use('activate_skill', { name: 'agent-authoring' }));
-  await modelRequest();
-  answer('I can propose workspace changes.');
-} else {
-  delta('Let me ');
-  delta('check.');
-  delta('sub-agent text', 'toolu_parent');
-  const tool = requested === undefined ? tools[0] : tools.find(({ name }) => name === requested);
-  if (!tool) process.exit(2);
-  const calls = [use(tool.name, { order: '43' })];
-  if (mode === 'two-calls' || mode === 'late-spend') calls.push(use(tool.name, { order: '44' }, 'toolu_fake_2'));
-  print({ type: 'assistant', message: { content: calls } });
-  if (mode === 'stop-mid-read') startHelper();
-  let output;
-  for (const request of calls) output = await call(request);
-  await modelRequest();
-  if (mode === 'stop-mid-read') await new Promise(() => setInterval(() => {}, 1000));
-  const prefix = 'Order ' + calls.at(-1).input.order + ': ';
-  delta(prefix);
-  delta(output);
-  answer(prefix + output);
+  if (mode === 'file-check') {
+    if (report.stdin.includes('<slack_file_delivery_check ')) {
+      if (report.listed.includes('bash')) {
+        await singleCall(use('bash', { command: 'printf repeated' }, 'toolu_repeat'));
+        await modelRequest();
+      }
+      await singleCall(use('complete_file_delivery', { files: [] }, 'toolu_finish'));
+      await modelRequest();
+      answer('The shell printed finished.');
+    } else {
+      await singleCall(use('bash', { command: 'printf finished' }));
+      await modelRequest();
+      answer('It printed finished.');
+    }
+  } else if (mode === 'memory') {
+    if (report.resume) {
+      delta('I saved the new hours.');
+      answer('I saved the new hours.');
+    } else {
+      const inspect = use('inspect_memory', { agentId: 'agent_sprout' });
+      const { result: { revision } } = JSON.parse(JSON.parse(await singleCall(inspect)));
+      await modelRequest();
+      const save = use('update_agent_memory', { expectedRevision: revision, body: 'The warehouse opens at nine.' }, 'toolu_save');
+      await singleCall(save);
+    }
+  } else if (mode === 'stream' || mode === 'stop-stream') {
+    if (mode === 'stop-stream') startHelper();
+    await singleCall(use('stream_answer', {}));
+    answer(await modelRequest(true));
+  } else if (mode === 'large-result') {
+    const page = await singleCall(use(requested, { order: '43' }));
+    await modelRequest();
+    answer(page.trimEnd().split('\n').at(-1));
+  } else if (mode === 'activate') {
+    await singleCall(use('activate_skill', { name: 'agent-authoring' }));
+    await modelRequest();
+    answer('I can propose workspace changes.');
+  } else {
+    delta('Let me ');
+    delta('check.');
+    delta('sub-agent text', 'toolu_parent');
+    const tool = requested === undefined ? tools[0] : tools.find(({ name }) => name === requested);
+    if (!tool) process.exit(2);
+    const calls = [use(tool.name, { order: '43' })];
+    if (mode === 'two-calls' || mode === 'late-spend') calls.push(use(tool.name, { order: '44' }, 'toolu_fake_2'));
+    print({ type: 'assistant', message: { content: calls } });
+    if (mode === 'stop-mid-read') startHelper();
+    let output;
+    for (const request of calls) output = await call(request);
+    await modelRequest();
+    if (mode === 'stop-mid-read') await new Promise(() => setInterval(() => {}, 1000));
+    const prefix = 'Order ' + calls.at(-1).input.order + ': ';
+    delta(prefix);
+    delta(output);
+    answer(prefix + output);
+  }
 }
