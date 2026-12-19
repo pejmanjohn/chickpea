@@ -69,6 +69,16 @@ function ownsGrant({ turn, first, opened }: Omit<Release, 'op'>, grant: EngineGr
 }
 
 type Command = Exclude<EngineLinkCall, Release | Prepare>;
+// Check both before waiting (destruction can be slow) and inside the
+// command queue (another erase may have committed while we waited).
+function eraseReceipt(slot: Slot, call: Command): EngineLinkResult | undefined {
+  if ((slot.phase !== 'closing' && slot.phase !== 'retired') || !slot.erased ||
+      call.op !== 'exchange' || !call.release || slot.erased.digest !== eraseDigest(call)) return;
+  const { spent, report } = slot.erased;
+  return { ok: true, released: true, spent, ...(report ? { report } : {}),
+    reply: { job: call.request.job, progress: { kind: 'erased' } } };
+}
+
 const refuse = (reason: EngineLinkRefusal): EngineLinkResult => ({ ok: false, reason });
 const deny = { allow: false } as const;
 const live = (slot: Slot): slot is Live => 'key' in slot;
@@ -202,6 +212,13 @@ export class EngineState {
         opening = new CompanionTiming(call.turn, job.submissionId);
         admitted = opening.start('link', 'admission');
       }
+      // An exact terminal replay only acknowledges an already committed
+      // erase. It cannot reopen a session, even across the job deadline.
+      const terminal = call.op === 'exchange' && call.release ? await store.read() : undefined;
+      if (terminal) {
+        const receipt = eraseReceipt(terminal, call);
+        if (receipt) return receipt;
+      }
       if (now() >= until || now() >= job.expiresAt) return refuse('expired');
       if (job.generation !== 1 || job.expiresAt > now() + ENGINE_GRANT_MAX_MS) return refuse('unavailable');
       if (call.op === 'claim' && (!allowed(call.turn) || !matchesRoute(call.turn, job))) return refuse('no_grant');
@@ -211,12 +228,7 @@ export class EngineState {
         demand = call.turn;
         this.demands.add(demand);
       }
-      const slot = await store.read();
-      if ((slot.phase === 'closing' || slot.phase === 'retired') && slot.erased &&
-          call.op === 'exchange' && call.release && slot.erased.digest === eraseDigest(call)) {
-        const { spent, report } = slot.erased;
-        return { ok: true, released: true, spent, ...(report ? { report } : {}), reply: { job, progress: { kind: 'erased' } } };
-      }
+      const slot = terminal ?? await store.read();
       if (slot.phase === 'retired') {
         opening = undefined; // A replay must not emit a second trace for the completed turn.
         return refuse('no_grant');
@@ -379,9 +391,11 @@ export class EngineState {
     const release = () => within(this.deps.owner(owner).release(ref, epoch), 1000);
     try {
       await release().catch(release);
+      return true;
     } catch {
       // Expiry in the owner is the backstop, including eviction here.
       console.warn({ event: 'chickpea.native_engine.release_unconfirmed' });
+      return false;
     }
   }
 
@@ -608,6 +622,8 @@ export class EngineState {
     const { store, container, now } = this.deps;
     const { job, command } = call.request;
     let slot = await store.read();
+    const receipt = eraseReceipt(slot, call);
+    if (receipt) return receipt;
     if (slot.phase === 'closing') return refuse('busy');
     if (slot.phase === 'retired') return refuse('no_grant');
     // Recheck inside the queue. An eviction, discard or expiry cannot turn a hit into a cold start.
@@ -809,7 +825,7 @@ export class EngineState {
   async restoreInactivity() {
     const slot = await this.deps.store.read().catch(() => undefined);
     // Legacy slots are cleanup-only and must still be able to run their alarm.
-    if (!slot) return;
+    if (!slot || slot.phase === 'closing' || slot.phase === 'draining') return;
     await this.deps.container.setInactivityTimeout('grant' in slot || ('epoch' in slot && this.deps.fullSeat?.(slot.epoch)) ? ENGINE_TURN_MAX_MS + MARGIN_MS : 30_000);
   }
 
@@ -922,9 +938,9 @@ export class EngineState {
 
   private closing(slot: Extract<Slot, { epoch: string }>, stop?: Release['first']): Slot {
     const now = this.deps.now();
-    const retrySince = ('retrySince' in slot && slot.retrySince) || now;
+    const retrySince = 'retrySince' in slot ? slot.retrySince ?? now : now;
     const retryAt = now + (now - retrySince >= MARGIN_MS ? MARGIN_MS : RETRY_MS);
-    if (slot.phase === 'closing') return { ...slot, retryAt, retrySince };
+    if (slot.phase === 'closing' || (slot.phase === 'draining' && !stop)) return { ...slot, retryAt, retrySince };
     if ('turn' in slot) {
       const { epoch, claim, turn } = slot;
       return stop ? { phase: 'closing', epoch, claim, firstId: stop.submissionId, retryAt, retrySince,
@@ -1006,7 +1022,7 @@ export class EngineState {
     finish?.(epoch === undefined ? 'refused' : 'ok');
     if (epoch === undefined) return refuse('no_grant');
     // EngineStore synced the closing fence and retry alarm together. Losing
-    // this first attempt to eviction is safe. Only destroy can free the slot.
+    // this first attempt to eviction is safe. The alarm owns bounded cleanup.
     if (epoch !== null) this.scheduleDestroy(epoch);
     return spent === undefined ? { ok: true } : { ok: true, spent };
   }
@@ -1058,7 +1074,7 @@ export class EngineState {
       // replaces it atomically even when another turn is waiting at cap.
       const transferring = outcome === 'cold' && slot.phase === 'draining' && [...this.demands].some(turn =>
         turn.turnJobId === slot.turn.turnJobId && engineOwnerId(turn.ownerMembershipId) === slot.claim.owner);
-      if (destroyed && !transferring) await this.returnClaim(slot.claim, epoch);
+      if (destroyed && !transferring && !slot.seatReturned) await this.returnClaim(slot.claim, epoch);
       return destroyed;
     } catch {
       return false;
@@ -1068,6 +1084,21 @@ export class EngineState {
         timing?.end();
         if (this.instance?.epoch === epoch) this.instance = undefined;
       }
+    }
+  }
+
+  async releaseOverdue(slot: Slot) {
+    // Only the synced non-spendable fence starts this clock. Never infer
+    // revocation from a lease timeout or a failed physical inspection.
+    // Return by epoch before waiting on a potentially stalled destroy.
+    if ((slot.phase === 'closing' || slot.phase === 'draining') &&
+        !slot.seatReturned && slot.retrySince !== undefined && this.deps.now() - slot.retrySince >= ENGINE_TURN_MAX_MS + MARGIN_MS &&
+        await this.returnClaim(slot.claim, slot.epoch)) {
+      const { epoch } = slot;
+      console.warn({ event: 'chickpea.native_engine.turn_cleanup', reason: 'revoked_seat_expired' });
+      await this.deps.store.change(({ slot }) => {
+        if ((slot.phase === 'closing' || slot.phase === 'draining') && slot.epoch === epoch) slot.seatReturned = true;
+      });
     }
   }
 
@@ -1090,6 +1121,7 @@ export class EngineState {
     }
     if ((slot.phase === 'draining' || slot.phase === 'closing') && now() < slot.retryAt) return store.rearm();
     const epoch = await this.revoke();
+    await this.releaseOverdue(slot);
     if (epoch) await this.serial(() => this.destroy(epoch));
     else await store.rearm();
   }

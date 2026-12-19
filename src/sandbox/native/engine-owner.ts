@@ -2,11 +2,12 @@ import { isDeepStrictEqual } from 'node:util';
 import { DurableObject, type DurableObjectState } from 'cloudflare:workers';
 import * as v from 'valibot';
 import { engineOwnerCap, engineUntil } from './engine-config.ts';
+import { within } from './engine-container.ts';
 import type { OwnerRpc } from './engine-contract.ts';
 import { engineId } from './engine-spec.ts';
 import type { EngineStorage } from './engine-store.ts';
 import {
-  drop, FULL, payer, poolSchema, pop, RETRY, SLOW, slotName, supply, ticket, turnName as name,
+  drop, FULL, payer, poolSchema, pop, RETRY, retryDelay, SLOW, slotName, supply, ticket, turnName as name,
   type Pool, type PoolAction, type PoolEngine, type PoolOwner, type Ticket,
 } from './engine-pool.ts';
 
@@ -14,7 +15,7 @@ const KEY = 'claims';
 const expiry = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
 const token = v.pipe(v.string(), v.uuid());
 const spareAddress = v.pipe(v.string(), v.regex(/^spare\/v2\/[0-9a-f]{64}\/[0-9a-f-]{36}$/));
-const claims = v.map(name, v.union([expiry, v.strictObject({ epoch: token, expiresAt: expiry, spare: v.exactOptional(spareAddress) })]));
+const claims = v.map(name, v.union([expiry, v.strictObject({ epoch: token, expiresAt: expiry, spare: v.exactOptional(spareAddress), checkingSince: v.exactOptional(expiry) })]));
 const stored = v.strictObject({ held: claims, pool: poolSchema });
 type State = { held: v.InferOutput<typeof claims>; pool?: Pool };
 const end = (entry: number | { expiresAt: number }) => typeof entry === 'number' ? entry : entry.expiresAt;
@@ -56,7 +57,8 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
           const target = entry.spare ?? (bound?.ticket.id === entry.epoch ? slotName(bound.ticket) : ref);
           expired.push({ ref, epoch: entry.epoch, target,
             ...(bound && target === ref ? { alternate: slotName(bound.ticket) } : {}) });
-          entry.expiresAt = now + SLOW;
+          entry.checkingSince ??= now;
+          entry.expiresAt = now + retryDelay(entry.checkingSince, now);
         }
       }
       if (state.pool) {
@@ -184,21 +186,33 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
     }
     v.parse(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(32)), cap);
     const full = { ok: false, reason: 'capacity' } as const;
+    const attempted = new Set<string>();
     for (;;) {
       const result = await this.#change(({ held, pool }, now) => {
         const prior = held.get(ref);
         if (expiresAt <= now || expiresAt > now + FULL + 5_000) return full;
         if (prior === undefined && held.size + (pool?.slots.length ?? 0) >= cap) {
-          const victim = pool?.slots.find(s => s.phase === 'dropping') ?? pool?.slots[0];
-          if (!victim || (victim.droppingAt !== undefined && now - victim.droppingAt >= SLOW)) return full;
-          return drop(victim, now);
+          // Rejoin a recent drop first. A failed or backed-off victim
+          // must not hide a disposable sibling from real demand.
+          const candidates = pool?.slots.filter(s => !attempted.has(s.ticket.id)) ?? [];
+          const victim = candidates.find(s => s.phase === 'dropping' && now - (s.droppingAt ?? now) < SLOW)
+            ?? candidates.find(s => s.phase !== 'dropping')
+            // A backed-off blank may already have stopped. Demand can
+            // confirm absence now instead of waiting for the next alarm.
+            ?? candidates[0];
+          if (!victim) return full;
+          return { action: drop(victim, now), fallback: candidates.length > 1 };
         }
         const until = typeof prior === 'object' && prior.epoch === epoch ? Math.max(prior.expiresAt, expiresAt) : expiresAt;
         held.set(ref, { epoch, expiresAt: until, ...(spare ? { spare } : {}) });
         return { ok: true, expiresAt: until } as const;
       });
-      if ('ok' in result) return result;
-      if (!await this.#run(result, false)) return full;
+      if (result.ok !== undefined) return result;
+      attempted.add(result.action.ticket.id);
+      const work = this.#run(result.action, false);
+      // A wedged victim must leave time for a sibling inside take's
+      // three-second RPC deadline. The timed-out drop remains fenced.
+      await (result.fallback ? within(work, 1500) : work).catch(() => false);
     }
   }
 

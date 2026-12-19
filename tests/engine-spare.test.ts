@@ -88,7 +88,7 @@ function lane(t: TestContext, execution?: Parameters<typeof setup>[1]) {
   }
   function pool() { return (storage.value as { pool: Pool })?.pool; }
   function spare() { return slotName(pool().slots[0]!.ticket); }
-  return { logs, settle, fixtures, engine, storage, job, pool, spare, get owner() { return owner; },
+  return { env, logs, settle, fixtures, engine, storage, job, pool, spare, get owner() { return owner; },
     restart(name: string) { engines.delete(id(name)); owner = new EngineOwner(ctx as never, env); } };
 }
 
@@ -187,6 +187,7 @@ test('seeded races, parked claims, active commands, crash, discard and expiry pr
   const l = lane(t);
   const seen = new Map<string, string>();
   const reverse = new Map<string, string>();
+  let stuck: string | undefined;
   let seed = 0x5eed02;
   const random = (n: number) => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 8) % n;
   const counts = { parked: 0, active: 0, stop: 0, permit: 0, crash: 0, discard: 0, release: 0, expire: 0, race: 0 };
@@ -204,13 +205,20 @@ test('seeded races, parked claims, active commands, crash, discard and expiry pr
     }
     const running = new Set<string>();
     let total = 0;
+    let forgotten = 0;
     for (const [name, f] of l.fixtures) {
       if (!f.container.api.running) continue;
       total++;
       assert.ok(f.storage.alarm, 'running without an alarm');
       const slot = (f.storage.value as EngineRecord | undefined)?.slot;
       if (!slot) {
-        assert.ok(pool?.slots.some(s => slotName(s.ticket) === name));
+        if (!pool?.slots.some(s => slotName(s.ticket) === name)) {
+          assert.equal(name, stuck);
+          const route = f.storage.route as { kind: string; droppingAt: number };
+          assert.equal(route.kind, 'blank');
+          assert.ok(Date.now() - route.droppingAt >= 660_000);
+          forgotten++;
+        }
         const placeholder = f.container.launches[0]!.placeholder;
         assert.equal((await l.engine(name).engineEgress({ op: 'spend', placeholder, seq: 1, model: turn.apiModel })).allow, false);
         assert.deepEqual(f.container.inputs, []);
@@ -224,7 +232,7 @@ test('seeded races, parked claims, active commands, crash, discard and expiry pr
       running.add(ref);
       if (slot.phase === 'active') assert.equal(slot.grant.job.hostId, ref);
     }
-    assert.ok(total <= 4);
+    assert.ok(total <= 4 + forgotten);
   }
   async function advance(ms: number) {
     t.mock.timers.tick(ms);
@@ -292,6 +300,20 @@ test('seeded races, parked claims, active commands, crash, discard and expiry pr
   }
   assert.ok(counts.parked >= 20 && counts.active >= 40);
   for (const count of Object.values(counts)) assert.ok(count >= 5);
+  await advance(680_000);
+  await l.owner.pop(payer, engineSandboxId('stuck-' + random(100)), 'claude-code', Date.now() + 15_000);
+  await check();
+  stuck = l.spare();
+  const f = l.fixtures.get(stuck)!;
+  const destroy = f.container.api.destroy;
+  f.container.api.destroy = async () => {};
+  await l.owner.inspectSlot(l.pool().slots[0]!.ticket, true);
+  await check();
+  await advance(660_000);
+  assert.ok(f.container.api.running && !l.pool());
+  f.container.api.destroy = destroy;
+  await advance(60_000);
+  assert.equal(f.container.api.running, false);
   t.diagnostic(JSON.stringify(counts));
 });
 
@@ -758,6 +780,10 @@ test('an expired occupied seat waits for physical absence, including after a col
   await l.owner.alarm();
   await l.settle();
   assert.ok((l.storage.value as { held: Map<string, unknown> })?.held?.has(job.ref));
+  assert.equal(l.storage.alarm, Date.now() + 5000);
+  t.mock.timers.tick(60_000);
+  await l.owner.alarm();
+  await l.settle();
   assert.equal(l.storage.alarm, Date.now() + 60_000);
   f.container.state.running = false;
   t.mock.timers.tick(60_000);
@@ -1021,4 +1047,270 @@ test('terminal erase replay after eviction requires the exact proof and never re
   assert.deepEqual(await erase([job.first.submissionId]), result);
   assert.equal(f.container.calls.started.length, 1);
   assert.equal(f.container.api.running, false);
+});
+
+test('overlapping terminal erases return the same release receipt for one paid answer', async t => {
+  const { l, f, job, s } = await parked(t);
+  assert.ok((await job.start()).ok && (await job.claim()).ok);
+  const rpc = l.engine(job.ref);
+  const send = (command: Exchange) => rpc.engineLink({ op: 'exchange', request: { job: job.first, command } });
+  const placeholder = f.grant()!.placeholder;
+  assert.ok((await s.engineEgress({ op: 'spend', placeholder, seq: 1, model: turn.apiModel })).allow);
+  assert.ok((await s.engineEgress({ op: 'report', placeholder, report: { seq: 1, state: 'final', responseId: 'fake',
+    usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } } })).allow);
+  assert.ok((await send({ kind: 'result', seq: 2, output: 'shipped' })).ok);
+  assert.ok((await send({ kind: 'permit', seq: 3 })).ok);
+  const answer = await send({ kind: 'poll' });
+  assert.ok(answer.ok);
+  assert.deepEqual(answer.reply, { job: job.first, progress: { kind: 'answer', text: 'Order 43: shipped' } });
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let erases = 0;
+  f.container.state.beforeFetch = async body => {
+    if (JSON.parse(body).request?.command.kind !== 'erase') return;
+    erases++;
+    entered.resolve();
+    await resume.promise;
+  };
+  const erase = () => rpc.engineLink({ op: 'exchange', request: { job: job.first, command: { kind: 'erase' } },
+    release: { turn: job.prepare.turn, first: job.first, opened: [job.first.submissionId] } });
+  const first = erase();
+  await entered.promise;
+  const retry = erase();
+  await wait(0);
+  resume.resolve();
+  const [a, b] = await Promise.all([first, retry]);
+  assert.ok(a.ok && a.released && a.spent === 1);
+  assert.deepEqual(b, a);
+  assert.deepEqual(await erase(), a);
+  await l.settle();
+  assert.equal(erases, 1);
+  assert.equal(f.container.calls.killed, 1);
+  assert.equal(f.container.inputs.length, 1);
+});
+
+test('a stuck drop cannot hide a disposable blank from the third real turn', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.mock.method(console, 'warn', () => {});
+  const { l, f, ticket } = await parked(t);
+  f.container.api.destroy = async () => {};
+  await l.owner.inspectSlot(ticket, true);
+  await l.settle();
+  t.mock.timers.tick(61_000);
+  await l.owner.alarm();
+  await l.settle();
+  assert.deepEqual(l.pool().slots.map(s => s.phase), ['dropping', 'parked']);
+  const disposable = l.fixtures.get(slotName(l.pool().slots[1]!.ticket))!;
+  for (const key of ['one', 'two', 'three']) assert.ok((await l.job(key).claim()).ok, key);
+  await l.settle();
+  assert.equal(disposable.container.calls.killed, 1);
+  assert.ok(f.container.api.running);
+  assert.deepEqual(f.container.inputs, []);
+  assert.equal(await l.owner.inspectSlot(ticket), null);
+  assert.equal([...l.fixtures.values()].filter(x => x.container.api.running).length, 4);
+});
+
+test('a revoked turn returns its seat after 660 seconds and still retries destruction without authority', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const warn = t.mock.method(console, 'warn', () => {});
+  const { l, f, job, name } = await parked(t);
+  assert.ok((await job.start()).ok && (await job.claim()).ok);
+  const placeholder = f.grant()!.placeholder;
+  const destroy = f.container.api.destroy;
+  f.container.api.destroy = async () => { throw new Error('failed'); };
+  await job.release();
+  await l.settle();
+  const held = () => (l.storage.value as { held?: Map<string, unknown> } | undefined)?.held?.has(job.ref) ?? false;
+  t.mock.timers.tick(600_000);
+  await l.engine(name).alarm();
+  await l.settle();
+  assert.ok(held());
+  l.restart(name);
+  t.mock.timers.tick(60_000);
+  const s = l.engine(name);
+  await s.alarm();
+  await l.settle();
+  assert.equal(held(), false);
+  assert.equal(f.storage.alarm, Date.now() + 60_000);
+  assert.ok(f.container.api.running);
+  assert.ok(warn.mock.calls.some(c => c.arguments[0].reason === 'revoked_seat_expired'));
+  assert.equal((await s.engineEgress({ op: 'spend', placeholder, seq: 1, model: turn.apiModel })).allow, false);
+  assert.equal((await s.engineEgress({ op: 'check', placeholder })).allow, false);
+  assert.equal((await l.job('hit').claim()).ok, false);
+  assert.equal(f.container.inputs.length, 1);
+  for (const key of ['one', 'two', 'three', 'four']) assert.ok((await l.job(key).claim()).ok);
+  assert.equal([...l.fixtures.values()].filter(x => x.container.api.running).length, 5);
+  f.container.api.destroy = destroy;
+  t.mock.timers.tick(60_000);
+  await s.alarm();
+  await l.settle();
+  assert.equal(f.container.api.running, false);
+  assert.equal((f.storage.value as EngineRecord).slot.phase, 'retired');
+});
+
+test('expired first bind is denied even while the owner still confirms the exact ticket', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { l, s, f, ticket, job } = await parked(t);
+  const binding = (await l.owner.pop(payer, job.ref, 'claude-code', job.prepare.readyBy))!;
+  await l.settle();
+  t.mock.timers.tick(675_000);
+  assert.deepEqual(await l.owner.inspectSlot(ticket), binding);
+  assert.equal((await s.spare({ op: 'forward', binding, prepare: job.prepare, call: job.prepare })).ok, false);
+  assert.equal(f.storage.value, undefined);
+  assert.equal((f.storage.route as { kind: string }).kind, 'blank');
+  await l.settle();
+});
+
+test('a late bind cannot write cold from another prepare even when the forwarded claim is valid', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { l, s, f, job } = await parked(t);
+  const binding = (await l.owner.pop(payer, job.ref, 'claude-code', job.prepare.readyBy))!;
+  t.mock.timers.tick(30_000);
+  await s.alarm();
+  await l.settle();
+  assert.equal((f.storage.route as { kind: string }).kind, 'bound');
+  for (const wrong of [{ turnJobId: 'other' }, { agentId: 'unconfigured' }]) {
+    const result = await s.spare({ op: 'forward', binding,
+      prepare: { ...job.prepare, turn: { ...job.prepare.turn, ...wrong } },
+      call: { op: 'claim', turn: job.prepare.turn, request: { job: job.first, command: startCommand } } });
+    assert.equal(result.ok, false);
+    assert.equal(f.storage.value, undefined);
+  }
+});
+
+test('recovered pop checks engine, payer and seat expiry before returning a stored binding', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { l, job } = await parked(t);
+  const pop = () => l.owner.pop(payer, job.ref, 'claude-code', job.prepare.readyBy);
+  const binding = (await pop())!;
+  await l.settle();
+  assert.equal(await l.owner.pop(payer, job.ref, 'codex', job.prepare.readyBy), null);
+  const stored = l.pool().bindings.get(job.ref)!;
+  stored.ticket.owner = engineOwnerId('other');
+  assert.equal(await pop(), null);
+  l.pool().bindings.set(job.ref, structuredClone(binding));
+  assert.deepEqual(await pop(), binding);
+  t.mock.timers.tick(675_000);
+  assert.equal(await pop(), null);
+  await l.settle();
+});
+
+test('pending routing bounds owner outage retries and stops polling a removed Agent', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const l = lane(t);
+  const pop = t.mock.method(l.owner, 'pop', async () => { throw new Error('unreachable'); });
+  const job = l.job('outage');
+  assert.equal((await job.start()).ok, false);
+  const storage = l.fixtures.get(job.ref)!.storage;
+  t.mock.timers.tick(75_000);
+  await l.engine(job.ref).alarm();
+  assert.equal(storage.alarm, Date.now() + 60_000);
+  l.env.CHICKPEA_NATIVE_ENGINES = '[]';
+  l.restart(job.ref);
+  await l.engine(job.ref).alarm();
+  assert.equal(storage.alarm, job.prepare.readyBy + 660_000);
+  t.mock.timers.tick(600_000);
+  await l.engine(job.ref).alarm();
+  assert.equal(storage.route, undefined);
+  assert.equal(storage.alarm, null);
+  assert.equal(pop.mock.callCount(), 2);
+});
+
+test('a relay reset polls before redelivery of an already accepted private tool result', async t => {
+  const { l, job, f } = await parked(t);
+  assert.ok((await job.start()).ok && (await job.claim()).ok);
+  const result = () => l.engine(job.ref).engineLink({ op: 'exchange', request: { job: job.first,
+    command: { kind: 'result', seq: 2, output: 'one-private-output' } } });
+  assert.ok((await result()).ok);
+  l.restart(job.ref);
+  assert.ok((await result()).ok);
+  assert.equal(f.container.calls.posted.filter(m => JSON.stringify(m).includes('one-private-output')).length, 1);
+});
+
+test('reconstruction during blank teardown does not refresh the inactivity timer', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.mock.method(console, 'warn', () => {});
+  const { l, f, name, ticket } = await parked(t);
+  f.container.api.destroy = async () => {};
+  await l.owner.inspectSlot(ticket, true);
+  await l.settle();
+  const resets = t.mock.method(f.container.api, 'setInactivityTimeout');
+  l.restart(name);
+  await l.engine(name).alarm();
+  await l.settle();
+  assert.equal(resets.mock.callCount(), 0);
+});
+
+test('a lost terminal reply replays after completion across the job deadline', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { l, job, f, s } = await parked(t);
+  assert.ok((await job.start()).ok && (await job.claim()).ok);
+  const rpc = l.engine(job.ref);
+  assert.ok((await rpc.engineLink({ op: 'exchange', request: { job: job.first, command: { kind: 'stop' } } })).ok);
+  const send = s.spare.bind(s);
+  let replies = 0;
+  t.mock.method(s, 'spare', async (action: Parameters<typeof send>[0]) => {
+    const result = await send(action);
+    if (action.op !== 'forward') return result;
+    assert.ok(result.ok && result.released);
+    if (++replies === 1) {
+      await l.settle();
+      assert.equal((f.storage.value as EngineRecord).slot.phase, 'retired');
+      t.mock.timers.tick(job.first.expiresAt - Date.now());
+      throw new Error('network connection lost');
+    }
+    return result;
+  });
+  const result = await rpc.engineLink({ op: 'exchange', request: { job: job.first, command: { kind: 'erase' } },
+    release: { turn: job.prepare.turn, first: job.first, opened: [job.first.submissionId] } });
+  assert.ok(result.ok && result.released);
+  assert.equal(replies, 2);
+  assert.equal(f.container.calls.killed, 1);
+  assert.equal(f.container.calls.posted.filter(m => JSON.stringify(m).includes('"kind":"erase"')).length, 1);
+});
+
+test('demand can confirm a backed-off blank is already gone before the next cleanup alarm', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.mock.method(console, 'warn', () => {});
+  const { l, f, ticket } = await parked(t);
+  for (const key of ['one', 'two', 'three']) assert.ok((await l.job(key).claim()).ok);
+  f.container.api.destroy = async () => {};
+  await l.owner.inspectSlot(ticket, true);
+  await l.settle();
+  t.mock.timers.tick(60_000);
+  await l.owner.alarm();
+  await l.settle();
+  assert.equal(l.pool().slots[0]!.checkAt, Date.now() + 60_000);
+  f.container.state.running = false;
+  assert.ok((await l.job('four').claim()).ok);
+  assert.equal(l.pool().slots.length, 0);
+  assert.equal(f.container.calls.started.length, 1);
+  assert.equal(f.container.inputs.length, 0);
+});
+
+test('the owner probe recovers a revoked seat even if destroy never answers the alarm queue', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { l, job, f } = await parked(t);
+  assert.ok((await job.start()).ok && (await job.claim()).ok);
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const returned = Promise.withResolvers<void>();
+  t.mock.method(console, 'warn', (event: { reason?: string }) => {
+    if (event.reason === 'revoked_seat_expired') returned.resolve();
+  });
+  f.container.api.destroy = async () => { entered.resolve(); await resume.promise; };
+  assert.ok((await job.release()).ok);
+  await entered.promise;
+  try {
+    t.mock.timers.tick(675_000);
+    await l.owner.alarm();
+    await Promise.race([returned.promise, wait(1000, undefined, { ref: false }).then(() => assert.fail('no expired release'))]);
+    assert.ok(f.container.api.running);
+    const state = await l.storage.get('claims') as { held?: Map<string, unknown> } | undefined;
+    assert.ok(!state?.held?.has(job.ref));
+  } finally {
+    resume.resolve();
+    await l.settle();
+  }
+  assert.equal((f.storage.value as EngineRecord).slot.phase, 'closing');
 });

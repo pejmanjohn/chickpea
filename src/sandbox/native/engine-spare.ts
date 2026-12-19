@@ -54,6 +54,7 @@ export class SpareRouter {
   private tail = Promise.resolve();
   private route: Route | undefined;
   private verified?: string;
+  private recoveredRelay = false;
   private readonly cancel = new AbortController();
   constructor(private readonly io: Routing, private readonly deps: EngineDeps, private readonly state: EngineState) {}
 
@@ -66,7 +67,10 @@ export class SpareRouter {
   private async read() {
     if (!this.route) {
       const value = await this.io.storage.get(ROUTE);
-      if (value !== undefined) this.route = v.parse(routeSchema, value);
+      if (value !== undefined) {
+        this.route = v.parse(routeSchema, value);
+        this.recoveredRelay = this.route.kind === 'remote';
+      }
     }
     return this.route;
   }
@@ -82,7 +86,10 @@ export class SpareRouter {
 
   async restore() {
     const route = await this.read();
-    if (route?.kind === 'blank') return this.deps.container.setInactivityTimeout(FULL);
+    if (route?.kind === 'blank') {
+      if (route.droppingAt === undefined) await this.deps.container.setInactivityTimeout(FULL);
+      return;
+    }
     return this.state.restoreInactivity();
   }
 
@@ -139,11 +146,14 @@ export class SpareRouter {
       op: 'forward', binding: bound, prepare, call, ...(retry ? { retry: true } : {}),
     });
     let result: EngineLinkResult;
-    try { result = await forward(); }
+    // Main can replay through a reconstructed relay without the hop's
+    // retry marker. Ask the daemon before resending any such tool output.
+    try { result = await forward(this.recoveredRelay && call.op === 'exchange' && call.request.command.kind === 'result'); }
     catch (error) {
       // Retry this hop once from the stable turn object. Never repeat pop
       // or mint a different binding. Refusals and overload are final.
       if (!isSandboxDisconnect(error)) throw error;
+      await this.deps.wait(100);
       result = await forward(true);
     }
     // Until a terminal acknowledgement a cold launch can outlive the
@@ -153,7 +163,9 @@ export class SpareRouter {
     if (terminal && result.ok) await this.serial(async () => {
       if (this.route !== route || route.retireAt !== undefined) return;
       const retireAt = Math.max(bound.expiresAt, terminal.expiresAt + 60_000);
-      await this.save({ ...route, retireAt }, retireAt);
+      // Shortening retention is best effort. The old alarm is already
+      // durable and a confirmed erase must still reach the caller.
+      await this.save({ ...route, retireAt }, retireAt).catch(() => {});
     });
     return result;
   }
@@ -168,7 +180,11 @@ export class SpareRouter {
 
   async spare(action: PoolAction | Forward | Vacancy): Promise<EngineLinkResult> {
     if (action.op === 'vacant') {
-      const { container } = this.deps;
+      const { container, store } = this.deps;
+      // The owner's independent probe can reach the durable fence even
+      // while an earlier destroy blocks the alarm queue. Only physical
+      // absence gets a positive vacancy reply.
+      await this.state.releaseOverdue(await store.read());
       return !container.running && await container.inspect() === null ? ok : denied;
     }
     const slot = v.parse(ticket, action.op === 'forward' ? action.binding.ticket : action.ticket);
@@ -338,9 +354,21 @@ export class SpareRouter {
         return;
       }
       if (route?.kind === 'pending' && now() >= route.prepare.readyBy) {
-        // Resolve a lost reply before permitting a local reservation.
-        await this.save(route, now() + RETRY);
-        await this.choose(route.prepare);
+        // A lost pop cannot be recovered after the last possible seat
+        // end. Keep the fence until then if configuration has changed.
+        const { turn, engine, readyBy } = route.prepare;
+        const end = Math.min(until, readyBy + FULL);
+        if (now() >= end) {
+          await store.clear();
+          this.route = undefined;
+          return;
+        }
+        if (!this.io.here(engineSandboxId(turn.turnJobId)) || !this.io.eligible(turn) || engine !== selected(turn)) {
+          return this.save(route, end);
+        }
+        await this.save(route, Math.min(end, now() + retryDelay(readyBy, now())));
+        try { await this.choose(route.prepare); }
+        catch { /* The durable alarm bounds retries even if the owner is down. */ }
         return;
       }
       if (route?.kind === 'bound' && (await store.read()).phase === 'absent') {

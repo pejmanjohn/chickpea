@@ -118,7 +118,7 @@ export const engineRecord = v.strictObject({
     v.strictObject({ phase: v.literal('absent') }),
     v.strictObject({ phase: v.literal('preparing'), ...spare }),
     v.strictObject({ phase: v.literal('parked'), ...spare, boot: epoch, nonce: epoch }),
-    v.strictObject({ phase: v.literal('draining'), epoch, claim, turn: turnRef, retryAt: count, retrySince: v.exactOptional(count) }),
+    v.strictObject({ phase: v.literal('draining'), epoch, claim, turn: turnRef, retryAt: count, retrySince: v.exactOptional(count), seatReturned: v.exactOptional(v.literal(true)) }),
     // New launch fences need only the job id. Read the original full reference too.
     v.strictObject({ phase: v.literal('cold'), turn: v.union([v.strictObject({ turnJobId: text }), turnRef]), collectAt: count,
       // Cancellation arrived before reservation. Fence a late prepare without charging a launch.
@@ -127,7 +127,7 @@ export const engineRecord = v.strictObject({
     v.strictObject({ phase: v.literal('starting'), ...live, claim, readyBy: count }),
     v.strictObject({ phase: v.literal('binding'), ...live, claim, readyBy: count }),
     v.strictObject({ phase: v.literal('active'), ...live, claim, boot: epoch }),
-    v.strictObject({ phase: v.literal('closing'), epoch, erased, firstId: job.entries.submissionId, claim, retryAt: count, retrySince: v.exactOptional(count), collectAt: count, spent: v.exactOptional(count) }),
+    v.strictObject({ phase: v.literal('closing'), epoch, erased, firstId: job.entries.submissionId, claim, retryAt: count, retrySince: v.exactOptional(count), seatReturned: v.exactOptional(v.literal(true)), collectAt: count, spent: v.exactOptional(count) }),
     v.strictObject({ phase: v.literal('retired'), erased, firstId: job.entries.submissionId, collectAt: count, spent: v.exactOptional(count) }),
   ]),
 });
