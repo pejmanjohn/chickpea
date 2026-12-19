@@ -2,10 +2,11 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const [mode, log, endpoint] = process.argv.slice(2);
+let selected;
 async function model() {
   if (mode !== 'intercept' && !mode.startsWith('slack-')) return;
   const { tokens } = JSON.parse(readFileSync(process.env.CODEX_HOME + '/auth.json', 'utf8'));
-  const response = await fetch(endpoint, { method: 'POST', body: JSON.stringify({ placeholder: tokens.access_token, model: 'gpt-5.5' }) });
+  const response = await fetch(endpoint, { method: 'POST', body: JSON.stringify({ placeholder: tokens.access_token, model: selected }) });
   if (!response.ok) process.exit(2);
   await response.text();
 }
@@ -31,15 +32,16 @@ function finish() {
 let slackRead;
 createInterface({ input: process.stdin }).on('line', async line => {
   appendFileSync(log, line + '\n');
-  const { id, method } = JSON.parse(line);
+  const { id, method, params } = JSON.parse(line);
   if (mode === 'hold-' + method || method === 'initialized') return;
   if (method === 'initialize') {
     send({ id, result: { userAgent: 'chickpea/0.179.0 (fixture)' } });
   } else if (method === 'thread/start') {
     if (mode === 'thread-error') return send({ id, error: { code: -32600, message: 'sensitive' } });
-    slackRead = JSON.parse(line).params.dynamicTools.find(tool => tool.name.includes('mcp__'))?.name;
+    selected = params.model;
+    slackRead = params.dynamicTools.find(tool => tool.name.includes('mcp__'))?.name;
     send({ id, result: {
-      isolatedDynamicTools: mode !== 'defaults', model: 'gpt-5.5', modelProvider: 'bridge',
+      isolatedDynamicTools: mode !== 'defaults', model: selected, modelProvider: 'bridge',
       thread: { id: 'thread', ephemeral: true, environments: [] }, approvalPolicy: 'never',
       sandbox: { type: 'readOnly', networkAccess: false },
     } });
@@ -61,6 +63,11 @@ createInterface({ input: process.stdin }).on('line', async line => {
         call.params.arguments = { order: '43' };
         return send(call);
       }
+      case 'isolated-warning':
+        notify('warning', { message: 'Code Mode is unavailable because failed to spawn code-mode host ' +
+          '/opt/chickpea/engine/codex/bin/codex-code-mode-host: host executable was not found. Code mode will fail closed; ' +
+          'enable `features.code_mode_host` and install `codex-code-mode-host`.' });
+        return finish();
       case 'warning': return notify('warning', { message: 'sensitive' });
       case 'turn-error':
       case 'stream-error':

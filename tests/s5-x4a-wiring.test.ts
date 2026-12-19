@@ -64,6 +64,11 @@ for (const engine of ['claude-code', 'codex'] as const) {
       assert.equal(request.redirect, 'manual');
       assert.equal(request.headers.get('chatgpt-account-id'), isCodex ? 'fixture-account' : null);
       assert.equal(f.storage.synced, true);
+      if (request.method === 'GET') {
+        assert.equal(request.url, base + models);
+        assert.equal(f.grant()!.spent, 0);
+        return Response.json({ models: [{ slug: binding.model }] });
+      }
       sent.push(f.grant()!.spent);
       return new Response(isCodex ? sse({ type: 'response.completed', response: { id: 'resp', status: 'completed',
         usage: { input_tokens: 12, input_tokens_details: { cached_tokens: 2 }, output_tokens: 3, total_tokens: 15 } } }) :
@@ -84,7 +89,9 @@ for (const engine of ['claude-code', 'codex'] as const) {
       const { placeholder } = JSON.parse(raw);
       if (isCodex && !sent.length) {
         assert.equal(f.grant()!.permittedSeq, 1);
-        await startup(models, placeholder);
+        const catalog = await send(new Request(base + models, { headers: { ...headers, authorization: 'Bearer ' + placeholder } }));
+        assert.deepEqual(await catalog.json(), { models: [{ slug: binding.model }] });
+        assert.equal(f.grant()!.spent, 0);
       }
       const response = await send(model(placeholder));
       res.writeHead(response.status).end(await response.text());
@@ -125,6 +132,10 @@ for (const engine of ['claude-code', 'codex'] as const) {
     await link.exchange({ job: link.job, command: { kind: 'permit', seq: permit.seq } });
     const answer = await poll();
     assert.equal(f.grant()?.session, 'stopping');
+    if (isCodex) {
+      const ended = await send(new Request(base + models, { headers: { ...headers, authorization: 'Bearer ' + placeholder } }));
+      assert.equal(ended.status, 520);
+    }
     assert.equal((await send(model(placeholder))).status, 520);
     assert.equal(host.takeReport()?.seq, permit.seq);
     await link.exchange({ job: link.job, command: { kind: 'erase' } }, true);
@@ -133,7 +144,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
     assert.ok(await host.release());
     assert.deepEqual(answer, { kind: 'answer', text: isCodex ? 'OK' : 'Order 43: OK' });
     assert.deepEqual(sent, [1, 2]);
-    assert.deepEqual(reads, isCodex ? [1, 2] : []);
+    assert.deepEqual(reads, isCodex ? [0, 1, 2] : []);
     assert.doesNotMatch(readFileSync(log, 'utf8'), /fixture-token|fixture-account/);
   });
 

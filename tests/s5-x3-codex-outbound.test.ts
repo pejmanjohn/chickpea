@@ -9,9 +9,9 @@ const decide = (patch: object = {}, extra: Record<string, string> = {}, url = en
   new Request(url, { method: 'POST', headers: { ...headers, ...extra }, body: JSON.stringify({ ...body, ...patch }) }), binding,
 );
 
-test('only the three stock startup GETs receive a local 404', async () => {
+test('only the three stock startup GETs receive a local 404 while parked', async () => {
   for (const path of ['codex/models?client_version=0.179.0', 'wham/accounts/check', 'wham/settings/user']) {
-    assert.deepEqual(await decideCodexEgress(new Request(base + path, { headers }), binding), { kind: 'local', status: 404, placeholder });
+    assert.deepEqual(await decideCodexEgress(new Request(base + path, { headers }), { ...binding, model: '' }), { kind: 'local', status: 404, placeholder });
   }
   for (const path of ['codex/models', 'codex/models?client_version=0.179.1', 'wham/settings/user?', 'wham/accounts/check/x', 'codex/responses']) {
     assert.equal((await decideCodexEgress(new Request(base + path, { headers }), binding)).kind, 'deny');
@@ -273,6 +273,7 @@ test('Codex refusals log the safe code and parameter independently, never provid
     });
   }
   await check({ code, param }, { errorCode: code, errorParam: param });
+  await check({ code: 'model_not_found' }, { errorCode: 'model_not_found' });
   for (const field of ['model', 'instructions', 'reasoning.effort', 'input[0].content[2].type',
     'session_id', 'tools.0.function.name', 'client_metadata.x-codex-turn-metadata']) {
     await check({ code: 'unsupported-value', param: field }, { errorCode: 'unsupported-value', errorParam: field });
@@ -292,4 +293,105 @@ test('Codex refusals log the safe code and parameter independently, never provid
   await check({ code: null, param: null, message: 'Third-party apps now draw from your extra usage' }, {});
   await check({ type: 'private', code, param }, { errorType: 'other', errorCode: code, errorParam: param });
   await check({ code, param, message: 'x'.repeat(17 * 1024) }, { errorType: 'other' });
+});
+
+const modelsUrl = base + 'codex/models?client_version=0.179.0';
+
+test('only a verified Codex launch can read model metadata, without spending or disclosing either credential', async t => {
+  const logs = t.mock.method(console, 'log', () => {});
+  let reads = 0;
+  let active = false;
+  const env = {
+    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
+    get NATIVE_ENGINE_CODEX_AUTH() {
+      reads++;
+      return JSON.stringify({ accessToken: 'fixture-token', accountId: 'fixture-account' });
+    },
+    ENGINE: { idFromString: String, get: () => ({
+      async engineEgress(call: unknown) {
+        assert.deepEqual(call, { op: 'check', placeholder });
+        return active ? { allow: true, seq: 1, binding: { model, effort: 'low', digest: catalogDigest(binding.tools) } }
+          : { allow: true, seq: 0 };
+      },
+    }) },
+  };
+  const models = [{ slug: 'gpt-6.1-terra', visibility: 'list', priority: 4, description: 'private' },
+    { slug: 'gpt-6.3-astra', visibility: 'list', priority: 1 }];
+  let reply = Response.json({ models, private: 'private' }, { headers: { 'set-cookie': 'private' } });
+  const handler = engineOutbound({ now: () => 0, async fetch(input, init) {
+    const request = new Request(input, init);
+    assert.equal(request.url, modelsUrl);
+    assert.equal(request.method, 'GET');
+    assert.equal(request.body, null);
+    assert.equal(request.redirect, 'manual');
+    assert.deepEqual(Object.fromEntries(request.headers), {
+      accept: 'application/json', authorization: 'Bearer fixture-token', 'chatgpt-account-id': 'fixture-account',
+      originator: 'chickpea', 'user-agent': headers['user-agent'],
+    });
+    return reply;
+  } });
+  const send = (extra = {}, url = modelsUrl) => handler(new Request(url, { headers: { ...headers, ...extra } }),
+    env, { engine: 'codex', containerId: 'a'.repeat(64) });
+  assert.equal((await send()).status, 404);
+  active = true;
+  for (const url of [modelsUrl + '&extra', modelsUrl.replace('https:', 'http:'), base + 'wham/accounts/check', base + 'wham/settings/user']) {
+    assert.equal((await send({}, url)).status, url.includes('wham') ? 404 : 520);
+  }
+  for (const key of ['cookie', 'api-key', 'authorization', 'chatgpt-account-id', 'originator', 'user-agent', 'upgrade', 'content-length']) {
+    assert.equal((await send({ [key]: 'private' })).status, 520);
+  }
+  assert.equal(reads, 0);
+  const response = await send();
+  assert.equal(response.status, 200);
+  assert.equal(reads, 1);
+  assert.deepEqual(await response.json(), { models });
+  assert.equal(response.headers.has('set-cookie'), false);
+  assert.deepEqual(JSON.parse(String(logs.mock.calls.at(-1)!.arguments[0])).models, models.map(m => m.slug));
+  for (reply of [
+    Response.redirect('https://example.invalid/private'), Response.json({ models }, { status: 401 }),
+    Response.json({ models: [{ slug: 'gpt-6.1-terra', description: 'fixture-token' }] }),
+    Response.json({ models: [{ slug: 'gpt-6.1-terra', description: 'fixture-account' }] }),
+    Response.json({ models: [{ slug: 'private@example.invalid' }] }), new Response('private'),
+    new Response('x'.repeat(2 * 1024 * 1024 + 1)),
+  ]) {
+    const result = await send();
+    assert.ok(!result.ok);
+    assert.doesNotMatch(await result.text(), /private|fixture/);
+  }
+  assert.doesNotMatch(JSON.stringify(logs.mock.calls.map(c => c.arguments)), /private|fixture|cpe-codex/);
+});
+
+test('Responses Lite carries exactly the grant tools in the leading functions namespace', async () => {
+  const model = 'gpt-6.1-terra';
+  const { tools, ...baseBody } = body;
+  const namespace = { type: 'namespace', name: 'functions', description: '', tools };
+  const added = { type: 'additional_tools', id: 'at_1', role: 'developer', tools: [namespace] };
+  const lite = 'x-openai-internal-codex-responses-lite';
+  const request = {
+    ...baseBody, model, input: [added, message], parallel_tool_calls: false,
+    reasoning: { effort: 'low', context: 'all_turns' },
+    client_metadata: { ...body.client_metadata, 'x-codex-turn-metadata': JSON.stringify({
+      ...meta, model, node_repl_auto_review_required: true,
+    }) },
+  };
+  const check = (patch = {}, flag = 'true', digest = catalogDigest(binding.tools)) => decideCodexEgress(new Request(endpoint, {
+    method: 'POST', headers: { ...headers, [lite]: flag }, body: JSON.stringify({ ...request, ...patch }),
+  }), { ...binding, model, tools: digest });
+  const checked = await check();
+  assert.equal(checked.kind, 'responses');
+  const rebuilt = checked.rebuild({ accessToken: 'fixture-token', accountId: 'fixture-account' });
+  assert.equal(rebuilt.headers.get(lite), 'true');
+  assert.deepEqual(await rebuilt.json(), request);
+  assert.equal((await check({ input: [message] }, 'true', catalogDigest([]))).kind, 'responses');
+  const call = { ...body.input[1], namespace: 'functions' };
+  assert.equal((await check({ input: [added, message, call, body.input[2]] })).kind, 'responses');
+  assert.equal((await check({ input: [added, message, { ...call, namespace: 'other' }] })).kind, 'deny');
+  assert.equal((await check({}, 'false')).kind, 'deny');
+  for (const change of [
+    { tools }, { model: 'gpt-6.3-astra' }, { input: [message] }, { input: [added, added, message] },
+    { input: [message, added] }, { service_tier: 'priority' }, { parallel_tool_calls: true },
+    { reasoning: { effort: 'high', context: 'all_turns' } },
+    ...[{ name: 'other' }, { tools: [] }, { tools: [tool, tool] }, { tools: [{ ...tool, type: 'web_search' }] },
+      { tools: [{ ...tool, parameters: {} }] }].map(patch => ({ input: [{ ...added, tools: [{ ...namespace, ...patch }] }, message] })),
+  ]) assert.equal((await check(change)).kind, 'deny');
 });

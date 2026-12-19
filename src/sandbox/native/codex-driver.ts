@@ -313,7 +313,16 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
     const method = msg.method;
     check(typeof method === 'string');
     if (!('id' in msg) && method === 'error') return protocolFailure(failureCode(object(msg.params).error));
-    if (!('id' in msg) && method === 'warning') return protocolFailure('codex_warning');
+    if (!('id' in msg) && method === 'warning') {
+      // 0.179.0 probes its separate Code Mode host even in isolatedDynamicTools
+      // mode. Only our mounted functions are available, with no host to start.
+      const warning = object(msg.params);
+      if (threadId && warning.threadId === threadId && warning.message ===
+          'Code Mode is unavailable because failed to spawn code-mode host ' + CODEX_BINARY +
+          '-code-mode-host: host executable was not found. Code mode will fail closed; ' +
+          'enable `features.code_mode_host` and install `codex-code-mode-host`.') return;
+      return protocolFailure('codex_warning');
+    }
     if (!('id' in msg) && !notifications.has(method)) {
       const kind = ['account', 'thread', 'turn', 'item'].find(
         prefix => method === prefix || method.startsWith(prefix + '/')) ?? 'other';

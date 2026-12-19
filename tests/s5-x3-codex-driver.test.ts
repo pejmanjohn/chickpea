@@ -332,3 +332,11 @@ for (const [mode, reason] of [
   assert.doesNotMatch(JSON.stringify(warn.mock.calls.map(c => c.arguments)), /sensitive/);
   await run.erase();
 });
+
+test('the pinned missing Code Mode host warning leaves isolated tools available', async () => {
+  using f = fixture('isolated-warning');
+  const run = (await codexDriver.prepare(f.launch)).claim({ ...f.turn, model: 'openai/gpt-6.1-terra' });
+  assert.equal(await run.result, 'OK');
+  assert.equal(f.frames()[2].params.model, 'gpt-6.1-terra');
+  await run.erase();
+});

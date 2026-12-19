@@ -433,6 +433,7 @@ async function refusalClass(body: ReadableStream<Uint8Array> | null, anthropic: 
 
 type CodexRefusal = Extract<CodexDecision, { kind: 'deny' }>['reason'];
 type Outcome = { response: Response; seq?: number; requestId?: string; limits?: Counted } & RefusalClass & (
+  | { decision: 'models'; models: string[] }
   | { decision: 'forwarded' | 'upstream_refused' | 'local' }
   | { decision: 'denied_request' | 'denied_grant' | 'failed'; reason?: CodexRefusal }
   | { decision: 'denied_content'; reason: Refusal }
@@ -458,10 +459,11 @@ class OutboundTiming extends EngineTiming {
 }
 
 type Arrival = Extract<EngineEgressResult, { allow: true }>;
+type ModelList = Extract<CodexDecision, { kind: 'models' }>;
 type Forward = { model: string; send(env: OutboundEnv, deps: EngineOutboundDeps): Promise<Response> };
 interface Policy {
   identify(request: Request): { placeholder: string; local: boolean; headers?: Headers; beta?: boolean } | Outcome | undefined;
-  validate(request: Request, arrival: Arrival, placeholder: string, timing: OutboundTiming, prepared: { headers?: Headers; beta?: boolean }): Promise<Forward | Outcome>;
+  validate(request: Request, arrival: Arrival, placeholder: string, timing: OutboundTiming, prepared: { headers?: Headers; beta?: boolean }): Promise<Forward | Outcome | ModelList>;
   scan: typeof usageScanner;
   anthropicHeaders: boolean;
 }
@@ -505,10 +507,11 @@ const policies: Record<typeof specs[EngineId]['policy'], Policy> = {
       const { binding } = arrival;
       if (!binding && request.method !== 'GET') return denied('denied_grant');
       const decision = await timing.measure('provider', 'body_read', () => decideCodexEgress(request, {
-        placeholder, model: binding?.model ?? '', effort: binding?.effort ?? '', tools: binding?.digest ?? [],
+        placeholder, model: arrival.seq && binding ? binding.model : '', effort: binding?.effort ?? '', tools: binding?.digest ?? [],
       }), result => result.kind === 'deny');
       if (decision.kind === 'local') return localReply(arrival.seq);
       if (decision.kind === 'deny') return denied('denied_request', decision.reason);
+      if (decision.kind === 'models') return decision;
       return { model: decision.model, async send(env, deps) {
         const credential = codexAuth(env.NATIVE_ENGINE_CODEX_AUTH);
         if (!credential) throw new Error('Invalid credential.');
@@ -528,6 +531,28 @@ const policies: Record<typeof specs[EngineId]['policy'], Policy> = {
 
 function localReply(seq: number): Outcome {
   return { response: json(404, NOT_FOUND_BODY), decision: 'local', seq };
+}
+
+// An active check already verified this launch. Catalog reads cannot spend
+// a permit. Pass only the models array, without headers or error text.
+async function codexModels(
+  decision: ModelList, env: OutboundEnv, deps: EngineOutboundDeps, seq: number,
+): Promise<Outcome> {
+  const credential = codexAuth(env.NATIVE_ENGINE_CODEX_AUTH);
+  if (!credential) return denied('denied_grant');
+  const upstream = await deps.fetch(decision.rebuild(credential));
+  if (upstream.status !== 200) {
+    await upstream.body?.cancel();
+    return { decision: 'upstream_refused', response: json(upstream.status >= 400 ? upstream.status : 502, UPSTREAM_ERROR_BODY), seq };
+  }
+  const bytes = await readCapped(upstream.body, 2 * 1024 * 1024);
+  if (!bytes) return denied('failed');
+  const { models } = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  if (!Array.isArray(models) || models.length > 128 || !models.every(m =>
+    typeof m?.slug === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(m.slug))) return denied('failed');
+  const body = JSON.stringify({ models });
+  if (body.includes(credential.accessToken) || body.includes(credential.accountId)) return denied('failed');
+  return { decision: 'models', models: models.map(m => m.slug), response: json(200, body), seq };
 }
 
 async function answer(
@@ -555,6 +580,10 @@ async function answer(
   if (decision.local) timing.refs = arrival.timing;
   const checked = await policy.validate(request, arrival, placeholder, timing, decision);
   if ('response' in checked) return checked;
+  if ('kind' in checked) {
+    if (!arrival.seq || !arrival.binding || request.signal.aborted || Date.now() >= until) return denied('denied_grant');
+    return codexModels(checked, env, deps, arrival.seq);
+  }
   const spend = await timing.measure('provider', 'grant_spend',
     () => stub.engineEgress({ op: 'spend', placeholder, model: checked.model, seq: arrival.seq }), result => !result.allow);
   if (spend.allow) timing.refs = spend.timing;
@@ -672,6 +701,7 @@ export function engineOutbound(deps: EngineOutboundDeps) {
     console.log(JSON.stringify({
       component: 'engine_egress', event: 'request', decision: outcome.decision,
       ...('reason' in outcome ? { reason: outcome.reason } : {}),
+      ...(outcome.decision === 'models' ? { models: outcome.models } : {}),
       method: LOGGED_METHODS.has(request.method) ? request.method : 'other', path: loggedPath(request.url),
       status: outcome.response.status, seq: outcome.seq, requestId: outcome.requestId, ms: deps.now() - began,
       limits: outcome.limits, errorType: outcome.errorType, planRefusal: outcome.planRefusal,

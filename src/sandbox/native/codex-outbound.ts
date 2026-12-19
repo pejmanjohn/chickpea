@@ -6,8 +6,10 @@ import type { EngineReport } from './engine-contract.ts';
 
 const BASE = 'https://chatgpt.com/backend-api/';
 const RESPONSES = BASE + 'codex/responses';
+const MODELS = BASE + 'codex/models?client_version=0.179.0';
+const LITE = 'x-openai-internal-codex-responses-lite';
 const STARTUP = new Map([
-  [BASE + 'codex/models?client_version=0.179.0', 'models'],
+  [MODELS, 'models'],
   [BASE + 'wham/accounts/check', 'accounts'],
   [BASE + 'wham/settings/user', 'settings'],
 ]);
@@ -43,13 +45,14 @@ type Refusal = 'route' | 'headers' | 'placeholder' | 'body_size' | 'body_syntax'
 export type CodexDecision =
   | { kind: 'deny'; reason: Refusal }
   | { kind: 'local'; placeholder: string; status: 404 }
+  | { kind: 'models'; placeholder: string; rebuild(credential: Credential): Request }
   | { kind: 'responses'; placeholder: string; model: string; rebuild(credential: Credential): Request };
 
 const turnMetadata = v.strictObject({
   installation_id: uuid, session_id: uuid, thread_id: uuid, agent_name: v.literal('/root'), turn_id: uuid,
   window_id: v.string(), window_number: v.literal(0), context_window_id: uuid, request_kind: v.literal('turn'),
   history_initialization: v.literal('new'), root_turn_id: uuid, sandbox: v.literal('seccomp'),
-  sandbox_mode: v.literal('read-only'), auto_review_enabled: v.literal(false), node_repl_auto_review_required: v.literal(false),
+  sandbox_mode: v.literal('read-only'), auto_review_enabled: v.literal(false), node_repl_auto_review_required: v.boolean(),
   node_repl_disabled: v.literal(false), turn_started_at_unix_ms: count, analytics_enabled: v.literal(false),
   model: v.pipe(v.string(), v.regex(/^[\w.-]{1,128}$/)), reasoning_effort: identifier,
 });
@@ -58,39 +61,59 @@ const metadata = v.strictObject({
   'x-codex-turn-metadata': v.pipe(v.string(), v.maxLength(4096)), session_id: uuid, thread_id: uuid, turn_id: uuid, root_turn_id: uuid,
 });
 
-function validMetadata(meta: v.InferOutput<typeof metadata>, session: string, binding: CodexBinding) {
+function validMetadata(meta: v.InferOutput<typeof metadata>, session: string, binding: CodexBinding, lite: boolean) {
   const raw: unknown = JSON.parse(meta['x-codex-turn-metadata']);
   if (!bounded(raw)) return false;
   const data = v.safeParse(turnMetadata, raw);
   if (!data.success) return false;
   const m = data.output;
-  return meta.session_id === session && meta.thread_id === session && meta.turn_id === meta.root_turn_id &&
+  return (lite || !m.node_repl_auto_review_required) &&
+    meta.session_id === session && meta.thread_id === session && meta.turn_id === meta.root_turn_id &&
     m.session_id === session && m.thread_id === session && m.turn_id === meta.turn_id && m.root_turn_id === meta.turn_id &&
     m.installation_id === meta['x-codex-installation-id'] && m.window_id === session + ':0' &&
     meta['x-codex-window-id'] === m.window_id && m.model === binding.model && m.reasoning_effort === binding.effort;
 }
 
-const item = v.variant('type', [
+const item = (lite: boolean) => v.variant('type', [
   v.strictObject({
     type: v.literal('message'), id: identifier, role: v.picklist(['developer', 'user', 'assistant']),
     phase: v.exactOptional(v.picklist(['commentary', 'final_answer'])),
     content: v.array(v.strictObject({ type: v.picklist(['input_text', 'output_text']), text: v.string() })),
   }),
-  v.strictObject({ type: v.literal('function_call'), id: identifier, name, arguments: v.string(), call_id: identifier }),
+  v.strictObject({ type: v.literal('function_call'), id: identifier, name, arguments: v.string(), call_id: identifier,
+    namespace: v.exactOptional(lite ? v.literal('functions') : v.never()) }),
   v.strictObject({ type: v.literal('function_call_output'), id: identifier, call_id: identifier, output: v.string() }),
   v.strictObject({
     type: v.literal('reasoning'), id: identifier, encrypted_content: v.pipe(v.string(), v.regex(/^[\w+/=-]+$/)),
     summary: v.array(v.strictObject({ type: v.literal('summary_text'), text: v.string() })),
   }),
 ]);
-const bodyShape = v.strictObject({
-  model: v.pipe(v.string(), v.regex(/^[\w.-]{1,128}$/)), stream: v.literal(true), store: v.literal(false), input: v.pipe(v.array(item), v.nonEmpty()),
-  tools: v.array(v.strictObject({
-    type: v.literal('function'), name, description: v.string(), strict: v.literal(false), parameters: v.unknown(),
-  })),
-  tool_choice: v.literal('auto'), parallel_tool_calls: v.literal(true), reasoning: v.strictObject({ effort: identifier }),
-  include: v.strictTuple([v.literal('reasoning.encrypted_content')]), prompt_cache_key: uuid,
+const functions = v.array(v.strictObject({
+  type: v.literal('function'), name, description: v.string(), strict: v.literal(false), parameters: v.unknown(),
+}));
+const common = {
+  model: v.pipe(v.string(), v.regex(/^[\w.-]{1,128}$/)), stream: v.literal(true), store: v.literal(false),
+  tool_choice: v.literal('auto'), include: v.strictTuple([v.literal('reasoning.encrypted_content')]), prompt_cache_key: uuid,
   text: v.strictObject({ verbosity: v.literal('low') }), client_metadata: metadata,
+};
+const bodyShape = v.strictObject({
+  ...common, input: v.pipe(v.array(item(false)), v.nonEmpty()), tools: functions,
+  parallel_tool_calls: v.literal(true), reasoning: v.strictObject({ effort: identifier }),
+});
+
+// 0.179.0 moves isolated functions into one leading developer item for Responses Lite.
+const additionalTools = v.strictObject({
+  type: v.literal('additional_tools'), id: identifier, role: v.literal('developer'),
+  tools: v.strictTuple([v.strictObject({
+    type: v.literal('namespace'), name: v.literal('functions'), description: v.literal(''), tools: functions,
+  })]),
+});
+const liteItem = item(true);
+const liteShape = v.strictObject({
+  ...common,
+  // No additional_tools item is emitted for an empty catalog.
+  input: v.union([v.tupleWithRest([additionalTools, liteItem], liteItem), v.pipe(v.array(liteItem), v.nonEmpty())]),
+  parallel_tool_calls: v.literal(false), reasoning: v.strictObject({ effort: identifier, context: v.literal('all_turns') }),
 });
 
 function bounded(value: unknown, depth = 0): boolean {
@@ -186,27 +209,44 @@ export async function decideCodexEgress(request: Request, binding: CodexBinding)
       !constantTimeTextEqual(headers.get('authorization') ?? '', 'Bearer ' + placeholder) ||
       headers.get('chatgpt-account-id') !== 'synthetic-account') return { kind: 'deny', reason: 'placeholder' };
   if (!codexEndpoint(request)) return { kind: 'deny', reason: 'route' };
-  if (method === 'GET') return { kind: 'local', placeholder, status: 404 };
+  if (method === 'GET' && (request.url !== MODELS || !model)) return { kind: 'local', placeholder, status: 404 };
   const agent = headers.get('user-agent');
-  if (headers.get('content-type') !== 'application/json' || headers.get('accept') !== 'text/event-stream' ||
-      headers.get('originator') !== 'chickpea' || !agent ||
+  if (headers.get('originator') !== 'chickpea' || !agent ||
       !/^chickpea\/0\.179\.0 \([\w. -]{1,80}; x86_64\) unknown \(chickpea; 1\)$/.test(agent) ||
       agent.includes(placeholder)) return { kind: 'deny', reason: 'headers' };
+  if (method === 'GET') {
+    if (request.body || (headers.get('content-length') ?? '0') !== '0') return { kind: 'deny', reason: 'headers' };
+    return { kind: 'models', placeholder, rebuild({ accessToken, accountId }) {
+      return new Request(MODELS, {
+        method: 'GET', redirect: 'manual', signal,
+        headers: { accept: 'application/json', originator: 'chickpea', 'user-agent': agent,
+          authorization: 'Bearer ' + accessToken, 'chatgpt-account-id': accountId },
+      });
+    } };
+  }
+  if (headers.get('content-type') !== 'application/json' || headers.get('accept') !== 'text/event-stream') {
+    return { kind: 'deny', reason: 'headers' };
+  }
   try {
     const raw = await readBody(request);
     if (raw === undefined) return { kind: 'deny', reason: 'body_size' };
     const parsed: unknown = JSON.parse(raw);
     if (!bounded(parsed)) return { kind: 'deny', reason: 'body_syntax' };
-    const checked = v.safeParse(bodyShape, parsed, { abortEarly: true });
+    const lite = headers.get(LITE) === 'true';
+    const checked = v.safeParse(lite ? liteShape : bodyShape, parsed, { abortEarly: true });
     if (!checked.success || checked.output.model !== model || checked.output.reasoning.effort !== effort) {
       return { kind: 'deny', reason: 'body_shape' };
     }
-    const { tools, client_metadata, prompt_cache_key } = checked.output;
+    const { client_metadata, prompt_cache_key } = checked.output;
+    const first = checked.output.input[0];
+    const tools = 'tools' in checked.output ? checked.output.tools :
+      first?.type === 'additional_tools' ? first.tools[0].tools : [];
     if (!matchesTools(tools, binding)) return { kind: 'deny', reason: 'tools' };
-    if (!validMetadata(client_metadata, prompt_cache_key, binding)) return { kind: 'deny', reason: 'metadata' };
+    if (!validMetadata(client_metadata, prompt_cache_key, binding, lite)) return { kind: 'deny', reason: 'metadata' };
     const body = JSON.stringify(parsed);
     if (body.includes(placeholder)) return { kind: 'deny', reason: 'placeholder' };
     const optional: Record<string, string> = {};
+    if (lite) optional[LITE] = 'true';
     // ChatGPT uses session-id for cache affinity. This driver starts a fresh UUIDv7 thread.
     if (headers.get('session-id') === prompt_cache_key &&
         /^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(prompt_cache_key)) {
