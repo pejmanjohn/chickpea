@@ -194,7 +194,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
     await withEnv({ GITHUB_APP_ID: undefined, GITHUB_APP_PRIVATE_KEY: undefined }, () => withRunPlanLane(async lane => {
       const fixture = SLACK_FIXTURES.find(f => f.agentId === UNREADY_AGENT)!;
       const { settings, config } = lane.stores;
-      const pin = engine === 'codex' ? 'openai/gpt-5.5' : 'anthropic/claude-sonnet-4-6';
+      const pin = engine === 'codex' ? 'openai/gpt-6.1-terra' : 'anthropic/claude-sonnet-4-6';
       const route = { agentId: UNREADY_AGENT, engine, ownerMembershipId: ALICE };
       const env = { ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]), SANDBOX: {} };
       const grant = { id: 'fixture', accountLogin: 'fixture', fullName: 'fixture/example', installationId: 1, enabled: true };

@@ -91,7 +91,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
         const ownerMembershipId = lane.owner.membership.id;
         const route = { agentId: AGENT, ownerMembershipId, engine };
         const env = { ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]), SANDBOX: workspace.binding };
-        const model = engine === 'codex' ? 'openai/gpt-5.5' : 'anthropic/claude-sonnet-5-5';
+        const model = engine === 'codex' ? 'openai/gpt-6.1-terra' : 'anthropic/claude-sonnet-5-5';
         await settings.setSetting(GITHUB_SETTING_KEYS.appId, '42');
         await settings.setSetting(GITHUB_SETTING_KEYS.privateKey, 'fixture');
         await settings.setSetting(SANDBOX_SETTING_KEYS.enabled, 'true');
