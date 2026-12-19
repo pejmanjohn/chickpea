@@ -10,7 +10,7 @@ import { checkImage, cleanupArgs, consumeKey, CONTAINER_CA, ENGINE_UID, SETPRIV,
 import type { PracticeJob } from '../../state/native-practice-port.ts';
 import { legacyEngine } from './engine-spec.ts';
 import {
-  bootPreparation, daemonRequest, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS,
+  bootPreparation, CODEX_IMAGE_BYTES_HEADER, daemonRequest, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS,
   type DaemonError, type DaemonHealth, type DaemonReply, type DaemonRequest, type EngineLaunch,
 } from './daemon-protocol.ts';
 import { engineEntry, type EngineEntry } from './engine-registry.ts';
@@ -112,7 +112,7 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
         finally { turn.signal.removeEventListener('abort', ended); ended(); }
       },
     }, {
-      media: harness === 'claude-code', maxResultLength: MAX_ENGINE_RESULT_LENGTH, maxLaunchMs: ENGINE_TURN_MAX_MS,
+      media: true, maxResultLength: MAX_ENGINE_RESULT_LENGTH, maxLaunchMs: ENGINE_TURN_MAX_MS,
       changed() { current.wake?.(); },
       async firstPermit() {
         ready.resolve(true);
@@ -323,6 +323,7 @@ export function serveEngineDaemon(handle: (input: DaemonInput) => Promise<Daemon
       // Old companions validate the JSON envelope strictly and ignore HTTP headers.
       res.writeHead(status, {
         'content-type': 'application/json', [ENGINE_IMAGE_BYTES_HEADER]: MAX_ENGINE_IMAGE_BYTES,
+        [CODEX_IMAGE_BYTES_HEADER]: MAX_ENGINE_IMAGE_BYTES,
       }).end(JSON.stringify(reply));
     })().catch(() => {
       if (!res.headersSent) res.writeHead(500);

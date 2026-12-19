@@ -8,6 +8,7 @@ export const ENGINE_DAEMON_PROTOCOL = 5;
 export const ENGINE_TURN_MAX_MS = 600_000;
 export const ENGINE_KEY_HEADER = 'x-chickpea-engine-key';
 export const ENGINE_IMAGE_BYTES_HEADER = 'x-chickpea-image-bytes';
+export const CODEX_IMAGE_BYTES_HEADER = 'x-chickpea-codex-image-bytes';
 export const MAX_HOLD_MS = 10_000;
 
 const version = v.literal(ENGINE_DAEMON_PROTOCOL);

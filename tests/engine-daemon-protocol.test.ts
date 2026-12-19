@@ -97,7 +97,7 @@ test('protocol five rejects four at health, readiness and every command', () => 
   for (const request of [prepare, start, poll]) assert.equal(accepts(daemonRequest, { ...request, v: 4 }), false);
 });
 
-test('only successful Claude results can carry one image up to 8 MiB', () => {
+test('only successful native engine results can carry one image up to 8 MiB', () => {
   const bytes = Buffer.alloc(8 * 1024 * 1024);
   bytes.set([255, 216, 255]);
   const image = { mediaType: 'image/jpeg', bytes: bytes.toString('base64') };
@@ -132,7 +132,7 @@ test('only successful Claude results can carry one image up to 8 MiB', () => {
     { images: [{ ...image, bytes: '/9j/\n' }] }, { images: [{ ...image, mediaType: 'image/gif' }] },
     { images: [{ ...image, mediaType: 'image/tiff' }] },
   ]) assert.equal(accepts(daemonRequest, { ...poll, request: { job, command: { ...command, ...fields } } }), false);
-  assert.equal(accepts(daemonRequest, { ...poll, request: { job: { ...job, harness: 'codex' }, command } }), false);
+  assert.equal(accepts(daemonRequest, { ...poll, request: { job: { ...job, harness: 'codex' }, command } }), true);
 
   const call = { name: 'lookup', callId: 'toolu_1', args: {}, output: 'receipt' };
   const restore = { ...prepare, kind: 'restore', request: start.request, launch: { ...launch, restore: [call] } };

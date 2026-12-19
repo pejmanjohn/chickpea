@@ -111,7 +111,7 @@ export function setup(t: TestContext, execution?: DaemonOptions['execution']) {
           key: request.headers.get(ENGINE_KEY_HEADER) ?? undefined, body,
         });
         return output.body === undefined ? new Response(null, { status: output.status }) : Response.json(output.body, {
-          status: output.status, headers: { 'x-chickpea-image-bytes': '8388608' },
+          status: output.status, headers: { 'x-chickpea-image-bytes': '8388608', 'x-chickpea-codex-image-bytes': '8388608' },
         });
       }
     },

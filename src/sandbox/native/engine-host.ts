@@ -244,7 +244,7 @@ function createHost(
             throw new EngineLinkRefused(result.reason);
           }
           if (result.spent === undefined) throw new EngineLinkRefused('unavailable');
-          if (command.kind === 'start' && selected(turn) === 'claude-code' && result.media === true) {
+          if (command.kind === 'start' && result.media === true) {
             // The first media-capable peers accepted 1 MiB per picture.
             maxImageBytes = Math.min(result.maxImageBytes ?? 1024 * 1024, MAX_ENGINE_IMAGE_BYTES);
           }

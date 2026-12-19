@@ -44,6 +44,9 @@ export const MAX_ENGINE_RESULT_IMAGES = 1;
 export const MAX_ENGINE_IMAGE_BYTES = 8 * 1024 * 1024;
 export const MAX_ENGINE_LINK_BYTES = 4 * 1024 * 1024;
 const MAX_IMAGE_BASE64 = 4 * Math.ceil(MAX_ENGINE_IMAGE_BYTES / 3);
+// Codex can replay the entire original, including an 8 MiB JPEG.
+export const MAX_CODEX_TEXT_BYTES = 2 * 1024 * 1024;
+export const MAX_CODEX_RESPONSES_BYTES = MAX_CODEX_TEXT_BYTES + MAX_IMAGE_BASE64;
 // The original Messages allowance plus four 1 MiB base64-encoded pictures,
 // independent of the size of a file handed to the CLI. The longest
 // compact wrapper (JPEG or WebP), including its preceding comma, is 80 bytes.
@@ -51,7 +54,7 @@ export const MAX_ENGINE_MESSAGES_BYTES = 2 * 1024 * 1024 + 4 * (1_398_104 + 80);
 // Keep the full text and catalog budget, with room for each encoded image and its JSON wrapper.
 export const MAX_ENGINE_MEDIA_LINK_BYTES = MAX_ENGINE_LINK_BYTES + MAX_ENGINE_RESULT_IMAGES * (MAX_IMAGE_BASE64 + 128);
 
-const image = v.pipe(v.strictObject({
+export const engineImage = v.pipe(v.strictObject({
   mediaType: v.picklist(ENGINE_IMAGE_TYPES), bytes: v.string(),
 }), v.check(({ mediaType, bytes }) => {
   // Each hop checks the same string. Only the last quartet can contain
@@ -71,13 +74,13 @@ const image = v.pipe(v.strictObject({
 }));
 const engineResult = v.pipe(v.strictObject({
   ...result.entries,
-  images: v.exactOptional(v.pipe(v.array(image), v.minLength(1), v.maxLength(MAX_ENGINE_RESULT_IMAGES))),
+  images: v.exactOptional(v.pipe(v.array(engineImage), v.minLength(1), v.maxLength(MAX_ENGINE_RESULT_IMAGES))),
 }), v.check(command => !(command.images && command.error)));
 export const engineLinkRequest = v.pipe(v.strictObject({
   job: identity, command: v.variant('kind', [...commands, engineResult]),
-}), v.check(({ job, command }) => command.kind !== 'result' || !command.images || job.harness === 'claude-code'));
+}), v.check(({ job, command }) => command.kind !== 'result' || !command.images || job.harness === 'claude-code' || job.harness === 'codex'));
 
-export type EngineImage = v.InferOutput<typeof image>;
+export type EngineImage = v.InferOutput<typeof engineImage>;
 export type EngineReadResult = { output: string; images?: EngineImage[] };
 
 const progress = v.variant('kind', [

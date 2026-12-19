@@ -6,7 +6,7 @@ import { engineTimingOrigin } from './engine-clock.ts';
 import { EngineTiming, emitCodexFailure, emitDaemonTiming, type TimingRefs } from './engine-timing.ts';
 import { readBoundedText } from '../../http/bounded-body.ts';
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
-import { daemonReply, parkedProof, pendingOperation, verifiedProcess, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
+import { CODEX_IMAGE_BYTES_HEADER, daemonReply, parkedProof, pendingOperation, verifiedProcess, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
 import {
   engineEgressCall, engineLinkCall, type EngineEgressCall, type EngineEgressResult, type EngineLinkCall,
   type EngineLinkRefusal, type EngineLinkResult, type EngineTurnRef, type Live, type OwnerRpc, type Slot,
@@ -175,7 +175,7 @@ class CompanionTiming extends EngineTiming {
 export class EngineState {
   // Only this isolate can finish an in-flight preparation. A surviving
   // active session must authenticate again after eviction.
-  private instance: { epoch: string; timing: CompanionTiming; maxImageBytes?: number } | undefined;
+  private instance: { epoch: string; timing: CompanionTiming; maxImageBytes?: number; codexImages?: boolean } | undefined;
   private joined?: { epoch: string; boot: string; nonce: string };
   private pending?: { epoch: string; boot: string; message: Delivery; prediction?: Claim };
   private poll?: AbortController;
@@ -299,7 +299,8 @@ export class EngineState {
       });
       if (call.op !== 'claim' || !result.ok) return result;
       if (call.occurrenceReport) result.occurrenceReport = 1;
-      if (selected(call.turn) !== 'claude-code') return result;
+      // Earlier v5 daemons advertise only Claude's picture limit.
+      if (selected(call.turn) === 'codex' && !this.instance?.codexImages) return result;
       return { ...result, media: true, ...(this.instance?.maxImageBytes ? { maxImageBytes: this.instance.maxImageBytes } : {}) };
     } catch {
       admitted?.('error');
@@ -1018,6 +1019,9 @@ export class EngineState {
     const reply = v.parse(daemonReply, JSON.parse(body));
     if (instance && Number(response.headers.get(ENGINE_IMAGE_BYTES_HEADER)) >= MAX_ENGINE_IMAGE_BYTES) {
       instance.maxImageBytes = MAX_ENGINE_IMAGE_BYTES;
+    }
+    if (instance && Number(response.headers.get(CODEX_IMAGE_BYTES_HEADER)) >= MAX_ENGINE_IMAGE_BYTES) {
+      instance.codexImages = true;
     }
     return reply;
   }

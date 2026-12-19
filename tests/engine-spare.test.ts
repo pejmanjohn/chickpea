@@ -485,6 +485,31 @@ test('a real turn interrupts a still verifying refill at cap', async t => {
   assert.equal(l.pool().slots.length, 0);
 });
 
+test('a Codex spare advertises pictures only through a relay that can send them', async t => {
+  for (const older of [true, false]) {
+    const l = lane(t);
+    await l.owner.pop(payer, engineSandboxId('seed'), 'codex', Date.now() + 15_000);
+    await l.settle();
+    const spare = l.engine(l.spare());
+    const send = spare.spare.bind(spare);
+    if (older) t.mock.method(spare, 'spare', (action: Parameters<typeof send>[0]) => {
+      if (action.op === 'forward') delete action.codexMedia;
+      return send(action);
+    });
+    const job = l.job('codex');
+    const ref = { ...job.prepare.turn, engine: 'codex' as const, agentId: 'agent_b', apiModel: 'gpt-5.5' };
+    const first = { ...job.first, harness: 'codex', model: 'openai/gpt-5.5' };
+    const rpc = l.engine(job.ref);
+    assert.ok((await rpc.engineLink({ ...job.prepare, turn: ref, engine: 'codex' })).ok);
+    const claim = await rpc.engineLink({ op: 'claim', turn: ref, request: { job: first, command: startCommand } });
+    assert.ok(claim.ok);
+    assert.equal(claim.media, older ? undefined : true);
+    assert.equal(claim.maxImageBytes, older ? undefined : 8 * 1024 * 1024);
+    await rpc.engineLink({ op: 'release', first, turn: ref, opened: [first.submissionId] });
+    await l.settle();
+  }
+});
+
 test('a Codex blank answers only local startup, binds a Codex grant and rejects a different payer', async t => {
   const l = lane(t);
   await l.owner.pop(payer, engineSandboxId('seed'), 'codex', Date.now() + 15_000);

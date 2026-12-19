@@ -269,7 +269,7 @@ test('only explicit confirmation on a terminal erase can replace the release RPC
   }
 });
 
-test('a link requires a fresh Claude media capability before transmitting any bytes', async () => {
+test('a link requires a fresh engine media capability before transmitting any bytes', async () => {
   const images = [{ mediaType: 'image/png' as const, bytes: 'iVBORw0KGgo=' }];
   const command = { kind: 'result' as const, seq: 2, output: 'receipt', images };
   for (const peer of ['old', 'new', 'codex']) {
@@ -282,9 +282,9 @@ test('a link requires a fresh Claude media capability before transmitting any by
     await assert.rejects(send(), EngineLinkRefused);
     assert.equal(calls.length, 0);
     await link.exchange({ job: link.job, command: { kind: 'start', turn: startTurn } });
-    assert.equal(link.media, peer === 'new');
-    assert.equal(link.maxImageBytes, peer === 'new' ? 1024 * 1024 : 0);
-    if (peer === 'new') {
+    assert.equal(link.media, peer !== 'old');
+    assert.equal(link.maxImageBytes, peer !== 'old' ? 1024 * 1024 : 0);
+    if (peer !== 'old') {
       await assert.rejects(link.exchange({ job: link.job, command: { ...command, error: true } }), EngineLinkRefused);
       await send();
       assert.deepEqual(ops(calls), ['claim', 'result']);

@@ -7,7 +7,7 @@ import type { RestoredCall, RestoredFileCheck } from './daemon-protocol.ts';
 import { CODEX_BINARY, DROP, SETPRIV, verifyCli } from './engine-bootstrap.ts';
 import type { DriverLaunch, DriverTurn, EngineDriver, PreparedProcess } from './engine-driver.ts';
 import type { CodexFailure } from './engine-timing.ts';
-import { MAX_ENGINE_RESULT_LENGTH, ToolFailure } from './practice-worker.ts';
+import { MAX_ENGINE_RESULT_LENGTH, ToolFailure, type EngineReadResult } from './practice-worker.ts';
 
 export { CODEX_BINARY };
 export type CodexTurn = DriverTurn & { restore?: readonly RestoredCall[]; fileCheck?: RestoredFileCheck };
@@ -185,6 +185,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
   let queued = 0;
   let serial = Promise.resolve();
   let permits = 0;
+  let echoBytes = 0;
   let continuation = false;
 
   function live() {
@@ -288,22 +289,29 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
       live();
       const read = reads.find(r => r.name === p.tool);
       check(read);
-      let result: string;
+      let result: EngineReadResult;
       let success = true;
-      try { result = await read.call(args, call); }
-      catch (error) {
+      try {
+        result = read.callWithImages ? await read.callWithImages(args, call) : { output: await read.call(args, call) };
+      } catch (error) {
         if (!(error instanceof ToolFailure)) throw error;
         success = false;
-        result = error.output;
+        result = { output: error.output };
       }
-      output(result);
+      output(result.output);
       // Codex drains all tools before thread/tokenUsage/updated. One
       // continuation permit covers the whole batch, even for serial RPCs.
       if (queued === 1 && !continuation) {
         await permit();
         continuation = true;
       }
-      send({ id: rpc, result: { success, contentItems: [{ type: 'inputText', text: result }] } });
+      const contentItems: object[] = [{ type: 'inputText', text: result.output }];
+      for (const { mediaType, bytes } of result.images ?? []) {
+        // 0.179.0 echoes the original data URL in item/completed, even when it resizes for the model.
+        echoBytes = Math.max(echoBytes, bytes.length);
+        contentItems.push({ type: 'inputImage', imageUrl: `data:${mediaType};base64,${bytes}` });
+      }
+      send({ id: rpc, result: { success, contentItems } });
       queued--;
     }).catch(fail);
   }
@@ -399,7 +407,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
     if (stopping) return;
     buffer += chunk;
     try {
-      check(buffer.length <= 2 * 1024 * 1024);
+      check(buffer.length <= 2 * 1024 * 1024 + echoBytes);
       for (let end; !stopping && (end = buffer.indexOf('\n')) >= 0;) {
         const line = buffer.slice(0, end);
         buffer = buffer.slice(end + 1);
