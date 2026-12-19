@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { Cron } from 'croner';
 
 import {
   nextRoutineOccurrence,
@@ -150,6 +151,35 @@ test('accepts five-minute schedules and rejects any shorter interval', () => {
     normalizeRoutineSchedule('*/30 * * * *', 'UTC', Date.UTC(2026, 0, 1)).projectedDailyStarts,
     48,
   );
+});
+
+test('equivalent minute grids keep the original cron and the same bounded reservations', t => {
+  const from = Date.UTC(2026, 9, 3, 15, 13);
+  const zone = 'Australia/Lord_Howe';
+  const expected = normalizeRoutineSchedule('*/5 * * * *', zone, from);
+  const next = t.mock.method(Cron.prototype, 'nextRun');
+  for (const expression of ['0,5,10,15,20,25,30,35,40,45,50,55 * * * *', '0-55/5 0-23 * * 0-6']) {
+    next.mock.resetCalls();
+    const projection = normalizeRoutineSchedule(expression, zone, from);
+    assert.ok(next.mock.callCount() < 1_000);
+    assert.deepEqual(parseRoutineSchedule(projection.scheduleJson), { version: 1, kind: 'cron', expression });
+    assert.deepEqual(projection.reservations, expected.reservations);
+    assert.equal(projection.projectedDailyStarts, 288);
+  }
+});
+
+test('calendar restrictions and uneven minute gaps still get checked', t => {
+  const from = Date.UTC(2026, 0, 1);
+  const next = t.mock.method(Cron.prototype, 'nextRun');
+  for (const expression of ['* 9 * * MON-FRI', '0,5,10,15,20,25,30,35,40,45,50,56 * * * *']) {
+    next.mock.resetCalls();
+    assert.throws(() => normalizeRoutineSchedule(expression, 'UTC', from),
+      (error: unknown) => error instanceof RoutineStateError && error.code === 'routine_schedule_too_frequent');
+    assert.ok(next.mock.callCount() <= 12);
+  }
+  const restricted = normalizeRoutineSchedule('0-59/5 9 * * MON', 'UTC', from);
+  assert.equal(restricted.projectedDailyStarts, 12);
+  assert.equal(restricted.nextRunAt, Date.UTC(2026, 0, 5, 9));
 });
 
 test('DST behavior is stable for spring gaps and fall folds', () => {
