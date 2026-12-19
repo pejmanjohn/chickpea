@@ -151,7 +151,6 @@ import {
 } from '../memory/types.ts';
 import { isUiResponseEventId } from '../slack/requester-text-source.ts';
 import { CHANNEL_REQUEST_EVENT_PREFIX, WEB_CHAT_REQUEST_EVENT_PREFIX } from '../routines/provenance.ts';
-import { RoutineService } from '../routines/service.ts';
 import {
   formatRoutineLocalDateTime,
   routineNextRunTime,
@@ -8751,6 +8750,7 @@ export class WorkspaceManagementService {
       }]);
     }
     if (operation.kind === 'delete_routine') {
+      const { RoutineService } = await import('../routines/service.ts');
       const channelId = await this.requireRoutineMutation(actor, operation);
       const seed = createHash('sha256').update(proposalId).digest('hex');
       const service = new RoutineService(this.stores.routines!, {
@@ -8808,6 +8808,7 @@ export class WorkspaceManagementService {
       }
     }
     if (operation.kind === 'take_over_routine') {
+      const { RoutineService } = await import('../routines/service.ts');
       await this.requireRoutineMutation(actor, operation);
       const routine = await this.stores.routines!.getRoutine(operation.routineId);
       if (!routine || routine.version !== operation.expectedVersion) {

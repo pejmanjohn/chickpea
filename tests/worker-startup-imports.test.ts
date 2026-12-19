@@ -73,6 +73,7 @@ const LAZY_MODULES: Record<string, string> = {
   'src/slack/answer-release.ts': "a turn's shadow of the host answer release, with its latency log (slack/run-turn.ts), or the host release itself",
   'src/slack/host-release-relay.ts': "a reply's relay while host answer release is on (slack/agent-view-presentation.ts)",
   'src/routines/commands.ts': "a person's exact !routine or !routines command (slack/run-turn.ts)",
+  'src/routines/service.ts': "a routine command, schedule action, confirmed deletion or takeover, or Admin (routines/commands.ts, routines/slack-command.ts, management/service.ts, admin/routes.ts)",
   'src/routines/pause-notice.ts': "a routine's out-of-usage pause, or the good run after it (routines/execution.ts)",
   'src/routines/post-components.ts': "a routine result that posts (routines/execution.ts) and a post with components (routines/delivery.ts)",
   'src/routines/recovery-store.ts': "a routine's observation lease, notice receipt, recovery event or operator incident (cloudflare.ts routinesRecovery, routines/store.ts)",

@@ -24,7 +24,6 @@ import {
   normalizeRoutineSchedule,
   parseRoutineSchedule,
 } from './schedule.ts';
-import { RoutineService } from './service.ts';
 import { normalizeAuthorityText } from './provenance.ts';
 import {
   RoutineStateError,
@@ -144,6 +143,7 @@ export async function executeSlackScheduleCommand(
   dependencies: SlackScheduleCommandDependencies,
 ): Promise<SlackScheduleCommandResult> {
   const now = dependencies.now ?? Date.now;
+  const { RoutineService } = await import('./service.ts');
   const service = new RoutineService(dependencies.routines, {
     routineId: () => deterministicRoutineId(command.actionKey, command.itemId),
   });
