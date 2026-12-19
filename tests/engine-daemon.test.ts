@@ -112,14 +112,20 @@ test('one turn runs start, held poll, read, result and answer through the daemon
   const held = Date.now() - began;
   assert.ok(held >= 40 && held < 1000, `poll held until the read appeared (${held} ms)`);
 
+  began = Date.now();
+  assert.equal((await progress(job, poll, 2000)).kind, 'read');
+  assert.ok(Date.now() - began < 500, 'replayed read');
   await progress(job, { kind: 'result', seq: 2, output: 'shipped' });
   assert.deepEqual(await progress(job, poll, 2000), { kind: 'model', seq: 3 });
+  began = Date.now();
+  assert.equal((await progress(job, poll, 2000)).kind, 'model');
+  assert.ok(Date.now() - began < 500, 'replayed model request');
   await progress(job, { kind: 'permit', seq: 3 });
   assert.deepEqual(await progress(job, poll, 2000), { kind: 'answer', text: 'Order 43: shipped' });
 
   began = Date.now();
   assert.deepEqual(await progress(job, poll, 150), { kind: 'answer', text: 'Order 43: shipped' });
-  assert.ok(Date.now() - began >= 150, 'an unchanged poll is held for the whole hold');
+  assert.ok(Date.now() - began < 100, 'a replayed answer is ready immediately');
 
   began = Date.now();
   assert.deepEqual(await progress(job, poll, 0), { kind: 'answer', text: 'Order 43: shipped' });
@@ -230,6 +236,7 @@ test('the daemon stops a launch at ten minutes even if its job lasts longer', as
   t.mock.timers.tick(599_999);
   assert.equal((await progress(job, poll)).kind, 'running');
   t.mock.timers.tick(1);
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal((await progress(job, poll)).kind, 'stopped');
 });
 
@@ -292,4 +299,16 @@ test('a near-limit terminal reply keeps the answer and returns the timing snapsh
   assert.equal(answer.timing, undefined);
   assert.deepEqual(readProgress(job, answer.reply), { kind: 'answer', text });
   assert.deepEqual((await send({ kind: 'erase' })).timing, timing.snapshot());
+});
+
+test('a stopped answer stays stopped on subsequent observation', async () => {
+  const { progress } = setup();
+  const job = jobFor();
+  await progress(job, start);
+  await progress(job, poll, 2000);
+  await progress(job, { kind: 'result', seq: 2, output: 'shipped' });
+  await progress(job, { kind: 'permit', seq: 3 });
+  assert.equal((await progress(job, poll, 2000)).kind, 'answer');
+  assert.equal((await progress(job, { kind: 'stop' })).kind, 'stopped');
+  assert.equal((await progress(job, poll)).kind, 'stopped');
 });

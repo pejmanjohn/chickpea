@@ -115,8 +115,9 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   const release = () => {
     if (releasing) return releasing;
     const current = launches === 0 ? route() : undefined;
-    releasing = current && current.ownerMembershipId === plan.actorMembershipId
-      ? host.release({ unclaimedOnly: true, turn: reference(current.ownerMembershipId) })
+    releasing = launches === 0 && plan.actorMembershipId && plan.model.startsWith('anthropic/') &&
+        (!current || current.ownerMembershipId === plan.actorMembershipId)
+      ? host.release({ unclaimedOnly: true, turn: reference(plan.actorMembershipId) })
       : host.release();
     return releasing;
   };
@@ -131,7 +132,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
       if (!await release()) throw new Error('Engine revocation unconfirmed.');
     },
     async authorize(saved, phase) {
-      if (phase === 'answer') timing.answer = timing.start('close', 'answer_to_flue');
+      if (phase === 'answer') timing.answer ??= timing.start('close', 'answer_to_flue');
       const finish = timing.start('link', `authorize_${phase}`);
       let count = 0;
       try {

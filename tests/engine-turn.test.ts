@@ -670,3 +670,46 @@ test('loss of authority between start and the first permit sends no claim or pri
   assert.deepEqual(seen.sent, []);
   await turn.close();
 });
+
+test('withdrawal during cold proof refuses permit one before any input', async t => {
+  const f = setup(t);
+  const live = authority().authority;
+  const host = engineHost(undefined, TURN, { sandbox: { engineLink: f.link } });
+  const turn = open({ host, authority: live });
+  let verified = false;
+  f.container.state.verify = async () => { verified = true; };
+  const checks: boolean[] = [];
+  live.check = async () => {
+    checks.push(verified);
+    return verified ? 'member_inactive' : 'allowed';
+  };
+  await assert.rejects(turn.harness.step([system, request('Lookup')], signal), /access ended/);
+  assert.deepEqual(checks, [false, false, true]);
+  assert.equal(f.grant()!.permittedSeq, 0);
+  assert.deepEqual(f.container.inputs, []);
+  assert.equal(f.container.calls.posted.some(m => m.kind === 'claim'), false);
+  await turn.close();
+});
+
+test('a recorded Stop during revocation suppresses the answer before local abort arrives', async () => {
+  const { host } = fakeHost([{ kind: 'answer', text: 'Do not deliver' }]);
+  const live = authority().authority;
+  let stopped = false;
+  host.release = async () => { stopped = true; return true; };
+  live.check = async () => stopped ? 'turn_ended' : 'allowed';
+  const turn = open({ host, authority: live });
+  await assert.rejects(turn.harness.step([system, request('Lookup')], signal), /access ended/);
+  assert.ok(stopped);
+  await turn.close();
+});
+
+test('a vanished native route still discards its unopened prediction', async () => {
+  const { host } = fakeHost([]);
+  const releases: Parameters<EngineHost['release']>[0][] = [];
+  host.release = async target => { releases.push(target); return true; };
+  const turn = open({ host, authority: authority({ route: () => undefined }).authority });
+  await assert.rejects(turn.harness.step([system, request('Lookup')], signal), /launch was refused/);
+  await turn.close();
+  assert.equal(releases[0]?.unclaimedOnly, true);
+  assert.equal(releases[0]?.turn.turnJobId, TURN);
+});

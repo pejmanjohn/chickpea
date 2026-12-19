@@ -217,8 +217,9 @@ async function park(api, name) {
   await api(base + '/secrets', 'PUT', { body: JSON.stringify(replacement) });
   // Keep the owner binding on v2. A failed version lookup must not
   // prevent the original inert settings patch from being attempted.
-  const service = await api('/workers/services/' + name).catch(() => undefined);
-  const ownerBinding = service?.default_environment?.script?.migration_tag === 'v2'
+  const lookup = () => api('/workers/services/' + name);
+  const service = await lookup().catch(lookup).catch(() => undefined);
+  const ownerBinding = service?.default_environment?.script?.migration_tag !== 'v1'
     ? [{ type: 'durable_object_namespace', name: 'ENGINE_OWNER', class_name: 'EngineOwner' }] : [];
   const body = new FormData();
   body.set('settings', JSON.stringify({ bindings: [

@@ -38,7 +38,9 @@ const restoration = v.strictObject({
 const projection = v.pipe(linkRequest, v.check(({ command }) => command.kind === 'start'));
 const nonce = v.pipe(v.string(), v.uuid());
 export const verifiedProcess = v.strictObject({ kind: v.literal('verified'), nonce });
+export const pendingOperation = v.strictObject({ kind: v.literal('pending'), nonce });
 export const daemonRequest = v.variant('kind', [
+  v.strictObject({ v: version, kind: v.literal('observe'), nonce }),
   v.strictObject({ v: version, kind: v.literal('prepare'), engine: text, launch }),
   // Only B1's gated cold restore needs the projection before verification.
   v.strictObject({ v: version, kind: v.literal('restore'), engine: text, launch: restoration, request: projection }),

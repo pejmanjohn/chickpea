@@ -115,6 +115,7 @@ export interface ThreadRunnerTurnRows {
 
 export interface ThreadRunnerLoopDeps {
   env?: PlatformEnv;
+  engineBackground?(task: Promise<void>): void;
   jobs: ThreadRunnerJobStore;
   turns: ThreadRunnerTurnRows;
   /** `executeTurnJob` with this runner's ports. */
@@ -448,7 +449,7 @@ async function runOne(
     return true;
   }
   const discard = () => {
-    if (deps.env?.ENGINE) void releaseAdmission(deps.env, view.job!).catch(() => undefined);
+    if (deps.env?.ENGINE) deps.engineBackground?.(releaseAdmission(deps.env, view.job!).catch(() => undefined));
   };
   if (view.executor !== 'runner') {
     discard();
@@ -465,10 +466,7 @@ async function runOne(
   }
   const web = holdWebTurn(deps.jobs, local.id, view.job, now(), deps.webConversationLevel);
   if (web !== 'supported') return web === 'abandoned';
-  if (supersededBy(deps, start.servingVersion, generation, now)) {
-    discard();
-    return false;
-  }
+  if (supersededBy(deps, start.servingVersion, generation, now)) return false;
   deps.jobs.markRunning(local.id);
   let retryAfterMs: number | undefined;
   let retry = false;
@@ -515,8 +513,8 @@ async function runOne(
     }, local.threadKey, start);
   } finally {
     clearInterval(heartbeat);
-    // Covers preflight refusal, retry, yield and local endings before Flue.
-    discard();
+    // A yield only pauses observation. Flue can still claim the spare.
+    if (!turnControl.signal.aborted || retry) discard();
     await deps.afterJob?.(view.job).catch(() => undefined);
     // What a stop of this job still owes moves on now that it has returned.
     deps.stops?.heartbeat(local.id);

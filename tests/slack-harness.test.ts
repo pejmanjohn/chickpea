@@ -276,7 +276,7 @@ test('only an acknowledged declaration releases new text from its own authorized
     const refused = scenario === 'refused' || scenario === 'failed';
     if (scenario === 'repeated') {
       assert.deepEqual(await outcome, full);
-      assert.deepEqual(waits, [25, 400, 25, 400]);
+      assert.deepEqual(waits, [25, 25]);
     } else if (scenario === 'beforeText') {
       assert.deepEqual(await outcome, { kind: 'tool', name, callId: 'other', args: read.args, afterTool: true });
     } else await assert.rejects(outcome, /Unexpected Slack answer|lost its place|access ended/, scenario);

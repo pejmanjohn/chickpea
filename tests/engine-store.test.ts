@@ -41,3 +41,16 @@ test('checks use plain reads and a refused spend or repeated usage report never 
   assert.ok((await egress({ op: 'report', placeholder, report })).allow);
   assert.deepEqual(counts(), after);
 });
+
+test('absent can only be reached by clearing storage, and an early alarm syncs its replacement', async t => {
+  const { deps, storage, alarm, started } = setup(t);
+  await started();
+  const before = storage.alarm;
+  const count = storage.syncs;
+  await alarm();
+  assert.equal(storage.alarm, before);
+  assert.equal(storage.syncs, count + 1);
+  await assert.rejects(deps.store.change(record => { record.slot = { phase: 'absent' }; }));
+  assert.equal(storage.alarm, before);
+  assert.equal((await deps.store.read()).phase, 'active');
+});

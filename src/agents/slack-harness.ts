@@ -143,7 +143,7 @@ async function send(link: SlackHarnessLink, command: Command, signal?: AbortSign
     const progress = readProgress(job, await bounded(link.exchange({ job, command }), expiresAt, signal));
     if (command.kind !== 'stop' || progress.kind !== 'stopping') return progress;
     // Repeating Stop is safe while the worker waits for process exit.
-    await timers.setTimeout(Math.min(250, expiresAt - Date.now()));
+    await timers.setTimeout(Math.max(0, Math.min(250, expiresAt - Date.now())));
   }
 }
 
@@ -364,9 +364,11 @@ export class SlackHarnessTurn {
       else this.check(session, signal);
       if (command.kind === 'start' && session.link.firstPermit) {
         await this.authorize(session, signal, 'permit');
-        permitted = session.nextSeq++;
       }
       const event = await send(session.link, command, signal);
+      // A cold or joined launch asks for permit one only after proof. A
+      // process already parked at claim consumed the inline authorization.
+      if (command.kind === 'start' && session.link.firstPermit && event.kind !== 'model') permitted = session.nextSeq++;
       this.check(session, signal);
       if (event.kind === 'running' || event.kind === 'stopping') {
         let delay = 25;
@@ -377,10 +379,10 @@ export class SlackHarnessTurn {
             await this.authorize(session, signal, 'prefix');
             stream(text.slice(sent.length));
             sent = text;
-            delay = 400;
+            delay = 0;
           }
         }
-        await timers.setTimeout(delay, undefined, { signal });
+        if (delay) await timers.setTimeout(delay, undefined, { signal });
         command = { kind: 'poll' };
         continue;
       }
@@ -394,7 +396,7 @@ export class SlackHarnessTurn {
         session.answer = event.text;
         if (this.submission.afterErase) {
           await this.submission.afterErase(session.completed, !!session.fileCheck);
-          this.check(session, signal);
+          await this.authorize(session, signal, 'answer');
         }
         return event;
       }

@@ -45,7 +45,7 @@ function lane(t: TestContext, cap = 2) {
     const job = { ...jobFor(), hostId: ref, instanceId: target.instanceId, fundingId: ownerMembershipId };
     fixture.deps.owner = name => owner(name).rpc;
     fixture.deps.cap = () => cap;
-    const start = () => fixture.link({ op: 'claim', turn: target, request: { job, command: startCommand } });
+    const start = () => fixture.claimAndPermit({ op: 'claim', turn: target, request: { job, command: startCommand } });
     const release = () => fixture.link({ op: 'release', first: job, turn: target, opened: [job.submissionId] });
     return { ...fixture, target, ref, job, start, release };
   }
@@ -54,28 +54,29 @@ function lane(t: TestContext, cap = 2) {
 
 const full = { ok: false, reason: 'capacity' };
 
-test('owner uses a bounded cap, keeps the earliest expiry and collects abandoned claims', async t => {
+test('owner uses a bounded cap, promotes the same epoch and collects abandoned claims', async t => {
   assert.equal(engineOwnerCap(undefined), 4);
   assert.equal(engineOwnerCap('32'), 32);
   for (const bad of [0, '', '01', '0', '1.2', '33', '1e2', '-1']) assert.throws(() => engineOwnerCap(bad));
   t.mock.timers.enable({ apis: ['Date'], now: 1000 });
   const { rpc, storage } = counter();
   const ref = engineSandboxId('first');
-  assert.deepEqual(await rpc.claim(ref, 2000, 1), { ok: true, expiresAt: 2000 });
+  const epoch = randomUUID();
+  assert.deepEqual(await rpc.claim(ref, 2000, 1, epoch), { ok: true, expiresAt: 2000 });
   assert.ok(storage.synced);
-  assert.deepEqual(storage.value, new Map([[ref, 2000]]));
-  assert.deepEqual(await rpc.claim(ref, 3000, 1), { ok: true, expiresAt: 2000 });
+  assert.deepEqual(storage.value, new Map([[ref, { epoch, expiresAt: 2000 }]]));
+  assert.deepEqual(await rpc.claim(ref, 3000, 1, epoch), { ok: true, expiresAt: 3000 });
   const restored = counter(storage).rpc;
-  assert.deepEqual(await restored.claim(ref, 1500, 1), { ok: true, expiresAt: 1500 });
+  assert.deepEqual(await restored.claim(ref, 1500, 1, randomUUID()), { ok: true, expiresAt: 1500 });
   assert.equal(storage.alarm, 1500);
   t.mock.timers.setTime(1499);
-  await restored.alarm();
-  assert.deepEqual(await restored.claim(engineSandboxId('other'), 4000, 1), full);
+  await storage.fire(() => restored.alarm());
+  assert.deepEqual(await restored.claim(engineSandboxId('other'), 4000, 1, randomUUID()), full);
   t.mock.timers.setTime(1500);
-  await restored.alarm();
+  await storage.fire(() => restored.alarm());
   assert.equal(storage.value, undefined);
   assert.equal(storage.alarm, null);
-  await restored.release(ref);
+  await restored.release(ref, epoch);
   assert.equal(storage.value, undefined);
 });
 
@@ -144,7 +145,7 @@ test('a lost claim reply retries the same ref and lost release frees capacity on
   });
   assert.ok((await a.start()).ok);
   assert.deepEqual(attempts, [a.ref, a.ref]);
-  assert.deepEqual(storage.value, new Map([[a.ref, a.job.expiresAt + 60_000]]));
+  assert.deepEqual(storage.value, new Map([[a.ref, { epoch: a.container.calls.started[0]!.labels.epoch, expiresAt: a.job.expiresAt + 60_000 }]]));
   assert.ok((await a.release()).ok);
   await setImmediate();
   assert.equal((await a.deps.store.read()).phase, 'retired');
@@ -292,7 +293,7 @@ test('release while the owner reply is pending wins before boot and gives back t
       await resume.promise;
       return result;
     },
-    release: ref => rpc.release(ref),
+    release: (...args) => rpc.release(...args),
   });
   const pending = a.start();
   await claimed.promise;
@@ -327,4 +328,58 @@ test('clock tolerance does not extend the ten-minute grant or its owner claim', 
   a.clock.now += 600_000;
   await a.alarm();
   assert.equal(a.container.calls.killed, 1);
+});
+
+test('owner refuses far-future claims and a stale release cannot remove a successor', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const { rpc, storage } = counter();
+  const ref = engineSandboxId('one');
+  const earlier = randomUUID();
+  const later = randomUUID();
+  assert.deepEqual(await rpc.claim(ref, Date.now() + 660_001, 1, earlier), full);
+  assert.ok((await rpc.claim(ref, 76_000, 1, earlier)).ok);
+  assert.ok((await rpc.claim(ref, 661_000, 1, later)).ok);
+  await counter(storage).rpc.release(ref, earlier);
+  assert.deepEqual(await rpc.claim(engineSandboxId('two'), 76_000, 1, randomUUID()), full);
+  assert.equal(storage.alarm, 661_000);
+  await rpc.release(ref, later);
+  assert.equal(storage.value, undefined);
+});
+
+test('prepare holds only 75 seconds and promotion covers the whole grant at capacity', async t => {
+  const { instance, owner } = lane(t, 1);
+  const a = instance('prepare');
+  const { storage } = owner(engineOwnerId(turn.ownerMembershipId));
+  const readyBy = a.clock.now + 15_000;
+  assert.ok((await a.link({ op: 'prepare', turn: a.target, engine: 'claude-code', readyBy })).ok);
+  assert.equal(storage.alarm, readyBy + 60_000);
+  assert.deepEqual(await instance('other').start(), full);
+  assert.ok((await a.start()).ok);
+  assert.equal(storage.alarm, a.job.expiresAt + 60_000);
+  assert.equal(a.grant()!.expiresAt, a.job.expiresAt);
+});
+
+test('a lost release cannot shorten delayed demand or lose the speculative launch charge', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { instance, owner } = lane(t, 1);
+  const a = instance('delayed');
+  const { rpc } = owner(engineOwnerId(turn.ownerMembershipId));
+  let attempts = 0;
+  a.deps.owner = () => ({
+    claim: (...args) => rpc.claim(...args),
+    async release() { attempts++; throw new Error('unreachable'); },
+  });
+  assert.ok((await a.link({ op: 'prepare', turn: a.target, engine: 'claude-code', readyBy: a.clock.now + 15_000 })).ok);
+  t.mock.timers.tick(16_000);
+  a.clock.now = Date.now();
+  await a.alarm();
+  assert.equal(attempts, 2);
+  assert.ok(a.storage.alarm! > a.clock.now + 3_600_000);
+  const cold = await a.deps.store.read();
+  assert.equal(cold.phase, 'cold');
+  assert.deepEqual(cold.turn, { turnJobId: a.target.turnJobId });
+  a.job.expiresAt = Date.now() + 600_000;
+  assert.ok((await a.start()).ok);
+  assert.equal(a.grant()!.expiresAt, a.job.expiresAt);
+  assert.equal(a.grant()!.launches, 2);
 });

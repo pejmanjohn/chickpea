@@ -2482,7 +2482,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       if (stores.turnJobs.runnerView(request.headId).job?.executor !== 'runner') return { messages: [], requesterText: '' };
       const claim = stores.turnJobs.fold(request);
       const env = this.env as PlatformEnv;
-      return env?.ENGINE ? discardFolded(env, stores.turnJobs, request.headId, claim) : claim;
+      return env?.ENGINE ? discardFolded(env, stores.turnJobs, request.headId, claim, task => this.engineBackground(task)) : claim;
     });
   }
 
@@ -2992,7 +2992,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       return { ok: true, value: BUILD_WEB_CONVERSATION_LEVEL as ThreadRunnerTurnResult<K> };
     }
     const result = this.call((stores) =>
-      applyThreadRunnerTurnOp(stores, op as ThreadRunnerTurnOp, this.env as PlatformEnv) as ThreadRunnerTurnResult<K>);
+      applyThreadRunnerTurnOp(stores, op as ThreadRunnerTurnOp, this.env as PlatformEnv, task => this.engineBackground(task)) as ThreadRunnerTurnResult<K>);
     // A turn's end renews the hold from it, as the runner's and the Agent
     // object's count from it; for a person's turn only, as at admission.
     if (result.ok && (op.kind === 'markDelivered' || op.kind === 'markError') && this.hold().active) {
@@ -3270,7 +3270,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
         this.env as PlatformEnv,
         localHostAddressedAdmission(stores, this.env as PlatformEnv, productTelemetry),
       ),
-      runTurn,
+      runTurn: (turn, assignment, env, options) => runTurn(turn, assignment, env, { ...options, engineBackground: task => this.engineBackground(task) }),
       startJudgment: startEarlyJudgment,
     };
     const runJob = (
@@ -3912,6 +3912,7 @@ function applyThreadRunnerTurnOp(
   stores: TagStateStores,
   op: ThreadRunnerTurnOp,
   env: PlatformEnv,
+  background: (task: Promise<void>) => void,
 ): ThreadRunnerTurnResult<ThreadRunnerTurnKind> {
   const turnJobs = stores.turnJobs;
   switch (op.kind) {
@@ -3958,7 +3959,7 @@ function applyThreadRunnerTurnOp(
       return turnJobs.getThreadContinuation(op.continuityKey, op.instanceId, op.beforeMessageTs) ?? null;
     case 'fold': {
       const claim = turnJobs.fold(op.request);
-      return env?.ENGINE ? discardFolded(env, turnJobs, op.request.headId, claim) : claim;
+      return env?.ENGINE ? discardFolded(env, turnJobs, op.request.headId, claim, background) : claim;
     }
     case 'recordUsagePersistence':
       return turnJobs.recordUsagePersistence(op.id, op.event) ?? null;

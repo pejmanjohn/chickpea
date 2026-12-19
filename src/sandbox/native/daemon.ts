@@ -41,7 +41,7 @@ export interface DaemonOutput {
   body?: DaemonHealth | DaemonReply;
 }
 
-type Session = { job: PracticeJob; worker: PracticeWorker; last?: string };
+type Session = { job: PracticeJob; worker: PracticeWorker; last?: string; latest?: symbol };
 type Reply = Awaited<ReturnType<PracticeWorker['receive']>>;
 
 const digest = (value: string) => createHash('sha256').update(value).digest();
@@ -85,8 +85,8 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
     return erase.progress.kind === 'erased';
   }
 
-  // A fresh process has already been proved. Wait for the SDK to reach
-  // its input gate so the host does not poll through claim initialization.
+  // A fresh process was proved before claim. Acknowledge acceptance
+  // immediately. The worker owns SDK initialization and exposes failure via poll.
   // A restore reaches this same callback after proof and waits for claim.
   async function begin(request: LinkRequest, execution: WorkerExecution, restore: boolean) {
     const { job } = request;
@@ -110,7 +110,7 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
     });
     const current: Session = { job, worker };
     const reply = await receive(current, request);
-    if (reply.progress.kind !== 'running' || !await ready.promise) throw new Error('Launch refused.');
+    if (reply.progress.kind !== 'running' || (restore && !await ready.promise)) throw new Error('Launch refused.');
     current.last = JSON.stringify(reply.progress);
     return { current, release: gate.resolve, reply };
   }
@@ -121,6 +121,10 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
     try { entry = engineEntry(engine); } catch { return refuse('invalid'); }
     if (message.kind === 'restore' && (message.request.job.harness !== engine ||
       message.request.job.generation !== 1 || Date.now() >= message.request.job.expiresAt)) return refuse('invalid');
+    if (parked?.kind === 'fresh' && parked.execution.disposed?.()) {
+      await parked.execution.erase();
+      parked = undefined;
+    }
     if (parked || (session && !await release(session, message.kind === 'restore').catch(() => false))) return refuse('busy');
     session = undefined;
     const nonce = randomUUID();
@@ -157,16 +161,35 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
   async function command(holdMs: number, request: LinkRequest): Promise<DaemonOutput> {
     const current = session;
     if (!current || current.job.submissionId !== request.job.submissionId) return refuse('foreign');
+    const ticket = current.latest = Symbol();
     let reply = await receive(current, request);
     if (request.command.kind === 'poll' && holdMs > 0) {
       const deadline = Date.now() + holdMs;
-      while (JSON.stringify(reply.progress) === current.last && Date.now() < deadline) {
+      while (current.latest === ticket && (reply.progress.kind === 'running' || reply.progress.kind === 'stopping') &&
+          JSON.stringify(reply.progress) === current.last && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, HOLD_INTERVAL_MS));
         reply = await receive(current, request);
       }
     }
-    current.last = JSON.stringify(reply.progress);
+    if (current.latest === ticket) current.last = JSON.stringify(reply.progress);
     return ok(reply);
+  }
+
+  // At most one lifecycle operation is outstanding. A slow proof or
+  // teardown returns a receipt. Observation never re-executes the command.
+  let pending: { nonce: string; work: Promise<DaemonOutput> } | undefined;
+  async function observe(operation: NonNullable<typeof pending>): Promise<DaemonOutput> {
+    const tick = Promise.withResolvers<undefined>();
+    const timer = setTimeout(tick.resolve, 100);
+    try {
+      const result = await Promise.race([operation.work, tick.promise]);
+      if (!result) return { status: 200, body: { v: ENGINE_DAEMON_PROTOCOL, boot, ok: true,
+        reply: { kind: 'pending', nonce: operation.nonce } } };
+      if (pending === operation) pending = undefined;
+      return result;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async function link(body: string): Promise<DaemonOutput> {
@@ -176,6 +199,17 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
     } catch {
       return refuse('invalid');
     }
+    if (message.kind === 'observe') return pending?.nonce === message.nonce ? observe(pending) : refuse('foreign');
+    if (message.kind === 'prepare' || message.kind === 'restore' || (message.kind === 'command' &&
+        (message.request.command.kind === 'stop' || message.request.command.kind === 'erase'))) {
+      if (pending) return refuse('busy');
+      pending = { nonce: randomUUID(), work: dispatch(message) };
+      return observe(pending);
+    }
+    return dispatch(message);
+  }
+
+  async function dispatch(message: Exclude<DaemonRequest, { kind: 'observe' }>): Promise<DaemonOutput> {
     if (message.kind === 'command') return command(message.holdMs, message.request).catch(() => refuse('invalid'));
     const previous = starting;
     const turn = Promise.withResolvers<void>();
@@ -267,6 +301,7 @@ export async function prepareExecution(launch: ClaudeCodeLaunch, entry: EngineEn
   if (prepared.state !== 'parked') throw new Error('Lost prepared process.');
   let run: EngineRun | undefined;
   return {
+    disposed: () => prepared.state === 'disposed',
     execute(turn, requestPermit) {
       run = prepared.claim({ ...turn, requestPermit });
       return run.result;

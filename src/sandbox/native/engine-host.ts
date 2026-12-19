@@ -170,7 +170,7 @@ export function engineHost(
       const taken = report;
       report = undefined;
       permit = undefined;
-      // A tool step can close without a spend, but its permit can still be spent after it closes.
+      // A second tool in the same response can close a step without a spend.
       if (spent > accounted + (taken ? 1 : 0)) throw new Error('Unreported model request.');
       accounted = spent;
       return taken;

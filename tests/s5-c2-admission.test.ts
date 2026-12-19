@@ -5,6 +5,7 @@ import { setImmediate } from 'node:timers/promises';
 import vm from 'node:vm';
 import ts from 'typescript';
 
+import { engineAdmission, type EngineAdmissionFacts } from '../src/sandbox/native/engine-prediction.ts';
 import { engineRuntimeModel } from '../src/agents/engine-route.ts';
 import { openEngineTurn } from '../src/agents/engine-turn.ts';
 import { compileRuntimePlanV2, deriveSlackTurnInstanceId } from '../src/agents/runtime-plan.ts';
@@ -16,7 +17,7 @@ import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import type { EngineTrace } from '../src/sandbox/native/engine-timing.ts';
 import { admissionAgentInstance } from '../src/slack/admission-agent-wake.ts';
 import {
-  discardFolded, engineAdmission, prepareAtHandoff, releaseAdmission, releaseStoredAdmission, type EngineAdmissionFacts,
+  discardFolded, prepareAtHandoff, releaseAdmission, releaseStoredAdmission,
 } from '../src/slack/engine-admission.ts';
 import { runTurn, type RunTurnOptions } from '../src/slack/run-turn.ts';
 import { ThreadRunnerJobStore } from '../src/slack/thread-runner-jobs.ts';
@@ -93,7 +94,8 @@ function fixture(t: TestContext) {
     const timing = new MainTiming();
     const target = actual ?? await ref();
     const link = host.open(target, undefined, timing);
-    await link.exchange({ job: link.job, command: startCommand });
+    const reply = await link.exchange({ job: link.job, command: startCommand }) as { progress: { kind: string } };
+    if (reply.progress.kind === 'model') await link.exchange({ job: link.job, command: { kind: 'permit', seq: 1 } });
     await setImmediate();
     timing.flush('main', { turnRef: 'turn_' + 'a'.repeat(24), launchRef: timing.launchRef });
     return host;
@@ -267,10 +269,13 @@ for (const informationOnly of [false, true]) {
     const member = { turnJobId, userId: 'U1', messageTs: '100.001', text: 'Synthetic', ...(informationOnly ? { informationOnly: true as const } : {}) };
     const claim = { messages: [member, member, { ...member, turnJobId: 'head', edit: { previousText: 'Before' } }], requesterText: '' };
     const seen: string[] = [];
+    const tasks: Promise<void>[] = [];
     assert.equal(discardFolded(f.env, { runnerView(id) {
       seen.push(id);
       return { status: 'pending', job: f.job };
-    } }, 'head', claim), claim);
+    } }, 'head', claim, task => tasks.push(task)), claim);
+    assert.equal(tasks.length, 1);
+    await Promise.all(tasks);
     await f.gone();
     assert.deepEqual(seen, [turnJobId]);
     assert.equal(f.calls.length, 2);
@@ -288,7 +293,9 @@ for (const outcome of ['held', 'retry', 'failed preflight', 'local ending'] as c
     if (outcome === 'held') f.job.stop = { role: 'held', headId: 'previous', schemaVersion: 1, at: Date.now() };
     const view = { status: 'pending' as const, executor: 'runner' as const, job: f.job };
     let executed = false;
+    const tasks: Promise<void>[] = [];
     await runThreadRunnerAlarm({
+      engineBackground: task => tasks.push(task),
       env: f.env, jobs, carried: new Map(), failures: { count: 0 }, recheckMs: 1,
       turns: { async begin() { return { view, settings: {} }; }, async view() { return view; },
         async markDelivered() {}, async markError() {} },
@@ -301,6 +308,8 @@ for (const outcome of ['held', 'retry', 'failed preflight', 'local ending'] as c
       async clearActiveWork() {}, async armBackstop() {},
     });
     assert.equal(executed, outcome !== 'held');
+    assert.equal(tasks.length, 1);
+    await Promise.all(tasks);
     await f.gone();
   });
 }
@@ -355,7 +364,7 @@ for (const key of ['agentId', 'ownerMembershipId', 'apiModel', 'instanceId', 'fl
     let verified = false;
     f.container.state.verify = async () => {
       assert.equal(f.container.calls.killed, 1);
-      assert.deepEqual(events, ['take', 'release', 'take']);
+      assert.deepEqual(events, key === 'ownerMembershipId' ? ['take', 'release', 'take'] : ['take', 'take']);
       assert.equal(f.grant()?.permittedSeq, 0);
       assert.deepEqual(f.container.inputs, []);
       verified = true;
@@ -466,7 +475,9 @@ for (const shortcut of ['approval', 'reaction'] as const) {
     const runtimePlan = compileRuntimePlanV2({
       turn, assignment, instructions: 'Help.', memoryEpoch: 1, ...engineRuntimeModel(route, model),
     });
+    const tasks: Promise<void>[] = [];
     await runTurn(turn, assignment, f.env, {
+      engineBackground: task => tasks.push(task),
       turnId: turnJobId, client: client!, publicUrl: null, usageRecordingEnabled: false,
       runtimePlanDecision: { runtimePlan, instanceId: f.instanceId },
       ...(shortcut === 'reaction' ? { replayText: 'unused' } : {}),
@@ -474,6 +485,8 @@ for (const shortcut of ['approval', 'reaction'] as const) {
       agentPrompt: async () => assert.fail('unexpected dispatch'),
     });
     assert.ok(answered);
+    assert.ok(tasks.length);
+    await Promise.all(tasks);
     await f.gone();
   });
 }
@@ -502,6 +515,9 @@ test('production hand-off and harness share one launch, with start and permit ch
     assert.equal(checks, 2);
     assert.deepEqual(await f.egress({ op: 'spend', placeholder: f.grant()!.placeholder, model: f.grant()!.turn.apiModel, seq: 1 }),
       { allow: true, seq: 1 });
+    await f.egress({ op: 'report', placeholder: f.grant()!.placeholder, report: {
+      seq: 1, state: 'final', responseId: 'test', usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+    } });
     spent = true;
   };
   const envelope = serializeCurrentRequestEnvelope(turn.text, false, turn.userId, turn.messageTs, { schemaVersion: 2 });
@@ -540,4 +556,32 @@ test('a rejected or uncertain claim for a different job cannot evict the parked 
   await assert.rejects(link.exchange({ job: link.job, command: startCommand }), { reason: 'busy' });
   assert.equal(await f.phase(), 'parked');
   assert.equal(f.container.calls.killed, 0);
+});
+
+test('an observation yield leaves the parked launch for Flue', async t => {
+  const f = fixture(t);
+  await f.prepare();
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  const jobs = new ThreadRunnerJobStore(db);
+  jobs.admit({ id: turnJobId, threadKey: 'thread', payload: {} }, Date.now());
+  const view = { status: 'pending' as const, executor: 'runner' as const, job: f.job };
+  const tasks: Promise<void>[] = [];
+  const result = await runThreadRunnerAlarm({
+    env: f.env, jobs, carried: new Map(), failures: { count: 0 }, recheckMs: 1, budgetMs: 50,
+    turns: { async begin() { return { view, settings: {} }; }, async view() { return view; },
+      async markDelivered() {}, async markError() {} },
+    engineBackground: task => tasks.push(task),
+    async execute(_, control) {
+      control.observing();
+      await new Promise<void>(resolve => control.signal.addEventListener('abort', () => resolve(), { once: true }));
+      return false;
+    },
+    async clearActiveWork() {}, async armBackstop() {},
+  });
+  assert.ok(result.record.yielded);
+  assert.equal(tasks.length, 0);
+  assert.equal(await f.phase(), 'parked');
+  await f.claim();
+  assert.equal(f.grant()?.launches, 1);
 });

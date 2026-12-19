@@ -246,7 +246,7 @@ function harness(t: TestContext) {
         assert.ok(init.body instanceof FormData);
         assert.deepEqual(JSON.parse(String(init.body.get('settings'))), { bindings: [
           { type: 'durable_object_namespace', name: 'ENGINE', class_name: 'NativeEngine' },
-          ...(state.migration === 'v2' && !state.missingTag ? [{ type: 'durable_object_namespace', name: 'ENGINE_OWNER', class_name: 'EngineOwner' }] : []),
+          ...(state.migration === 'v2' ? [{ type: 'durable_object_namespace', name: 'ENGINE_OWNER', class_name: 'EngineOwner' }] : []),
           { name: secret, type: 'secret_text', text: placeholder },
           ...Object.entries(inert).map(([name, text]) => ({ name, type: 'plain_text', text })),
         ] });
@@ -892,7 +892,7 @@ test('a v1 companion can still park and upgrade to both v2 bindings', async t =>
   await h.run('verify');
 });
 
-test('an unavailable class version cannot block the inert bindings patch', async t => {
+test('an unavailable class version preserves the owner binding in the inert patch', async t => {
   const h = harness(t);
   h.state.missingTag = true;
   await h.run('park');

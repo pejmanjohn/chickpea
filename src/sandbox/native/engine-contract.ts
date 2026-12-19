@@ -71,6 +71,8 @@ const grant = v.strictObject({
   permittedSeq: count,
   /** `permittedSeq` at this launch's last spend. A spend needs a newer permit, so unspent permits never add up. */
   spentSeq: count,
+  /** A tool can retire unused credit without inventing a paid request. */
+  closedSeq: v.exactOptional(count),
   /** The turn's Messages requests, over all its launches. */
   spent: v.pipe(count, v.maxValue(MAX_TURN_MODEL_REQUESTS)),
   /** This launch's newest usage report. The coordinator reads each one before it permits the next request. */
@@ -100,7 +102,8 @@ export const engineRecord = v.strictObject({
     v.strictObject({ phase: v.literal('preparing'), ...spare }),
     v.strictObject({ phase: v.literal('parked'), ...spare, boot: epoch, nonce: epoch }),
     v.strictObject({ phase: v.literal('draining'), epoch, claim, turn: turnRef, retryAt: count }),
-    v.strictObject({ phase: v.literal('cold'), turn: turnRef, collectAt: count,
+    // New launch fences need only the job id. Read the original full reference too.
+    v.strictObject({ phase: v.literal('cold'), turn: v.union([v.strictObject({ turnJobId: text }), turnRef]), collectAt: count,
       // Cancellation arrived before reservation. Fence a late prepare without charging a launch.
       unlaunched: v.exactOptional(v.literal(true)) }),
     // Old starting records can only time out and close.
@@ -113,8 +116,8 @@ export const engineRecord = v.strictObject({
 });
 
 export interface OwnerRpc {
-  claim(ref: string, expiresAt: number, cap: number): Promise<{ ok: true; expiresAt: number } | { ok: false; reason: 'capacity' }>;
-  release(ref: string): Promise<void>;
+  claim(ref: string, expiresAt: number, cap: number, epoch: string): Promise<{ ok: true; expiresAt: number } | { ok: false; reason: 'capacity' }>;
+  release(ref: string, epoch: string): Promise<void>;
 }
 
 export type EngineTurnRef = v.InferOutput<typeof turnRef>;

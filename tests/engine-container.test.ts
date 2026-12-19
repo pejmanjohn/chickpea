@@ -23,7 +23,7 @@ test('a racing turn cannot enter during boot, and a completed release never reus
   assert.equal(options.enableInternet, false);
   assert.equal(options.instance, 'standard-1');
   assert.deepEqual(Object.keys(options.env), ['CHICKPEA_ENGINE_KEY']);
-  assert.equal(calls.timeout, 300_000);
+  assert.equal(calls.timeout, 660_000);
   assert.equal(calls.http.length, 1);
   assert.equal(calls.https[0], calls.http[0]);
   assert.equal((await link(release(jobFor()))).ok, false);

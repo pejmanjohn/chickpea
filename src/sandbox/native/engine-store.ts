@@ -60,6 +60,7 @@ export class EngineStore {
       const { slot } = v.parse(engineRecord, await stored(tx));
       if (slot.phase !== 'absent') await tx.setAlarm(deadline(slot));
     });
+    await this.storage.sync();
   }
 
   async read() {
@@ -72,6 +73,7 @@ export class EngineStore {
       const record = v.parse(engineRecord, before);
       const result = decide(record);
       if (isDeepStrictEqual(before, record)) return { result, changed: false };
+      if (record.slot.phase === 'absent') throw new Error('Use clear to remove an engine record.');
       await tx.put(KEY, record);
       await tx.setAlarm(deadline(record.slot));
       return { result, changed: true };

@@ -39,7 +39,7 @@ export function setup(t: TestContext) {
   const daemons: Array<{ key: string; handle(input: DaemonInput): Promise<DaemonOutput> }> = [];
   const jobs = new Map<string, Job>();
   const inputs: string[] = [];
-  const state = { verify: async () => {}, running: false, reachable: true, beforeFetch: undefined as ((body: string) => Promise<void>) | undefined };
+  const state = { holdTools: false, initialize: async () => {}, verify: async () => {}, running: false, reachable: true, beforeFetch: undefined as ((body: string) => Promise<void>) | undefined };
 
   function boot(key: string) {
     const name = randomUUID();
@@ -50,8 +50,10 @@ export function setup(t: TestContext) {
         await state.verify();
         return {
           async execute(running, permit) {
+            await state.initialize();
             await permit();
             inputs.push(running.message);
+            if (state.holdTools) await new Promise<void>(resolve => running.signal.addEventListener('abort', () => resolve(), { once: true }));
             const output = await running.reads[0]!.call({ order: '43' }, 'toolu_1');
             await permit();
             return 'Order 43: ' + output;
@@ -83,6 +85,14 @@ export function setup(t: TestContext) {
     async destroy() { calls.killed++; state.running = false; },
     getTcpPort(port) {
       return { async fetch(request) {
+        request.signal.throwIfAborted();
+        const cancelled = Promise.withResolvers<never>();
+        const abort = () => cancelled.reject(request.signal.reason);
+        request.signal.addEventListener('abort', abort, { once: true });
+        try { return await Promise.race([deliver(request), cancelled.promise]); }
+        finally { request.signal.removeEventListener('abort', abort); }
+      } };
+      async function deliver(request: Request) {
         calls.fetched += 1;
         assert.equal(port, ENGINE_DAEMON_PORT);
         const daemon = daemons.at(-1);
@@ -97,7 +107,7 @@ export function setup(t: TestContext) {
           key: request.headers.get(ENGINE_KEY_HEADER) ?? undefined, body,
         });
         return output.body === undefined ? new Response(null, { status: output.status }) : Response.json(output.body, { status: output.status });
-      } };
+      }
     },
   };
   /** Ends every session directly, as the worker's own deadline would, so no worker timer outlives the test. */
@@ -128,8 +138,13 @@ export function setup(t: TestContext) {
     assert.equal(result.ok, true, JSON.stringify(result));
     return readProgress(job, (result as Extract<EngineLinkResult, { ok: true }>).reply);
   }
+  async function claimAndPermit(call: Extract<EngineLinkCall, { op: 'claim' }>) {
+    const result = await link(call);
+    if (!result.ok || readProgress(call.request.job, result.reply).kind !== 'model') return result;
+    return link({ op: 'exchange', request: { job: call.request.job, command: { kind: 'permit', seq: 1 } } });
+  }
   async function started(job = jobFor()) {
-    const result = await link({ op: 'claim', turn, request: { job, command: startCommand } });
+    const result = await claimAndPermit({ op: 'claim', turn, request: { job, command: startCommand } });
     assert.equal(result.ok, true, JSON.stringify(result));
     return { job, placeholder: container.launches.at(-1)!.placeholder };
   }
@@ -137,7 +152,7 @@ export function setup(t: TestContext) {
   async function replaced(previous: Job, job = jobFor(previous.expiresAt)) {
     await progress(previous, { kind: 'stop' });
     await progress(previous, { kind: 'erase' });
-    const result = await link({ op: 'claim', turn, request: { job, command: startCommand }, replaces: previous.submissionId });
+    const result = await claimAndPermit({ op: 'claim', turn, request: { job, command: startCommand }, replaces: previous.submissionId });
     assert.equal(result.ok, true, JSON.stringify(result));
     return { job, placeholder: container.launches.at(-1)!.placeholder, result };
   }
@@ -146,5 +161,5 @@ export function setup(t: TestContext) {
     const slot = (storage.value as EngineRecord).slot;
     return 'grant' in slot ? slot.grant : undefined;
   };
-  return { storage, deps, restart, container, clock, alarm: () => engine.alarm(), link, egress, progress, started, replaced, grant };
+  return { storage, deps, restart, container, clock, alarm: () => storage.fire(() => engine.alarm()), link, claimAndPermit, egress, progress, started, replaced, grant };
 }

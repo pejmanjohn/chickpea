@@ -544,6 +544,8 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
           return undefined as never;
         }),
     };
+    const engineBackground = (task: Promise<void>) =>
+      (this.ctx as DurableObjectState & { waitUntil(task: Promise<void>): void }).waitUntil(task);
     const ports: TurnExecutionPorts = {
       env,
       turnJobs: runnerTurnJobsPort(rows, jobs, Date.now, this.stops()),
@@ -572,11 +574,11 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
       dispatchAgentAsks: (request) => processSlackAgentAsks(request, env),
       dispatchFrontDeskHandoff: (request) => processSlackFrontDeskHandoff(request, env),
       admitSetupWake: (request) => admitSetupWake(request, env),
-      runTurn,
+      runTurn: (turn, assignment, env, options) => runTurn(turn, assignment, env, { ...options, engineBackground }),
       startJudgment: startEarlyJudgment,
     };
     const result = await runThreadRunnerAlarm({
-      env,
+      env, engineBackground,
       jobs,
       turns: rows,
       execute: async (job, control, onRetry, threadKey, start) => {

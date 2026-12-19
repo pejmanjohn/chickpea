@@ -50,7 +50,7 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
         return env.ENGINE.idFromName(engineSandboxId(turn.turnJobId)).toString() === containerId;
       },
     });
-    if (ctx.container?.running) ctx.blockConcurrencyWhile(() => ctx.container.setInactivityTimeout(300_000));
+    if (ctx.container?.running) ctx.blockConcurrencyWhile(() => this.#state.restoreInactivity());
   }
 
   engineLink(call: EngineLinkCall) { return this.#state.link(call); }

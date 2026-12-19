@@ -20,7 +20,9 @@ test('a caller expiry shorter than the clamp is kept', async (t) => {
 test('a repeated start keeps the grant, its counts and its placeholder', async (t) => {
   const { link, egress, started, container } = setup(t);
   const { job, placeholder } = await started();
-  assert.equal((await link({ op: 'exchange', request: { job, command: { kind: 'permit', seq: 1 } } })).ok, false);
+  const sent = container.calls.posted.length;
+  assert.equal((await link({ op: 'exchange', request: { job, command: { kind: 'permit', seq: 1 } } })).ok, true);
+  assert.equal(container.calls.posted.length, sent, 'a repeated first permit is status only');
   assert.deepEqual(await egress({ op: 'spend', placeholder, model: turn.apiModel }), { allow: true, seq: 1 });
 
   const repeated = await link({ op: 'claim', turn, request: { job, command: startCommand } });
@@ -38,9 +40,6 @@ test('a spend needs an unspent permit, the grant model and the placeholder, and 
   const spend = (overrides: { placeholder?: string; model?: string } = {}) =>
     egress({ op: 'spend', placeholder, model: turn.apiModel, ...overrides });
 
-  assert.deepEqual(await progress(job, { kind: 'poll' }),
-    { kind: 'read', seq: 2, name: 'lookup', args: { order: '43' }, callId: 'toolu_1' }, 'claim already supplied permit one');
-
   assert.deepEqual(await spend({ model: 'claude-opus-4-7' }), { allow: false });
   assert.deepEqual(await spend({ model: 'anthropic/claude-sonnet-4-6' }), { allow: false });
   for (const wrong of [placeholder.slice(0, -1) + (placeholder.endsWith('0') ? '1' : '0'), placeholder + '0', placeholder.slice(0, -1), '']) {
@@ -49,6 +48,9 @@ test('a spend needs an unspent permit, the grant model and the placeholder, and 
   assert.deepEqual(await spend(), { allow: true, seq: 1 }, 'the refusals above spent nothing');
   assert.deepEqual(await spend(), { allow: false }, 'the permit sent twice counted once');
 
+  assert.ok((await egress({ op: 'report', placeholder, report: { seq: 1, state: 'final', responseId: 'msg', usage } })).allow);
+  assert.deepEqual(await progress(job, { kind: 'poll' }),
+    { kind: 'read', seq: 2, name: 'lookup', args: { order: '43' }, callId: 'toolu_1' });
   await progress(job, { kind: 'result', seq: 2, output: 'shipped' });
   assert.deepEqual(await progress(job, { kind: 'poll' }), { kind: 'model', seq: 3 });
   await progress(job, { kind: 'permit', seq: 3 });
@@ -91,7 +93,8 @@ test('a usage report is stored for a spent permit and returned with the next exc
 });
 
 test('a spend needs a permit newer than the last spend, so permits that were not spent never add up', async (t) => {
-  const { egress, progress, started } = setup(t);
+  const { egress, progress, started, container } = setup(t);
+  container.state.holdTools = true;
   const { job, placeholder } = await started();
   const spend = () => egress({ op: 'spend', placeholder, model: turn.apiModel });
 
@@ -181,7 +184,7 @@ test('a turn launches at most three times', async (t) => {
 
 test('a turn spends at most 32 model requests over all its launches', async (t) => {
   const { egress, progress, started, replaced, grant, container } = setup(t);
-  // Odd numbers, as a launch's permits are. An even one would answer the fixture's pending read.
+  container.state.holdTools = true;
   async function requests(job: Job, placeholder: string, count: number) {
     for (let seq = 1; seq < 2 * count; seq += 2) {
       if (seq > 1) await progress(job, { kind: 'permit', seq });
@@ -220,7 +223,8 @@ test('a replacement forwards its completed calls and previous answer without per
 });
 
 test('a changed retry cannot replace the prompt and a late report cannot overwrite a newer response', async t => {
-  const { started, link, progress, egress, storage } = setup(t);
+  const { started, link, progress, egress, storage, container } = setup(t);
+  container.state.holdTools = true;
   const { job, placeholder } = await started();
   const command = { ...startCommand, turn: { ...startCommand.turn, message: 'Conflicting' } };
   assert.equal((await link({ op: 'claim', turn, request: { job, command } })).ok, false);

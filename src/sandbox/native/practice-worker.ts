@@ -75,6 +75,7 @@ export class ToolFailure extends Error {
 }
 
 export interface WorkerExecution {
+  disposed?(): boolean;
   execute(turn: PrivateTurn, requestPermit: () => Promise<number>): Promise<string>;
   /** Idempotent for this job, including when an earlier stop has yet to return. */
   stop(): Promise<boolean>;
@@ -127,7 +128,7 @@ export class PracticeWorker {
     }
     if (command.kind === 'attach') return { job, progress: { kind: 'attached' } };
     if (this.state.kind === 'running' && Date.now() >= job.expiresAt) void this.finish();
-    if (command.kind === 'stop' || this.state.kind === 'stopping') await this.finish();
+    if (command.kind === 'stop' || (this.state.kind === 'stopping' && !this.limits.firstPermit)) await this.finish();
     if (command.kind === 'erase' && (this.state.kind === 'stopped' || this.state.kind === 'answer')) {
       await this.execution.erase();
       this.state = { kind: 'erased' };
@@ -150,7 +151,7 @@ export class PracticeWorker {
       const text = this.prefix.text.replace(/[\uD800-\uDBFF]$/, '');
       if (text) return { job, progress: { kind: 'running', prefix: { seq: this.prefix.seq, text } } };
     }
-    if (command.kind === 'stop' && this.state.kind === 'answer') return { job, progress: { kind: 'stopped' } };
+    if (command.kind === 'stop' && this.state.kind === 'answer') this.state = { kind: 'stopped' };
     return { job, progress: this.pending[0]?.event ?? this.state };
   }
 

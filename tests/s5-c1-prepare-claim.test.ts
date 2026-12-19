@@ -15,7 +15,7 @@ function fixture(t: TestContext) {
   const events: string[] = [];
   f.deps.owner = () => ({
     async claim(ref, expiresAt) {
-      assert.equal(held.size, 0);
+      assert.ok(!held.size || held.has(ref));
       held.add(ref);
       events.push('take');
       return { ok: true, expiresAt };
@@ -27,7 +27,7 @@ function fixture(t: TestContext) {
     },
   });
   const prepare = () => f.link({ op: 'prepare', turn, readyBy: f.clock.now + 15_000, engine: 'claude-code' });
-  const claim = (job = jobFor()) => f.link({ op: 'claim', turn, request: { job, command: startCommand } });
+  const claim = (job = jobFor()) => f.claimAndPermit({ op: 'claim', turn, request: { job, command: startCommand } });
   const release = (first = jobFor()) => f.link({ op: 'release', turn, first, opened: [first.submissionId] });
   const spend = (placeholder = f.container.launches.at(-1)!.placeholder) =>
     f.egress({ op: 'spend', placeholder, model: turn.apiModel });
@@ -44,7 +44,7 @@ function fixture(t: TestContext) {
 
 for (const warm of [false, true]) {
   const path = warm ? 'parked' : 'cold';
-  test(path + ' claim commits once before input, with no initial poll or standalone permit', async t => {
+  test(path + ' claim commits once before input, with a separate permit only after cold proof', async t => {
     const f = fixture(t);
     const traces: EngineTrace[] = [];
     t.mock.method(console, 'info', (trace: EngineTrace) => traces.push(trace));
@@ -73,9 +73,14 @@ for (const warm of [false, true]) {
       await sync();
     };
     await link.exchange({ job: link.job, command: startCommand });
+    if (!warm) {
+      assert.equal(f.grant()?.permittedSeq, 0);
+      assert.deepEqual(f.container.inputs, []);
+      await link.exchange({ job: link.job, command: { kind: 'permit', seq: 1 } });
+    }
     assert.ok(fenced);
     assert.deepEqual(f.container.inputs, [startCommand.turn.message]);
-    assert.deepEqual(calls, warm ? ['prepare', 'claim'] : ['claim']);
+    assert.deepEqual(calls, warm ? ['prepare', 'claim'] : ['claim', 'exchange']);
     assert.deepEqual(f.wire(), ['prepare', 'claim']);
     assert.equal(f.grant()?.launches, 1);
     assert.deepEqual(await f.spend(), { allow: true, seq: 1 });
@@ -92,6 +97,7 @@ for (const warm of [false, true]) {
   test(path + ' launch limits survive two replacements and 32 spends', async t => {
     const f = fixture(t);
     if (warm) assert.ok((await f.prepare()).ok);
+    f.container.state.holdTools = true;
     const first = await f.started();
     assert.ok((await f.spend()).allow);
     const second = await f.replaced(first.job);
@@ -127,7 +133,7 @@ test('a demand during boot wins before expiry and joins the single launch', asyn
   pause.resume();
   assert.ok((await preparing).ok);
   assert.ok((await claim).ok);
-  assert.deepEqual(f.events, ['take']);
+  assert.deepEqual(f.events, ['take', 'take']);
   assert.deepEqual(f.wire(), ['prepare', 'claim']);
   assert.equal(f.grant()?.launches, 1);
 });
@@ -152,7 +158,7 @@ test('at expiry a racing claim waits for positive absence, charges the spare and
     assert.ok(results[alarmFirst ? 1 : 0]?.ok);
     assert.equal(f.container.calls.killed, 1);
     assert.equal(f.container.calls.started.length, 2);
-    assert.deepEqual(f.events, ['take', 'release', 'take']);
+    assert.deepEqual(f.events, ['take', 'take']);
     assert.equal(f.grant()?.launches, 2);
     assert.deepEqual(await f.spend(old), { allow: false });
     assert.deepEqual(f.wire(), ['prepare', 'prepare', 'claim']);
@@ -343,6 +349,7 @@ test('Stop interrupts the binding before a queued exchange can release any input
 
 test('a slow upload cannot spend the next step’s permit', async t => {
   const f = fixture(t);
+  f.container.state.holdTools = true;
   const { job, placeholder } = await f.started();
   const check = await f.egress({ op: 'check', placeholder });
   assert.ok(check.allow);
@@ -371,4 +378,260 @@ test('a failed destroy blocks the cold fallback even when the container claims i
   assert.equal(f.grant()?.launches, 3);
   assert.deepEqual(await f.link({ op: 'claim', turn, replaces: third.job.submissionId,
     request: { job: jobFor(third.job.expiresAt), command: startCommand } }), { ok: false, reason: 'launch_limit' });
+});
+
+test('a slow SDK claim returns acceptance before initialization and releases input exactly once', { timeout: 3000 }, async t => {
+  const f = fixture(t);
+  await f.prepare();
+  const initialized = Promise.withResolvers<void>();
+  f.container.state.initialize = () => initialized.promise;
+  try {
+    const begin = Date.now();
+    const first = jobFor();
+    assert.ok((await f.claim(first)).ok);
+    assert.ok(Date.now() - begin < 500);
+    assert.equal(f.grant()!.permittedSeq, 1);
+    assert.deepEqual(f.container.inputs, []);
+    initialized.resolve();
+    assert.equal((await f.progress(first, { kind: 'poll' })).kind, 'read');
+    assert.deepEqual(f.container.inputs, [startCommand.turn.message]);
+  } finally { initialized.resolve(); }
+});
+
+test('a dropped claim acknowledgement recovers the exact session without a second input', async t => {
+  const f = fixture(t);
+  const port = f.container.api.getTcpPort;
+  f.container.api.getTcpPort = number => ({ async fetch(request) {
+    const response = await port(number).fetch(request);
+    if (f.container.calls.posted.at(-1)?.kind === 'claim') throw new Error('lost acknowledgement');
+    return response;
+  } });
+  assert.ok((await f.claim()).ok);
+  assert.equal(f.wire().filter(kind => kind === 'claim').length, 1);
+  assert.deepEqual(f.container.inputs, [startCommand.turn.message]);
+});
+
+test('a delayed cold claim before collection beats alarm jitter without resetting the charge', async t => {
+  const f = fixture(t);
+  await f.prepare();
+  f.clock.now += 15_000;
+  await f.alarm();
+  await f.deps.store.change(record => {
+    assert.equal(record.slot.phase, 'cold');
+    record.slot.collectAt = f.clock.now - 1; // A shorter legacy collection bound.
+  });
+  assert.ok((await f.claim()).ok);
+  assert.equal(f.grant()?.launches, 2);
+});
+
+test('a claim joining a slow boot has separate image and proof windows and no inline permit', async t => {
+  const f = fixture(t);
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let probes = 0;
+  const inspect = f.container.api.inspect;
+  f.container.api.inspect = async () => {
+    const info = await inspect();
+    if (!info || probes++ > 0) return info;
+    started.resolve();
+    await resume.promise;
+    return { ...info, image: '' };
+  };
+  const preparing = f.prepare();
+  await started.promise;
+  f.clock.now += 14_000;
+  const job = jobFor(f.clock.now + 300_000);
+  const opening = f.link({ op: 'claim', turn, request: { job, command: startCommand } });
+  await setImmediate();
+  f.clock.now += 6000;
+  f.container.state.verify = async () => { f.clock.now += 12_000; };
+  resume.resolve();
+  assert.ok((await preparing).ok);
+  const result = await opening;
+  assert.ok(result.ok);
+  assert.equal(result.found, 'booting');
+  assert.equal(f.grant()?.permittedSeq, 0);
+  assert.deepEqual(f.container.inputs, []);
+  await f.progress(job, { kind: 'permit', seq: 1 });
+  assert.equal(f.container.calls.started.length, 1);
+  assert.equal(f.container.inputs.length, 1);
+});
+
+test('a failed joined proof drains and allows just one charged cold fallback', async t => {
+  const f = fixture(t);
+  const paused = f.pauseProof();
+  const verify = f.container.state.verify;
+  f.container.state.verify = async () => {
+    await verify();
+    f.container.state.verify = async () => {};
+    throw new Error('bad proof');
+  };
+  const preparing = f.prepare();
+  await paused.entered;
+  const opening = f.claim();
+  await setImmediate();
+  paused.resume();
+  assert.equal((await preparing).ok, false);
+  assert.ok((await opening).ok);
+  assert.equal(f.container.calls.killed, 1);
+  assert.equal(f.grant()?.launches, 2);
+  assert.deepEqual(f.container.inputs, [startCommand.turn.message]);
+});
+
+test('relaunch and restore both wait for fresh permit one after proof', async t => {
+  const f = fixture(t);
+  let { job } = await f.started();
+  for (const restore of [[], [{ name: 'lookup', args: {}, callId: 'first', output: 'ok' }]]) {
+    await f.progress(job, { kind: 'stop' });
+    await f.progress(job, { kind: 'erase' });
+    const count = f.container.inputs.length;
+    const replaces = job.submissionId;
+    job = jobFor(job.expiresAt);
+    const call = { op: 'claim' as const, turn, request: { job, command: startCommand }, replaces, restore };
+    for (let i = 0; i < 2; i++) {
+      const result = await f.link(call);
+      assert.ok(result.ok);
+      assert.deepEqual(result.reply, { job, progress: { kind: 'model', seq: 1 } });
+      assert.equal(f.grant()?.permittedSeq, 0);
+      assert.equal(f.container.inputs.length, count);
+      assert.equal((await f.spend()).allow, false);
+    }
+    await f.progress(job, { kind: 'permit', seq: 1 });
+    assert.equal(f.container.inputs.length, count + 1);
+  }
+});
+
+test('a long host tool fits the claimed inactivity limit while an unused spare stays short', async t => {
+  const f = fixture(t);
+  await f.prepare();
+  assert.ok(f.container.calls.timeout <= 30_000);
+  const job = jobFor(f.clock.now + 600_000);
+  assert.ok((await f.claim(job)).ok);
+  assert.ok(f.container.calls.timeout >= 605_000);
+  assert.equal((await f.progress(job, { kind: 'poll' })).kind, 'read');
+  f.clock.now += 310_000;
+  if (f.container.calls.timeout <= 310_000) f.container.state.running = false;
+  assert.equal((await f.progress(job, { kind: 'result', seq: 2, output: 'done' })).kind, 'running');
+});
+
+test('terminal Stop outlasts an early discard and retires a drifted spare by job', async t => {
+  for (const prepared of [false, true]) {
+    const f = fixture(t);
+    const first = jobFor();
+    if (prepared) await f.prepare();
+    else await f.link({ op: 'release', turn, first, opened: [first.submissionId], unclaimedOnly: true });
+    const drifted = { ...turn, agentId: 'replacement' };
+    assert.ok((await f.link({ op: 'release', turn: drifted, first, opened: [first.submissionId] })).ok);
+    await setImmediate();
+    f.clock.now += 15_001;
+    await f.alarm();
+    assert.equal(await f.phase(), 'retired');
+    assert.ok(f.storage.alarm! >= first.expiresAt + 60_000);
+    assert.equal((await f.claim(first)).ok, false);
+  }
+});
+
+test('Stop and destroy interrupt an outstanding poll without waiting for its timeout', { timeout: 3000 }, async t => {
+  for (const release of [false, true]) {
+    const f = fixture(t);
+    const { job } = await f.started();
+    const entered = Promise.withResolvers<void>();
+    const blocked = Promise.withResolvers<void>();
+    f.container.state.beforeFetch = async body => {
+      if (JSON.parse(body).request?.command.kind === 'poll') {
+        entered.resolve();
+        await blocked.promise;
+      }
+    };
+    const poll = f.link({ op: 'exchange', request: { job, command: { kind: 'poll' } } });
+    await entered.promise;
+    const began = Date.now();
+    try {
+      if (release) await f.release(job);
+      else assert.equal((await f.progress(job, { kind: 'stop' })).kind, 'stopped');
+      assert.equal((await poll).ok, false);
+      await setImmediate();
+      if (release) assert.equal(f.container.calls.killed, 1);
+      assert.ok(Date.now() - began < 500);
+    } finally { blocked.resolve(); }
+  }
+});
+
+test('eviction admits usage for a spent request only and holds its read for final usage', async t => {
+  const f = fixture(t);
+  const { job, placeholder } = await f.started();
+  assert.ok((await f.spend()).allow);
+  f.restart();
+  const usage = { input: 10, output: 0, cacheRead: 0, cacheWrite: 0 };
+  const report = { seq: 1, state: 'started' as const, responseId: 'msg', usage };
+  assert.equal((await f.egress({ op: 'check', placeholder })).allow, false);
+  assert.equal((await f.egress({ op: 'report', placeholder, report: { ...report, seq: 2 } })).allow, false);
+  assert.ok((await f.egress({ op: 'report', placeholder, report })).allow);
+  assert.equal((await f.progress(job, { kind: 'poll' })).kind, 'running');
+  const final = { ...report, state: 'final' as const, usage: { ...usage, output: 20 } };
+  assert.ok((await f.egress({ op: 'report', placeholder, report: final })).allow);
+  const replay = await f.link({ op: 'claim', turn, request: { job, command: startCommand } });
+  assert.ok(replay.ok);
+  assert.deepEqual(replay.report, final);
+  assert.equal((await f.progress(job, { kind: 'poll' })).kind, 'read');
+});
+
+test('slow proof returns a receipt and observation never runs a second preparation', async t => {
+  const f = fixture(t);
+  const pause = f.pauseProof();
+  const prepared = f.prepare();
+  await pause.entered;
+  const observed = Promise.withResolvers<void>();
+  f.container.state.beforeFetch = async body => {
+    if (JSON.parse(body).kind === 'observe') observed.resolve();
+  };
+  try {
+    await Promise.race([observed.promise, new Promise<void>(resolve => setTimeout(resolve, 500))]);
+    assert.ok(f.wire().includes('observe'));
+  } finally { pause.resume(); }
+  assert.ok((await prepared).ok);
+  assert.equal(f.container.launches.length, 1);
+  assert.equal(await f.phase(), 'parked');
+});
+
+test('a failed reservation write returns capacity before starting any container', async t => {
+  const f = fixture(t);
+  t.mock.method(f.deps.store, 'change', async () => { throw new Error('write failed'); });
+  assert.equal((await f.prepare()).ok, false);
+  assert.deepEqual(f.events, ['take', 'release']);
+  assert.equal(f.container.calls.started.length, 0);
+});
+
+test('Stop while owner RPC is pending prevents a second acquisition attempt', async t => {
+  const f = fixture(t);
+  let attempts = 0;
+  const started = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<never>();
+  f.deps.owner = () => ({
+    async claim() { attempts++; started.resolve(); return response.promise; },
+    async release() {},
+  });
+  const preparing = f.prepare();
+  await started.promise;
+  await f.release();
+  response.reject(new Error('unreachable'));
+  assert.equal((await preparing).ok, false);
+  assert.equal(attempts, 1);
+  assert.equal(await f.phase(), 'retired');
+});
+
+test('a hung daemon fetch observes the request deadline and cannot supply late proof', async t => {
+  const f = fixture(t);
+  const blocked = Promise.withResolvers<void>();
+  f.container.state.beforeFetch = async body => {
+    if (JSON.parse(body).kind === 'prepare') await blocked.promise;
+  };
+  const timeout = setTimeout(blocked.resolve, 500);
+  try {
+    const started = Date.now();
+    assert.equal((await f.claim(jobFor(f.clock.now + 80))).ok, false);
+    assert.ok(Date.now() - started < 400);
+    assert.equal(f.container.inputs.length, 0);
+    assert.equal(f.container.calls.killed, 1);
+  } finally { clearTimeout(timeout); blocked.resolve(); }
 });

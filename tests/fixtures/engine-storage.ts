@@ -3,6 +3,10 @@ import type { EngineStorage } from '../../src/sandbox/native/engine-store.ts';
 export class EngineMemory implements EngineStorage {
   value: unknown;
   alarm: number | null = null;
+  fire(run: () => Promise<void>) {
+    this.alarm = null;
+    return run();
+  }
   synced = false;
   transactions = 0;
   writes = 0;

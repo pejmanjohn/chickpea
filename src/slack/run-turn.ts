@@ -266,6 +266,7 @@ export async function getClient(env: PlatformEnv | undefined): Promise<WebClient
 }
 
 export interface RunTurnOptions {
+  engineBackground?(task: Promise<void>): void;
   /**
    * Slack client to use instead of the module-cached one. The relay alarm
    * passes a client it resolved from the state DO's local settings store, so
@@ -720,9 +721,11 @@ async function runTurnAttempt(
   // A frozen assignment (from a thread snapshot) carries its model; otherwise
   // resolve it from the agent via policy.
   const resolvedModel = resolvedAssignmentModel(assignment);
-  const discardPrediction = () => {
+  const discardPrediction = async () => {
     if (!options.turnId || !platformEnv?.ENGINE) return;
-    void releaseAdmission(platformEnv, { id: options.turnId, turn, assignment }).catch(() => undefined);
+    const task = releaseAdmission(platformEnv, { id: options.turnId, turn, assignment }).catch(() => undefined);
+    if (options.engineBackground) options.engineBackground(task);
+    else await task;
   };
   const ledgerAuthority = options.executionAuthority === 'ledger';
   const commandAddress = {
@@ -765,7 +768,7 @@ async function runTurnAttempt(
     assignment.runtimeContract === 'chickpea-v1' && !resolvedModel &&
     !turn.managementApprovalProposalId
   ) {
-    discardPrediction();
+    await discardPrediction();
     const repairPresenter = new WebClientPresenter(client, {
       channelId: turn.channelId,
       threadTs: turn.threadTs,
@@ -813,7 +816,7 @@ async function runTurnAttempt(
         : {}),
     });
     if (routineText !== undefined) {
-      discardPrediction();
+      await discardPrediction();
       const routinePresenter = new WebClientPresenter(client, {
         channelId: turn.channelId,
         threadTs: turn.threadTs,
@@ -1865,7 +1868,7 @@ async function runTurnAttempt(
   const dispatchExpected = modelRepairText === undefined && !turn.managementApprovalProposalId &&
     !memoryCommand && turn.interactionIntent?.disposition !== 'react_only';
   if (!dispatchExpected || engineRoute?.source !== 'native_engine' || runtimePlanDecision?.runtimePlan.agentId !== assignment.agentId ||
-      runtimePlanDecision.runtimePlan.model !== resolvedModel) discardPrediction();
+      runtimePlanDecision.runtimePlan.model !== resolvedModel) await discardPrediction();
   const turnEnvelope = dispatchExpected && options.replayText === undefined &&
       !stoppedBeforeDispatch && !options.flueDispatch?.dispatchEnvelope
     ? turnEnvelopeBuilder(runtimePlanDecision?.runtimePlan, settingsStore, options.appStores?.config, platformEnv)
@@ -1956,7 +1959,7 @@ async function runTurnAttempt(
     // Nothing below acts before the basis is recorded; a retry restores it and
     // never judges again.
     const intent = await judgment?.basis ?? turn.interactionIntent;
-    if (dispatchExpected && intent?.disposition === 'react_only') discardPrediction();
+    if (dispatchExpected && intent?.disposition === 'react_only') await discardPrediction();
     const leaseHeld = await leaseCheck;
     await openingStatusShown;
     if (preparedMemory?.ownerBound && !leaseHeld) {

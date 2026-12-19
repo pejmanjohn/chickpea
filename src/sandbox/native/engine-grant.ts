@@ -75,7 +75,7 @@ export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall): Eng
   }
   if (call.op === 'spend') {
     if (call.seq !== undefined && call.seq !== grant.permittedSeq) return deny;
-    if (call.model !== grant.turn.apiModel || grant.permittedSeq <= grant.spentSeq || grant.spent >= MAX_TURN_MODEL_REQUESTS) return deny;
+    if (call.model !== grant.turn.apiModel || grant.permittedSeq <= Math.max(grant.spentSeq, grant.closedSeq ?? 0) || grant.spent >= MAX_TURN_MODEL_REQUESTS) return deny;
     grant.spentSeq = grant.permittedSeq;
     grant.spent++;
     delete grant.report;

@@ -684,7 +684,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, `Order 43: ${firstRaw}`]]);
           assert.equal(turn.footer, ENGINE_FOOTER);
           assert.deepEqual(turn.reads, [MCP_TOOLS.read], 'one tool call reached the connection, through Flue');
-          assert.deepEqual(turn.link, ['claim', 'result', 'permit', 'erase', 'release']);
+          assert.deepEqual(turn.link, ['claim', 'permit', 'result', 'permit', 'erase', 'release']);
           assert.equal(turn.reports.length, 2);
           assert.deepEqual(turn.replyRows, turn.reports.map(usageOf), 'one row per model request, as the Worker counted it');
           assert.deepEqual(turn.turnRow, { status: 'completed', ...ENGINE_TURN });
@@ -720,7 +720,8 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           orders.answers.push('signed for by R. Okafor');
           const turn = await say({ user: OWNER, text: 'Who signed for it?', mode: 'observe', thread: nativeThread });
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, nativeThread, 'Order 43: signed for by R. Okafor']]);
-          assert.deepEqual(standIn.seen.callsBeforeSpend, ['claim']);
+          assert.deepEqual(standIn.seen.callsBeforeSpend.filter(kind => kind !== 'poll'), ['claim'],
+            'only observation may follow parked acceptance before the first spend');
           assert.equal(turn.launches.length, 1);
           const { stdin } = turn.launches[0]!.report();
           for (const earlier of ['Where is order 43?', `Order 43: ${firstRaw}`, 'Who signed for it?']) {
@@ -826,7 +827,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           const finals = lane.slack.finals().filter((entry) => entry.index >= turn.mark).map((entry) => [entry.threadTs, entry.text]);
           assert.deepEqual(finals, [[turn.root, 'Order 43: out for delivery']]);
           assert.equal(lane.db.get('SELECT id FROM turn_jobs WHERE id = ?', `msg:${PUBLIC_CHANNEL}:${late.ts}`), undefined);
-          assert.deepEqual(standIn.seen.link.slice(-5), ['claim', 'result', 'permit', 'erase', 'release']);
+          assert.deepEqual(standIn.seen.link.slice(-6), ['claim', 'permit', 'result', 'permit', 'erase', 'release']);
           assert.equal(turn.launches.length, 1);
           assert.equal(standIn.seen.launches.at(-1), turn.launches[0], 'no engine started for the teammate');
           assert.ok(!turn.launches[0]!.report().stdin.includes('Also check order 44'), 'whose words never reached the owner\'s engine');
@@ -853,7 +854,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           assert.deepEqual(turn.traces.map(t => t.process).sort(), ['companion', 'daemon', 'main']);
           assert.ok(turn.traces.some(t => t.spans.some(s => s.phase === 'daemon_stop')));
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, `Stopped by <@${OWNER}>.`]]);
-          assert.deepEqual(turn.link, ['claim', 'result', 'permit', 'stop', 'erase', 'release']);
+          assert.deepEqual(turn.link, ['claim', 'permit', 'result', 'permit', 'stop', 'erase', 'release']);
           assert.deepEqual(turn.replyRows, turn.reports.map(usageOf), 'the request cut by the stop is recorded as stopped');
           assert.deepEqual(turn.turnRow, { status: 'interrupted', ...ENGINE_TURN });
           assert.deepEqual(turn.reports.map(({ state }) => state), ['final', 'started']);
@@ -869,7 +870,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           orders.answers.push(new Error('Order 43 is unavailable.'), 'ships Friday');
           const turn = await say({ user: OWNER, text: 'Check orders 43 and 44.', mode: 'two-calls' });
           assert.deepEqual(turn.reads, [MCP_TOOLS.read, MCP_TOOLS.read]);
-          assert.deepEqual(turn.link, ['claim', 'result', 'permit', 'result', 'permit', 'erase', 'release']);
+          assert.deepEqual(turn.link, ['claim', 'permit', 'result', 'permit', 'result', 'permit', 'erase', 'release']);
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'Order 44: ships Friday']]);
           const [launch] = turn.launches;
           assert.deepEqual(launch!.report().calls.map(({ result }) => result), [
@@ -884,12 +885,12 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           ], 'the step between requests has zero usage and no response id');
         });
 
-        await t.test('a late request followed by a legitimate answer ends in the failure notice', async () => {
+        await t.test('a late request during the second tool cannot consume credit or prevent a legitimate answer', async () => {
           orders.answers.push('shipped', 'ships Friday');
           const turn = await say({ user: OWNER, text: 'Check orders 43 and 44.', mode: 'late-spend' });
-          assert.deepEqual(turn.reports.map(({ seq }) => seq), [1, 3, 5]);
-          assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);
-          assert.equal(turn.replyRows.at(-1)!.outcome, 'error');
+          assert.deepEqual(turn.reports.map(({ seq }) => seq), [1, 5]);
+          assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'Order 44: ships Friday']]);
+          assert.equal(turn.replyRows.at(-1)!.outcome, 'completed');
           assert.equal(standIn.grant(), undefined);
         });
 
@@ -1023,7 +1024,7 @@ test('a Slack turn of an engine Agent runs through the production provider, inte
           };
           const turn = await say({ user: OWNER, text: 'Recheck order 43.' });
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);
-          assert.deepEqual(turn.link, ['claim', 'stop', 'erase', 'release'],
+          assert.deepEqual(turn.link, ['claim', 'permit', 'stop', 'erase', 'release'],
             'the tool result never reached the engine and no second request was permitted');
           assert.equal(turn.reports.length, 1);
           assert.deepEqual(turn.engineEvents, [{ event: 'chickpea.native_engine.step_refused', refusal: 'connection_changed' }]);
