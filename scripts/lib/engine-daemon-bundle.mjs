@@ -1,11 +1,15 @@
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { buildSync } from 'esbuild';
+
+const require = createRequire(import.meta.url);
 
 export const ENGINE_DAEMON_SOURCE = 'src/sandbox/native/daemon.ts';
 export function bundleEngineDaemon(sourceRoot, packageRoot = sourceRoot) {
+  // Loaded on use: the hygiene check must run in a checkout whose dependencies are not installed yet.
+  const { buildSync } = require('esbuild');
   const result = buildSync({
     entryPoints: [join(sourceRoot, ENGINE_DAEMON_SOURCE)],
     absWorkingDir: sourceRoot, nodePaths: [join(packageRoot, 'node_modules')],
@@ -29,15 +33,17 @@ function contextFiles(sourceRoot, packageRoot) {
 }
 
 export function engineDaemonFindings(sourceRoot, packageRoot = sourceRoot, context) {
-  const files = contextFiles(sourceRoot, packageRoot);
   const findings = [];
-  if (sha256(files.Dockerfile) !== recipeDigest) findings.push('engine-image/Dockerfile: changed pinned recipe');
+  if (sha256(readFileSync(join(sourceRoot, 'engine-image/Dockerfile'))) !== recipeDigest) {
+    findings.push('engine-image/Dockerfile: changed pinned recipe');
+  }
   if (/\/opt\/chickpea\/engine|claude-code-linux/.test(readFileSync(join(sourceRoot, 'Dockerfile'), 'utf8'))) {
     findings.push('Dockerfile: engine layers in coding workspace');
   }
   const directory = context ?? join(sourceRoot, 'engine-image');
   const entries = readdirSync(directory, { withFileTypes: true });
   if (!context && entries.length === 1 && entries[0].name === 'Dockerfile' && entries[0].isFile()) return findings;
+  const files = contextFiles(sourceRoot, packageRoot);
   for (const entry of entries) {
     if (!entry.isFile() || !Object.hasOwn(files, entry.name)) findings.push('Unexpected engine context entry: ' + entry.name);
     else if (!files[entry.name].equals(readFileSync(join(directory, entry.name)))) findings.push('Stale engine context file: ' + entry.name);
