@@ -234,6 +234,7 @@ import {
 import { BrowserTurnSession } from '../browser/turn-session.ts';
 import {
   CODING_WORKSPACE_INSTRUCTION,
+  PRACTICE_WORKSPACE_INSTRUCTION,
   codingWorkspaceSkill,
 } from '../sandbox/workspace-skill.ts';
 import { publishActivityStatus } from '../slack/activity-publisher.ts';
@@ -1337,12 +1338,14 @@ function runtimePlanRepositoryOwner(repository: RuntimePlanRepositoryV2): string
  */
 export function runtimePlanSkills(
   plan: Pick<RuntimePlanV2, 'apiConnections' | 'mcpConnections' | 'repositories' | 'skills' | 'codingWorkspace' | 'browserCapability' | 'websiteLogins'> &
-    Partial<Pick<RuntimePlanV2, 'agentId' | 'frontDesk'>>,
+    Partial<Pick<RuntimePlanV2, 'agentId' | 'frontDesk' | 'conversation'>>,
   options: { browser?: boolean } = {},
 ): ReturnType<typeof resolveProfileSkills> {
   const agentSkills = plan.skills.map((entry) => ({ ...entry, enabled: true }));
   // The Agent reaches its coding workspace through tools.
-  const workspaceSkill = plan.codingWorkspace ? codingWorkspaceSkill() : undefined;
+  const workspaceSkill = plan.codingWorkspace
+    ? codingWorkspaceSkill(plan.conversation ? runtimePlanRepositoryAccess({ conversation: plan.conversation }) : 'write')
+    : undefined;
   // The browser skill rides with its tools, so it mounts only when the render
   // mounted them; like the workspace skill it comes last so a stored Agent
   // skill cannot hide it.
@@ -1500,7 +1503,7 @@ export function useRuntimePlanAgent(
   }
   if (runtimeInstructions) useInstruction(RUNTIME_PLAN_INSTRUCTIONS.sandboxMemory);
   if (plan.codingWorkspace && isCloudflareTarget() && !fileCompletion.repairing) {
-    useInstruction(CODING_WORKSPACE_INSTRUCTION);
+    useInstruction(runtimePlanRepositoryAccess(plan) === 'read' ? PRACTICE_WORKSPACE_INSTRUCTION : CODING_WORKSPACE_INSTRUCTION);
   }
   if (runtimeInstructions) {
     useInstruction(RUNTIME_PLAN_INSTRUCTIONS.freshSandbox);

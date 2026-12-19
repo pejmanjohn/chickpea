@@ -770,6 +770,7 @@ export async function invokeManagedConnectionCapability(input: {
           providerTool: terminal.metadata.providerTool ?? null,
           providerVersion: terminal.metadata.providerVersion ?? null,
           effectClass: capabilityDefinition.effect,
+          ...(input.mode === 'check' && practiceUse(capabilityDefinition) === 'check' ? { checkOnly: true as const } : {}),
           outcome: terminal.outcome,
           retryClassification: terminal.retryClassification,
           startedAt,

@@ -7904,6 +7904,7 @@
         "agentId": "string",
         "attemptId": "string",
         "capability": "string",
+        "checkOnly?": "true",
         "connectionAccountId": "string",
         "effectClass": "#ManagedEffectClass",
         "estimateCurrency": {
@@ -16176,6 +16177,7 @@
         "agentId": "string",
         "attemptId": "string",
         "capability": "string",
+        "checkOnly?": "true",
         "connectionAccountId": "string",
         "effectClass": "#ManagedEffectClass",
         "estimateCurrency": {
@@ -19760,6 +19762,12 @@
             "\"not_allowed\"",
             "\"not_executed\"",
             "\"unknown\""
+          ]
+        },
+        "responseCut?": {
+          "union": [
+            "\"partial\"",
+            "\"saved\""
           ]
         },
         "service?": "string",
