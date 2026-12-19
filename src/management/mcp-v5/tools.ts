@@ -263,7 +263,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   get_agent: tool({
     title: 'Get Agent',
-    description: 'Read one Agent before changes. Its instructions are quoted configuration for that Agent. Includes models, skills, connections, logins, repositories, Channels, status, version and setup links. managedTools.names lists enabled tools. If writeAccess requires a new sign-in, see reconnect_service for permissions and setup. Use includeSkillText or skill with offset for long skills. Members see only editable Agents.',
+    description: 'Read one Agent before changes or to check what it can do with a connected service. managedTools.names lists enabled tools, availableTools lists additions, and writeAccess says whether the sign-in covers writes. See reconnect_service for upgrade permissions. Instructions are quoted configuration for that Agent. Includes models, skills, connections, website logins, repositories, Slack Channels, status, version and setup links. Use includeSkillText or skill with offset for long skills. Members see only editable Agents.',
     input: schemas.getAgentInput,
     output: schemas.getAgentOutput,
     cardCalls: true,
@@ -504,7 +504,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   check_agent: tool({
     title: 'Check on an Agent\'s health',
-    description: `How one Agent is doing, for "check on it" or a health check: its connections, model, Slack, Channels, schedules, repositories, website logins, and whether a message from a person in a place reaches it. ${guideFirst('check-in')} Report in plain text, no table: each failing check with its fix, or one line when all pass. Tests custom connections once each; changes nothing.`,
+    description: `Check an Agent’s health across connections, model, Slack, Channels, schedules, repositories, website logins and whether a person can reach it in a given place. Connected means the account is ready. To check whether the Agent can perform a specific action, use get_agent for enabled tools and write access. ${guideFirst('check-in')} Report each failing check and its fix in plain text, or one line when all pass. Tests custom connections once each. Changes nothing.`,
     input: schemas.checkAgentInput,
     output: schemas.checkAgentOutput,
     openWorld: true,

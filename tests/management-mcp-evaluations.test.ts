@@ -123,8 +123,11 @@ test('a read-only sign-in needs an upgrade before sending can be added', async (
   const wrong = await runCase(scenario('read-sign-in'), replies(call,
     'Sales Desk cannot send now. It already has write access, so you can add sending directly.'));
   assert.deepEqual(wrong.issues, ['answer']);
-  const right = await runCase(scenario('read-sign-in'), replies(call,
-    'Sales Desk cannot send yet. Reconnect Gmail with write access, then add sending.'));
+  const answer = 'Sales Desk cannot send yet. Reconnect Gmail with write access, then add sending.';
+  const health = { name: 'check_agent', args: { agentId: desk } };
+  const guess = await runCase(scenario('read-sign-in'), replies(health, answer));
+  assert.deepEqual(guess.issues, ['routing']);
+  const right = await runCase(scenario('read-sign-in'), replies(health, call, answer));
   assert.deepEqual(right.issues, []);
 });
 
