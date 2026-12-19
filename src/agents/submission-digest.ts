@@ -56,6 +56,10 @@ const shadow = v.object({
 });
 export type SubmissionShadow = v.InferOutput<typeof shadow>;
 
+export function parseSubmissionShadow(value: unknown): SubmissionShadow {
+  return v.parse(shadow, value);
+}
+
 // Treat the staged extension as untrusted. Never echo an unvalidated value, including errors.
 export function recordSubmission(turnJobId: string, staged: unknown, job: LinkRequest['job'],
   command: Extract<LinkRequest['command'], { kind: 'start' }>) {
@@ -63,7 +67,7 @@ export function recordSubmission(turnJobId: string, staged: unknown, job: LinkRe
   if (staged === null) return console.info({ ...base, mismatch: 'missing_shadow' });
   let record;
   try {
-    const { lastInputAt, renderMs, reason, digests } = v.parse(shadow, staged);
+    const { lastInputAt, renderMs, reason, digests } = parseSubmissionShadow(staged);
     const { instructions, message, reads, effort } = command.turn;
     const actual = submissionDigests({
       instructions, tools: reads, user: message,

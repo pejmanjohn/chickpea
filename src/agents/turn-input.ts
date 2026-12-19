@@ -392,8 +392,16 @@ export const slackThreadCloudflareExtension = {
        * connector details its render reads. `sentAt` is the runner's clock
        * before it addressed this object, for `agent_boot`.
        */
-      async chickpeaStageTurnInput(json: string, sentAt?: unknown): Promise<void> {
+      async chickpeaStageTurnInput(json: string, sentAt?: unknown, shadow?: SlackTurnInputV1['shadow']): Promise<void> {
         if (typeof json !== 'string') throw new Error('Slack turn input must be serialized.');
+        if (shadow) {
+          try {
+            const { parseSubmissionShadow } = await import('./submission-digest.ts');
+            json = serializeSlackTurnInput({ ...JSON.parse(json), shadow: parseSubmissionShadow(shadow) });
+          } catch {
+            // Keep the original stage if the private extension cannot be encoded.
+          }
+        }
         const input = writeStagedTurnInput(this.ctx.storage.sql, json, Date.now());
         reportAgentObjectCall(this, 'stage', {
           sentAt: typeof sentAt === 'number' ? sentAt : undefined,
@@ -433,7 +441,7 @@ interface AgentObjectNamespace {
   idFromName(name: string): unknown;
   get(id: unknown): {
     chickpeaWake(sentAt: number, turnJobId?: string): Promise<void>;
-    chickpeaStageTurnInput(json: string, sentAt: number): Promise<void>;
+    chickpeaStageTurnInput(json: string, sentAt: number, shadow?: SlackTurnInputV1['shadow']): Promise<void>;
   };
 }
 
@@ -473,9 +481,12 @@ export async function stageSlackTurnInputOnAgentObject(
   input: SlackTurnInputV1,
 ): Promise<void> {
   const binding = agentObjectNamespace(env, bindingName);
-  const json = serializeSlackTurnInput(input);
+  // A held Agent on the previous build ignores the extra argument. Its strict JSON reader
+  // would refuse the turn if we sent the prediction inside the original payload.
+  const { shadow, ...original } = input;
+  const json = serializeSlackTurnInput(original);
   const stub = binding.get(binding.idFromName(input.instanceId));
-  await stub.chickpeaStageTurnInput(json, Date.now());
+  await stub.chickpeaStageTurnInput(json, Date.now(), shadow);
 }
 
 type CloudflareContextReader = () => { storage: { sql: TurnInputSql }; env?: unknown };

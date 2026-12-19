@@ -379,16 +379,19 @@ test('the Cloudflare extension is branded as Flue expects and stages into the ob
     ctx: { id: { name?: string } },
     env: unknown,
   ) => {
-    chickpeaStageTurnInput(json: string, sentAt?: number): Promise<void>;
+    chickpeaStageTurnInput(json: string, sentAt?: number, shadow?: typeof prediction): Promise<void>;
   };
+  const prediction = { reason: 'render_failed' as const, lastInputAt: 10, renderMs: 1 };
   const current = plan();
   const instanceId = deriveRuntimePlanInstanceId(current);
   const input = createSlackTurnInput({ turnJobId: 'turn_do', instanceId, runtimePlan: current });
   const sentAt = Date.now() - 1_000;
   const object = new Extended({ id: { name: instanceId } }, {});
-  await object.chickpeaStageTurnInput(serializeSlackTurnInput(input), sentAt);
+  await object.chickpeaStageTurnInput(serializeSlackTurnInput(input), sentAt, prediction);
   await object.chickpeaStageTurnInput(serializeSlackTurnInput(input), sentAt);
   assert.equal(parseSlackTurnInput(readStagedTurnInputJson(sql, 'turn_do')).instanceId, instanceId);
+  assert.deepEqual(parseSlackTurnInput(readStagedTurnInputJson(sql, 'turn_do')).shadow, prediction,
+    'the first stage retains its private prediction across a retry without one');
   assert.equal(boots.length, 1, 'the activation logs agent_boot at its first staging only');
   assert.equal(boots[0]?.firstMethod, 'stage');
   assert.equal(boots[0]?.agentClass, 'ChickpeaSlackThreadObject', 'the most derived class, which Flue names per agent');
@@ -399,12 +402,14 @@ test('the Cloudflare extension is branded as Flue expects and stages into the ob
     idFromName: (name: string) => `id:${name}`,
     get: (id: string) => ({
       async setName(name: string) { calls.push(`setName:${id}:${name}`); },
-      async chickpeaStageTurnInput(json: string, sent: number) {
+      async chickpeaStageTurnInput(json: string, sent: number, shadow?: unknown) {
+        assert.equal(json, serializeSlackTurnInput(input), 'a held strict reader gets the original payload');
+        assert.deepEqual(shadow, prediction);
         calls.push(`stage:${parseSlackTurnInput(json).turnJobId}:${typeof sent}`);
       },
     }),
   };
-  await stageSlackTurnInputOnAgentObject({ FLUE_AGENT: binding }, 'FLUE_AGENT', input);
+  await stageSlackTurnInputOnAgentObject({ FLUE_AGENT: binding }, 'FLUE_AGENT', { ...input, shadow: prediction });
   assert.deepEqual(calls, ['stage:turn_do:number'], 'the object is addressed by name; staging is the one call');
   await assert.rejects(stageSlackTurnInputOnAgentObject({}, 'FLUE_AGENT', input), /unavailable/);
 });

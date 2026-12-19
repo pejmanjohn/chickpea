@@ -395,6 +395,45 @@
               "name": "sentAt",
               "optional": true,
               "type": "unknown"
+            },
+            {
+              "name": "shadow",
+              "optional": true,
+              "type": {
+                "object": {
+                  "digests?": {
+                    "object": {
+                      "instructions": "string",
+                      "order": "string",
+                      "roster": "string",
+                      "schemas": "string",
+                      "signals": "string",
+                      "tools": "string",
+                      "user": "string"
+                    }
+                  },
+                  "lastInputAt": "number",
+                  "reason": {
+                    "union": [
+                      "\"api_connection\"",
+                      "\"attachment\"",
+                      "\"board\"",
+                      "\"browser\"",
+                      "\"load_failed\"",
+                      "\"managed_connector\"",
+                      "\"personal_connection\"",
+                      "\"remote_mcp\"",
+                      "\"render_failed\"",
+                      "\"static\"",
+                      "\"thread_change_tools\"",
+                      "\"thread_files\"",
+                      "\"thread_memory\"",
+                      "\"unsupported_delivery\""
+                    ]
+                  },
+                  "renderMs": "number"
+                }
+              }
             }
           ],
           "returns": "void"
@@ -24038,6 +24077,41 @@
             "1",
             "2"
           ]
+        },
+        "shadow?": {
+          "object": {
+            "digests?": {
+              "object": {
+                "instructions": "string",
+                "order": "string",
+                "roster": "string",
+                "schemas": "string",
+                "signals": "string",
+                "tools": "string",
+                "user": "string"
+              }
+            },
+            "lastInputAt": "number",
+            "reason": {
+              "union": [
+                "\"api_connection\"",
+                "\"attachment\"",
+                "\"board\"",
+                "\"browser\"",
+                "\"load_failed\"",
+                "\"managed_connector\"",
+                "\"personal_connection\"",
+                "\"remote_mcp\"",
+                "\"render_failed\"",
+                "\"static\"",
+                "\"thread_change_tools\"",
+                "\"thread_files\"",
+                "\"thread_memory\"",
+                "\"unsupported_delivery\""
+              ]
+            },
+            "renderMs": "number"
+          }
         },
         "submissionId?": "string",
         "turnEnvelope?": "#TurnEnvelopeV1",
