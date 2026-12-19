@@ -1,6 +1,6 @@
 import type { z } from 'zod';
 
-import { AuthorizationError } from '../../auth/permissions.ts';
+import { AuthorizationError, canManageOwnedResource } from '../../auth/permissions.ts';
 import {
   ConnectionAccountRevisionConflictError,
   ManagedRemoteAccountAlreadyUsedError,
@@ -76,7 +76,7 @@ export async function withAvailableManagedTools(
   rows: Row[],
 ): Promise<Row[]> {
   const accounts = new Set((agent.connections ?? []).map(({ id }) => id));
-  const candidate = (row: Row) => row.kind === 'service' && row.status === 'ready' && accounts.has(row.connectionId);
+  const candidate = (row: Row) => row.kind === 'service' && accounts.has(row.connectionId);
   if (!rows.some(candidate)) return rows;
   const read = await readManaged(deps, context, agent.id).catch((error: unknown) => {
     if (error instanceof ManagementError) return undefined;
@@ -86,9 +86,16 @@ export async function withAvailableManagedTools(
   return rows.map((row) => {
     const connection = candidate(row) ? read.connections.get(row.connectionId) : undefined;
     if (!connection) return row;
+    const { account, connector } = connection;
+    const selectable = canManageOwnedResource(read.actor, account) &&
+      (account.ownerKind === 'team' || account.ownerMembershipId === read.actor.membershipId);
+    const picker = connector.reach === 'notionPages' ? 'pages' as const : connector.reach === 'googleFiles'
+      ? 'files' as const : connector.resources?.length ? 'resources' as const : undefined;
+    const listed = selectable && picker ? { ...row, resourcePicker: picker } : row;
+    if (row.status !== 'ready') return listed;
     const tools = addable(connection).map(({ toolName }) => ({ name: toolName }));
     const names = connection.connector.capabilities.filter(({ id }) => selected(connection, id)).map(({ toolName }) => toolName);
-    return { ...row, managedTools: { version: selectionVersion(connection), names }, ...(tools.length ? { availableTools: tools } : {}) };
+    return { ...listed, managedTools: { version: selectionVersion(connection), names }, ...(tools.length ? { availableTools: tools } : {}) };
   });
 }
 

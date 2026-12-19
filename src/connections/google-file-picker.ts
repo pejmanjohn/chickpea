@@ -174,6 +174,7 @@ export async function setAgentFiles(
   connection: GoogleFileConnection,
   choice: AgentFileChoice,
   signal?: AbortSignal,
+  expected?: { binding: AgentConnectionBinding; accountRevision: number },
 ): Promise<AgentFiles> {
   let change: GoogleFileChange = { kind: 'allow_all' };
   if (choice.mode === 'only') {
@@ -207,7 +208,7 @@ export async function setAgentFiles(
     change = { kind: 'edit', add, remove };
   }
   try {
-    return await view(connection, await updateGoogleFileChoice(connection.config, connection.account.id, change));
+    return await view(connection, await updateGoogleFileChoice(connection.config, connection.account.id, change, expected));
   } catch (error) {
     if (!(error instanceof GoogleFileChoiceError)) throw error;
     if (error.code === 'full') {

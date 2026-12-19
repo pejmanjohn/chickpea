@@ -2351,6 +2351,34 @@
             ]
           }
         },
+        "configSaveManagedSelection": {
+          "params": [
+            {
+              "name": "account",
+              "type": "#ConnectionAccount"
+            },
+            {
+              "name": "expected",
+              "type": "#AgentConnectionBinding"
+            },
+            {
+              "name": "next",
+              "type": "#AgentConnectionBindingInput"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              {
+                "union": [
+                  "#AgentOwnedConnection",
+                  "null"
+                ]
+              }
+            ]
+          },
+          "fallback": true
+        },
         "configSeedSlackPublicContext": {
           "params": [
             {
@@ -11860,8 +11888,15 @@
         "presentation?": "#ManagementPresentation",
         "receiptMetadata?": {
           "object": {
+            "modelPreferences?": {
+              "union": [
+                "\"openrouter\"",
+                "\"workers-ai\""
+              ]
+            },
             "skillAction?": "#SkillActionReceiptMetadata",
-            "skillImport?": "#SkillImportReceiptMetadata"
+            "skillImport?": "#SkillImportReceiptMetadata",
+            "slackRetryFailed?": "boolean"
           }
         },
         "status": {

@@ -1694,6 +1694,12 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return this.call((stores) => stores.config.createAgentOwnedConnection(input));
   }
 
+  async configSaveManagedSelection(
+    account: ConnectionAccount, expected: AgentConnectionBinding, next: AgentConnectionBindingInput,
+  ): Promise<StateRpcResult<AgentOwnedConnection | null>> {
+    return this.call((stores) => stores.config.saveManagedSelection(account, expected, next) ?? null);
+  }
+
   async configApplySignInGroup(
     change: SignInGroupChange,
   ): Promise<StateRpcResult<ConnectionAccount[]>> {

@@ -61,6 +61,22 @@ const agentChange = {
 };
 
 const ROUND_TRIPS: Readonly<Record<string, RoundTrip>> = {
+  set_agent_dm_access: { read: 'get_agent', fields: { ...agentChange, dmAccess: out('dmAccess') } },
+  set_website_login_access: {
+    read: 'get_agent', fields: { ...agentChange, loginId: out('websiteLogins.loginId'), level: out('websiteLogins.level') },
+  },
+  retry_agent_slack: { read: 'get_agent', fields: agentChange },
+  set_model_preferences: {
+    read: 'get_model_preferences',
+    fields: {
+      provider: out('provider'), favorites: out('favorites'), enabled: out('enabled'),
+      version: out('version'), idempotencyKey: IDEMPOTENCY,
+    },
+  },
+  set_connection_access: {
+    read: 'get_connection_access',
+    fields: { ...agentChange, connectionId: out('connectionId'), choice: out('choices') },
+  },
   create_agent: {
     read: 'get_agent',
     fields: {
@@ -204,7 +220,10 @@ const ROUND_TRIPS: Readonly<Record<string, RoundTrip>> = {
   },
   set_agent_repositories: {
     read: 'get_agent',
-    fields: { ...agentChange, 'repositories.repository': out('repositories.repository') },
+    fields: {
+      ...agentChange, 'repositories.repository': out('repositories.repository'),
+      'repositories.accountVersion': writeOnly('Only to choose a new account in list_repository_accounts.'),
+    },
   },
   save_schedule: {
     read: 'list_schedules',

@@ -175,7 +175,7 @@ for (const protocol of [LEGACY, MODERN]) {
       } else {
         // check_agent's and test_connection's connection checks send one request each to hosts the workspace configured,
         // and inspect_connection contacts the URL it is given.
-        const openWorld = ['check_agent', 'test_connection', 'inspect_connection'].includes(tool.name);
+        const openWorld = ['check_agent', 'test_connection', 'inspect_connection', 'get_connection_access', 'list_repository_accounts'].includes(tool.name);
         assert.deepEqual(annotations, openWorld ? { ...READ_5, openWorldHint: true } : READ_5, tool.name);
       }
       assert.deepEqual(tool.securitySchemes, SCHEMES, `${tool.name}: descriptor securitySchemes`);
@@ -244,7 +244,7 @@ test('get_account and get_workspace name the person, their workspace and role, a
   assert.equal(workspace.agentCount, 1);
   assert.equal(workspace.adminUrl, 'https://chickpea.example.test/admin');
   const adminOnly = (workspace.adminOnly as Array<{ what: string }>).map(({ what }) => what);
-  assert.ok(adminOnly.includes('Model providers') && adminOnly.includes('Agent pictures'), adminOnly.join(', '));
+  assert.ok(adminOnly.includes('Model provider sign-in and private setup') && adminOnly.includes('Agent pictures'), adminOnly.join(', '));
   assertNoInternalIds(JSON.stringify({ account, workspace }), f);
 });
 

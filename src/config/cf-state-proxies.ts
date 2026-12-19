@@ -2042,6 +2042,20 @@ export class CfConfigStore implements ConfigStore {
     );
   }
 
+  async saveManagedSelection(
+    account: ConnectionAccount, expected: AgentConnectionBinding, next: AgentConnectionBindingInput,
+  ): Promise<AgentOwnedConnection | undefined> {
+    return (await rpcVia(this.stub,
+      'configSaveManagedSelection',
+      (stub) => withStoreFallback<StateRpcResult<AgentOwnedConnection | null>>(
+        'configSaveManagedSelection',
+        () => stub.configSaveManagedSelection(account, expected, next),
+        // An older store cannot commit both limits atomically. Ask the caller to refresh.
+        async () => ({ ok: true, value: null }),
+      ),
+    )) ?? undefined;
+  }
+
   async applySignInGroup(change: SignInGroupChange): Promise<ConnectionAccount[]> {
     return rpcVia(this.stub,
       'configApplySignInGroup',

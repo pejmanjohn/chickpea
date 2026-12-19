@@ -523,6 +523,9 @@ export interface TagStateRpc {
   configCreateAgentOwnedConnection(
     input: AgentOwnedConnectionInput,
   ): Promise<StateRpcResult<AgentOwnedConnection>>;
+  configSaveManagedSelection(
+    account: ConnectionAccount, expected: AgentConnectionBinding, next: AgentConnectionBindingInput,
+  ): Promise<StateRpcResult<AgentOwnedConnection | null>>;
   configApplySignInGroup(
     change: SignInGroupChange,
   ): Promise<StateRpcResult<ConnectionAccount[]>>;

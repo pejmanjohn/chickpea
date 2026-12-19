@@ -12,6 +12,7 @@ import {
   type ConnectionAttentionCode,
   type McpConnectionToolInfo,
 } from '../../config/types.ts';
+import { MANAGED_CONNECTOR_CATALOG } from '../../connections/catalog/index.ts';
 import type { ConnectionCheckOutcome } from '../../connections/connection-check.ts';
 import type { ConnectionReason } from '../../connections/connection-reason.ts';
 import { attentionOf, connectionReason } from '../../connections/health-view.ts';
@@ -34,6 +35,7 @@ import {
 import { fail, type McpErrorFix } from './conventions.ts';
 import {
   agentAvatar,
+  agentVersion,
   connectionLabels,
   connectionRows,
   NOT_IN_SLACK,
@@ -128,10 +130,16 @@ function connectionFix(
   role: OrganizationRole,
   row: Pick<ConnectionRow, 'connectionId' | 'name' | 'status'>,
   account: SnapshotConnection | undefined,
+  stored: ConnectionAccount | undefined,
 ): McpErrorFix | undefined {
   const reconnect = account?.reconnect && reconnectFix(agentId, `Reconnect ${account.label}`, row.connectionId);
   if (row.status === 'needs_attention') return reconnect || agentAdminFix(deps, { agent: { id: agentId } }, 'Reconnect it in Admin');
   if (row.status !== 'waiting_for_setup') return undefined;
+  if (stored?.policy.kind === 'managed' && stored.lifecycle === 'pending' &&
+      (role !== 'member' || stored.ownerKind === 'member') &&
+      MANAGED_CONNECTOR_CATALOG.connector(stored.policy.toolkit)?.resources?.some(({ required }) => required)) {
+    return { label: 'Choose resources', tool: 'get_connection_access', arguments: { agentId, connectionId: stored.id } };
+  }
   // A key or sign-in left unfinished gets reconnect_service's link, as a connection just added does.
   const mayReplaceKey = account !== undefined && (role !== 'member' || account.ownerKind === 'member');
   return reconnect || (mayReplaceKey ? reconnectFix(agentId, `Finish setting up ${row.name}`, row.connectionId)
@@ -253,7 +261,7 @@ function connectionHealth(
   records: HealthRecords,
 ): ConnectionHealth | undefined {
   const stored = records.accounts.get(row.connectionId);
-  const fix = connectionFix(deps, agentId, role, row, snapshotAccount);
+  const fix = connectionFix(deps, agentId, role, row, snapshotAccount, stored);
   const recorded = stored && recordedReason(stored, row.kind, fix);
   const listed = stored?.policy.kind === 'mcp' ? stored.policy.toolsListed : undefined;
   const health: ConnectionHealth = {
@@ -317,6 +325,9 @@ function storedRowText(
 ): Pick<Check, 'detail' | 'plain'> {
   const paused = row.status === 'needs_attention' && stored ? pausedSentence(records.paused.get(stored.id) ?? 0) : '';
   const recorded = stored && recordedReason(stored, row.kind, fix);
+  if (fix && 'tool' in fix && fix.tool === 'get_connection_access') {
+    return { detail: 'Choose which resources this Agent may use.', plain: 'Choose which resources this Agent may use.' };
+  }
   const plain = recorded?.reason.summary ??
     (row.status === 'needs_attention' ? 'It needs to be reconnected.' : 'Its setup has not finished.');
   return { detail: [plain, paused, recorded?.reason.nextStep].filter(Boolean).join(' '), plain };
@@ -344,7 +355,7 @@ async function connectionChecks(deps: FiveZeroDeps, reading: AgentRunReading): P
     const mayReplaceKey = account !== undefined && (reading.actor.role !== 'member' || account.ownerKind === 'member');
     if (row.status === 'off') return { ...base, status: 'ok', detail: 'Turned off for this Agent.' };
     if (unready(row.status)) {
-      const fix = connectionFix(deps, reading.agent.id, reading.actor.role, row, account);
+      const fix = connectionFix(deps, reading.agent.id, reading.actor.role, row, account, records.accounts.get(row.connectionId));
       const text = storedRowText(row, records.accounts.get(row.connectionId), records, fix);
       return withFix({ ...base, status: row.status === 'needs_attention' ? 'failing' : 'warning', ...text }, fix);
     }
@@ -616,7 +627,11 @@ async function slackChecks(deps: FiveZeroDeps, reading: AgentRunReading): Promis
   return [withFix({ part: 'slack', name, status: 'failing', detail: presenceProblem(presence.errorCode) },
     presence.errorCode === 'handle_collision'
       ? { label: 'Choose another handle', tool: 'get_agent', arguments: { agentId: reading.agent.id } }
-      : agentAdminFix(deps, reading, 'Review the Slack setup and retry'))];
+      : reading.stores.publishAgentPresence
+        ? { label: 'Retry Slack setup', tool: 'retry_agent_slack', arguments: {
+            agentId: reading.agent.id, version: agentVersion(reading.snapshot, reading.snapshotAgent),
+          } }
+        : agentAdminFix(deps, reading, 'Review the Slack setup and retry'))];
 }
 
 async function channelChecks(deps: FiveZeroDeps, reading: AgentRunReading): Promise<Check[]> {

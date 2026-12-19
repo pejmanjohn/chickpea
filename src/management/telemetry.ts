@@ -129,6 +129,8 @@ const METRIC_TOKENS: Readonly<Record<string, ReadonlySet<string>>> = {
     'undo_workspace_change', 'get_operation', 'revoke_setup_link',
     'list_mcp_clients', 'revoke_mcp_client',
     // 5.0 tools (management/mcp-v5/tools.ts).
+    'list_workspace_connections', 'get_model_preferences', 'set_model_preferences', 'set_agent_dm_access',
+    'set_website_login_access', 'retry_agent_slack', 'get_connection_access', 'set_connection_access',
     'get_account', 'get_workspace', 'get_guide', 'list_agents', 'get_agent', 'list_services', 'get_service', 'list_models',
     'list_members', 'list_slack_channels', 'get_agent_memory', 'list_schedules', 'list_schedule_runs', 'get_setup_status',
     'export_agents', 'list_connected_apps', 'propose_agent', 'propose_agent_change',
@@ -137,7 +139,7 @@ const METRIC_TOKENS: Readonly<Record<string, ReadonlySet<string>>> = {
     'add_agent_to_channel', 'save_channel_settings', 'import_skill_from_github', 'upload_skill_files', 'set_agent_skill',
     'save_schedule', 'pause_schedule', 'resume_schedule', 'run_schedule_now', 'take_over_schedule',
     'set_workspace_model', 'connect_model_provider', 'confirm_change', 'decline_change', 'get_confirmation', 'undo_change',
-    'inspect_connection', 'connect_service', 'reconnect_service', 'update_connection', 'remove_connection', 'set_agent_repositories',
+    'inspect_connection', 'connect_service', 'reconnect_service', 'update_connection', 'remove_connection', 'list_repository_accounts', 'set_agent_repositories',
     'delete_agent', 'remove_website_login', 'remove_agent_from_channel', 'delete_schedule',
     'remove_model_provider_key', 'update_member', 'cancel_setup_link', 'disconnect_app',
     'list_agent_runs', 'get_agent_run',

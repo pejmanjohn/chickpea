@@ -626,6 +626,9 @@ export interface ConfigStore {
     expectedRevision?: number,
   ): Promise<ConnectionAccount>;
   createAgentOwnedConnection(input: AgentOwnedConnectionInput): Promise<AgentOwnedConnection>;
+  saveManagedSelection(
+    account: ConnectionAccount, expected: AgentConnectionBinding, next: AgentConnectionBindingInput,
+  ): Promise<AgentOwnedConnection | undefined>;
   /** The only way to change a sign-in group's shared fields or add an account to it. */
   applySignInGroup(change: SignInGroupChange): Promise<ConnectionAccount[]>;
   /** Revoke this account when another live account shares its remote account; otherwise change nothing. */
@@ -2215,6 +2218,26 @@ export class ConfigStoreLogic {
       const account = this.putConnectionAccount(input.account, 0);
       const binding = this.putAgentConnectionBindingRow(input.binding);
       return { account, binding };
+    });
+  }
+
+  /** The provider can take seconds to answer. Commit both limits only if neither side moved. */
+  saveManagedSelection(
+    account: ConnectionAccount, expected: AgentConnectionBinding, next: AgentConnectionBindingInput,
+  ): AgentOwnedConnection | undefined {
+    return this.db.transaction(() => {
+      const current = this.getAgentConnectionBindingForAccount(account.id);
+      if (!current || account.policy.kind !== 'managed' || expected.connectionAccountId !== account.id ||
+          next.connectionAccountId !== account.id || next.agentId !== expected.agentId ||
+          !sameAgentConnectionBinding(current, expected)) return undefined;
+      const agent = this.getAgent(current.agentId);
+      if (!agent.enabled || agent.lifecycle === 'archived') return undefined;
+      const row = this.db.get('SELECT revision FROM config_connection_accounts WHERE id = ?', account.id);
+      if (Number(row?.revision) !== account.revision) return undefined;
+      return {
+        account: this.putConnectionAccount(account, account.revision),
+        binding: this.putAgentConnectionBindingRow({ ...current, resourceConstraints: next.resourceConstraints ?? {} }),
+      };
     });
   }
 

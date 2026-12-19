@@ -26,8 +26,8 @@ import { MCP_ERROR_CODES } from './conventions.ts';
  */
 
 const zText = (max: number) => z.string().min(1).max(max);
-const zAgentId = z.string().regex(AGENT_ID_PATTERN).describe('An agentId from list_agents.');
-const zVersion = z.string().regex(/^[a-f0-9]{16}$/);
+export const zAgentId = z.string().regex(AGENT_ID_PATTERN).describe('An agentId from list_agents.');
+export const zVersion = z.string().regex(/^[a-f0-9]{16}$/);
 /** Most passage edits one call sends, and the longest passage one finds. */
 export const MAX_PASSAGE_EDITS = 50;
 export const MAX_PASSAGE_FIND = 20_000;
@@ -664,12 +664,20 @@ export const updateConnectionInput = z.strictObject({
   idempotencyKey: zIdempotencyKey,
 }).refine((input) => Object.keys(input.changes).length > 0 || input.checkPath !== undefined, NAME_A_CHANGE);
 export const removeConnectionInput = z.strictObject({ agentId: zAgentId, connectionId: zConnectionId, idempotencyKey: zIdempotencyKey });
+export const repositoryAccountsInput = z.strictObject({
+  agentId: zAgentId, offset: z.number().int().nonnegative().optional(),
+});
+export const repositoryAccountsOutput = z.strictObject({
+  accounts: z.array(z.strictObject({ repository: z.string(), accountVersion: zVersion })),
+  nextOffset: z.number().optional(),
+});
 export const setAgentRepositoriesInput = z.strictObject({
   agentId: zAgentId,
   version: zAgentVersion,
   repositories: z.array(z.strictObject({
     repository: z.string().max(500).regex(/^[A-Za-z0-9_.-]+\/(?:[A-Za-z0-9_.-]+|\*)$/)
       .describe('owner/repo, or owner/* for every repository of that account.'),
+    accountVersion: zVersion.optional().describe('Required only for a new owner/* grant. Copy from list_repository_accounts.'),
   })).max(100).describe('The whole list the Agent may use afterwards; [] removes them all.'),
   idempotencyKey: zIdempotencyKey,
 });
@@ -846,6 +854,7 @@ export const getAgentOutput = z.strictObject({
   version: zVersion,
   instructions: z.string(),
   whoCanEdit: zWhoCanEdit,
+  dmAccess: z.enum(['creator_only', 'creator_and_admins']).optional(),
   model: z.strictObject({
     model: z.string().nullable(),
     source: z.enum(['pinned', 'workspace_default']),
@@ -885,6 +894,8 @@ export const getAgentOutput = z.strictObject({
       ...zToolStates,
     }).optional()
       .describe('A catalog MCP service: its tools and their marks, as custom has them. update_connection marks them.'),
+    resourcePicker: z.enum(['pages', 'files', 'resources']).optional()
+      .describe('Use get_connection_access for this selection.'),
     managedTools: z.strictObject({ version: zVersion, names: z.array(z.string()) }).optional()
       .describe('The tools selected for this Agent. To narrow access, send this version and all names to keep to update_connection in changes.managedTools.'),
     availableTools: z.array(z.strictObject({ name: z.string() })).optional()
@@ -894,7 +905,9 @@ export const getAgentOutput = z.strictObject({
     reviewedTools: zReviewedTools.optional()
       .describe('A service whose tools Chickpea\'s review chooses, such as Meta Ads: which tools the Agent may use and can call, and why it can\'t call or add the others. Its tools are not in custom.'),
   })),
-  websiteLogins: z.array(z.strictObject({ loginId: z.string(), site: z.string() })),
+  websiteLogins: z.array(z.strictObject({
+    loginId: z.string(), site: z.string(), level: z.enum(['check', 'act']), enabled: z.boolean(),
+  })),
   repositories: z.array(z.strictObject({ repository: z.string() })),
   channels: z.array(z.strictObject({ channelId: z.string(), name: z.string().optional() }))
     .describe('The Slack Channels it answers in, besides direct messages.'),
@@ -969,7 +982,7 @@ export const listMembersOutput = z.strictObject({
     name: z.string().optional(),
     role: zRole,
     status: z.enum(['active', 'suspended', 'removed']),
-    adminUrl: z.string().optional().describe('Present when the member has no Slack user: change them in Admin.'),
+    adminUrl: z.string().optional().describe('Check this member on the Team page. Changes require a linked Slack identity.'),
   })),
 });
 
@@ -1073,7 +1086,7 @@ export const proposeAgentOutput = z.strictObject({
     needs: z.array(z.strictObject({ service: z.string(), name: z.string(), connected: z.literal(false) })),
     answersIn: z.array(z.strictObject({ channelId: z.string(), name: z.string().optional() })),
     model: z.string().optional(),
-    workspaceName: z.string().optional().describe('The Slack workspace it would join. Until it joins a Channel, only its creator and the workspace\'s Owners and Admins can message it, unless its creator limits that to themselves in Admin.'),
+    workspaceName: z.string().optional().describe('The Slack workspace it would join. Until it joins a Channel, only its creator and the workspace\'s Owners and Admins can message it, unless its creator limits that to themselves.'),
     avatarUrl: z.string().optional().describe('The default picture it gets in Slack; create.arguments.avatar names it.'),
   }),
   create: z.strictObject({ tool: z.literal('create_agent'), arguments: createAgentInputSchema }),

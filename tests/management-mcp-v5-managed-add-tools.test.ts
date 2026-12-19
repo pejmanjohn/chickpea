@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 
 import { createMcpHandler } from '@modelcontextprotocol/server';
@@ -8,11 +9,11 @@ import { AuthorizationError } from '../src/auth/permissions.ts';
 import { signInGroupPolicy } from '../src/config/sign-in-group.ts';
 import type { ConnectionAccount, ConnectionAccountManagedPolicy } from '../src/config/types.ts';
 import { MANAGED_CONNECTOR_CATALOG } from '../src/connections/catalog/index.ts';
+import { createManagedConnectionProviderRegistry } from '../src/connections/managed.ts';
 import { projectEffectiveManagedConnections, resolveEffectiveConnectionAccounts } from '../src/connections/runtime.ts';
 import { ConnectionAccountService, ManagedCapabilityChoiceError } from '../src/connections/store.ts';
 import type { ManagedMcpListing } from '../src/management/discovery.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
-import type { WorkspaceManagementServiceInput } from '../src/management/service.ts';
 import { ManagementError } from '../src/management/types.ts';
 import { createFixtureAgent, createManagementAdapterFixture, type ManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
 import { createLoadedManagedConnectionTools } from './helpers/managed-tools.ts';
@@ -45,7 +46,7 @@ const CUSTOMERS = {
 };
 const CHOSEN = { customerIds: ['customer_synthetic'] };
 
-async function harness(t: TestContext, suffix: string, options: { member?: boolean; service?: Partial<WorkspaceManagementServiceInput> } = {}) {
+async function harness(t: TestContext, suffix: string, options: { member?: boolean; service?: Parameters<typeof createManagementAdapterFixture>[1] } = {}) {
   const f = await createManagementAdapterFixture(suffix, options.service);
   t.after(() => f.close());
   if (options.member) {
@@ -203,6 +204,240 @@ const NEW_WRITE_SIGN_IN = 'Ask before calling reconnect_service. Have the person
   'Then read get_agent and use update_connection with addTools for only the agreed tools.';
 /** Every Google Ads write, in catalog order. */
 const WRITES = MANAGED_CONNECTOR_CATALOG.connector('googleads')!.capabilities.filter(({ accessLane }) => accessLane === 'write');
+
+test('only the creator sets DM access before placement, with stale edit protection and exact replay', async (t) => {
+  const { call, as, f } = await harness(t, 'dm-choice');
+  const read = structured(await call('get_agent', { agentId: AGENT }));
+  assert.equal(read.dmAccess, 'creator_only');
+  const input = { agentId: AGENT, version: read.version, dmAccess: 'creator_and_admins', idempotencyKey: 'allow' };
+  errorOf(await as('admin')('set_agent_dm_access', input), 'not_allowed');
+  structured(await call('set_agent_dm_access', input));
+  assert.equal((await f.config.getAgent(AGENT)).unplacedDmAccess, 'creator_and_admins');
+  errorOf(await call('set_agent_dm_access', { ...input, dmAccess: 'creator_only', idempotencyKey: 'stale' }), 'changed_since_read');
+  structured(await call('set_agent_dm_access', { ...input, version: await version(call), dmAccess: 'creator_only', idempotencyKey: 'limit' }));
+  structured(await call('set_agent_dm_access', input));
+  assert.equal((await f.config.getAgent(AGENT)).unplacedDmAccess, 'creator_only');
+});
+
+test('a private Channel placement closes the unplaced DM setting even if the Agent version stayed the same', async (t) => {
+  const { call, f, teamId } = await harness(t, 'private-placement');
+  const before = await version(call);
+  await f.config.putChannel({ workspaceId: teamId, channelId: 'C_PRIVATE', label: 'private', lifecycle: 'active' });
+  await f.config.putAgentChannelGrant({
+    workspaceId: teamId, channelId: 'C_PRIVATE', agentId: AGENT, status: 'active',
+    createdByMembershipId: f.admin.membership.id, channelLabel: 'private', channelIsPrivate: true,
+  });
+  const read = structured(await call('get_agent', { agentId: AGENT }));
+  assert.equal(read.dmAccess, undefined);
+  assert.equal(read.links.dmAccess, undefined);
+  errorOf(await call('set_agent_dm_access', {
+    agentId: AGENT, version: before, dmAccess: 'creator_and_admins', idempotencyKey: 'placed',
+  }), 'not_allowed');
+});
+
+test('hosted installations cannot read or change Workers AI', async (t) => {
+  const { call, f } = await harness(t, 'hosted-preferences', { service: ({ settings }) => ({
+    settings, env: { CHICKPEA_TENANCY: 'installation' },
+  }) });
+  const target = { provider: 'workers-ai' };
+  errorOf(await call('get_model_preferences', target), 'not_allowed');
+  errorOf(await call('set_model_preferences', {
+    ...target, version: '0000000000000000', enabled: false, idempotencyKey: 'disable',
+  }), 'not_allowed');
+  assert.equal(await f.settings.getSetting('provider.workers-ai.enabled'), undefined);
+  const read = structured(await call('get_model_preferences', { provider: 'openrouter' }));
+  assert.equal(read.enabled, undefined);
+  assert.deepEqual(read.favorites, []);
+});
+
+test('workspace accounts include unused team accounts, exclude other personal accounts and require admin authority', async (t) => {
+  const { call, as, f, teamId } = await harness(t, 'workspace-accounts', { member: true });
+  const { ads } = await stored(f, teamId);
+  assert.equal(ads.policy.kind, 'managed');
+  for (const id of ['unused', 'private']) {
+    await f.config.putConnectionAccount({
+      ...ads, id, secretRefId: 'secret_' + id, policy: { ...ads.policy, accountRef: 'account_' + id },
+      ...(id === 'private' ? { ownerKind: 'member', ownerMembershipId: f.admin.membership.id } : {}),
+    });
+  }
+  errorOf(await as('admin')('list_workspace_connections'), 'not_allowed');
+  const result = structured(await call('list_workspace_connections'));
+  const connections: Array<{ connectionId: string; agentId?: string }> = result.connections;
+  assert.deepEqual(connections.map((row) => row.connectionId).sort(), [ADS, OTHER_ADS, 'unused'].sort());
+  assert.equal(connections.find((row) => row.connectionId === ADS)?.agentId, AGENT);
+  assert.doesNotMatch(JSON.stringify(result), /private|secret_|ca_ads|account_unused/);
+});
+
+test('provider preferences require admin authority, round trip and reject a concurrent edit', async (t) => {
+  const { call, as, f } = await harness(t, 'preferences', { member: true, service: ({ settings }) => ({ settings }) });
+  const target = { provider: 'workers-ai' };
+  errorOf(await as('admin')('get_model_preferences', target), 'not_allowed');
+  const before = structured(await call('get_model_preferences', target));
+  assert.equal(await f.settings.getSetting('provider.workers-ai.favorites'), undefined);
+  const edit = { ...target, version: before.version, favorites: ['model-one'], enabled: false, idempotencyKey: 'provider' };
+  errorOf(await as('admin')('set_model_preferences', edit), 'not_allowed');
+  structured(await call('set_model_preferences', edit));
+  const after = structured(await call('get_model_preferences', target));
+  assert.equal(after.enabled, false);
+  assert.deepEqual(after.favorites, ['model-one']);
+  errorOf(await call('set_model_preferences', { ...edit, enabled: true, idempotencyKey: 'old' }), 'changed_since_read');
+  assert.equal(await f.settings.getSetting('provider.workers-ai.enabled'), 'false');
+});
+
+test('Slack repair retries the selected Agent once and reports a failed reconciliation', async (t) => {
+  let calls = 0;
+  const { call, f } = await harness(t, 'retry-presence', { service: ({ config }) => ({
+    publishAgentPresence: async ({ agentId }) => {
+      assert.equal(agentId, AGENT);
+      calls++;
+      return { agent: await config.getAgent(agentId), warning: 'private failure detail' };
+    },
+  }) });
+  await f.config.updateAgent(AGENT, { slackPresence: {
+    requestedHandle: 'ads', normalizedHandle: 'ads', desiredState: 'active', health: 'healthy', userGroupId: 'S_ADS',
+    avatar: { kind: 'generated', revision: 1, seed: 'ads' },
+  } });
+  const edit = { agentId: AGENT, version: await version(call), idempotencyKey: 'retry' };
+  for (let i = 0; i < 2; i++) {
+    const result = structured(await call('retry_agent_slack', edit));
+    assert.equal(result.ready, false);
+    assert.doesNotMatch(JSON.stringify(result), /private failure detail/);
+  }
+  assert.equal(calls, 1);
+});
+
+test('resource choices use opaque handles, preserve siblings, and reject stale or misaddressed writes', async (t) => {
+  const { call, f, teamId, as } = await harness(t, 'resource-choice', { member: true, service: ({ config, settings }) => ({
+    connectionAccounts: new ConnectionAccountService({ config, settings, managedProviders: createManagedConnectionProviderRegistry([{
+      id: 'composio',
+      async discoverResources() { return { resources: [{ providerRef: '2222222222', label: 'Second' }, { providerRef: '1234567890', label: 'First' }] }; },
+      async validate() {}, async execute() { return { data: {} }; }, async revoke() {},
+    }]) }),
+  }) });
+  const target = { agentId: AGENT, connectionId: ADS };
+  const first = 'resource_' + createHash('sha256').update('customerIds\u00001234567890').digest('hex').slice(0, 32);
+  await f.config.putAgentConnectionBinding({ ...(await stored(f, teamId)).adsBinding, resourceConstraints: { customerIds: [first] } });
+  errorOf(await as('admin')('get_connection_access', target), 'not_allowed');
+  errorOf(await call('get_connection_access', { ...target, connectionId: OTHER_ADS }), 'not_found');
+  const read = structured(await call('get_connection_access', target));
+  assert.doesNotMatch(JSON.stringify(read), /2222222222|ca_ads|providerRef/);
+  const handle = read.choices[0].handle;
+  const edit = { ...target, version: read.version, choice: { kind: 'resources', resources: [{ key: 'customerIds', handles: [handle] }] }, idempotencyKey: 'pick' };
+  structured(await call('set_connection_access', edit));
+  const saved = await stored(f, teamId);
+  assert.deepEqual(saved.adsBinding.resourceConstraints, { customerIds: [handle] });
+  assert.deepEqual(saved.otherBinding.resourceConstraints, CHOSEN);
+  errorOf(await call('set_connection_access', { ...edit, idempotencyKey: 'old-choice' }), 'changed_since_read');
+  const after = structured(await call('get_connection_access', target));
+  structured(await call('set_connection_access', {
+    ...edit, version: after.version, idempotencyKey: 'clear',
+    choice: { kind: 'resources', resources: [{ key: 'customerIds', handles: [] }] },
+  }));
+  const pending = await adsRow(call);
+  assert.equal(pending.resourcePicker, 'resources');
+  assert.equal(pending.connectionHealth.fix.tool, 'get_connection_access');
+  structured(await call('set_connection_access', edit));
+  assert.equal((await stored(f, teamId)).ads.lifecycle, 'pending');
+});
+
+test('a shutdown while the provider responds cannot commit half a resource edit', async (t) => {
+  const { call, f, teamId } = await harness(t, 'atomic-resources', { service: ({ config, settings }) => ({
+    connectionAccounts: new ConnectionAccountService({ config, settings, managedProviders: createManagedConnectionProviderRegistry([{
+      id: 'composio',
+      async discoverResources() { return { resources: [{ providerRef: '2222222222', label: 'Second' }] }; },
+      async validate() { await config.updateAgent(AGENT, { enabled: false }); },
+      async execute() { return { data: {} }; }, async revoke() {},
+    }]) }),
+  }) });
+  const target = { agentId: AGENT, connectionId: ADS };
+  await f.config.putAgentConnectionBinding({ ...(await stored(f, teamId)).adsBinding, resourceConstraints: {} });
+  const before = await stored(f, teamId);
+  const read = structured(await call('get_connection_access', target));
+  const edit = { ...target, version: read.version, idempotencyKey: 'shutdown',
+    choice: { kind: 'resources', resources: [{ key: 'customerIds', handles: [read.choices[0].handle] }] } };
+  errorOf(await call('set_connection_access', edit), 'changed_since_read');
+  assert.equal((await f.config.getAgent(AGENT)).enabled, false);
+  errorOf(await call('set_connection_access', { ...edit, idempotencyKey: 'off' }), 'not_allowed');
+  assert.deepEqual(await stored(f, teamId), before);
+});
+
+test('Notion choices page safely and an incomplete listing cannot silently drop the chosen page', async (t) => {
+  let complete = true;
+  const pages = Array.from({ length: 18 }, (_, i) => ({
+    id: '00000000-0000-0000-0000-' + String(i + 1).padStart(12, '0'), label: 'Page ' + i, kind: 'page' as const,
+  }));
+  const { call, f, teamId } = await harness(t, 'notion-picker', { service: ({ config, settings }) => ({
+    connectionAccounts: new ConnectionAccountService({ config, settings, managedProviders: createManagedConnectionProviderRegistry([{
+      id: 'composio',
+      async listPages() { return { pages, complete }; },
+      async validate() {}, async execute() { return { data: {} }; }, async revoke() {},
+    }]) }),
+  }) });
+  await seedSharedNotion(f, teamId);
+  const target = { agentId: AGENT, connectionId: NOTION };
+  const read = structured(await call('get_connection_access', target));
+  assert.equal(read.complete, false);
+  assert.doesNotMatch(JSON.stringify(read), /00000000-0000|ca_notion/);
+  const rest = structured(await call('get_connection_access', { ...target, offset: read.nextOffset }));
+  assert.equal(rest.complete, true);
+  assert.equal(rest.choices.length + read.choices.length, 18);
+  const chosen = rest.choices[0].handle;
+  const choice = { kind: 'pages', mode: 'only', pages: [chosen] };
+  structured(await call('set_connection_access', { ...target, version: read.version, choice, idempotencyKey: 'page' }));
+  const after = structured(await call('get_connection_access', { ...target, offset: read.nextOffset }));
+  assert.equal(after.mode, 'only');
+  assert.equal(after.choices[0].chosen, true);
+  assert.equal(after.choices[1].chosen, false);
+  const before = await notion(f, teamId, NOTION);
+  complete = false;
+  errorOf(await call('set_connection_access', { ...target, version: after.version,
+    choice: { ...choice, pages: [] }, idempotencyKey: 'lost-page' }), 'changed_since_read');
+  assert.deepEqual(await notion(f, teamId, NOTION), before);
+  assert.equal((await notion(f, teamId, NOTION_SIBLING)).binding.resourceConstraints?.notionPages, undefined);
+});
+
+test('Google file search, narrow, readback, and concurrent removal never restore an old choice', async (t) => {
+  const id = 'synthetic_google_file';
+  const mimeType = 'application/vnd.google-apps.spreadsheet';
+  const { call, f, teamId } = await harness(t, 'file-picker', { service: ({ config, settings }) => ({
+    connectionAccounts: new ConnectionAccountService({ config, settings, managedProviders: createManagedConnectionProviderRegistry([{
+      id: 'composio',
+      googleFiles: {
+        async canSearch() { return true; },
+        async search() { return [{ id: id as import('../src/connections/google-files.ts').GoogleFileId, name: 'Budget', mimeType }]; },
+        async describe() { return { kind: 'found', name: 'Budget', mimeType }; },
+      },
+      async validate() {}, async execute() { return { data: {} }; }, async revoke() {},
+    }]) }),
+  }) });
+  const target = { agentId: AGENT, connectionId: 'connection_google' };
+  const { ads } = await stored(f, teamId);
+  assert.equal(ads.policy.kind, 'managed');
+  const allowedCapabilities = ['sheets.values.get'];
+  await f.config.putConnectionAccount({ ...ads, id: target.connectionId, secretRefId: 'other_secret',
+    policy: { ...ads.policy, toolkit: 'googlesheets', accountRef: 'ca_sheets', allowedCapabilities, resourceConstraints: {} },
+  });
+  await f.config.putAgentConnectionBinding({ agentId: AGENT, connectionAccountId: target.connectionId,
+    providerId: 'google', allowedCapabilities, enabled: true });
+  const found = structured(await call('get_connection_access', { ...target, query: 'Budget' }));
+  const link = found.choices[0].handle;
+  assert.match(link, /^https:\/\/docs.google.com/);
+  const choice = { kind: 'files', mode: 'only', add: [link], remove: [] };
+  structured(await call('set_connection_access', { ...target, choice, version: found.version, idempotencyKey: 'limit' }));
+  const selected = structured(await call('get_connection_access', target));
+  assert.equal(selected.mode, 'only');
+  assert.equal(selected.choices[0].handle, link);
+  const save = f.config.putAgentConnectionBindingIfUnchanged.bind(f.config);
+  t.mock.method(f.config, 'putAgentConnectionBindingIfUnchanged', async (...args: Parameters<typeof save>) => {
+    await f.config.putAgentConnectionBinding({ ...args[0], resourceConstraints: { googleFiles: [] } });
+    return save(...args);
+  });
+  errorOf(await call('set_connection_access', { ...target, version: selected.version,
+    choice: { kind: 'files', mode: 'all' }, idempotencyKey: 'racing' }), 'changed_since_read');
+  const final = structured(await call('get_connection_access', target));
+  assert.equal(final.mode, 'only');
+  assert.deepEqual(final.choices, []);
+});
 
 test('get_agent treats a legacy empty managed binding as having no selected tools', async (t) => {
   const { f, call, teamId } = await harness(t, 'empty-binding');

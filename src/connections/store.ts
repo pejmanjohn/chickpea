@@ -671,6 +671,7 @@ export class ConnectionAccountService {
     connectionAccountId: string;
     expectedRevision: number;
     resourceConstraints: ManagedBindingResourceConstraints;
+    requireVisibleSelection?: boolean;
     signal?: AbortSignal;
   }): Promise<{
     account: {
@@ -711,7 +712,8 @@ export class ConnectionAccountService {
         throw new ManagedResourceSelectionError('invalid', 'Managed resource selection is invalid');
       }
       if (resource.required && requestedHandles.length === 0) bindingSelectionComplete = false;
-      if (requestedHandles.length === 0) continue;
+      const previous = input.requireVisibleSelection ? binding.resourceConstraints?.[resource.key] : undefined;
+      if (requestedHandles.length === 0 && !previous?.length) continue;
       const discovered = await this.discoverAllManagedResources({
         policy: account.policy,
         resourceKey: resource.key,
@@ -727,6 +729,10 @@ export class ConnectionAccountService {
           ...(item.currencyCode ? { currencyCode: item.currencyCode } : {}),
         });
       }
+      if (previous?.some((handle) => !byHandle.has(handle))) {
+        throw new ManagedResourceSelectionError('stale', 'A selected resource is no longer listed');
+      }
+      if (requestedHandles.length === 0) continue;
       const selected = requestedHandles.map((handle) => byHandle.get(handle));
       if (selected.some((item) => !item) || new Set(requestedHandles).size !== requestedHandles.length) {
         throw new ManagedResourceSelectionError('invalid', 'Managed resource is not available');
@@ -770,14 +776,11 @@ export class ConnectionAccountService {
     const lifecycle = account.lifecycle === 'needs_attention'
       ? account.lifecycle
       : accountSelectionComplete ? 'ready' as const : 'pending' as const;
-    const updatedAccount = await this.dependencies.config.putConnectionAccount(
-      { ...account, policy, lifecycle },
-      input.expectedRevision,
+    const updated = await this.dependencies.config.saveManagedSelection(
+      { ...account, policy, lifecycle }, binding, { ...binding, resourceConstraints: input.resourceConstraints },
     );
-    const updatedBinding = await this.dependencies.config.putAgentConnectionBinding({
-      ...binding,
-      resourceConstraints: input.resourceConstraints,
-    });
+    if (!updated) throw new ManagedResourceSelectionError('stale', 'Managed connection changed');
+    const { account: updatedAccount, binding: updatedBinding } = updated;
     this.captureConnectionReady(account.lifecycle, updatedAccount, updatedBinding);
     if (updatedAccount.lifecycle === 'ready') {
       try {
@@ -1654,6 +1657,7 @@ export class ConnectionAccountService {
     connectionAccountId: string;
     expectedRevision: number;
     choice: { mode: 'all' } | { mode: 'only'; pages: readonly string[] };
+    requireVisibleSelection?: boolean;
     signal?: AbortSignal;
   }): Promise<{ account: ConnectionAccount; binding: AgentConnectionBinding }> {
     const requested = requestedPages(input.choice);
@@ -1663,29 +1667,16 @@ export class ConnectionAccountService {
       throw new ManagedResourceSelectionError('stale', 'Managed connection changed');
     }
     const policy = this.pageScopedPolicy(account);
-    const chosen = requested && await this.chosenPages(policy, requested, input.signal);
-    // The listing took a while. As selectManagedResources does, let the store refuse a
-    // revision another edit has moved, then change only the choice on the binding as it is now.
-    let updatedAccount: ConnectionAccount;
-    try {
-      updatedAccount = await this.dependencies.config.putConnectionAccount(account, input.expectedRevision);
-    } catch (error) {
-      if (error instanceof ConnectionAccountRevisionConflictError) {
-        throw new ManagedResourceSelectionError('stale', 'Managed connection changed');
-      }
-      throw error;
-    }
-    const current = await this.dependencies.config.getAgentConnectionBindingForAccount(account.id);
-    if (!current || current.agentId !== binding.agentId) throw new AuthorizationError();
-    if (resourceConstraintsUnreadable(current)) {
+    if (resourceConstraintsUnreadable(binding)) {
       throw new ManagedResourceSelectionError('invalid', 'Notion page choice is invalid');
     }
-    const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(current, {
-      ...current,
-      resourceConstraints: writeAgentPageChoice(current.resourceConstraints, chosen),
+    const chosen = requested && await this.chosenPages(policy, requested, input.signal,
+      input.requireVisibleSelection ? readAgentPageChoice(binding.resourceConstraints) ?? [] : undefined);
+    const updated = await this.dependencies.config.saveManagedSelection(account, binding, {
+      ...binding, resourceConstraints: writeAgentPageChoice(binding.resourceConstraints, chosen),
     });
-    if (!updatedBinding) throw new ManagedResourceSelectionError('stale', 'Managed connection changed');
-    return { account: updatedAccount, binding: updatedBinding };
+    if (!updated) throw new ManagedResourceSelectionError('stale', 'Managed connection changed');
+    return updated;
   }
 
   /** The pages a sign-in lists that an Agent may choose, each with the handle the browser names it by. */
@@ -1705,8 +1696,12 @@ export class ConnectionAccountService {
     policy: ConnectionAccountManagedPolicy,
     handles: readonly unknown[],
     signal?: AbortSignal,
+    previous?: readonly NotionId[],
   ): Promise<NotionId[]> {
-    const { pages } = await this.choosablePages(policy, signal);
+    const { pages, complete } = await this.choosablePages(policy, signal);
+    if (previous && (!complete || previous.some((id) => !pages.some((page) => page.id === id)))) {
+      throw new ManagedResourceSelectionError('stale', 'The page list is incomplete');
+    }
     const byHandle = new Map(pages.map(({ handle, id }) => [handle, id]));
     return [...new Set(handles.map((handle) => {
       const id = typeof handle === 'string' ? byHandle.get(handle) : undefined;
@@ -1737,9 +1732,12 @@ export class ConnectionAccountService {
     return searchAgentFiles(await this.googleFileConnection(input), input.query, input.signal);
   }
 
-  async setAgentFiles(input: AgentFileInput & { choice: AgentFileChoice }): Promise<AgentFiles> {
+  async setAgentFiles(input: AgentFileInput & {
+    choice: AgentFileChoice;
+    expected?: { binding: AgentConnectionBinding; accountRevision: number };
+  }): Promise<AgentFiles> {
     const { setAgentFiles } = await import('./google-file-picker.ts');
-    return setAgentFiles(await this.googleFileConnection(input), input.choice, input.signal);
+    return setAgentFiles(await this.googleFileConnection(input), input.choice, input.signal, input.expected);
   }
 
   /** Refuses any connection whose connector has no Google file limit, before its choice is read or written. */

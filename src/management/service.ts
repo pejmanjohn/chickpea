@@ -10,6 +10,7 @@ import {
 } from '../auth/better-auth-backend.ts';
 import {
   AuthorizationError,
+  canChangeAgentUnplacedDmAccess,
   canEditAgent,
   canManageOwnedResource,
   permissionForRole,
@@ -510,6 +511,7 @@ export interface WorkspaceManagementServiceInput {
     | 'listAgentScheduleReferences'
     | 'putAgentScheduleReference'
     | 'listConnectionAccounts'
+    | 'getAgentConnectionBindingForAccount'
     | 'listAgentConnectionBindings'
   > & Partial<Pick<
     ConfigStore,
@@ -4848,32 +4850,63 @@ export class WorkspaceManagementService {
     const { actor, agent, stores } = await this.agentReader(context, input.agentId);
     if (!stores.connectionAccounts) throw new ManagementError('invalid_request', 'Connection changes are unavailable in this workspace.');
     const { operationId, idempotencyKey, ...selection } = input;
-    const itemId = 'managed-tools';
-    const reservation = await stores.management.reserveRequest({
+    const accounts = stores.connectionAccounts;
+    await this.recordDirectEdit({ actor, agent, operationId, idempotencyKey, itemId: 'managed-tools' }, async () => {
+      const { account } = await accounts.setManagedCapabilities({
+        ...selection, principal: managementActorPrincipal(actor),
+      });
+      return { kind: 'connection', id: account.id, revision: account.revision };
+    });
+  }
+
+  async settingsReader(context: ManagementActorContext) {
+    const actor = await this.requireLiveActor(context);
+    if (isUserAgentScoped(actor) || !permissionForRole(actor.role).has('admin.configure')) {
+      throw new ManagementError('forbidden', 'Only Owners and Admins can manage workspace settings.');
+    }
+    return { actor, stores: this.stores };
+  }
+
+  /** Reserve the same per-actor retry key as a proposed change, without storing credentials or resource choices. */
+  async recordDirectEdit(
+    { actor, agent, operationId, idempotencyKey, itemId }: {
+      actor: LiveManagementActor;
+      agent?: CustomAgentConfig;
+      operationId: string;
+      idempotencyKey: string;
+      itemId: string;
+    },
+    apply: () => Promise<ManagementObjectRef & { slackRetryFailed?: boolean }>,
+  ): Promise<ManagementApplyResult> {
+    const { management } = this.stores;
+    const reservation = await management.reserveRequest({
       operationId, organizationId: actor.organizationId, actorUserId: actor.userId, actorMembershipId: actor.membershipId,
       originKey: managementActorOriginKey(actor), idempotencyKey: managementStorageIdempotencyKey(actor, idempotencyKey),
       digest: operationId,
-      operations: [{ itemId, kind: 'update_agent', agentId: agent.id, expectedRevision: agent.revision, patch: {} }],
+      operations: agent ? [{ itemId, kind: 'update_agent', agentId: agent.id, expectedRevision: agent.revision, patch: {} }] : [],
       at: this.now(),
     });
     if (!reservation.created) {
-      if (reservation.request.result?.status === 'completed') return;
-      throw new ManagementError('operation_in_progress', 'Read the connection again before retrying this selection.');
+      if (reservation.request.result?.status === 'completed') return reservation.request.result;
+      if (reservation.request.status === 'failed') {
+        throw new ManagementError('idempotency_conflict', 'This attempt failed. Read the current settings and use a new retry key.');
+      }
+      throw new ManagementError('operation_in_progress', 'Read the current settings again before retrying.');
     }
     try {
-      const { account } = await stores.connectionAccounts.setManagedCapabilities({
-        ...selection, principal: managementActorPrincipal(actor),
-      });
-      await stores.management.completeRequest(operationId, {
+      const { slackRetryFailed, ...changed } = await apply();
+      const result: ManagementApplyResult = {
         operationId, idempotencyKey, status: 'completed', activation: 'next_turn',
-        outcomes: [{
-          itemId, operationKind: 'update_agent', disposition: 'applied',
-          changed: [{ kind: 'connection', id: account.id, revision: account.revision }],
-        }],
+        outcomes: agent ? [{ itemId, operationKind: 'update_agent', disposition: 'applied', changed: [changed] }] : [],
+        ...(changed.kind === 'provider' && (changed.id === 'openrouter' || changed.id === 'workers-ai')
+          ? { receiptMetadata: { modelPreferences: changed.id } } : {}),
+        ...(slackRetryFailed ? { receiptMetadata: { slackRetryFailed } } : {}),
         effectiveRevision: await this.effectiveRevision(),
-      }, this.now());
+      };
+      await management.completeRequest(operationId, result, this.now());
+      return result;
     } catch (error) {
-      await stores.management.failRequest(operationId, this.now());
+      await management.failRequest(operationId, this.now());
       throw error;
     }
   }
@@ -4893,6 +4926,13 @@ export class WorkspaceManagementService {
     await this.requireLiveActor(context, { cleanupRetention: false });
     if (!this.stores.settings) return undefined;
     return getGithubConnection(this.stores.settings, this.stores.env).catch((): GithubConnection => ({ mode: 'none' }));
+  }
+
+  async repositoryAccounts(context: ManagementActorContext): Promise<Array<{ id: number; accountLogin: string }>> {
+    const connection = await this.githubConnection(context);
+    if (connection?.mode !== 'app') return [];
+    const { listInstallations } = await import('../config/github-app.ts');
+    return listInstallations(connection);
   }
 
   private async generatedAvatarSeeds(): Promise<string[]> {
@@ -6606,6 +6646,7 @@ export class WorkspaceManagementService {
         enabled,
         lifecycle,
         creatorMembershipId,
+        unplacedDmAccess,
         editPolicy,
         configurationGeneration,
         slackPresence,
@@ -6623,6 +6664,9 @@ export class WorkspaceManagementService {
         enabled,
         ...(lifecycle ? { lifecycle } : {}),
         ...(creatorMembershipId ? { creatorMembershipId } : {}),
+        ...(creatorMembershipId && canChangeAgentUnplacedDmAccess(actor, { creatorMembershipId }) &&
+          !allGrants.some((grant) => grant.agentId === id && grant.status === 'active')
+          ? { dmAccess: unplacedDmAccess ?? 'creator_only' } : {}),
         ...(editPolicy ? { editPolicy } : {}),
         ...(configurationGeneration !== undefined ? { configurationGeneration } : {}),
         ...(slackPresence
@@ -8427,26 +8471,31 @@ export class WorkspaceManagementService {
     actor: LiveManagementActor,
     agent: CustomAgentConfig,
   ): Promise<CustomAgentConfig> {
+    return actor.origin.kind === 'slack' ? this.publishGeneratedAvatar(actor.origin.workspaceId, agent) : agent;
+  }
+
+  async publishGeneratedAvatar(workspaceId: string, agent: CustomAgentConfig, retry = false): Promise<CustomAgentConfig> {
     const generatedAvatar = agent.slackPresence?.avatar;
-    if (actor.origin.kind !== 'slack' || !this.stores.publishGeneratedAgentAvatar ||
-        generatedAvatar?.kind !== 'generated' || generatedAvatar.url) {
+    if (!this.stores.publishGeneratedAgentAvatar ||
+        generatedAvatar?.kind !== 'generated' || (!retry && generatedAvatar.url)) {
       return agent;
     }
     try {
       const published = await this.stores.publishGeneratedAgentAvatar({
-        workspaceId: actor.origin.workspaceId,
+        workspaceId,
         agentId: agent.id,
         revision: generatedAvatar.revision,
         seed: generatedAvatar.seed ?? agent.id,
       });
-      if (!published) return agent;
+      if (!published || (generatedAvatar.url === published.url && generatedAvatar.revision === published.revision)) return agent;
       return await this.stores.config.updateAgent(agent.id, {
         slackPresence: {
           ...agent.slackPresence!,
           avatar: { ...generatedAvatar, revision: published.revision, url: published.url },
         },
       }, agent.revision);
-    } catch {
+    } catch (error) {
+      if (retry) throw error;
       console.warn('[chickpea] generated Agent avatar publication deferred');
       return agent;
     }

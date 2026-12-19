@@ -240,10 +240,10 @@ test('who can message a new Agent reads the same everywhere: its creator, Owners
   const { rpc } = await harness(t, 'guide-reach', true);
   const listed = (await rpc('tools/list', {})).tools as ListedTool[];
   const tool = (name: string) => listed.find((each) => each.name === name)!;
-  const canonical = 'Until it joins a Channel, only its creator and the workspace\'s Owners and Admins can message it, unless its creator limits that to themselves in Admin.';
+  const canonical = 'Until it joins a Channel, only its creator and the workspace\'s Owners and Admins can message it, unless its creator limits that to themselves.';
   // As slack/agent-access.ts admits a DM to a new Agent, and check_agent's admission check says.
   assert.ok(tool('create_agent').description.includes(
-    'Until it joins a Channel, only you and the workspace\'s Owners and Admins can message it, unless you limit that to yourself in Admin.'));
+    'Until it joins a Channel, only you and the workspace\'s Owners and Admins can message it, unless you limit that to yourself.'));
   assert.ok(JSON.stringify(tool('propose_agent').outputSchema)
     .includes(`"description":"The Slack workspace it would join. ${canonical}"`), 'propose_agent\'s workspaceName');
   for (const [topic, sentence] of [

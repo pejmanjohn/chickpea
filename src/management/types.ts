@@ -1035,6 +1035,8 @@ export interface ManagementApplyResult {
   receiptMetadata?: {
     skillImport?: SkillImportReceiptMetadata;
     skillAction?: SkillActionReceiptMetadata;
+    modelPreferences?: 'openrouter' | 'workers-ai';
+    slackRetryFailed?: boolean;
   };
 }
 
@@ -1147,6 +1149,7 @@ export interface ManagementWorkspaceSnapshot {
     enabled: boolean;
     lifecycle?: AgentCreateInput['lifecycle'];
     creatorMembershipId?: string;
+    dmAccess?: CustomAgentConfig['unplacedDmAccess'];
     editPolicy?: AgentCreateInput['editPolicy'];
     configurationGeneration?: number;
     slackPresence?: {
