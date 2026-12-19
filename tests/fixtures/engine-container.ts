@@ -48,8 +48,11 @@ export function setup(t: TestContext, execution?: DaemonOptions['execution']) {
       async execution(launch, entry) {
         launches.push(launch);
         await state.verify();
-        if (execution) return execution(launch, entry);
+        const started = Date.now();
+        const verifyParked = async () => Date.now() - started;
+        if (execution) return { verifyParked, ...await execution(launch, entry) };
         return {
+          verifyParked,
           async execute(running, permit) {
             await state.initialize();
             await permit();

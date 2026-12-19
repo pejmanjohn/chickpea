@@ -112,6 +112,9 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
     await this.#change(({ pool }, now) => {
       const slot = pool?.slots.find(s => s.ticket.id === ticket.id);
       if (!pool || !slot) return;
+      // Supply already scheduled the next check. A bind still needs its
+      // own proof and will discard this candidate on any uncertainty.
+      if (op === 'probe' && !result.ok && result.reason === 'unavailable') return;
       if (op === 'drop') {
         if (result.ok && slot.phase === 'dropping') pool.slots.splice(pool.slots.indexOf(slot), 1);
       } else if (slot.phase !== 'dropping') {
@@ -139,6 +142,20 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
     v.parse(engineId, engine);
     v.parse(expiry, readyBy);
     this.#checkOwner(owner);
+    return this.#pop(owner, ref, engine, readyBy);
+  }
+
+  async #pop(owner: string, ref: string, engine: Ticket['engine'], readyBy: number) {
+    // Read a candidate without holding the owner gate during the RPC.
+    // The commit below may consume only that exact, still-parked ticket.
+    const value = await this.#storage.get(KEY);
+    const snapshot = value && !(value instanceof Map) ? v.parse(stored, value).pool : undefined;
+    const candidate = snapshot && snapshot.owner === owner && snapshot.quiet > Date.now() &&
+      !snapshot.bindings.has(ref) && !snapshot.misses.has(ref) && readyBy > Date.now()
+      ? snapshot.slots.find(s => s.phase === 'parked' && s.ticket.engine === engine)?.ticket : undefined;
+    const verified = candidate && await within(
+      this.env.ENGINE.getByName(slotName(candidate)).spare({ op: 'probe', ticket: candidate }), 2000,
+    ).then(result => result.ok, () => false);
     return this.#change((state, now) => {
       // Recover an acknowledged or lost pop even after the prediction
       // deadline. The slot alone decides whether the launch is still usable.
@@ -148,7 +165,15 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
       const pool = state.pool ??= { owner, engine, quiet: 0, burst: 0, retry: 0, slots: [], bindings: new Map(), misses: new Map() };
       if (pool.owner !== owner) throw new Error('Owner mismatch.');
       if (state.held.has(ref)) return null;
-      const bound = pop(pool, ref, engine, readyBy, now);
+      // A late alarm must not let fresh demand renew an expired blank.
+      for (const slot of pool.slots) {
+        if (slot.phase === 'dropping') continue;
+        if (pool.quiet <= now || (!verified && slot.ticket.id === candidate?.id)) {
+          drop(slot, now);
+          slot.checkAt = now;
+        }
+      }
+      const bound = pop(pool, ref, engine, readyBy, now, verified ? candidate?.id : undefined);
       if (bound) state.held.set(ref, { epoch: bound.ticket.id, expiresAt: bound.expiresAt });
       return bound;
     });

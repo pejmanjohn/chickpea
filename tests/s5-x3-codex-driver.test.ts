@@ -280,3 +280,25 @@ test('unknown notifications abort with only a closed category', async t => {
   assert.deepEqual(warn.mock.calls.map(call => call.arguments), [[{ event: 'chickpea.codex.unknown_notification', kind: 'account' }]]);
   await run.erase();
 });
+
+test('only a pooled Codex launch survives the prediction timer and rechecks its child', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  using f = fixture();
+  const ordinary = await codexDriver.prepare(f.launch);
+  t.mock.timers.tick(15_000);
+  assert.equal(ordinary.state, 'disposed');
+  await ordinary.dispose();
+  using pool = fixture();
+  const proofs: number[] = [];
+  const blank = await codexDriver.prepare({ ...pool.launch, blank: true, async verify(pid) { proofs.push(pid); } });
+  await pool.until('initialized');
+  t.mock.timers.tick(300_000);
+  assert.equal(await blank.verifyParked(), 300_000);
+  assert.deepEqual(pool.methods(), ['initialize', 'initialized']);
+  assert.equal(proofs.length, 2);
+  const run = blank.claim(pool.turn);
+  assert.equal(await run.result, 'OK');
+  assert.ok(proofs.length >= 4);
+  assert.equal(new Set(proofs).size, 1);
+  await run.erase();
+});

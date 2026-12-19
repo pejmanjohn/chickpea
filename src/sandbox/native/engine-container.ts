@@ -6,7 +6,7 @@ import { engineTimingOrigin } from './engine-clock.ts';
 import { EngineTiming, emitDaemonTiming, type TimingRefs } from './engine-timing.ts';
 import { readBoundedText } from '../../http/bounded-body.ts';
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
-import { daemonReply, pendingOperation, verifiedProcess, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
+import { daemonReply, parkedProof, pendingOperation, verifiedProcess, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
 import {
   engineEgressCall, engineLinkCall, type EngineEgressCall, type EngineEgressResult, type EngineLinkCall,
   type EngineLinkRefusal, type EngineLinkResult, type EngineTurnRef, type Live, type OwnerRpc, type Slot,
@@ -158,7 +158,7 @@ export class EngineState {
   // active session must authenticate again after eviction.
   private instance: { epoch: string; timing: CompanionTiming } | undefined;
   private joined?: { epoch: string; boot: string; nonce: string };
-  private pending?: { epoch: string; boot: string; message: Delivery };
+  private pending?: { epoch: string; boot: string; message: Delivery; prediction?: Claim };
   private poll?: AbortController;
   private usageReady?: () => void;
   private demands = new Set<EngineTurnRef>();
@@ -202,7 +202,8 @@ export class EngineState {
         if (call.engine !== selected(call.turn) || !allowed(call.turn) || (!call.probe && call.readyBy <= now()) || now() >= until) return refuse('no_grant');
         if (call.probe) {
           const slot = await store.read();
-          return this.readyBlank(slot, call.turn) ? { ok: true, found: 'parked' } : refuse('no_grant');
+          return slot.phase === 'parked' && this.readyBlank(slot, call.turn) &&
+            typeof await this.probe(slot, slot) === 'number' ? { ok: true, found: 'parked' } : refuse('no_grant');
         }
         call.readyBy = Math.min(call.readyBy, now() + 15_000);
         return await this.serial(() => this.prepare(call, origin));
@@ -412,7 +413,7 @@ export class EngineState {
     const finish = timing.start('boot', 'spare_refill');
     const message = {
       v: ENGINE_DAEMON_PROTOCOL, kind: 'prepare', engine: slot.engine,
-      launch: { placeholder: slot.placeholder, maxModelRequests: MAX_TURN_MODEL_REQUESTS },
+      launch: { blank: true, placeholder: slot.placeholder, maxModelRequests: MAX_TURN_MODEL_REQUESTS },
     } as const;
     try {
       const boot = await this.boot(slot, message, timing);
@@ -428,6 +429,21 @@ export class EngineState {
   private readyBlank(slot: Slot, turn: EngineTurnRef) {
     return slot.phase === 'parked' && this.deps.fullSeat?.(slot.epoch) && this.instance?.epoch === slot.epoch &&
       this.deps.container.running && this.valid(slot) && same(slot.turn, turn);
+  }
+
+  async probe(slot: BlankBoot | Extract<Live, { phase: 'parked' }>, proof: { boot: string; nonce: string }) {
+    const { container, now, until } = this.deps;
+    const end = Math.min(slot.readyBy, until, now() + 1500);
+    try {
+      if (!container.running || slot.image !== container.images.engine) return;
+      const info = await within(container.inspect(), end - now());
+      if (info?.labels.epoch !== slot.epoch || info.image !== slot.image) return;
+      const reply = await this.post(slot.key, { v: ENGINE_DAEMON_PROTOCOL, kind: 'probe', nonce: proof.nonce }, end);
+      if (!reply) return 'unreachable' as const;
+      if (!reply.ok || reply.boot !== proof.boot || !container.running || now() >= end) return;
+      const result = v.parse(parkedProof, reply.reply);
+      if (result.nonce === proof.nonce) return result.ageMs;
+    } catch { /* No proof, no adoption. */ }
   }
 
   attachBlank(epoch: string, turn: EngineTurnRef) {
@@ -608,7 +624,7 @@ export class EngineState {
         current.claim = slot.claim;
         current.readyBy = this.deps.now() + 20_000;
       });
-      this.pending = { epoch, boot: proof.boot, message };
+      this.pending = { epoch, boot: proof.boot, message, ...(joined ? { prediction: call } : {}) };
       return { ok: true, found: joined ? 'booting' : 'none', spent: grant.spent, reply: { job, progress: { kind: 'model', seq: 1 } } };
     }
     if (!await this.activate(slot, grant, proof.boot, timing)) {
@@ -618,7 +634,10 @@ export class EngineState {
     return message;
   }
 
-  private async command(call: Command, at: number, joined: boolean, opening?: CompanionTiming, parkedAtArrival?: string): Promise<EngineLinkResult> {
+  private async command(
+    call: Command, at: number, joined: boolean, opening?: CompanionTiming, parkedAtArrival?: string,
+    fallback: 'prediction_lost' | 'gone' | 'proof_lost' = 'prediction_lost',
+  ): Promise<EngineLinkResult> {
     const { store, container, now } = this.deps;
     const { job, command } = call.request;
     let slot = await store.read();
@@ -633,11 +652,15 @@ export class EngineState {
     // Only an authorized first claim of this same job can replace a bad prediction.
     // A cold slot retains the launch charge, but its predicted route is no longer binding.
     if ('turn' in slot && (call.op !== 'claim' || call.replaces || slot.turn.turnJobId !== call.turn.turnJobId)) return refuse('no_grant');
+    if (slot.phase === 'cold' && !slot.unlaunched && call.op === 'claim') {
+      opening ??= new CompanionTiming(call.turn, job.submissionId);
+      opening.start('boot', 'claim_fallback')('refused', undefined, opening.now(), { reason: fallback });
+    }
     if (slot.phase === 'draining' || slot.phase === 'preparing' ||
         (slot.phase === 'parked' && (call.op !== 'claim' || !same(slot.turn, call.turn) ||
-          !this.valid(slot) || this.instance?.epoch !== slot.epoch))) {
+          !this.valid(slot) || this.instance?.epoch !== slot.epoch || typeof await this.probe(slot, slot) !== 'number'))) {
       if (!await this.close(slot.epoch)) return refuse('busy');
-      return this.command(call, at, false, opening);
+      return this.command(call, at, false, opening, undefined, slot.phase === 'parked' ? 'proof_lost' : 'prediction_lost');
     }
     if ('grant' in slot && !this.valid(slot)) {
       const expired = same(slot.grant.job, job);
@@ -741,6 +764,25 @@ export class EngineState {
         () => this.observe(active, active.boot, message, now() + (cleanup ? 5_500 : 8_000), poll?.signal),
         response => !response?.ok);
       if (poll?.signal.aborted) return refuse('no_grant');
+      // Only this boot can attest that it rejected the exact first claim
+      // before begin. A timeout remains ambiguous and goes to status below.
+      const prediction = slot.phase === 'parked' && call.op === 'claim' ? call :
+        pending?.epoch === epoch ? pending.prediction : undefined;
+      if (prediction && message.kind === 'claim' && reply?.ok === false && reply.boot === active.boot && reply.error === 'gone') {
+        const draining = await store.change(record => {
+          const current = record.slot;
+          if (current.phase !== 'active' || current.epoch !== epoch || current.grant.session !== 'open' ||
+              current.grant.launches !== 1 || current.grant.spent || !same(current.grant.first, job)) return false;
+          record.slot = { phase: 'draining', epoch, claim: current.claim, turn: current.grant.turn, retryAt: now() + RETRY_MS };
+          return true;
+        });
+        if (!draining || !await this.destroy(epoch)) return refuse('busy');
+        const cold = await this.command(prediction, at, false, undefined, undefined, 'gone');
+        if (!cold.ok || call.op === 'claim') return cold;
+        // A joined prediction already received permit one. Finish that
+        // exchange on the new boot without asking the caller to grant twice.
+        return this.command(call, at, false);
+      }
       if (!reply && (message.kind === 'claim' || command.kind === 'permit')) {
         // The daemon may have accepted the permit before its reply was
         // lost. Recover from its exact session without replaying input.

@@ -17,7 +17,7 @@ const phases = [
   'daemon_result', 'daemon_stop', 'daemon_erase', 'spend_commit', 'revoke', 'destroy',
   'body_read', 'grant_check', 'grant_spend', 'upstream_headers', 'first_sse', 'last_byte', 'usage_report',
   'prepare', 'claim', 'prepare_dispatch', 'prepare_ingress', 'claim_encode', 'prepare_requested', 'parked_verified', 'claim_received', 'claim_to_first_request',
-  'spare_hit', 'spare_miss', 'spare_bind', 'spare_refill',
+  'spare_age', 'spare_drop', 'claim_fallback', 'spare_hit', 'spare_miss', 'spare_bind', 'spare_refill',
   'claim_parked', 'claim_booting', 'claim_none',
   'prepare_to_parked', 'owner_promotion', 'idle_promotion', 'readiness_retry', 'daemon_prepare', 'daemon_claim', 'daemon_restore',
 ] as const;
@@ -31,6 +31,8 @@ export interface EngineSpan {
   endMs: number;
   outcome: Outcome;
   count?: number;
+  ageMs?: number;
+  reason?: 'fill_failed' | 'evicted' | 'proof_lost' | 'expired' | 'owner_drop' | 'prediction_lost' | 'gone';
   instance?: 'standard-1' | 'standard-2' | 'standard-4' | 'custom-4-2';
 }
 export interface TimingRefs { turnRef: string; launchRef: string }
@@ -71,12 +73,12 @@ export class EngineTiming {
 
   start(name: EngineSpan['name'], phase: Phase, startMs = this.now(), instance?: EngineSpan['instance']) {
     let done = false;
-    return (outcome: Outcome = 'ok', count?: number, endMs = this.now()) => {
+    return (outcome: Outcome = 'ok', count?: number, endMs = this.now(), detail?: Pick<EngineSpan, 'reason' | 'ageMs'>) => {
       if (done || this.flushed || !phases.includes(phase)) return;
       done = true;
       if (this.spans.length >= LIMIT) { this.dropped++; return; }
       this.spans.push({
-        name, phase, startMs, endMs: Math.max(startMs, endMs), outcome,
+        name, phase, startMs, ...detail, endMs: Math.max(startMs, endMs), outcome,
         ...(instance ? { instance } : {}), ...(count === undefined ? {} : { count }),
       });
     };

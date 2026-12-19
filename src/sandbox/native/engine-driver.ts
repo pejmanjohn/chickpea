@@ -7,6 +7,8 @@ export type EngineId = 'claude-code' | 'codex';
 
 /** Process-only inputs. No turn, restore data, tool callbacks or permit here. */
 export interface DriverLaunch {
+  /** Only an owner-managed blank may outlive the prediction window. */
+  blank?: true;
   timing?: EngineTiming;
   binary: string;
   home: string;
@@ -34,6 +36,7 @@ export interface EngineRun {
 
 export interface PreparedProcess {
   readonly state: 'parked' | 'claimed' | 'disposed';
+  verifyParked(): Promise<number>;
   /** Synchronously consumes the handle. Throws unless still parked. */
   claim(turn: DriverTurn): EngineRun;
   /** Stops and erases an unused process. A claimed process belongs to its run. */

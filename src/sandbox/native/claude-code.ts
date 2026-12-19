@@ -85,6 +85,7 @@ function processFor(launch: DriverLaunch) {
   const exited = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<void>();
   const endInput = Promise.withResolvers<void>();
+  let spawnedAt = 0;
   let child: ChildProcessWithoutNullStreams | undefined;
   let spare: SpareProcess | undefined;
   let active: Query | undefined;
@@ -132,6 +133,7 @@ function processFor(launch: DriverLaunch) {
           throw new Error('Unexpected SDK launch.');
         }
         const spawn = launch.spawn ?? nodeSpawn;
+        spawnedAt = Date.now();
         const cli = timing.sync('cli', 'spawn', () => spawn(SETPRIV, [...DROP, command, ...args], { cwd, detached: true, env }));
         child = cli;
         running = true;
@@ -474,6 +476,12 @@ function processFor(launch: DriverLaunch) {
     let disposal: Promise<void> | undefined;
     const handle: PreparedProcess = {
       get state() { return state; },
+      async verifyParked() {
+        if (state !== 'parked') throw new Error('Process already consumed.');
+        await verify();
+        if (state !== 'parked') throw new Error('Process lost during proof.');
+        return Math.max(0, Date.now() - spawnedAt);
+      },
       claim(turn) {
         if (state !== 'parked') throw new Error('Claude Code process already consumed.');
         live();
@@ -491,7 +499,7 @@ function processFor(launch: DriverLaunch) {
       },
     };
     function discard() { void handle.dispose().catch(() => {}); }
-    const expiry = setTimeout(discard, 15_000);
+    const expiry = launch.blank ? undefined : setTimeout(discard, 15_000);
     launch.signal?.addEventListener('abort', discard, { once: true });
     void exited.promise.then(() => { if (state === 'parked') discard(); });
     return handle;

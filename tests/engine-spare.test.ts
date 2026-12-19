@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { json } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
+import { readProgress } from '../src/sandbox/native/practice-worker.ts';
 import { prepareExecution } from '../src/sandbox/native/daemon.ts';
 import { engineOwnerId, engineSandboxId } from '../src/sandbox/native/engine-config.ts';
 import { type EngineLinkCall, type EngineRecord, type Prepare } from '../src/sandbox/native/engine-contract.ts';
@@ -414,6 +415,7 @@ test('alarms remove orphan containers and replace missing or evicted blanks with
   const replacement = l.spare();
   assert.notEqual(replacement, lost);
   l.restart(replacement);
+  l.fixtures.get(replacement)!.container.rebootWithSameKey();
   await l.engine(replacement).alarm();
   await l.settle();
   assert.equal(l.fixtures.get(replacement)!.container.api.running, false);
@@ -799,7 +801,13 @@ test('lost pop or forward and expired blank still use one address for a late col
     if (fault === 'pop') {
       const pop = l.owner.pop.bind(l.owner);
       t.mock.method(l.owner, 'pop', async (...args: Parameters<typeof pop>) => { await pop(...args); throw new Error('lost'); });
-    } else t.mock.method(s, 'spare', async () => { throw new Error('lost'); });
+    } else {
+      const send = s.spare.bind(s);
+      t.mock.method(s, 'spare', async (action: Parameters<typeof send>[0]) => {
+        if (action.op === 'forward') throw new Error('lost');
+        return send(action);
+      });
+    }
     assert.equal((await job.start()).ok, false);
     l.restart(job.ref);
     l.restart(name);
@@ -879,7 +887,7 @@ test('a late fill cannot start after a drop races its first durable write', asyn
   assert.equal(l.fixtures.get(name)!.container.calls.started.length, 0);
 });
 
-test('a demand retry reuses the dropping victim and leaves the other blank parked', async t => {
+async function burst(t: TestContext) {
   const l = lane(t);
   const gate = Promise.withResolvers<void>();
   const inspect = l.owner.inspectSlot.bind(l.owner);
@@ -890,6 +898,12 @@ test('a demand retry reuses the dropping victim and leaves the other blank parke
   for (const key of ['one', 'two']) await l.owner.pop(payer, engineSandboxId(key), 'claude-code', Date.now() + 15_000);
   gate.resolve();
   await l.settle();
+  assert.deepEqual(l.pool().slots.map(s => s.phase), ['parked', 'parked']);
+  return l;
+}
+
+test('a demand retry reuses the dropping victim and leaves the other blank parked', async t => {
+  const l = await burst(t);
   for (const key of ['third', 'fourth']) assert.ok((await l.job(key).claim()).ok);
   const blank = l.fixtures.get(l.spare())!;
   const other = l.pool().slots[1]!.ticket;
@@ -931,10 +945,11 @@ test('a refused local prediction collects at readyBy and a miss records both rou
   await l.settle();
 });
 
-test('eviction reports one parked lifetime and suppresses speculative refill for a minute', async t => {
+test('failed reproof after eviction reports one parked lifetime and suppresses speculative refill for a minute', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const { l, name } = await parked(t);
   l.restart(name);
+  l.fixtures.get(name)!.container.rebootWithSameKey();
   t.mock.timers.tick(30_000);
   await l.owner.alarm();
   await l.settle();
@@ -1001,7 +1016,13 @@ test('a terminal hit collects its relay at seat expiry while a discard preserves
 
 test('a stale hit drains at admission without a second speculative launch or lost launch charge', async t => {
   const { l, job, name, f } = await parked(t);
-  l.restart(name);
+  const pop = l.owner.pop.bind(l.owner);
+  t.mock.method(l.owner, 'pop', async (...args: Parameters<typeof pop>) => {
+    const result = await pop(...args);
+    l.restart(name);
+    f.container.rebootWithSameKey();
+    return result;
+  });
   assert.equal((await job.start()).ok, false);
   await l.settle();
   assert.equal(f.container.calls.killed, 1);
@@ -1313,4 +1334,205 @@ test('the owner probe recovers a revoked seat even if destroy never answers the 
     await l.settle();
   }
   assert.equal((f.storage.value as EngineRecord).slot.phase, 'closing');
+});
+
+// Real daemon, driver, SDK and discard timer. Only the child executable and
+// Linux identity check are fixtures. Container destruction ends the child.
+function timedDriver(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'engine-park-'));
+  const binary = join(dir, 'claude');
+  const fake = join(import.meta.dirname, 'fixtures/claude-code/fake-cli.mjs');
+  const report = join(dir, 'report');
+  writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${fake}' plain-text '${report}' "$@"\n`, { mode: 0o755 });
+  const processes: Awaited<ReturnType<typeof prepareExecution>>[] = [];
+  const verified: number[] = [];
+  const execution: NonNullable<Parameters<typeof setup>[1]> = async (launch, entry) => {
+    const handle = await prepareExecution({
+      ...launch, ...fixtureLauncher, binary, home: join(dir, 'home-' + processes.length), sweep: () => true,
+      uid: process.getuid!(), gid: process.getgid!(), caFile: '/etc/ssl/cert.pem',
+      async verify(pid) { verified.push(pid); },
+    }, entry);
+    processes.push(handle);
+    return handle;
+  };
+  t.after(async () => {
+    for (const handle of processes) {
+      await handle.stop();
+      await handle.erase();
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return {
+    execution, processes, verified, report: () => JSON.parse(readFileSync(report, 'utf8')),
+    async kill() {
+      assert.equal(processes[0]!.disposed!(), false);
+      process.kill(verified[0]!, 'SIGKILL');
+      for (let i = 0; i < 200 && !processes[0]!.disposed!(); i++) await wait(5);
+      assert.ok(processes[0]!.disposed!());
+    },
+  };
+}
+
+for (const age of [1, 16, 60, 290, 301, 'before bind', 'before claim', 'during claim'] as const) {
+  test('real parked driver lifecycle at ' + age, async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+    const driver = timedDriver(t);
+    const l = lane(t, driver.execution);
+    const seed = () => l.owner.pop(payer, engineSandboxId('seed'), 'claude-code', Date.now() + 15_000);
+    assert.equal(await seed(), null);
+    await l.settle();
+    const name = l.spare();
+    const f = l.fixtures.get(name)!;
+    const destroy = f.container.api.destroy;
+    f.container.api.destroy = async () => {
+      await driver.processes.at(-1)!.stop();
+      await driver.processes.at(-1)!.erase();
+      await destroy();
+    };
+    const seconds = typeof age === 'number' ? age : 16;
+    for (let i = 30; i <= seconds; i += 30) {
+      t.mock.timers.tick(30_000);
+      l.restart(name);
+      await l.owner.alarm();
+      await l.settle();
+      if (i < 300) assert.equal(l.spare(), name);
+    }
+    t.mock.timers.tick(seconds % 30 * 1000);
+    assert.equal(l.fixtures.size, 1);
+    assert.equal(f.container.calls.started.length, 1);
+    assert.deepEqual(driver.report().parked, []);
+    assert.equal(driver.report().stdin, undefined);
+    assert.equal(driver.report().systemPrompt, undefined);
+    if (age === 'before bind') await driver.kill();
+    const job = l.job('real');
+    assert.ok((await job.start()).ok);
+    await l.settle();
+    if (age === 301 || age === 'before bind') {
+      const reason = age === 301 ? 'expired' : 'proof_lost';
+      assert.ok(l.logs.mock.calls.flatMap(c => c.arguments[0]?.spans ?? []).some(s => s.phase === 'spare_drop' && s.reason === reason));
+      assert.ok(driver.processes[0]!.disposed!());
+      assert.equal(f.container.calls.killed, 1);
+      assert.equal(l.pool().bindings.has(job.ref), false);
+      assert.equal(l.fixtures.get(job.ref)!.container.calls.started.length, 1);
+      return;
+    }
+    assert.equal(slotName(l.pool().bindings.get(job.ref)!.ticket), name);
+    const spans = l.logs.mock.calls.flatMap(c => c.arguments[0]?.spans ?? []);
+    assert.ok(spans.some(s => s.phase === 'spare_age' && s.ageMs === seconds * 1000));
+    assert.equal(driver.verified.length, 2 + Math.floor(seconds / 30));
+    if (age === 'before claim') await driver.kill();
+    if (age === 'during claim') f.container.state.beforeFetch = async body => {
+      if (JSON.parse(body).kind !== 'claim') return;
+      f.container.state.beforeFetch = undefined;
+      await driver.kill();
+    };
+    let result = await job.claim();
+    assert.ok(result.ok);
+    const cold = typeof age === 'string';
+    assert.equal(result.found, cold ? 'none' : 'parked');
+    assert.equal(f.grant()?.launches, cold ? 2 : 1);
+    for (let i = 0; i < 10; i++) {
+      assert.ok(result.ok);
+      const progress = readProgress(job.first, result.reply);
+      if (progress.kind === 'answer') break;
+      assert.ok(progress.kind === 'running' || progress.kind === 'model');
+      const command = progress.kind === 'model' ? { kind: 'permit' as const, seq: progress.seq } : { kind: 'poll' as const };
+      result = await l.engine(job.ref).engineLink({ op: 'exchange', request: { job: job.first, command } });
+    }
+    assert.ok(result.ok);
+    assert.deepEqual(readProgress(job.first, result.reply), { kind: 'answer', text: 'OK' });
+    assert.equal(new Set(driver.verified).size, cold ? 2 : 1);
+    assert.ok((await job.release()).ok);
+    await l.settle();
+    if (cold) {
+      const reason = age === 'during claim' ? 'gone' : 'proof_lost';
+      assert.ok(l.logs.mock.calls.flatMap(c => c.arguments[0]?.spans ?? []).some(s => s.phase === 'claim_fallback' && s.reason === reason));
+    }
+  });
+}
+
+test('turn-specific Claude discard still fires at 15s and daemon loss charges a cold launch', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const driver = timedDriver(t);
+  const f = setup(t, driver.execution);
+  assert.ok((await f.link({ op: 'prepare', turn, engine: 'claude-code', readyBy: Date.now() + 15_000 })).ok);
+  t.mock.timers.tick(15_000);
+  assert.ok(driver.processes[0]!.disposed!());
+  await driver.processes[0]!.erase();
+  // Keep the companion clock behind the daemon to expose a stale parked record.
+  const job = jobFor();
+  assert.ok((await f.claimAndPermit({ op: 'claim', turn, request: { job, command: startCommand } })).ok);
+  assert.equal(f.grant()?.launches, 2);
+  assert.deepEqual(await f.progress(job, { kind: 'poll' }), { kind: 'answer', text: 'OK' });
+});
+
+test('demand after five quiet minutes cannot renew an expired blank ahead of its alarm', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { l, name, f } = await parked(t);
+  t.mock.timers.tick(QUIET + 1);
+  const late = l.job('late');
+  assert.ok((await late.start()).ok);
+  await l.settle();
+  assert.equal(f.container.calls.killed, 1);
+  assert.equal(l.pool().bindings.has(late.ref), false);
+  assert.notEqual(l.spare(), name);
+});
+
+test('a probe cannot bind a sibling after its candidate loses the seat', async t => {
+  const l = await burst(t);
+  const s = l.engine(l.spare());
+  const ticket = l.pool().slots[0]!.ticket;
+  const sibling = l.pool().slots[1]!.ticket;
+  const job = l.job('probe-race');
+  const send = s.spare.bind(s);
+  t.mock.method(s, 'spare', async (action: Parameters<typeof send>[0]) => {
+    const result = await send(action);
+    if (action.op === 'probe') await l.owner.inspectSlot(ticket, true);
+    return result;
+  });
+  assert.ok((await job.start()).ok);
+  await l.settle();
+  assert.equal(await l.owner.inspectSlot(sibling), 'parked');
+  assert.equal(l.pool().bindings.has(job.ref), false);
+  assert.equal(l.fixtures.get(job.ref)!.container.calls.started.length, 1);
+});
+
+test('a lost heartbeat alone does not churn a blank but a bind without proof must miss', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { l, name, f } = await parked(t);
+  f.container.state.reachable = false;
+  l.restart(name);
+  t.mock.timers.tick(30_000);
+  await l.engine(name).alarm();
+  await l.owner.alarm();
+  await l.settle();
+  assert.equal(l.spare(), name);
+  assert.equal(f.container.calls.killed, 0);
+  const job = l.job('unproved');
+  assert.ok((await job.start()).ok);
+  await l.settle();
+  assert.equal(l.pool().bindings.has(job.ref), false);
+  assert.equal(f.container.calls.killed, 1);
+  assert.equal(f.container.inputs.length, 0);
+});
+
+test('a joined turn that loses its process awaiting permit one finishes on the charged cold launch', async t => {
+  const driver = timedDriver(t);
+  const f = setup(t, driver.execution);
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  f.container.state.verify = async () => { entered.resolve(); await resume.promise; };
+  const prepare = f.link({ op: 'prepare', turn, engine: 'claude-code', readyBy: Date.now() + 15_000 });
+  await entered.promise;
+  const job = jobFor();
+  const claim = f.link({ op: 'claim', turn, request: { job, command: startCommand } });
+  await wait(0);
+  resume.resolve();
+  assert.ok((await prepare).ok);
+  const opened = await claim;
+  assert.ok(opened.ok && opened.found === 'booting');
+  await driver.kill();
+  assert.equal((await f.progress(job, { kind: 'permit', seq: 1 })).kind, 'running');
+  assert.equal(f.grant()?.launches, 2);
+  assert.deepEqual(await f.progress(job, { kind: 'poll' }), { kind: 'answer', text: 'OK' });
 });

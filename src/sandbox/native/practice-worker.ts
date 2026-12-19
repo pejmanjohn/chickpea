@@ -75,6 +75,7 @@ export class ToolFailure extends Error {
 }
 
 export interface WorkerExecution {
+  verifyParked?(): Promise<number>;
   disposed?(): boolean;
   execute(turn: PrivateTurn, requestPermit: () => Promise<number>): Promise<string>;
   /** Idempotent for this job, including when an earlier stop has yet to return. */

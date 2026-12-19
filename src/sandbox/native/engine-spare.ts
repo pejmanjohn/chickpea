@@ -54,6 +54,8 @@ export class SpareRouter {
   private tail = Promise.resolve();
   private route: Route | undefined;
   private verified?: string;
+  private ageMs?: number;
+  private failedProof = false;
   private recoveredRelay = false;
   private readonly cancel = new AbortController();
   constructor(private readonly io: Routing, private readonly deps: EngineDeps, private readonly state: EngineState) {}
@@ -216,7 +218,9 @@ export class SpareRouter {
       if (action.op === 'drop') return await this.destroy() ? ok : denied;
       if (!this.io.configured(slot)) return denied;
       if (route) {
-        if (this.ready(route)) return ok;
+        const proof = await this.prove(route);
+        if (proof === true) return ok;
+        if (proof === 'unreachable') return { ok: false, reason: 'unavailable' };
         if (route.proof && !this.verified) await this.io.owner(slot.owner).inspectSlot(slot, true);
         return denied;
       }
@@ -247,8 +251,19 @@ export class SpareRouter {
     });
   }
 
+  private async prove(route: Blank) {
+    if (!route.proof || route.droppingAt !== undefined || this.cancel.signal.aborted) return false;
+    const age = await this.state.probe(route.boot, route.proof);
+    this.failedProof = typeof age !== 'number';
+    if (age === undefined || this.cancel.signal.aborted) return false;
+    if (age === 'unreachable') return age;
+    this.ageMs = age;
+    this.verified = route.ticket.id;
+    return true;
+  }
+
   private ready(route: Blank) {
-    return route.droppingAt === undefined && !!route.proof && this.verified === route.ticket.id && this.deps.container.running &&
+    return !this.failedProof && route.droppingAt === undefined && !!route.proof && this.verified === route.ticket.id && this.deps.container.running &&
       this.deps.now() < Math.min(route.boot.readyBy, this.deps.until);
   }
 
@@ -280,7 +295,7 @@ export class SpareRouter {
     const { epoch, key, image, placeholder } = route.boot;
     const claim = { owner: ticket.owner, ref, expiresAt };
     const next: Route = { kind: 'bound', bound };
-    const parked = this.ready(route) && this.deps.now() < readyBy;
+    const parked = (this.ready(route) || await this.prove(route) === true) && this.deps.now() < readyBy;
     const slot = parked ? { phase: 'parked', epoch, image, key, claim, turn, placeholder, readyBy, ...route.proof } :
       { phase: 'draining', epoch, claim, turn, retryAt: this.deps.now() + RETRY };
     await this.io.storage.transaction(async tx => {
@@ -291,15 +306,21 @@ export class SpareRouter {
     });
     await this.io.storage.sync();
     this.route = next;
-    this.parkedMetric(route, parked);
+    this.parkedMetric(route, parked, turn.turnJobId);
     if (parked) this.state.attachBlank(epoch, turn);
     return true;
   }
 
-  private parkedMetric(route: Blank, adopted: boolean) {
-    if (!route.proof || route.droppingAt !== undefined) return;
+  private parkedMetric(route: Blank, adopted: boolean, turnJobId = String(route.ticket.id)) {
+    if (route.droppingAt !== undefined) return;
+    const reason = !route.proof ? 'fill_failed' : this.deps.now() >= route.boot.readyBy ? 'expired' :
+      this.failedProof ? (this.verified ? 'proof_lost' : 'evicted') : 'owner_drop';
+    const timing = new EngineTiming();
+    if (adopted && this.ageMs !== undefined) timing.start('boot', 'spare_age')('ok', undefined, timing.now(), { ageMs: this.ageMs });
+    else if (!adopted) timing.start('boot', 'spare_drop')('refused', undefined, timing.now(), { reason });
+    timing.flush('companion', { turnRef: opaqueTurnRef(turnJobId)!, launchRef: route.ticket.id });
     console.info({ event: 'chickpea.native_engine.spare_park', engine: route.ticket.engine,
-      reason: adopted ? 'adopted' : !this.verified ? 'evicted' : 'discarded',
+      reason: adopted ? 'adopted' : reason,
       parkedMs: route.parkedAt === undefined ? null : Math.max(0, this.deps.now() - route.parkedAt) });
   }
 
@@ -335,11 +356,13 @@ export class SpareRouter {
       if (route?.kind === 'blank') {
         await this.save(route, now() + retryDelay(route.droppingAt ?? now(), now()));
         const owner = this.io.owner(route.ticket.owner);
-        const healthy = this.ready(route) && this.io.configured(route.ticket);
-        const status = await owner.inspectSlot(route.ticket, !healthy);
+        // A lost heartbeat is inconclusive. Only a fresh positive proof
+        // can bind, but a missed heartbeat need not restart a healthy CLI.
+        const keep = this.io.configured(route.ticket) && (this.ready(route) || await this.prove(route) !== false);
+        const status = await owner.inspectSlot(route.ticket, !keep);
         // A pop may already have won. Keep the drain path available for
         // that one turn, even if eviction has lost the in-memory proof.
-        if (status && (typeof status === 'string' ? healthy : now() < status.readyBy)) {
+        if (status && (typeof status === 'string' ? keep : now() < status.readyBy)) {
           const readyBy = typeof status === 'string' ? Math.min(until, now() + QUIET) : status.readyBy;
           await this.save({ ...route, boot: { ...route.boot, readyBy } }, Math.min(readyBy, now() + 30_000));
           return;

@@ -40,11 +40,16 @@ const engineRequest = v.pipe(linkRequest, v.check(({ job }) => v.is(engineId, jo
 const projection = v.pipe(engineRequest, v.check(({ command }) => command.kind === 'start'));
 const nonce = v.pipe(v.string(), v.uuid());
 export const verifiedProcess = v.strictObject({ kind: v.literal('verified'), nonce });
+export const parkedProof = v.strictObject({
+  kind: v.literal('alive'), nonce, ageMs: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
+});
 export const pendingOperation = v.strictObject({ kind: v.literal('pending'), nonce });
-export const bootPreparation = v.pipe(v.strictObject({ v: version, kind: v.literal('prepare'), engine: engineId, launch }),
+export const bootPreparation = v.pipe(v.strictObject({ v: version, kind: v.literal('prepare'), engine: engineId,
+  launch: v.strictObject({ ...launch.entries, blank: v.exactOptional(v.literal(true)) }) }),
   v.check(message => validPlaceholder(message.engine, message.launch.placeholder)));
 export const daemonRequest = v.variant('kind', [
   v.strictObject({ v: version, kind: v.literal('observe'), nonce }),
+  v.strictObject({ v: version, kind: v.literal('probe'), nonce }),
   bootPreparation,
   // Only B1's gated cold restore needs the projection before verification.
   v.pipe(v.strictObject({ v: version, kind: v.literal('restore'), engine: engineId, launch: restoration, request: projection }),
@@ -62,7 +67,7 @@ export const daemonRequest = v.variant('kind', [
   }),
 ]);
 
-export const DAEMON_ERRORS = ['busy', 'foreign', 'invalid', 'internal'] as const;
+export const DAEMON_ERRORS = ['gone', 'busy', 'foreign', 'invalid', 'internal'] as const;
 
 export const daemonReply = v.variant('ok', [
   v.strictObject({ v: version, boot: text, ok: v.literal(true), reply: v.unknown(),
@@ -77,4 +82,4 @@ export type DaemonRequest = v.InferOutput<typeof daemonRequest>;
 export type DaemonReply = v.InferOutput<typeof daemonReply>;
 export type DaemonError = (typeof DAEMON_ERRORS)[number];
 export type DaemonHealth = v.InferOutput<typeof daemonHealth>;
-export type EngineLaunch = v.InferOutput<typeof launch> & { restore?: RestoredCall[]; fileCheck?: RestoredFileCheck };
+export type EngineLaunch = v.InferOutput<typeof launch> & { blank?: true; restore?: RestoredCall[]; fileCheck?: RestoredFileCheck };

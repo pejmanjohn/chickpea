@@ -81,7 +81,7 @@ for (const warm of [false, true]) {
     assert.ok(fenced);
     assert.deepEqual(f.container.inputs, [startCommand.turn.message]);
     assert.deepEqual(calls, warm ? ['prepare', 'claim'] : ['claim', 'exchange']);
-    assert.deepEqual(f.wire(), ['prepare', 'claim']);
+    assert.deepEqual(f.wire(), warm ? ['prepare', 'probe', 'claim'] : ['prepare', 'claim']);
     assert.equal(f.grant()?.launches, 1);
     assert.deepEqual(await f.spend(), { allow: true, seq: 1 });
     assert.deepEqual(await f.spend(), { allow: false });
@@ -185,7 +185,7 @@ test('duplicate prepare never extends expiry, competing claims deliver once and 
   await f.claim(winner);
   assert.equal((await f.prepare()).ok, false);
   assert.deepEqual(f.container.inputs, [startCommand.turn.message]);
-  assert.deepEqual(f.wire(), ['prepare', 'claim']);
+  assert.deepEqual(f.wire(), ['prepare', 'probe', 'claim']);
   assert.equal(f.container.calls.started.length, 1);
 });
 
@@ -677,7 +677,7 @@ test('a claim queued behind owner acquisition waits for permit one after proof',
   assert.ok(result.ok);
   assert.equal(f.grant()?.permittedSeq, 0);
   assert.deepEqual(f.container.inputs, []);
-  assert.deepEqual(f.wire(), ['prepare']);
+  assert.deepEqual(f.wire(), ['prepare', 'probe']);
   assert.equal((await f.spend()).allow, false);
   await f.progress(job, { kind: 'permit', seq: 1 });
   assert.deepEqual(f.container.inputs, [startCommand.turn.message]);
@@ -690,7 +690,7 @@ test('a short owner extension refuses a parked claim before permit or input', as
   f.deps.owner = () => ({ ...owner, async claim(_, expiresAt) { return { ok: true, expiresAt: expiresAt - 1 }; } });
   assert.equal((await f.claim()).ok, false);
   assert.deepEqual(f.container.inputs, []);
-  assert.deepEqual(f.wire(), ['prepare']);
+  assert.deepEqual(f.wire(), ['prepare', 'probe']);
   assert.equal((await f.spend()).allow, false);
   assert.deepEqual(f.events, ['take', 'release']);
 });

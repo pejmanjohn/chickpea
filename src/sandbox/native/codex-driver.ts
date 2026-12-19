@@ -134,6 +134,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
     });
   }
   let child: ReturnType<typeof start>;
+  const spawnedAt = Date.now();
   try { child = timing ? timing.sync('cli', 'spawn', start) : start(); }
   catch (error) { if (owned) await erase(); throw error; }
   running = true;
@@ -433,6 +434,12 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
   }
   const handle: PreparedProcess = {
     get state() { return state; },
+    async verifyParked() {
+      if (state !== 'parked') throw new Error('Process already consumed.');
+      await verify();
+      if (state !== 'parked') throw new Error('Process lost during proof.');
+      return Math.max(0, Date.now() - spawnedAt);
+    },
     claim(input) {
       if (state !== 'parked') throw new Error('Codex process already consumed.');
       live();
@@ -447,7 +454,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
       return disposal ??= stop().then(erase);
     },
   };
-  const expiry = setTimeout(discard, 15_000);
+  const expiry = launch.blank ? undefined : setTimeout(discard, 15_000);
   signal?.addEventListener('abort', discard, { once: true });
   void closed.promise.then(() => { if (state === 'parked') discard(); });
   return handle;

@@ -42,9 +42,9 @@ export function drop(slot: Blank, now: number): PoolAction {
   return { op: 'drop', ticket: slot.ticket };
 }
 
-export function pop(pool: Pool, ref: string, engine: Ticket['engine'], readyBy: number, now: number) {
+export function pop(pool: Pool, ref: string, engine: Ticket['engine'], readyBy: number, now: number, verified: string | undefined) {
   if (pool.misses.has(ref)) return null;
-  const index = pool.slots.findIndex(s => s.phase === 'parked' && s.ticket.engine === engine && pool.quiet > now);
+  const index = pool.slots.findIndex(s => s.ticket.id === verified && s.phase === 'parked' && s.ticket.engine === engine && pool.quiet > now);
   pool.engine = engine;
   pool.quiet = now + QUIET;
   if (index < 0) {

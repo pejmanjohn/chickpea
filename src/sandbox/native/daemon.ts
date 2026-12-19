@@ -151,6 +151,19 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
     return { status: 200, body: { v: ENGINE_DAEMON_PROTOCOL, boot, ok: true, reply: { kind: 'verified', nonce } } };
   }
 
+  // The nonce selects the original, unconsumed child. Recheck its executable
+  // and privileges even after a successful probe. Never infer life from boot.
+  async function probe(nonce: string): Promise<DaemonOutput> {
+    if (parked?.kind !== 'fresh' || parked.nonce !== nonce) return refuse('foreign');
+    try {
+      const { execution } = parked;
+      if (!execution.verifyParked || execution.disposed?.()) return refuse('gone');
+      const ageMs = await execution.verifyParked();
+      if (execution.disposed?.()) return refuse('gone');
+      return { status: 200, body: { v: ENGINE_DAEMON_PROTOCOL, boot, ok: true, reply: { kind: 'alive', nonce, ageMs } } };
+    } catch { return refuse('gone'); }
+  }
+
   async function claim({ request, nonce }: Extract<DaemonRequest, { kind: 'claim' }>): Promise<DaemonOutput> {
     const spare = parked;
     if (!spare || spare.nonce !== nonce) return refuse('foreign');
@@ -163,6 +176,8 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
     }
     if (!request || request.job.harness !== spare.engine || request.job.generation !== 1 ||
         Date.now() >= request.job.expiresAt) return refuse('invalid');
+    // Only a definite refusal before begin permits a cold replacement.
+    if (!(await probe(nonce)).body?.ok) return refuse('gone');
     parked = undefined;
     const { current, reply } = await begin(request, spare.execution, false);
     session = current;
@@ -238,12 +253,13 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
       if (pending) return refuse('busy');
       if (initial && preparing) {
         if (message.kind !== 'prepare' || initial.engine !== message.engine ||
+            initial.launch.blank !== message.launch.blank ||
             initial.launch.placeholder !== message.launch.placeholder ||
             initial.launch.maxModelRequests !== message.launch.maxModelRequests) return refuse('foreign');
         pending = { nonce: randomUUID(), work: preparing };
         preparing = undefined;
       } else {
-        if (message.kind === 'prepare' && message.launch.placeholder === initial?.launch.placeholder) return refuse('foreign');
+        if (message.kind === 'prepare' && (message.launch.blank || message.launch.placeholder === initial?.launch.placeholder)) return refuse('foreign');
         pending = { nonce: randomUUID(), work: dispatch(message) };
       }
       return observe(pending);
@@ -258,6 +274,7 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
     starting = turn.promise;
     await previous;
     try {
+      if (message.kind === 'probe') return await probe(message.nonce);
       return await (message.kind === 'claim' ? claim(message) : prepare(message));
     } catch {
       return refuse('internal');
@@ -341,6 +358,7 @@ export async function prepareExecution(launch: DriverLaunch & EngineLaunch, entr
   if (prepared.state !== 'parked') throw new Error('Lost prepared process.');
   let run: EngineRun | undefined;
   return {
+    verifyParked: () => prepared.verifyParked(),
     disposed: () => prepared.state === 'disposed',
     execute(turn, requestPermit) {
       const input = { ...turn, requestPermit, ...(restore ? { restore } : {}), ...(fileCheck ? { fileCheck } : {}) };

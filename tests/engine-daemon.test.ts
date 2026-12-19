@@ -42,6 +42,7 @@ function setup(preparation?: string, gates?: { model: Promise<void>; prefix: Pro
     async execution(input): Promise<WorkerExecution> {
       launches.push(input);
       return {
+        async verifyParked() { return 0; },
         async execute(running, permit) {
           await permit();
           await new Promise((resolve) => setTimeout(resolve, 80));
@@ -285,7 +286,7 @@ test('a near-limit terminal reply keeps the answer and returns the timing snapsh
   const text = '界'.repeat(174_550);
   const handle = engineDaemon({
     boot: 'boot-1', key, timing,
-    execution: async () => ({ async execute(_turn, permit) { await permit(); return text; }, async stop() { return true; }, async erase() {} }),
+    execution: async () => ({ async verifyParked() { return 0; }, async execute(_turn, permit) { await permit(); return text; }, async stop() { return true; }, async erase() {} }),
   });
   const prepared = await handle({ method: 'POST', path: '/link', key,
     body: JSON.stringify({ v: 4, kind: 'prepare', engine: 'claude-code', launch }) });
@@ -326,7 +327,7 @@ test('boot prepares once before any command and only a matching keyed prepare co
   await Promise.resolve();
   assert.deepEqual(launches, [launch]);
   assert.equal((await post(message, 'wrong')).status, 401);
-  for (const changed of [{ maxModelRequests: 3 }, { placeholder: launch.placeholder.replace('0f', '1a') }]) {
+  for (const changed of [{ blank: true }, { maxModelRequests: 3 }, { placeholder: launch.placeholder.replace('0f', '1a') }]) {
     assert.equal((await post({ ...message, launch: { ...launch, ...changed } })).body?.ok, false);
   }
   const { body } = await post(message);
@@ -384,4 +385,24 @@ test('boot pins the driver across later preparations even with valid foreign pla
     assert.deepEqual(result.body, { v: 4, boot: 'boot-1', ok: false, error: 'invalid' });
     assert.deepEqual(launches, [initial.launch]);
   }
+});
+
+test('only a matching boot may park a blank and only its keyed, unused nonce proves life', async () => {
+  const message = { v: 4, kind: 'prepare', engine: 'claude-code', launch: { ...launch, blank: true } };
+  assert.equal((await setup().post(message)).body?.ok, false);
+  const { post } = setup(JSON.stringify(message));
+  assert.equal((await post({ ...message, launch })).body?.ok, false);
+  const { body } = await post(message);
+  assert.ok(body?.ok && 'reply' in body);
+  const { nonce } = body.reply as { nonce: string };
+  const probe = { v: 4, kind: 'probe', nonce };
+  assert.equal((await post(probe, 'wrong')).status, 401);
+  for (const changed of [{ nonce: randomUUID() }, { request: { job: jobFor(), command: start } }]) {
+    assert.equal((await post({ ...probe, ...changed })).body?.ok, false);
+  }
+  assert.deepEqual((await post(probe)).body, { v: 4, boot: 'boot-1', ok: true, reply: { kind: 'alive', nonce, ageMs: 0 } });
+  const job = jobFor();
+  assert.ok((await post({ v: 4, kind: 'claim', nonce, firstPermit: 1, request: { job, command: start } })).body?.ok);
+  assert.equal((await post(probe)).body?.ok, false);
+  await post({ v: 4, kind: 'command', holdMs: 0, request: { job, command: { kind: 'stop' } } });
 });
