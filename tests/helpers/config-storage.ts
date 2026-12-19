@@ -13,6 +13,7 @@ export interface StorageContract {
   tables: Record<string, number>;
   columns: Record<string, number>;
   settings: Record<string, number>;
+  credentialPurposes: Record<string, number>;
 }
 
 /** A versioned contract entry: a table's schema and plain columns, a `*_json` column, or a settings namespace. */
@@ -79,7 +80,7 @@ const SYSTEM_AGENT_COPY = new Set(['name', 'description', 'instructions']);
 const EMPTY_SEED = { agents: [] };
 
 /** One source tree's stores, loaded from that tree: the current one in tests, a release checkout when its fixture is written. */
-export async function storesOf(root: string): Promise<{ kit: ConfigStorageKit; open: () => StateDb }> {
+export async function storesOf(root: string): Promise<{ kit: ConfigStorageKit; open: () => StateDb & { close(): void } }> {
   const load = (path: string) => import(pathToFileURL(join(root, path)).href);
   const [{ ConfigStoreLogic }, { SettingsStoreLogic }, routines, { openStateDb }] = await Promise.all([
     load('src/config/store.ts'), load('src/config/settings-store.ts'),
