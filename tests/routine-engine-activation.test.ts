@@ -240,14 +240,14 @@ test('an elapsed one-shot completes without an inherited occurrence when the pay
   assert.deepEqual(await f.routines.listRuns(), []);
 });
 
-test('a broken queue or stale reference cannot displace a valid due schedule even on a legacy heartbeat', async t => {
+test('a broken queue or ineligible Runs as cannot displace a valid due schedule even on a legacy heartbeat', async t => {
   const f = await setup(t);
   const stale = await f.add('routine_a');
   await enroll(f.config, AGENT);
   const manual = await f.run();
   assert.ok(manual.effect === 'run_queued');
   f.db.run("UPDATE routine_runs SET engine_run_json='{}' WHERE id=?", manual.runId);
-  f.db.run("UPDATE config_agent_schedule_references SET state='paused' WHERE schedule_id=?", stale.id);
+  f.db.run("UPDATE config_agent_schedule_references SET runs_as_membership_id=? WHERE schedule_id=?", ADMIN, stale.id);
   const old = f.routineLogic.execute({ kind: 'claim_due_schedules', input: f.due });
   assert.ok(old.kind === 'due_claims' && !old.batch.runs.length);
   assert.equal((await f.routines.getRun(manual.runId))?.status, 'cancelled');

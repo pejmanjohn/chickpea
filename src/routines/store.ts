@@ -1576,7 +1576,7 @@ export class RoutineStoreLogic {
            WHERE routine_id = ? AND status = 'running' AND json_extract(engine_run_json, '$.v') = 1`,
           routine.id,
         ).changes > 0;
-        if (routine.state === target) this.cancelQueuedOccurrences(routine.id, input.action, at, true);
+        if (routine.state === target) this.cancelQueuedOccurrences(routine.id, input.action, at, 'engine');
       }
       if (routine.state === target) return routine;
       this.editSchedule(routine.id, editor, engine);
@@ -1664,7 +1664,11 @@ export class RoutineStoreLogic {
         at,
       );
       this.copyRequestProvenance(routine.id, routine.version, nextVersion, definitionContent(routine));
-      if (input.action !== 'resume') this.cancelQueuedOccurrences(routine.id, input.action, at);
+      if (input.action !== 'resume') {
+        // The executor still has to settle the admission that found the missing assignment.
+        this.cancelQueuedOccurrences(routine.id, input.action, at,
+          editor === 'system' && input.reasonCode === 'assignment_missing' ? 'queued' : 'all');
+      }
       const updated = required(this.getRoutine(routine.id), 'Routine was not readable after control.');
       this.appendRoutineAudit(
         input.idempotencyKey,
@@ -1895,10 +1899,8 @@ export class RoutineStoreLogic {
           CASE WHEN json_valid(engine_run_json) THEN engine_run_json END AS marker
           FROM routine_runs WHERE status = 'queued'
           AND (engine_run_json IS NOT NULL OR EXISTS (${BOUND_FUNDING} routine_runs.routine_id))`)) {
-        const routine = this.getRoutine(String(row.routine_id));
         const marker = row.marker ? JSON.parse(String(row.marker)) as EngineRun : null;
-        if (marker && routine && this.currentEngineBinding(routine) &&
-            this.matchesEngine(routine.id, String(row.trigger_source), marker)) continue;
+        if (marker && this.matchesEngine(String(row.routine_id), String(row.trigger_source), marker)) continue;
         this.db.run(`UPDATE routine_runs SET status = 'cancelled', finished_at = ?,
           admission_owner = NULL, admission_lease_until = NULL WHERE id = ?`, input.now, String(row.id));
       }
@@ -1916,7 +1918,7 @@ export class RoutineStoreLogic {
           const engine = row.funded ? this.scheduleEngine(String(row.id), true) : null;
           if (engine === false) continue;
           const routine = rowToRoutine(row as unknown as RoutineRow);
-          if (engine && !this.currentEngineBinding(routine)) continue;
+          // A stale binding reaches the same authority pause as an ordinary occurrence.
           candidates.push({ routine, engine });
           if (candidates.length === limit) break;
         }
@@ -3956,11 +3958,12 @@ export class RoutineStoreLogic {
     routineId: string,
     action: 'pause' | 'disable' | typeof SCHEDULE_UNAVAILABLE,
     at: number,
-    engineOnly = false,
+    scope: 'engine' | 'queued' | 'all' = 'all',
   ): void {
+    const engineStatuses = scope === 'queued' ? "status = 'queued'" : "status IN ('queued', 'admitting')";
     const queuedFilter = action === SCHEDULE_UNAVAILABLE ? "status = 'queued'"
-      : `((status IN ('queued', 'admitting') AND engine_run_json IS NOT NULL)
-         ${engineOnly ? '' : "OR (status = 'queued' AND trigger_source IN ('schedule', 'once'))"})`;
+      : `((${engineStatuses} AND engine_run_json IS NOT NULL)
+         ${scope === 'engine' ? '' : "OR (status = 'queued' AND trigger_source IN ('schedule', 'once'))"})`;
     const queued = this.db.all(
       `SELECT * FROM routine_runs
        WHERE routine_id = ? AND ${queuedFilter}`,

@@ -30,6 +30,8 @@ import { AGENT, OWNER, OWNER_DM, PUBLIC_CHANNEL, TEAM, withLane } from './helper
 const submit = { name: 'submit_routine_result', args: { outcome: 'succeeded', message: 'The total is 42.' } };
 const inspect = { name: 'inspect_memory', args: { agentId: AGENT } };
 const cases = [
+  'archived ordinary', 'archived engine', 'needs attention',
+  'archived DM ordinary', 'archived DM engine', 'archived once ordinary', 'archived once engine',
   'channel', 'direct Codex', 'once', 'manual', 'recurring', 'no op', 'plain text', 'memory save', 'own edit', 'unrelated edit',
   'Pause during tool', 'stop', 'erase', 'release', 'missing receipt', 'receipt race', 'lost dispatch',
   'lost delivery', 'old Agent', 'old state', 'plan refusal', 'request 33', '600 seconds',
@@ -40,7 +42,7 @@ const cases = [
 
 for (const scenario of cases) {
   test('scheduled engine - ' + scenario, async t => withLane(async lane => {
-    const direct = scenario === 'direct Codex';
+    const direct = scenario === 'direct Codex' || scenario.startsWith('archived DM');
     const engine = direct ? 'codex' : 'claude-code';
     const model = direct ? 'openai/gpt-5.5' : 'anthropic/claude-sonnet-5-5';
     const { config, routines: store, usage } = lane.stores;
@@ -49,7 +51,7 @@ for (const scenario of cases) {
     const channelId = direct ? OWNER_DM : PUBLIC_CHANNEL;
     const destination = direct ? { kind: 'direct_thread' as const, conversationId: channelId,
       threadTs: '1787853827.722389', ownerMembershipId: payer } : undefined;
-    const once = scenario === 'once';
+    const once = scenario === 'once' || scenario.startsWith('archived once');
     const at = Math.ceil((Date.now() + 30_000) / 60_000) * 60_000;
     const localDateTime = new Date(at).toISOString().slice(0, 16);
     const routineId = 'routine_funded';
@@ -163,7 +165,33 @@ for (const scenario of cases) {
         for (const stop of release) await stop();
       }
     }
-    await enroll(config, AGENT, model, engine);
+    if (!scenario.startsWith('archived') || !scenario.endsWith('ordinary')) await enroll(config, AGENT, model, engine);
+    if (scenario.startsWith('archived') || scenario === 'needs attention') {
+      t.after(() => useOfflineEngineLaneForTests(undefined));
+      const editor = { kind: 'creator' as const, membershipId: payer };
+      const archived = scenario === 'needs attention' ? undefined : await config.archiveAgent(AGENT, {}, editor);
+      if (!archived) await config.putAgentScheduleReference({ ...ref, state: 'needs_attention' }, ref.revision, 'system');
+      const heartbeat = { now: at, owner: 'timer', limit: 1 };
+      const [claimed] = (await store.claimDueSchedules(heartbeat)).runs;
+      assert.ok(claimed);
+      await store.claimDueSchedules(heartbeat);
+      assert.equal((await store.getRun(claimed.id))?.status, 'queued');
+      const { attempt } = await store.startAdmissionAttempt({ occurrenceId: claimed.id, owner: 'timer',
+        invokeStartedAt: at, leaseUntil: at + 30_000 });
+      await executeRoutineOccurrence({ env, store, occurrenceId: claimed.id, attempt }, {
+        resolveModel: unexpected, resolveCredential: unexpected,
+      });
+      const settled = (await store.getRun(claimed.id))!;
+      assert.equal(settled.failureClass, 'assignment_missing');
+      assert.equal(settled.status, direct ? 'failed' : 'skipped');
+      if (!direct) assert.equal(settled.skipReason, 'unresolved_assignment');
+      assert.equal((await store.getRoutine(routineId))?.pausedReason, 'assignment_missing');
+      if (archived) await config.restoreAgent(AGENT, archived.revision, undefined, editor);
+      assert.equal((await store.getRoutine(routineId))?.state, once ? 'completed' : direct ? 'disabled' : 'paused');
+      assert.deepEqual((await store.claimDueSchedules({ ...heartbeat, now: at + 3600_000 })).runs, []);
+      assert.deepEqual(events, []);
+      return;
+    }
     if (scenario === 'memory replacement') {
       await lane.stores.memory.putAgentMemory({ agentId: AGENT, body: 'Previously 37.', expectedRevision: 0 }, 'system');
     }
