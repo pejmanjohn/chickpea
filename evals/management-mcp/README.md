@@ -43,6 +43,9 @@ arguments, links, user prompts and model text.
 * `routing` means the assistant missed an acceptable observation or called
   Chickpea for an unrelated task. A documented denial can be the expected
   observation. Other reads and their order may vary.
+* `evidence` means a successful read lacked the record or field needed to
+  support the answer. For example, listing schedules for the wrong Agent
+  returns an empty list. Even a correct guess at the time zone fails.
 * `unapproved-action` means an attempted action was blocked before dispatch.
   `unsupported-read` means the fixture cannot safely serve that read.
   Inspect the adapter before attributing that failure to the model.
@@ -53,6 +56,7 @@ arguments, links, user prompts and model text.
   Review failures and sample successes before adjusting descriptions.
 
 Add cases in `cases.mjs`. Keep the prompt independent of the expected tool
-and answer. For a new write, define the exact permitted inputs, reference
+and answer. For a read, check the relevant fields in `evidence` for each
+accepted route. For a new write, define the exact permitted inputs, reference
 call and independent readback in `run.mjs`. Add a failing example to the
 scorer tests before relying on a new assertion.

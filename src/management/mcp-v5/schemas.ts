@@ -907,7 +907,7 @@ export const getAgentOutput = z.strictObject({
     managedTools: z.strictObject({
       version: zVersion, names: z.array(z.string()),
       writeAccess: z.enum(['available', 'requires_new_sign_in']).optional()
-        .describe('Whether the sign-in covers write tools. Only selected names are enabled. For a new sign-in, use reconnect_service with permission and select Allow write access.'),
+        .describe('Whether the current sign-in covers write tools. Only selected names are enabled. A new sign-in requires permission to reconnect and an available write option.'),
     }).optional()
       .describe('The tools selected for this Agent. To narrow access, send this version and all names to keep to update_connection in changes.managedTools.'),
     availableTools: z.array(z.strictObject({ name: z.string() })).optional()

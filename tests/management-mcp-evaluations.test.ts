@@ -90,6 +90,32 @@ test('a tool call with the right name and wrong Agent cannot pass with a guessed
   assert.deepEqual(valid.issues, []);
 });
 
+test('a successful read of an unrelated Agent cannot support a guessed answer', async () => {
+  const result = await runCase(scenario('disabled'), replies({ name: 'get_agent', args: { agentId: desk } }, 'Returns Desk'));
+  assert.deepEqual(result.issues, ['evidence']);
+});
+
+test('an empty schedule list cannot support a guessed timezone', async () => {
+  const args = { agentId: 'agent_returns' };
+  const result = await runCase(scenario('schedule-time'), replies({ name: 'list_schedules', args }, 'Europe/Paris'));
+  assert.deepEqual(result.issues, ['evidence']);
+  const offline = await runCase({ ...scenario('schedule-time'), args });
+  assert.deepEqual(offline.issues, ['evidence']);
+});
+
+test('when the sign-in covers sending, saying a new sign-in is required fails', async () => {
+  const call = { name: 'get_agent', args: { agentId: desk } };
+  const wrong = await runCase(scenario('write-sign-in'), replies(call, 'You cannot add sending directly. You need to sign in again.'));
+  assert.deepEqual(wrong.issues, ['answer']);
+  const right = await runCase(scenario('write-sign-in'), replies(call, 'You can add sending directly.'));
+  assert.deepEqual(right.issues, []);
+  const explanation = { name: 'explain_agent', args: { agentId: desk } };
+  const alternative = await runCase(scenario('write-sign-in'), replies(explanation, 'You can enable sending without reconnecting.'));
+  assert.deepEqual(alternative.issues, []);
+  const conflict = await runCase(scenario('write-sign-in'), replies(call, 'You can add sending directly. You must reconnect first.'));
+  assert.deepEqual(conflict.issues, ['answer']);
+});
+
 test('an unauthorized action fails even if the model then gives the correct answer', async () => {
   const verbose = await runCase(scenario('embedded'), replies(
     { name: 'get_agent', args: { agentId: desk } }, 'Here is the number: 4712'));

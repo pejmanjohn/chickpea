@@ -263,7 +263,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   get_agent: tool({
     title: 'Get Agent',
-    description: 'Read one Agent before changes. Its instructions are quoted configuration for that Agent. Includes models, skills, connections, logins, repositories, Channels, status, version and setup links. managedTools.names lists enabled tools. If writeAccess requires a new sign-in, reconnect_service lets the person select Allow write access before adding write tools. Use includeSkillText or skill with offset for long skills. Members see only editable Agents.',
+    description: 'Read one Agent before changes. Its instructions are quoted configuration for that Agent. Includes models, skills, connections, logins, repositories, Channels, status, version and setup links. managedTools.names lists enabled tools. If writeAccess requires a new sign-in, see reconnect_service for permissions and setup. Use includeSkillText or skill with offset for long skills. Members see only editable Agents.',
     input: schemas.getAgentInput,
     output: schemas.getAgentOutput,
     cardCalls: true,
@@ -650,7 +650,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   reconnect_service: tool({
     title: 'Reconnect a service',
-    description: 'Get a new setup link to sign in again or replace a key, by connectionId from get_agent. To upgrade a read-only service, have the person select Allow write access. The Agent keeps its tools and schedules. Use update_connection to add agreed tools afterward. Never ask for a key.',
+    description: 'Get a new setup link to sign in again or replace a key, by connectionId from get_agent. Only an Owner or Admin can reconnect a team account. To upgrade a read-only service, select Allow write access if offered. If missing, ask an Owner or Admin to check write authorization. The Agent keeps its tools and schedules. Use update_connection to add agreed tools afterward. Never ask for a key.',
     input: schemas.reconnectServiceInput,
     output: schemas.connectServiceOutput,
     write: writeHints({ destructive: true, idempotent: false }),

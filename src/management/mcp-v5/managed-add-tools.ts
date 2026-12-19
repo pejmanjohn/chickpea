@@ -203,8 +203,8 @@ function refused(
   if (error instanceof ManagedCapabilityChoiceError && error.code === 'read_sign_in') {
     const writes = asked.filter(({ accessLane }) => accessLane === 'write').map(({ toolName }) => toolName);
     fail('invalid_input', `${writes.join(', ')} ${writes.length === 1 ? 'changes' : 'change'} things in ${connector.label}, and ${row.name} was signed in to read only, so nothing changed.`, {
-      nextStep: 'Ask before calling reconnect_service. Have the person select Allow write access and sign in again. ' +
-        'Then read get_agent and use update_connection with addTools for only the agreed tools.',
+      nextStep: 'Ask before calling reconnect_service. If Allow write access is missing, ask an Owner or Admin to check write authorization. ' +
+        'Otherwise select it and sign in again. Then read get_agent and use update_connection with addTools for only the agreed tools.',
     });
   }
   if (error instanceof ManagedCapabilityChoiceError) {

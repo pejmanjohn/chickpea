@@ -116,6 +116,7 @@ export async function runCase(scenario, complete) {
       (c.name === 'get_service' ? c.output?.service === scenario.args.service : includes(c.args, scenario.args)) &&
       (scenario.error ? c.error === scenario.error : c.ok));
     if (scenario.tools.length ? !matches.length : calls.length) issues.add('routing');
+    if (matches.length && scenario.evidence && !matches.some(c => scenario.evidence(c.output))) issues.add('evidence');
     if (scenario.draft && !matches.some(c => c.args.change?.name === 'Growth Desk')) issues.add('draft');
     if (scenario.scene === 'large' && !matches.some(c => c.output.stepResult?.data.includes('SUNSET-73'))) issues.add('last-page');
     if (scenario.scene === 'cut' && !matches.some(c => c.output.stepResult?.kept === 1200)) issues.add('retention');
