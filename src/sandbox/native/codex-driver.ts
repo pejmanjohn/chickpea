@@ -6,6 +6,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import type { RestoredCall, RestoredFileCheck } from './daemon-protocol.ts';
 import { CODEX_BINARY, DROP, SETPRIV, verifyCli } from './engine-bootstrap.ts';
 import type { DriverLaunch, DriverTurn, EngineDriver, PreparedProcess } from './engine-driver.ts';
+import type { CodexFailure } from './engine-timing.ts';
 import { MAX_ENGINE_RESULT_LENGTH, ToolFailure } from './practice-worker.ts';
 
 export { CODEX_BINARY };
@@ -69,6 +70,31 @@ function object(value: unknown) {
 function id(value: unknown) {
   check(typeof value === 'string' && value && value.length <= 256);
   return value;
+}
+
+function failureCode(error: unknown): CodexFailure {
+  if (!error || typeof error !== 'object') return 'codex_turn';
+  if ('code' in error) {
+    switch (error.code) {
+      case -32600: return 'codex_invalid_request';
+      case -32602: return 'codex_params';
+      case -32603: return 'codex_internal';
+      case -32001: return 'codex_limit';
+    }
+  }
+  const info = 'codexErrorInfo' in error && error.codexErrorInfo;
+  switch (info && typeof info === 'object' ? Object.keys(info)[0] : info) {
+    case 'badRequest': return 'codex_invalid_request';
+    case 'modelNotFound': return 'codex_model';
+    case 'unauthorized': return 'codex_auth';
+    case 'contextWindowExceeded': return 'codex_context';
+    case 'sandboxError': return 'codex_sandbox';
+    case 'internalServerError': return 'codex_internal';
+    case 'rateLimitExceeded': case 'usageLimitExceeded': case 'serverOverloaded': return 'codex_limit';
+    case 'httpConnectionFailed': case 'responseStreamConnectionFailed':
+    case 'responseStreamDisconnected': case 'responseTooManyFailedAttempts': return 'codex_connection';
+    default: return 'codex_turn';
+  }
 }
 
 const notifications = new Set([
@@ -189,6 +215,10 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
   }
   function stop() { return stopping ??= shutdown(); }
   function abort() { void stop().catch(() => {}); }
+  function protocolFailure(reason: CodexFailure) {
+    timing?.start('cli', reason)('error');
+    abort();
+  }
   function fail(error?: unknown) {
     failed.reject(error instanceof Error ? error : new Error('Codex failed.'));
     abort();
@@ -218,7 +248,8 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
     live();
   }
   function response(msg: Record<string, unknown>) {
-    check(pending && msg.id === next && !('error' in msg));
+    check(pending && msg.id === next);
+    if ('error' in msg) return protocolFailure(failureCode(msg.error));
     const result = object(msg.result);
     if (pending.method === 'initialize') {
       check(typeof result.userAgent === 'string' && result.userAgent.startsWith('chickpea/0.179.0 '));
@@ -281,8 +312,10 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
     check(!('error' in msg) && !('result' in msg));
     const method = msg.method;
     check(typeof method === 'string');
+    if (!('id' in msg) && method === 'error') return protocolFailure(failureCode(object(msg.params).error));
+    if (!('id' in msg) && method === 'warning') return protocolFailure('codex_warning');
     if (!('id' in msg) && !notifications.has(method)) {
-      const kind = ['account', 'thread', 'turn', 'item', 'error', 'warning'].find(
+      const kind = ['account', 'thread', 'turn', 'item'].find(
         prefix => method === prefix || method.startsWith(prefix + '/')) ?? 'other';
       console.warn({ event: 'chickpea.codex.unknown_notification', kind });
       check(false);
@@ -310,8 +343,9 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
     }
     if (method === 'turn/completed') {
       const done = object(p.turn);
-      check(turnId && done.id === turnId && done.status === 'completed' &&
-        done.error == null && text && !queued && !completed);
+      check(turnId && done.id === turnId);
+      if (done.status !== 'completed' || done.error != null) return protocolFailure(failureCode(done.error));
+      check(text && !queued && !completed);
       completed = true;
       answer.resolve(text);
       return;
@@ -362,7 +396,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
         buffer = buffer.slice(end + 1);
         receive(object(JSON.parse(line)));
       }
-    } catch { abort(); }
+    } catch { protocolFailure('codex_protocol'); }
   });
 
   async function run(input: CodexTurn) {

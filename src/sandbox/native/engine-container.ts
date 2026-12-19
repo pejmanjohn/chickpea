@@ -3,7 +3,7 @@ import type { Fetcher } from '@cloudflare/workers-types';
 import * as v from 'valibot';
 import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
 import { engineTimingOrigin } from './engine-clock.ts';
-import { EngineTiming, emitDaemonTiming, type TimingRefs } from './engine-timing.ts';
+import { EngineTiming, emitCodexFailure, emitDaemonTiming, type TimingRefs } from './engine-timing.ts';
 import { readBoundedText } from '../../http/bounded-body.ts';
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
 import { daemonReply, parkedProof, pendingOperation, verifiedProcess, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
@@ -826,6 +826,9 @@ export class EngineState {
       }
       if (progress.kind === 'answer' || progress.kind === 'stopped' || progress.kind === 'erased') {
         if (reply.timing) timing.daemon = reply.timing;
+        if (reply.timing && progress.kind === 'stopped' && job.harness === 'codex' && !active.grant.stopped) {
+          emitCodexFailure(timing.refs, reply.timing);
+        }
         if (call.op === 'exchange' && call.release && progress.kind === 'erased') {
           // The answer already fenced spend. After a confirmed erase, go
           // straight to closing with the same ownership proof as release.

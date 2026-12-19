@@ -6,9 +6,16 @@ import type { EngineReport } from './engine-contract.ts';
 
 const BASE = 'https://chatgpt.com/backend-api/';
 const RESPONSES = BASE + 'codex/responses';
-const STARTUP = new Set([
-  BASE + 'codex/models?client_version=0.179.0', BASE + 'wham/accounts/check', BASE + 'wham/settings/user',
+const STARTUP = new Map([
+  [BASE + 'codex/models?client_version=0.179.0', 'models'],
+  [BASE + 'wham/accounts/check', 'accounts'],
+  [BASE + 'wham/settings/user', 'settings'],
 ]);
+
+export function codexPathLabel(url: string) {
+  return url === RESPONSES ? 'responses' : STARTUP.get(url) ?? 'other';
+}
+
 export function codexEndpoint({ method, url }: Request) {
   return method === 'GET' ? STARTUP.has(url) : method === 'POST' && url === RESPONSES;
 }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { engineOutbound } from '../src/sandbox/native/engine-outbound.ts';
 import { codexUsageScanner, decideCodexEgress, type CodexUsage } from '../src/sandbox/native/codex-outbound.ts';
 
 import { base, endpoint, turn, placeholder, model, binding, headers, meta, tool, message, body } from './fixtures/codex/request.ts';
@@ -167,5 +168,35 @@ test('matches only the pinned wire projection of mounted Slack schemas', async (
   for (const changed of [mounted, { ...expected, required: [] }, { ...expected, maxLength: 2 },
     { ...expected, properties: { ...expected.properties, version: { type: 'string', enum: ['v2'] } } }]) {
     assert.deepEqual(await check(changed), { kind: 'deny', reason: 'tools' });
+  }
+});
+
+test('Codex egress logs only fixed endpoint labels, with no data from unknown requests', async t => {
+  const logs = t.mock.method(console, 'log', () => {});
+  const env = {
+    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
+    get NATIVE_ENGINE_CODEX_AUTH() { return assert.fail('startup requested a credential'); },
+    ENGINE: { idFromString: (id: string) => id, get: () => ({
+      async engineEgress({ op }: { op: string }) {
+        assert.equal(op, 'check');
+        return { allow: true, seq: 0 };
+      },
+    }) },
+  };
+  const send = engineOutbound({ now: () => 0, async fetch() { assert.fail('startup forwarded'); } });
+  for (const [path, label] of [
+    ['codex/models?client_version=0.179.0', 'models'], ['wham/accounts/check', 'accounts'],
+    ['wham/settings/user', 'settings'], ['unlisted/private?query=sensitive', 'other'],
+    ['codex/responses', 'responses'],
+  ] as const) {
+    const method = label === 'responses' ? 'POST' : 'GET';
+    const request = new Request(base + path, { method, headers, ...(method === 'POST' ? { body: 'private' } : {}) });
+    const result = await send(request, env, { engine: 'codex', containerId: 'a'.repeat(64) });
+    const local = label !== 'other' && label !== 'responses';
+    assert.equal(result.status, local ? 404 : 520);
+    assert.deepEqual(JSON.parse(String(logs.mock.calls.at(-1)!.arguments[0])), {
+      component: 'engine_egress', event: 'request', path: label, method, status: result.status, ms: 0,
+      ...(local ? { decision: 'local', seq: 0 } : { decision: label === 'other' ? 'denied_request' : 'denied_grant' }),
+    });
   }
 });

@@ -6,7 +6,11 @@ const daemonPhases = [
   'spawn', 'privilege_check', 'stdin_sent', 'mcp_initialize', 'mcp_tools_list',
   'first_stdout', 'first_answer', 'exit', 'close', 'prepared', 'claimed', 'bridge_attached', 'input_released',
   'boot_prepare', 'empty_bridge', 'catalog_refresh', 'catalog_status', 'catalog_fallback', 'app_initialize', 'thread_start', 'first_answer_delta',
+  // Append only. The daemon sends phase indices and old readers ignore an unknown snapshot.
+  'codex_invalid_request', 'codex_params', 'codex_internal', 'codex_model', 'codex_auth', 'codex_limit',
+  'codex_connection', 'codex_context', 'codex_sandbox', 'codex_warning', 'codex_turn', 'codex_protocol',
 ] as const;
+export type CodexFailure = Extract<typeof daemonPhases[number], `codex_${string}`>;
 const phases = [
   ...daemonPhases,
   'step_to_link', 'answer_to_flue', 'authorize_start', 'authorize_permit', 'authorize_result',
@@ -144,4 +148,17 @@ export function emitDaemonTiming(refs: TimingRefs, data: number[]) {
     spans.push({ name: phase === 'listening' || phase === 'ca_trust' ? 'boot' : 'cli', phase, startMs, endMs, outcome });
   }
   emit('daemon', refs, anchor, spans, dropped);
+}
+
+// Report a failed turn on the poll that observes it, even when the later
+// container teardown trace is unavailable. No CLI text crosses the boundary.
+export function emitCodexFailure({ turnRef, launchRef }: TimingRefs, data: number[]) {
+  for (let i = data.length - 4; i >= 2; i -= 4) {
+    const errorCode = daemonPhases[data[i]!];
+    if (errorCode?.startsWith('codex_') && outcomes[data[i + 3]!] === 'error') {
+      try { console.warn({ event: 'chickpea.codex.failure', turnRef, launchRef, errorCode }); }
+      catch { /* Timing never gates a turn. */ }
+      return;
+    }
+  }
 }

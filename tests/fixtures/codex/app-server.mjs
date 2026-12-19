@@ -36,6 +36,7 @@ createInterface({ input: process.stdin }).on('line', async line => {
   if (method === 'initialize') {
     send({ id, result: { userAgent: 'chickpea/0.179.0 (fixture)' } });
   } else if (method === 'thread/start') {
+    if (mode === 'thread-error') return send({ id, error: { code: -32600, message: 'sensitive' } });
     slackRead = JSON.parse(line).params.dynamicTools.find(tool => tool.name.includes('mcp__'))?.name;
     send({ id, result: {
       isolatedDynamicTools: mode !== 'defaults', model: 'gpt-5.5', modelProvider: 'bridge',
@@ -54,6 +55,16 @@ createInterface({ input: process.stdin }).on('line', async line => {
         call.params.arguments = { order: '43' };
         return send(call);
       }
+      case 'warning': return notify('warning', { message: 'sensitive' });
+      case 'turn-error':
+      case 'stream-error':
+      case 'private-error':
+        return notify('error', { error: { message: 'sensitive', codexErrorInfo: mode === 'stream-error'
+          ? { responseStreamConnectionFailed: { httpStatusCode: 502 } } : mode === 'turn-error' ? 'modelNotFound' : 'sensitive' } });
+      case 'completion-error':
+        return notify('turn/completed', { turn: {
+          id: 'turn', status: 'failed', error: { message: 'sensitive', codexErrorInfo: 'unauthorized' },
+        } });
       case 'unexpected': return notify('account/private-string', { detail: 'sensitive' });
       case 'approval': return send({ id: 1, method: 'item/commandExecution/requestApproval', params: ids });
       case 'undeclared': return send(tool(0, 'other'));

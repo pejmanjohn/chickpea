@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 
 import { CODEX_BINARY, codexDriver, type CodexTurn } from '../src/sandbox/native/codex-driver.ts';
+import { EngineTiming, emitCodexFailure, emitDaemonTiming } from '../src/sandbox/native/engine-timing.ts';
 import { DROP, SETPRIV } from '../src/sandbox/native/engine-bootstrap.ts';
 import type { DriverLaunch } from '../src/sandbox/native/engine-driver.ts';
 import { engineEntry } from '../src/sandbox/native/engine-registry.ts';
@@ -308,5 +309,26 @@ test('only a pooled Codex launch survives the prediction timer and rechecks its 
   assert.equal(await run.result, 'OK');
   assert.ok(proofs.length >= 4);
   assert.equal(new Set(proofs).size, 1);
+  await run.erase();
+});
+
+for (const [mode, reason] of [
+  ['thread-error', 'codex_invalid_request'], ['turn-error', 'codex_model'],
+  ['stream-error', 'codex_connection'], ['completion-error', 'codex_auth'],
+  ['private-error', 'codex_turn'], ['early-mismatch', 'codex_protocol'], ['warning', 'codex_warning'],
+] as const) test('reports a fixed reason for ' + mode + ' without CLI prose', async t => {
+  using f = fixture(mode);
+  const timing = new EngineTiming();
+  const warn = t.mock.method(console, 'warn', () => {});
+  const run = (await codexDriver.prepare({ ...f.launch, timing })).claim(f.turn);
+  await assert.rejects(run.result, error => error instanceof Error && !error.message.includes('sensitive'));
+  const info = t.mock.method(console, 'info', () => {});
+  const refs = { turnRef: 'turn_' + 'a'.repeat(24), launchRef: '11111111-1111-4111-b111-111111111111' };
+  emitDaemonTiming(refs, timing.snapshot());
+  emitCodexFailure(refs, timing.snapshot());
+  assert.deepEqual(warn.mock.calls.at(-1)!.arguments, [{ event: 'chickpea.codex.failure', ...refs, errorCode: reason }]);
+  assert.ok(info.mock.calls[0]!.arguments[0].spans.some((span: { phase: string; outcome: string }) =>
+    span.phase === reason && span.outcome === 'error'));
+  assert.doesNotMatch(JSON.stringify(warn.mock.calls.map(c => c.arguments)), /sensitive/);
   await run.erase();
 });

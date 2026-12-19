@@ -200,6 +200,7 @@ test('Codex refuses a changed catalog, a stale upload, a cross-engine replacemen
   assert.equal((await send(responses(placeholder), { ENGINE, CHICKPEA_TENANCY, CHICKPEA_ENGINE_UNTIL }, props)).status, 520);
   const request = responses(placeholder);
   assert.equal((await send(new Request(request, { body: JSON.stringify({ ...body, tools: [] }) }), env, props)).status, 520);
+  assert.equal(JSON.parse(String(logs.mock.calls.at(-1)!.arguments[0])).reason, 'tools');
   // Never strip constraints from untrusted wire schemas to make them match.
   const extra = { ...body.tools[0]!, parameters: { type: 'object', properties: { word: { type: 'string', maxLength: 1 } } } };
   assert.equal((await send(new Request(request, { body: JSON.stringify({ ...body, tools: [extra] }) }), env, props)).status, 520);

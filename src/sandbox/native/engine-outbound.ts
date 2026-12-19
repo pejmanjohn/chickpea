@@ -5,7 +5,7 @@ import { engineUntil } from './engine-config.ts';
 import { engineId, legacyEngine, specs, validPlaceholder } from './engine-spec.ts';
 import type { EngineId } from './engine-driver.ts';
 import { codexAuth } from './codex-auth.ts';
-import { codexEndpoint, decideCodexEgress, codexUsageScanner } from './codex-outbound.ts';
+import { codexEndpoint, codexPathLabel, decideCodexEgress, codexUsageScanner, type CodexDecision } from './codex-outbound.ts';
 import { ENGINE_IMAGE_TYPES, MAX_ENGINE_MESSAGES_BYTES } from './practice-worker.ts';
 import type { EngineEgressCall, EngineEgressResult, EngineReport } from './engine-contract.ts';
 
@@ -421,12 +421,16 @@ async function refusalClass(body: ReadableStream<Uint8Array> | null): Promise<Re
   }
 }
 
+type CodexRefusal = Extract<CodexDecision, { kind: 'deny' }>['reason'];
 type Outcome = { response: Response; seq?: number; requestId?: string; limits?: Counted } & RefusalClass & (
-  | { decision: 'forwarded' | 'upstream_refused' | 'local' | 'denied_request' | 'denied_grant' | 'failed' }
+  | { decision: 'forwarded' | 'upstream_refused' | 'local' }
+  | { decision: 'denied_request' | 'denied_grant' | 'failed'; reason?: CodexRefusal }
   | { decision: 'denied_content'; reason: Refusal }
 );
 
-const denied = (decision: 'denied_request' | 'denied_grant' | 'failed'): Outcome => ({ response: new Response('Origin is disallowed', { status: 520 }), decision });
+const denied = (decision: 'denied_request' | 'denied_grant' | 'failed', reason?: CodexRefusal): Outcome => ({
+  response: new Response('Origin is disallowed', { status: 520 }), decision, ...(reason ? { reason } : {}),
+});
 const refused = (reason: Refusal): Outcome => ({ response: new Response('Origin is disallowed', { status: 520 }), decision: 'denied_content', reason });
 
 function json(status: number, body: string, retryAfter?: string | null): Response {
@@ -494,7 +498,7 @@ const policies: Record<typeof specs[EngineId]['policy'], Policy> = {
         placeholder, model: binding?.model ?? '', effort: binding?.effort ?? '', tools: binding?.digest ?? [],
       }), result => result.kind === 'deny');
       if (decision.kind === 'local') return localReply(arrival.seq);
-      if (decision.kind !== 'responses') return denied('denied_request');
+      if (decision.kind === 'deny') return denied('denied_request', decision.reason);
       return { model: decision.model, async send(env, deps) {
         const credential = codexAuth(env.NATIVE_ENGINE_CODEX_AUTH);
         if (!credential) throw new Error('Invalid credential.');
@@ -624,7 +628,7 @@ const LOGGED_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD',
 /** The path without its query, or `other` for one that could carry content into the log. */
 function loggedPath(url: string): string {
   const { pathname } = new URL(url);
-  return pathname === '/v1/messages' || pathname === '/api/claude_code/policy_limits' ? pathname : 'other';
+  return pathname === '/v1/messages' || pathname === '/api/claude_code/policy_limits' ? pathname : codexPathLabel(url);
 }
 
 export interface EngineOutboundDeps {
@@ -647,7 +651,7 @@ export function engineOutbound(deps: EngineOutboundDeps) {
     // It never holds a request header value or a body.
     console.log(JSON.stringify({
       component: 'engine_egress', event: 'request', decision: outcome.decision,
-      ...(outcome.decision === 'denied_content' ? { reason: outcome.reason } : {}),
+      ...('reason' in outcome ? { reason: outcome.reason } : {}),
       method: LOGGED_METHODS.has(request.method) ? request.method : 'other', path: loggedPath(request.url),
       status: outcome.response.status, seq: outcome.seq, requestId: outcome.requestId, ms: deps.now() - began,
       limits: outcome.limits, errorType: outcome.errorType, planRefusal: outcome.planRefusal,
