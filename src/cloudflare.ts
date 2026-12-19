@@ -416,11 +416,9 @@ import {
   type SlackManagementApprovalRpcRequest,
 } from './management/slack-approval.ts';
 import { agentAvatarInstallationField } from './slack/agent-presence/avatar-assets.ts';
-import {
-  invokeSlackScheduleAction,
-  retryDueSlackScheduleActions,
-  type SlackScheduleActionOutcome,
-  type SlackScheduleActionRpcRequest,
+import type {
+  SlackScheduleActionOutcome,
+  SlackScheduleActionRpcRequest,
 } from './management/slack-schedule-actions.ts';
 import type { WorkspaceManagementToolResult } from './management/tool-adapter.ts';
 import {
@@ -1138,6 +1136,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     // Arm recovery before the first durable write so a DO interruption after
     // admission cannot strand a pending action without an alarm.
     await this.armAlarmNoLaterThan(Date.now());
+    const { invokeSlackScheduleAction } = await import('./management/slack-schedule-actions.ts');
     const result = await scheduleActionRpcResult(() => invokeSlackScheduleAction({
       signal: request.signal,
       context,
@@ -4280,6 +4279,7 @@ async function drainCloudflareScheduleActions(
     return { attempted: 0, ...(nextDueAt !== undefined ? { nextDueAt } : {}) };
   }
   const { local, service } = localManagementRuntime(stores, platformEnv);
+  const { retryDueSlackScheduleActions } = await import('./management/slack-schedule-actions.ts');
   return retryDueSlackScheduleActions({
     dependencies: {
       management: local.management,

@@ -68,10 +68,9 @@ import {
   slackActionLink,
   type SlackActionLink,
 } from '../slack/message-format.ts';
-import {
-  invokeSlackScheduleAction,
-  type SlackScheduleActionOutcome,
-  type SlackScheduleToolOperation,
+import type {
+  SlackScheduleActionOutcome,
+  SlackScheduleToolOperation,
 } from './slack-schedule-actions.ts';
 import { scheduleActionRpcResult } from './slack-schedule-rpc.ts';
 import { opaqueId } from '../work/admission.ts';
@@ -1305,6 +1304,7 @@ export async function invokeNodeSlackScheduleAction(input: {
     overrides: { setupBaseUrl: () => resolveSlackPublicUrl(input.env, settings) },
   });
   const context = await resolveSlackManagementActor(input.signal, identity);
+  const { invokeSlackScheduleAction } = await import('./slack-schedule-actions.ts');
   return scheduleActionRpcResult(() => invokeSlackScheduleAction({
     signal: input.signal,
     context,
