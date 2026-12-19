@@ -389,7 +389,7 @@ export class RoutineStoreLogic {
     this.work = new WorkStoreLogic(db, { now });
   }
 
-  execute(request: RoutineRpcRequest): RoutineRpcResponse {
+  execute(request: Exclude<RoutineRpcRequest, { kind: 'engine_execution' }>): RoutineRpcResponse {
     switch (request.kind) {
       case 'reserve_schedule_action':
         return { kind: 'schedule_action', action: this.reserveScheduleAction(request.input) };

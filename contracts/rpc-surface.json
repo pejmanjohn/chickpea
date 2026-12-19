@@ -2982,13 +2982,18 @@
           "params": [
             {
               "name": "request",
-              "type": "#EngineAuthorityRequest"
+              "type": {
+                "union": [
+                  "#EngineAuthorityRequest",
+                  "#OccurrenceAuthority"
+                ]
+              }
             }
           ],
           "returns": {
             "ref": "#StateRpcResult",
             "args": [
-              "#EngineAuthorityDecision"
+              "#EngineAuthorityReply"
             ]
           }
         },
@@ -9446,6 +9451,27 @@
         "\"turn_ended\""
       ]
     },
+    "EngineAuthorityReply": {
+      "union": [
+        "\"agent_changed\"",
+        "\"allowed\"",
+        "\"connection_changed\"",
+        "\"member_inactive\"",
+        "\"memory_changed\"",
+        "\"not_owner\"",
+        "\"not_staged\"",
+        "\"route_changed\"",
+        "\"stopped\"",
+        "\"turn_ended\"",
+        {
+          "object": {
+            "decision": "#EngineAuthorityDecision",
+            "kind": "\"occurrence\"",
+            "v": "1"
+          }
+        }
+      ]
+    },
     "EngineAuthorityRequest": {
       "object": {
         "actorMembershipId": "string",
@@ -9461,6 +9487,7 @@
           "array": "string"
         },
         "instanceId": "string",
+        "kind?": "\"slack_turn\"",
         "memoryEpoch": "number",
         "saved?": {
           "object": {
@@ -9548,6 +9575,44 @@
         "browserSessionDigest": "string",
         "setupOperationId": "string",
         "tokenDigest": "string"
+      }
+    },
+    "ExecutionLookup": {
+      "object": {
+        "instanceId": "string",
+        "kind": "\"engine_execution\"",
+        "submissionId": "string",
+        "v": "1"
+      }
+    },
+    "ExecutionReply": {
+      "object": {
+        "execution": {
+          "union": [
+            "null",
+            {
+              "object": {
+                "agentId": "string",
+                "attemptId": "string",
+                "engine": {
+                  "union": [
+                    "\"claude-code\"",
+                    "\"codex\""
+                  ]
+                },
+                "expiresAt": "number",
+                "firstJobId": "string",
+                "instanceId": "string",
+                "model": "string",
+                "occurrenceId": "string",
+                "runsAsMembershipId": "string",
+                "submissionId": "string"
+              }
+            }
+          ]
+        },
+        "kind": "\"engine_execution\"",
+        "v": "1"
       }
     },
     "FailBoardAskPostInput": {
@@ -15633,6 +15698,25 @@
         "installationId": "string"
       }
     },
+    "OccurrenceAuthority": {
+      "object": {
+        "attemptId": "string",
+        "editOperationIds?": {
+          "array": "string"
+        },
+        "instanceId": "string",
+        "kind": "\"occurrence\"",
+        "occurrenceId": "string",
+        "saved?": {
+          "object": {
+            "digest": "string",
+            "nonce": "string"
+          }
+        },
+        "submissionId": "string",
+        "v": "1"
+      }
+    },
     "OfferActionSpec": {
       "object": {
         "label": "string",
@@ -18940,6 +19024,7 @@
     },
     "RoutineRpcRequest": {
       "union": [
+        "#ExecutionLookup",
         {
           "object": {
             "actionId": "string",
@@ -19308,6 +19393,7 @@
     },
     "RoutineRpcResponse": {
       "union": [
+        "#ExecutionReply",
         {
           "object": {
             "action": {

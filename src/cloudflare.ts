@@ -2003,9 +2003,12 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return this.call(stores => authorizeEngineStart(stores, this.env as PlatformEnv, request));
   }
 
-  async engineAuthority(request: Parameters<TagStateRpc['engineAuthority']>[0]) {
+  async engineAuthority(request: Parameters<TagStateRpc['engineAuthority']>[0]): ReturnType<TagStateRpc['engineAuthority']> {
     const { checkEngineAuthority } = await import('./config/engine-authority.ts');
-    return this.call(stores => checkEngineAuthority(stores, request, this.env as PlatformEnv));
+    return this.call(stores => {
+      const decision = checkEngineAuthority(stores, request, this.env as PlatformEnv);
+      return request.kind === 'occurrence' ? { kind: 'occurrence', v: 1, decision } as const : decision;
+    });
   }
 
   async slackFlueObservationMatch(instanceId: string, submissionId?: string, withFunding?: boolean) {
@@ -2309,6 +2312,10 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   async routinesExecute(
     request: RoutineRpcRequest,
   ): Promise<StateRpcResult<RoutineRpcResponse>> {
+    if (request.kind === 'engine_execution') {
+      const { executionReply } = await import('./routines/engine-execution.ts');
+      return this.call(stores => executionReply(stores.routines, request));
+    }
     return this.call((stores) => stores.routines.execute(request));
   }
 

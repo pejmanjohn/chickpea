@@ -875,6 +875,7 @@ export class RoutineStateError extends Error {
 }
 
 export type RoutineRpcRequest =
+  | import('./engine-execution.ts').ExecutionLookup
   | { kind: 'reserve_schedule_action'; input: ReserveRoutineScheduleActionInput }
   | { kind: 'get_schedule_action'; actionId: string }
   | { kind: 'claim_schedule_action'; input: ClaimRoutineScheduleActionInput }
@@ -937,6 +938,7 @@ export type RoutineRpcRequest =
   | { kind: 'list_audit_events'; filter: AuditEventFilter };
 
 export type RoutineRpcResponse =
+  | import('./engine-execution.ts').ExecutionReply
   | { kind: 'schedule_action'; action: RoutineScheduleAction | null }
   | { kind: 'schedule_action_claim'; claim: ClaimRoutineScheduleActionResult }
   | { kind: 'schedule_actions'; actions: RoutineScheduleAction[] }

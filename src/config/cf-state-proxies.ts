@@ -503,9 +503,9 @@ export function replaySafeStateRpc(method: string, op?: string): boolean {
 }
 
 /** Each engine gate samples state once. Never batch, memoize or retry this call. */
-export async function engineAuthorityVia(stub: TagStateRpc, request: Parameters<TagStateRpc['engineAuthority']>[0]) {
+export async function engineAuthorityVia(stub: TagStateRpc, request: import('./engine-authority.ts').EngineAuthorityRequest) {
   const result = await sentRpc('engineAuthority', stub.engineAuthority(request));
-  return result?.ok === true && Object.keys(result).length === 2 ? result.value : 'turn_ended';
+  return result?.ok === true && Object.keys(result).length === 2 && typeof result.value === 'string' ? result.value : 'turn_ended';
 }
 
 async function rpcVia<T>(

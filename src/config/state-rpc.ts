@@ -1,6 +1,6 @@
 import type { AgentEditor } from './store.ts';
 import type { AgentFunding, AgentFundingChange, AgentFundingResult } from './agent-funding.ts';
-import type { EngineAuthorityDecision, EngineAuthorityRequest } from './engine-authority.ts';
+import type { EngineAuthorityReply, EngineAuthorityRequest, OccurrenceAuthority } from './engine-authority.ts';
 import type {
   PracticeRunListing,
   PracticeRunsQuery,
@@ -670,7 +670,7 @@ export interface TagStateRpc {
     settlement: FlueSettlementCheckpointV1,
   ): Promise<StateRpcResult<FlueSettlementCheckpointV1>>;
   engineStart(request: import('./engine-authority.ts').EngineStart): Promise<StateRpcResult<import('../agents/turn-input.ts').EarlyReference | null>>;
-  engineAuthority(request: EngineAuthorityRequest): Promise<StateRpcResult<EngineAuthorityDecision>>;
+  engineAuthority(request: EngineAuthorityRequest | OccurrenceAuthority): Promise<StateRpcResult<EngineAuthorityReply>>;
   slackFlueObservationMatch(
     instanceId: string,
     submissionId?: string,
