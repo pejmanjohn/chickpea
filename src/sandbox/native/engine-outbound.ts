@@ -2,7 +2,10 @@ import * as v from 'valibot';
 
 import { EngineTiming, type TimingRefs } from './engine-timing.ts';
 import { engineUntil } from './engine-config.ts';
-import { enginePlaceholder } from './daemon-protocol.ts';
+import { engineId, legacyEngine, specs, validPlaceholder } from './engine-spec.ts';
+import type { EngineId } from './engine-driver.ts';
+import { codexAuth } from './codex-auth.ts';
+import { decideCodexEgress, codexUsageScanner } from './codex-outbound.ts';
 import type { EngineEgressCall, EngineEgressResult, EngineReport } from './engine-contract.ts';
 
 /**
@@ -88,7 +91,7 @@ export function decideEngineEgress(input: { method: string; url: string; headers
   if (url.hostname.replace(/\.+$/, '') !== MODEL_HOST) return DENY;
   if (REFUSED_HEADERS.some((name) => input.headers.has(name))) return DENY;
   const placeholder = /^Bearer (\S+)$/.exec(input.headers.get('authorization') ?? '')?.[1];
-  if (!placeholder || !v.is(enginePlaceholder, placeholder)) return DENY;
+  if (!placeholder || !validPlaceholder(legacyEngine, placeholder)) return DENY;
   if (input.method === 'POST' && url.pathname === '/v1/messages' && (url.search === '' || url.search === BETA_QUERY)) {
     return { kind: 'messages', placeholder, beta: url.search === BETA_QUERY };
   }
@@ -355,12 +358,16 @@ interface OutboundEnv {
   CHICKPEA_TENANCY: string;
   CHICKPEA_ENGINE_UNTIL: string;
   NATIVE_ENGINE_CLAUDE_TOKEN?: string;
+  NATIVE_ENGINE_CODEX_AUTH?: string;
 }
 
 function owner(props: unknown) {
-  if (!isRecord(props) || Object.getPrototypeOf(props) !== Object.prototype || Reflect.ownKeys(props).length !== 1) return;
+  if (!isRecord(props) || Object.getPrototypeOf(props) !== Object.prototype) return;
   const id: unknown = Object.getOwnPropertyDescriptor(props, 'containerId')?.value;
-  return typeof id === 'string' && /^[a-f0-9]{64}$/.test(id) ? id : undefined;
+  const explicit = Object.hasOwn(props, 'engine');
+  if (Reflect.ownKeys(props).length !== (explicit ? 2 : 1)) return;
+  const engine: unknown = explicit ? Object.getOwnPropertyDescriptor(props, 'engine')?.value : legacyEngine;
+  if (typeof id === 'string' && /^[a-f0-9]{64}$/.test(id) && v.is(engineId, engine)) return { containerId: id, engine };
 }
 
 type Counted = Partial<Record<typeof LIMIT_FIELDS[number], string>>;
@@ -415,63 +422,120 @@ class OutboundTiming extends EngineTiming {
   }
 }
 
+type Arrival = Extract<EngineEgressResult, { allow: true }>;
+type Forward = { model: string; send(env: OutboundEnv, deps: EngineOutboundDeps): Promise<Response> };
+interface Policy {
+  identify(request: Request): { placeholder: string; local: boolean; headers?: Headers; beta?: boolean } | Outcome | undefined;
+  validate(request: Request, arrival: Arrival, placeholder: string, timing: OutboundTiming, prepared: { headers?: Headers; beta?: boolean }): Promise<Forward | Outcome>;
+  scan: typeof usageScanner;
+  anthropicHeaders: boolean;
+}
+
+const policies: Record<typeof specs[EngineId]['policy'], Policy> = {
+  messages: {
+    anthropicHeaders: true,
+    identify(request) {
+      const decision = decideEngineEgress(request);
+      if (decision.kind === 'deny') return;
+      if (decision.kind === 'local') return { placeholder: decision.placeholder, local: true };
+      const headers = forwardedHeaders(request.headers);
+      if (typeof headers === 'string') return refused(headers);
+      return { placeholder: decision.placeholder, local: false, headers, beta: decision.beta };
+    },
+    async validate(request, arrival, _placeholder, timing, { headers, beta }) {
+      if (!headers) return localReply(arrival.seq);
+      const bytes = await timing.measure('provider', 'body_read', () => readCapped(request.body), value => !value);
+      if (!bytes) return refused('body_size');
+      const checked = checkedMessagesBody(bytes);
+      if (typeof checked === 'string') return refused(checked);
+      return { model: checked.model, async send(env, deps) {
+        const token = env.NATIVE_ENGINE_CLAUDE_TOKEN;
+        if (typeof token !== 'string' || !token.trim()) throw new Error('Missing credential.');
+        headers.set('authorization', `Bearer ${token}`);
+        return deps.fetch(beta ? MESSAGES_URL + BETA_QUERY : MESSAGES_URL, {
+          method: 'POST', headers, body: checked.body, redirect: 'manual', signal: request.signal,
+        });
+      } };
+    },
+    scan: usageScanner,
+  },
+  responses: {
+    anthropicHeaders: false,
+    identify(request) {
+      const placeholder = /^Bearer (\S+)$/.exec(request.headers.get('authorization') ?? '')?.[1];
+      if (placeholder && validPlaceholder('codex', placeholder)) return { placeholder, local: request.method === 'GET' };
+    },
+    async validate(request, arrival, placeholder, timing) {
+      const { binding } = arrival;
+      if (!binding && request.method !== 'GET') return denied('denied_grant');
+      const decision = await timing.measure('provider', 'body_read', () => decideCodexEgress(request, {
+        placeholder, model: binding?.model ?? '', effort: binding?.effort ?? '', tools: binding?.digest ?? [],
+      }), result => result.kind === 'deny');
+      if (decision.kind === 'local') return localReply(arrival.seq);
+      if (decision.kind !== 'responses') return denied('denied_request');
+      return { model: decision.model, async send(env, deps) {
+        const credential = codexAuth(env.NATIVE_ENGINE_CODEX_AUTH);
+        if (!credential) throw new Error('Invalid credential.');
+        return deps.fetch(decision.rebuild(credential));
+      } };
+    },
+    scan(report, onByte) {
+      return codexUsageScanner(async value => {
+        // A missing report remains an unaccounted spend. Never invent zero usage.
+        if (value.state === 'unknown') throw new Error('Incomplete usage.');
+        await report(value);
+      }, onByte);
+    },
+  },
+};
+
+function localReply(seq: number): Outcome {
+  return { response: json(404, NOT_FOUND_BODY), decision: 'local', seq };
+}
+
 async function answer(
   request: Request, rawEnv: unknown, props: unknown, deps: EngineOutboundDeps, timing: OutboundTiming,
 ): Promise<Outcome> {
-  const containerId = owner(props);
+  const target = owner(props);
   const env = rawEnv as OutboundEnv;
   const until = engineUntil(env.CHICKPEA_ENGINE_UNTIL);
-  if (!containerId || env.CHICKPEA_TENANCY !== 'standalone' || Date.now() >= until) return denied('denied_request');
-  const decision = decideEngineEgress({ method: request.method, url: request.url, headers: request.headers });
-  if (decision.kind === 'deny') return denied('denied_request');
+  if (!target || env.CHICKPEA_TENANCY !== 'standalone' || Date.now() >= until) return denied('denied_request');
+  const { engine, containerId } = target;
+  const { requiredBinding } = specs[engine];
+  if (requiredBinding && !Object.hasOwn(env, requiredBinding)) return denied('denied_grant');
+  const policy = policies[specs[engine].policy];
+  const decision = policy.identify(request);
+  if (!decision) return denied('denied_request');
+  if ('response' in decision) return decision;
   const { placeholder } = decision;
   const id = env.ENGINE.idFromString(containerId);
   if (id.toString() !== containerId) return denied('denied_request');
   const stub = env.ENGINE.get(id);
-
-  if (decision.kind === 'local') {
-    const check = await timing.measure('provider', 'grant_check',
-      () => stub.engineEgress({ op: 'check', placeholder }), result => !result.allow);
-    if (check.allow) timing.refs = check.timing;
-    return check.allow ? { response: json(404, NOT_FOUND_BODY), decision: 'local', seq: check.seq } : denied('denied_grant');
-  }
-
-  const headers = forwardedHeaders(request.headers);
-  if (typeof headers === 'string') return refused(headers);
-  // Fence the arrival, too. A slow upload must not inherit a later permit.
+  // Engine-specific placeholder prefixes also bind every RPC to the recorded engine.
   const arrival = await timing.measure('provider', 'grant_check',
     () => stub.engineEgress({ op: 'check', placeholder }), result => !result.allow);
-  if (!arrival.allow || !arrival.seq) return denied('denied_grant');
-  const bytes = await timing.measure('provider', 'body_read', () => readCapped(request.body), value => !value);
-  if (!bytes) return refused('body_size');
-  const checked = checkedMessagesBody(bytes);
-  if (typeof checked === 'string') return refused(checked);
+  if (!arrival.allow || (!arrival.seq && !decision.local)) return denied('denied_grant');
+  if (decision.local) timing.refs = arrival.timing;
+  const checked = await policy.validate(request, arrival, placeholder, timing, decision);
+  if ('response' in checked) return checked;
   const spend = await timing.measure('provider', 'grant_spend',
     () => stub.engineEgress({ op: 'spend', placeholder, model: checked.model, seq: arrival.seq }), result => !result.allow);
   if (spend.allow) timing.refs = spend.timing;
-  if (!spend.allow) return denied('denied_grant');
-
-  // The owner's token is read here and nowhere earlier, after every check has passed and a permit is spent.
-  if (Date.now() >= until || request.signal.aborted) return denied('denied_grant');
-  const token = env.NATIVE_ENGINE_CLAUDE_TOKEN;
-  if (typeof token !== 'string' || !token.trim()) return denied('failed');
-  headers.set('authorization', `Bearer ${token}`);
-  // The request's signal ends the upstream call when the CLI is gone, as after a Stop.
-  const upstream = await timing.measure('provider', 'upstream_headers', () => deps.fetch(decision.beta ? MESSAGES_URL + BETA_QUERY : MESSAGES_URL, {
-    method: 'POST', headers, body: checked.body, redirect: 'manual', signal: request.signal,
-  }), response => !response.ok);
+  if (!spend.allow || Date.now() >= until || request.signal.aborted) return denied('denied_grant');
+  const upstream = await timing.measure('provider', 'upstream_headers', () => checked.send(env, deps), response => !response.ok);
   const headersAt = timing.now();
-  const requestId = /^[\w-]{1,64}$/.exec(upstream.headers.get('request-id') ?? '')?.[0];
-  const limits = countedAs(upstream.headers);
+  const requestId = !policy.anthropicHeaders ? undefined : /^[\w-]{1,64}$/.exec(upstream.headers.get('request-id') ?? '')?.[0];
+  const limits = policy.anthropicHeaders ? countedAs(upstream.headers) : undefined;
   const sent = { seq: spend.seq, ...(requestId ? { requestId } : {}), ...(limits ? { limits } : {}) };
 
   const { status } = upstream;
   if (status < 200 || status > 299) {
     // An error body can quote the request and names the account, so the CLI gets a fixed one and the log gets its class.
-    const refusal = await refusalClass(upstream.body);
+    const refusal = policy.anthropicHeaders ? await refusalClass(upstream.body) : {};
+    if (!policy.anthropicHeaders) void upstream.body?.cancel().catch(() => {});
     if (status === 401) console.warn(JSON.stringify({ component: 'engine_egress', event: 'engine_token_rejected' }));
     const passable = status >= 300 && status <= 599 && status !== 304 ? status : 502;
-    const retryAfter = upstream.headers.get('retry-after');
+    const retryAfter = policy.anthropicHeaders ? upstream.headers.get('retry-after') : null;
     return {
       response: json(passable, UPSTREAM_ERROR_BODY, retryAfter && retryAfter.length <= 64 ? retryAfter : undefined),
       decision: 'upstream_refused', ...sent, ...refusal,
@@ -482,7 +546,7 @@ async function answer(
   const first = timing.start('provider', 'first_sse', headersAt);
   const last = timing.start('provider', 'last_byte', headersAt);
   let lastAt: number | undefined;
-  const scanner = usageScanner(async (report) => {
+  const scanner = policy.scan(async (report) => {
     const stored = await timing.measure('provider', 'usage_report',
       () => stub.engineEgress({ op: 'report', placeholder, report: { ...report, seq: spend.seq } }), result => !result.allow);
     if (!stored.allow) throw new Error('The grant ended before its usage was stored.');
@@ -491,7 +555,8 @@ async function answer(
     first('ok', undefined, lastAt);
   });
   const passed = new Headers();
-  for (const name of RESPONSE_HEADERS) {
+  if (!policy.anthropicHeaders) passed.set('content-type', 'text/event-stream');
+  else for (const name of RESPONSE_HEADERS) {
     const value = upstream.headers.get(name);
     if (value !== null) passed.set(name, value);
   }

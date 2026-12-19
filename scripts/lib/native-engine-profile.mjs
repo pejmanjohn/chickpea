@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import { isQaTarget } from '../../src/config/qa-targets.ts';
-import { parseEngineRoutes } from '../../src/sandbox/native/engine-config.ts';
+import { companionRoutes as parseEngineRoutes } from '../../src/sandbox/native/engine-spec.ts';
 
 export function engineRoutes(raw) {
   const routes = parseEngineRoutes(raw);
@@ -12,6 +12,7 @@ export function engineRoutes(raw) {
 }
 
 export function assertEngineInputs(env) {
+  if ('NATIVE_ENGINE_CODEX_AUTH' in env) throw new Error('NATIVE_ENGINE_CODEX_AUTH belongs only in a private companion secrets file.');
   if (Object.keys(env).some(key => /^CHICKPEA_(?:DEPLOY_)?(?:NATIVE_)?ENGINE_.*NAME$/.test(key))
     || env.NATIVE_ENGINE_CLAUDE_TOKEN !== undefined) {
     throw new Error(env.NATIVE_ENGINE_CLAUDE_TOKEN !== undefined
@@ -72,7 +73,7 @@ function checkMain(config, expected) {
   const vars = config.vars ?? {};
   if (!isDeepStrictEqual(bindings, expected ? [expected.binding] : [])
     || vars.CHICKPEA_NATIVE_ENGINES !== expected?.routes
-    || ['ENGINE', 'NATIVE_ENGINE_CLAUDE_TOKEN', 'CHICKPEA_ENGINE_UNTIL', 'CHICKPEA_ENGINE_ACTIVATION'].some(key => key in vars)
+    || ['ENGINE', 'NATIVE_ENGINE_CLAUDE_TOKEN', 'NATIVE_ENGINE_CODEX_AUTH', 'CHICKPEA_ENGINE_UNTIL', 'CHICKPEA_ENGINE_ACTIVATION'].some(key => key in vars)
     || config.services?.some(service => service.binding === 'ENGINE' || service.service?.endsWith('-native-engine')
       || service.entrypoint === 'EngineOutbound')
     || config.exports?.EngineOwner !== undefined

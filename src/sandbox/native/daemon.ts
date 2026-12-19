@@ -8,13 +8,13 @@ import * as v from 'valibot';
 
 import { checkImage, cleanupArgs, consumeKey, CONTAINER_CA, ENGINE_UID, SETPRIV, trustContainerCA } from './engine-bootstrap.ts';
 import type { PracticeJob } from '../../state/native-practice-port.ts';
-import { claudeCodeDriver, claudeCodeExecution, type ClaudeCodeLaunch } from './claude-code.ts';
+import { legacyEngine } from './engine-spec.ts';
 import {
   bootPreparation, daemonRequest, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS,
   type DaemonError, type DaemonHealth, type DaemonReply, type DaemonRequest, type EngineLaunch,
 } from './daemon-protocol.ts';
 import { engineEntry, type EngineEntry } from './engine-registry.ts';
-import type { EngineRun } from './engine-driver.ts';
+import type { DriverLaunch, EngineRun } from './engine-driver.ts';
 import { EngineTiming } from './engine-timing.ts';
 import { MAX_ENGINE_RESULT_LENGTH, PracticeWorker, type LinkRequest, type WorkerExecution } from './practice-worker.ts';
 
@@ -118,6 +118,7 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
 
   async function prepare(message: Extract<DaemonRequest, { kind: 'prepare' | 'restore' }>): Promise<DaemonOutput> {
     const { engine, launch } = message;
+    if (engine !== (initial?.engine ?? legacyEngine)) return refuse('invalid');
     let entry: EngineEntry;
     try { entry = engineEntry(engine); } catch { return refuse('invalid'); }
     if (message.kind === 'restore' && (message.request.job.harness !== engine ||
@@ -308,9 +309,9 @@ export const ENGINE_HOMES_DIR = '/tmp/chickpea-engine';
  * when the daemon starts and before every launch. A launch is created only
  * once the session before it is erased, so no CLI still runs in one.
  */
-export function claudeCodeLaunches(
+export function engineLaunches(
   homes: string,
-  options: Omit<ClaudeCodeLaunch, 'home' | 'binary' | keyof EngineLaunch> & { binary?: string },
+  options: Omit<DriverLaunch, 'home' | 'binary' | keyof EngineLaunch> & { binary?: string },
 ): DaemonOptions['execution'] {
   const clear = () => {
     rmSync(homes, { recursive: true, force: true });
@@ -324,18 +325,17 @@ export function claudeCodeLaunches(
   };
 }
 
-export async function prepareExecution(launch: ClaudeCodeLaunch, entry: EngineEntry): Promise<WorkerExecution> {
-  if (launch.restore?.length) {
-    if (entry.driver !== claudeCodeDriver) throw new Error('Restore unsupported.');
-    return claudeCodeExecution(launch);
-  }
-  const prepared = await entry.driver.prepare(launch);
+export async function prepareExecution(launch: DriverLaunch & EngineLaunch, entry: EngineEntry): Promise<WorkerExecution> {
+  if (launch.restore?.length && entry.coldRestore) return entry.coldRestore(launch);
+  const { restore, fileCheck, ...processOnly } = launch;
+  const prepared = await entry.driver.prepare(processOnly);
   if (prepared.state !== 'parked') throw new Error('Lost prepared process.');
   let run: EngineRun | undefined;
   return {
     disposed: () => prepared.state === 'disposed',
     execute(turn, requestPermit) {
-      run = prepared.claim({ ...turn, requestPermit });
+      const input = { ...turn, requestPermit, ...(restore ? { restore } : {}), ...(fileCheck ? { fileCheck } : {}) };
+      run = prepared.claim(input);
       return run.result;
     },
     async stop() {
@@ -408,13 +408,14 @@ async function main() {
   const key = consumeKey(process.env);
   const preparation = process.env.CHICKPEA_ENGINE_PREPARE;
   delete process.env.CHICKPEA_ENGINE_PREPARE;
+  if (!preparation) throw new Error('Missing engine preparation.');
   checkImage();
   const timing = new EngineTiming(true);
   const listening = timing.start('boot', 'listening', 0);
   await timing.measure('boot', 'ca_trust', trustContainerCA);
   serveEngineDaemon(engineDaemon({
-    boot: randomUUID(), key, timing, ...(preparation === undefined ? {} : { preparation }),
-    execution: claudeCodeLaunches(ENGINE_HOMES_DIR, {
+    boot: randomUUID(), key, timing, preparation,
+    execution: engineLaunches(ENGINE_HOMES_DIR, {
       timing, uid: ENGINE_UID, gid: ENGINE_UID, caFile: CONTAINER_CA,
       sweep() {
         checkImage();

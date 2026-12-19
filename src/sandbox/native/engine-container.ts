@@ -12,7 +12,9 @@ import {
   type EngineLinkRefusal, type EngineLinkResult, type EngineTurnRef, type Live, type OwnerRpc, type Slot,
   type Claim, type Prepare, type Spare, type EngineGrant, MAX_TURN_MODEL_REQUESTS,
 } from './engine-contract.ts';
-import { authorizeEgress, ENGINE_GRANT_MAX_MS, launchGrant, matchesRoute, same, prepareMessage } from './engine-grant.ts';
+import { selected, validPlaceholder } from './engine-spec.ts';
+import type { EngineId } from './engine-driver.ts';
+import { placeholder, authorizeEgress, ENGINE_GRANT_MAX_MS, launchGrant, matchesRoute, same, prepareMessage } from './engine-grant.ts';
 import { type engineInstance, engineOwnerId, engineSandboxId } from './engine-config.ts';
 import { deadline, EngineStore } from './engine-store.ts';
 import { readProgress } from './practice-worker.ts';
@@ -36,7 +38,7 @@ export interface EngineDeps {
   cap(): number;
   container: EngineContainer;
   store: EngineStore;
-  outbound(): Fetcher;
+  outbound(engine: EngineId): Fetcher;
   allowed(turn: EngineTurnRef): boolean;
   until: number;
   now(): number;
@@ -160,7 +162,7 @@ export class EngineState {
       const { store, now, until, allowed } = this.deps;
       if (Buffer.byteLength(JSON.stringify(call)) > 4 * 1024 * 1024) return refuse('unavailable');
       if (call.op === 'prepare') {
-        if (!allowed(call.turn) || call.readyBy <= now() || now() >= until) return refuse('no_grant');
+        if (call.engine !== selected(call.turn) || !allowed(call.turn) || call.readyBy <= now() || now() >= until) return refuse('no_grant');
         call.readyBy = Math.min(call.readyBy, now() + 15_000);
         return await this.serial(() => this.prepare(call, origin));
       }
@@ -235,6 +237,7 @@ export class EngineState {
     try {
       const call = v.parse(engineEgressCall, raw);
       const decide = (slot: Slot) => {
+        if (!live(slot) || !validPlaceholder(selected('turn' in slot ? slot.turn : slot.grant.turn), call.placeholder)) return deny;
         // Startup GETs are local only. Zero cannot authorize a POST.
         if (call.op === 'check' && live(slot) && slot.phase !== 'active' && this.instance?.epoch === slot.epoch &&
             container.running && this.valid(slot) &&
@@ -298,7 +301,7 @@ export class EngineState {
       } else {
         if (call.op !== 'prepare') throw new Error('Missing grant.');
         slot = { ...base, phase: 'preparing', turn: call.turn, readyBy: Math.min(until, call.readyBy),
-          placeholder: 'sk-ant-oat01-cpe-' + randomBytes(16).toString('hex') };
+          placeholder: placeholder(call.turn) };
       }
       const reserved = await store.change(record => {
         // A discard can arrive while the owner RPC is outstanding. It fences
@@ -706,7 +709,7 @@ export class EngineState {
     if (initial && (container.running || await container.inspect())) throw new Error('Unclaimed instance.');
     if (!initial && !container.running) throw new Error('Lost instance.');
     await this.current(epoch);
-    const handler = outbound();
+    const handler = outbound(selected('turn' in slot ? slot.turn : slot.grant.turn));
     // The entrypoint may spawn immediately. Both routes must be installed
     // before start, with general Internet access still disabled.
     // Both registrations always target this object's handler. A late

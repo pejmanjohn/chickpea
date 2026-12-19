@@ -48,7 +48,7 @@ test('both intercepts reach the owning object and deny spoofed hosts, tenancy an
   const ctx = {
     id: owner, container: container.api, storage,
     exports: { EngineOutbound({ props }: { props: unknown }) {
-      assert.deepEqual(props, { containerId: owner });
+      assert.deepEqual(props, { containerId: owner, engine: 'claude-code' });
       return Reflect.construct(EngineOutbound, [{ props }, env]);
     } },
   };
@@ -122,4 +122,43 @@ test('the engine validates its instance before reserving and starts the selected
     assert.equal(trace.process, 'companion');
     assert.equal(trace.spans.find((span: { phase: string }) => span.phase === 'container_start').instance, shape ?? 'standard-1');
   }
+});
+
+test('the companion requires a known matching route and Codex binding before boot, without loading its value', async t => {
+  const ref = { ...turn, engine: 'codex' as const, apiModel: 'gpt-5.5' };
+  const owner = 'c'.repeat(64);
+  let reads = 0;
+  for (const [engine, supplied] of [['unknown', true], ['claude-code', true], ['codex', false], ['codex', true]] as const) {
+    const f = setup(t);
+    const env = {
+      CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+      CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ agentId: ref.agentId, ownerMembershipId: ref.ownerMembershipId, engine }]),
+      ENGINE_OWNER: { getByName: () => availableOwner },
+      ENGINE: { idFromName: () => owner, idFromString: (id: string) => id, get: () => rpc },
+    };
+    if (supplied) Object.defineProperty(env, 'NATIVE_ENGINE_CODEX_AUTH', { get() { reads++; throw new Error(); } });
+    const ctx = { id: owner, container: f.container.api, storage: f.storage,
+      exports: { EngineOutbound({ props }: { props: unknown }) {
+        assert.deepEqual(props, { engine: 'codex', containerId: owner });
+        return Reflect.construct(EngineOutbound, [{ props }, env]);
+      } } };
+    const rpc: EngineRpc = new NativeEngine(ctx as never, env as never);
+    const prepare = await rpc.engineLink({ op: 'prepare', engine: 'codex', turn: ref, readyBy: Date.now() + 15_000 });
+    const job = { ...jobFor(), harness: 'codex', model: 'openai/gpt-5.5' };
+    const claim = await rpc.engineLink({ op: 'claim', turn: ref, request: { job, command: startCommand } });
+    if (engine !== 'codex' || !supplied) {
+      assert.deepEqual(prepare, { ok: false, reason: 'no_grant' });
+      assert.deepEqual(claim, { ok: false, reason: 'no_grant' });
+      assert.equal(f.container.calls.started.length, 0);
+      assert.equal(f.storage.writes, 0);
+      continue;
+    }
+    assert.ok(prepare.ok && claim.ok);
+    const handler = f.container.calls.https[0] as unknown as InstanceType<typeof EngineOutbound>;
+    const headers = { authorization: 'Bearer ' + f.grant()!.placeholder, 'chatgpt-account-id': 'synthetic-account' };
+    assert.equal((await handler.fetch(new Request('https://chatgpt.com/backend-api/wham/accounts/check', { headers }))).status, 404);
+    assert.equal((await handler.fetch(new Request('https://api.anthropic.com/api/settings', { headers }))).status, 520);
+    assert.equal(f.grant()?.spent, 0);
+  }
+  assert.equal(reads, 0);
 });

@@ -76,3 +76,16 @@ test('a file check needs completed calls, a bounded previous answer and the cont
   assert.equal(acceptsLaunch({ restore, fileCheck: { ...fileCheck, previousAnswer: fileCheck.previousAnswer + '!' } }), false);
   assert.equal(acceptsLaunch({ restore, fileCheck: { previousAnswer: 'Done.' } }), false);
 });
+
+test('prepare and restore bind a known engine to its own placeholder format', () => {
+  const codex = { ...prepare, engine: 'codex', launch: { ...launch, placeholder: 'cpe-codex-' + 'ab'.repeat(16) } };
+  for (const valid of [prepare, codex]) {
+    for (const msg of [valid, { ...valid, kind: 'restore', request: { ...start.request, job: { ...job, harness: valid.engine } },
+      launch: { ...valid.launch, restore: [{ name: 'echo', callId: 'old', args: {}, output: 'done' }] } }]) {
+      assert.ok(accepts(daemonRequest, msg));
+      for (const engine of ['unknown', 'constructor', valid.engine === 'codex' ? 'claude-code' : 'codex']) {
+        assert.equal(accepts(daemonRequest, { ...msg, engine }), false);
+      }
+    }
+  }
+});

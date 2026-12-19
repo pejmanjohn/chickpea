@@ -1,14 +1,14 @@
-import { execFileSync, spawn } from 'node:child_process';
-import { chownSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { chownSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 
 import type { RestoredCall, RestoredFileCheck } from './daemon-protocol.ts';
-import { CLAUDE_BINARY, DROP, SETPRIV, verifyCli } from './engine-bootstrap.ts';
+import { CODEX_BINARY, DROP, SETPRIV, verifyCli } from './engine-bootstrap.ts';
 import type { DriverLaunch, DriverTurn, EngineDriver, PreparedProcess } from './engine-driver.ts';
 import { MAX_ENGINE_RESULT_LENGTH, ToolFailure } from './practice-worker.ts';
 
-export const CODEX_BINARY = '/opt/chickpea/engine/codex/bin/codex';
+export { CODEX_BINARY };
 export type CodexTurn = DriverTurn & { restore?: readonly RestoredCall[]; fileCheck?: RestoredFileCheck };
 
 // 0.179.0 uses four bytes per configured token (utils/string/src/truncate.rs).
@@ -55,20 +55,6 @@ enable_request_compression=false
 function output(text: string) {
   if (text.length > MAX_ENGINE_RESULT_LENGTH || !text.isWellFormed()) throw new Error('Invalid or oversized Codex tool result.');
   return text;
-}
-
-// verifyCli currently asks for the Claude inode. Substitute the trusted pin
-// only for that lookup. Keep both /proc checks and the same-uid stat fallback.
-function identity(path: string) {
-  if (path === CLAUDE_BINARY) path = CODEX_BINARY;
-  try {
-    const { dev, ino } = statSync(path, { bigint: true });
-    return dev + ':' + ino;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EACCES') throw error;
-    return execFileSync(SETPRIV, [...DROP, '/usr/bin/stat', '-Lc', '%d:%i', path],
-      { env: {}, encoding: 'utf8', timeout: 250, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-  }
 }
 
 function check(ok: unknown): asserts ok {
@@ -132,6 +118,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
       writeFileSync(file, data, { flag: 'wx', mode: 0o600 });
       chownSync(file, uid, gid);
     }
+    timing?.start('cli', 'home_ready')();
     return (launch.spawn ?? spawn)(SETPRIV, [...DROP, launch.binary, 'app-server', '--listen', 'stdio://'], {
       detached: true, cwd, env: {
         HOME: home, TMPDIR: tmp, CODEX_HOME: cfg, CODEX_CA_CERTIFICATE: launch.caFile,
@@ -140,7 +127,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
     });
   }
   let child: ReturnType<typeof start>;
-  try { child = start(); }
+  try { child = timing ? timing.sync('cli', 'spawn', start) : start(); }
   catch (error) { if (owned) await erase(); throw error; }
   running = true;
 
@@ -201,17 +188,25 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
   async function verify() {
     live();
     const pid = child.pid!;
-    await Promise.race([launch.verify ? launch.verify(pid) : verifyCli(pid, identity), failed.promise]);
+    const proof = () => Promise.race([launch.verify ? launch.verify(pid) : verifyCli(pid, undefined, undefined, CODEX_BINARY), failed.promise]);
+    await (timing ? timing.measure('cli', 'privilege_check', proof) : proof());
     live();
   }
   async function request(method: string, params: object) {
     check(!pending);
+    const finish = method === 'initialize' ? timing?.start('cli', 'app_initialize') :
+      method === 'thread/start' ? timing?.start('cli', 'thread_start') : undefined;
     const reply = Promise.withResolvers<void>();
     pending = { method, resolve: reply.resolve };
     send({ id: ++next, method, params });
     const timeout = setTimeout(abort, 15_000);
-    try { await Promise.race([reply.promise, failed.promise]); }
-    finally { clearTimeout(timeout); }
+    try {
+      await Promise.race([reply.promise, failed.promise]);
+      finish?.();
+    } finally {
+      finish?.('error');
+      clearTimeout(timeout);
+    }
     live();
   }
   function response(msg: Record<string, unknown>) {
@@ -238,7 +233,8 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
     live();
     check(turn && permits < launch.maxModelRequests);
     permits++;
-    await Promise.race([turn.requestPermit(), failed.promise]);
+    const credit = () => Promise.race([turn!.requestPermit(), failed.promise]);
+    await (timing ? timing.measure('cli', 'permit_wait', credit) : credit());
     live();
   }
   function enqueue(rpc: unknown, p: Record<string, unknown>) {
@@ -317,6 +313,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
         if (msg.method === 'item/started') {
           check(!finalId && !queued);
           finalId = id(item.id);
+          timing?.start('cli', 'first_answer')();
         } else {
           check(finalId && item.id === finalId && text === undefined && typeof item.text === 'string');
           text = item.text;
@@ -325,7 +322,9 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
     } else check(msg.method.startsWith('item/reasoning/'));
   }
 
-  child.once('close', () => { running = false; closed.resolve(); abort(); });
+  child.once('exit', () => timing?.start('cli', 'exit')());
+  child.stdout.once('data', () => timing?.start('cli', 'first_stdout')());
+  child.once('close', () => { timing?.start('cli', 'close')(); running = false; closed.resolve(); abort(); });
   child.on('error', abort);
   child.stdin.on('error', abort);
   child.stderr.resume();
@@ -350,6 +349,12 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
     input.signal.addEventListener('abort', abort, { once: true });
     try {
       await verify();
+      // Restore's first permit is the daemon's claim gate. Hold even the catalog behind it.
+      if (input.restore?.length) {
+        await permit();
+        await verify();
+      }
+      timing?.start('cli', 'claimed')();
       model = /^openai\/([a-zA-Z0-9._-]+)$/.exec(input.model)?.[1];
       check(model);
       reads = input.reads;
@@ -372,8 +377,9 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
         await request('thread/inject_items', { threadId, items });
         message = input.fileCheck?.continuation ?? 'Continue the same Slack request using the completed tool results above.';
       } else check(!input.fileCheck);
-      await permit();
+      if (!input.restore?.length) await permit();
       await verify();
+      timing?.start('cli', 'input_released')();
       await request('turn/start', { threadId, input: [{ type: 'text', text: message }], effort: input.effort ?? 'low' });
       const result = await Promise.race([answer.promise, failed.promise]);
       live();

@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import type { PrivateTurn } from '../src/agents/native-practice.ts';
 import { claudeCodeExecution, type ClaudeCodeLaunch } from '../src/sandbox/native/claude-code.ts';
 import { engineEntry } from '../src/sandbox/native/engine-registry.ts';
-import { claudeCodeLaunches, ENGINE_HOMES_DIR } from '../src/sandbox/native/daemon.ts';
+import { engineLaunches, ENGINE_HOMES_DIR } from '../src/sandbox/native/daemon.ts';
 import { PracticeWorker, ToolFailure, readProgress, type LinkProgress } from '../src/sandbox/native/practice-worker.ts';
 import { WORKSPACE_DIR } from '../src/sandbox/workspace-lifecycle.ts';
 
@@ -215,7 +215,7 @@ test('each launch gets a new home that holds its HOME, TMPDIR, config and workin
   writeFileSync(join(homes, 'left-by-an-earlier-boot', 'system-prompt.md'), 'an earlier prompt');
   const { binary, uid, gid, caFile } = fake.launch;
 
-  const launches = claudeCodeLaunches(homes, { ...fixtureLauncher, binary, uid, gid, caFile, sweep: fake.launch.sweep });
+  const launches = engineLaunches(homes, { ...fixtureLauncher, binary, uid, gid, caFile, sweep: fake.launch.sweep });
   assert.deepEqual(readdirSync(homes), [], 'the daemon starts with no home');
 
   mkdirSync(join(homes, 'left-by-a-launch-never-erased'));

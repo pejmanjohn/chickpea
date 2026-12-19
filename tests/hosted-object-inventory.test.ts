@@ -536,7 +536,7 @@ const ADDRESSING_SITES: Record<string, { covered: string; sites: readonly string
     covered: "sandbox: the container's own, already recorded when its workspace was opened",
     sites: ['const stub = platformEnv.SANDBOX.get(platformEnv.SANDBOX.idFromString(ctx.containerId));'],
   },
-  'sandbox/native/engine-host.ts': {
+  'sandbox/native/engine-connection.ts': {
     covered: 'external engine namespace, only on standalone deployments',
     sites: ['return env.ENGINE.get(env.ENGINE.idFromName(id));'],
   },

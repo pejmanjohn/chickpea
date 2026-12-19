@@ -1,6 +1,8 @@
 import type { DurableObjectId, Fetcher } from '@cloudflare/workers-types';
 import { DurableObject, type DurableObjectState, WorkerEntrypoint } from 'cloudflare:workers';
-import { engineInstance, engineOwnerCap, engineSandboxId, engineUntil, parseEngineRoutes } from './engine-config.ts';
+import { companionRoutes, selected, specs } from './engine-spec.ts';
+import type { EngineId } from './engine-driver.ts';
+import { engineInstance, engineOwnerCap, engineSandboxId, engineUntil } from './engine-config.ts';
 import { EngineState, type EngineContainer } from './engine-container.ts';
 import type { EngineEgressCall, EngineLinkCall, EngineRpc, OwnerRpc } from './engine-contract.ts';
 import { engineModelOutbound } from './engine-outbound.ts';
@@ -23,6 +25,7 @@ interface CompanionEnv {
   CHICKPEA_ENGINE_UNTIL: string;
   CHICKPEA_NATIVE_ENGINES: string;
   CHICKPEA_TENANCY: string;
+  NATIVE_ENGINE_CODEX_AUTH?: string;
   NATIVE_ENGINE_CLAUDE_TOKEN?: string;
 }
 
@@ -30,7 +33,7 @@ interface EngineContext extends DurableObjectState {
   waitUntil(promise: Promise<unknown>): void;
   container: EngineContainer;
   storage: DurableObjectState['storage'] & EngineStorage;
-  exports: { EngineOutbound(options: { props: { containerId: string } }): Fetcher };
+  exports: { EngineOutbound(options: { props: { containerId: string; engine: EngineId } }): Fetcher };
 }
 
 export class NativeEngine extends DurableObject<CompanionEnv> implements EngineRpc {
@@ -39,20 +42,24 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
   constructor(ctx: EngineContext, env: CompanionEnv) {
     super(ctx, env);
     const containerId = ctx.id.toString();
-    const routes = parseEngineRoutes(env.CHICKPEA_NATIVE_ENGINES);
+    const routes = companionRoutes(env.CHICKPEA_NATIVE_ENGINES);
     this.#state = new EngineState({
       instance: engineInstance(env.CHICKPEA_ENGINE_INSTANCE ??
         (typeof CHICKPEA_ENGINE_INSTANCE === 'undefined' ? undefined : CHICKPEA_ENGINE_INSTANCE)),
       owner: name => env.ENGINE_OWNER.getByName(name),
       cap: () => engineOwnerCap(env.CHICKPEA_ENGINE_OWNER_CAP),
       store: new EngineStore(ctx.storage), container: ctx.container,
-      outbound: () => ctx.exports.EngineOutbound({ props: { containerId } }),
+      outbound: engine => ctx.exports.EngineOutbound({ props: { containerId, engine } }),
       until: engineUntil(env.CHICKPEA_ENGINE_UNTIL), now: Date.now,
       defer: task => ctx.waitUntil(task()),
       wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
       allowed(turn) {
+        const engine = selected(turn);
+        // Presence only. Never load a secret into the turn state.
+        const required = specs[engine].requiredBinding;
+        if (required && !Object.hasOwn(env, required)) return false;
         if (env.CHICKPEA_TENANCY !== 'standalone' || !routes.some(route =>
-          route.agentId === turn.agentId && route.ownerMembershipId === turn.ownerMembershipId)) return false;
+          route.engine === engine && route.agentId === turn.agentId && route.ownerMembershipId === turn.ownerMembershipId)) return false;
         return env.ENGINE.idFromName(engineSandboxId(turn.turnJobId)).toString() === containerId;
       },
     });

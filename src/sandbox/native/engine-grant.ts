@@ -1,6 +1,8 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
 import { ENGINE_DAEMON_PROTOCOL, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
+import { selected, specs } from './engine-spec.ts';
+import { catalogDigest } from './codex-outbound.ts';
 import { engineSandboxId } from './engine-config.ts';
 import {
   MAX_TURN_LAUNCHES, MAX_TURN_MODEL_REQUESTS,
@@ -11,13 +13,18 @@ import {
 export const ENGINE_GRANT_MAX_MS = ENGINE_TURN_MAX_MS + 5_000;
 
 export function matchesRoute(turn: EngineTurnRef, job: EngineJob) {
-  return job.hostId === engineSandboxId(turn.turnJobId) && job.generation === 1 && job.harness === 'claude-code' &&
+  return job.hostId === engineSandboxId(turn.turnJobId) && job.generation === 1 && job.harness === selected(turn) &&
     job.instanceId === turn.instanceId && job.fundingId === turn.ownerMembershipId &&
-    /^[a-zA-Z0-9._-]+$/.test(turn.apiModel) && job.model === 'anthropic/' + turn.apiModel;
+    /^[a-zA-Z0-9._-]+$/.test(turn.apiModel) && job.model === specs[selected(turn)].provider + turn.apiModel;
 }
 
 export function same<T extends EngineJob | EngineTurnRef>(left: T, right: T) {
-  return (Object.keys(left) as (keyof T)[]).every(key => left[key] === right[key]);
+  if ('turnJobId' in left && 'turnJobId' in right && selected(left) !== selected(right)) return false;
+  return (Object.keys(left) as (keyof T)[]).every(key => key === 'engine' || left[key] === right[key]);
+}
+
+export function placeholder(turn: EngineTurnRef) {
+  return specs[selected(turn)].prefix + randomBytes(16).toString('hex');
 }
 
 function launchDigest(key: string, call: Claim) {
@@ -44,13 +51,16 @@ export function launchGrant(
   return {
     turn, first: previous?.first ?? job, job, launchDigest: digest, expiresAt, session: 'open',
     launches: (previous?.launches ?? 0) + 1, spent: previous?.spent ?? 0, spentSeq: 0, permittedSeq: 0,
-    placeholder: 'sk-ant-oat01-cpe-' + randomBytes(16).toString('hex'),
+    placeholder: placeholder(turn),
+    ...(specs[selected(turn)].fixedTools ? { catalog: {
+      digest: catalogDigest(call.request.command.turn.reads), effort: call.request.command.turn.effort ?? 'low',
+    } } : {}),
   };
 }
 
 export function prepareMessage(call: Claim, grant: EngineGrant): DaemonRequest {
   const launch = { placeholder: grant.placeholder, maxModelRequests: Math.max(1, MAX_TURN_MODEL_REQUESTS - grant.spent) };
-  const engine = grant.job.harness;
+  const engine = selected(grant.turn);
   if (!call.restore?.length) return { v: ENGINE_DAEMON_PROTOCOL, kind: 'prepare', engine, launch };
   return {
     v: ENGINE_DAEMON_PROTOCOL, kind: 'restore', engine, request: call.request,
@@ -80,5 +90,6 @@ export function authorizeEgress(grant: EngineGrant, call: EngineEgressCall): Eng
     grant.spent++;
     delete grant.report;
   }
-  return { allow: true, seq: grant.permittedSeq };
+  const binding = call.op === 'check' && grant.catalog && { model: grant.turn.apiModel, ...grant.catalog };
+  return { allow: true, seq: grant.permittedSeq, ...(binding ? { binding } : {}) };
 }

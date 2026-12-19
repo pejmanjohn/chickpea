@@ -61,8 +61,8 @@ function fixture(mode = 'answer') {
   };
 }
 
-test('registry denies dispatch to disabled Codex', () => {
-  assert.throws(() => engineEntry('codex'), /Unknown/);
+test('registry selects Codex and denies explicitly disabled entries', () => {
+  assert.equal(engineEntry('codex').driver, codexDriver);
   assert.throws(() => engineEntry('codex', { codex: {
     binary: CODEX_BINARY, version: '0.179.0', placeholder: 'codex-chatgpt', driver: codexDriver, enabled: false,
   } }));

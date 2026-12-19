@@ -1,0 +1,242 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+
+import { prepareExecution } from '../src/sandbox/native/daemon.ts';
+import { engineHost } from '../src/sandbox/native/engine-host.ts';
+import { engineOutbound } from '../src/sandbox/native/engine-outbound.ts';
+import { readProgress } from '../src/sandbox/native/practice-worker.ts';
+import { fixtureLauncher } from './fixtures/claude-code/launcher.ts';
+import { binding, body, endpoint, headers } from './fixtures/codex/request.ts';
+import { jobFor, setup, startCommand, turn } from './fixtures/engine-container.ts';
+
+const owner = 'a'.repeat(64);
+const messages = JSON.parse(readFileSync(new URL('./fixtures/claude-code/h0-messages-request.json', import.meta.url), 'utf8'));
+const codex = { ...turn, engine: 'codex' as const, apiModel: binding.model };
+const responses = (placeholder: string) => new Request(endpoint, {
+  method: 'POST', body: JSON.stringify(body), headers: { ...headers, authorization: 'Bearer ' + placeholder },
+});
+const anthropic = (placeholder: string) => new Request('https://api.anthropic.com' + messages.url, {
+  method: 'POST', body: JSON.stringify(messages.body), headers: { ...messages.headers, authorization: 'Bearer ' + placeholder },
+});
+const sse = (event: object) => 'data: ' + JSON.stringify(event) + '\n\n';
+
+for (const engine of ['claude-code', 'codex'] as const) {
+  const isCodex = engine === 'codex';
+  const ref = isCodex ? codex : turn;
+  const command = { kind: 'start' as const, turn: { ...startCommand.turn, reads: binding.tools } };
+  const job = (expiresAt?: number) => ({ ...jobFor(expiresAt), harness: engine,
+    model: (isCodex ? 'openai/' : 'anthropic/') + ref.apiModel });
+
+  test(engine + ' parks, claims, calls a tool, accounts twice and revokes on terminal erase', async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'engine-wiring-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const binary = join(dir, 'fake');
+    const home = join(dir, 'home');
+    const log = join(dir, 'report');
+    const fake = join(import.meta.dirname, 'fixtures', isCodex ? 'codex/app-server.mjs' : 'claude-code/fake-cli.mjs');
+    const f = setup(t, (launch, entry) => prepareExecution({
+      ...launch, ...fixtureLauncher, binary, home, sweep: () => true, fixtureMessagesUrl: url,
+      uid: process.getuid!(), gid: process.getgid!(), caFile: '/fixture',
+    }, entry));
+    const sent: number[] = [];
+    const reads: number[] = [];
+    const env = {
+      ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: f.egress }) },
+      CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+      get NATIVE_ENGINE_CODEX_AUTH() {
+        reads.push(f.grant()!.spent);
+        return JSON.stringify({ accessToken: 'fixture-token', accountId: 'fixture-account' });
+      },
+      NATIVE_ENGINE_CLAUDE_TOKEN: 'fixture-token',
+    };
+    const handler = engineOutbound({ now: Date.now, async fetch(input, init) {
+      const request = new Request(input, init);
+      assert.equal(request.headers.get('authorization'), 'Bearer fixture-token');
+      assert.equal(request.redirect, 'manual');
+      assert.equal(request.headers.get('chatgpt-account-id'), isCodex ? 'fixture-account' : null);
+      assert.equal(f.storage.synced, true);
+      sent.push(f.grant()!.spent);
+      return new Response(isCodex ? sse({ type: 'response.completed', response: { id: 'resp', status: 'completed',
+        usage: { input_tokens: 12, input_tokens_details: { cached_tokens: 2 }, output_tokens: 3, total_tokens: 15 } } }) :
+        sse({ type: 'message_start', message: { id: 'msg', usage: { input_tokens: 10, cache_read_input_tokens: 2 } } }) +
+        sse({ type: 'message_delta', usage: { output_tokens: 3 } }));
+    } });
+    const send = (request: Request) => handler(request, env, { containerId: owner, engine });
+    const model = isCodex ? responses : anthropic;
+    const server = createServer(async (req, res) => {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      const response = await send(model(JSON.parse(raw).placeholder));
+      res.writeHead(response.status).end(await response.text());
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => { server.close(); server.closeAllConnections(); });
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const url = 'http://127.0.0.1:' + address.port;
+    writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${fake}' ${isCodex ? 'intercept' : 'observe'} '${log}' ${isCodex ? url : ''} "$@"\n`,
+      { mode: 0o755 });
+    const host = engineHost(undefined, ref.turnJobId, { sandbox: { engineLink: f.link } });
+    assert.ok((await host.prepare(ref)).ok);
+    const placeholder = f.container.launches[0]!.placeholder;
+    assert.equal((await send(model(placeholder))).status, 520);
+    assert.deepEqual(sent, []);
+    const link = host.open(ref);
+    assert.equal(link.job.harness, engine);
+    const poll = async () => {
+      for (let i = 0; i < 10; i++) {
+        const p = readProgress(link.job, await link.exchange({ job: link.job, command: { kind: 'poll' } }));
+        if (p.kind !== 'running' && p.kind !== 'stopping') return p;
+      }
+      throw new Error('No progress.');
+    };
+    await link.exchange({ job: link.job, command });
+    assert.equal((await send((isCodex ? anthropic : responses)(placeholder))).status, 520);
+    const tool = await poll();
+    assert.ok(tool.kind === 'read' && tool.name === 'echo');
+    assert.deepEqual(host.takeReport()?.usage, { input: 10, output: 3, cacheRead: 2, cacheWrite: 0 });
+    await link.exchange({ job: link.job, command: { kind: 'result', seq: tool.seq, output: 'OK' } });
+    const permit = await poll();
+    assert.ok(permit.kind === 'model');
+    await link.exchange({ job: link.job, command: { kind: 'permit', seq: permit.seq } });
+    const answer = await poll();
+    assert.equal(f.grant()?.session, 'stopping');
+    assert.equal((await send(model(placeholder))).status, 520);
+    assert.equal(host.takeReport()?.seq, permit.seq);
+    await link.exchange({ job: link.job, command: { kind: 'erase' } }, true);
+    assert.equal(existsSync(home), false);
+    assert.equal(f.grant(), undefined);
+    assert.ok(await host.release());
+    assert.deepEqual(answer, { kind: 'answer', text: isCodex ? 'OK' : 'Order 43: OK' });
+    assert.deepEqual(sent, [1, 2]);
+    assert.deepEqual(reads, isCodex ? [1, 2] : []);
+    assert.doesNotMatch(readFileSync(log, 'utf8'), /fixture-token|fixture-account/);
+  });
+
+  test(engine + ' keeps cumulative limits through Stop, erase, restore and alarm cleanup', async t => {
+    const f = setup(t);
+    f.container.state.holdTools = true;
+    assert.ok((await f.link({ op: 'prepare', engine, turn: ref, readyBy: f.clock.now + 15_000 })).ok);
+    const first = job();
+    let previous = first;
+    const restore = [{ name: 'echo', args: {}, output: 'restored', callId: 'completed' }];
+    for (let i = 0; i < 3; i++) {
+      const current = i ? job(first.expiresAt) : first;
+      if (i) {
+        await f.progress(previous, { kind: 'stop' });
+        await f.progress(previous, { kind: 'erase' });
+      }
+      const result = await f.claimAndPermit({ op: 'claim', turn: ref, request: { job: current, command },
+        ...(i ? { replaces: previous.submissionId, restore } : {}) });
+      assert.ok(result.ok);
+      if (i) assert.deepEqual(f.container.launches.at(-1)?.restore, restore);
+      const placeholder = f.grant()!.placeholder;
+      for (let n = 0; n < (i === 2 ? 31 : 1); n++) {
+        const seq = 2 * n + 1;
+        if (n) await f.progress(current, { kind: 'permit', seq });
+        assert.equal((await f.egress({ op: 'spend', placeholder, seq, model: ref.apiModel })).allow, n < 30);
+      }
+      previous = current;
+    }
+    assert.equal(f.grant()?.spent, 32);
+    assert.deepEqual(await f.link({ op: 'claim', turn: ref, replaces: previous.submissionId,
+      request: { job: job(first.expiresAt), command } }), { ok: false, reason: 'launch_limit' });
+    f.clock.now = f.storage.alarm!;
+    await f.alarm();
+    assert.equal(f.container.state.running, false);
+    assert.equal(f.grant(), undefined);
+  });
+}
+
+test('Codex refuses a changed catalog, a stale upload, a cross-engine replacement and replay after a 401', async t => {
+  const f = setup(t);
+  f.container.state.holdTools = true;
+  const job = { ...jobFor(), harness: 'codex', model: 'openai/' + binding.model };
+  const command = { kind: 'start' as const, turn: { ...startCommand.turn, reads: binding.tools } };
+  assert.ok((await f.claimAndPermit({ op: 'claim', turn: codex, request: { job, command } })).ok);
+  const placeholder = f.grant()!.placeholder;
+  const checked = Promise.withResolvers<void>();
+  let reads = 0;
+  let posts = 0;
+  const env = {
+    ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: f.egress }) },
+    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
+    get NATIVE_ENGINE_CODEX_AUTH() {
+      reads++;
+      return JSON.stringify({ accessToken: 'rejected-credential', accountId: 'rejected-account' });
+    },
+  };
+  const send = engineOutbound({ now: Date.now, async fetch() {
+    posts++;
+    return new Response('rejected-credential', { status: 401, headers: { 'request-id': 'rejected-account' } });
+  } });
+  const props = { containerId: owner, engine: 'codex' };
+  const { ENGINE, CHICKPEA_TENANCY, CHICKPEA_ENGINE_UNTIL } = env;
+  assert.equal((await send(responses(placeholder), { ENGINE, CHICKPEA_TENANCY, CHICKPEA_ENGINE_UNTIL }, props)).status, 520);
+  const request = responses(placeholder);
+  assert.equal((await send(new Request(request, { body: JSON.stringify({ ...body, tools: [] }) }), env, props)).status, 520);
+  let release!: () => void;
+  const slow = responses(placeholder);
+  t.mock.method(slow.body!, 'getReader', () => {
+    checked.resolve();
+    return new ReadableStream({ start(controller) {
+      release = () => { controller.enqueue(new TextEncoder().encode(JSON.stringify(body))); controller.close(); };
+    } }).getReader();
+  });
+  const pending = send(slow, env, props);
+  await checked.promise;
+  await f.progress(job, { kind: 'permit', seq: 3 });
+  release();
+  assert.equal((await pending).status, 520);
+  assert.equal(f.grant()?.spent, 0);
+  assert.equal(reads, 0);
+  const refused = await send(responses(placeholder), env, props);
+  assert.equal(refused.status, 401);
+  assert.doesNotMatch(await refused.text(), /rejected/);
+  assert.equal(refused.headers.get('request-id'), null);
+  assert.equal((await send(responses(placeholder), env, props)).status, 520);
+  assert.deepEqual([reads, posts, f.grant()?.spent], [1, 1, 1]);
+  await f.progress(job, { kind: 'stop' });
+  await f.progress(job, { kind: 'erase' });
+  assert.equal((await f.link({ op: 'claim', turn, replaces: job.submissionId,
+    request: { job: jobFor(job.expiresAt), command: startCommand } })).ok, false);
+  assert.equal(f.container.launches.length, 1);
+});
+
+test('Codex replacement holds restored history until a fresh permit, then injects the completed call', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-replacement-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fake = join(import.meta.dirname, 'fixtures/codex/app-server.mjs');
+  const binary = join(dir, 'fake');
+  const log = join(dir, 'frames');
+  const home = join(dir, 'home');
+  writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${fake}' tool '${log}' "$@"\n`, { mode: 0o755 });
+  const f = setup(t, (launch, entry) => prepareExecution({
+    ...launch, ...fixtureLauncher, binary, home, sweep: () => true, uid: process.getuid!(), gid: process.getgid!(), caFile: '/fixture',
+  }, entry));
+  const host = engineHost(undefined, codex.turnJobId, { sandbox: { engineLink: f.link } });
+  const command = { kind: 'start' as const, turn: { ...startCommand.turn, reads: binding.tools } };
+  assert.ok((await host.prepare(codex)).ok);
+  const first = host.open(codex);
+  await first.exchange({ job: first.job, command });
+  assert.equal((await f.progress(first.job, { kind: 'poll' })).kind, 'read');
+  await f.progress(first.job, { kind: 'stop' });
+  await f.progress(first.job, { kind: 'erase' });
+  const next = host.open(codex, first.job.expiresAt);
+  next.restore!([{ name: 'echo', callId: 'completed', args: {}, output: 'RESTORED' }]);
+  const proof = readProgress(next.job, await next.exchange({ job: next.job, command }));
+  assert.deepEqual(proof, { kind: 'model', seq: 1 });
+  assert.doesNotMatch(readFileSync(log, 'utf8'), /RESTORED/);
+  await next.exchange({ job: next.job, command: { kind: 'permit', seq: 1 } });
+  assert.equal((await f.progress(next.job, { kind: 'poll' })).kind, 'read');
+  assert.match(readFileSync(log, 'utf8'), /thread\/inject_items.*RESTORED/);
+  await f.progress(next.job, { kind: 'stop' });
+  await f.progress(next.job, { kind: 'erase' });
+  assert.ok(await host.release());
+});

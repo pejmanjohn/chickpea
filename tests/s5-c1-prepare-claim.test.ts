@@ -311,7 +311,7 @@ for (const warm of [false, true]) test('no early POST reaches the credential or 
   assert.equal(forwards, 1);
 });
 
-test('unknown and disabled engines never reserve or start', async t => {
+test('unknown and mismatched engines never reserve or start', async t => {
   const f = fixture(t);
   for (const engine of ['codex', 'unknown', 'constructor']) {
     assert.equal((await f.link({ op: 'prepare', turn, engine, readyBy: f.clock.now + 15_000 } as EngineLinkCall)).ok, false);

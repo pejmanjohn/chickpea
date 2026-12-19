@@ -1,5 +1,6 @@
 import * as v from 'valibot';
 
+import { engineId, engineIds, validPlaceholder } from './engine-spec.ts';
 import { linkRequest } from './practice-worker.ts';
 
 export const ENGINE_DAEMON_PORT = 4319;
@@ -11,7 +12,7 @@ export const MAX_HOLD_MS = 10_000;
 const version = v.literal(ENGINE_DAEMON_PROTOCOL);
 const text = v.pipe(v.string(), v.nonEmpty());
 
-export const enginePlaceholder = v.pipe(v.string(), v.regex(/^sk-ant-oat01-cpe-[0-9a-f]{32}$/));
+export const enginePlaceholder = v.pipe(v.string(), v.check(value => engineIds.some(id => validPlaceholder(id, value))));
 
 const restoredCall = v.strictObject({
   name: text, callId: text, args: v.record(v.string(), v.unknown()), output: v.string(), error: v.exactOptional(v.literal(true)),
@@ -35,16 +36,19 @@ const restoration = v.strictObject({
   ...launch.entries, restore: v.pipe(restoredCalls, v.minLength(1)),
   fileCheck: v.exactOptional(restoredFileCheck),
 });
-const projection = v.pipe(linkRequest, v.check(({ command }) => command.kind === 'start'));
+const engineRequest = v.pipe(linkRequest, v.check(({ job }) => v.is(engineId, job.harness)));
+const projection = v.pipe(engineRequest, v.check(({ command }) => command.kind === 'start'));
 const nonce = v.pipe(v.string(), v.uuid());
 export const verifiedProcess = v.strictObject({ kind: v.literal('verified'), nonce });
 export const pendingOperation = v.strictObject({ kind: v.literal('pending'), nonce });
-export const bootPreparation = v.strictObject({ v: version, kind: v.literal('prepare'), engine: text, launch });
+export const bootPreparation = v.pipe(v.strictObject({ v: version, kind: v.literal('prepare'), engine: engineId, launch }),
+  v.check(message => validPlaceholder(message.engine, message.launch.placeholder)));
 export const daemonRequest = v.variant('kind', [
   v.strictObject({ v: version, kind: v.literal('observe'), nonce }),
   bootPreparation,
   // Only B1's gated cold restore needs the projection before verification.
-  v.strictObject({ v: version, kind: v.literal('restore'), engine: text, launch: restoration, request: projection }),
+  v.pipe(v.strictObject({ v: version, kind: v.literal('restore'), engine: engineId, launch: restoration, request: projection }),
+    v.check(message => validPlaceholder(message.engine, message.launch.placeholder))),
   v.strictObject({
     v: version, kind: v.literal('claim'), nonce, firstPermit: v.literal(1),
     // Absent only for a restore whose projection is already held by the daemon.
@@ -53,7 +57,7 @@ export const daemonRequest = v.variant('kind', [
   v.strictObject({
     v: version, kind: v.literal('command'),
     holdMs: v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(MAX_HOLD_MS)),
-    request: v.pipe(linkRequest, v.check(({ command }) => command.kind !== 'start' &&
+    request: v.pipe(engineRequest, v.check(({ command }) => command.kind !== 'start' &&
       !((command.kind === 'permit' || command.kind === 'result') && command.seq === 1))),
   }),
 ]);

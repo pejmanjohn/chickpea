@@ -1,3 +1,4 @@
+import { engineId } from './engine-spec.ts';
 import * as v from 'valibot';
 import { enginePlaceholder, restoredCalls, restoredFileCheck } from './daemon-protocol.ts';
 import type { TimingRefs } from './engine-timing.ts';
@@ -11,7 +12,8 @@ const job = linkRequest.entries.job;
 
 const turnRef = v.strictObject({
   turnJobId: text, instanceId: text, flueSubmissionId: text, agentId: text, ownerMembershipId: text,
-  /** The model id the Messages body must name. */
+  /** Legacy records without an engine belong to Claude Code. */
+  engine: v.exactOptional(engineId),
   apiModel: text,
 });
 
@@ -30,7 +32,7 @@ const releaseProof = {
 
 export const engineLinkCall = v.variant('op', [
   v.strictObject({
-    op: v.literal('prepare'), turn: turnRef, engine: v.literal('claude-code'), readyBy: count,
+    op: v.literal('prepare'), turn: turnRef, engine: engineId, readyBy: count,
   }),
   v.strictObject({
     op: v.literal('claim'), turn: turnRef,
@@ -67,6 +69,7 @@ export const engineEgressCall = v.variant('op', [
 
 const hex = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
 const grant = v.strictObject({
+  catalog: v.exactOptional(v.strictObject({ digest: hex, effort: text })),
   first: job, session: v.picklist(['open', 'stopping', 'erased']), launchDigest: hex,
   turn: turnRef, job, placeholder: enginePlaceholder,
   /** Set by the turn's first launch. A replacement copies it. */
@@ -141,7 +144,7 @@ export type EngineLinkRefusal = 'capacity' | 'busy' | 'no_grant' | 'expired' | '
 export type EngineLinkResult =
   | { ok: true; released?: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport }
   | { ok: false; reason: EngineLinkRefusal };
-export type EngineEgressResult = { allow: true; seq: number; timing?: TimingRefs } | { allow: false };
+export type EngineEgressResult = { allow: true; seq: number; binding?: { model: string; effort: string; digest: string }; timing?: TimingRefs } | { allow: false };
 
 export interface EngineRpc {
   engineLink(call: EngineLinkCall): Promise<EngineLinkResult>;

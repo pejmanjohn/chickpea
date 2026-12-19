@@ -1,6 +1,7 @@
 import { engineUntil } from '../../src/sandbox/native/engine-config.ts';
 import { engineRoutes } from './native-engine-profile.mjs';
 
+export const codexSecret = 'NATIVE_ENGINE_CODEX_AUTH';
 export const secret = 'NATIVE_ENGINE_CLAUDE_TOKEN';
 export class CompanionError extends Error {}
 
@@ -161,7 +162,7 @@ async function checkExposure(api, name, environment) {
   if (settings.upload_source_maps !== undefined) expect('settings.upload_source_maps', settings.upload_source_maps, false);
 }
 
-export async function inspect(api, name, repository, expected, { allowLegacy = false } = {}) {
+export async function inspect(api, name, repository, expected, { allowLegacy = false, onVersion } = {}) {
   const service = await api('/workers/services/' + name, 'GET', { missing: true });
   const app = await application(api, name);
   const report = { name, exists: Boolean(service), application: app && { name: app.name, scheduling_policy: app.scheduling_policy } };
@@ -179,7 +180,7 @@ export async function inspect(api, name, repository, expected, { allowLegacy = f
   const tag = service.default_environment.script?.migration_tag;
   const legacy = allowLegacy && tag === 'v1';
   if (!legacy) expect('service.default_environment.script.migration_tag', tag, 'v2');
-  const { resources } = await currentVersion(api, name);
+  const { resources, id } = await currentVersion(api, name);
   const engine = binding(resources.bindings, 'ENGINE', 'durable_object_namespace');
   expect('ENGINE.class_name', engine.class_name, 'NativeEngine');
   expect('ENGINE.script_name', engine.script_name ?? name, name);
@@ -197,12 +198,14 @@ export async function inspect(api, name, repository, expected, { allowLegacy = f
     expect('application.durable_objects.namespace_id', app.durable_objects?.namespace_id, engine.namespace_id);
   }
   binding(resources.bindings, secret, 'secret_text');
+  const codex = resources.bindings.some(item => item.name === codexSecret);
+  if (codex || expected?.codex) binding(resources.bindings, codexSecret, 'secret_text');
   const vars = {};
   for (const key of ['CHICKPEA_TENANCY', 'CHICKPEA_NATIVE_ENGINES', 'CHICKPEA_ENGINE_UNTIL']) {
     vars[key] = binding(resources.bindings, key, 'plain_text').text;
     if (expected) expect(key + '.text', vars[key], expected.vars[key]);
   }
-  expect('resources.bindings.length', resources.bindings.length, legacy ? 5 : 6);
+  expect('resources.bindings.length', resources.bindings.length, (legacy ? 5 : 6) + Number(codex));
   expect('CHICKPEA_TENANCY.text', vars.CHICKPEA_TENANCY, 'standalone');
   const parked = vars.CHICKPEA_ENGINE_UNTIL === '0';
   if (parked) expect('CHICKPEA_NATIVE_ENGINES.text', vars.CHICKPEA_NATIVE_ENGINES, '[]');
@@ -210,6 +213,8 @@ export async function inspect(api, name, repository, expected, { allowLegacy = f
     requireState(engineUntil(vars.CHICKPEA_ENGINE_UNTIL), 'Invalid CHICKPEA_ENGINE_UNTIL.text, saw ' + observed(vars.CHICKPEA_ENGINE_UNTIL));
     expect('CHICKPEA_NATIVE_ENGINES.text', vars.CHICKPEA_NATIVE_ENGINES, engineRoutes(vars.CHICKPEA_NATIVE_ENGINES));
   }
+  requireState(codex || !JSON.parse(vars.CHICKPEA_NATIVE_ENGINES).some(route => route.engine === 'codex'),
+    'Codex route requires its secret binding.');
   const runtime = resources.script_runtime;
   requireObject('resources.script_runtime', runtime);
   // The versions created by parking through the API can omit containers.
@@ -226,5 +231,6 @@ export async function inspect(api, name, repository, expected, { allowLegacy = f
     report.image = image.replace(repository, name + '-app');
   }
   await checkExposure(api, name, environment);
+  onVersion?.(id, codex);
   return { ...report, publicRoute: false, vars };
 }

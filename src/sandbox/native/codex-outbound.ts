@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as v from 'valibot';
 
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
@@ -19,7 +20,7 @@ export interface CodexBinding {
   placeholder: string;
   model: string;
   effort: string;
-  tools: readonly { name: string; description: string; inputSchema: object }[];
+  tools: readonly { name: string; description: string; inputSchema: object }[] | string;
 }
 
 type Credential = { accessToken: string; accountId: string };
@@ -92,7 +93,16 @@ function canonical(value: unknown) {
     ? Object.fromEntries(Object.entries(field).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : field);
 }
 
+// Persist only a digest, never the projected schemas or descriptions.
+export function catalogDigest(tools: readonly { name: string; description: string; inputSchema: unknown }[]) {
+  const sorted = [...tools].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  return createHash('sha256').update(canonical(sorted)).digest('hex');
+}
+
 function matchesTools(tools: v.InferOutput<typeof bodyShape>['tools'], binding: CodexBinding) {
+  if (typeof binding.tools === 'string') {
+    return catalogDigest(tools.map(({ name, description, parameters }) => ({ name, description, inputSchema: parameters }))) === binding.tools;
+  }
   const expected = new Map(binding.tools.map(tool => [tool.name, tool]));
   if (expected.size !== binding.tools.length || expected.size !== tools.length) return false;
   return tools.every(tool => {
@@ -193,7 +203,7 @@ function usage(data: string): CodexUsage | undefined {
 
 /** Hold the completing chunk until accounting settles. Bound the entire SSE
  * event, including multiline data, independently of transport chunk sizes. */
-export function codexUsageScanner(report: (value: CodexUsage) => Promise<void>): TransformStream<Uint8Array, Uint8Array> {
+export function codexUsageScanner(report: (value: CodexUsage) => Promise<void>, onByte?: () => void): TransformStream<Uint8Array, Uint8Array> {
   let reported = false;
   let skipping = false;
   let line = '';
@@ -207,6 +217,7 @@ export function codexUsageScanner(report: (value: CodexUsage) => Promise<void>):
   }
   const scanner: Transformer<Uint8Array, Uint8Array> & { cancel(): Promise<void> } = {
     async transform(chunk, controller) {
+      if (chunk.byteLength) onByte?.();
       if (!reported) {
         const decoded = decoder.decode(chunk, { stream: true });
         let from = 0;

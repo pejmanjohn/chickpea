@@ -5,7 +5,7 @@ const daemonPhases = [
   'listening', 'ca_trust', 'home_ready', 'bridge_listening', 'permit_wait', 'prompt_written',
   'spawn', 'privilege_check', 'stdin_sent', 'mcp_initialize', 'mcp_tools_list',
   'first_stdout', 'first_answer', 'exit', 'close', 'prepared', 'claimed', 'bridge_attached', 'input_released',
-  'boot_prepare', 'empty_bridge', 'catalog_refresh', 'catalog_status', 'catalog_fallback',
+  'boot_prepare', 'empty_bridge', 'catalog_refresh', 'catalog_status', 'catalog_fallback', 'app_initialize', 'thread_start',
 ] as const;
 const phases = [
   ...daemonPhases,

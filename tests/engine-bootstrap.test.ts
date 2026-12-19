@@ -13,11 +13,11 @@ test('boot accepts a valid key and a root-owned image with the expected files an
   const marker = '/opt/chickpea/engine/image-id';
   const files = [
     marker, '/opt/chickpea/engine/daemon.mjs', '/opt/chickpea/engine/claude/claude',
-    '/usr/bin/setpriv', '/usr/bin/kill', '/usr/bin/stat', '/etc/ssl/certs/ca-certificates.system.crt',
+    '/opt/chickpea/engine/codex/bin/codex', '/usr/bin/setpriv', '/usr/bin/kill', '/usr/bin/stat', '/etc/ssl/certs/ca-certificates.system.crt',
   ];
   checkImage('linux', 0, path => ({
     uid: 0, mode: 0o755, isFile: () => files.includes(path), isDirectory: () => files.some(file => file.startsWith(path + '/')),
-  }) as Stats, path => path === marker ? 'chickpea-native-engine-v1\n' : '');
+  }) as Stats, path => path === marker ? 'chickpea-native-engine-v2\n' : '');
 });
 
 test('boot deletes the key even on refusal and rejects an unsafe or missing image marker', () => {
@@ -25,7 +25,7 @@ test('boot deletes the key even on refusal and rejects an unsafe or missing imag
   assert.throws(() => consumeKey(env));
   assert.deepEqual(env, {});
   const inspect = (path: string) => ({ uid: 0, mode: 0o555, isDirectory: () => true, isFile: () => !path.endsWith('image-id') }) as Stats;
-  assert.throws(() => checkImage('linux', 0, inspect, () => 'chickpea-native-engine-v1\n'));
+  assert.throws(() => checkImage('linux', 0, inspect, () => 'chickpea-native-engine-v2\n'));
   assert.throws(() => checkImage('linux', 0, () => ({ ...inspect(''), mode: 0o777 }) as Stats, () => ''));
   assert.throws(() => checkImage('linux', 0, () => inspect(''), () => ''));
 });

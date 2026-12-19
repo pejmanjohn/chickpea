@@ -5,6 +5,8 @@ import { setTimeout as wait } from 'node:timers/promises';
 
 const ROOT = '/opt/chickpea/engine';
 export const CLAUDE_VERSION = '2.1.345';
+export const CODEX_VERSION = '0.179.0';
+export const CODEX_BINARY = ROOT + '/codex/bin/codex';
 export const CLAUDE_BINARY = ROOT + '/claude/claude';
 export const CONTAINER_CA = '/etc/cloudflare/certs/cloudflare-containers-ca.crt';
 export const BUNDLE = '/etc/ssl/certs/ca-certificates.crt';
@@ -35,7 +37,7 @@ export function checkImage(
 ) {
   if (platform !== 'linux' || uid !== 0) throw new Error('Expected a root daemon on Linux.');
   const marker = ROOT + '/image-id';
-  for (const file of [marker, ROOT + '/daemon.mjs', CLAUDE_BINARY, SETPRIV, KILL, '/usr/bin/stat', SYSTEM]) {
+  for (const file of [marker, ROOT + '/daemon.mjs', CLAUDE_BINARY, CODEX_BINARY, SETPRIV, KILL, '/usr/bin/stat', SYSTEM]) {
     let path = '';
     for (const part of file.slice(1).split('/')) {
       path += '/' + part;
@@ -45,7 +47,7 @@ export function checkImage(
       }
     }
   }
-  if (read(marker) !== 'chickpea-native-engine-v1\n') throw new Error('Wrong engine image.');
+  if (read(marker) !== 'chickpea-native-engine-v2\n') throw new Error('Wrong engine image.');
 }
 
 export async function trustContainerCA(
@@ -103,11 +105,11 @@ function executable(path: string) {
 }
 
 export async function verifyCli(
-  pid: number, identity = executable, read = (path: string) => readFileSync(path, 'utf8'),
+  pid: number, identity = executable, read = (path: string) => readFileSync(path, 'utf8'), binary = CLAUDE_BINARY,
 ) {
   if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Missing CLI process.');
   const proc = '/proc/' + pid;
-  const expected = identity(CLAUDE_BINARY);
+  const expected = identity(binary);
   function startTime() {
     const line = read(proc + '/stat');
     const time = line.slice(line.lastIndexOf(')') + 2).split(' ')[19];

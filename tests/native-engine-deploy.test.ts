@@ -32,6 +32,7 @@ const runtime = { migration_tag: 'v2', compatibility_date: '2026-09-30',
   compatibility_flags: ['nodejs_compat', 'global_fetch_strictly_public'], usage_model: 'standard' };
 const placeholder = 'disabled-parked-native-engine';
 const token = 'fake-private-engine-credential';
+const codexSecret = 'NATIVE_ENGINE_CODEX_AUTH';
 const secret = 'NATIVE_ENGINE_CLAUDE_TOKEN';
 const vars = {
   CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(now + 86_400_000),
@@ -64,6 +65,7 @@ function harness(t: TestContext) {
     bindingIdentities: { TAG_STATE: 'state' }, schemaGeneration: 'v12',
   };
   const state = {
+    codex: '', puts: [] as string[], expectedAuth: '',
     migration: 'v2', missingTag: false, ownerClass: 'EngineOwner', ownerId: 'c'.repeat(32), ownerScript: name, omitOwner: false,
     expiresAt: now + 2 * 86_400_000, remaining: 86_400_000, moved: false, changedAfterUpload: false,
     sharedEnd: Infinity, buildMs: 0, lateUpload: false, ignoreSignal: false, lost: false, signalStep: 'deploy',
@@ -189,7 +191,11 @@ function harness(t: TestContext) {
         state.upload = command[2]!;
         assert.equal(statSync(state.upload).mode & 0o077, 0);
         const payload = JSON.parse(readFileSync(state.upload, 'utf8'));
-        assert.deepEqual(Object.keys(payload), [secret]);
+        assert.deepEqual(Object.keys(payload), state.expectedAuth ? [secret, codexSecret] : [secret]);
+        if (state.expectedAuth) {
+          assert.equal(payload[codexSecret], state.expectedAuth);
+          state.codex = payload[codexSecret];
+        }
         state.uploadedValue = payload[secret];
         assert.deepEqual(config, {
           name, account_id: account, main: resolve('src/sandbox/native/engine-worker.ts'),
@@ -200,7 +206,7 @@ function harness(t: TestContext) {
           ...(env.CHICKPEA_ENGINE_INSTANCE === undefined ? {} : {
             define: { CHICKPEA_ENGINE_INSTANCE: JSON.stringify(env.CHICKPEA_ENGINE_INSTANCE) },
           }),
-          vars: { ...vars, CHICKPEA_ENGINE_UNTIL: String(Math.min(Number(env.CHICKPEA_ENGINE_UNTIL), state.expiresAt,
+          vars: { ...vars, CHICKPEA_NATIVE_ENGINES: env.CHICKPEA_NATIVE_ENGINES!, CHICKPEA_ENGINE_UNTIL: String(Math.min(Number(env.CHICKPEA_ENGINE_UNTIL), state.expiresAt,
             state.sharedEnd, state.clock + 86_400_000)) },
           durable_objects: { bindings: [{ name: 'ENGINE', class_name: 'NativeEngine' }, { name: 'ENGINE_OWNER', class_name: 'EngineOwner' }] },
           migrations: [{ tag: 'v1', new_sqlite_classes: ['NativeEngine'] }, { tag: 'v2', new_sqlite_classes: ['EngineOwner'] }],
@@ -232,14 +238,17 @@ function harness(t: TestContext) {
       if (init.method === 'PUT') {
         mutations.push(path);
         assert.equal(path, '/workers/scripts/' + name + '/secrets');
-        assert.deepEqual(JSON.parse(String(init.body)), { name: secret, type: 'secret_text', text: placeholder });
+        const key = state.puts.length % 2 ? codexSecret : secret;
+        state.puts.push(key);
+        assert.deepEqual(JSON.parse(String(init.body)), { name: key, type: 'secret_text', text: placeholder });
         if (state.signal) {
           assert.equal(events.at(-1), 'child closed');
           assert.equal(existsSync(state.upload), false);
         }
         if (state.missing) return Response.json({ success: false }, { status: 404 });
         if (state.failPark) return Response.json({ success: false }, { status: 403 });
-        state.uploadedValue = placeholder;
+        if (key === secret) state.uploadedValue = placeholder;
+        else state.codex = placeholder;
         state.containers = undefined;
         return ok({});
       }
@@ -251,6 +260,7 @@ function harness(t: TestContext) {
           { type: 'durable_object_namespace', name: 'ENGINE', class_name: 'NativeEngine' },
           ...(state.migration === 'v2' ? [{ type: 'durable_object_namespace', name: 'ENGINE_OWNER', class_name: 'EngineOwner' }] : []),
           { name: secret, type: 'secret_text', text: placeholder },
+          { name: codexSecret, type: 'secret_text', text: placeholder },
           ...Object.entries(inert).map(([name, text]) => ({ name, type: 'plain_text', text })),
         ] });
         if (state.failSettings) return Response.json({ success: false }, { status: 400 });
@@ -281,6 +291,7 @@ function harness(t: TestContext) {
           class_name: state.ownerClass, namespace_id: state.ownerId, script_name: state.ownerScript }] : []),
         { name: 'ENGINE', type: 'durable_object_namespace', class_name: 'NativeEngine', namespace_id: id, script_name: name },
         { name: secret, type: 'secret_text', text: token },
+        ...(state.codex ? [{ name: codexSecret, type: 'secret_text' }] : []),
         ...Object.entries(state.vars).map(([key, text]) => ({ type: 'plain_text', name: key, text })),
       ];
       if (path === '/workers/scripts/' + name + '/settings') return ok({ ...state.settings, bindings: companionBindings });
@@ -424,7 +435,8 @@ test('verify reads live vars and policy without treating public exposure as priv
   const h = harness(t);
   await h.run('verify');
   assert.deepEqual(h.calls, [auth]);
-  assert.deepEqual(h.output, [{ name, exists: true, application, publicRoute: false, vars, image: shownImage, mainWorkerSecrets: { [secret]: false } }]);
+  assert.deepEqual(h.output, [{ name, exists: true, application, publicRoute: false, vars, image: shownImage, mainWorkerSecrets: { [secret]: false, [codexSecret]: false },
+    sentinel: { [secret]: 'unknown', [codexSecret]: 'absent' } }]);
   assert.deepEqual(h.events, []);
   h.state.exposed = true;
   await assert.rejects(h.run('verify'), /exposure/);
@@ -434,7 +446,8 @@ test('verify omits the image when the parked version has no containers entry', a
   const h = harness(t);
   await h.run('park');
   await h.run('verify');
-  assert.deepEqual(h.output.at(-1), { name, exists: true, application, publicRoute: false, vars: inert, mainWorkerSecrets: { [secret]: false } });
+  assert.deepEqual(h.output.at(-1), { name, exists: true, application, publicRoute: false, vars: inert, mainWorkerSecrets: { [secret]: false, [codexSecret]: false },
+    sentinel: { [secret]: true, [codexSecret]: true } });
 });
 
 test('verify rejects missing containers while the routes are still active after a failed settings update', async t => {
@@ -455,7 +468,8 @@ test('verify flags a leftover main Worker token by name without disclosing its v
   const h = harness(t);
   h.state.leftover = true;
   await h.run('verify');
-  assert.deepEqual(h.output, [{ name, exists: true, application, publicRoute: false, vars, image: shownImage, mainWorkerSecrets: { [secret]: true } }]);
+  assert.deepEqual(h.output, [{ name, exists: true, application, publicRoute: false, vars, image: shownImage, mainWorkerSecrets: { [secret]: true, [codexSecret]: false },
+    sentinel: { [secret]: 'unknown', [codexSecret]: 'absent' } }]);
   assert.deepEqual(h.mutations, []);
 });
 
@@ -778,7 +792,7 @@ test('park alone bypasses a pending main intent and stale lock without clearing 
     await h.run('park');
     assert.deepEqual(h.output.at(-2), { pendingMainIntent: false, targetLock: 'stale' });
     assert.equal(readFileSync(lock, 'utf8'), owner);
-    assert.deepEqual(h.mutations, Array(2).fill(['/workers/scripts/' + name + '/secrets', '/workers/scripts/' + name + '/settings']).flat());
+    assert.deepEqual(h.mutations, Array(2).fill(['/workers/scripts/' + name + '/secrets', '/workers/scripts/' + name + '/secrets', '/workers/scripts/' + name + '/settings']).flat());
     assert.ok(h.events.some(event => typeof event === 'object' && event && 'preserveIntent' in event && event.preserveIntent));
   } finally { rmSync(lock); }
 });
@@ -911,4 +925,55 @@ test('the optional instance is a validated companion definition and leaves the r
   h.env.CHICKPEA_ENGINE_INSTANCE = 'custom-4-2';
   await h.run('deploy');
   assert.deepEqual(h.state.vars, vars);
+});
+
+test('Codex routes require strict private JSON, upload both secrets and park both before settings', async t => {
+  const h = harness(t);
+  h.env.CHICKPEA_NATIVE_ENGINES = vars.CHICKPEA_NATIVE_ENGINES.replace('claude-code', 'codex');
+  await assert.rejects(h.run('deploy'), /require NATIVE_ENGINE_CODEX_AUTH/);
+  const auth = { accessToken: 'fixture.private.token', accountId: 'fixture-account' };
+  for (const value of [auth, '', '{}', placeholder, JSON.stringify({ ...auth, extra: true }),
+    JSON.stringify({ ...auth, accountId: 'bad id' }), JSON.stringify({ ...auth, accessToken: 'bad\nvalue' })]) {
+    writeFileSync(h.file, JSON.stringify({ [secret]: token, [codexSecret]: value }));
+    await assert.rejects(h.run('deploy'), /Invalid NATIVE_ENGINE_CODEX_AUTH/);
+  }
+  assert.deepEqual(h.calls, []);
+  h.state.expectedAuth = JSON.stringify(auth);
+  writeFileSync(h.file, JSON.stringify({ [secret]: token, [codexSecret]: h.state.expectedAuth }));
+  await h.run('deploy');
+  await h.run('verify');
+  assert.deepEqual((h.output.at(-1) as { sentinel: object }).sentinel, { [secret]: false, [codexSecret]: false });
+  await h.run('park');
+  assert.deepEqual(h.state.puts, [secret, codexSecret]);
+  assert.equal(h.state.codex, placeholder);
+  await h.run('verify');
+  assert.deepEqual((h.output.at(-1) as { sentinel: object }).sentinel, { [secret]: true, [codexSecret]: true });
+  for (const value of Object.values(auth)) assert.ok(!JSON.stringify([h.output, h.events, h.calls]).includes(value));
+});
+
+test('failed secret PUT still attempts the second revocation and never claims success', async t => {
+  const h = harness(t);
+  h.state.failPark = true;
+  await assert.rejects(h.run('park'), /HTTP 403/);
+  assert.deepEqual(h.state.puts, [secret, codexSecret]);
+  assert.equal(h.mutations.length, 2);
+  assert.ok(!h.events.includes('commit'));
+});
+
+test('Codex custody rejects env input and redacts both components from upload failures', async t => {
+  const h = harness(t);
+  const auth = { accessToken: 'fabricated-opaque', accountId: 'private-fixture' };
+  h.env.NATIVE_ENGINE_CODEX_AUTH = JSON.stringify(auth);
+  await assert.rejects(h.run('deploy'), /private companion secrets file/);
+  delete h.env.NATIVE_ENGINE_CODEX_AUTH;
+  h.state.expectedAuth = JSON.stringify(auth);
+  writeFileSync(h.file, JSON.stringify({ [secret]: token, [codexSecret]: h.state.expectedAuth }));
+  h.state.failUpload = true;
+  h.state.stderr = auth.accessToken + ' ' + auth.accountId;
+  await assert.rejects(h.run('deploy'), (error: Error) => {
+    assert.match(error.message, /Automatic park succeeded/);
+    for (const part of Object.values(auth)) assert.ok(!error.message.includes(part));
+    return true;
+  });
+  assert.deepEqual(h.state.puts, [secret, codexSecret]);
 });

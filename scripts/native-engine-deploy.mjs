@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, stripVTControlCharacters } from 'node:util';
 
 import { acquireTargetLock, releaseOwnedTargetLock, targetLockPath } from '../qa/live/safety/lock.ts';
+import { codexAuth } from '../src/sandbox/native/codex-auth.ts';
 import { engineInstance, engineUntil } from '../src/sandbox/native/engine-config.ts';
 import { stageEngineImage } from './lib/engine-daemon-bundle.mjs';
 import { assertEnvironmentReleaseAllowed, beginEnvironmentDeployment, completeEnvironmentDeployment,
@@ -16,7 +17,7 @@ import { assertEnvironmentReleaseAllowed, beginEnvironmentDeployment, completeEn
 import { assertLiveEnvironmentClaim, assertSafeEvidenceRoot, readEnvironmentTargetLockStatus } from './lib/environment-registry.mjs';
 import { laneHoldUntil, openLaneDeployWindow, requireLaneLease } from './lib/lane-deploy-window.mjs';
 import { assertEngineInputs, companionName, engineRoutes } from './lib/native-engine-profile.mjs';
-import { application, checkLane, cloudflare, CompanionError, currentVersion, inspect, requireState, secret } from './lib/native-engine-readback.mjs';
+import { application, checkLane, cloudflare, CompanionError, currentVersion, inspect, requireState, secret, codexSecret } from './lib/native-engine-readback.mjs';
 import { inheritedHostChecks } from './lib/verification-host.mjs';
 import { admitQaCandidate, recheckQaCandidate } from './lib/qa-candidate.mjs';
 import { readPrivateJson, writePrivateJson, writePrivateText } from './lib/upgrade-receipt.mjs';
@@ -60,9 +61,11 @@ function planSecret(file) {
     throw new CompanionError('Use an owner-only private JSON file in an owner-only directory.');
   }
   const value = data?.[secret];
-  requireState(typeof value === 'string' && Object.keys(data).length === 1 && value.trim() && value === value.trim()
+  requireState(typeof value === 'string' && Object.keys(data).every(key => key === secret || key === codexSecret) && value.trim() && value === value.trim()
     && value.length <= 4096, 'Expected only a nonempty NATIVE_ENGINE_CLAUDE_TOKEN.');
-  return value;
+  const auth = codexAuth(data[codexSecret]);
+  requireState(!(codexSecret in data) || auth, 'Invalid NATIVE_ENGINE_CODEX_AUTH.');
+  return { values: data, sensitive: [value, ...(auth ? [data[codexSecret], auth.accessToken, auth.accountId] : [])] };
 }
 
 function configFor(name, account_id, vars, image, instance) {
@@ -212,11 +215,17 @@ function interrupted(file, name, print) {
   print({ interrupted: { command, name, CHICKPEA_ENGINE_UNTIL, startedAt } });
 }
 
-async function park(api, name) {
+async function park(api, name, record) {
   const base = '/workers/scripts/' + name;
-  const replacement = { type: 'secret_text', name: secret, text: parked };
+  const replacements = [secret, codexSecret].map(name => ({ type: 'secret_text', name, text: parked }));
   // Remove spending authority first, even if the settings endpoint rejects the binding update.
-  await api(base + '/secrets', 'PUT', { body: JSON.stringify(replacement) });
+  // Each PUT creates a version. Serialize them, attempting both even after a failed response.
+  let failure;
+  for (const replacement of replacements) {
+    try { await api(base + '/secrets', 'PUT', { body: JSON.stringify(replacement) }); }
+    catch (error) { failure ??= error; }
+  }
+  if (failure) throw failure;
   // Keep the owner binding on v2. A failed version lookup must not
   // prevent the original inert settings patch from being attempted.
   const lookup = () => api('/workers/services/' + name);
@@ -226,7 +235,7 @@ async function park(api, name) {
   const body = new FormData();
   body.set('settings', JSON.stringify({ bindings: [
     { type: 'durable_object_namespace', name: 'ENGINE', class_name: 'NativeEngine' },
-    ...ownerBinding, replacement,
+    ...ownerBinding, ...replacements,
     ...Object.entries(inert).map(([name, text]) => ({ type: 'plain_text', name, text })),
   ] }));
   try {
@@ -235,24 +244,29 @@ async function park(api, name) {
     throw new CompanionError('The token was replaced, but disabling the routes and deadline failed. ' + reason(error));
   }
   try {
-    const { resources } = await currentVersion(api, name);
+    const { resources, id } = await currentVersion(api, name);
+    for (const { name } of replacements) {
+      const matches = resources.bindings.filter(item => item.name === name);
+      requireState(matches.length === 1 && matches[0].type === 'secret_text', 'Could not confirm parked secret binding.');
+    }
     for (const [key, value] of Object.entries(inert)) {
       const matches = resources.bindings.filter(item => item.name === key);
       requireState(matches.length === 1 && matches[0].type === 'plain_text' && matches[0].text === value,
         'Could not confirm parked ' + key + '.');
     }
+    record(id, true, true);
   } catch (error) {
     return { tokenReplaced: true, parked: false, readbackError: reason(error) };
   }
   return { tokenReplaced: true, parked: true, vars: inert };
 }
 
-async function uploadSecret(directory, token, run, signals) {
+async function uploadSecret(directory, values, run, signals) {
   const file = join(directory, 'secrets.json');
   const cleanup = () => rmSync(file, { force: true });
   signals.once('exit', cleanup);
   try {
-    writePrivateJson(file, { [secret]: token });
+    writePrivateJson(file, values);
     await run(['deploy', '--secrets-file', file]);
   } finally {
     cleanup();
@@ -371,8 +385,15 @@ export async function nativeEngineCommand(args, {
         'Deploy by digest with a private secrets file', 'Verify the serving companion'] });
     return;
   }
-  const token = deploy ? planSecret(file) : undefined;
-  if (deploy) requireState(!Object.values(requested.vars).some(value => value.includes(token)), 'Do not supply the companion secret in variables.');
+  const { values, sensitive } = deploy ? planSecret(file) : { values: {}, sensitive: [] };
+  const supplied = codexSecret in values;
+  const containsSecret = value => sensitive.some(part => value.includes(part));
+  function checkSecrets(vars) {
+    requireState(supplied || !JSON.parse(vars.CHICKPEA_NATIVE_ENGINES).some(route => route.engine === 'codex'),
+      'Codex routes require NATIVE_ENGINE_CODEX_AUTH.');
+    requireState(!Object.values(vars).some(containsSecret), 'Do not supply the companion secret in variables.');
+  }
+  if (deploy) checkSecrets(requested.vars);
   if (mutating) owned(() => lease(lane));
   const admission = deploy ? admit(root) : undefined;
   const temp = realpathSync(tmpdir());
@@ -381,7 +402,10 @@ export async function nativeEngineCommand(args, {
   const configPath = join(directory, 'wrangler.json');
   let unlock, window, mainMutation;
   let account = env.CLOUDFLARE_ACCOUNT_ID;
-  const sensitive = [token, env.CLOUDFLARE_API_TOKEN];
+  // Cloudflare redacts secret_text. Only attribute a write to the exact serving version.
+  const receipt = join(evidence, 'native-engine-secret-status.json');
+  const record = (id, claude, codex) => writePrivateJson(receipt, { name, id, [secret]: claude, [codexSecret]: codex });
+  const redactions = [...sensitive, env.CLOUDFLARE_API_TOKEN];
   let parking = command === 'park';
   let uploading = false;
   const status = { command, name, CHICKPEA_ENGINE_UNTIL: '0', startedAt: now() };
@@ -418,7 +442,7 @@ export async function nativeEngineCommand(args, {
     checkInterrupted();
     if (!inventory) fence();
     const childEnv = childEnvironment(env, account);
-    if (deploy) requireState(!Object.values(childEnv).some(value => value.includes(token)),
+    if (deploy) requireState(!Object.values(childEnv).some(containsSecret),
       'Do not supply the companion secret in the environment.');
     if (argv[0] === 'deploy') uploading = true;
     const result = await child(process.execPath, [wrangler, ...argv, '--config', configPath], {
@@ -427,7 +451,7 @@ export async function nativeEngineCommand(args, {
     checkInterrupted();
     if (result.error || result.status !== 0) {
       const step = argv[0] === 'containers' ? argv.slice(0, argv[1] === 'images' ? 3 : 2).join(' ') : argv[0];
-      const detail = scrub(result.stderr ?? 'No bounded stderr available.', sensitive, true).slice(0, 2000);
+      const detail = scrub(result.stderr ?? 'No bounded stderr available.', redactions, true).slice(0, 2000);
       throw new CompanionError(`Wrangler ${step} failed (${result.signal ?? result.error?.code ?? result.status}). ${detail}`);
     }
     return result.stdout;
@@ -450,24 +474,32 @@ export async function nativeEngineCommand(args, {
       account = identity.accounts[0]?.id;
     }
     requireState(/^[a-f0-9]{32}$/.test(account), 'Invalid Cloudflare account.');
-    sensitive.push(account);
+    redactions.push(account);
     writePrivateJson(configPath, { name, account_id: account });
     const auth = parseOutput(await run(['auth', 'token', '--json']), 'auth token');
     const api = cloudflare(account, auth, fetchImpl, fence);
-    sensitive.push(auth.token);
+    redactions.push(auth.token);
     const main = await checkLane(api, registration, command);
     checkInterrupted();
+    let codexLeftover = main.some(item => item.name === codexSecret);
     let leftover = main.some(item => item.name === secret);
     if (deploy || command === 'verify') {
       const secrets = await api('/workers/scripts/' + registration.workerName + '/secrets');
       requireState(Array.isArray(secrets) && secrets.every(item => typeof item?.name === 'string'), 'Invalid main secret inventory.');
+      codexLeftover ||= secrets.some(item => item.name === codexSecret);
       leftover ||= secrets.some(item => item.name === secret);
     }
-    const mainWorkerSecrets = { [secret]: leftover };
+    const mainWorkerSecrets = { [secret]: leftover, [codexSecret]: codexLeftover };
     const repository = 'registry.cloudflare.com/' + account + '/' + appName;
     if (command === 'verify') {
-      const report = await inspect(api, name, repository);
-      print({ ...report, mainWorkerSecrets });
+      const sentinel = { [secret]: 'absent', [codexSecret]: 'absent' };
+      const report = await inspect(api, name, repository, undefined, { onVersion(id, codex) {
+        const saved = existsSync(receipt) && readPrivateJson(receipt, { label: 'Secret write receipt' });
+        for (const key of codex ? [secret, codexSecret] : [secret]) {
+          sentinel[key] = saved?.name === name && saved.id === id && typeof saved[key] === 'boolean' ? saved[key] : 'unknown';
+        }
+      } });
+      print({ ...report, mainWorkerSecrets, sentinel });
       requireState(report.exists === Boolean(report.application), report.exists
         ? 'Missing companion container application.' : 'Orphan companion application. Run delete after unbinding main.');
       if (report.vars && report.vars.CHICKPEA_ENGINE_UNTIL !== '0' && main.some(item => item.name === 'ENGINE')) {
@@ -477,7 +509,8 @@ export async function nativeEngineCommand(args, {
       }
       return;
     }
-    if (deploy && token !== parked && leftover) {
+    if (deploy && codexLeftover) throw new CompanionError(codexSecret + ' remains on main.');
+    if (deploy && (values[secret] !== parked || supplied) && leftover) {
       throw new CompanionError(secret + ' remains on main. Run native-engine-deploy.mjs remove-main-secret before deploying a real token.');
     }
     if (remove) {
@@ -506,7 +539,7 @@ export async function nativeEngineCommand(args, {
       await mainMutation.complete(after.id, window);
       print({ mainWorkerSecrets: { [secret]: false } });
     } else if (parking) {
-      const result = await park(api, name);
+      const result = await park(api, name, record);
       if (!result.parked) {
         print({ name, tokenReplaced: true, parked: false });
         throw new CompanionError('The token was replaced but parked settings are unconfirmed. ' + result.readbackError);
@@ -521,15 +554,17 @@ export async function nativeEngineCommand(args, {
       const end = holdUntil(lane);
       const current = claim(target, worktree);
       const { vars, expiry } = activeVars(env, now(), current.claim.expiresAt, end);
-      requireState(!vars.CHICKPEA_ENGINE_UNTIL.includes(token), 'Do not supply the companion secret in variables.');
+      checkSecrets(vars);
       status.CHICKPEA_ENGINE_UNTIL = vars.CHICKPEA_ENGINE_UNTIL;
       writePrivateJson(statusPath, status);
       print({ expiry });
       writePrivateJson(configPath, configFor(name, account, vars, image, env.CHICKPEA_ENGINE_INSTANCE));
       let report;
       try {
-        await uploadSecret(directory, token, run, signals);
-        report = await inspect(api, name, repository, { image, vars });
+        await uploadSecret(directory, values, run, signals);
+        report = await inspect(api, name, repository, { image, vars, codex: supplied }, {
+          onVersion: id => record(id, values[secret] === parked, supplied ? false : 'unknown'),
+        });
         fence();
         window?.commit(null);
       } catch (error) {
@@ -537,7 +572,7 @@ export async function nativeEngineCommand(args, {
         parking = true;
         let outcome;
         try {
-          const result = await park(api, name);
+          const result = await park(api, name, record);
           outcome = result.parked ? 'Automatic park succeeded.'
             : 'Automatic park failed verification. The token was replaced. ' + result.readbackError + ' Verify immediately.';
         } catch (failure) {
@@ -557,7 +592,7 @@ export async function nativeEngineCommand(args, {
   } catch (error) {
     if (interruption.aborted) writePrivateJson(statusPath, { ...status, interrupted: interruption.reason });
     const recovery = mainMutation ? ' Run npm run env -- reconciliation ' + target + ' before retrying.' : '';
-    throw new CompanionError(scrub(reason(error), sensitive) + recovery);
+    throw new CompanionError(scrub(reason(error), redactions) + recovery);
   } finally {
     for (const [signal, stop] of handlers) signals.off(signal, stop);
     window?.abort();

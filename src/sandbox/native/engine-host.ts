@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 
 import { connectEngine } from './engine-connection.ts';
-import { engineSandboxId, type NativeEngineId } from './engine-config.ts';
+import { selected, specs } from './engine-spec.ts';
+import { engineSandboxId } from './engine-config.ts';
 import type { CompletedSlackTool, SlackHarnessLink } from '../../agents/slack-harness.ts';
 import { reconnectingSandboxStub } from '../reconnect.ts';
 import { ENGINE_TURN_MAX_MS, type RestoredFileCheck } from './daemon-protocol.ts';
@@ -19,8 +20,6 @@ import { MAX_ENGINE_RESULT_LENGTH } from './practice-worker.ts';
  * failure notice.
  */
 
-/** The daemon's one driver. A second engine brings its own harness name here. */
-const HARNESS: NativeEngineId = 'claude-code';
 /** How long the host waits for durable revocation. The companion alarm retries unfinished cleanup. */
 const RELEASE_DEADLINE_MS = 6_000;
 
@@ -111,7 +110,7 @@ export function engineHost(
 
   function jobFor(turn: EngineTurnRef, expiresAt = Date.now() + ENGINE_TURN_MAX_MS) {
     return {
-      hostId: id, harness: HARNESS, model: `anthropic/${turn.apiModel}`, fundingId: turn.ownerMembershipId,
+      hostId: id, harness: selected(turn), model: specs[selected(turn)].provider + turn.apiModel, fundingId: turn.ownerMembershipId,
       instanceId: turn.instanceId, submissionId: randomUUID(), generation: 1, expiresAt,
     };
   }
@@ -120,7 +119,7 @@ export function engineHost(
     async prepare(turn, readyBy = Date.now() + 15_000) {
       if (releasing || owner) return { ok: false, reason: 'no_grant' };
       prediction ??= { turn, first: jobFor(turn) };
-      return link({ op: 'prepare', engine: HARNESS, turn, readyBy });
+      return link({ op: 'prepare', engine: selected(turn), turn, readyBy });
     },
     open(turn, expiresAt, trace) {
       timing ??= trace;
@@ -132,7 +131,7 @@ export function engineHost(
       let history: { restore: CompletedSlackTool[]; restoredFileCheck?: RestoredFileCheck } = { restore: [] };
       opened.push(job.submissionId);
       return {
-        job, firstPermit: true, retool: true, maxResultLength: MAX_ENGINE_RESULT_LENGTH,
+        job, firstPermit: true, ...(specs[selected(turn)].fixedTools ? {} : { retool: true as const }), maxResultLength: MAX_ENGINE_RESULT_LENGTH,
         restore(completed, restoredFileCheck) {
           history = { restore: [...completed], ...(restoredFileCheck ? { restoredFileCheck } : {}) };
         },

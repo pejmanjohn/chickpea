@@ -11,10 +11,16 @@ RUN mkdir -p /opt/chickpea/engine/claude \
     && tar -xzf /tmp/cc.tgz -C /opt/chickpea/engine/claude --strip-components=1 package/claude \
     && echo "ae700e8ead0ca546017716bb07d708b13647de63e0cb9218eed14f3ec59139d6  /opt/chickpea/engine/claude/claude" | sha256sum -c - \
     && chmod 0555 /opt/chickpea/engine/claude/claude && rm /tmp/cc.tgz
+RUN mkdir -p /opt/chickpea/engine/codex/bin \
+    && curl -fsSL https://registry.npmjs.org/@openai/codex/-/codex-0.179.0-linux-x64.tgz -o /tmp/codex.tgz \
+    && echo "d30846a4ec4cf6176887936b204af7cf2125c06869958194856a4cc5d08e4810  /tmp/codex.tgz" | sha256sum -c - \
+    && tar -xOzf /tmp/codex.tgz package/vendor/x86_64-unknown-linux-musl/bin/codex > /opt/chickpea/engine/codex/bin/codex \
+    && echo "edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316  /opt/chickpea/engine/codex/bin/codex" | sha256sum -c - \
+    && chmod 0555 /opt/chickpea/engine/codex/bin/codex && rm /tmp/codex.tgz
 WORKDIR /opt/chickpea/engine
 COPY --chown=0:0 --chmod=0444 daemon.mjs daemon.sha256 ./
 RUN sha256sum -c daemon.sha256 \
-    && printf '%s\n' 'chickpea-native-engine-v1' > /opt/chickpea/engine/image-id \
+    && printf '%s\n' 'chickpea-native-engine-v2' > /opt/chickpea/engine/image-id \
     && chmod 0444 /opt/chickpea/engine/image-id
 EXPOSE 4319
 ENTRYPOINT ["/usr/local/bin/node", "/opt/chickpea/engine/daemon.mjs"]

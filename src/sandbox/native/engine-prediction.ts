@@ -9,6 +9,7 @@ import type { PendingTurnJob } from '../../slack/turn-jobs.ts';
 import type { engineTimingOrigin } from './engine-clock.ts';
 import { nativeEnginesConfigured, type EngineRoute } from './engine-routes.ts';
 import type { EngineTurnRef } from './engine-contract.ts';
+import { engineIds, legacyEngine, selected, specs } from './engine-spec.ts';
 import { engineSandboxId } from './engine-config.ts';
 import { connectEngine } from './engine-connection.ts';
 import { EngineTiming } from './engine-timing.ts';
@@ -44,11 +45,13 @@ export function engineAdmission(f: EngineAdmissionFacts): EngineTurnRef | Skip {
   if (f.enabled !== true || f.lifecycle !== 'active') return 'inactive';
   if (f.binding !== true) return 'binding';
   const { route, model, agentId, instanceId, turnJobId, flueSubmissionId } = f;
-  if (!agentId || route?.agentId !== agentId || route.engine !== 'claude-code') return 'route';
-  if (!model || !/^anthropic\/[a-zA-Z0-9._-]+$/.test(model)) return 'model';
+  if (!agentId || route?.agentId !== agentId || !Object.hasOwn(specs, route.engine)) return 'route';
+  const { provider } = specs[route.engine];
+  if (!model?.startsWith(provider) || !/^[a-zA-Z0-9._-]+$/.test(model.slice(provider.length))) return 'model';
   if (!f.actor || f.actor !== f.creator || f.actor !== route.ownerMembershipId) return 'owner';
   if (!turnJobId || !instanceId || !flueSubmissionId) return 'reference';
-  return { turnJobId, instanceId, flueSubmissionId, agentId, ownerMembershipId: f.actor, apiModel: model.slice('anthropic/'.length) };
+  return { turnJobId, instanceId, flueSubmissionId, agentId, ownerMembershipId: f.actor,
+    ...(route.engine === legacyEngine ? {} : { engine: route.engine }), apiModel: model.slice(provider.length) };
 }
 
 export async function preparePrediction(
@@ -86,7 +89,7 @@ export async function preparePrediction(
     // A single empty prepare needs neither a demand job nor a reconnecting host.
     const target = connectEngine(env, engineSandboxId(job.id));
     dispatched = timing.now();
-    const request = target.engineLink({ op: 'prepare', engine: 'claude-code', turn: predicted, readyBy: cutoff });
+    const request = target.engineLink({ op: 'prepare', engine: selected(predicted), turn: predicted, readyBy: cutoff });
     record('requested');
     const result = await Promise.race([request, late.promise]);
     finish(!result ? 'error' : result.ok ? 'ok' : 'refused');
@@ -105,7 +108,8 @@ export async function releasePrediction(
 ) {
   const { agentId, agent } = job.assignment;
   const ownerMembershipId = job.turn.actorMembershipId;
-  if (!ownerMembershipId || ownerMembershipId !== agent.creatorMembershipId || !model?.startsWith('anthropic/')) return;
+  const engine = engineIds.find(id => model?.startsWith(specs[id].provider));
+  if (!ownerMembershipId || ownerMembershipId !== agent.creatorMembershipId || !engine || !model) return;
   // Even if a new deployment has removed this route, the original assignment
   // still identifies its spare. A release cannot create a container.
   const instanceId = deriveSlackTurnInstanceId(job.turn, job.assignment, installationOwnershipOf(env));
@@ -116,7 +120,7 @@ export async function releasePrediction(
     unclaimedOnly: !stop,
     turn: {
       turnJobId: job.id, instanceId, flueSubmissionId,
-      agentId, ownerMembershipId, apiModel: model.slice('anthropic/'.length),
+      agentId, ownerMembershipId, ...(engine === legacyEngine ? {} : { engine }), apiModel: model.slice(specs[engine].provider.length),
     },
   });
 }

@@ -373,3 +373,15 @@ test('a held poll wakes for the next model request, prefix and answer without ti
   assert.deepEqual(await observe(answer.resolve), { kind: 'answer', text: 'Order 43: done' });
   assert.equal(Date.now(), 1080);
 });
+
+test('boot pins the driver across later preparations even with valid foreign placeholders', async () => {
+  const claude = { v: 4, kind: 'prepare', engine: 'claude-code', launch };
+  const codex = { ...claude, engine: 'codex', launch: { ...launch, placeholder: 'cpe-codex-' + 'a'.repeat(32) } };
+  for (const [initial, other] of [[claude, codex], [codex, claude]] as const) {
+    const { post, launches } = setup(JSON.stringify(initial));
+    assert.ok((await post(initial)).body?.ok);
+    const result = await post(other);
+    assert.deepEqual(result.body, { v: 4, boot: 'boot-1', ok: false, error: 'invalid' });
+    assert.deepEqual(launches, [initial.launch]);
+  }
+});

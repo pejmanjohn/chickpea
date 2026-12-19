@@ -24,6 +24,10 @@ export function bundleEngineDaemon(sourceRoot, packageRoot = sourceRoot) {
       pkg.claudeCodeVersion !== version || manifest.version !== version || manifest.platforms['linux-x64'].checksum !== checksum) {
     throw new Error('Claude Agent SDK and pinned image CLI disagree.');
   }
+  const codex = bootstrap.match(/^export const CODEX_VERSION = '([\d.]+)';$/m)?.[1];
+  if (!codex || codex !== recipe.match(/codex-([\d.]+)-linux-x64\.tgz /)?.[1]) {
+    throw new Error('Codex registry and pinned image CLI disagree.');
+  }
   const result = buildSync({
     entryPoints: [join(sourceRoot, ENGINE_DAEMON_SOURCE)],
     absWorkingDir: sourceRoot, nodePaths: [join(packageRoot, 'node_modules')],
@@ -38,7 +42,7 @@ export function bundleEngineDaemon(sourceRoot, packageRoot = sourceRoot) {
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 // Pin the whole recipe so a later layer cannot undo the CLI checks or replace the launcher.
-const recipeDigest = '160aee386e1c7a541a5fabef484948c55025da73f11ce5f540545e819c82332a';
+const recipeDigest = '68b17d237507d1e51933a110dd55e5e2986e74b6bb6a576dc1e92eea95b7060e';
 
 function contextFiles(sourceRoot, packageRoot) {
   const daemon = bundleEngineDaemon(sourceRoot, packageRoot);

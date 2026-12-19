@@ -53,7 +53,7 @@ test('only enabled entries dispatch and a second driver requires no change to lo
   const table = { 'claude-code': claude, codex: second };
   assert.equal(engineEntry('claude-code', table), claude);
   await assert.rejects(engineEntry('codex', table).driver.prepare({} as DriverLaunch), /inert/);
-  for (const id of ['codex', 'unknown', 'constructor', '__proto__']) assert.throws(() => engineEntry(id), /Unknown/);
+  for (const id of ['unknown', 'constructor', '__proto__']) assert.throws(() => engineEntry(id), /Unknown/);
   assert.throws(() => engineEntry('codex', { codex: claude }), /Unknown/);
 });
 
