@@ -3260,7 +3260,7 @@ export class TurnJobStoreLogic {
              WHERE prior.runtime_plan_json IS NOT NULL AND prior.dispatch_receipt_json IS NOT NULL
                AND json_extract(prior.runtime_plan_json, '$.conversation.continuityKey') IN (
                  SELECT json_extract(runtime_plan_json, '$.conversation.continuityKey')
-                 FROM turn_jobs INDEXED BY turn_jobs_age_idx WHERE enqueued_at < ?
+                 FROM turn_jobs WHERE enqueued_at < ?
                    AND runtime_plan_json IS NOT NULL AND dispatch_receipt_json IS NOT NULL
                )
            ) WHERE position = 1
